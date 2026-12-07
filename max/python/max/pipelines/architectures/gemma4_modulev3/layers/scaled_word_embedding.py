@@ -13,7 +13,6 @@
 
 """Scaled Word Embedding for the ModuleV3 API."""
 
-from max import functional as F
 from max.nn.common_layers.embedding import VocabParallelEmbedding
 from max.tensor import Tensor
 
@@ -37,4 +36,4 @@ class ScaledEmbedding(VocabParallelEmbedding):
 
     def forward(self, indices: Tensor) -> Tensor:
         """Embeds ``indices`` and scales them."""
-        return F.mul(super().forward(indices), self.embed_scale)
+        return super().forward(indices) * self.embed_scale

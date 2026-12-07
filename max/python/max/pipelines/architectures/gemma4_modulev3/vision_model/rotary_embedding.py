@@ -14,18 +14,19 @@
 
 from __future__ import annotations
 
+from max import functional as F
+from max.driver import CPU
 from max.dtype import DType
-from max.graph import DeviceRef, TensorValue, TensorValueLike, ops
+from max.tensor import Tensor
 
 
 def compute_vision_freqs_cis(
-    pixel_position_ids: TensorValue,
+    pixel_position_ids: Tensor,
     head_dim: int,
     ndim: int,
     theta: float,
     dtype: DType,
-    device: DeviceRef,
-) -> TensorValue:
+) -> Tensor:
     """Compute 2-D vision RoPE frequency tensor for packed (ragged) patches.
 
     Implements the HuggingFace Gemma4 multi-dimensional RoPE for the SigLIP
@@ -40,7 +41,6 @@ def compute_vision_freqs_cis(
         ndim: Number of spatial dimensions (2 for height/width RoPE).
         theta: RoPE base frequency (such as 10000.0).
         dtype: Output dtype for cos/sin values (typically bfloat16).
-        device: Target device for the output tensor.
 
     Returns:
         Frequency tensor of shape ``[total_patches, head_dim // 2, 2]``
@@ -52,43 +52,38 @@ def compute_vision_freqs_cis(
 
     # Inverse frequencies on CPU: [freqs_per_dim]
     # iota = [0, 2, 4, ..., 2*(freqs_per_dim-1)]
-    iota = ops.range(
+    iota = F.range(
         0,
         2 * freqs_per_dim,
         step=2,
         dtype=DType.float64,
-        device=DeviceRef.CPU(),
+        device=CPU(),
     )
-    inv_freqs = ops.cast(
-        1.0 / (theta ** (iota / channels_per_dim)), DType.float32
-    )
+    inv_freqs = (1.0 / (theta ** (iota / channels_per_dim))).cast(DType.float32)
     # Move to compute device and reshape for broadcasting: [1, freqs_per_dim]
-    inv_freqs = ops.transfer_to(inv_freqs, device)
-    inv_freqs = ops.reshape(inv_freqs, [1, freqs_per_dim])
+    inv_freqs = inv_freqs.to(pixel_position_ids.device)
+    inv_freqs = inv_freqs.reshape([1, freqs_per_dim])
 
-    freqs_parts: list[TensorValue] = []
+    freqs_parts: list[Tensor] = []
     for d in range(ndim):
         # Position for spatial dimension d: [total_patches, 1]
-        pos_d = ops.cast(pixel_position_ids[:, d], DType.float32)
-        pos_d = ops.reshape(pos_d, [-1, 1])
+        pos_d = pixel_position_ids[:, d].cast(DType.float32)
+        pos_d = pos_d.reshape([-1, 1])
 
         # Broadcast multiply: [total_patches, freqs_per_dim]
         angles_d = pos_d * inv_freqs
-        angles_d = ops.cast(angles_d, dtype)
+        angles_d = angles_d.cast(dtype)
 
         # Stack cos/sin: [total_patches, freqs_per_dim, 2]
-        freqs_d = ops.stack([ops.cos(angles_d), ops.sin(angles_d)], axis=-1)
+        freqs_d = F.stack([F.cos(angles_d), F.sin(angles_d)], axis=-1)
         freqs_parts.append(freqs_d)
 
     # Concatenate across spatial dims: [total_patches, ndim * freqs_per_dim, 2]
     # = [total_patches, head_dim // 2, 2]
-    return ops.concat(freqs_parts, axis=1)
+    return F.concat(freqs_parts, axis=1)
 
 
-def _apply_rope_complex(
-    x: TensorValueLike,
-    freqs_cis: TensorValueLike,
-) -> TensorValue:
+def _apply_rope_complex(x: Tensor, freqs_cis: Tensor) -> Tensor:
     """Applies 1D RoPE to ``x`` using pre-sliced ``freqs_cis`` (complex mul).
 
     Uses the same complex-multiplication convention as
@@ -104,8 +99,6 @@ def _apply_rope_complex(
     Returns:
         Tensor with the same shape as ``x``, with RoPE applied.
     """
-    x = TensorValue(x)
-    freqs_cis = TensorValue(freqs_cis)
     head_dim = x.shape[-1]
     half_dim = head_dim // 2
     x_re = x[..., :half_dim]
@@ -117,31 +110,21 @@ def _apply_rope_complex(
     # If freqs has one fewer dimension than x (missing head axis), insert it
     # so that freqs [patches, freqs_per_dim] broadcasts with x [patches, heads, freqs_per_dim].
     if len(freqs_re.shape) < len(x_re.shape):
-        freqs_re = ops.unsqueeze(freqs_re, axis=-2)
-        freqs_im = ops.unsqueeze(freqs_im, axis=-2)
+        freqs_re = freqs_re.unsqueeze(-2)
+        freqs_im = freqs_im.unsqueeze(-2)
 
     rope_re = (x_re * freqs_re) - (x_im * freqs_im)
     rope_im = (x_re * freqs_im) + (x_im * freqs_re)
 
-    return ops.concat((rope_re, rope_im), axis=-1)
+    return F.concat((rope_re, rope_im), axis=-1)
 
 
 def apply_multidimensional_rope(
-    x: TensorValueLike,
-    freqs_cis: TensorValueLike,
+    x: Tensor,
+    freqs_cis: Tensor,
     ndim: int,
-) -> TensorValue:
-    """Applies multi-dimensional RoPE by splitting head_dim across spatial dims.
-
-    2D (or N-D) multi-dimensional RoPE splits the head dimension into ``ndim``
-    equal parts, applies independent 1D RoPE to each part using its
-    corresponding slice of the frequency tensor, then concatenates the results.
-
-    Uses the complex-multiplication convention from
-    :class:`~max.nn.legacy.rotary_embedding.RotaryEmbedding` (non-interleaved).
-
-    This is the MAX graph equivalent of ``apply_multidimensional_rope`` from the
-    HuggingFace Gemma4 reference (vision encoder path).
+) -> Tensor:
+    """Applies non-interleaved RoPE independently to each spatial slice.
 
     Args:
         x: Activation tensor. The last dimension is ``head_dim`` and must be
@@ -153,16 +136,15 @@ def apply_multidimensional_rope(
     Returns:
         Tensor with the same shape as ``x``, with per-dim RoPE applied.
     """
-    x = TensorValue(x)
-    freqs_cis = TensorValue(freqs_cis)
     head_dim = int(x.shape[-1])
     channels_per_dim = 2 * (head_dim // (2 * ndim))
     freqs_per_dim = channels_per_dim // 2
 
-    x_parts = ops.split(x, [channels_per_dim] * ndim, axis=-1)
-    freqs_parts = ops.split(freqs_cis, [freqs_per_dim] * ndim, axis=-2)
+    x_parts = x.split([channels_per_dim] * ndim, axis=-1)
+    freqs_parts = freqs_cis.split([freqs_per_dim] * ndim, axis=-2)
 
     y_parts = [
-        _apply_rope_complex(x_parts[k], freqs_parts[k]) for k in range(ndim)
+        _apply_rope_complex(x_part, freqs_part)
+        for x_part, freqs_part in zip(x_parts, freqs_parts, strict=True)
     ]
-    return ops.concat(y_parts, axis=-1)
+    return F.concat(y_parts, axis=-1)

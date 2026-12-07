@@ -11,13 +11,26 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
+import importlib
+import os
+from typing import TYPE_CHECKING
 from unittest.mock import Mock
 
 import numpy as np
 import pytest
-from max.pipelines.architectures.gemma4.reasoning import (
-    Gemma4ReasoningParser,
-)
+
+# The test target picks the Gemma 4 package to test. Both packages define
+# the same names, so type checking reads the ModuleV3 one.
+_PACKAGE = "max.pipelines.architectures." + os.environ["GEMMA4_PACKAGE"]
+
+if TYPE_CHECKING:
+    from max.pipelines.architectures.gemma4_modulev3.reasoning import (
+        Gemma4ReasoningParser,
+    )
+else:
+    Gemma4ReasoningParser = importlib.import_module(
+        f"{_PACKAGE}.reasoning"
+    ).Gemma4ReasoningParser
 
 
 def _mock_tokenizer(token_map: dict[str, int | None]) -> Mock:

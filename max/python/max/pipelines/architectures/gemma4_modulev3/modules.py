@@ -182,7 +182,7 @@ class Gemma4Vision(Gemma4VisionModel):
     def vision_preprocess_spec(
         cls, pipeline_config: PipelineConfig, config: Gemma4Config
     ) -> GraphSpec:
-        """Returns the graph-API Gemma 4's image preprocessing graph."""
+        """Returns the graph that preprocesses one image for the tower."""
         return gemma4_vision_preprocess_spec(
             pipeline_config, config.unquantized_dtype
         )

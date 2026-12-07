@@ -11,17 +11,31 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
+import importlib
 import json
-from typing import Any
+import os
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from max import _xgrammar as xgr
-from max.pipelines.architectures.gemma4.tool_parser import Gemma4ToolParser
 from max.pipelines.context.exceptions import InputError
 from max.pipelines.modeling.types import (
     ParsedToolCall,
     ParsedToolResponse,
 )
+
+# The test target picks the Gemma 4 package to test. Both packages define
+# the same names, so type checking reads the ModuleV3 one.
+_PACKAGE = "max.pipelines.architectures." + os.environ["GEMMA4_PACKAGE"]
+
+if TYPE_CHECKING:
+    from max.pipelines.architectures.gemma4_modulev3.tool_parser import (
+        Gemma4ToolParser,
+    )
+else:
+    Gemma4ToolParser = importlib.import_module(
+        f"{_PACKAGE}.tool_parser"
+    ).Gemma4ToolParser
 
 
 def _tools(*names: str) -> list[dict[str, Any]]:

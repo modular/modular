@@ -15,13 +15,27 @@
 
 from __future__ import annotations
 
+import importlib
+import os
+from typing import TYPE_CHECKING
+
 import hf_gemma4_reference
 import numpy as np
 import pytest
-from max.pipelines.architectures.gemma4.image_processor import (
-    Gemma4ImageProcessor,
-)
 from PIL import Image
+
+# The test target picks the Gemma 4 package to test. Both packages define
+# the same names, so type checking reads the ModuleV3 one.
+_PACKAGE = "max.pipelines.architectures." + os.environ["GEMMA4_PACKAGE"]
+
+if TYPE_CHECKING:
+    from max.pipelines.architectures.gemma4_modulev3.image_processor import (
+        Gemma4ImageProcessor,
+    )
+else:
+    Gemma4ImageProcessor = importlib.import_module(
+        f"{_PACKAGE}.image_processor"
+    ).Gemma4ImageProcessor
 
 PATCH_SIZE = 16
 MAX_SOFT_TOKENS = 280

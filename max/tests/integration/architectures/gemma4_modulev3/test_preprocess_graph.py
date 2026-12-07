@@ -33,33 +33,34 @@ from max import tree
 from max.driver import CPU, Buffer
 from max.dtype import DType
 from max.engine import InferenceSession
-from max.graph import DeviceRef
+from max.graph import DeviceRef, TensorType
+from max.nn import Module
+from max.nn.legacy.graph_groups import GraphGroup
 from max.nn.legacy.image_preprocess import image_preprocess_input_types
-from max.pipelines.architectures.gemma4.batch_vision_inputs import (
+from max.pipelines.architectures.gemma4_modulev3 import gemma4_modulev3_arch
+from max.pipelines.architectures.gemma4_modulev3.batch_vision_inputs import (
     pack_vision_buffers,
 )
-from max.pipelines.architectures.gemma4.image_processor import (
+from max.pipelines.architectures.gemma4_modulev3.image_processor import (
     Gemma4ImageProcessor,
 )
-from max.pipelines.architectures.gemma4.model import Gemma3_MultiModalModel
-from max.pipelines.architectures.gemma4.model_config import (
-    Gemma4ForConditionalGenerationConfig,
+from max.pipelines.architectures.gemma4_modulev3.model_config import (
+    Gemma4Config,
 )
-from max.pipelines.architectures.gemma4.video_processor import (
+from max.pipelines.architectures.gemma4_modulev3.modules import Gemma4Vision
+from max.pipelines.architectures.gemma4_modulev3.video_processor import (
     Gemma4VideoProcessor,
     VideoMetadata,
 )
-from max.pipelines.architectures.gemma4.vision_model.preprocess_graph import (
+from max.pipelines.architectures.gemma4_modulev3.vision_model.preprocess_graph import (
     Gemma4ImagePreprocess,
-)
-from max.pipelines.architectures.gemma4.vision_model.vision_model import (
-    Gemma4VisionModel,
 )
 from max.pipelines.lib.graph_specs import (
     GraphRole,
     GraphSpec,
     compile_and_init_graphs,
 )
+from max.pipelines.lib.module_registration import ModuleV3DecoderPipelineModel
 from max.tensor.compilation import CompiledCallable
 from PIL import Image
 from test_common.vision_preprocess_parity import (
@@ -226,7 +227,7 @@ def _configs(tmp_path: Path, vision_config: object) -> tuple[Any, Any]:
         )
     )
     config = Mock(
-        spec=Gemma4ForConditionalGenerationConfig,
+        spec=Gemma4Config,
         vision_config=vision_config,
         unquantized_dtype=DType.bfloat16,
     )
@@ -238,11 +239,12 @@ def test_vision_preprocess_returns_the_vision_inputs_by_path(
 ) -> None:
     """A serving engine feeds the preprocess graph's outputs to the tower by
     path, so they are the tower's one-device inputs for an image."""
-    spec = Gemma3_MultiModalModel.vision_preprocess_spec_for(
+    spec = Gemma4Vision.vision_preprocess_spec(
         *_configs(tmp_path, SimpleNamespace(patch_size=_PATCH))
     )
-    assert spec is not None
-    outputs, out_tree = tree.flatten(spec.trace().output_tree)
+    assert isinstance(spec.module, Module)
+    staged, _ = spec.module.stage(*image_preprocess_input_types(), weights={})
+    outputs = tree.unflatten(staged.out_tree, staged.graph.output_types)
     tower: Any = SimpleNamespace(
         config=SimpleNamespace(
             vision_config=SimpleNamespace(patch_size=_PATCH),
@@ -250,15 +252,27 @@ def test_vision_preprocess_returns_the_vision_inputs_by_path(
             unquantized_dtype=DType.bfloat16,
         )
     )
-    inputs, in_tree = tree.flatten(Gemma4VisionModel.input_tree(tower))
-    assert out_tree.leaf_paths == in_tree.leaf_paths
-    for output, want in zip(outputs, inputs, strict=True):
-        assert (output.dtype, output.rank) == (want.dtype, want.rank)
-        assert output.device == DeviceRef.CPU()
+    inputs = Gemma4Vision.input_types(tower)
+    assert list(outputs) == list(inputs)
+    for name, group in inputs.items():
+        assert isinstance(group, GraphGroup)
+        assert type(outputs[name]) is type(group)
+        assert list(outputs[name]) == list(group)
+        for field, want in group.items():
+            # A field may hold one value per device; the encoder runs on one.
+            got = outputs[name][field]
+            (output,) = got if isinstance(got, tuple) else (got,)
+            assert isinstance(output, TensorType)
+            assert isinstance(want, TensorType)
+            assert (output.dtype, output.rank) == (want.dtype, want.rank)
+            assert output.device == DeviceRef.CPU()
 
 
 def test_a_checkpoint_without_a_tower_has_no_preprocess_graph(
     tmp_path: Path,
 ) -> None:
+    pipeline_model = gemma4_modulev3_arch.pipeline_model
+    assert isinstance(pipeline_model, type)
+    assert issubclass(pipeline_model, ModuleV3DecoderPipelineModel)
     configs = _configs(tmp_path, None)
-    assert Gemma3_MultiModalModel.vision_preprocess_spec_for(*configs) is None
+    assert pipeline_model.vision_preprocess_spec_for(*configs) is None

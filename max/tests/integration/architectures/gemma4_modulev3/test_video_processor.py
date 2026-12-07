@@ -20,20 +20,35 @@ actual video files or torch.
 from __future__ import annotations
 
 import contextlib
+import importlib
 import io
+import os
 from fractions import Fraction
 from types import SimpleNamespace
-from typing import IO
+from typing import IO, TYPE_CHECKING
 
 import av
 import numpy as np
 import pytest
-from max.pipelines.architectures.gemma4 import video_processor as vp_module
-from max.pipelines.architectures.gemma4.video_processor import (
-    Gemma4VideoProcessor,
-    VideoMetadata,
-    _sample_frame_indices,
-)
+
+# The test target picks the Gemma 4 package to test. Both packages define
+# the same names, so type checking reads the ModuleV3 one.
+_PACKAGE = "max.pipelines.architectures." + os.environ["GEMMA4_PACKAGE"]
+
+if TYPE_CHECKING:
+    from max.pipelines.architectures.gemma4_modulev3 import (
+        video_processor as vp_module,
+    )
+    from max.pipelines.architectures.gemma4_modulev3.video_processor import (
+        Gemma4VideoProcessor,
+        VideoMetadata,
+        _sample_frame_indices,
+    )
+else:
+    vp_module = importlib.import_module(f"{_PACKAGE}.video_processor")
+    Gemma4VideoProcessor = vp_module.Gemma4VideoProcessor
+    VideoMetadata = vp_module.VideoMetadata
+    _sample_frame_indices = vp_module._sample_frame_indices
 
 PATCH_SIZE = 16
 POOLING_K = 3

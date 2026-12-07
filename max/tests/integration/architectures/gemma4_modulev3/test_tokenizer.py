@@ -15,15 +15,16 @@
 
 from __future__ import annotations
 
+import importlib
 import io
 import json
+import os
+from typing import TYPE_CHECKING
 from unittest.mock import MagicMock, NonCallableMock
 
 import numpy as np
 import numpy.typing as npt
 import pytest
-from max.pipelines.architectures.gemma4.tokenizer import Gemma4Tokenizer
-from max.pipelines.architectures.gemma4.video_processor import VideoMetadata
 from max.pipelines.context import (
     SamplingParams,
     TextGenerationResponseFormat,
@@ -42,6 +43,25 @@ from max.pipelines.modeling.types import (
 from max.support.image import hash_image
 from PIL import Image
 from pytest_mock import MockerFixture
+
+# The test target picks the Gemma 4 package to test. Both packages define
+# the same names, so type checking reads the ModuleV3 one.
+_PACKAGE = "max.pipelines.architectures." + os.environ["GEMMA4_PACKAGE"]
+
+if TYPE_CHECKING:
+    from max.pipelines.architectures.gemma4_modulev3.tokenizer import (
+        Gemma4Tokenizer,
+    )
+    from max.pipelines.architectures.gemma4_modulev3.video_processor import (
+        VideoMetadata,
+    )
+else:
+    Gemma4Tokenizer = importlib.import_module(
+        f"{_PACKAGE}.tokenizer"
+    ).Gemma4Tokenizer
+    VideoMetadata = importlib.import_module(
+        f"{_PACKAGE}.video_processor"
+    ).VideoMetadata
 
 # Fake token IDs matching what the mock HF config exposes.
 IMAGE_TOKEN_ID = 262144
@@ -107,23 +127,22 @@ def _make_mock_delegate() -> MagicMock:
 def _patch_tokenizer_deps(mocker: MockerFixture, delegate: MagicMock) -> None:
     """Patch external dependencies of Gemma4Tokenizer.__init__."""
     mocker.patch(
-        "max.pipelines.architectures.gemma4.tokenizer.AutoTokenizer"
-        ".from_pretrained",
+        f"{_PACKAGE}.tokenizer.AutoTokenizer.from_pretrained",
         return_value=delegate,
     )
     mocker.patch(
-        "max.pipelines.architectures.gemma4.tokenizer.load_processor_config",
+        f"{_PACKAGE}.tokenizer.load_processor_config",
         return_value={},
     )
     mocker.patch(
-        "max.pipelines.architectures.gemma4.tokenizer.Gemma4ImageProcessor",
+        f"{_PACKAGE}.tokenizer.Gemma4ImageProcessor",
         return_value=MagicMock(
             return_value=([], [], []),
             pooling_kernel_size=3,
         ),
     )
     mocker.patch(
-        "max.pipelines.architectures.gemma4.tokenizer.Gemma4VideoProcessor",
+        f"{_PACKAGE}.tokenizer.Gemma4VideoProcessor",
         return_value=MagicMock(
             return_value=([], [], [], []),
             pooling_kernel_size=3,
@@ -427,7 +446,7 @@ async def test_image_tokens_inserted(
         pooling_kernel_size=3,
     )
     mocker.patch(
-        "max.pipelines.architectures.gemma4.tokenizer.Gemma4ImageProcessor",
+        f"{_PACKAGE}.tokenizer.Gemma4ImageProcessor",
         return_value=img_processor_mock,
     )
 
@@ -510,7 +529,7 @@ async def test_image_placement_multi_turn(
         pooling_kernel_size=3,
     )
     mocker.patch(
-        "max.pipelines.architectures.gemma4.tokenizer.Gemma4ImageProcessor",
+        f"{_PACKAGE}.tokenizer.Gemma4ImageProcessor",
         return_value=img_processor_mock,
     )
 
@@ -592,7 +611,7 @@ async def test_video_tokens_inserted(
         pooling_kernel_size=3,
     )
     mocker.patch(
-        "max.pipelines.architectures.gemma4.tokenizer.Gemma4VideoProcessor",
+        f"{_PACKAGE}.tokenizer.Gemma4VideoProcessor",
         return_value=video_processor_mock,
     )
 
@@ -660,7 +679,7 @@ async def test_video_frames_get_per_frame_content_hashes(
         pooling_kernel_size=3,
     )
     mocker.patch(
-        "max.pipelines.architectures.gemma4.tokenizer.Gemma4VideoProcessor",
+        f"{_PACKAGE}.tokenizer.Gemma4VideoProcessor",
         return_value=video_processor_mock,
     )
 
@@ -923,7 +942,7 @@ async def test_video_frame_count_mismatch_raises(
         pooling_kernel_size=3,
     )
     mocker.patch(
-        "max.pipelines.architectures.gemma4.tokenizer.Gemma4VideoProcessor",
+        f"{_PACKAGE}.tokenizer.Gemma4VideoProcessor",
         return_value=video_processor_mock,
     )
 
@@ -984,7 +1003,7 @@ def _tokenizer_with_processor(
 ) -> Gemma4Tokenizer:
     _patch_tokenizer_deps(mocker, _make_mock_delegate())
     mocker.patch(
-        "max.pipelines.architectures.gemma4.tokenizer.Gemma4ImageProcessor",
+        f"{_PACKAGE}.tokenizer.Gemma4ImageProcessor",
         return_value=processor,
     )
     return Gemma4Tokenizer("test-model", mock_pipeline_config)
@@ -1191,7 +1210,7 @@ def _tokenizer_with_video_processor(
 ) -> Gemma4Tokenizer:
     _patch_tokenizer_deps(mocker, _make_mock_delegate())
     mocker.patch(
-        "max.pipelines.architectures.gemma4.tokenizer.Gemma4VideoProcessor",
+        f"{_PACKAGE}.tokenizer.Gemma4VideoProcessor",
         return_value=processor,
     )
     return Gemma4Tokenizer("test-model", mock_pipeline_config)
@@ -1321,7 +1340,7 @@ async def test_image_bytes_are_hashed_once_per_request(
     )
     _patch_tokenizer_deps(mocker, delegate)
     mocker.patch(
-        "max.pipelines.architectures.gemma4.tokenizer.Gemma4ImageProcessor",
+        f"{_PACKAGE}.tokenizer.Gemma4ImageProcessor",
         return_value=MagicMock(
             return_value=(
                 [np.zeros((num_soft_tokens * 9, 768), dtype=np.float32)],
@@ -1333,7 +1352,7 @@ async def test_image_bytes_are_hashed_once_per_request(
         ),
     )
     spy = mocker.patch(
-        "max.pipelines.architectures.gemma4.tokenizer.hash_image",
+        f"{_PACKAGE}.tokenizer.hash_image",
         side_effect=hash_image,
     )
 
