@@ -12,8 +12,10 @@
 # ===----------------------------------------------------------------------=== #
 
 from std.os import abort
+from std.sys.info import _accelerator_arch
 from std.memory import OpaquePointer
 from max.gpu.host import DeviceContext
+from max.gpu.host.info import try_default_accelerator_succeeds
 from std.python import Python, PythonObject
 from std.python.bindings import PythonModuleBuilder
 
@@ -29,39 +31,76 @@ from nn.attention.gpu.mha_decode_partition_heuristic import (
 )
 
 
+def _unsupported[
+    name: StaticString
+](mut _self: PythonObject, mut _args: PythonObject) raises -> PythonObject:
+    raise Error(
+        String(
+            name,
+            " is not supported for unknown default accelerator '",
+            _accelerator_arch(),
+            "'",
+        )
+    )
+
+
 @export
 def PyInit_kv_cache_ops() abi(.c) -> PythonObject:
     """Creates a Python module with KV-cache helper bindings."""
     try:
         var b = PythonModuleBuilder("kv_cache_ops")
-        b.def_function[mha_decode_num_partitions](
-            "mha_decode_num_partitions",
-            docstring="Returns the MHA decode partition count.",
-        )
         b.def_function[mha_split_kv_decode_num_partitions](
             "mha_split_kv_decode_num_partitions",
             docstring=(
                 "Returns the decode partition count for a split KV cache."
             ),
         )
-        b.def_function[multiprocessor_count](
-            "multiprocessor_count",
-            docstring="Returns the device's multiprocessor count.",
-        )
-        b.def_function[mla_dispatch_args_scalar](
-            "mla_dispatch_args_scalar",
-            docstring=(
-                "Returns the MLA dispatch metadata scalars and the kernel"
-                " variant."
-            ),
-        )
-        b.def_function[attn_dispatch_resolve](
-            "attn_dispatch_resolve",
-            docstring=(
-                "Returns the decode dispatch of one KV cache: the key length,"
-                " then the key, then the dispatch record scalars."
-            ),
-        )
+        comptime if try_default_accelerator_succeeds():
+            b.def_function[mha_decode_num_partitions](
+                "mha_decode_num_partitions",
+                docstring="Returns the MHA decode partition count.",
+            )
+            b.def_function[multiprocessor_count](
+                "multiprocessor_count",
+                docstring="Returns the device's multiprocessor count.",
+            )
+            b.def_function[mla_dispatch_args_scalar](
+                "mla_dispatch_args_scalar",
+                docstring=(
+                    "Returns the MLA dispatch metadata scalars and the kernel"
+                    " variant."
+                ),
+            )
+            b.def_function[attn_dispatch_resolve](
+                "attn_dispatch_resolve",
+                docstring=(
+                    "Returns the decode dispatch of one KV cache: the key"
+                    " length, then the key, then the dispatch record scalars."
+                ),
+            )
+        else:
+            b.def_py_function[_unsupported["mha_decode_num_partitions"]](
+                "mha_decode_num_partitions",
+                docstring="Returns the MHA decode partition count.",
+            )
+            b.def_py_function[_unsupported["multiprocessor_count"]](
+                "multiprocessor_count",
+                docstring="Returns the device's multiprocessor count.",
+            )
+            b.def_py_function[_unsupported["mla_dispatch_args_scalar"]](
+                "mla_dispatch_args_scalar",
+                docstring=(
+                    "Returns the MLA dispatch metadata scalars and the kernel"
+                    " variant."
+                ),
+            )
+            b.def_py_function[_unsupported["attn_dispatch_resolve"]](
+                "attn_dispatch_resolve",
+                docstring=(
+                    "Returns the decode dispatch of one KV cache: the key"
+                    " length, then the key, then the dispatch record scalars."
+                ),
+            )
         return b.finalize()
     except e:
         abort(t"failed to create kv cache op bindings module: {e}")

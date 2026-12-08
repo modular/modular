@@ -18,7 +18,9 @@ valid: a field past the caller's `struct_size` reads as unset.
 `AttnDispatch.cpp` pins the offsets used here with static assertions.
 """
 
+from std.sys.info import _accelerator_arch
 from max.gpu.host import DeviceContext
+from max.gpu.host.info import try_default_accelerator_succeeds
 from nn.attention.gpu.attn_dispatch import (
     ATTN_DISPATCH_MAX_SCALARS,
     ATTN_DISPATCH_UNSET,
@@ -145,19 +147,34 @@ def attn_dispatch_resolve_c(
     Returns:
         0 on success, 1 on failure.
     """
-    try:
-        var resolved = attn_dispatch_resolve(
-            DeviceContext(device_ctx),
-            _read_desc(desc),
-            Int(batch_size),
-            Int(q_max_seq_len),
-            Int(max_cache_valid_length),
+    comptime if try_default_accelerator_succeeds():
+        try:
+            var resolved = attn_dispatch_resolve(
+                DeviceContext(device_ctx),
+                _read_desc(desc),
+                Int(batch_size),
+                Int(q_max_seq_len),
+                Int(max_cache_valid_length),
+            )
+            _store_scalars(result, resolved.key, _OUT_KEY, _OUT_N_KEY)
+            _store_scalars(
+                result, resolved.metadata, _OUT_METADATA, _OUT_N_METADATA
+            )
+            return 0
+        except e:
+            _store_error(String(e), error_buffer, Int(error_capacity))
+            return 1
+    else:
+        _store_error(
+            String(
+                (
+                    "attn_dispatch_resolve is not supported for unknown default"
+                    " accelerator '"
+                ),
+                _accelerator_arch(),
+                "'",
+            ),
+            error_buffer,
+            Int(error_capacity),
         )
-        _store_scalars(result, resolved.key, _OUT_KEY, _OUT_N_KEY)
-        _store_scalars(
-            result, resolved.metadata, _OUT_METADATA, _OUT_N_METADATA
-        )
-        return 0
-    except e:
-        _store_error(String(e), error_buffer, Int(error_capacity))
         return 1

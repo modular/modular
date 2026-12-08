@@ -166,22 +166,46 @@ def MojoHAL_Device_numberOfDevices(
 
 @export
 def MojoHAL_DeviceContext_enableAllPeerAccess() abi(.c) -> _CString[]:
-    try:
-        DeviceContext.enable_all_peer_access()
-        return None
-    except e:
-        return _err_cstr(String(e))
+    comptime if try_default_accelerator_succeeds():
+        try:
+            DeviceContext.enable_all_peer_access()
+            return None
+        except e:
+            return _err_cstr(String(e))
+    else:
+        return _err_cstr(
+            String(
+                (
+                    "enable_all_peer_access is not supported for unknown"
+                    " default accelerator '"
+                ),
+                _accelerator_arch(),
+                "'",
+            )
+        )
 
 
 @export
 def MojoHAL_DeviceContext_allPeerAccessEnabled(
     out_enabled: _OutPtr[Bool],
 ) abi(.c) -> _CString[]:
-    try:
-        out_enabled[] = DeviceContext.all_peer_access_enabled()
-        return None
-    except e:
-        return _err_cstr(String(e))
+    comptime if try_default_accelerator_succeeds():
+        try:
+            out_enabled[] = DeviceContext.all_peer_access_enabled()
+            return None
+        except e:
+            return _err_cstr(String(e))
+    else:
+        return _err_cstr(
+            String(
+                (
+                    "all_peer_access_enabled is not supported for unknown"
+                    " default accelerator '"
+                ),
+                _accelerator_arch(),
+                "'",
+            )
+        )
 
 
 @export
@@ -1127,46 +1151,85 @@ def MojoHAL_DeviceContext_supportsCompletionFlags(
 
 @export
 def MojoHAL_CompletionFlag_release(flag: _CompletionFlagBoxPtr) abi(.c):
-    var boxed = flag
-    _ = boxed.unsafe_take_pointee()
-    dealloc(
-        ThinAllocation(unsafe_owned_ptr=boxed).unsafe_with_layout(
-            Layout[ArcPointer[_CompletionFlagBox]].single()
+    comptime if try_default_accelerator_succeeds():
+        var boxed = flag
+        _ = boxed.unsafe_take_pointee()
+        dealloc(
+            ThinAllocation(unsafe_owned_ptr=boxed).unsafe_with_layout(
+                Layout[ArcPointer[_CompletionFlagBox]].single()
+            )
         )
-    )
+    else:
+        pass
 
 
 @export
 def MojoHAL_CompletionFlag_signal(
     flag: _CompletionFlagBoxPtr, value: UInt64
 ) abi(.c) -> _CString[]:
-    try:
-        flag[][].signal(value)
-        return None
-    except e:
-        return _err_cstr(String(e))
+    comptime if try_default_accelerator_succeeds():
+        try:
+            flag[][].signal(value)
+            return None
+        except e:
+            return _err_cstr(String(e))
+    else:
+        return _err_cstr(
+            String(
+                (
+                    "CompletionFlag.signal is not supported for unknown"
+                    " default accelerator '"
+                ),
+                _accelerator_arch(),
+                "'",
+            )
+        )
 
 
 @export
 def MojoHAL_CompletionFlag_load(
     flag: _CompletionFlagBoxPtr, out_value: _OutPtr[UInt64]
 ) abi(.c) -> _CString[]:
-    try:
-        out_value[] = flag[][].load()
-        return None
-    except e:
-        return _err_cstr(String(e))
+    comptime if try_default_accelerator_succeeds():
+        try:
+            out_value[] = flag[][].load()
+            return None
+        except e:
+            return _err_cstr(String(e))
+    else:
+        return _err_cstr(
+            String(
+                (
+                    "CompletionFlag.load is not supported for unknown"
+                    " default accelerator '"
+                ),
+                _accelerator_arch(),
+                "'",
+            )
+        )
 
 
 @export
 def MojoHAL_CompletionFlag_reset(
     flag: _CompletionFlagBoxPtr,
 ) abi(.c) -> _CString[]:
-    try:
-        flag[][].reset()
-        return None
-    except e:
-        return _err_cstr(String(e))
+    comptime if try_default_accelerator_succeeds():
+        try:
+            flag[][].reset()
+            return None
+        except e:
+            return _err_cstr(String(e))
+    else:
+        return _err_cstr(
+            String(
+                (
+                    "CompletionFlag.reset is not supported for unknown"
+                    " default accelerator '"
+                ),
+                _accelerator_arch(),
+                "'",
+            )
+        )
 
 
 @export

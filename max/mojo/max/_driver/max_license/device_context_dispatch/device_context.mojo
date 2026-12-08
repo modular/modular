@@ -263,8 +263,11 @@ def _accelerator_api_and_arch(device_id: Int) raises -> Tuple[String, String]:
     # either.
     if "/" in api or api.endswith(".so"):
         raise Error("the accelerator plugin has no API name: ", api)
-    var device = driver[].get_device_dynamic[0](Int64(device_id))
-    return (api, device[].arch())
+    # The arch is read from the device, which needs no static target.
+    var device = _HALDevice[CompilationTarget._unknown()](
+        driver[], Int64(device_id)
+    )
+    return (api, device.arch())
 
 
 def _open_cpu_driver_and_device_core() raises -> (
