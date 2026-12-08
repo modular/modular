@@ -136,21 +136,24 @@ def do_copy_overflow_test[
     ctx.free_sync(big^)
 
 
-def do_invalid_device_test(driver: Driver) raises:
+def do_invalid_device_test[
+    target: CompilationTarget,
+](driver: Driver) raises:
     """Device IDs are range-checked against the real device count."""
     with assert_raises(contains="Invalid device ID"):
-        _ = driver.get_device[Int64(99)]()
+        _ = driver.get_device[Int64(99), target]()
 
 
-def main() raises:
+def run_hal_ops_tests[target: CompilationTarget]() raises:
+    """Runs the HAL operation tests on the first device of `target`."""
     var host = Host()
     var driver = host.driver(0)
     print("Driver:", driver[].name())
     print("Devices:", driver[].device_count())
 
-    do_invalid_device_test(driver[])
+    do_invalid_device_test[target](driver[])
 
-    var device = driver[].get_device[0]()
+    var device = driver[].get_device[0, target]()
     var ctx = device[].get_context()
 
     do_queue_stream_sync_test(ctx[])

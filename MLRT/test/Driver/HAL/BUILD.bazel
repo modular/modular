@@ -351,7 +351,10 @@ mojo_test(
 mojo_test(
     name = "test_hal_ops.mojo.test",
     size = "medium",
-    srcs = ["test_hal_ops.mojo"],
+    srcs = [
+        "test_hal_ops.mojo",
+        "test_hal_ops_main.mojo",
+    ],
     data = select({
         "//:nvidia_gpu": ["//Target:CUDAPlugin.so"],
         "//:apple_gpu": ["//Target:MetalPlugin.so"],
@@ -370,6 +373,7 @@ mojo_test(
         },
         "//conditions:default": {},
     }),
+    main = "test_hal_ops_main.mojo",
     tags = ["gpu"],
     target_compatible_with = select({
         "//:nvidia_gpu": [],
@@ -436,6 +440,7 @@ exports_files(
         name = src + ".test",
         srcs = [
             src,
+            src.replace(".mojo", "_main.mojo"),
             "ukl_test_support.mojo",
         ],
         data = select({
@@ -456,7 +461,7 @@ exports_files(
             },
             "//conditions:default": {},
         }),
-        main = src,
+        main = src.replace(".mojo", "_main.mojo"),
         tags = ["gpu"],
         target_compatible_with = select({
             "//:nvidia_gpu": [],
