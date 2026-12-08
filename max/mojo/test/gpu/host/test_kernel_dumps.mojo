@@ -10,8 +10,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Tests that `compile_function` and `enqueue_closure` write the dumps they
-are asked for. `test_dump_forms.mojo` covers which form each dump writes."""
+"""Tests that `compile_function`, `enqueue_function` and `enqueue_closure`
+write the dumps they are asked for, on the legacy and the HAL
+`DeviceContext`. `test_dump_forms.mojo` covers which form each dump writes."""
 
 from std.os import getenv
 from std.pathlib import Path
@@ -27,6 +28,10 @@ def _dump_dir() -> Path:
 
 def _function_llvm() -> Path:
     return _dump_dir() / "compile_function.ll"
+
+
+def _launch_llvm() -> Path:
+    return _dump_dir() / "enqueue_function.ll"
 
 
 def _closure_llvm() -> Path:
@@ -47,6 +52,19 @@ def test_compile_function_dumps() raises:
             kernel[MutUntrackedOrigin], dump_llvm=_function_llvm
         ]()
     _assert_is_llvm(_function_llvm())
+
+
+def test_enqueue_function_dumps() raises:
+    def kernel[x_origin: MutOrigin](x: MutPointer[Int32, x_origin]):
+        x[unsafe_offset=0] = Int32(thread_idx.x)
+
+    with DeviceContext() as ctx:
+        var buf = ctx.enqueue_create_buffer[.int32](1)
+        ctx.enqueue_function[kernel[origin_of(buf)], dump_llvm=_launch_llvm](
+            buf, grid_dim=1, block_dim=1
+        )
+        ctx.synchronize()
+    _assert_is_llvm(_launch_llvm())
 
 
 def test_enqueue_closure_dumps() raises:

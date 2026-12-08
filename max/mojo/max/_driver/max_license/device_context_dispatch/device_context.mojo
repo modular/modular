@@ -104,6 +104,7 @@ from max.gpu.host._legacy.device_context import (
     _LegacyDeviceContextScope,
 )
 from max.gpu.host._driver_common import _DumpPath
+from max.gpu.host._dump import _KernelDumps
 from max.gpu.host._launch_args import _IdentityWrapper
 from max.gpu.host._driver_common import (
     StreamPriorityRange as _OverlayStreamPriorityRange,
@@ -2412,16 +2413,18 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                         self._impl, func_attribute=func_attribute
                     )
                 )
+        else:
+            result = type_of(result)(self, func_attribute=func_attribute)
 
-            result._impl.dump_rep[
+        result._dump[
+            _KernelDumps.from_options[
+                Self.target,
                 dump_asm=dump_asm,
                 dump_llvm=dump_llvm,
-                _dump_sass=_dump_sass,
+                dump_sass=_dump_sass,
+                ptxas_info_verbose=_ptxas_info_verbose,
             ]()
-        else:
-            # The HAL backend ignores the compile options, link options and
-            # dump flags; they are accepted for parity with the legacy backend.
-            result = type_of(result)(self, func_attribute=func_attribute)
+        ]()
 
     def compile_closure[
         ClosureType: RegisterPassable & def() -> None,
@@ -2878,9 +2881,13 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                 )
             return
 
-        var gpu_kernel = self.compile_function[func](
-            func_attribute=func_attribute
-        )
+        var gpu_kernel = self.compile_function[
+            func,
+            dump_asm=dump_asm,
+            dump_llvm=dump_llvm,
+            _dump_sass=_dump_sass,
+            _ptxas_info_verbose=_ptxas_info_verbose,
+        ](func_attribute=func_attribute)
         gpu_kernel._call_with_pack_checked(
             self,
             *encoded_args,
@@ -3188,7 +3195,15 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                 "the HAL backend launches only copyable, register-passable"
                 " closures"
             )
-            self._enqueue_closure_hal(
+            self._enqueue_closure_hal[
+                dumps=_KernelDumps.from_options[
+                    Self.target,
+                    dump_asm=dump_asm,
+                    dump_llvm=dump_llvm,
+                    dump_sass=_dump_sass,
+                    ptxas_info_verbose=_ptxas_info_verbose,
+                ]()
+            ](
                 rebind[
                     downcast[FuncType, ImplicitlyCopyable & RegisterPassable]
                 ](func),
@@ -3289,7 +3304,15 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                 location=location.or_else(call_location()),
             )
         else:
-            self._enqueue_closure_hal(
+            self._enqueue_closure_hal[
+                dumps=_KernelDumps.from_options[
+                    Self.target,
+                    dump_asm=dump_asm,
+                    dump_llvm=dump_llvm,
+                    dump_sass=_dump_sass,
+                    ptxas_info_verbose=_ptxas_info_verbose,
+                ]()
+            ](
                 func,
                 grid_dim=grid_dim,
                 block_dim=block_dim,
@@ -3304,6 +3327,9 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
     @inline(.always)
     def _enqueue_closure_hal[
         FuncType: ImplicitlyCopyable & RegisterPassable & def() -> None,
+        //,
+        *,
+        dumps: _KernelDumps,
     ](
         self,
         func: FuncType,
@@ -3320,6 +3346,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         var gpu_kernel = DeviceFunction[FuncType.__call__, target=Self.target](
             self, func_attribute=func_attribute
         )
+        gpu_kernel._dump[dumps]()
         gpu_kernel._call_closure_checked(
             self._impl._stream[],
             func,

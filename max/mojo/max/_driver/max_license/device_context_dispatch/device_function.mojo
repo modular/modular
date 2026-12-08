@@ -43,6 +43,7 @@ from max.gpu.host import (
     LaunchAttributeID,
 )
 from max.gpu.host.compile import _compile_code
+from max.gpu.host._dump import _dump_forms, _KernelDumps
 from max.gpu.host.nvidia import LaunchAttributeHolderExecutionConfig
 from max._driver.max_license.hal import (
     Context,
@@ -295,6 +296,30 @@ struct DeviceFunction[
             _legacy: The legacy function to wrap.
         """
         self._impl = _legacy
+
+    @doc_hidden
+    def _dump[dumps: _KernelDumps](self) raises:
+        """Dumps the forms of the compiled function that `dumps` and the
+        `DUMP_GPU_*` defines request.
+
+        Parameters:
+            dumps: Where to dump each form.
+
+        Raises:
+            If a dump file can't be written, or a CUDA toolkit tool fails.
+        """
+        comptime if use_legacy_backend():
+            self._impl._dump[dumps]()
+        else:
+            # Dump the caller's kernel, not the plugin's entry wrapper, as the
+            # legacy backend does.
+            _dump_forms[
+                Self.func,
+                target=Self.target,
+                compile_options=Self.compile_options,
+                link_options=Self.link_options,
+                dumps=dumps,
+            ](self._impl._func_info.module_name)
 
     # Out of line, x86 copies by-value arguments such as 128-byte TMA
     # descriptors one byte at a time.
