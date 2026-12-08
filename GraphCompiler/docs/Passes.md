@@ -260,28 +260,6 @@ load's output chain to the loop's outputs.
 Pass definition:
 `GraphCompiler/include/GraphCompiler/MAPDialect/Transforms/MAPTransforms.td`.
 
-### AllocateAccumulatingBuffers
-
-#### Description
-
-After fusion settles, gives every fused-output epilogue a real store pointer so
-`MAPToMOGG` never hands a lowered epilogue a dangling base pointer.
-
-#### Dialects
-
-Consumes and produces `map`, depends on `mo`.
-
-#### Additional notes
-
-Normally the pointer source is the tensor the epilogue stores into. For a
-mixed-precision accumulating kernel (a matmul/conv/concat whose epilogue changes
-dtype), a fresh accumulation buffer in the pre-cast dtype is allocated as an
-extra kernel output and used as the pointer source, while the store target stays
-the real (post-cast) output. Non-accumulating kernels get no extra buffer.
-
-Pass definition:
-`GraphCompiler/include/GraphCompiler/MAPDialect/Transforms/MAPTransforms.td`.
-
 ### RaiseBackContiguousViews
 
 #### Description

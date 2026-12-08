@@ -397,24 +397,4 @@ def FuseMutableLoads : Pass<"map-fuse-mutable-loads", "MO::GraphOp"> {
   let dependentDialects = ["M::MAP::MAPDialect"];
 }
 
-def AllocateAccumulatingBuffers
-    : Pass<"map-allocate-accumulating-buffers", "MO::GraphOp"> {
-  let summary = "Give every fused-output epilogue a real store pointer.";
-  let description = [{
-    Runs after `FuseKernels`. Sets each `map.iter.epilogue`'s
-    `$intermediateTensor` so `MAPToMOGG` always has a real base pointer:
-
-    - Normally the pointer source is the tensor the epilogue stores into.
-    - For a mixed-precision accumulating kernel (`containsMatmulOrConvOrConcat`
-      whose epilogue changes dtype), the kernel must accumulate in the pre-cast
-      dtype before the lambda casts and stores. A fresh accumulation buffer of
-      that dtype is allocated as an extra kernel output and used as the pointer
-      source; the store target stays the real (post-cast) output.
-  }];
-  let dependentDialects = [
-    "M::MAP::MAPDialect",
-    "M::MO::MODialect",
-  ];
-}
-
 #endif // GENERICML_GRAPHCOMPILER_MAPDIALECT_MAPTRANSFORMS_TD

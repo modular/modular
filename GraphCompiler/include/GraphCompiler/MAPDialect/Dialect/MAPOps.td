@@ -182,7 +182,6 @@ def MAP_IterEpilogueOp : MAP_Op<"iter.epilogue", [
     IsolatedFromAbove,
     SingleBlock,
     NoTerminator,
-    AttrSizedOperandSegments,
     MAP_CapturingFusionClosure,
     DeclareOpInterfaceMethods<OpAsmOpInterface, ["getAsmBlockArgumentNames"]>,
     DeclareOpInterfaceMethods<LowerableToMOGGInterface>,
@@ -194,15 +193,10 @@ def MAP_IterEpilogueOp : MAP_Op<"iter.epilogue", [
     it. The leading block arguments are the value and the index; the rest
     shadow the captured operands. The `capturing {...}` clause is print/parse
     sugar over those operands.
-
-    `$intermediateTensor` (not a capture, so no block argument) is the tensor
-    whose base pointer the kernel-facing epilogue slice is built over. Set by
-    `AllocateAccumulatingBuffers`.
   }];
 
   let arguments = (ins
-    Variadic<AnyTypeOf<[MO_Tensor, MO_Buffer]>>:$captures,
-    Optional<AnyType>:$intermediateTensor
+    Variadic<AnyTypeOf<[MO_Tensor, MO_Buffer]>>:$captures
   );
   let results = (outs AnyType:$result);
   let regions = (region SizedRegion<1>:$body);

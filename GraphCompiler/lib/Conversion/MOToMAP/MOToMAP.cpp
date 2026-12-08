@@ -83,12 +83,8 @@ MAP::IterEpilogueOp buildStoreEpilogue(OpBuilder &builder, Location loc,
   auto outType = cast<MO::TensorType>(out.getType());
   auto indexType = MAP::IndexType::get(builder.getContext(), outType.getRank());
 
-  // Pass a null `$intermediateTensor` explicitly; omitting it picks the
-  // generic builder, which does not set `operandSegmentSizes`.
-  // `AllocateAccumulatingBuffers` fills it in after fusion.
   auto epilogue =
-      MAP::IterEpilogueOp::create(builder, loc, out.getType(), ValueRange{out},
-                                  /*intermediateTensor=*/Value());
+      MAP::IterEpilogueOp::create(builder, loc, out.getType(), ValueRange{out});
 
   OpBuilder::InsertionGuard guard(builder);
   Block *body = builder.createBlock(&epilogue.getBody());

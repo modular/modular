@@ -72,8 +72,7 @@ def MAP_CapturingFusionClosure : OpInterface<"CapturingFusionClosure"> {
     >,
     InterfaceMethod<
       "Appends `capture` to the capture operands WITHOUT adding a shadowing "
-      "block argument, segment-aware (e.g. the epilogue's trailing "
-      "`$intermediateTensor`). Use when the block argument is added "
+      "block argument, segment-aware. Use when the block argument is added "
       "separately; `addCapture` adds both.",
       "void", "appendCaptureOperand", (ins "::mlir::Value":$capture),
       [{

@@ -340,10 +340,6 @@ void M::MO::buildMapPipeline(mlir::OpPassManager &pm,
   pm.addNestedPass<GraphOp>(
       MAP::createReductionCommonSubexpressionElimination());
 
-  // After fusion settles, give every fused-output epilogue a real store pointer
-  // (plus a pre-cast accumulation buffer for mixed-precision accumulation).
-  pm.addNestedPass<GraphOp>(MAP::createAllocateAccumulatingBuffers());
-
   // An unfused reshape or contiguous slice would otherwise run as a copy
   // kernel. Raise both back to views, which MGP lowers without a copy, before
   // outlining commits to MAP.

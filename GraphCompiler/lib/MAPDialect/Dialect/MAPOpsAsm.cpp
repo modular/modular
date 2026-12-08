@@ -213,22 +213,6 @@ ParseResult IterEpilogueOp::parse(OpAsmParser &parser, OperationState &result) {
                              parser.getCurrentLocation(), result.operands))
     return mlir::failure();
 
-  // Optional `intermediate %outer : type`, a trailing operand with no block
-  // argument.
-  int32_t numIntermediateTensor = 0;
-  if (succeeded(parser.parseOptionalKeyword("intermediate"))) {
-    OpAsmParser::UnresolvedOperand srcOperand;
-    Type srcType;
-    if (parser.parseOperand(srcOperand) || parser.parseColonType(srcType) ||
-        parser.resolveOperand(srcOperand, srcType, result.operands))
-      return mlir::failure();
-    numIntermediateTensor = 1;
-  }
-  result.addAttribute(
-      getOperandSegmentSizesAttrName(result.name),
-      parser.getBuilder().getDenseI32ArrayAttr(
-          {static_cast<int32_t>(captures.size()), numIntermediateTensor}));
-
   // Entry args are [leading..., captures...]. Name shadowing is valid because
   // the region is IsolatedFromAbove.
   Region *body = result.addRegion();
@@ -256,13 +240,9 @@ void IterEpilogueOp::print(OpAsmPrinter &p) {
                          block.getArguments().drop_front(numLeading),
                          /*impliedType=*/Type(), /*required=*/true);
   p << " ";
-  if (Value intermediateTensor = getIntermediateTensor())
-    p << "intermediate " << intermediateTensor << " : "
-      << intermediateTensor.getType() << " ";
   p.printRegion(getBody(), /*printEntryBlockArgs=*/false);
   p << " : " << getResult().getType();
-  p.printOptionalAttrDict((*this)->getAttrs(),
-                          {getOperandSegmentSizesAttrName().getValue()});
+  p.printOptionalAttrDict((*this)->getAttrs());
 }
 
 void IterEpilogueOp::getAsmBlockArgumentNames(Region &region,

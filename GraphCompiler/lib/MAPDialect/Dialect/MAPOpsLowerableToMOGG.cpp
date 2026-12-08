@@ -774,13 +774,12 @@ LogicalResult IterEpilogueOp::lowerToMOGG(MAPToMOGGState &state) {
       consumingFusedContract(getResult(), /*isOutput=*/true, state);
   bool computeOutputArg = kind != MOGG::KernelOutputFusionLambdaType::Output;
 
-  // Set by `AllocateAccumulatingBuffers`.
-  Value intermediateTensor = getIntermediateTensor();
-  if (!intermediateTensor)
-    return emitOpError("MAPToMOGG: epilogue has no source tensor");
+  // Capture 0 is the store target. Only a compute lane, where the kernel does
+  // the store, writes through this pointer.
+  if (moggCaptures.empty())
+    return emitOpError("MAPToMOGG: epilogue has no store-target capture");
   Value outputPtr = MOGG::TensorGetPtrOp::create(
-      state.builder, loc, MOGG::PointerType::get(ctx),
-      state.mapping.lookup(intermediateTensor));
+      state.builder, loc, MOGG::PointerType::get(ctx), moggCaptures.front());
 
   bool isComputeTile = kind == MOGG::KernelOutputFusionLambdaType::ComputeTile;
   if (isTile)
