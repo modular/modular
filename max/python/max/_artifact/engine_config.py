@@ -28,6 +28,7 @@ from .value_types import (
     ArtifactError,
     ArtifactType,
     decode_field,
+    decode_float,
     decode_object,
     decode_optional,
     expect,
@@ -261,6 +262,12 @@ class EngineSpeculativeConfig:
             artifact records no floor.
         drafter_checkpoint: Whether the drafter's weights live in a
             checkpoint of their own, outside the artifact.
+        synthetic_acceptance_length: The mean accepted length, bonus token
+            included, of a benchmarking-only synthetic verdict, or ``None``
+            when the graph verifies for real. A synthetic verdict accepts
+            drafts by a fixed schedule, not by the logits, so a serving
+            engine serves the artifact only when its operator passes the
+            same length.
     """
 
     speculative_method: str
@@ -279,6 +286,7 @@ class EngineSpeculativeConfig:
     adaptive_verify_widths: tuple[int, ...] | None = None
     adaptive_verify_min_batch_size: int | None = None
     drafter_checkpoint: bool = False
+    synthetic_acceptance_length: float | None = None
 
     def __post_init__(self) -> None:
         widths = self.verify_widths
@@ -306,6 +314,21 @@ class EngineSpeculativeConfig:
             raise ArtifactError(
                 f"verify width {widths[-1]} exceeds the"
                 f" {self.num_speculative_tokens} drafted tokens"
+            )
+        length = self.synthetic_acceptance_length
+        if length is not None and not (
+            1.0 <= length <= self.num_speculative_tokens + 1
+        ):
+            raise ArtifactError(
+                f"synthetic_acceptance_length {length} must be within 1 and"
+                f" {self.num_speculative_tokens + 1}: a step commits the bonus"
+                " token and at most every draft"
+            )
+        if length is not None and self.adaptive_verify_widths is not None:
+            raise ArtifactError(
+                f"synthetic_acceptance_length {length} needs every step to"
+                f" verify all {self.num_speculative_tokens} drafts, but"
+                " adaptive_verify_widths narrows below that"
             )
         if self.draft_query_len < 1:
             raise ArtifactError(
@@ -408,6 +431,8 @@ class SpecGraphFacts:
             MHA query-head count.
         drafter_checkpoint: Whether the drafter ships as its own
             checkpoint, which an engine must be pointed at to boot.
+        synthetic_acceptance_length: The mean accepted length the graph's
+            synthetic verdict targets, or ``None`` when it verifies for real.
     """
 
     verify_takes_prefill_rows: bool
@@ -415,6 +440,7 @@ class SpecGraphFacts:
     successor_replay: bool
     draft_query_len: int | None = None
     drafter_checkpoint: bool = False
+    synthetic_acceptance_length: float | None = None
 
 
 @dataclass(frozen=True)
@@ -638,6 +664,12 @@ class EngineConfig:
                     if speculative.drafter_checkpoint
                     else {}
                 ),
+                **(
+                    {"synthetic_acceptance_length": length}
+                    if (length := speculative.synthetic_acceptance_length)
+                    is not None
+                    else {}
+                ),
             },
             "prefill_context_parallel": None
             if (pcp := self.prefill_context_parallel) is None
@@ -850,6 +882,9 @@ def _speculative(value: ArtifactType) -> EngineSpeculativeConfig:
             obj.get("adaptive_verify_min_batch_size")
         ),
         drafter_checkpoint=_bool(obj.get("drafter_checkpoint", False)),
+        synthetic_acceptance_length=decode_optional(decode_float)(
+            obj.get("synthetic_acceptance_length")
+        ),
     )
 
 

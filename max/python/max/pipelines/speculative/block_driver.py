@@ -1016,11 +1016,6 @@ class BlockDriver(
                     "vocab_size is required when draft_proposal='sampled':"
                     " draft_probs_full's trailing dim has to be static"
                 )
-            if speculative_config.synthetic_acceptance_rate is not None:
-                raise ValueError(
-                    "draft_proposal='sampled' is incompatible with "
-                    "synthetic_acceptance_rate"
-                )
             if use_greedy_acceptance:
                 raise ValueError(
                     "draft_proposal='sampled' requires stochastic acceptance:"
@@ -1082,6 +1077,9 @@ class BlockDriver(
             draft_proposal=draft_proposal,
             vocab_size=vocab_size,
             fold_index_glue=fold_index_glue,
+            synthetic_acceptance_schedule=(
+                speculative_config.synthetic_acceptance_schedule
+            ),
         )
         # Registered under the hand-written modules' names, so state_dict keys
         # and the weights registry are unchanged.

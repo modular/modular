@@ -627,6 +627,7 @@ def _verify_facts(
         successor_replay=model.successor_replay,
         draft_query_len=draft_query_len,
         drafter_checkpoint=method_has_separate_checkpoint_drafter(method),
+        synthetic_acceptance_length=model.export_synthetic_acceptance_length,
     )
 
 
@@ -699,6 +700,10 @@ def pipeline_speculative_config(
     Returns:
         The engine config's ``speculative`` section, or ``None`` for a
         pipeline that doesn't decode speculatively.
+
+    Raises:
+        ArtifactError: If the configuration asks for a synthetic verdict
+            the built graph does not record, or the reverse.
     """
     speculative = pipeline_config.speculative
     if speculative is None:
@@ -710,6 +715,23 @@ def pipeline_speculative_config(
         if verify_facts is None
         else verify_facts
     )
+    # A serving engine refuses a synthetic graph unless its operator passes
+    # the recorded length, so the record must describe the built graph.
+    if (speculative.synthetic_acceptance_rate is None) != (
+        facts.synthetic_acceptance_length is None
+    ):
+        rate = speculative.synthetic_acceptance_rate
+        if rate is not None:
+            raise ArtifactError(
+                f"--synthetic-acceptance-rate {rate} needs a graph with a"
+                " synthetic verdict, but this architecture's graph records"
+                " no synthetic acceptance length"
+            )
+        raise ArtifactError(
+            "the built graph's synthetic acceptance length"
+            f" {facts.synthetic_acceptance_length} has no"
+            " --synthetic-acceptance-rate to match"
+        )
     depth = speculative.draft_width
     runtime = pipeline_config.runtime
     # A graph that verifies beside prefill rows records its mixed width: the
@@ -766,6 +788,7 @@ def pipeline_speculative_config(
             else policy.adaptive_min_batch_size
         ),
         drafter_checkpoint=facts.drafter_checkpoint,
+        synthetic_acceptance_length=facts.synthetic_acceptance_length,
     )
 
 
@@ -1673,9 +1696,10 @@ def export_pipeline(
         The path of the written artifact.
 
     Raises:
-        ArtifactError: If the pipeline cannot be exported, or the
+        ArtifactError: If the pipeline cannot be exported, the
             destination exists and ``overwrite`` is unset or it is not an
-            artifact.
+            artifact, or the configuration asks for a synthetic verdict
+            beside a grammar or an adaptive width list.
     """
     dest = _destination(path, overwrite)
     # An architecture whose artifact graphs differ from MAX Serve's reads
@@ -1762,6 +1786,25 @@ def _build(pipeline_config: PipelineConfig) -> _Build:
     architecture = pipeline_config.models.main_architecture_name
     task = PIPELINE_REGISTRY.retrieve_pipeline_task(architecture)
     pipeline_config = _with_padding_masked(pipeline_config, task)
+    spec = pipeline_config.speculative
+    if spec is not None and spec.synthetic_acceptance_rate is not None:
+        if spec.adaptive_verify_widths is not None:
+            raise ArtifactError(
+                "--synthetic-acceptance-rate draws for every draft position,"
+                " so it cannot serve an adaptive --num-speculative-tokens"
+                " width list; pass a single width"
+            )
+        # After the padding mask, which turns the bitmask on for a padded
+        # lm_head.
+        if pipeline_config.needs_bitmask_constraints:
+            raise ArtifactError(
+                "--synthetic-acceptance-rate ignores the grammar bitmask, so"
+                " it cannot serve structured output, tool-call grammars or an"
+                " lm_head with padding rows: drop --enable-structured-output"
+                " and --tool-parser, or pass --tool-call-policy"
+                " force_unconstrained. A padded lm_head cannot export a"
+                " synthetic verdict."
+            )
     arch = PIPELINE_REGISTRY.architecture_for_config(pipeline_config, task)
     # Export records graphs; probing would load and warm the model twice.
     with compile_roles_separately(), memory_ledger.measuring_off():

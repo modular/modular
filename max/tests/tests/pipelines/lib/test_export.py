@@ -2259,6 +2259,110 @@ def test_engine_config_without_verify_facts_reads_all_false() -> None:
     assert not speculative.verify_commits_long_rows
     assert not speculative.successor_replay
     assert not speculative.per_row_verify
+    assert speculative.synthetic_acceptance_length is None
+
+
+def _synthetic_config(rate: float | None) -> PipelineConfig:
+    return _pipeline_config(
+        sampling=SamplingConfig.model_construct(),
+        speculative=SpeculativeConfig.model_construct(
+            speculative_method="dspark",
+            verify_widths=4,
+            synthetic_acceptance_rate=rate,
+            synthetic_acceptance_schedule="minimum_variance",
+        ),
+    )
+
+
+def test_engine_config_records_the_built_synthetic_acceptance_length() -> None:
+    facts = SpecGraphFacts(
+        verify_takes_prefill_rows=False,
+        verify_commits_long_rows=False,
+        successor_replay=False,
+        synthetic_acceptance_length=3.0,
+    )
+    speculative = pipeline_engine_config(
+        _synthetic_config(0.5), _PLAN, verify_facts=facts
+    ).speculative
+    assert speculative is not None
+    assert speculative.synthetic_acceptance_length == 3.0
+
+
+@pytest.mark.parametrize(
+    "rate, built", [(0.5, None), (None, 3.0)], ids=["unbuilt", "unasked"]
+)
+def test_a_synthetic_verdict_the_graph_does_not_record_is_refused(
+    rate: float | None, built: float | None
+) -> None:
+    facts = SpecGraphFacts(
+        verify_takes_prefill_rows=False,
+        verify_commits_long_rows=False,
+        successor_replay=False,
+        synthetic_acceptance_length=built,
+    )
+    with pytest.raises(ArtifactError, match="synthetic acceptance length"):
+        pipeline_engine_config(
+            _synthetic_config(rate), _PLAN, verify_facts=facts
+        )
+
+
+def test_an_artifact_export_refuses_a_synthetic_verdict_beside_a_grammar(
+    tmp_path: Path,
+) -> None:
+    class _Built(Exception):
+        pass
+
+    def config(
+        structured_output: bool, widths: int | str = 4
+    ) -> PipelineConfig:
+        return _pipeline_config(
+            sampling=SamplingConfig.model_construct(
+                enable_structured_output=structured_output
+            ),
+            speculative=SpeculativeConfig.model_construct(
+                speculative_method="dspark",
+                verify_widths=widths,
+                synthetic_acceptance_rate=0.5,
+            ),
+        )
+
+    def mask_padding(
+        pipeline_config: PipelineConfig, task: PipelineTask
+    ) -> PipelineConfig:
+        sampling = SamplingConfig.model_construct(enable_structured_output=True)
+        return pipeline_config.model_copy(update={"sampling": sampling})
+
+    registry = export_module.PIPELINE_REGISTRY
+    with (
+        patch.object(
+            ModelManifest,
+            "main_architecture_name",
+            new_callable=PropertyMock,
+            return_value="LlamaForCausalLM",
+        ),
+        patch.object(
+            registry,
+            "retrieve_pipeline_task",
+            return_value=PipelineTask.TEXT_GENERATION,
+        ),
+        patch.object(export_module, "_with_padding_masked", lambda c, t: c),
+        patch.object(registry, "architecture_for_config", side_effect=_Built),
+    ):
+        with pytest.raises(ArtifactError, match="grammar bitmask"):
+            export_module.export_pipeline(config(True), tmp_path / "pipeline")
+        # Without a grammar the same export goes on to the build.
+        with pytest.raises(_Built):
+            export_module.export_pipeline(config(False), tmp_path / "pipeline")
+        with pytest.raises(ArtifactError, match="adaptive"):
+            export_module.export_pipeline(
+                config(False, widths="1,3,4"), tmp_path / "pipeline"
+            )
+        # A padded lm_head turns the bitmask on before the build.
+        with (
+            patch.object(export_module, "_with_padding_masked", mask_padding),
+            pytest.raises(ArtifactError, match="padding rows"),
+        ):
+            export_module.export_pipeline(config(False), tmp_path / "pipeline")
 
 
 def _serialized_speculative(per_row_verify: bool | None) -> dict[str, object]:
@@ -2318,6 +2422,8 @@ def test_the_engine_config_leaves_the_drafter_key_out_by_default() -> None:
 
 def test_verify_facts_read_the_spec_pipeline_model() -> None:
     class _SpecModel(SpecDecodePipelineModel):
+        export_synthetic_acceptance_length = 3.0
+
         def __init__(self) -> None:
             self.pipeline_config = _pipeline_config(
                 sampling=SamplingConfig.model_construct(),
@@ -2398,6 +2504,7 @@ def test_verify_facts_read_the_spec_pipeline_model() -> None:
             verify_commits_long_rows=False,
             successor_replay=True,
             drafter_checkpoint=True,
+            synthetic_acceptance_length=3.0,
         )
     separate.assert_called_once_with("dspine")
     # A pipeline whose model is not a fused spec-decode one has no facts.

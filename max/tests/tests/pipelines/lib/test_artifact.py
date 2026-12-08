@@ -67,7 +67,7 @@ from max._artifact.pipeline_modules import PipelineModules
 from max._artifact.sampling_defaults import SamplingDefaults
 from max._artifact.serialization import deserialize, serialize
 from max._artifact.tokenizer import Tokenizer
-from max._artifact.value_types import JsonValue, sha256_file
+from max._artifact.value_types import JsonValue, decode_float, sha256_file
 from max._artifact.vision import VisionMetadata
 from max._artifact.weight_census import (
     CheckpointCensus,
@@ -1094,6 +1094,57 @@ def test_the_adaptive_ladder_contract_is_enforced(
 ) -> None:
     with pytest.raises(ArtifactError, match=match):
         dataclasses.replace(SPECULATIVE, **fields)
+
+
+def test_a_whole_float_decodes_from_its_json_int() -> None:
+    assert decode_float(3) == 3.0
+    assert isinstance(decode_float(3), float)
+    assert decode_float(2.25) == 2.25
+    with pytest.raises(TypeError):
+        decode_float(True)
+    with pytest.raises(TypeError):
+        decode_float("3.0")
+
+
+@pytest.mark.parametrize("length", [None, 2.25])
+def test_a_synthetic_acceptance_length_round_trips_and_ships_only_when_set(
+    tmp_path: Path, length: float | None
+) -> None:
+    config = dataclasses.replace(
+        ENGINE_CONFIG,
+        speculative=dataclasses.replace(
+            SPECULATIVE, synthetic_acceptance_length=length
+        ),
+    )
+    dest = serialize(ModelArtifact(engine_config=config), tmp_path / "a")
+    section = json.loads((dest / "artifact.json").read_text())["engine_config"][
+        "speculative"
+    ]
+    # Older strict readers reject an unknown key, so a real verdict omits it.
+    assert ("synthetic_acceptance_length" in section) == (length is not None)
+    assert section.get("synthetic_acceptance_length") == length
+    engine_config = deserialize(dest).engine_config
+    assert engine_config is not None
+    assert engine_config.speculative is not None
+    assert engine_config.speculative.synthetic_acceptance_length == length
+
+
+@pytest.mark.parametrize("length", [0.5, 4.5])
+def test_a_synthetic_acceptance_length_must_lie_in_one_to_k_plus_one(
+    length: float,
+) -> None:
+    with pytest.raises(ArtifactError, match="synthetic_acceptance_length"):
+        dataclasses.replace(SPECULATIVE, synthetic_acceptance_length=length)
+
+
+def test_a_synthetic_acceptance_length_cannot_ride_an_adaptive_ladder() -> None:
+    with pytest.raises(ArtifactError, match="adaptive_verify_widths"):
+        dataclasses.replace(
+            SPECULATIVE,
+            verify_widths=(1, 3),
+            adaptive_verify_widths=(1, 3),
+            synthetic_acceptance_length=2.0,
+        )
 
 
 def test_the_pcp_record_comes_only_with_pcp_ranks() -> None:

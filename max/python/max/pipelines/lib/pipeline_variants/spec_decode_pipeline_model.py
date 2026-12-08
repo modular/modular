@@ -1728,6 +1728,9 @@ class SpecDecodePipelineModel(
     export_acceptance_mode: str | None = None
     """The rule the fused graph verifies with; an export's sidecar must
     record the same."""
+    export_synthetic_acceptance_length: float | None = None
+    """The mean accepted length a synthetic verdict targets, or ``None`` when
+    the fused graph verifies for real; an export's sidecar records it."""
     replay_model: Model | None = None
     """The replay graph, compiled beside :attr:`model` and sharing its
     weights, when the target's adapter enables one."""
@@ -2058,6 +2061,9 @@ class SpecDecodePipelineModel(
         config.input_spec = spec.input_spec
         self.export_input_types = spec.input_types
         self.export_acceptance_mode = spec.acceptance_mode
+        self.export_synthetic_acceptance_length = (
+            spec.synthetic_acceptance_length
+        )
 
         self._maybe_release_host_weights(
             *(m for m in (model, self.replay_model) if m is not None)
@@ -2331,6 +2337,9 @@ class SpecGraph:
     acceptance_mode: str
     """The acceptance the built driver verifies with, for the export's
     sidecar cross-check."""
+    synthetic_acceptance_length: float | None
+    """The mean accepted length the driver's synthetic verdict targets, or
+    ``None`` when it verifies for real."""
     input_tree: DecoderGraphInputs | None
     """The graph's inputs named by group, or ``None`` for a signature with
     inputs no group names."""
@@ -2429,6 +2438,7 @@ def build_spec_graph(
         input_spec=nn_model.input_spec,
         input_types=call.input_types,
         acceptance_mode=call.acceptance_mode,
+        synthetic_acceptance_length=call.synthetic_acceptance_length,
         input_tree=call.input_tree,
     )
 
@@ -2456,6 +2466,9 @@ class _DriverCall:
     ``"stochastic"``: what the export's sidecar records, read off the
     driver's own sampler so a builder that pins a mode the flag disagrees
     with fails the export's cross-check."""
+    synthetic_acceptance_length: float | None = None
+    """The mean accepted length the driver's synthetic verdict targets, or
+    ``None`` when it verifies for real."""
     replay_count: int = 0
     """How many of the trailing inputs are the replay graph's own, which come
     after everything else."""
@@ -2939,6 +2952,9 @@ def _driver_call(
             if nn_model.acceptance_sampler.use_stochastic
             else "greedy"
         ),
+        synthetic_acceptance_length=(
+            nn_model.acceptance_sampler.synthetic_acceptance_length
+        ),
         replay_count=len(replay_types),
         ep_tree=ep_tree,
     )
@@ -3165,6 +3181,9 @@ class _SpecDecodeModuleV3PipelineModel(SpecDecodePipelineModel):
         config.input_spec = call.driver.input_spec
         self.export_input_types = call.input_types
         self.export_acceptance_mode = call.acceptance_mode
+        self.export_synthetic_acceptance_length = (
+            call.synthetic_acceptance_length
+        )
         self.compiled_modules = {
             **self.compiled_modules,
             GraphRole.SPEC_DECODER: compiled,

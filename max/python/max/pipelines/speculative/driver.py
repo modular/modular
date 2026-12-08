@@ -1131,11 +1131,6 @@ class SequentialDriver(
                     "use_greedy_acceptance"
                 )
             if speculative_config is not None:
-                if speculative_config.synthetic_acceptance_rate is not None:
-                    raise ValueError(
-                        "draft_proposal='sampled' is incompatible with "
-                        "synthetic_acceptance_rate"
-                    )
                 if speculative_config.use_relaxed_acceptance_for_thinking:
                     raise ValueError(
                         "draft_proposal='sampled' is incompatible with "
@@ -1167,6 +1162,11 @@ class SequentialDriver(
             draft_proposal=draft_proposal,
             vocab_size=vocab_size,
             fold_index_glue=fold_index_glue,
+            synthetic_acceptance_schedule=(
+                speculative_config.synthetic_acceptance_schedule
+                if speculative_config
+                else "geometric"
+            ),
         )
         # Registered under the names the hand-written modules used, so the
         # state_dict keys and the weights registry are unchanged.

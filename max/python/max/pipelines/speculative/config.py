@@ -335,8 +335,12 @@ class SpeculativeConfig(ConfigModel):
     Must be between ``0.0`` and ``1.0``. When set, each draft position is
     accepted with a probability calibrated so that the mean joint
     acceptance across :attr:`num_speculative_tokens` positions matches this
-    value. Use it to model hypothetical speedups without changing the draft
-    model; leave unset for real serving.
+    value, so with either :attr:`synthetic_acceptance_schedule` the mean
+    accepted length, bonus token included, is ``1 + rate * K``. Use it to
+    model hypothetical speedups without changing the draft model; leave
+    unset for real serving. A Mach engine serves an artifact
+    exported with it only when ``--synthetic-acceptance-length`` passes the
+    mean accepted length it records.
     """
 
     @field_validator("synthetic_acceptance_rate")
@@ -350,6 +354,39 @@ class SpeculativeConfig(ConfigModel):
                 f" got {v}"
             )
         return v
+
+    synthetic_acceptance_schedule: Literal["geometric", "minimum_variance"] = (
+        Field(
+            default="geometric",
+            description=(
+                "How a synthetic acceptance rate spreads over the draft "
+                "positions. ``geometric`` accepts every position with one "
+                "calibrated probability. ``minimum_variance`` accepts the "
+                "leading positions outright and one more with the remaining "
+                "probability, as vLLM's ``synthetic_acceptance_length`` "
+                "does. Both reach a mean accepted length of "
+                "``1 + rate * num_speculative_tokens``. Needs "
+                "``synthetic_acceptance_rate``."
+            ),
+        )
+    )
+    """The per-position shape of :attr:`synthetic_acceptance_rate`.
+
+    ``minimum_variance`` matches the accepted-length distribution vLLM,
+    SGLang and ATOM simulate for a golden acceptance length, not only its
+    mean.
+    """
+
+    @model_validator(mode="after")
+    def _validate_synthetic_acceptance_schedule(self) -> Self:
+        if (
+            self.synthetic_acceptance_schedule != "geometric"
+            and self.synthetic_acceptance_rate is None
+        ):
+            raise ValueError(
+                "synthetic_acceptance_schedule needs synthetic_acceptance_rate"
+            )
+        return self
 
     use_relaxed_acceptance_for_thinking: bool = Field(
         default=False,

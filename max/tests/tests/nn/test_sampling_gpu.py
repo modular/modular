@@ -33,6 +33,8 @@ from max.nn._graph_ops.sampling import (
     compute_synthetic_acceptance_base_rate,
     greedy_acceptance_sampler,
     stochastic_acceptance_sampler,
+    synthetic_acceptance_rates_for_length,
+    synthetic_acceptance_sampler,
 )
 from max.nn.legacy.sampling import MinPSampler
 from max.pipelines.sampling import (
@@ -497,6 +499,63 @@ def test_synthetic_acceptance_sampler_mean_rate(
 
     observed_rate = total_accepted / total_tokens
     assert abs(observed_rate - target_rate) < 0.02
+
+
+def test_synthetic_acceptance_sampler_minimum_variance_schedule(
+    session: InferenceSession,
+) -> None:
+    """Per-position rates reach a golden length with the narrowest spread.
+
+    At length 3.51 and K = 5 every row accepts two or three drafts and the
+    mean is 2.51. A step that verifies two drafts reads the leading rates
+    and accepts both.
+    """
+    device = session.devices[0]
+    device_ref = DeviceRef.from_device(device)
+    rates = synthetic_acceptance_rates_for_length(3.51, 5)
+    with Graph(
+        "synthetic_minimum_variance",
+        input_types=[
+            TensorType(
+                DType.int64, ["batch_size", "num_steps"], device=device_ref
+            ),
+            TensorType(
+                DType.float32,
+                ["total_output_len", "vocab_size"],
+                device=device_ref,
+            ),
+            ops.random.SeedType(device_ref),
+        ],
+    ) as graph:
+        draft_tokens, target_logits, seed = graph.inputs
+        first_rejected, _, _ = synthetic_acceptance_sampler(
+            draft_tokens.tensor,
+            target_logits.tensor,
+            acceptance_rates=rates,
+            seed=seed.tensor,
+        )
+        graph.output(first_rejected)
+    model = session.load(graph)
+
+    batch_size = 256
+    vocab_size = 6
+
+    def accepted(num_steps: int, seed_value: int) -> np.ndarray:
+        target_logits = np.zeros(
+            (batch_size * (num_steps + 1), vocab_size), dtype=np.float32
+        )
+        draft_tokens = np.ones((batch_size, num_steps), dtype=np.int64)
+        (result,) = model.execute(
+            Buffer.from_numpy(draft_tokens).to(device),
+            Buffer.from_numpy(target_logits).to(device),
+            _seed_buffer(seed_value, device),
+        )
+        return cast(Buffer, result).to_numpy()
+
+    full = np.concatenate([accepted(5, run + 1) for run in range(20)])
+    assert set(np.unique(full)) == {2, 3}
+    assert abs(full.mean() - 2.51) < 0.03
+    np.testing.assert_array_equal(accepted(2, 99), [2] * batch_size)
 
 
 def test_synthetic_runner_mean_rate(

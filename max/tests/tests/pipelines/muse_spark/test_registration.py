@@ -223,6 +223,7 @@ def test_partial_proposals_export_the_trained_query_width() -> None:
         verify_takes_prefill_rows=False,
         verify_commits_long_rows=False,
         successor_replay=False,
+        export_synthetic_acceptance_length=None,
     )
     model.arch_config_as.return_value.input_spec = driver.input_spec
     pipeline = NonCallableMock(
