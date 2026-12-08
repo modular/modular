@@ -45,6 +45,7 @@ modular_py_library(
     ignore_extra_deps = ALL_ARCHITECTURES,
     deps = ALL_ARCHITECTURES + [
         ":pipelines",
+        "//max/python/max/_artifact:export",
         "//max/python/max/experimental/cascade/interfaces",
         "//max/python/max/experimental/cascade/workers",
         "//max/python/max/pipelines/architectures",

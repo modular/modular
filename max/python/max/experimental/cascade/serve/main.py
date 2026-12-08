@@ -29,6 +29,7 @@ import asyncio
 import contextlib
 import logging
 from collections.abc import Sequence
+from pathlib import Path
 
 from max.experimental.cascade.core.fd_limits import raise_nofile_soft_limit
 from max.experimental.cascade.deployment.context_config import ContextConfig
@@ -37,6 +38,7 @@ from max.experimental.cascade.serve.all_routes import build_router
 from max.experimental.cascade.serve.cascade_fastapi import CascadeFastAPI
 from max.experimental.cascade.telemetry import configure_telemetry
 from max.pipelines.lib import PipelineArgs
+from max.serve._body_size_limit import RequestBodySizeLimitMiddleware
 from max.serve.config import Settings
 from sse_starlette.sse import unpatch_uvicorn_signal_handler
 
@@ -47,6 +49,7 @@ async def serve_deployed(
     pipeline_args: PipelineArgs,
     settings: Settings,
     context_config: ContextConfig,
+    mach_artifact: Path | None = None,
 ) -> None:
     """Serve *pipeline_args* until shutdown.
 
@@ -59,6 +62,8 @@ async def serve_deployed(
             Host, port, admission caps, health, metrics, and shutdown all read
             from here, so cascade cannot drift from ``max serve``.
         context_config: The worker context to deploy into.
+        mach_artifact: The pipeline artifact ``max serve``'s engine selection
+            exported when it picked Mach, which the Mach model worker boots.
     """
     raise_nofile_soft_limit()
 
@@ -67,7 +72,7 @@ async def serve_deployed(
     context_config.export_otlp_endpoint()
 
     logger.info("Building cascade pipeline ...")
-    pipeline = await build_pipeline(pipeline_args, settings)
+    pipeline = await build_pipeline(pipeline_args, settings, mach_artifact)
 
     # The standard server records its request-level metrics in the API process.
     # Cascade's frontend is that process, and this client commits into the
@@ -102,6 +107,12 @@ async def serve_deployed(
             settings.port,
         )
         app = CascadeFastAPI()
+        # The same request-body bounds as the standard server.
+        app.add_middleware(
+            RequestBodySizeLimitMiddleware,
+            max_bytes=settings.max_request_bytes,
+            body_timeout_s=settings.request_body_timeout_s,
+        )
         app.include_router(
             await build_router(
                 pipeline,

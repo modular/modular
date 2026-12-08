@@ -27,6 +27,7 @@ import os
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, TypeAlias
 
@@ -94,6 +95,19 @@ class TokenizerModelConfig(Protocol):
     @property
     def huggingface_model_revision(self) -> str:
         """The revision the checkpoint was requested at."""
+
+
+class ServeEngine(str, Enum):
+    """Which engine ``max serve`` uses for an architecture by default."""
+
+    PYTHON = "python"
+    """The Python engine on the legacy server. Never picked for Mach."""
+
+    MACH = "mach"
+    """Mach on cascade when the config fits it, the Python engine otherwise."""
+
+    MACH_ONLY = "mach_only"
+    """Mach on cascade, or a startup error that names what doesn't fit."""
 
 
 _TOKENIZER_FILE_NAMES = ("tokenizer.json", "tokenizer_config.json")
@@ -504,12 +518,15 @@ class SupportedArchitecture:
     unconstrained.
     """
 
-    mach_only: bool = False
-    """Whether only Mach serves this architecture.
+    engine: ServeEngine = ServeEngine.PYTHON
+    """Which engine ``max serve`` uses for this architecture by default.
 
-    ``max export`` builds its pipeline artifact for Mach. ``max serve
-    --cascade`` serves it on Mach and never falls back to the MAX model
-    worker; ``max serve`` without ``--cascade`` refuses it.
+    ``PYTHON`` keeps it on the Python engine. ``MACH`` serves it on Mach
+    through cascade when the config fits the Mach worker, and on the Python
+    engine otherwise. ``MACH_ONLY`` serves it only on Mach: ``max export``
+    builds its pipeline artifact for Mach, ``max serve --no-cascade`` refuses
+    it, and a config Mach can't serve fails at startup. See
+    :func:`max.pipelines.lib.serve_engine.select_engine`.
     """
 
     tokenizer_family: (

@@ -15,10 +15,13 @@
 from __future__ import annotations
 
 import importlib
+import importlib.util
 import json
 import logging
 from collections.abc import AsyncIterable, AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, cast
 
 import numpy as np
@@ -40,6 +43,24 @@ from transformers import AutoTokenizer, PreTrainedTokenizerBase
 
 logger = logging.getLogger(__name__)
 Int32Array = npt.NDArray[np.int32]
+
+
+_FAST_TOKENIZER_MODULE = "max.experimental.cascade.mach.fast_tokenizer_worker"
+
+
+def _fast_tokenizer_module() -> Any | None:
+    """The Mach fast tokenizer worker module, or ``None`` if not in the build.
+
+    The open-source build leaves the Mach package out, so it is imported by
+    name.
+    """
+    try:
+        spec = importlib.util.find_spec(_FAST_TOKENIZER_MODULE)
+    except ModuleNotFoundError:
+        spec = None
+    if spec is None:
+        return None
+    return importlib.import_module(_FAST_TOKENIZER_MODULE)
 
 
 def _import_tokenizer_worker_class(
@@ -68,10 +89,26 @@ def _import_tokenizer_worker_class(
     return cls
 
 
+@dataclass(frozen=True)
+class HFTokenizerOptions:
+    """How the Hugging Face tokenizer loads, as ``max serve`` configured it."""
+
+    revision: str | None = None
+    """The Hub revision to load, or ``None`` for the default branch."""
+
+    trust_remote_code: bool = False
+    """Whether to run the repository's own tokenizer code."""
+
+    chat_template: str | None = None
+    """A ``--chat-template`` that replaces the model's own, or ``None``."""
+
+
 def make_tokenizer_worker(
     model_path: str,
     tokenizer_impl: str | type[TokenizerWorker] | None = None,
     tool_call_policy: ToolCallPolicy | None = None,
+    artifact: Path | None = None,
+    hf: HFTokenizerOptions | None = None,
 ) -> TokenizerWorker:
     """Builds the tokenizer worker for *model_path*.
 
@@ -83,18 +120,37 @@ def make_tokenizer_worker(
         model_path: The model whose tokenizer the worker loads.
         tokenizer_impl: The ``TokenizerWorker`` subclass to construct, either
             as the class itself or as a ``"module.path:ClassName"`` import
-            path. ``None`` builds :class:`MAXTokenizer` (HuggingFace
-            ``transformers``).
-        tool_call_policy: The policy :class:`MAXTokenizer` uses to resolve
-            each tool's effective ``strict`` flag.
+            path. ``None`` picks as the orchestrator does: in a build that
+            ships the Mach fast tokenizer, a pipeline *artifact* whose
+            ``tokenizer`` section names a tokenizer gets that one, and so
+            does a model name the crate routes to a fast path. Anything else
+            gets :class:`MAXTokenizer` (HuggingFace ``transformers``). A
+            ``--chat-template`` in *hf* keeps the Hugging Face tokenizer,
+            since only it applies a replacement template.
+        tool_call_policy: The policy the tokenizer uses to resolve each
+            tool's effective ``strict`` flag.
+        artifact: The pipeline artifact the Mach model worker boots, if any.
+        hf: How the Hugging Face tokenizer loads. ``None`` loads the default
+            branch with the model's own chat template.
 
     Raises:
         TypeError: If *tokenizer_impl* is a class that is not a
             ``TokenizerWorker`` subclass.
     """
     if tokenizer_impl is None:
-        logger.info("No tokenizer specified. Using the HuggingFace tokenizer")
-        return MAXTokenizer(model_path, tool_call_policy)
+        fast = _fast_tokenizer_module()
+        custom_template = hf is not None and hf.chat_template is not None
+        if (
+            not custom_template
+            and fast is not None
+            and fast.serves(model_path, artifact)
+        ):
+            return cast(
+                TokenizerWorker,
+                fast.FastTokenizer(model_path, tool_call_policy, artifact, hf),
+            )
+        logger.info("Using the HuggingFace tokenizer for %s", model_path)
+        return MAXTokenizer(model_path, tool_call_policy, hf)
     if not isinstance(tokenizer_impl, str):
         if not (
             isinstance(tokenizer_impl, type)
@@ -118,7 +174,7 @@ def make_tokenizer_worker(
                 tokenizer_impl,
                 model_path,
             )
-            return MAXTokenizer(model_path, tool_call_policy)
+            return MAXTokenizer(model_path, tool_call_policy, hf)
     build = cls
     if isinstance(cls, type) and issubclass(cls, MAXTokenizer):
         return cls(model_path, tool_call_policy)
@@ -222,16 +278,24 @@ class MAXTokenizer(TokenizerWorker):
         self,
         model_path: str,
         tool_call_policy: ToolCallPolicy | None = None,
+        hf: HFTokenizerOptions | None = None,
     ) -> None:
         super().__init__(deploy_hints=["cpu"])
         self.model_path = model_path
         self._tool_call_policy = tool_call_policy
+        self._hf = hf or HFTokenizerOptions()
         self._tokenizer: PreTrainedTokenizerBase | None = None
 
     @asynccontextmanager
     async def open(self) -> AsyncIterator[MAXTokenizer]:
         """Load the HuggingFace tokenizer for the worker's lifetime."""
-        self._tokenizer = AutoTokenizer.from_pretrained(self.model_path)
+        self._tokenizer = AutoTokenizer.from_pretrained(
+            self.model_path,
+            revision=self._hf.revision,
+            trust_remote_code=self._hf.trust_remote_code,
+        )
+        if self._hf.chat_template is not None:
+            self._tokenizer.chat_template = self._hf.chat_template
         yield self
 
     @worker_method()

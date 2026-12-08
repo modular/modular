@@ -19,7 +19,11 @@ from max.experimental.cascade.pipelines.common_textgen import (
 )
 from max.graph.weights import WeightsFormat
 from max.pipelines.context import TextContext
-from max.pipelines.lib import GraphRole, SupportedArchitecture
+from max.pipelines.lib import (
+    GraphRole,
+    ServeEngine,
+    SupportedArchitecture,
+)
 from max.pipelines.modeling.types import PipelineTask
 
 from ..hy_v4.reasoning import (
@@ -52,6 +56,6 @@ hy_v4_flash_arch = SupportedArchitecture(
     format_spec=Path(__file__).parent.parent / "hy_v4" / "formatspec.json",
     # The checkpoint ships its DFly drafter as model.dfly_layers.*.
     checkpoint_drafts={"dfly": "DFlyHYV4FlashDraftModel"},
-    mach_only=True,
     cascade_pipeline_factory=CommonTextGenPipeline,
+    engine=ServeEngine.MACH_ONLY,
 )

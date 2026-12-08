@@ -253,14 +253,18 @@ class TextGenOptions(BaseModel):
     Mirrors the request-configurable sampling fields that MAX Serve accepts on
     its OpenAI text-generation routes, so a route adapter can forward everything
     a client sends straight through to the model worker. Every field except
-    ``num_tokens``, ``min_new_tokens`` and ``ignore_eos`` defaults to ``None``
-    meaning "use the model / server default", matching how
+    ``min_new_tokens`` and ``ignore_eos`` defaults to ``None`` meaning "use
+    the model / server default", matching how
     ``SamplingParamsInput`` is layered on top of a model's ``GenerationConfig``.
     """
 
     # Generation-length control.
-    num_tokens: int = 10
-    """Maximum number of new tokens to generate (maps to ``max_new_tokens``)."""
+    num_tokens: int | None = None
+    """Maximum number of new tokens to generate (maps to ``max_new_tokens``).
+
+    ``None`` generates until EOS, a stop condition or the context limit, as
+    MAX Serve does for a request with no ``max_tokens``.
+    """
 
     min_new_tokens: int = 0
     """Minimum number of new tokens to generate before stopping."""
@@ -270,7 +274,7 @@ class TextGenOptions(BaseModel):
     (or a stop condition) is hit."""
 
     # Core sampling controls.
-    temperature: float = 1.0
+    temperature: float | None = None
     """Sampling temperature. Set to ``0.0`` for greedy (deterministic) decoding."""
 
     top_k: int | None = None

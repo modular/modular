@@ -338,6 +338,8 @@ def get_config_skip_fields(cls: type[BaseModel]) -> set[str]:
                 "export_only",
                 # max export sets this for the pipeline it builds.
                 "artifact_export",
+                # The fast tokenizer is declared per checkpoint, not flagged.
+                "tokenizer_impl",
             }
         )
     elif cls is PipelineRuntimeConfig:

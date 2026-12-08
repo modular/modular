@@ -29,6 +29,7 @@ from max.pipelines.architectures.hy_v4.model_config import (
     check_parallelism,
 )
 from max.pipelines.architectures.hy_v4.spec_adapters import verify
+from max.pipelines.lib import ServeEngine
 from max.pipelines.lib.module_registration import (
     ModuleV3DecoderPipelineModel,
     decoder_input_types,
@@ -70,7 +71,7 @@ def test_the_registered_input_order_keeps_the_prefill_length_before_kv() -> (
 
 
 def test_only_mach_serves_hy4() -> None:
-    assert hy_v4_arch.mach_only
+    assert hy_v4_arch.engine is ServeEngine.MACH_ONLY
 
 
 @pytest.mark.parametrize("ep_size", [1, 4])

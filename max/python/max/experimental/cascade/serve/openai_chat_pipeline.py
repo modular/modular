@@ -151,8 +151,19 @@ def to_gen_ai_request(request: CreateChatCompletionRequest) -> GenAIRequest:
     """Convert an OpenAI chat-completion request into a cascade request.
 
     Raises:
-        ValueError: If the request carries content this schema cannot express.
+        ValueError: If the request carries content this schema cannot express,
+            or a ``response_format`` cascade cannot enforce.
     """
+    # No cascade model worker constrains its output to a schema yet, so a
+    # structured-output request fails loudly instead of returning free text.
+    if request.response_format is not None and (
+        request.response_format.get("type") != "text"
+    ):
+        raise ValueError(
+            "response_format "
+            f"{request.response_format.get('type')!r} is not supported on "
+            "Cascade. Serve with --no-cascade for structured output."
+        )
     tool_choice = "auto"
     if request.tool_choice in ("none", "required"):
         tool_choice = request.tool_choice

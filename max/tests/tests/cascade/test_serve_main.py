@@ -60,7 +60,9 @@ async def test_serve_starts_rust_pool_for_rust_workers(
     runtimes: list[Runtime] = []
 
     async def build_pipeline(
-        args: PipelineArgs, settings: object = None
+        args: PipelineArgs,
+        settings: object = None,
+        mach_artifact: object = None,
     ) -> _Pipeline:
         return _Pipeline(hint)
 
@@ -95,10 +97,14 @@ async def test_serve_deployed_serves_settings_host_and_port(
     defaults, so ``MAX_SERVE_HOST`` / ``MAX_SERVE_PORT`` behave as on
     ``max serve``."""
     served: list[tuple[str, int]] = []
+    middleware: list[tuple[object, dict[str, object]]] = []
 
     class _App:
         def include_router(self, router: object) -> None:
             pass
+
+        def add_middleware(self, cls: object, **kwargs: object) -> None:
+            middleware.append((cls, kwargs))
 
         async def serve(
             self, host: str, port: int, settings: object = None
@@ -106,7 +112,9 @@ async def test_serve_deployed_serves_settings_host_and_port(
             served.append((host, port))
 
     async def build_pipeline(
-        args: PipelineArgs, settings: object = None
+        args: PipelineArgs,
+        settings: object = None,
+        mach_artifact: object = None,
     ) -> _Pipeline:
         return _Pipeline("cpu")
 
@@ -125,11 +133,23 @@ async def test_serve_deployed_serves_settings_host_and_port(
 
     await main.serve_deployed(
         PipelineArgs(),
-        Settings(host="127.0.0.1", port=9123),
+        Settings(
+            host="127.0.0.1",
+            port=9123,
+            max_request_bytes=1024,
+            request_body_timeout_s=7,
+        ),
         ContextConfig(),
     )
 
     assert served == [("127.0.0.1", 9123)]
+    # The standard server's request-body bounds, from the same settings.
+    assert middleware == [
+        (
+            main.RequestBodySizeLimitMiddleware,
+            {"max_bytes": 1024, "body_timeout_s": 7},
+        )
+    ]
 
 
 class _ServeForever(CascadeFastAPI):

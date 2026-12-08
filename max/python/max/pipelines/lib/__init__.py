@@ -97,6 +97,7 @@ from .registry import (
     PIPELINE_REGISTRY,
     PipelineModelType,
     RetrievedPipeline,
+    ServeEngine,
     SupportedArchitecture,
 )
 from .tokenizer import (
@@ -170,6 +171,7 @@ __all__ = [
     "RetrievedPipeline",
     "RopeType",
     "SamplingConfig",
+    "ServeEngine",
     "SpeculativeConfig",
     "SupportedArchitecture",
     "SupportedEncoding",

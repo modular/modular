@@ -553,6 +553,11 @@ def get_server_cmd(
     # the flag is newer than the wheels the ``max`` framework installs.
     if framework == "max-ci":
         MAX += ["--eager-usage-validator", "enabled"]
+    # With no flag, max serve moves a migrated model to Mach on Cascade. Pin
+    # the standard server so a row keeps testing what it names; a Mach row
+    # sets cascade in its recipe.
+    if recipe is None or not recipe.cascade:
+        MAX += ["--no-cascade"]
 
     if gpu_count > 1:
         if recipe is not None:

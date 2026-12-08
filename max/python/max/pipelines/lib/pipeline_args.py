@@ -228,11 +228,13 @@ class PipelineArgs(ConfigFileModel):
     tokenizer_impl: str | None = Field(
         default=None,
         description=(
-            "Import path of an alternative tokenizer implementation, as "
-            "``'module.path:ClassName'``. Left unset, uses the HuggingFace "
-            "tokenizer, except that with ``--cascade`` and "
-            "``model_worker_impl`` also unset, a build that carries Mach "
-            "uses the Mach fast tokenizer."
+            "Import path of an alternative tokenizer, as "
+            "``'module.path:ClassName'``. On cascade it names the tokenizer "
+            "worker; left unset, a model the Mach fast tokenizer serves gets "
+            "it and any other model the HuggingFace tokenizer. On the "
+            "standard server it names the chat encoder; left unset, the fast "
+            "encoder that declares the checkpoint's ``tokenizer.json`` is "
+            "used, and the HuggingFace tokenizer when none does."
         ),
     )
 
@@ -242,19 +244,21 @@ class PipelineArgs(ConfigFileModel):
             "[--cascade] Import path of an alternative model worker "
             "implementation, as ``'module.path:ClassName'``. When this and "
             "``tokenizer_impl`` are both unset, a build that carries Mach "
-            "serves on the Mach model worker and fast tokenizer. A Mach-only "
-            "architecture takes the Mach model worker whenever this is "
-            "unset. Otherwise an unset value uses the MAX Serve model worker."
+            "serves on the Mach model worker. A Mach-only architecture takes "
+            "the Mach model worker whenever this is unset. Otherwise an unset "
+            "value uses the MAX Serve model worker."
         ),
     )
 
-    cascade: bool = Field(
-        default=False,
+    cascade: bool | None = Field(
+        default=None,
         description=(
-            "Route ``max serve`` to the experimental Cascade server "
-            "(:func:`max.experimental.cascade.serve.main.serve_deployed`) "
-            "instead of the standard API server + model worker path. The "
-            "constructed ``PipelineArgs`` is forwarded verbatim."
+            "Which server ``max serve`` runs. ``None`` (the default) picks per "
+            "model with :func:`max.pipelines.lib.serve_engine.select_engine`: "
+            "cascade with Mach for a model that migrated to Mach, the standard "
+            "API server and model worker otherwise. ``True`` serves on "
+            "cascade, on Mach whenever the build carries it, and ``False`` "
+            "serves on the standard server."
         ),
     )
 

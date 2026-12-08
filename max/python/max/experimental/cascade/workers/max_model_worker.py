@@ -27,6 +27,7 @@ import importlib
 import logging
 import time
 from collections.abc import AsyncIterator, Callable
+from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 import numpy as np
@@ -252,9 +253,11 @@ class MAXModelWorker(ModelWorker):
             _sampling_params_input(req),
             sampling_params_defaults=self.pipeline_config.model.sampling_params_defaults,
         )
-        request_max_length = min(
-            self.max_length, int(prompt_tokens.shape[0]) + req.num_tokens
-        )
+        request_max_length = self.max_length
+        if req.num_tokens is not None:
+            request_max_length = min(
+                request_max_length, int(prompt_tokens.shape[0]) + req.num_tokens
+            )
         # Mirror max-serve's tokenizer behaviour: when ignore_eos is set,
         # strip the EOS triggers entirely. The scheduler terminates a request
         # as soon as it samples any token in ``eos_token_ids``, regardless of
@@ -293,6 +296,7 @@ def make_model_worker(
     config: PipelineConfig,
     model_worker_impl: str | type[ModelWorker] | None = None,
     settings: Settings | None = None,
+    mach_artifact: Path | None = None,
 ) -> ModelWorker:
     """Builds the model worker for *config*.
 
@@ -303,6 +307,8 @@ def make_model_worker(
             path. ``None`` builds :class:`MAXModelWorker`.
         settings: The server settings :class:`MAXModelWorker` reads for its
             queue caps, heartbeat, and telemetry.
+        mach_artifact: The pipeline artifact the Mach model worker boots,
+            passed to the worker as its second argument when set.
 
     Raises:
         ValueError: If *model_worker_impl* is a string that is not in
@@ -328,4 +334,8 @@ def make_model_worker(
         )
     if issubclass(cls, MAXModelWorker):
         return cls(config, settings)
+    if mach_artifact is not None:
+        return cast(Callable[[PipelineConfig, Path], ModelWorker], cls)(
+            config, mach_artifact
+        )
     return cast(Callable[[PipelineConfig], ModelWorker], cls)(config)

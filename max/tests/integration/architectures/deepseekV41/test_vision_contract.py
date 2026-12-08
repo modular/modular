@@ -14,7 +14,7 @@
 
 Every test here is CPU-only and compiles nothing: module registration's
 decoder and ``VISION`` role inputs and its export of the image layout, the
-vision cache's encode protocol, and the ``--tokenizer-impl`` chat encoder of
+vision cache's encode protocol, and the ``tokenizer_impl`` chat encoder of
 the text tokenizer.
 """
 
@@ -224,7 +224,7 @@ def test_encoding_copies_the_span_rows_to_every_device() -> None:
 
 
 class _StubChatEncoder:
-    """A ``--tokenizer-impl`` encoder that encodes every prompt as one id."""
+    """A ``tokenizer_impl`` encoder that encodes every prompt as one id."""
 
     digest: ClassVar[str] = ""
     prompts: ClassVar[list[str]] = []
@@ -240,7 +240,7 @@ class _StubChatEncoder:
 def _served_tokenizer(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> DeepseekV41Tokenizer:
-    """A tokenizer that serves images, with the stub as ``--tokenizer-impl``."""
+    """A tokenizer that serves images, with the stub as ``tokenizer_impl``."""
     byte_tokenizer().save_pretrained(tmp_path)
     monkeypatch.setattr(
         _StubChatEncoder,
@@ -270,7 +270,7 @@ def _served_tokenizer(
 def test_the_chat_encoder_encodes_text_chats_only(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``--tokenizer-impl`` encodes the chats with no image.
+    """``tokenizer_impl`` encodes the chats with no image.
 
     A chat with an image, or with the placeholder in its text, encodes with
     HuggingFace, which keeps a placeholder in caller text as text.

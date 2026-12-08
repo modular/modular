@@ -26,6 +26,7 @@ from max.pipelines.lib import PipelineArgs, auto_model
 from max.pipelines.lib.arch_lookup import (
     ArchitectureTaskMismatch,
     ArchLookup,
+    ServeEngine,
     SupportedArchitecture,
 )
 from max.pipelines.lib.config import PipelineConfig
@@ -401,11 +402,9 @@ def test_auto_model_rewrites_a_task_mismatch(
     assert isinstance(info.value.__cause__, ArchitectureTaskMismatch)
 
 
-def _registry_config(mach_only: bool) -> tuple[PipelineRegistry, Any]:
+def _registry_config(engine: ServeEngine) -> tuple[PipelineRegistry, Any]:
     arch = make_arch("MachOnlyForCausalLM", PipelineTask.TEXT_GENERATION)
-    registry = PipelineRegistry(
-        [dataclasses.replace(arch, mach_only=mach_only)]
-    )
+    registry = PipelineRegistry([dataclasses.replace(arch, engine=engine)])
     config = types.SimpleNamespace(
         models=types.SimpleNamespace(
             main_architecture_name="MachOnlyForCausalLM"
@@ -417,12 +416,12 @@ def _registry_config(mach_only: bool) -> tuple[PipelineRegistry, Any]:
 
 
 def test_max_serve_refuses_a_mach_only_architecture() -> None:
-    registry, config = _registry_config(mach_only=True)
-    with pytest.raises(ValueError, match="Mach only") as info:
+    registry, config = _registry_config(ServeEngine.MACH_ONLY)
+    with pytest.raises(ValueError, match=r"runs only on Mach.*--no-cascade"):
         registry.refuse_mach_only(config)
-    assert "max serve --cascade" in str(info.value)
 
 
-def test_max_serve_serves_any_other_architecture() -> None:
-    registry, config = _registry_config(mach_only=False)
+@pytest.mark.parametrize("engine", [ServeEngine.PYTHON, ServeEngine.MACH])
+def test_max_serve_serves_any_other_architecture(engine: ServeEngine) -> None:
+    registry, config = _registry_config(engine)
     registry.refuse_mach_only(config)

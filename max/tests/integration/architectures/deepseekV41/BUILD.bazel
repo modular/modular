@@ -300,7 +300,7 @@ modular_py_library(
 # its image layout export (vision_metadata_for, max/_artifact/vision.py),
 # the vision cache's encode protocol (vision_encoder_cache.VisionEncodeResult,
 # concat_device_buffers, vision_batching.create_empty_image_embeddings), and
-# TextTokenizer's --tokenizer-impl chat encoder (pipelines/lib/tokenizer.py,
+# TextTokenizer's tokenizer_impl chat encoder (pipelines/lib/tokenizer.py,
 # pipelines/lib/_chat_encoder.py). CPU only; nothing compiles.
 modular_py_test(
     name = "test_vision_contract",

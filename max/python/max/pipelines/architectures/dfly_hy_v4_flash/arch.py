@@ -18,7 +18,11 @@ from max.experimental.cascade.pipelines.common_textgen import (
 from max.graph.weights import WeightsFormat
 from max.nn.outputs import ReturnHiddenStates
 from max.pipelines.context import TextContext
-from max.pipelines.lib import GraphRole, SupportedArchitecture
+from max.pipelines.lib import (
+    GraphRole,
+    ServeEngine,
+    SupportedArchitecture,
+)
 from max.pipelines.lib.registration_draft import (
     DraftRegistration,
     TargetHiddenStates,
@@ -77,6 +81,6 @@ dfly_hy_v4_flash_draft_arch = SupportedArchitecture(
     use_weight_rules=True,
     config=DFlyHYV4FlashDraftArchConfig,
     checkpoint_draft_width=dfly_draft_width,
-    mach_only=True,
     cascade_pipeline_factory=CommonTextGenPipeline,
+    engine=ServeEngine.MACH_ONLY,
 )

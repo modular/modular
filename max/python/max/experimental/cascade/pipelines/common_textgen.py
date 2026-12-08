@@ -23,6 +23,7 @@ model is loaded.
 from __future__ import annotations
 
 from collections.abc import AsyncIterable
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from max.experimental.cascade.interfaces.gen_ai import (
@@ -39,6 +40,7 @@ from max.experimental.cascade.workers.max_model_worker import (
     make_model_worker,
 )
 from max.experimental.cascade.workers.max_tokenizer import (
+    HFTokenizerOptions,
     make_tokenizer_worker,
 )
 from max.experimental.cascade.workers.model_worker import ModelWorker
@@ -46,6 +48,7 @@ from max.experimental.cascade.workers.tokenizer_worker import TokenizerWorker
 from max.pipelines.lib.config import PipelineConfig
 from max.pipelines.lib.pipeline_runtime_config import DISABLE_PARSER_SENTINEL
 from max.pipelines.lib.reasoning import get_parser_cls as reasoning_parser_cls
+from max.pipelines.lib.registry import _retrieve_chat_template
 
 if TYPE_CHECKING:
     from max.serve.config import Settings
@@ -105,6 +108,7 @@ class CommonTextGenPipeline(GenAIPipeline):
         tokenizer_impl: str | type[TokenizerWorker] | None = None,
         model_worker_impl: str | type[ModelWorker] | None = None,
         settings: Settings | None = None,
+        mach_artifact: Path | None = None,
     ) -> None:
         """Builds the pipeline for *config*.
 
@@ -114,20 +118,33 @@ class CommonTextGenPipeline(GenAIPipeline):
                 model worker.
             tokenizer_impl: The ``TokenizerWorker`` subclass to construct,
                 as the class or as a ``"module.path:ClassName"`` import path,
-                or ``None`` to use the HuggingFace tokenizer.
+                or ``None`` to pick per model (see
+                :func:`make_tokenizer_worker`).
             model_worker_impl: The ``ModelWorker`` subclass to construct, as
                 the class or as a ``"module.path:ClassName"`` import path, or
                 ``None`` to use the MAX Serve model worker.
             settings: The server settings the model worker reads for queue
                 caps, heartbeat, and telemetry. ``None`` builds them from the
                 environment.
+            mach_artifact: The pipeline artifact the Mach model worker boots,
+                when *model_worker_impl* is the Mach model worker.
         """
         self.tokenizer = make_tokenizer_worker(
             config.model.model_path,
             tokenizer_impl,
             config.sampling.tool_call_policy,
+            mach_artifact,
+            HFTokenizerOptions(
+                revision=config.model.huggingface_model_revision,
+                trust_remote_code=config.model.trust_remote_code,
+                chat_template=_retrieve_chat_template(
+                    config.model.chat_template
+                ),
+            ),
         )
-        self.model = make_model_worker(config, model_worker_impl, settings)
+        self.model = make_model_worker(
+            config, model_worker_impl, settings, mach_artifact
+        )
         self.parser = ChatParserWorker(chat_parser_config(config))
 
     def supported_input_modalities(self) -> set[Modality]:

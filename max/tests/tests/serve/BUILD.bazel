@@ -61,6 +61,7 @@ modular_py_test(
         "//max/python/max/pipelines/sampling",
         "//max/python/max/pipelines/speculative",
         "//max/python/max/serve",
+        "//max/python/max/serve:body_size_limit",
         "//max/python/max/serve:config",
         "//max/python/max/serve:process_control",
         "//max/python/max/serve:scheduler_result",

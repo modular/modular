@@ -77,9 +77,9 @@ class Transformer(Worker):
     async def decode(
         self, req: TextGenOptions, tokens: Int32Array
     ) -> AsyncIterator[int]:
-        """Emit ``num_tokens`` copies of the token for ``"A"``."""
+        """Emit ``num_tokens`` (default 10) copies of the token for ``"A"``."""
         del tokens
-        for _ in range(req.num_tokens):
+        for _ in range(10 if req.num_tokens is None else req.num_tokens):
             yield ord("A")
 
 

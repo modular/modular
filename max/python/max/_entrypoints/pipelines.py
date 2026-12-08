@@ -359,14 +359,14 @@ def _refuse_context_parallel(
 def click_option_requires(
     requires: str,
 ) -> Callable[..., Callable[..., Any]]:
-    """Decorator factory for a ``click.option`` that requires another flag.
+    """Decorator factory for a ``click.option`` that needs another flag on.
 
-    Returns a function that builds a click option whose eager-gating callback
-    rejects the flag when ``--{requires}`` was not supplied. This centralizes
-    the dependency so the flag name is declared exactly once and stays in sync
-    between the CLI option and the error message. Gated flags default to
-    ``None`` or empty tuple, so values outside ``(None, ())`` mean the user
-    supplied them.
+    Returns a function that builds a click option whose callback rejects the
+    flag when ``--no-{requires}`` turned the other flag off. Left unset, the
+    other flag is decided later (``max serve`` picks the server per model),
+    so the flag parses and the command checks it against that pick. Gated
+    flags default to ``None`` or empty tuple, so values outside
+    ``(None, ())`` mean the user supplied them.
     """
 
     def option_for_flag(
@@ -376,8 +376,10 @@ def click_option_requires(
         def _callback(
             ctx: click.Context, param: click.Parameter, value: Any
         ) -> Any:
-            if value not in (None, ()) and not ctx.params.get(requires):
-                raise click.UsageError(f"--{flag} requires --{requires}.")
+            if value not in (None, ()) and ctx.params.get(requires) is False:
+                raise click.UsageError(
+                    f"--{flag} is not supported with --no-{requires}."
+                )
             return value
 
         def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
@@ -415,14 +417,16 @@ def click_option_requires(
 )
 @click.option(
     "--cascade/--no-cascade",
-    default=False,
-    # Eager so the click_option_requires("cascade") callbacks on the context
-    # knobs below see ctx.params['cascade'] populated before they run.
+    default=None,
+    # Eager so the click_option_requires("cascade") callbacks on the
+    # deployment knobs below see ctx.params['cascade'] before they run.
     is_eager=True,
     help=(
-        "Serve via the experimental Cascade server instead of the standard "
-        "API server + model worker. Cascade runs its local workers in the "
-        "server process and forwards the resolved PipelineArgs."
+        "Force the server. By default max serve picks per model: a model "
+        "that migrated to the Rust engine (Mach) serves on Cascade, and every "
+        "other model on the standard API server and model worker. --cascade "
+        "serves on Cascade, on Mach whenever the build carries it, and "
+        "--no-cascade on the standard server."
     ),
 )
 # Cascade-only deployment knobs. Cascade decides the transport and runs every
@@ -579,13 +583,6 @@ def cli_serve(
     configure_logging(settings)
 
     if pipeline_args.cascade:
-        import asyncio
-
-        from max.experimental.cascade.deployment.context_config import (
-            ContextConfig,
-        )
-        from max.experimental.cascade.serve.main import serve_deployed
-
         if headless:
             raise click.UsageError(
                 "--headless is not supported with --cascade. Pass "
@@ -596,6 +593,45 @@ def cli_serve(
                 "--eplb-stats is not supported with --cascade. Pass "
                 "--no-cascade to serve with EPLB rebalancing."
             )
+
+    legacy_only = None
+    if headless:
+        legacy_only = "--headless runs the standard model worker"
+    elif eplb_stats is not None:
+        legacy_only = "--eplb-stats runs on the standard server"
+    # Imported here, not at the top: every max import stays inside its
+    # command to keep `max --help` fast.
+    from max._artifact.export import SubprocessExporter
+    from max.pipelines.lib.serve_engine import select_engine
+
+    choice = select_engine(
+        pipeline_args,
+        force_cascade=pipeline_args.cascade,
+        legacy_only=legacy_only,
+        exporter=SubprocessExporter(),
+    )
+    logger.info(choice.describe(pipeline_args.model_path))
+
+    if choice.server != "cascade":
+        cascade_only = {
+            "--model-worker-impl": model_worker_impl,
+            "--cascade-remote-cpu-workers": cascade_remote_cpu_workers,
+            "--cascade-remote-gpu-workers": cascade_remote_gpu_workers,
+        }
+        if given := [flag for flag, v in cascade_only.items() if v]:
+            raise click.UsageError(
+                f"{', '.join(given)} configures Cascade, but "
+                f"{pipeline_args.model_path} serves on the standard server "
+                f"({choice.reason}). Pass --cascade to serve it on Cascade."
+            )
+
+    if choice.server == "cascade":
+        import asyncio
+
+        from max.experimental.cascade.deployment.context_config import (
+            ContextConfig,
+        )
+        from max.experimental.cascade.serve.main import serve_deployed
 
         # Cascade runs its own local workers in the server process and picks
         # the transport from the remote endpoints, so only the remote pools
@@ -611,6 +647,7 @@ def cli_serve(
                 pipeline_args=pipeline_args,
                 settings=settings,
                 context_config=ContextConfig(**context_kwargs),
+                mach_artifact=choice.artifact,
             )
         )
         return

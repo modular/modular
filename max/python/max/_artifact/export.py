@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import logging
+import multiprocessing
 import os
 import time
 from collections.abc import Iterable, Iterator, Mapping, Sequence
@@ -61,6 +62,7 @@ from max.pipelines.lib.graph_specs import (
 )
 from max.pipelines.lib.interfaces import PipelineModel, PipelineModelWithKVCache
 from max.pipelines.lib.memory_plan import MemoryPlan
+from max.pipelines.lib.pipeline_args import PipelineArgs
 from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
     SpecDecodeArchConfig,
     SpecDecodePipelineModel,
@@ -124,6 +126,7 @@ from .kv_cache import (
     SparseKVForm,
     StateRegion,
 )
+from .metadata import ARTIFACT_VERSION
 from .model_artifact import ModelArtifact
 from .overlap_helpers import (
     SpecFeed,
@@ -1712,3 +1715,48 @@ def export_pipeline(
         "Exported graphs %s to %s", sorted(artifact.model.roles), written
     )
     return written
+
+
+def _export_for_serve(args: PipelineArgs, destination: str) -> None:
+    """Exports *args*'s artifact to *destination*, in a child process."""
+    PIPELINE_REGISTRY._import_custom_architectures(
+        args.runtime.custom_architectures
+    )
+    export_pipeline(PipelineConfig.from_args(args), destination)
+
+
+class SubprocessExporter:
+    """Exports ``max serve``'s pipeline artifact in a child process.
+
+    The export compiles and initializes graphs on every device. Running it
+    in a child that exits leaves the serving process with no device context
+    or buffers, so whichever server ``max serve`` then starts plans its
+    memory as it would without the export.
+    """
+
+    format_version = str(ARTIFACT_VERSION)
+    """The artifact format version, part of the cache key."""
+
+    def __call__(self, args: PipelineArgs, destination: Path) -> None:
+        """Exports *args*'s pipeline artifact to *destination*.
+
+        Raises:
+            RuntimeError: If the export fails. The child logs its traceback.
+        """
+        process = multiprocessing.get_context("spawn").Process(
+            target=_export_for_serve,
+            args=(args, str(destination)),
+            name="max-serve-export",
+        )
+        logger.info("Exporting the pipeline artifact to %s", destination)
+        started = time.monotonic()
+        process.start()
+        process.join()
+        if process.exitcode != 0:
+            raise RuntimeError(
+                f"max export exited with code {process.exitcode}"
+            )
+        logger.info(
+            "Exported the pipeline artifact in %.1f s",
+            time.monotonic() - started,
+        )

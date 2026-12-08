@@ -28,6 +28,7 @@ modular_py_test(
             "test_bounded_cache.py",
             "test_chat_encoder.py",
             "test_reasoning.py",
+            "test_serve_engine.py",
             "test_graph_specs.py",
             "test_sampler_specs.py",
             "test_hf_dynamic_modules.py",
@@ -399,6 +400,15 @@ modular_py_test(
     srcs = ["test_bounded_cache.py"],
     deps = [
         "//max/python/max/pipelines/lib",
+    ],
+)
+
+modular_py_test(
+    name = "test_serve_engine",
+    srcs = ["test_serve_engine.py"],
+    deps = [
+        "//max/python/max/pipelines/lib",
+        "//max/python/max/pipelines/modeling",
     ],
 )
 

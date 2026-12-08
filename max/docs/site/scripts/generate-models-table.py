@@ -374,11 +374,16 @@ def _derived_arch_row(
     if isinstance(multi_gpu, ast.Constant):
         row["multi_gpu_supported"] = bool(multi_gpu.value)
 
-    mach_only = extract_keyword_value(call, "mach_only")
-    if isinstance(mach_only, ast.Constant):
-        row["mach_only"] = bool(mach_only.value)
+    engine = extract_keyword_value(call, "engine")
+    if engine is not None:
+        row["mach_only"] = _is_mach_only_engine(engine)
 
     return row
+
+
+def _is_mach_only_engine(node: ast.expr) -> bool:
+    """Whether an ``engine=`` value is ``ServeEngine.MACH_ONLY``."""
+    return isinstance(node, ast.Attribute) and node.attr == "MACH_ONLY"
 
 
 def parse_arch_file(arch_path: Path) -> list[dict[str, Any]]:
@@ -504,9 +509,9 @@ def parse_arch_file(arch_path: Path) -> list[dict[str, Any]]:
         if isinstance(multi_gpu_node, ast.Constant):
             multi_gpu = bool(multi_gpu_node.value)
 
-        mach_only_node = extract_keyword_value(call, "mach_only")
-        mach_only = isinstance(mach_only_node, ast.Constant) and bool(
-            mach_only_node.value
+        engine_node = extract_keyword_value(call, "engine")
+        mach_only = engine_node is not None and _is_mach_only_engine(
+            engine_node
         )
 
         if name is None:
@@ -562,8 +567,8 @@ def filter_architectures(archs: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if "Eagle" in name or "NextN" in name:
             continue
 
-        # MAX Serve refuses a Mach-only architecture: only Mach serves it,
-        # from its export.
+        # A Mach-only architecture serves only on Mach, from its export, so
+        # it is not in the Python-engine models table.
         if arch.get("mach_only"):
             continue
 

@@ -10,7 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""TextTokenizer's ``--tokenizer-impl`` chat-encoder seam, with a fake encoder.
+"""TextTokenizer's ``tokenizer_impl`` chat-encoder seam, with a fake encoder.
 
 The fake claims the ``tokenizer.json`` of a tiny byte-level checkpoint written
 to disk, and answers every prompt with fixed ids HuggingFace never produces,
@@ -31,6 +31,7 @@ from unittest.mock import MagicMock
 import numpy as np
 import pytest
 from max.pipelines.context.exceptions import PromptTooLongError
+from max.pipelines.lib import _chat_encoder
 from max.pipelines.lib.tokenizer import TextTokenizer
 from max.pipelines.modeling.types import (
     ChatEncoderOutcomesProbe,
@@ -112,11 +113,6 @@ class FakeChatEncoder:
 class OtherTokenizerJson(FakeChatEncoder):
     def tokenizer_json_sha256(self) -> str:
         return hashlib.sha256(b"{}").hexdigest()
-
-
-class DigestRaises(FakeChatEncoder):
-    def tokenizer_json_sha256(self) -> str:
-        raise RuntimeError("no digest")
 
 
 class TornOutput(FakeChatEncoder):
@@ -209,6 +205,37 @@ async def test_unset_encodes_with_hf(checkpoint: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_unset_uses_the_first_default_encoder_that_matches(
+    checkpoint: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A default this build doesn't ship is skipped; the one that declares
+    # this checkpoint's tokenizer.json serves.
+    monkeypatch.setattr(
+        _chat_encoder,
+        "DEFAULT_CHAT_ENCODERS",
+        ("no_such_fast_tokenizer:Encoder", _impl("FakeChatEncoder")),
+    )
+    tokenizer = _tokenizer(checkpoint, None)
+    assert tokenizer._chat_encoder is not None
+    assert await _ids(tokenizer, _hi()) == _FAST_IDS
+
+
+def test_unset_with_no_matching_default_encodes_with_hf(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setattr(
+        _chat_encoder, "DEFAULT_CHAT_ENCODERS", (_impl("FakeChatEncoder"),)
+    )
+    path = _checkpoint(tmp_path, _tokenizer_json({"type": "Lowercase"}))
+    with caplog.at_level(logging.WARNING, logger="max.pipelines"):
+        assert _tokenizer(path, None)._chat_encoder is None
+    # Trying the defaults is not a warning: most checkpoints match none.
+    assert not caplog.records
+
+
+@pytest.mark.asyncio
 async def test_a_matching_encoder_encodes_the_hf_render(
     checkpoint: Path,
 ) -> None:
@@ -247,9 +274,9 @@ async def test_lone_surrogates_reach_the_encoder_replaced(
     [
         "no_such_module:FakeChatEncoder",
         "no_class_separator",
+        _impl("NoSuchClass"),
         _impl("NotAnEncoder"),
         _impl("OtherTokenizerJson"),
-        _impl("DigestRaises"),
     ],
 )
 def test_an_encoder_that_cannot_serve_is_not_used(

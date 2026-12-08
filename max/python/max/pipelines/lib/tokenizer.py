@@ -882,7 +882,7 @@ class TextTokenizer(
     def take_chat_encoder_outcomes(self) -> dict[str, int]:
         """Returns the chats encoded since the last call, and forgets them.
 
-        ``custom`` counts the chats the ``--tokenizer-impl`` encoder served,
+        ``custom`` counts the chats the fast chat encoder served,
         and ``fallback`` the ones it failed on, which HuggingFace encoded.
         Chats are not counted when no encoder is in use.
         """

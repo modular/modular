@@ -27,7 +27,6 @@ from max.experimental.cascade import (
     GenAITextChunk,
     LocalRuntime,
     Modality,
-    TextGenOptions,
 )
 from max.experimental.cascade.pipelines.dummy_textgen import (
     build_dummy_textgen_pipeline,
@@ -176,6 +175,46 @@ async def test_unsupported_content_type(
     assert "image_url" in resp.json()["detail"]
 
 
+@pytest.mark.parametrize(
+    "response_format",
+    [
+        {"type": "json_object"},
+        {"type": "json_schema", "json_schema": {"name": "a", "schema": {}}},
+    ],
+)
+@pytest.mark.asyncio
+async def test_structured_output_is_refused(
+    client: AsyncClient, response_format: dict[str, object]
+) -> None:
+    # No cascade model worker enforces a schema yet; free text would look
+    # like a valid answer.
+    resp = await client.post(
+        "/v1/chat/completions",
+        json={
+            "model": "dummy",
+            "messages": [{"role": "user", "content": "hi"}],
+            "max_tokens": 1,
+            "response_format": response_format,
+        },
+    )
+    assert resp.status_code == 400
+    assert "--no-cascade" in resp.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_text_response_format_is_served(client: AsyncClient) -> None:
+    resp = await client.post(
+        "/v1/chat/completions",
+        json={
+            "model": "dummy",
+            "messages": [{"role": "user", "content": "hi"}],
+            "max_tokens": 1,
+            "response_format": {"type": "text"},
+        },
+    )
+    assert resp.status_code == 200
+
+
 class _SpyPipeline(GenAIInterface):
     """Records the :class:`GenAIRequest` forwarded by the route."""
 
@@ -196,7 +235,7 @@ class _SpyPipeline(GenAIInterface):
         self.last_request = req
 
         async def _stream() -> AsyncIterator[GenAIChunk]:
-            for _ in range(req.text.num_tokens):
+            for _ in range(req.text.num_tokens or 10):
                 yield GenAITextChunk(text="A")
 
         return _stream()
@@ -315,8 +354,8 @@ async def test_defaults_when_fields_absent(
     assert spy.last_request is not None
     req = spy.last_request.text
     # Unset sampling fields fall back to "use the model / server default".
-    assert req.num_tokens == TextGenOptions.model_fields["num_tokens"].default
-    assert req.temperature == 1.0
+    assert req.num_tokens is None
+    assert req.temperature is None
     assert req.top_k is None
     assert req.top_p is None
     assert req.min_p is None

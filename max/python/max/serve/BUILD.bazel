@@ -33,6 +33,16 @@ modular_py_library(
     ],
 )
 
+# Lives outside ``serve`` so the cascade server can install the same limits.
+modular_py_library(
+    name = "body_size_limit",
+    srcs = ["_body_size_limit.py"],
+    deps = [
+        requirement("asgiref"),
+        requirement("fastapi"),
+    ],
+)
+
 modular_py_library(
     name = "exceptions",
     srcs = ["_exceptions.py"],
@@ -57,6 +67,7 @@ modular_py_library(
     srcs = glob(
         ["*.py"],
         exclude = [
+            "_body_size_limit.py",
             "process_control.py",
             "_tool_call_validation.py",
             "config.py",
@@ -66,6 +77,7 @@ modular_py_library(
         ],
     ),
     deps = [
+        ":body_size_limit",
         ":config",
         "//max/python/max/pipelines/context",
         "//max/python/max/pipelines/lib",
@@ -77,7 +89,6 @@ modular_py_library(
         "//max/python/max/serve/schemas",
         "//max/python/max/serve/telemetry",
         "//max/python/max/serve/worker_interface",
-        requirement("asgiref"),
         requirement("fastapi"),
         requirement("prometheus-client"),
         requirement("starlette"),
