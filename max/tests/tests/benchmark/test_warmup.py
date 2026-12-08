@@ -332,25 +332,18 @@ def test_pick_warmup_realized_mean_stdev_brackets_observed_spread() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_log_warmup_sampling_report_no_caps_no_warning(
-    caplog: pytest.LogCaptureFixture,
+@pytest.mark.parametrize(
+    ("cap_count", "warns"),
+    [(0, False), (3, True)],
+    ids=["no_caps_no_warning", "caps_warn"],
+)
+def test_log_warmup_sampling_report_warns_only_on_caps(
+    caplog: pytest.LogCaptureFixture, cap_count: int, warns: bool
 ) -> None:
-    report = _make_report(cap_count=0)
+    report = _make_report(cap_count=cap_count)
     with caplog.at_level("WARNING"):
         log_warmup_sampling_report(report)
-    assert not any(
-        "Could not warm up multi-turn sessions evenly" in r.message
-        for r in caplog.records
-    )
-
-
-def test_log_warmup_sampling_report_caps_warn(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    report = _make_report(cap_count=3)
-    with caplog.at_level("WARNING"):
-        log_warmup_sampling_report(report)
-    assert any(
+    assert warns == any(
         "Could not warm up multi-turn sessions evenly" in r.message
         for r in caplog.records
     )

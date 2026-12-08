@@ -1374,6 +1374,23 @@ def test_persist_sweep_closes_generator_before_exit(tmp_path: Path) -> None:
     assert events == ["server closed", "persist_sweep returned"]
 
 
+def _one_iteration_recording_close(
+    events: list[str],
+) -> Iterator[BenchmarkRunResult]:
+    """Yields one passing iteration, recording a draw past it and the close."""
+    try:
+        yield BenchmarkRunResult(
+            max_concurrency=1,
+            request_rate=float("inf"),
+            num_prompts=5,
+            result=_real_text_result(completed=5),
+            labels=_labels(),
+        )
+        events.append("drew past the failure")
+    finally:
+        events.append("generator closed")
+
+
 def test_persist_sweep_closes_generator_when_upload_raises(
     tmp_path: Path,
 ) -> None:
@@ -1387,24 +1404,11 @@ def test_persist_sweep_closes_generator_when_upload_raises(
     uploader.upload.side_effect = RuntimeError("callback failed")
     events: list[str] = []
 
-    def iterations() -> Iterator[BenchmarkRunResult]:
-        try:
-            yield BenchmarkRunResult(
-                max_concurrency=1,
-                request_rate=float("inf"),
-                num_prompts=5,
-                result=_real_text_result(completed=5),
-                labels=_labels(),
-            )
-            events.append("drew past the failure")
-        finally:
-            events.append("generator closed")
-
     with pytest.raises(RuntimeError, match="callback failed"):
         try:
             sweep_benchmark_serving.persist_sweep(
                 config,
-                iterations(),
+                _one_iteration_recording_close(events),
                 uploader=uploader,
             )
         finally:
@@ -1423,26 +1427,15 @@ def test_persist_sweep_closes_generator_when_report_result_raises_base_exception
     )
     events: list[str] = []
 
-    def iterations() -> Iterator[BenchmarkRunResult]:
-        try:
-            yield BenchmarkRunResult(
-                max_concurrency=1,
-                request_rate=float("inf"),
-                num_prompts=5,
-                result=_real_text_result(completed=5),
-                labels=_labels(),
-            )
-            events.append("drew past the failure")
-        finally:
-            events.append("generator closed")
-
     def report_result(run: BenchmarkRunResult) -> None:
         raise KeyboardInterrupt()
 
     with pytest.raises(KeyboardInterrupt):
         try:
             sweep_benchmark_serving.persist_sweep(
-                config, iterations(), report_result=report_result
+                config,
+                _one_iteration_recording_close(events),
+                report_result=report_result,
             )
         finally:
             events.append("persist_sweep returned")

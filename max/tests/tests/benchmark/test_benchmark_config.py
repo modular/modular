@@ -19,7 +19,7 @@ import logging
 import os
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict
 
 import pytest
 import yaml
@@ -274,14 +274,30 @@ class TestServingConfigFileLoading:
 # ===----------------------------------------------------------------------=== #
 
 
+class _CliOverrides(TypedDict, total=False):
+    max_concurrency: list[int]
+
+
 @pytest.mark.usefixtures("offline_dryrun_mocks")
 class TestWorkloadMaxConcurrency:
     """Tests that max-concurrency from a workload YAML is applied correctly."""
 
-    def test_workload_max_concurrency_applied_when_cli_not_set(
-        self, tmp_path: Path
+    @pytest.mark.parametrize(
+        ("cli_overrides", "expected"),
+        [
+            pytest.param({}, 1, id="workload_applied_when_cli_not_set"),
+            pytest.param(
+                {"max_concurrency": [4]}, 4, id="cli_beats_workload_yaml"
+            ),
+        ],
+    )
+    def test_max_concurrency_precedence(
+        self,
+        tmp_path: Path,
+        cli_overrides: _CliOverrides,
+        expected: int,
     ) -> None:
-        """Workload YAML max-concurrency is used when the caller did not set one."""
+        """Workload YAML max-concurrency applies unless the caller set one."""
         workload = tmp_path / "workload.yaml"
         workload.write_text("max-concurrency: 1\nnum-prompts: 10\n")
 
@@ -289,29 +305,12 @@ class TestWorkloadMaxConcurrency:
             model="HuggingFaceTB/SmolLM2-135M",
             workload_config=str(workload),
             dry_run=True,
+            **cli_overrides,
         )
 
         results = list(main_with_parsed_args(config))
         assert len(results) == 1
-        assert results[0].max_concurrency == 1
-
-    def test_cli_max_concurrency_beats_workload_yaml(
-        self, tmp_path: Path
-    ) -> None:
-        """Explicitly supplied max_concurrency takes precedence over workload YAML."""
-        workload = tmp_path / "workload.yaml"
-        workload.write_text("max-concurrency: 1\nnum-prompts: 10\n")
-
-        config = ServingBenchmarkConfig(
-            model="HuggingFaceTB/SmolLM2-135M",
-            workload_config=str(workload),
-            max_concurrency=[4],
-            dry_run=True,
-        )
-
-        results = list(main_with_parsed_args(config))
-        assert len(results) == 1
-        assert results[0].max_concurrency == 4
+        assert results[0].max_concurrency == expected
 
 
 @pytest.mark.usefixtures("offline_dryrun_mocks")
