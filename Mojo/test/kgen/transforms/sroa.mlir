@@ -3,6 +3,13 @@
 // Check sroa runs as expected along side mem-2-reg
 // RUN: kgen-opt -sroa -mem-2-reg -allow-unregistered-dialect %s | FileCheck -check-prefix="MEM2REG" %s
 
+// SROA replaces a whole-aggregate load with one load per element plus a
+// `kgen.struct.create`/`pop.array.create` that puts them back together; only
+// the canonicalizer folds that back to the stored value.
+// `buildFirstOptPipeline` and `buildGenerateLibraryPipeline` canonicalize
+// after every sroa/mem-2-reg pair, so the FOLD run does too.
+// RUN: kgen-opt -sroa -mem-2-reg -canonicalize -allow-unregistered-dialect %s | FileCheck -check-prefix="FOLD" %s
+
 // CHECK-LABEL: @simple_struct
 // MEM2REG-LABEL: @simple_struct
 kgen.func @simple_struct(%arg1: !kgen.struct<(index, index)>) -> !kgen.scalar<index> {
@@ -470,6 +477,28 @@ kgen.func @lifetime_markers() {
   // CHECK-NEXT: lifetime.end([[F]], [[S0]], [[S1]])
   pop.stack_alloc.lifetime.end(%0, %1) : !kgen.pointer<struct<(index, index)>>, !kgen.pointer<f32>
   hlcf.return
+}
+
+// A copy of a whole aggregate names no element, so decomposing it only trades
+// the copy for an extract and an insert per element.
+// FOLD-LABEL: kgen.func @whole_struct_copy
+// FOLD-SAME: (%[[ARG0:.*]]: !kgen.struct<(index, index)>)
+kgen.func @whole_struct_copy(%arg0: !kgen.struct<(index, index)>) -> !kgen.struct<(index, index)> {
+  %0 = pop.stack_allocation 1 x !kgen.struct<(index, index)>
+  pop.store %arg0, %0 : !kgen.pointer<struct<(index, index)>>
+  %1 = pop.load %0 : !kgen.pointer<struct<(index, index)>>
+  // FOLD-NEXT: hlcf.return %[[ARG0]]
+  hlcf.return %1 : !kgen.struct<(index, index)>
+}
+
+// FOLD-LABEL: kgen.func @whole_array_copy
+// FOLD-SAME: (%[[ARG0:.*]]: !pop.array<4, index>)
+kgen.func @whole_array_copy(%arg0: !pop.array<4, index>) -> !pop.array<4, index> {
+  %0 = pop.stack_allocation 1 x !pop.array<4, index>
+  pop.store %arg0, %0 : !kgen.pointer<array<4, index>>
+  %1 = pop.load %0 : !kgen.pointer<array<4, index>>
+  // FOLD-NEXT: hlcf.return %[[ARG0]]
+  hlcf.return %1 : !pop.array<4, index>
 }
 
 // CHECK-LABEL: kgen.func @non_integer_index_array

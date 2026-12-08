@@ -2014,8 +2014,8 @@ MemcpyOp::parametric_interpret(ArrayRef<Attribute> operands,
 // ArrayCreateOp
 //===----------------------------------------------------------------------===//
 
-OpFoldResult ArrayCreateOp::fold(FoldAdaptor adaptor) {
-  ArrayRef<Attribute> operands = adaptor.getOperands();
+static POP::ArrayAttr foldArrayCreateConstant(POP::ArrayType resultType,
+                                              ArrayRef<Attribute> operands) {
   SmallVector<TypedAttr> values;
   values.reserve(operands.size());
   for (Attribute operand : operands) {
@@ -2024,7 +2024,41 @@ OpFoldResult ArrayCreateOp::fold(FoldAdaptor adaptor) {
       return {};
     values.push_back(value);
   }
-  return POP::ArrayAttr::get(values, getType());
+  return POP::ArrayAttr::get(values, resultType);
+}
+
+static Value foldTrivialArrayCopy(ArrayCreateOp op) {
+  // Fold `create[%x[0], %x[1], %x[2]] -> %x` where `%x` has the same type.
+  // An empty create would have been folded above.
+  auto getSourceArray = [&](unsigned idx, Value operand) -> Value {
+    auto get = operand.getDefiningOp<ArrayGetOp>();
+    if (!get)
+      return {};
+    auto indexAttr = dyn_cast<IntegerAttr>(get.getIndex());
+    if (!indexAttr)
+      return {}; // Parametric index, can't fold.
+    if (indexAttr.getInt() == idx && get.getArray().getType() == op.getType())
+      return get.getArray();
+    return {};
+  };
+  Value array = getSourceArray(0, op.getOperands().front());
+  if (!array)
+    return {};
+  for (auto [idx, operand] :
+       llvm::enumerate(llvm::drop_begin(op.getOperands())))
+    if (getSourceArray(idx + 1, operand) != array)
+      return {};
+  return array;
+}
+
+OpFoldResult ArrayCreateOp::fold(FoldAdaptor adaptor) {
+  if (POP::ArrayAttr cst =
+          foldArrayCreateConstant(getType(), adaptor.getOperands()))
+    return cst;
+  if (Value array = foldTrivialArrayCopy(*this))
+    return array;
+
+  return {};
 }
 
 ErrorTreeOrSuccess ArrayCreateOp::interpret(ArrayRef<Attribute> operands,

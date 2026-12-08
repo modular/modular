@@ -1593,6 +1593,63 @@ kgen.func @array_create() -> !pop.array<2, index> {
   hlcf.return %0 : !pop.array<2, index>
 }
 
+// CHECK-LABEL: @trivial_array_copy
+kgen.func @trivial_array_copy(%a: !pop.array<2, index>, %b: !pop.array<2, index>,
+                              %wide: !pop.array<4, index>)
+    -> (!pop.array<2, index>, !pop.array<2, index>, !pop.array<2, index>,
+        !pop.array<2, index>) {
+  // CHECK: %[[A0:.*]] = pop.array.get %arg0[0]
+  %a0 = pop.array.get %a[0] : !pop.array<2, index>
+  // CHECK: %[[A1:.*]] = pop.array.get %arg0[1]
+  %a1 = pop.array.get %a[1] : !pop.array<2, index>
+  %0 = pop.array.create [%a0, %a1] : !pop.array<2, index>
+
+  // A permuted rebuild holds different elements.
+  // CHECK: %[[PERM:.*]] = pop.array.create [%[[A1]], %[[A0]]] :
+  %1 = pop.array.create [%a1, %a0] : !pop.array<2, index>
+
+  // Elements taken from two arrays name neither of them.
+  // CHECK: %[[B1:.*]] = pop.array.get %arg1[1]
+  %b1 = pop.array.get %b[1] : !pop.array<2, index>
+  // CHECK: %[[MIX:.*]] = pop.array.create [%[[A0]], %[[B1]]] :
+  %2 = pop.array.create [%a0, %b1] : !pop.array<2, index>
+
+  // A prefix of a longer array is not that array.
+  // CHECK: %[[W0:.*]] = pop.array.get %arg2[0]
+  %w0 = pop.array.get %wide[0] : !pop.array<4, index>
+  // CHECK: %[[W1:.*]] = pop.array.get %arg2[1]
+  %w1 = pop.array.get %wide[1] : !pop.array<4, index>
+  // CHECK: %[[PREFIX:.*]] = pop.array.create [%[[W0]], %[[W1]]] :
+  %3 = pop.array.create [%w0, %w1] : !pop.array<2, index>
+
+  // CHECK: hlcf.return %arg0, %[[PERM]], %[[MIX]], %[[PREFIX]]
+  hlcf.return %0, %1, %2, %3 : !pop.array<2, index>, !pop.array<2, index>,
+      !pop.array<2, index>, !pop.array<2, index>
+}
+
+// An operand the fold cannot trace to a `pop.array.get` names no array.
+// CHECK-LABEL: @array_rebuild_from_a_plain_value
+kgen.func @array_rebuild_from_a_plain_value(%a: !pop.array<2, index>, %x: index)
+    -> !pop.array<2, index> {
+  %a1 = pop.array.get %a[1] : !pop.array<2, index>
+  // CHECK: %[[PLAIN:.*]] = pop.array.create [%arg1, %{{.*}}] :
+  %0 = pop.array.create [%x, %a1] : !pop.array<2, index>
+  // CHECK: hlcf.return %[[PLAIN]]
+  hlcf.return %0 : !pop.array<2, index>
+}
+
+// A parametric index is not known to name the position the element returns to.
+// CHECK-LABEL: @array_rebuild_through_a_parametric_index
+kgen.generator @array_rebuild_through_a_parametric_index<I>(
+    %a: !pop.array<2, index>) -> !pop.array<2, index> {
+  %aI = pop.array.get %a[I] : !pop.array<2, index>
+  %a1 = pop.array.get %a[1] : !pop.array<2, index>
+  // CHECK: %[[PARAM:.*]] = pop.array.create
+  %0 = pop.array.create [%aI, %a1] : !pop.array<2, index>
+  // CHECK: hlcf.return %[[PARAM]]
+  hlcf.return %0 : !pop.array<2, index>
+}
+
 // CHECK-LABEL: @array_repeat
 kgen.func @array_repeat() -> !pop.array<3, index> {
   // CHECK-NEXT: constant: array<3, index> = <[0, 1, 0]>
