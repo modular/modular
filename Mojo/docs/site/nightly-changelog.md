@@ -900,6 +900,13 @@ Most code that no longer compiles matches one of these patterns:
 - `input()` no longer raises `EOF` after the first line when stdin is a pipe
   or redirected file.
 
+- [#7935](https://github.com/modular/modular/issues/7935) - `input()` no longer
+  drops the last character of the input when it doesn't end with a newline.
+  Contributed by [@helehex](https://github.com/helehex) in
+  [#4525](https://github.com/modular/modular/pull/4525) and
+  [@soraros](https://github.com/soraros) in
+  [#4548](https://github.com/modular/modular/pull/4548).
+
 - `std.sys.exit()` is now declared `-> Never`, so a function with a return
   type can end in a call to `exit()` without a trailing `return`.
 

@@ -21,7 +21,7 @@ from std.testing import testing, TestSuite
 def test_stdin() raises:
     # "Hello, World" piped from RUN command above
     var stdin = _FDOpen["r"](std.sys.stdin)
-    testing.assert_equal(stdin.read_until_delimiter(","), "Hello")
+    testing.assert_equal(stdin.read_until_delimiter(Byte(ord(","))), "Hello")
     testing.assert_equal(stdin.readline(), " World")
 
 
