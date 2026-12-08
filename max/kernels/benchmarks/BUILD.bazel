@@ -23,7 +23,6 @@ _EXTRA_DEPS = {
         "//max/kernels/benchmarks/router_gate_prefill_utils",
     ],
     "algorithm/parallelize_overhead.mojo": ["//max:max_mojo"],
-    "gpu/nn/bench_argmax.mojo": ["//max:builtin_kernels"],
     "gpu/nn/bench_normalization.mojo": ["//max:builtin_kernels"],
     "gpu/nn/bench_rms_norm_residual_add_prefill.mojo": [
         "//max:builtin_kernels",
