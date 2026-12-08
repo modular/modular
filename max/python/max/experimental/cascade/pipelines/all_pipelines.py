@@ -47,6 +47,7 @@ from max.experimental.cascade.pipelines.dummy_textgen import (
     build_dummy_textgen_pipeline,
 )
 from max.experimental.cascade.pipelines.echo_textgen import EchoTextGenPipeline
+from max.experimental.cascade.workers.max_model_worker import MAXModelWorker
 from max.experimental.cascade.workers.model_worker import ModelWorker
 from max.experimental.cascade.workers.tokenizer_worker import TokenizerWorker
 from max.pipelines.architectures import register_all_models
@@ -302,6 +303,16 @@ async def build_pipeline(
             config, tokenizer_impl, model_worker_impl, settings, artifact
         )
         pipeline.model_name = config.models.model_name
+        pipeline.structured_output_enabled = (
+            config.sampling.enable_structured_output
+        )
+        if not isinstance(pipeline.model, MAXModelWorker):
+            pipeline.structured_output_unsupported = (
+                f"response_format is not supported by the "
+                f"{type(pipeline.model).__name__} model worker, which does not "
+                "enforce a grammar yet. Serve the model with --no-cascade to "
+                "use schema-constrained responses."
+            )
         return pipeline
     for flag, value in (
         ("--tokenizer-impl", args.tokenizer_impl),

@@ -12,18 +12,19 @@ modular_py_library(
     deps = [
         requirement("fastapi"),
         requirement("openai"),
+        requirement("prometheus-client"),
         requirement("pydantic"),
         requirement("sse-starlette"),
         requirement("starlette"),
         requirement("uvicorn"),
         "//max/python/max/experimental/cascade/core",
         "//max/python/max/experimental/cascade/interfaces",
-        "//max/python/max/experimental/cascade/telemetry",
         "//max/python/max/pipelines/lib",
         "//max/python/max/pipelines/request",
         "//max/python/max/serve:config",
         "//max/python/max/serve/schemas",
         "//max/python/max/serve/telemetry",
+        "//max/python/max/serve/worker_interface",
     ],
 )
 
@@ -39,7 +40,6 @@ modular_py_library(
         "//max/python/max/experimental/cascade/deployment:context_config",
         "//max/python/max/experimental/cascade/pipelines:all_pipelines",
         "//max/python/max/experimental/cascade/serve",
-        "//max/python/max/experimental/cascade/telemetry",
         "//max/python/max/pipelines/lib",
         "//max/python/max/serve:body_size_limit",
         "//max/python/max/serve:config",

@@ -36,10 +36,10 @@ from max.experimental.cascade.deployment.context_config import ContextConfig
 from max.experimental.cascade.pipelines.all_pipelines import build_pipeline
 from max.experimental.cascade.serve.all_routes import build_router
 from max.experimental.cascade.serve.cascade_fastapi import CascadeFastAPI
-from max.experimental.cascade.telemetry import configure_telemetry
 from max.pipelines.lib import PipelineArgs
 from max.serve._body_size_limit import RequestBodySizeLimitMiddleware
 from max.serve.config import Settings
+from max.serve.telemetry.metrics import METRICS, SyncClient
 from sse_starlette.sse import unpatch_uvicorn_signal_handler
 
 logger = logging.getLogger(__name__)
@@ -67,10 +67,6 @@ async def serve_deployed(
     """
     raise_nofile_soft_limit()
 
-    # Before any worker subprocess inherits the environment: the OTLP
-    # exporters read the endpoint from it themselves, in every process.
-    context_config.export_otlp_endpoint()
-
     logger.info("Building cascade pipeline ...")
     pipeline = await build_pipeline(pipeline_args, settings, mach_artifact)
 
@@ -78,8 +74,6 @@ async def serve_deployed(
     # Cascade's frontend is that process, and this client commits into the
     # Prometheus registry its /metrics serves, so the same max_* families
     # exist on one surface.
-    from max.serve.telemetry.metrics import METRICS, SyncClient
-
     METRICS.configure(client=SyncClient())
     METRICS.export_zero_client_disconnect_cancellations()
     METRICS.export_zero_structured_output_requests()
@@ -118,10 +112,8 @@ async def serve_deployed(
                 pipeline,
                 runtime,
                 pipeline_args.runtime.emit_reasoning_content,
+                settings,
             )
-        )
-        configure_telemetry(
-            "cascade.frontend", f"{settings.host}:{settings.port}"
         )
 
         # sse-starlette patches uvicorn's exit handler on import so a signal

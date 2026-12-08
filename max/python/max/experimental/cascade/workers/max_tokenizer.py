@@ -314,6 +314,31 @@ class MAXTokenizer(TokenizerWorker):
         return np.asarray(token_ids, dtype=np.int32)
 
     @worker_method()
+    async def max_length(self) -> int | None:
+        """Return the tokenizer's context limit, if it declares a real one.
+
+        Hugging Face spells "no limit" as an enormous integer, which is not a
+        context length; those return ``None``.
+        """
+        assert self._tokenizer is not None, "MAXTokenizer must be deployed"
+        value = getattr(self._tokenizer, "model_max_length", None)
+        if value is None or value > 10**9:
+            return None
+        return int(value)
+
+    @worker_method()
+    async def encode_prompt(self, prompt: str) -> npt.NDArray[np.int32]:
+        """Tokenize a raw completion prompt, with no chat template.
+
+        Matches the standard server's legacy ``/v1/completions`` path, which
+        encodes the prompt as text with special tokens and never renders a
+        conversation.
+        """
+        assert self._tokenizer is not None, "MAXTokenizer must be deployed"
+        token_ids = self._tokenizer.encode(prompt, add_special_tokens=True)
+        return np.asarray(token_ids, dtype=np.int32)
+
+    @worker_method()
     async def encode_with_tools(
         self, messages: list[ChatMessage], tools: list[GenAITool]
     ) -> npt.NDArray[np.int32]:

@@ -104,12 +104,17 @@ class DummyTextGenPipeline(GenAIPipeline):
     ) -> AsyncIterable[GenAIChunk]:
         """Run text generation from a conversation."""
         tokens = await self.tokenizer.encode(req.messages)
+        token_array = await tokens
         gen_tokens = await self.transformer.decode(
-            req.text.model_copy(update={"stop": None}), tokens
+            req.text.model_copy(update={"stop": None}), token_array
         )
         text = await self.tokenizer.decode_streaming(gen_tokens)
         return await self.parser.parse_stream(
-            text, req.tools_enabled, req.tool_schemas(), req.text.stop
+            text,
+            req.tools_enabled,
+            req.tool_schemas(),
+            req.text.stop,
+            int(token_array.shape[0]),
         )
 
 

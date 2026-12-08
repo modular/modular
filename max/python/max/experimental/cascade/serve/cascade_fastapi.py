@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import time
 from collections.abc import (
     AsyncIterable,
     Iterable,
@@ -26,15 +25,7 @@ import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response, StreamingResponse
-from max.experimental.cascade.telemetry import (
-    HTTP_INFLIGHT,
-    INTER_CHUNK_TIME,
-    METRICS_PATH,
-    REQUEST_TIME,
-    TIME_TO_FIRST_CHUNK,
-    Outcome,
-    is_measured,
-)
+from max.experimental.cascade.serve._request_metrics import end_request
 from max.serve.config import Settings
 from max.serve.schemas.openai import Error, ErrorResponse
 from max.serve.telemetry.metrics import METRICS
@@ -46,9 +37,7 @@ _logger = logging.getLogger(__name__)
 
 # Liveness and observability endpoints are not API requests: the standard
 # server excludes them from ``max.request_count``.
-_UNMEASURED_PATHS = frozenset(
-    {"/health", "/v1/health", "/version", METRICS_PATH}
-)
+_UNMEASURED_PATHS = frozenset({"/health", "/v1/health", "/version", "/metrics"})
 
 _OPENAI_ERROR_TYPES = {
     400: "invalid_request_error",
@@ -181,12 +170,10 @@ class CascadeFastAPI(FastAPI):
 
 
 class _HttpMetricsMiddleware:
-    """Records timing, size and outcome for every HTTP request.
+    """Records ``max.request_count`` and client disconnects for every request.
 
-    The outermost measuring layer, and blind to meaning with one exception: a
-    chunk here is one ``http.response.body`` message, except an SSE comment
-    frame (a keep-alive ping), which carries nothing a caller sees. Everything
-    is measured on one clock, so the latencies subtract.
+    These are the request-level ``max_*`` metrics the standard server records
+    in its API process.
     """
 
     def __init__(self, app: ASGIApp) -> None:
@@ -195,109 +182,44 @@ class _HttpMetricsMiddleware:
     async def __call__(
         self, scope: Scope, receive: Receive, send: Send
     ) -> None:
-        if scope["type"] != "http" or scope["path"] == METRICS_PATH:
+        path = scope.get("path", "")
+        if scope["type"] != "http" or path in _UNMEASURED_PATHS:
             await self.app(scope, receive, send)
             return
 
-        started = time.monotonic()
-        outcome = Outcome.OK
         status_code = 0
-        inflight = False
-        sse = False
         body_finished = False
         streamed = False
-        # Time to each body message from the one before it
-        gaps: list[float] = []
-        last = started
-
-        def mark_inflight() -> None:
-            nonlocal inflight
-            if not inflight and is_measured(scope.get("endpoint")):
-                HTTP_INFLIGHT.add(1)
-                inflight = True
-
-        async def receive_wrapper() -> Message:
-            mark_inflight()
-            return await receive()
 
         async def send_wrapper(message: Message) -> None:
-            nonlocal status_code, body_finished, last, streamed, sse
+            nonlocal status_code, body_finished, streamed
             if message["type"] == "http.response.start":
                 status_code = int(message["status"])
-                sse = any(
-                    name.lower() == b"content-type"
-                    and value.startswith(b"text/event-stream")
-                    for name, value in message.get("headers", [])
-                )
-                mark_inflight()
             elif message["type"] == "http.response.body":
-                streaming = message.get("more_body", False)
-                if streaming:
+                if message.get("more_body", False):
                     streamed = True
                 else:
                     body_finished = True
-                # ``more_body`` is unset both on (1) a single-shot body, whose
-                # timing is the whole response and belongs in no distribution
-                # here, and (2) on a stream's last message. A preceding chunk
-                # distinguishes these two.
-                body = message.get("body", b"")
-                if (
-                    body
-                    and not (sse and body.startswith(b":"))
-                    and (streaming or gaps)
-                ):
-                    now = time.monotonic()
-                    gaps.append(now - last)
-                    last = now
             await send(message)
 
+        cancelled = False
         try:
-            await self.app(scope, receive_wrapper, send_wrapper)
-            if not body_finished:
-                # Nothing raised, yet the body never terminated: starlette
-                # cancels a streaming response on disconnect and returns
-                # normally, so exceptions alone miss the common case.
-                outcome = Outcome.CANCELLED
-            elif status_code >= 500:
-                outcome = Outcome.SERVER_ERROR
-            elif status_code >= 400:
-                outcome = Outcome.CLIENT_ERROR
+            await self.app(scope, receive, send_wrapper)
+            # Nothing raised, yet the body never terminated: starlette
+            # cancels a streaming response on disconnect and returns
+            # normally, so exceptions alone miss the common case.
+            cancelled = not body_finished
         except (asyncio.CancelledError, GeneratorExit, ClientDisconnect):
             # Newer ASGI versions surface a disconnect as ClientDisconnect
             # rather than by cancelling the task.
-            outcome = Outcome.CANCELLED
-            raise
-        except Exception:
-            outcome = Outcome.SERVER_ERROR
+            cancelled = True
             raise
         finally:
-            if is_measured(scope.get("endpoint")):
-                route = str(getattr(scope.get("route"), "path", ""))
-                REQUEST_TIME.histogram.record(
-                    time.monotonic() - started,
-                    {
-                        "route": route,
-                        "outcome": outcome.value,
-                        "streaming": streamed,
-                    },
+            end_request(scope)
+            METRICS.request_count(
+                status_code or (499 if cancelled else 500), path
+            )
+            if cancelled:
+                METRICS.client_disconnect_cancellation(
+                    "during_response" if streamed else "before_response"
                 )
-                # Only a stream reaches here with gaps, so these two carry no
-                # ``streaming`` attribute of their own.
-                if gaps:
-                    TIME_TO_FIRST_CHUNK.histogram.record(
-                        gaps[0], {"route": route}
-                    )
-                    for gap in gaps[1:]:
-                        INTER_CHUNK_TIME.histogram.record(gap, {"route": route})
-            if inflight:
-                HTTP_INFLIGHT.add(-1)
-            path = scope.get("path", "")
-            if path not in _UNMEASURED_PATHS:
-                code = status_code or (
-                    499 if outcome is Outcome.CANCELLED else 500
-                )
-                METRICS.request_count(code, path)
-                if outcome is Outcome.CANCELLED:
-                    METRICS.client_disconnect_cancellation(
-                        "during_response" if streamed else "before_response"
-                    )

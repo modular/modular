@@ -129,7 +129,6 @@ async def test_serve_deployed_serves_settings_host_and_port(
     monkeypatch.setattr(main, "build_pipeline", build_pipeline)
     monkeypatch.setattr(main, "build_router", build_router)
     monkeypatch.setattr(main, "CascadeFastAPI", _App)
-    monkeypatch.setattr(main, "configure_telemetry", lambda *a, **k: None)
 
     await main.serve_deployed(
         PipelineArgs(),

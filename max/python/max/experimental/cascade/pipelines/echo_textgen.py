@@ -119,19 +119,32 @@ class EchoTextGenPipeline(GenAIPipeline):
         with the model worker replaced by the echo worker: every stage's stream
         flows worker-to-worker.
         """
-        encode_with_tools = (
-            getattr(self.tokenizer, "encode_with_tools", None)
-            if req.tools_enabled
-            else None
-        )
-        if encode_with_tools is not None:
-            tokens = await encode_with_tools(req.messages, req.tools)
+        if req.prompt is not None:
+            encode_prompt = getattr(self.tokenizer, "encode_prompt", None)
+            if encode_prompt is None:
+                raise ValueError(
+                    "This tokenizer does not accept raw completion prompts."
+                )
+            tokens = await encode_prompt(req.prompt)
         else:
-            tokens = await self.tokenizer.encode(req.messages)
+            encode_with_tools = (
+                getattr(self.tokenizer, "encode_with_tools", None)
+                if req.tools_enabled
+                else None
+            )
+            if encode_with_tools is not None:
+                tokens = await encode_with_tools(req.messages, req.tools)
+            else:
+                tokens = await self.tokenizer.encode(req.messages)
+        token_array = await tokens
         gen_tokens = await self.transformer.decode(
-            req.text.model_copy(update={"stop": None}), tokens
+            req.text.model_copy(update={"stop": None}), token_array
         )
         text = await self.tokenizer.decode_stream(gen_tokens, True)
         return await self.parser.parse_stream(
-            text, req.tools_enabled, req.tool_schemas(), req.text.stop
+            text,
+            req.tools_enabled,
+            req.tool_schemas(),
+            req.text.stop,
+            int(token_array.shape[0]),
         )

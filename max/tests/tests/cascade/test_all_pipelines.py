@@ -406,6 +406,8 @@ async def test_build_pipeline_serves_on_mach_when_available(
     assert isinstance(pipeline, CommonTextGenPipeline)
     assert isinstance(pipeline.tokenizer, _CodePointTokenizer)
     assert isinstance(pipeline.model, _StubModelWorker)
+    assert pipeline.structured_output_unsupported is not None
+    assert "_StubModelWorker" in pipeline.structured_output_unsupported
 
 
 @pytest.mark.asyncio
@@ -437,6 +439,7 @@ async def test_build_pipeline_keeps_max_worker_without_mach_package(
     assert isinstance(pipeline, CommonTextGenPipeline)
     assert isinstance(pipeline.tokenizer, MAXTokenizer)
     assert isinstance(pipeline.model, MAXModelWorker)
+    assert pipeline.structured_output_unsupported is None
     assert (
         "Serving LlamaForCausalLM on the MAX model worker: Mach is not part "
         "of this build" in caplog.messages

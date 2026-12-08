@@ -27,6 +27,7 @@ pool instead of the API event loop, and never round-trips the orchestrator.
 
 from __future__ import annotations
 
+import json
 import time
 from collections.abc import AsyncIterator, Awaitable, Mapping, Sequence
 from typing import Any
@@ -34,13 +35,16 @@ from typing import Any
 from max.experimental.cascade.core import pipeline_method
 from max.experimental.cascade.interfaces.gen_ai import (
     ChatMessage,
+    GenAIChunk,
     GenAIInterface,
     GenAIRequest,
     GenAITextChunk,
     GenAITool,
+    GenAIToolCall,
     TextGenOptions,
 )
 from max.experimental.cascade.interfaces.pipeline import CascadePipeline
+from max.experimental.cascade.serve._request_metrics import ConversationTurn
 from max.experimental.cascade.serve.openai_chat_formatter import (
     OpenAIChatFormatter,
 )
@@ -87,6 +91,42 @@ def _message_text(content: str | Sequence[Mapping[str, Any]]) -> str:
     return "".join(text_parts)
 
 
+def _message_parts(message: Mapping[str, Any]) -> list[GenAIChunk]:
+    """Build a message's content parts, including a replayed tool history.
+
+    An assistant turn that called tools carries ``tool_calls`` beside (often
+    empty) content, and the ``tool`` turn that answers one carries
+    ``tool_call_id``. Both reach the chat template, matching the standard
+    server; dropping them makes the model re-call a tool it already called.
+    """
+    parts: list[GenAIChunk] = []
+    content = message.get("content")
+    if content:
+        parts.append(GenAITextChunk(text=_message_text(content)))
+
+    tool_calls = message.get("tool_calls")
+    if isinstance(tool_calls, list):
+        for index, call in enumerate(tool_calls):
+            if not isinstance(call, dict):
+                continue
+            function = call.get("function")
+            if not isinstance(function, dict):
+                continue
+            arguments = function.get("arguments")
+            if not isinstance(arguments, str):
+                arguments = json.dumps(arguments or {})
+            name = function.get("name")
+            parts.append(
+                GenAIToolCall(
+                    index=index,
+                    id=call.get("id"),
+                    name=name if isinstance(name, str) else None,
+                    arguments=arguments,
+                )
+            )
+    return parts
+
+
 def _convert_tools(request: CreateChatCompletionRequest) -> list[GenAITool]:
     """Convert the request's tool definitions into their generic form.
 
@@ -105,13 +145,64 @@ def _convert_tools(request: CreateChatCompletionRequest) -> list[GenAITool]:
                 parameters = function["parameters"]
             if isinstance(function.get("description"), str):
                 description = function["description"]
+        strict = function.get("strict") if isinstance(function, dict) else None
         tools.append(
-            GenAITool(name=name, description=description, parameters=parameters)
+            GenAITool(
+                name=name,
+                description=description,
+                parameters=parameters,
+                strict=strict if isinstance(strict, bool) else None,
+            )
         )
     return tools
 
 
-def _text_gen_options(request: CreateChatCompletionRequest) -> TextGenOptions:
+def _response_format(
+    request: CreateChatCompletionRequest,
+    structured_output_enabled: bool,
+    structured_output_unsupported: str | None = None,
+) -> dict[str, object] | None:
+    """Normalize the OpenAI response format to the worker's schema form.
+
+    Matches the standard server: ``json_object`` becomes a permissive object
+    schema, ``json_schema`` carries its schema, and either is refused unless
+    ``--enable-structured-output`` was set.
+
+    Raises:
+        ValueError: If a schema format is requested without the flag, or the
+            model worker cannot enforce one.
+    """
+    response_format = request.response_format
+    if not response_format:
+        return None
+    kind = response_format.get("type")
+    if kind not in ("json_object", "json_schema"):
+        return None
+    if not structured_output_enabled:
+        raise ValueError(
+            "response_format requires --enable-structured-output. Restart the "
+            "server with --enable-structured-output to allow "
+            "schema-constrained responses."
+        )
+    if structured_output_unsupported is not None:
+        raise ValueError(structured_output_unsupported)
+    if kind == "json_object":
+        return {"type": "json_schema", "json_schema": {"type": "object"}}
+    schema_param = response_format.get("json_schema") or {}
+    schema = (
+        schema_param.get("schema") if isinstance(schema_param, dict) else None
+    )
+    if isinstance(schema, bool):
+        # Boolean JSON Schema: true accepts any value; false accepts none.
+        schema = {} if schema else {"not": {}}
+    return {"type": "json_schema", "json_schema": schema or {}}
+
+
+def _text_gen_options(
+    request: CreateChatCompletionRequest,
+    structured_output_enabled: bool,
+    structured_output_unsupported: str | None = None,
+) -> TextGenOptions:
     """Map the request's sampling fields onto :class:`TextGenOptions`.
 
     Passthrough fields share ``TextGenOptions``'s ``None`` defaults, so
@@ -131,6 +222,11 @@ def _text_gen_options(request: CreateChatCompletionRequest) -> TextGenOptions:
         repetition_penalty=request.repetition_penalty,
         stop=_convert_stop(request.stop),
         stop_token_ids=request.stop_token_ids,
+        target_endpoint=request.target_endpoint,
+        dkv_cache_hint=request.dkv_cache_hint,
+        response_format=_response_format(
+            request, structured_output_enabled, structured_output_unsupported
+        ),
     )
     # ``max_completion_tokens`` supersedes the legacy ``max_tokens``.
     max_new_tokens = (
@@ -147,23 +243,17 @@ def _text_gen_options(request: CreateChatCompletionRequest) -> TextGenOptions:
     return options
 
 
-def to_gen_ai_request(request: CreateChatCompletionRequest) -> GenAIRequest:
+def to_gen_ai_request(
+    request: CreateChatCompletionRequest,
+    structured_output_enabled: bool,
+    structured_output_unsupported: str | None = None,
+) -> GenAIRequest:
     """Convert an OpenAI chat-completion request into a cascade request.
 
     Raises:
         ValueError: If the request carries content this schema cannot express,
-            or a ``response_format`` cascade cannot enforce.
+            or a ``response_format`` the model worker cannot enforce.
     """
-    # No cascade model worker constrains its output to a schema yet, so a
-    # structured-output request fails loudly instead of returning free text.
-    if request.response_format is not None and (
-        request.response_format.get("type") != "text"
-    ):
-        raise ValueError(
-            "response_format "
-            f"{request.response_format.get('type')!r} is not supported on "
-            "Cascade. Serve with --no-cascade for structured output."
-        )
     tool_choice = "auto"
     if request.tool_choice in ("none", "required"):
         tool_choice = request.tool_choice
@@ -171,17 +261,16 @@ def to_gen_ai_request(request: CreateChatCompletionRequest) -> GenAIRequest:
         messages=[
             ChatMessage(
                 role=message.get("role", ""),
-                content=[
-                    GenAITextChunk(
-                        text=_message_text(message.get("content") or "")
-                    )
-                ],
+                content=_message_parts(message),
+                tool_call_id=message.get("tool_call_id"),
             )
             for message in request.messages
         ],
         tools=_convert_tools(request),
         tool_choice=tool_choice,  # type: ignore[arg-type]
-        text=_text_gen_options(request),
+        text=_text_gen_options(
+            request, structured_output_enabled, structured_output_unsupported
+        ),
     )
 
 
@@ -189,7 +278,12 @@ class OpenAIChatCompletionPipeline(CascadePipeline):
     """Serve a generative pipeline over the OpenAI chat-completions schema."""
 
     def __init__(
-        self, gen_ai: GenAIInterface, emit_reasoning_content: bool = False
+        self,
+        gen_ai: GenAIInterface,
+        emit_reasoning_content: bool = False,
+        min_chunk_tokens: int = 1,
+        structured_output_enabled: bool = False,
+        structured_output_unsupported: str | None = None,
     ) -> None:
         """Wrap *gen_ai*, adding a formatter worker for OpenAI chat responses.
 
@@ -199,12 +293,27 @@ class OpenAIChatCompletionPipeline(CascadePipeline):
                 worker; ``gen_ai`` is deployed by whoever owns it.
             emit_reasoning_content: Server-wide reasoning field choice, fixed
                 onto the formatter worker here.
+            min_chunk_tokens: Minimum generated tokens coalesced into one
+                streamed frame (``MAX_SERVE_STREAM_MIN_CHUNK_TOKENS``).
+            structured_output_enabled: Whether the pipeline was served with
+                ``--enable-structured-output``. Gates schema response formats,
+                as the standard server does.
+            structured_output_unsupported: Why the model worker cannot
+                enforce a schema response format, or ``None`` when it can.
         """
+        self.structured_output_enabled = structured_output_enabled
+        self.structured_output_unsupported = structured_output_unsupported
         self.gen_ai = gen_ai
-        self.formatter = OpenAIChatFormatter(emit_reasoning_content)
+        self.formatter = OpenAIChatFormatter(
+            emit_reasoning_content, min_chunk_tokens
+        )
 
     async def chat_completion_sse(
-        self, request: CreateChatCompletionRequest
+        self,
+        request: CreateChatCompletionRequest,
+        include_usage: bool = False,
+        started: float = 0.0,
+        turn: ConversationTurn = "first",
     ) -> AsyncIterator[bytes]:
         """Translate *request*, then open the stream of OpenAI SSE frames.
 
@@ -221,12 +330,23 @@ class OpenAIChatCompletionPipeline(CascadePipeline):
             ValueError: If the request carries content this schema cannot
                 express.
         """
-        req = to_gen_ai_request(request)
-        return self._sse_frames(req, request.model)
+        req = to_gen_ai_request(
+            request,
+            self.structured_output_enabled,
+            self.structured_output_unsupported,
+        )
+        return self._sse_frames(
+            req, request.model, include_usage, started, turn
+        )
 
     @pipeline_method
     async def _sse_frames(
-        self, req: GenAIRequest, model: str
+        self,
+        req: GenAIRequest,
+        model: str,
+        include_usage: bool,
+        started: float,
+        turn: ConversationTurn,
     ) -> AsyncIterator[bytes]:
         """Stream OpenAI chat SSE frames, serializing on the worker pool.
 
@@ -236,13 +356,24 @@ class OpenAIChatCompletionPipeline(CascadePipeline):
         """
         chunks = await self.gen_ai._generate_iterator(req)
         async for frame in await self.formatter.format_stream(
-            chunks, model, REQUEST_ID, int(time.time())
+            chunks,
+            model,
+            REQUEST_ID,
+            int(time.time()),
+            include_usage,
+            req.text.num_tokens,
+            "/v1/chat/completions",
+            started,
+            turn,
         ):
             yield frame
 
     @pipeline_method
     async def chat_completion(
-        self, request: CreateChatCompletionRequest
+        self,
+        request: CreateChatCompletionRequest,
+        started: float = 0.0,
+        turn: ConversationTurn = "first",
     ) -> Awaitable[bytes]:
         """Translate *request* and serialize a non-streaming OpenAI response.
 
@@ -256,8 +387,19 @@ class OpenAIChatCompletionPipeline(CascadePipeline):
             ValueError: If the request carries content this schema cannot
                 express.
         """
-        req = to_gen_ai_request(request)
+        req = to_gen_ai_request(
+            request,
+            self.structured_output_enabled,
+            self.structured_output_unsupported,
+        )
         chunks = await self.gen_ai._generate_iterator(req)
         return await self.formatter.format_complete(
-            chunks, request.model, REQUEST_ID, int(time.time())
+            chunks,
+            request.model,
+            REQUEST_ID,
+            int(time.time()),
+            req.text.num_tokens,
+            "/v1/chat/completions",
+            started,
+            turn,
         )

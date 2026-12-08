@@ -313,7 +313,7 @@ def _parse_stream(
     # generator directly yields the async iterator itself.
     stream = cast(
         AsyncIterator[GenAIChunk],
-        worker.parse_stream(deltas(), True, {}, stops),
+        worker.parse_stream(deltas(), True, {}, stops, 0),
     )
 
     async def collect() -> list[GenAIChunk]:

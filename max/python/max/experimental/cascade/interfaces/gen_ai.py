@@ -38,7 +38,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterable, AsyncIterator
 from enum import Enum
-from typing import Annotated, Literal, TypeAlias, Union
+from typing import Annotated, Any, Literal, TypeAlias, Union
 
 from max.experimental.cascade.core import pipeline_method
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -96,6 +96,13 @@ class GenAITextChunk(BaseModel):
     need.
     """
 
+    prompt_tokens: int = 0
+    """Prompt tokens the request consumed, 0 when unknown.
+
+    Copied onto every parsed chunk, so a formatter can report ``usage`` from
+    the chunk stream alone rather than tokenizing the prompt a second time.
+    """
+
 
 class GenAIReasoningChunk(BaseModel):
     """Model chain-of-thought, kept separate from assistant-visible text.
@@ -117,6 +124,13 @@ class GenAIReasoningChunk(BaseModel):
     later chunks in that flush carry 0. Individual values are therefore lumpy;
     the sum over a stream is exact, which is what usage and the rate metrics
     need.
+    """
+
+    prompt_tokens: int = 0
+    """Prompt tokens the request consumed, 0 when unknown.
+
+    Copied onto every parsed chunk, so a formatter can report ``usage`` from
+    the chunk stream alone rather than tokenizing the prompt a second time.
     """
 
 
@@ -155,6 +169,13 @@ class GenAIToolCall(BaseModel):
     later chunks in that flush carry 0. Individual values are therefore lumpy;
     the sum over a stream is exact, which is what usage and the rate metrics
     need.
+    """
+
+    prompt_tokens: int = 0
+    """Prompt tokens the request consumed, 0 when unknown.
+
+    Copied onto every parsed chunk, so a formatter can report ``usage`` from
+    the chunk stream alone rather than tokenizing the prompt a second time.
     """
 
 
@@ -310,6 +331,28 @@ class TextGenOptions(BaseModel):
     stop_token_ids: list[int] | None = None
     """Token ids that terminate generation when produced."""
 
+    target_endpoint: str | None = None
+    """Prefill endpoint the orchestrator pins this request to.
+
+    Routing metadata, not sampling: the model worker hands it to the context
+    the KV cache manager uses, exactly as the standard server does.
+    """
+
+    response_format: dict[str, Any] | None = None
+    """Constrained-decoding schema, normalized by the route.
+
+    ``{"type": "json_schema", "json_schema": <schema>}`` for a JSON schema or
+    ``json_object`` request. The model worker builds the grammar from it, so
+    the response conforms to the schema.
+    """
+
+    dkv_cache_hint: dict[str, Any] | None = None
+    """The orchestrator's dKV cache hint, as the JSON object the client sent.
+
+    Opaque to cascade. The model worker re-serializes it to the bytes the dKV
+    connector parses.
+    """
+
 
 class ImageGenOptions(BaseModel):
     """Generation parameters for the image output of a single request."""
@@ -331,6 +374,14 @@ class GenAIRequest(BaseModel):
     """
 
     messages: list[ChatMessage] = Field(default_factory=list)
+
+    prompt: str | None = None
+    """A raw completion prompt, tokenized with no chat template.
+
+    Set by the legacy ``/v1/completions`` route, whose prompts are plain text
+    rather than a conversation. When set, the pipeline tokenizes this instead
+    of ``messages``.
+    """
 
     tools: list[GenAITool] = Field(default_factory=list)
     """Tools the model may call. Empty means the model must not emit tool calls.
@@ -373,6 +424,14 @@ class GenAIInterface(ABC):
 
     model_name: str = ""
     """The model id this pipeline reports, as ``/v1/models`` lists it."""
+
+    structured_output_enabled: bool = False
+    structured_output_unsupported: str | None = None
+    """Whether ``--enable-structured-output`` was set for this pipeline.
+
+    A schema-carrying ``response_format`` is refused when it was not, as the
+    standard server refuses it.
+    """
 
     @abstractmethod
     def supported_input_modalities(self) -> set[Modality]:

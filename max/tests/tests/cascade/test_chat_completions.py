@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterable, AsyncIterator
 from typing import cast
 
@@ -31,11 +32,26 @@ from max.experimental.cascade import (
 from max.experimental.cascade.pipelines.dummy_textgen import (
     build_dummy_textgen_pipeline,
 )
+from max.experimental.cascade.serve import all_routes, completions
+from max.experimental.cascade.serve._request_metrics import start_request
+from max.experimental.cascade.serve.cascade_fastapi import (
+    CascadeFastAPI,
+    _HttpMetricsMiddleware,
+)
 from max.experimental.cascade.serve.chat_completions import build_router
 from max.experimental.cascade.serve.openai_chat_formatter import (
     DONE_SSE,
     OpenAIChatFormatter,
+    _finish_reason,
 )
+from max.experimental.cascade.serve.openai_chat_pipeline import (
+    _response_format,
+)
+from max.serve.config import Settings
+from max.serve.schemas.openai import CreateChatCompletionRequest
+from max.serve.telemetry.metrics import METRICS
+from starlette.requests import Request
+from starlette.types import Message, Receive, Scope, Send
 
 
 @pytest.fixture()
@@ -76,7 +92,7 @@ async def test_non_streaming_response(client: AsyncClient) -> None:
     assert len(body["choices"]) == 1
 
     choice = body["choices"][0]
-    assert choice["finish_reason"] == "stop"
+    assert choice["finish_reason"] == "length"
     assert choice["message"]["role"] == "assistant"
     # The dummy pipeline always emits "A" tokens.
     assert choice["message"]["content"] == "AAA"
@@ -121,7 +137,7 @@ async def test_streaming_response(client: AsyncClient) -> None:
         assert chunk["choices"][0]["delta"]["content"] == "A"
 
     # A terminal frame carries the finish reason.
-    assert chunks[-1]["choices"][0]["finish_reason"] == "stop"
+    assert chunks[-1]["choices"][0]["finish_reason"] == "length"
 
 
 @pytest.mark.asyncio
@@ -183,11 +199,9 @@ async def test_unsupported_content_type(
     ],
 )
 @pytest.mark.asyncio
-async def test_structured_output_is_refused(
+async def test_structured_output_without_the_flag_is_refused(
     client: AsyncClient, response_format: dict[str, object]
 ) -> None:
-    # No cascade model worker enforces a schema yet; free text would look
-    # like a valid answer.
     resp = await client.post(
         "/v1/chat/completions",
         json={
@@ -198,7 +212,7 @@ async def test_structured_output_is_refused(
         },
     )
     assert resp.status_code == 400
-    assert "--no-cascade" in resp.json()["detail"]
+    assert "--enable-structured-output" in resp.json()["detail"]
 
 
 @pytest.mark.asyncio
@@ -381,7 +395,17 @@ async def _sse_frames(
     # on the instance (the proxy path returns a ResultIter handle instead).
     stream = cast(
         "AsyncIterator[bytes]",
-        formatter.format_stream(_iter(), "m", "req-1", 0),
+        formatter.format_stream(
+            _iter(),
+            "m",
+            "req-1",
+            0,
+            False,
+            1,
+            "/v1/chat/completions",
+            0.0,
+            "first",
+        ),
     )
     return [frame async for frame in stream]
 
@@ -409,3 +433,272 @@ async def test_text_free_chunk_alone_still_terminates_the_stream() -> None:
 
     assert not any(b'"content":""' in frame for frame in frames)
     assert frames[-1] == DONE_SSE
+
+
+def _format_request(
+    response_format: object,
+) -> CreateChatCompletionRequest:
+    return CreateChatCompletionRequest(
+        model="m",
+        messages=[{"role": "user", "content": "x"}],
+        response_format=response_format,  # type: ignore[arg-type]
+    )
+
+
+def test_response_format_json_object_normalizes_to_schema() -> None:
+    request = _format_request({"type": "json_object"})
+    assert _response_format(request, True) == {
+        "type": "json_schema",
+        "json_schema": {"type": "object"},
+    }
+
+
+def test_response_format_json_schema_carries_the_schema() -> None:
+    schema = {"type": "object", "properties": {"a": {"type": "integer"}}}
+    request = _format_request(
+        {"type": "json_schema", "json_schema": {"name": "a", "schema": schema}}
+    )
+    assert _response_format(request, True) == {
+        "type": "json_schema",
+        "json_schema": schema,
+    }
+
+
+@pytest.mark.parametrize("kind", ["json_object", "json_schema"])
+def test_response_format_requires_the_server_flag(kind: str) -> None:
+    body: dict[str, object] = {"type": kind}
+    if kind == "json_schema":
+        body["json_schema"] = {"name": "a", "schema": {"type": "object"}}
+    request = _format_request(body)
+    with pytest.raises(ValueError, match="enable-structured-output"):
+        _response_format(request, False)
+
+
+def test_response_format_names_a_worker_that_cannot_enforce_it() -> None:
+    with pytest.raises(ValueError, match="does not enforce a grammar"):
+        _response_format(
+            _format_request({"type": "json_object"}),
+            True,
+            "the worker does not enforce a grammar yet",
+        )
+
+
+def test_response_format_without_the_flag_keeps_the_standard_message() -> None:
+    with pytest.raises(ValueError, match="--enable-structured-output"):
+        _response_format(
+            _format_request({"type": "json_object"}),
+            False,
+            "the worker does not enforce a grammar yet",
+        )
+
+
+def test_response_format_text_is_ignored() -> None:
+    request = _format_request({"type": "text"})
+    assert _response_format(request, False) is None
+
+
+@pytest.fixture()
+async def served_client(runtime: LocalRuntime) -> AsyncIterator[AsyncClient]:
+    """A client for the chat route behind cascade's HTTP middleware."""
+    pipeline = await build_dummy_textgen_pipeline()
+    await pipeline.deploy(runtime)
+    app = CascadeFastAPI()
+    app.include_router(await build_router(pipeline, runtime))
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        yield c
+
+
+@pytest.fixture()
+def running_gauge(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """Record every change the routes make to the running-requests gauge."""
+    changes: list[int] = []
+    monkeypatch.setattr(METRICS, "reqs_running", changes.append)
+    return changes
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.asyncio
+async def test_rejected_request_clears_the_running_gauge(
+    served_client: AsyncClient, running_gauge: list[int], stream: bool
+) -> None:
+    resp = await served_client.post(
+        "/v1/chat/completions",
+        json={
+            "model": "dummy",
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "image_url", "image_url": {"url": "http://x"}}
+                    ],
+                }
+            ],
+            "max_tokens": 1,
+            "stream": stream,
+        },
+    )
+    assert resp.status_code == 400
+    assert running_gauge == [1, -1]
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.asyncio
+async def test_finished_request_clears_the_running_gauge_once(
+    served_client: AsyncClient, running_gauge: list[int], stream: bool
+) -> None:
+    resp = await served_client.post(
+        "/v1/chat/completions",
+        json={
+            "model": "dummy",
+            "messages": [{"role": "user", "content": "hi"}],
+            "max_tokens": 3,
+            "stream": stream,
+        },
+    )
+    assert resp.status_code == 200
+    assert running_gauge == [1, -1]
+
+
+@pytest.mark.asyncio
+async def test_completions_forward_the_routing_hints(
+    spy: _SpyPipeline,
+) -> None:
+    app = FastAPI()
+    app.include_router(await completions.build_router(spy))
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        resp = await c.post(
+            "/v1/completions",
+            headers={"X-Target-Endpoint": "prefill-header:9000"},
+            json={
+                "model": "",
+                "prompt": "hi",
+                "max_tokens": 1,
+                "target_endpoint": "prefill-body:9000",
+                "dkv_cache_hint": {"blocks": [1, 2]},
+            },
+        )
+    assert resp.status_code == 200
+    assert spy.last_request is not None
+    # The header wins over the body field, as on the standard server.
+    assert spy.last_request.text.target_endpoint == "prefill-header:9000"
+    assert spy.last_request.text.dkv_cache_hint == {"blocks": [1, 2]}
+
+
+class _TokenPipeline(GenAIInterface):
+    """Emits one single-token text chunk per requested token."""
+
+    def supported_input_modalities(self) -> set[Modality]:
+        """Accept text prompts."""
+        return {Modality.TEXT}
+
+    def supported_output_modalities(self) -> set[Modality]:
+        """Emit assistant text."""
+        return {Modality.TEXT}
+
+    async def _generate_iterator(
+        self, req: GenAIRequest
+    ) -> AsyncIterable[GenAIChunk]:
+        async def _stream() -> AsyncIterator[GenAIChunk]:
+            for _ in range(req.text.num_tokens or 0):
+                yield GenAITextChunk(text="A", num_tokens=1)
+
+        return _stream()
+
+
+@pytest.mark.asyncio
+async def test_served_chat_stream_coalesces_by_the_settings(
+    runtime: LocalRuntime,
+) -> None:
+    app = FastAPI()
+    app.include_router(
+        await all_routes.build_router(
+            _TokenPipeline(),
+            runtime,
+            settings=Settings(stream_min_chunk_tokens=4),
+        )
+    )
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        resp = await c.post(
+            "/v1/chat/completions",
+            json={
+                "model": "",
+                "messages": [{"role": "user", "content": "hi"}],
+                "max_tokens": 8,
+                "stream": True,
+            },
+        )
+    assert resp.status_code == 200
+    contents = [
+        line
+        for line in resp.text.splitlines()
+        if line.startswith("data: {") and '"content":"' in line.replace(" ", "")
+    ]
+    assert len(contents) == 2, resp.text
+
+
+def test_finish_reason_without_a_token_budget_is_stop() -> None:
+    assert _finish_reason(False, 50, None) == "stop"
+    assert _finish_reason(False, 50, 50) == "length"
+    assert completions._finish_reason(50, None) == "stop"
+    assert completions._finish_reason(50, 50) == "length"
+
+
+@pytest.mark.asyncio
+async def test_served_completion_stream_coalesces_by_the_settings(
+    runtime: LocalRuntime,
+) -> None:
+    app = FastAPI()
+    app.include_router(
+        await all_routes.build_router(
+            _TokenPipeline(),
+            runtime,
+            settings=Settings(stream_min_chunk_tokens=4),
+        )
+    )
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        resp = await c.post(
+            "/v1/completions",
+            json={"model": "", "prompt": "hi", "max_tokens": 8, "stream": True},
+        )
+    assert resp.status_code == 200
+    texts = [
+        line
+        for line in resp.text.splitlines()
+        if line.startswith("data: {")
+        and '"text":"AAAA"' in line.replace(" ", "")
+    ]
+    assert len(texts) == 2, resp.text
+
+
+@pytest.mark.asyncio
+async def test_a_request_cancelled_before_its_body_clears_the_running_gauge(
+    running_gauge: list[int],
+) -> None:
+    async def app(scope: Scope, receive: Receive, send: Send) -> None:
+        start_request(Request(scope))
+        raise asyncio.CancelledError
+
+    scope: Scope = {
+        "type": "http",
+        "path": "/v1/chat/completions",
+        "method": "POST",
+        "headers": [],
+    }
+
+    async def receive() -> Message:
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message: Message) -> None:
+        pass
+
+    with pytest.raises(asyncio.CancelledError):
+        await _HttpMetricsMiddleware(app)(scope, receive, send)
+    assert running_gauge == [1, -1]

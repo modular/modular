@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import importlib
+import json
 import logging
 import time
 from collections.abc import AsyncIterator, Callable
@@ -38,18 +39,22 @@ from max.experimental.cascade.workers.model_worker import ModelWorker
 from max.pipelines.architectures import register_all_models
 from max.pipelines.context import (
     EOSTracker,
+    GrammarEnforcementState,
     SamplingParams,
     SamplingParamsInput,
     TextAndVisionContext,
     TextContext,
     TextGenerationOutput,
+    TextGenerationResponseFormat,
     TokenBuffer,
 )
 from max.pipelines.lib import PIPELINE_REGISTRY, PipelineConfig
+from max.pipelines.lib.tokenizer import encode_dkv_cache_hint
 from max.pipelines.modeling.types import RequestID
 
 if TYPE_CHECKING:
     from max.serve.config import Settings
+    from max.serve.pipelines.reset_prefix_cache import ResetPrefixCacheFrontend
 
 logger = logging.getLogger(__name__)
 
@@ -81,6 +86,33 @@ def _sampling_params_input(req: TextGenOptions) -> SamplingParamsInput:
     )
 
 
+def _structured_output(
+    req: TextGenOptions,
+) -> tuple[str | None, GrammarEnforcementState]:
+    """Build the schema and enforcement state the scheduler compiles.
+
+    Mirrors the standard server's ``TextContext`` construction for a
+    ``response_format`` request: the schema is enforced from the first token.
+    """
+    response_format = req.response_format
+    if not response_format:
+        return None, GrammarEnforcementState()
+    schema = response_format.get("json_schema")
+    if not isinstance(schema, dict):
+        schema = {}
+    format_spec = TextGenerationResponseFormat(
+        type="json_schema",
+        json_schema=schema,
+        grammar_enforced=True,
+        requires_structured_output_flag=True,
+        has_json_schema=True,
+    )
+    return (
+        json.dumps(schema),
+        GrammarEnforcementState.from_response_format(format_spec),
+    )
+
+
 class MAXModelWorker(ModelWorker):
     """Cascade worker backed by a MAX Serve model-worker subprocess.
 
@@ -103,10 +135,13 @@ class MAXModelWorker(ModelWorker):
         self.pipeline_config = pipeline_config
 
         retrieved = PIPELINE_REGISTRY.retrieve_factory(pipeline_config)
-        # ``max_length`` is populated from the memory plan in open().
-        self.max_length: int | None = None
+        # ``_max_length`` is populated from the memory plan in open().
+        self._max_length: int | None = None
         self._memory_plan = retrieved.memory_plan
         self._eos_token_ids: set[int] = set(retrieved.tokenizer.eos_token_ids)
+        self._vocab_size: int | None = getattr(
+            retrieved.tokenizer, "tokenizer_vocab_size", None
+        )
         self._model_factory = retrieved.factory
         self._context_type: type[TextContext] = TextContext
 
@@ -123,6 +158,8 @@ class MAXModelWorker(ModelWorker):
         # or missed heartbeat. The server watches it so a failed worker takes
         # the process down, as the standard server does.
         self.closed = asyncio.Event()
+        self._zmq_endpoint_base: str | None = None
+        self._reset_frontend: ResetPrefixCacheFrontend | None = None
         self._proxy: (
             ModelWorkerProxy[
                 TextAndVisionContext | TextContext, TextGenerationOutput
@@ -163,7 +200,7 @@ class MAXModelWorker(ModelWorker):
         assert max_length is not None, (
             "memory plan must carry a planned_max_length"
         )
-        self.max_length = max_length
+        self._max_length = max_length
         t0 = time.monotonic()
         register_all_models()
 
@@ -189,7 +226,17 @@ class MAXModelWorker(ModelWorker):
             pipeline_task,
             context_type=context_type,
             request_queue_size=settings.max_queue_size,
+            sample_admission_backlog=False,
         )
+
+        self._zmq_endpoint_base = generate_zmq_ipc_path()
+        # One push socket for this worker's lifetime, like the standard
+        # server. A fresh socket per reset blocks on its second connect.
+        from max.serve.pipelines.reset_prefix_cache import (
+            ResetPrefixCacheFrontend,
+        )
+
+        self._reset_frontend = ResetPrefixCacheFrontend(self._zmq_endpoint_base)
 
         async with contextlib.AsyncExitStack() as exit_stack:
             metric_client = await exit_stack.enter_async_context(
@@ -202,7 +249,7 @@ class MAXModelWorker(ModelWorker):
                     settings=settings,
                     metric_client=metric_client,
                     model_worker_interface=model_worker_interface,
-                    zmq_endpoint_base=generate_zmq_ipc_path(),
+                    zmq_endpoint_base=self._zmq_endpoint_base,
                     memory_plan=self._memory_plan,
                 )
             )
@@ -221,13 +268,34 @@ class MAXModelWorker(ModelWorker):
             # shorter max_length than the plan made here.
             served = self._proxy.memory_plan
             if served is not None and served.planned_max_length is not None:
-                self.max_length = served.planned_max_length
+                self._max_length = served.planned_max_length
             logger.info("MAXModelWorker ready in %.1fs", time.monotonic() - t0)
             try:
                 yield self
             finally:
                 self._proxy = None
                 self.closed.set()
+
+    @worker_method()
+    async def max_length(self) -> int | None:
+        """Return the context length this worker serves."""
+        return self._max_length
+
+    @worker_method()
+    async def reset_prefix_cache(self) -> bool:
+        """Queue a prefix-cache reset on the model worker.
+
+        Returns:
+            Whether a reset was queued. ``False`` when the model does not keep
+            a prefix cache, which the route reports as a 400.
+        """
+        if not self.pipeline_config.model.kv_cache.enable_prefix_caching:
+            return False
+        assert self._reset_frontend is not None, (
+            "MAXModelWorker must be deployed before resetting the prefix cache"
+        )
+        self._reset_frontend.enqueue_reset_prefix_cache()
+        return True
 
     @worker_method()
     async def decode(
@@ -241,7 +309,7 @@ class MAXModelWorker(ModelWorker):
         ``np.int32`` array to the cascade stream.
         """
         assert self._proxy is not None
-        assert self.max_length is not None
+        assert self._max_length is not None
 
         request_id = RequestID()
 
@@ -253,7 +321,7 @@ class MAXModelWorker(ModelWorker):
             _sampling_params_input(req),
             sampling_params_defaults=self.pipeline_config.model.sampling_params_defaults,
         )
-        request_max_length = self.max_length
+        request_max_length = self._max_length
         if req.num_tokens is not None:
             request_max_length = min(
                 request_max_length, int(prompt_tokens.shape[0]) + req.num_tokens
@@ -266,12 +334,18 @@ class MAXModelWorker(ModelWorker):
         ctx_eos_token_ids: set[int] = (
             set() if req.ignore_eos else set(self._eos_token_ids)
         )
+        json_schema, grammar_state = _structured_output(req)
         ctx = self._context_type(
             request_id=request_id,
             max_length=request_max_length,
             tokens=TokenBuffer(prompt_tokens),
             eos_tracker=EOSTracker(eos_token_ids=ctx_eos_token_ids),
             sampling_params=sampling_params,
+            target_endpoint=req.target_endpoint,
+            dkv_cache_hint=encode_dkv_cache_hint(req.dkv_cache_hint),
+            json_schema=json_schema,
+            grammar_state=grammar_state,
+            vocab_size=self._vocab_size,
             **self._context_type._padding_context_required_fields(),
         )
 
