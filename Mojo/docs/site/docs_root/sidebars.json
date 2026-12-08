@@ -178,6 +178,7 @@
     "docs/reference/closure-declarations",
     "docs/reference/lambda-expressions",
     "docs/reference/struct-declarations",
+    "docs/reference/enum-union-declarations",
     "docs/reference/trait-declarations",
     "docs/reference/inline-mlir",
     "docs/reference/docstrings",
