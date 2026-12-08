@@ -926,13 +926,8 @@ struct Array[T: AnyType, length: Int](
     ](ref[origin, address_space] self, idx: Some[Indexer]) -> ref[
         origin, address_space
     ] Self.T:
-        var ptr = __mlir_op.`pop.array.gep`(
-            Pointer(to=self._array)._get_kgen_pointer(),
-            index(idx)._mlir_value,
-        )
-        return Pointer[_, origin, address_space=address_space](
-            kgen_pointer=ptr
-        )[]
+        var ptr = Pointer(to=self._array).unsafe_bitcast[Self.T]()
+        return ptr.unsafe_offset(index(idx))[]
 
     @inline(.always)
     def concat(

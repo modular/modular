@@ -233,12 +233,10 @@ struct __UnionStorage[case_types: _MLIR.KGENParamListType[AnyType]](
             __get_mvalue_as_litref(self.untagged_union)
         )
         var typed_member = rebind[
-            Pointer[
-                Self._Cases()[id], origin_of(self.untagged_union)
-            ]._mlir_type
+            Pointer[Self._Cases()[id], origin_of(self)]._mlir_type
         ](member)
         return Pointer[Self._Cases()[id], origin_of(self)](
-            kgen_pointer=__mlir_op.`lit.ref.to_pointer`(typed_member)
+            _mlir_value=typed_member
         )
 
 

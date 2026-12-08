@@ -465,12 +465,12 @@ struct String(
         Args:
             data: The static constant string to refer to.
         """
-        self._len_or_data = Int(
-            mlir_value=__mlir_op.`pop.string.size`(data.value)
+        self._len_or_data = data.byte_length()
+        self._ptr_or_data = (
+            data.ptr()
+            .unsafe_mut_cast[True]()
+            .unsafe_origin_cast[MutUntrackedOrigin]()
         )
-        self._ptr_or_data = Pointer[_, MutUntrackedOrigin](
-            kgen_pointer=__mlir_op.`pop.string.address`(data.value)
-        ).unsafe_bitcast[Byte]()
         # Always use static constant representation initially, defer inlining
         # decision until mutation to avoid unnecessary unsafe_memcpy.
         self._capacity_or_data = Self._flag_has_nul_terminator

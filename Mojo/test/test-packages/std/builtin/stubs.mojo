@@ -682,7 +682,7 @@ struct String(ErrorConversionTrait, ImplicitlyCopyable, KeyElement):
     def unsafe_ptr(
         self,
     ) -> Pointer[UInt8, origin_of(self)]:
-        return {}
+        return Pointer[UInt8, origin_of(self)].unsafe_dangling()
 
 
 @stable
@@ -1376,15 +1376,11 @@ struct VariadicList[
             container_origin,
         ]._mlir_type,
     ):
-        # Convert the !lit.ref to a Pointer, then cast to a pointer to
-        # the first element.
+        # Reinterpret the array address as a pointer to its first element.
         var array_up = Pointer(to=Pointer(value)[])
-        var elt_ptr = Pointer[_, ImmUntrackedOrigin](
-            kgen_pointer=__mlir_op.`pop.array.gep`(
-                array_up._get_kgen_pointer(),
-                Int(0)._mlir_value,
-            )
-        ).unsafe_bitcast[Self._EltPointerType]()
+        var elt_ptr = array_up.unsafe_bitcast[
+            Self._EltPointerType
+        ]().unsafe_origin_cast[ImmUntrackedOrigin]()
         var size_tmp = size  # FIXME: Weird MLIR syntax error?
         self.value = Span(unsafe_ptr=elt_ptr, length=Int(mlir_value=size_tmp))
 
@@ -1509,7 +1505,7 @@ struct Pointer[
     origin: Origin[mut=mut],
     *,
     address_space: AddressSpace = .generic,
-](Defaultable, TrivialRegisterPassable):
+](TrivialRegisterPassable):
     comptime type = Self.T
 
     comptime _mlir_type = __mlir_type[
@@ -1533,13 +1529,6 @@ struct Pointer[
 
     def _get_kgen_pointer(self) -> Self._mlir_kgen_pointer_type:
         return __mlir_op.`lit.ref.to_pointer`(self._mlir_value)
-
-    def __init__(out self):
-        self = Self(
-            kgen_pointer=__mlir_attr[
-                `#interp.pointer<0> : `, Self._mlir_kgen_pointer_type
-            ]
-        )
 
     @always_inline("nodebug")
     def __init__(out self, *, kgen_pointer: Self._mlir_kgen_pointer_type):
@@ -1578,7 +1567,11 @@ struct Pointer[
 
     @staticmethod
     def unsafe_dangling() -> Self:
-        return Self()
+        return Self(
+            kgen_pointer=__mlir_attr[
+                `#interp.pointer<0> : `, Self._mlir_kgen_pointer_type
+            ]
+        )
 
     def __getitem__(
         self,

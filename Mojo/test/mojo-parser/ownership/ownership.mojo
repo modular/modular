@@ -1150,7 +1150,7 @@ def test_ref_field(var mem: MemPair):
   # CHECK: lit.call {{.*}}__eq__
 
 def get_inner_ptr(s: String) -> Pointer[UInt8, AnyOrigin[mut=True]]:
-  return {}
+  return Pointer[UInt8, AnyOrigin[mut=True]].unsafe_dangling()
 def use_inner_pointer[origin: Origin[mut=True]](ptr: Pointer[UInt8, origin]): pass
 
 # CHECK-LABEL: lit.fn @"handleAnyLifetime1
