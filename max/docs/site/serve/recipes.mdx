@@ -27,9 +27,11 @@ pipeline. The majority of keys within sections correspond to `max serve` options
 that you can review in the [CLI reference](/cli/serve). Any configuration that
 you don't define explicitly falls back to default values.
 
-Here's an example recipe that serves Gemma 4 26B A4B on a single GPU:
+Here's an example of a custom recipe that serves Gemma 4 26B A4B on a single
+GPU with an FP8 KV cache and multi-token prediction (MTP):
 
 ```yaml
+# gemma-fp8-mtp-recipe.yaml
 model:
   model_path: google/gemma-4-26B-A4B-it
   device_specs: [0]
@@ -46,7 +48,7 @@ speculative:
   num_speculative_tokens: 3
 
 runtime:
-  device_graph_capture: true
+  prefer_module_v3: true
 ```
 
 In this example, each top-level section configures one part of the pipeline:
@@ -57,9 +59,6 @@ In this example, each top-level section configures one part of the pipeline:
   supported methods, see the [speculative decoding method
   table](/serve/speculative-decoding#supported-methods).
 - `runtime`: batching and execution tuning.
-
-This recipe optimizes serving performance by storing the KV cache in FP8,
-adding multi-token prediction, and turning on device graph capture.
 
 ### Configuration precedence
 
@@ -89,8 +88,13 @@ To serve a model with a bundled recipe, pass its package-relative path to
 from any directory:
 
 ```bash
-max serve --config-file max/pipelines/architectures/gemma4/recipes/gemma4_26b_a4b_tuned.yaml
+max serve --config-file max/pipelines/architectures/gemma4_modulev3/recipes/gemma4_26b_a4b.yaml
 ```
+
+This bundled recipe sets only `model_path` and `prefer_module_v3`, so it
+doesn't turn on the FP8 KV cache or MTP from the [example
+recipe](#recipe-structure). To serve with those settings, use a [custom
+recipe](#use-a-custom-recipe).
 
 ### Use a custom recipe
 
@@ -106,9 +110,6 @@ model:
   max_length: 8192
   kv_cache:
     device_memory_utilization: 0.8
-
-runtime:
-  device_graph_capture: true
 ```
 
 Serve a model using your recipe by passing the file path to `--config-file`:
@@ -133,12 +134,12 @@ architecture package.
 
 As described in [Configuration precedence](#configuration-precedence), you can
 override any value that a recipe sets on the command line. The following example
-overrides a recipe's KV cache page size, assuming that the recipe doesn't
-already set it to `256`:
+overrides the KV cache page size of `128` that the [example
+recipe](#recipe-structure) sets:
 
 ```bash
 max serve \
-  --config-file max/pipelines/architectures/gemma4/recipes/gemma4_26b_a4b_tuned.yaml \
+  --config-file gemma-fp8-mtp-recipe.yaml \
   --kv-cache-page-size 256
 ```
 
@@ -147,7 +148,7 @@ amount of GPU memory reserved for the KV cache:
 
 ```bash
 max serve \
-  --config-file max/pipelines/architectures/gemma4/recipes/gemma4_26b_a4b_tuned.yaml \
+  --config-file max/pipelines/architectures/gemma4_modulev3/recipes/gemma4_26b_a4b.yaml \
   --device-memory-utilization 0.6
 ```
 

@@ -105,15 +105,10 @@ MODEL_RECIPES = CaseInsensitiveDict({
     "google/gemma-4-12B-it__device_graph_synthesis": "max/pipelines/architectures/gemma4/recipes/gemma4_12b_device_graph_synthesis.yaml",
     "google/gemma-4-12B-it__dspark": "max/pipelines/architectures/gemma4/recipes/gemma4_12b_dspark.yaml",
     "google/gemma-4-26B-A4B-it__modulev3": "max/pipelines/architectures/gemma4_modulev3/recipes/gemma4_26b_a4b.yaml",
-    "google/gemma-4-26B-A4B-it__tuned": "max/pipelines/architectures/gemma4/recipes/gemma4_26b_a4b_tuned.yaml",
     "google/gemma-4-31B-it__cascade": "max/pipelines/architectures/gemma4/recipes/gemma4_31b_cascade.yaml",
     "google/gemma-4-31B-it__device_graph_synthesis_tp2": "max/pipelines/architectures/gemma4/recipes/gemma4_31b_device_graph_synthesis_tp2.yaml",
     "google/gemma-4-31B-it__modulev3": "max/pipelines/architectures/gemma4_modulev3/recipes/gemma4_31b.yaml",
-    "google/gemma-4-31B-it__rust_tiered_kvconnector": "max/pipelines/architectures/gemma4/recipes/gemma4_31b_rust_tiered_kvconnector.yaml",
-    "google/gemma-4-31B-it__tuned": "max/pipelines/architectures/gemma4/recipes/gemma4_31b_tuned.yaml",
     "nvidia/Gemma-4-26B-A4B-NVFP4__modulev3": "max/pipelines/architectures/gemma4_modulev3/recipes/gemma4_26b_a4b_nvfp4.yaml",
-    "nvidia/Gemma-4-26B-A4B-NVFP4__tuned": "max/pipelines/architectures/gemma4/recipes/gemma4_26b_a4b_nvfp4_tuned.yaml",
-    "nvidia/Gemma-4-31B-IT-NVFP4__tuned": "max/pipelines/architectures/gemma4/recipes/gemma4_31b_nvfp4_tuned.yaml",
     "google/gemma-3-27b-it__modulev3": "max/pipelines/architectures/gemma3_modulev3/recipes/gemma3_27b.yaml",
     "meta-llama/Llama-3.1-8B-Instruct__dflash": "max/pipelines/architectures/llama3/recipes/llama31_8b_dflash.yaml",
     "meta-llama/Llama-3.1-8B-Instruct__eagle": "max/pipelines/architectures/llama3/recipes/llama31_8b_eagle.yaml",
@@ -194,8 +189,12 @@ class ServerCommand(NamedTuple):
 # Repos a model needs beside its base repo and recipe, such as the draft a
 # Mach speculative variant exports with.
 VARIANT_REPOS: Mapping[str, tuple[str, ...]] = {
+    "google/gemma-4-26B-A4B-it__tuned": (
+        "google/gemma-4-26B-A4B-it-assistant",
+    ),
     "google/gemma-4-31B-it__mtp": ("google/gemma-4-31B-it-assistant",),
     "google/gemma-4-31B-it__pp_mtp": ("google/gemma-4-31B-it-assistant",),
+    "google/gemma-4-31B-it__tuned": ("google/gemma-4-31B-it-assistant",),
     "meta-models/Muse-Spark-Open-816B-A42B-NVFP4__dspark": (
         "Inferact/Muse-Spark-Open-DSpark",
     ),
@@ -203,6 +202,11 @@ VARIANT_REPOS: Mapping[str, tuple[str, ...]] = {
     "moonshotai/Kimi-K3.1-Pro__dspark": (
         "Inferact/Kimi-K3.1-Pro-DSpark-preview",
     ),
+    "nvidia/Gemma-4-26B-A4B-NVFP4__tuned": (
+        "google/gemma-4-26B-A4B-it-assistant",
+    ),
+    "nvidia/Gemma-4-31B-IT-NVFP4__mtp": ("google/gemma-4-31B-it-assistant",),
+    "nvidia/Gemma-4-31B-IT-NVFP4__tuned": ("google/gemma-4-31B-it-assistant",),
     "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4__modulev3_dspark_mixed": (
         "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4-DSpark",
     ),

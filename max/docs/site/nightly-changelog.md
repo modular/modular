@@ -74,6 +74,19 @@ This version is still a work in progress.
   the `Lfm3OmniForConditionalGeneration` architecture, with text, image and
   video input.
 
+- Removed Gemma 4's tuned and tiered-cache bundled recipes from
+  `max/pipelines/architectures/gemma4/recipes/`: `gemma4_26b_a4b_tuned.yaml`,
+  `gemma4_26b_a4b_nvfp4_tuned.yaml`, `gemma4_31b_tuned.yaml`,
+  `gemma4_31b_nvfp4_tuned.yaml`, and
+  `gemma4_31b_rust_tiered_kvconnector.yaml`. Use the ModuleV3 recipes in
+  `max/pipelines/architectures/gemma4_modulev3/recipes/` instead, such as
+  `gemma4_26b_a4b.yaml`. To keep the settings the old recipes used, add them
+  to a [custom recipe](/serve/recipes#use-a-custom-recipe): an FP8 KV cache
+  (`kv_cache_format: float8_e4m3fn`), a KV cache page size of 128, the
+  matching `-assistant` checkpoint as an MTP draft model with three
+  speculative tokens, and the `rust_tiered` KV connector for host and disk
+  offload.
+
 ## Inference server
 
 - **Breaking change.** `--num-speculative-tokens` now takes a width list, such

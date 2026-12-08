@@ -41,6 +41,8 @@ PIPELINES: Final[list[PipelineEntry]] = [
         gpu_flag="--devices gpu:0",
         instance_type="bm.gpu.b200.1",
         timeout=60,
+        # Mach only, serving the export artifact over an FP8 KV cache.
+        mach_key="google/gemma-4-31B-it__fp8_kv",
     ),
     # Mach only: the NVFP4 target with the DSpark draft, 7 speculative tokens.
     PipelineEntry(
