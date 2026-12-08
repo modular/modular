@@ -19,6 +19,8 @@ from typing import Literal
 
 import numpy as np
 import pytest
+from max.dtype import DType
+from max.graph import DeviceRef, Dim, Graph, TensorType, ops
 from max.nn._graph_ops.sampling import (
     AcceptanceSampler,
     synthetic_acceptance_rates_for_length,
@@ -115,3 +117,72 @@ def test_real_verdict_reports_no_length() -> None:
     sampler = AcceptanceSampler(num_draft_steps=5, use_stochastic=True)
     assert sampler.acceptance_rule == "stochastic"
     assert sampler.synthetic_acceptance_length is None
+
+
+def test_synthetic_verdict_judges_a_replica_slice() -> None:
+    """A data-parallel replica verifies only its own rows, so the synthetic
+    verdict keeps the slice's row dimension and keys its draws per row
+    rather than off the graph's single seed stream."""
+    device = DeviceRef.GPU(0)
+    rows = "replica_rows"
+
+    def per_row(dtype: DType) -> TensorType:
+        return TensorType(dtype, [rows], device)
+
+    with Graph(
+        "synthetic_replica_slice",
+        input_types=[
+            TensorType(DType.int64, [rows, "num_steps"], device),
+            TensorType(
+                DType.float32, ["total_output_len", "vocab_size"], device
+            ),
+            per_row(DType.uint64),
+            per_row(DType.float32),
+            per_row(DType.int64),
+            per_row(DType.float32),
+        ],
+    ) as graph:
+        drafts, logits, seed, temperature, top_k, top_p = (
+            value.tensor for value in graph.inputs
+        )
+        sampler = AcceptanceSampler(
+            synthetic_acceptance_rate=0.502,
+            num_draft_steps=5,
+            use_stochastic=True,
+            synthetic_acceptance_schedule="minimum_variance",
+        )
+        first_rejected, recovered, bonus = sampler(
+            drafts,
+            logits,
+            seed=seed,
+            temperature=temperature,
+            top_k=top_k,
+            max_k=ops.constant(-1, DType.int64, DeviceRef.CPU()),
+            top_p=top_p,
+            min_top_p=ops.constant(1.0, DType.float32, DeviceRef.CPU()),
+            rows=rows,
+        )
+        graph.output(first_rejected, recovered, bonus)
+
+    assert first_rejected.shape == [Dim(rows)]
+    assert recovered.shape == [Dim(rows), Dim("num_steps")]
+    assert bonus.shape == [Dim(rows), 1]
+    assert "sampler.keyed_uniform" in str(graph)
+
+
+def test_greedy_verdict_refuses_a_replica_slice() -> None:
+    device = DeviceRef.GPU(0)
+    with Graph(
+        "greedy_replica_slice",
+        input_types=[
+            TensorType(DType.int64, ["replica_rows", "num_steps"], device),
+            TensorType(
+                DType.float32, ["total_output_len", "vocab_size"], device
+            ),
+        ],
+    ) as graph:
+        drafts, logits = (value.tensor for value in graph.inputs)
+        sampler = AcceptanceSampler(num_draft_steps=5, use_stochastic=False)
+        with pytest.raises(ValueError, match="named row dimension"):
+            sampler(drafts, logits, rows="replica_rows")
+        graph.output()

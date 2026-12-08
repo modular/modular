@@ -79,11 +79,11 @@ _SEED_DOMAIN_BONUS = 0xC4CEB9FE1A85EC53
 # accept decisions. An explicitly keyed draw needs its own domain.
 _SEED_DOMAIN_COIN = 0xC2B2AE3D27D4EB4F
 
-# MurmurHash3 fmix64's first constant, tagging the synthetic sampler's
-# implicit RNG stream. Synthetic acceptance never reads the drafted token, so
-# nothing here can invert against it the way the sampled verdict's coin did --
-# but keeping every batch-level stream on its own domain tag is cheap
-# insurance against a future caller adding one.
+# MurmurHash3 fmix64's first constant, tagging the synthetic verdict's accept
+# draws. Synthetic acceptance never reads the drafted token, so nothing here
+# can invert against it the way the sampled verdict's coin did -- but keeping
+# every keyed family on its own domain tag is cheap insurance against a future
+# caller adding one.
 _SEED_DOMAIN_SYNTHETIC = 0xFF51AFD7ED558CCD
 
 _INDEX_GLUE_MAX_ELEMENTS = 4096
@@ -661,7 +661,9 @@ def synthetic_acceptance_sampler(
         acceptance_rates: Acceptance probability of each draft position,
             conditional on every earlier position accepting. A step that
             verifies fewer drafts reads the leading entries.
-        seed: Per-execute seed tensor. The accept draws use its row-0 value.
+        seed: Per-execute seed tensor. Each accept draw is keyed by its
+            row's seed and draft position, so a row gets the same verdict in
+            any slice of the batch. A shared seed keys the rows by index.
         temperature: Per-row temperature used to scale logits before
             sampling. Set together with the other sampling params or
             not at all.
@@ -701,12 +703,18 @@ def synthetic_acceptance_sampler(
             rows=rows,
         )
 
-    _set_domain_seed(seed, _SEED_DOMAIN_SYNTHETIC)
-
-    float_type = TensorType(
-        DType.float32, draft_tokens.type.shape, device=device
+    # Each row draws from its own key, not from the graph stream, which reads
+    # row 0's seed: a replica's slice can be empty, and its rows must not use
+    # another request's key.
+    batch_size, num_steps = draft_tokens.shape
+    random_values = keyed_uniform(
+        ops.reshape(
+            _keyed_step_seeds(
+                seed, batch_size, num_steps, device, _SEED_DOMAIN_SYNTHETIC
+            ),
+            [batch_size, num_steps],
+        )
     )
-    random_values = ops.random.uniform(like=float_type, range=(0.0, 1.0))
 
     # Positions come from the draws' own shape, so the verify width stays
     # symbolic.
@@ -969,7 +977,7 @@ class AcceptanceSampler:
             penalties: Presence/frequency penalties, one CSR row per row of
                 ``target_logits``, subtracted before anything is sampled.
             rows: The name of the batch dimension, for a caller that verifies
-                a slice of the batch (the stochastic path only).
+                a slice of the batch (the stochastic and synthetic paths).
             verify_lengths: Each row's verified draft count ``[batch]``
                 int32, in ``0..=num_steps`` (the sampled-proposal stochastic
                 path only). Argmax-family callers mask the draft ids past
@@ -977,11 +985,9 @@ class AcceptanceSampler:
                 raises; a synthetic rate refuses the pair at config
                 validation.
         """
-        if rows != "batch_size" and not (
-            self._use_stochastic and self._synthetic_rates is None
-        ):
+        if rows != "batch_size" and self.acceptance_rule == "greedy":
             raise ValueError(
-                "a named row dimension needs stochastic acceptance"
+                "a named row dimension needs stochastic or synthetic acceptance"
             )
         if verify_lengths is not None and self._draft_proposal != "sampled":
             raise ValueError(
