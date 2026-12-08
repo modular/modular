@@ -1339,15 +1339,17 @@ modular_eager_py_test(
 # Presubmit keeps the ragged-batch pool oracle (the bit-exact verify +
 # fold + conv replay against the plain decode), the fold-past-the-count
 # RED that proves that oracle can fail, and the host-side contract
-# checks; the committed-window landing and the live/ring row-swap RED
-# run in the postsubmit sibling below.
+# checks; the committed-window landing, the live/ring row-swap RED and
+# the gfx950 mixed-verify rollback run in the postsubmit sibling below.
+# K3 does not serve mixed verify yet, and the mixed case nearly doubles
+# this target's MI355 time.
 modular_eager_py_test(
     name = "spec_kda_rollback_tests_gpu",
     size = "enormous",
     srcs = ["test_spec_kda_rollback.py"],
     args = [
         "-k",
-        "'not tp2 and not tp1_committed and not live_ring_row_swap'",
+        "'not tp2 and not tp1_committed and not live_ring_row_swap and not mixed_rollback'",
     ],
     exec_properties = {
         "test.resources:gpu-memory": "2",
@@ -1370,17 +1372,18 @@ modular_eager_py_test(
     ],
 )
 
-# The two one-GPU cases the presubmit target above leaves out: the
-# committed-window landing and the live/ring row-table swap RED that
-# proves it can fail. A postsubmit job runs this sibling alongside the
-# untagged presubmit target, so every one-GPU case runs exactly once.
+# The one-GPU cases the presubmit target above leaves out: the
+# committed-window landing, the live/ring row-table swap RED that proves
+# it can fail, and the gfx950 mixed-verify rollback. A postsubmit job
+# runs this sibling alongside the untagged presubmit target, so every
+# one-GPU case runs exactly once.
 modular_eager_py_test(
     name = "spec_kda_rollback_committed_postsubmit_tests_gpu",
     size = "enormous",
     srcs = ["test_spec_kda_rollback.py"],
     args = [
         "-k",
-        "'tp1_committed or live_ring_row_swap'",
+        "'tp1_committed or live_ring_row_swap or mixed_rollback'",
     ],
     exec_properties = {
         "test.resources:gpu-memory": "2",
