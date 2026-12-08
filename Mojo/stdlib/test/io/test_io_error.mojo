@@ -11,6 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
+from std.collections.string import UTF8Error
 from std.ffi import ErrNo, set_errno
 from std.io import IOError, IOErrorKind
 from std.net.addr import IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr
@@ -184,6 +185,23 @@ def test_write_repr_to_with_subject() raises:
         String(
             t"IOError(operation={repr(operation)},"
             t" addr={repr(String(addr))}, {os_fields})"
+        ),
+    )
+
+
+def test_utf8_error() raises:
+    var operation: StaticString = "read"
+    var error = IOError(
+        utf8_error=UTF8Error(valid_up_to=1), operation=operation
+    )
+    assert_equal(error.kind(), IOErrorKind.invalid_data)
+    assert_equal(String(error), "read: invalid UTF-8 at byte index 1")
+    assert_equal(
+        repr(error),
+        String(
+            t"IOError(operation={repr(operation)},"
+            t" kind={repr(IOErrorKind.invalid_data)},"
+            t" message='invalid UTF-8 at byte index 1')"
         ),
     )
 

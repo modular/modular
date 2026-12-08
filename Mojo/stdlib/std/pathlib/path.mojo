@@ -424,14 +424,15 @@ struct Path(
         """
         return std.os.path.isfile(self)
 
-    def read_text(self) raises -> String:
+    def read_text(self) raises IOError -> String:
         """Returns content of the file.
 
         Returns:
           Contents of file as string.
 
         Raises:
-            If the operation fails.
+            `IOError` if the operation fails, or with kind `invalid_data` if
+            the file isn't valid UTF-8.
 
         Example:
 
@@ -446,7 +447,10 @@ struct Path(
         ```
         """
         with open(self, "r") as f:
-            return f.read()
+            try:
+                return f.read()
+            except e:
+                raise e._with_subject(.path(self.path))
 
     def read_bytes(self) raises IOError -> List[Byte]:
         """Returns content of the file as bytes.

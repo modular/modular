@@ -340,6 +340,26 @@ def test_read_then_decode_handles_each_error_type() raises:
         raise Error("read a removed file without an error")
 
 
+def test_read_invalid_utf8_raises_invalid_data() raises:
+    var temp_file = Path(gettempdir().value()) / "test_read_invalid_utf8"
+    with open(temp_file, "w") as f:
+        f.write_all([Byte(ord("a")), 0xFF])
+
+    with assert_raises(
+        check=lambda (e: IOError) -> Bool: e.kind() == .invalid_data
+        and String(e) == "read: invalid UTF-8 at byte index 1"
+    ):
+        _ = open(temp_file, "r").read()
+
+    var message = String("read ", temp_file, ": invalid UTF-8 at byte index 1")
+    with assert_raises(
+        check=lambda (e: IOError) {message} -> Bool: e.kind() == .invalid_data
+        and String(e) == message
+    ):
+        _ = temp_file.read_text()
+    remove(temp_file)
+
+
 def test_file_seek() raises:
     import std.os
 

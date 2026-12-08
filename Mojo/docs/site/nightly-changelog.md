@@ -493,8 +493,8 @@ This version is still a work in progress.
   ```
 
 - `open()`, `FileHandle`, and the `Path` methods that read, write, or list
-  files now raise `IOError` too. `FileHandle.read()` and `Path.read_text()`
-  still raise `Error`, because decoding UTF-8 can fail.
+  files now raise `IOError` too. Invalid UTF-8 from `FileHandle.read()` or
+  `Path.read_text()` raises an `IOError` of kind `invalid_data`.
 
 - `String(from_utf8=)` and `StringSpan(from_utf8=)` now raise `UTF8Error`,
   whose `valid_up_to()` returns the byte index where the invalid UTF-8
