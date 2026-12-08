@@ -236,10 +236,11 @@ def is_vision_model(model: str) -> bool:
     if model.split("__", 1)[0] == "moonshotai/kimi-k3":
         return not model.endswith("__dspark")
     # gemma-4-12B is served text-only in MAX (gemma4_unified arch), and Mach
-    # serves its pipeline-parallel variants (`__pp`, `__pp_mtp`) text-only.
+    # serves its pipeline-parallel variants (`__pp`, `__pp_artifact`,
+    # `__pp_mtp`) text-only.
     if any(
         kw in model for kw in ("gemma-3-1b", "gemma-4-12b")
-    ) or model.endswith(("__pp", "__pp_mtp")):
+    ) or model.endswith(("__pp", "__pp_artifact", "__pp_mtp")):
         return False
     return any(
         kw in model
