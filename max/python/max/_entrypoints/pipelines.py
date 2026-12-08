@@ -356,6 +356,27 @@ def _refuse_context_parallel(
         )
 
 
+def _refuse_hisparse_offload(
+    hisparse_offload: bool | None, command: str
+) -> None:
+    """Fails a command whose pipeline can't feed a Hybrid HiSparse graph.
+
+    MAX's own pipeline never fills the host and hot tables that graph takes,
+    so a request would fail at its first execute.
+
+    Raises:
+        click.UsageError: If ``hisparse_offload`` is set.
+    """
+    if hisparse_offload:
+        raise click.UsageError(
+            f"max {command} runs MAX's own pipeline, which doesn't fill the"
+            " host and hot tables of a Hybrid HiSparse graph, so it can't take"
+            " --hisparse-offload (kv_cache.hisparse_offload). Export the model"
+            " with max export and serve the artifact on Mach with"
+            " --hisparse-host-gb."
+        )
+
+
 def click_option_requires(
     requires: str,
 ) -> Callable[..., Callable[..., Any]]:
@@ -547,6 +568,7 @@ def cli_serve(
         config_kwargs.get("prefill_context_parallel"),
         "serve",
     )
+    _refuse_hisparse_offload(config_kwargs.get("hisparse_offload"), "serve")
     pipeline_args = PipelineArgs.from_flat_kwargs(**config_kwargs)
     _refuse_eager(pipeline_args.runtime.eager, refusal)
     _refuse_context_parallel(
@@ -554,6 +576,7 @@ def cli_serve(
         pipeline_args.prefill_context_parallel,
         "serve",
     )
+    _refuse_hisparse_offload(pipeline_args.kv_cache.hisparse_offload, "serve")
     if not pipeline_args.model_path:
         raise click.UsageError(
             "No model specified. Pass --model with a Hugging Face repo ID "
@@ -849,14 +872,22 @@ def cli_pipeline(
         config_kwargs.get("prefill_context_parallel"),
         "generate",
     )
+    _refuse_hisparse_offload(config_kwargs.get("hisparse_offload"), "generate")
     # When --profile is set and we have a usable nsys + NVIDIA GPU, re-exec
     # under nsys *before* loading any model state. The child process picks
     # up the same argv, detects it is running under nsys, and runs normally.
     # This keeps the parent process's wasted work to ~zero.
     if profile:
-        # An image model would fail under nsys and hide the error behind
-        # nsys's own, so the flags are checked before the re-exec.
+        # An image model, or a config file that sets a refused field, would
+        # fail under nsys and hide the error behind nsys's own, so the flags
+        # are checked before the re-exec.
         args = PipelineArgs.from_flat_kwargs(**config_kwargs)
+        _refuse_context_parallel(
+            args.decode_context_parallel_degree,
+            args.prefill_context_parallel,
+            "generate",
+        )
+        _refuse_hisparse_offload(args.kv_cache.hisparse_offload, "generate")
         check_flags_fit_model(
             set_flags, is_image_generation_model(args), args.model_path
         )
@@ -898,6 +929,9 @@ def cli_pipeline(
         pipeline_args.decode_context_parallel_degree,
         pipeline_args.prefill_context_parallel,
         "generate",
+    )
+    _refuse_hisparse_offload(
+        pipeline_args.kv_cache.hisparse_offload, "generate"
     )
     image_model = is_image_generation_model(pipeline_args)
     check_flags_fit_model(set_flags, image_model, pipeline_args.model_path)
@@ -1110,26 +1144,12 @@ def cli_warm_cache(target: str | None, **config_kwargs) -> None:
         " (the default) captures no prefill step."
     ),
 )
-@click.option(
-    "--hisparse",
-    is_flag=True,
-    default=False,
-    help=(
-        "Build the graphs for Hybrid HiSparse: a decoding request may give up"
-        " the GPU copy of its older latent pages to a pinned host mirror and"
-        " read back only the rows its indexer selects. Only a serving engine"
-        " that binds the mirror (Mach's --hisparse-host-gb) serves the"
-        " artifact. GLM-5.x and DeepSeek-V3.2 ModuleV3 only, with an FP8"
-        " latent cache and no context parallelism."
-    ),
-)
 def cli_export(
     output: Path,
     overwrite: bool,
     format_spec: Path | None,
     prefill_token_budget: int | None,
     prefill_graph_max_tokens: int,
-    hisparse: bool,
     target: str | None,
     **config_kwargs: Any,
 ) -> None:
@@ -1197,10 +1217,6 @@ def cli_export(
             " quantizers, so it needs that option."
         )
     _refuse_eager(config_kwargs.get("eager"), refusal)
-    if hisparse:
-        # `max serve` offers no flag for it: MAX's pipeline never fills the
-        # host and hot tables the graph then takes.
-        config_kwargs["sparse_offload"] = True
     pipeline_args = PipelineArgs.from_flat_kwargs(**config_kwargs)
     _refuse_eager(pipeline_args.runtime.eager, refusal)
     inputs: dict[str, JsonValue] = {

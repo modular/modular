@@ -47,7 +47,7 @@ from max._artifact.engine_config import (
 from max._artifact.export import (
     SupportsCompiledModules,
     _check_batch_context_window,
-    _check_sparse_offload,
+    _check_hisparse_offload,
     _prefill_context_parallel,
     _takes_mrope_positions,
     _verify_facts,
@@ -1624,12 +1624,14 @@ def test_a_cli_export_records_its_inputs(
 def test_a_hisparse_cli_export_records_the_offload(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    run = _run_cli_export(tmp_path / "pipeline", monkeypatch, ["--hisparse"])
+    run = _run_cli_export(
+        tmp_path / "pipeline", monkeypatch, ["--hisparse-offload"]
+    )
     assert run.result.exit_code == 0, run.result.output
     (args,) = run.pipeline_args
-    assert args.kv_cache.sparse_offload
+    assert args.kv_cache.hisparse_offload
     (export,) = run.exports
-    assert export["inputs"]["pipeline"]["kv_cache"]["sparse_offload"] is True
+    assert export["inputs"]["pipeline"]["kv_cache"]["hisparse_offload"] is True
 
 
 def _exported(
@@ -2724,12 +2726,12 @@ def test_only_a_sparse_unsplit_latent_offloads(changes: dict[str, Any]) -> None:
         _sparse_latent(sparse_offload=True, **changes)
 
 
-def _hisparse_config(sparse_offload: bool) -> PipelineConfig:
+def _hisparse_config(hisparse_offload: bool) -> PipelineConfig:
     config = _pipeline_config(sampling=SamplingConfig.model_construct())
     model = config.model.model_copy(
         update={
             "kv_cache": config.model.kv_cache.model_copy(
-                update={"sparse_offload": sparse_offload}
+                update={"hisparse_offload": hisparse_offload}
             )
         }
     )
@@ -2739,16 +2741,22 @@ def _hisparse_config(sparse_offload: bool) -> PipelineConfig:
 def test_a_hisparse_export_refuses_an_architecture_without_a_mirror() -> None:
     resident = pipeline_kv_cache(_sparse_latent())
     offloaded = pipeline_kv_cache(_sparse_latent(sparse_offload=True))
-    with pytest.raises(ArtifactError, match="--hisparse asks for a host"):
-        _check_sparse_offload(
+    with pytest.raises(
+        ArtifactError, match="--hisparse-offload asks for a host"
+    ):
+        _check_hisparse_offload(
             _hisparse_config(True), "LlamaForCausalLM", resident
         )
-    with pytest.raises(ArtifactError, match="--hisparse asks for a host"):
-        _check_sparse_offload(_hisparse_config(True), "LlamaForCausalLM", None)
-    _check_sparse_offload(
+    with pytest.raises(
+        ArtifactError, match="--hisparse-offload asks for a host"
+    ):
+        _check_hisparse_offload(
+            _hisparse_config(True), "LlamaForCausalLM", None
+        )
+    _check_hisparse_offload(
         _hisparse_config(True), "GlmMoeDsaForCausalLM", offloaded
     )
-    _check_sparse_offload(
+    _check_hisparse_offload(
         _hisparse_config(False), "GlmMoeDsaForCausalLM", resident
     )
 

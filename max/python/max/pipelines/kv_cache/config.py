@@ -427,21 +427,22 @@ class KVCacheConfig(ConfigModel):
     )
     """Optional 32-byte hex seed for KV-cache hashing."""
 
-    sparse_offload: bool = Field(
+    hisparse_offload: bool = Field(
         default=False,
         description=(
             "Build the graph for Hybrid HiSparse, which lets a decoding "
             "request give up the GPU copy of its older latent pages to a "
             "pinned host mirror and read back only the rows its indexer "
             "selects, through a per-request hot buffer. Only the GLM-5.x "
-            "and DeepSeek-V3.2 ModuleV3 architectures read it, and only "
-            "with an FP8 latent and no context parallelism; everything "
-            "else ignores it."
+            "and DeepSeek-V3.2 ModuleV3 architectures read it, with an FP8 "
+            "latent and no context parallelism. Set it on max export and "
+            "serve the artifact on Mach with --hisparse-host-gb: max serve "
+            "and max generate refuse it."
         ),
     )
     """Whether the graph takes Hybrid HiSparse's host and hot tables.
 
-    The exporters' ``--hisparse`` sets it (gen-mef and ``max export``).
+    ``max export --hisparse-offload`` and gen-mef's ``--hisparse`` set it.
     gen-mef records the sizes it implies in the input-spec sidecar; a
     pipeline artifact marks the offloaded pool leaf, and its hot table's
     width carries the hot pages.

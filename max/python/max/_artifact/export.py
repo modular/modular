@@ -942,14 +942,14 @@ def _warn_unhonored_context_parallel(
         )
 
 
-def _check_sparse_offload(
+def _check_hisparse_offload(
     pipeline_config: PipelineConfig,
     architecture: str,
     kv_cache: KVCacheLayout | None,
 ) -> None:
     """Refuses a HiSparse export whose architecture built no host mirror.
 
-    An architecture that doesn't read ``sparse_offload`` builds its usual
+    An architecture that doesn't read ``hisparse_offload`` builds its usual
     graphs, which a serving engine would boot without the mirror asked for.
     """
     offloaded = [
@@ -959,12 +959,12 @@ def _check_sparse_offload(
         if leaf.sparse_offload
     ]
     assert len(offloaded) <= 1, f"more than one sparse leaf: {offloaded}"
-    if pipeline_config.model.kv_cache.sparse_offload and not offloaded:
+    if pipeline_config.model.kv_cache.hisparse_offload and not offloaded:
         raise ArtifactError(
-            f"--hisparse asks for a host mirror, but {architecture} builds no"
-            " sparse latent cache that offloads to one. Only the GLM-5.x and"
-            " DeepSeek-V3.2 ModuleV3 architectures do: export with"
-            " --prefer-module-v3, or leave --hisparse off."
+            f"--hisparse-offload asks for a host mirror, but {architecture}"
+            " builds no sparse latent cache that offloads to one. Only the"
+            " GLM-5.x and DeepSeek-V3.2 ModuleV3 architectures do: export"
+            " with --prefer-module-v3, or leave --hisparse-offload off."
         )
 
 
@@ -1705,7 +1705,7 @@ def export_pipeline(
         model = PipelineModules({**model.roles, **helpers})
     kv_cache = pipeline_kv_cache(kv_params) if kv_params is not None else None
     _warn_unhonored_context_parallel(pipeline_config, architecture, kv_cache)
-    _check_sparse_offload(pipeline_config, architecture, kv_cache)
+    _check_hisparse_offload(pipeline_config, architecture, kv_cache)
     artifact = model_artifact(
         model,
         pipeline_model,

@@ -392,7 +392,7 @@ def hisparse_params_for(
     model_config: MAXModelConfig,
     huggingface_config: AutoConfig,
 ) -> HiSparseParams | None:
-    """The Hybrid HiSparse sizes a ``--hisparse`` export compiles in.
+    """The Hybrid HiSparse sizes a ``--hisparse-offload`` export compiles in.
 
     ``None`` unless the export asked for HiSparse, which leaves the config —
     and so the graph — exactly what it is today. The hot buffer holds one
@@ -405,14 +405,14 @@ def hisparse_params_for(
         pipeline_config: The export's config, read for the speculative draft
             count.
         model_config: The target's model config, read for the KV page size
-            and the ``sparse_offload`` flag the exporter sets.
+            and the ``hisparse_offload`` flag the exporter sets.
         huggingface_config: The checkpoint's config, read for the top-k and
             the indexer schedule.
 
     Returns:
         The sizes, or ``None`` when the export leaves every page resident.
     """
-    if not model_config.kv_cache.sparse_offload:
+    if not model_config.kv_cache.hisparse_offload:
         return None
     speculative = pipeline_config.speculative
     query_rows = 1 + (
@@ -955,7 +955,7 @@ class Glm5_1Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
             ),
             sparse_physical_indices=True,
             context_parallel=context_parallel,
-            sparse_offload=kv_cache_config.sparse_offload,
+            sparse_offload=kv_cache_config.hisparse_offload,
         )
         # Always store the indexer's K cache in float8_e4m3fn.
         indexer_cache_dtype = DType.float8_e4m3fn
@@ -1059,8 +1059,9 @@ class Glm5_1Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
         else:
             graph_mode = "auto"
 
-        # Set only by the exporter's ``--hisparse``; ``None`` otherwise, so
-        # every existing export builds the same config it always did.
+        # ``None`` unless ``kv_cache.hisparse_offload`` is set (``max export
+        # --hisparse-offload`` or gen-mef's ``--hisparse``), so every other
+        # build gets the same config it always did.
         hisparse = hisparse_params_for(
             pipeline_config=pipeline_config,
             model_config=model_config,
