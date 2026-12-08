@@ -1,4 +1,4 @@
-// RUN: mo-opt %s --mo-tmp-decompose-composites --canonicalize | mo-opt --mogg-import-packages="mojo-pkg-paths=%kernel_api_test_pkg" --mo-to-map --map-fuse-kernels --canonicalize --cse --map-rlicm --cse --map-rcse | FileCheck %s
+// RUN: mo-opt %s --mo-decompose-composites --canonicalize | mo-opt --mogg-import-packages="mojo-pkg-paths=%kernel_api_test_pkg" --mo-to-map --map-fuse-kernels --canonicalize --cse --map-rlicm --cse --map-rcse | FileCheck %s
 
 // RoPE in its sub form, x1 * cos - x2 * sin, after the normalized row gains a
 // leading unit dim: the rope joins the norm's kernel at a reshape of the

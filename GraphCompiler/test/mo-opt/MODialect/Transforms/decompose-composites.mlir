@@ -1,4 +1,4 @@
-// RUN: mo-opt --split-input-file --mo-tmp-decompose-composites %s | FileCheck %s
+// RUN: mo-opt --split-input-file --mo-decompose-composites %s | FileCheck %s
 
 // With no kernel registered for it, rms_norm becomes the ops it is made of,
 // computed as the hand-written kernel computes it: a bf16 input accumulates in

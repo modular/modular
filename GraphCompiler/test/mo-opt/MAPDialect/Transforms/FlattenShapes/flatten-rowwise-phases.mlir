@@ -1,5 +1,5 @@
 // RUN: mo-opt %s --mogg-import-packages="mojo-pkg-paths=%kernel_api_test_lib" \
-// RUN:   --mo-tmp-decompose-composites --mo-to-map --map-fuse-kernels --map-rcse \
+// RUN:   --mo-decompose-composites --mo-to-map --map-fuse-kernels --map-rcse \
 // RUN:   --map-outline-structured-kernel-bodies --map-livm \
 // RUN:   --map-flatten-shapes | FileCheck %s
 

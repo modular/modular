@@ -1,4 +1,4 @@
-// RUN: mo-opt %s --mo-tmp-decompose-composites --canonicalize | mo-opt --mogg-import-packages="mojo-pkg-paths=%kernel_api_test_pkg" --mo-to-map --map-fuse-kernels | FileCheck %s
+// RUN: mo-opt %s --mo-decompose-composites --canonicalize | mo-opt --mogg-import-packages="mojo-pkg-paths=%kernel_api_test_pkg" --mo-to-map --map-fuse-kernels | FileCheck %s
 
 // Two rms_norms with a residual added between them, the sum also an output
 // (each rms_norm decomposed before the kernels are imported), fuse into one

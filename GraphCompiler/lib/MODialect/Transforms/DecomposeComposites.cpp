@@ -38,9 +38,6 @@
 //     dynamic_scaled_fp8(%x, %w, %ub)             %s = min(%m, %ub) / fp8_max
 //                                                 %q = cast(clamp(%n / %s))
 //
-// Temporary, until no pattern depends on a composite (rms_norm + rope, for
-// example).
-//
 //===----------------------------------------------------------------------===//
 
 #include "GraphCompiler/MODialect/MOOps.h"
@@ -55,7 +52,7 @@
 
 namespace M::MO {
 
-#define GEN_PASS_DEF_TMPDECOMPOSECOMPOSITES
+#define GEN_PASS_DEF_DECOMPOSECOMPOSITES
 #include "GraphCompiler/MODialect/Transforms/MOTransforms.h.inc"
 
 } // namespace M::MO
@@ -154,8 +151,6 @@ TensorValue lastDimExtent(RewriterBase &rewriter, Location loc,
   return onDevice(rewriter, loc, value, device);
 }
 
-// TODO(GEX-3346): a target that wants a composite whole should register a
-// custom op for it instead, and this check goes away with the pass.
 bool hasKernel(const MOGG::MojoRegistry &registry, Operation *op) {
   return registry.resolvesKernel(op->getName().getStringRef(),
                                  MOGG::MojoRegistry::getDeviceRefForOp(op));
@@ -460,8 +455,8 @@ struct DecomposeRMSNormFusedQuantize final
   const MOGG::MojoRegistry &registry;
 };
 
-struct TmpDecomposeCompositesPass final
-    : public MO::impl::TmpDecomposeCompositesBase<TmpDecomposeCompositesPass> {
+struct DecomposeCompositesPass final
+    : public MO::impl::DecomposeCompositesBase<DecomposeCompositesPass> {
   using Base::Base;
 
   void runOnOperation() override {
