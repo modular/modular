@@ -259,7 +259,7 @@ struct StaticTuple[T: _StaticTupleTraits, size: Int](
             Pointer(to=self._mlir_value)._get_kgen_pointer(),
             idx._mlir_value,
         )
-        return Pointer[origin=origin_of(self)](_mlir_value=ptr)[]
+        return Pointer[origin=origin_of(self)](kgen_pointer=ptr)[]
 
     @inline(.nodebug)
     def _replace[idx: Int](self, val: Self.T) -> Self:

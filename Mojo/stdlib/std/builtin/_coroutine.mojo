@@ -122,7 +122,7 @@ struct Coroutine[T: Deinitable, origins: OriginSet](
             size_of[_CoroutineContext]() == size_of[CtxType]()
         ), "context size must be 16 bytes"
         return {
-            _mlir_value = __mlir_op.`co.get_callback_ptr`[
+            kgen_pointer = __mlir_op.`co.get_callback_ptr`[
                 _type=__mlir_type[`!kgen.pointer<`, CtxType, `>`]
             ](self._handle)
         }
@@ -230,7 +230,7 @@ struct RaisingCoroutine[T: AnyType, origins: OriginSet](
             size_of[_CoroutineContext]() == size_of[CtxType]()
         ), "context size must be 16 bytes"
         return {
-            _mlir_value = __mlir_op.`co.get_callback_ptr`[
+            kgen_pointer = __mlir_op.`co.get_callback_ptr`[
                 _type=__mlir_type[`!kgen.pointer<`, CtxType, `>`]
             ](self._handle)
         }

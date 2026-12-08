@@ -931,7 +931,7 @@ struct Array[T: AnyType, length: Int](
             index(idx)._mlir_value,
         )
         return Pointer[_, origin, address_space=address_space](
-            _mlir_value=ptr
+            kgen_pointer=ptr
         )[]
 
     @inline(.always)

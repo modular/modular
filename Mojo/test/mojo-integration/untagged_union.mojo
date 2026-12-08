@@ -43,7 +43,7 @@ struct Storage(Copyable):
             Pointer[Self.Cases()[id], origin_of(self.raw)]._mlir_type
         ](member)
         return Pointer[Self.Cases()[id], origin_of(self)](
-            _mlir_value=__mlir_op.`lit.ref.to_pointer`(typed_member)
+            kgen_pointer=__mlir_op.`lit.ref.to_pointer`(typed_member)
         )[]
 
 

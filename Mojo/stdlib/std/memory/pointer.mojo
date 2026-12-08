@@ -534,15 +534,15 @@ struct Pointer[
 
     @doc_hidden
     @inline(.always)
-    def __init__(out self, *, _mlir_value: Self._mlir_kgen_pointer_type):
-        """Create a pointer from a low-level pointer primitive.
+    def __init__(out self, *, kgen_pointer: Self._mlir_kgen_pointer_type):
+        """Create a pointer from a low-level KGEN pointer.
 
         Args:
-            _mlir_value: The MLIR value of the pointer to construct with.
+            kgen_pointer: The raw pointer to wrap.
         """
         self._mlir_value = __mlir_op.`lit.ref.from_kgen_ptr`[
             _type=Self._mlir_type
-        ](_mlir_value)
+        ](kgen_pointer)
 
     @doc_hidden
     @always_inline("builtin")
@@ -1202,7 +1202,7 @@ struct Pointer[
           behavior unless it is back within bounds.
         """
         return {
-            _mlir_value = __mlir_op.`pop.offset`(
+            kgen_pointer = __mlir_op.`pop.offset`(
                 self._get_kgen_pointer(), index(offset)._mlir_value
             )
         }
@@ -1373,7 +1373,7 @@ struct Pointer[
           pointer become undefined behavior.
         """
         return {
-            _mlir_value = __mlir_op.`pop.noalias_pointer_cast`(
+            kgen_pointer = __mlir_op.`pop.noalias_pointer_cast`(
                 self._get_kgen_pointer()
             )
         }
@@ -2070,7 +2070,7 @@ struct Pointer[
           points to actually holds (or is being written as) a valid `U`.
         """
         return {
-            _mlir_value = __mlir_op.`pop.pointer.bitcast`[
+            kgen_pointer = __mlir_op.`pop.pointer.bitcast`[
                 _type=Pointer[
                     U, Self.origin, address_space=Self.address_space
                 ]._mlir_kgen_pointer_type,
@@ -2201,7 +2201,7 @@ struct Pointer[
           dereferencing it).
         """
         return {
-            _mlir_value = __mlir_op.`pop.pointer.bitcast`[
+            kgen_pointer = __mlir_op.`pop.pointer.bitcast`[
                 _type=Pointer[
                     Self.T, Self.origin, address_space=target_address_space
                 ]._mlir_kgen_pointer_type,

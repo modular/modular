@@ -92,7 +92,7 @@ def unsafe_stack_allocation[
         comptime match address_space:
             case .shared:
                 return {
-                    _mlir_value = __mlir_op.`pop.global_alloc`[
+                    kgen_pointer = __mlir_op.`pop.global_alloc`[
                         name=_get_kgen_string[global_name](),
                         count=count.__mlir_index__(),
                         memoryType=__mlir_attr.`#pop.global_alloc_addr_space<gpu_shared>`,
@@ -109,7 +109,7 @@ def unsafe_stack_allocation[
                 # GPU shared memory won't prevent llvm module splitting to
                 # happen since they are immutables.
                 return {
-                    _mlir_value = __mlir_op.`pop.global_alloc`[
+                    kgen_pointer = __mlir_op.`pop.global_alloc`[
                         name=_get_kgen_string[global_name](),
                         count=count.__mlir_index__(),
                         _type=Pointer[
@@ -133,7 +133,7 @@ def unsafe_stack_allocation[
                     alignment=alignment.__mlir_index__(),
                 ]()
                 return Pointer[T, MutUntrackedOrigin](
-                    _mlir_value=generic_ptr
+                    kgen_pointer=generic_ptr
                 ).unsafe_address_space_cast[address_space]()
             case _:
                 pass
@@ -143,7 +143,7 @@ def unsafe_stack_allocation[
 
     # Perform a stack allocation of the requested size, alignment, and type.
     return {
-        _mlir_value = __mlir_op.`pop.stack_allocation`[
+        kgen_pointer = __mlir_op.`pop.stack_allocation`[
             count=count.__mlir_index__(),
             _type=Pointer[
                 T, MutUntrackedOrigin, address_space=address_space

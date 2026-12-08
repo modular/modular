@@ -216,7 +216,7 @@ struct StringSpan[origin: ImmOrigin](
         # encoded, they can be arbitrary binary data.
         var length: Int = Int(mlir_value=__mlir_op.`pop.string.size`(_kgen))
         var ptr = ImmPointer[_, ImmStaticOrigin](
-            _mlir_value=__mlir_op.`pop.string.address`(_kgen)
+            kgen_pointer=__mlir_op.`pop.string.address`(_kgen)
         ).unsafe_bitcast[Byte]()
         self._slice = {unsafe_ptr = ptr, length = length}
 

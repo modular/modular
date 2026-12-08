@@ -69,5 +69,5 @@ def global_constant[
         " invalid at runtime."
     )
     return ImmPointer[origin=ImmStaticOrigin](
-        _mlir_value=__mlir_op.`pop.global_constant`[value=value]()
+        kgen_pointer=__mlir_op.`pop.global_constant`[value=value]()
     )[]

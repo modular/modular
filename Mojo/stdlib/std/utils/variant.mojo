@@ -368,7 +368,7 @@ struct _DefaultVariantStorage[*Ts: AnyType](
             _type=__mlir_type.`!kgen.pointer<scalar<ui8>>`
         ](Pointer(to=self._impl)._get_kgen_pointer())
         return Pointer[_, origin_of(self)](
-            _mlir_value=discr_ptr
+            kgen_pointer=discr_ptr
         ).unsafe_bitcast[UInt8]()[]
 
     @inline(.nodebug)
@@ -399,7 +399,7 @@ struct _DefaultVariantStorage[*Ts: AnyType](
         # The op checks the payload type and index, but not the active tag.
         # The caller must check the tag before reading through this pointer.
         return {
-            _mlir_value = __mlir_op.`pop.variant.bitcast`[
+            kgen_pointer = __mlir_op.`pop.variant.bitcast`[
                 _type=Pointer[
                     T, origin, address_space=address_space
                 ]._mlir_kgen_pointer_type,

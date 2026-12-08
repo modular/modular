@@ -1264,7 +1264,7 @@ struct VariadicList[
         # the first element.
         var array_up = Pointer(to=Pointer(_mlir_value=value)[])
         var elt_ptr = Pointer[_, ImmUntrackedOrigin](
-            _mlir_value=__mlir_op.`pop.array.gep`(
+            kgen_pointer=__mlir_op.`pop.array.gep`(
                 array_up._get_kgen_pointer(),
                 Int(0)._mlir_value,
             )

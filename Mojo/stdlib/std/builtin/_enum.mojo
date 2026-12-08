@@ -238,7 +238,7 @@ struct __UnionStorage[case_types: _MLIR.KGENParamListType[AnyType]](
             ]._mlir_type
         ](member)
         return Pointer[Self._Cases()[id], origin_of(self)](
-            _mlir_value=__mlir_op.`lit.ref.to_pointer`(typed_member)
+            kgen_pointer=__mlir_op.`lit.ref.to_pointer`(typed_member)
         )
 
 

@@ -19,7 +19,7 @@ def _malloc[
     type: AnyType, /, *, alignment: Int = 1
 ](size: Int, /) -> Pointer[type, MutUntrackedOrigin, address_space=.generic]:
     return {
-        _mlir_value = __mlir_op.`pop.aligned_alloc`[
+        kgen_pointer = __mlir_op.`pop.aligned_alloc`[
             _type=Pointer[
                 type, MutUntrackedOrigin, address_space=.generic
             ]._mlir_kgen_pointer_type

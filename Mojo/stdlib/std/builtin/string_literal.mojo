@@ -342,7 +342,7 @@ struct StringLiteral[value: __mlir_type.`!kgen.string`](
             The pointer to the data.
         """
         var ptr = Pointer[_, ImmStaticOrigin](
-            _mlir_value=__mlir_op.`pop.string.address`(self.value)
+            kgen_pointer=__mlir_op.`pop.string.address`(self.value)
         )
 
         # TODO(MSTDL-555):

@@ -469,7 +469,7 @@ struct String(
             mlir_value=__mlir_op.`pop.string.size`(data.value)
         )
         self._ptr_or_data = Pointer[_, MutUntrackedOrigin](
-            _mlir_value=__mlir_op.`pop.string.address`(data.value)
+            kgen_pointer=__mlir_op.`pop.string.address`(data.value)
         ).unsafe_bitcast[Byte]()
         # Always use static constant representation initially, defer inlining
         # decision until mutation to avoid unnecessary unsafe_memcpy.
