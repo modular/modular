@@ -106,6 +106,27 @@ _EXPECT_FAIL = [
     )
 ]
 
+# The masked and strided intrinsics require constant alignment operands. At -O0
+# no fold recovers a constant that lowering hides, so run these tests there too.
+mojo_test(
+    name = "test_intrinsics_O0",
+    srcs = ["test_intrinsics.mojo"],
+    copts = [
+        "--debug-level",
+        "full",
+        "-O0",
+    ],
+    # TODO(MSTDL-1965): Fix this ASAN timeout.
+    target_compatible_with = select({
+        "//:asan": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    deps = [
+        "@mojo//:std",
+        "@mojo//:test_utils",
+    ],
+)
+
 modular_versioned_expand_template(
     name = "test_mojo_version_generated",
     out = "test_mojo_version.mojo",
