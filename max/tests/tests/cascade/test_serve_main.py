@@ -15,19 +15,29 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import signal
 import sys
 import types
+from collections.abc import AsyncIterator, Callable, Iterator
+from types import SimpleNamespace
 
 import pytest
 from httpx import ASGITransport, AsyncClient
 from max.experimental.cascade import LocalRuntime, Runtime, Worker
 from max.experimental.cascade.deployment.context_config import ContextConfig
 from max.experimental.cascade.deployment.routing import HybridRuntime
+from max.experimental.cascade.interfaces.gen_ai import Modality
 from max.experimental.cascade.interfaces.pipeline import CascadePipeline
+from max.experimental.cascade.pipelines.legacy_serve import LegacyServePipeline
 from max.experimental.cascade.serve import main
 from max.experimental.cascade.serve.cascade_fastapi import CascadeFastAPI
 from max.pipelines.lib import PipelineArgs
+from max.pipelines.modeling.types import PipelineTask
+from max.serve.api_server import configure_app, fastapi_app
 from max.serve.config import Settings
+from max.serve.process_control import SubprocessExit
+from max.serve.telemetry.metrics import METRICS
 
 _RUST_RUNTIME_MODULE = (
     "max.experimental.cascade.rust_runtime.local_rust_runtime"
@@ -63,6 +73,7 @@ async def test_serve_starts_rust_pool_for_rust_workers(
         args: PipelineArgs,
         settings: object = None,
         mach_artifact: object = None,
+        engine: object = None,
     ) -> _Pipeline:
         return _Pipeline(hint)
 
@@ -115,6 +126,7 @@ async def test_serve_deployed_serves_settings_host_and_port(
         args: PipelineArgs,
         settings: object = None,
         mach_artifact: object = None,
+        engine: object = None,
     ) -> _Pipeline:
         return _Pipeline("cpu")
 
@@ -229,3 +241,207 @@ async def test_router_errors_use_the_openai_error_envelope(
         response = await client.request(method, path)
     assert response.status_code == status
     assert response.json()["error"]["type"] == error_type
+
+
+def _legacy_pipeline() -> LegacyServePipeline:
+    serving = SimpleNamespace(
+        pipeline_config=SimpleNamespace(
+            models=SimpleNamespace(model_name="legacy-model")
+        ),
+        task=PipelineTask.TEXT_GENERATION,
+    )
+    return LegacyServePipeline(serving)  # type: ignore[arg-type]
+
+
+@pytest.fixture
+def restore_sigterm() -> Iterator[None]:
+    """Restores the test process's SIGTERM handler, which serving replaces."""
+    handler = signal.getsignal(signal.SIGTERM)
+    yield
+    signal.signal(signal.SIGTERM, handler)
+
+
+def _serve_legacy_stubs(
+    monkeypatch: pytest.MonkeyPatch,
+    pipeline: LegacyServePipeline,
+    serve_error: BaseException | None = None,
+    on_serve: Callable[[], None] | None = None,
+) -> tuple[list[str], list[object]]:
+    """Stubs what the legacy branch calls.
+
+    Returns:
+        The calls in order, and the engine each ``build_pipeline`` got.
+    """
+    calls: list[str] = []
+    engines: list[object] = []
+
+    async def build_pipeline(
+        args: PipelineArgs,
+        settings: object = None,
+        mach_artifact: object = None,
+        engine: object = None,
+    ) -> LegacyServePipeline:
+        engines.append(engine)
+        return pipeline
+
+    async def build_router(*args: object, **kwargs: object) -> None:
+        raise AssertionError("the legacy branch serves the standard routes")
+
+    def configure_app(
+        app: object, settings: object, serving: object, zmq_base: str
+    ) -> None:
+        assert serving is pipeline.serving_settings
+        calls.append("configure_app")
+
+    @contextlib.asynccontextmanager
+    async def lifespan(
+        app: object, settings: object, serving: object, zmq_base: str
+    ) -> AsyncIterator[None]:
+        assert serving is pipeline.serving_settings
+        calls.append("lifespan enter")
+        try:
+            yield
+        finally:
+            calls.append("lifespan exit")
+
+    class _App(_ServeOnce):
+        async def serve(
+            self, host: str, port: int, settings: Settings | None = None
+        ) -> None:
+            calls.append(f"serve {host}:{port}")
+            if on_serve is not None:
+                on_serve()
+            if serve_error is not None:
+                raise serve_error
+
+    monkeypatch.setattr(main, "build_pipeline", build_pipeline)
+    monkeypatch.setattr(main, "build_router", build_router)
+    monkeypatch.setattr(main, "configure_app", configure_app)
+    monkeypatch.setattr(main, "lifespan", lifespan)
+    monkeypatch.setattr(main, "CascadeFastAPI", _App)
+    monkeypatch.setattr(main, "validate_port_is_free", lambda port: port)
+    return calls, engines
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("restore_sigterm")
+async def test_a_legacy_pipeline_serves_the_standard_routes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls, engines = _serve_legacy_stubs(monkeypatch, _legacy_pipeline())
+    await main.serve_deployed(
+        PipelineArgs(),
+        Settings(host="127.0.0.1", port=9124),
+        ContextConfig(),
+        engine="python",
+    )
+    assert calls == [
+        "configure_app",
+        "lifespan enter",
+        "serve 127.0.0.1:9124",
+        "lifespan exit",
+    ]
+    assert engines == ["python"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("restore_sigterm")
+async def test_a_legacy_model_worker_crash_stops_the_server(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _serve_legacy_stubs(
+        monkeypatch, _legacy_pipeline(), SubprocessExit("model worker")
+    )
+    with pytest.raises(SystemExit) as exited:
+        await main.serve_deployed(PipelineArgs(), Settings(), ContextConfig())
+    assert exited.value.code == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("restore_sigterm")
+async def test_sigterm_tears_the_legacy_model_worker_down(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # uvicorn re-raises SIGTERM once serve() returns. Under the default
+    # disposition that kills the process inside the lifespan, so its teardown
+    # (the model worker) never runs; serving installs a handler that unwinds.
+    def sigterm() -> None:
+        handler = signal.getsignal(signal.SIGTERM)
+        assert callable(handler), "serving installs no SIGTERM handler"
+        handler(signal.SIGTERM, None)
+
+    calls, _ = _serve_legacy_stubs(
+        monkeypatch, _legacy_pipeline(), on_serve=sigterm
+    )
+    with pytest.raises(SystemExit) as exited:
+        await main.serve_deployed(PipelineArgs(), Settings(), ContextConfig())
+    assert exited.value.code == 128 + signal.SIGTERM
+    assert calls[-1] == "lifespan exit"
+
+
+@pytest.mark.asyncio
+async def test_the_legacy_app_answers_errors_as_the_standard_server() -> None:
+    # Unstubbed: CascadeFastAPI installs its own error handlers, and
+    # configure_app must leave the standard server's in their place.
+    settings = Settings()
+    standard = fastapi_app(settings, None)
+    cascade = CascadeFastAPI()
+    configure_app(cascade, settings, None, "ipc:///tmp/unused")
+    assert cascade.exception_handlers == standard.exception_handlers
+    paths = {getattr(route, "path", None) for route in standard.routes}
+    assert {getattr(route, "path", None) for route in cascade.routes} == paths
+    for method, path in (("GET", "/no-such-route"), ("POST", "/health")):
+        answers = []
+        for app in (standard, cascade):
+            async with AsyncClient(
+                transport=ASGITransport(app=app), base_url="http://test"
+            ) as client:
+                response = await client.request(method, path)
+            answers.append((response.status_code, response.json()))
+        assert answers[0] == answers[1], (method, path)
+
+
+@pytest.mark.asyncio
+async def test_the_legacy_app_counts_each_request_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Both cascade's middleware and the standard server's count requests;
+    # the composed app must record each one once.
+    counted: list[tuple[int, str]] = []
+    monkeypatch.setattr(
+        METRICS,
+        "request_count",
+        lambda code, path: counted.append((code, path)),
+    )
+    app = main._legacy_app(Settings(), None, "ipc:///tmp/unused")
+
+    async def completions() -> dict[str, str]:
+        return {}
+
+    app.add_api_route("/v1/chat/completions", completions, methods=["POST"])
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.post("/v1/chat/completions")
+    assert response.status_code == 200
+    assert counted == [(200, "/v1/chat/completions")]
+
+
+@pytest.mark.asyncio
+async def test_a_legacy_pipeline_refuses_remote_workers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls, _ = _serve_legacy_stubs(monkeypatch, _legacy_pipeline())
+    with pytest.raises(ValueError, match="remote cascade workers"):
+        await main.serve_deployed(
+            PipelineArgs(),
+            Settings(),
+            ContextConfig(remote_gpu_workers=("http://gpu:1",)),
+        )
+    assert calls == []
+
+
+def test_a_legacy_pipeline_reports_its_task_modalities() -> None:
+    pipeline = _legacy_pipeline()
+    assert pipeline.model_name == "legacy-model"
+    assert pipeline.supported_output_modalities() == {Modality.TEXT}

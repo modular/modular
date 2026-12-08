@@ -41,9 +41,11 @@ modular_py_library(
         "//max/python/max/experimental/cascade/pipelines:all_pipelines",
         "//max/python/max/experimental/cascade/serve",
         "//max/python/max/pipelines/lib",
+        "//max/python/max/serve",
         "//max/python/max/serve:body_size_limit",
         "//max/python/max/serve:config",
         "//max/python/max/serve/telemetry",
+        "//max/python/max/serve/worker_interface",
         requirement("sse-starlette"),
     ],
 )

@@ -265,8 +265,29 @@ def cascade_gate(framework: str, cascade: bool) -> None:
         )
 
 
+def serves_on_cascade(recipe_path: str | None, server: str | None) -> bool:
+    """Whether the run serves on Cascade: ``--server``, else the recipe."""
+    if server is not None:
+        return server == "cascade"
+    return recipe_path is not None and _load_recipe(recipe_path).cascade
+
+
+def serves_on_mach_cascade(recipe_path: str | None, server: str | None) -> bool:
+    """Whether the run is a recipe's Cascade row, which serves on Mach.
+
+    ``--server cascade`` without one serves a MAX-engine model through the
+    standard server's handling, images included.
+    """
+    return serves_on_cascade(recipe_path, server) and serves_on_cascade(
+        recipe_path, None
+    )
+
+
 def runs_vision(model: str, cascade: bool) -> bool:
     """Whether the run sends images.
+
+    ``cascade`` is whether the run serves on Mach behind Cascade (see
+    :func:`serves_on_mach_cascade`), which takes no images yet.
 
     TODO(SERVSYS-1330): run the vision task with Cascade once it accepts
     images.
@@ -494,6 +515,7 @@ def get_server_cmd(
     recipe_path: str | None = None,
     autoscale_devices: bool = True,
     gpu_spec: tuple[str, int],
+    server: str | None = None,
 ) -> ServerCommand:
     if framework == "mach-ci":
         raise click.UsageError(
@@ -554,9 +576,12 @@ def get_server_cmd(
     if framework == "max-ci":
         MAX += ["--eager-usage-validator", "enabled"]
     # With no flag, max serve moves a migrated model to Mach on Cascade. Pin
-    # the standard server so a row keeps testing what it names; a Mach row
-    # sets cascade in its recipe.
-    if recipe is None or not recipe.cascade:
+    # the standard server so a row keeps testing what it names; a Cascade row
+    # sets cascade in its recipe, and the engine follows the architecture.
+    # --server overrides the recipe either way.
+    if server == "cascade":
+        MAX += ["--cascade"]
+    elif server == "legacy" or recipe is None or not recipe.cascade:
         MAX += ["--no-cascade"]
 
     if gpu_count > 1:
@@ -631,8 +656,8 @@ def get_server_cmd(
         else:
             if not serve_image:
                 raise ValueError(f"--serve-image is required for {framework}")
-            server = {"sglang": SGLANG, "vllm": VLLM}[framework]
-            cmd, env = [*container_argv(serve_image, env), *server], {}
+            server_argv = {"sglang": SGLANG, "vllm": VLLM}[framework]
+            cmd, env = [*container_argv(serve_image, env), *server_argv], {}
 
     cmd = cmd + ["--port", "8000"]
     if recipe_config is not None:
@@ -764,6 +789,16 @@ def valid_tasks() -> set[str]:
     ),
 )
 @click.option(
+    "--server",
+    type=click.Choice(["cascade", "legacy"]),
+    default=None,
+    help=(
+        "MAX only: serve on Cascade (--cascade) or the standard server "
+        "(--no-cascade) instead of the server the recipe names, so any row "
+        "can run both ways. The task list follows the server picked."
+    ),
+)
+@click.option(
     "--lm-eval-metadata",
     "lm_eval_metadata",
     type=str,
@@ -788,6 +823,7 @@ def smoke_test(
     recipe_path: str | None,
     autoscale_devices: bool,
     override_tasks: tuple[str, ...],
+    server: str | None,
     lm_eval_metadata: str | None,
 ) -> None:
     """
@@ -818,9 +854,13 @@ def smoke_test(
     if recipe_path and framework in SERVERS:
         raise ValueError(f"{framework} serves its own config, not a recipe")
     hf_model_path, recipe_path = resolve_model_path(model, recipe_path)
-    cascade = recipe_path is not None and _load_recipe(recipe_path).cascade
+    if server is not None and framework not in ("max", "max-ci"):
+        raise click.UsageError(f"--server applies to MAX, not {framework}")
+    # The server the run uses, which picks its tasks too.
+    cascade = serves_on_cascade(recipe_path, server)
     cascade_gate(framework, cascade)
-    vision = runs_vision(model, cascade)
+    mach_cascade = serves_on_mach_cascade(recipe_path, server)
+    vision = runs_vision(model, mach_cascade)
     # A recipe can serve its weights under another name; requests must use it.
     served = hf_model_path
     if recipe_path:
@@ -844,21 +884,23 @@ def smoke_test(
             recipe_path=recipe_path,
             autoscale_devices=autoscale_devices,
             gpu_spec=get_gpu_name_and_count(),
+            server=server,
         )
         logger.info(f"Starting server with command:\n {shlex.join(cmd)}")
         serving = start_server(cmd, timeout, env_overrides=server_env)
 
-    tasks = tasks_for(model, cascade, override_tasks)
+    tasks = tasks_for(model, mach_cascade, override_tasks)
 
     results = []
     all_samples = []
 
-    # TODO(SERVSYS-1318): Cascade serves no /metrics, so Cascade runs report
-    # no generated-token count.
+    # TODO(SERVSYS-1318): Cascade serves no /metrics for a Mach-engine model, so
+    # those runs report no generated-token count. A MAX-engine model on cascade
+    # runs the standard server's telemetry and serves /metrics as usual.
     metrics_url = _metrics_url(framework)
-    with serving as server:
-        logger.info(f"Server started in {server.startup_time:.2f} seconds")
-        write_github_output("startup_time", f"{server.startup_time:.2f}")
+    with serving as started:
+        logger.info(f"Server started in {started.startup_time:.2f} seconds")
+        write_github_output("startup_time", f"{started.startup_time:.2f}")
 
         for task in tasks:
             test_single_request(
@@ -885,7 +927,7 @@ def smoke_test(
 
     if results:
         summary = build_eval_summary(
-            results, startup_time_seconds=server.startup_time
+            results, startup_time_seconds=started.startup_time
         )
 
         if result_dir is not None:

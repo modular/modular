@@ -425,8 +425,8 @@ def click_option_requires(
         "Force the server. By default max serve picks per model: a model "
         "that migrated to the Rust engine (Mach) serves on Cascade, and every "
         "other model on the standard API server and model worker. --cascade "
-        "serves on Cascade, on Mach whenever the build carries it, and "
-        "--no-cascade on the standard server."
+        "serves every model on Cascade, on the engine the default would pick, "
+        "and --no-cascade on the standard server."
     ),
 )
 # Cascade-only deployment knobs. Cascade decides the transport and runs every
@@ -648,6 +648,7 @@ def cli_serve(
                 settings=settings,
                 context_config=ContextConfig(**context_kwargs),
                 mach_artifact=choice.artifact,
+                engine=choice.engine,
             )
         )
         return

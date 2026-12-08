@@ -54,6 +54,7 @@ from max.experimental.cascade.pipelines.dummy_textgen import (
     DummyTextGenPipeline,
 )
 from max.experimental.cascade.pipelines.echo_textgen import EchoTextGenPipeline
+from max.experimental.cascade.pipelines.legacy_serve import LegacyServePipeline
 from max.experimental.cascade.workers import max_tokenizer
 from max.experimental.cascade.workers.max_model_worker import (
     MAXModelWorker,
@@ -82,7 +83,11 @@ from max.pipelines.lib.arch_lookup import ServeEngine
 from max.pipelines.lib.config import PipelineConfig
 from max.pipelines.lib.reasoning import get_parser_cls as reasoning_parser_cls
 from max.pipelines.lib.reasoning import register as register_reasoning_parser
-from max.pipelines.modeling.types import ParsedReasoningDelta, ReasoningParser
+from max.pipelines.modeling.types import (
+    ParsedReasoningDelta,
+    PipelineTask,
+    ReasoningParser,
+)
 from max.pipelines.sampling import ToolCallPolicy
 from max.serve.config import Settings
 
@@ -689,8 +694,47 @@ def test_make_tokenizer_worker_rejects_a_non_tokenizer_class() -> None:
         make_tokenizer_worker("some-org/some-llm", not_a_tokenizer)
 
 
+def _stub_legacy(monkeypatch: pytest.MonkeyPatch) -> list[PipelineArgs]:
+    """Stands in for the standard server's model resolution.
+
+    Returns:
+        The arguments each :class:`LegacyServePipeline` was resolved from.
+    """
+    resolved: list[PipelineArgs] = []
+
+    def from_args(args: PipelineArgs) -> LegacyServePipeline:
+        resolved.append(args)
+        serving = SimpleNamespace(
+            pipeline_config=SimpleNamespace(
+                models=SimpleNamespace(model_name=args.model_path)
+            ),
+            task=PipelineTask.TEXT_GENERATION,
+        )
+        return LegacyServePipeline(serving)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(LegacyServePipeline, "from_args", from_args)
+    return resolved
+
+
 @pytest.mark.asyncio
-async def test_build_pipeline_arch_without_factory(
+async def test_build_pipeline_arch_without_factory_serves_the_legacy_way(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stub_arch = SimpleNamespace(
+        name="SomeForCausalLM", cascade_pipeline_factory=None
+    )
+    monkeypatch.setattr(
+        all_pipelines, "_resolve_architecture", lambda config: stub_arch
+    )
+    resolved = _stub_legacy(monkeypatch)
+    pipeline = await all_pipelines.build_pipeline(_args("some-org/some-model"))
+    assert isinstance(pipeline, LegacyServePipeline)
+    assert pipeline.model_name == "some-org/some-model"
+    assert len(resolved) == 1
+
+
+@pytest.mark.asyncio
+async def test_build_pipeline_mach_needs_a_cascade_pipeline(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     stub_arch = SimpleNamespace(
@@ -700,7 +744,58 @@ async def test_build_pipeline_arch_without_factory(
         all_pipelines, "_resolve_architecture", lambda config: stub_arch
     )
     with pytest.raises(NotImplementedError, match="no cascade"):
-        await all_pipelines.build_pipeline(_args("some-org/some-model"))
+        await all_pipelines.build_pipeline(
+            _args("some-org/some-model"), engine="mach"
+        )
+
+
+@pytest.mark.asyncio
+async def test_build_pipeline_python_engine_serves_the_legacy_way(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A python pick keeps the standard server's handling even when the build
+    # carries Mach and the architecture declares the common pipeline.
+    _stub_llama_arch(monkeypatch)
+    _install_mach(monkeypatch, reason=None)
+    _stub_legacy(monkeypatch)
+    pipeline = await all_pipelines.build_pipeline(
+        _args("some-org/some-llm"), engine="python"
+    )
+    assert isinstance(pipeline, LegacyServePipeline)
+
+
+@pytest.mark.asyncio
+async def test_build_pipeline_python_engine_keeps_a_named_worker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stub_llama_arch(monkeypatch)
+    _install_mach(monkeypatch, reason=None)
+    resolved = _stub_legacy(monkeypatch)
+    pipeline = await all_pipelines.build_pipeline(
+        _args(
+            "some-org/some-llm",
+            "max.experimental.cascade.workers.max_tokenizer:MAXTokenizer",
+        ),
+        engine="python",
+    )
+    assert isinstance(pipeline, CommonTextGenPipeline)
+    assert isinstance(pipeline.tokenizer, MAXTokenizer)
+    # The python pick never takes the Mach model worker.
+    assert isinstance(pipeline.model, MAXModelWorker)
+    assert not resolved
+
+
+@pytest.mark.asyncio
+async def test_build_pipeline_mach_engine_serves_on_mach(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stub_llama_arch(monkeypatch)
+    _install_mach(monkeypatch, reason=None)
+    pipeline = await all_pipelines.build_pipeline(
+        _args("some-org/some-llm"), engine="mach"
+    )
+    assert isinstance(pipeline, CommonTextGenPipeline)
+    assert isinstance(pipeline.model, _StubModelWorker)
 
 
 @pytest.mark.asyncio

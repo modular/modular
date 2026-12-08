@@ -337,6 +337,62 @@ def test_max_rows_pin_the_server_their_recipe_names(
     assert ("--no-cascade" in cmd) is pinned
 
 
+@pytest.mark.parametrize(
+    ("variant", "server", "flag"),
+    [
+        ("meta-llama/Llama-3.1-8B-Instruct__modulev3", "cascade", "--cascade"),
+        ("google/gemma-4-31B-it__cascade", "legacy", "--no-cascade"),
+        ("google/gemma-4-31B-it__cascade", "cascade", "--cascade"),
+    ],
+)
+def test_server_option_overrides_the_recipe(
+    monkeypatch: MonkeyPatch, variant: str, server: str, flag: str
+) -> None:
+    monkeypatch.setattr(smoke_test, "_inside_bazel", lambda: False)
+    cmd, _ = smoke_test.get_server_cmd(
+        "max", variant, gpu_spec=("NVIDIA B200", 1), server=server
+    )
+    assert flag in cmd
+    other = "--no-cascade" if flag == "--cascade" else "--cascade"
+    assert other not in cmd
+
+
+@pytest.mark.parametrize(
+    ("variant", "server", "cascade"),
+    [
+        ("google/gemma-4-31B-it__cascade", None, True),
+        ("google/gemma-4-31B-it__cascade", "legacy", False),
+        ("meta-llama/Llama-3.1-8B-Instruct__modulev3", "cascade", True),
+        ("meta-llama/Llama-3.1-8B-Instruct__modulev3", None, False),
+    ],
+)
+def test_server_option_picks_the_tasks_server(
+    variant: str, server: str | None, cascade: bool
+) -> None:
+    recipe_path = smoke_test.MODEL_RECIPES[variant]
+    assert smoke_test.serves_on_cascade(recipe_path, server) is cascade
+
+
+@pytest.mark.parametrize(
+    ("variant", "server", "mach"),
+    [
+        ("google/gemma-4-31B-it__cascade", None, True),
+        ("google/gemma-4-31B-it__cascade", "cascade", True),
+        ("google/gemma-4-31B-it__cascade", "legacy", False),
+        ("meta-llama/Llama-3.1-8B-Instruct__modulev3", "cascade", False),
+        ("meta-llama/Llama-3.1-8B-Instruct__modulev3", None, False),
+    ],
+)
+def test_only_a_recipe_cascade_row_skips_vision(
+    variant: str, server: str | None, mach: bool
+) -> None:
+    # --server cascade on a MAX-engine row keeps the vision task: cascade
+    # serves it through the standard handling. Only the recipe's Mach row
+    # has no vision path yet.
+    recipe_path = smoke_test.MODEL_RECIPES[variant]
+    assert smoke_test.serves_on_mach_cascade(recipe_path, server) is mach
+
+
 def test_merge_serve_extra_args_appends_when_absent() -> None:
     args = ["prog", "model", "--framework", "max-ci"]
     merged = smoke_test.merge_serve_extra_args(

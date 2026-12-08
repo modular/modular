@@ -34,12 +34,21 @@ from pathlib import Path
 from max.experimental.cascade.core.fd_limits import raise_nofile_soft_limit
 from max.experimental.cascade.deployment.context_config import ContextConfig
 from max.experimental.cascade.pipelines.all_pipelines import build_pipeline
+from max.experimental.cascade.pipelines.legacy_serve import LegacyServePipeline
 from max.experimental.cascade.serve.all_routes import build_router
 from max.experimental.cascade.serve.cascade_fastapi import CascadeFastAPI
 from max.pipelines.lib import PipelineArgs
 from max.serve._body_size_limit import RequestBodySizeLimitMiddleware
+from max.serve.api_server import (
+    ServingTokenGeneratorSettings,
+    configure_app,
+    lifespan,
+    serve_in_lifespan,
+    validate_port_is_free,
+)
 from max.serve.config import Settings
 from max.serve.telemetry.metrics import METRICS, SyncClient
+from max.serve.worker_interface._zmq_queue import generate_zmq_ipc_path
 from sse_starlette.sse import unpatch_uvicorn_signal_handler
 
 logger = logging.getLogger(__name__)
@@ -50,6 +59,7 @@ async def serve_deployed(
     settings: Settings,
     context_config: ContextConfig,
     mach_artifact: Path | None = None,
+    engine: str | None = None,
 ) -> None:
     """Serve *pipeline_args* until shutdown.
 
@@ -64,11 +74,34 @@ async def serve_deployed(
         context_config: The worker context to deploy into.
         mach_artifact: The pipeline artifact ``max serve``'s engine selection
             exported when it picked Mach, which the Mach model worker boots.
+        engine: The engine ``max serve``'s engine selection picked,
+            ``"mach"`` or ``"python"``. ``None`` lets
+            :func:`~max.experimental.cascade.pipelines.all_pipelines.build_pipeline`
+            pick, as a library caller does.
+
+    Raises:
+        ValueError: If the model serves on the MAX model worker and
+            *context_config* names remote workers, which only cascade
+            pipelines deploy to.
     """
     raise_nofile_soft_limit()
 
     logger.info("Building cascade pipeline ...")
-    pipeline = await build_pipeline(pipeline_args, settings, mach_artifact)
+    pipeline = await build_pipeline(
+        pipeline_args, settings, mach_artifact, engine=engine
+    )
+    if isinstance(pipeline, LegacyServePipeline):
+        if (
+            context_config.remote_cpu_workers
+            or context_config.remote_gpu_workers
+        ):
+            raise ValueError(
+                f"{pipeline.model_name} serves on the MAX model worker, which "
+                "runs in this host; remote cascade workers are not supported "
+                "for it."
+            )
+        await _serve_legacy(pipeline, settings)
+        return
 
     # The standard server records its request-level metrics in the API process.
     # Cascade's frontend is that process, and this client commits into the
@@ -124,6 +157,51 @@ async def serve_deployed(
         unpatch_uvicorn_signal_handler()
 
         await _serve_until_worker_exits(app, settings, worker_closes)
+
+
+async def _serve_legacy(
+    pipeline: LegacyServePipeline, settings: Settings
+) -> None:
+    """Serve *pipeline* with the standard server's routes and model worker.
+
+    The app carries the standard server's middleware, routes, exception
+    handlers and app state, and :func:`~max.serve.api_server.lifespan` starts
+    its model worker and telemetry, so a request sees what ``max serve``
+    without cascade gives it. It serves through the standard server's
+    :func:`~max.serve.api_server.serve_in_lifespan`, so it shuts down the same
+    way too.
+    """
+    # Fail before the model worker loads the model.
+    validate_port_is_free(settings.port)
+    zmq_endpoint_base = generate_zmq_ipc_path()
+    app = _legacy_app(settings, pipeline.serving_settings, zmq_endpoint_base)
+
+    logger.info(
+        "Serving %s on the MAX model worker on %s:%d",
+        pipeline.model_name,
+        settings.host,
+        settings.port,
+    )
+    await serve_in_lifespan(
+        lifespan(app, settings, pipeline.serving_settings, zmq_endpoint_base),
+        lambda: app.serve(settings.host, settings.port, settings),
+    )
+
+
+def _legacy_app(
+    settings: Settings,
+    serving_settings: ServingTokenGeneratorSettings | None,
+    zmq_endpoint_base: str,
+) -> CascadeFastAPI:
+    """Builds cascade's app with the standard server's pieces installed.
+
+    The standard server's request middleware counts ``max.request_count``
+    and client disconnects, so cascade's middleware leaves them to it rather
+    than counting every request twice.
+    """
+    app = CascadeFastAPI(count_requests=False)
+    configure_app(app, settings, serving_settings, zmq_endpoint_base)
+    return app
 
 
 async def _serve_until_worker_exits(

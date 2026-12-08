@@ -29,6 +29,7 @@ the registry.
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 import importlib.util
 import logging
@@ -47,6 +48,7 @@ from max.experimental.cascade.pipelines.dummy_textgen import (
     build_dummy_textgen_pipeline,
 )
 from max.experimental.cascade.pipelines.echo_textgen import EchoTextGenPipeline
+from max.experimental.cascade.pipelines.legacy_serve import LegacyServePipeline
 from max.experimental.cascade.workers.max_model_worker import MAXModelWorker
 from max.experimental.cascade.workers.model_worker import ModelWorker
 from max.experimental.cascade.workers.tokenizer_worker import TokenizerWorker
@@ -194,6 +196,8 @@ async def build_pipeline(
     args: PipelineArgs,
     settings: Settings | None = None,
     mach_artifact: Path | None = None,
+    *,
+    engine: str | None = None,
 ) -> GenAIPipeline:
     """Build the cascade pipeline described by *args*.
 
@@ -243,12 +247,23 @@ async def build_pipeline(
         mach_artifact: The pipeline artifact ``max serve``'s engine
             selection exported for this config, which the Mach model worker
             boots from. ``None`` exports one when the worker opens.
+        engine: The engine ``max serve``'s engine selection picked.
+            ``"mach"`` serves the common text-generation pipeline on the Mach
+            model worker. ``"python"`` serves on the MAX model worker: through
+            the common text-generation pipeline when ``tokenizer_impl`` or
+            ``model_worker_impl`` names a cascade worker, and otherwise
+            through :class:`LegacyServePipeline`, the standard server's
+            request handling. ``None`` keeps the pick here: the common
+            text-generation pipeline on Mach when the build can, and
+            :class:`LegacyServePipeline` for an architecture with no cascade
+            pipeline.
 
     Raises:
         ValueError: If no model is specified, if ``tokenizer_impl`` or
             ``model_worker_impl`` is set for a pipeline that cannot use it, or
             if the architecture runs only on Mach and Mach is unavailable.
-        NotImplementedError: If the architecture declares no cascade pipeline.
+        NotImplementedError: If *engine* is ``"mach"`` and the architecture
+            declares no cascade pipeline.
     """
     model_path = args.model_path
     if not model_path:
@@ -277,6 +292,22 @@ async def build_pipeline(
 
     arch = _resolve_architecture(config)
     factory = arch.cascade_pipeline_factory
+    overridden = (
+        args.tokenizer_impl is not None or args.model_worker_impl is not None
+    )
+    if (
+        factory in (None, CommonTextGenPipeline)
+        and engine != "mach"
+        and not overridden
+        and (engine == "python" or factory is None)
+    ):
+        logger.info(
+            "Serving %s on the MAX model worker with the standard server's "
+            "request handling",
+            arch.name,
+        )
+        legacy = await asyncio.to_thread(LegacyServePipeline.from_args, args)
+        return legacy
     if factory is None:
         raise NotImplementedError(
             f"Architecture {arch.name!r} (model {model_path!r}) has no cascade "
@@ -295,7 +326,11 @@ async def build_pipeline(
         # the tokenizer is overridden. An unset tokenizer is picked per model
         # by ``make_tokenizer_worker``.
         artifact = None
-        if model_worker_impl is None and (tokenizer_impl is None or mach_only):
+        if (
+            engine != "python"
+            and model_worker_impl is None
+            and (tokenizer_impl is None or mach_only)
+        ):
             if mach_model_worker := _mach_model_worker(arch):
                 model_worker_impl = mach_model_worker
                 artifact = mach_artifact or _export_mach_artifact(args, config)

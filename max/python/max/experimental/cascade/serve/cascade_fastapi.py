@@ -87,13 +87,23 @@ class CascadeFastAPI(FastAPI):
     without rewriting the pipeline route adapters and server entrypoints.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, count_requests: bool = True) -> None:
+        """Builds the app.
+
+        Args:
+            count_requests: Whether the middleware records
+                ``max.request_count`` and client disconnects. ``False`` when
+                the standard server's ``register_request`` records them, as
+                on the MAX-engine path, so each request counts once.
+        """
         super().__init__()
         self.add_exception_handler(
             RequestValidationError, self._log_validation_error
         )
         self.add_exception_handler(HTTPException, _http_exception_response)
-        self.add_middleware(_HttpMetricsMiddleware)
+        self.add_middleware(
+            _HttpMetricsMiddleware, count_requests=count_requests
+        )
 
     def streaming_response(
         self,
@@ -176,8 +186,9 @@ class _HttpMetricsMiddleware:
     in its API process.
     """
 
-    def __init__(self, app: ASGIApp) -> None:
+    def __init__(self, app: ASGIApp, *, count_requests: bool = True) -> None:
         self.app = app
+        self.count_requests = count_requests
 
     async def __call__(
         self, scope: Scope, receive: Receive, send: Send
@@ -216,10 +227,11 @@ class _HttpMetricsMiddleware:
             raise
         finally:
             end_request(scope)
-            METRICS.request_count(
-                status_code or (499 if cancelled else 500), path
-            )
-            if cancelled:
-                METRICS.client_disconnect_cancellation(
-                    "during_response" if streamed else "before_response"
+            if self.count_requests:
+                METRICS.request_count(
+                    status_code or (499 if cancelled else 500), path
                 )
+                if cancelled:
+                    METRICS.client_disconnect_cancellation(
+                        "during_response" if streamed else "before_response"
+                    )

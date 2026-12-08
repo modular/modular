@@ -197,15 +197,36 @@ def test_an_unmigrated_architecture_is_python(
     assert runtime.probes == 0
 
 
-def test_cascade_serves_any_common_textgen_architecture_on_mach(
+def test_cascade_keeps_an_unmigrated_model_on_the_python_engine(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    # An explicit --cascade keeps W1's meaning: Mach whenever the build has
-    # it, without the declaration or the config-gap check.
+    # --cascade picks the server; the declaration still picks the engine.
     _use_arch(monkeypatch, ServeEngine.PYTHON)
+    exporter = _Exporter()
+    choice = _select(
+        tmp_path, monkeypatch, force_cascade=True, exporter=exporter
+    )
+    assert (choice.engine, choice.server) == ("python", "cascade")
+    assert choice.reason == "not migrated to Mach"
+    assert not exporter.exports
+
+
+def test_cascade_keeps_the_config_gap(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _use_arch(monkeypatch, ServeEngine.MACH)
     monkeypatch.setattr(
         serve_engine, "mach_worker_gap", lambda c, a: "LoRA is not supported"
     )
+    choice = _select(tmp_path, monkeypatch, force_cascade=True)
+    assert (choice.engine, choice.server) == ("python", "cascade")
+    assert choice.reason == "LoRA is not supported"
+
+
+def test_cascade_serves_a_migrated_model_on_mach(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, no_config_gap: None
+) -> None:
+    _use_arch(monkeypatch, ServeEngine.MACH)
     choice = _select(tmp_path, monkeypatch, force_cascade=True)
     assert (choice.engine, choice.server) == ("mach", "cascade")
     assert choice.artifact is not None
@@ -363,6 +384,18 @@ def test_engine_env_mach_forces_an_unmigrated_architecture(
     assert _select(tmp_path, monkeypatch, exporter=_Exporter()).engine == "mach"
     with pytest.raises(ValueError, match=f"{ENGINE_ENV}=mach"):
         _select(tmp_path, monkeypatch, runtime=_Runtime(False))
+
+
+def test_engine_env_mach_names_itself_without_a_pipeline(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _use_arch(monkeypatch, ServeEngine.PYTHON, factory=None)
+    monkeypatch.setenv(ENGINE_ENV, "mach")
+    with pytest.raises(
+        ValueError,
+        match=f"{ENGINE_ENV}=mach asks for Mach, and SomeForCausalLM has no",
+    ):
+        _select(tmp_path, monkeypatch, force_cascade=True)
 
 
 def test_engine_env_python_keeps_a_mach_architecture_on_python(

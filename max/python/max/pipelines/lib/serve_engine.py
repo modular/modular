@@ -360,25 +360,12 @@ def select_engine(
     arch = _resolve_architecture(args)
     if arch is None:
         return python("no MAX architecture for this model")
+    # --cascade picks the server, not the engine: the architecture's
+    # declaration and the Mach worker's gaps pick the engine either way.
     engine = ServeEngine.MACH_ONLY if override == "mach" else arch.engine
-    if force_cascade:
-        # An explicit --cascade serves every common text-generation model on
-        # Mach whenever the build can, as the Mach worker's own flags pick.
-        if arch.cascade_pipeline_factory is None:
-            return python("no cascade pipeline for this architecture")
-        if not _is_common_textgen(arch):
-            if engine is ServeEngine.MACH_ONLY:
-                raise ValueError(
-                    f"{arch.name} runs only on Mach, and the Mach worker "
-                    "serves only the common text-generation pipeline."
-                )
-            return python("the Mach worker serves only common text generation")
-    elif engine is ServeEngine.PYTHON:
-        return python("not migrated to Mach")
-    elif arch.cascade_pipeline_factory is None:
-        raise ValueError(
-            f"{arch.name} declares Mach but no cascade pipeline factory."
-        )
+    support = cascade_support(arch, engine)
+    if support.engine == "python":
+        return python(support.reason)
     # The cascade pipeline builds these Python workers in place of Mach's, so
     # a model that would serve on Mach keeps cascade with them.
     if args.model_worker_impl is not None:
@@ -403,12 +390,78 @@ def select_engine(
     if (unavailable := _mach_unavailable_reason()) is not None:
         return unserved(unavailable)
     config = PipelineConfig.from_args(args)
-    if not force_cascade and (gap := mach_worker_gap(config, arch)) is not None:
+    if (gap := mach_worker_gap(config, arch)) is not None:
         return unserved(gap)
 
     artifact, cached = mach_artifact(args, config, exporter, cache)
     how = "artifact cached" if cached else "artifact exported"
     return EngineChoice("mach", "cascade", f"{how}: {artifact}", artifact)
+
+
+@dataclass(frozen=True)
+class CascadeSupport:
+    """How cascade serves an architecture, from its declarations alone."""
+
+    engine: Engine
+    """The engine before the Mach worker's per-config gaps are checked."""
+
+    handling: str
+    """What answers the request on cascade: the pipeline Mach serves
+    through, or the standard server's request handling."""
+
+    reason: str
+    """Why, for the coverage report and the startup log."""
+
+
+STANDARD_HANDLING = "standard server handling"
+
+
+def cascade_support(
+    arch: SupportedArchitecture, engine: ServeEngine | None = None
+) -> CascadeSupport:
+    """Reports how ``max serve --cascade`` serves *arch*.
+
+    :func:`select_engine` picks from this, and the coverage report renders
+    it, so the two cannot disagree.
+
+    Args:
+        arch: The architecture.
+        engine: The engine to report for, when ``MAX_SERVE_ENGINE`` overrides
+            the declaration. ``None`` uses ``arch.engine``.
+
+    Returns:
+        The engine and handling. A Mach engine may still fall back to the MAX
+        model worker for a config the Mach worker does not serve.
+
+    Raises:
+        ValueError: If *arch* has no cascade pipeline but declares Mach, or
+            *engine* asks for Mach.
+    """
+    # Only MAX_SERVE_ENGINE=mach passes an engine that the declaration does
+    # not imply.
+    overridden = engine is not None and arch.engine is ServeEngine.PYTHON
+    engine = engine or arch.engine
+    if engine is ServeEngine.PYTHON:
+        return CascadeSupport(
+            "python", STANDARD_HANDLING, "not migrated to Mach"
+        )
+    factory = arch.cascade_pipeline_factory
+    if factory is None:
+        if overridden:
+            raise ValueError(
+                f"{ENGINE_ENV}=mach asks for Mach, and {arch.name} has no "
+                "cascade pipeline."
+            )
+        raise ValueError(
+            f"{arch.name} declares Mach but no cascade pipeline factory."
+        )
+    return CascadeSupport(
+        "mach",
+        getattr(factory, "__name__", repr(factory)),
+        "runs only on Mach"
+        if engine is ServeEngine.MACH_ONLY
+        else "migrated to Mach",
+    )
 
 
 def mach_artifact(
@@ -438,21 +491,15 @@ def mach_artifact(
     )
 
 
-def _is_common_textgen(arch: SupportedArchitecture) -> bool:
-    """Whether *arch* serves on cascade's common text-generation pipeline."""
-    factory = arch.cascade_pipeline_factory
-    return (
-        factory is not None
-        and getattr(factory, "__name__", None) == "CommonTextGenPipeline"
-    )
-
-
 __all__ = [
     "ARTIFACT_CACHE_ENV",
     "ENGINE_ENV",
+    "STANDARD_HANDLING",
     "ArtifactCache",
+    "CascadeSupport",
     "EngineChoice",
     "Exporter",
+    "cascade_support",
     "mach_artifact",
     "mach_worker_gap",
     "select_engine",
