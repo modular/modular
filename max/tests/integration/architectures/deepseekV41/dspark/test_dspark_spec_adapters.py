@@ -1622,8 +1622,12 @@ def test_context_store_origins_are_the_staged_lengths_unshifted() -> None:
     )
 
 
-def test_replica_proposals_enable_replica_verify_logits() -> None:
-    """The q and target-logit ownership must select the same replica path."""
+@pytest.mark.parametrize("logits_delivery", ["allgather", "replica"])
+def test_replica_proposals_enable_replica_verify_logits(
+    logits_delivery: str,
+) -> None:
+    """The q and target-logit ownership must select the same replica path,
+    and the verify and the draft head the same logits delivery."""
     with F.lazy():
         config = _small_config()
         drafter = DSparkDrafter(config, _MESH, rope=_rope())
@@ -1639,6 +1643,7 @@ def test_replica_proposals_enable_replica_verify_logits() -> None:
                 SimpleNamespace(
                     draft_probs_layout="replica",
                     draft_head_parallelism="replica",
+                    logits_delivery=logits_delivery,
                     per_row_verify=False,
                     draft_score_source=None,
                 ),
@@ -1647,6 +1652,9 @@ def test_replica_proposals_enable_replica_verify_logits() -> None:
     assert verify.replica_logits
     assert proposer.per_replica_head
     assert proposer.per_replica_probs
+    delivers = logits_delivery == "replica"
+    assert verify.delivers_replica_rows is delivers
+    assert proposer.delivers_replica_rows is delivers
 
 
 def test_the_replica_head_refuses_head_scores() -> None:

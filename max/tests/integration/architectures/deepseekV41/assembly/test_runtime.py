@@ -76,6 +76,7 @@ from max.pipelines.architectures.deepseekV41.model import (
 )
 from max.pipelines.architectures.deepseekV41.model_config import (
     DeepseekV41Config,
+    replicates_spec_head,
     vision_config,
 )
 from max.pipelines.architectures.deepseekV41.tokenizer import (
@@ -826,10 +827,11 @@ def test_real_trunk_traces_tensor_parallel_virtual_sm100(
 
 
 @pytest.mark.parametrize(
-    ("devices_count", "dp"), [(2, 1), (4, 1), (4, 4), (8, 8)]
+    ("devices_count", "dp", "delivers_replica_rows"),
+    [(2, 1, False), (4, 1, False), (4, 4, False), (8, 8, False), (4, 4, True)],
 )
 def test_real_fused_dspark_named_history_virtual_sm100(
-    devices_count: int, dp: int
+    devices_count: int, dp: int, delivers_replica_rows: bool
 ) -> None:
     """The actual fused builder stages named arena/history/replay inputs."""
     set_virtual_device_api("cuda")
@@ -874,6 +876,15 @@ def test_real_fused_dspark_named_history_virtual_sm100(
             verify_rows=True,
             artifact=True,
         )
+        speculative = SpeculativeConfig.model_construct(
+            speculative_method="dspark",
+            verify_widths=5,
+            draft_proposal="sampled",
+            use_greedy_acceptance=False,
+            draft_probs_layout="replica" if dp > 1 else "device0",
+            draft_head_parallelism="replica" if dp > 1 else "device0",
+            logits_delivery="replica" if delivers_replica_rows else "allgather",
+        )
         config = DeepseekV41Config(
             dtype=DType.bfloat16,
             kv_params=kv,
@@ -883,19 +894,9 @@ def test_real_fused_dspark_named_history_virtual_sm100(
             raw_checkpoint_weights=True,
             artifact_export=True,
             data_parallel_degree=dp,
-            # As the pipeline config derives it from the per-replica draft
-            # head below.
-            replicate_spec_head=dp > 1,
+            replicate_spec_head=replicates_spec_head(speculative),
             dspark_trailing_inputs=declarations,
             **DeepseekV41Config.resolve_text_fields(text),
-        )
-        speculative = SpeculativeConfig.model_construct(
-            speculative_method="dspark",
-            verify_widths=5,
-            draft_proposal="sampled",
-            use_greedy_acceptance=False,
-            draft_probs_layout="replica" if dp > 1 else "device0",
-            draft_head_parallelism="replica" if dp > 1 else "device0",
         )
         pipeline: Any = SimpleNamespace(
             models=SimpleNamespace(
@@ -960,6 +961,10 @@ def test_real_fused_dspark_named_history_virtual_sm100(
         call = fused.driver_call()
         staged = fused.trace(*call.arguments)
         assert "SpecDecodeOutputs" in str(staged.out_tree)
+        # The verify and the draft head each deliver their replicas' rows.
+        assert str(staged).count("slice_rows = true") == (
+            2 if delivers_replica_rows else 0
+        )
         probabilities = [
             layout for layout in staged.out_layouts if len(layout.shape) == 3
         ]

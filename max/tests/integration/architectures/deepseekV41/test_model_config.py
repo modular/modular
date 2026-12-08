@@ -29,6 +29,7 @@ from max.pipelines.architectures.deepseekV41.interface import (
 from max.pipelines.architectures.deepseekV41.model_config import (
     DeepseekV41Config,
     RoutedExpertFormat,
+    replicates_spec_head,
 )
 from max.pipelines.lib import KVCacheConfig
 from max.pipelines.speculative.config import (
@@ -193,6 +194,39 @@ def test_construct_kv_params_refuses_non_dspark_methods(
     )
     with pytest.raises(ValueError, match="speculates only with dspark"):
         _construct_kv_params(speculative)
+
+
+def _dspark(**layout: Any) -> SpeculativeConfig:
+    """A DSpark speculative config with the given draft layout fields."""
+    return SpeculativeConfig(
+        speculative_method="dspark", num_speculative_tokens=5, **layout
+    )
+
+
+_REPLICA_PROBS = dict(
+    draft_proposal="sampled",
+    draft_head_parallelism="replica",
+    draft_probs_layout="replica",
+)
+
+
+@pytest.mark.parametrize(
+    ("speculative", "expected"),
+    [
+        (None, False),
+        (_dspark(), False),
+        (_dspark(draft_head_parallelism="replica"), True),
+        (_dspark(**_REPLICA_PROBS), True),
+        (_dspark(**_REPLICA_PROBS, logits_delivery="replica"), False),
+    ],
+)
+def test_only_an_allgathered_replica_draft_head_replicates_the_lm_head(
+    speculative: SpeculativeConfig | None, expected: bool
+) -> None:
+    """Each DP rank loads the whole LM head only under a per-replica draft
+    head that allgathers its logits: the replica delivery reads a vocabulary
+    shard, as the device-0 head does."""
+    assert replicates_spec_head(speculative) is expected
 
 
 def test_v41_config_from_hf_reads_the_nested_text_config() -> None:

@@ -59,7 +59,10 @@ from max.pipelines.modeling.config_enums import (
     SupportedEncoding,
     supported_encoding_dtype,
 )
-from max.pipelines.speculative.config import SpeculativeMethod
+from max.pipelines.speculative.config import (
+    SpeculativeConfig,
+    SpeculativeMethod,
+)
 from transformers import AutoConfig
 from typing_extensions import Self, override
 
@@ -267,6 +270,19 @@ def forward_row_bound(pipeline_config: PipelineConfig, max_length: int) -> int:
     """Return the maximum forward rows, including DSpark drafts."""
     return forward_rows(pipeline_config.runtime, max_length) + draft_rows(
         pipeline_config
+    )
+
+
+def replicates_spec_head(speculative: SpeculativeConfig | None) -> bool:
+    """Returns whether every DP rank loads the whole LM head for its draft head.
+
+    A per-replica draft head reads the whole head on its own device, unless
+    the replica logits delivery scores its rows against a vocabulary shard.
+    """
+    return (
+        speculative is not None
+        and speculative.draft_head_parallelism == "replica"
+        and speculative.logits_delivery != "replica"
     )
 
 
@@ -878,10 +894,8 @@ class DeepseekV41Config(ArchConfigWithKVCache):
             data_parallel_degree=model_config.data_parallel_degree,
             max_batch_rows=forward_row_bound(pipeline_config, max_seq_len),
             artifact_export=pipeline_config.artifact_export,
-            replicate_spec_head=(
-                pipeline_config.speculative is not None
-                and pipeline_config.speculative.draft_head_parallelism
-                == "replica"
+            replicate_spec_head=replicates_spec_head(
+                pipeline_config.speculative
             ),
             routed_expert_format=RoutedExpertFormat.of(hf_config),
             has_vision=interface.has_vision_tower(hf_config),

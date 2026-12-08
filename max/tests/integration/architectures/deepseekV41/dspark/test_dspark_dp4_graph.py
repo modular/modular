@@ -269,7 +269,7 @@ def test_dp4_sampled_head_samples_on_one_device() -> None:
 
 
 class _ReplicaHead(Module[..., tuple[Tensor, ...]]):
-    """The proposer's per-replica ``head`` over a replicated LM head."""
+    """The per-replica draft ``head`` over a whole or vocab-sharded LM head."""
 
     def __init__(
         self,
@@ -278,12 +278,14 @@ class _ReplicaHead(Module[..., tuple[Tensor, ...]]):
         *,
         sampled: bool,
         replica_probs: bool,
+        delivers_replica_rows: bool = False,
     ) -> None:
         super().__init__()
         self.drafter = drafter
         self.config = config
         self.sampled = sampled
         self.replica_probs = replica_probs
+        self.delivers_replica_rows = delivers_replica_rows
 
     def forward(self, *inputs: Tensor) -> tuple[Tensor, ...]:
         mesh = self.drafter.mesh
@@ -291,15 +293,23 @@ class _ReplicaHead(Module[..., tuple[Tensor, ...]]):
             inputs[:_DP], DeviceMapping(mesh, (Sharded(0),))
         )
         head_weight = Tensor.from_shard_values(
-            inputs[_DP : 2 * _DP], DeviceMapping.replicated(mesh)
+            inputs[_DP : 2 * _DP],
+            DeviceMapping(mesh, (Sharded(0),))
+            if self.delivers_replica_rows
+            else DeviceMapping.replicated(mesh),
         )
         splits, next_tokens, seed, temperature, top_k, top_p = inputs[
             2 * _DP : 2 * _DP + 6
         ]
         signals = [x._graph_value for x in inputs[2 * _DP + 6 :]]
-        target = SimpleNamespace(
-            head=SimpleNamespace(weight=head_weight),
-            replicated_head_weight=lambda: head_weight,
+        # A delivering head never reads a whole head, so it has none.
+        target = (
+            SimpleNamespace(head=SimpleNamespace(weight=head_weight))
+            if self.delivers_replica_rows
+            else SimpleNamespace(
+                head=SimpleNamespace(weight=head_weight),
+                replicated_head_weight=lambda: head_weight,
+            )
         )
         proposer = DSparkDeepseekV41Proposer(
             self.drafter,
@@ -307,6 +317,7 @@ class _ReplicaHead(Module[..., tuple[Tensor, ...]]):
             self.config,
             per_replica_head=True,
             per_replica_probs=self.replica_probs,
+            delivers_replica_rows=self.delivers_replica_rows,
         )
         sampler = (
             SampledDraftSampler(
@@ -352,6 +363,72 @@ class _ReplicaHead(Module[..., tuple[Tensor, ...]]):
         )
 
 
+def _staged_replica_head(
+    config: DeepseekV41Config,
+    *,
+    sampled: bool,
+    replica_probs: bool,
+    delivers_replica_rows: bool = False,
+) -> str:
+    """The traced per-replica head's graph, on SM100 virtual devices."""
+    text = _text()
+    with _virtual_devices(_DP):
+        devices = tuple(Accelerator(i) for i in range(_DP))
+        refs = [DeviceRef.from_device(d) for d in devices]
+        mesh = DeviceMesh(devices, (_DP,), ("dp",))
+        with F.lazy(), default_device(mesh), default_dtype(DType.bfloat16):
+            drafter = DSparkDrafter(
+                config,
+                mesh,
+                rope=RopeParams.from_text_config(text),
+                data_parallel_degree=_DP,
+            )
+            module = _ReplicaHead(
+                drafter,
+                config,
+                sampled=sampled,
+                replica_probs=replica_probs,
+                delivers_replica_rows=delivers_replica_rows,
+            )
+        head_rows = config.vocab_size // (_DP if delivers_replica_rows else 1)
+        inputs: list[TensorType | BufferType] = []
+        inputs += [
+            TensorType(
+                DType.bfloat16,
+                [f"dspark_block_rows_r{r}", config.hidden_size],
+                refs[r],
+            )
+            for r in range(_DP)
+        ]
+        inputs += [
+            TensorType(DType.bfloat16, [head_rows, config.hidden_size], refs[r])
+            for r in range(_DP)
+        ]
+        inputs += [TensorType(DType.int64, [_DP + 1], DeviceRef.CPU())]
+        inputs += [
+            TensorType(dtype, ["batch_size"], refs[0])
+            for dtype in (
+                DType.int64,
+                DType.uint64,
+                DType.float32,
+                DType.int64,
+                DType.float32,
+            )
+        ]
+        inputs += Signals(refs).input_types()
+        return str(module.trace(*inputs))
+
+
+def _head_gemm_widths(staged: str) -> list[int]:
+    """The vocabulary width of every bfloat16 GEMM, the LM head's dtype."""
+    return [
+        int(width)
+        for width in re.findall(
+            r"matmul\(.*-> !mo\.tensor<\[[^\]]*, (\d+)\], bf16", staged
+        )
+    ]
+
+
 @pytest.mark.parametrize(
     ("sampled", "replica_probs"), [(True, False), (True, True), (False, False)]
 )
@@ -368,49 +445,9 @@ def test_dp4_replica_head_drafts_on_every_device(
     int64 for the integers and float32 for the floats.
     """
     config = dataclasses.replace(_small_config(), vocab_size=128)
-    text = _text()
-    with _virtual_devices(_DP):
-        devices = tuple(Accelerator(i) for i in range(_DP))
-        refs = [DeviceRef.from_device(d) for d in devices]
-        mesh = DeviceMesh(devices, (_DP,), ("dp",))
-        with F.lazy(), default_device(mesh), default_dtype(DType.bfloat16):
-            drafter = DSparkDrafter(
-                config,
-                mesh,
-                rope=RopeParams.from_text_config(text),
-                data_parallel_degree=_DP,
-            )
-            module = _ReplicaHead(
-                drafter, config, sampled=sampled, replica_probs=replica_probs
-            )
-        inputs: list[TensorType | BufferType] = []
-        inputs += [
-            TensorType(
-                DType.bfloat16,
-                [f"dspark_block_rows_r{r}", config.hidden_size],
-                refs[r],
-            )
-            for r in range(_DP)
-        ]
-        inputs += [
-            TensorType(
-                DType.bfloat16, [config.vocab_size, config.hidden_size], refs[r]
-            )
-            for r in range(_DP)
-        ]
-        inputs += [TensorType(DType.int64, [_DP + 1], DeviceRef.CPU())]
-        inputs += [
-            TensorType(dtype, ["batch_size"], refs[0])
-            for dtype in (
-                DType.int64,
-                DType.uint64,
-                DType.float32,
-                DType.int64,
-                DType.float32,
-            )
-        ]
-        inputs += Signals(refs).input_types()
-        staged = str(module.trace(*inputs))
+    staged = _staged_replica_head(
+        config, sampled=sampled, replica_probs=replica_probs
+    )
     draws = staged.count("sampler.gumbel_argmax_from_probs")
     assert draws == (_DP * config.dspark_block_size if sampled else 0)
     # Only the drafted tokens, and the distributions unless each replica
@@ -419,6 +456,27 @@ def test_dp4_replica_head_drafts_on_every_device(
         2 if sampled and not replica_probs else 1
     )
     assert staged.count("mo.distributed.broadcast") == (2 if sampled else 1)
+    assert _head_gemm_widths(staged) == [config.vocab_size] * _DP
+
+
+def test_dp4_replica_head_delivers_each_replica_its_own_rows() -> None:
+    """A delivering per-replica head reads a vocabulary shard per device.
+
+    Every device scores every replica's padded rows against its own shard
+    of the LM head, one row-sliced allgather hands each device its
+    replica's rows over the whole vocabulary, and each replica then draws
+    its own rows as the whole-head copy does.
+    """
+    config = dataclasses.replace(_small_config(), vocab_size=128)
+    staged = _staged_replica_head(
+        config, sampled=True, replica_probs=True, delivers_replica_rows=True
+    )
+    assert _head_gemm_widths(staged) == [config.vocab_size // _DP] * _DP
+    # The padded rows, each replica's logits rows, and the drafts.
+    assert staged.count("mo.distributed.allgather") == 3
+    assert staged.count("slice_rows = true") == 1
+    draws = staged.count("sampler.gumbel_argmax_from_probs")
+    assert draws == _DP * config.dspark_block_size
 
 
 class _GreedyHead(Module[..., tuple[Tensor, ...]]):
