@@ -15,11 +15,14 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import NonCallableMock
 
 import numpy as np
+import pytest
 from max.dtype import DType
+from max.graph import DeviceRef
 from max.graph.weights import WeightData
 from max.nn.outputs import ReturnLogits
 from max.nn.rope_scaling import YarnScalingParams
@@ -109,3 +112,61 @@ def test_finalize_ties_embeddings_without_an_lm_head() -> None:
     )
 
     assert finalized.tie_word_embeddings
+
+
+def _finalize_over(
+    n_devices: int,
+    *,
+    heads: int = 8,
+    kv_heads: int = 2,
+    intermediate_size: int = 8,
+) -> GptOssConfig:
+    config = replace(
+        _config(),
+        num_attention_heads=heads,
+        num_key_value_heads=kv_heads,
+        intermediate_size=intermediate_size,
+        devices=[DeviceRef.GPU(i) for i in range(n_devices)],
+    )
+    return config.finalize(
+        SimpleNamespace(tie_word_embeddings=False), {}, ModelOutputConfig()
+    )
+
+
+@pytest.mark.parametrize(
+    ("n_devices", "kv_heads"),
+    [
+        pytest.param(2, 4, id="devices-divide-kv-heads"),
+        pytest.param(4, 2, id="devices-repeat-kv-heads"),
+        pytest.param(8, 8, id="one-kv-head-per-device"),
+    ],
+)
+def test_finalize_accepts_a_tensor_parallel_split(
+    n_devices: int, kv_heads: int
+) -> None:
+    finalized = _finalize_over(n_devices, kv_heads=kv_heads)
+    assert len(finalized.devices) == n_devices
+
+
+@pytest.mark.parametrize(
+    ("n_devices", "heads", "kv_heads"),
+    [
+        pytest.param(4, 6, 2, id="query-heads-not-divisible"),
+        pytest.param(2, 8, 3, id="kv-heads-neither-divide-nor-repeat"),
+    ],
+)
+def test_finalize_rejects_heads_that_do_not_split(
+    n_devices: int, heads: int, kv_heads: int
+) -> None:
+    with pytest.raises(ValueError, match="attention head"):
+        _finalize_over(n_devices, heads=heads, kv_heads=kv_heads)
+
+
+def test_finalize_rejects_an_intermediate_size_that_does_not_split() -> None:
+    with pytest.raises(ValueError, match="intermediate_size"):
+        _finalize_over(4, intermediate_size=6)
+
+
+def test_finalize_skips_the_split_checks_on_one_device() -> None:
+    finalized = _finalize_over(1, heads=6, kv_heads=3, intermediate_size=6)
+    assert len(finalized.devices) == 1

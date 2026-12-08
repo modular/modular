@@ -21,18 +21,19 @@ from max import functional as F
 from max.dtype import DType
 from max.nn import Module
 from max.nn.attention_mask import MHAMaskVariant
+from max.nn.common_layers.embedding import VocabParallelEmbedding
 from max.nn.common_layers.kv_cache import PagedCacheValues, kv_input_values
+from max.nn.common_layers.linear import ColumnParallelLinear
 from max.nn.common_layers.rotary_embedding import (
     YarnRotaryEmbedding,
     YarnScalingParams,
 )
-from max.nn.embedding import Embedding
 from max.nn.kv_cache import KVCacheParams, MultiKVCacheParams
-from max.nn.linear import Linear
 from max.nn.sequential import ModuleList
 from max.pipelines.lib import ModuleV3Outputs
 from max.pipelines.lib.role_contracts import DecoderInputs, DecoderOutputs
 from max.tensor import Tensor
+from max.tensor.sharding import DeviceMapping, DeviceMesh
 
 from .layers.attention import GptOssAttention
 from .layers.moe import GptOssMoE
@@ -53,9 +54,11 @@ class GptOssTextModel(
     and mixed attention (full + sliding window).
     """
 
-    def __init__(self, config: GptOssConfig) -> None:
+    def __init__(self, config: GptOssConfig, mesh: DeviceMesh) -> None:
         super().__init__()
         self.devices = config.devices
+        self.mesh = mesh
+        self.dtype = config.dtype
 
         # Create YARN scaling params if configured
         assert config.rope_scaling is not None, (
@@ -67,17 +70,17 @@ class GptOssTextModel(
         yarn_scaling_params: YarnScalingParams = config.rope_scaling
 
         # RoPE with YARN scaling for full and window attention layers
-        rope = YarnRotaryEmbedding(
+        self.rope = YarnRotaryEmbedding(
             dim=config.hidden_size,
             n_heads=config.num_attention_heads,
             theta=config.rope_theta,
             max_seq_len=config.max_position_embeddings,
-            device=config.devices[0].to_device(),
+            device=self.mesh.devices[0],
             head_dim=config.head_dim,
             interleaved=False,
             scaling_params=yarn_scaling_params,
         )
-        self.embed_tokens = Embedding(
+        self.embed_tokens = VocabParallelEmbedding(
             config.vocab_size,
             dim=config.hidden_size,
         )
@@ -87,7 +90,7 @@ class GptOssTextModel(
             config.rms_norm_eps,
         )
 
-        self.lm_head = Linear(
+        self.lm_head = ColumnParallelLinear(
             in_dim=config.hidden_size,
             out_dim=config.vocab_size,
             bias=False,
@@ -122,7 +125,7 @@ class GptOssTextModel(
             layers.append(
                 GptOssTransformerBlock(
                     attention=GptOssAttention(
-                        rope=rope,
+                        rope=self.rope,
                         num_attention_heads=config.num_attention_heads,
                         num_key_value_heads=config.num_key_value_heads,
                         hidden_size=config.hidden_size,
@@ -160,6 +163,15 @@ class GptOssTextModel(
         input_row_offsets: Tensor,
     ) -> ModuleV3Outputs:
         """Runs the text model over the tokens."""
+        # One collective per input instead of a transfer per device: the
+        # transfers wait across device streams from the host, which device
+        # graph capture rejects.
+        tokens = F.distributed_broadcast(tokens, self.mesh)
+        input_row_offsets = F.distributed_broadcast(
+            input_row_offsets, self.mesh
+        )
+        self.rope.freqs_cis = self.rope.freqs_cis.cast(self.dtype).to(self.mesh)
+
         h = self.embed_tokens(tokens)
         kv_by_type = {
             "sliding_attention": sliding_kv,
@@ -167,9 +179,7 @@ class GptOssTextModel(
         }
         # Run through transformer layers
         for idx, layer in enumerate(self.layers):
-            layer_idx_tensor = F.constant(idx, DType.uint32, device=h.device)
             h = layer(
-                layer_idx_tensor,
                 h,
                 kv_by_type[self._layer_kv_key[idx]],
                 input_row_offsets=input_row_offsets,
@@ -178,11 +188,12 @@ class GptOssTextModel(
         # Get last token logits only (no variable logits support).
         last_token_indices = input_row_offsets[1:] - 1
         last_token_h = F.gather(h, last_token_indices, axis=0)
-        last_logits = F.cast(
-            # Take only the device 0 logits to device-to-host transfer.
-            self.lm_head(self.norm(last_token_h)),
-            DType.float32,
+        # The LM head shards the vocabulary across the TP mesh.
+        logits = F.allgather(
+            self.lm_head(self.norm(last_token_h)), tensor_axis=-1
         )
+        # Take only the device 0 logits to device-to-host transfer.
+        last_logits = F.cast(logits.local_shards[0], DType.float32)
 
         # For now, simplified to return last token only
         # TODO: Handle VARIABLE and ALL logits cases for distributed processing
@@ -198,7 +209,9 @@ class GptOss(Module[[DecoderInputs], DecoderOutputs]):
 
     def __init__(self, config: GptOssConfig) -> None:
         super().__init__()
-        self.language_model = GptOssTextModel(config)
+        assert config.runtime is not None
+        self.mesh = config.runtime.mesh
+        self.language_model = GptOssTextModel(config, self.mesh)
         self.config = config
         self.kv_params = config.kv_params
 
@@ -209,12 +222,11 @@ class GptOss(Module[[DecoderInputs], DecoderOutputs]):
         sliding_inputs, global_inputs = self.kv_params.unflatten_basic_kv_tree(
             kv_inputs
         )
-        sliding_kv = PagedCacheValues.from_upstream(
-            sliding_inputs, inputs.tokens.mapping
-        )
-        global_kv = PagedCacheValues.from_upstream(
-            global_inputs, inputs.tokens.mapping
-        )
+        # Every device holds its own heads' cache, but tokens arrive on the
+        # first device only, so the mapping comes from the mesh.
+        kv_mapping = DeviceMapping.replicated(self.mesh)
+        sliding_kv = PagedCacheValues.from_upstream(sliding_inputs, kv_mapping)
+        global_kv = PagedCacheValues.from_upstream(global_inputs, kv_mapping)
         return self.language_model(
             inputs.tokens,
             sliding_kv,
