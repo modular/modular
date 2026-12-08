@@ -168,6 +168,7 @@ if TYPE_CHECKING:
     from ..config import KVCacheConfig, MAXModelConfig, PipelineConfig
 
 __all__ = [
+    "TARGET_KV",
     "SpecDecodeArchConfig",
     "SpecDecodePipelineModel",
     "SpecGraph",
@@ -183,6 +184,10 @@ __all__ = [
 ]
 
 logger = logging.getLogger("max.pipelines")
+
+TARGET_KV = "target"
+"""The key a spec decoding KV tree holds the target's caches under. A draft
+with caches of its own holds them beside it, under ``draft``."""
 
 
 def extra_output_count(pipeline_config: PipelineConfig) -> int:
@@ -982,12 +987,12 @@ def _kv_tree(
     width = _draft_width(pipeline_config)
     if draft_kv is None:
         return MultiKVCacheParams.from_params(
-            {"target": _with_num_draft_tokens(target_kv, width)}
+            {TARGET_KV: _with_num_draft_tokens(target_kv, width)}
         )
     width = max(width, _first_leaf(draft_kv).num_draft_tokens)
     return MultiKVCacheParams.from_params(
         {
-            "target": _with_num_draft_tokens(target_kv, width),
+            TARGET_KV: _with_num_draft_tokens(target_kv, width),
             "draft": _with_num_draft_tokens(draft_kv, width),
         }
     )
@@ -2153,7 +2158,7 @@ class SpecDecodePipelineModel(
             ).get(weights_format(draft_paths)),
             # A draft without a leaf of its own runs on the target's.
             kv_params=config.kv_params.children.get(
-                "draft", config.kv_params.children["target"]
+                "draft", config.kv_params.children[TARGET_KV]
             ),
         )
         draft_builder = _module_builder(pairing.draft, GraphRole.DRAFT)
@@ -2184,7 +2189,7 @@ class SpecDecodePipelineModel(
             return_logits=ReturnLogits.VARIABLE,
             return_hidden_states=hidden_states,
             target_layer_ids=reads.layer_ids,
-            kv_params=config.kv_params.children["target"],
+            kv_params=config.kv_params.children[TARGET_KV],
             encodes_images=_takes_images(pairing.target),
         )
         target_builder = _module_builder(pairing.target)
@@ -2532,7 +2537,7 @@ class _DriverCall:
             extra[STAGE_BOUNDARY] = [value.tensor for value in boundary]
         kv_tree = graph_inputs.kv_tree
         assert isinstance(kv_tree, Mapping)
-        passthrough = _named_leaves(kv_tree["target"])
+        passthrough = _named_leaves(kv_tree[TARGET_KV])
         primary_leaf = passthrough.pop(self.primary)
         # A draft without a leaf of its own reads the target's. A draft
         # with several drives the one the target's primary is named for,

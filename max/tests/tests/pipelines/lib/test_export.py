@@ -2328,6 +2328,30 @@ def test_a_request_private_window_records_its_leaf_private(
     assert deserialize(dest).kv_cache == layout
 
 
+def test_a_spec_tree_names_its_target_leaves_as_the_target_does() -> None:
+    target = MultiKVCacheParams.from_params(
+        {"swa": _mha(2, window_size=256), "full": _mha(2)}
+    )
+    spec = MultiKVCacheParams.from_params({"target": target, "draft": _mha(1)})
+
+    def leaf_ids(layout: KVCacheLayout) -> list[str]:
+        return [
+            leaf.leaf_id for cache in layout.caches for leaf in cache.leaves
+        ]
+
+    layout = pipeline_kv_cache(spec)
+    assert [cache.name for cache in layout.caches] == [
+        "target.swa",
+        "target.full",
+        "draft",
+    ]
+    draft = MultiKVCacheParams.from_params({"draft": _mha(1)})
+    assert leaf_ids(layout) == [
+        *leaf_ids(pipeline_kv_cache(target)),
+        *leaf_ids(pipeline_kv_cache(draft)),
+    ]
+
+
 def test_only_a_window_cache_is_request_private() -> None:
     with pytest.raises(ValueError, match="Only a window cache"):
         replace(_mha(2), request_private=True)
@@ -2429,7 +2453,7 @@ def test_kv_cache_records_every_cache_in_graph_order() -> None:
     )
     params = MultiKVCacheParams.from_params(
         {
-            "target": MultiKVCacheParams.from_params(
+            "attention": MultiKVCacheParams.from_params(
                 {
                     "sliding_attention": _mha(5, window_size=1024),
                     "full_attention": quantized,
@@ -2444,16 +2468,16 @@ def test_kv_cache_records_every_cache_in_graph_order() -> None:
     layout = pipeline_kv_cache(params)
     assert layout.page_size == 128
     assert [(cache.name, cache.kind) for cache in layout.caches] == [
-        ("target.sliding_attention", "mha"),
-        ("target.full_attention", "mha"),
+        ("attention.sliding_attention", "mha"),
+        ("attention.full_attention", "mha"),
         ("sparse", "msa"),
         ("indexer", "msa_index"),
         ("latent", "mla"),
         ("state", "recurrent"),
     ]
-    sliding_id = "target.sliding_attention.sliding_window_group(1024)"
+    sliding_id = "attention.sliding_attention.sliding_window_group(1024)"
     assert layout.caches[0] == MHAKVCache(
-        name="target.sliding_attention",
+        name="attention.sliding_attention",
         dtype=DType.bfloat16,
         num_layers=5,
         n_kv_heads=4,

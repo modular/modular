@@ -64,6 +64,7 @@ from max.pipelines.lib.interfaces import PipelineModel, PipelineModelWithKVCache
 from max.pipelines.lib.memory_plan import MemoryPlan
 from max.pipelines.lib.pipeline_args import PipelineArgs
 from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
+    TARGET_KV,
     SpecDecodeArchConfig,
     SpecDecodePipelineModel,
 )
@@ -1000,7 +1001,11 @@ def pipeline_kv_cache(params: CacheLeafParamInterface) -> KVCacheLayout:
 
     Each cache in the tree is recorded with every parameter its graphs are
     built with and the pool leaves it occupies, in the order the graphs take
-    the caches as inputs and named by its path in the tree.
+    the caches as inputs and named by its path in the tree. A pool leaf is
+    named by the cache it holds, not by where the graph takes it, so every
+    artifact that holds a cache names its leaves alike: a spec decoding
+    tree's target caches, under :data:`TARGET_KV`, record the leaf ids the
+    target's own tree gives them.
 
     Args:
         params: The pipeline's KV cache parameters.
@@ -1012,10 +1017,13 @@ def pipeline_kv_cache(params: CacheLeafParamInterface) -> KVCacheLayout:
         ArtifactError: If the tree holds a cache of a type the component
             doesn't record.
     """
-    caches = tuple(_caches(params, ""))
-    recorded = {leaf.leaf_id for cache in caches for leaf in cache.leaves}
-    assert recorded == set(params.leaves()), (
-        "each cache's pool leaves must be the tree's"
+    caches = tuple(_caches(params, "", ""))
+    recorded = [leaf.leaf_id for cache in caches for leaf in cache.leaves]
+    tree = {
+        leaf_id.removeprefix(f"{TARGET_KV}.") for leaf_id in params.leaves()
+    }
+    assert len(set(recorded)) == len(recorded) and set(recorded) == tree, (
+        "each cache's pool leaves must be the tree's, each named once"
     )
     return KVCacheLayout(page_size=params.page_size, caches=caches)
 
@@ -1045,20 +1053,28 @@ _MHA_RECORDS: dict[type[CacheLeafParamInterface], type[MHAKVCache]] = {
 }
 
 
-def _caches(params: CacheLeafParamInterface, path: str) -> Iterator[KVCache]:
+def _caches(
+    params: CacheLeafParamInterface, path: str, leaf_prefix: str
+) -> Iterator[KVCache]:
     if isinstance(params, MultiKVCacheParams):
         for key, child in params.children.items():
-            yield from _caches(child, f"{path}.{key}" if path else key)
+            # A tree passes each child its path as the prefix of its leaf
+            # ids, except a spec decoding tree's target, whose leaves keep
+            # the target's own ids.
+            target = not path and key == TARGET_KV
+            yield from _caches(
+                child,
+                f"{path}.{key}" if path else key,
+                leaf_prefix if target else f"{leaf_prefix}{key}.",
+            )
         return
-    # A tree passes each child its path as the prefix of its leaf ids.
     request_private = (
         isinstance(params, KVCacheParams) and params.request_private
     )
-    prefix = f"{path}." if path else ""
     # The host mirror holds the latent's value pages; a scales leaf stays
     # resident.
     offloaded = (
-        params.leaf_id(prefix)
+        params.leaf_id(leaf_prefix)
         if isinstance(params, MLAKVCacheParams) and params.sparse_offload
         else None
     )
@@ -1068,7 +1084,7 @@ def _caches(params: CacheLeafParamInterface, path: str) -> Iterator[KVCache]:
             request_private=request_private,
             sparse_offload=region.leaf_id == offloaded,
         )
-        for region in params.leaves(prefix).values()
+        for region in params.leaves(leaf_prefix).values()
     )
     # Exact types: MSA subclasses MHA, and a subclass this function doesn't
     # know may carry parameters the component doesn't record.
