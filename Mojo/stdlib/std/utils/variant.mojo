@@ -379,11 +379,32 @@ struct _DefaultVariantStorage[*Ts: AnyType](
     @inline(.nodebug)
     def unsafe_ptr[T: AnyType](ref self) -> Pointer[T, origin_of(self)]:
         comptime idx = _get_type_index[T, *Self.Ts]()
+        return Self._unsafe_payload_ptr[T, idx](
+            Pointer(to=self._impl)
+        ).unsafe_origin_cast[origin_of(self)]()
+
+    @staticmethod
+    @inline(.always)
+    def _unsafe_payload_ptr[
+        origin: Origin,
+        address_space: AddressSpace,
+        //,
+        T: AnyType,
+        index: Int,
+    ](
+        storage: Pointer[Self._mlir_type, origin, address_space=address_space],
+    ) -> Pointer[T, origin, address_space=address_space] __accesses(
+        none origin
+    ):
+        # The op checks the payload type and index, but not the active tag.
+        # The caller must check the tag before reading through this pointer.
         return {
             _mlir_value = __mlir_op.`pop.variant.bitcast`[
-                _type=Pointer[T, origin_of(self)]._mlir_kgen_pointer_type,
-                index=idx.__mlir_index__(),
-            ](Pointer(to=self._impl)._get_kgen_pointer())
+                _type=Pointer[
+                    T, origin, address_space=address_space
+                ]._mlir_kgen_pointer_type,
+                index=index.__mlir_index__(),
+            ](storage._get_kgen_pointer())
         }
 
 

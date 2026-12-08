@@ -132,15 +132,9 @@ def unsafe_stack_allocation[
                     ]._mlir_kgen_pointer_type,
                     alignment=alignment.__mlir_index__(),
                 ]()
-                return {
-                    _mlir_value = __mlir_op.`pop.pointer.bitcast`[
-                        _type=Pointer[
-                            T,
-                            MutUntrackedOrigin,
-                            address_space=address_space,
-                        ]._mlir_kgen_pointer_type
-                    ](generic_ptr)
-                }
+                return Pointer[T, MutUntrackedOrigin](
+                    _mlir_value=generic_ptr
+                ).unsafe_address_space_cast[address_space]()
             case _:
                 pass
 

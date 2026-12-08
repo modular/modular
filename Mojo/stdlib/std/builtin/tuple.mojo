@@ -316,16 +316,13 @@ struct Tuple[*Ts: AnyType](
     ](memory: Pointer[MaybeUninit[Self], origin]) -> Pointer[
         MaybeUninit[downcast[Self.Ts[idx], UnsafeNicheable]], origin
     ]:
-        var storage_kgen_ptr = Pointer(
-            to=memory[].unsafe_ptr()[]._mlir_value
-        )._get_kgen_pointer()
-        var elt_kgen_ptr = __mlir_op.`kgen.struct.gep`[
-            index=idx.__mlir_index__(),
-            _type=Pointer[Self.Ts[idx]]._mlir_kgen_pointer_type,
-        ](storage_kgen_ptr)
-        return Pointer[Self.Ts[idx], origin](
-            _mlir_value=elt_kgen_ptr
-        ).unsafe_bitcast[MaybeUninit[downcast[Self.Ts[idx], UnsafeNicheable]]]()
+        return (
+            Pointer(to=memory[].unsafe_ptr()[][idx])
+            .unsafe_bitcast[
+                MaybeUninit[downcast[Self.Ts[idx], UnsafeNicheable]]
+            ]()
+            .unsafe_origin_cast[origin]()
+        )
 
     @staticmethod
     @inline(.always)
@@ -428,18 +425,12 @@ struct Tuple[*Ts: AnyType](
             idx >= 0
         ), "negative indexing is not supported, use e.g. `x[len(x) - 1]`"
         comptime assert idx < Self.__len__(), "index is out of bounds"
-        # Return a reference to an element at the specified index, propagating
-        # mutability of self.
-        var storage_kgen_ptr = Pointer(to=self._mlir_value)._get_kgen_pointer()
-
-        # KGenPointer to the element.
-        var elt_kgen_ptr = __mlir_op.`kgen.struct.gep`[
-            index=idx.__mlir_index__(),
-            _type=Pointer[Self.Ts[idx]]._mlir_kgen_pointer_type,
-        ](storage_kgen_ptr)
-        return Pointer[_, origin_of(self)._get_element[idx]](
-            _mlir_value=elt_kgen_ptr
-        )[]
+        ref element = rebind[Self.Ts[idx]](
+            __struct_field_ref(idx, self._mlir_value)
+        )
+        return Pointer(to=element).unsafe_origin_cast[
+            origin_of(self)._get_element[idx]
+        ]()[]
 
     @inline(.nodebug)
     def __contains__[

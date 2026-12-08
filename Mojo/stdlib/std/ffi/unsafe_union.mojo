@@ -232,13 +232,12 @@ struct UnsafeUnion[*Ts: AnyType](ImplicitlyCopyable, Movable, Writable):
         comptime assert Self._is_element[
             T
         ](), "type is not a union element type"
-        var ptr = Pointer(to=self._storage)._get_kgen_pointer()
-        var typed_ptr = __mlir_op.`pop.union.bitcast`[
-            _type=Pointer[
-                T, origin, address_space=address_space
-            ]._mlir_kgen_pointer_type,
-        ](ptr)
-        return {_mlir_value = typed_ptr}
+        # Every union member starts at the address of the storage.
+        return (
+            Pointer(to=self._storage)
+            .unsafe_bitcast[T]()
+            .unsafe_origin_cast[origin]()
+        )
 
     # ===-------------------------------------------------------------------===#
     # Operator dunders
