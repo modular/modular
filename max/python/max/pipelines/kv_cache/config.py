@@ -434,14 +434,17 @@ class KVCacheConfig(ConfigModel):
             "request give up the GPU copy of its older latent pages to a "
             "pinned host mirror and read back only the rows its indexer "
             "selects, through a per-request hot buffer. Only the GLM-5.x "
-            "ModuleV3 architecture reads it, and only with an FP8 latent "
-            "at data-parallel degree 1; everything else ignores it."
+            "and DeepSeek-V3.2 ModuleV3 architectures read it, and only "
+            "with an FP8 latent and no context parallelism; everything "
+            "else ignores it."
         ),
     )
     """Whether the graph takes Hybrid HiSparse's host and hot tables.
 
-    The exporter's ``--hisparse`` sets it; the sizes it implies are recorded
-    in the export's input-spec sidecar, which the engine checks at boot.
+    The exporters' ``--hisparse`` sets it (gen-mef and ``max export``).
+    gen-mef records the sizes it implies in the input-spec sidecar; a
+    pipeline artifact marks the offloaded pool leaf, and its hot table's
+    width carries the hot pages.
     """
 
     _config_file_section_name: str = PrivateAttr(default="kv_cache_config")

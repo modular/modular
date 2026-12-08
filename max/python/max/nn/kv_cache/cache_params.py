@@ -2872,8 +2872,25 @@ class MLAKVCacheParams(KVCacheParams):
     host cache bound names its indexer's kind here, so that a capture keys on
     the launch those kernels pick."""
 
+    sparse_offload: bool = False
+    """Whether a decoding request may give up this sparse latent cache's older
+    pages to a pinned host mirror (Hybrid HiSparse), reading back only the rows
+    its indexer selects through a hot buffer. Needs
+    :attr:`sparse_indices_stride` and no context parallelism.
+
+    A pipeline artifact records it on the cache's pool leaf for the Mach
+    engine. MAX's own KV manager does not read it."""
+
     def __post_init__(self) -> None:
         super().__post_init__()
+        if self.sparse_offload and (
+            self.sparse_indices_stride is None
+            or self.context_parallel is not None
+        ):
+            raise ValueError(
+                "Only a sparse MLA cache without context parallelism can"
+                " offload pages to a host mirror."
+            )
         if self.has_split_head_dims:
             raise ValueError(
                 "MLA caches one latent per token and has no separate value"

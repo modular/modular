@@ -40,6 +40,7 @@ from max.nn.legacy.graph_groups import (
     BatchContext,
     DecoderGraphInputs,
     DecoderGraphScratch,
+    HiSparseTables,
     SpecDecode,
     SpecDecodeOutputs,
     TokenBitmask,
@@ -752,7 +753,7 @@ def spec_decode_input_tree(
         # rather than after the tail.
         named["ep"] = _laid_out(ep, inputs.ep_inputs)
     if inputs.hisparse:
-        named["hisparse"] = tuple(inputs.hisparse)
+        named["hisparse"] = HiSparseTables.of(inputs.hisparse)
     tail, *bitmask = spec_decode_tail_groups(
         inputs,
         thinking=spec.include_in_thinking_phase,

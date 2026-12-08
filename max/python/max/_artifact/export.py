@@ -942,6 +942,32 @@ def _warn_unhonored_context_parallel(
         )
 
 
+def _check_sparse_offload(
+    pipeline_config: PipelineConfig,
+    architecture: str,
+    kv_cache: KVCacheLayout | None,
+) -> None:
+    """Refuses a HiSparse export whose architecture built no host mirror.
+
+    An architecture that doesn't read ``sparse_offload`` builds its usual
+    graphs, which a serving engine would boot without the mirror asked for.
+    """
+    offloaded = [
+        leaf.leaf_id
+        for cache in (kv_cache.caches if kv_cache is not None else ())
+        for leaf in cache.leaves
+        if leaf.sparse_offload
+    ]
+    assert len(offloaded) <= 1, f"more than one sparse leaf: {offloaded}"
+    if pipeline_config.model.kv_cache.sparse_offload and not offloaded:
+        raise ArtifactError(
+            f"--hisparse asks for a host mirror, but {architecture} builds no"
+            " sparse latent cache that offloads to one. Only the GLM-5.x and"
+            " DeepSeek-V3.2 ModuleV3 architectures do: export with"
+            " --prefer-module-v3, or leave --hisparse off."
+        )
+
+
 def _prefill_context_parallel(
     pipeline_config: PipelineConfig, kv_cache: KVCacheLayout | None
 ) -> EnginePrefillContextParallel | None:
@@ -1028,9 +1054,21 @@ def _caches(params: CacheLeafParamInterface, path: str) -> Iterator[KVCache]:
     request_private = (
         isinstance(params, KVCacheParams) and params.request_private
     )
+    prefix = f"{path}." if path else ""
+    # The host mirror holds the latent's value pages; a scales leaf stays
+    # resident.
+    offloaded = (
+        params.leaf_id(prefix)
+        if isinstance(params, MLAKVCacheParams) and params.sparse_offload
+        else None
+    )
     leaves = tuple(
-        _pool_leaf(region, request_private=request_private)
-        for region in params.leaves(f"{path}." if path else "").values()
+        _pool_leaf(
+            region,
+            request_private=request_private,
+            sparse_offload=region.leaf_id == offloaded,
+        )
+        for region in params.leaves(prefix).values()
     )
     # Exact types: MSA subclasses MHA, and a subclass this function doesn't
     # know may carry parameters the component doesn't record.
@@ -1104,7 +1142,9 @@ def _caches(params: CacheLeafParamInterface, path: str) -> Iterator[KVCache]:
         )
 
 
-def _pool_leaf(region: KVLeafRegion, *, request_private: bool) -> KVPoolLeaf:
+def _pool_leaf(
+    region: KVLeafRegion, *, request_private: bool, sparse_offload: bool
+) -> KVPoolLeaf:
     group = region.group_id
     window = group.is_sliding_window()
     return KVPoolLeaf(
@@ -1115,6 +1155,7 @@ def _pool_leaf(region: KVLeafRegion, *, request_private: bool) -> KVPoolLeaf:
         stride_alignment=region.stride_alignment,
         # Only window pages can rebuild by replaying the window.
         request_private=request_private and window,
+        sparse_offload=sparse_offload,
     )
 
 
@@ -1664,6 +1705,7 @@ def export_pipeline(
         model = PipelineModules({**model.roles, **helpers})
     kv_cache = pipeline_kv_cache(kv_params) if kv_params is not None else None
     _warn_unhonored_context_parallel(pipeline_config, architecture, kv_cache)
+    _check_sparse_offload(pipeline_config, architecture, kv_cache)
     artifact = model_artifact(
         model,
         pipeline_model,

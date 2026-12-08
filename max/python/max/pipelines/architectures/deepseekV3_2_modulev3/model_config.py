@@ -824,6 +824,7 @@ class DeepseekV3_2Config(DeepseekV3Config, ExpertParallelDeploymentConfig):
             ),
             sparse_physical_indices=True,
             context_parallel=context_parallel,
+            sparse_offload=kv_cache_config.sparse_offload,
         )
         # Always store the indexer's K cache in float8_e4m3fn.
         indexer_cache_dtype = DType.float8_e4m3fn

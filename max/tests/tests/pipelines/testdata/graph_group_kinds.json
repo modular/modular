@@ -8,6 +8,7 @@
   "ep_payload",
   "eplb_profile",
   "hidden_states",
+  "hisparse",
   "item_positions",
   "logits",
   "mrope_positions",

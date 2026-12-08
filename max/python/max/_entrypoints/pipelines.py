@@ -1110,12 +1110,26 @@ def cli_warm_cache(target: str | None, **config_kwargs) -> None:
         " (the default) captures no prefill step."
     ),
 )
+@click.option(
+    "--hisparse",
+    is_flag=True,
+    default=False,
+    help=(
+        "Build the graphs for Hybrid HiSparse: a decoding request may give up"
+        " the GPU copy of its older latent pages to a pinned host mirror and"
+        " read back only the rows its indexer selects. Only a serving engine"
+        " that binds the mirror (Mach's --hisparse-host-gb) serves the"
+        " artifact. GLM-5.x and DeepSeek-V3.2 ModuleV3 only, with an FP8"
+        " latent cache and no context parallelism."
+    ),
+)
 def cli_export(
     output: Path,
     overwrite: bool,
     format_spec: Path | None,
     prefill_token_budget: int | None,
     prefill_graph_max_tokens: int,
+    hisparse: bool,
     target: str | None,
     **config_kwargs: Any,
 ) -> None:
@@ -1183,6 +1197,10 @@ def cli_export(
             " quantizers, so it needs that option."
         )
     _refuse_eager(config_kwargs.get("eager"), refusal)
+    if hisparse:
+        # `max serve` offers no flag for it: MAX's pipeline never fills the
+        # host and hot tables the graph then takes.
+        config_kwargs["sparse_offload"] = True
     pipeline_args = PipelineArgs.from_flat_kwargs(**config_kwargs)
     _refuse_eager(pipeline_args.runtime.eager, refusal)
     inputs: dict[str, JsonValue] = {

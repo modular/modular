@@ -41,6 +41,7 @@ __all__ = [
     "EPLBProfile",
     "EPPayload",
     "GraphGroup",
+    "HiSparseTables",
     "HiddenStates",
     "ItemPositions",
     "Logits",
@@ -307,6 +308,46 @@ class DecoderGraphScratch(GraphGroup[str, _ScratchT]):
     """
 
     kind = "decoder_scratch"
+
+
+class HiSparseTables(GraphGroup[str, Any]):
+    """Holds the inputs of Hybrid HiSparse.
+
+    Hybrid HiSparse serves a sparse latent cache's older pages from a pinned
+    host mirror.
+
+    ``host_table`` holds one ``int32`` table per device, the host mirror page
+    of each logical latent page, and ``hot_table`` one ``uint32`` table per
+    device, each request's hot pages then its state page. The engine stages
+    both each step like the latent cache's lookup table. ``host_mirror`` is
+    the one ``uint8`` CPU mirror the engine binds once at boot. Flattened,
+    the group keeps the order the graph declares them in.
+    """
+
+    kind = "hisparse"
+
+    @classmethod
+    def of(cls, values: Sequence[Any]) -> HiSparseTables:
+        """Groups the inputs in graph order.
+
+        Args:
+            values: The host tables, then the hot tables, then the host mirror.
+
+        Raises:
+            ValueError: If there is not one host and one hot table per device
+                and one mirror.
+        """
+        if len(values) < 3 or len(values) % 2 == 0:
+            raise ValueError(
+                "HiSparse takes one host table and one hot table per device"
+                f" and one host mirror; got {len(values)} inputs"
+            )
+        n = (len(values) - 1) // 2
+        return cls(
+            host_table=tuple(values[:n]),
+            hot_table=tuple(values[n : 2 * n]),
+            host_mirror=values[-1],
+        )
 
 
 class StaticBuffers(GraphGroup[str, Any]):

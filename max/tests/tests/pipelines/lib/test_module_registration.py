@@ -38,6 +38,7 @@ from max.nn.legacy.graph_groups import (
     BatchContext,
     DecoderGraphInputs,
     DecoderGraphScratch,
+    HiSparseTables,
     MRoPEPositions,
     VisionMerge,
 )
@@ -532,6 +533,33 @@ def test_optional_decoder_inputs_take_their_canonical_place() -> None:
         "lora",
         "state",
     ]
+
+
+def test_decoder_takes_hisparse_as_a_kinded_group_in_graph_order() -> None:
+    kv_params = NonCallableMock(get_symbolic_inputs=lambda: (X,))
+    gpus = [DeviceRef.GPU(i) for i in range(2)]
+    host = [TensorType(DType.int32, ["batch", 12], device=d) for d in gpus]
+    hot = [TensorType(DType.uint32, ["batch", 113], device=d) for d in gpus]
+    mirror = TensorType(DType.uint8, ["mirror_bytes"], device=DeviceRef.CPU())
+    types = decoder_input_types(
+        kv_params, DeviceRef.CPU(), hisparse=(*host, *hot, mirror)
+    )
+    group = types["hisparse"]
+    assert isinstance(group, HiSparseTables)
+    # The leaves keep the order the graph declares, so the model reads them
+    # as it did before they were grouped.
+    assert tree.leaves(group) == [*host, *hot, mirror]
+    _, treedef = tree.flatten(group)
+    encoded = treedef_to_json(treedef)
+    assert (encoded["type"], encoded["keys"]) == (
+        "hisparse",
+        ["host_table", "hot_table", "host_mirror"],
+    )
+
+
+def test_hisparse_tables_refuse_a_count_with_no_mirror() -> None:
+    with pytest.raises(ValueError, match="one host mirror"):
+        HiSparseTables.of([X, X])
 
 
 def test_a_decoder_keeps_its_existing_input_layout() -> None:

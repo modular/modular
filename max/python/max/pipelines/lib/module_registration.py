@@ -132,6 +132,7 @@ from max.nn.legacy.graph_groups import (
     DecoderGraphInputs,
     DecoderGraphScratch,
     HiddenStates,
+    HiSparseTables,
     Logits,
     MRoPEPositions,
     VisionEmbeddings,
@@ -499,7 +500,8 @@ def decoder_input_types(
             parallelism, in the layout of the config's
             :attr:`~max.pipelines.lib.registration_runtime.ExpertParallelDeploymentConfig.expert_parallel_inputs`.
         hisparse: The per-device host and hot tables, followed by the CPU
-            mirror, when the decoder enables HiSparse.
+            mirror, when the decoder enables HiSparse. The graph takes them
+            as a :class:`~max.nn.legacy.graph_groups.HiSparseTables` group.
         lora: The LoRA input types, when serving LoRA adapters.
         constants: The checkpoint-backed deployment input types.
         state: The input types of the decoder's per-request state.
@@ -539,7 +541,7 @@ def decoder_input_types(
     if ep is not None:
         types["ep"] = ep
     if hisparse:
-        types["hisparse"] = tuple(hisparse)
+        types["hisparse"] = HiSparseTables.of(hisparse)
     if lora:
         types["lora"] = tuple(lora)
     if constants is not None:

@@ -415,9 +415,9 @@ def test_kv_cache_flag_via_cli_preserves_config_file_fields(
 def test_the_hisparse_export_flag_is_not_exposed() -> None:
     """``--sparse-offload`` must not be a pipeline flag.
 
-    Only gen-mef's ``--hisparse`` sets it: the graph it builds takes host
-    and hot tables MAX's pipeline never fills, so a request would fail at
-    its first execute.
+    Only the exporters' ``--hisparse`` sets it: the graph it builds takes
+    host and hot tables MAX's pipeline never fills, so a request would fail
+    at its first execute.
     """
     flags = {
         option

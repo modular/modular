@@ -33,6 +33,7 @@ from max.nn.legacy.graph_groups import (
     EPPayload,
     GraphGroup,
     HiddenStates,
+    HiSparseTables,
     ItemPositions,
     Logits,
     MRoPEPositions,
@@ -91,6 +92,7 @@ def _examples() -> list[GraphGroup[Any, Any]]:
         VisionEmbeddings(image_embeddings=(a, b)),
         ItemPositions(position_ids=a, position_advance=b),
         SpecDecode(draft_tokens=t, seed=t),
+        HiSparseTables(host_table=(t,), hot_table=(t,), host_mirror=buf),
         TokenBitmask(
             pinned_bitmask=t, wait_payload=buf, device_bitmask_scratch=buf
         ),

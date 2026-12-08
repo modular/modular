@@ -47,6 +47,7 @@ from max._artifact.engine_config import (
 from max._artifact.export import (
     SupportsCompiledModules,
     _check_batch_context_window,
+    _check_sparse_offload,
     _prefill_context_parallel,
     _takes_mrope_positions,
     _verify_facts,
@@ -1620,6 +1621,17 @@ def test_a_cli_export_records_its_inputs(
     assert json.loads(json.dumps(inputs)) == inputs
 
 
+def test_a_hisparse_cli_export_records_the_offload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = _run_cli_export(tmp_path / "pipeline", monkeypatch, ["--hisparse"])
+    assert run.result.exit_code == 0, run.result.output
+    (args,) = run.pipeline_args
+    assert args.kv_cache.sparse_offload
+    (export,) = run.exports
+    assert export["inputs"]["pipeline"]["kv_cache"]["sparse_offload"] is True
+
+
 def _exported(
     output: Path, monkeypatch: pytest.MonkeyPatch, flags: Sequence[str]
 ) -> Path:
@@ -2663,6 +2675,82 @@ def test_export_warns_when_no_cache_splits_the_positions_asked_for(
         config, "GlmMoeDsaForCausalLM", pipeline_kv_cache(_dcp_latent())
     )
     assert "ignores the context parallel flags" not in caplog.text
+
+
+def _sparse_latent(**changes: Any) -> MLAKVCacheParams:
+    latent = MLAKVCacheParams(
+        dtype=DType.float8_e4m3fn,
+        head_dim=576,
+        num_layers=2,
+        devices=[DeviceRef.GPU(i) for i in range(8)],
+        num_q_heads=64,
+        sparse_indices_stride=2048,
+    )
+    return replace(latent, **changes)
+
+
+def test_a_sparse_offload_latent_marks_only_its_value_leaf(
+    tmp_path: Path,
+) -> None:
+    indexer = _sparse_latent(head_dim=128)
+    layout = pipeline_kv_cache(
+        MultiKVCacheParams.from_params(
+            {"mla": _sparse_latent(sparse_offload=True), "indexer": indexer}
+        )
+    )
+    assert [
+        (cache.name, leaf.sparse_offload)
+        for cache in layout.caches
+        for leaf in cache.leaves
+    ] == [("mla", True), ("indexer", False)]
+    dest = serialize(ModelArtifact(kv_cache=layout), tmp_path / "a")
+    caches = json.loads((dest / "artifact.json").read_text())["kv_cache"][
+        "caches"
+    ]
+    flags = [cache["leaves"][0].get("sparse_offload") for cache in caches]
+    assert flags == [True, None]
+    assert deserialize(dest).kv_cache == layout
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"sparse_indices_stride": None},
+        {"context_parallel": KVCacheContextParallel(degree=8, interleave=128)},
+    ],
+)
+def test_only_a_sparse_unsplit_latent_offloads(changes: dict[str, Any]) -> None:
+    with pytest.raises(ValueError, match="offload pages to a host mirror"):
+        _sparse_latent(sparse_offload=True, **changes)
+
+
+def _hisparse_config(sparse_offload: bool) -> PipelineConfig:
+    config = _pipeline_config(sampling=SamplingConfig.model_construct())
+    model = config.model.model_copy(
+        update={
+            "kv_cache": config.model.kv_cache.model_copy(
+                update={"sparse_offload": sparse_offload}
+            )
+        }
+    )
+    return config.model_copy(update={"models": ModelManifest({"main": model})})
+
+
+def test_a_hisparse_export_refuses_an_architecture_without_a_mirror() -> None:
+    resident = pipeline_kv_cache(_sparse_latent())
+    offloaded = pipeline_kv_cache(_sparse_latent(sparse_offload=True))
+    with pytest.raises(ArtifactError, match="--hisparse asks for a host"):
+        _check_sparse_offload(
+            _hisparse_config(True), "LlamaForCausalLM", resident
+        )
+    with pytest.raises(ArtifactError, match="--hisparse asks for a host"):
+        _check_sparse_offload(_hisparse_config(True), "LlamaForCausalLM", None)
+    _check_sparse_offload(
+        _hisparse_config(True), "GlmMoeDsaForCausalLM", offloaded
+    )
+    _check_sparse_offload(
+        _hisparse_config(False), "GlmMoeDsaForCausalLM", resident
+    )
 
 
 def _fused_bounds_processor(
