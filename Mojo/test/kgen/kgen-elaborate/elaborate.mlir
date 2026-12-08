@@ -2105,9 +2105,8 @@ kgen.generator @test_wrap_source_loc_param() -> !kgen.pointer<scalar<si8>> alway
 // -----
 
 kgen.generator @get_hello_address() -> !kgen.pointer<scalar<si8>> {
-  %0 = kgen.param.constant: string = <"hello">
-  %1 = pop.string.address %0
-  hlcf.return %1 : !kgen.pointer<scalar<si8>>
+  %0 = kgen.param.constant: !kgen.pointer<scalar<si8>> = <string_address("hello")>
+  hlcf.return %0 : !kgen.pointer<scalar<si8>>
 }
 
 kgen.generator @use_string_address<a: !kgen.pointer<scalar<si8>>>() {

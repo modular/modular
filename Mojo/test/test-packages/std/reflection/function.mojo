@@ -30,23 +30,23 @@ struct ReflectedFn[func_type: AnyType, //, func: func_type]:
 
     @staticmethod
     def display_name() -> StaticString:
-        var res = __mlir_attr[
+        comptime res = __mlir_attr[
             `#kgen.get_source_name<`, Self.func, `> : !kgen.string`
         ]
-        return StaticString(res)
+        return StaticString(StringLiteral[res]())
 
     @staticmethod
     def linkage_name[
         *, target: _TargetType = _current_target()
     ]() -> StaticString:
-        var res = __mlir_attr[
+        comptime res = __mlir_attr[
             `#kgen.get_linkage_name<`,
             target,
             `,`,
             Self.func,
             `> : !kgen.string`,
         ]
-        return StaticString(res)
+        return StaticString(StringLiteral[res]())
 
 
 def get_linkage_name[
@@ -56,18 +56,20 @@ def get_linkage_name[
     *,
     target: _TargetType = _current_target(),
 ]() -> StaticString:
-    var res = __mlir_attr[
+    comptime res = __mlir_attr[
         `#kgen.get_linkage_name<`,
         target,
         `,`,
         func,
         `> : !kgen.string`,
     ]
-    return StaticString(res)
+    return StaticString(StringLiteral[res]())
 
 
 def get_function_name[
     func_type: AnyType, //, func: func_type
 ]() -> StaticString:
-    var res = __mlir_attr[`#kgen.get_source_name<`, func, `> : !kgen.string`]
-    return StaticString(res)
+    comptime res = __mlir_attr[
+        `#kgen.get_source_name<`, func, `> : !kgen.string`
+    ]
+    return StaticString(StringLiteral[res]())

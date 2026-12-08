@@ -211,17 +211,6 @@ struct StringSpan[origin: ImmOrigin](
 
     @doc_hidden
     @inline(.always)
-    def __init__(out self: StaticString, _kgen: __mlir_type.`!kgen.string`):
-        # FIXME(MSTDL-160): !kgen.string's are not guaranteed to be UTF-8
-        # encoded, they can be arbitrary binary data.
-        var length: Int = Int(mlir_value=__mlir_op.`pop.string.size`(_kgen))
-        var ptr = ImmPointer[_, ImmStaticOrigin](
-            kgen_pointer=__mlir_op.`pop.string.address`(_kgen)
-        ).unsafe_bitcast[Byte]()
-        self = {_static_bytes = ptr, length = length}
-
-    @doc_hidden
-    @inline(.always)
     def __init__(
         out self: StaticString,
         *,
@@ -2549,7 +2538,8 @@ def get_static_string[
     Returns:
         The string value as a StaticString.
     """
-    return StaticString(_get_kgen_string[string, *extra]())
+    comptime value = _get_kgen_string[string, *extra]()
+    return StringLiteral[value]().as_string_slice()
 
 
 def _to_string_list[

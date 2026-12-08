@@ -200,7 +200,7 @@ def __make_tstring[
     Returns:
         The constructed TString object.
     """
-    comptime fmt_str = StaticString(format_string)
+    comptime fmt_str = StringLiteral[format_string]().as_string_slice()
     comptime counted = _count_encoded_bytes(fmt_str)
     comptime too_long_segment = counted[1]
     comptime assert too_long_segment is None, String(

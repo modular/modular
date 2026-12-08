@@ -2767,13 +2767,6 @@ FailureOr<TypedAttr> BuiltinFunctionFolder::fold(Operation &op) {
           POC::PtrBitcast, src, evaluator.getReboundType(bitcast.getType()));
   }
 
-  // FIXME(StringLiteral): Remove this operation.
-  if (auto strSize = dyn_cast<POP::StringSizeOp>(op)) {
-    if (auto str = findValue(strSize.getStr()))
-      return KGEN::CastFromBuiltinAttr::get(
-          POP::StringSizeAttr::get(str.getContext(), str));
-  }
-
   if (auto call = dyn_cast<LIT::CallOp>(op)) {
     TypedAttr callee = evaluator.getReboundAttribute(call.getCallee());
 

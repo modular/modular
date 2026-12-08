@@ -336,7 +336,7 @@ def _enum_reflection_write_to[
     var discriminant = this._get_enum_discriminant()
     comptime for i in range(names.length):
         if discriminant == i:
-            writer.write_string(StaticString(names[i]))
+            writer.write_string(StringLiteral[names[i]]().as_string_slice())
 
             # Enum value cases omit the constructor's parentheses.
             comptime if not conforms_to(T, __Union) and types[i] == Tuple[]:

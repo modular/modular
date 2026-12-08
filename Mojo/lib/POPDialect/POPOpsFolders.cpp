@@ -2502,59 +2502,6 @@ GlobalConstantOp::parametric_interpret(ArrayRef<Attribute> operands,
 }
 
 //===----------------------------------------------------------------------===//
-// StringAddressOp
-//===----------------------------------------------------------------------===//
-
-ErrorTreeOrSuccess StringAddressOp::interpret(ArrayRef<Attribute> operands,
-                                              InterpreterState &state) {
-  // Ensure the string is null-terminated. This is safe because `StringAttr`
-  // always stores a null terminator.
-  auto value = dyn_cast<StringAttr>(operands.front());
-  if (!value)
-    return ErrorTree(getLoc(), Error("argument is not a concrete string"));
-  StringRef str(value.data(), value.size() + 1);
-  if (value.getValue().empty())
-    str = "\0";
-
-  MemoryHandleAttr hdl = MemoryHandleAttr::get(getContext(), str);
-  ErrorOr<int64_t> addr = state.mapConstGlobalMemory(hdl);
-  if (addr.isError())
-    return ErrorTree(getLoc(), addr.takeError());
-  return state.mapResults(
-      PointerAttr::get(getContext(), addr.takeValue(), getType()));
-}
-
-ErrorTreeOrSuccess
-StringAddressOp::parametric_interpret(ArrayRef<Attribute> operands,
-                                      ParametricInterpreterState &state) {
-  // Ensure the string is null-terminated. This is safe because `StringAttr`
-  // always stores a null terminator.
-  auto value = dyn_cast<StringAttr>(operands.front());
-  if (!value)
-    return ErrorTree(getLoc(), Error("argument is not a concrete string"));
-  StringRef str(value.data(), value.size() + 1);
-  if (value.getValue().empty())
-    str = "\0";
-
-  MemoryHandleAttr hdl = MemoryHandleAttr::get(getContext(), str);
-  ErrorOr<int64_t> addr = state.mapConstGlobalMemory(hdl);
-  if (addr.isError())
-    return ErrorTree(getLoc(), addr.takeError());
-  return state.mapResults(PointerAttr::get(getContext(), addr.takeValue(),
-                                           state.getReboundType(getType())));
-}
-
-//===----------------------------------------------------------------------===//
-// StringSizeOp
-//===----------------------------------------------------------------------===//
-
-OpFoldResult StringSizeOp::fold(FoldAdaptor adaptor) {
-  if (auto str = dyn_cast_or_null<TypedAttr>(adaptor.getStr()))
-    return CastFromBuiltinAttr::get(StringSizeAttr::get(getContext(), str));
-  return {};
-}
-
-//===----------------------------------------------------------------------===//
 // DTypeToUI8
 //===----------------------------------------------------------------------===//
 

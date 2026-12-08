@@ -551,10 +551,6 @@ struct StringSpan[origin: ImmOrigin](TrivialRegisterPassable):
         self._slice = {}
 
     @always_inline
-    def __init__(out self: StaticString, _kgen: __mlir_type.`!kgen.string`):
-        pass
-
-    @always_inline
     def unsafe_ptr(
         self,
     ) -> Pointer[Byte, origin]:
@@ -633,7 +629,7 @@ def _get_kgen_string[
 def get_static_string[
     string: StaticString, *extra: StaticString
 ]() -> StaticString:
-    return StaticString(_get_kgen_string[string, *extra]())
+    return StaticString(StringLiteral[_get_kgen_string[string, *extra]()]())
 
 
 trait Stringable:

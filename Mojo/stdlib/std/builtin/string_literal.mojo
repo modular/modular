@@ -351,9 +351,6 @@ struct StringLiteral[value: __mlir_type.`!kgen.string`](
             ]
         )
 
-        # TODO(MSTDL-555):
-        #   Remove bitcast after changing pop.string.address
-        #   return type.
         return ptr.unsafe_bitcast[Byte]()
 
     @inline(.always)
