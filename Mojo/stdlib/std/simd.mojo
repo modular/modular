@@ -4303,9 +4303,10 @@ def _floor(x: SIMD) -> type_of(x):
     var e = ((bits & BitsType(mask)) >> BitsType(mantissa_width)) - BitsType(
         bias
     )
-    # `select` evaluates both branches, so keep the shift amount in range even
-    # for lanes that take the second branch (`e >= shift_factor`).
-    var shift = (BitsType(shift_factor) - e).clamp(0, BitsType(shift_factor))
+    var shift = BitsType(shift_factor) - e
+    # Only the comptime interpreter rejects out-of-range shifts.
+    if __is_run_in_comptime_interpreter:
+        shift = shift.clamp(0, BitsType(shift_factor))
     bits = e.lt(BitsType(shift_factor)).select(
         bits & type_of(bits)(~((1 << shift) - 1)),
         bits,
