@@ -3128,8 +3128,15 @@ AnyValue CallNode::emitIR(ExprDest &dest, IREmitter &emitter) const {
     return overloads->emitCall(std::move(operandsList), emitter);
   }
 
-  // Otherwise, we must have a concrete RValue, emit an indirect call.
-  if (auto crVal = calleeVal.getIfCValue()) {
+  // Concretize a lambda before emitting an indirect call.
+  auto crVal = calleeVal.getIfCValue();
+  if (auto lambdaUVal = calleeVal.getIfLambda()) {
+    crVal = emitter.emitCValue({calleeVal, callee},
+                               ExprContext::EC_CallCalleeValue);
+  }
+
+  // At this point, we must have a concrete RValue, emit an indirect call.
+  if (crVal) {
     operandsList.syntax = CallSyntax::kIndirectCall;
     return emitter.emitIndirectCall(crVal, std::move(operandsList));
   }
@@ -5051,18 +5058,15 @@ AnyValue LambdaNode::emitIR(ExprDest &dest, IREmitter &emitter) const {
   signature = signature.replaceImplicitOriginsWithIndexes(
       tcSignature.implicitOriginDecls);
 
-  if (doPartialParsing) {
-    return LambdaUValue::create(getLoc(), signature, parsedParams, parsedArgs,
-                                body, captures, hasExplicitCaptureList,
-                                captureAllByConvention);
-  } else {
-    auto lambda = LambdaUValue::create(
-        getLoc(), signature, parsedParams, parsedArgs, body, captures,
-        hasExplicitCaptureList, captureAllByConvention);
-    return emitter.emitResult(
-        lambda.emitAsCValue(emitter, lambda.getPartialSignature(), false),
-        lambda.getBodyExpr(), dest);
-  }
+  auto lambda = LambdaUValue::create(
+      getLoc(), signature, parsedParams, parsedArgs, &resultArg, body, captures,
+      hasExplicitCaptureList, captureAllByConvention);
+  if (doPartialParsing)
+    return emitter.emitResult(lambda, this, dest);
+
+  return emitter.emitResult(
+      lambda.emitAsCValue(emitter, lambda.getPartialSignature(), false),
+      lambda.getBodyExpr(), dest);
 }
 
 AnyValue FunctionTypeNode::emitIR(ExprDest &dest, IREmitter &emitter) const {

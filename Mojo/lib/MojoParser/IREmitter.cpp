@@ -395,6 +395,9 @@ CValue IREmitter::emitCValue(ASTExprAnd<AnyValue> value, ExprDest &dest) {
   if (auto inferredAttr = value.ir.getIfInferredBaseAttrRef())
     return inferredAttr.emitAsCValue(*this, dest);
 
+  if (LambdaUValue lambda = value.ir.getIfLambda())
+    return lambda.emitAsCValue(*this, dest);
+
   llvm_unreachable("unknown UValue in emitCValue");
 }
 
