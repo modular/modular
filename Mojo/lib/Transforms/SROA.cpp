@@ -19,8 +19,10 @@
 #include "Mojo/POPDialect/POPOps.h"
 #include "Mojo/POPDialect/POPTypes.h"
 #include "Support/DebugInfoDialect/IR/DebugInfoOps.h"
+#include "Support/MDialect/MAttrs.h"
 #include "mlir/IR/Matchers.h"
 #include "mlir/Pass/Pass.h"
+#include "llvm/Support/MathExtras.h"
 
 using namespace M;
 using namespace KGEN;
@@ -208,7 +210,52 @@ struct ReplaceStructs : public Replacer<ReplaceStructs, StructType> {
       : Replacer(builder, alloc, container, maxNumElements, valueMemCache),
         leafReplacer(leafReplacer) {}
 
+  /// Returns the alignment of each field allocation, or `std::nullopt` if it
+  /// is not known yet. The struct has the alignment of its allocation and of
+  /// its `@align` decorator. As in LLVM's SROA, each field keeps the part of
+  /// that alignment that its offset preserves. A null entry gives the field the
+  /// alignment of its type.
+  std::optional<SmallVector<TypedAttr>> getFieldAlignments() {
+    auto minAlign = dyn_cast<IntegerAttr>(containerTy.getMinAlignment());
+    if (!minAlign)
+      return std::nullopt;
+    size_t numElements = containerTy.getElementTypes()->size();
+
+    TypedAttr allocAlign = alloc.getAlignmentAttr();
+    auto allocAlignInt = dyn_cast_if_present<IntegerAttr>(allocAlign);
+    if (allocAlign && !allocAlignInt) {
+      // A parametric alignment cannot be reduced per offset, so every field
+      // keeps it.
+      if (minAlign.getInt() != 1)
+        return std::nullopt;
+      return SmallVector<TypedAttr>(numElements, allocAlign);
+    }
+
+    int64_t structAlign = minAlign.getInt();
+    if (allocAlignInt)
+      structAlign = std::max(structAlign, allocAlignInt.getInt());
+
+    SmallVector<TypedAttr> alignments(numElements);
+    if (structAlign == 1)
+      return alignments;
+
+    // Without the field offsets, every field keeps the full alignment.
+    std::optional<SmallVector<int64_t>> offsets;
+    if (TargetInfoAttr target = lookupTargetInfo(alloc))
+      offsets = containerTy.getElementOffsets(target);
+    for (size_t i = 0; i < numElements; ++i) {
+      int64_t align =
+          offsets ? llvm::MinAlign(structAlign, (*offsets)[i]) : structAlign;
+      if (align > 1)
+        alignments[i] = builder.getIndexAttr(align);
+    }
+    return alignments;
+  }
+
   bool canRun() {
+    if (!getFieldAlignments())
+      return false;
+
     for (Operation *user : alloc->getUsers()) {
       // If the user is something which actually expects the full structure like
       // a call then we cannot perform the optimization.
@@ -241,11 +288,12 @@ struct ReplaceStructs : public Replacer<ReplaceStructs, StructType> {
     auto elementTypes = containerTy.getElementTypes();
     assert(elementTypes &&
            "expected struct type to have resolved element types");
+    SmallVector<TypedAttr> alignments = *getFieldAlignments();
     newAllocas.reserve(elementTypes->size());
-    for (Type elem : *elementTypes) {
+    for (auto [elem, alignment] : llvm::zip_equal(*elementTypes, alignments)) {
       auto asPtr = PointerType::get(elem);
       Value v = StackAllocationOp::create(builder, alloc.getLoc(), asPtr,
-                                          /*count=*/1, alloc.getAlignmentAttr(),
+                                          /*count=*/1, alignment,
                                           alloc.getMarkedLifetimes());
       newAllocas.push_back(v);
     }
