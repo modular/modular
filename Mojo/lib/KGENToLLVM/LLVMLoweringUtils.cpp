@@ -38,14 +38,6 @@ using namespace M;
 using namespace KGEN;
 namespace LLVM = mlir::LLVM;
 
-/// Since !kgen.string type is not parameterized on the size of the string,
-/// we lower it as struct with a pointer field holding the data and a index
-/// field holding the string size.
-static Type getLLVMTypeForKGENStringType(MLIRContext *ctx, Type strSizeType) {
-  SmallVector<Type> elementTypes{LLVM::LLVMPointerType::get(ctx), strSizeType};
-  return LLVM::LLVMStructType::getLiteral(ctx, elementTypes);
-}
-
 //===----------------------------------------------------------------------===//
 // LLVMDataLayout
 //===----------------------------------------------------------------------===//
@@ -465,13 +457,6 @@ POPToLLVMTypeConverter::POPToLLVMTypeConverter(TargetInfoAttr target)
 
   addConversion([this](KGEN::NeverType) {
     return LLVM::LLVMStructType::getLiteral(&getContext(), {});
-  });
-
-  // Convert string types to LLVM literal structs: struct{ptr, size} of type
-  // !llvm.struct<(ptr<i8>, index).
-  addConversion([this](KGEN::StringType stringType) -> std::optional<Type> {
-    return getLLVMTypeForKGENStringType(stringType.getContext(),
-                                        getIndexType());
   });
 
   addConversion([this](FuncType signatureType) -> std::optional<Type> {
@@ -1425,39 +1410,6 @@ static Value convertSIMDAttr(ImplicitLocOpBuilder &b,
   return asConst(attrVal);
 }
 
-/// Lower the string to a pop.global_constant and create a llvm struct of type
-/// !llvm.struct<(ptr<i8>, i64)> holding the pointer to the global string and
-/// its size.
-static Value lowerStringToGlobalConstant(StringAttr strAttr,
-                                         ImplicitLocOpBuilder &b,
-                                         const POPToLLVMTypeConverter &tc,
-                                         InterpreterMemoryConverter &imc) {
-  StringRef strAttrRef = strAttr.getValue();
-  // This is safe because StringAttr always stores a null terminator.
-  // Make sure we have a null terminator, even for empty strings.
-  StringRef str(strAttrRef.data(), strAttrRef.size() + 1);
-  if (strAttrRef.empty())
-    str = StringRef("\0", 1);
-
-  // Add the string to the global string table.
-  MemoryHandleAttr hdl = MemoryHandleAttr::get(strAttr.getContext(), str);
-  auto global = cast<LLVM::GlobalOp>(imc.getOrCreateGlobal(
-      b.getLoc(), MemoryBlobAttr::get(hdl, MemoryKind::ConstGlobal, {}, {},
-                                      /*addressSpace=*/0)));
-  // The actual string size does not include \0.
-  auto sizeType = cast<IntegerType>(tc.getIndexType());
-  Value sizeVal = LLVM::ConstantOp::create(
-      b, b.getLoc(), IntegerAttr::get(sizeType, strAttr.size()));
-  Value undefOp = LLVM::UndefOp::create(
-      b, b.getLoc(), getLLVMTypeForKGENStringType(b.getContext(), sizeType));
-  Value llvmString =
-      LLVM::BitcastOp::create(b, LLVM::LLVMPointerType::get(b.getContext()),
-                              LLVM::AddressOfOp::create(b, global));
-  Value structVal0 = LLVM::InsertValueOp::create(
-      b, b.getLoc(), undefOp, llvmString, static_cast<int64_t>(0));
-  return LLVM::InsertValueOp::create(b, b.getLoc(), structVal0, sizeVal, 1);
-}
-
 Value KGEN::materializeLLVMStruct(ImplicitLocOpBuilder &b, Type structType,
                                   ValueRange elements) {
   Value container = LLVM::UndefOp::create(b, structType);
@@ -1599,14 +1551,6 @@ ErrorOr<Value> KGEN::convertParameterToLLVM(
   if (scope)
     if (auto ref = dyn_cast<MemRefAttr>(attr))
       return scope->convertMemRef(b, ref);
-
-  // Convert string constant to a struct{ptr, size} of type
-  // !llvm.struct<(ptr<i8>, index).
-  if (auto strAttr = dyn_cast<StringAttr>(attr)) {
-    if (!imc)
-      return Error("cannot lower string constant without target memory model");
-    return lowerStringToGlobalConstant(strAttr, b, tc, *imc);
-  }
 
   if (auto callable = dyn_cast<CallableSymbolAttrInterface>(attr)) {
     return LLVM::AddressOfOp::create(

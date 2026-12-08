@@ -1082,8 +1082,8 @@ handleConstantLoweringError(ErrorOr<Value> &value, Operation *op,
 
   // FIXME: the pattern rewrite infra really sucks, we should move off it.
   auto type = typeConverter.convertType(op->getResult(0).getType());
-  // Type lowering can fail with things like !kgen.intliteral which should never
-  // have been a runtime type in the first place (MOCO-1628)
+  // Compile-time-only types such as !pop.int_literal and !kgen.string have no
+  // LLVM type to use for a placeholder.
   if (!type)
     return failure();
 

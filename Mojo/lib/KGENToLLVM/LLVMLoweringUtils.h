@@ -44,7 +44,6 @@ class ParamType;
 class PointerType;
 class FuncType;
 class NoneType;
-class StringType;
 class StructType;
 class StructInstanceType;
 class TypeParamAttr;
@@ -426,7 +425,6 @@ private:
   DebugInfo::DIType buildDebugType(GeneratorType type);
   DebugInfo::DIType buildDebugType(IndexType type);
   DebugInfo::DIType buildDebugType(ParamType type);
-  DebugInfo::DIType buildDebugType(StringType type);
   DebugInfo::DIType buildDebugType(FuncType type);
   DebugInfo::DIType buildDebugType(POP::UnionType type);
   DebugInfo::DIType buildDebugType(KGEN::NoneType type);
