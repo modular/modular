@@ -109,10 +109,20 @@ run_one() {
 }
 
 run_per_process() {
+    # A binary that can't list its tests would otherwise pass with none run.
+    local listing rc=0
+    listing="$("$bin" --list --format terse "$@" 2>&1)" || rc=$?
+    if ((rc != 0)); then
+        printf '%s\n' "$listing"
+        printf '%s\n' "$listing" | testcase_xml "${TEST_TARGET:-$bin}" "$rc" |
+            write_test_xml 1 1
+        exit "$rc"
+    fi
+
     local tests=() line
     while IFS= read -r line; do
         tests+=("${line%: test}")
-    done < <("$bin" --list --format terse "$@" | grep ': test$')
+    done < <(printf '%s\n' "$listing" | grep ': test$')
 
     # Otherwise a filter left stale by a renamed module passes silently.
     if [[ "${RUST_TEST_PER_PROCESS_REQUIRE_TESTS:-0}" == 1 && ${#tests[@]} -eq 0 ]]; then

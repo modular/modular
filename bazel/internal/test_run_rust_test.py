@@ -101,3 +101,12 @@ def test_per_process(tmp_path: Path) -> None:
     assert MARKUP in (cases["fails_with_markup"] or "")
     assert "raw  bytes" in (cases["aborts_after_invalid_utf8"] or "")
     assert suite_counts(root) == ("3", "2")
+
+
+def test_per_process_listing_failure(tmp_path: Path) -> None:
+    code, root = run(tmp_path, "--per-process", FIXTURE, "--no-such-flag")
+    assert code == 101
+    text = failures_by_name(root)[TARGET]
+    assert text is not None
+    assert "no-such-flag" in text
+    assert suite_counts(root) == ("1", "1")
