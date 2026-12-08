@@ -612,6 +612,10 @@ This version is still a work in progress.
 
 - `Span` now conforms to `Equatable` when its element type does.
 
+- `String`, `StringSpan`, and `StringLiteral` now conform to `Iterable`, so
+  they work with `enumerate()`, `chain()`, `List()`, and other functions that
+  take an iterable. Iteration yields grapheme clusters, as `for c in s` does.
+
 - `stdin`, `stdout`, and `stderr` are now `BorrowedFileDescriptor` values,
   and the `file` argument of `print()` takes a `BorrowedFileDescriptor`
   instead of a `RawFileDescriptor`. You can pass a `FileHandle` or

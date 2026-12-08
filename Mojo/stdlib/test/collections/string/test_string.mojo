@@ -18,6 +18,7 @@ from std.collections.string.string import (
 )
 from std.collections.string.string_span import _to_string_list
 from std.compile import compile_info
+from std.iter import chain
 from std.math import isinf, isnan
 
 from std.memory import unsafe_memcpy
@@ -1337,6 +1338,24 @@ def test_string_codepoints_iter() raises:
     assert_equal(iter.__next__(), Codepoint("c"))
     with assert_raises[StopIteration]():
         _ = iter.__next__()
+
+
+def test_string_iterable() raises:
+    var s = String("hé🇮🇳")
+    var graphemes = List(s)
+    assert_equal(len(graphemes), 3)
+    assert_equal(graphemes[2], "🇮🇳")
+
+    var count = 0
+    for i, g in enumerate(s):
+        assert_equal(g, graphemes[i])
+        count += 1
+    assert_equal(count, 3)
+
+    var joined = String()
+    for g in chain(s, s):
+        joined += g
+    assert_equal(joined, "hé🇮🇳hé🇮🇳")
 
 
 def test_string_char_slices_iter() raises:
