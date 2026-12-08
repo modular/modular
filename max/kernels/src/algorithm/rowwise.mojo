@@ -82,6 +82,7 @@ from algorithm.cpu.rowwise import (
     reduce as _cpu_reduce,
 )
 from algorithm.gpu.rowwise import (
+    _lanes_per_row,
     launch as _gpu_launch,
     once as _gpu_once,
     pjoin as _gpu_pjoin,
@@ -101,12 +102,7 @@ from algorithm.rowwise_types import (
 from algorithm.reduce_op import ReduceOp, Reducer
 from max.gpu.primitives.grid_controls import PDLLevel
 from std.collections import Optional
-from max.gpu import (
-    WARP_SIZE,
-    lane_id,
-    thread_idx,
-    warp_id,
-)
+from max.gpu import lane_id, thread_idx
 from max.gpu import barrier, syncwarp
 from max.gpu.host import DeviceContext
 from max.gpu.host.info import is_cpu, is_gpu
@@ -979,7 +975,7 @@ struct RowCache[
         comptime if Self.in_registers and Self.shared:
             comptime al = align_of[SIMD[Self.T, Self.W]]()
             var warp_off = (
-                Int(warp_id()) * Self.cols
+                thread_idx.x // _lanes_per_row[Self.params]() * Self.cols
             ) if Self.params._tier == ReduceTier.Warp else 0
             var sh = MutPointer[
                 Scalar[Self.T], MutUntrackedOrigin, address_space=.shared
@@ -1060,11 +1056,12 @@ struct Row[
     """
 
     comptime _W = Self.params.simd_width
-    # Participant stride: one warp (WARP_SIZE lanes) per row on the warp
-    # tier, one block (BLOCK_SIZE threads) per row on the block tier.
-    # Participant owns elements [pid*_W + chunk*_PSTRIDE ...] over `_chunks`.
+    # Participant stride: the row's lanes (a warp, or a lane group of short
+    # rows) on the warp tier, one block (BLOCK_SIZE threads) per row on the
+    # block tier. Participant owns elements [pid*_W + chunk*_PSTRIDE ...]
+    # over `_chunks`.
     comptime _PSTRIDE = (
-        WARP_SIZE if Self.params._tier
+        _lanes_per_row[Self.params]() if Self.params._tier
         == ReduceTier.Warp else Self.params.BLOCK_SIZE
     ) * Self._W
     comptime _cols = Self.AxisSize.static_value if Self.AxisSize.is_static_value else 0
@@ -1090,12 +1087,14 @@ struct Row[
         <= Self._TILE_BYTE_BUDGET
     )
     comptime _NCH = Self._chunks if Self._tile_in_registers else 1
-    # Warps per block (warp tier packs this many rows per block). Shmem
-    # staging (`cache[shared=True]`) allocates one row strip per warp
-    # on the warp tier, one per block otherwise.
-    comptime _WARPS_PER_BLOCK = Self.params.BLOCK_SIZE // WARP_SIZE
+    # Rows per block (the warp tier packs this many rows per block). Shmem
+    # staging (`cache[shared=True]`) allocates one row strip per row on the
+    # warp tier, one per block otherwise.
+    comptime _ROWS_PER_BLOCK = (
+        Self.params.BLOCK_SIZE // _lanes_per_row[Self.params]()
+    )
     comptime _shmem_elems = (
-        Self._WARPS_PER_BLOCK if Self.params._tier == ReduceTier.Warp else 1
+        Self._ROWS_PER_BLOCK if Self.params._tier == ReduceTier.Warp else 1
     ) * Self._cols
 
     var row_coord: DynamicCoord[DType.int, Self.rank]
@@ -1163,9 +1162,9 @@ struct Row[
     @inline(.always)
     def _participant() -> Int:
         # Row-local participant index (comptime-resolved): lane within the
-        # warp (warp tier) or thread within the block (block tier).
+        # row's lanes (warp tier) or thread within the block (block tier).
         comptime if Self.params._tier == ReduceTier.Warp:
-            return Int(lane_id())
+            return Int(lane_id()) % _lanes_per_row[Self.params]()
         else:
             return thread_idx.x
 
@@ -1614,7 +1613,7 @@ struct Row[
                     address_space=.shared,
                 ]()
                 var warp_off = (
-                    Int(warp_id()) * Self._cols
+                    thread_idx.x // _lanes_per_row[Self.params]() * Self._cols
                 ) if Self.params._tier == ReduceTier.Warp else 0
                 comptime al = align_of[SIMD[T, Self._W]]()
                 # Protect the previous grid-stride row's readers before we

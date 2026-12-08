@@ -482,6 +482,43 @@ SOFTMAX_SPECS = (
     ]
 )
 
+
+@dataclass(frozen=True)
+class LaneGroupSpec:
+    """One static-shape GPU graph whose rows are shorter than a warp's span."""
+
+    op: str
+    """``"softmax"``, ``"rms_norm"``, ``"layer_norm"``, ``"reduce_max"`` or
+    ``"reduce_min"``."""
+
+    dtype: DType
+    """Element type of the input."""
+
+    shape: tuple[int, int, int]
+    """The input shape; the op reduces the last dim."""
+
+    @property
+    def name(self) -> str:
+        dims = "x".join(str(d) for d in self.shape)
+        return f"{self.op}_{_DTYPE_TAGS[self.dtype]}_{dims}_lane_groups_gpu"
+
+
+# On a GPU, rows shorter than a warp's span share a warp, one aligned group of
+# lanes per row (64-lane warps too). The shapes are static, so the row decode
+# divides by the middle dim at compile time. At a 16-byte SIMD width a row
+# takes 8 lanes (softmax, which caches the row), 2, 4 (layer_norm, whose state
+# is several words), 16, and 1 (a row of one SIMD vector). The last two row
+# counts leave the last warp part empty.
+LANE_GROUP_SPECS = [
+    LaneGroupSpec("softmax", DType.bfloat16, (4, 64, 64)),
+    LaneGroupSpec("rms_norm", DType.bfloat16, (2, 96, 16)),
+    LaneGroupSpec("layer_norm", DType.bfloat16, (4, 32, 32)),
+    LaneGroupSpec("reduce_max", DType.float32, (8, 12, 64)),
+    LaneGroupSpec("reduce_min", DType.float32, (2, 64, 4)),
+    LaneGroupSpec("softmax", DType.bfloat16, (3, 5, 64)),
+    LaneGroupSpec("layer_norm", DType.bfloat16, (1, 7, 128)),
+]
+
 SPECS_BY_NAME: dict[str, RowwiseSpec] = {
     spec.name: spec
     for spec in (
@@ -675,3 +712,24 @@ def _build_fused(
         e = ops.exp(xf - ops.max(xf, axis=axis))
         return ops.cast(e * (1.0 / ops.sum(e, axis=axis)), x.dtype)
     raise ValueError(f"unknown fused graph {op!r}")
+
+
+def build_lane_group_graph(spec: LaneGroupSpec) -> Graph:
+    """Builds ``spec``'s graph, with ``spec.shape`` static.
+
+    Args:
+        spec: The parametrization to build.
+
+    Returns:
+        The constructed :class:`~max.graph.Graph`, ready to compile.
+    """
+    device = _DEVICE_REFS["gpu"]
+    input_types = [TensorType(spec.dtype, list(spec.shape), device=device)]
+    num_weights = {"rms_norm": 1, "layer_norm": 2}.get(spec.op, 0)
+    input_types += [
+        TensorType(spec.dtype, [spec.shape[-1]], device=device)
+    ] * num_weights
+    with Graph(spec.name, input_types=input_types) as graph:
+        x, *weights = (inp.tensor for inp in graph.inputs)
+        graph.output(build_reduction(spec.op, x, -1, weights=weights))
+    return graph
