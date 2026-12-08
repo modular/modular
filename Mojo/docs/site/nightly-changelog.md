@@ -947,3 +947,7 @@ Most code that no longer compiles matches one of these patterns:
 
 - Fixed `exp()` for `float64` inputs of large magnitude, which was accurate to
   only about 10 significant digits.
+
+- [#7918](https://github.com/modular/modular/issues/7918) - The compiler now
+  rejects initializing or assigning a value from a call whose result has a
+  wider origin than the destination.
