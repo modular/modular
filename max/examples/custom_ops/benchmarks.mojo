@@ -16,11 +16,14 @@ from std.sys import argv
 
 from std.benchmark import (
     Bench,
+    Bencher,
     BenchId,
     BenchMetric,
     ThroughputMeasure,
 )
 from std.bit import log2_floor
+from std.math import isclose
+from max.benchmark import bencher_iter_custom
 from max.gpu.host import DeviceBuffer, DeviceContext, default_accelerator
 from kernels.matrix_multiplication import MatrixMultiplication
 from kernels.tensor_core_mma import TensorCoreMMA
@@ -35,6 +38,27 @@ def random_buffer[
     with buffer.map_to_host() as host_buffer:
         rand(host_buffer.as_span())
     return buffer
+
+
+def check_matmul[
+    dtype: DType
+](
+    result: DeviceBuffer[dtype], expected: DeviceBuffer[dtype], impl: String
+) raises:
+    # The tolerance allows for the TF32 inputs of the float32 tensor core path.
+    with result.map_to_host() as got, expected.map_to_host() as want:
+        for i in range(len(result)):
+            if not isclose(got[i], want[i], rtol=2e-3, atol=1e-3):
+                raise Error(
+                    "gpu ",
+                    impl,
+                    ": element ",
+                    i,
+                    " is ",
+                    got[i],
+                    ", expected ",
+                    want[i],
+                )
 
 
 def top_k() raises:
@@ -76,8 +100,13 @@ def top_k() raises:
         var out_idxs_dev = TileTensor(out_idxs_dev_buf, layout)
         var in_vals_dev = TileTensor(in_vals_dev_buf, layout)
 
-        def top_k_gpu() raises {imm}:
-            TopK.run[K=K](out_vals_dev, out_idxs_dev, in_vals_dev, gpu_ctx)
+        # Kernel launches are asynchronous, so time them on the device rather
+        # than on the host.
+        def top_k_gpu(mut bencher: Bencher) raises {imm}:
+            def launch(ctx: DeviceContext[]) raises {imm}:
+                TopK.run[K=K](out_vals_dev, out_idxs_dev, in_vals_dev, ctx)
+
+            bencher_iter_custom(bencher, launch, gpu_ctx)
 
         b.bench_function(top_k_gpu, BenchId("top_k_custom", "gpu"), metrics)
     b.config.verbose_metric_names = False
@@ -85,35 +114,54 @@ def top_k() raises:
 
 
 def matmul() raises:
-    print("Running matmul benchmark...")
-    # The tiled kernels don't handle partial tiles, so each size is a
+    # The naive CPU kernel is too slow for the GPU size, so it runs a smaller
+    # problem. The tiled kernels don't handle partial tiles, so each size is a
     # multiple of every kernel's tile size.
-    comptime M = 1024
-    comptime K = 1024
-    comptime N = 1024
+    comptime CPU_SIZE = 1024
+    comptime M = 4096
+    comptime K = 4096
+    comptime N = 4096
+    print(
+        "Running matmul benchmark (CPU: ",
+        CPU_SIZE,
+        "x",
+        CPU_SIZE,
+        ", GPU: ",
+        M,
+        "x",
+        N,
+        ")...",
+        sep="",
+    )
 
     comptime dtype = DType.float32
 
-    comptime FLOPS = M * N * (2 * K - 1)
-
     var cpu_ctx = DeviceContext.cpu()
 
-    var a_buf = random_buffer[dtype](cpu_ctx, M * K)
-    var b_buf = random_buffer[dtype](cpu_ctx, K * N)
-    var c_buf = random_buffer[dtype](cpu_ctx, M * N)
-    var a = TileTensor(a_buf, row_major[M, K]())
-    var b = TileTensor(b_buf, row_major[K, N]())
-    var c = TileTensor(c_buf, row_major[M, N]())
+    var a_buf = random_buffer[dtype](cpu_ctx, CPU_SIZE * CPU_SIZE)
+    var b_buf = random_buffer[dtype](cpu_ctx, CPU_SIZE * CPU_SIZE)
+    var c_buf = random_buffer[dtype](cpu_ctx, CPU_SIZE * CPU_SIZE)
+    var a = TileTensor(a_buf, row_major[CPU_SIZE, CPU_SIZE]())
+    var b = TileTensor(b_buf, row_major[CPU_SIZE, CPU_SIZE]())
+    var c = TileTensor(c_buf, row_major[CPU_SIZE, CPU_SIZE]())
 
     var bench = Bench()
-    var flops = ThroughputMeasure(BenchMetric.flops, FLOPS)
-    var elements = ThroughputMeasure(BenchMetric.elements, M * N)
-    var metrics: List = [flops, elements]
+    var cpu_metrics: List = [
+        ThroughputMeasure(
+            BenchMetric.flops, CPU_SIZE * CPU_SIZE * (2 * CPU_SIZE - 1)
+        ),
+        ThroughputMeasure(BenchMetric.elements, CPU_SIZE * CPU_SIZE),
+    ]
 
     def matmul_cpu() raises {imm}:
         MatrixMultiplication["naive"].run(c, a, b, cpu_ctx)
 
-    bench.bench_function(matmul_cpu, BenchId("cpu", "naive"), metrics)
+    bench.bench_function(matmul_cpu, BenchId("cpu", "naive"), cpu_metrics)
+
+    var metrics: List = [
+        ThroughputMeasure(BenchMetric.flops, M * N * (2 * K - 1)),
+        ThroughputMeasure(BenchMetric.elements, M * N),
+    ]
 
     comptime target = default_accelerator()
 
@@ -129,9 +177,26 @@ def matmul() raises:
         var b_dev = TileTensor(b_dev_buf, row_major[K, N]())
         var c_dev = TileTensor(c_dev_buf, row_major[M, N]())
 
+        # Every optimized kernel must match the naive kernel's output.
+        var expected_dev_buf = gpu_ctx.enqueue_create_buffer[dtype](M * N)
+        MatrixMultiplication["naive"].run(
+            TileTensor(expected_dev_buf, row_major[M, N]()),
+            a_dev,
+            b_dev,
+            gpu_ctx,
+        )
+
         def bench_matmul_kernel[impl: StaticString]() raises {mut bench, imm}:
-            def bench_gpu() raises {imm}:
-                MatrixMultiplication[impl].run(c_dev, a_dev, b_dev, gpu_ctx)
+            MatrixMultiplication[impl].run(c_dev, a_dev, b_dev, gpu_ctx)
+            check_matmul(c_dev_buf, expected_dev_buf, String(impl))
+
+            # Kernel launches are asynchronous, so time them on the device
+            # rather than on the host.
+            def bench_gpu(mut bencher: Bencher) raises {imm}:
+                def launch(ctx: DeviceContext[]) raises {imm}:
+                    MatrixMultiplication[impl].run(c_dev, a_dev, b_dev, ctx)
+
+                bencher_iter_custom(bencher, launch, gpu_ctx)
 
             bench.bench_function(
                 bench_gpu, BenchId("gpu", String(impl)), metrics
