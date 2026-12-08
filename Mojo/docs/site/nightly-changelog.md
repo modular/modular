@@ -354,7 +354,7 @@ This version is still a work in progress.
   must also use its new name, as in `rebind[DestType=Int](x)`, because renamed
   parameters have no deprecated alias.
 
-  [naming-conventions]: https://github.com/modular/modular/blob/main/Mojo/docs/contributing/stdlib/stdlib-code-style.md#identifier-naming-conventions
+  [naming-conventions]: https://github.com/modular/modular/blob/main/Mojo/docs/contributing/stdlib/code-style.md#identifier-naming-conventions
 
 - `Dict` and `Set` now take a `HasherBuilder` parameter instead of a `Hasher`.
   `HasherBuilder` is a new trait used to build `Hashers` from some

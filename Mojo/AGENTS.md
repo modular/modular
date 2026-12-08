@@ -208,7 +208,7 @@ For complete Mojo docstring style guidelines, see
 - New features should align with the roadmap
 - All code must have corresponding tests
 - Follow the
-  [stdlib coding style guide](docs/contributing/stdlib/stdlib-code-style.md)
+  [stdlib coding style guide](docs/contributing/stdlib/code-style.md)
   strictly for stdlib code; compiler changes follow the
   [compiler style guide](docs/contributing/compiler/code-style.md)
 - Use pre-commit hooks for automatic formatting
