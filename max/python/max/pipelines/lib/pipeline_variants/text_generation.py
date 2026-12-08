@@ -126,7 +126,8 @@ def load_sampler_graphs(
     The bitmask sampler compiles when ``needs_bitmask_constraints`` is set.
     Where nothing would be reused or recorded the two compile as one module,
     which skips the session's MEF store and gives the bitmask sampler a
-    distinct graph name; see :func:`sampler_specs`.
+    distinct graph name; see :func:`sampler_specs`. A pipeline stage before
+    the last compiles neither, since it hands on hidden states, not logits.
 
     Args:
         session: The session that compiles and initializes the samplers.
@@ -139,8 +140,12 @@ def load_sampler_graphs(
     Returns:
         The compiled, initialized samplers keyed by role: the
         :attr:`GraphRole.SAMPLER` role, and the
-        :attr:`GraphRole.SAMPLER_BITMASK` role if compiled.
+        :attr:`GraphRole.SAMPLER_BITMASK` role if compiled. Empty for a
+        pipeline stage before the last.
     """
+    stage = pipeline_config.model.pipeline_stage
+    if stage is not None and not stage.is_last:
+        return {}
     with CompilationTimer("sampler") as sampler_timer:
         specs = sampler_specs(
             pipeline_config, device, vocab_size, custom_extensions
@@ -467,9 +472,10 @@ class TextGenerationPipeline(
         self._sampler_with_bitmask: Model | None = (
             bitmask_sampler.engine_model if bitmask_sampler else None
         )
-        self._sampler_without_bitmask: Model | None = samplers[
-            GraphRole.SAMPLER
-        ].engine_model
+        sampler = samplers.get(GraphRole.SAMPLER)
+        self._sampler_without_bitmask: Model | None = (
+            sampler.engine_model if sampler else None
+        )
         self.compiled_modules = {
             **self._pipeline_model.compiled_graphs,
             **samplers,

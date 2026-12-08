@@ -51,6 +51,7 @@ __all__ = [
     "SparseIndices",
     "SpecDecode",
     "SpecDecodeOutputs",
+    "StageBoundary",
     "StaticBuffers",
     "TPSignals",
     "TokenBitmask",
@@ -439,6 +440,17 @@ class HiddenStates(GraphGroup[str, tuple[_TensorT, ...]]):
         """
         (states,) = self.values()
         return states
+
+
+class StageBoundary(GraphGroup[str, tuple[_TensorT, ...]]):
+    """What the previous pipeline stage's decoder returned, on a later stage.
+
+    ``values`` holds the tensors the previous stage returns under
+    :class:`HiddenStates`'s ``"stage_boundary"`` entry, in that order. They
+    are the stage's last graph inputs.
+    """
+
+    kind = "stage_boundary"
 
 
 class ConvStates(GraphGroup[str, tuple[TensorValue, ...]]):

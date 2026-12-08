@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import pickle
+from collections import OrderedDict
 from dataclasses import replace
 from typing import Any
 from unittest.mock import Mock
@@ -34,6 +35,7 @@ from max.graph import (
     ops,
 )
 from max.nn.legacy import LayerList, MissingLayer, Module
+from max.nn.legacy.graph_groups import StageBoundary
 from max.pipelines.context import TextContext
 from max.pipelines.lib import (
     MAXModelConfig,
@@ -53,6 +55,7 @@ from max.pipelines.lib.pipeline_parallel import (
     raise_stage_traced,
     split_layers,
     stage_graph,
+    stage_input_types,
     stage_layers,
     stage_outputs,
     stage_pipeline_config,
@@ -371,6 +374,14 @@ def test_a_traced_stage_carries_its_boundary_types() -> None:
     assert len(second["trail"]) == 3
     graph, _ = ToyModel(2, 3, second).build()
     assert len(list(graph.inputs)) == 4 + len(INPUT_TYPES)
+
+
+def test_a_later_stage_takes_its_boundary_in_its_one_input_tree() -> None:
+    hidden = TensorType(DType.float32, ["seq", HIDDEN], CPU_REF)
+    stage = replace(pipeline_stages([2, 2])[1], boundary_types=(hidden,))
+    (named,) = stage_input_types(stage, [OrderedDict(tokens=INPUT_TYPES[0])])
+    assert list(named) == ["tokens", "stage_boundary"]
+    assert named["stage_boundary"] == StageBoundary(values=(hidden,))
 
 
 def test_a_later_stage_needs_boundary_types() -> None:

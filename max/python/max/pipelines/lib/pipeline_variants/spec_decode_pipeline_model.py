@@ -71,7 +71,11 @@ from max.nn.kv_cache import (
 )
 from max.nn.legacy.comm import Signals
 from max.nn.legacy.comm.ep import EPCommInitializer
-from max.nn.legacy.graph_groups import DecoderGraphInputs, SpecDecodeOutputs
+from max.nn.legacy.graph_groups import (
+    DecoderGraphInputs,
+    SpecDecodeOutputs,
+    StageBoundary,
+)
 from max.nn.outputs import ReturnHiddenStates, ReturnLogits
 from max.pipelines.context import (
     ImageMetadata,
@@ -2444,9 +2448,9 @@ class _DriverCall:
     penalties: Sequence[TensorType | BufferType]
     """The logit-penalty inputs, which end the graph's inputs."""
     input_types: Sequence[TensorType | BufferType]
-    boundary_count: int
-    """How many of the trailing inputs are a later pipeline stage's
-    boundary, which end the graph's inputs."""
+    boundary_types: Sequence[TensorType]
+    """A later pipeline stage's boundary inputs, the trailing inputs before
+    the replay graph's own."""
     acceptance_mode: str = ""
     """The acceptance the built driver verifies with, ``"greedy"`` or
     ``"stochastic"``: what the export's sidecar records, read off the
@@ -2463,19 +2467,36 @@ class _DriverCall:
     def input_tree(self) -> DecoderGraphInputs | None:
         """The graph's inputs named by group.
 
-        Its leaves are :attr:`input_types`. It is ``None`` for a signature
-        with inputs no group names: penalties, a later stage's boundary, the
-        replay graph's own inputs, HiSparse inputs and expert-parallel inputs
-        without :attr:`ep_tree` among them.
+        Its leaves are :attr:`input_types`. A later stage's boundary is a
+        ``stage_boundary`` group after the target's trailing groups. It is
+        ``None`` for a signature with inputs no group names: penalties, the
+        replay graph's own inputs, a target's unnamed trailing inputs,
+        HiSparse inputs and expert-parallel inputs without :attr:`ep_tree`
+        among them.
         """
-        if self.penalties or self.boundary_count or self.replay_count:
+        if self.penalties or self.replay_count:
             return None
-        return self.driver.input_tree(
-            self.kv_params,
-            ep=self.ep_tree,
-            trailing=spec_adapters.trailing_input_tree(
+        trailing = spec_adapters.trailing_input_tree(
+            self.target_arch, self.method, self.target_config
+        )
+        if self.boundary_types:
+            if trailing is None and spec_adapters.trailing_input_types(
                 self.target_arch, self.method, self.target_config
-            ),
+            ):
+                return None
+            # A plain dict flattens in sorted key order, which would move
+            # the boundary off the end of the graph's inputs.
+            trailing = OrderedDict(
+                [
+                    *(trailing or {}).items(),
+                    (
+                        "stage_boundary",
+                        StageBoundary(values=tuple(self.boundary_types)),
+                    ),
+                ]
+            )
+        return self.driver.input_tree(
+            self.kv_params, ep=self.ep_tree, trailing=trailing
         )
 
     @property
@@ -2515,7 +2536,7 @@ class _DriverCall:
         trailing = list(graph_inputs.trailing)
         split = len(trailing) - self.replay_count
         replay, trailing = trailing[split:], trailing[:split]
-        split = len(trailing) - self.boundary_count
+        split = len(trailing) - len(self.boundary_types)
         boundary, trailing = trailing[split:], trailing[:split]
         extra = spec_adapters.extra(
             self.target_arch, self.method, self.target_config, trailing
@@ -2909,7 +2930,7 @@ def _driver_call(
         primary=spec_adapters.primary_kv(target_arch, method),
         penalties=penalties,
         input_types=input_types,
-        boundary_count=len(boundary_types),
+        boundary_types=boundary_types,
         # Read off the driver's own sampler, not the flag: a builder that
         # pins an acceptance mode the flag disagrees with fails the export's
         # cross-check rather than writing a sidecar that misrecords it.

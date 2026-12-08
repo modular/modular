@@ -1096,6 +1096,20 @@ def cli_warm_cache(target: str | None, **config_kwargs) -> None:
         logging.info(str(stopped))
 
 
+def _parse_partition(
+    ctx: click.Context, param: click.Parameter, value: str | None
+) -> list[int] | None:
+    """Parses ``--pipeline-parallel-partition`` into layer counts."""
+    if value is None:
+        return None
+    try:
+        return [int(size) for size in value.split(",")]
+    except ValueError:
+        raise click.BadParameter(
+            f"{value!r} is not comma-separated layer counts"
+        ) from None
+
+
 @main.command(name="export", cls=WithLazyPipelineOptions)
 @_virtual_target_option
 @click.option(
@@ -1144,12 +1158,23 @@ def cli_warm_cache(target: str | None, **config_kwargs) -> None:
         " (the default) captures no prefill step."
     ),
 )
+@click.option(
+    "--pipeline-parallel-partition",
+    callback=_parse_partition,
+    default=None,
+    help=(
+        "Two or more comma-separated decoder layer counts, one per pipeline"
+        " stage, such as ``30,30``. The artifact holds every stage, for an"
+        " engine that runs each stage on its own device."
+    ),
+)
 def cli_export(
     output: Path,
     overwrite: bool,
     format_spec: Path | None,
     prefill_token_budget: int | None,
     prefill_graph_max_tokens: int,
+    pipeline_parallel_partition: list[int] | None,
     target: str | None,
     **config_kwargs: Any,
 ) -> None:
@@ -1169,9 +1194,17 @@ def cli_export(
     With ``--error-report-dir``, the graphs also measure each quantized
     weight's error. The print stays in the MEF and runs whenever the graph
     runs.
+
+    With ``--pipeline-parallel-partition``, the artifact holds the decoder
+    cut into pipeline stages: each stage's graphs and KV layout, for an
+    engine that runs each stage on its own device.
     """
     from max._artifact import ArtifactError
-    from max._artifact.export import export_input_changes, export_pipeline
+    from max._artifact.export import (
+        export_input_changes,
+        export_pipeline,
+        export_pipeline_parallel,
+    )
     from max._artifact.serialization import artifact_path
     from max._artifact.value_types import JsonValue, sha256_file
     from max.pipelines import PipelineArgs, PipelineConfig
@@ -1230,6 +1263,10 @@ def cli_export(
         "prefill_token_budget": prefill_token_budget,
         "prefill_graph_max_tokens": prefill_graph_max_tokens,
     }
+    if pipeline_parallel_partition is not None:
+        inputs["pipeline_parallel_partition"] = list(
+            pipeline_parallel_partition
+        )
     dest = artifact_path(output)
     # Before the config resolves, so a skip is quick.
     if dest.exists() and not overwrite:
@@ -1251,15 +1288,39 @@ def cli_export(
         )
     pipeline_config = PipelineConfig.from_args(pipeline_args)
     try:
-        dest = export_pipeline(
-            pipeline_config,
-            output,
-            format_spec,
-            prefill_token_budget=prefill_token_budget,
-            prefill_capture_tokens=prefill_graph_max_tokens,
-            inputs=inputs,
-            overwrite=overwrite,
-        )
+        if pipeline_parallel_partition is not None:
+            # Validated without the draft, the target keeps its own
+            # architecture, which a stage that does not speculate builds.
+            target_config = (
+                PipelineConfig.from_args(
+                    pipeline_args.model_copy(
+                        update={"speculative": None, "draft_model": None}
+                    )
+                )
+                if pipeline_config.speculative is not None
+                else None
+            )
+            dest = export_pipeline_parallel(
+                pipeline_config,
+                target_config,
+                output,
+                pipeline_parallel_partition,
+                format_spec,
+                prefill_token_budget=prefill_token_budget,
+                prefill_capture_tokens=prefill_graph_max_tokens,
+                inputs=inputs,
+                overwrite=overwrite,
+            )
+        else:
+            dest = export_pipeline(
+                pipeline_config,
+                output,
+                format_spec,
+                prefill_token_budget=prefill_token_budget,
+                prefill_capture_tokens=prefill_graph_max_tokens,
+                inputs=inputs,
+                overwrite=overwrite,
+            )
     except ArtifactError as e:
         raise click.ClickException(str(e)) from e
     click.echo(f"Exported pipeline artifact to {dest}")

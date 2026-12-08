@@ -16,6 +16,7 @@
   "sparse_indices",
   "spec_decode",
   "spec_decode_outputs",
+  "stage_boundary",
   "static_buffers",
   "token_bitmask",
   "tp_signals",

@@ -452,12 +452,17 @@ class EngineConfig:
         prefill_context_parallel: When a prefill step takes the PCP path,
             or ``None`` for graphs without one. Recorded exactly when
             ``parallel.pcp`` is above 1.
+        pipeline_partition: Each stage's decoder layer count, in stage
+            order, for an artifact of a decoder cut into two or more
+            pipeline stages, or ``None`` for an artifact of the whole
+            decoder.
 
     Raises:
         ArtifactError: If the devices are not ``dp * tp``, the capture
             exceeds the batch size, the prefill budget or prefill capture
-            exceeds what a step can take, or the PCP record and
-            ``parallel.pcp`` disagree.
+            exceeds what a step can take, the PCP record and
+            ``parallel.pcp`` disagree, or the partition has fewer than two
+            stages or a stage with no layer.
     """
 
     max_batch_size: int
@@ -472,6 +477,7 @@ class EngineConfig:
     speculative: EngineSpeculativeConfig | None
     prefix_caching: bool
     prefill_context_parallel: EnginePrefillContextParallel | None = None
+    pipeline_partition: tuple[int, ...] | None = None
 
     def __post_init__(self) -> None:
         if len(self.devices) != self.parallel.num_devices:
@@ -503,6 +509,14 @@ class EngineConfig:
                 "a prefill_context_parallel record comes with parallel pcp"
                 f" above 1 and only with it: pcp {self.parallel.pcp}, record"
                 f" {self.prefill_context_parallel}"
+            )
+        partition = self.pipeline_partition
+        if partition is not None and (
+            len(partition) < 2 or any(size < 1 for size in partition)
+        ):
+            raise ArtifactError(
+                f"pipeline partition {list(partition)} is not two or more"
+                " positive layer counts"
             )
 
     @property
@@ -606,6 +620,12 @@ class EngineConfig:
                 "max_batch_context": pcp.max_batch_context,
             },
             "prefix_caching": self.prefix_caching,
+            # Only a pipeline artifact carries the key.
+            **(
+                {"pipeline_partition": list(partition)}
+                if (partition := self.pipeline_partition) is not None
+                else {}
+            ),
         }
 
     @classmethod
@@ -642,6 +662,11 @@ class EngineConfig:
                 decode_optional(_prefill_context_parallel),
             ),
             prefix_caching=decode_field(value, "prefix_caching", _bool),
+            pipeline_partition=(
+                decode_field(value, "pipeline_partition", _partition)
+                if "pipeline_partition" in value
+                else None
+            ),
         )
 
 
@@ -788,3 +813,7 @@ def _prefill_context_parallel(
         min_rows_per_request=expect(obj["min_rows_per_request"], int),
         max_batch_context=expect(obj["max_batch_context"], int),
     )
+
+
+def _partition(value: ArtifactType) -> tuple[int, ...]:
+    return tuple(expect(size, int) for size in expect(value, list))

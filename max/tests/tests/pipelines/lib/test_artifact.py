@@ -1111,6 +1111,30 @@ def test_inconsistent_parallel_layouts_are_refused_at_load(
         deserialize(dest)
 
 
+def test_pipeline_partition_round_trip(tmp_path: Path) -> None:
+    config = dataclasses.replace(ENGINE_CONFIG, pipeline_partition=(30, 30))
+    layout = KVCacheLayout(
+        KV_CACHE.page_size,
+        caches=(),
+        stage_caches=(KV_CACHE.caches[:2], KV_CACHE.caches[2:]),
+    )
+    dest = serialize(
+        ModelArtifact(engine_config=config, kv_cache=layout), tmp_path / "a"
+    )
+    sections = json.loads((dest / "artifact.json").read_text())
+    assert sections["engine_config"]["pipeline_partition"] == [30, 30]
+    assert sections["kv_cache"].keys() == {"page_size", "stage_caches"}
+    loaded = deserialize(dest)
+    assert loaded.engine_config == config
+    assert loaded.kv_cache == layout
+    with pytest.raises(ArtifactError, match="two or more positive"):
+        dataclasses.replace(config, pipeline_partition=(60,))
+    with pytest.raises(ArtifactError, match="two or more positive"):
+        dataclasses.replace(config, pipeline_partition=(60, 0))
+    with pytest.raises(ArtifactError, match="two or more stages"):
+        dataclasses.replace(layout, stage_caches=layout.stage_caches[:1])
+
+
 def test_block_spec_facts_round_trip(tmp_path: Path) -> None:
     speculative = dataclasses.replace(
         SPECULATIVE,

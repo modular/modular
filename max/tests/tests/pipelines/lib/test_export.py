@@ -269,6 +269,43 @@ def test_each_role_becomes_one_mef(tmp_path: Path) -> None:
         _ = loaded.roles["decoder"].engine_model
 
 
+def test_a_stage_graph_is_one_mef_per_stage(tmp_path: Path) -> None:
+    compiled = _compile(
+        _specs(
+            {
+                GraphRole.DECODER: None,
+                GraphRole.SPEC_DECODER: None,
+                GraphRole.SAMPLER: None,
+            }
+        )
+    )
+    graphs = PipelineModules(
+        {GraphRole.SAMPLER.value: compiled[GraphRole.SAMPLER]},
+        {
+            GraphRole.DECODER.value: (compiled[GraphRole.DECODER], None),
+            GraphRole.SPEC_DECODER.value: (
+                None,
+                compiled[GraphRole.SPEC_DECODER],
+            ),
+        },
+    )
+    dest = serialize(ModelArtifact(model=graphs), tmp_path / "a")
+    section = json.loads((dest / "artifact.json").read_text())["model"]
+    assert section["decoder"][1] is None
+    assert sorted(str(p.relative_to(dest)) for p in dest.rglob("*.mef")) == [
+        "decoder/stage-0/model.mef",
+        "sampler/model.mef",
+        "spec_decoder/stage-1/model.mef",
+    ]
+    loaded = deserialize(dest).model
+    assert loaded is not None
+    assert loaded.roles.keys() == {"sampler"}
+    assert [graph is None for graph in loaded.stage_graphs["decoder"]] == [
+        False,
+        True,
+    ]
+
+
 def test_export_compiles_a_group_as_one_mef_per_role(tmp_path: Path) -> None:
     specs = _specs({GraphRole.DECODER: "model", GraphRole.VISION: "model"})
     with compile_roles_separately():

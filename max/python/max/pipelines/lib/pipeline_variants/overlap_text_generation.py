@@ -2279,9 +2279,10 @@ class OverlapTextGenerationPipeline(
             self._sampler_with_bitmask = (
                 bitmask_sampler.engine_model if bitmask_sampler else None
             )
-            self._sampler_without_bitmask = samplers[
-                GraphRole.SAMPLER
-            ].engine_model
+            sampler = samplers.get(GraphRole.SAMPLER)
+            self._sampler_without_bitmask = (
+                sampler.engine_model if sampler else None
+            )
             compiled_modules |= samplers
         self.compiled_modules = compiled_modules
 
