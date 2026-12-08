@@ -137,7 +137,10 @@ mojo_test(
 # ---------------------------------------------------------------------------
 mojo_test(
     name = "test_hal_driver.mojo.test",
-    srcs = ["test_hal_driver.mojo"],
+    srcs = [
+        "test_hal_driver.mojo",
+        "test_hal_driver_main.mojo",
+    ],
     data = select({
         "//:nvidia_gpu": ["//Target:CUDAPlugin.so"],
         "//:apple_gpu": ["//Target:MetalPlugin.so"],
@@ -156,6 +159,7 @@ mojo_test(
         },
         "//conditions:default": {},
     }),
+    main = "test_hal_driver_main.mojo",
     tags = ["gpu"],
     target_compatible_with = select({
         "//:nvidia_gpu": [],
