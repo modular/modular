@@ -159,8 +159,18 @@ IREvaluator::evaluateContextSpecific(ContextuallyEvaluatedAttrInterface attr) {
 
   // Don't try to evaluate a parameter operator that still contains parametric
   // things in it, since it may be transitory.
-  if (EscapingReferenceFinder::check(attr))
+  if (EscapingReferenceFinder::check(attr)) {
+    // List conformance expands to an `and` of independently foldable checks.
+    if (auto op = dyn_cast<ParamOperatorAttr>(attr);
+        op && op.getOpcode() == POC::And &&
+        llvm::all_of(op.getOperands(), [](TypedAttr operand) {
+          return sugarIsa<TypeConformsToTraitAttr>(operand);
+        })) {
+      if (auto folded = op.evaluateWithContext(*this); succeeded(folded))
+        return folded;
+    }
     return cast<TypedAttr>(attr);
+  }
 
   if (auto genref = dyn_cast<TypeGeneratorRefAttr>(attr)) {
     // Attempt to concretize the function first.
