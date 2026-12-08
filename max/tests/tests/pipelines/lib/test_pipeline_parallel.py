@@ -296,6 +296,15 @@ def test_given_split_must_cover_every_layer() -> None:
         split_layers(PartitionSpec(num_layers=8), 2, [3, 4])
 
 
+def test_every_stage_holds_the_models_mix_of_layer_kinds() -> None:
+    # Gemma 4 26B-A4B's pattern: a full layer after every five sliding ones.
+    kinds = tuple("full" if i % 6 == 5 else "sliding" for i in range(30))
+    spec = PartitionSpec(num_layers=30, layer_kinds=kinds)
+    assert split_layers(spec, 2, [12, 18]) == [12, 18]
+    with pytest.raises(ValueError, match="stage 0 2 full, 13 sliding"):
+        split_layers(spec, 2, [15, 15])
+
+
 def test_pipeline_stages_cover_the_partition_in_order() -> None:
     stages = pipeline_stages([3, 3, 2])
     assert [stage.layers for stage in stages] == [
