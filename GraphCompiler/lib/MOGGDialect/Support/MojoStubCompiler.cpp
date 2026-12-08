@@ -14,6 +14,7 @@
 #include "GraphCompiler/MOGGDialect/Support/MojoStubCompiler.h"
 
 #include "MLRT/Driver/DeviceContext/DeviceContext.h"
+#include "MLRT/Driver/DeviceContext/DriverPluginMojoTarget.h"
 #include "Mojo/KGENDialect/KGENUtils.h"
 #include "Mojo/ToolCommon/CompilationOptions.h"
 #include "Support/MDialect/MAttrs.h"
@@ -113,6 +114,12 @@ ErrorOr<VirtualCpuTargetSpec> parseVirtualCpuTarget(StringRef knob,
     return archOr.takeError();
   spec.cpu = archOr.takeValue();
   return spec;
+}
+
+std::string getMojoTargetForApi(StringRef api) {
+  if (api.empty() || api == "cpu" || api == "unknown")
+    return "";
+  return M::Driver::getDriverPluginMojoTarget(api);
 }
 
 ErrorOr<TargetInfoAttr> getTargetInfo(MLIRContext *ctx,
