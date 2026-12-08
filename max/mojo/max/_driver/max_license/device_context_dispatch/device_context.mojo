@@ -939,6 +939,15 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                 .unsafe_bitcast[NoneType]()
                 .unsafe_bitcast[Self._HAL]()[]
             )
+            # The runtime built this context for an unknown target, so the
+            # driver has no extension set for `Self.target` yet.
+            try:
+                ref raw = self._impl._context._core[]._raw[]
+                _ = raw._unsafe_mut_extension_cache().get_or_build[
+                    Context[Self.target].HALExtensions
+                ](raw._raw._lib, raw._raw.so_path)
+            except e:
+                abort(t"DeviceContext: failed to build the extension set: {e}")
 
     @doc_hidden
     def __init__(out self, handle: OpaquePointer[MutUntrackedOrigin]):
