@@ -65,6 +65,7 @@ from max.pipelines.lib.graph_specs import (
     _EagerCallable,
     compile_and_init_graphs,
 )
+from max.pipelines.lib.shape_dispatch import StepLimits
 from max.pipelines.lib.utils import (
     CompilationTimer,
     parse_state_dict_from_weights,
@@ -775,6 +776,9 @@ class PipelineModel(
     #: The entries that name each graph's weights, by role. Empty for a
     #: model whose naming isn't rules, which exports no ``weight_loader``.
     weight_naming: Mapping[str, Sequence[WeightEntry]] = MappingProxyType({})
+    #: The steps this model's graphs run, for graphs that pad to static
+    #: shapes. ``None`` for graphs that run any step within the batch limits.
+    step_limits: StepLimits | None = None
 
     def __init__(
         self,

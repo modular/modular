@@ -21,7 +21,7 @@ import os
 import stat
 import struct
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -46,6 +46,7 @@ from max._artifact.engine_config import (
     EnginePrefillContextParallel,
     EngineSamplingConfig,
     EngineSpeculativeConfig,
+    EngineStepLimits,
 )
 from max._artifact.format_spec import FormatSpec
 from max._artifact.kv_cache import (
@@ -1279,6 +1280,34 @@ def test_prefill_capture_needs_decode_capture() -> None:
         EngineCaptureConfig(max_batch_size=0, prefill_max_tokens=128)
 
 
+def test_engine_config_records_step_limits(tmp_path: Path) -> None:
+    limits = EngineStepLimits(
+        one_row_tokens=128,
+        rows_by_row_tokens={1: 4},
+        max_batch_size=4,
+        max_batch_input_tokens=128,
+    )
+    config = replace(ENGINE_CONFIG, step_limits=limits)
+    dest = serialize(ModelArtifact(engine_config=config), tmp_path / "a")
+    section = json.loads((dest / "artifact.json").read_text())["engine_config"]
+    assert section["step_limits"] == {
+        "one_row_tokens": 128,
+        "rows_by_row_tokens": {"1": 4},
+        "max_batch_size": 4,
+        "max_batch_input_tokens": 128,
+    }
+    assert deserialize(dest).engine_config == config
+
+
+def test_engine_config_without_step_limits_records_none(
+    tmp_path: Path,
+) -> None:
+    dest = serialize(ModelArtifact(engine_config=ENGINE_CONFIG), tmp_path / "a")
+    section = json.loads((dest / "artifact.json").read_text())["engine_config"]
+    assert "step_limits" not in section
+    assert deserialize(dest).engine_config == ENGINE_CONFIG
+
+
 @pytest.mark.parametrize(
     "edit",
     [
@@ -1301,6 +1330,15 @@ def test_prefill_capture_needs_decode_capture() -> None:
             {"a.b": {"mode": "shape"}}
         ),
         lambda section: section["capture"].update(max_batch_size=True),
+        lambda section: section.update(
+            step_limits={
+                "one_row_tokens": 1,
+                "rows_by_row_tokens": {"one": 1},
+                "max_batch_size": 1,
+                "max_batch_input_tokens": 1,
+            }
+        ),
+        lambda section: section.update(step_limits={"one_row_tokens": 1}),
         lambda section: section["sampling"].update(enable_penalties=1),
         lambda section: section["devices"].append({"type": "tpu", "id": 0}),
         lambda section: section["speculative"].update(

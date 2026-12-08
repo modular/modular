@@ -80,6 +80,7 @@ from max.pipelines.lib.registration_draft import (
     method_has_separate_checkpoint_drafter,
 )
 from max.pipelines.lib.registry import PIPELINE_REGISTRY
+from max.pipelines.lib.shape_dispatch import StepLimits
 from max.pipelines.lib.tokenizer import resolve_token_id_bound
 from max.pipelines.lib.weight_transform import (
     CheckpointRole,
@@ -114,6 +115,7 @@ from .engine_config import (
     EnginePrefillContextParallel,
     EngineSamplingConfig,
     EngineSpeculativeConfig,
+    EngineStepLimits,
     SpecGraphFacts,
 )
 from .format_spec import FormatSpec
@@ -808,6 +810,7 @@ def pipeline_engine_config(
     prefill_context_parallel: EnginePrefillContextParallel | None = None,
     host_inputs: Mapping[str, CapturedHostInput] | None = None,
     pipeline_partition: Sequence[int] | None = None,
+    step_limits: StepLimits | None = None,
 ) -> EngineConfig:
     """Returns the settings a pipeline is built with, for its artifact.
 
@@ -845,6 +848,9 @@ def pipeline_engine_config(
             read (:func:`captured_host_inputs`).
         pipeline_partition: Each stage's decoder layer count, for a decoder
             cut into pipeline stages, or ``None`` for the whole decoder.
+        step_limits: The steps the pipeline model's graphs run, as its
+            ``step_limits`` declares, or ``None`` for graphs that run any
+            step. A graph with step limits records no capture shapes.
 
     Returns:
         The artifact's ``engine_config`` component.
@@ -880,6 +886,7 @@ def pipeline_engine_config(
     prefill_tokens = (
         capacity if prefill_token_budget is None else prefill_token_budget
     )
+    captures = step_limits is None
     return EngineConfig(
         max_batch_size=max_batch_size,
         max_length=max_length,
@@ -889,8 +896,10 @@ def pipeline_engine_config(
         devices=devices,
         parallel=parallel,
         capture=EngineCaptureConfig(
-            max_batch_size=max_batch_size,
-            prefill_max_tokens=min(prefill_capture_tokens, prefill_tokens),
+            max_batch_size=max_batch_size if captures else 0,
+            prefill_max_tokens=min(prefill_capture_tokens, prefill_tokens)
+            if captures
+            else 0,
             host_inputs=dict(host_inputs or {}),
         ),
         sampling=EngineSamplingConfig(
@@ -906,6 +915,9 @@ def pipeline_engine_config(
         pipeline_partition=tuple(pipeline_partition)
         if pipeline_partition is not None
         else None,
+        step_limits=None
+        if step_limits is None
+        else engine_step_limits(step_limits),
     )
 
 
@@ -999,6 +1011,35 @@ def _prefill_context_parallel(
         min_step_tokens=PCP_MIN_STEP_TOKENS,
         min_rows_per_request=PCP_MIN_ROWS_PER_REQUEST,
         max_batch_context=PCP_MAX_BATCH_CONTEXT,
+    )
+
+
+def engine_step_limits(limits: StepLimits) -> EngineStepLimits:
+    """Returns the step limits an artifact records for ``limits``.
+
+    The batch caps are the rows and tokens of the largest step the limits
+    hold.
+
+    Raises:
+        ArtifactError: If the limits hold no step, or rows of more than one
+            token, which Mach's scheduler does not run.
+    """
+    if any(n != 1 for n in limits.rows_by_row_tokens):
+        raise ArtifactError(
+            f"step_limits rows_by_row_tokens {dict(limits.rows_by_row_tokens)}"
+            " must hold only one-token rows"
+        )
+    rows = max(
+        limits.rows_by_row_tokens.get(1, 0), int(limits.one_row_tokens > 0)
+    )
+    if rows == 0:
+        raise ArtifactError("the graph's step limits hold no step")
+    tokens = max(rows, limits.one_row_tokens)
+    return EngineStepLimits(
+        one_row_tokens=limits.one_row_tokens,
+        rows_by_row_tokens=dict(limits.rows_by_row_tokens),
+        max_batch_size=rows,
+        max_batch_input_tokens=tokens,
     )
 
 
@@ -1923,6 +1964,9 @@ def _assemble(
             if role in (GraphRole.DECODER.value, GraphRole.SPEC_DECODER.value)
         ),
         pipeline_partition=partition,
+        step_limits=None
+        if last.pipeline_model is None
+        else last.pipeline_model.step_limits,
     )
     return model_artifact(
         graphs,

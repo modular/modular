@@ -42,6 +42,7 @@ from max._artifact.engine_config import (
     EnginePrefillContextParallel,
     EngineSamplingConfig,
     EngineSpeculativeConfig,
+    EngineStepLimits,
     SpecGraphFacts,
 )
 from max._artifact.export import (
@@ -56,6 +57,7 @@ from max._artifact.export import (
     captured_host_inputs,
     checkpoint_format_spec,
     checkpoint_tokenizer,
+    engine_step_limits,
     model_artifact,
     pipeline_engine_config,
     pipeline_kv_cache,
@@ -152,6 +154,7 @@ from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
 from max.pipelines.lib.pipeline_variants.text_generation import (
     TextGenerationPipelineInterface,
 )
+from max.pipelines.lib.shape_dispatch import StepLimits
 from max.pipelines.lib.weight_transform import (
     CheckpointRole,
     WeightEntry,
@@ -1295,6 +1298,89 @@ def test_a_prefill_budget_past_the_input_capacity_is_refused() -> None:
     config = _pipeline_config(sampling=SamplingConfig.model_construct())
     with pytest.raises(ArtifactError, match="compiled input capacity 2048"):
         pipeline_engine_config(config, _PLAN, prefill_token_budget=4096)
+
+
+def test_engine_config_records_the_step_limits_a_model_declares() -> None:
+    config = _pipeline_config(sampling=SamplingConfig.model_construct())
+    assert pipeline_engine_config(config, _PLAN).step_limits is None
+    limits = StepLimits(one_row_tokens=128, rows_by_row_tokens={1: 4})
+    limited = pipeline_engine_config(
+        config, _PLAN, prefill_capture_tokens=8192, step_limits=limits
+    )
+    assert limited.step_limits == EngineStepLimits(
+        one_row_tokens=128,
+        rows_by_row_tokens={1: 4},
+        max_batch_size=4,
+        max_batch_input_tokens=128,
+    )
+    assert limited.capture == EngineCaptureConfig(
+        max_batch_size=0, prefill_max_tokens=0
+    )
+
+
+@pytest.mark.parametrize(
+    ("limits", "rows", "tokens"),
+    [
+        # Decode rows past the largest prefill chunk.
+        (StepLimits(32, {1: 64}), 64, 64),
+        # Prefill only.
+        (StepLimits(256, {}), 1, 256),
+        # Decode only.
+        (StepLimits(0, {1: 8}), 8, 8),
+    ],
+)
+def test_step_limits_cap_the_batch_at_the_largest_step(
+    limits: StepLimits, rows: int, tokens: int
+) -> None:
+    recorded = engine_step_limits(limits)
+    assert recorded.max_batch_size == rows
+    assert recorded.max_batch_input_tokens == tokens
+
+
+def test_step_limits_that_hold_no_step_are_refused() -> None:
+    with pytest.raises(ArtifactError, match="hold no step"):
+        engine_step_limits(StepLimits(0, {}))
+
+
+@pytest.mark.parametrize(
+    "limits", [StepLimits(0, {4: 4}), StepLimits(128, {1: 4, 3: 2})]
+)
+def test_step_limits_with_rows_wider_than_one_token_are_refused(
+    limits: StepLimits,
+) -> None:
+    with pytest.raises(ArtifactError, match="must hold only one-token rows"):
+        engine_step_limits(limits)
+
+
+def _mach_accepts_step_limits(record: Mapping[str, object]) -> bool:
+    """Mirrors Mach's ``StepLimits::validate`` on a serialized record."""
+    by_tokens = record["rows_by_row_tokens"]
+    one_row_tokens = record["one_row_tokens"]
+    assert isinstance(by_tokens, dict)
+    assert isinstance(one_row_tokens, int)
+    if any(key != "1" for key in by_tokens):
+        return False
+    rows = max(by_tokens.get("1", 0), int(one_row_tokens > 0))
+    tokens = max(rows, one_row_tokens)
+    return rows > 0 and (
+        record["max_batch_size"],
+        record["max_batch_input_tokens"],
+    ) == (rows, tokens)
+
+
+@pytest.mark.parametrize(
+    "limits",
+    [StepLimits(32, {1: 64}), StepLimits(256, {}), StepLimits(0, {1: 8})],
+)
+def test_recorded_step_limits_pass_mach_validation(
+    limits: StepLimits,
+) -> None:
+    config = _pipeline_config(sampling=SamplingConfig.model_construct())
+    recorded = pipeline_engine_config(
+        config, _PLAN, prefill_capture_tokens=8192, step_limits=limits
+    )
+    raw = json.loads(json.dumps(recorded.__serialize__()))
+    assert _mach_accepts_step_limits(raw["step_limits"])
 
 
 @pytest.mark.parametrize("greedy", [False, True])

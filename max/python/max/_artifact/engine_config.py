@@ -418,6 +418,29 @@ class SpecGraphFacts:
 
 
 @dataclass(frozen=True)
+class EngineStepLimits:
+    """The steps a graph that pads to static shapes runs.
+
+    A step runs when it has one row of 1 to ``one_row_tokens`` tokens, or
+    when its rows all have the same ``n`` tokens and it has at most
+    ``rows_by_row_tokens[n]`` rows.
+
+    Args:
+        one_row_tokens: The most tokens of a one-row step, or 0 if the graph
+            runs no one-row step.
+        rows_by_row_tokens: The most rows of a step with the key's tokens in
+            every row.
+        max_batch_size: The most rows of any step the graph runs.
+        max_batch_input_tokens: The most tokens of any step the graph runs.
+    """
+
+    one_row_tokens: int
+    rows_by_row_tokens: Mapping[int, int]
+    max_batch_size: int
+    max_batch_input_tokens: int
+
+
+@dataclass(frozen=True)
 class EngineConfig:
     """The settings a pipeline artifact's graphs were exported for.
 
@@ -456,6 +479,9 @@ class EngineConfig:
             order, for an artifact of a decoder cut into two or more
             pipeline stages, or ``None`` for an artifact of the whole
             decoder.
+        step_limits: The steps the graphs run, or ``None`` for graphs that
+            run any step within the batch limits. The artifact records it
+            only when set.
 
     Raises:
         ArtifactError: If the devices are not ``dp * tp``, the capture
@@ -478,6 +504,7 @@ class EngineConfig:
     prefix_caching: bool
     prefill_context_parallel: EnginePrefillContextParallel | None = None
     pipeline_partition: tuple[int, ...] | None = None
+    step_limits: EngineStepLimits | None = None
 
     def __post_init__(self) -> None:
         if len(self.devices) != self.parallel.num_devices:
@@ -533,7 +560,7 @@ class EngineConfig:
         """Returns the settings as a JSON object."""
         speculative = self.speculative
         parallel = self.parallel
-        return {
+        serialized: dict[str, ArtifactType] = {
             "max_batch_size": self.max_batch_size,
             "max_length": self.max_length,
             "max_batch_input_tokens": self.max_batch_input_tokens,
@@ -627,6 +654,9 @@ class EngineConfig:
                 else {}
             ),
         }
+        if self.step_limits is not None:
+            serialized["step_limits"] = _serialize_step_limits(self.step_limits)
+        return serialized
 
     @classmethod
     def __deserialize__(cls, value: Mapping[str, ArtifactType]) -> Self:
@@ -667,7 +697,26 @@ class EngineConfig:
                 if "pipeline_partition" in value
                 else None
             ),
+            step_limits=decode_field(
+                value, "step_limits", decode_optional(_step_limits)
+            )
+            if "step_limits" in value
+            else None,
         )
+
+
+def _serialize_step_limits(
+    limits: EngineStepLimits,
+) -> Mapping[str, ArtifactType]:
+    return {
+        "one_row_tokens": limits.one_row_tokens,
+        "rows_by_row_tokens": {
+            str(tokens): rows
+            for tokens, rows in sorted(limits.rows_by_row_tokens.items())
+        },
+        "max_batch_size": limits.max_batch_size,
+        "max_batch_input_tokens": limits.max_batch_input_tokens,
+    }
 
 
 def _int(value: ArtifactType) -> int:
@@ -817,3 +866,16 @@ def _prefill_context_parallel(
 
 def _partition(value: ArtifactType) -> tuple[int, ...]:
     return tuple(expect(size, int) for size in expect(value, list))
+
+
+def _step_limits(value: ArtifactType) -> EngineStepLimits:
+    obj = decode_object(value, EngineStepLimits)
+    return EngineStepLimits(
+        one_row_tokens=expect(obj["one_row_tokens"], int),
+        rows_by_row_tokens={
+            int(tokens): expect(rows, int)
+            for tokens, rows in expect(obj["rows_by_row_tokens"], dict).items()
+        },
+        max_batch_size=expect(obj["max_batch_size"], int),
+        max_batch_input_tokens=expect(obj["max_batch_input_tokens"], int),
+    )
