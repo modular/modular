@@ -12,6 +12,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "max/max_license/API/c/EngineConfig.h"
+#include "AsyncRT/Runtime/CPUDevice.h"
 #include "Support/Configuration.h"
 #include "llvm/ADT/StringExtras.h"
 
@@ -23,7 +24,8 @@ using namespace M;
 // identifier to use, if specified, under the section 'triton_modular_backend'
 // and key 'context_name'. If found, use it as the context name, otherwise
 // use 'AsyncRT Thread ' as the prefix for threads in the thread pool.
-M::Engine::Config::Config() {
+M::Engine::Config::Config()
+    : threadBusyWaitTime(AsyncRT::getDefaultThreadBusyWaitTime()) {
   M::Config config;
   ErrorOr<M::Config> configOr = M::Config::open();
   if (!configOr.isError()) {

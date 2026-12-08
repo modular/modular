@@ -62,6 +62,19 @@ struct AllocatorOptions {
   bool useAfterFreeAllocator = false;
 };
 
+/// The worker busy-wait time in microseconds when no option sets it:
+/// MODULAR_THREAD_BUSY_WAIT_US if set, 200 otherwise. Every place that
+/// defaults this value calls here, because getOrCreateCPUDevice() requires
+/// all callers to agree on it.
+inline size_t getDefaultThreadBusyWaitTime() {
+  if (auto env = llvm::sys::Process::GetEnv("MODULAR_THREAD_BUSY_WAIT_US")) {
+    size_t value;
+    if (!llvm::StringRef(*env).getAsInteger(10, value))
+      return value;
+  }
+  return 200;
+}
+
 /// Collects all the options which influence a cpuDevice.
 struct MODULAR_CXX_EXPORT CPUDeviceOptions {
   enum class AllocatorType {
@@ -124,14 +137,7 @@ struct MODULAR_CXX_EXPORT CPUDeviceOptions {
   bool mainWillDonate = true;
   // TODO arekay - revert to time units
   //  std::chrono::microseconds threadBusyWaitTime = 200us;
-  size_t threadBusyWaitTime = []() -> size_t {
-    if (auto env = llvm::sys::Process::GetEnv("MODULAR_THREAD_BUSY_WAIT_US")) {
-      size_t value;
-      if (!llvm::StringRef(*env).getAsInteger(10, value))
-        return value;
-    }
-    return 200;
-  }();
+  size_t threadBusyWaitTime = getDefaultThreadBusyWaitTime();
   // Affinity is disabled by default due to performance issues with multiple
   // processes. Can be enabled by MODULAR_ENABLE_AFFINITY environment variable,
   // which in turn can be overridden by --cpu-affinity CLI flag.
