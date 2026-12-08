@@ -92,12 +92,17 @@ def register_lazy_module(
     lookup: ArchLookup,
     arch: SupportedArchitecture,
     module_name: str,
+    *,
+    builtin: bool = False,
 ) -> None:
     """Registers ``arch`` lazily behind a fake importable module."""
     module = types.ModuleType(module_name)
     monkeypatch.setattr(module, "ARCH", arch, raising=False)
     monkeypatch.setitem(sys.modules, module_name, module)
-    lookup.register_lazy(arch.name, module=module_name, symbol="ARCH")
+    if builtin:
+        lookup._register_builtin_lazy(arch.name, module_name, "ARCH")
+    else:
+        lookup.register_lazy(arch.name, module=module_name, symbol="ARCH")
 
 
 def test_materialize_imports_lazy_architecture(
@@ -147,6 +152,65 @@ def test_materialize_registers_lazy_arch_with_different_task(
         lookup.resolve("LlamaForCausalLM", PipelineTask.TEXT_GENERATION)
         is custom
     )
+
+
+def test_is_builtin_only_for_lazily_registered_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lookup = ArchLookup()
+    builtin = make_arch("LlamaForCausalLM", PipelineTask.TEXT_GENERATION)
+    register_lazy_module(
+        monkeypatch, lookup, builtin, "fake_builtin_llama", builtin=True
+    )
+    lookup.register(
+        make_arch("PrivateForCausalLM", PipelineTask.TEXT_GENERATION)
+    )
+
+    assert lookup.is_builtin("LlamaForCausalLM")
+    assert not lookup.is_builtin("PrivateForCausalLM")
+    assert not lookup.is_builtin("UnknownForCausalLM")
+
+
+def test_custom_override_of_builtin_name_is_not_builtin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lookup = ArchLookup()
+    builtin = make_arch("LlamaForCausalLM", PipelineTask.TEXT_GENERATION)
+    register_lazy_module(
+        monkeypatch, lookup, builtin, "fake_builtin_llama", builtin=True
+    )
+    custom_module = types.ModuleType("fake_custom_llama")
+    monkeypatch.setattr(
+        custom_module,
+        "ARCHITECTURES",
+        [make_arch("LlamaForCausalLM", PipelineTask.TEXT_GENERATION)],
+        raising=False,
+    )
+    monkeypatch.setitem(sys.modules, "fake_custom_llama", custom_module)
+
+    lookup.import_custom_architectures(["fake_custom_llama"])
+
+    assert not lookup.is_builtin("LlamaForCausalLM")
+
+
+def test_custom_override_after_materialize_is_not_builtin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lookup = ArchLookup()
+    builtin = make_arch("LlamaForCausalLM", PipelineTask.TEXT_GENERATION)
+    register_lazy_module(
+        monkeypatch, lookup, builtin, "fake_builtin_llama", builtin=True
+    )
+    assert lookup.resolve("LlamaForCausalLM") is builtin
+    custom = make_arch("LlamaForCausalLM", PipelineTask.TEXT_GENERATION)
+    custom_module = types.ModuleType("fake_custom_llama_late")
+    monkeypatch.setattr(custom_module, "ARCHITECTURES", [custom], raising=False)
+    monkeypatch.setitem(sys.modules, "fake_custom_llama_late", custom_module)
+
+    lookup.import_custom_architectures(["fake_custom_llama_late"])
+
+    assert lookup.resolve("LlamaForCausalLM") is custom
+    assert not lookup.is_builtin("LlamaForCausalLM")
 
 
 def test_task_lookup_rejects_another_tasks_architecture(

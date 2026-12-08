@@ -851,6 +851,10 @@ class ArchLookup:
         ] = {}
         # Already-imported module specs; repeated calls must not re-register.
         self._imported_custom_arch_specs: set[str] = set()
+        # Names registered with _register_builtin_lazy: the ones MAX ships.
+        self._builtin_names: set[str] = set()
+        # Names a custom module registered, possibly over a built-in name.
+        self._custom_names: set[str] = set()
 
     def _bind_batch_processor(
         self, architecture: SupportedArchitecture
@@ -941,6 +945,18 @@ class ArchLookup:
             (module, symbol, package)
         )
 
+    def _register_builtin_lazy(
+        self,
+        name: str,
+        module: str,
+        symbol: str,
+        *,
+        package: str | None = None,
+    ) -> None:
+        """Records a lazy arch that MAX ships; see :meth:`is_builtin`."""
+        self.register_lazy(name, module, symbol, package=package)
+        self._builtin_names.add(name)
+
     def materialize(self, name: str) -> None:
         """Imports and registers any architectures deferred under ``name``.
 
@@ -1008,7 +1024,16 @@ class ArchLookup:
 
             for arch in module.ARCHITECTURES:
                 self.register(arch, allow_override=True)
+                self._custom_names.add(arch.name)
             self._imported_custom_arch_specs.add(module_spec)
+
+    def is_builtin(self, name: str) -> bool:
+        """Returns whether ``name`` is a lazily registered built-in arch.
+
+        False for names that a custom module registered, including one that
+        overrides a built-in name, and for built-ins registered eagerly.
+        """
+        return name in self._builtin_names and name not in self._custom_names
 
     def all_architectures(self) -> list[SupportedArchitecture]:
         """Returns every registered architecture, importing any deferred ones."""
@@ -1264,6 +1289,8 @@ class ArchLookup:
         self._architectures_by_task.clear()
         self._lazy_architectures.clear()
         self._imported_custom_arch_specs.clear()
+        self._builtin_names.clear()
+        self._custom_names.clear()
 
 
 ARCH_LOOKUP = ArchLookup()

@@ -457,6 +457,32 @@ class PipelineRegistry:
         """
         self._arch_lookup.register_lazy(name, module, symbol, package=package)
 
+    def _register_builtin_lazy(
+        self,
+        name: str,
+        module: str,
+        symbol: str,
+        *,
+        package: str | None = None,
+    ) -> None:
+        """Records a lazy architecture that MAX ships.
+
+        Only ``register_all_models`` calls this, so that no other code can
+        mark a name as built-in; see :meth:`is_builtin_architecture`.
+        """
+        self._arch_lookup._register_builtin_lazy(
+            name, module, symbol, package=package
+        )
+
+    def is_builtin_architecture(self, name: str) -> bool:
+        """Returns whether ``name`` is a lazily registered built-in arch.
+
+        False for names that a ``--custom-architectures`` module registered,
+        including one that overrides a built-in name, and for built-ins
+        registered eagerly.
+        """
+        return self._arch_lookup.is_builtin(name)
+
     def _materialize_lazy(self, name: str) -> None:
         """Imports and registers any architectures deferred under ``name``.
 

@@ -563,10 +563,10 @@ def register_all_models() -> None:
             raise
     else:
         for name, module, symbol in max_contrib.LAZY_ARCHITECTURES:
-            PIPELINE_REGISTRY.register_lazy(name, module, symbol)
+            PIPELINE_REGISTRY._register_builtin_lazy(name, module, symbol)
 
     for entry in lazy_architectures:
-        PIPELINE_REGISTRY.register_lazy(
+        PIPELINE_REGISTRY._register_builtin_lazy(
             entry.name,
             entry.module,
             entry.symbol,
