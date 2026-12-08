@@ -66,6 +66,7 @@ from max.pipelines.speculative.block_driver import (
     Accepted,
     ArgmaxDraftSampler,
     BlockBatch,
+    DraftRowParameters,
     DraftSampler,
     SampledDraftSampler,
 )
@@ -356,6 +357,56 @@ def _context_store_origins_local(
     """The storage origins over one rank's rows."""
     starts = F.cast(row_offsets[:-1], positions.dtype)
     return F.gather(positions, starts, axis=0).cast(dtype)
+
+
+def _replica_rows(
+    values: Sequence[TensorValue],
+    splits: Tensor,
+    rows: Sequence[str],
+    mesh: DeviceMesh,
+) -> list[list[TensorValue]]:
+    """Sends each replica its rows of rank 0's ``[batch_size]`` values.
+
+    Returns one list per value, with each replica's rows on its own device,
+    in rank order.
+
+    Each broadcast is a barrier, and a rank can reach it before or after its
+    head GEMM, so the values share as few broadcasts as their dtypes allow.
+    All integers travel in one int64 matrix. ``mo.cast`` lowers to
+    ``SIMD.cast``, which widens exactly and wraps same-width casts in two's
+    complement, so a uint64 seed round-trips unchanged. The graph has no
+    bitcast, so the floats need their own matrix.
+    """
+    by_carrier: dict[DType, list[int]] = {}
+    for index, value in enumerate(values):
+        carrier = DType.int64 if value.dtype.is_integral() else value.dtype
+        by_carrier.setdefault(carrier, []).append(index)
+    placed: list[list[TensorValue]] = [[] for _ in values]
+    for carrier, members in by_carrier.items():
+        packed = F.stack(
+            [F.cast(as_tensors(values[index]), carrier) for index in members]
+        )
+        replicas = F.distributed_broadcast(packed, mesh).local_shards
+        for slot, index in enumerate(members):
+            placed[index] = [
+                as_graph_values(
+                    F.cast(
+                        F.slice_tensor(
+                            shard,
+                            [
+                                slot,
+                                (
+                                    slice(splits[rank], splits[rank + 1]),
+                                    rows[rank],
+                                ),
+                            ],
+                        ),
+                        values[index].dtype,
+                    )
+                )
+                for rank, shard in enumerate(replicas)
+            ]
+    return placed
 
 
 def _sample_next(
@@ -944,25 +995,21 @@ class DSparkDeepseekV41Proposer:
         assert batch.data_parallel_splits is not None
         splits = as_tensors(batch.data_parallel_splits)
         rows = [f"dspark_head_rows_{rank}" for rank in range(self.dp)]
-
-        def select(value: TensorValue) -> list[TensorValue]:
-            replicas = F.distributed_broadcast(as_tensors(value), self.mesh)
-            return [
-                as_graph_values(
-                    F.slice_tensor(
-                        shard,
-                        [(slice(splits[rank], splits[rank + 1]), rows[rank])],
-                    )
-                )
-                for rank, shard in enumerate(replicas.local_shards)
-            ]
-
+        values = [accepted.next_tokens]
+        if isinstance(sampler, SampledDraftSampler):
+            values.extend(sampler.row_parameters)
+        anchors, *parameters = _replica_rows(values, splits, rows, self.mesh)
         samplers: Sequence[DraftSampler] = (
-            sampler.split(select, rows)
+            sampler.split_placed(
+                [
+                    DraftRowParameters(*subset)
+                    for subset in zip(*parameters, strict=True)
+                ],
+                rows,
+            )
             if isinstance(sampler, SampledDraftSampler)
             else [sampler] * self.dp
         )
-        anchors = select(accepted.next_tokens)
         weights = self.target.replicated_head_weight()
         drafted = []
         scored = []

@@ -30,7 +30,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from typing import Any, Generic, Literal, Protocol, TypeVar
+from typing import Any, Generic, Literal, NamedTuple, Protocol, TypeVar
 
 from max import tree
 from max.dtype import DType
@@ -106,6 +106,7 @@ __all__ = [
     "BlockCaches",
     "BlockDriver",
     "BlockProposer",
+    "DraftRowParameters",
     "DraftSampler",
     "SampledDraftSampler",
     "block_dispatch_metadata",
@@ -664,6 +665,15 @@ class ArgmaxDraftSampler(DraftSampler):
         )
 
 
+class DraftRowParameters(NamedTuple):
+    """A sampled draft's per-row sampling parameters, each ``[rows]``."""
+
+    seed: TensorValue
+    temperature: TensorValue
+    top_k: TensorValue
+    top_p: TensorValue
+
+
 class SampledDraftSampler(DraftSampler):
     """Draws each position from the tempered full softmax of its logits.
 
@@ -827,6 +837,16 @@ class SampledDraftSampler(DraftSampler):
             return self._all_dists
         return ops.stack(self._next_dists, axis=1)
 
+    @property
+    def row_parameters(self) -> DraftRowParameters:
+        """This sampler's per-row sampling parameters, on its device."""
+        return DraftRowParameters(
+            seed=self._seed,
+            temperature=self._temperature,
+            top_k=self._top_k,
+            top_p=self._top_p,
+        )
+
     def split(
         self,
         select: Callable[[TensorValue], Sequence[TensorValue]],
@@ -847,23 +867,46 @@ class SampledDraftSampler(DraftSampler):
             One sampler per subset. Their distributions come back through
             :meth:`adopt_distributions`.
         """
+        return self.split_placed(
+            [
+                DraftRowParameters(*subset)
+                for subset in zip(
+                    *map(select, self.row_parameters), strict=True
+                )
+            ],
+            rows,
+        )
+
+    def split_placed(
+        self,
+        subsets: Sequence[DraftRowParameters],
+        rows: Sequence[DimLike],
+    ) -> list[SampledDraftSampler]:
+        """Returns :meth:`split`'s samplers from subsets already on device.
+
+        The caller moves each subset of :attr:`row_parameters` onto the
+        device that draws it, so it can carry them in the same collective
+        as its own per-row values.
+
+        Args:
+            subsets: Each subset's rows of :attr:`row_parameters`, on the
+                device that draws them.
+            rows: Each subset's row count.
+
+        Returns:
+            One sampler per subset. Their distributions come back through
+            :meth:`adopt_distributions`.
+        """
         return [
             SampledDraftSampler(
-                seed=seed,
-                temperature=temperature,
-                top_k=top_k,
-                top_p=top_p,
+                seed=subset.seed,
+                temperature=subset.temperature,
+                top_k=subset.top_k,
+                top_p=subset.top_p,
                 vocab_size=self._vocab_size,
                 rows=subset_rows,
             )
-            for seed, temperature, top_k, top_p, subset_rows in zip(
-                select(self._seed),
-                select(self._temperature),
-                select(self._top_k),
-                select(self._top_p),
-                rows,
-                strict=True,
-            )
+            for subset, subset_rows in zip(subsets, rows, strict=True)
         ]
 
     def adopt_distributions(self, dists: TensorValue) -> None:
