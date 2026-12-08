@@ -2509,18 +2509,16 @@ kgen.func @cmp_uindex_both_const_no_target_info() -> (!kgen.scalar<bool>, !kgen.
 
 // A `pop.load` of a bitcast from a struct pointer to a pointer to the struct's
 // leading (offset-zero, nested) element is rewritten into a `kgen.struct.gep`
-// chain feeding the load, dropping the opaque cast so SROA/mem2reg can
-// decompose the allocation.
+// feeding the load, dropping the opaque cast so SROA/mem2reg can decompose the
+// allocation.
 // CHECK-LABEL: @load_bitcast_leading_struct_element
 // CHECK-SAME: (%[[P:.*]]: !kgen.pointer<struct<(struct<(struct<(pointer<none>) memoryOnly>)>)>>)
 kgen.func @load_bitcast_leading_struct_element(
     %p: !kgen.pointer<struct<(struct<(struct<(pointer<none>) memoryOnly>)>)>>)
     -> !kgen.pointer<none> {
   // CHECK-NOT: pop.pointer.bitcast
-  // CHECK: %[[G0:.*]] = kgen.struct.gep %[[P]][0]
-  // CHECK: %[[G1:.*]] = kgen.struct.gep %[[G0]][0]
-  // CHECK: %[[G2:.*]] = kgen.struct.gep %[[G1]][0]
-  // CHECK: %[[L:.*]] = pop.load %[[G2]]
+  // CHECK: %[[G:.*]] = kgen.struct.gep %[[P]][0][0][0]
+  // CHECK: %[[L:.*]] = pop.load %[[G]]
   // CHECK: hlcf.return %[[L]]
   %cast = pop.pointer.bitcast %p : !kgen.pointer<struct<(struct<(struct<(pointer<none>) memoryOnly>)>)>> to !kgen.pointer<pointer<none>>
   %load = pop.load %cast : !kgen.pointer<pointer<none>>
@@ -2590,9 +2588,8 @@ kgen.func @load_bitcast_leading_two_level(
     %p: !kgen.pointer<struct<(struct<(scalar<f32>, scalar<f64>)>)>>)
     -> !kgen.scalar<f32> {
   // CHECK-NOT: pop.pointer.bitcast
-  // CHECK: %[[G0:.*]] = kgen.struct.gep %{{.*}}[0]
-  // CHECK: %[[G1:.*]] = kgen.struct.gep %[[G0]][0]
-  // CHECK: pop.load %[[G1]]
+  // CHECK: %[[G:.*]] = kgen.struct.gep %{{.*}}[0][0]
+  // CHECK: pop.load %[[G]]
   %c = pop.pointer.bitcast %p : !kgen.pointer<struct<(struct<(scalar<f32>, scalar<f64>)>)>> to !kgen.pointer<scalar<f32>>
   %l = pop.load %c : !kgen.pointer<scalar<f32>>
   hlcf.return %l : !kgen.scalar<f32>
@@ -2675,3 +2672,78 @@ kgen.func @store_zero_sized_arrays(%empty: !pop.array<0, index>,
   pop.store %ofEmpty, %emptyElements : !kgen.pointer<array<2, struct<()>>>
   hlcf.return
 }
+
+// -----
+
+// A chain of geps on concrete structs becomes one compact gep.
+// CHECK-LABEL: @struct_gep_merge
+// CHECK-SAME: (%[[P:.*]]: !kgen.pointer<struct<(struct<(i32, struct<(i64, f32)>)>)>>)
+kgen.func @struct_gep_merge(
+    %p: !kgen.pointer<struct<(struct<(i32, struct<(i64, f32)>)>)>>)
+    -> !kgen.pointer<f32> {
+  // CHECK-NEXT: %[[G:.*]] = kgen.struct.gep %[[P]][0][1][1]
+  // CHECK-NEXT: hlcf.return %[[G]]
+  %0 = kgen.struct.gep %p[0] : <struct<(struct<(i32, struct<(i64, f32)>)>)>>
+  %1 = kgen.struct.gep %0[1] : <struct<(i32, struct<(i64, f32)>)>>
+  %2 = kgen.struct.gep %1[1] : <struct<(i64, f32)>>
+  hlcf.return %2 : !kgen.pointer<f32>
+}
+
+// -----
+
+// The merge keeps the container's address space.
+// CHECK-LABEL: @struct_gep_merge_addrspace
+kgen.func @struct_gep_merge_addrspace(
+    %p: !kgen.pointer<struct<(struct<(i32, i64)>)>, 4>)
+    -> !kgen.pointer<i64, 4> {
+  // CHECK: kgen.struct.gep %{{.*}}[0][1] : <struct<(struct<(i32, i64)>)>, 4>
+  %0 = kgen.struct.gep %p[0] : <struct<(struct<(i32, i64)>)>, 4>
+  %1 = kgen.struct.gep %0[1] : <struct<(i32, i64)>, 4>
+  hlcf.return %1 : !kgen.pointer<i64, 4>
+}
+
+// -----
+
+// A parent every gep absorbs dies with the last of them.
+// CHECK-LABEL: @struct_gep_merge_every_user
+kgen.func @struct_gep_merge_every_user(
+    %p: !kgen.pointer<struct<(struct<(i32, i64)>)>>)
+    -> (!kgen.pointer<i64>, !kgen.pointer<i32>) {
+  // CHECK-NEXT: %[[G1:.*]] = kgen.struct.gep %{{.*}}[0][1]
+  // CHECK-NEXT: %[[G2:.*]] = kgen.struct.gep %{{.*}}[0][0]
+  // CHECK-NEXT: hlcf.return %[[G1]], %[[G2]]
+  %0 = kgen.struct.gep %p[0] : <struct<(struct<(i32, i64)>)>>
+  %1 = kgen.struct.gep %0[1] : <struct<(i32, i64)>>
+  %2 = kgen.struct.gep %0[0] : <struct<(i32, i64)>>
+  hlcf.return %1, %2 : !kgen.pointer<i64>, !kgen.pointer<i32>
+}
+
+// -----
+
+// A parent another op reads stays, so merging would add an address
+// computation rather than remove one.
+// CHECK-LABEL: @struct_gep_no_merge_other_user
+kgen.func @struct_gep_no_merge_other_user(
+    %p: !kgen.pointer<struct<(struct<(i32, i64)>)>>)
+    -> (!kgen.pointer<i64>, !kgen.pointer<struct<(i32, i64)>>) {
+  // CHECK: %[[G0:.*]] = kgen.struct.gep %{{.*}}[0]
+  // CHECK: %[[G1:.*]] = kgen.struct.gep %[[G0]][1]
+  %0 = kgen.struct.gep %p[0] : <struct<(struct<(i32, i64)>)>>
+  %1 = kgen.struct.gep %0[1] : <struct<(i32, i64)>>
+  hlcf.return %1, %0
+      : !kgen.pointer<i64>, !kgen.pointer<struct<(i32, i64)>>
+}
+
+// -----
+
+// A parametric level has no concrete chain to merge into.
+// CHECK-LABEL: @struct_gep_no_merge_parametric
+kgen.generator @struct_gep_no_merge_parametric<I: index>(
+    %p: !kgen.pointer<struct<(struct<(i32, i64)>)>>) -> !kgen.pointer<i64> {
+  // CHECK: %[[G0:.*]] = kgen.struct.gep %{{.*}}[I]
+  // CHECK: %[[G1:.*]] = kgen.struct.gep %[[G0]][1]
+  %0 = kgen.struct.gep %p[I] : <struct<(struct<(i32, i64)>)>> -> <struct<(i32, i64)>>
+  %1 = kgen.struct.gep %0[1] : <struct<(i32, i64)>>
+  hlcf.return %1 : !kgen.pointer<i64>
+}
+

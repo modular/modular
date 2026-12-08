@@ -838,6 +838,72 @@ ParseResult KGEN::parseIndexParamValue(AsmParser &p, TypedAttr &value) {
   return parseParamValue(p, value, p.getBuilder().getIndexType());
 }
 
+FailureOr<StructIndexChain> KGEN::walkStructIndices(Type containerType,
+                                                    ArrayRef<Attribute> indices,
+                                                    std::string *reason) {
+  std::string why;
+  llvm::raw_string_ostream os(why);
+  auto fail = [&]() -> FailureOr<StructIndexChain> {
+    if (reason)
+      *reason = std::move(why);
+    return failure();
+  };
+
+  StructIndexChain chain;
+  Type current = containerType;
+  for (Attribute index : indices) {
+    auto structType = dyn_cast<StructType>(current);
+    if (!structType) {
+      os << "'" << current << "' is not a struct type";
+      return fail();
+    }
+    std::optional<SmallVector<Type>> elementTypes =
+        structType.getElementTypes();
+    if (!elementTypes) {
+      os << "'" << structType << "' has unresolved element types";
+      return fail();
+    }
+    auto intAttr = dyn_cast<IntegerAttr>(index);
+    if (!intAttr) {
+      os << "a parametric index resolves only after elaboration";
+      return fail();
+    }
+    int64_t field = intAttr.getInt();
+    if (field < 0 || static_cast<size_t>(field) >= elementTypes->size()) {
+      os << "index " << field << " is out of bounds for struct with "
+         << elementTypes->size() << " elements";
+      return fail();
+    }
+    chain.levels.push_back(structType);
+    chain.indices.push_back(field);
+    current = (*elementTypes)[field];
+  }
+  chain.elementType = current;
+  return chain;
+}
+
+ParseResult KGEN::parseStructIndices(AsmParser &p,
+                                     SmallVectorImpl<Attribute> &indices) {
+  if (p.parseLSquare())
+    return failure();
+  while (true) {
+    TypedAttr index;
+    if (parseIndexParamValue(p, index) || p.parseRSquare())
+      return failure();
+    indices.push_back(index);
+    if (failed(p.parseOptionalLSquare()))
+      return success();
+  }
+}
+
+void KGEN::printStructIndices(AsmPrinter &p, ArrayRef<Attribute> indices) {
+  for (Attribute index : indices) {
+    p << "[";
+    printIndexParamValue(p, index);
+    p << "]";
+  }
+}
+
 ParseResult KGEN::parseI1Flag(AsmParser &p, TypedAttr &value,
                               llvm::StringRef keyword) {
   if (failed(p.parseOptionalKeyword(keyword))) {

@@ -24,22 +24,47 @@ using namespace M;
 using namespace KGEN;
 
 namespace {
+constexpr llvm::StringLiteral kStructElemTypesError =
+    "struct element types not resolved";
 constexpr llvm::StringLiteral kStructElemLayoutError =
     "failed to get size/alignment for struct element type";
-constexpr llvm::StringLiteral kStructTargetAlignError =
-    "failed to get alignment for struct target element type";
+constexpr llvm::StringLiteral kStructIndexError =
+    "struct field index out of bounds";
 
-/// Returns the offset after aligning to the type's alignment and advancing by
-/// its size. Returns an error containing `errorMessage` if the size or
-/// alignment cannot be determined (e.g. for unresolved parametric types).
-ErrorOr<int64_t> advanceOffset(int64_t offset, DataLayoutInterface dl,
-                               TargetInfoAttr target,
-                               llvm::StringLiteral errorMessage) {
-  std::optional<int64_t> align = dl.getTypeAlign(target);
-  std::optional<int64_t> size = dl.getTypeSize(target);
-  if (!align || !size)
-    return Error(errorMessage);
-  return llvm::alignTo(offset, *align) + *size;
+/// Returns the byte offset of the element a `kgen.struct.gep` chain reaches
+/// from a pointer to `containerElementType`. Each level takes the struct's own
+/// `getElementOffsets`, so a field whose size and alignment disagree, such as
+/// an untagged union, is at the same offset here as in memory.
+ErrorOr<int64_t> structGEPOffset(Type containerElementType,
+                                 ArrayRef<int64_t> indices,
+                                 TargetInfoAttr target) {
+  int64_t offset = 0;
+  Type current = containerElementType;
+  for (int64_t index : indices) {
+    auto structType = dyn_cast<StructType>(current);
+    if (!structType) {
+      // Might be a transparent wrapper which got flattened during lower-lit :(
+      if (index != 0)
+        return Error(kStructIndexError);
+      continue;
+    }
+
+    std::optional<SmallVector<Type>> elementTypes =
+        structType.getElementTypes();
+    if (!elementTypes)
+      return Error(kStructElemTypesError);
+    std::optional<SmallVector<int64_t>> offsets =
+        structType.getElementOffsets(target);
+    if (!offsets)
+      return Error(kStructElemLayoutError);
+
+    if (index < 0 || static_cast<size_t>(index) >= offsets->size())
+      return Error(kStructIndexError);
+
+    offset += (*offsets)[index];
+    current = (*elementTypes)[index];
+  }
+  return offset;
 }
 } // namespace
 
@@ -1052,95 +1077,75 @@ OpFoldResult StructGEPOp::fold(FoldAdaptor adaptor) {
   return {};
 }
 
+LogicalResult StructGEPOp::canonicalize(StructGEPOp op,
+                                        PatternRewriter &rewriter) {
+  auto parent = op.getContainer().getDefiningOp<StructGEPOp>();
+  // A parent any other op reads stays alive after the merge, so folding it in
+  // would add an address computation instead of removing one. A parent every
+  // gep absorbs in turn dies with the last of them.
+  if (!parent || !llvm::all_of(parent->getUsers(), llvm::IsaPred<StructGEPOp>))
+    return failure();
+
+  SmallVector<Attribute> indices(parent.getIndices().getValue());
+  llvm::append_range(indices, op.getIndices().getValue());
+
+  // Merge only a chain whose every level is a concrete struct, which leaves
+  // out an identity hop over a flattened single-element struct.
+  if (inferResultType(parent.getContainer().getType(), indices) != op.getType())
+    return failure();
+
+  rewriter.replaceOpWithNewOp<StructGEPOp>(op, op.getType(),
+                                           parent.getContainer(), indices);
+  return success();
+}
+
+/// Resolve each index of `op` to a concrete integer through `resolveIndex`.
+static std::optional<SmallVector<int64_t>>
+resolveStructGEPIndices(StructGEPOp op,
+                        llvm::function_ref<Attribute(Attribute)> resolveIndex) {
+  SmallVector<int64_t> indices;
+  for (Attribute index : op.getIndices()) {
+    auto intAttr = dyn_cast_if_present<IntegerAttr>(resolveIndex(index));
+    if (!intAttr)
+      return std::nullopt;
+    indices.push_back(intAttr.getInt());
+  }
+  return indices;
+}
+
 ErrorTreeOrSuccess StructGEPOp::interpret(ArrayRef<Attribute> operands,
                                           InterpreterState &state) {
   auto ptr = dyn_cast_if_present<PointerAttr>(operands.front());
-  auto idxAttr = dyn_cast_if_present<IntegerAttr>(getIndex());
-  if (!ptr || !idxAttr)
+  std::optional<SmallVector<int64_t>> indices =
+      resolveStructGEPIndices(*this, [](Attribute a) { return a; });
+  if (!ptr || !indices)
     return ErrorTree(getLoc(), "non-constant inputs");
 
-  int64_t offset = 0;
-  // Move the address over the elements before the one we are reading.
-  unsigned index = idxAttr.getInt();
-  SmallVector<Type> elementTypes;
-  if (!llvm::isa<StructType>(getContainer().getType().getElementType())) {
-    // Might be a single element struct which got flattened during lower-lit :(
-    if (index != 0)
-      return ErrorTree(getLoc(), "struct field index out of bounds");
-
-    elementTypes.push_back(getContainer().getType().getElementType());
-  } else {
-    StructType structType = getContainer().getType().getElementAs<StructType>();
-    std::optional<size_t> numElements = structType.getNumElements();
-    if (!numElements || index >= *numElements)
-      return ErrorTree(getLoc(), "struct field index out of bounds");
-
-    std::optional<SmallVector<Type>> eltTypesOr = structType.getElementTypes();
-    if (!eltTypesOr)
-      return ErrorTree(getLoc(), "struct element types not resolved");
-    elementTypes = std::move(*eltTypesOr);
-  }
-
-  for (unsigned i = 0; i != index; ++i) {
-    ErrorOr<int64_t> next =
-        advanceOffset(offset, cast<DataLayoutInterface>(elementTypes[i]),
-                      state.getTarget(), kStructElemLayoutError);
-    if (next.isError())
-      return ErrorTree(getLoc(), next.takeError());
-    offset = next.takeValue();
-  }
-
-  // Align the address to the target element.
-  Type targetType = elementTypes[index];
-  std::optional<int64_t> targetAlign =
-      cast<DataLayoutInterface>(targetType).getTypeAlign(state.getTarget());
-  if (!targetAlign)
-    return ErrorTree(getLoc(), kStructTargetAlignError);
-  offset = llvm::alignTo(offset, *targetAlign);
-  return state.mapResults(PointerAttr::get(ptr.getAddr() + offset, getType()));
+  ErrorOr<int64_t> offset = structGEPOffset(
+      getContainer().getType().getElementType(), *indices, state.getTarget());
+  if (offset.isError())
+    return ErrorTree(getLoc(), offset.takeError());
+  return state.mapResults(
+      PointerAttr::get(ptr.getAddr() + offset.takeValue(), getType()));
 }
 
 ErrorTreeOrSuccess
 StructGEPOp::parametric_interpret(ArrayRef<Attribute> operands,
                                   ParametricInterpreterState &state) {
   auto ptr = dyn_cast_if_present<PointerAttr>(operands.front());
-  auto idxAttr =
-      dyn_cast_if_present<IntegerAttr>(state.getReboundAttribute(getIndex()));
-  if (!ptr || !idxAttr)
+  std::optional<SmallVector<int64_t>> indices = resolveStructGEPIndices(
+      *this, [&](Attribute a) { return state.getReboundAttribute(a); });
+  if (!ptr || !indices)
     return ErrorTree(getLoc(), "non-constant inputs");
 
-  int64_t offset = 0;
-  auto structType =
+  Type containerElementType =
       cast<KGEN::PointerType>(cast<TypedAttr>(operands[0]).getType())
-          .getElementAs<StructType>();
-
-  // Move the address over the elements before the one we are reading.
-  unsigned index = idxAttr.getInt();
-  auto numElements = structType.getNumElements();
-  if (!numElements || index >= *numElements)
-    return ErrorTree(getLoc(), "struct field index out of bounds");
-
-  auto elementTypes = structType.getElementTypes();
-  if (!elementTypes)
-    return ErrorTree(getLoc(), "struct element types not resolved");
-
-  for (unsigned i = 0; i != index; ++i) {
-    ErrorOr<int64_t> next =
-        advanceOffset(offset, cast<DataLayoutInterface>((*elementTypes)[i]),
-                      state.getTarget(), kStructElemLayoutError);
-    if (next.isError())
-      return ErrorTree(getLoc(), next.takeError());
-    offset = next.takeValue();
-  }
-
-  // Align the address to the target element.
-  Type targetType = (*elementTypes)[index];
-  std::optional<int64_t> targetAlign =
-      cast<DataLayoutInterface>(targetType).getTypeAlign(state.getTarget());
-  if (!targetAlign)
-    return ErrorTree(getLoc(), kStructTargetAlignError);
-  offset = llvm::alignTo(offset, *targetAlign);
-  return state.mapResults(PointerAttr::get(ptr.getAddr() + offset,
+          .getElementType();
+  ErrorOr<int64_t> offset =
+      structGEPOffset(containerElementType, *indices, state.getTarget());
+  if (offset.isError())
+    return ErrorTree(getLoc(), offset.takeError());
+  return state.mapResults(PointerAttr::get(ptr.getAddr() + offset.takeValue(),
                                            state.getReboundType(getType())));
 }
 

@@ -1308,18 +1308,29 @@ struct ConvertKGENStructGEP : ConvertPOPToLLVMPattern<StructGEPOp> {
   LogicalResult matchAndRewrite(StructGEPOp op, StructGEPOpAdaptor adaptor,
                                 DirectRewriter &rewriter) const override {
     PointerType ptrType = cast<PointerType>(op.getContainer().getType());
-    auto kgenStructType = cast<StructType>(ptrType.getElementType());
-    Type elementType = convertType(kgenStructType);
+    FailureOr<StructIndexChain> chain =
+        walkStructIndices(ptrType.getElementType(), op.getIndices().getValue());
+    if (failed(chain))
+      return op.emitError("index chain does not walk concrete struct types");
+
+    // Converting the outermost struct converts every struct below it, so each
+    // level's padding-aware field index is in the converter's cache.
+    Type elementType = convertType(chain->levels.front());
     if (!elementType)
       return op.emitError("failed to convert result type");
-    auto indexAttr = cast<IntegerAttr>(op.getIndex());
-    int64_t llvmIdx = getTypeConverter()->getRemappedFieldIndex(
-        kgenStructType, indexAttr.getInt());
+
+    SmallVector<LLVM::GEPArg> gepArgs;
+    gepArgs.reserve(chain->indices.size() + 1);
+    gepArgs.emplace_back(0);
+    for (auto [level, index] : llvm::zip_equal(chain->levels, chain->indices)) {
+      gepArgs.emplace_back(static_cast<int32_t>(
+          getTypeConverter()->getRemappedFieldIndex(level, index)));
+    }
+
     unsigned addrSpace = ptrType.getAddrSpaceOrZero();
     auto opaquePtr = LLVM::LLVMPointerType::get(getContext(), addrSpace);
-    rewriter.replaceOpWithNewOp<LLVM::GEPOp>(
-        op, opaquePtr, elementType, adaptor.getContainer(),
-        ArrayRef<LLVM::GEPArg>{0, static_cast<int32_t>(llvmIdx)});
+    rewriter.replaceOpWithNewOp<LLVM::GEPOp>(op, opaquePtr, elementType,
+                                             adaptor.getContainer(), gepArgs);
     return success();
   }
 };

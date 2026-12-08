@@ -1340,10 +1340,14 @@ def KGEN_StructGEPOp : KGENOp<"struct.gep", [Pure,
     DeclareOpInterfaceMethods<InterpreterOpInterface>]> {
   let summary = "struct get element pointer";
   let description = [{
-    The `kgen.struct.gep` operation takes a pointer to a `!kgen.struct` and an
-    index and returns a pointer to the struct element at that index. The index
-    can be either a constant integer or a parametric expression that is resolved
-    post-elaboration.
+    The `kgen.struct.gep` operation takes a pointer to a `!kgen.struct` and one
+    or more indices, and returns a pointer to the element reached by following
+    each index in turn. An index can be either a constant integer or a
+    parametric expression that is resolved post-elaboration, and a chain mixes
+    the two freely.
+
+    Both the struct type and a constant index are known at compile time, so an
+    index outside its struct is an error rather than a `poison` result.
 
     Example:
 
@@ -1351,6 +1355,18 @@ def KGEN_StructGEPOp : KGENOp<"struct.gep", [Pure,
     %struct = pop.stack_allocation 1 : !kgen.struct<(i32, i64)>
     // Constant index - result type is inferred
     %i64Ptr = kgen.struct.gep %struct[1] : <struct<(i32, i64)>>
+    ```
+
+    Several indices walk nested structs, and lower to a single LLVM
+    `getelementptr`:
+
+    ```mlir
+    // Pointer to the nested f32.
+    %f32Ptr = kgen.struct.gep %nested[0][1][0]
+      : <struct<(struct<(i32, struct<(f32)>)>)>>
+    // A parametric level makes the result type explicit, here and below it.
+    %f32Ptr2 = kgen.struct.gep %nested[0][I][0]
+      : <struct<(struct<(i32, struct<(f32)>)>)>> -> <f32>
     ```
 
     With a parametric index:
@@ -1372,7 +1388,7 @@ def KGEN_StructGEPOp : KGENOp<"struct.gep", [Pure,
     ```
   }];
 
-  let arguments = (ins PointerType:$container, AttrOfType<Index>:$index);
+  let arguments = (ins PointerType:$container, ArrayAttr:$indices);
   let results = (outs PointerType:$result);
 
   let hasCustomAssemblyFormat = 1;
@@ -1381,12 +1397,30 @@ def KGEN_StructGEPOp : KGENOp<"struct.gep", [Pure,
   let builders = [
     // Builder with constant integer index (infers result type).
     OpBuilder<(ins "Value":$container, "unsigned":$index)>,
-    // Builder with parametric index (requires explicit result type).
-    OpBuilder<(ins "Type":$resultType, "Value":$container, "TypedAttr":$index)>
+    // Builder with constant integer indices (infers result type).
+    OpBuilder<(ins "Value":$container, "ArrayRef<int64_t>":$indices)>,
+    // Builder with parametric indices (requires explicit result type).
+    OpBuilder<(ins "Type":$resultType, "Value":$container,
+                   "ArrayRef<Attribute>":$indices)>
   ];
+
+  let extraClassDeclaration = [{
+    /// The result type `indices` reaches from a pointer of `containerType`, or
+    /// a null type when the walk does not resolve to concrete structs, in
+    /// which case `reason`, when given, takes why.
+    static mlir::Type inferResultType(PointerType containerType,
+                                      llvm::ArrayRef<mlir::Attribute> indices,
+                                      std::string *reason = nullptr);
+
+    /// The index taken at `level`.
+    mlir::TypedAttr getIndexAt(unsigned level) {
+      return llvm::cast<mlir::TypedAttr>(getIndices()[level]);
+    }
+  }];
 
   let hasVerifier = 1;
   let hasFolder = 1;
+  let hasCanonicalizeMethod = 1;
 }
 
 //===----------------------------------------------------------------------===//

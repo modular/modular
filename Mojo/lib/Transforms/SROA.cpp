@@ -34,6 +34,8 @@ namespace M::KGEN {
 } // namespace M::KGEN
 
 namespace {
+bool isConstantIndex(Attribute index) { return isa<IntegerAttr>(index); }
+
 class SROAPass : public impl::SROABase<SROAPass> {
 public:
   using SROABase::SROABase;
@@ -265,9 +267,10 @@ struct ReplaceStructs : public Replacer<ReplaceStructs, StructType> {
 
       // If the user is an unresolved index struct gep, we cannot yet perform
       // the optimization.
-      if (auto gep = dyn_cast<StructGEPOp>(user))
-        if (!isa<IntegerAttr>(gep.getIndex()))
+      if (auto gep = dyn_cast<StructGEPOp>(user)) {
+        if (!llvm::all_of(gep.getIndices(), isConstantIndex))
           return false;
+      }
 
       if (auto store = dyn_cast<POP::StoreOp>(user)) {
         // If the user is the argument of the store, then we cannot elide.
@@ -303,8 +306,15 @@ struct ReplaceStructs : public Replacer<ReplaceStructs, StructType> {
   void replaceUserImpl(Operation *user,
                        SmallVectorImpl<Operation *> &toDelete) {
     if (auto gep = dyn_cast<StructGEPOp>(user)) {
-      auto indexAttr = cast<IntegerAttr>(gep.getIndex());
-      gep.replaceAllUsesWith(newAllocas[indexAttr.getInt()]);
+      ArrayRef<Attribute> indices = gep.getIndices().getValue();
+      Value field = newAllocas[cast<IntegerAttr>(indices.front()).getInt()];
+      // The leading index picked the field this alloca replaces; the rest still
+      // walk into it.
+      if (indices.size() > 1) {
+        field = StructGEPOp::create(builder, gep.getLoc(), gep.getType(), field,
+                                    indices.drop_front());
+      }
+      gep.replaceAllUsesWith(field);
     } else if (auto load = dyn_cast<POP::LoadOp>(user)) {
       // Store each load in its index in the array, using the fact that C++ will
       // make value null by default.
@@ -607,8 +617,12 @@ struct ReplaceStack : public Replacer<ReplaceStack, POP::StackAllocationOp> {
         if (!isRoundTripAlias(user->getResult(0)))
           return false;
       } else if (auto gep = dyn_cast<StructGEPOp>(user)) {
-        auto idx = dyn_cast<IntegerAttr>(gep.getIndex());
-        if (!idx || idx.getInt() != 0 || !isRoundTripAlias(gep.getResult()))
+        auto isZero = [](Attribute index) {
+          auto intAttr = dyn_cast<IntegerAttr>(index);
+          return intAttr && intAttr.getInt() == 0;
+        };
+        if (!llvm::all_of(gep.getIndices(), isZero) ||
+            !isRoundTripAlias(gep.getResult()))
           return false;
       } else if (auto gep = dyn_cast<POP::ArrayGEPOp>(user)) {
         if (matchConstantIndex(gep.getIndex()) != 0 ||
@@ -749,8 +763,9 @@ struct ReplaceStack : public Replacer<ReplaceStack, POP::StackAllocationOp> {
       gep.replaceAllUsesWith(newGep.getResult());
     } else if (auto gep = dyn_cast<StructGEPOp>(user)) {
       // Ditto with struct geps, index is always legal.
-      auto newGep = StructGEPOp::create(builder, gep.getLoc(), gep.getType(),
-                                        newAllocas[0], gep.getIndex());
+      auto newGep =
+          StructGEPOp::create(builder, gep.getLoc(), gep.getType(),
+                              newAllocas[0], gep.getIndices().getValue());
       gep.replaceAllUsesWith(newGep.getResult());
     } else if (auto load = dyn_cast<LoadOp>(user)) {
       // A load from a stack allocation is implicitly the first element in the

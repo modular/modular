@@ -664,3 +664,21 @@ kgen.func @zero_element_stack_bitcast(%arg0: !kgen.pointer<none>) -> !kgen.point
   %4 = pop.load %0 : !kgen.pointer<pointer<none>>
   hlcf.return %4 : !kgen.pointer<none>
 }
+
+// A compact gep into a split allocation drops its leading index and keeps
+// walking the field the new allocation holds, so the inner struct splits too
+// and the load lands on a scalar slot.
+// CHECK-LABEL: @nested_gep_into_split_alloc
+kgen.func @nested_gep_into_split_alloc(%v: !kgen.struct<(index, struct<(index, index)>)>) -> index {
+  // CHECK-NOT: kgen.struct.gep
+  // CHECK: pop.stack_allocation 1 x index
+  // CHECK: pop.stack_allocation 1 x index
+  // CHECK: %[[A2:.*]] = pop.stack_allocation 1 x index
+  %alloc = pop.stack_allocation 1 x !kgen.struct<(index, struct<(index, index)>)>
+  pop.store %v, %alloc : !kgen.pointer<struct<(index, struct<(index, index)>)>>
+  // CHECK: %[[L:.*]] = pop.load %[[A2]]
+  // CHECK: hlcf.return %[[L]]
+  %gep = kgen.struct.gep %alloc[1][1] : <struct<(index, struct<(index, index)>)>>
+  %load = pop.load %gep : !kgen.pointer<index>
+  hlcf.return %load : index
+}

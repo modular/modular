@@ -731,7 +731,8 @@ FuncOp LowerAsyncBuildContext::createSharedResume(StringRef prefix,
     while (current) {
       auto gep = dyn_cast<StructGEPOp>(current);
       if (gep && gep.getContainer() == hotStartContinuation) {
-        auto indexAttr = cast<IntegerAttr>(gep.getIndex());
+        // Only the outermost index names a continuation field.
+        auto indexAttr = cast<IntegerAttr>(gep.getIndexAt(0));
         if (static_cast<size_t>(indexAttr.getInt()) >= hotContSize)
           current->setOperand(0, coldStartContinuation);
       }
