@@ -17,7 +17,9 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import sys
+from collections.abc import Iterable
 from pathlib import Path
 
 from mojo._package_root import get_package_root
@@ -28,6 +30,8 @@ _LIBRARY_NAME = "libjemalloc_preload.so"
 _RUNFILES_PATH = f"_main/AsyncRT/{_LIBRARY_NAME}"
 _ALLOCATOR_ENV_VAR = "MODULAR_MAX_ALLOCATOR"
 _REEXEC_ENV_VAR = "MODULAR_MAX_ALLOCATOR_REEXEC"
+_DEBUG_OUTPUT_DIR = re.compile(r"/bazel-out/[^/]+-dbg(-ST-[0-9a-f]+)?/")
+_PROC_MAPS_PATH = Path("/proc/self/maps")
 
 
 def _library_mapped(preload: str) -> bool:
@@ -42,6 +46,48 @@ def _library_mapped(preload: str) -> bool:
             return any(_LIBRARY_NAME in line for line in maps)
     except OSError:
         return _LIBRARY_NAME in preload
+
+
+def debug_build_library(maps: Iterable[str]) -> str | None:
+    """Returns the mapped preload library's path if a Bazel debug build made it.
+
+    Args:
+        maps: Lines of ``/proc/self/maps``.
+
+    Returns:
+        The library's path when it sits under a ``bazel-out/<cpu>-dbg``
+        directory, otherwise None.
+    """
+    for line in maps:
+        fields = line.split(maxsplit=5)
+        if len(fields) < 6:
+            continue
+        path = fields[5].rstrip("\n").removesuffix(" (deleted)")
+        if _LIBRARY_NAME in path and _DEBUG_OUTPUT_DIR.search(path):
+            return path
+    return None
+
+
+def warn_if_debug_build(maps_path: Path = _PROC_MAPS_PATH) -> None:
+    """Logs a warning when this process runs on a debug-built preload library.
+
+    A debug build's numbers are not representative, and a plain ``bazelw run``
+    makes one silently.
+
+    Args:
+        maps_path: The memory map to read.
+    """
+    try:
+        with open(maps_path, encoding="utf-8", errors="replace") as maps:
+            library = debug_build_library(maps)
+    except OSError:
+        return
+    if library is not None:
+        logger.warning(
+            "Running a debug build (%s); throughput and latency are not"
+            " representative. Build with --config=production to benchmark.",
+            library,
+        )
 
 
 def _installed_library() -> Path | None:

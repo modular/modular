@@ -511,6 +511,7 @@ def cli_serve(
     """
     _apply_interpreter_cache_policy(allow_cold_interpreter_cache)
 
+    from max._entrypoints.allocator import warn_if_debug_build
     from max._entrypoints.cli.serve import serve_api_server_and_model_worker
     from max._entrypoints.workers import start_workers
     from max.pipelines import PipelineArgs
@@ -519,6 +520,8 @@ def cli_serve(
     from max.pipelines.lib.pipeline_args import is_cascade_local_model_path
     from max.serve.config import Settings
     from max.serve.telemetry.common import configure_logging
+
+    warn_if_debug_build()
 
     # Initialize Settings for API Server
     setting_kwargs: dict[str, Any] = {}
