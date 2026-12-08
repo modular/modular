@@ -44,7 +44,10 @@ from max.pipelines.speculative._tensor_compat import (
     as_graph_values,
     as_tensors,
 )
-from max.pipelines.speculative.block_driver import BlockBatch
+from max.pipelines.speculative.block_driver import (
+    BlockBatch,
+    batch_data_parallel_splits,
+)
 from max.pipelines.speculative.config import SpeculativeConfig
 from max.pipelines.speculative.driver import (
     CarryDimNames,
@@ -320,9 +323,7 @@ class Glm5_1MTPProposer(TensorAdapter):
                 h,
                 offsets,
                 as_tensors(batch.verify_lengths),
-                batch.distributed.data_parallel_splits
-                if batch.distributed is not None
-                else None,
+                batch_data_parallel_splits(batch),
                 batch.return_n_logits,
                 self.mesh,
                 batch.data_parallel_degree,

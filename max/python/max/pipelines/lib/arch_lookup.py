@@ -694,6 +694,15 @@ class SupportedArchitecture:
     plain in-flight batching for this architecture.
     """
 
+    per_row_sampling_acceptance: bool = False
+    """Whether the speculative graph accepts each row's sampled draws.
+
+    Acceptance keys every row's draws off that row's own seed and applies
+    its top-k/top-p at each verify position. The engine serves sampled rows
+    on a spec graph only when the sidecar claims this, so an architecture
+    missing here fails every sampled request (fail-closed).
+    """
+
     cascade_pipeline_factory: Callable[[PipelineConfig], object] | None = None
     """Optional cascade pipeline factory for this architecture.
 

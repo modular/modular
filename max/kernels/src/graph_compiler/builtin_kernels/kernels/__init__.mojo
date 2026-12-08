@@ -5017,6 +5017,7 @@ struct GatedDeltaConvReplay:
         ](
             Int32(batch_size),
             Int32(conv_dim),
+            Int32(Int(row_indices.shape()[0].value())),
             window_ptrs,
             conv_pool_tt,
             conv_rows_tt,
@@ -5365,7 +5366,9 @@ struct GatedDeltaRecurrenceVerifyRingFwd:
     into a verify batch, records nothing and commits its state at its last
     real token, so the graph folds it with zero. With `skip_long_rows` such
     a row writes zeros over its outputs and leaves the state to the
-    caller's chunked forward.
+    caller's chunked forward. With `ragged_rows`, rows may hold fewer than
+    `K + 1` tokens, so the launch never infers from the token count that no
+    row is long.
 
     Tensor Shapes:
         - recurrence_output  : [total_seq_len, value_dim]                 (OUT)
@@ -5384,6 +5387,7 @@ struct GatedDeltaRecurrenceVerifyRingFwd:
     @staticmethod
     def execute[
         skip_long_rows: Bool = False,
+        ragged_rows: Bool = False,
     ](
         recurrence_output: Some[Output & Tensor],
         qkv_conv_output: Some[Input & Tensor],
@@ -5485,11 +5489,11 @@ struct GatedDeltaRecurrenceVerifyRingFwd:
             ctx.target.is_gpu()
         ), "gated_delta_recurrence_verify_ring_fwd is only supported on GPU."
 
-        # Every verify row holds at least one token and its drafts, so a
-        # window of exactly that many tokens per row has no long row.
+        # A step of exactly one token and its drafts per row has no long row,
+        # unless rows can be narrower than that, where the sum proves nothing.
         var total_seq_len = Int(qkv_conv_output_tt.dim[0]())
-        var records_only = total_seq_len == shape.batch_size * (
-            num_draft_tokens + 1
+        var records_only = not ragged_rows and (
+            total_seq_len == shape.batch_size * (num_draft_tokens + 1)
         )
         var dispatched = False
         if shape.key_head_dim == 128 and shape.value_head_dim == 128:

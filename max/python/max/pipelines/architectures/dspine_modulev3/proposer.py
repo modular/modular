@@ -31,6 +31,7 @@ from max.pipelines.speculative.block_driver import (
     DraftSampler,
 )
 from max.pipelines.speculative.config import SpeculativeConfig
+from max.pipelines.speculative.draft_scores import top_token_logit
 from max.tensor import Tensor
 from max.tensor.sharding import DeviceMesh
 from transformers import AutoConfig
@@ -90,6 +91,10 @@ class SharedSlotsTarget:
 class DSpineProposer(TargetHeadBlockProposer[DSpineDraft]):
     """Refines the target head's candidates using the last bridge write."""
 
+    confidence_outputs = False
+    """Set by the factory under a per-row verify, so head() returns the
+    drafts beside their head-free scores."""
+
     def embed_block(
         self, batch: BlockBatch[Tensor, Tensor, Tensor], block_ids: Tensor
     ) -> list[Tensor]:
@@ -120,15 +125,19 @@ class DSpineProposer(TargetHeadBlockProposer[DSpineDraft]):
         block_hs: list[Tensor],
         accepted: Accepted,
         sampler: DraftSampler,
-    ) -> Tensor:
-        """Samples a path through the refined candidate scores."""
+    ) -> Tensor | tuple[Tensor, Tensor]:
+        """Samples a path through the refined candidate scores.
+
+        With scores declared, the drafts come back beside one head-free
+        score per position, the top-token log-odds of the same head
+        logits the candidates came from.
+        """
         hidden, raw, rms, packed = (
             self._drafted_slots(batch, value) for value in block_hs
         )
         draft = self.drafter
-        ids = candidate_ids(
-            self._logits(batch, hidden), draft.config.dspine.head_topk
-        )
+        logits = self._logits(batch, hidden)
+        ids = candidate_ids(logits, draft.config.dspine.head_topk)
         assert isinstance(self.target, SharedSlotsTarget)
         scores = refined_scores(
             draft.selected_prefix_bridge,
@@ -141,7 +150,10 @@ class DSpineProposer(TargetHeadBlockProposer[DSpineDraft]):
             draft.norm.eps,
             head_rows(self.target.head_weight, ids),
         )
-        return self._select_path(scores, ids, sampler)
+        tokens = self._select_path(scores, ids, sampler)
+        if not self.confidence_outputs:
+            return tokens
+        return tokens, top_token_logit(logits)
 
 
 def dspine_proposer(
@@ -192,7 +204,7 @@ def dspine_proposer(
     # Slot binding runs before the factory, so this refuses a packed head
     # before any graph traces its projection.
     _ = target.head_weight
-    return DSpineProposer(
+    proposer = DSpineProposer(
         module,
         target,
         block_size=config.block_size,
@@ -200,3 +212,5 @@ def dspine_proposer(
         mask_token_id=config.mask_token_id,
         hidden_size=config.hidden_size,
     )
+    proposer.confidence_outputs = speculative.per_row_verify
+    return proposer

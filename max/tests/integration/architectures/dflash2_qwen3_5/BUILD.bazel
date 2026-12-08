@@ -209,6 +209,7 @@ modular_py_test(
         "//max/python/max/_interpreter_ops",
         "//max/python/max/dtype",
         "//max/python/max/pipelines/architectures/dflash2_qwen3_5_modulev3",
+        "//max/python/max/pipelines/lib",
         "//max/python/max/pipelines/speculative",
         "//max/tests/integration/architectures/qwen3_5_modulev3:block_pair_fixtures",
         requirement("transformers"),

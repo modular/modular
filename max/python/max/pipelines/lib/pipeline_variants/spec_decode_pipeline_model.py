@@ -671,6 +671,7 @@ def spec_decode_architecture(
             method in proposers.BLOCK_METHODS
             and base.supports_spec_decode_mixed_batches
         ),
+        per_row_sampling_acceptance=draft.per_row_sampling_acceptance,
     )
 
 

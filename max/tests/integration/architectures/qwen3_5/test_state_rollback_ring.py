@@ -108,6 +108,9 @@ def _compile(
     rollback_width: int | None = None,
     rollback: bool = True,
     ring_row_shape: tuple[int, ...] = RING_ROW_SHAPE,
+    merged_drafts: list[int] | None = None,
+    skip_long_rows: bool = False,
+    ragged_rows: bool = False,
 ) -> Callable[[], dict[str, np.ndarray]]:
     """Compiles a verify and the ring rollback, plus a reference recurrence.
 
@@ -115,6 +118,7 @@ def _compile(
     the verify width the ops read, and ``rollback_width`` overrides it for
     the fold alone. With ``rollback=False`` only the verify runs.
     ``ring_row_shape`` overrides the ring row the state cache declares.
+    ``skip_long_rows`` and ``ragged_rows`` set the verify op's flags.
 
     Returns a function that runs the graph and returns ``live``, the ring
     arm's pool, and ``reference``, the pool after
@@ -138,9 +142,18 @@ def _compile(
     state_rows = _rows(batch, 0)
     ring_rows = _rows(batch, 1)
 
-    keep = [
-        n - num_drafts + a for a, n in zip(accepted, seq_lengths, strict=True)
-    ]
+    if merged_drafts is not None:
+        keep = [
+            n - d + a
+            for d, a, n in zip(
+                merged_drafts, accepted, seq_lengths, strict=True
+            )
+        ]
+    else:
+        keep = [
+            n - num_drafts + a
+            for a, n in zip(accepted, seq_lengths, strict=True)
+        ]
     assert all(0 <= k <= n for k, n in zip(keep, seq_lengths, strict=True))
     ref_row_indices = np.concatenate(
         [
@@ -171,6 +184,7 @@ def _compile(
         row_table_type,  # ring rows
         TensorType(DType.int64, [len(ref_row_indices)], device=gpu),
         TensorType(DType.uint32, [batch + 1], device=gpu),
+        TensorType(DType.int64, ["batch_size"], device=gpu),
         rec_pool_type,  # live recurrent
         BufferType(DType.float32, [POOL_ROWS, *ring_row_shape], device=gpu),
         rec_pool_type,  # reference recurrent
@@ -187,8 +201,9 @@ def _compile(
             ring_rows_v,
             ref_rows_v,
             ref_offsets_v,
-        ) = (v.tensor for v in graph.inputs[:9])
-        live_rec, ring, ref_rec = (v.buffer for v in graph.inputs[9:])
+            drafts_v,
+        ) = (v.tensor for v in graph.inputs[:10])
+        live_rec, ring, ref_rec = (v.buffer for v in graph.inputs[10:])
         # A rank-0 input buffer is widened to rank 1, so K is a constant.
         k_v = ops.constant(num_drafts, DType.int64, device=gpu)
         verify_width = verify_width_operand(num_drafts)
@@ -206,6 +221,8 @@ def _compile(
                     ring_slot_idx=ring_rows_v[layer],
                     input_row_offsets=offsets_v,
                     verify_width=verify_width,
+                    skip_long_rows=skip_long_rows,
+                    ragged_rows=ragged_rows,
                 )
             )
 
@@ -222,6 +239,7 @@ def _compile(
                 verify_width
                 if rollback_width is None
                 else verify_width_operand(rollback_width),
+                merged_drafts=drafts_v if merged_drafts is not None else None,
             )
 
         reference_readouts = []
@@ -264,6 +282,14 @@ def _compile(
             buf(ring_rows),
             buf(ref_row_indices),
             buf(ref_offsets),
+            buf(
+                np.array(
+                    merged_drafts
+                    if merged_drafts is not None
+                    else [num_drafts] * batch,
+                    dtype=np.int64,
+                )
+            ),
             *buffers.values(),
         )
         out = {
@@ -294,6 +320,23 @@ def test_each_request_folds_its_own_length() -> None:
     np.testing.assert_array_equal(pools["live"], pools["reference"])
 
 
+def test_a_per_row_fold_lands_on_each_rows_own_prefix() -> None:
+    """Per-row counts below the scalar K fold each row's own prefix.
+
+    The per-row export binds all K drafts every step, so a prefill row
+    is charged only the drafts it merged, zero here. The scalar K = 3
+    would charge the prefill row -3, so without the per-row counts the
+    fold would read a cast negative and skip the row.
+    """
+    pools = _compile(
+        [2, RING_LEN],
+        [0, 2],
+        num_drafts=NUM_DRAFTS,
+        merged_drafts=[0, NUM_DRAFTS],
+    )()
+    np.testing.assert_array_equal(pools["live"], pools["reference"])
+
+
 def test_the_verify_leaves_the_live_pool_alone() -> None:
     """Checks the ring verify leaves the live pool unchanged."""
     pools = _compile([RING_LEN] * 2, [NUM_DRAFTS, 1], rollback=False)()
@@ -311,6 +354,35 @@ def test_a_row_longer_than_the_ring_commits_itself() -> None:
     pools = _compile([RING_LEN + 2], [0], num_drafts=2)()
     np.testing.assert_array_equal(pools["live"], pools["reference"])
     assert np.all(pools["ring"] == POISON), "a long row wrote ring records"
+
+
+def test_a_ragged_step_never_takes_the_records_only_launch() -> None:
+    """Checks a long row among narrow ones survives a full-window token sum.
+
+    Two rows of ``K + 2`` and ``K`` tokens sum to ``2 * (K + 1)``, the count
+    a decode-only step of full windows has, so the sum cannot prove that no
+    row is long.
+    """
+    lengths = [RING_LEN + 1, RING_LEN - 1]
+    assert sum(lengths) == len(lengths) * RING_LEN
+    pools = _compile(
+        lengths,
+        [0, 0],
+        rollback=False,
+        skip_long_rows=True,
+        ragged_rows=True,
+    )()
+    rows = pools["ring_rows"]
+    assert np.all(pools["readout"][: lengths[0]] == 0), (
+        "the skipped long row wrote outputs"
+    )
+    assert np.all(pools["ring"][rows[:, 0]] == POISON), (
+        "the long row wrote ring records"
+    )
+    assert not np.any(
+        pools["ring"][rows[:, 1]][..., : lengths[1], :RECORD_ELEMENTS] == POISON
+    ), "the narrow row left a record unwritten"
+    np.testing.assert_array_equal(pools["live"], pools["init"])
 
 
 def test_long_and_short_rows_share_a_batch() -> None:

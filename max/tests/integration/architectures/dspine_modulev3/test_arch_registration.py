@@ -62,9 +62,13 @@ from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
     _SpecDecodeVisionPipelineModel,
     _takes_images,
     _target_architecture,
+    route_verifies_per_row,
     spec_decode_architecture,
 )
-from max.pipelines.lib.registration_draft import GraphApiModule
+from max.pipelines.lib.registration_draft import (
+    GraphApiModule,
+    method_state_pool_dtype,
+)
 from max.pipelines.speculative import SpeculativeMethod, proposers
 from max.pipelines.speculative.config import SpeculativeConfig
 from transformers import AutoConfig
@@ -442,6 +446,23 @@ def test_the_pair_stores_its_state_pools_at_float32(
     assert _state_leaf(config).regions[0].dtype is DType.float32
 
 
+def test_drafts_that_disagree_on_the_state_pool_dtype_refuse(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    draft = PIPELINE_REGISTRY.retrieve_architecture(
+        _DRAFT, prefer_module_v3=True
+    )
+    assert draft is not None and draft.draft is not None
+    twin = replace(
+        draft,
+        name=f"{draft.name}Bf16",
+        draft=replace(draft.draft, state_pool_dtype=DType.bfloat16),
+    )
+    monkeypatch.setitem(PIPELINE_REGISTRY.architectures, twin.name, twin)
+    with pytest.raises(ValueError, match="disagree on the state-pool dtype"):
+        method_state_pool_dtype("dspine")
+
+
 def test_an_explicit_state_pool_knob_still_wins(
     pipeline_args: PipelineArgs,
 ) -> None:
@@ -776,3 +797,9 @@ def test_registered_draft_methods_have_draft_registrations() -> None:
         if arch.draft is not None
     }
     assert proposers.REGISTERED_DRAFT_METHODS <= methods
+
+
+def test_the_dspine_route_verifies_per_row() -> None:
+    """The per-row export gate reads the target adapter's declaration."""
+    assert route_verifies_per_row(_TARGET, "dspine", prefer_module_v3=True)
+    assert not route_verifies_per_row(_TARGET, "dflash2", prefer_module_v3=True)

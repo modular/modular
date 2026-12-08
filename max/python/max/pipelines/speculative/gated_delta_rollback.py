@@ -125,32 +125,53 @@ def ring_accepted_lengths(
     window_lengths: TensorValue,
     num_accepted: TensorValue,
     num_draft_tokens: TensorValue,
+    merged_drafts: TensorValue | None = None,
 ) -> TensorValue:
     """Returns :func:`accepted_lengths`, zero for a row the verify committed.
 
     A row longer than the verify window was committed by the verify itself
     at its last real token, so the rollback neither replays nor folds any
-    of it.
+    of it. With ``merged_drafts`` each row is charged the drafts it
+    merged, not the scalar ``num_draft_tokens``: a per-row verify binds
+    all K drafts every step but merges each row's own count.
 
     Args:
         window_lengths: ``[batch]`` row lengths of the verified sequence,
             from :func:`_window_lengths`.
         num_accepted: ``[batch]`` accepted draft tokens per request.
         num_draft_tokens: Scalar ``K``, zero on a prefill.
+        merged_drafts: ``[batch]`` drafts each row merged, or ``None``
+            for the scalar form.
 
     Returns:
         ``[batch]`` int64 row counts the rollback applies.
     """
     # ``window_lengths - 1 > K`` is ``window_lengths > K + 1`` without a
     # ``[1]``-sized add, which would launch its own kernel.
-    return ops.where(
+    counts = ops.where(
         window_lengths - 1 > num_draft_tokens,
         ops.constant(0, DType.int64, device=window_lengths.device).broadcast_to(
             ["batch_size"]
         ),
         window_lengths
-        - num_draft_tokens
+        - (
+            num_draft_tokens
+            if merged_drafts is None
+            else merged_drafts.cast(DType.int64).rebind(["batch_size"])
+        )
         + num_accepted.cast(DType.int64).rebind(["batch_size"]),
+    )
+    if merged_drafts is None:
+        # The scalar form charges every row the K it merged, so no count
+        # goes negative and the graph keeps its op sequence.
+        return counts
+    # The uint32 cast on the way to the kernel turns a negative count
+    # into a huge offset, so no per-row count leaves here below zero.
+    return ops.max(
+        counts,
+        ops.constant(0, DType.int64, device=window_lengths.device).broadcast_to(
+            ["batch_size"]
+        ),
     )
 
 
@@ -215,13 +236,16 @@ def window_row_plan(
     num_draft_tokens: TensorValue,
     total_rows: Dim,
     device: DeviceRef,
+    merged_drafts: TensorValue | None = None,
 ) -> tuple[TensorValue, TensorValue]:
     """Plans the replay over the verify's per-row window copy.
 
     The verify copies each row of at most ``K + 1`` tokens into one
     ``K + 1`` slot, so request ``r``'s rows start at ``r * (K + 1)`` and
     a row longer than the window, which the verify committed itself,
-    replays nothing (:func:`ring_accepted_lengths`).
+    replays nothing (:func:`ring_accepted_lengths`). With
+    ``merged_drafts`` each row is charged the drafts it merged, as a
+    per-row verify step stages them.
 
     Args:
         merged_offsets: ``[batch + 1]`` offsets of the verified sequence.
@@ -229,6 +253,8 @@ def window_row_plan(
         num_draft_tokens: Scalar ``K`` on ``device``.
         total_rows: Row count of the window copy the replay gathers from.
         device: Device the plan is built on.
+        merged_drafts: ``[batch]`` drafts each row merged, or ``None``
+            for the scalar form.
 
     Returns:
         ``(row_indices, replay_offsets)``: which row of the window copy
@@ -238,6 +264,7 @@ def window_row_plan(
         _window_lengths(merged_offsets),
         num_accepted,
         num_draft_tokens,
+        merged_drafts,
     )
     return _row_plan(
         None, num_draft_tokens, accepted, total_rows, total_rows, device
@@ -587,6 +614,7 @@ def fold_state_pools(
     num_draft_tokens: TensorValue,
     signal_buffers: Sequence[BufferValue],
     verify_width: TensorValue,
+    merged_drafts: TensorValue | None = None,
 ) -> None:
     """Applies the verify's accepted ring records to the live recurrent pool.
 
@@ -595,7 +623,8 @@ def fold_state_pools(
 
     A row longer than the verify window was committed by the verify itself,
     so its records were never written and it folds nothing
-    (:func:`ring_accepted_lengths`).
+    (:func:`ring_accepted_lengths`). With ``merged_drafts`` each row is
+    charged the drafts it merged, as a per-row verify step stages them.
 
     Args:
         live_recurrent_pools: Per-device recurrent pool, still pre-verify.
@@ -607,12 +636,15 @@ def fold_state_pools(
         num_draft_tokens: Scalar ``K`` on the batch's device.
         signal_buffers: Used only to place the fold counts on each device.
         verify_width: The verify's width operand.
+        merged_drafts: ``[batch]`` drafts each row merged, or ``None``
+            for the scalar form.
     """
     n_devs = len(live_recurrent_pools)
     fold_accepted = ring_accepted_lengths(
         _window_lengths(merged_offsets),
         num_accepted,
         num_draft_tokens,
+        merged_drafts,
     ).cast(DType.uint32)
     accepted_per_dev = (
         ops.distributed_broadcast(fold_accepted, list(signal_buffers))

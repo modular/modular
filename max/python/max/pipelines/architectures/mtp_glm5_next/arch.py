@@ -46,6 +46,7 @@ mtp_glm5_next_draft_arch = SupportedArchitecture(
     multi_gpu_supported=True,
     modules={GraphRole.DRAFT: Glm5NextMTP},
     draft=mtp_draft_registration,
+    per_row_sampling_acceptance=True,
     tokenizer=TextTokenizer,
     context_type=TextContext,
     default_weights_format=WeightsFormat.safetensors,

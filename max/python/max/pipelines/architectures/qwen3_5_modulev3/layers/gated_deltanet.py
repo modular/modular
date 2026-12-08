@@ -140,6 +140,11 @@ class GatedDeltaVerify:
     """The host ``[K]`` operand the state kernels read ``K`` from."""
     captures: list[list[GatedDeltaReplay]] = field(default_factory=list)
     """Per device, every linear layer's replay inputs in schedule order."""
+    ragged_rows: bool = False
+    """Whether a row may hold fewer than ``K + 1`` tokens, as in a per-row verify."""
+    prompt_chunk: Tensor | None = None
+    """With ``ragged_rows``, the host bool saying whether a row brings prompt
+    tokens past its one decode token."""
 
 
 def _mixed_case_predicate(
@@ -147,8 +152,15 @@ def _mixed_case_predicate(
     prefill_case: Tensor,
     total_tokens: Tensor,
     batch_size: Tensor,
+    prompt_chunk: Tensor | None = None,
 ) -> Tensor:
-    """Returns whether a verify step holds a row longer than its window."""
+    """Returns whether a verify step holds a row longer than its window.
+
+    With ``prompt_chunk`` the merged token count cannot say, since narrow rows
+    can offset a long one, so the driver's prompt-token check answers.
+    """
+    if prompt_chunk is not None:
+        return F.logical_and(F.logical_not(prefill_case), prompt_chunk)
     k = F.shape_to_tensor(verify_width.shape)[0]
     return F.logical_and(
         F.logical_not(prefill_case), total_tokens > batch_size * (k + 1)
@@ -174,6 +186,7 @@ def _gated_delta_core(
     input_row_offsets: Tensor,
     verify_width: Tensor | None,
     capture: ReplaySink | None,
+    prompt_chunk: Tensor | None,
     *,
     num_key_heads: int,
     num_value_heads: int,
@@ -182,6 +195,7 @@ def _gated_delta_core(
     ssm_dtype: DType,
     norm_eps: float,
     output_gate: Callable[[Tensor], Tensor],
+    ragged_rows: bool = False,
 ) -> Tensor:
     """Runs one device's heads and returns its ``out_proj`` partial sums."""
     device = x.device
@@ -348,6 +362,7 @@ def _gated_delta_core(
             input_row_offsets=offsets_uint32,
             verify_width=verify_width,
             skip_long_rows=skip_long_rows,
+            ragged_rows=ragged_rows,
         )
 
     # The chunk op's speed is in its tcgen05 scan and chain bodies, so a part
@@ -390,7 +405,11 @@ def _gated_delta_core(
         )
         (recurrence,) = F.cond(
             _mixed_case_predicate(
-                verify_width, prefill_case, total_tokens, batch_size
+                verify_width,
+                prefill_case,
+                total_tokens,
+                batch_size,
+                prompt_chunk,
             ),
             output_types,
             lambda: [chunk_long_rows(ring_output)],
@@ -571,6 +590,7 @@ class GatedDeltaNet(Module[..., Tensor]):
             ssm_dtype=self.ssm_dtype,
             norm_eps=self.rms_norm_eps,
             output_gate=_OUTPUT_GATE_ACTIVATIONS[self.output_gate_type],
+            ragged_rows=verify is not None and verify.ragged_rows,
         )
         return F.call_on_mesh(
             core, mesh, out_specs=DeviceMapping(mesh, (Partial(),))
@@ -589,6 +609,7 @@ class GatedDeltaNet(Module[..., Tensor]):
             None
             if verify is None
             else PerShard(ReplaySink(c) for c in verify.captures),
+            None if verify is None else verify.prompt_chunk,
         )
 
 

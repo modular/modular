@@ -175,6 +175,7 @@ def _draft(*modalities: InputModality) -> Any:
         multi_gpu_supported=True,
         checkpoint_draft_width=None,
         input_modalities=set(modalities),
+        per_row_sampling_acceptance=False,
     )
 
 

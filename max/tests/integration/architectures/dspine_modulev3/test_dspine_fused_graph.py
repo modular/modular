@@ -255,6 +255,7 @@ class _SampledHead(Module[..., tuple[Tensor, Tensor]]):
             Mock(spec=Accepted, next_tokens=anchors),
             sampler,
         )
+        assert isinstance(tokens, Tensor)
         return tokens, Tensor.from_graph_value(sampler.distributions())
 
 

@@ -26,7 +26,12 @@ from block_pair_fixtures import (
 from max.dtype import DType
 from max.pipelines.architectures.dflash2_qwen3_5_modulev3 import (
     dflash2_draft_registration,
+    dflash2_qwen3_5_modulev3_draft_arch,
 )
+from max.pipelines.lib.registration_draft import (
+    method_has_separate_checkpoint_drafter,
+)
+from max.pipelines.lib.registry import PIPELINE_REGISTRY
 from max.pipelines.speculative import SpeculativeConfig
 from transformers import PretrainedConfig
 
@@ -158,3 +163,13 @@ def test_checkpoint_and_shared_slots(
         for name in names
         if name.startswith("draft.")
     } == expected
+
+
+def test_the_export_demands_the_drafter_checkpoint(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The DFlash2 drafter ships as its own checkpoint, so an export's
+    sidecar makes the engine refuse a boot without it."""
+    arch = dflash2_qwen3_5_modulev3_draft_arch
+    monkeypatch.setitem(PIPELINE_REGISTRY.architectures, arch.name, arch)
+    assert method_has_separate_checkpoint_drafter("dflash2")

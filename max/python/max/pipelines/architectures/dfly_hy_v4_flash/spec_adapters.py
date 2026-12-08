@@ -39,8 +39,12 @@ from max import functional as F
 from max import tree
 from max.driver import Buffer, Device
 from max.dtype import DType
-from max.graph import BufferType, TensorType, TensorValue, Value
+from max.graph import BufferType, BufferValue, TensorType, TensorValue, Value
 from max.nn.common_layers.kv_cache import PagedCacheValues
+from max.nn.kv_cache import (
+    KVCacheInputsPerDevice,
+    RecurrentStateInputsPerDevice,
+)
 from max.nn.kv_cache import PagedCacheValues as GraphPagedCacheValues
 from max.nn.legacy.graph_groups import BatchContext
 from max.nn.outputs import ReturnHiddenStates
@@ -122,11 +126,19 @@ def _replicated(values: Sequence[Any], mesh: DeviceMesh) -> Tensor:
 
 
 def _cache(
-    records: Sequence[GraphPagedCacheValues], mesh: DeviceMesh
+    records: Sequence[
+        GraphPagedCacheValues
+        | RecurrentStateInputsPerDevice[TensorValue, BufferValue]
+    ],
+    mesh: DeviceMesh,
 ) -> PagedCacheValues:
-    return PagedCacheValues.from_upstream(
-        list(records), DeviceMapping.replicated(mesh)
-    )
+    # The passthrough field's union is wider than the paged leaves this
+    # adapter stores; each leaf it reads must be a paged-cache record.
+    paged: list[GraphPagedCacheValues] = []
+    for record in records:
+        assert isinstance(record, KVCacheInputsPerDevice)
+        paged.append(record)
+    return PagedCacheValues.from_upstream(paged, DeviceMapping.replicated(mesh))
 
 
 def _first_device(t: Tensor) -> TensorValue:
