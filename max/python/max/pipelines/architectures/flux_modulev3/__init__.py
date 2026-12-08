@@ -14,7 +14,7 @@
 
 Demonstrates the *single-Module-with-two-forward-methods-and-shared-
 weights* pattern that
-:doc:`/max/docs/internal/ExperimentalModuleBestPractices` calls out
+:doc:`/max/docs/internal/ModuleBestPractices` calls out
 (see MXF-460).  The :class:`Vae` Module owns both encoder and decoder
 plus the shared per-channel batch-norm statistics, and exposes the
 two halves as :meth:`Vae.encode` / :meth:`Vae.decode` rather than a
