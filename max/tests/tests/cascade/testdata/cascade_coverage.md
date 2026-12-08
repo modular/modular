@@ -27,7 +27,7 @@ config the Mach worker does not serve (`mach_worker_gap`), and
 | DSparkDeepseekV4DraftModel                     | text_generation       | python | standard server handling | not migrated to Mach |
 | DSparkDraftModel                               | text_generation       | python | standard server handling | not migrated to Mach |
 | DSparkDraftModel_ModuleV3                      | text_generation       | python | standard server handling | not migrated to Mach |
-| DSparkMistralLarge4DraftModel_ModuleV3         | text_generation       | python | standard server handling | not migrated to Mach |
+| DSparkMistralLarge4DraftModel_ModuleV3         | text_generation       | mach   | CommonTextGenPipeline    | runs only on Mach    |
 | DSpineDraftModel_ModuleV3                      | text_generation       | python | standard server handling | not migrated to Mach |
 | DeepseekV2ForCausalLM                          | text_generation       | python | standard server handling | not migrated to Mach |
 | DeepseekV2ForCausalLM_ModuleV3                 | text_generation       | python | standard server handling | not migrated to Mach |
@@ -112,7 +112,7 @@ config the Mach worker does not serve (`mach_worker_gap`), and
 | MiniMaxMusic3ModularPipeline                   | audio_generation      | python | standard server handling | not migrated to Mach |
 | Mistral3ForConditionalGeneration               | text_generation       | python | standard server handling | not migrated to Mach |
 | MistralForCausalLM                             | text_generation       | python | standard server handling | not migrated to Mach |
-| MistralLarge4ForConditionalGeneration_ModuleV3 | text_generation       | python | standard server handling | not migrated to Mach |
+| MistralLarge4ForConditionalGeneration_ModuleV3 | text_generation       | mach   | CommonTextGenPipeline    | runs only on Mach    |
 | MuseGlimmerForConditionalGeneration_ModuleV3   | text_generation       | python | standard server handling | not migrated to Mach |
 | MuseSparkDSparkModel                           | text_generation       | python | standard server handling | not migrated to Mach |
 | MuseSparkForConditionalGeneration_ModuleV3     | text_generation       | python | standard server handling | not migrated to Mach |
