@@ -964,9 +964,44 @@ static Type getStructFieldTypeAtIndex(StructType structType, TypedAttr index) {
   return ParamType::get(typeAttr);
 }
 
+/// The type `indices` reaches from `container`, or a null type when a level is
+/// not a struct. A parametric index gives a `ParamType` for elaboration to
+/// resolve, unless every field it could name has the same type.
+static Type getStructFieldTypeAtIndices(StructType container,
+                                        ArrayRef<Attribute> indices) {
+  Type current = container;
+  for (Attribute index : indices) {
+    auto structType = dyn_cast<StructType>(current);
+    auto typedAttr = dyn_cast<TypedAttr>(index);
+    if (!structType || !typedAttr)
+      return {};
+    current = getStructFieldTypeAtIndex(structType, typedAttr);
+  }
+  return current;
+}
+
+Type StructExtractOp::inferResultType(StructType containerType,
+                                      ArrayRef<Attribute> indices) {
+  FailureOr<StructIndexChain> chain = walkStructIndices(containerType, indices);
+  if (failed(chain))
+    return {};
+  return chain->elementType;
+}
+
 void StructExtractOp::build(OpBuilder &b, OperationState &state,
                             Value structVal, unsigned fieldIdx) {
-  build(b, state, structVal, b.getIndexAttr(fieldIdx));
+  build(b, state, structVal, ArrayRef<Attribute>{b.getIndexAttr(fieldIdx)});
+}
+
+void StructExtractOp::build(OpBuilder &b, OperationState &state,
+                            Value structVal, ArrayRef<Attribute> indices) {
+  build(b, state, structVal, b.getArrayAttr(indices));
+}
+
+void StructExtractOp::build(OpBuilder &b, OperationState &state,
+                            Type resultType, Value structVal,
+                            ArrayRef<Attribute> indices) {
+  build(b, state, resultType, structVal, b.getArrayAttr(indices));
 }
 
 /// Name a resolved index chain in a diagnostic, as `index 0` or
@@ -979,35 +1014,48 @@ static std::string indicesToString(ArrayRef<int64_t> indices) {
   return out;
 }
 
-/// Verify the value type matches the struct element type at the given index.
+/// Verify the value type matches the struct element type `indices` reaches.
 static LogicalResult verifyStructValueType(Operation *op, StructType container,
-                                           Attribute indexAttrGeneric,
-                                           Type valueType,
+                                           ArrayAttr indices, Type valueType,
                                            StringRef valueKind) {
-  // Parametric indices cannot be verified until elaboration resolves them.
-  auto indexAttr = dyn_cast_or_null<IntegerAttr>(indexAttrGeneric);
-  if (!indexAttr)
-    return success();
+  if (indices.empty())
+    return op->emitOpError("expected at least one index");
 
-  if (auto elementTypesOpt = container.getElementTypes()) {
-    if (!elementTypesOpt)
-      return success(); // Cannot verify without resolved element types.
-    SmallVector<Type> elementTypes = *elementTypesOpt;
-    // If the index is concrete then we can verify it and the result type.
-    if (auto intAttr = dyn_cast_if_present<IntegerAttr>(indexAttr)) {
-      size_t index = intAttr.getInt();
-      if (index >= elementTypes.size())
-        return op->emitOpError("element index ")
-               << index << " out of bounds (>=" << elementTypes.size() << ")";
+  Type current = container;
+  SmallVector<int64_t> fields;
+  for (Attribute index : indices) {
+    auto typedAttr = dyn_cast<TypedAttr>(index);
+    if (!typedAttr || !typedAttr.getType().isIndex())
+      return op->emitOpError("expected an `index` attribute, got ") << index;
+
+    // Only a type elaboration still has to resolve leaves the rest of the
+    // chain unverifiable; a concrete non-struct has no field to walk into.
+    auto structType = dyn_cast<StructType>(current);
+    if (!structType) {
+      if (isa<ParamType>(current))
+        return success();
+      return op->emitOpError("index walks into ") << current;
     }
+    auto intAttr = dyn_cast<IntegerAttr>(index);
+    if (!intAttr)
+      return success();
+
+    if (std::optional<SmallVector<Type>> elementTypes =
+            structType.getElementTypes()) {
+      size_t field = intAttr.getInt();
+      if (field >= elementTypes->size()) {
+        return op->emitOpError("element index ")
+               << field << " out of bounds (>=" << elementTypes->size() << ")";
+      }
+    }
+    current = getStructFieldTypeAtIndex(structType, typedAttr);
+    fields.push_back(intAttr.getInt());
   }
 
-  auto expectedType = getStructFieldTypeAtIndex(container, indexAttr);
-  if (expectedType != valueType) {
+  if (current != valueType) {
     return op->emitOpError(valueKind)
-           << " type " << valueType
-           << " does not match struct element type at index " << indexAttr
-           << ": " << expectedType;
+           << " type " << valueType << " does not match struct element type at "
+           << indicesToString(fields) << ": " << current;
   }
 
   return success();
@@ -1046,7 +1094,7 @@ LogicalResult StructConcatOp::verify() {
 }
 
 LogicalResult StructExtractOp::verify() {
-  return verifyStructValueType(*this, getContainer().getType(), getIndexAttr(),
+  return verifyStructValueType(*this, getContainer().getType(), getIndices(),
                                getType(), "result");
 }
 
@@ -1064,12 +1112,16 @@ LogicalResult StructExtractOp::inferReturnTypes(
   if (!structType)
     return emitError("expected struct operand");
 
-  TypedAttr indexAttr = adaptor.getIndexAttr();
-  if (!indexAttr)
-    return emitError("expected an index attribute");
+  ArrayAttr indices = adaptor.getIndices();
+  if (!indices || indices.empty())
+    return emitError("expected at least one index");
 
-  inferredReturnTypes.push_back(
-      getStructFieldTypeAtIndex(structType, indexAttr));
+  Type resultType = getStructFieldTypeAtIndices(structType, indices.getValue());
+  if (!resultType) {
+    return emitError("indices do not walk concrete struct types, so the "
+                     "result type cannot be inferred");
+  }
+  inferredReturnTypes.push_back(resultType);
   return success();
 }
 
@@ -1096,7 +1148,8 @@ static void printStructValueType(AsmPrinter &p, Operation *op, Type valueType,
                                  Type structType, IntegerAttr index) {}
 
 LogicalResult StructReplaceOp::verify() {
-  return verifyStructValueType(*this, getContainer().getType(), getIndexAttr(),
+  return verifyStructValueType(*this, getContainer().getType(),
+                               ArrayAttr::get(getContext(), {getIndexAttr()}),
                                getValue().getType(), "operand");
 }
 

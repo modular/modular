@@ -346,7 +346,11 @@ def llvm_struct_to_simd[
         # unrealized_conversion_cast retypes it to `!kgen.scalar<dtype>`.
         var e = __mlir_op.`builtin.unrealized_conversion_cast`[
             _type=Scalar[dtype]._mlir_type
-        ](__mlir_op.`kgen.struct.extract`[index=i.__mlir_index__()](pack))
+        ](
+            __mlir_op.`kgen.struct.extract`[
+                indices=__mlir_attr[`[`, i.__mlir_index__(), `]`]
+            ](pack)
+        )
         simd[i] = Scalar[dtype](mlir_value=e)
     return simd
 
@@ -425,6 +429,10 @@ def llvm_struct_to_array[
     comptime for i in range(n):
         var e = __mlir_op.`builtin.unrealized_conversion_cast`[
             _type=Scalar[dtype]._mlir_type
-        ](__mlir_op.`kgen.struct.extract`[index=i.__mlir_index__()](pack))
+        ](
+            __mlir_op.`kgen.struct.extract`[
+                indices=__mlir_attr[`[`, i.__mlir_index__(), `]`]
+            ](pack)
+        )
         array[i] = Scalar[dtype](mlir_value=e)
     return array

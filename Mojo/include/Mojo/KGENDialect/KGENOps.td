@@ -1259,8 +1259,8 @@ def KGEN_StructExtractOp : KGENOp<"struct.extract", [Pure,
     InferTypeOpAdaptor]> {
   let summary = "struct extract value";
   let description = [{
-    The `kgen.struct.extract` operation gets the struct element at the given
-    index from the provided struct.
+    The `kgen.struct.extract` operation gets the struct element reached by
+    taking each index in turn from the provided struct.
 
     Example:
 
@@ -1279,22 +1279,48 @@ def KGEN_StructExtractOp : KGENOp<"struct.extract", [Pure,
       hlcf.return
     }
     ```
+
+    Several indices walk nested structs, and lower to a single LLVM
+    `extractvalue`. A level below a parametric index is walkable only when
+    every field the index could name has the same type.
+
+    ```mlir
+    // The nested f32.
+    %f32 = kgen.struct.extract %nested[0][1][0]
+      : !kgen.struct<(struct<(i32, struct<(f32)>)>)>
+    ```
   }];
 
-  let arguments = (ins KGEN_StructType:$container, AttrOfType<Index>:$index);
+  let arguments = (ins KGEN_StructType:$container, ArrayAttr:$indices);
   let results = (outs AnyType:$result);
   let assemblyFormat = [{
-    $container `[` custom<IndexParamValue>($index) `]` attr-dict `:` type($container)
+    $container `` custom<StructIndices>($indices) attr-dict `:` type($container)
   }];
 
   let hasVerifier = 1;
   let hasFolder = 1;
+  let hasCanonicalizeMethod = 1;
 
   let builders = [
-    // Builder with constant integer index (infers result type).
     OpBuilder<(ins "Value":$container, "unsigned":$index)>,
+    // An index chain, or one index wrapped by `ArrayRef`'s single-element
+    // constructor.
+    OpBuilder<(ins "Value":$container, "ArrayRef<Attribute>":$indices)>,
+    OpBuilder<(ins "Type":$resultType, "Value":$container,
+                   "ArrayRef<Attribute>":$indices)>,
   ];
 
+  let extraClassDeclaration = [{
+    /// The type `indices` reaches from `containerType`, or a null type when
+    /// the walk does not resolve to concrete structs.
+    static mlir::Type inferResultType(StructType containerType,
+                                      llvm::ArrayRef<mlir::Attribute> indices);
+
+    /// The index taken at `level`.
+    mlir::TypedAttr getIndexAt(unsigned level) {
+      return llvm::cast<mlir::TypedAttr>(getIndices()[level]);
+    }
+  }];
 }
 
 //===----------------------------------------------------------------------===//

@@ -896,12 +896,25 @@ ParseResult KGEN::parseStructIndices(AsmParser &p,
   }
 }
 
+ParseResult KGEN::parseStructIndices(OpAsmParser &p, ArrayAttr &indices) {
+  SmallVector<Attribute> parsed;
+  if (parseStructIndices(static_cast<AsmParser &>(p), parsed))
+    return failure();
+  indices = p.getBuilder().getArrayAttr(parsed);
+  return success();
+}
+
 void KGEN::printStructIndices(AsmPrinter &p, ArrayRef<Attribute> indices) {
   for (Attribute index : indices) {
     p << "[";
     printIndexParamValue(p, index);
     p << "]";
   }
+}
+
+void KGEN::printStructIndices(OpAsmPrinter &p, Operation *op,
+                              ArrayAttr indices) {
+  printStructIndices(static_cast<AsmPrinter &>(p), indices.getValue());
 }
 
 ParseResult KGEN::parseI1Flag(AsmParser &p, TypedAttr &value,

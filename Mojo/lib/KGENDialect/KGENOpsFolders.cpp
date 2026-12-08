@@ -905,9 +905,9 @@ static Value foldTrivialStructCopy(StructCreateOp op) {
   // An empty create would have been folded above.
   auto getSourceContainer = [&](unsigned idx, Value operand) -> Value {
     auto extract = operand.getDefiningOp<StructExtractOp>();
-    if (!extract)
+    if (!extract || extract.getIndices().size() != 1)
       return {};
-    auto indexAttr = dyn_cast<IntegerAttr>(extract.getIndexAttr());
+    auto indexAttr = dyn_cast<IntegerAttr>(extract.getIndexAt(0));
     if (!indexAttr)
       return {}; // Parametric index, can't fold.
     if (indexAttr.getInt() == idx &&
@@ -998,16 +998,71 @@ StructConcatOp::parametric_interpret(ArrayRef<Attribute> operands,
 // StructExtractOp
 //===----------------------------------------------------------------------===//
 
+/// Apply `indices` to a constant struct, one level at a time.
+static TypedAttr foldStructExtractConstant(TypedAttr container,
+                                           ArrayAttr indices) {
+  TypedAttr current = container;
+  for (Attribute index : indices) {
+    auto intAttr = dyn_cast<IntegerAttr>(index);
+    if (!intAttr)
+      return {};
+    current = StructExtractAttr::get(current, intAttr.getInt());
+  }
+  return current;
+}
+
 OpFoldResult StructExtractOp::fold(FoldAdaptor adaptor) {
-  auto index = dyn_cast_or_null<IntegerAttr>(adaptor.getIndexAttr());
+  if (auto container = adaptor.getContainer()) {
+    if (TypedAttr folded =
+            foldStructExtractConstant(cast<TypedAttr>(container), getIndices()))
+      return folded;
+  }
+
+  // A one-level extract of a struct built here is the field that built it.
+  if (getIndices().size() != 1)
+    return {};
+  auto index = dyn_cast<IntegerAttr>(getIndices()[0]);
   if (!index)
     return {};
-
-  if (auto container = adaptor.getContainer())
-    return StructExtractAttr::get(cast<TypedAttr>(container), index.getInt());
   if (auto structCreate = getOperand().getDefiningOp<StructCreateOp>())
     return structCreate.getOperand(index.getInt());
   return {};
+}
+
+LogicalResult StructExtractOp::canonicalize(StructExtractOp op,
+                                            PatternRewriter &rewriter) {
+  // A chain that starts at a struct built here reads a field that struct was
+  // given, so take the rest of the chain from that field instead. `fold`
+  // does this for a one-level extract, which is all it can return.
+  if (auto create = op.getContainer().getDefiningOp<StructCreateOp>();
+      create && op.getIndices().size() > 1) {
+    auto first = dyn_cast<IntegerAttr>(op.getIndices()[0]);
+    if (first &&
+        static_cast<uint64_t>(first.getInt()) < create.getElements().size()) {
+      rewriter.replaceOpWithNewOp<StructExtractOp>(
+          op, op.getType(), create.getElements()[first.getInt()],
+          op.getIndices().getValue().drop_front());
+      return success();
+    }
+  }
+
+  auto parent = op.getContainer().getDefiningOp<StructExtractOp>();
+  // A parent with other users stays alive after the merge, so folding it in
+  // would add an extraction instead of removing one.
+  if (!parent || !parent->hasOneUse())
+    return failure();
+
+  SmallVector<Attribute> indices(parent.getIndices().getValue());
+  llvm::append_range(indices, op.getIndices().getValue());
+
+  // Merge only a chain whose every level is a concrete struct, which is what
+  // the merged op's own result type has to be inferred from.
+  if (inferResultType(parent.getContainer().getType(), indices) != op.getType())
+    return failure();
+
+  rewriter.replaceOpWithNewOp<StructExtractOp>(op, op.getType(),
+                                               parent.getContainer(), indices);
+  return success();
 }
 
 ErrorTreeOrSuccess StructExtractOp::interpret(ArrayRef<Attribute> operands,
@@ -1018,28 +1073,34 @@ ErrorTreeOrSuccess StructExtractOp::interpret(ArrayRef<Attribute> operands,
 ErrorTreeOrSuccess
 StructExtractOp::parametric_interpret(ArrayRef<Attribute> operands,
                                       ParametricInterpreterState &state) {
-  auto index =
-      dyn_cast_or_null<IntegerAttr>(state.getReboundAttribute(getIndexAttr()));
-  if (!index)
-    return ErrorTree(getLoc(), "cannot resolve parametric index '" +
-                                   debugString(getIndexAttr()) +
-                                   "' to a constant");
-
   auto structValue = cast<TypedAttr>(operands.front());
-  auto structType = cast<StructType>(structValue.getType());
-  auto elementTypes = structType.getElementTypes();
-  if (!elementTypes)
-    return ErrorTree(getLoc(), "cannot extract from unresolved struct type");
+  for (Attribute indexAttr : getIndices()) {
+    auto index =
+        dyn_cast_or_null<IntegerAttr>(state.getReboundAttribute(indexAttr));
+    if (!index) {
+      return ErrorTree(getLoc(), "cannot resolve parametric index '" +
+                                     debugString(indexAttr) +
+                                     "' to a constant");
+    }
 
-  size_t idx = index.getInt();
-  if (idx >= elementTypes->size())
-    return ErrorTree(getLoc(), "struct extract index " + Twine(idx).str() +
-                                   " is out of bounds for struct with " +
-                                   Twine(elementTypes->size()).str() +
-                                   " elements");
+    auto structType = dyn_cast<StructType>(structValue.getType());
+    if (!structType)
+      return ErrorTree(getLoc(), "cannot extract from unresolved struct type");
+    auto elementTypes = structType.getElementTypes();
+    if (!elementTypes)
+      return ErrorTree(getLoc(), "cannot extract from unresolved struct type");
 
-  auto result = StructExtractAttr::get(structValue, idx);
-  return state.mapResults(result);
+    size_t idx = index.getInt();
+    if (idx >= elementTypes->size()) {
+      return ErrorTree(getLoc(), "struct extract index " + Twine(idx).str() +
+                                     " is out of bounds for struct with " +
+                                     Twine(elementTypes->size()).str() +
+                                     " elements");
+    }
+
+    structValue = StructExtractAttr::get(structValue, idx);
+  }
+  return state.mapResults(structValue);
 }
 
 //===----------------------------------------------------------------------===//

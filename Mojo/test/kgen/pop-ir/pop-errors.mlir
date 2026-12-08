@@ -270,6 +270,39 @@ kgen.generator @struct_gep_infer_parametric<I: index>(
 
 // -----
 
+kgen.func @struct_extract_no_indices(%s: !kgen.struct<(i32)>) {
+  // expected-error @below {{'kgen.struct.extract' op expected at least one index}}
+  %0 = "kgen.struct.extract"(%s) { indices = [] } : (!kgen.struct<(i32)>) -> i32
+  hlcf.return
+}
+
+// -----
+
+kgen.func @struct_extract_nested_out_of_bounds(%s: !kgen.struct<(struct<(i32)>)>) {
+  // expected-error @below {{'kgen.struct.extract' op element index 1 out of bounds (>=1)}}
+  %0 = "kgen.struct.extract"(%s) { indices = [0 : index, 1 : index] } : (!kgen.struct<(struct<(i32)>)>) -> i32
+  hlcf.return
+}
+
+// -----
+
+kgen.func @struct_extract_nested_type(%s: !kgen.struct<(struct<(i32)>)>) {
+  // expected-error @below {{'kgen.struct.extract' op result type 'i64' does not match struct element type at indices 0, 0: 'i32'}}
+  %0 = "kgen.struct.extract"(%s) { indices = [0 : index, 0 : index] } : (!kgen.struct<(struct<(i32)>)>) -> i64
+  hlcf.return
+}
+
+// -----
+
+// An inner level must be a struct to be walked into.
+kgen.func @struct_extract_nested_not_a_struct(%s: !kgen.struct<(i32)>) {
+  // expected-error @below {{'kgen.struct.extract' op index walks into 'i32'}}
+  %0 = "kgen.struct.extract"(%s) { indices = [0 : index, 0 : index] } : (!kgen.struct<(i32)>) -> i32
+  hlcf.return
+}
+
+// -----
+
 kgen.func @load_atomic(%p: !kgen.pointer<scalar<f32>>) {
   // expected-error @below {{invalid combination of volatile or invariant with atomic load}}
   pop.load volatile<1> atomic acquire %p: !kgen.pointer<scalar<f32>>

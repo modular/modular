@@ -224,3 +224,42 @@ kgen.func @struct_aligned_64_nested_3(%a: i32, %b: i8) -> !kgen.struct<(i32, !kg
 }
 
 }
+
+// -----
+
+module attributes {M.target_info = #M.target<triple="", arch="", features="", data_layout="", simd_bit_width=128>} {
+
+// CHECK-LABEL: @struct_extract_nested
+kgen.func @struct_extract_nested(
+    %s: !kgen.struct<(struct<(i32, struct<(i64, f32)>)>)>) -> f32 {
+  // CHECK: llvm.extractvalue %{{.*}}[0, 1, 1] : !llvm.struct<(struct<(i32, struct<(i64, f32)>)>)>
+  %0 = kgen.struct.extract %s[0][1][1]
+    : !kgen.struct<(struct<(i32, struct<(i64, f32)>)>)>
+  hlcf.return %0 : f32
+}
+
+// CHECK-LABEL: @struct_extract_nested_padded
+// Explicit padding in the outer struct shifts its field index. The struct
+// lowers to !llvm.struct<(i32, array<4 x i8>, struct<(i32, array<4 x i8>)>)>,
+// so logical field 1 is LLVM field 2.
+kgen.func @struct_extract_nested_padded(
+    %s: !kgen.struct<(i32, !kgen.struct<(i32) align(8)>) align(8)>) -> i32 {
+  // CHECK: llvm.extractvalue %{{.*}}[2, 0] :
+  %0 = kgen.struct.extract %s[1][0]
+    : !kgen.struct<(i32, !kgen.struct<(i32) align(8)>) align(8)>
+  hlcf.return %0 : i32
+}
+
+// CHECK-LABEL: @struct_extract_inner_padded
+// The shift is at the inner level here, so an outer-only remap would leave
+// index 1 alone and read the padding instead of the field.
+kgen.func @struct_extract_inner_padded(
+    %s: !kgen.struct<(!kgen.struct<(i32, !kgen.struct<(i32) align(8)>) align(8)>)>)
+    -> !kgen.struct<(i32) align(8)> {
+  // CHECK: llvm.extractvalue %{{.*}}[0, 2] :
+  %0 = kgen.struct.extract %s[0][1]
+    : !kgen.struct<(!kgen.struct<(i32, !kgen.struct<(i32) align(8)>) align(8)>)>
+  hlcf.return %0 : !kgen.struct<(i32) align(8)>
+}
+
+}

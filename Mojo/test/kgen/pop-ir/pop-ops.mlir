@@ -812,6 +812,17 @@ kgen.func @struct_gep_nested_addrspace(
   hlcf.return %0 : !kgen.pointer<i64, 4>
 }
 
+// CHECK-LABEL: @struct_extract_nested
+kgen.func @struct_extract_nested(
+    // CHECK-SAME: %[[S:.*]]: !kgen.struct<(struct<(i32, struct<(i64, f32)>)>)>
+    %s: !kgen.struct<(struct<(i32, struct<(i64, f32)>)>)>) -> f32 {
+  // The result type stays inferred however many levels the chain walks.
+  // CHECK-NEXT: kgen.struct.extract %[[S]][0][1][1] : <(struct<(i32, struct<(i64, f32)>)>)>
+  %0 = kgen.struct.extract %s[0][1][1]
+    : !kgen.struct<(struct<(i32, struct<(i64, f32)>)>)>
+  hlcf.return %0 : f32
+}
+
 // CHECK-LABEL: @empty_struct_syntax
 kgen.generator @empty_struct_syntax() -> !kgen.struct<()> {
   // CHECK-NEXT: kgen.struct.create() : !kgen.struct<()>

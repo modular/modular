@@ -349,8 +349,16 @@ struct ReplaceStructs : public Replacer<ReplaceStructs, StructType> {
       for (OpOperand &loadUser : llvm::make_early_inc_range(load->getUses())) {
         // Peephole `extract[i](load(%alloc))` -> `load(%newAlloc_i)`.
         if (auto extract = dyn_cast<StructExtractOp>(loadUser.getOwner())) {
-          if (auto indexAttr = dyn_cast<IntegerAttr>(extract.getIndexAttr())) {
+          ArrayRef<Attribute> indices = extract.getIndices().getValue();
+          if (auto indexAttr = dyn_cast<IntegerAttr>(indices.front())) {
             Value newVal = getOrCreateLoad(indexAttr.getInt());
+            // The leading index picked the field this alloca replaces; the
+            // rest still extract from it.
+            if (indices.size() > 1) {
+              newVal = StructExtractOp::create(builder, extract.getLoc(),
+                                               extract.getType(), newVal,
+                                               indices.drop_front());
+            }
             extract.replaceAllUsesWith(newVal);
             toDelete.push_back(extract);
             continue;

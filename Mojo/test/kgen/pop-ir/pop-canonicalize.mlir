@@ -2747,3 +2747,74 @@ kgen.generator @struct_gep_no_merge_parametric<I: index>(
   hlcf.return %1 : !kgen.pointer<i64>
 }
 
+// -----
+
+// CHECK-LABEL: @struct_extract_merge
+// CHECK-SAME: (%[[S:.*]]: !kgen.struct<(struct<(i32, struct<(i64, f32)>)>)>)
+kgen.func @struct_extract_merge(
+    %s: !kgen.struct<(struct<(i32, struct<(i64, f32)>)>)>) -> f32 {
+  // CHECK-NEXT: %[[E:.*]] = kgen.struct.extract %[[S]][0][1][1]
+  // CHECK-NEXT: hlcf.return %[[E]]
+  %0 = kgen.struct.extract %s[0] : !kgen.struct<(struct<(i32, struct<(i64, f32)>)>)>
+  %1 = kgen.struct.extract %0[1] : !kgen.struct<(i32, struct<(i64, f32)>)>
+  %2 = kgen.struct.extract %1[1] : !kgen.struct<(i64, f32)>
+  hlcf.return %2 : f32
+}
+
+// -----
+
+// A parent with another user stays, so merging would add an extraction rather
+// than remove one.
+// CHECK-LABEL: @struct_extract_no_merge_multi_use
+kgen.func @struct_extract_no_merge_multi_use(
+    %s: !kgen.struct<(struct<(i32, i64)>)>) -> (i64, i32) {
+  // CHECK: %[[E0:.*]] = kgen.struct.extract %{{.*}}[0]
+  // CHECK: %[[E1:.*]] = kgen.struct.extract %[[E0]][1]
+  // CHECK: %[[E2:.*]] = kgen.struct.extract %[[E0]][0]
+  %0 = kgen.struct.extract %s[0] : !kgen.struct<(struct<(i32, i64)>)>
+  %1 = kgen.struct.extract %0[1] : !kgen.struct<(i32, i64)>
+  %2 = kgen.struct.extract %0[0] : !kgen.struct<(i32, i64)>
+  hlcf.return %1, %2 : i64, i32
+}
+
+// -----
+
+// A parametric level has no concrete chain to merge into.
+// CHECK-LABEL: @struct_extract_no_merge_parametric
+kgen.generator @struct_extract_no_merge_parametric<I: index>(
+    %s: !kgen.struct<(struct<(i32, i64)>)>) {
+  // CHECK: %[[E0:.*]] = kgen.struct.extract %{{.*}}[I]
+  // CHECK: %[[E1:.*]] = kgen.struct.extract %[[E0]][1]
+  %0 = kgen.struct.extract %s[I] : !kgen.struct<(struct<(i32, i64)>)>
+  %1 = kgen.struct.extract %0[1] : !kgen.struct<(i32, i64)>
+  "test.use"(%1) : (i64) -> ()
+  hlcf.return
+}
+
+// -----
+
+// A chain that starts at a struct built here reads the field it was given.
+// CHECK-LABEL: @struct_extract_through_create
+kgen.func @struct_extract_through_create(%a: i32, %b: f32) -> f32 {
+  // CHECK-NEXT: hlcf.return %arg1
+  %0 = kgen.struct.create(%a, %b) : !kgen.struct<(i32, f32)>
+  %1 = kgen.struct.create(%0) : !kgen.struct<(struct<(i32, f32)>)>
+  %2 = kgen.struct.extract %1[0][1] : !kgen.struct<(struct<(i32, f32)>)>
+  hlcf.return %2 : f32
+}
+
+// -----
+
+// A parametric leading index names no field of the create.
+// CHECK-LABEL: @struct_extract_through_create_parametric
+kgen.generator @struct_extract_through_create_parametric<I: index>(
+    %a: !kgen.struct<(i32, f32)>, %b: !kgen.struct<(i32, f32)>) {
+  // CHECK: kgen.struct.create
+  // CHECK: kgen.struct.extract %{{.*}}[I][1]
+  %0 = kgen.struct.create(%a, %b)
+    : !kgen.struct<(struct<(i32, f32)>, struct<(i32, f32)>)>
+  %1 = kgen.struct.extract %0[I][1]
+    : !kgen.struct<(struct<(i32, f32)>, struct<(i32, f32)>)>
+  "test.use"(%1) : (f32) -> ()
+  hlcf.return
+}

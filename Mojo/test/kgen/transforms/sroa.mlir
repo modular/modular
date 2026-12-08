@@ -125,6 +125,29 @@ kgen.func @struct_of_structs(%arg1: !kgen.struct<(struct<(scalar<index>)>, struc
   hlcf.return
 }
 
+// The leading index of a chain names the alloca the load reads; the rest still
+// extract from that field, so the chain reaches the slot for field (1, 0).
+// CHECK-LABEL: @extract_chain_of_load
+// MEM2REG-LABEL: @extract_chain_of_load
+kgen.func @extract_chain_of_load(
+    %arg1: !kgen.struct<(index, struct<(index, index)>)>) -> index {
+  // CHECK: pop.stack_allocation 1 x index
+  // CHECK-NEXT: %[[MEM10:.*]] = pop.stack_allocation 1 x index
+  // CHECK-NEXT: pop.stack_allocation 1 x index
+  %memory = pop.stack_allocation 1 x !kgen.struct<(index, struct<(index, index)>)>
+  pop.store %arg1, %memory : !kgen.pointer<struct<(index, struct<(index, index)>)>>
+  %load = pop.load %memory : !kgen.pointer<struct<(index, struct<(index, index)>)>>
+
+  // CHECK: %[[VAL:.*]] = pop.load %[[MEM10]] : !kgen.pointer<index>
+  // CHECK-NEXT: hlcf.return %[[VAL]]
+
+  // MEM2REG: %[[INNER:.*]] = kgen.struct.extract %[[ARG0:.*]][1] : <(index, struct<(index, index)>)>
+  // MEM2REG: %[[FIELD:.*]] = kgen.struct.extract %[[INNER]][0] : <(index, index)>
+  // MEM2REG: hlcf.return %[[FIELD]]
+  %0 = kgen.struct.extract %load[1][0] : !kgen.struct<(index, struct<(index, index)>)>
+  hlcf.return %0 : index
+}
+
 // CHECK-LABEL: @stack_of_N
 // MEM2REG-LABEL: @stack_of_N
 // CHECK: (%[[ARG0:.*]]: index, %[[ARG1:.*]]: index, %[[ARG2:.*]]: index, %[[OUT_PTR:.*]]: !kgen.pointer<index>)

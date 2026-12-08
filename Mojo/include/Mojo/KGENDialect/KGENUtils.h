@@ -432,9 +432,11 @@ FailureOr<StructIndexChain> walkStructIndices(Type containerType,
 /// Parse one or more `[index]`, each an index-typed parameter value.
 ParseResult parseStructIndices(AsmParser &p,
                                SmallVectorImpl<Attribute> &indices);
+ParseResult parseStructIndices(OpAsmParser &p, ArrayAttr &indices);
 
 /// Print an index chain as `[i][j]`.
 void printStructIndices(AsmPrinter &p, ArrayRef<Attribute> indices);
+void printStructIndices(OpAsmPrinter &p, Operation *op, ArrayAttr indices);
 
 /// Parse/print an optional i1 flag in assembly format, e.g. `volatile<1>`.
 ParseResult parseI1Flag(AsmParser &p, TypedAttr &value,

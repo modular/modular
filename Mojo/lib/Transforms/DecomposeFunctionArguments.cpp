@@ -236,14 +236,14 @@ static BlockArgument traceChainToArg(Value value,
     Operation *def = value.getDefiningOp();
     if (!def)
       return {};
+    // `outPath` is collected leaf-first and reversed at the end, so each op's
+    // own indices go in backwards.
     if (auto extr = dyn_cast<StructExtractOp>(def)) {
-      if (!pushIndex(extr.getIndex()))
+      if (!llvm::all_of(llvm::reverse(extr.getIndices().getValue()), pushIndex))
         return {};
       value = extr.getContainer();
       continue;
     }
-    // `outPath` is collected leaf-first and reversed at the end, so each op's
-    // own indices go in backwards.
     if (auto gep = dyn_cast<StructGEPOp>(def)) {
       if (!llvm::all_of(llvm::reverse(gep.getIndices().getValue()), pushIndex))
         return {};
@@ -398,7 +398,7 @@ LogicalResult DecomposeFunctionArgumentsPass::rewriteBody(
     };
     Value container;
     if (auto extr = dyn_cast<StructExtractOp>(op)) {
-      if (isa<IntegerAttr>(extr.getIndex()))
+      if (isConstantChain(extr.getIndices()))
         return WalkResult::advance();
       container = extr.getContainer();
     } else if (auto gep = dyn_cast<StructGEPOp>(op)) {

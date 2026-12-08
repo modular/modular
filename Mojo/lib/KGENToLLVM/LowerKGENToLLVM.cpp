@@ -1266,6 +1266,22 @@ struct ConvertKGENStructCreate : ConvertPOPToLLVMPattern<StructCreateOp> {
 // ConvertKGENStructReplace
 //===----------------------------------------------------------------------===//
 
+/// Maps each level of a struct index chain to its LLVM field position.
+/// `getRemappedFieldIndex` requires a level to be converted first, and
+/// converting the outermost struct converts every struct nested in it.
+static FailureOr<SmallVector<int64_t>>
+remappedFieldIndices(const POPToLLVMTypeConverter *converter,
+                     Type containerType, ArrayRef<Attribute> indices) {
+  FailureOr<StructIndexChain> chain = walkStructIndices(containerType, indices);
+  if (failed(chain))
+    return failure();
+  SmallVector<int64_t> positions;
+  positions.reserve(chain->indices.size());
+  for (auto [level, index] : llvm::zip_equal(chain->levels, chain->indices))
+    positions.push_back(converter->getRemappedFieldIndex(level, index));
+  return positions;
+}
+
 struct ConvertKGENStructReplace : ConvertPOPToLLVMPattern<StructReplaceOp> {
   using ConvertPOPToLLVMPattern::ConvertPOPToLLVMPattern;
 
@@ -1291,14 +1307,13 @@ struct ConvertKGENStructGet : ConvertPOPToLLVMPattern<StructExtractOp> {
   LogicalResult matchAndRewrite(StructExtractOp op,
                                 StructExtractOpAdaptor adaptor,
                                 DirectRewriter &rewriter) const override {
-    auto indexAttr = dyn_cast<IntegerAttr>(op.getIndexAttr());
-    if (!indexAttr)
-      return op.emitOpError("expected constant index for LLVM lowering");
-    auto kgenStructType = cast<StructType>(op.getContainer().getType());
-    int64_t llvmIdx = getTypeConverter()->getRemappedFieldIndex(
-        kgenStructType, indexAttr.getInt());
+    FailureOr<SmallVector<int64_t>> positions =
+        remappedFieldIndices(getTypeConverter(), op.getContainer().getType(),
+                             op.getIndices().getValue());
+    if (failed(positions))
+      return op.emitError("index chain does not walk concrete struct types");
     rewriter.replaceOpWithNewOp<LLVM::ExtractValueOp>(
-        op, adaptor.getContainer(), llvmIdx);
+        op, adaptor.getContainer(), *positions);
     return success();
   }
 };
