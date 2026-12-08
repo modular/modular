@@ -46,7 +46,7 @@ from collections.abc import Sequence
 
 from max import functional as F
 from max.dtype import DType
-from max.graph import BufferValue, TensorType, ops
+from max.graph import BufferValue, TensorType
 from max.nn import Module, as_subgraph
 from max.nn.common_layers.kv_cache import PagedCacheValues
 from max.nn.common_layers.mesh_axis import TP
@@ -419,7 +419,7 @@ class _FusedMoEBlock(Module[..., tuple[Tensor, Tensor]]):
         ]
         replicated = NamedMapping(mesh, (None, None))
         ffn_out, prefix = fused_moe_cond(
-            ops.shape_to_tensor([attn_partial.shape[0]])[0],
+            F.shape_to_tensor([attn_partial.shape[0]])[0],
             [(replicated, types), (replicated, types)],
             fused_moe,
             chain,

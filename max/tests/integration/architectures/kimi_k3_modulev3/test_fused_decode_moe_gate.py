@@ -39,7 +39,7 @@ from max.driver import (
     set_virtual_device_target_arch,
 )
 from max.dtype import DType
-from max.graph import DeviceRef, Graph, TensorType
+from max.graph import DeviceRef, Graph, TensorType, TensorValue
 from max.nn.legacy.quant_config import QuantConfig
 from max.pipelines.architectures.kimi_k3_modulev3.layers.fused_decode_moe import (
     FUSED_MOE_ROWS,
@@ -51,7 +51,8 @@ from max.pipelines.architectures.kimi_k3_modulev3.layers.moe_latent import (
     KimiK3LatentMoE,
     tensor_parallel_latent_moe,
 )
-from max.tensor import default_device
+from max.tensor import Tensor, default_device
+from max.tensor.realization_context import ensure_context
 from max.tensor.sharding import DeviceMesh
 
 _EPS = 1e-5
@@ -220,9 +221,12 @@ def test_rows_predicate_tests_each_fused_moe_row() -> None:
         "fused_moe_rows_predicate",
         input_types=[TensorType(DType.int64, [], device=DeviceRef.CPU())],
     ) as graph:
-        pred = fused_moe_rows_predicate(graph.inputs[0].tensor)
-        assert pred.dtype == DType.bool
-        graph.output(pred)
+        with ensure_context():
+            pred = fused_moe_rows_predicate(
+                Tensor.from_graph_value(graph.inputs[0])
+            )
+            assert pred.dtype == DType.bool
+            graph.output(TensorValue(pred))
     ir = str(graph)
     compared = sorted(int(c) for c in re.findall(r"dense_array<(\d+)>", ir))
     assert compared == sorted(FUSED_MOE_ROWS), ir

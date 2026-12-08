@@ -119,15 +119,15 @@ def fused_moe_heap_table(
     return FusedMoEHeaps(Tensor.from_shard_values(heaps, sharded), table)
 
 
-def _frag_pack(w: TensorValue) -> TensorValue:
+def _frag_pack(w: Tensor) -> Tensor:
     """Reorders a ``[R, K]`` GEMV weight into the fused MoE fragment order.
 
     The fused MoE GEMVs read, per 16-row tile and 32-wide k-step, the four
     8-wide k-chunks' 16 rows back to back.
     """
     rows, k = int(w.shape[0]), int(w.shape[1])
-    tiled = ops.reshape(w, [rows // _GEMV_ROWS, _GEMV_ROWS, k // 32, 4, 8])
-    return ops.reshape(ops.permute(tiled, [0, 2, 3, 1, 4]), [rows, k])
+    tiled = F.reshape(w, [rows // _GEMV_ROWS, _GEMV_ROWS, k // 32, 4, 8])
+    return F.reshape(F.permute(tiled, [0, 2, 3, 1, 4]), [rows, k])
 
 
 def fused_moe_entry_weight(moe: KimiK3LatentMoE) -> Tensor:
@@ -152,18 +152,17 @@ def fused_moe_entry_weight(moe: KimiK3LatentMoE) -> Tensor:
         gates: list[Tensor],
         ups: list[Tensor],
         routers: list[Tensor],
-    ) -> list[TensorValue]:
+    ) -> list[Tensor]:
         out = []
         for r, (e, g, u, ro) in enumerate(
             zip(entries, gates, ups, routers, strict=True)
         ):
-            ev, rv = TensorValue(e), TensorValue(ro)
-            rows = ops.concat(
+            rows = F.concat(
                 [
-                    ev[r * lat_r : (r + 1) * lat_r, :],
-                    rv[r * exp_r : (r + 1) * exp_r, :],
-                    TensorValue(g),
-                    TensorValue(u),
+                    e[r * lat_r : (r + 1) * lat_r, :],
+                    ro[r * exp_r : (r + 1) * exp_r, :],
+                    g,
+                    u,
                 ],
                 axis=0,
             )
@@ -220,9 +219,7 @@ def fused_moe_exit_weight(moe: KimiK3LatentMoE) -> Tensor:
         ],
         axis=-1,
     )
-    return F.call_on_mesh(
-        lambda shard: _frag_pack(TensorValue(shard)), mesh, out_specs=rows
-    )(merged)
+    return F.call_on_mesh(_frag_pack, mesh, out_specs=rows)(merged)
 
 
 def _flat_bf16(w: Tensor) -> Tensor:
@@ -430,16 +427,16 @@ def fused_moe_layer(
     return ffn_out, summed
 
 
-def fused_moe_rows_predicate(rows: TensorValue) -> TensorValue:
+def fused_moe_rows_predicate(rows: Tensor) -> Tensor:
     """Whether a step's row count is one the op serves (a host bool)."""
     pred = rows == FUSED_MOE_ROWS[0]
     for r in FUSED_MOE_ROWS[1:]:
-        pred = ops.logical_or(pred, rows == r)
+        pred = F.logical_or(pred, rows == r)
     return pred
 
 
 def fused_moe_cond(
-    rows: TensorValue,
+    rows: Tensor,
     out_specs: Sequence[tuple[DeviceMapping, Sequence[TensorType]]],
     fused_moe: Callable[[], Sequence[Tensor]],
     chain: Callable[[], Sequence[Tensor]],
@@ -460,7 +457,7 @@ def fused_moe_cond(
         return [TensorValue(s) for t in fn() for s in t.local_shards]
 
     results = ops.cond(
-        fused_moe_rows_predicate(rows),
+        TensorValue(fused_moe_rows_predicate(rows)),
         [t for _, types in out_specs for t in types],
         lambda: values(fused_moe),
         lambda: values(chain),
