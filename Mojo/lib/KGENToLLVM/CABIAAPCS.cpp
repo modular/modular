@@ -256,6 +256,10 @@ unsigned AAPCSABIInfo::argGPRUsage(const CoercionInfo &info,
     return 0; // V registers
   if (isa<mlir::LLVM::LLVMStructType>(llvmType))
     return 0; // Identity struct (HFA): V registers or the stack
+  // Every target extension type passes through without coercion, outside the
+  // GPRs.
+  if (isa<mlir::LLVM::LLVMTargetExtType>(llvmType))
+    return 0;
   assert(false && "unhandled identity argument type in register accounting");
   return 0;
 }

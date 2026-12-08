@@ -63,7 +63,12 @@ int64_t CABIInfo::getTypeABIAlign(mlir::Type type) const {
 }
 
 bool CABIInfo::isZeroSize(mlir::Type type) const {
-  return dataLayout.getTypeAllocSize(convertType(type)) == 0;
+  mlir::Type llvmType = convertType(type);
+  // Every target extension type passes through without coercion, so the C ABI
+  // never asks the data layout for its size.
+  if (isa<mlir::LLVM::LLVMTargetExtType>(llvmType))
+    return false;
+  return dataLayout.getTypeAllocSize(llvmType) == 0;
 }
 
 int64_t CABIInfo::getNaturalTypeABIAlign(mlir::Type type) const {
