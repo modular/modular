@@ -513,6 +513,10 @@ This version is still a work in progress.
   element type isn't `Deinitable`. The initializers that copied a value into the
   allocation are now deprecated.
 
+- Added an `ArcPointer(init_with=)` initializer that constructs the value in
+  place, so `ArcPointer` and `WeakPointer` element types no longer need to be
+  `Movable`.
+
 - `FileHandle` now owns its descriptor through a `FileDescriptor` and always
   refers to an open file. It is no longer `Defaultable`, and `close()`
   consumes the handle (`f^.close()`) instead of leaving it in an invalid

@@ -17,10 +17,20 @@ from std.sys import size_of
 from test_utils import (
     ExplicitDestroy,
     ObservableDel,
+    Pinned,
+    PinnedExplicitDelOnly,
     check_niches,
     check_write_to,
 )
 from std.testing import assert_equal, assert_false, assert_true, TestSuite
+
+
+@fieldwise_init
+struct PinnedObservableDel[origin: MutOrigin](not Movable):
+    var target: MutPointer[Bool, Self.origin]
+
+    def __deinit__(deinit self):
+        self.target[] = True
 
 
 def test_basic() raises:
@@ -28,6 +38,59 @@ def test_basic() raises:
     var p2 = p
     p2[] = 3
     assert_equal(3, p[])
+
+
+def test_init_with() raises:
+    var p = ArcPointer(init_with=lambda () -> Pinned: Pinned(7))
+    var p2 = p
+    assert_equal(UInt64(2), p.count())
+    assert_equal(7, p[].data)
+    p2[].data = 8
+    assert_equal(8, p[].data)
+
+    var w = WeakPointer(downgrade=p)
+    guard case .some(upgraded) = w.try_upgrade() else:
+        raise Error("expected try_upgrade to return a strong pointer")
+    assert_equal(8, upgraded[].data)
+    _ = p^
+
+
+def test_init_with_destroys_payload() raises:
+    var deleted = False
+    var target = Pointer(to=deleted)
+    var p = ArcPointer(
+        init_with=lambda () -> PinnedObservableDel[origin_of(deleted)]: (
+            PinnedObservableDel(target)
+        )
+    )
+    var p2 = p
+    _ = p^
+    assert_false(deleted)
+    _ = p2^
+    assert_true(deleted)
+
+
+def test_init_with_deinit_with() raises:
+    var destroyed = List[Int]()
+
+    def destroy(var value: PinnedExplicitDelOnly) {mut}:
+        destroyed.append(value.data)
+        value^.destroy()
+
+    # A raising assert can't run while a linear `ArcPointer` is live, so
+    # snapshot the state and check it once every pointer is consumed.
+    var p = ArcPointer(
+        init_with=lambda () -> PinnedExplicitDelOnly: PinnedExplicitDelOnly(5)
+    )
+    var p2 = p
+    var value = p2[].data
+    p^.deinit_with(destroy)
+    var destroyed_after_first = len(destroyed)
+    p2^.deinit_with(destroy)
+
+    assert_equal(5, value)
+    assert_equal(0, destroyed_after_first)
+    assert_equal(destroyed, [5])
 
 
 def test_is() raises:
