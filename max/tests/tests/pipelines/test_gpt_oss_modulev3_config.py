@@ -21,6 +21,8 @@ from unittest.mock import NonCallableMock
 
 import numpy as np
 import pytest
+from max import functional as F
+from max.driver import CPU
 from max.dtype import DType
 from max.graph import DeviceRef
 from max.graph.weights import WeightData
@@ -30,12 +32,15 @@ from max.pipelines.architectures.gpt_oss_modulev3 import (
     GptOss,
     gpt_oss_modulev3_arch,
 )
+from max.pipelines.architectures.gpt_oss_modulev3.layers.moe import GptOssMoE
 from max.pipelines.architectures.gpt_oss_modulev3.model_config import (
     GptOssConfig,
 )
 from max.pipelines.lib import GraphRole
 from max.pipelines.lib.interfaces.arch_config import ModelOutputConfig
 from max.pipelines.lib.module_registration import ModuleV3DecoderPipelineModel
+from max.tensor import default_device, default_dtype
+from max.tensor.sharding import DeviceMesh
 
 
 def _config() -> GptOssConfig:
@@ -170,3 +175,12 @@ def test_finalize_rejects_an_intermediate_size_that_does_not_split() -> None:
 def test_finalize_skips_the_split_checks_on_one_device() -> None:
     finalized = _finalize_over(1, heads=6, kv_heads=3, intermediate_size=6)
     assert len(finalized.devices) == 1
+
+
+def test_moe_clamps_to_the_config_swiglu_limit() -> None:
+    mesh = DeviceMesh((CPU(),), (1,), ("tp",))
+    config = replace(_config(), swiglu_limit=3.5)
+    with F.lazy(), default_dtype(DType.bfloat16), default_device(mesh):
+        moe = GptOssMoE(config)
+
+    assert moe.limit == 3.5

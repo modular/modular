@@ -105,7 +105,7 @@ class GptOssMoE(Module[[Tensor], Tensor]):
         self.moe_dim = config.intermediate_size
 
         self.alpha = 1.702
-        self.limit = 7.0
+        self.limit = config.swiglu_limit
 
         self._init_experts()
 
