@@ -27,11 +27,7 @@ from max.graph import StaticDim
 from max.nn._graph_ops import _keeps_precise_fp32
 from max.tensor import Tensor
 
-SM100_ARCHS = frozenset(
-    ("sm_100", "sm_100a", "sm_101", "sm_101a", "sm_103", "sm_103a")
-)
-"""The targets the SM100 matmul dispatch serves, as the stdlib's
-``_has_blackwell_tcgen05`` names them."""
+from ..model_config import SM100_ARCHS
 
 
 def on_sm100() -> bool:

@@ -33,9 +33,11 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, ClassVar
 
+from max.driver import accelerator_architecture_name
 from max.dtype import DType
 from max.graph import DeviceRef
 from max.nn.ep_config import EPConfig, calculate_ep_max_tokens_per_rank
@@ -45,7 +47,9 @@ from max.nn.kv_cache import (
     KVCacheQuantizationConfig,
     MLAKVCacheParams,
     MultiKVCacheParams,
+    spec_decode_cache_slack,
 )
+from max.nn.outputs import ReturnHiddenStates, ReturnLogits
 from max.nn.quant_config import (
     DISABLE_FUSED_SWIGLU_NVFP4_ENV,
     QuantConfig,
@@ -57,8 +61,15 @@ from max.pipelines.lib import (
     PipelineConfig,
 )
 from max.pipelines.lib.config.model_config import _select_quantization_encoding
-from max.pipelines.lib.interfaces.arch_config import ArchConfigWithKVCache
-from max.pipelines.lib.registration_runtime import ModuleRuntime
+from max.pipelines.lib.interfaces.arch_config import (
+    ArchConfigWithKVCache,
+    ModelOutputConfig,
+)
+from max.pipelines.lib.interfaces.pipeline_model import ModelLoadContext
+from max.pipelines.lib.registration_runtime import (
+    ExpertParallelDeploymentConfig,
+    ModuleRuntime,
+)
 from max.pipelines.lib.utils import upper_bounded_default
 from max.pipelines.modeling.config_enums import (
     SupportedEncoding,
@@ -71,10 +82,14 @@ from typing_extensions import Self, override
 
 from .checkpoint import LocalCheckpoint, params_json_candidates
 from .model_config import (
+    ML4_DSPARK_VERIFY_ROWS,
+    SM100_ARCHS,
     MistralLarge4NormalizedConfig,
     MistralLarge4Yarn,
+    pins_verify_split,
     read_params_json,
 )
+from .vision import MistralLarge4VisionConfig
 
 ROPE_MLA_GROUP = "mla_rope"
 """Cache leaf holding the 576-wide FP8 latent of rope-layer owners."""
@@ -316,6 +331,116 @@ def latent_cache_dtype(kv_cache_format: str | None) -> DType:
     return cache_dtype_for_encoding(None, kv_cache_format)
 
 
+@dataclass(frozen=True)
+class RowInvariantDecodeBlocker:
+    """Why the decode step cannot match the DSpark verify bit for bit."""
+
+    reason: str
+    warn: bool
+    """Whether losing the identity deserves a warning: the target could not
+    be read, or the cache is sized for a speculative verify."""
+
+
+def row_invariant_decode_blocker(
+    config: MistralLarge4Config, kv_params: KVCacheParamInterface
+) -> RowInvariantDecodeBlocker | None:
+    """Returns why the decode step cannot match the DSpark verify bit for bit.
+
+    The decode pins (the verify's sparse MLA split-K count and the
+    row-invariant BF16 matmul) are kernel opt-ins whose compile-time checks
+    hold only on SM100, with an FP8 latent cache and at most 64 query rows per
+    head group across a verify. Outside that regime the model keeps the
+    default kernels, so it still builds; ``None`` means the pins apply. The
+    base graph takes them too: a solo request's greedy output with DSpark must
+    match the base deployment's.
+
+    Args:
+        config: The model config the decoder is built from.
+        kv_params: The cache tree the graph's inputs are flattened from. Its
+            latent leaves are the cache the sparse MLA ops receive, which can
+            differ from the config's own tree.
+    """
+    return _decode_blocker(
+        config.rope_layers,
+        config.num_attention_heads // len(config.devices),
+        kv_params,
+    )
+
+
+def _decode_blocker(
+    rope_layers: Sequence[bool],
+    heads: int,
+    kv_params: KVCacheParamInterface,
+) -> RowInvariantDecodeBlocker | None:
+    """Returns :func:`row_invariant_decode_blocker` for ``heads`` per rank."""
+    assert isinstance(kv_params, MultiKVCacheParams)
+    leaves = []
+    for rope in sorted(set(rope_layers)):
+        leaf = kv_params.children[mla_group(rope)]
+        assert isinstance(leaf, KVCacheParams)
+        leaves.append(leaf)
+    speculative = any(leaf.speculative_method is not None for leaf in leaves)
+    try:
+        arch = accelerator_architecture_name()
+    except Exception:
+        return RowInvariantDecodeBlocker(
+            "the target architecture could not be read", warn=True
+        )
+    if arch not in SM100_ARCHS:
+        return RowInvariantDecodeBlocker(
+            f"the target is {arch}, not SM100", warn=speculative
+        )
+    for leaf in leaves:
+        if leaf.dtype != DType.float8_e4m3fn:
+            return RowInvariantDecodeBlocker(
+                f"the MLA cache is {leaf.dtype}, not float8_e4m3fn",
+                warn=speculative,
+            )
+    if heads * ML4_DSPARK_VERIFY_ROWS > 64:
+        return RowInvariantDecodeBlocker(
+            f"{heads} heads per rank times a {ML4_DSPARK_VERIFY_ROWS}-row"
+            " verify exceeds one 64-row head group",
+            warn=speculative,
+        )
+    return None
+
+
+def pin_verify_split(
+    key: KVCacheParamInterface, rope_layers: Sequence[bool]
+) -> None:
+    """Pins the latent leaves whose sparse dispatch this model keys.
+
+    The capture key is resolved from the cache tree the graph's inputs are
+    flattened from, and an exported artifact records that tree, so the
+    decision has to land on its leaves: a key that did not know would size the
+    verify's split from the live cache and capture the launch once per cache
+    length.
+
+    Args:
+        key: The cache tree the graph's inputs are flattened from.
+        rope_layers: One rope flag per layer, which names the latent groups.
+    """
+    assert isinstance(key, MultiKVCacheParams)
+    for rope in sorted(set(rope_layers)):
+        leaf = key.children[mla_group(rope)]
+        assert isinstance(leaf, MLAKVCacheParams)
+        leaf.sparse_row_invariant_verify = True
+
+
+def serving_graph_mode(pipeline_config: PipelineConfig) -> str:
+    """Returns the graph mode a disaggregated role serves.
+
+    ``"prefill"`` or ``"decode"`` for a prefill-only or decode-only engine,
+    else ``"auto"``.
+    """
+    role = pipeline_config.runtime.pipeline_role
+    if role == "prefill_only":
+        return "prefill"
+    if role == "decode_only":
+        return "decode"
+    return "auto"
+
+
 def sparse_selection_width(kv_params: KVCacheParams, index_topk: int) -> int:
     """Returns the width of one token's selected cache rows.
 
@@ -435,8 +560,20 @@ def build_kv_params(
 
 
 @dataclass(kw_only=True)
-class MistralLarge4Config(ArchConfigWithKVCache):
-    """Configuration for Mistral Large 4 models (ModuleV3)."""
+class MistralLarge4Config(
+    ArchConfigWithKVCache, ExpertParallelDeploymentConfig
+):
+    """Configuration for Mistral Large 4 models (ModuleV3).
+
+    The registration completes it: :meth:`finalize` with the outputs the
+    pipeline needs, :meth:`apply_model_load_context` for a speculative
+    pairing's target, and :meth:`apply_runtime` with the mesh, the expert
+    exchange and the planned batch context.
+    """
+
+    # The dense MLA prefill plan sizes its buffers from the batch's
+    # page-aligned context length, which the graph takes on the host.
+    takes_batch_context_lengths: ClassVar[bool] = True
 
     DEFAULT_ENCODING: ClassVar[SupportedEncoding] = "float4_e2m1fnx2"
     # This config's quant configs are built from the architecture, never from
@@ -457,7 +594,7 @@ class MistralLarge4Config(ArchConfigWithKVCache):
     ep_config: EPConfig | None = None
     """Expert-parallel configuration, or ``None`` for replicated/TP experts.
 
-    Set by the pipeline model when ``--ep-size > 1``.
+    Set by :meth:`apply_runtime` when ``--ep-size > 1``.
     """
 
     data_parallel_degree: int = 1
@@ -491,7 +628,7 @@ class MistralLarge4Config(ArchConfigWithKVCache):
     graph_mode: str = "auto"  # "auto" | "prefill" | "decode"
 
     quant_config: QuantConfig | None = None
-    """The routed experts' NVFP4 config, set by the pipeline model."""
+    """The routed experts' NVFP4 config, set by :meth:`finalize`."""
 
     index_head_dim: int
     """Width of one indexer key row."""
@@ -530,16 +667,30 @@ class MistralLarge4Config(ArchConfigWithKVCache):
     projection columns. An empty list therefore means nothing captures taps,
     which is the non-speculative path."""
 
-    encodes_images: bool = False
-    """Whether this graph's ABI carries the vision-merge inputs.
+    vision: MistralLarge4VisionConfig | None = None
+    """The vision tower's geometry, or ``None`` for a config built without
+    the checkpoint's ``vision_config``."""
 
-    The pipeline's decoder always declares them -- its batches carry image
-    embeddings through the vision-encoder cache, empties on a text-only or
-    decode step. A caller that builds the module outside the pipeline
-    leaves this off: the fused DSpark graph traces ``verify`` and its own
-    ABI has no vision slots, and a direct module compile keeps the
-    text-only input list.
+    encodes_images: bool = False
+    """Whether the vision graph is built and the decoder merges its rows.
+
+    MAX Serve's decoder declares the merge inputs for a checkpoint with a
+    tower: its batches carry image embeddings through the vision-encoder
+    cache, empties on a text-only or decode step. A pipeline artifact holds
+    no vision graph, since the artifact format has no rule for this tower's
+    image layout yet, and the fused DSpark graph traces ``verify``, which
+    takes no images; both leave this off.
     """
+
+    return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN
+    """The logits the decoder returns, set by :meth:`finalize`."""
+
+    return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE
+    """The hidden states the decoder returns, set by :meth:`finalize`."""
+
+    emit_last_token_logits: bool = True
+    """Whether the decoder projects each row's last token. A speculative
+    verify reads only its variable rows, so its target skips the head."""
 
     def __post_init__(self) -> None:
         """Validates the per-layer schedule against the rest of the config.
@@ -777,8 +928,11 @@ class MistralLarge4Config(ArchConfigWithKVCache):
             pipeline_config: The pipeline configuration.
             devices: Devices the cache spans.
             kv_cache_config: Page-size and budget configuration.
-            cache_dtype: Dtype of the latent rows.
+            cache_dtype: The framework's dtype for the encoding, unread: the
+                latent rows take :func:`latent_cache_dtype` of the KV cache
+                format, which the decoder's ops are told too.
         """
+        del cache_dtype
         speculative_method = None
         num_draft_tokens = 0
         if pipeline_config.speculative:
@@ -787,8 +941,9 @@ class MistralLarge4Config(ArchConfigWithKVCache):
                 pipeline_config.speculative.num_speculative_tokens or 0
             )
         text_config = MistralLarge4Config.get_text_config(huggingface_config)
-        return build_kv_params(
-            rope_layers=[bool(flag) for flag in text_config.no_rope_layers],
+        rope_layers = [bool(flag) for flag in text_config.no_rope_layers]
+        kv_params = build_kv_params(
+            rope_layers=rope_layers,
             kv_source_layers=list(text_config.kv_source_layers),
             indexer_types=list(text_config.indexer_types),
             num_attention_heads=int(text_config.num_attention_heads),
@@ -796,11 +951,23 @@ class MistralLarge4Config(ArchConfigWithKVCache):
             index_topk=int(text_config.index_topk),
             devices=devices,
             kv_cache_config=kv_cache_config,
-            cache_dtype=cache_dtype,
+            cache_dtype=latent_cache_dtype(kv_cache_config.kv_cache_format),
             data_parallel_degree=(pipeline_config.model.data_parallel_degree),
             speculative_method=speculative_method,
             num_draft_tokens=num_draft_tokens,
         )
+        # Every copy of the tree -- the planner's, the pipeline's and the
+        # config's -- takes the pin the decoder's ops take.
+        blocker = _decode_blocker(
+            rope_layers,
+            int(text_config.num_attention_heads) // len(devices),
+            kv_params,
+        )
+        if pins_verify_split(
+            blocker is None, serving_graph_mode(pipeline_config)
+        ):
+            pin_verify_split(kv_params, rope_layers)
+        return kv_params
 
     def expert_parallel_config(self, runtime: ModuleRuntime) -> EPConfig:
         """Sizes the expert-parallel buffers for ``runtime``.
@@ -936,6 +1103,11 @@ class MistralLarge4Config(ArchConfigWithKVCache):
                 " loaded. Please ensure the model repository contains a valid"
                 " config.json file."
             )
+        vision = (
+            MistralLarge4VisionConfig.from_hf_config(config)
+            if getattr(config, "vision_config", None) is not None
+            else None
+        )
         config = cls.get_text_config(config)
         quantization_encoding = _select_quantization_encoding(
             model_config, cls.DEFAULT_ENCODING
@@ -954,13 +1126,6 @@ class MistralLarge4Config(ArchConfigWithKVCache):
                 model_config.kv_cache.kv_cache_format
             ),
         )
-        if pipeline_config.runtime.pipeline_role == "prefill_only":
-            graph_mode = "prefill"
-        elif pipeline_config.runtime.pipeline_role == "decode_only":
-            graph_mode = "decode"
-        else:
-            graph_mode = "auto"
-
         lerope_alpha_dim = int(config.qk_rope_head_dim) // 2
         return cls(
             dtype=dtype,
@@ -984,7 +1149,7 @@ class MistralLarge4Config(ArchConfigWithKVCache):
             rms_norm_eps=config.rms_norm_eps,
             tie_word_embeddings=config.tie_word_embeddings,
             rope_interleave=True,
-            graph_mode=graph_mode,
+            graph_mode=serving_graph_mode(pipeline_config),
             max_batch_context_length=131072,
             data_parallel_degree=model_config.data_parallel_degree,
             final_logit_softcapping=float(
@@ -1014,4 +1179,89 @@ class MistralLarge4Config(ArchConfigWithKVCache):
                 lerope_alpha_dim=lerope_alpha_dim,
             ),
             target_layer_ids=_served_taps(config, model_config),
+            vision=vision,
+            # TODO(MXSERV-1255): An artifact serves text only until the
+            # artifact format has a resize rule for Pixtral's row breaks;
+            # export the vision tower then.
+            encodes_images=(
+                vision is not None and not pipeline_config.artifact_export
+            ),
+        )
+
+    def finalize(
+        self,
+        huggingface_config: object,
+        state_dict: object,
+        outputs: ModelOutputConfig,
+    ) -> None:
+        """Selects the experts' quantization and the outputs to return.
+
+        Raises:
+            ValueError: If the checkpoint declares no ``vision_config``: its
+                tokenizer expands image placeholders and its decoder scatters
+                image embeddings into them, so a checkpoint without a tower
+                is a checkpoint error, not a text-only mode.
+        """
+        del huggingface_config, state_dict
+        if self.vision is None:
+            raise ValueError(
+                "this Mistral Large 4 checkpoint declares no vision_config,"
+                " but the architecture serves text and images together, so a"
+                " checkpoint without a vision tower cannot be served"
+            )
+        self.quant_config = self.nvfp4_config
+        self.return_logits = outputs.return_logits
+        self.return_hidden_states = outputs.return_hidden_states
+
+    def apply_model_load_context(self, context: ModelLoadContext) -> Self:
+        """Completes the config as a DSpark pairing's target.
+
+        The verify scores every row the acceptance compares and taps the
+        layers the drafter's projection was trained on, so it skips the
+        last-token head; its rope table also covers the positions a step may
+        draft past ``max_seq_len``. The fused graph takes no images.
+
+        Raises:
+            ValueError: If the pairing captured no taps, or other taps than
+                the checkpoint declares.
+        """
+        layers = list(context.target_layer_ids)
+        if not layers:
+            raise ValueError(
+                "Mistral Large 4 verifies for its DSpark drafter, so the"
+                " target's tap layers must be resolved; the checkpoint"
+                " declares none"
+            )
+        if layers != list(self.target_layer_ids):
+            raise ValueError(
+                "Mistral Large 4's DSpark drafter reads the taps the"
+                f" checkpoint declares ({list(self.target_layer_ids)}); the"
+                f" pairing captured {layers}."
+            )
+        max_seq_len = self.max_seq_len
+        if isinstance(context.kv_params, MultiKVCacheParams):
+            max_seq_len += spec_decode_cache_slack(context.kv_params)
+        return replace(
+            self,
+            max_seq_len=max_seq_len,
+            encodes_images=False,
+            emit_last_token_logits=(
+                context.return_logits is not ReturnLogits.VARIABLE
+            ),
+        )
+
+    def apply_runtime(self, runtime: ModuleRuntime) -> Self:
+        """Places the decoder on the mesh beside its expert exchange.
+
+        The dense MLA prefill sizes its buffers for the KV context the memory
+        planner allows one batch.
+        """
+        return replace(
+            self,
+            mesh=runtime.mesh,
+            ep_config=runtime.ep,
+            data_parallel_degree=runtime.data_parallel_degree,
+            max_batch_context_length=(
+                runtime.max_batch_total_tokens or self.max_batch_context_length
+            ),
         )

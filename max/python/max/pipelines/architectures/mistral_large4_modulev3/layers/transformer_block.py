@@ -15,12 +15,9 @@
 from __future__ import annotations
 
 import enum
-from dataclasses import dataclass
 from typing import Any
 
 from max import functional as F
-from max.driver import accelerator_architecture_name
-from max.dtype import DType
 from max.nn import Module
 from max.nn.common_layers import quant_ops
 from max.nn.common_layers.kv_cache import PagedCacheValues
@@ -31,19 +28,13 @@ from max.nn.common_layers.quant_tensor import (
 )
 from max.nn.ep import EPBuffers
 from max.nn.ep_config import EPConfig
-from max.nn.kv_cache import (
-    KVCacheParamInterface,
-    KVCacheParams,
-    MultiKVCacheParams,
-)
+from max.nn.kv_cache import KVCacheParams
 from max.nn.legacy.quant_config import QuantConfig
 from max.nn.norm import RMSNorm
 from max.tensor import Tensor
 from max.tensor.sharding import DeviceMapping, DeviceMesh, NamedMapping, Partial
 
-from ..config import MistralLarge4Config, mla_group
-from ..model_config import ML4_DSPARK_VERIFY_ROWS
-from ._dispatch import SM100_ARCHS
+from ..config import MistralLarge4Config
 from .mlp import MistralLarge4MLP
 from .moe import (
     MistralLarge4ExpertParallelMoE,
@@ -110,73 +101,12 @@ def _parallelism_mode(config: MistralLarge4Config) -> ParallelismMode:
     per rank beside TP attention (``TP_EP``). Only an ``ep_config`` with more
     than one device selects the latter; a multi-device export without an
     ``ep_size`` lands on ``TP_TP``. Attention is never data parallel: the
-    forward refuses ``data_parallel_degree > 1``.
+    decoder declares no ``supports_data_parallel``, so the pipeline refuses
+    ``data_parallel_degree > 1`` before it builds the decoder.
     """
     if len(config.devices) > 1 and config.ep_config is not None:
         return ParallelismMode.TP_EP
     return ParallelismMode.TP_TP
-
-
-@dataclass(frozen=True)
-class RowInvariantDecodeBlocker:
-    """Why the decode step cannot match the DSpark verify bit for bit."""
-
-    reason: str
-    warn: bool
-    """Whether losing the identity deserves a warning: the target could not
-    be read, or the cache is sized for a speculative verify."""
-
-
-def row_invariant_decode_blocker(
-    config: MistralLarge4Config, kv_params: KVCacheParamInterface
-) -> RowInvariantDecodeBlocker | None:
-    """Returns why the decode step cannot match the DSpark verify bit for bit.
-
-    The decode pins (the verify's sparse MLA split-K count and the
-    row-invariant BF16 matmul) are kernel opt-ins whose compile-time checks
-    hold only on SM100, with an FP8 latent cache and at most 64 query rows per
-    head group across a verify. Outside that regime the model keeps the
-    default kernels, so it still builds; ``None`` means the pins apply. The
-    base graph takes them too: a solo request's greedy output with DSpark must
-    match the base deployment's.
-
-    Args:
-        config: The model config the decoder is built from.
-        kv_params: The cache tree the graph's inputs are flattened from. Its
-            latent leaves are the cache the sparse MLA ops receive, which can
-            differ from the config's own tree.
-    """
-    assert isinstance(kv_params, MultiKVCacheParams)
-    leaves = []
-    for rope in sorted(set(config.rope_layers)):
-        leaf = kv_params.children[mla_group(rope)]
-        assert isinstance(leaf, KVCacheParams)
-        leaves.append(leaf)
-    speculative = any(leaf.speculative_method is not None for leaf in leaves)
-    try:
-        arch = accelerator_architecture_name()
-    except Exception:
-        return RowInvariantDecodeBlocker(
-            "the target architecture could not be read", warn=True
-        )
-    if arch not in SM100_ARCHS:
-        return RowInvariantDecodeBlocker(
-            f"the target is {arch}, not SM100", warn=speculative
-        )
-    for leaf in leaves:
-        if leaf.dtype != DType.float8_e4m3fn:
-            return RowInvariantDecodeBlocker(
-                f"the MLA cache is {leaf.dtype}, not float8_e4m3fn",
-                warn=speculative,
-            )
-    heads = config.num_attention_heads // len(config.devices)
-    if heads * ML4_DSPARK_VERIFY_ROWS > 64:
-        return RowInvariantDecodeBlocker(
-            f"{heads} heads per rank times a {ML4_DSPARK_VERIFY_ROWS}-row"
-            " verify exceeds one 64-row head group",
-            warn=speculative,
-        )
-    return None
 
 
 def _shards_dense_ffn(
@@ -287,7 +217,8 @@ class MistralLarge4TransformerBlock(
             ep_config: The expert-parallel configuration, when EP is on.
             index_norm_eps: Epsilon of the indexer's two LayerNorms.
             row_invariant_decode: Whether the decode step takes the DSpark
-                verify's kernels; see :func:`row_invariant_decode_blocker`.
+                verify's kernels; see
+                :func:`~..config.row_invariant_decode_blocker`.
         """
         super().__init__()
         self.config = config
