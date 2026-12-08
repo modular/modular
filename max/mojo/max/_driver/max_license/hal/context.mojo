@@ -47,13 +47,7 @@ from std.memory import (
 )
 from std.utils.lock import SpinWaiter
 
-from std.compile import CompiledFunctionInfo
-
-from std.compile.compile import _Info, _get_emission_kind_id
-
-from std.reflection import get_linkage_name
-
-from std.collections.string.string_span import _get_kgen_string
+from std.compile import CompiledFunctionInfo, compile_info
 
 from std.sys.info import CompilationTarget
 from std.os import abort
@@ -406,25 +400,13 @@ struct Context[target: CompilationTarget](
         compile_options: StaticString = (Self.target.default_compile_options()),
         link_options: StaticString = "",
     ](self) -> CompiledFunctionInfo[fn_type, func, Self.target,]:
-        comptime emission_kind_id = _get_emission_kind_id[
-            "object"
-        ]().__mlir_index__()
-
-        var offload = __mlir_op.`kgen.compile_offload`[
-            target_type=Self.target._mlir_value,
-            emission_kind=emission_kind_id,
-            emission_option=_get_kgen_string[compile_options](),
-            emission_link_option=_get_kgen_string[link_options](),
-            func=func,
-            _type=_Info,
-        ]()
-
-        return CompiledFunctionInfo[fn_type, func, Self.target](
-            asm=StaticString(offload.asm),
-            function_name=get_linkage_name[func, target=Self.target](),
-            module_name=StaticString(offload.module_name),
+        return compile_info[
+            func,
             emission_kind="object",
-        )
+            target=Self.target,
+            compile_options=compile_options,
+            link_options=link_options,
+        ]()
 
     @inline(.always)
     def compile[

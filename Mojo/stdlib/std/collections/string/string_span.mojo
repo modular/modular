@@ -218,7 +218,19 @@ struct StringSpan[origin: ImmOrigin](
         var ptr = ImmPointer[_, ImmStaticOrigin](
             kgen_pointer=__mlir_op.`pop.string.address`(_kgen)
         ).unsafe_bitcast[Byte]()
-        self._slice = {unsafe_ptr = ptr, length = length}
+        self = {_static_bytes = ptr, length = length}
+
+    @doc_hidden
+    @inline(.always)
+    def __init__(
+        out self: StaticString,
+        *,
+        _static_bytes: ImmPointer[Byte, ImmStaticOrigin],
+        length: Int,
+    ):
+        # Compilation artifacts can contain binary data. Preserve the bytes
+        # without requiring UTF-8.
+        self._slice = {unsafe_ptr = _static_bytes, length = length}
 
     @inline(.always)
     @implicit

@@ -1851,6 +1851,8 @@ kgen.generator @gen_structs(%arg0: !kgen.struct<(index, !kgen.pointer<none>)>, %
 
 // Non-concrete witness table entries.
 
+// CHECK-DAG: #[[ART4:memory_handle[0-9]*]] = #interp.memory_handle<{{.*}}use_fooable,T={{.*}}Contrived,n=3{{.*}}ret <4 x i64> splat (i64 14)
+// CHECK-DAG: #[[ART8:memory_handle[0-9]*]] = #interp.memory_handle<{{.*}}use_fooable,T={{.*}}Contrived,n=7{{.*}}ret <8 x i64> splat (i64 14)
 // CHECK-LABEL: kgen.struct.instance @"Contrived,n=3"
 // CHECK-LABEL: kgen.struct.instance @"Contrived,n=7"
 kgen.struct.generator @Contrived<n: index> = struct_inst<"Contrived"(data: index)> {
@@ -1904,18 +1906,23 @@ kgen.generator @gen_structs(%arg0: !kgen.struct<(index)>) {
   // CHECK-NEXT: kgen.call {{.*}}Contrived,n=7
   kgen.call @use_fooable<:type #Contrived7, 8>(%arg0) : (!kgen.struct<(index)>) -> !kgen.simd<8, index>
 
-  // CHECK: kgen.param.constant: string = <";
-  // CHECK-SAME: use_fooable,T={{.*}}Contrived,n=3
-  // CHECK-SAME: ret <4 x i64> splat (i64 14)
+  // CHECK-NOT: kgen.param.constant: string
+  // CHECK: kgen.param.constant: pointer<none> = <#interp.memref<{{.*}}#[[ART4]], const_global
   %0 = kgen.compile_offload<current_target(), 2, "", "",
                             :(!kgen.struct<(index)>) -> !kgen.simd<4, index> @use_fooable<:type #Contrived3, 4>>
-                            : !kgen.struct<(string, index)>
-  // CHECK: kgen.param.constant: string = <";
-  // CHECK-SAME: use_fooable,T={{.*}}Contrived,n=7
-  // CHECK-SAME: ret <8 x i64> splat (i64 14)
+                            : !kgen.struct<(pointer<none>, scalar<index>, pointer<none>, scalar<index>)>
+  // CHECK: kgen.param.constant: pointer<none> = <#interp.memref<{{.*}}#[[ART8]], const_global
+  // CHECK-NEXT: kgen.param.constant: scalar<index> = <{{[1-9][0-9]*}}>
+  // CHECK-NEXT: kgen.param.constant: pointer<none> = <#interp.memref<{{.*}}const_global
+  // CHECK-NEXT: kgen.param.constant: scalar<index> = <{{[1-9][0-9]*}}>
+  // CHECK-NEXT: kgen.struct.create
   %1 = kgen.compile_offload<current_target(), 2, "", "",
                             :(!kgen.struct<(index)>) -> !kgen.simd<8, index> @use_fooable<:type #Contrived7, 8>>
-                            : !kgen.struct<(string, index)>
+                            : !kgen.struct<(pointer<none>, scalar<index>, pointer<none>, scalar<index>)>
+  // CHECK-NEXT: hlcf.return
+  %2 = kgen.compile_offload<current_target(), 2, "", "",
+                            :(!kgen.struct<(index)>) -> !kgen.simd<8, index> @use_fooable<:type #Contrived7, 8>>
+                            : !kgen.none
   hlcf.return
 }
 

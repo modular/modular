@@ -1549,6 +1549,12 @@ def KGEN_CompileOffloadOp: KGENOp<"compile_offload">  {
      where multiple functions of the same target are bundled together for
      compilation.
 
+     The result is a struct of four fields: a `pointer<none>` and
+     a `scalar<index>` length for the compiled artifact, followed by the same
+     pair for the module name. Both pointers refer to NUL-terminated static
+     bytes. The lengths exclude the terminator and include any embedded NULs.
+     Use an unused `!kgen.none` result to compile without retrieving the bytes.
+
      `target_attrs` is an optional dictionary of backend-interpreted launch
      metadata, keyed by target-prefixed names. Core KGEN treats it as opaque: the elaborator concretizes the values, folds
      the dictionary into the offload bundling key, exports any function

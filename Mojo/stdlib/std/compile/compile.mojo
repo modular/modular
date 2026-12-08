@@ -50,18 +50,29 @@ from std.reflection import get_linkage_name
 # ===-----------------------------------------------------------------------===#
 
 
-struct _Info(TrivialRegisterPassable):
-    """A compiled closure implementation.
+struct _OffloadResult(TrivialRegisterPassable):
+    """The `kgen.compile_offload` result ABI for static byte buffers."""
 
-    Internal struct used to store compilation results from MLIR.
+    comptime _Pointer = ImmPointer[Byte, ImmStaticOrigin]
 
-    Attributes:
-        asm: The generated assembly/IR code as a string
-        module_name: The hashed name of the compiled module
-    """
+    var _asm: Self._Pointer._mlir_kgen_pointer_type
+    var _asm_size: Int._mlir_type
+    var _module_name: Self._Pointer._mlir_kgen_pointer_type
+    var _module_name_size: Int._mlir_type
 
-    var asm: __mlir_type.`!kgen.string`
-    var module_name: __mlir_type.`!kgen.string`
+    @inline(.always)
+    def asm(self) -> StaticString:
+        return StaticString(
+            _static_bytes=Self._Pointer(kgen_pointer=self._asm),
+            length=Int(mlir_value=self._asm_size),
+        )
+
+    @inline(.always)
+    def module_name(self) -> StaticString:
+        return StaticString(
+            _static_bytes=Self._Pointer(kgen_pointer=self._module_name),
+            length=Int(mlir_value=self._module_name_size),
+        )
 
 
 @fieldwise_init
@@ -228,12 +239,12 @@ def compile_info[
         emission_option=_get_kgen_string[compile_options](),
         emission_link_option=_get_kgen_string[link_options](),
         func=func,
-        _type=_Info,
+        _type=_OffloadResult,
     ]()
 
     return CompiledFunctionInfo[FuncType, func, target](
-        asm=StaticString(offload.asm),
+        asm=offload.asm(),
         function_name=get_linkage_name[func, target=target](),
-        module_name=StaticString(offload.module_name),
+        module_name=offload.module_name(),
         emission_kind=emission_kind,
     )

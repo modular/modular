@@ -13,6 +13,7 @@
 
 #include "ElaboratorHelper.h"
 #include "IREvaluatorContext.h"
+#include "Mojo/Interpreter/InterpreterAttrs.h"
 #include "Mojo/KGENDialect/KGENAttrs.h"
 #include "Mojo/KGENDialect/KGENOps.h"
 #include "Mojo/Support/NameMangling.h"
@@ -26,6 +27,52 @@
 
 using namespace M;
 using namespace KGEN;
+
+ErrorTreeOrSuccess KGEN::materializeOffloadResult(CompileOffloadOp op,
+                                                  StringAttr content,
+                                                  StringAttr moduleName) {
+  auto *ctx = op.getContext();
+  if (isa<NoneType>(op.getType()) && op.getResult().use_empty()) {
+    op.erase();
+    return success();
+  }
+
+  auto pointerType = PointerType::get(NoneType::get(ctx));
+  auto lengthType = SIMDType::getScalarIndexType(ctx);
+  auto resultType =
+      StructType::get(ctx, {pointerType, lengthType, pointerType, lengthType});
+  if (op.getType() != resultType) {
+    std::string message;
+    llvm::raw_string_ostream os(message);
+    os << "invalid compile offload result type: expected " << resultType
+       << ", got " << op.getType();
+    return ErrorTree(op.getLoc(), std::move(message));
+  }
+
+  ImplicitLocOpBuilder b(op.getLoc(), OpBuilder(op));
+  SmallVector<Value, 4> values;
+  for (StringAttr bytes : {content, moduleName}) {
+    // StringAttr stores a trailing NUL. Keep it in static storage but out
+    // of the reported length, which includes any embedded NULs.
+    StringRef data = bytes.getValue();
+    StringRef terminated = data.empty()
+                               ? StringRef("\0", 1)
+                               : StringRef(data.data(), data.size() + 1);
+    auto handle = MemoryHandleAttr::get(ctx, terminated);
+    auto blob = MemoryBlobAttr::get(handle, MemoryKind::ConstGlobal, {}, {},
+                                    /*addressSpace=*/0);
+    auto model = MemoryModelAttr::get(MemorySpaceAttr::get(ctx, {blob}),
+                                      SymbolArrayAttr::get(ctx, {}));
+    values.push_back(ParamConstantOp::create(
+        b, MemRefAttr::get(model, /*index=*/0, /*offset=*/0, pointerType)));
+    values.push_back(
+        ParamConstantOp::create(b, SIMDAttr::get(data.size(), lengthType)));
+  }
+  auto result = StructCreateOp::create(b, resultType, values);
+  op.replaceAllUsesWith(result.getResult());
+  op.erase();
+  return success();
+}
 
 static void
 replaceSymNames(Operation *op,
