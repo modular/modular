@@ -547,6 +547,14 @@ This version is still a work in progress.
 - `ImmutAnyOrigin` is deprecated. Use `ImmAnyOrigin` instead, which matches
   the `Imm` prefix of the other immutable origin aliases.
 
+- Using `OpaquePointer`, `MutOpaquePointer`, or `ImmOpaquePointer` without
+  importing them is deprecated, because they are leaving the prelude. Import
+  them from `std.memory`:
+
+  ```mojo
+  from std.memory import MutOpaquePointer
+  ```
+
 - `Dict.setdefault()` is renamed to `Dict.get_or_insert()`, which says what
   it does. `setdefault()` remains as a deprecated alias.
 

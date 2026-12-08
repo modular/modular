@@ -14,7 +14,7 @@
 # RUN: %mojo %s 2 1234 5678
 
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
-from std.memory import Allocation, Layout, dealloc
+from std.memory import Allocation, Layout, MutOpaquePointer, dealloc
 from max.gpu.host import DefaultDeviceTypeEncoder, default_accelerator
 from std.reflection import reflect
 from std.testing import assert_equal

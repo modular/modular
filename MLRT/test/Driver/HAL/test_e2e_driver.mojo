@@ -21,7 +21,7 @@ from max._driver.max_license.hal.kernel_args import UntypedKernelArgsSpan
 from max._driver.max_license.hal.status import HALError
 from max._driver.max_license.hal.plugin import MemoryHandle
 from max.gpu import global_idx
-from std.memory import ArcPointer, Pointer
+from std.memory import ArcPointer, ImmOpaquePointer, Pointer
 from std.sys import size_of
 from std.testing import assert_equal
 

@@ -36,6 +36,7 @@ ssd_state_varlen_plan.mojo`, statement for statement, with no Moka in it.
 
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
 from std.math import ceildiv, exp2
+from std.memory import MutOpaquePointer, OpaquePointer
 from std.utils import StaticTuple
 from std.utils.coord import Idx
 

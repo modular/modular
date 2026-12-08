@@ -16,6 +16,7 @@ from std.pathlib import Path
 from std.ffi import _find_dylib
 from std.ffi import _get_dylib_function as _ffi_get_dylib_function
 from std.ffi import _Global, OwnedDLHandle
+from std.memory import OpaquePointer
 
 from .infer import cudnnStatus_t
 

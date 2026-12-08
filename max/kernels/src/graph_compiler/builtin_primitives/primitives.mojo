@@ -50,7 +50,7 @@ from max.gpu.host import (
 from max.gpu.host import _DeviceContextPtr
 
 from max.gpu.host.info import is_accelerator, is_cpu, is_gpu
-from std.memory import OwnedPointer, MaybeUninit, alloc
+from std.memory import OwnedPointer, MaybeUninit, alloc, OpaquePointer
 from std.builtin.device_passable import DevicePassable
 from std.os import abort
 from layout import (

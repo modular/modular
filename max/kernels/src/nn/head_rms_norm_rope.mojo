@@ -29,6 +29,7 @@ the lane functions below.
 
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
 from std.math import ceildiv, rsqrt
+from std.memory import MutOpaquePointer
 
 from algorithm.bisect import bisect_right
 from internal_utils.fp8_utils import cast_saturating

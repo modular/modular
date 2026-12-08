@@ -389,7 +389,7 @@ constexpr MojoStaticValue kDecoratorNoInline = "@inline(.never)";
 //===----------------------------------------------------------------------===//
 
 constexpr MojoStaticValue kComptimeOpaquePointer =
-    "OpaquePointer[MutAnyOrigin]";
+    "std.memory.OpaquePointer[MutAnyOrigin]";
 constexpr MojoStaticValue kComptimeInputTensor = "extensibility.InputTensor";
 constexpr MojoStaticValue kComptimeOutputTensor = "extensibility.OutputTensor";
 constexpr MojoStaticValue kComptimeMutableInputTensor =

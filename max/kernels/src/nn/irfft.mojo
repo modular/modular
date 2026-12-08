@@ -29,6 +29,7 @@ from _cufft.cufft import (
 from _cufft.types import Type
 from _cufft.utils import check_error
 from std.complex import ComplexFloat32
+from std.memory import OpaquePointer
 from max.gpu.host import DeviceContext
 from max.gpu.host import CUDA
 from layout import TileTensor, coord_to_index_list

@@ -57,6 +57,7 @@ from std.atomic import Atomic
 from std.bit import pop_count
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
 from std.math import ceildiv, exp, recip
+from std.memory import MutOpaquePointer
 from std.sys import llvm_intrinsic
 from std.utils import StaticTuple
 

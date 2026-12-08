@@ -12,6 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 
 from std.ffi import _null
+from std.memory import MutOpaquePointer
 from std.testing import assert_equal, assert_false, assert_true, TestSuite
 
 

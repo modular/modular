@@ -26,6 +26,7 @@ from std.sys import bit_width_of
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
 from std.builtin.dtype import _int_type_of_width, _uint_type_of_width
 import std.format._utils as fmt
+from std.memory import MutOpaquePointer
 
 from .static_tuple import StaticTuple
 

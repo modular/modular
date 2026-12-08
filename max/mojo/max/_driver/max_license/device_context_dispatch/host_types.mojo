@@ -21,7 +21,7 @@ from std.builtin.device_passable import DevicePassable
 from std.collections.optional import OptionalReg
 from std.ffi import external_call
 from std.format import Writer
-from std.memory import ArcPointer
+from std.memory import ArcPointer, OpaquePointer
 from std.os import abort
 from std.reflection import SourceLocation, call_location
 from std.sys.info import CompilationTarget

@@ -42,6 +42,7 @@ from layout.two_level_layout import TwoLevelLayout
 
 from std.bit import count_leading_zeros, log2_floor
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
+from std.memory import MutOpaquePointer
 
 from .coord import (
     ComptimeInt,

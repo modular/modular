@@ -36,6 +36,7 @@ this example, `Stats` is an ordinary Mojo struct that keeps a running count
 and mean:
 
 ```mojo
+from std.memory import MutOpaquePointer
 from std.memory.alloc import alloc, dealloc, Allocation, Layout
 
 @fieldwise_init
@@ -173,6 +174,7 @@ progress after each one:
 ```mojo
 from std.ffi import c_double, c_int
 from std.math import pi, sin
+from std.memory import MutOpaquePointer
 
 comptime Context = MutOpaquePointer[MutUntrackedOrigin]
 comptime Progress = def(c_double, Context) thin abi(.c)

@@ -45,6 +45,7 @@ from layout import TileTensor
 from std.sys import get_defined_int, size_of
 from std.utils.numerics import min_or_neg_inf
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
+from std.memory import MutOpaquePointer
 
 from nn.attention.mha_utils import (
     NullPointer,

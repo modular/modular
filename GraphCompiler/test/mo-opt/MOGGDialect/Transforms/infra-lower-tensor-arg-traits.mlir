@@ -152,7 +152,7 @@
 //
 // The stub receives raw pointers and reconstructs each float32 tensor from
 // them (replacing the former region-boundary buffer-capture structs).
-// EMIT-DAG: arg__{{[0-9]+}}: OpaquePointer[MutAnyOrigin]
+// EMIT-DAG: arg__{{[0-9]+}}: std.memory.OpaquePointer[MutAnyOrigin]
 // EMIT-DAG: mogg_tensor_init[DType.float32
 //
 // EMIT-DAG: layout.Coord(layout.Idx[2], Scalar[DType.int](

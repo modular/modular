@@ -22,6 +22,7 @@ from std.sys import CompilationTarget, align_of, size_of
 from std.math import align_up
 
 from std.builtin.device_passable import DevicePassable
+from std.memory import OpaquePointer
 from std.reflection import reflect
 
 

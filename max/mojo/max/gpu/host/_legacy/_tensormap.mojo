@@ -12,6 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
+from std.memory import MutOpaquePointer
 from std.sys import size_of
 from std.utils import StaticTuple
 from std.utils.coord import Coord, CoordLike

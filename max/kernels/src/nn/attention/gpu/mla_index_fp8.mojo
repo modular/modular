@@ -16,6 +16,7 @@ from std.bit import log2_floor, pop_count
 from std.builtin.device_passable import DeviceTypeEncoder
 from std.sys import get_defined_int, size_of
 from std.math import align_up, ceildiv, clamp
+from std.memory import MutOpaquePointer
 from std.utils.numerics import inf, neg_inf
 from std.utils.static_tuple import StaticTuple
 

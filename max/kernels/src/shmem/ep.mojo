@@ -24,6 +24,7 @@ from layout import DefaultEngine, TensorEngine, TensorLayout, TileTensor
 from max.runtime.tracing import Trace, TraceLevel, get_safe_task_id
 from std.sys.info import simd_width_of, size_of
 from std.ffi import external_call, _get_global_or_null
+from std.memory import OpaquePointer
 
 from shmem import shmem_module_init, shmem_my_pe
 from shmem.ep_comm import (

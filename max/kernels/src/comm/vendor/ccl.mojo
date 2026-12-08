@@ -26,6 +26,7 @@ from std.ffi import _find_dylib
 from std.ffi import _get_dylib_function as _ffi_get_dylib_function
 from std.ffi import OwnedDLHandle, _Global
 from std.collections.optional import Optional
+from std.memory import OpaquePointer
 from layout import TensorLayout, TileTensor, row_major
 from std.memory.pointer import unsafe_cast
 from std.memory.alloc import Layout as AllocLayout

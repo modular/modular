@@ -36,6 +36,8 @@ with the C calling conventions. You must also supply a function name that is a
 valid C identifier. For example:
 
 ```mojo
+from std.memory import OpaquePointer
+
 @export("my_func")
 def my_function(
     name: StaticString,

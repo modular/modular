@@ -18,6 +18,7 @@ This catches FFI signature mismatches, status code drift, and basic error
 handling paths.
 """
 
+from std.memory import ImmOpaquePointer
 from std.sys.info import CompilationTarget
 from std.os import getenv
 from max._driver import Driver, copy, fill, set_memory

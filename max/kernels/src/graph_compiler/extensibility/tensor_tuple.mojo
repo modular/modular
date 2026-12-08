@@ -15,6 +15,7 @@
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
 from std.builtin.rebind import downcast
 from std.math import align_up
+from std.memory import MutOpaquePointer
 from std.sys import CompilationTarget, align_of, size_of
 
 from .tensor_arg_traits import UnsafeFusedView, unsafe_fused_view

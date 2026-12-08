@@ -31,6 +31,7 @@ from std.memory.alloc import (
     dealloc,
     Layout,
 )
+from std.memory.pointer import MutOpaquePointer
 from std.utils._nicheable import _FieldNicheable
 
 

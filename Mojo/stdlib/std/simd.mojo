@@ -72,7 +72,7 @@ from std.builtin.simd_length import SIMDLength
 from std.builtin.int import _FromInt
 from std.ffi import c_double, c_long, c_size_t, c_ssize_t
 from std.math import DivModable
-from std.memory import bitcast, unsafe_memcpy, pack_bits
+from std.memory import bitcast, unsafe_memcpy, pack_bits, MutOpaquePointer
 from std.os import abort
 from std.python import (
     ConvertibleToPython,

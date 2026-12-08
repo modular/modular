@@ -18,7 +18,9 @@ valid: a field past the caller's `struct_size` reads as unset.
 `AttnDispatch.cpp` pins the offsets used here with static assertions.
 """
 
+from std.memory import OpaquePointer
 from std.sys import CompilationTarget
+
 from max.gpu.host import DeviceContext
 from max.gpu.host.info import (
     default_accelerator,

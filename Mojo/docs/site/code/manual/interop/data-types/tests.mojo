@@ -113,6 +113,7 @@ from std.ffi import (
     external_call,
 )
 from std.ffi.cstring import CStringSpan
+from std.memory import MutOpaquePointer, OpaquePointer
 from std.sys import align_of, size_of
 from std.sys.info import CompilationTarget, platform_map
 from std.testing import (

@@ -34,6 +34,7 @@ from std.sys import (
 from std.sys.info import _accelerator_arch
 
 from std.bit import prev_power_of_two
+from std.memory import MutOpaquePointer
 from max.gpu import WARP_SIZE, lane_id
 from max.gpu.host import DeviceBuffer, default_accelerator
 from max.gpu.host.nvidia.tma import TensorMapSwizzle

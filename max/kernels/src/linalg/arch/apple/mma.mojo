@@ -29,7 +29,7 @@ from max.gpu.memory import (
     smem_edge_masked_load,
 )
 from std.math import divmod
-from std.memory import AddressSpace
+from std.memory import AddressSpace, MutOpaquePointer
 from std.sys.info import align_of
 
 from layout import Coord, TileTensor

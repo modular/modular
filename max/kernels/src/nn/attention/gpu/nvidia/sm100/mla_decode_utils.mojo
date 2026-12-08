@@ -62,7 +62,7 @@ from layout.tma_async import (
     _default_desc_shape,
     TMATensorTile,
 )
-from std.memory import bitcast
+from std.memory import MutOpaquePointer, bitcast
 from nn.attention.gpu.nvidia.common import (
     NullPointer,
     OptionalPointer,

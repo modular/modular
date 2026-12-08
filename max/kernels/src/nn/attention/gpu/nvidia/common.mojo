@@ -20,6 +20,7 @@ This module hosts helpers that are not architecture-specific so that neither
 
 from std.math import ceildiv, align_up
 from std.memory import (
+    MutOpaquePointer,
     bitcast,
 )
 from std.sys import align_of, size_of

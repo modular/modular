@@ -152,6 +152,7 @@ from extensibility import (
     _MutableInputTensor as MutableInputTensor,
 )
 from std.logger import Logger
+from std.memory import MutOpaquePointer
 from std.sys import simd_width_of
 
 comptime logger = Logger()

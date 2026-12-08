@@ -213,6 +213,8 @@ the library owns the memory behind it. Wrap it in `Optional` when the
 function that creates it can return null:
 
 ```mojo
+from std.memory import MutOpaquePointer
+
 comptime FILE = Optional[MutOpaquePointer[MutUntrackedOrigin]]
 ```
 
@@ -401,6 +403,7 @@ type for a callback that takes a context looks like this:
 
 ```mojo
 from std.ffi import c_double
+from std.memory import MutOpaquePointer
 
 comptime Context = MutOpaquePointer[MutUntrackedOrigin]
 comptime Progress = def(c_double, Context) thin abi(.c)

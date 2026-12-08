@@ -17,6 +17,7 @@ from std.builtin.device_passable import (
     DeviceTypeEncoder,
 )
 from std.collections.optional import Optional
+from std.memory import ImmOpaquePointer, MutOpaquePointer, OpaquePointer
 from std.reflection import SourceLocation
 from std.sys import size_of, CompilationTarget
 

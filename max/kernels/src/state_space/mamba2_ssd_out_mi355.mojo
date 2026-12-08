@@ -44,7 +44,7 @@ Moka in it: its rings are LDS counters, as the component binds them.
 from std.atomic import Atomic, Ordering
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
 from std.math import exp2
-from std.memory import bitcast
+from std.memory import MutOpaquePointer, bitcast
 from std.sys import llvm_intrinsic
 from std.utils import StaticTuple
 

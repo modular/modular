@@ -24,6 +24,7 @@
 #   - Python loading the library through `ctypes`
 #   - Calling the library from C++ or Rust
 from std.ffi import c_int, c_long, c_size_t, external_call
+from std.memory import ImmOpaquePointer
 from std.sys import size_of
 from std.testing import assert_equal, assert_true
 

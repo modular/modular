@@ -43,6 +43,7 @@ static constexpr llvm::StringLiteral kLegacyTileFusionDefs = R"mojo(
 from layout import Coord, MutTileTensor, TensorLayout, TileTensor
 from layout.tile_io import TileCopier
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
+from std.memory import MutOpaquePointer
 from std.os import abort
 from std.utils.coord import DynamicCoord
 from extensibility import (

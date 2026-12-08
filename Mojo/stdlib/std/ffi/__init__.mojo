@@ -54,7 +54,7 @@ from std.pathlib import Path
 from std.sys._libc import dlclose, dlerror, dlopen, dlsym
 from std.sys._libc_errno import ErrNo, get_errno, set_errno
 
-from std.memory import OwnedPointer, Pointer
+from std.memory import OpaquePointer, OwnedPointer, Pointer
 from std.memory.alloc import dealloc, ThinAllocation
 from std.memory.pointer import unsafe_cast
 

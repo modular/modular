@@ -13,6 +13,7 @@
 
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
 from std.collections import OptionalReg
+from std.memory import MutOpaquePointer
 from std.sys import CompilationTarget, align_of, size_of
 from std.sys.info import _accelerator_arch, _current_target
 from std.testing import assert_equal, assert_false, assert_true, TestSuite

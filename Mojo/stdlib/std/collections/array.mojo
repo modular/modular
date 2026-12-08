@@ -35,6 +35,7 @@ var filled = Array[Int, 5](fill=42)
 
 from std.math import max, min, align_down
 import std.memory
+from std.memory import MutOpaquePointer
 from std.builtin.builtin_slice import ContiguousSlice
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
 from std.builtin.rebind import downcast

@@ -112,7 +112,7 @@ from layout.tma_async import (
     _default_desc_shape,
 )
 from std.math import isfinite, recip
-from std.memory import unsafe_stack_allocation
+from std.memory import MutOpaquePointer, unsafe_stack_allocation
 from std.memory.unsafe import bitcast
 from shmem import SHMEM_SIGNAL_SET, SHMEMScope, shmem_put_nbi, shmem_signal_op
 

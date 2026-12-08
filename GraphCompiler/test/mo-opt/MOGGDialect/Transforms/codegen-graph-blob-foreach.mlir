@@ -17,7 +17,7 @@
 // operands are, and the registered `_graph_blob_foreach` picks its width from
 // the body's dtypes.
 
-// CHECK:      def {{__[A-Za-z0-9_]+}}([[A:[A-Za-z0-9_]+]]: OpaquePointer[MutAnyOrigin], [[BIAS:[A-Za-z0-9_]+]]: OpaquePointer[MutAnyOrigin], [[B:[A-Za-z0-9_]+]]: OpaquePointer[MutAnyOrigin], [[C:[A-Za-z0-9_]+]]: OpaquePointer[MutAnyOrigin], [[CTX:[A-Za-z0-9_]+]]: {{.*}}DeviceContext) raises:
+// CHECK:      def {{__[A-Za-z0-9_]+}}([[A:[A-Za-z0-9_]+]]: std.memory.OpaquePointer[MutAnyOrigin], [[BIAS:[A-Za-z0-9_]+]]: std.memory.OpaquePointer[MutAnyOrigin], [[B:[A-Za-z0-9_]+]]: std.memory.OpaquePointer[MutAnyOrigin], [[C:[A-Za-z0-9_]+]]: std.memory.OpaquePointer[MutAnyOrigin], [[CTX:[A-Za-z0-9_]+]]: {{.*}}DeviceContext) raises:
 // CHECK:        var [[CONFIG0:[A-Za-z0-9_]+]] = {{.*}}.MapLowerDeclarative.execute_configuration(
 // CHECK-NEXT:   var [[CONFIG2:[A-Za-z0-9_]+]] = {{.*}}.MapLowerDeclarative.execute_configuration(
 // CHECK-NEXT:   var [[LAUNCH:[A-Za-z0-9_]+]] = builtin_primitives.primitives._graph_blob_launch_config([[CTX]])

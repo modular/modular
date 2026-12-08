@@ -59,7 +59,14 @@ from std.builtin.device_passable import (
 from std.atomic import Atomic
 from std.compile.compile import CompiledFunctionInfo
 from std.reflection import reflect, reflect_fn
-from std.memory import OwnedPointer, Pointer, unsafe_stack_allocation
+from std.memory import (
+    ImmOpaquePointer,
+    MutOpaquePointer,
+    OpaquePointer,
+    OwnedPointer,
+    Pointer,
+    unsafe_stack_allocation,
+)
 from std.memory import alloc, dealloc, ThinAllocation, Layout, MaybeUninit
 from std.memory.unsafe import bitcast
 

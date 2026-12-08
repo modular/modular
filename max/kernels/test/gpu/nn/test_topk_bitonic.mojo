@@ -31,7 +31,7 @@ from max.gpu.host import (
 )
 from max.gpu.host.compile import _compile_code
 from std.math import max
-from std.memory import bitcast
+from std.memory import MutOpaquePointer, bitcast
 from std.random import seed
 from std.testing import assert_equal, assert_true
 

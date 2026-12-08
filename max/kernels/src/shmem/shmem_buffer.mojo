@@ -29,6 +29,7 @@ from max.gpu.host import (
 
 from .shmem_api import shmem_free, shmem_malloc
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
+from std.memory import MutOpaquePointer
 
 
 struct SHMEMBuffer[dtype: DType](DevicePassable, Sized):

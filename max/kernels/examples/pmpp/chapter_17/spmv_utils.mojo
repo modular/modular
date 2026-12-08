@@ -13,6 +13,7 @@
 
 from std.random import random_float64, seed
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
+from std.memory import MutOpaquePointer
 
 
 comptime DeviceCOOMatrix = COOMatrix[

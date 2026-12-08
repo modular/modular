@@ -25,7 +25,7 @@
 # which appends the owning buffer's handle.
 
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
-from std.memory import Layout, dealloc
+from std.memory import Layout, MutOpaquePointer, dealloc
 from std.testing import assert_equal, assert_true, TestSuite
 
 from max.gpu.host import DeviceContext, DevicePointer

@@ -22,7 +22,12 @@ from std.collections import Span
 from std.builtin.builtin_slice import ContiguousSlice
 from std.reflection import reflect
 from std.bit.mask import splat
-from std.memory import unsafe_uninit_copy_n, unsafe_memcpy, MaybeUninit
+from std.memory import (
+    unsafe_uninit_copy_n,
+    unsafe_memcpy,
+    MaybeUninit,
+    MutOpaquePointer,
+)
 from std.collections import check_bounds, check_slice_bounds
 from std.builtin.rebind import downcast
 from std.sys.info import simd_width_of

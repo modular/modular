@@ -22,6 +22,7 @@ from std.utils import StaticTuple
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
 from std.builtin.rebind import downcast
 import std.format._utils as fmt
+from std.memory import MutOpaquePointer
 from std.reflection import reflect
 from std.traits import (
     is_trivially_copyable,

@@ -70,6 +70,7 @@ from std.memory import (
     ThinAllocation,
     unsafe_memcpy,
     Pointer,
+    OpaquePointer,
 )
 
 

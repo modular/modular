@@ -24,6 +24,7 @@
 #     the page presents as failing to compile: capturing `factor` makes the
 #     lambda a closure, so it can't bind the `thin` function pointer parameter
 from std.ffi import external_call, c_int, c_size_t
+from std.memory import MutOpaquePointer
 from std.sys import size_of
 from std.testing import assert_almost_equal, assert_equal
 

@@ -18,6 +18,7 @@ from std.reflection import reflect
 from std.collections import Array
 from std.utils import IndexList
 from std.math.uutils import umod, ufloordiv
+from std.memory import MutOpaquePointer
 
 
 trait CoordLike(

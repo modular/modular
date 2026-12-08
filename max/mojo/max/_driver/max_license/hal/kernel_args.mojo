@@ -23,7 +23,7 @@ from std.builtin.device_passable import (
 )
 from std.builtin.rebind import downcast
 from std.math import align_up
-from std.memory import unsafe_memcpy
+from std.memory import MutOpaquePointer, OpaquePointer, unsafe_memcpy
 from std.reflection import reflect
 from std.sys import size_of
 from std.sys.info import CompilationTarget, _TargetType, _current_target

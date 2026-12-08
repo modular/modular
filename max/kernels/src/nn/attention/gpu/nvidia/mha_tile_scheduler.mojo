@@ -32,6 +32,7 @@ from max.gpu.sync import barrier, named_barrier
 from nn.attention.gpu.nvidia.common import NullPointer, OptionalPointer
 
 from std.builtin.device_passable import DevicePassable
+from std.memory import MutOpaquePointer
 
 
 @fieldwise_init

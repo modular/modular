@@ -42,7 +42,7 @@ from std.builtin.rebind import downcast, rebind, rebind_var
 from std.builtin.variadics import ParameterList, TypeList, _MLIR
 from std.format._utils import FormatStruct, TypeNames, write_to, write_repr_to
 from std.hash import Hasher
-from std.memory import MaybeUninit, forget_deinit
+from std.memory import MaybeUninit, MutOpaquePointer, forget_deinit
 from std.reflection import call_location, reflect
 from std.sys import align_of, size_of
 from std.utils._nicheable import (

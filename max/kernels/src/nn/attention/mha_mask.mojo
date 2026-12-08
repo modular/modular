@@ -31,6 +31,7 @@ from layout import (
 from std.collections import OptionalReg
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
 from std.builtin.rebind import downcast
+from std.memory import MutOpaquePointer
 
 from extensibility import (
     Fused,

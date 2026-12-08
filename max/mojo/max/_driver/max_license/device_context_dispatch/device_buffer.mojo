@@ -18,7 +18,7 @@ from std.builtin.device_passable import (
 )
 from std.format import Writer
 from std.ffi import external_call
-from std.memory import ArcPointer, Pointer, alloc
+from std.memory import ArcPointer, MutOpaquePointer, Pointer, alloc
 from std.os import abort
 from std.sys import is_gpu, size_of
 from std.utils import Variant

@@ -30,7 +30,7 @@ at a granular level, similar to CUDA's native launch attribute system.
 """
 
 from . import Dim
-from std.memory import unsafe_memcpy
+from std.memory import OpaquePointer, unsafe_memcpy
 from std.sys import size_of
 
 from std.utils import StaticTuple

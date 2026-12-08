@@ -24,6 +24,7 @@
 # RUN: %mojo %s | FileCheck %s
 
 from std.collections import Array
+from std.memory import MutOpaquePointer
 from std.reflection import reflect
 
 

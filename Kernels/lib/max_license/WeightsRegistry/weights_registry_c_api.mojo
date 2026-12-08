@@ -11,7 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from std.memory import OwnedPointer
+from std.memory import MutOpaquePointer, OpaquePointer, OwnedPointer
 from weights_registry import WeightsRegistry
 
 

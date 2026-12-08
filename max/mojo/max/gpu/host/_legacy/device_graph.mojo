@@ -35,6 +35,7 @@ from std.memory.unsafe import bitcast
 from std.reflection import call_location, SourceLocation
 from std.utils.lock import BlockingScopedLock, BlockingSpinLock
 from std.builtin.device_passable import DevicePassable
+from std.memory import OpaquePointer
 
 from max._driver.max_license.device_context_dispatch.device_buffer import (
     DeviceBuffer,

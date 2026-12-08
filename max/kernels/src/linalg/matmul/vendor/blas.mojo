@@ -21,6 +21,7 @@ dispatch GEMM operations without binding to a specific vendor API.
 from std.sys import get_defined_bool, size_of
 from std.math import ceildiv
 from std.ffi import _get_global_or_null, external_call
+from std.memory import OpaquePointer
 
 import _rocblas
 from _cublas.cublas import (

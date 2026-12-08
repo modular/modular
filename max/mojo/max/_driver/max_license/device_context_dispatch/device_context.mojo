@@ -23,7 +23,7 @@ from std.collections.optional import OptionalReg
 from std.atomic import Atomic
 from std.ffi import _Global, c_size_t
 from std.iter import downcast
-from std.memory import ArcPointer, Pointer
+from std.memory import ArcPointer, OpaquePointer, Pointer
 from std.os import abort, getenv
 from std.runtime import parallelism_level
 from std.runtime._asyncrt import TaskGroup

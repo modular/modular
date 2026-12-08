@@ -61,6 +61,7 @@ from std.ffi import (
     get_errno,
 )
 from std.ffi import ErrNo
+from std.memory import ImmOpaquePointer, MutOpaquePointer
 from std.sys import size_of
 from std.testing import (
     assert_equal,

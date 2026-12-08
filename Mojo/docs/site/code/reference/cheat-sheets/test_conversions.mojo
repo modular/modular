@@ -24,7 +24,7 @@
 #     mixed-width arithmetic): compile errors can't be asserted at runtime
 #   - Python conversions (need the Python runtime); Float8 (needs a GPU)
 from std.ffi import external_call
-from std.memory import bitcast, dealloc
+from std.memory import OpaquePointer, bitcast, dealloc
 from std.reflection import reflect
 from std.sys.info import size_of
 from std.testing import assert_equal, assert_true, assert_false, assert_raises

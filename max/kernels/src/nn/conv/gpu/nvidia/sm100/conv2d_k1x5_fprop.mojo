@@ -54,6 +54,7 @@ The filter comes in either layout a caller holds (`conv2d_k1x5_dispatch`):
 
 from std.collections import Array, OptionalReg
 from std.math import ceildiv
+from std.memory import OpaquePointer
 from std.sys import size_of
 from std.utils.static_tuple import StaticTuple
 

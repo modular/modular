@@ -39,7 +39,7 @@ of `Kernels/test/gpu/Moka/kernels/norm/gated_split_plan.mojo`.
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
 from std.collections.optional import OptionalReg
 from std.math import ceildiv, fma, max, rsqrt, sqrt
-from std.memory import bitcast
+from std.memory import MutOpaquePointer, bitcast
 from std.sys import inlined_assembly
 from std.utils import StaticTuple
 

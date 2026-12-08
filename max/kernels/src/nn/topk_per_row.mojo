@@ -20,7 +20,7 @@ turns each selected column into the `(value, index)` pair the graph op
 returns.
 """
 
-from std.memory import Pointer
+from std.memory import MutOpaquePointer, Pointer
 from std.builtin.device_passable import DeviceTypeEncoder
 from std.utils.numerics import min_or_neg_inf
 

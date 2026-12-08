@@ -50,6 +50,7 @@ from std.sys.info import (
 from std.sys.intrinsics import _RegisterPackType
 
 from std.builtin.dtype import _uint_type_of_width
+from std.memory import OpaquePointer
 from std.memory.address_space import AddressSpace
 from std.memory.unsafe import bitcast
 

@@ -22,6 +22,7 @@ from std.algorithm import vectorize
 from layout import TileTensor, Coord, TensorLayout
 from layout.layout import Layout as _NewLayout, row_major
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
+from std.memory import MutOpaquePointer
 from std.reflection import reflect
 
 

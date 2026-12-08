@@ -69,6 +69,7 @@ from std.ffi import (
 
 
 # start-handles
+from std.memory import MutOpaquePointer
 from std.memory.alloc import alloc, dealloc, Allocation, Layout
 
 
@@ -208,6 +209,7 @@ def free_string(string: Pointer[c_char, MutUntrackedOrigin]) abi(.c):
 # start-callbacks
 from std.ffi import c_double, c_int
 from std.math import pi, sin
+from std.memory import MutOpaquePointer
 
 comptime Context = MutOpaquePointer[MutUntrackedOrigin]
 comptime Progress = def(c_double, Context) thin abi(.c)
