@@ -262,4 +262,38 @@ kgen.func @struct_extract_inner_padded(
   hlcf.return %0 : !kgen.struct<(i32) align(8)>
 }
 
+// CHECK-LABEL: @struct_replace_nested
+kgen.func @struct_replace_nested(
+    %v: f32, %s: !kgen.struct<(struct<(i32, struct<(i64, f32)>)>)>)
+    -> !kgen.struct<(struct<(i32, struct<(i64, f32)>)>)> {
+  // CHECK: llvm.insertvalue %{{.*}}, %{{.*}}[0, 1, 1] : !llvm.struct<(struct<(i32, struct<(i64, f32)>)>)>
+  %0 = kgen.struct.replace %v, %s[0][1][1]
+    : !kgen.struct<(struct<(i32, struct<(i64, f32)>)>)>
+  hlcf.return %0 : !kgen.struct<(struct<(i32, struct<(i64, f32)>)>)>
+}
+
+// CHECK-LABEL: @struct_replace_nested_padded
+kgen.func @struct_replace_nested_padded(
+    %v: i32, %s: !kgen.struct<(i32, !kgen.struct<(i32) align(8)>) align(8)>)
+    -> !kgen.struct<(i32, !kgen.struct<(i32) align(8)>) align(8)> {
+  // CHECK: llvm.insertvalue %{{.*}}, %{{.*}}[2, 0] :
+  %0 = kgen.struct.replace %v, %s[1][0]
+    : !kgen.struct<(i32, !kgen.struct<(i32) align(8)>) align(8)>
+  hlcf.return %0 : !kgen.struct<(i32, !kgen.struct<(i32) align(8)>) align(8)>
+}
+
+// CHECK-LABEL: @struct_replace_inner_padded
+// The shift is at the inner level here, so an outer-only remap would leave
+// index 1 alone and write over the padding instead of the field.
+kgen.func @struct_replace_inner_padded(
+    %v: !kgen.struct<(i32) align(8)>,
+    %s: !kgen.struct<(!kgen.struct<(i32, !kgen.struct<(i32) align(8)>) align(8)>)>)
+    -> !kgen.struct<(!kgen.struct<(i32, !kgen.struct<(i32) align(8)>) align(8)>)> {
+  // CHECK: llvm.insertvalue %{{.*}}, %{{.*}}[0, 2] :
+  %0 = kgen.struct.replace %v, %s[0][1]
+    : !kgen.struct<(!kgen.struct<(i32, !kgen.struct<(i32) align(8)>) align(8)>)>
+  hlcf.return %0
+    : !kgen.struct<(!kgen.struct<(i32, !kgen.struct<(i32) align(8)>) align(8)>)>
+}
+
 }

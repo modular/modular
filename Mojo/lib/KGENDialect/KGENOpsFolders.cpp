@@ -1107,14 +1107,64 @@ StructExtractOp::parametric_interpret(ArrayRef<Attribute> operands,
 // StructReplaceOp
 //===----------------------------------------------------------------------===//
 
+/// Insert `value` into a constant struct at the element `indices` reaches,
+/// rebuilding each level on the way back out.
+static StructAttr foldStructReplaceConstant(StructAttr container,
+                                            ArrayRef<Attribute> indices,
+                                            TypedAttr value,
+                                            StructType resultType) {
+  size_t field = cast<IntegerAttr>(indices.front()).getInt();
+  SmallVector<TypedAttr> values(container.getValues());
+  if (field >= values.size())
+    return {};
+
+  if (indices.size() > 1) {
+    auto inner = dyn_cast<StructAttr>(values[field]);
+    if (!inner)
+      return {};
+    value = foldStructReplaceConstant(inner, indices.drop_front(), value,
+                                      cast<StructType>(inner.getType()));
+    if (!value)
+      return {};
+  }
+
+  values[field] = value;
+  return StructAttr::get(values, resultType);
+}
+
 OpFoldResult StructReplaceOp::fold(FoldAdaptor adaptor) {
   auto value = llvm::cast_if_present<TypedAttr>(adaptor.getValue());
   auto container = dyn_cast_if_present<StructAttr>(adaptor.getContainer());
   if (!value || !container)
     return {};
-  SmallVector<TypedAttr> values(container.getValues());
-  values[getIndexAttr().getInt()] = value;
-  return StructAttr::get(values, getType());
+  return foldStructReplaceConstant(container, getIndices().getValue(), value,
+                                   getType());
+}
+
+LogicalResult StructReplaceOp::canonicalize(StructReplaceOp op,
+                                            PatternRewriter &rewriter) {
+  // An update of a nested field is built as a read, an inner update and a
+  // write back. Before:
+  //   %f = kgen.struct.extract %c[i]
+  //   %g = kgen.struct.replace %v, %f[j]
+  //   %r = kgen.struct.replace %g, %c[i]
+  // After:
+  //   %r = kgen.struct.replace %v, %c[i][j]
+  // The extract stays for its other users, if it has any.
+  auto inner = op.getValue().getDefiningOp<StructReplaceOp>();
+  if (!inner || !inner->hasOneUse())
+    return failure();
+  auto extract = inner.getContainer().getDefiningOp<StructExtractOp>();
+  if (!extract || extract.getContainer() != op.getContainer() ||
+      extract.getIndices() != op.getIndices())
+    return failure();
+
+  SmallVector<Attribute> indices(op.getIndices().getValue());
+  llvm::append_range(indices, inner.getIndices().getValue());
+  rewriter.replaceOpWithNewOp<StructReplaceOp>(
+      op, op.getType(), inner.getValue(), op.getContainer(),
+      rewriter.getArrayAttr(indices));
+  return success();
 }
 
 ErrorTreeOrSuccess StructReplaceOp::interpret(ArrayRef<Attribute> operands,
@@ -1129,10 +1179,12 @@ StructReplaceOp::parametric_interpret(ArrayRef<Attribute> operands,
   auto container = dyn_cast_if_present<StructAttr>(operands[1]);
   if (!value || !container)
     return ErrorTree(getLoc(), "input ill formed");
-  SmallVector<TypedAttr> values(container.getValues());
-  values[getIndexAttr().getInt()] = value;
-  return state.mapResults(StructAttr::get(
-      values, cast<StructType>(state.getReboundType(getType()))));
+  StructAttr result = foldStructReplaceConstant(
+      container, getIndices().getValue(), value,
+      cast<StructType>(state.getReboundType(getType())));
+  if (!result)
+    return ErrorTree(getLoc(), "input ill formed");
+  return state.mapResults(result);
 }
 
 //===----------------------------------------------------------------------===//

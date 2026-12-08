@@ -1333,7 +1333,8 @@ def KGEN_StructReplaceOp : KGENOp<"struct.replace", [Pure,
   let summary = "struct insert value";
   let description = [{
     The `kgen.struct.replace` operation inserts the given value into the struct
-    at the given index. It returns a new struct with the inserted value.
+    at the element reached by taking each index in turn. It returns a new
+    struct with the inserted value.
 
     Example:
 
@@ -1345,20 +1346,25 @@ def KGEN_StructReplaceOp : KGENOp<"struct.replace", [Pure,
     // Insert the !kgen.scalar<f64> at index 1.
     %1 = kgen.struct.replace %f64, %struct[1]
       : !kgen.struct<(scalar<f32>, scalar<f64>)>
+
+    // Insert into a nested struct, as a single LLVM `insertvalue`.
+    %2 = kgen.struct.replace %f32, %nested[0][1][0]
+      : !kgen.struct<(struct<(i32, struct<(f32)>)>)>
     ```
   }];
 
   let arguments = (ins AnyType:$value, KGEN_StructType:$container,
-                       UnsignedIndexAttr:$index);
+                       ArrayAttr:$indices);
   let results = (outs KGEN_StructType:$result);
   let assemblyFormat = [{
-    $value `,` $container `[` $index `]` attr-dict `:`
+    $value `,` $container `` custom<StructIndices>($indices) attr-dict `:`
     qualified(type($container)) ``
-    custom<StructValueType>(type($value), ref(type($container)), ref($index))
+    custom<StructValueType>(type($value), ref(type($container)), ref($indices))
   }];
 
   let hasVerifier = 1;
   let hasFolder = 1;
+  let hasCanonicalizeMethod = 1;
 }
 
 //===----------------------------------------------------------------------===//

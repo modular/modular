@@ -2105,7 +2105,8 @@ static Value lowerOp(StructInsertOp op, StructInsertOpAdaptor adaptor,
 
   int index = b.getField(op.getFieldAttr(), ref);
   return StructReplaceOp::create(b, op.getLoc(), adaptor.getValue(),
-                                 adaptor.getContainer(), index);
+                                 adaptor.getContainer(),
+                                 b.getArrayAttr({b.getIndexAttr(index)}));
 }
 
 /// True when another index can be appended to `parent`'s chain. `structType` is

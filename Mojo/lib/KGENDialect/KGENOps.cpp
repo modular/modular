@@ -1130,26 +1130,30 @@ LogicalResult StructExtractOp::inferReturnTypes(
 //===----------------------------------------------------------------------===//
 
 static ParseResult parseStructValueType(AsmParser &p, Type &valueType,
-                                        Type structType, IntegerAttr index) {
-  auto elementTypesOpt = llvm::cast<StructType>(structType).getElementTypes();
-  if (!elementTypesOpt)
+                                        Type structType, ArrayAttr indices) {
+  FailureOr<StructIndexChain> chain =
+      walkStructIndices(structType, indices.getValue());
+  if (failed(chain)) {
     return p.emitError(p.getCurrentLocation(),
-                       "cannot infer element type from parametric struct");
-  SmallVector<Type> elementTypes = *elementTypesOpt;
-  if (index.getInt() > static_cast<int64_t>(elementTypes.size()))
-    return p.emitError(p.getCurrentLocation(), "element index out of bounds (")
-           << index.getInt() << " >= " << elementTypes.size() << ")";
-  // Infer the value type from the struct type and index.
-  valueType = elementTypes[index.getInt()];
+                       "indices do not walk concrete struct types, so the "
+                       "value type cannot be inferred");
+  }
+  valueType = chain->elementType;
   return success();
 }
 
 static void printStructValueType(AsmPrinter &p, Operation *op, Type valueType,
-                                 Type structType, IntegerAttr index) {}
+                                 Type structType, ArrayAttr indices) {}
 
 LogicalResult StructReplaceOp::verify() {
-  return verifyStructValueType(*this, getContainer().getType(),
-                               ArrayAttr::get(getContext(), {getIndexAttr()}),
+  // An insert is folded and lowered by rebuilding each level it walks, which
+  // a parametric index gives no way to do.
+  for (Attribute index : getIndices()) {
+    if (!isa<IntegerAttr>(index))
+      return emitOpError("expected a constant index, got ") << index;
+  }
+
+  return verifyStructValueType(*this, getContainer().getType(), getIndices(),
                                getValue().getType(), "operand");
 }
 

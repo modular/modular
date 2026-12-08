@@ -2806,3 +2806,52 @@ kgen.generator @struct_extract_through_create_parametric<I: index>(
   "test.use"(%1) : (f32) -> ()
   hlcf.return
 }
+// -----
+
+// A nested update reads, updates and writes back; that is one insert.
+// CHECK-LABEL: @struct_replace_merge
+// CHECK-SAME: (%[[V:.*]]: f32, %[[S:.*]]: !kgen.struct<(struct<(i32, f32)>)>)
+kgen.func @struct_replace_merge(%v: f32, %s: !kgen.struct<(struct<(i32, f32)>)>)
+    -> !kgen.struct<(struct<(i32, f32)>)> {
+  // CHECK-NEXT: %[[R:.*]] = kgen.struct.replace %[[V]], %[[S]][0][1]
+  // CHECK-NEXT: hlcf.return %[[R]]
+  %0 = kgen.struct.extract %s[0] : !kgen.struct<(struct<(i32, f32)>)>
+  %1 = kgen.struct.replace %v, %0[1] : !kgen.struct<(i32, f32)>
+  %2 = kgen.struct.replace %1, %s[0] : !kgen.struct<(struct<(i32, f32)>)>
+  hlcf.return %2 : !kgen.struct<(struct<(i32, f32)>)>
+}
+
+// -----
+
+// CHECK-LABEL: @struct_replace_no_merge_multi_use
+kgen.func @struct_replace_no_merge_multi_use(
+    %v: f32, %s: !kgen.struct<(struct<(i32, f32)>)>)
+    -> !kgen.struct<(struct<(i32, f32)>)> {
+  // The inner replace has a second user, so merging it into the outer one
+  // would leave it computed as well as merged.
+  // CHECK: %[[I:.*]] = kgen.struct.replace %{{.*}}[1]
+  // CHECK: kgen.struct.replace %[[I]], %{{.*}}[0]
+  // CHECK: "test.use"(%[[I]])
+  %0 = kgen.struct.extract %s[0] : !kgen.struct<(struct<(i32, f32)>)>
+  %1 = kgen.struct.replace %v, %0[1] : !kgen.struct<(i32, f32)>
+  %2 = kgen.struct.replace %1, %s[0] : !kgen.struct<(struct<(i32, f32)>)>
+  "test.use"(%1) : (!kgen.struct<(i32, f32)>) -> ()
+  hlcf.return %2 : !kgen.struct<(struct<(i32, f32)>)>
+}
+
+// -----
+
+// The write back must land where the read came from.
+// CHECK-LABEL: @struct_replace_no_merge_other_field
+kgen.func @struct_replace_no_merge_other_field(
+    %v: f32, %s: !kgen.struct<(struct<(i32, f32)>, struct<(i32, f32)>)>)
+    -> !kgen.struct<(struct<(i32, f32)>, struct<(i32, f32)>)> {
+  // CHECK: kgen.struct.extract %{{.*}}[0]
+  // CHECK: %[[R0:.*]] = kgen.struct.replace %{{.*}}[1]
+  // CHECK: kgen.struct.replace %[[R0]], %{{.*}}[1]
+  %0 = kgen.struct.extract %s[0] : !kgen.struct<(struct<(i32, f32)>, struct<(i32, f32)>)>
+  %1 = kgen.struct.replace %v, %0[1] : !kgen.struct<(i32, f32)>
+  %2 = kgen.struct.replace %1, %s[1] : !kgen.struct<(struct<(i32, f32)>, struct<(i32, f32)>)>
+  hlcf.return %2 : !kgen.struct<(struct<(i32, f32)>, struct<(i32, f32)>)>
+}
+

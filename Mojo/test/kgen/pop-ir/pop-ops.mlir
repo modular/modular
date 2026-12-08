@@ -823,6 +823,18 @@ kgen.func @struct_extract_nested(
   hlcf.return %0 : f32
 }
 
+// CHECK-LABEL: @struct_replace_nested
+kgen.func @struct_replace_nested(
+    // CHECK-SAME: %[[V:.*]]: f32, %[[S:.*]]: !kgen.struct<(struct<(i32, struct<(i64, f32)>)>)>
+    %v: f32, %s: !kgen.struct<(struct<(i32, struct<(i64, f32)>)>)>)
+    -> !kgen.struct<(struct<(i32, struct<(i64, f32)>)>)> {
+  // The value type is inferred from the chain, as it is for one index.
+  // CHECK-NEXT: kgen.struct.replace %[[V]], %[[S]][0][1][1] : !kgen.struct<(struct<(i32, struct<(i64, f32)>)>)>
+  %0 = kgen.struct.replace %v, %s[0][1][1]
+    : !kgen.struct<(struct<(i32, struct<(i64, f32)>)>)>
+  hlcf.return %0 : !kgen.struct<(struct<(i32, struct<(i64, f32)>)>)>
+}
+
 // CHECK-LABEL: @empty_struct_syntax
 kgen.generator @empty_struct_syntax() -> !kgen.struct<()> {
   // CHECK-NEXT: kgen.struct.create() : !kgen.struct<()>

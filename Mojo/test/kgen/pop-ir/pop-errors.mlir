@@ -303,6 +303,40 @@ kgen.func @struct_extract_nested_not_a_struct(%s: !kgen.struct<(i32)>) {
 
 // -----
 
+// An insert is rebuilt level by level, which a parametric index gives no way
+// to do.
+kgen.generator @struct_replace_parametric<I: index>(%v: i32, %s: !kgen.struct<(i32)>) {
+  // expected-error @below {{'kgen.struct.replace' op expected a constant index}}
+  %0 = "kgen.struct.replace"(%v, %s) { indices = [#kgen.param.decl.ref<"I"> : index] } : (i32, !kgen.struct<(i32)>) -> !kgen.struct<(i32)>
+  hlcf.return
+}
+
+// -----
+
+kgen.func @struct_replace_nested_out_of_bounds(%v: i32, %s: !kgen.struct<(struct<(i32)>)>) {
+  // expected-error @below {{'kgen.struct.replace' op element index 1 out of bounds (>=1)}}
+  %0 = "kgen.struct.replace"(%v, %s) { indices = [0 : index, 1 : index] } : (i32, !kgen.struct<(struct<(i32)>)>) -> !kgen.struct<(struct<(i32)>)>
+  hlcf.return
+}
+
+// -----
+
+kgen.func @struct_replace_into_scalar(%v: i32, %s: !kgen.struct<(i32)>) {
+  // expected-error @below {{'kgen.struct.replace' op index walks into 'i32'}}
+  %0 = "kgen.struct.replace"(%v, %s) { indices = [0 : index, 0 : index] } : (i32, !kgen.struct<(i32)>) -> !kgen.struct<(i32)>
+  hlcf.return
+}
+
+// -----
+
+kgen.func @struct_replace_nested_type(%v: i64, %s: !kgen.struct<(struct<(i32)>)>) {
+  // expected-error @below {{'kgen.struct.replace' op operand type 'i64' does not match struct element type at indices 0, 0: 'i32'}}
+  %0 = "kgen.struct.replace"(%v, %s) { indices = [0 : index, 0 : index] } : (i64, !kgen.struct<(struct<(i32)>)>) -> !kgen.struct<(struct<(i32)>)>
+  hlcf.return
+}
+
+// -----
+
 kgen.func @load_atomic(%p: !kgen.pointer<scalar<f32>>) {
   // expected-error @below {{invalid combination of volatile or invariant with atomic load}}
   pop.load volatile<1> atomic acquire %p: !kgen.pointer<scalar<f32>>

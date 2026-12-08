@@ -1280,3 +1280,71 @@ kgen.generator export @union_gep_offset_top() -> () {
   hlcf.return
 }
 
+// -----
+
+// An insert through a chain writes the field that an extract through the same
+// chain reads.
+!innerTy = !kgen.struct<(index, index)>
+!outerTy = !kgen.struct<(index, !innerTy)>
+
+kgen.generator @nested_replace_reads_back(%v: index) -> index no_inline {
+  %zero = kgen.param.constant: index = <0>
+  %inner = kgen.struct.create(%zero, %zero) : !innerTy
+  %outer = kgen.struct.create(%zero, %inner) : !outerTy
+  %updated = kgen.struct.replace %v, %outer[1][1] : !outerTy
+  %r = kgen.struct.extract %updated[1][1] : !outerTy
+  hlcf.return %r : index
+}
+
+kgen.generator export @nested_replace_reads_back_top() -> () {
+  kgen.param.declare v = <1234>
+  kgen.param.declare X: index =
+    <apply(:(index) -> index @nested_replace_reads_back, v)>
+  // CHECK: = <1234>
+  %0 = kgen.param.constant: index = <X>
+  hlcf.return
+}
+
+// -----
+
+// An insert through a chain rebuilds only the level it walks.
+!innerTy = !kgen.struct<(index, index)>
+!outerTy = !kgen.struct<(index, !innerTy)>
+
+kgen.generator @nested_replace_keeps_siblings(%v: index) -> index no_inline {
+  %zero = kgen.param.constant: index = <0>
+  %inner = kgen.struct.create(%zero, %zero) : !innerTy
+  %outer = kgen.struct.create(%v, %inner) : !outerTy
+  // A write below field 1 must leave field 0 holding %v.
+  %updated = kgen.struct.replace %zero, %outer[1][0] : !outerTy
+  %r = kgen.struct.extract %updated[0] : !outerTy
+  hlcf.return %r : index
+}
+
+// A write at [1][1] must leave its sibling [1][0] alone.
+kgen.generator @nested_replace_keeps_inner_sibling(%v: index) -> index
+    no_inline {
+  %zero = kgen.param.constant: index = <0>
+  %inner = kgen.struct.create(%v, %zero) : !innerTy
+  %outer = kgen.struct.create(%zero, %inner) : !outerTy
+  %updated = kgen.struct.replace %zero, %outer[1][1] : !outerTy
+  %r = kgen.struct.extract %updated[1][0] : !outerTy
+  hlcf.return %r : index
+}
+
+kgen.generator export @nested_replace_keeps_inner_sibling_top() -> () {
+  kgen.param.declare v = <1234>
+  kgen.param.declare X: index =
+    <apply(:(index) -> index @nested_replace_keeps_inner_sibling, v)>
+  // CHECK: = <1234>
+  %0 = kgen.param.constant: index = <X>
+  hlcf.return
+}
+
+kgen.generator export @nested_replace_keeps_siblings_top() -> () {
+  kgen.param.declare v = <1234>
+  kgen.param.declare X: index = <apply(:(index) -> index @nested_replace_keeps_siblings, v)>
+  // CHECK: = <1234>
+  %0 = kgen.param.constant: index = <X>
+  hlcf.return
+}

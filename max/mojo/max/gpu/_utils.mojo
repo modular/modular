@@ -242,7 +242,7 @@ def simd_to_llvm_struct[
                 +_get_kgen_string[_get_kgen_struct_fields[n, dtype]()](),
                 `)>`,
             ],
-            index=__mlir_attr[i.__mlir_index__(), `:index`],
+            indices=__mlir_attr[`[`, i.__mlir_index__(), `]`],
         ](e, st)
 
     return rebind[llvm_struct_dtype_splat_type[dtype, n]](
@@ -393,7 +393,7 @@ def array_to_llvm_struct[
                 +_get_kgen_string[_get_kgen_struct_fields[n, dtype]()](),
                 `)>`,
             ],
-            index=__mlir_attr[i.__mlir_index__(), `:index`],
+            indices=__mlir_attr[`[`, i.__mlir_index__(), `]`],
         ](e, st)
 
     return rebind[llvm_struct_dtype_splat_type[dtype, n]](

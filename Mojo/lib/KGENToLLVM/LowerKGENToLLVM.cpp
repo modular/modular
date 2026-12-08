@@ -1288,11 +1288,13 @@ struct ConvertKGENStructReplace : ConvertPOPToLLVMPattern<StructReplaceOp> {
   LogicalResult matchAndRewrite(StructReplaceOp op,
                                 StructReplaceOpAdaptor adaptor,
                                 DirectRewriter &rewriter) const override {
-    auto kgenStructType = cast<StructType>(op.getContainer().getType());
-    int64_t llvmIdx = getTypeConverter()->getRemappedFieldIndex(
-        kgenStructType, op.getIndexAttr().getInt());
+    FailureOr<SmallVector<int64_t>> positions =
+        remappedFieldIndices(getTypeConverter(), op.getContainer().getType(),
+                             op.getIndices().getValue());
+    if (failed(positions))
+      return op.emitError("index chain does not walk concrete struct types");
     rewriter.replaceOpWithNewOp<LLVM::InsertValueOp>(
-        op, adaptor.getContainer(), adaptor.getValue(), llvmIdx);
+        op, adaptor.getContainer(), adaptor.getValue(), *positions);
     return success();
   }
 };
