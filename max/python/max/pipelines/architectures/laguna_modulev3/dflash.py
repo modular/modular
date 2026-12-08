@@ -47,13 +47,10 @@ from max.nn.kernels import (
 from max.nn.kv_cache import PagedCacheValues as PagedCacheGraphValues
 from max.tensor import Tensor
 
-from .model_config import DFlashLagunaConfig
+from .dflash_config import DFlashLagunaConfig
+from .layers.attention import softplus
 
 __all__ = ["DFlashLaguna", "DFlashLagunaAttention", "DFlashLagunaDecoderLayer"]
-
-
-def _softplus(x: Tensor) -> Tensor:
-    return F.max(x, 0.0) + F.log1p(F.exp(-F.abs(x)))
 
 
 class DFlashLagunaAttention(Module[..., Tensor]):
@@ -159,8 +156,8 @@ class DFlashLagunaAttention(Module[..., Tensor]):
             scale=head_dim**-0.5,
         )
         # The reference computes the gate in float32 and casts it back.
-        gate = _softplus(self.g_proj(x).cast(DType.float32)).cast(attn.dtype)
-        gated = attn.reshape((rows, heads, head_dim)) * F.unsqueeze(gate, -1)
+        gate = softplus(self.g_proj(x).cast(DType.float32)).cast(attn.dtype)
+        gated = attn.reshape((rows, heads, head_dim)) * gate.unsqueeze(-1)
         return self.o_proj(gated.reshape((rows, -1)))
 
 

@@ -31,15 +31,13 @@ from max.driver import CPU
 from max.dtype import DType
 from max.graph import DeviceRef
 from max.nn.kv_cache import KVCacheParams
-from max.pipelines.architectures.dflash_laguna_modulev3 import (
-    DFlashLaguna,
+from max.pipelines.architectures.hf_config_shims import LagunaHFConfig
+from max.pipelines.architectures.laguna_modulev3.dflash import DFlashLaguna
+from max.pipelines.architectures.laguna_modulev3.dflash_config import (
     DFlashLagunaConfig,
     dflash_laguna_draft_width,
-)
-from max.pipelines.architectures.dflash_laguna_modulev3.model_config import (
     drafter_kv_params,
 )
-from max.pipelines.architectures.hf_config_shims import LagunaHFConfig
 from max.pipelines.kv_cache import KVCacheConfig
 from max.pipelines.lib.module_registration import device_mesh
 from max.pipelines.speculative import SpeculativeConfig

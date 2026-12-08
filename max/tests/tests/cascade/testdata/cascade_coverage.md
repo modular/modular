@@ -19,7 +19,7 @@ config the Mach worker does not serve (`mach_worker_gap`), and
 | DFlashDraftModel                               | text_generation       | python | standard server handling | not migrated to Mach |
 | DFlashDraftModel_ModuleV3                      | text_generation       | python | standard server handling | not migrated to Mach |
 | DFlashKimiK25DraftModel                        | text_generation       | python | standard server handling | not migrated to Mach |
-| DFlashLagunaForCausalLM                        | text_generation       | python | standard server handling | not migrated to Mach |
+| DFlashLagunaForCausalLM                        | text_generation       | mach   | CommonTextGenPipeline    | runs only on Mach    |
 | DFlashMiMoV2DraftModel                         | text_generation       | python | standard server handling | not migrated to Mach |
 | DFlyHYV4FlashDraftModel                        | text_generation       | mach   | CommonTextGenPipeline    | runs only on Mach    |
 | DFlyHYV4VLDraftModel                           | text_generation       | python | standard server handling | not migrated to Mach |
@@ -82,7 +82,7 @@ config the Mach worker does not serve (`mach_worker_gap`), and
 | KimiVLForConditionalGeneration                 | text_generation       | python | standard server handling | not migrated to Mach |
 | KimiVLForConditionalGeneration_ModuleV3        | text_generation       | python | standard server handling | not migrated to Mach |
 | LagunaForCausalLM                              | text_generation       | python | standard server handling | not migrated to Mach |
-| LagunaForCausalLM_ModuleV3                     | text_generation       | python | standard server handling | not migrated to Mach |
+| LagunaForCausalLM_ModuleV3                     | text_generation       | mach   | CommonTextGenPipeline    | runs only on Mach    |
 | Lfm2ForCausalLM                                | text_generation       | python | standard server handling | not migrated to Mach |
 | Lfm2VlForConditionalGeneration                 | text_generation       | python | standard server handling | not migrated to Mach |
 | Lfm3AudioForConditionalGeneration              | text_generation       | python | standard server handling | not migrated to Mach |

@@ -36,12 +36,10 @@ from max.dtype import DType
 from max.graph import DeviceRef
 from max.nn.kv_cache import KVCacheParams, MultiKVCacheParams
 from max.nn.outputs import ReturnHiddenStates, ReturnLogits
-from max.pipelines.architectures.dflash_laguna_modulev3 import (
-    DFlashLaguna,
+from max.pipelines.architectures.laguna_modulev3.dflash import DFlashLaguna
+from max.pipelines.architectures.laguna_modulev3.dflash_config import (
     DFlashLagunaConfig,
     DFlashLagunaDraftConfig,
-)
-from max.pipelines.architectures.dflash_laguna_modulev3.model_config import (
     drafter_kv_params,
 )
 from max.pipelines.architectures.laguna_modulev3.laguna import Laguna
@@ -101,8 +99,8 @@ def pipeline_config() -> PipelineConfig:
             ),
             speculative=speculative,
             needs_bitmask_constraints=False,
-            # Laguna serves with its reasoning parser, which must not add the
-            # relaxed-acceptance input Mach's block adapter does not bind.
+            # Laguna serves with its reasoning parser, which must not add a
+            # relaxed-acceptance input: the pairing accepts strictly.
             runtime=SimpleNamespace(
                 reasoning_parser="laguna", prefer_module_v3=True
             ),
