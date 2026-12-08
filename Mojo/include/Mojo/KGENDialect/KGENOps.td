@@ -1211,6 +1211,7 @@ def KGEN_StructCreateOp : KGENOp<"struct.create", [Pure,
   }];
 
   let hasFolder = 1;
+  let hasCanonicalizeMethod = 1;
 }
 
 //===----------------------------------------------------------------------===//

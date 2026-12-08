@@ -2806,6 +2806,7 @@ kgen.generator @struct_extract_through_create_parametric<I: index>(
   "test.use"(%1) : (f32) -> ()
   hlcf.return
 }
+
 // -----
 
 // A nested update reads, updates and writes back; that is one insert.
@@ -2853,5 +2854,158 @@ kgen.func @struct_replace_no_merge_other_field(
   %1 = kgen.struct.replace %v, %0[1] : !kgen.struct<(i32, f32)>
   %2 = kgen.struct.replace %1, %s[1] : !kgen.struct<(struct<(i32, f32)>, struct<(i32, f32)>)>
   hlcf.return %2 : !kgen.struct<(struct<(i32, f32)>, struct<(i32, f32)>)>
+}
+
+// -----
+
+// Rebuilding a nested struct field by field is the field itself.
+// CHECK-LABEL: @struct_create_nested_copy
+// CHECK-SAME: (%[[S:.*]]: !kgen.struct<(struct<(i32, f32)>)>)
+kgen.func @struct_create_nested_copy(%s: !kgen.struct<(struct<(i32, f32)>)>)
+    -> !kgen.struct<(i32, f32)> {
+  // CHECK-NEXT: %[[E:.*]] = kgen.struct.extract %[[S]][0] :
+  // CHECK-NEXT: hlcf.return %[[E]]
+  %0 = kgen.struct.extract %s[0][0] : !kgen.struct<(struct<(i32, f32)>)>
+  %1 = kgen.struct.extract %s[0][1] : !kgen.struct<(struct<(i32, f32)>)>
+  %2 = kgen.struct.create(%0, %1) : !kgen.struct<(i32, f32)>
+  hlcf.return %2 : !kgen.struct<(i32, f32)>
+}
+
+// -----
+
+// Fields taken out of order build a different struct.
+// CHECK-LABEL: @struct_create_nested_swapped
+kgen.func @struct_create_nested_swapped(%s: !kgen.struct<(struct<(i32, i32)>)>)
+    -> !kgen.struct<(i32, i32)> {
+  // CHECK: %[[A:.*]] = kgen.struct.extract %{{.*}}[0][1] :
+  // CHECK: %[[B:.*]] = kgen.struct.extract %{{.*}}[0][0] :
+  // CHECK: kgen.struct.create(%[[A]], %[[B]])
+  %0 = kgen.struct.extract %s[0][1] : !kgen.struct<(struct<(i32, i32)>)>
+  %1 = kgen.struct.extract %s[0][0] : !kgen.struct<(struct<(i32, i32)>)>
+  %2 = kgen.struct.create(%0, %1) : !kgen.struct<(i32, i32)>
+  hlcf.return %2 : !kgen.struct<(i32, i32)>
+}
+
+// -----
+
+// Fields from two different structs do not come from one of them.
+// CHECK-LABEL: @struct_create_nested_two_containers
+kgen.func @struct_create_nested_two_containers(
+    %a: !kgen.struct<(struct<(i32, i32)>)>,
+    %b: !kgen.struct<(struct<(i32, i32)>)>) -> !kgen.struct<(i32, i32)> {
+  // CHECK: %[[A:.*]] = kgen.struct.extract %{{.*}}[0][0] :
+  // CHECK: %[[B:.*]] = kgen.struct.extract %{{.*}}[0][1] :
+  // CHECK: kgen.struct.create(%[[A]], %[[B]])
+  %0 = kgen.struct.extract %a[0][0] : !kgen.struct<(struct<(i32, i32)>)>
+  %1 = kgen.struct.extract %b[0][1] : !kgen.struct<(struct<(i32, i32)>)>
+  %2 = kgen.struct.create(%0, %1) : !kgen.struct<(i32, i32)>
+  hlcf.return %2 : !kgen.struct<(i32, i32)>
+}
+
+// -----
+
+// A prefix reaching a wider struct leaves fields the create does not rebuild.
+// CHECK-LABEL: @struct_create_nested_wider
+kgen.func @struct_create_nested_wider(
+    %s: !kgen.struct<(struct<(i32, f32, i64)>)>) -> !kgen.struct<(i32, f32)> {
+  // CHECK: %[[A:.*]] = kgen.struct.extract %{{.*}}[0][0] :
+  // CHECK: %[[B:.*]] = kgen.struct.extract %{{.*}}[0][1] :
+  // CHECK: kgen.struct.create(%[[A]], %[[B]])
+  %0 = kgen.struct.extract %s[0][0] : !kgen.struct<(struct<(i32, f32, i64)>)>
+  %1 = kgen.struct.extract %s[0][1] : !kgen.struct<(struct<(i32, f32, i64)>)>
+  %2 = kgen.struct.create(%0, %1) : !kgen.struct<(i32, f32)>
+  hlcf.return %2 : !kgen.struct<(i32, f32)>
+}
+
+// -----
+
+// Fields read below different prefixes come from two structs, not one.
+// CHECK-LABEL: @struct_create_nested_other_prefix
+kgen.func @struct_create_nested_other_prefix(
+    %s: !kgen.struct<(struct<(i32, f32)>, struct<(i32, f32)>)>)
+    -> !kgen.struct<(i32, f32)> {
+  // CHECK: %[[A:.*]] = kgen.struct.extract %{{.*}}[0][0] :
+  // CHECK: %[[B:.*]] = kgen.struct.extract %{{.*}}[1][1] :
+  // CHECK: kgen.struct.create(%[[A]], %[[B]])
+  %0 = kgen.struct.extract %s[0][0]
+    : !kgen.struct<(struct<(i32, f32)>, struct<(i32, f32)>)>
+  %1 = kgen.struct.extract %s[1][1]
+    : !kgen.struct<(struct<(i32, f32)>, struct<(i32, f32)>)>
+  %2 = kgen.struct.create(%0, %1) : !kgen.struct<(i32, f32)>
+  hlcf.return %2 : !kgen.struct<(i32, f32)>
+}
+
+// -----
+
+// A parametric last index names no field position, so the create cannot be
+// matched against one.
+// CHECK-LABEL: @struct_create_nested_parametric_field
+kgen.generator @struct_create_nested_parametric_field<I: index>(
+    %s: !kgen.struct<(struct<(i32, i32)>)>) {
+  // CHECK: %[[A:.*]] = kgen.struct.extract %{{.*}}[0][I] :
+  // CHECK: %[[B:.*]] = kgen.struct.extract %{{.*}}[0][1] :
+  // CHECK: kgen.struct.create(%[[A]], %[[B]])
+  %0 = kgen.struct.extract %s[0][I] : !kgen.struct<(struct<(i32, i32)>)>
+  %1 = kgen.struct.extract %s[0][1] : !kgen.struct<(struct<(i32, i32)>)>
+  %2 = kgen.struct.create(%0, %1) : !kgen.struct<(i32, i32)>
+  "test.use"(%2) : (!kgen.struct<(i32, i32)>) -> ()
+  hlcf.return
+}
+
+// -----
+
+// A parametric prefix reaches a struct elaboration has yet to resolve, so the
+// rewrite has no type to check the rebuild against.
+// CHECK-LABEL: @struct_create_nested_parametric_prefix
+kgen.generator @struct_create_nested_parametric_prefix<I: index>(
+    %s: !kgen.struct<(struct<(i32, i32)>, struct<(i32, i32)>)>) {
+  // CHECK: %[[A:.*]] = kgen.struct.extract %{{.*}}[I][0] :
+  // CHECK: %[[B:.*]] = kgen.struct.extract %{{.*}}[I][1] :
+  // CHECK: kgen.struct.create(%[[A]], %[[B]])
+  %0 = kgen.struct.extract %s[I][0]
+    : !kgen.struct<(struct<(i32, i32)>, struct<(i32, i32)>)>
+  %1 = kgen.struct.extract %s[I][1]
+    : !kgen.struct<(struct<(i32, i32)>, struct<(i32, i32)>)>
+  %2 = kgen.struct.create(%0, %1) : !kgen.struct<(i32, i32)>
+  "test.use"(%2) : (!kgen.struct<(i32, i32)>) -> ()
+  hlcf.return
+}
+
+// -----
+
+// The prefix the create collapses to can be more than one index long.
+// CHECK-LABEL: @struct_create_nested_deep_prefix
+// CHECK-SAME: (%[[S:.*]]: !kgen.struct<(struct<(i32, struct<(i32, f32)>)>)>)
+kgen.func @struct_create_nested_deep_prefix(
+    %s: !kgen.struct<(struct<(i32, struct<(i32, f32)>)>)>)
+    -> !kgen.struct<(i32, f32)> {
+  // CHECK-NEXT: %[[E:.*]] = kgen.struct.extract %[[S]][0][1] :
+  // CHECK-NEXT: hlcf.return %[[E]]
+  %0 = kgen.struct.extract %s[0][1][0]
+    : !kgen.struct<(struct<(i32, struct<(i32, f32)>)>)>
+  %1 = kgen.struct.extract %s[0][1][1]
+    : !kgen.struct<(struct<(i32, struct<(i32, f32)>)>)>
+  %2 = kgen.struct.create(%0, %1) : !kgen.struct<(i32, f32)>
+  hlcf.return %2 : !kgen.struct<(i32, f32)>
+}
+
+// -----
+
+// Operands that spell the same chain differently still rebuild one struct.
+// The parent stays for its other user, so its own chain was never merged.
+// CHECK-LABEL: @struct_create_nested_mixed_parents
+// CHECK-SAME: (%[[S:.*]]: !kgen.struct<(struct<(i32, f32)>)>)
+kgen.func @struct_create_nested_mixed_parents(
+    %s: !kgen.struct<(struct<(i32, f32)>)>) -> !kgen.struct<(i32, f32)> {
+  // CHECK: %[[P:.*]] = kgen.struct.extract %[[S]][0] :
+  // CHECK: "test.use"(%[[P]])
+  // CHECK: %[[E:.*]] = kgen.struct.extract %[[S]][0] :
+  // CHECK: hlcf.return %[[E]]
+  %0 = kgen.struct.extract %s[0] : !kgen.struct<(struct<(i32, f32)>)>
+  "test.use"(%0) : (!kgen.struct<(i32, f32)>) -> ()
+  %1 = kgen.struct.extract %s[0][0] : !kgen.struct<(struct<(i32, f32)>)>
+  %2 = kgen.struct.extract %0[1] : !kgen.struct<(i32, f32)>
+  %3 = kgen.struct.create(%1, %2) : !kgen.struct<(i32, f32)>
+  hlcf.return %3 : !kgen.struct<(i32, f32)>
 }
 

@@ -935,6 +935,67 @@ OpFoldResult StructCreateOp::fold(FoldAdaptor adaptor) {
   return {};
 }
 
+/// The struct `extract` reads and the whole chain it takes to its element,
+/// with a parent extract folded in. Folding a parent whose own chain does not
+/// resolve is caught by the caller, which infers a result type from the chain.
+static std::pair<TypedValue<StructType>, SmallVector<Attribute>>
+flattenExtractChain(StructExtractOp extract) {
+  SmallVector<Attribute> indices(extract.getIndices().getValue());
+  TypedValue<StructType> container = extract.getContainer();
+  while (auto parent = container.getDefiningOp<StructExtractOp>()) {
+    ArrayRef<Attribute> above = parent.getIndices().getValue();
+    indices.insert(indices.begin(), above.begin(), above.end());
+    container = parent.getContainer();
+  }
+  return {container, std::move(indices)};
+}
+
+LogicalResult StructCreateOp::canonicalize(StructCreateOp op,
+                                           PatternRewriter &rewriter) {
+  // A struct rebuilt field by field out of one it already holds. Before:
+  //   %a = kgen.struct.extract %x[p][0]
+  //   %b = kgen.struct.extract %x[p][1]
+  //   %r = kgen.struct.create(%a, %b)
+  // After:
+  //   %r = kgen.struct.extract %x[p]
+  // This is the chain form of the copy `fold` elides, which only sees a
+  // one-level extract.
+  if (op.getElements().empty())
+    return failure();
+  auto first = op.getElements().front().getDefiningOp<StructExtractOp>();
+  if (!first)
+    return failure();
+
+  auto [container, firstChain] = flattenExtractChain(first);
+  if (firstChain.size() < 2)
+    return failure();
+  ArrayRef<Attribute> prefix = ArrayRef<Attribute>(firstChain).drop_back();
+
+  for (auto [field, element] : llvm::enumerate(op.getElements())) {
+    auto extract = element.getDefiningOp<StructExtractOp>();
+    if (!extract)
+      return failure();
+    auto [elementContainer, chain] = flattenExtractChain(extract);
+    if (elementContainer != container || chain.size() != prefix.size() + 1 ||
+        ArrayRef<Attribute>(chain).drop_back() != prefix) {
+      return failure();
+    }
+    auto last = dyn_cast<IntegerAttr>(chain.back());
+    if (!last || last.getInt() != static_cast<int64_t>(field))
+      return failure();
+  }
+
+  // Every field is accounted for only when the struct the prefix reaches is
+  // the one being rebuilt.
+  if (StructExtractOp::inferResultType(container.getType(), prefix) !=
+      op.getType())
+    return failure();
+
+  rewriter.replaceOpWithNewOp<StructExtractOp>(op, op.getType(), container,
+                                               prefix);
+  return success();
+}
+
 ErrorTreeOrSuccess StructCreateOp::interpret(ArrayRef<Attribute> operands,
                                              InterpreterState &state) {
   return state.interpretOpWithFolder(this->getOperation(), operands);
