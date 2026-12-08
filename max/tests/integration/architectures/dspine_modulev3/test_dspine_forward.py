@@ -32,7 +32,7 @@ from fixture import (
 )
 from max import functional as F
 from max import tree
-from max.driver import CPU, Accelerator, accelerator_count
+from max.driver import CPU, Accelerator
 from max.dtype import DType
 from max.engine import InferenceSession
 from max.graph import DeviceRef, TensorType
@@ -274,8 +274,6 @@ BRIDGE_L = 3
 BRIDGE_T = 4
 BRIDGE_BLOCKS = 3
 BRIDGE_EPS = 1e-6
-BRIDGE_H_SERVED = 5120
-BRIDGE_BLOCKS_SERVED = 64
 
 
 def _bridge_state_dict(g: torch.Generator) -> dict[str, torch.Tensor]:
@@ -297,9 +295,7 @@ class _BridgeWrites(Module[..., list[Tensor]]):
     def forward(self, u: Tensor, anchor_ids: Tensor) -> list[Tensor]:
         outputs: list[Tensor] = []
         for layer in range(self.bridge.num_layers):
-            h, packed, rms = self.bridge.write(
-                u, anchor_ids, layer, fused=False
-            )
+            h, packed, rms = self.bridge.write(u, anchor_ids, layer)
             outputs.extend((h, packed, rms))
         return outputs
 
@@ -358,149 +354,3 @@ def test_delta_is_visible_against_u() -> None:
     assert delta / scale > 0.01, (
         f"delta/u ratio {delta / scale:.4f} too small to test the write"
     )
-
-
-class _FusedBridgeWrites(Module[..., list[Tensor]]):
-    def __init__(self, bridge: DSpineBridge) -> None:
-        self.bridge = bridge
-
-    def forward(self, u: Tensor, anchor_ids: Tensor) -> list[Tensor]:
-        outputs: list[Tensor] = []
-        for layer in range(self.bridge.num_layers):
-            h, packed, rms = self.bridge.write(u, anchor_ids, layer)
-            outputs.extend((h, packed, rms))
-        return outputs
-
-
-def _bridge_types(
-    device: DeviceRef, hidden: int
-) -> tuple[TensorType, TensorType]:
-    return (
-        TensorType(DType.bfloat16, ["rows", hidden], device),
-        TensorType(DType.int64, ["blocks"], device),
-    )
-
-
-def test_fused_write_cpu_arm_matches_the_staged_expressions() -> None:
-    """On CPU the fused write's arms are the same staged expressions.
-
-    Both methods evaluate the staged chain there, so this pins the CPU
-    fallback of the fused write to the staged one; the fused kernels
-    are GPU-only and are pinned by the GPU test below.
-    """
-    sd = _bridge_state_dict(torch.Generator().manual_seed(8))
-    cfg = replace(
-        module_config().dspine,
-        hidden_size=BRIDGE_H,
-        num_hidden_layers=BRIDGE_L,
-        num_attention_heads=2,
-        num_key_value_heads=2,
-        head_dim=8,
-        vocab_size=BRIDGE_V,
-        block_size=BRIDGE_T,
-        code_size=BRIDGE_C,
-        rank=BRIDGE_R,
-        bridge_eps=BRIDGE_EPS,
-        feature_layers=tuple(range(BRIDGE_L)),
-    )
-    bridge = bridge_module(sd, module_config(cfg))
-    rng = np.random.default_rng(9)
-    u = torch.from_numpy(
-        bf16(rng, BRIDGE_BLOCKS * BRIDGE_T, BRIDGE_H, scale=1.0)
-    ).view(torch.bfloat16)
-    anchor_ids = rng.integers(BRIDGE_V, size=(BRIDGE_BLOCKS,), dtype=np.int64)
-    types = _bridge_types(DeviceRef.CPU(), BRIDGE_H)
-    staged = _BridgeWrites(bridge).compile(*types)
-    u_t = Tensor.from_dlpack(u)
-    a_t = Tensor.from_dlpack(anchor_ids)
-    staged_out = staged(u_t, a_t)
-    fused = _FusedBridgeWrites(bridge).compile(*types)
-    fused_out = fused(u_t, a_t)
-    for layer in range(BRIDGE_L):
-        for staged_v, fused_v in zip(
-            staged_out[3 * layer : 3 * layer + 3],
-            fused_out[3 * layer : 3 * layer + 3],
-            strict=True,
-        ):
-            torch.testing.assert_close(
-                torch.from_dlpack(staged_v),
-                torch.from_dlpack(fused_v),
-                rtol=0,
-                atol=0,
-            )
-
-
-@pytest.mark.skipif(accelerator_count() == 0, reason="needs a GPU")
-def test_fused_write_is_bit_identical_on_gpu() -> None:
-    """The fused kernels produce the staged write's exact bits on GPU.
-
-    Both arms compile for the GPU at the served hidden width over 256
-    rows, so the fused arm takes the fused kernels. The served write
-    covers 1024 rows at concurrency 64 (64 blocks of 16 slots); both
-    row counts saturate the SMs and exceed the one-pass block tiers at
-    hidden 5120, so both resolve to the default multi-pass tier with
-    full SIMD, the tier the compiler's ``mo.reduce.add`` body takes.
-    All three outputs, rms included, must agree bit for bit.
-    """
-    sd = bridge_state_dict(
-        torch.Generator().manual_seed(8),
-        hidden=BRIDGE_H_SERVED,
-        code=BRIDGE_C,
-        rank=BRIDGE_R,
-        vocab=BRIDGE_V,
-        layers=BRIDGE_L,
-        write_scale=4.0,
-    )
-    cfg = replace(
-        module_config().dspine,
-        hidden_size=BRIDGE_H_SERVED,
-        num_hidden_layers=BRIDGE_L,
-        num_attention_heads=2,
-        num_key_value_heads=2,
-        head_dim=8,
-        vocab_size=BRIDGE_V,
-        block_size=BRIDGE_T,
-        code_size=BRIDGE_C,
-        rank=BRIDGE_R,
-        bridge_eps=BRIDGE_EPS,
-        feature_layers=tuple(range(BRIDGE_L)),
-    )
-    device = Accelerator()
-    device_ref = DeviceRef.from_device(device)
-    with F.lazy(), default_device(device):
-        bridge = DSpineBridge(module_config(cfg))
-        bridge.load_state_dict(
-            {
-                name.removeprefix(
-                    "selected_prefix_bridge."
-                ): Tensor.from_dlpack(value)
-                for name, value in sd.items()
-                if name.startswith("selected_prefix_bridge.")
-            }
-        )
-    rng = np.random.default_rng(9)
-    u = torch.from_numpy(
-        bf16(rng, BRIDGE_BLOCKS_SERVED * BRIDGE_T, BRIDGE_H_SERVED, scale=1.0)
-    ).view(torch.bfloat16)
-    anchor_ids = rng.integers(
-        BRIDGE_V, size=(BRIDGE_BLOCKS_SERVED,), dtype=np.int64
-    )
-    types = _bridge_types(device_ref, BRIDGE_H_SERVED)
-    staged = _BridgeWrites(bridge).compile(*types)
-    u_t = Tensor.from_dlpack(u).to(device)
-    a_t = Tensor.from_dlpack(anchor_ids).to(device)
-    staged_out = staged(u_t, a_t)
-    fused = _FusedBridgeWrites(bridge).compile(*types)
-    fused_out = fused(u_t, a_t)
-    for layer in range(BRIDGE_L):
-        for staged_v, fused_v in zip(
-            staged_out[3 * layer : 3 * layer + 3],
-            fused_out[3 * layer : 3 * layer + 3],
-            strict=True,
-        ):
-            torch.testing.assert_close(
-                torch.from_dlpack(staged_v.to(CPU())),
-                torch.from_dlpack(fused_v.to(CPU())),
-                rtol=0,
-                atol=0,
-            )
