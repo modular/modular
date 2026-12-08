@@ -1,0 +1,29 @@
+load("//bazel:api.bzl", "modular_run_binary_test", "mojo_binary", "mojo_filecheck_test")
+
+package(default_visibility = ["//visibility:private"])
+
+mojo_binary(
+    name = "tests",
+    srcs = ["tests.mojo"],
+    deps = [
+        "@mojo//:std",
+    ],
+)
+
+modular_run_binary_test(
+    name = "tests_test",
+    size = "small",
+    binary = "tests",
+)
+
+[
+    mojo_filecheck_test(
+        name = src.split(".")[0] + "_test",
+        size = "small",
+        srcs = [src],
+        deps = [
+            "@mojo//:std",
+        ],
+    )
+    for src in glob(["step*.mojo"])
+]

@@ -14,28 +14,20 @@
       ]
     },
     {
-      "label": "Language basics",
       "type": "category",
+      "label": "Tour of Mojo",
       "className": "sidebar-heading",
       "collapsed": false,
       "items": [
-        "docs/manual/basics",
-        "docs/manual/functions",
-        "docs/manual/variables",
-        "docs/manual/types",
-        "docs/manual/operators",
-        "docs/manual/control-flow",
-        "docs/manual/errors",
-        {
-          "label": "Structs",
-          "type": "category",
-          "collapsed": true,
-          "items": [
-            "docs/manual/structs/index",
-            "docs/manual/structs/operator-support"
-          ]
-        },
-        "docs/manual/packages"
+        "docs/manual/tour/index",
+        "docs/manual/tour/values-and-types",
+        "docs/manual/tour/strings",
+        "docs/manual/tour/collections",
+        "docs/manual/tour/functions",
+        "docs/manual/tour/errors",
+        "docs/manual/tour/files-and-context-managers",
+        "docs/manual/tour/structs",
+        "docs/manual/tour/ownership"
       ]
     },
     {

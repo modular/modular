@@ -606,6 +606,10 @@ context manager that defines only `__enter__()` is valid; `__exit__()` is
 optional. When the block exits, `__exit__()` is called if it exists, even
 if an error occurs.
 
+The `as` clause is optional. Use it to bind the value returned by
+`__enter__()` when the block needs that value. Omit it when the block only
+needs enter and exit behavior, such as to scope a timer or tracing operation.
+
 A minimal custom context manager:
 
 ```mojo
