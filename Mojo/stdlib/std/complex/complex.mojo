@@ -302,6 +302,8 @@ struct ComplexSIMD[dtype: DType, length: SIMDLength](
         Returns:
             Value of `sqrt(re*re + im*im)`.
         """
+        comptime if Self.dtype.is_floating_point():
+            return std.math.hypot(self.re, self.im)
         return llvm_intrinsic["llvm.sqrt", SIMD[Self.dtype, Self.length]](
             self.squared_norm()
         )
