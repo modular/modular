@@ -19,6 +19,7 @@ from std.io import (
     IOError,
     RawFileDescriptor,
 )
+from std.pathlib import Path
 from std.sys import size_of
 from std.sys._io import stdin, stdout, stderr
 from std.sys._libc import FcntlCommands, FcntlFDFlags, fcntl, pipe
@@ -97,6 +98,16 @@ def test_read_bytes_over_int_max() raises:
         reader.close()
     assert_equal(n, 2)
     assert_equal(String(from_utf8_lossy=buffer[:n]), "ab")
+
+
+def test_write_bytes_over_int_max() raises:
+    var mapping = ZeroedMmap[mut=True](Int(c_int.max) + 1)
+    var bytes = mapping.as_bytes()
+    var dev_null = open(Path.devnull(), "w")
+    var writer = RawFileDescriptor(dev_null)
+    # More bytes than macOS will write in a single call.
+    writer.write_bytes(bytes)
+    dev_null^.close()
 
 
 def test_close_closes_fd() raises:

@@ -927,7 +927,7 @@ struct CompilationTarget[_mlir_value: _TargetType = _current_target(), //](
         Returns:
             True if the host operating system is macOS and False otherwise.
         """
-        return Self._os() in ["darwin", "macosx"]
+        return Self._os() == "darwin" or Self._os() == "macosx"
 
 
 def platform_map[
