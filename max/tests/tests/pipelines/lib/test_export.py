@@ -19,18 +19,19 @@ import json
 import math
 import struct
 from collections import OrderedDict
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any, Literal, cast
 from unittest.mock import MagicMock, Mock, NonCallableMock, PropertyMock, patch
 
 import huggingface_hub
 import pytest
 from click.testing import CliRunner
 from max import tree
-from max._artifact import ArtifactError, HuggingFaceRef
+from max._artifact import ArtifactError, HuggingFaceRef, overlap_helpers
 from max._artifact import export as export_module
 from max._artifact.batch_processor import BatchProcessorDims
 from max._artifact.engine_config import (
@@ -58,6 +59,7 @@ from max._artifact.export import (
     pipeline_engine_config,
     pipeline_kv_cache,
     pipeline_modules,
+    pipeline_overlap_helpers,
     pipeline_sampling_defaults,
     pipeline_weight_census,
     serves_prefix_caching,
@@ -79,6 +81,11 @@ from max._artifact.kv_cache import (
     StateRegion,
 )
 from max._artifact.model_artifact import ModelArtifact
+from max._artifact.overlap_helpers import (
+    HelperRole,
+    spec_realize_inplace_dp_graph_name,
+    spec_realize_mixed_inplace_graph_name,
+)
 from max._artifact.pipeline_modules import PipelineModules
 from max._artifact.sampling_defaults import SamplingDefaults
 from max._artifact.serialization import deserialize, serialize
@@ -91,10 +98,11 @@ from max._artifact.vision import (
     VisionMetadata,
 )
 from max._artifact.weight_census import TensorRecord
+from max._entrypoints.pipelines import cli_export
 from max.driver import CPU, Device, DeviceSpec
 from max.dtype import DType
 from max.engine import InferenceSession, Model
-from max.graph import BufferType, DeviceRef, TensorType, TensorValue
+from max.graph import BufferType, DeviceRef, Graph, TensorType, TensorValue
 from max.nn.kv_cache import (
     KVCacheContextParallel,
     KVCacheQuantizationConfig,
@@ -122,6 +130,7 @@ from max.pipelines.lib import (
     MemoryPlan,
     ModelInputs,
     ModelOutputs,
+    PipelineArgs,
     PipelineConfig,
     PipelineModelWithKVCache,
     PipelineRuntimeConfig,
@@ -154,8 +163,30 @@ from max.pipelines.speculative import SpeculativeConfig, spec_adapters
 from max.pipelines.speculative.config import VerifyWidthRange
 from max.tensor.compilation import CompiledCallable
 from max.tensor.sharding.types import as_layout
+from typing_extensions import TypedDict, Unpack
 
 X = TensorType(DType.float32, ["batch", 4], device=DeviceRef.CPU())
+
+
+class _SpecConfigFields(TypedDict, total=False):
+    """The SpeculativeConfig keys the tests' model_construct splats name."""
+
+    speculative_method: Literal["mtp", "dflash2"]
+    num_speculative_tokens: int | str
+    per_row_verify: bool
+    adaptive_speculative_min_batch_size: int
+    num_speculative_tokens_per_batch_size: list[VerifyWidthRange] | None
+    num_speculative_tokens_mixed_batch: int | None
+    draft_proposal: Literal["sampled"]
+
+
+class _LadderExpect(TypedDict):
+    """The ladder keys the export records for the recipe's fields."""
+
+    k: int
+    widths: tuple[int, ...]
+    min_batch_size: int | None
+    per_row: bool
 
 
 class _Scale(Module):
@@ -272,6 +303,118 @@ def test_only_an_accelerator_export_ships_the_overlap_helpers() -> None:
     assert not ships_overlap_helpers([CPU()])
     assert ships_overlap_helpers([accelerator])
     assert ships_overlap_helpers([CPU(), accelerator])
+
+
+def _export_helpers(
+    per_row_verify: bool | None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[dict[str, CompiledCallable[..., object]], list[str]]:
+    """Compiles the overlap helpers an export of the pipeline ships.
+
+    Builds the helpers of a speculative pipeline whose config asks for
+    ``per_row_verify`` when it is not ``None``, and whose spec decoder
+    returns int32 next drafts over two attention caches on two devices.
+
+    Returns:
+        The compiled helpers, keyed by role, and the name of each graph
+        they hold.
+    """
+    fields: _SpecConfigFields = {
+        "speculative_method": "mtp",
+        "num_speculative_tokens": 3,
+    }
+    if per_row_verify is not None:
+        fields["per_row_verify"] = per_row_verify
+    config = _pipeline_config(
+        sampling=SamplingConfig.model_construct(),
+        speculative=SpeculativeConfig(**fields),
+    )
+    return _export_helpers_for(config, monkeypatch)
+
+
+def _export_helpers_for(
+    config: PipelineConfig, monkeypatch: pytest.MonkeyPatch
+) -> tuple[dict[str, CompiledCallable[..., object]], list[str]]:
+    """Compiles the overlap helpers an export of ``config`` ships.
+
+    The spec decoder returns int32 next drafts over two attention caches
+    on two devices.
+
+    Returns:
+        The compiled helpers, keyed by role, and the name of each graph
+        they hold.
+    """
+    # A spec decoder that returns int32 next drafts and takes no positions.
+    signature: tuple[list[object], tree.TreeDef] = ([], tree.flatten({})[1])
+    # The fake stands in for a compiled callable the helpers only introspect.
+    spec_decoder: CompiledCallable[..., object] = _fake(
+        out_layouts=[_fake(dtype=DType.int32)] * 3,
+        graph_signature=lambda: signature,
+    )
+    kv_params = MagicMock(spec=MultiKVCacheParams)
+    kv_params.children = {
+        "mha": MagicMock(spec=MHAKVCacheParams),
+        "mla": MagicMock(spec=MLAKVCacheParams),
+    }
+    names: list[str] = []
+
+    class FakeSession:
+        def __init__(self, devices: list[CPU]) -> None:
+            pass
+
+        def compile(self, graph: Graph) -> object:
+            names.append(graph.name)
+            return Mock(export_mef=lambda path: None)
+
+    monkeypatch.setattr(overlap_helpers, "InferenceSession", FakeSession)
+    helpers = pipeline_overlap_helpers(
+        config,
+        _fake(devices=[CPU(), CPU()]),
+        PipelineModules({GraphRole.SPEC_DECODER.value: spec_decoder}),
+        kv_params,
+    )
+    return helpers, names
+
+
+def test_a_per_row_export_ships_the_scores_feeds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A per-row verify export ships the ``_scores`` builds under both
+    realize roles, two inputs more than today's build, so a build without
+    them fails at startup rather than in the feed."""
+    scored, scored_names = _export_helpers(True, monkeypatch)
+    plain, _ = _export_helpers(False, monkeypatch)
+    for role, name in (
+        (
+            HelperRole.SPEC_REALIZE_INPLACE.value,
+            spec_realize_inplace_dp_graph_name(
+                2, 2, DType.int32, draft_scores=True
+            ),
+        ),
+        (
+            HelperRole.SPEC_REALIZE_MIXED_INPLACE.value,
+            spec_realize_mixed_inplace_graph_name(
+                2, 2, DType.int32, draft_scores=True
+            ),
+        ),
+    ):
+        assert name in scored_names
+        assert len(scored[role].in_layouts) == len(plain[role].in_layouts) + 2
+
+
+@pytest.mark.parametrize("per_row_verify", [None, False])
+def test_a_non_per_row_export_keeps_today_s_feeds(
+    per_row_verify: bool | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An overlapped export without per-row verify ships today's builds.
+
+    An unconditional flip would ship the +2-input ``_scores`` builds that
+    the boot refuses by name, breaking every re-exported non-per-row
+    overlapped artifact, so only a per-row export scores."""
+    _, names = _export_helpers(per_row_verify, monkeypatch)
+    assert spec_realize_inplace_dp_graph_name(2, 2, DType.int32) in names
+    assert spec_realize_mixed_inplace_graph_name(2, 2, DType.int32) in names
+    assert not any("_scores" in name for name in names)
 
 
 def test_only_a_graph_with_mrope_positions_takes_the_positions_feed() -> None:
@@ -968,9 +1111,8 @@ def test_a_speculative_expert_parallel_export_leaves_room_for_verify_rows() -> (
 ):
     speculative = SpeculativeConfig.model_construct(
         speculative_method="dflash2",
-        num_speculative_tokens=7,
+        verify_widths=7,
         num_speculative_tokens_per_batch_size=None,
-        adaptive_speculative_widths=None,
         adaptive_speculative_min_batch_size=1,
         num_speculative_tokens_mixed_batch=None,
     )
@@ -1123,7 +1265,7 @@ def test_engine_config_copies_the_speculative_settings(greedy: bool) -> None:
         sampling=SamplingConfig.model_construct(),
         speculative=SpeculativeConfig.model_construct(
             speculative_method="mtp",
-            num_speculative_tokens=3,
+            verify_widths=3,
             use_greedy_acceptance=greedy,
         ),
         reasoning_parser="gemma4",
@@ -1159,7 +1301,7 @@ def test_engine_config_records_the_proposer_facts(
     config = _pipeline_config(
         sampling=SamplingConfig.model_construct(),
         speculative=SpeculativeConfig.model_construct(
-            speculative_method=method, num_speculative_tokens=7
+            speculative_method=method, verify_widths=7
         ),
     )
     speculative = pipeline_engine_config(config, _PLAN).speculative
@@ -1219,7 +1361,7 @@ def _ranges(small: int, large: int) -> list[VerifyWidthRange]:
         ),
         # Adaptive widths are each reachable.
         (
-            {"adaptive_speculative_widths": "2,4,7"},
+            {"num_speculative_tokens": "2,4,7"},
             False,
             False,
             (2, 4, 7),
@@ -1228,24 +1370,23 @@ def _ranges(small: int, large: int) -> list[VerifyWidthRange]:
     ],
 )
 def test_engine_config_records_the_verify_widths_of_the_width_policy(
-    fields: dict[str, Any],
+    fields: _SpecConfigFields,
     mixed_batches: bool | None,
     takes_prefill_rows: bool,
     widths: tuple[int, ...],
     mixed: int | None,
 ) -> None:
-    speculative_fields: dict[str, Any] = {
+    speculative_fields: _SpecConfigFields = {
         "speculative_method": "dflash2",
         "num_speculative_tokens": 7,
         "num_speculative_tokens_per_batch_size": None,
-        "adaptive_speculative_widths": None,
         "adaptive_speculative_min_batch_size": 1,
         "num_speculative_tokens_mixed_batch": None,
         **fields,
     }
     config = _pipeline_config(
         sampling=SamplingConfig.model_construct(),
-        speculative=SpeculativeConfig.model_construct(**speculative_fields),
+        speculative=SpeculativeConfig.model_validate(speculative_fields),
         mixed_batches=mixed_batches,
     )
     facts = SpecGraphFacts(
@@ -1274,7 +1415,7 @@ def test_a_glm_dcp_mtp_export_records_the_prefill_row(dcp: int) -> None:
         sampling=SamplingConfig.model_construct(),
         speculative=SpeculativeConfig.model_construct(
             speculative_method="mtp",
-            num_speculative_tokens=3,
+            verify_widths=3,
         ),
         data_parallel_degree=1,
         decode_context_parallel_degree=dcp,
@@ -1305,37 +1446,130 @@ def test_a_glm_dcp_mtp_export_records_the_prefill_row(dcp: int) -> None:
 
 
 @pytest.mark.parametrize(
-    "flags, mixed",
+    "spec_fields, expect",
     [
-        # Unnamed: the graph's mixed verify width.
-        ([], 7),
-        # Off by name: still the graph's width, which the engine serves or
-        # not by its own flag.
-        (["--no-enable-spec-decode-mixed-batches"], 7),
+        pytest.param(
+            dict(
+                speculative_method="mtp",
+                num_speculative_tokens="1,3",
+                adaptive_speculative_min_batch_size=2,
+            ),
+            dict(k=3, widths=(1, 3), min_batch_size=2, per_row=False),
+            id="plain-ladder",
+        ),
+        # A ladder with no floor records no floor key, not a floor of 1.
+        pytest.param(
+            dict(
+                speculative_method="mtp",
+                num_speculative_tokens="1,3",
+            ),
+            dict(k=3, widths=(1, 3), min_batch_size=None, per_row=False),
+            id="ladder-without-floor",
+        ),
+        # A per-row + adaptive MTP K=5 recipe: the sidecar records
+        # ``per_row_verify`` beside the ladder keys.
+        pytest.param(
+            dict(
+                speculative_method="mtp",
+                per_row_verify=True,
+                num_speculative_tokens="1,5",
+                adaptive_speculative_min_batch_size=2,
+                draft_proposal="sampled",
+            ),
+            dict(k=5, widths=(1, 5), min_batch_size=2, per_row=True),
+            id="glm-5-3-mtp-per-row-recipe",
+        ),
     ],
 )
-def test_a_cli_export_records_the_graphs_mixed_width(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    flags: list[str],
-    mixed: int,
+def test_engine_config_records_the_adaptive_verify_ladder(
+    spec_fields: _SpecConfigFields, expect: _LadderExpect
 ) -> None:
-    from max._entrypoints.pipelines import cli_export
+    """The export fills the ladder keys from the pipeline's width policy,
+    with or without the per-row recipe's marker beside them."""
+    config = _pipeline_config(
+        sampling=SamplingConfig.model_construct(),
+        speculative=SpeculativeConfig(**spec_fields),
+    )
+    engine_config = pipeline_engine_config(config, _PLAN)
+    speculative = engine_config.speculative
+    assert speculative is not None
+    # The recipe's MTP depth.
+    assert speculative.num_speculative_tokens == expect["k"]
+    assert speculative.adaptive_verify_widths == expect["widths"]
+    assert (
+        speculative.adaptive_verify_min_batch_size == expect["min_batch_size"]
+    )
+    if expect["per_row"]:
+        # The per-row marker, and the ladder ends at K and stays within
+        # the captured widths.
+        assert speculative.per_row_verify
+        assert speculative.verify_widths == expect["widths"]
+    # The keys are export-time facts pinned against the Rust reader's fixture;
+    # compare parsed structures, as formatting and key order carry no contract.
+    section = engine_config.__serialize__()["speculative"]
+    assert isinstance(section, dict)
+    if expect["per_row"]:
+        assert section["per_row_verify"] is True
+        assert section["adaptive_verify_widths"] == list(expect["widths"])
+        assert (
+            section["adaptive_verify_min_batch_size"]
+            == expect["min_batch_size"]
+        )
+    elif expect["min_batch_size"] is None:
+        assert "adaptive_verify_min_batch_size" not in section
+    else:
+        fixture = json.loads(
+            (
+                Path(__file__).parent.parent
+                / "testdata"
+                / "adaptive_verify_sidecar.json"
+            ).read_text()
+        )
+        assert section == fixture
 
-    args: list[Any] = []
+
+def test_engine_config_records_no_ladder_without_adaptive_widths() -> None:
+    """A static width policy leaves both ladder keys unset."""
+    config = _pipeline_config(
+        sampling=SamplingConfig.model_construct(),
+        speculative=SpeculativeConfig.model_construct(
+            speculative_method="mtp",
+            verify_widths=3,
+        ),
+    )
+    speculative = pipeline_engine_config(config, _PLAN).speculative
+    assert speculative is not None
+    assert speculative.adaptive_verify_widths is None
+    assert speculative.adaptive_verify_min_batch_size is None
+
+
+@dataclass
+class _CliExport:
+    result: Any
+    pipeline_args: list[Any]
+    exports: list[dict[str, Any]]
+
+
+def _run_cli_export(
+    output: Path, monkeypatch: pytest.MonkeyPatch, flags: Sequence[str] = ()
+) -> _CliExport:
+    run = _CliExport(result=None, pipeline_args=[], exports=[])
 
     def from_args(pipeline_args: Any) -> Any:
-        args.append(pipeline_args)
+        run.pipeline_args.append(pipeline_args)
         return pipeline_args
 
+    def export_pipeline(
+        config: Any, path: Path, *_: Any, **kwargs: Any
+    ) -> Path:
+        run.exports.append(kwargs)
+        return path
+
     monkeypatch.setattr(PipelineConfig, "from_args", staticmethod(from_args))
-    monkeypatch.setattr(
-        export_module,
-        "export_pipeline",
-        lambda config, output, *_, **__: output,
-    )
+    monkeypatch.setattr(export_module, "export_pipeline", export_pipeline)
     # The placeholder repo is never fetched.
     with (
+        patch.object(ModelManifest, "_load_model_index", return_value=None),
         patch("max.pipelines.lib.config.model_config.validate_hf_repo_access"),
         patch("max.pipelines.weights.hf_utils.validate_hf_repo_access"),
         patch(
@@ -1352,18 +1586,138 @@ def test_a_cli_export_records_the_graphs_mixed_width(
             return_value=MagicMock(architectures=None),
         ),
     ):
-        result = CliRunner().invoke(
+        run.result = CliRunner().invoke(
             cli_export,
-            [
-                "--model-path",
-                "org/model",
-                "--output",
-                str(tmp_path / "pipeline"),
-                *flags,
-            ],
+            ["--model-path", "org/model", "--output", str(output), *flags],
         )
-    assert result.exit_code == 0, result.output
-    (pipeline_args,) = args
+    return run
+
+
+def test_a_cli_export_records_its_inputs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = _run_cli_export(
+        tmp_path / "pipeline",
+        monkeypatch,
+        [
+            "--max-batch-size",
+            "16",
+            "--prefill-graph-max-tokens",
+            "32",
+            "--served-model-name",
+            "chat",
+        ],
+    )
+    assert run.result.exit_code == 0, run.result.output
+    (export,) = run.exports
+    inputs = export["inputs"]
+    assert inputs["pipeline"]["model_path"] == "org/model"
+    assert "served_model_name" not in inputs["pipeline"]
+    assert inputs["pipeline"]["runtime"]["max_batch_size"] == 16
+    assert inputs["prefill_graph_max_tokens"] == 32
+    assert inputs["target"] is None
+    assert inputs["format_spec_sha256"] is None
+    assert json.loads(json.dumps(inputs)) == inputs
+
+
+def _exported(
+    output: Path, monkeypatch: pytest.MonkeyPatch, flags: Sequence[str]
+) -> Path:
+    run = _run_cli_export(output, monkeypatch, flags)
+    (export,) = run.exports
+    return serialize(ModelArtifact(), output, export_inputs=export["inputs"])
+
+
+@pytest.mark.parametrize(
+    "unrecorded", [[], ["--served-model-name", "chat", "--verbose"]]
+)
+def test_a_cli_export_with_the_recorded_settings_is_skipped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unrecorded: list[str]
+) -> None:
+    flags = ["--max-batch-size", "16"]
+    dest = _exported(tmp_path / "lfm3", monkeypatch, flags)
+    run = _run_cli_export(tmp_path / "lfm3", monkeypatch, [*flags, *unrecorded])
+    assert run.result.exit_code == 0, run.result.output
+    assert f"{dest} is already exported with these settings" in (
+        run.result.output
+    )
+    assert not run.pipeline_args
+    assert not run.exports
+
+
+def test_a_cli_export_with_other_settings_needs_overwrite(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dest = _exported(tmp_path / "lfm3", monkeypatch, ["--max-batch-size", "16"])
+    run = _run_cli_export(
+        tmp_path / "lfm3", monkeypatch, ["--max-batch-size", "15"]
+    )
+    assert run.result.exit_code == 1
+    assert "runtime.max_batch_size: 16 -> 15" in run.result.output
+    assert f"add --overwrite to replace {dest}" in run.result.output
+    assert not run.exports
+
+    run = _run_cli_export(
+        tmp_path / "lfm3",
+        monkeypatch,
+        ["--max-batch-size", "15", "--overwrite"],
+    )
+    assert run.result.exit_code == 0, run.result.output
+    (export,) = run.exports
+    assert export["overwrite"] is True
+
+
+@pytest.mark.parametrize(
+    "key, value, change",
+    [
+        ("max_version", "older-build", "MAX version: older-build -> "),
+        ("export_inputs", None, "it has no record of its settings"),
+    ],
+)
+def test_a_cli_export_refuses_an_artifact_it_cannot_match(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    key: str,
+    value: str | None,
+    change: str,
+) -> None:
+    flags = ["--max-batch-size", "16"]
+    dest = _exported(tmp_path / "lfm3", monkeypatch, flags)
+    metadata_file = dest / "metadata.json"
+    metadata = json.loads(metadata_file.read_text())
+    metadata[key] = value
+    metadata_file.write_text(json.dumps(metadata))
+    run = _run_cli_export(tmp_path / "lfm3", monkeypatch, flags)
+    assert run.result.exit_code == 1
+    assert change in run.result.output
+    assert "add --overwrite" in run.result.output
+
+
+def test_the_export_record_ignores_only_pipeline_flags() -> None:
+    from max._entrypoints.pipelines import _EXPORT_IGNORED_ARGS
+
+    assert _EXPORT_IGNORED_ARGS <= PipelineArgs.model_fields.keys()
+
+
+@pytest.mark.parametrize(
+    "flags, mixed",
+    [
+        # Unnamed: the graph's mixed verify width.
+        ([], 7),
+        # Off by name: still the graph's width, which the engine serves or
+        # not by its own flag.
+        (["--no-enable-spec-decode-mixed-batches"], 7),
+    ],
+)
+def test_a_cli_export_records_the_graphs_mixed_width(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    flags: list[str],
+    mixed: int,
+) -> None:
+    run = _run_cli_export(tmp_path / "pipeline", monkeypatch, flags)
+    assert run.result.exit_code == 0, run.result.output
+    (pipeline_args,) = run.pipeline_args
     config = PipelineConfig.model_construct(
         runtime=pipeline_args.runtime,
         models=ModelManifest(
@@ -1379,9 +1733,8 @@ def test_a_cli_export_records_the_graphs_mixed_width(
         sampling=SamplingConfig.model_construct(),
         speculative=SpeculativeConfig.model_construct(
             speculative_method="dflash2",
-            num_speculative_tokens=7,
+            verify_widths=7,
             num_speculative_tokens_per_batch_size=None,
-            adaptive_speculative_widths=None,
             adaptive_speculative_min_batch_size=1,
             num_speculative_tokens_mixed_batch=None,
         ),
@@ -1440,19 +1793,27 @@ def test_a_cli_export_for_a_target_needs_a_batch_size(
     assert not exported
 
 
-def test_an_artifact_export_refuses_a_per_row_verify_before_the_build(
+def test_an_artifact_export_lifts_a_per_row_verify_to_the_build(
     tmp_path: Path,
 ) -> None:
+    """A pipeline declaring ``per_row_verify`` exports: the launch-side
+    wiring serves the per-row verify a paired boot pairs, so the export
+    refusal is lifted and the pipeline proceeds to the build that
+    records the ``_scores`` realize builds 5.1a's conditional flag
+    emits. The Llama architecture plans no replay, so its plain
+    checkpoint serves the per-row export with nothing to refuse."""
+
     class _Built(Exception):
         pass
 
     def config(per_row_verify: bool) -> PipelineConfig:
         return _pipeline_config(
             sampling=SamplingConfig.model_construct(),
-            speculative=SpeculativeConfig.model_construct(
+            speculative=SpeculativeConfig(
                 speculative_method="mtp",
-                num_speculative_tokens=3,
                 per_row_verify=per_row_verify,
+                # A per-row boot pairs only under a width that narrows.
+                num_speculative_tokens="1,3",
             ),
         )
 
@@ -1464,13 +1825,238 @@ def test_an_artifact_export_refuses_a_per_row_verify_before_the_build(
             new_callable=PropertyMock,
             return_value="LlamaForCausalLM",
         ),
+        patch.object(
+            MAXModelConfig,
+            "huggingface_config",
+            new_callable=PropertyMock,
+            return_value=SimpleNamespace(),
+        ),
         patch.object(registry, "retrieve_pipeline_task", side_effect=_Built),
     ):
-        with pytest.raises(ArtifactError, match="--per-row-verify"):
-            export_module.export_pipeline(config(True), tmp_path / "pipeline")
+        # A per-row export reaches the build: the refusal is lifted.
+        with pytest.raises(_Built):
+            export_module.export_pipeline(config(True), tmp_path / "per-row")
         # Without per-row verify the same export goes on to the build.
         with pytest.raises(_Built):
-            export_module.export_pipeline(config(False), tmp_path / "pipeline")
+            export_module.export_pipeline(config(False), tmp_path / "plain")
+
+
+def test_export_refuses_the_per_row_combinations_no_boot_serves(
+    tmp_path: Path,
+) -> None:
+    """The two per-row combinations no boot serves refuse at export, before
+    the build: a per-row export over the decoder-replay kept-row inputs its
+    checkpoint resolves, named or omitted (gen_mef's parse refusal), and a
+    per-row export with no width below its drafts in effect (the boot's
+    narrowing refusal). The replay refusal is the planning architecture's
+    own: Llama plans no replay, so its per-row exports refuse on no replay
+    ground. The servable shapes keep reaching the build."""
+
+    class _Built(Exception):
+        pass
+
+    class _SpecFields(TypedDict, total=False):
+        speculative_method: Literal["mtp"]
+        num_speculative_tokens: int | str
+        per_row_verify: bool
+        num_speculative_tokens_per_batch_size: list[VerifyWidthRange]
+
+    def config(**speculative_fields: Unpack[_SpecFields]) -> PipelineConfig:
+        fields: _SpecFields = {
+            "speculative_method": "mtp",
+            "num_speculative_tokens": 5,
+            "per_row_verify": True,
+        }
+        fields.update(speculative_fields)
+        return _pipeline_config(
+            sampling=SamplingConfig.model_construct(),
+            speculative=SpeculativeConfig(**fields),
+        )
+
+    def replay_checkpoint(decoder_replay: bool | None = None) -> object:
+        text_config = (
+            SimpleNamespace()
+            if decoder_replay is None
+            else SimpleNamespace(decoder_replay=decoder_replay)
+        )
+        return SimpleNamespace(text_config=text_config)
+
+    def hf_config(config_object: object) -> AbstractContextManager[object]:
+        return patch.object(
+            MAXModelConfig,
+            "huggingface_config",
+            new_callable=PropertyMock,
+            return_value=config_object,
+        )
+
+    def arch_name(name: str) -> AbstractContextManager[object]:
+        return patch.object(
+            ModelManifest,
+            "main_architecture_name",
+            new_callable=PropertyMock,
+            return_value=name,
+        )
+
+    # The one architecture that plans a replay: its registry entry
+    # reports the plan the export refusal reads.
+    v41 = "DeepseekV41ForCausalLM"
+    registry = export_module.PIPELINE_REGISTRY
+    with patch.object(registry, "retrieve_pipeline_task", side_effect=_Built):
+        # A per-row export over a decoder-replay checkpoint refuses,
+        # whatever its widths: the engine refuses the sidecar at boot.
+        with (
+            arch_name(v41),
+            hf_config(replay_checkpoint(True)),
+            pytest.raises(
+                ArtifactError, match="decoder-replay kept-row inputs"
+            ),
+        ):
+            export_module.export_pipeline(
+                config(num_speculative_tokens="1,3,5"),
+                tmp_path / "replay",
+            )
+        # A checkpoint that omits the key refuses the same way: the planning
+        # architecture's export resolves replay on, as the boot would.
+        with (
+            arch_name(v41),
+            hf_config(replay_checkpoint()),
+            pytest.raises(
+                ArtifactError, match="decoder-replay kept-row inputs"
+            ),
+        ):
+            export_module.export_pipeline(
+                config(num_speculative_tokens="1,3,5"),
+                tmp_path / "replay-defaulted",
+            )
+        # A per-row export with no width below its drafts refuses; each case
+        # runs under an architecture that plans no replay.
+        for refused in (
+            config(),
+            config(num_speculative_tokens="5"),
+            config(
+                num_speculative_tokens_per_batch_size=[
+                    VerifyWidthRange(batch_start=1, batch_end=8, num_tokens=5)
+                ]
+            ),
+        ):
+            with (
+                arch_name("LlamaForCausalLM"),
+                hf_config(replay_checkpoint()),
+                pytest.raises(ArtifactError, match="no width below"),
+            ):
+                export_module.export_pipeline(refused, tmp_path / "narrowing")
+        # The servable shapes reach the build: a narrowing ladder, a narrowing
+        # schedule, and a non-per-row export over the replay checkpoint.
+        with (
+            arch_name("LlamaForCausalLM"),
+            hf_config(replay_checkpoint()),
+            pytest.raises(_Built),
+        ):
+            export_module.export_pipeline(
+                config(num_speculative_tokens="1,3,5"),
+                tmp_path / "ladder",
+            )
+        with (
+            arch_name("LlamaForCausalLM"),
+            hf_config(replay_checkpoint()),
+            pytest.raises(_Built),
+        ):
+            export_module.export_pipeline(
+                config(
+                    num_speculative_tokens_per_batch_size=[
+                        VerifyWidthRange(
+                            batch_start=1, batch_end=8, num_tokens=3
+                        )
+                    ]
+                ),
+                tmp_path / "schedule",
+            )
+        with (
+            arch_name(v41),
+            hf_config(replay_checkpoint(True)),
+            pytest.raises(_Built),
+        ):
+            export_module.export_pipeline(
+                _pipeline_config(
+                    sampling=SamplingConfig.model_construct(),
+                    speculative=SpeculativeConfig.model_construct(
+                        speculative_method="mtp",
+                        verify_widths=5,
+                        per_row_verify=False,
+                    ),
+                ),
+                tmp_path / "plain",
+            )
+
+
+def test_a_per_row_dspark_cli_export_reaches_the_build(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``max export`` expresses the DSpark per-row + adaptive recipe: the
+    flags parse into the speculative section the export derives its
+    ``_scores`` builds and its sidecar from, and the export reaches the
+    build 5.1b's lift opened."""
+    parsed: list[PipelineConfig] = []
+
+    def from_args(pipeline_args: PipelineConfig) -> PipelineConfig:
+        parsed.append(pipeline_args)
+        return pipeline_args
+
+    monkeypatch.setattr(PipelineConfig, "from_args", staticmethod(from_args))
+    built: list[bool] = []
+
+    def reached_build(
+        config: object, output: object, *args: object, **kwargs: object
+    ) -> object:
+        built.append(True)
+        return output
+
+    monkeypatch.setattr(export_module, "export_pipeline", reached_build)
+    # The placeholder repo is never fetched.
+    with (
+        patch("max.pipelines.lib.config.model_config.validate_hf_repo_access"),
+        patch("max.pipelines.weights.hf_utils.validate_hf_repo_access"),
+        patch(
+            "max.pipelines.weights.hf_utils.generate_local_model_path",
+            side_effect=lambda repo_id, revision=None: f"/fake/{repo_id}",
+        ),
+        patch("huggingface_hub.file_exists", return_value=False),
+        patch(
+            "max.pipelines.lib.config.model_config.GenerationConfig.from_pretrained",
+            side_effect=OSError("placeholder repo"),
+        ),
+        patch(
+            "max.pipelines.lib.config.model_config.load_huggingface_config",
+            return_value=MagicMock(architectures=None),
+        ),
+    ):
+        result = CliRunner().invoke(
+            cli_export,
+            [
+                "--model-path",
+                "org/model",
+                "--output",
+                str(tmp_path / "dspark"),
+                "--speculative-method",
+                "dspark",
+                "--num-speculative-tokens",
+                "1,3,5",
+                "--per-row-verify",
+                "--adaptive-speculative-min-batch-size",
+                "2",
+            ],
+        )
+    assert result.exit_code == 0, result.output
+    assert built, "the per-row DSpark export reaches the build"
+    (pipeline_args,) = parsed
+    speculative = pipeline_args.speculative
+    assert speculative is not None
+    assert speculative.speculative_method == "dspark"
+    assert speculative.num_speculative_tokens == 5
+    assert speculative.per_row_verify is True
+    assert speculative.adaptive_verify_widths == (1, 3, 5)
+    assert speculative.adaptive_speculative_min_batch_size == 2
 
 
 def test_engine_config_records_the_verify_facts() -> None:
@@ -1478,7 +2064,7 @@ def test_engine_config_records_the_verify_facts() -> None:
         sampling=SamplingConfig.model_construct(),
         speculative=SpeculativeConfig.model_construct(
             speculative_method="mtp",
-            num_speculative_tokens=3,
+            verify_widths=3,
             per_row_verify=True,
         ),
     )
@@ -1503,7 +2089,7 @@ def test_engine_config_records_the_reversed_verify_facts() -> None:
         sampling=SamplingConfig.model_construct(),
         speculative=SpeculativeConfig.model_construct(
             speculative_method="mtp",
-            num_speculative_tokens=3,
+            verify_widths=3,
             per_row_verify=False,
         ),
     )
@@ -1527,7 +2113,7 @@ def test_engine_config_without_verify_facts_reads_all_false() -> None:
     config = _pipeline_config(
         sampling=SamplingConfig.model_construct(),
         speculative=SpeculativeConfig.model_construct(
-            speculative_method="mtp", num_speculative_tokens=3
+            speculative_method="mtp", verify_widths=3
         ),
     )
     speculative = pipeline_engine_config(config, _PLAN).speculative
@@ -1538,11 +2124,70 @@ def test_engine_config_without_verify_facts_reads_all_false() -> None:
     assert not speculative.per_row_verify
 
 
+def _serialized_speculative(per_row_verify: bool | None) -> dict[str, object]:
+    """Serializes the engine config's speculative section of a pipeline.
+
+    The config asks for ``per_row_verify`` when it is not ``None``; ``None``
+    leaves the flag at its default, not set by name.
+    """
+    fields: _SpecConfigFields = {
+        "speculative_method": "mtp",
+        "num_speculative_tokens": 3,
+    }
+    if per_row_verify is not None:
+        fields["per_row_verify"] = per_row_verify
+    config = _pipeline_config(
+        sampling=SamplingConfig.model_construct(),
+        speculative=SpeculativeConfig(**fields),
+    )
+    section = pipeline_engine_config(config, _PLAN).__serialize__()[
+        "speculative"
+    ]
+    assert isinstance(section, dict)
+    return section
+
+
+def test_the_engine_config_ships_the_per_row_marker_only_when_set() -> None:
+    """The marker ships when the pipeline verifies a per-row prefix. Older
+    strict readers reject an unknown key, so the key stays absent when the
+    flag is unset or merely off."""
+    assert _serialized_speculative(True)["per_row_verify"] is True
+    assert "per_row_verify" not in _serialized_speculative(None)
+    assert _serialized_speculative(False) == _serialized_speculative(None)
+
+
+def test_the_engine_config_demands_a_separate_drafter_checkpoint() -> None:
+    """The sidecar records a drafter that ships as its own checkpoint, so
+    the engine refuses to boot the artifact without that checkpoint."""
+    config = _pipeline_config(
+        sampling=SamplingConfig.model_construct(),
+        speculative=SpeculativeConfig.model_construct(
+            speculative_method="dspine", verify_widths=3
+        ),
+    )
+    facts = SpecGraphFacts(False, False, False, drafter_checkpoint=True)
+    engine = pipeline_engine_config(config, _PLAN, verify_facts=facts)
+    serialized = engine.__serialize__()["speculative"]
+    assert isinstance(serialized, dict)
+    assert serialized["drafter_checkpoint"] is True
+
+
+def test_the_engine_config_leaves_the_drafter_key_out_by_default() -> None:
+    """The drafter key ships only when the drafter has its own checkpoint:
+    older strict readers reject an unknown key, so a default export's JSON
+    stays byte-identical."""
+    assert "drafter_checkpoint" not in _serialized_speculative(None)
+
+
 def test_verify_facts_read_the_spec_pipeline_model() -> None:
     class _SpecModel(SpecDecodePipelineModel):
         def __init__(self) -> None:
-            # The export reads only the three fact properties.
-            pass
+            self.pipeline_config = _pipeline_config(
+                sampling=SamplingConfig.model_construct(),
+                speculative=SpeculativeConfig.model_construct(
+                    speculative_method="dspine"
+                ),
+            )
 
         @property
         def verify_takes_prefill_rows(self) -> bool:
@@ -1606,11 +2251,18 @@ def test_verify_facts_read_the_spec_pipeline_model() -> None:
         def release(self, request_id: Any) -> None:
             raise NotImplementedError
 
-    assert _verify_facts(_SpecPipeline()) == SpecGraphFacts(
-        verify_takes_prefill_rows=True,
-        verify_commits_long_rows=False,
-        successor_replay=True,
-    )
+    with patch.object(
+        export_module,
+        "method_has_separate_checkpoint_drafter",
+        return_value=True,
+    ) as separate:
+        assert _verify_facts(_SpecPipeline()) == SpecGraphFacts(
+            verify_takes_prefill_rows=True,
+            verify_commits_long_rows=False,
+            successor_replay=True,
+            drafter_checkpoint=True,
+        )
+    separate.assert_called_once_with("dspine")
     # A pipeline whose model is not a fused spec-decode one has no facts.
     assert _verify_facts(_PlainPipeline()) is None
 
@@ -2013,10 +2665,14 @@ def test_export_warns_when_no_cache_splits_the_positions_asked_for(
     assert "ignores the context parallel flags" not in caplog.text
 
 
-def _fused_bounds_processor(target: Any) -> _BatchProcessor:
+def _fused_bounds_processor(
+    target: SimpleNamespace, *, per_row_verify: bool = False
+) -> _BatchProcessor:
     config = _fake(
         speculative=SpeculativeConfig.model_construct(
-            speculative_method="mtp", num_speculative_tokens=3
+            speculative_method="mtp",
+            verify_widths=3,
+            per_row_verify=per_row_verify,
         ),
         model=_fake(
             data_parallel_degree=1,
@@ -2057,6 +2713,26 @@ def test_fused_export_bounds_include_the_targets_model_specific_dims() -> None:
         {"merged_total_seq_len": 76, "model_rows": 37}
     )
     target.max_dims.assert_called_once_with(["model_rows"], kv)
+
+
+@pytest.mark.parametrize(
+    ("per_row_verify", "expected"), [(False, 76), (True, 80)]
+)
+def test_spec_decode_max_dims_bounds_merged_rows_marker(
+    per_row_verify: bool, expected: int
+) -> None:
+    processor = _fused_bounds_processor(_fake(), per_row_verify=per_row_verify)
+    kv = _fake(page_size=128, num_draft_tokens=3)
+    model = _fake(batch_processor=processor, kv_params=kv)
+    decoder = _fake(
+        in_layouts=[
+            as_layout(TensorType(DType.uint8, [dim], device=DeviceRef.CPU()))
+            for dim in ("merged_seq_len", "merged_total_seq_len")
+        ]
+    )
+    assert batch_processor_dims(model, decoder) == BatchProcessorDims(
+        {"merged_seq_len": expected, "merged_total_seq_len": expected}
+    )
 
 
 def test_fused_export_preserves_the_targets_unbounded_dim_error() -> None:

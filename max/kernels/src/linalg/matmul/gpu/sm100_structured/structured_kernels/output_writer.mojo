@@ -75,7 +75,6 @@ from .tile_pipeline import OutputStage
 from .output_writer_trait import OutputWriter
 from .tile_scheduler_splitk import SplitKTileCounters, TileScheduler, WorkInfo
 from .epilogue_components import (
-    AccumBarrier,
     AccumTile,
     EpilogueApplier,
     EpilogueConfig,
@@ -848,7 +847,7 @@ struct TileWriter[
 
         # If not last split, signal and exit early
         if not is_last_split:
-            AccumBarrier[Self.cta_group].arrive(stage.pipeline, stage.index)
+            stage.pipeline.arrive_consumer[Self.cta_group](stage.index)
             return
 
         self._copy_to_gmem(c_tiles, stage, (work_info.m, work_info.n), shape)
@@ -890,7 +889,7 @@ struct TileWriter[
         scheduler.store_partial_slot(
             stage.tmem.address(), workspace, epilogue_thread_idx, work_info
         )
-        AccumBarrier[Self.cta_group].arrive(stage.pipeline, stage.index)
+        stage.pipeline.arrive_consumer[Self.cta_group](stage.index)
         scheduler.reduce_slice_to_output[
             transpose_c=Self.transpose_c, pieces_per_batch=pieces_per_batch
         ](
@@ -1089,8 +1088,8 @@ struct TileWriter[
                 lower_frag_partial = rebind[PartialType](frags.lower).copy()
 
             comptime if stage == Self.num_stages - 1:
-                AccumBarrier[Self.cta_group].arrive(
-                    output_stage.pipeline, output_stage.index
+                output_stage.pipeline.arrive_consumer[Self.cta_group](
+                    output_stage.index
                 )
 
             # Scale by alpha and cast to c_type in SIMD chunks of at
@@ -1436,8 +1435,8 @@ struct TileWriter[
 
             comptime if stage == Self.num_stages - 1:
                 Self.AccumTmemArray.Tile.wait_load()
-                AccumBarrier[Self.cta_group].arrive(
-                    output_stage.pipeline, output_stage.index
+                output_stage.pipeline.arrive_consumer[Self.cta_group](
+                    output_stage.index
                 )
 
             # Scale by alpha and cast to epilogue dtype in SIMD chunks
@@ -1719,8 +1718,8 @@ struct TileWriter[
 
             # Phase 2: Barrier Arrive
             comptime if loop_stage == Self.num_stages - 1:
-                AccumBarrier[Self.cta_group].arrive(
-                    output_stage.pipeline, output_stage.index
+                output_stage.pipeline.arrive_consumer[Self.cta_group](
+                    output_stage.index
                 )
 
             var upper_frag_casted = Self._scale_to_epilogue_dtype(
@@ -2393,8 +2392,8 @@ struct TileWriter[
             Self.rep * per_wg
         ]()
         Self.AccumTmemArray.Tile.wait_load()
-        AccumBarrier[Self.cta_group].arrive(
-            output_stage.pipeline, output_stage.index
+        output_stage.pipeline.arrive_consumer[Self.cta_group](
+            output_stage.index
         )
         var upper_wg = rebind[WidePartial](frags_wg.upper).copy()
         var lower_wg = WidePartial(uninitialized=True)
@@ -2912,8 +2911,8 @@ struct TileWriter[
             )
 
             comptime if stage == Self.num_stages - 1:
-                AccumBarrier[Self.cta_group].arrive(
-                    output_stage.pipeline, output_stage.index
+                output_stage.pipeline.arrive_consumer[Self.cta_group](
+                    output_stage.index
                 )
 
             # 2. Apply residual: D = accum + beta * C in registers.
@@ -3101,8 +3100,8 @@ struct TileWriter[
                 lower_frag_partial = rebind[PartialType](frags.lower).copy()
 
             comptime if stage == Self.num_stages - 1:
-                AccumBarrier[Self.cta_group].arrive(
-                    output_stage.pipeline, output_stage.index
+                output_stage.pipeline.arrive_consumer[Self.cta_group](
+                    output_stage.index
                 )
 
             # 2. Cast to epilogue dtype
@@ -3375,8 +3374,8 @@ struct TileWriter[
                 lower_frag_partial = rebind[PartialType](frags.lower).copy()
 
             comptime if stage == Self.num_stages - 1:
-                AccumBarrier[Self.cta_group].arrive(
-                    output_stage.pipeline, output_stage.index
+                output_stage.pipeline.arrive_consumer[Self.cta_group](
+                    output_stage.index
                 )
 
             # 2. Cast to epilogue dtype
@@ -3562,8 +3561,8 @@ struct TileWriter[
             var upper_partial = rebind[PartialType](frags.upper).copy()
 
             comptime if stage == Self.num_stages - 1:
-                AccumBarrier[Self.cta_group].arrive(
-                    output_stage.pipeline, output_stage.index
+                output_stage.pipeline.arrive_consumer[Self.cta_group](
+                    output_stage.index
                 )
 
             # 2. Cast upper (and lower) accumulator fragments to epilogue dtype

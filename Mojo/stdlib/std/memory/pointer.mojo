@@ -494,7 +494,7 @@ struct Pointer[
     # Aliases
     # ===-------------------------------------------------------------------===#
 
-    comptime _mlir_lit_ref = __mlir_type[
+    comptime _mlir_type = __mlir_type[
         `!lit.ref<`,
         Self.T,
         `, `,
@@ -503,46 +503,53 @@ struct Pointer[
         Self.address_space._value._mlir_value,
         `>`,
     ]
+    """The native reference type stored by this pointer."""
 
-    comptime _mlir_type = __mlir_type[
+    comptime _mlir_kgen_pointer_type = __mlir_type[
         `!kgen.pointer<`,
         Self.T,
         `, `,
         Self.address_space._value._mlir_value,
         `>`,
     ]
-    """The underlying pointer type."""
+    """The raw pointer type used by low-level operations."""
 
     # ===-------------------------------------------------------------------===#
     # Fields
     # ===-------------------------------------------------------------------===#
 
     var _mlir_value: Self._mlir_type
-    """The underlying pointer."""
+    """The reference to the pointee."""
 
-    @always_inline("builtin")
-    def _get_kgen_pointer(self) -> Self._mlir_type:
-        """Returns the raw `kgen.pointer` MLIR value backing this pointer."""
-        return self._mlir_value
+    @inline(.always)
+    def _get_kgen_pointer(
+        self,
+    ) -> Self._mlir_kgen_pointer_type __accesses(none Self.origin):
+        """Returns the address as a raw `kgen.pointer` MLIR value."""
+        return __mlir_op.`lit.ref.to_pointer`(self._mlir_value)
 
     # ===-------------------------------------------------------------------===#
     # Life cycle methods
     # ===-------------------------------------------------------------------===#
 
     @doc_hidden
-    @always_inline("builtin")
-    def __init__(out self, *, _mlir_value: Self._mlir_type):
+    @inline(.always)
+    def __init__(out self, *, _mlir_value: Self._mlir_kgen_pointer_type):
         """Create a pointer from a low-level pointer primitive.
 
         Args:
             _mlir_value: The MLIR value of the pointer to construct with.
         """
-        self._mlir_value = _mlir_value
+        self._mlir_value = __mlir_op.`lit.ref.from_kgen_ptr`[
+            _type=Self._mlir_type
+        ](_mlir_value)
 
     @doc_hidden
-    @inline(.nodebug)
-    def __init__(out self, *, _mlir_value: Self._mlir_lit_ref):
-        self = Self(_mlir_value=__mlir_op.`lit.ref.to_pointer`(_mlir_value))
+    @always_inline("builtin")
+    def __init__(
+        out self, *, _mlir_value: Self._mlir_type
+    ) __accesses(none Self.origin):
+        self._mlir_value = _mlir_value
 
     @inline(.always)
     def __init__(out self, *, unsafe_from_address: Int):
@@ -600,11 +607,7 @@ struct Pointer[
         Args:
             to: The value to construct a pointer to.
         """
-        self = Self(
-            _mlir_value=__mlir_op.`lit.ref.to_pointer`(
-                __get_mvalue_as_litref(to)
-            )
-        )
+        self._mlir_value = __get_mvalue_as_litref(to)
 
     @always_inline("builtin")
     @implicit
@@ -619,9 +622,7 @@ struct Pointer[
         Args:
             other: The mutable pointer to cast from.
         """
-        self._mlir_value = __mlir_op.`pop.pointer.bitcast`[
-            _type=type_of(self)._mlir_type
-        ](other._mlir_value)
+        self._mlir_value = rebind[type_of(self)._mlir_type](other._mlir_value)
 
     def __init__[
         U: Deinitable, //
@@ -684,11 +685,7 @@ struct Pointer[
         Returns:
             A reference to the value.
         """
-        return __get_litref_as_mvalue(
-            __mlir_op.`lit.ref.from_kgen_ptr`[_type=Self._mlir_lit_ref](
-                self._mlir_value
-            )
-        )
+        return __get_litref_as_mvalue(self._mlir_value)
 
     @inline(.nodebug)
     def __getitem__[
@@ -770,9 +767,7 @@ struct Pointer[
             Self.address_space._value._mlir_value,
             `>`,
         ]
-        return __get_litref_as_mvalue(
-            __mlir_op.`lit.ref.from_kgen_ptr`[_type=RefType](self._mlir_value)
-        )
+        return __get_litref_as_mvalue(rebind[RefType](self._mlir_value))
 
     @inline(.always)
     def _get_ref_with_unsafe_interior_origin[
@@ -807,9 +802,7 @@ struct Pointer[
             Self.address_space._value._mlir_value,
             `>`,
         ]
-        return __get_litref_as_mvalue(
-            __mlir_op.`lit.ref.from_kgen_ptr`[_type=RefType](self._mlir_value)
-        )
+        return __get_litref_as_mvalue(rebind[RefType](self._mlir_value))
 
     @doc_hidden
     @inline(.nodebug)
@@ -1072,9 +1065,12 @@ struct Pointer[
         Returns:
             A pointer merged with the specified `other_type`.
         """
-        return {
-            _mlir_value = self._mlir_value
-        }  # allow kgen.pointer to convert.
+        comptime Result = Pointer[
+            T=Self.T,
+            origin=origin_of(Self.origin, other_type.origin),
+            address_space=Self.address_space,
+        ]
+        return {_mlir_value = rebind[Result._mlir_type](self._mlir_value)}
 
     # ===-------------------------------------------------------------------===#
     # Trait implementations
@@ -1098,7 +1094,9 @@ struct Pointer[
           The address of the pointer as an Int.
         """
         return Int(
-            mlir_value=__mlir_op.`pop.pointer_to_index`(self._mlir_value)
+            mlir_value=__mlir_op.`pop.pointer_to_index`(
+                self._get_kgen_pointer()
+            )
         )
 
     @inline(.never)
@@ -1205,7 +1203,7 @@ struct Pointer[
         """
         return {
             _mlir_value = __mlir_op.`pop.offset`(
-                self._mlir_value, index(offset)._mlir_value
+                self._get_kgen_pointer(), index(offset)._mlir_value
             )
         }
 
@@ -1375,7 +1373,9 @@ struct Pointer[
           pointer become undefined behavior.
         """
         return {
-            _mlir_value = __mlir_op.`pop.noalias_pointer_cast`(self._mlir_value)
+            _mlir_value = __mlir_op.`pop.noalias_pointer_cast`(
+                self._get_kgen_pointer()
+            )
         }
 
     # TODO(MSTDL-3326): Promote to a safe implicit conversion, once the compiler
@@ -1485,7 +1485,7 @@ struct Pointer[
                     isVolatile=volatile.__mlir_i1__(),
                     isInvariant=invariant.__mlir_i1__(),
                     isNonTemporal=non_temporal.__mlir_i1__(),
-                ](self.unsafe_offset(i)._mlir_value)
+                ](self.unsafe_offset(i)._get_kgen_pointer())
             comptime if dtype.is_floating_point():
                 _check_not_poison[dtype, width](v)
             return v
@@ -1505,7 +1505,9 @@ struct Pointer[
                 .cast[.bool]()
             )
 
-        var address = self.unsafe_bitcast[SIMD[dtype, width]]()._mlir_value
+        var address = self.unsafe_bitcast[
+            SIMD[dtype, width]
+        ]()._get_kgen_pointer()
 
         var result = __mlir_op.`pop.load`[
             alignment=alignment.__mlir_index__(),
@@ -1796,7 +1798,10 @@ struct Pointer[
                 alignment=alignment.__mlir_index__(),
                 isVolatile=volatile.__mlir_i1__(),
                 isNonTemporal=non_temporal.__mlir_i1__(),
-            ](val, self.unsafe_bitcast[SIMD[dtype, width]]()._mlir_value)
+            ](
+                val,
+                self.unsafe_bitcast[SIMD[dtype, width]]()._get_kgen_pointer(),
+            )
 
     @__allow_legacy_custom_self_type
     @inline(.nodebug)
@@ -2041,7 +2046,7 @@ struct Pointer[
         """
         _free(self)
 
-    @always_inline("builtin")
+    @inline(.always)
     @stable(since="1.3")
     def unsafe_bitcast[
         U: AnyType, /
@@ -2068,8 +2073,8 @@ struct Pointer[
             _mlir_value = __mlir_op.`pop.pointer.bitcast`[
                 _type=Pointer[
                     U, Self.origin, address_space=Self.address_space
-                ]._mlir_type,
-            ](self._mlir_value)
+                ]._mlir_kgen_pointer_type,
+            ](self._get_kgen_pointer())
         }
 
     comptime _OriginCastType[
@@ -2102,10 +2107,10 @@ struct Pointer[
             argument over an unbound `Pointer[T, ...]` is preferred.
         """
         return {
-            _mlir_value = __mlir_op.`pop.pointer.bitcast`[
-                _type=Self._OriginCastType[
+            _mlir_value = rebind[
+                Self._OriginCastType[
                     Self.origin.unsafe_mut_cast[target_mut]()
-                ]._mlir_type,
+                ]._mlir_type
             ](self._mlir_value)
         }
 
@@ -2132,8 +2137,8 @@ struct Pointer[
             level to avoid unnecessary casts.
         """
         return {
-            _mlir_value = __mlir_op.`pop.pointer.bitcast`[
-                _type=Self._OriginCastType[target_origin]._mlir_type,
+            _mlir_value = rebind[
+                Self._OriginCastType[target_origin]._mlir_type
             ](self._mlir_value)
         }
 
@@ -2168,14 +2173,12 @@ struct Pointer[
         exclusivity checking.
         """
         return {
-            _mlir_value = __mlir_op.`pop.pointer.bitcast`[
-                _type=Self._OriginCastType[
-                    UnsafeAnyOrigin[mut=Self.mut]
-                ]._mlir_type,
+            _mlir_value = rebind[
+                Self._OriginCastType[UnsafeAnyOrigin[mut=Self.mut]]._mlir_type
             ](self._mlir_value)
         }
 
-    @always_inline("builtin")
+    @inline(.always)
     def unsafe_address_space_cast[
         target_address_space: AddressSpace = Self.address_space,
     ](self) -> Pointer[Self.T, Self.origin, address_space=target_address_space]:
@@ -2201,8 +2204,8 @@ struct Pointer[
             _mlir_value = __mlir_op.`pop.pointer.bitcast`[
                 _type=Pointer[
                     Self.T, Self.origin, address_space=target_address_space
-                ]._mlir_type,
-            ](self._mlir_value)
+                ]._mlir_kgen_pointer_type,
+            ](self._get_kgen_pointer())
         }
 
     @inline(.always)
@@ -2230,7 +2233,7 @@ struct Pointer[
           behavior.
         """
         var this = self.unsafe_address_space_cast[.generic]()
-        _ = __get_address_as_owned_value(this._mlir_value)
+        _ = __get_address_as_owned_value(this._get_kgen_pointer())
 
     @inline(.always)
     def unsafe_deinit_pointee_with(
@@ -2257,7 +2260,7 @@ struct Pointer[
           is undefined behavior.
         """
         var this = self.unsafe_address_space_cast[.generic]()
-        deinit_func(__get_address_as_owned_value(this._mlir_value))
+        deinit_func(__get_address_as_owned_value(this._get_kgen_pointer()))
 
     @inline(.always)
     def unsafe_take_pointee(
@@ -2288,7 +2291,7 @@ struct Pointer[
           `unsafe_write()` method.
         """
         return __get_address_as_owned_value(
-            self.unsafe_address_space_cast[.generic]()._mlir_value
+            self.unsafe_address_space_cast[.generic]()._get_kgen_pointer()
         )
 
     @inline(.always)
@@ -2331,7 +2334,7 @@ struct Pointer[
           leaking any resources it owned.
         """
         __get_address_as_uninit_lvalue(
-            self.unsafe_address_space_cast[.generic]()._mlir_value
+            self.unsafe_address_space_cast[.generic]()._get_kgen_pointer()
         ) = init_with()
 
     @__allow_legacy_custom_self_type
@@ -2368,7 +2371,7 @@ struct Pointer[
         Args:
             value: The value to emplace.
         """
-        __get_address_as_uninit_lvalue(self._mlir_value) = value^
+        __get_address_as_uninit_lvalue(self._get_kgen_pointer()) = value^
 
     @inline(.always)
     def unsafe_write(
@@ -2412,7 +2415,7 @@ struct Pointer[
           leaking any resources it owned.
         """
         __get_address_as_uninit_lvalue(
-            self.unsafe_address_space_cast[.generic]()._mlir_value
+            self.unsafe_address_space_cast[.generic]()._get_kgen_pointer()
         ) = (value^)
 
     @inline(.always)
@@ -2444,7 +2447,7 @@ struct Pointer[
           leaking any resources it owned.
         """
         __get_address_as_uninit_lvalue(
-            self.unsafe_address_space_cast[.generic]()._mlir_value
+            self.unsafe_address_space_cast[.generic]()._get_kgen_pointer()
         ) = copy.copy()
 
     @inline(.always)
@@ -2510,5 +2513,5 @@ struct Pointer[
             src: Source pointer that the value will be moved from.
         """
         __get_address_as_uninit_lvalue(
-            self.unsafe_address_space_cast[.generic]()._mlir_value
-        ) = __get_address_as_owned_value(src._mlir_value)
+            self.unsafe_address_space_cast[.generic]()._get_kgen_pointer()
+        ) = __get_address_as_owned_value(src._get_kgen_pointer())

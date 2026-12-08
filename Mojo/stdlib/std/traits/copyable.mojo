@@ -93,12 +93,12 @@ trait Copyable(Movable):
     """
 
 
-# TODO(MOCO-4525): Remove `downcast`
-comptime is_trivially_copyable[T: AnyType]: Bool = conforms_to(
-    T, TrivialRegisterPassable
-) or (
-    conforms_to(T, Copyable)
-    and downcast[T, Copyable].__unsafe_is_trivially_copyable
+comptime is_trivially_copyable[T: AnyType]: Bool = (
+    True if conforms_to(T, TrivialRegisterPassable) else (
+        downcast[T, Copyable].__unsafe_is_trivially_copyable if conforms_to(
+            T, Copyable
+        ) else False
+    )
 )
 """Indicates whether `T` is `Copyable` with a trivial copy initializer.
 

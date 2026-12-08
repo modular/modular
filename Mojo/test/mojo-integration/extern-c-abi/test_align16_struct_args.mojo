@@ -78,21 +78,21 @@ struct A16NestP16(TrivialRegisterPassable):
 @export
 def mojo_align16_reg_p16(
     a: Int, u: A16P16, b: Int, c: Int, d: Int, p: A16Pair, t: Int
-) abi("C") -> Int:
+) abi(.c) -> Int:
     return u.a + 2 * u.b + 4 * p.a + 8 * p.b + 16 * t
 
 
 @export
 def mojo_align16_reg_s16(
     a: Int, u: A16S16, b: Int, c: Int, d: Int, p: A16Pair, t: Int
-) abi("C") -> Int:
+) abi(.c) -> Int:
     return u.a + 4 * p.a + 8 * p.b + 16 * t
 
 
 @export
 def mojo_align16_reg_nestp16(
     a: Int, u: A16NestP16, b: Int, c: Int, d: Int, p: A16Pair, t: Int
-) abi("C") -> Int:
+) abi(.c) -> Int:
     return u.inner.a + 2 * u.inner.b + 4 * p.a + 8 * p.b + 16 * t
 
 
@@ -109,7 +109,7 @@ def mojo_align16_stack_wide(
     s: Int,
     u: A16Wide,
     t: Int,
-) abi("C") -> Int:
+) abi(.c) -> Int:
     return s + 2 * Int(u.x) + 8 * t
 
 
@@ -126,7 +126,7 @@ def mojo_align16_stack_p16(
     s: Int,
     u: A16P16,
     t: Int,
-) abi("C") -> Int:
+) abi(.c) -> Int:
     return s + 2 * u.a + 4 * u.b + 8 * t
 
 
@@ -143,7 +143,7 @@ def mojo_align16_stack_s16(
     s: Int,
     u: A16S16,
     t: Int,
-) abi("C") -> Int:
+) abi(.c) -> Int:
     return s + 2 * u.a + 8 * t
 
 
@@ -160,7 +160,7 @@ def mojo_align16_stack_nestp16(
     s: Int,
     u: A16NestP16,
     t: Int,
-) abi("C") -> Int:
+) abi(.c) -> Int:
     return s + 2 * u.inner.a + 4 * u.inner.b + 8 * t
 
 

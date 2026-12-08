@@ -11,7 +11,6 @@ modular_py_test(
     ignore_extra_deps = [
         "//max/python/max/pipelines/architectures/gemma3_modulev3",
         "//max/python/max/pipelines/architectures/qwen3_embedding",
-        "//max/python/max/pipelines/architectures/qwen3_embedding_modulev3",
     ],
     imports = ["../.."],
     deps = [
@@ -25,7 +24,6 @@ modular_py_test(
         "//max/python/max/pipelines/architectures/gemma3_modulev3",
         "//max/python/max/pipelines/architectures/qwen3_common",
         "//max/python/max/pipelines/architectures/qwen3_embedding",
-        "//max/python/max/pipelines/architectures/qwen3_embedding_modulev3",
         "//max/python/max/pipelines/lib",
         "//max/python/max/pipelines/modeling",
     ],

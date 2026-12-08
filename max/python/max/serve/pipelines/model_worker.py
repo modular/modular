@@ -895,4 +895,9 @@ async def start_model_worker(
             await model_worker.wait_until_connected(settings.mw_timeout_s)
             logger.debug("Model worker channel connected")
             model_worker.memory_plan = served_plan
+            # Observers outside the managed scope (cascade's frontend) watch
+            # liveness through these tasks; the CancelGroup still owns the
+            # teardown.
+            model_worker.process_task = proc.task
+            model_worker.heartbeat_task = proc.heartbeat
             yield model_worker

@@ -33,11 +33,12 @@ weight offset.
 
 Every case runs on both the CPU and the GPU -- the GPU is where the cooperative
 tiers, the cross-thread combine and the split-K path live, so it is the priority
-target rather than an afterthought. Three further inner-axis groups are
+target rather than an afterthought. Four further inner-axis groups are
 GPU-only: the ops whose monoid state is narrower than the 4-byte word that
 combine exchanges (:data:`GPU_SUBWORD_SPECS`), the split-K cross-block join
-(:data:`GPU_SPLITK_SPECS`), and static-shape argmax/argmin, whose 32-bit index
-runs each GPU tier at width 8 (:data:`GPU_STATIC_ARG_SPECS`).
+(:data:`GPU_SPLITK_SPECS`), static-shape argmax/argmin, whose 32-bit index
+runs each GPU tier at width 8 (:data:`GPU_STATIC_ARG_SPECS`), and static-shape
+short rows, which share a warp in lane groups (:data:`LANE_GROUP_SPECS`).
 
 These are small, fast CI shapes. The bandwidth-oriented perf grid for the same
 ops lives in the manual benchmark at
@@ -62,6 +63,7 @@ from _rowwise_reduction_specs import (
     GPU_STATIC_ARG_SPECS,
     GPU_SUBWORD_SPECS,
     INNER_SPECS,
+    LANE_GROUP_SPECS,
     LAYER_NORM_SPECS,
     NONINNER_SPECS,
     RESIDUAL_RMS_NORM_EPS2,
@@ -71,12 +73,14 @@ from _rowwise_reduction_specs import (
     RMS_NORM_WEIGHT_OFFSET,
     SOFTMAX_SPECS,
     WIDE_CPU_SPECS,
+    LaneGroupSpec,
     LayerNormSpec,
     ResidualRmsNormSpec,
     RmsNormSpec,
     RowwiseSpec,
     SoftmaxSpec,
     build_graph,
+    build_lane_group_graph,
     build_layer_norm_graph,
     build_residual_rms_norm_graph,
     build_rms_norm_graph,
@@ -587,6 +591,19 @@ def test_softmax_edges(session: InferenceSession, spec: SoftmaxSpec) -> None:
             else torch.log_softmax(xf, dim=-1)
         ).numpy()
         _assert_close(got, ref, spec.op, spec.dtype, f"shape={shape}")
+
+
+@pytest.mark.parametrize("spec", LANE_GROUP_SPECS, ids=lambda s: s.name)
+def test_lane_groups(session: InferenceSession, spec: LaneGroupSpec) -> None:
+    model = session.load(build_lane_group_graph(spec))
+    torch.manual_seed(0)
+    x = torch.randn(spec.shape).to(_torch_dtype(spec.dtype))
+    num_weights = {"rms_norm": 1, "layer_norm": 2}.get(spec.op, 0)
+    weights = [
+        _make_weight(seed, spec.shape[-1], spec.dtype)
+        for seed in range(1, num_weights + 1)
+    ]
+    _reference_and_check(spec.op, spec.dtype, model, x, -1, weights, spec.name)
 
 
 @pytest.mark.parametrize("device", ["cpu", "gpu"])

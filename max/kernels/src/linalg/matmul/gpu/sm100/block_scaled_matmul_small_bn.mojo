@@ -2304,7 +2304,7 @@ def blackwell_block_scaled_tma_umma_warp_specialized_kernel[
                 )
 
                 # TileWriter handles: TMEM load -> alpha scale -> SMEM write
-                # -> TMA store -> AccumBarrier.arrive()
+                # -> TMA store -> arrive_consumer()
                 comptime if has_epilogue_fn:
                     tile_writer.write_batched(
                         c_tiles,

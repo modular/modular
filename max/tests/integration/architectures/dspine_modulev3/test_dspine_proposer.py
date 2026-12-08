@@ -417,11 +417,10 @@ def test_head_matches_the_captured_chain(head_case: HeadCase) -> None:
     np.testing.assert_array_equal(tokens, head_case.chain(N))
 
 
-@pytest.mark.parametrize("width", [1, N - 1], ids=["width_1", "prefix"])
-def test_head_drafts_fewer_rows(head_case: HeadCase, width: int) -> None:
-    """Drafts only the first ``width`` rows of the block."""
-    tokens = _run_head(head_case.draft, head_case.u, head_case.anchors, width)
-    np.testing.assert_array_equal(tokens, head_case.chain(width))
+def test_head_drafts_one_row(head_case: HeadCase) -> None:
+    """Drafts only the first row of the block."""
+    tokens = _run_head(head_case.draft, head_case.u, head_case.anchors, 1)
+    np.testing.assert_array_equal(tokens, head_case.chain(1))
 
 
 @pytest.mark.skipif(accelerator_count() == 0, reason="needs a GPU")

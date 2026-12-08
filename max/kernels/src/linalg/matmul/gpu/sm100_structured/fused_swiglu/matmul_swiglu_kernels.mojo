@@ -93,7 +93,6 @@ from .config import FusedSwiGLUMatmulConfig
 from ..structured_kernels.tile_scheduler import TileScheduler
 from linalg.matmul.gpu.tile_scheduler import RasterOrder
 from ..structured_kernels.epilogue_components import (
-    AccumBarrier,
     EpilogueApplier,
     EpilogueConfig,
     FragmentCoords,
@@ -574,9 +573,7 @@ def _swiglu_epilogue_gmem[
             lower_frag_partial = rebind[PartialType](frags.lower).copy()
 
         comptime if stage == num_stages - 1:
-            AccumBarrier[cta_group].arrive(
-                mma_output_pipeline, output_stage_index
-            )
+            mma_output_pipeline.arrive_consumer[cta_group](output_stage_index)
 
         comptime for r1 in range(rep):
             comptime if AB_swapped:
@@ -995,9 +992,7 @@ def _swiglu_epilogue_smem_tma[
             lower_frag_partial = rebind[PartialType](frags.lower).copy()
 
         comptime if stage == num_stages - 1:
-            AccumBarrier[cta_group].arrive(
-                mma_output_pipeline, output_stage_index
-            )
+            mma_output_pipeline.arrive_consumer[cta_group](output_stage_index)
 
         var buf_base = c_out_smem.unsafe_offset(
             Int(store_idx & 1) * c_out_tile_elems

@@ -2898,10 +2898,10 @@ class OverlapTextGenerationPipeline(
             raise ValueError(
                 "Device graph synthesis records one decode shape, at verify "
                 f"width {num_speculative_tokens}, so a step verifying "
-                f"{unservable} cannot be served. Drop "
-                "--num-speculative-tokens-per-batch-size and "
-                "--adaptive-speculative-widths, or disable "
-                "--experimental-device-graph-synthesis to keep them."
+                f"{unservable} cannot be served. Use one width in "
+                "--num-speculative-tokens and unset "
+                "--num-speculative-tokens-per-batch-size, or disable "
+                "--experimental-device-graph-synthesis."
             )
         self._synthesis_aligner = SynthesisBucketAligner(
             kv_params=self._kv_manager.params,

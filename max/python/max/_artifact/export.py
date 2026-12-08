@@ -14,7 +14,9 @@
 
 from __future__ import annotations
 
+import json
 import logging
+import multiprocessing
 import os
 import time
 from collections.abc import Iterable, Iterator, Mapping, Sequence
@@ -22,6 +24,7 @@ from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
 import huggingface_hub
+from max import _core
 from max._kv_cache_ops import (
     ATTN_DISPATCH_UNSET,
     AttnDispatchDesc,
@@ -59,12 +62,16 @@ from max.pipelines.lib.graph_specs import (
 )
 from max.pipelines.lib.interfaces import PipelineModel, PipelineModelWithKVCache
 from max.pipelines.lib.memory_plan import MemoryPlan
+from max.pipelines.lib.pipeline_args import PipelineArgs
 from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
     SpecDecodeArchConfig,
     SpecDecodePipelineModel,
 )
 from max.pipelines.lib.pipeline_variants.text_generation import (
     TextGenerationPipelineInterface,
+)
+from max.pipelines.lib.registration_draft import (
+    method_has_separate_checkpoint_drafter,
 )
 from max.pipelines.lib.registry import PIPELINE_REGISTRY
 from max.pipelines.lib.tokenizer import resolve_token_id_bound
@@ -77,6 +84,14 @@ from max.pipelines.modeling.types import (
     InputModality,
     PipelineTask,
     PipelineTokenizer,
+)
+from max.pipelines.speculative.config import (
+    SpeculativeConfig,
+    SpeculativeMethod,
+)
+from max.pipelines.speculative.decoder_replay import (
+    checkpoint_decoder_replay,
+    per_row_verify_replay_refusal,
 )
 from max.pipelines.speculative.spec_width_policy import SpecWidthPolicy
 from max.pipelines.weights.hf_utils import HuggingFaceRepo
@@ -111,6 +126,7 @@ from .kv_cache import (
     SparseKVForm,
     StateRegion,
 )
+from .metadata import ARTIFACT_VERSION
 from .model_artifact import ModelArtifact
 from .overlap_helpers import (
     SpecFeed,
@@ -120,12 +136,12 @@ from .overlap_helpers import (
 )
 from .pipeline_modules import PipelineModules
 from .sampling_defaults import SamplingDefaults
-from .serialization import serialize
+from .serialization import artifact_path, read_metadata, serialize
 from .tokenizer import Tokenizer
 from .value_types import (
-    ARTIFACT_SUFFIX,
     ArtifactError,
     HuggingFaceRef,
+    JsonValue,
     treedef_to_json,
 )
 from .weight_census import CheckpointCensus, WeightCensus
@@ -477,7 +493,9 @@ def pipeline_overlap_helpers(
     A speculative pipeline's in-place feeds are sized from its devices, its
     data-parallel degree, the attention caches in its KV tree, the dtype of
     the drafts its ``spec_decoder`` graph returns, and whether that graph
-    takes 3-axis positions.
+    takes 3-axis positions. A pipeline that verifies a per-row prefix also
+    ships the ``_scores`` builds that scatter the previous step's draft
+    scores; every other pipeline keeps the builds its boot requires by name.
 
     Args:
         pipeline_config: The pipeline's configuration.
@@ -506,7 +524,14 @@ def pipeline_overlap_helpers(
             positions=_takes_mrope_positions(spec_decoder),
         )
     return compile_helpers(
-        pipeline_model.devices, artifact_helper_builds(spec_feed)
+        pipeline_model.devices,
+        artifact_helper_builds(
+            spec_feed,
+            per_row_verify=(
+                pipeline_config.speculative is not None
+                and pipeline_config.speculative.per_row_verify
+            ),
+        ),
     )
 
 
@@ -550,7 +575,9 @@ def per_step_dims(layouts: Sequence[TensorLayout]) -> list[str]:
 
 
 def _verify_facts(
-    pipeline: object, kv_cache: KVCacheLayout | None = None
+    pipeline: object,
+    kv_cache: KVCacheLayout | None = None,
+    speculative_method: SpeculativeMethod | None = None,
 ) -> SpecGraphFacts | None:
     """Returns the fused graph's verify facts off the built pipeline model.
 
@@ -576,11 +603,20 @@ def _verify_facts(
                 "the fused graph has no built input specification"
             )
         draft_query_len = signature.draft_query_len
+    # The model's own config names the method; a spec'd test double or a
+    # model without one falls back to the caller's.
+    speculative = getattr(model, "pipeline_config", None)
+    method = (
+        speculative.speculative.speculative_method
+        if speculative is not None and speculative.speculative is not None
+        else speculative_method
+    )
     return SpecGraphFacts(
         verify_takes_prefill_rows=model.verify_takes_prefill_rows,
         verify_commits_long_rows=model.verify_commits_long_rows,
         successor_replay=model.successor_replay,
         draft_query_len=draft_query_len,
+        drafter_checkpoint=method_has_separate_checkpoint_drafter(method),
     )
 
 
@@ -640,7 +676,8 @@ def pipeline_speculative_config(
     The verify widths are the ones the pipeline's width policy can produce;
     a decode step's width of 0, which skips the drafter, is one of them; a
     mixed step's 0, which verifies nothing, is recorded only as its
-    ``mixed_verify_width``.
+    ``mixed_verify_width``. A width policy that declares adaptive widths
+    also records its ladder and the batch size it waits for.
 
     Args:
         pipeline_config: The pipeline's configuration.
@@ -707,6 +744,18 @@ def pipeline_speculative_config(
         verify_commits_long_rows=facts.verify_commits_long_rows,
         successor_replay=facts.successor_replay,
         per_row_verify=speculative.per_row_verify,
+        # The ladder the runtime controller chooses among, with the batch
+        # size it waits for; a static width policy records neither.
+        adaptive_verify_widths=(
+            None if policy.adaptive is None else tuple(policy.adaptive)
+        ),
+        # A floor of 1 is no floor, so the sidecar records none.
+        adaptive_verify_min_batch_size=(
+            None
+            if policy.adaptive is None or policy.adaptive_min_batch_size <= 1
+            else policy.adaptive_min_batch_size
+        ),
+        drafter_checkpoint=facts.drafter_checkpoint,
     )
 
 
@@ -1354,6 +1403,120 @@ def _check_batch_context_window(
         )
 
 
+def export_input_changes(
+    path: str | os.PathLike[str], inputs: Mapping[str, JsonValue]
+) -> list[str]:
+    """Lists how the artifact at ``path`` differs from an export of ``inputs``.
+
+    Another MAX version, or no recorded settings, also counts as a difference.
+
+    Args:
+        path: An existing artifact directory.
+        inputs: The settings of the new export, as its artifact records them.
+
+    Returns:
+        The differences, empty when the export would build the same artifact.
+
+    Raises:
+        ArtifactError: If ``path`` is not an artifact.
+    """
+    metadata = read_metadata(path)
+    changes = []
+    if metadata.max_version != _core.__version__:
+        changes.append(
+            f"MAX version: {metadata.max_version} -> {_core.__version__}"
+        )
+    if metadata.export_inputs is None:
+        changes.append("it has no record of its settings")
+        return changes
+    recorded = _flatten(dict(metadata.export_inputs))
+    current = _flatten(json.loads(json.dumps(inputs)))
+    for key in sorted(recorded.keys() | current.keys()):
+        old, new = recorded.get(key), current.get(key)
+        if old != new:
+            name = key.removeprefix("pipeline.")
+            changes.append(f"{name}: {_show(old)} -> {_show(new)}")
+    return changes
+
+
+def _flatten(value: JsonValue, prefix: str = "") -> dict[str, JsonValue]:
+    if not isinstance(value, dict) or not value:
+        return {prefix: value} if prefix else {}
+    flat: dict[str, JsonValue] = {}
+    for key, child in value.items():
+        flat.update(_flatten(child, f"{prefix}.{key}" if prefix else key))
+    return flat
+
+
+def _show(value: JsonValue) -> str:
+    return "unset" if value is None else json.dumps(value)
+
+
+def _narrows_below_draft_width(
+    speculative: SpeculativeConfig, num_speculative_tokens: int
+) -> bool:
+    """Whether a width source the config carries narrows.
+
+    The engine boot's ``narrows_decode_verify`` reads the same two sources
+    (``engine_core::verify_width::narrows_below_k``): the batch-size
+    schedule narrows when any of its counts is below the drafts a step
+    carries, and the adaptive ladder when its smallest width is.
+    """
+    schedule = speculative.num_speculative_tokens_per_batch_size
+    if schedule is not None and any(
+        entry.num_tokens < num_speculative_tokens for entry in schedule
+    ):
+        return True
+    ladder = speculative.adaptive_verify_widths
+    return ladder is not None and ladder[0] < num_speculative_tokens
+
+
+def _check_per_row_verify(pipeline_config: PipelineConfig) -> None:
+    """Refuses, before the build, the per-row combinations no boot serves.
+
+    The per-row export lift removed the blanket refusal, but two refusals
+    still stand around a per-row export: gen_mef refuses one over the
+    decoder-replay kept-row inputs its checkpoint resolves, and the engine
+    boot refuses one with no width below its drafts in effect. Both are
+    checked here, before a build that can take minutes, so a bad export
+    fails in seconds.
+
+    Raises:
+        ArtifactError: If the configuration asks for a per-row verify no
+            boot serves.
+    """
+    speculative = pipeline_config.speculative
+    if speculative is None or not speculative.per_row_verify:
+        return
+    # The replay resolves the same way the architecture's own config path
+    # resolves it; only a per-row export pays the checkpoint lookup.
+    arch = PIPELINE_REGISTRY.retrieve_architecture(
+        pipeline_config.models.main_architecture_name,
+        prefer_module_v3=pipeline_config.runtime.prefer_module_v3,
+    )
+    if arch is not None and checkpoint_decoder_replay(
+        pipeline_config.models["main"].huggingface_config,
+        artifact_export=pipeline_config.artifact_export,
+        arch_plans_replay=arch.plans_decoder_replay,
+    ):
+        raise ArtifactError(
+            per_row_verify_replay_refusal(
+                ", or omits the key, which an artifact export resolves on"
+            )
+        )
+    # A block draft's width is resolved from its checkpoint at build, so
+    # the narrowing check reads it only once it is known.
+    k = speculative.num_speculative_tokens
+    if k is not None and not _narrows_below_draft_width(speculative, k):
+        raise ArtifactError(
+            f"--per-row-verify is exported with no width below its"
+            f" num_speculative_tokens {k} in effect, so its per-row graph"
+            " would run at full budget on every step; re-export it without"
+            " per-row verify, or pass --num-speculative-tokens-per-batch-size"
+            " or a width list in --num-speculative-tokens that narrows"
+        )
+
+
 def export_pipeline(
     pipeline_config: PipelineConfig,
     path: str | os.PathLike[str],
@@ -1361,6 +1524,8 @@ def export_pipeline(
     *,
     prefill_token_budget: int | None = None,
     prefill_capture_tokens: int = 0,
+    inputs: Mapping[str, JsonValue] | None = None,
+    overwrite: bool = False,
 ) -> Path:
     """Builds the pipeline for a config and writes it as a ``.m`` artifact.
 
@@ -1389,32 +1554,32 @@ def export_pipeline(
         prefill_capture_tokens: The most tokens a captured prefill step
             holds, capped at the prefill tokens a step takes; 0 captures no
             prefill step.
+        inputs: The settings the export runs with, recorded as given in
+            the artifact's metadata.
+        overwrite: Whether to replace an artifact at ``path``.
 
     Returns:
         The path of the written artifact.
 
     Raises:
-        ArtifactError: If the pipeline cannot be exported, the destination
-            exists, or the configuration asks for a per-row verify.
+        ArtifactError: If the pipeline cannot be exported, or the
+            destination exists and ``overwrite`` is unset or it is not an
+            artifact.
     """
-    dest = Path(path)
-    if dest.suffix != ARTIFACT_SUFFIX:
-        dest = dest.with_name(dest.name + ARTIFACT_SUFFIX)
+    dest = artifact_path(path)
     # Fail before the build, which can take minutes; serialize checks again.
     if dest.exists():
-        raise ArtifactError(f"artifact destination {dest} already exists")
-    # The artifact boot stages no draft scores, so it refuses a per-row export.
-    spec = pipeline_config.speculative
-    if spec is not None and spec.per_row_verify:
-        raise ArtifactError(
-            "--per-row-verify is not exported for an artifact: the artifact"
-            " boot does not serve a per-row verify"
-        )
+        if not overwrite:
+            raise ArtifactError(f"artifact destination {dest} already exists")
+        read_metadata(dest)
     # An architecture whose artifact graphs differ from MAX Serve's reads
     # this when it initializes its config; the caller's config is unchanged.
     pipeline_config = pipeline_config.model_copy(
         update={"artifact_export": True}
     )
+    # The per-row combinations no boot serves refuse here too, before the
+    # build; the check reads the artifact config, as the build does.
+    _check_per_row_verify(pipeline_config)
     architecture = pipeline_config.models.main_architecture_name
     task = PIPELINE_REGISTRY.retrieve_pipeline_task(architecture)
     pipeline_config = _with_padding_masked(pipeline_config, task)
@@ -1506,7 +1671,13 @@ def export_pipeline(
         engine_config=pipeline_engine_config(
             pipeline_config,
             retrieved.memory_plan,
-            verify_facts=_verify_facts(pipeline, kv_cache),
+            verify_facts=_verify_facts(
+                pipeline,
+                kv_cache,
+                pipeline_config.speculative.speculative_method
+                if pipeline_config.speculative is not None
+                else None,
+            ),
             prefix_caching=serves_prefix_caching(checkpoint_arch),
             prefill_token_budget=prefill_token_budget,
             prefill_capture_tokens=prefill_capture_tokens,
@@ -1536,9 +1707,56 @@ def export_pipeline(
         if named_graphs
         else None,
     )
-    written = serialize(artifact, dest)
+    written = serialize(
+        artifact, dest, export_inputs=inputs, overwrite=overwrite
+    )
     assert artifact.model is not None
     logger.info(
         "Exported graphs %s to %s", sorted(artifact.model.roles), written
     )
     return written
+
+
+def _export_for_serve(args: PipelineArgs, destination: str) -> None:
+    """Exports *args*'s artifact to *destination*, in a child process."""
+    PIPELINE_REGISTRY._import_custom_architectures(
+        args.runtime.custom_architectures
+    )
+    export_pipeline(PipelineConfig.from_args(args), destination)
+
+
+class SubprocessExporter:
+    """Exports ``max serve``'s pipeline artifact in a child process.
+
+    The export compiles and initializes graphs on every device. Running it
+    in a child that exits leaves the serving process with no device context
+    or buffers, so whichever server ``max serve`` then starts plans its
+    memory as it would without the export.
+    """
+
+    format_version = str(ARTIFACT_VERSION)
+    """The artifact format version, part of the cache key."""
+
+    def __call__(self, args: PipelineArgs, destination: Path) -> None:
+        """Exports *args*'s pipeline artifact to *destination*.
+
+        Raises:
+            RuntimeError: If the export fails. The child logs its traceback.
+        """
+        process = multiprocessing.get_context("spawn").Process(
+            target=_export_for_serve,
+            args=(args, str(destination)),
+            name="max-serve-export",
+        )
+        logger.info("Exporting the pipeline artifact to %s", destination)
+        started = time.monotonic()
+        process.start()
+        process.join()
+        if process.exitcode != 0:
+            raise RuntimeError(
+                f"max export exited with code {process.exitcode}"
+            )
+        logger.info(
+            "Exported the pipeline artifact in %.1f s",
+            time.monotonic() - started,
+        )

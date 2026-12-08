@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from max import functional as F
 from max.dtype import DType
-from max.graph import DeviceRef, Dim, TensorType, TensorValue, ops
+from max.graph import Dim, TensorType, TensorValue, ops
 
 
 def _topk_row_ids(logits: TensorValue, k: int) -> TensorValue:
@@ -75,68 +75,3 @@ def _batched_dot(a: TensorValue, b: TensorValue) -> TensorValue:
 
 
 batched_dot = F.functional(_batched_dot)
-
-
-def _bridge_norm(
-    f: TensorValue, eps: float, out_dtype: DType
-) -> list[TensorValue]:
-    """Fuses the bridge read's RMS and normalize into one launch.
-
-    Args:
-        f: Pre-write state rows, ``[rows, hidden]`` float32.
-        eps: The bridge epsilon.
-        out_dtype: The normalized rows' element type.
-
-    Returns:
-        The normalized rows and the per-row FP32 RMS.
-    """
-    rows, hidden = f.shape
-    return [
-        out.tensor
-        for out in ops.custom(
-            "rms_normalize",
-            device=f.device,
-            values=[
-                f,
-                ops.constant(eps, DType.float32, device=DeviceRef.CPU()),
-            ],
-            out_types=[
-                TensorType(out_dtype, [rows, hidden], f.device),
-                TensorType(DType.float32, [rows, 1], f.device),
-            ],
-        )
-    ]
-
-
-bridge_norm = F.functional(_bridge_norm)
-
-
-def _bridge_codes(
-    projected: TensorValue, eps: float, scale: float, out_dtype: DType
-) -> TensorValue:
-    """Fuses the bridge code length and scale into one launch.
-
-    Args:
-        projected: Read-projection rows, ``[rows, code_size]`` float32.
-        eps: The bridge epsilon.
-        scale: ``sqrt(code_size)``.
-        out_dtype: The code's element type.
-
-    Returns:
-        The code rows, ``[rows, code_size]`` in ``out_dtype``.
-    """
-    rows, code_size = projected.shape
-    (codes,) = ops.custom(
-        "scale_normalize",
-        device=projected.device,
-        values=[
-            projected,
-            ops.constant(eps, DType.float32, device=DeviceRef.CPU()),
-            ops.constant(scale, DType.float32, device=DeviceRef.CPU()),
-        ],
-        out_types=[TensorType(out_dtype, [rows, code_size], projected.device)],
-    )
-    return codes.tensor
-
-
-bridge_codes = F.functional(_bridge_codes)

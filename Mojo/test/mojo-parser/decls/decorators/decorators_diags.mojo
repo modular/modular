@@ -243,7 +243,7 @@ def bad_extern_4(): ...
 
 # expected-error @+2 {{unexpected function body in extern function declaration, use `...`}}
 @extern("add_one")
-def my_extern_add_one(x: Int) abi("Mojo") -> Int:
+def my_extern_add_one(x: Int) abi(.mojo) -> Int:
     return x + 1
 
 struct HasExtern(Movable where False):

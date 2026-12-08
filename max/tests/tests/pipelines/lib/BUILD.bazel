@@ -28,6 +28,7 @@ modular_py_test(
             "test_bounded_cache.py",
             "test_chat_encoder.py",
             "test_reasoning.py",
+            "test_serve_engine.py",
             "test_graph_specs.py",
             "test_sampler_specs.py",
             "test_hf_dynamic_modules.py",
@@ -61,7 +62,6 @@ modular_py_test(
         "//max/python/max/driver",
         "//max/python/max/dtype",
         "//max/python/max/engine",
-        "//max/python/max/experimental/cascade/deployment:context_config",
         "//max/python/max/graph",
         "//max/python/max/nn",
         "//max/python/max/nn:core",
@@ -90,7 +90,6 @@ modular_py_test(
         "//max/python/max/pipelines/weights",
         "//max/python/max/serve/parser",
         requirement("click"),
-        requirement("cyclopts"),
         requirement("numpy"),
         requirement("pillow"),
         requirement("pydantic"),
@@ -164,9 +163,17 @@ modular_py_test(
     deps = [requirement("transformers")],
 )
 
+# The adaptive sidecar fixture the writer tests pin ladder keys against, shared
+# with the Rust reader test; a filegroup, so the lint sees one owner.
+filegroup(
+    name = "adaptive_sidecar_fixture",
+    srcs = ["//max/tests/tests/pipelines:testdata/adaptive_verify_sidecar.json"],
+)
+
 modular_py_test(
     name = "test_artifact",
     srcs = ["test_artifact.py"],
+    data = [":adaptive_sidecar_fixture"],
     deps = [
         "//max/python/max:_core",
         "//max/python/max/_artifact",
@@ -317,6 +324,7 @@ modular_py_test(
 modular_py_test(
     name = "test_export",
     srcs = ["test_export.py"],
+    data = [":adaptive_sidecar_fixture"],
     # The architectures ship the FormatSpec documents the test finds.
     ignore_extra_deps = [
         "//max/python/max/pipelines/architectures/beam_modulev3",
@@ -337,6 +345,7 @@ modular_py_test(
         "//max/python/max/_artifact",
         "//max/python/max/_artifact:export",
         "//max/python/max/_artifact:model_artifact",
+        "//max/python/max/_artifact:overlap_helpers",
         "//max/python/max/_entrypoints:_pipelines",
         "//max/python/max/driver",
         "//max/python/max/dtype",
@@ -365,6 +374,7 @@ modular_py_test(
         "//max/python/max/pipelines/speculative",
         requirement("huggingface-hub"),
         requirement("click"),
+        requirement("typing-extensions"),
     ],
 )
 
@@ -390,6 +400,15 @@ modular_py_test(
     srcs = ["test_bounded_cache.py"],
     deps = [
         "//max/python/max/pipelines/lib",
+    ],
+)
+
+modular_py_test(
+    name = "test_serve_engine",
+    srcs = ["test_serve_engine.py"],
+    deps = [
+        "//max/python/max/pipelines/lib",
+        "//max/python/max/pipelines/modeling",
     ],
 )
 

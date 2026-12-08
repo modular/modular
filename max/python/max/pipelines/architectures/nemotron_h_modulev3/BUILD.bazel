@@ -15,6 +15,7 @@ modular_py_library(
         ":recipe_configs",
     ],
     deps = [
+        "//max/python/max/experimental/cascade/pipelines",
         requirement("transformers"),
         requirement("typing-extensions"),
         "//max/python/max/driver",

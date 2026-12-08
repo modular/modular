@@ -802,6 +802,21 @@ class ServingBenchmarkConfig(BaseServingBenchmarkConfig):
         json_schema_extra={"group": "Output Control"},
     )
 
+    tools_count: DistributionParameter | None = Field(
+        default=None,
+        description=(
+            "Distribution of the number of tools each tool-bearing request or "
+            "chat session sends, drawn once per session, for example "
+            "'Cat(8:0.1, 23:0.5, 40:0.4)'. A session that draws k sends the "
+            "first k tools of --tools on every turn, so sessions with equal "
+            "counts share one block. Must be a constant, Cat, DU or U "
+            "distribution within [1, number of tools]. U draws are rounded, so "
+            "its two end values come up half as often; use DU for an even "
+            "spread. Requires --tools. Unset sends the whole list."
+        ),
+        json_schema_extra={"group": "Output Control"},
+    )
+
     # cyclopts wants scalar key=value pairs by default and can't take a single
     # nested-JSON object or file path as one value. accepts_keys=False passes
     # the raw token through for the validator to parse.
@@ -1610,6 +1625,13 @@ class ServingBenchmarkConfig(BaseServingBenchmarkConfig):
                 " --warmup-delay-estimated-tpot-ms require"
                 " --warmup-delay-biased to be set."
             )
+        return self
+
+    @model_validator(mode="after")
+    def _check_tools_count_needs_tools(self) -> ServingBenchmarkConfig:
+        """Rejects --tools-count without --tools, which would ignore it."""
+        if self.tools_count is not None and self.tools is None:
+            raise ValueError("--tools-count requires --tools.")
         return self
 
     @model_validator(mode="after")

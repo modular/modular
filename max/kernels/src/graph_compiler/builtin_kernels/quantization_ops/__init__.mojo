@@ -46,7 +46,6 @@ from builtin_kernels.rowwise_normalization import (
     rms_norm_quantize_dynamic_scaled_fp8_dual,
 )
 from std.utils.coord import ComptimeInt, DynamicCoord
-from std.utils.index import IndexList
 from linalg.fp8_quantization import (
     quantize_dynamic_scaled_fp8,
     quantize_dynamic_scaled_fp8_grouped_mx,
@@ -131,7 +130,6 @@ from std.logger import Logger
 
 comptime logger = Logger()
 
-from std.utils import IndexList
 
 # ===-----------------------------------------------------------------------===#
 
@@ -597,12 +595,12 @@ struct ResizeBicubic:
 
 def _as_planes[
     dtype: DType, //
-](tensor: TileTensor[dtype, ...]) -> IndexList[3]:
+](tensor: TileTensor[dtype, ...]) -> DynamicCoord[.int, 3]:
     """Returns the shape of an NCHW tensor viewed as [N * C, H, W]."""
-    var shape = rebind[IndexList[4]](
-        coord_to_index_list(tensor.layout.shape_coord())
+    var shape = tensor.layout.shape_coord()
+    return DynamicCoord[.int, 3](
+        Int(shape[0]) * Int(shape[1]), Int(shape[2]), Int(shape[3])
     )
-    return IndexList[3](shape[0] * shape[1], shape[2], shape[3])
 
 
 @extensibility.register_shape_function("mo.resize.bicubic")

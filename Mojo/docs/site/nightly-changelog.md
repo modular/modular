@@ -10,6 +10,14 @@ This version is still a work in progress.
 
 ## Language enhancements
 
+- The `abi()` function effect now takes a `CallingConvention`, so you can
+  write `abi(.c)` or `abi(.mojo)`. The operand can be any compile-time
+  expression that folds to a concrete value, such as a `comptime` alias. It
+  can't depend on a parameter, because the calling convention is part of the
+  function type. `CallingConvention` converts implicitly from the string
+  literals `"C"`, `"c"`, `"Mojo"` and `"mojo"`, so `abi("C")` and
+  `abi("Mojo")` still work.
+
 - `if`, `comptime if`, and `guard` now support semicolon-separated
   condition clauses that mix Boolean conditions and `case` patterns. Clauses
   evaluate left to right, and successful pattern bindings are available to
@@ -891,6 +899,13 @@ Most code that no longer compiles matches one of these patterns:
 
 - `input()` no longer raises `EOF` after the first line when stdin is a pipe
   or redirected file.
+
+- [#7935](https://github.com/modular/modular/issues/7935) - `input()` no longer
+  drops the last character of the input when it doesn't end with a newline.
+  Contributed by [@helehex](https://github.com/helehex) in
+  [#4525](https://github.com/modular/modular/pull/4525) and
+  [@soraros](https://github.com/soraros) in
+  [#4548](https://github.com/modular/modular/pull/4548).
 
 - `std.sys.exit()` is now declared `-> Never`, so a function with a return
   type can end in a call to `exit()` without a trailing `return`.

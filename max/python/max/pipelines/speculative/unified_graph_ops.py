@@ -254,12 +254,15 @@ def gather_accepted_hidden_states(
     split_prefix: str,
     verify_lengths: TensorValue | None = None,
     last_accepted_idx_per_dev: Sequence[TensorValue] | None = None,
+    merged_live_ends: TensorValue | None = None,
 ) -> list[TensorValue]:
     """Gather each request's hidden state at its last accepted position.
 
     ``last_accepted_idx_per_dev``, from an earlier call's
     :func:`accepted_index_per_device`, spares a second broadcast of the same
-    indices.
+    indices. When the merge's layout can park filler behind a row's live
+    end, pass ``merged_live_ends``: the last live row then sits at the live
+    end, not at the span end ``merged_offsets[j + 1]``.
     """
     n_devs = len(all_hs)
     if last_accepted_idx_per_dev is None:
@@ -272,6 +275,7 @@ def gather_accepted_hidden_states(
             n_devs=n_devs,
             device=device,
             verify_lengths=verify_lengths,
+            merged_live_ends=merged_live_ends,
         )
 
     return _gather_at_accepted(
@@ -294,9 +298,17 @@ def accepted_index_per_device(
     n_devs: int,
     device: DeviceRef,
     verify_lengths: TensorValue | None = None,
+    merged_live_ends: TensorValue | None = None,
 ) -> list[TensorValue]:
-    """Each request's last accepted row in the merged window, per device."""
-    last_idx = merged_offsets[1:] - 1
+    """Each request's last accepted row in the merged window, per device.
+
+    ``merged_live_ends``, when given, ends each row at its live end rather
+    than at its span end, as :func:`gather_accepted_hidden_states` says.
+    """
+    if merged_live_ends is not None:
+        last_idx = ops.cast(merged_live_ends, DType.int64) - 1
+    else:
+        last_idx = merged_offsets[1:] - 1
     if verify_lengths is not None:
         # A per-row step verifies k_r drafts, so the window's end backs off
         # by each row's own length, not the static draft count.
@@ -552,12 +564,16 @@ def shift_corrected_tokens(
     verify_lengths: TensorValue | None = None,
     packed: Dim | None = None,
     host_input_row_offsets: TensorValue | None = None,
+    data_parallel_splits: TensorValue | None = None,
 ) -> TensorValue:
     """Re-merge with target-corrected tokens and shift for the draft input.
 
     With ``verify_lengths`` set, each row's corrected sequence is the prompt
     plus its first ``k_r`` recovered tokens, and the token appended at its
-    end is the target's token at slot ``k_r``.
+    end is the target's token at slot ``k_r``. With
+    ``data_parallel_splits`` the merge anchors each replica at its mirror
+    slot, as :func:`merge_draft_prefixes` does, and the appended token
+    sits at the row's live end, ahead of any filler.
     """
     if verify_lengths is None or packed is None:
         corrected_merged, corrected_offsets = merger(
@@ -574,12 +590,13 @@ def shift_corrected_tokens(
         return eagle_prefill_shift_tokens(
             corrected_merged, corrected_offsets, bonus.reshape((-1,))
         )
-    corrected_merged, corrected_offsets = merge_draft_prefixes(
+    corrected_merged, corrected_offsets, live_ends = merge_draft_prefixes(
         tokens,
         input_row_offsets,
         recovered,
         verify_lengths,
         packed,
+        data_parallel_splits,
     )
     # Slot k_r of [recovered | bonus] is the target's token the row
     # commits at its first unverified position.
@@ -591,6 +608,15 @@ def shift_corrected_tokens(
     ).reshape((-1,))
     corrected_merged = ops.rebind(corrected_merged, ["merged_seq_len"])
     corrected_offsets = ops.rebind(corrected_offsets, ["input_row_offsets_len"])
-    return eagle_prefill_shift_tokens(
+    shifted = eagle_prefill_shift_tokens(
         corrected_merged, corrected_offsets, shift_next_tokens
+    )
+    if data_parallel_splits is None:
+        return shifted
+    # The kernel appends at the span end; an anchored row's filler sits
+    # behind its live end, so the token moves to the last live slot.
+    return ops.scatter_nd(
+        shifted,
+        shift_next_tokens,
+        ops.unsqueeze(live_ends.cast(DType.int64) - 1, axis=-1),
     )

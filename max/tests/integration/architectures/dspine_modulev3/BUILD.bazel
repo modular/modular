@@ -123,36 +123,10 @@ modular_py_test(
     srcs = ["test_dspine_forward.py"],
     args = [
         "-k",
-        "'test_write_matches_reference or test_delta_is_visible or test_fused_write_cpu_arm'",
+        "'test_write_matches_reference or test_delta_is_visible'",
     ],
     # The interpreter imports these ops lazily.
     ignore_extra_deps = ["//max/python/max/_interpreter_ops"],
-    deps = _FORWARD_DEPS,
-)
-
-# The fused write kernels are GPU-only; the CPU target above covers the
-# staged arm and the CPU fallback of the fused one.
-modular_py_test(
-    name = "test_bridge_ops_gpu",
-    size = "large",
-    srcs = ["test_dspine_forward.py"],
-    args = [
-        "-k",
-        "'fused_write_is_bit_identical_on_gpu'",
-    ],
-    exec_properties = {
-        "test.resources:gpu-memory": "8",
-    },
-    # The exact-equality golden against the staged write is a B200 bit
-    # comparison; no MI355 run exists (the L15 precedent).
-    gpu_constraints = ["//:b200_gpu"],
-    # The interpreter imports these ops lazily.
-    ignore_extra_deps = ["//max/python/max/_interpreter_ops"],
-    precompile_mefs = True,
-    tags = [
-        "gpu",
-        "no-sandbox",
-    ],
     deps = _FORWARD_DEPS,
 )
 
@@ -420,7 +394,6 @@ _FUSED_GRAPH_DEPS = [
 _GPU_FUSED_FILTER = "'" + " or ".join(
     [
         "test_sampled_proposals_follow_the_emitted_sender",
-        "test_the_pairing_compiles_on_gpu",
         "test_load_model_builds_the_fused_pair",
     ],
 ) + "'"

@@ -21,6 +21,7 @@ from std.format._utils import _FixedWriteBuffer, _FlushingWriteBuffer
 from std.sys import _libc as libc
 from std.ffi import (
     c_char,
+    c_int,
     c_size_t,
     c_ssize_t,
     external_call,
@@ -139,23 +140,22 @@ struct _FDOpen[mode: StaticString = "a"](Movable):
         Hello, World
         ```
         """
-        return self.read_until_delimiter("\n")
+        return self.read_until_delimiter(Byte(ord("\n")))
 
-    def read_until_delimiter(self, delimiter: StringSpan) raises -> String:
+    def read_until_delimiter(self, delimiter: Byte) raises -> String:
         """Reads an entire line from a stream, up to the `delimiter`.
-        Does not include the delimiter in the result.
+        Does not include the delimiter in the result. The last line of the
+        stream may end at EOF without a delimiter.
 
         Args:
-            delimiter: The delimiter to read until. Must be a single
-                codepoint.
+            delimiter: The byte to read until. Must be ASCII.
 
         Returns:
             The text read from the stdin.
 
         Raises:
-            Error: If `delimiter` is empty or contains more than one
-                codepoint, or if reading fails or reaches EOF before any
-                input.
+            Error: If `delimiter` isn't ASCII, or if reading fails or reaches
+                EOF before any input.
 
         Examples:
 
@@ -163,7 +163,7 @@ struct _FDOpen[mode: StaticString = "a"](Movable):
         from std.io.io import _FDOpen
         from std.sys import stdin
 
-        var line = _FDOpen["r"](stdin).read_until_delimiter(",")
+        var line = _FDOpen["r"](stdin).read_until_delimiter(Byte(ord(",")))
         print(line)
         ```
 
@@ -176,6 +176,9 @@ struct _FDOpen[mode: StaticString = "a"](Movable):
         Hello
         ```
         """
+        # Any other byte can split a multi-byte UTF-8 character.
+        if delimiter >= 128:
+            raise Error(t"delimiter must be an ASCII byte, got {delimiter}")
         if not self.handle:
             raise Error("stream is not open")
         # getdelim will allocate the buffer using malloc().
@@ -186,7 +189,7 @@ struct _FDOpen[mode: StaticString = "a"](Movable):
         var bytes_read = external_call["getdelim", c_ssize_t](
             Pointer(to=buffer),
             Pointer(to=n),
-            ord(delimiter),
+            c_int(delimiter),
             self.handle,
         )
         # Per man getdelim(3), getdelim will return -1 if an error occurs
@@ -197,14 +200,11 @@ struct _FDOpen[mode: StaticString = "a"](Movable):
             libc.free(unsafe_cast[Type=NoneType](buffer))
             # TODO: check errno to ensure we haven't encountered EINVAL or ENOMEM instead
             raise Error("EOF")
-        # Copy the buffer (excluding the delimiter itself) into a Mojo String.
-        var s = String(
-            StringSpan(
-                unsafe_from_utf8=Span(
-                    unsafe_ptr=buffer.unsafe_value(), length=bytes_read - 1
-                )
-            )
-        )
+        var line = Span(unsafe_ptr=buffer.unsafe_value(), length=bytes_read)
+        # At EOF `getdelim` returns the last line without a delimiter.
+        if line[len(line) - 1] == delimiter:
+            line = line[: len(line) - 1]
+        var s = String(unsafe_from_utf8=line)
         # Explicitly free the buffer using free() instead of the Mojo allocator.
         libc.free(unsafe_cast[Type=NoneType](buffer))
         return s^

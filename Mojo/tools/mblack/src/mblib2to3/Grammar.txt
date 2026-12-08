@@ -29,7 +29,7 @@ global_effect_keyword: 'raises' [raises_type] | 'escaping' | 'capturing'
 # and would steal the capture list from `raises {a, b}`. Subscripts use the
 # same `testlist_gexp` as inside `[...]` elsewhere in the grammar.
 raises_type: dotted_name ( '[' testlist_gexp ']' )* | '(' [testlist_gexp] ')'
-named_effect: NAME ['(' STRING ')']
+named_effect: NAME ['(' test ')']
 captures: '{' [capture_list] '}'
 capture_list: capture_item (',' capture_item)* [',']
 # Support both specific captures (e.g., "var x", "var x^", "mut y") and

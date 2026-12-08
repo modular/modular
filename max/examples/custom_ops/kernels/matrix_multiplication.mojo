@@ -854,6 +854,9 @@ def tensor_core_matrix_multiplication[
                     # Store the accumulated result back to the register tile
                     c_reg_m_n.copy_from(d_reg_m_n)
 
+        # Finish reading the tiles before the next iteration overwrites them.
+        barrier()
+
     # Write the final accumulated results to the output matrix
     comptime for mma_m in range(WM // MMA_M):
         comptime for mma_n in range(WN // MMA_N):

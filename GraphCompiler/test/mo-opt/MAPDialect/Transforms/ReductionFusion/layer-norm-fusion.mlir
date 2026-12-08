@@ -1,4 +1,4 @@
-// RUN: mo-opt %s --mogg-import-packages --mo-tmp-decompose-composites --mo-to-map --map-fuse-kernels | FileCheck %s
+// RUN: mo-opt %s --mogg-import-packages --mo-decompose-composites --mo-to-map --map-fuse-kernels | FileCheck %s
 
 // layer_norm fuses into one rowwise kernel, whether it is the composite or
 // written out with two means.

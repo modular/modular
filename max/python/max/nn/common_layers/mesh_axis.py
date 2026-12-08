@@ -176,4 +176,12 @@ def dcp_axis(mesh: DeviceMesh) -> int:
     )
 
 
-__all__ = ["DCP", "DP", "EP", "TP", "dcp_axis"]
+def replica_size(mesh: DeviceMesh) -> int:
+    """Returns the devices one data-parallel replica spans.
+
+    It is the ``tp`` axis of a ``(dp, tp)`` mesh, else one device.
+    """
+    return mesh.axis_size(TP) if TP in mesh.axis_names else 1
+
+
+__all__ = ["DCP", "DP", "EP", "TP", "dcp_axis", "replica_size"]

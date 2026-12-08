@@ -18,6 +18,7 @@ inputs. The submodules group them by family.
 """
 
 from .attention import (
+    cross_attention_ragged,
     flash_attention,
     flash_attention_gpu,
     flash_attention_ragged,
@@ -143,6 +144,7 @@ __all__ = [
     "cp_merge_partials",
     "cp_merge_topk",
     "cp_pack_partials",
+    "cross_attention_ragged",
     "dynamic_block_scaled_matmul",
     "dynamic_block_scaled_matmul_amd",
     "dynamic_scaled_matmul",

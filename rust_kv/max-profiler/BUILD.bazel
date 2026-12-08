@@ -1,4 +1,5 @@
-load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
+load("@rules_rust//rust:defs.bzl", "rust_library")
+load("//bazel/rust:defs.bzl", "modular_rust_test")
 load("//rust_kv:test_compat.bzl", "TEST_COMPATIBLE_WITH")
 
 # Open source and consumed by //max/mach and kv-tier-connector, so public; the
@@ -26,11 +27,8 @@ rust_library(
 
 # Tests are Linux-only like the rest of the in-tree Rust test targets (the
 # macOS bazel Rust toolchain has no Xcode SDK for binary links); macOS
-# developers run them through cargo. They are also skipped under sanitizer
-# configs: rules_rust doesn't stage `libclang_rt.<san>.so` into the test
-# runfiles, so the binaries fail to load (same quirk //tokenizer's rust_test
-# wrapper works around). The plain Linux test jobs exercise them.
-rust_test(
+# developers run them through cargo.
+modular_rust_test(
     name = "no_op_test",
     srcs = ["tests/no_op.rs"],
     edition = "2024",

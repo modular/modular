@@ -30,7 +30,7 @@ from nn.attention.gpu.mha_decode_partition_heuristic import (
 
 
 @export
-def PyInit_kv_cache_ops() abi("C") -> PythonObject:
+def PyInit_kv_cache_ops() abi(.c) -> PythonObject:
     """Creates a Python module with KV-cache helper bindings."""
     try:
         var b = PythonModuleBuilder("kv_cache_ops")

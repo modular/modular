@@ -127,7 +127,7 @@ def defaultArgumentUntyped(a=1) raises:
     pass
 
 # expected-error @+1 {{'abi("C")' function may not be marked 'raises'; remove 'raises' or use 'abi("Mojo")'}}
-def c_raises() abi("C") raises:
+def c_raises() abi(.c) raises:
     pass
 
 ##===----------------------------------------------------------------------===##
@@ -1388,16 +1388,16 @@ def bad_raises_fn2() raises:
 
 # expected-error @+1 {{@export can not be applied on parametric functions}}
 @export
-def foo(s: SIMD) abi("Mojo"):
+def foo(s: SIMD) abi(.mojo):
     pass
 
 # expected-error @+1 {{@export can not be applied on parametric functions}}
 @export
-def bar[n: Int]() abi("Mojo"):
+def bar[n: Int]() abi(.mojo):
     pass
 
 @export
-def exported_with_origin_param[a: ImmOrigin](ref [a] x: Int) abi("Mojo"):
+def exported_with_origin_param[a: ImmOrigin](ref [a] x: Int) abi(.mojo):
   pass
 
 

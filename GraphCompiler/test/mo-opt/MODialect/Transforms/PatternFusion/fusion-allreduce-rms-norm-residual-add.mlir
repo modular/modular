@@ -114,6 +114,45 @@ mo.graph @weightFromRegion(
   mo.output %n0b, %add0, %n1b, %add1 : !mo.tensor<[8, 128], bf16, gpu:0>, !mo.tensor<[8, 128], bf16, gpu:0>, !mo.tensor<[8, 128], bf16, gpu:1>, !mo.tensor<[8, 128], bf16, gpu:1>
 }
 
+// A weight transferred before the `mo.if` that holds the collective is
+// already available at the collective, so the boundary in the branch fuses.
+// CHECK-LABEL: mo.graph @weightTransferredBeforeIf
+// CHECK-COUNT-2: mo.transfer
+// CHECK:         mo.if
+// CHECK:         mo.composite.distributed.allreduce_rms_norm_fused_residual_add
+// CHECK-NOT:     mo.distributed.allreduce.sum
+// CHECK-NOT:     mo.composite.reduce.rms_norm
+// CHECK:         } else {
+mo.graph @weightTransferredBeforeIf(
+  %x0: !mo.tensor<[8, 128], bf16, gpu:0>,
+  %x1: !mo.tensor<[8, 128], bf16, gpu:1>,
+  %sig0: !mo.buffer<[1], ui8, gpu:0>,
+  %sig1: !mo.buffer<[1], ui8, gpu:1>,
+  %r0: !mo.tensor<[8, 128], bf16, gpu:0>,
+  %r1: !mo.tensor<[8, 128], bf16, gpu:1>,
+  %g0a: !mo.tensor<[128], bf16, gpu:0>,
+  %g1a: !mo.tensor<[128], bf16, gpu:1>,
+  %gb: !mo.tensor<[128], bf16>,
+  %cond: !mo.tensor<[], bool>
+) -> (!mo.tensor<[8, 128], bf16, gpu:0>, !mo.tensor<[8, 128], bf16, gpu:0>, !mo.tensor<[8, 128], bf16, gpu:1>, !mo.tensor<[8, 128], bf16, gpu:1>) {
+  %ch = mo.chain.create()
+  %g0b, %c0b = mo.transfer[%ch] %gb : !mo.tensor<[128], bf16> to <"gpu", 0>
+  %g1b, %c1b = mo.transfer[%ch] %gb : !mo.tensor<[128], bf16> to <"gpu", 1>
+  %res:4 = mo.if(%cond : !mo.tensor<[], bool>) -> !mo.tensor<[8, 128], bf16, gpu:0>, !mo.tensor<[8, 128], bf16, gpu:0>, !mo.tensor<[8, 128], bf16, gpu:1>, !mo.tensor<[8, 128], bf16, gpu:1> {
+    %ar:2, %arch = mo.distributed.allreduce.sum(%x0, %x1, %sig0, %sig1, %ch) : (!mo.tensor<[8, 128], bf16, gpu:0>, !mo.tensor<[8, 128], bf16, gpu:1>, !mo.buffer<[1], ui8, gpu:0>, !mo.buffer<[1], ui8, gpu:1>, !mo.chain) -> (!mo.tensor<[8, 128], bf16, gpu:0>, !mo.tensor<[8, 128], bf16, gpu:1>, !mo.chain)
+    %n0a = mo.composite.reduce.rms_norm(%ar#0, %g0a) {epsilon = #M.dense_array<1.0e-06> : tensor<f32>, weight_offset = #M.dense_array<1.0> : tensor<f32>, multiply_before_cast = true} : (!mo.tensor<[8, 128], bf16, gpu:0>, !mo.tensor<[128], bf16, gpu:0>) -> !mo.tensor<[8, 128], bf16, gpu:0>
+    %add0 = mo.add(%r0, %n0a) : !mo.tensor<[8, 128], bf16, gpu:0>
+    %n0b = mo.composite.reduce.rms_norm(%add0, %g0b) {epsilon = #M.dense_array<1.0e-06> : tensor<f32>, weight_offset = #M.dense_array<1.0> : tensor<f32>, multiply_before_cast = true} : (!mo.tensor<[8, 128], bf16, gpu:0>, !mo.tensor<[128], bf16, gpu:0>) -> !mo.tensor<[8, 128], bf16, gpu:0>
+    %n1a = mo.composite.reduce.rms_norm(%ar#1, %g1a) {epsilon = #M.dense_array<1.0e-06> : tensor<f32>, weight_offset = #M.dense_array<1.0> : tensor<f32>, multiply_before_cast = true} : (!mo.tensor<[8, 128], bf16, gpu:1>, !mo.tensor<[128], bf16, gpu:1>) -> !mo.tensor<[8, 128], bf16, gpu:1>
+    %add1 = mo.add(%r1, %n1a) : !mo.tensor<[8, 128], bf16, gpu:1>
+    %n1b = mo.composite.reduce.rms_norm(%add1, %g1b) {epsilon = #M.dense_array<1.0e-06> : tensor<f32>, weight_offset = #M.dense_array<1.0> : tensor<f32>, multiply_before_cast = true} : (!mo.tensor<[8, 128], bf16, gpu:1>, !mo.tensor<[128], bf16, gpu:1>) -> !mo.tensor<[8, 128], bf16, gpu:1>
+    mo.yield %n0b, %add0, %n1b, %add1 : !mo.tensor<[8, 128], bf16, gpu:0>, !mo.tensor<[8, 128], bf16, gpu:0>, !mo.tensor<[8, 128], bf16, gpu:1>, !mo.tensor<[8, 128], bf16, gpu:1>
+  } else {
+    mo.yield %r0, %r0, %r1, %r1 : !mo.tensor<[8, 128], bf16, gpu:0>, !mo.tensor<[8, 128], bf16, gpu:0>, !mo.tensor<[8, 128], bf16, gpu:1>, !mo.tensor<[8, 128], bf16, gpu:1>
+  }
+  mo.output %res#0, %res#1, %res#2, %res#3 : !mo.tensor<[8, 128], bf16, gpu:0>, !mo.tensor<[8, 128], bf16, gpu:0>, !mo.tensor<[8, 128], bf16, gpu:1>, !mo.tensor<[8, 128], bf16, gpu:1>
+}
+
 // One op carries every device's operands, so when one device's chain
 // doesn't match, the collective stays.
 // CHECK-LABEL: mo.graph @partialChain

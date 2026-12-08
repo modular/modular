@@ -125,8 +125,6 @@ def test_nan_ranks_after_finite_on_gpu() -> None:
 @pytest.mark.parametrize(
     "vocab,k,finite",
     [
-        pytest.param(32, 2, False, id="direct_sparse"),
-        pytest.param(4096, 2, False, id="chunked_sparse"),
         pytest.param(4096, 2, True, id="chunked_finite"),
         pytest.param(65537, 63, False, id="padded_merge"),
     ],

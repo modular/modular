@@ -31,7 +31,6 @@ from max import functional as F
 from max.driver import CPU
 from max.dtype import DType
 from max.nn import Linear, Module
-from max.nn._graph_ops import cross_attention_ragged as _cross_attention_ragged
 from max.nn.attention_mask import MHAMaskVariant
 from max.nn.common_layers.kv_cache import PagedCacheValues
 from max.nn.common_layers.linear import (
@@ -40,7 +39,7 @@ from max.nn.common_layers.linear import (
 )
 from max.nn.common_layers.mlp import MLP
 from max.nn.common_layers.rotary_embedding import RotaryEmbedding
-from max.nn.kernels import rope_ragged
+from max.nn.kernels import cross_attention_ragged, rope_ragged
 from max.nn.kv_cache import KVCacheParams
 from max.nn.outputs import ReturnHiddenStates, ReturnLogits
 from max.nn.sequential import ModuleList
@@ -52,12 +51,6 @@ from .assistant_config import Gemma4AssistantConfig
 from .layers.rms_norm import Gemma4RMSNorm
 from .layers.rotary_embedding import ProportionalRotaryEmbedding
 from .layers.scaled_word_embedding import ScaledEmbedding
-
-# `cross_attention_ragged` has no pre-wrapped ModuleV3 binding, so it gets
-# one here: without a sharding rule the op runs per device, which is what
-# this Q-only attention wants — each device's shard of Q against its own
-# view of the target's cache.
-cross_attention_ragged = F.functional(_cross_attention_ragged)
 
 # Map from layer type string to the index in the kv_by_type list.
 _LAYER_TYPE_TO_KV_INDEX = {
@@ -146,7 +139,7 @@ class Gemma4AssistantAttention(Module[..., Tensor]):
         # positions from the cache lengths — the driver advances these by
         # the accepted count and hands them back as
         # `rope_cache_lengths` on draft steps.
-        freqs_cis = F.cast(self.rope.freqs_cis, x_q.dtype).to(x_q.mesh)
+        freqs_cis = self.rope.freqs_cis.cast(x_q.dtype).to(x_q.mesh)
         xq = x_q.reshape((-1, self.n_heads, self.head_dim))
         rope_positions = (
             rope_cache_lengths

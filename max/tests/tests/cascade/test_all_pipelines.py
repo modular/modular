@@ -27,8 +27,9 @@ import importlib.machinery
 import logging
 import sys
 from collections.abc import AsyncIterable, AsyncIterator, Iterator, Sequence
+from pathlib import Path
 from types import ModuleType, SimpleNamespace
-from typing import ClassVar, cast
+from typing import ClassVar, Literal, cast
 from unittest.mock import patch
 
 import numpy as np
@@ -39,6 +40,7 @@ from max.experimental.cascade.interfaces.gen_ai import (
     ChatMessage,
     GenAIRequest,
     GenAITextChunk,
+    GenAITool,
     RawTextChunk,
     TextGenOptions,
 )
@@ -52,6 +54,7 @@ from max.experimental.cascade.pipelines.dummy_textgen import (
     DummyTextGenPipeline,
 )
 from max.experimental.cascade.pipelines.echo_textgen import EchoTextGenPipeline
+from max.experimental.cascade.workers import max_tokenizer
 from max.experimental.cascade.workers.max_model_worker import (
     MAXModelWorker,
     make_model_worker,
@@ -73,11 +76,15 @@ from max.pipelines.lib import (
     PIPELINE_REGISTRY,
     PipelineArgs,
     PipelineRuntimeConfig,
+    serve_engine,
 )
+from max.pipelines.lib.arch_lookup import ServeEngine
 from max.pipelines.lib.config import PipelineConfig
 from max.pipelines.lib.reasoning import get_parser_cls as reasoning_parser_cls
 from max.pipelines.lib.reasoning import register as register_reasoning_parser
 from max.pipelines.modeling.types import ParsedReasoningDelta, ReasoningParser
+from max.pipelines.sampling import ToolCallPolicy
+from max.serve.config import Settings
 
 
 class _StubReasoningParser(ReasoningParser):
@@ -106,9 +113,12 @@ class _HalfDeclaredParser(_StubReasoningParser):
 class _StubModelWorker(ModelWorker):
     """Model worker named by ``model_worker_impl`` in these tests."""
 
-    def __init__(self, config: PipelineConfig) -> None:
+    def __init__(
+        self, config: PipelineConfig, artifact: Path | None = None
+    ) -> None:
         super().__init__(deploy_hints=["rust"])
         self.config = config
+        self.artifact = artifact
 
     @worker_method()
     async def decode(
@@ -123,9 +133,10 @@ _STUB_MODEL_WORKER = f"{__name__}:_StubModelWorker"
 class _CodePointTokenizer(TokenizerWorker):
     """Offline tokenizer: one token per character, its Unicode code point."""
 
-    def __init__(self, model_path: str) -> None:
+    def __init__(self, model_path: str, artifact: Path | None = None) -> None:
         super().__init__(deploy_hints=["cpu"])
         self.model_path = model_path
+        self.artifact = artifact
 
     @worker_method()
     async def encode(self, messages: list[ChatMessage]) -> Int32Array:
@@ -167,6 +178,55 @@ class _FixedReplyModelWorker(ModelWorker):
     ) -> AsyncIterator[Int32Array]:
         for char in self.REPLY:
             yield np.array([ord(char)], dtype=np.int32)
+
+
+class _EchoModelWorker(ModelWorker):
+    """Generates the prompt tokens back, so the output shows the prompt."""
+
+    def __init__(self, config: PipelineConfig) -> None:
+        super().__init__(deploy_hints=["gpu"])
+
+    @worker_method()
+    async def decode(
+        self, options: TextGenOptions, tokens: Int32Array
+    ) -> AsyncIterator[Int32Array]:
+        yield tokens
+
+
+class _ToolMenuTokenizer(_CodePointTokenizer):
+    """Prefixes the prompt with a marker when the tool menu is rendered."""
+
+    @worker_method()
+    async def encode_with_tools(
+        self, messages: list[ChatMessage], tools: list[GenAITool]
+    ) -> Int32Array:
+        text = "TOOLS:" + "".join(
+            part.text
+            for message in messages
+            for part in message.content
+            if isinstance(part, GenAITextChunk)
+        )
+        return np.array([ord(char) for char in text], dtype=np.int32)
+
+
+class _SettingsSpyModelWorker(MAXModelWorker):
+    """Records the settings it was built with, without loading a model."""
+
+    def __init__(
+        self, config: PipelineConfig, settings: Settings | None = None
+    ) -> None:
+        ModelWorker.__init__(self, deploy_hints=["gpu"])
+        self.received_settings = settings
+
+
+class _PolicySpyTokenizer(MAXTokenizer):
+    """Records the tool-call policy it was built with."""
+
+    def __init__(
+        self, model_path: str, tool_call_policy: ToolCallPolicy | None = None
+    ) -> None:
+        super().__init__(model_path, tool_call_policy)
+        self.policy = tool_call_policy
 
 
 def _args(
@@ -224,7 +284,7 @@ def _stub_llama_arch(
     arch = PIPELINE_REGISTRY.retrieve_architecture("LlamaForCausalLM")
     assert arch is not None
     if mach_only:
-        arch = dataclasses.replace(arch, mach_only=True)
+        arch = dataclasses.replace(arch, engine=ServeEngine.MACH_ONLY)
     monkeypatch.setattr(all_pipelines, "_MACH_PACKAGE", _FAKE_MACH_PACKAGE)
     monkeypatch.setattr(
         all_pipelines, "_resolve_architecture", lambda config: arch
@@ -250,6 +310,23 @@ def _stub_module(
     monkeypatch.setitem(sys.modules, name, module)
 
 
+class _FastCodePointTokenizer(_CodePointTokenizer):
+    """Stands in for the Mach fast tokenizer, with its constructor."""
+
+    def __init__(
+        self,
+        model_path: str,
+        tool_call_policy: object = None,
+        artifact: Path | None = None,
+        hf: max_tokenizer.HFTokenizerOptions | None = None,
+    ) -> None:
+        super().__init__(model_path, artifact)
+        self.hf = hf
+
+
+_MACH_ARTIFACT = Path("/cache/model.m")
+
+
 def _install_mach(monkeypatch: pytest.MonkeyPatch, reason: str | None) -> None:
     """Installs a Mach package whose availability check returns *reason*.
 
@@ -261,10 +338,16 @@ def _install_mach(monkeypatch: pytest.MonkeyPatch, reason: str | None) -> None:
         f"{_FAKE_MACH_PACKAGE}.availability",
         mach_unavailable_reason=lambda: reason,
     )
-    _stub_module(
-        monkeypatch,
-        f"{_FAKE_MACH_PACKAGE}.fast_tokenizer_worker",
-        FastTokenizer=_CodePointTokenizer,
+    fast_tokenizer = ModuleType("fast_tokenizer_worker")
+    fast_tokenizer.FastTokenizer = _FastCodePointTokenizer  # type: ignore[attr-defined]
+    fast_tokenizer.serves = lambda model_path, artifact: True  # type: ignore[attr-defined]
+    monkeypatch.setattr(
+        max_tokenizer, "_fast_tokenizer_module", lambda: fast_tokenizer
+    )
+    monkeypatch.setattr(
+        all_pipelines,
+        "_export_mach_artifact",
+        lambda args, config: _MACH_ARTIFACT,
     )
     _stub_module(
         monkeypatch,
@@ -323,6 +406,23 @@ async def test_build_pipeline_serves_on_mach_when_available(
     assert isinstance(pipeline, CommonTextGenPipeline)
     assert isinstance(pipeline.tokenizer, _CodePointTokenizer)
     assert isinstance(pipeline.model, _StubModelWorker)
+
+
+@pytest.mark.asyncio
+async def test_build_pipeline_boots_the_artifact_max_serve_exported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stub_llama_arch(monkeypatch)
+    _install_mach(monkeypatch, reason=None)
+    exported = Path("/exported/model.m")
+    pipeline = await all_pipelines.build_pipeline(
+        _args("some-org/some-llm"), mach_artifact=exported
+    )
+    assert isinstance(pipeline, CommonTextGenPipeline)
+    assert isinstance(pipeline.model, _StubModelWorker)
+    assert pipeline.model.artifact == exported
+    assert isinstance(pipeline.tokenizer, _CodePointTokenizer)
+    assert pipeline.tokenizer.artifact == exported
 
 
 @pytest.mark.asyncio
@@ -528,6 +628,58 @@ def test_make_tokenizer_worker_accepts_a_class() -> None:
     assert worker.model_path == "some-org/some-llm"
 
 
+@pytest.mark.parametrize(
+    "impl", [_SettingsSpyModelWorker, f"{__name__}:_SettingsSpyModelWorker"]
+)
+def test_explicit_max_model_worker_gets_the_settings(
+    impl: str | type[ModelWorker],
+) -> None:
+    config = PipelineConfig.from_args(_args("some-org/some-llm"))
+    settings = Settings(max_queue_size=3)
+    worker = make_model_worker(config, impl, settings)
+    assert isinstance(worker, _SettingsSpyModelWorker)
+    assert worker.received_settings is settings
+
+
+@pytest.mark.parametrize(
+    "impl", [_PolicySpyTokenizer, f"{__name__}:_PolicySpyTokenizer"]
+)
+def test_explicit_max_tokenizer_gets_the_tool_call_policy(
+    impl: str | type[TokenizerWorker],
+) -> None:
+    policy = ToolCallPolicy.FORCE_STRICT_TRUE_AND_BEST_EFFORT
+    worker = make_tokenizer_worker("some-org/some-llm", impl, policy)
+    assert isinstance(worker, _PolicySpyTokenizer)
+    assert worker.policy is policy
+
+
+@pytest.mark.parametrize(
+    ("tool_choice", "rendered"), [("auto", True), ("none", False)]
+)
+@pytest.mark.asyncio
+async def test_tool_choice_none_keeps_the_tool_menu_out_of_the_prompt(
+    tool_choice: Literal["auto", "none"], rendered: bool
+) -> None:
+    pipeline = CommonTextGenPipeline(
+        PipelineConfig.from_args(_args("some-org/some-llm")),
+        tokenizer_impl=f"{__name__}:_ToolMenuTokenizer",
+        model_worker_impl=f"{__name__}:_EchoModelWorker",
+    )
+    request = GenAIRequest(
+        messages=[ChatMessage.text("user", "hello")],
+        tools=[GenAITool(name="lookup")],
+        tool_choice=tool_choice,
+        text=TextGenOptions(num_tokens=64),
+    )
+    async with LocalRuntime() as runtime:
+        await pipeline.deploy(runtime)
+        chunks = [chunk async for chunk in pipeline.generate(request)]
+    text = "".join(
+        chunk.text for chunk in chunks if isinstance(chunk, GenAITextChunk)
+    )
+    assert text.startswith("TOOLS:") is rendered
+
+
 def test_make_tokenizer_worker_rejects_a_non_tokenizer_class() -> None:
     not_a_tokenizer = cast(type[TokenizerWorker], _StubModelWorker)
     with pytest.raises(TypeError, match="expected a TokenizerWorker subclass"):
@@ -634,12 +786,60 @@ def test_llama_arch_declares_cascade_factory() -> None:
     assert arch.cascade_pipeline_factory is CommonTextGenPipeline
 
 
+class _NoExport:
+    format_version = "1"
+
+    def __call__(self, args: PipelineArgs, destination: Path) -> None:
+        raise AssertionError("engine selection exported an artifact")
+
+
+@pytest.mark.parametrize(
+    ("architecture", "engine", "reason"),
+    [
+        ("LlamaForCausalLM", ServeEngine.MACH, "no Mach here"),
+        ("NemotronHForCausalLM", ServeEngine.MACH, "no Mach here"),
+        ("Qwen2ForCausalLM", ServeEngine.PYTHON, "not migrated to Mach"),
+    ],
+)
+def test_real_architectures_reach_their_engine(
+    monkeypatch: pytest.MonkeyPatch,
+    architecture: str,
+    engine: ServeEngine,
+    reason: str,
+) -> None:
+    # Only the Hugging Face config read is stubbed: the registry, the
+    # prefer_module_v3 default and select_engine are real. Llama 3.1 and
+    # Nemotron 3.5 reach Mach through their ModuleV3 architectures.
+    register_all_models()
+    monkeypatch.setattr(
+        PipelineArgs,
+        "main_architecture_name",
+        property(lambda self: architecture),
+    )
+    args = PipelineArgs(model_path="some-org/some-llm")
+    arch = serve_engine._resolve_architecture(args)
+    assert arch is not None
+    assert arch.engine is engine
+    # With Mach missing, a migrated model stops at the availability check,
+    # before the config read and the export.
+    monkeypatch.setattr(
+        serve_engine, "_mach_unavailable_reason", lambda: "no Mach here"
+    )
+    choice = serve_engine.select_engine(
+        args, force_cascade=None, exporter=_NoExport()
+    )
+    assert (choice.engine, choice.server) == ("python", "legacy")
+    assert choice.reason == reason
+
+
 def test_every_mach_only_architecture_declares_cascade_factory() -> None:
     # Cascade is the only path that serves a Mach-only architecture, so each
     # one needs the pipeline that runs the Mach worker.
     register_all_models()
     mach_only = [
-        arch for arch in PIPELINE_REGISTRY.all_architectures() if arch.mach_only
+        arch
+        for arch in PIPELINE_REGISTRY.all_architectures()
+        if arch.engine is ServeEngine.MACH_ONLY
     ]
     assert mach_only, "no architecture is Mach-only"
     missing = sorted(

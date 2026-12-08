@@ -79,4 +79,7 @@ deepseekV41_arch = SupportedArchitecture(
     checkpoint_drafts={"dspark": "DSparkDeepseekV41DraftModel"},
     # The serving engine boots the fused graph by this name.
     spec_decode_graph_names={"dspark": "UnifiedDSparkDeepseekV41"},
+    # The trunk's decoder plans the kept-row replay, the one mechanism a
+    # per-row verify export cannot serve.
+    plans_decoder_replay=True,
 )

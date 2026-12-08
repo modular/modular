@@ -94,22 +94,22 @@ download the code and run the benchmark script:
    ```
 
    This also runs each implementation but also benchmarks them and prints a
-   comparison table. For example (this is running on a `g5-2xlarge` instance;
-   your results will vary):
+   comparison table. The CPU runs 1024x1024 matrices, because the naive CPU
+   kernel is too slow for larger ones, and the GPU runs 4096x4096 matrices. For
+   example, on an NVIDIA B200 (your results will vary):
 
    ```output
-   ---------------------------------------------------------------------------------------------------------
-   | name                       | met (ms)            | iters | GFLOPS/s           | GElems/s              |
-   ---------------------------------------------------------------------------------------------------------
-   | cpu/naive                  | 1647.331583         | 2     | 1.3183084343256959 | 0.0006415126201098278 |
-   | gpu/naive                  | 2.842315817535545   | 422   | 764.0569378680037  | 0.37180386270949084   |
-   | gpu/coalescing             | 1.0952283930000002  | 1000  | 1982.8659792606384 | 0.9648982867448362    |
-   | gpu/tiled                  | 0.981560302         | 1000  | 2212.48874427279   | 1.076636858526905     |
-   | gpu/tiled_register         | 0.39235773577501637 | 3058  | 5534.977195518529  | 2.693419559863031     |
-   | gpu/block_tiled            | 0.38266733939393943 | 3135  | 5675.141033565811  | 2.7616258070879858    |
-   | gpu/block_tiled_vectorized | 0.3684924709677419  | 3255  | 5893.447739370804  | 2.8678577807157195    |
-   | gpu/tensor_core            | 0.18174263374734928 | 6602  | 11949.266252072646 | 5.814728103198369     |
-   ---------------------------------------------------------------------------------------------------------
+   Running matmul benchmark (CPU: 1024x1024, GPU: 4096x4096)...
+   | name                                | met (ms)           | iters | GFLOPS/s           | GElems/s              |
+   | ----------------------------------- | ------------------ | ----- | ------------------ | --------------------- |
+   | cpu/input_id:naive                  | 3929.6140275499997 | 100   | 0.5462203302796738 | 0.0002668394383388734 |
+   | gpu/input_id:naive                  | 134.44410156       | 100   | 1022.1510253067587 | 0.12478952817809288   |
+   | gpu/input_id:coalescing             | 18.96583862        | 100   | 7245.773783558642  | 0.8846018536880287    |
+   | gpu/input_id:tiled                  | 15.83645141        | 100   | 8677.58645533583   | 1.0594050122495213    |
+   | gpu/input_id:tiled_register         | 6.42907653         | 100   | 21375.103502773207 | 2.6095841170520337    |
+   | gpu/input_id:block_tiled            | 4.0422116          | 100   | 33996.7794501406   | 4.150504144810232     |
+   | gpu/input_id:block_tiled_vectorized | 4.48936737         | 100   | 30610.588292309883 | 3.737100267648625     |
+   | gpu/input_id:tensor_core            | 11.112973629999999 | 100   | 12365.923004174356 | 1.5096963745787275    |
    ```
 
 ## Writing a matmul kernel
@@ -270,28 +270,32 @@ following list represents each algorithm:
 The last algorithm isn't from Simon's original list, but shows how to access
 tensor core hardware using MAX in Mojo.
 
-Each algorithm is meant to show a progressive improvement in performance of
-matrix multiplication on GPUs. To start with, you can see the effect of each
-optimization by running a set of benchmarks against the algorithms in sequence:
+Each algorithm adds one optimization to the one before it. To see the effect
+of each optimization, run the benchmarks against the algorithms in sequence:
 
 ```sh
 pixi run mojo benchmarks.mojo --matmul
 ```
 
-The results on an NVIDIA A100 GPU for 32-bit floats and input matrices sized to
-4096x4096 look like the following at the time of writing:
+With 32-bit floats and 4096x4096 input matrices, the GPU results look like
+this on an NVIDIA B200 and an AMD Instinct MI355X:
 
-| Algorithm              | GFLOPS/s |
-|------------------------|---------:|
-| naive                  |      292 |
-| coalescing             |     2936 |
-| tiled                  |     3943 |
-| tiled_register         |     7078 |
-| block_tiled            |    10661 |
-| block_tiled_vectorized |    10663 |
+| Algorithm              | B200 GFLOPS/s | MI355X GFLOPS/s |
+|------------------------|--------------:|----------------:|
+| naive                  |         1,022 |           1,146 |
+| coalescing             |         7,246 |           3,841 |
+| tiled                  |         8,678 |          17,536 |
+| tiled_register         |        21,375 |          31,627 |
+| block_tiled            |        33,997 |          73,692 |
+| block_tiled_vectorized |        30,611 |          86,529 |
+| tensor_core            |        12,366 |          53,206 |
 
-The specific numbers may vary for your GPU, but the general progression should
-be the same.
+The first five kernels get faster in order on both GPUs. After that, the
+results depend on the GPU: `block_tiled_vectorized` is the fastest kernel on
+the MI355X but is slower than `block_tiled` on the B200, and `tensor_core` is
+slower than `block_tiled` on both. The numbers also change with the matrix
+size, so run the benchmarks on your own hardware. The sections on kernels 6
+and 7 say more about the last two kernels.
 
 ### Layouts and `TileTensor`
 
@@ -411,9 +415,8 @@ def naive_matrix_multiplication[
 ```
 
 However, if you glance up at the benchmark table in the previous section,
-you'll see that the naive kernel reaches roughly 2.7% of the throughput of
-`block_tiled_vectorized`, so there's a lot of room to improve this core
-algorithm.
+you'll see that the naive kernel reaches about 3% of the throughput of
+`block_tiled`, so there's a lot of room to improve this core algorithm.
 
 ## Kernel 2: Apply memory coalescing
 
@@ -426,10 +429,10 @@ var col = block_dim.x * block_idx.x + thread_idx.x
 ```
 
 With this change, adjacent threads access values in the same row of the input
-matrices, which are contiguous in memory. The naive kernel maps the x
-axis to rows instead, so its warp accesses stride across memory. That coordinate
-mapping difference is what the A100 measurements in the benchmark
-table show. Both kernels guard their store and size their launch grids
+matrices, which are contiguous in memory. The naive kernel maps the x axis to
+rows instead, so its warp accesses stride across memory. That coordinate mapping
+difference makes the coalescing kernel about 7x faster than the naive kernel in
+the benchmark table. Both kernels guard their store and size their launch grids
 for their own mapping, so both handle rectangular matrices correctly.
 
 ## Kernel 3: Rework to use shared memory tiling
@@ -575,13 +578,12 @@ the output tensor.
 dst[row, col] += dst_reg
 ```
 
-All together, this kernel improves overall performance by ~30% over the previous
-optimization.
+All together, this kernel improves performance by about 20% over the previous
+optimization on a B200.
 
 :::note
 
-While faster on A100, this kernel may not show gains over the previous one on
-all GPUs.
+This kernel may not show gains over the previous one on all GPUs.
 
 :::
 
@@ -660,7 +662,8 @@ for block in range(Int(b.dim[0]()) // BK):
 dst.copy_from(dst_reg)
 ```
 
-This gives a nearly 80% improvement over the previous tiling implementation.
+On a B200, this makes the kernel about 2.5x as fast as the previous tiling
+implementation.
 
 ## Kernel 5: Introduce block tiling
 
@@ -728,7 +731,7 @@ for block in range(ntiles):
 dst.copy_from(dst_reg)
 ```
 
-In these benchmarks, this provides an additional 50% boost over the previous
+In the B200 benchmarks, this provides about a 60% boost over the previous
 algorithm.
 
 ## Kernel 6: Block tiling with vectorized memory access
@@ -817,8 +820,10 @@ for block in range(ntiles):
 dst.copy_from(dst_reg)
 ```
 
-From beginning to end, we've gained more than 36x in matrix multiplication
-speed within our MAX custom operation.
+Whether vectorizing helps depends on the GPU. On the MI355X,
+`block_tiled_vectorized` is about 17% faster than `block_tiled`, for a total
+speedup of about 75x over the naive kernel. On the B200, it's about 10% slower,
+so `block_tiled` is the fastest kernel there, at about 33x the naive kernel.
 
 ## Kernel 7: Use tensor cores for matrix multiplication
 
@@ -834,6 +839,14 @@ and tensor core helpers all operate on `TileTensor` natively. For an explanation
 of how this kernel uses the
 [`TensorCore`](/api/mojo/layout/tensor_core/TensorCore/) API, see
 [Tensor cores and matrix engines](/gpu/tensor-cores/).
+
+The `tensor_core` kernel in this example is slower than `block_tiled` on both
+the B200 and the MI355X. It's a minimal example of the API, not a tuned kernel:
+for float32, each warp issues the Ampere-generation 16x8x8 MMA instruction on
+NVIDIA GPUs or the 16x16x4 MFMA instruction on AMD GPUs, and it loads each tile
+synchronously instead of overlapping loads with math. On NVIDIA GPUs, the
+instruction rounds its float32 inputs to TF32, so the results differ from the
+other kernels' by up to about 0.1%.
 
 ```mojo
 from std.math.uutils import udivmod
@@ -932,6 +945,8 @@ def tensor_core_matrix_multiplication[
                     var d_reg_m_n = mma_op.mma_op(a_reg, b_reg, c_reg_m_n)
 
                     c_reg_m_n.copy_from(d_reg_m_n)
+
+        barrier()
 
     comptime for mma_m in range(WM // MMA_M):
         comptime for mma_n in range(WN // MMA_N):

@@ -42,7 +42,7 @@ def py_count_primes(limit: PythonObject) raises -> PythonObject:
 
 # Python-facing module
 @export
-def PyInit_fast_primes() abi("C") -> PythonObject:
+def PyInit_fast_primes() abi(.c) -> PythonObject:
     try:
         var module = PythonModuleBuilder("fast_primes")
         module.def_function[py_count_primes]("count_primes")

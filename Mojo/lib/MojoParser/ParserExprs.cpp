@@ -1468,7 +1468,7 @@ ParseResult ExprParser::parseFunctionType(ExprNode *&result) {
       internElements<ParsedArgument>(fnSignature.parsedArgs),
       internElements<ParsedArgument>(fnSignature.resultArg)[0],
       fnSignature.effects, fnSignature.isThin, fnSignature.thrownTypeExpr,
-      fnSignature.nestedOriginAccess,
+      fnSignature.abiExpr, fnSignature.nestedOriginAccess,
       internElements<ParsedOriginAccess>(fnSignature.refinedAccesses),
       originExpr, fnSignature.closureConvention,
       internElements<ParsedConstraint>(paramList.bodyConstraints), endLoc);
@@ -1551,7 +1551,7 @@ ParseResult ExprParser::parseLambda(ExprNode *&result) {
       lambdaLoc, internElements<ParsedArgument>(paramList.params),
       internElements<ParsedArgument>(fnSignature.parsedArgs),
       internElements<ParsedArgument>(fnSignature.resultArg)[0],
-      fnSignature.effects, fnSignature.thrownTypeExpr,
+      fnSignature.effects, fnSignature.thrownTypeExpr, fnSignature.abiExpr,
       internElements<std::tuple<StringRef, CaptureConvention, SMLoc>>(
           captureList.parsedCaptures),
       captureList.hasExplicitCaptureList, captureList.captureAllByConvention,

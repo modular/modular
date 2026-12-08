@@ -330,6 +330,16 @@ class TargetAdapter:
     selection into the graph; an export may ask for per-row verify only
     under one of them."""
 
+    merged_rows_marker_methods: frozenset[str] = frozenset()
+    """The speculative methods whose per-row block verify needs the
+    ``merged_rows`` host-marker input, which pins ``merged_seq_len`` for
+    the block driver's width read: the DSV4.1 ``image_token_mask``
+    pattern, for a route that does not already carry a pin. A route that
+    already pins the dim, as DSV4.1's own does, must not opt in: its
+    engine contract validates the input list strictly, and a second pin
+    would fail it. The driver declares the marker only under one of
+    these methods and per-row verify together."""
+
     per_row_verify_layout_error: (
         (Callable[[int, bool, int], str | None]) | None
     ) = None

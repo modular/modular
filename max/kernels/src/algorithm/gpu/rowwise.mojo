@@ -59,7 +59,7 @@ from std.math import ceildiv
 from std.math.uutils import udivmod
 from std.sys import size_of, get_defined_int
 from std.sys.info import is_apple_gpu
-from std.utils.coord import Coord, DynamicCoord, coord_to_index_list
+from std.utils.coord import Coord, CoordLike, DynamicCoord, coord_to_index_list
 from std.utils.fast_div import FastDiv
 from std.utils.static_tuple import StaticTuple
 
@@ -79,6 +79,24 @@ from max.algorithm.reduction import _get_nd_indices_from_flat_index
 # Kernel-name suffix of the 64-bit row-decode instantiations.
 comptime _wide_tag[wide: Bool]: StaticString = "_wide" if wide else ""
 comptime _SM_OVERPROVISION = 32
+
+# Threads per block when the warp tier packs short rows into lane groups,
+# as in the hand-written head-norm kernel (32 rows of 8 lanes). Each thread
+# covers its row group once, so smaller blocks make many short rows bound by
+# the number of blocks launched.
+comptime _LANE_GROUP_BLOCK_SIZE = 256
+
+
+def _static_dims[
+    Ts: TypeList[Trait=CoordLike, ...]
+]() -> StaticTuple[Int, Ts.length]:
+    """Each dim's compile-time extent, or 0 for a dim known only at run time."""
+    var dims = StaticTuple[Int, Ts.length](fill=0)
+    comptime for i in range(Ts.length):
+        comptime if Ts[i].is_static_value:
+            dims[i] = Ts[i].static_value
+    return dims
+
 
 # Output rows per SM the long-reduce-axis tiled kernel needs to beat
 # cooperative.
@@ -252,6 +270,13 @@ a size cutoff (Welford = 3 words, float32 ArgMax = 4 words → shuffle)."""
 
 
 @inline(.always)
+def _lanes_per_row[params: ContextParams]() -> Int:
+    """Returns the lanes that cover one row on the warp tier: the whole warp,
+    or the aligned group the launcher gave each short row."""
+    return params.row_lanes if params.row_lanes > 0 else WARP_SIZE
+
+
+@inline(.always)
 def _state_fits_warp_shuffle[S: ReduceOp]() -> Bool:
     """Returns `True` when `S` is small enough that the register-only
     warp-shuffle butterfly beats the shmem tree in `generic`.
@@ -278,11 +303,11 @@ def _state_fits_warp_shuffle[S: ReduceOp]() -> Bool:
 
 
 @inline(.always)
-def _warp_shuffle_combine[S: ReduceOp](mut state: S):
-    """Within-warp butterfly all-reduce over `state.join`, exchanging
-    the multi-field state between lanes as `uint32` words. Register-only
-    (`log2(WARP_SIZE)` levels, no shmem); on return **every** lane holds
-    the warp-wide combined state.
+def _warp_shuffle_combine[S: ReduceOp, lanes: Int = WARP_SIZE](mut state: S):
+    """Butterfly all-reduce over `state.join` within each aligned group of
+    `lanes` lanes, exchanging the multi-field state between lanes as `uint32`
+    words. Register-only (`log2(lanes)` levels, no shmem); on return
+    **every** lane holds its group's combined state.
 
     Uses `shuffle_xor` (not `shuffle_down`) for a true all-reduce: at
     each level lane `L` and lane `L ^ stride` swap and both `join`, so
@@ -301,7 +326,7 @@ def _warp_shuffle_combine[S: ReduceOp](mut state: S):
     """
     comptime n_words = size_of[S]() // 4
 
-    comptime for step in reversed(range(log2_floor(WARP_SIZE))):
+    comptime for step in reversed(range(log2_floor(lanes))):
         var stride = UInt32(1 << step)
         var partner = S()
         var state_ptr = Pointer(to=state).unsafe_bitcast[UInt32]()
@@ -463,9 +488,11 @@ struct BlockReducer[BLOCK_SIZE: Int](Reducer, TrivialRegisterPassable):
                 barrier()
 
 
-struct WarpReducer[WARPS_PER_BLOCK: Int = 1](Reducer, TrivialRegisterPassable):
-    """Reduces a scalar across all lanes in a warp. Broadcasts the
-    result to every lane.
+struct WarpReducer[WARPS_PER_BLOCK: Int = 1, LANES: Int = WARP_SIZE](
+    Reducer, TrivialRegisterPassable
+):
+    """Reduces a scalar across each aligned group of `LANES` lanes (the
+    whole warp by default). Broadcasts each group's result to its lanes.
 
     Only `generic` uses `WARPS_PER_BLOCK`; the scalar paths use
     hardware warp ops and are warp-count-oblivious. Default `1` keeps
@@ -473,6 +500,8 @@ struct WarpReducer[WARPS_PER_BLOCK: Int = 1](Reducer, TrivialRegisterPassable):
 
     Parameters:
         WARPS_PER_BLOCK: Number of warps in the launching block.
+        LANES: Lanes that combine together: the whole warp, or an aligned
+            power-of-two group of it, each group with its own result.
     """
 
     @inline(.always)
@@ -482,7 +511,7 @@ struct WarpReducer[WARPS_PER_BLOCK: Int = 1](Reducer, TrivialRegisterPassable):
 
     @inline(.always)
     def sum[dtype: DType](self, val: Scalar[dtype]) -> Scalar[dtype]:
-        """Returns the sum of `val` across the warp.
+        """Returns the sum of `val` across the lane group.
 
         Parameters:
             dtype: The scalar dtype.
@@ -491,13 +520,13 @@ struct WarpReducer[WARPS_PER_BLOCK: Int = 1](Reducer, TrivialRegisterPassable):
             val: The per-lane value.
 
         Returns:
-            The warp-wide sum, broadcast to every lane.
+            The lane group's sum, broadcast to its lanes.
         """
-        return warp.sum(val)
+        return warp.lane_group_sum[num_lanes=Self.LANES](val)
 
     @inline(.always)
     def max[dtype: DType](self, val: Scalar[dtype]) -> Scalar[dtype]:
-        """Returns the maximum of `val` across the warp.
+        """Returns the maximum of `val` across the lane group.
 
         Parameters:
             dtype: The scalar dtype.
@@ -506,13 +535,13 @@ struct WarpReducer[WARPS_PER_BLOCK: Int = 1](Reducer, TrivialRegisterPassable):
             val: The per-lane value.
 
         Returns:
-            The warp-wide maximum, broadcast to every lane.
+            The lane group's maximum, broadcast to its lanes.
         """
-        return warp.max(val)
+        return warp.lane_group_max[num_lanes=Self.LANES](val)
 
     @inline(.always)
     def min[dtype: DType](self, val: Scalar[dtype]) -> Scalar[dtype]:
-        """Returns the minimum of `val` across the warp.
+        """Returns the minimum of `val` across the lane group.
 
         Parameters:
             dtype: The scalar dtype.
@@ -521,21 +550,21 @@ struct WarpReducer[WARPS_PER_BLOCK: Int = 1](Reducer, TrivialRegisterPassable):
             val: The per-lane value.
 
         Returns:
-            The warp-wide minimum, broadcast to every lane.
+            The lane group's minimum, broadcast to its lanes.
         """
-        return warp.min(val)
+        return warp.lane_group_min[num_lanes=Self.LANES](val)
 
     @inline(.always)
     def generic[S: ReduceOp](self, mut state: S):
-        """Warp-wide all-reduce over `state.join`; on return every lane
-        holds the combined value.
+        """All-reduce over `state.join` within each lane group; on return
+        every lane holds its group's combined value.
 
         Dispatches on state size (a perf choice — either path is
         byte-safe): small states (`<= _WARP_SHUFFLE_MAX_WORDS` uint32
         words) use a register-only `shuffle_xor` butterfly (no shmem);
-        larger states use a per-warp shmem tree over the warp's
-        `[warp_id*WARP_SIZE, ...)` slice, so concurrent warps don't
-        clobber each other.
+        larger states use a shmem tree over the group's slice of its
+        warp's `[warp_id*WARP_SIZE, ...)` slots, so concurrent groups
+        don't clobber each other.
 
         The tree's `syncwarp()`s are load-bearing, not defensive: each
         step reads the slot its partner lane wrote in the previous one,
@@ -550,23 +579,26 @@ struct WarpReducer[WARPS_PER_BLOCK: Int = 1](Reducer, TrivialRegisterPassable):
             S: The monoid type being combined.
 
         Args:
-            state: The per-lane state; on return, holds the warp-wide
+            state: The per-lane state; on return, holds the group's
                 combined value on every lane.
         """
         comptime if _state_fits_warp_shuffle[S]():
-            _warp_shuffle_combine(state)
+            _warp_shuffle_combine[S, Self.LANES](state)
         else:
             @__address_space(.shared)
             var shmem_storage = Array[S, Self.WARPS_PER_BLOCK * WARP_SIZE](
                 uninitialized=True
             )
             var shmem = shmem_storage.unsafe_ptr()
-            var warp_base = Int(warp_id()) * WARP_SIZE
-            var lid = Int(lane_id())
+            var warp_base = (
+                Int(warp_id()) * WARP_SIZE
+                + (Int(lane_id()) // Self.LANES) * Self.LANES
+            )
+            var lid = Int(lane_id()) % Self.LANES
             shmem[warp_base + lid] = state
             syncwarp()
 
-            comptime n_steps = log2_floor(WARP_SIZE)
+            comptime n_steps = log2_floor(Self.LANES)
 
             comptime for inv_step in range(n_steps):
                 comptime step = n_steps - 1 - inv_step
@@ -655,8 +687,9 @@ def reduce[
         # past one pass, so the `lane_count == sw` fast path holds except
         # for a possible scalar tail on a non-divisible single-pass row.
         comptime sw = ctx.simd_width
-        comptime warp_span = WARP_SIZE * sw
-        var lid = lane_id()
+        comptime lanes = _lanes_per_row[params]()
+        comptime warp_span = lanes * sw
+        var lid = lane_id() % lanes
         for chunk_base in range(0, axis_size, warp_span):
             var lane_base = chunk_base + Int(lid) * sw
             if lane_base < axis_size:
@@ -752,8 +785,9 @@ def reduce[
             tile_fn[1](state, coords)
     elif ctx._tier == ReduceTier.Warp:
         comptime sw = ctx.simd_width
-        comptime warp_span = WARP_SIZE * sw
-        var lid = lane_id()
+        comptime lanes = _lanes_per_row[params]()
+        comptime warp_span = lanes * sw
+        var lid = lane_id() % lanes
         for chunk_base in range(0, axis_size, warp_span):
             var lane_base = chunk_base + Int(lid) * sw
             if lane_base < axis_size:
@@ -845,7 +879,9 @@ def pjoin[
         # broadcast back across the lanes. Branchless: `reduce` is identity at
         # `W == 1` (empty fold) and the broadcast ctor is a no-op there.
         var s = state.reduce()
-        s.join_parallel(WarpReducer[warps_per_block]())
+        s.join_parallel(
+            WarpReducer[warps_per_block, _lanes_per_row[params]()]()
+        )
         state = State(s)
     elif ctx.emit_tile_width > 1:
         # Tiled tier: the `W` lanes are independent outputs — no
@@ -955,7 +991,7 @@ def once[
     comptime if ctx._tier == ReduceTier.Serial:
         emit()
     elif ctx._tier == ReduceTier.Warp:
-        if lane_id() == 0:
+        if lane_id() % _lanes_per_row[params]() == 0:
             emit()
     elif ctx.emit_tile_width > 1:
         emit()
@@ -1025,9 +1061,12 @@ def _pointwise_splitk_combine[
 # ===-----------------------------------------------------------------------===#
 
 
-struct _RowIndexer[rank: Int, axis: Int, wide: Bool = False](
-    TrivialRegisterPassable
-):
+struct _RowIndexer[
+    rank: Int,
+    axis: Int,
+    wide: Bool = False,
+    static_dims: StaticTuple[Int, rank] = StaticTuple[Int, rank](fill=0),
+](TrivialRegisterPassable):
     """Decodes a flat output-row index into n-d coordinates with `axis`
     pinned to 0, as `_get_nd_indices_from_flat_index` does.
 
@@ -1039,6 +1078,9 @@ struct _RowIndexer[rank: Int, axis: Int, wide: Bool = False](
     every in-range row is below its extent. With a single non-axis dim (rank
     2) there is nothing to decode and this struct has no fields, so those
     kernels compile to the pre-reciprocal code.
+
+    A dim with a nonzero `static_dims` entry divides by that constant
+    instead, which the compiler lowers to a shift or a multiply.
 
     `wide` selects the 64-bit divide path for row counts that do not fit in
     32 bits. `launch` picks it on the host and routes it to a single
@@ -1068,7 +1110,11 @@ struct _RowIndexer[rank: Int, axis: Int, wide: Bool = False](
         self._divs = StaticTuple[FastDiv[.uint32], Self._num_divs]()
         comptime if Self._fast:
             comptime for i in range(Self.rank):
-                comptime if i != Self.axis and i != Self._first:
+                comptime if (
+                    i != Self.axis
+                    and i != Self._first
+                    and Self.static_dims[i] == 0
+                ):
                     self._divs[Self._slot[i]()] = FastDiv[.uint32](
                         max(Int(shape[i].value()), 1)
                     )
@@ -1103,6 +1149,12 @@ struct _RowIndexer[rank: Int, axis: Int, wide: Bool = False](
                 res[i] = rebind[Self.Coords.Ts[i]](
                     Scalar[.int64](rem.cast[.int64]())
                 )
+            elif Self.static_dims[i] > 0:
+                comptime d = FastUInt(Self.static_dims[i])
+                res[i] = rebind[Self.Coords.Ts[i]](
+                    Scalar[.int64]((rem % d).cast[.int64]())
+                )
+                rem = rem // d
             else:
                 var quot, dim_coord = self._divs[Self._slot[i]()].__divmod__(
                     rem
@@ -1171,14 +1223,26 @@ struct _BlockKernel[
 
 
 struct _WarpKernel[
-    rank: Int, params: ContextParams, Body: RowBody, wide: Bool = False
+    rank: Int,
+    params: ContextParams,
+    Body: RowBody,
+    wide: Bool = False,
+    static_dims: StaticTuple[Int, rank] = StaticTuple[Int, rank](fill=0),
 ](ImplicitlyCopyable, RegisterPassable, def() -> None):
-    """Warp-per-row kernel: one warp per row, multiple rows per block,
-    grid-strided over row groups."""
+    """Warp-tier kernel: one warp per row, multiple rows per block,
+    grid-strided over rows. Short rows pack `WARP_SIZE // row_lanes` to a
+    warp, one per aligned lane group, and each thread covers its row group
+    once. Whole warps past the last row exit together; in the last warp, a
+    group past it redoes the last row, so every lane of a warp reaches the
+    shuffles and the lane count depends on the row length alone.
+    """
 
+    comptime lanes = _lanes_per_row[Self.params]()
     var body: Self.Body
     var shape: DynamicCoord[.int64, Self.rank]
-    var rows: _RowIndexer[Self.rank, Self.params.axis, Self.wide]
+    var rows: _RowIndexer[
+        Self.rank, Self.params.axis, Self.wide, Self.static_dims
+    ]
 
     @inline(.always)
     def __init__(
@@ -1188,10 +1252,12 @@ struct _WarpKernel[
     ):
         self.body = body
         self.shape = shape
-        self.rows = _RowIndexer[Self.rank, Self.params.axis, Self.wide](shape)
+        self.rows = _RowIndexer[
+            Self.rank, Self.params.axis, Self.wide, Self.static_dims
+        ](shape)
 
     @__name(
-        t"{Self.params.name}_warp_t{Self.params._tier.value}_r{Self.rank}_ax{Self.params.axis}_w{Self.params.simd_width}_bs{Self.params.BLOCK_SIZE}{_wide_tag[Self.wide]}",
+        t"{Self.params.name}_warp_t{Self.params._tier.value}_r{Self.rank}_ax{Self.params.axis}_w{Self.params.simd_width}_bs{Self.params.BLOCK_SIZE}_l{Self.lanes}{_wide_tag[Self.wide]}",
     )
     @__llvm_metadata(
         MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](
@@ -1199,20 +1265,37 @@ struct _WarpKernel[
         )
     )
     def __call__(self):
-        comptime warps_per_block = Self.params.BLOCK_SIZE // WARP_SIZE
+        comptime rows_per_block = Self.params.BLOCK_SIZE // Self.lanes
         var num_rows = _num_outputs_excluding_axis[Self.params.axis](self.shape)
 
         with PDL[Self.params.pdl_level == PDLLevel.OVERLAP_AT_BEGINNING]():
             var ctx = Context[Self.params].empty()
-            for block_base in range(
-                block_idx.x * warps_per_block,
-                num_rows,
-                grid_dim.x * warps_per_block,
-            ):
-                var row_idx = block_base + warp_id()
-                if row_idx < num_rows:
-                    var row_coords = self.rows.coords(self.shape, row_idx)
+            comptime if Self.lanes < WARP_SIZE:
+                # No stride loop: in one, ptxas cannot prove the warp
+                # converged at the shuffles, and the branch it adds there
+                # keeps the body's later loads from issuing with the row's.
+                var row_idx = Int(
+                    block_idx.x * rows_per_block + thread_idx.x // Self.lanes
+                )
+                var warp_first_row = row_idx - Int(
+                    (thread_idx.x % WARP_SIZE) // Self.lanes
+                )
+                if warp_first_row < num_rows:
+                    # A spare group stores the last row's bits again.
+                    var row_coords = self.rows.coords(
+                        self.shape, min(row_idx, num_rows - 1)
+                    )
                     self.body[Self.params](row_coords, ctx)
+            else:
+                for block_base in range(
+                    block_idx.x * rows_per_block,
+                    num_rows,
+                    grid_dim.x * rows_per_block,
+                ):
+                    var row_idx = block_base + thread_idx.x // Self.lanes
+                    if row_idx < num_rows:
+                        var row_coords = self.rows.coords(self.shape, row_idx)
+                        self.body[Self.params](row_coords, ctx)
 
 
 struct _TiledKernel[
@@ -1888,6 +1971,61 @@ def _launch[
             warp_sw = effective_simd
             while warp_sw > 1 and warp_size * warp_sw > row_size:
                 warp_sw //= 2
+
+        # A row shorter than one warp's span at the full width gets an aligned
+        # group of `lanes` lanes at that width instead of the whole warp at a
+        # narrower one, so a warp holds `warp_size // lanes` rows. The choice
+        # depends on the row length only, so a row gets the same bits at every
+        # row count.
+        var lanes = row_size // effective_simd
+        if (
+            warp_simd
+            and warp_sw < effective_simd
+            and lanes > 0
+            and lanes.is_power_of_two()
+        ):
+
+            def dispatch_lanes[
+                row_lanes: Int
+            ]() raises {var shape_il, var body, imm}:
+                comptime rows_per_block = _LANE_GROUP_BLOCK_SIZE // row_lanes
+                comptime lanes_params = ContextParams(
+                    axis=axis,
+                    emit_tile_width=1,
+                    BLOCK_SIZE=_LANE_GROUP_BLOCK_SIZE,
+                    tier=ReduceTier.Warp,
+                    simd_width=effective_simd,
+                    target="gpu",
+                    name=name,
+                    pdl_level=pdl_level,
+                    row_lanes=row_lanes,
+                )
+                ctx.enqueue_closure(
+                    _WarpKernel[
+                        rank,
+                        lanes_params,
+                        Body,
+                        static_dims=_static_dims[type_of(shape).Ts](),
+                    ](body, shape_dc),
+                    grid_dim=ceildiv(num_rows, rows_per_block),
+                    block_dim=_LANE_GROUP_BLOCK_SIZE,
+                    attributes=pdl_launch_attributes(pdl_level),
+                )
+
+            # A static row length has one lane count, so only its kernel is
+            # compiled.
+            comptime AxisDim = type_of(shape).Ts[axis]
+            comptime if AxisDim.is_static_value:
+                comptime static_lanes = AxisDim.static_value // effective_simd
+                comptime if static_lanes > 0 and static_lanes < warp_size:
+                    dispatch_lanes[static_lanes]()
+                    return
+            else:
+                comptime for i in range(log2_floor(warp_size)):
+                    comptime cand = 1 << i
+                    if lanes == cand:
+                        dispatch_lanes[cand]()
+                        return
 
         comptime for i in range(log2_floor(effective_simd) + 1):
             comptime cand = 1 << i

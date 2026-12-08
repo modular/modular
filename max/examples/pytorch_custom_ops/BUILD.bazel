@@ -17,6 +17,7 @@ custom_op_example_py_binary(
     # TODO(GEX-3151): Investigate and enable on macOS
     target_compatible_with = select({
         "@platforms//os:macos": ["@platforms//:incompatible"],
+        "//:asan": ["@platforms//:incompatible"],  # Too slow with ASAN
         "//conditions:default": [],
     }),
     deps = [
@@ -34,6 +35,7 @@ custom_op_example_py_binary(
     # TODO(GEX-3151): Investigate and enable on macOS
     target_compatible_with = select({
         "@platforms//os:macos": ["@platforms//:incompatible"],
+        "//:asan": ["@platforms//:incompatible"],  # Too slow with ASAN
         "//conditions:default": [],
     }),
     deps = [
@@ -50,6 +52,7 @@ custom_op_example_py_binary(
     # TODO(GEX-3151): Investigate and enable on macOS
     target_compatible_with = select({
         "@platforms//os:macos": ["@platforms//:incompatible"],
+        "//:asan": ["@platforms//:incompatible"],  # Too slow with ASAN
         "//conditions:default": [],
     }),
     deps = [
@@ -102,6 +105,7 @@ custom_op_example_py_binary(
     # TODO(GEX-3151): Investigate and enable on macOS
     target_compatible_with = select({
         "@platforms//os:macos": ["@platforms//:incompatible"],
+        "//:asan": ["@platforms//:incompatible"],  # Too slow with ASAN
         "//conditions:default": [],
     }),
     deps = [

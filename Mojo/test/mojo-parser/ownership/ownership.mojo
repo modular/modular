@@ -1410,7 +1410,7 @@ def use_parameterized_field():
   var s = MyParameterizedField[Dim](Dim(8), Dim(3))
   var litref = __get_mvalue_as_litref(s.b)
   var rebind = __mlir_op.`kgen.rebind`
-    [_type=Pointer[Int, origin_of(s.b)]._mlir_lit_ref](litref)
+    [_type=Pointer[Int, origin_of(s.b)]._mlir_type](litref)
   # expected-warning @+1 {{assignment to 'mvalue' was never used}}
   var mvalue = __get_litref_as_mvalue(rebind)
 

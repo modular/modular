@@ -64,7 +64,9 @@ from max.pipelines.lib.weight_transform import WeightTransform
 from transformers import PretrainedConfig
 
 
-def _config() -> RegisteredDeepseekV41Config:
+def _config(
+    *, speculative: SimpleNamespace | None = None
+) -> RegisteredDeepseekV41Config:
     hf: Any = dict(hf_config("f1"))
     text = hf["text_config"]
     text["engram_layer_ids"] = []
@@ -72,6 +74,7 @@ def _config() -> RegisteredDeepseekV41Config:
     pipeline: Any = SimpleNamespace(
         model=SimpleNamespace(huggingface_config=hf, data_parallel_degree=1),
         artifact_export=False,
+        speculative=speculative,
         runtime=SimpleNamespace(
             max_batch_input_tokens=16,
             enable_chunked_prefill=True,
@@ -199,6 +202,43 @@ def test_composed_batching_binds_providers_and_keeps_the_dspark_extras_view() ->
         is config.engram_static_inputs["engram_token_map"]
     )
     assert len(inputs.state) == len(names) - 1
+
+
+@pytest.mark.parametrize(
+    ("per_row_verify", "verify_rows"), [(False, 5), (True, 6)]
+)
+def test_state_store_bounds_merged_verify_rows(
+    per_row_verify: bool, verify_rows: int
+) -> None:
+    config = _config(speculative=SimpleNamespace(per_row_verify=per_row_verify))
+    assert config.pipeline_config is not None
+    config.dspark_block_size = 5
+    config.dspark_trailing_inputs = [
+        ("verify", TensorType(DType.int64, [1], device=DeviceRef.CPU()))
+    ]
+    runtime = BatchProcessorRuntime(
+        pipeline_config=config.pipeline_config,
+        devices=[CPU()],
+        return_logits=ReturnLogits.LAST_TOKEN,
+        max_batch_size=4,
+        max_seq_len=128,
+        max_batch_input_tokens=16,
+    )
+    processor = RegisteredDeepseekV41BatchProcessor(config, runtime)
+    assert processor.max_dims(
+        [
+            "merged_seq_len",
+            "replay_kept_rows",
+            "replay_kept_rows_0",
+            "replay_longest_0",
+        ],
+        config.kv_params,
+    ) == {
+        "merged_seq_len": 16 + 4 * verify_rows,
+        "replay_kept_rows": 16 + 4 * verify_rows,
+        "replay_kept_rows_0": 16 + 4 * verify_rows,
+        "replay_longest_0": 16 + verify_rows,
+    }
 
 
 def test_composition_keeps_trunk_heads_separate_from_adapter_verify_outputs() -> (

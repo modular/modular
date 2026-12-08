@@ -128,6 +128,8 @@ const char *LIT::getContextMessage(ExprContext context) {
     return " in internal closure formation";
   case EC_Origin:
     return " in origin specifier";
+  case EC_ABI:
+    return " in 'abi()' effect";
   case EC_TypeOf:
     return " in type_of";
   case EC_ConformsTo:

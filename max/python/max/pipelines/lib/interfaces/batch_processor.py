@@ -183,6 +183,13 @@ class BatchProcessorRuntime:
                 raise ValueError(f"no maximum is known for input dim {dim!r}")
         return bounds
 
+    def verify_rows_per_request(self, draft_width: int) -> int:
+        """Includes the logits slot when a per-row verify graph needs it."""
+        speculative = self.pipeline_config.speculative
+        return draft_width + int(
+            speculative is not None and speculative.per_row_verify
+        )
+
     def spec_decode_max_dims(
         self, dims: Iterable[str], kv_params: KVCacheParamInterface
     ) -> dict[str, int]:
@@ -199,13 +206,17 @@ class BatchProcessorRuntime:
         k = speculative.draft_width
         vocab_size = self.pipeline_config.model.huggingface_config.get_text_config().vocab_size
         batch_size = self.max_global_batch_size
+        merged_seq_len = (
+            self.max_batch_active_tokens
+            + batch_size * self.verify_rows_per_request(k)
+        )
         draft_rows = (
             1 if speculative.is_eagle() or speculative.is_mtp() else k + 1
         )
         tail = {
             "batch_size": batch_size,
-            "merged_total_seq_len": self.max_batch_active_tokens
-            + batch_size * k,
+            "merged_total_seq_len": merged_seq_len,
+            "merged_seq_len": merged_seq_len,
             "num_steps": k,
             "num_bitmask_positions": k + 1,
             "packed_vocab_size": ceildiv(vocab_size, 32),

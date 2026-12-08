@@ -890,9 +890,44 @@ def test_a_row_with_no_proposal_takes_no_verify_slot(
         np.zeros(3, dtype=np.int64),
         sum(prompt_lens) + 3 * 2,
     )
-    # The MAGIC row verifies nothing; the real rows split the whole budget.
-    np.testing.assert_array_equal(lengths, [0, 3, 3])
+    # The MAGIC row verifies nothing and holds no share, so the real
+    # rows split the live budget.
+    np.testing.assert_array_equal(lengths, [0, 2, 2])
     np.testing.assert_array_equal(num_accepted, [0, 0, 0])
+
+
+def test_a_no_proposal_row_adds_no_budget_share(
+    per_row_step: Model,
+) -> None:
+    """The budget is live rows x width, so a no-proposal row's share is
+    gone and a live row may exceed the width."""
+    prompt_lens = [1, 1, 1, 1]
+    drafts = np.tile(np.array([[7, 11, 13, 15]], dtype=np.int64), (4, 1))
+    drafts[1] = MAGIC_DRAFT_TOKEN_ID
+    # Row 0 outranks the other live rows, so it takes four slots.
+    scores = np.array(
+        [
+            [5.0, 5.0, 5.0, 5.0],
+            [0.0, 0.0, 0.0, 0.0],
+            [-5.0, -5.0, -5.0, -5.0],
+            [-5.0, -5.0, -5.0, -5.0],
+        ],
+        dtype=np.float32,
+    )
+    coeffs = np.array([1.0] + [0.0] * PER_ROW_K, dtype=np.float32)
+    merged_len = sum(prompt_lens) + 4 * 2
+    _accepted, _next, _merged, lengths, _commit, _prefill = run_per_row(
+        per_row_step,
+        prompt_lens,
+        drafts,
+        scores,
+        coeffs,
+        np.zeros(4, dtype=np.int64),
+        merged_len,
+    )
+    # Three live rows x width 2: the no-proposal row holds no share.
+    assert lengths.sum() == 6
+    np.testing.assert_array_equal(lengths, [4, 0, 1, 1])
 
 
 def test_an_all_magic_row_never_ties_a_real_row(per_row_step: Model) -> None:
@@ -918,10 +953,56 @@ def test_an_all_magic_row_never_ties_a_real_row(per_row_step: Model) -> None:
         np.zeros(2, dtype=np.int64),
         sum(prompt_lens) + 2 * 1,
     )
-    # The budget is two slots; the real row's zero survival still beats
-    # the MAGIC row's floor, so it takes both.
-    np.testing.assert_array_equal(lengths, [0, 2])
+    # The live row's zero survival still beats the MAGIC row's floor, so
+    # it takes the whole live budget of one slot.
+    np.testing.assert_array_equal(lengths, [0, 1])
     np.testing.assert_array_equal(num_accepted, [0, 0])
+
+
+def test_a_per_row_step_gathers_k_plus_1_slots_whatever_the_staged_width(
+    session: InferenceSession,
+) -> None:
+    """A per-row adapter reads a static K + 1 logit slots per row, so a
+    step staged at width 1 or W + 1 matches the full-width K + 1 step."""
+    model = build_block_step(session, per_row=True, gather_logits=True)
+    prompt_lens = [1, 1]
+    drafts = np.tile(np.array([[7, 11, 13, 15]], dtype=np.int64), (2, 1))
+    # The budget is two slots (w = 1 over two rows): row 0's top two
+    # survivals take both, row 1 keeps none.
+    scores = np.array(
+        [[5.0, 5.0, -5.0, -5.0], [-5.0, -5.0, -5.0, -5.0]],
+        dtype=np.float32,
+    )
+    coeffs = np.array([1.0] + [0.0] * PER_ROW_K, dtype=np.float32)
+    # Row 0's gathered slots match its drafts through k_r, so the
+    # verdict alone would accept past the two-slot budget.
+    argmax = np.tile(drafts[0], PER_ROW_K + 1).astype(np.int64)
+    merged_len = sum(prompt_lens) + 2 * 1
+    full = run_per_row(
+        model,
+        prompt_lens,
+        drafts,
+        scores,
+        coeffs,
+        argmax,
+        merged_len,
+        return_n_logits=PER_ROW_K + 1,
+    )
+    for staged in (1, PER_ROW_W + 1):
+        narrowed = run_per_row(
+            model,
+            prompt_lens,
+            drafts,
+            scores,
+            coeffs,
+            argmax,
+            merged_len,
+            return_n_logits=staged,
+        )
+        for got, want in zip(narrowed, full, strict=True):
+            np.testing.assert_array_equal(got, want)
+    np.testing.assert_array_equal(full[3], [2, 0])
+    np.testing.assert_array_equal(full[0], [2, 0])
 
 
 def test_the_extra_output_count_covers_every_flag() -> None:

@@ -19,7 +19,7 @@ from std.python.bindings import PythonModuleBuilder
 
 
 @export
-def PyInit_mojo_module() abi("C") -> PythonObject:
+def PyInit_mojo_module() abi(.c) -> PythonObject:
     """Create a Python module with a function binding for `mojo_incr_np_array`.
     """
 

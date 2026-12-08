@@ -152,11 +152,20 @@ def split_replicas(
     )
 
 
-def _last_tokens(h: Tensor, input_row_offsets: Tensor) -> Tensor:
-    return F.gather(h, input_row_offsets[1:] - 1, axis=0)
+def _last_tokens(
+    h: Tensor,
+    input_row_offsets: Tensor,
+    live_ends: Tensor | None,
+) -> Tensor:
+    ends = input_row_offsets[1:] if live_ends is None else live_ends
+    return F.gather(h, ends - 1, axis=0)
 
 
-def gather_last_tokens(h: Tensor, input_row_offsets: Tensor) -> Tensor:
+def gather_last_tokens(
+    h: Tensor,
+    input_row_offsets: Tensor,
+    live_ends: Tensor | None = None,
+) -> Tensor:
     """Gathers the last token of each request from the ragged batch, per shard.
 
     Under data parallelism ``input_row_offsets`` is rebased into each replica's
@@ -167,14 +176,16 @@ def gather_last_tokens(h: Tensor, input_row_offsets: Tensor) -> Tensor:
     Args:
         h: The hidden states, ``(rows, hidden)``.
         input_row_offsets: The row offsets of the requests in ``h``.
+        live_ends: Each row's last live row in the same frame, when a
+            merge parks filler behind a row's live end.
 
     Returns:
         One row per request, placed as ``h`` is.
     """
     if not h.is_distributed:
-        return _last_tokens(h, input_row_offsets)
+        return _last_tokens(h, input_row_offsets, live_ends)
     return F.call_on_mesh(_last_tokens, h.mesh, out_specs=h.mapping)(
-        h, input_row_offsets
+        h, input_row_offsets, live_ends
     )
 
 

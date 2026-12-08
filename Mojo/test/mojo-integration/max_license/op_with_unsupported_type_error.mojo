@@ -18,7 +18,7 @@
 @export
 def cast_from_float8_e3m4(
     dst: Pointer[Float32, MutAnyOrigin], src: Scalar[.float8_e3m4]
-) abi("Mojo"):
+) abi(.mojo):
     # CHECK: error: conversion from 'f8e3m4' to 'f32' is not implemented
     dst[0] = src.cast[.float32]()
 
@@ -27,6 +27,6 @@ def cast_from_float8_e3m4(
 def add_from_float8_e3m4(
     dst: Pointer[Scalar[.float8_e3m4], MutAnyOrigin],
     src: Scalar[.float8_e3m4],
-) abi("Mojo"):
+) abi(.mojo):
     # CHECK: error: operation with a type 'f8e3m4' is not implemented
     dst[0] += src

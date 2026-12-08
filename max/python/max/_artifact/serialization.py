@@ -49,8 +49,34 @@ logger = logging.getLogger("max.pipelines")
 A = TypeVar("A", bound=ModelArtifact)
 
 
+def artifact_path(path: str | os.PathLike[str]) -> Path:
+    """Returns ``path`` with ``.m`` appended unless it already ends in it."""
+    dest = Path(path)
+    if dest.suffix == ARTIFACT_SUFFIX:
+        return dest
+    return dest.with_name(dest.name + ARTIFACT_SUFFIX)
+
+
+def read_metadata(path: str | os.PathLike[str]) -> ArtifactMetadata:
+    """Reads the ``metadata.json`` of the artifact directory at ``path``.
+
+    Raises:
+        ArtifactError: If ``path`` holds no artifact metadata.
+    """
+    file = Path(path) / METADATA_FILE_NAME
+    if not file.is_file():
+        raise ArtifactError(
+            f"{path} is not a model artifact: it has no {METADATA_FILE_NAME}"
+        )
+    return ArtifactMetadata.from_dict(_read_json(file))
+
+
 def serialize(
-    model_artifact: ModelArtifact, path: str | os.PathLike[str]
+    model_artifact: ModelArtifact,
+    path: str | os.PathLike[str],
+    *,
+    export_inputs: Mapping[str, JsonValue] | None = None,
+    overwrite: bool = False,
 ) -> Path:
     """Serializes a model artifact to a ``.m`` directory.
 
@@ -61,19 +87,24 @@ def serialize(
         model_artifact: The artifact to serialize.
         path: The destination. ``.m`` is appended unless it already ends in
             ``.m``.
+        export_inputs: The settings the export was run with, recorded in
+            ``metadata.json``.
+        overwrite: Whether to replace an artifact at the destination.
 
     Returns:
         The path of the written artifact directory.
 
     Raises:
-        ArtifactError: If the destination exists or a component's serialized
-            form is invalid.
+        ArtifactError: If the destination exists and ``overwrite`` is unset
+            or it is not an artifact, or a component's serialized form is
+            invalid.
     """
-    dest = Path(path)
-    if dest.suffix != ARTIFACT_SUFFIX:
-        dest = dest.with_name(dest.name + ARTIFACT_SUFFIX)
+    dest = artifact_path(path)
     if dest.exists():
-        raise ArtifactError(f"artifact destination {dest} already exists")
+        if not overwrite:
+            raise ArtifactError(f"artifact destination {dest} already exists")
+        # Only an artifact is ever replaced.
+        read_metadata(dest)
 
     files: dict[str, ArtifactFile] = {}
     sections: dict[str, JsonValue] = {}
@@ -109,15 +140,31 @@ def serialize(
                 name: sha256_file(tmp / name)
                 for name in sorted([*files, ARTIFACT_FILE_NAME])
             },
+            export_inputs=export_inputs,
         )
         (tmp / METADATA_FILE_NAME).write_text(
             json.dumps(metadata.to_dict(), indent=2, sort_keys=True)
         )
-        os.replace(tmp, dest)
+        _move_into_place(tmp, dest)
     except BaseException:
         shutil.rmtree(tmp, ignore_errors=True)
         raise
     return dest
+
+
+def _move_into_place(tmp: Path, dest: Path) -> None:
+    if not dest.exists():
+        os.replace(tmp, dest)
+        return
+    # A rename can't replace a non-empty directory, so the old one moves aside.
+    old = dest.with_name(f".{dest.name}.{uuid.uuid4().hex}.old")
+    os.replace(dest, old)
+    try:
+        os.replace(tmp, dest)
+    except BaseException:
+        os.replace(old, dest)
+        raise
+    shutil.rmtree(old, ignore_errors=True)
 
 
 @overload

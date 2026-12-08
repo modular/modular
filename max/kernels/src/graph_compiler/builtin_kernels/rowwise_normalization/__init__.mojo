@@ -200,27 +200,29 @@ def rms_norm_residual_add[
 
 @inline(.always)
 def layer_norm_warp_lane[
-    dtype: DType, //, width: Int, warps_per_block: Int
+    dtype: DType, //, width: Int, warps_per_block: Int, lanes: Int = WARP_SIZE
 ](
     x: SIMD[dtype, width],
     gamma: SIMD[dtype, width],
     beta: SIMD[dtype, width],
     epsilon: Scalar[dtype],
 ) -> SIMD[dtype, width]:
-    """Normalizes one lane's `width` channels of a row that one warp holds,
-    `width` channels a lane, as the generated layer_norm kernel's warp tier
-    does.
+    """Normalizes one lane's `width` channels of a row that an aligned group
+    of `lanes` lanes holds, `width` channels a lane, as the generated
+    layer_norm kernel's warp tier does.
 
     This is that tier's arithmetic step for step (the `Welford` fold, the lane
-    collapse, the `WarpReducer` butterfly, then the normalize), so a kernel
-    that holds a row this way gets the bits that kernel stores. A row of
-    `WARP_SIZE * width` channels takes this tier at every row count. Every
-    lane of the warp must call it.
+    collapse, the `WarpReducer` butterfly over the group, then the normalize),
+    so a kernel that holds a row this way gets the bits that kernel stores. A
+    row of `lanes * width` channels, at the tier's SIMD width, takes this tier
+    at every row count. Every lane of the warp must call it.
 
     Parameters:
         dtype: The row's dtype (inferred).
         width: Channels per lane.
         warps_per_block: Warps in the launching block.
+        lanes: Lanes per row: the whole warp, or an aligned power-of-two
+            group of it.
 
     Args:
         x: This lane's channels of the row.
@@ -236,7 +238,7 @@ def layer_norm_warp_lane[
     var state = Welford[accum, width]()
     state.accumulate[accum, width](x.cast[accum]())
     var single = state.reduce()
-    single.join_parallel(WarpReducer[warps_per_block]())
+    single.join_parallel(WarpReducer[warps_per_block, lanes]())
     var stats = Welford[accum, width](single)
     var inv = rsqrt(stats.M2 / stats.count + epsilon.cast[accum]())
     var out = (x.cast[accum]() - stats.mean.slice[width]()) * inv.slice[
@@ -936,7 +938,15 @@ def layer_norm_quantize_dynamic_scaled_fp8[
         # split the pass between them; on the warp tier each warp owns a row of
         # its own and walks all of it.
         comptime warps = params.BLOCK_SIZE // WARP_SIZE
-        comptime groups_per_warp = WARP_SIZE // lanes_per_group
+        # On the warp tier a row owns its lane group, which is the whole warp
+        # unless the tier packs short rows.
+        comptime row_lanes = (
+            params.row_lanes if warp_tier
+            and params.row_lanes > 0 else WARP_SIZE
+        )
+        # A lane count below one scale group is compiled for run-time row
+        # lengths but never launched: `num_cols` sets the row's lanes.
+        comptime groups_per_warp = max(row_lanes // lanes_per_group, 1)
         comptime groups_per_pass = (
             groups_per_warp if warp_tier else warps * groups_per_warp
         )
@@ -953,7 +963,7 @@ def layer_norm_quantize_dynamic_scaled_fp8[
             var group = (
                 p * groups_per_pass
                 + Int(warp_id()) * warp_group_stride
-                + Int(lane_id()) // lanes_per_group
+                + (Int(lane_id()) % row_lanes) // lanes_per_group
             )
             var live = group < num_groups
             # The rounds past the last group recompute the last one and store
@@ -1272,7 +1282,15 @@ def rms_norm_quantize_dynamic_scaled_fp8_dual[
         # lane segment of a warp, so its maximum is a `lane_group_max` and its
         # lanes keep their normalized values in registers across it.
         comptime warps = params.BLOCK_SIZE // WARP_SIZE
-        comptime groups_per_warp = WARP_SIZE // lanes_per_group
+        # On the warp tier a row owns its lane group, which is the whole warp
+        # unless the tier packs short rows.
+        comptime row_lanes = (
+            params.row_lanes if warp_tier
+            and params.row_lanes > 0 else WARP_SIZE
+        )
+        # A lane count below one scale group is compiled for run-time row
+        # lengths but never launched: `num_cols` sets the row's lanes.
+        comptime groups_per_warp = max(row_lanes // lanes_per_group, 1)
         comptime groups_per_pass = (
             groups_per_warp if warp_tier else warps * groups_per_warp
         )
@@ -1287,7 +1305,7 @@ def rms_norm_quantize_dynamic_scaled_fp8_dual[
             var group = (
                 p * groups_per_pass
                 + Int(warp_id()) * warp_group_stride
-                + Int(lane_id()) // lanes_per_group
+                + (Int(lane_id()) % row_lanes) // lanes_per_group
             )
             var live = group < num_groups
             # Rounds past the last group recompute it and store nothing, so

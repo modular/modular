@@ -297,15 +297,9 @@ struct s9_MiniTuple[*element_types: Movable & Deinitable](Movable):
     def __getitem_param__[
         idx: Int
     ](ref self) -> ref[self] Self.element_types[idx]:
-        var storage_kgen_ptr = Pointer(
-            to=self._mlir_value
-        )._get_kgen_pointer()
-        var elt_kgen_ptr = __mlir_op.`kgen.struct.gep`[
-            index=idx.__mlir_index__(),
-            _type=Pointer[
-                Self.element_types[idx], origin_of(self)]._mlir_type,
-        ](storage_kgen_ptr)
-        return Pointer[_, origin_of(self)](elt_kgen_ptr)[]
+        return rebind[Self.element_types[idx]](
+            __struct_field_ref(idx, self._mlir_value)
+        )
 
     @always_inline("nodebug")
     def consume_elements[

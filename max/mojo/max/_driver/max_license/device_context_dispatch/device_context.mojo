@@ -62,6 +62,9 @@ from max._driver.max_license.hal.device import _DeviceCore
 from max._driver.max_license.hal.extensions.traits import (
     SupportsPeerAccessV1,
 )
+from max._driver.max_license.hal.context import (
+    _comptime_assert_known_static_target,
+)
 from max._driver.max_license.hal.event import EVENT_FLAG_CPU_VISIBLE
 from max._driver.max_license.hal.stream import _is_same_stream
 from max._driver.max_license.hal.extensions.traits import (
@@ -762,6 +765,46 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         var hal_stream = ArcPointer(hal_context[].create_stream())
         self._impl = Self._HAL(driver^, hal_device^, hal_context^, hal_stream^)
 
+    @doc_hidden
+    def __init__(
+        out self, *, try_cast_target: DeviceContext.Unknown
+    ) raises where not use_legacy_backend():
+        """Recovers the static target of a context with an unknown target.
+
+        Finds the extension set of `target` for the context's driver, and
+        builds it on first use.
+
+        Args:
+            try_cast_target: The context to recover the target of.
+
+        Raises:
+            If the context's API does not match `target`.
+        """
+        var api = try_cast_target.api()
+        if api != Self._default_api():
+            raise Error(
+                String(
+                    t"casting a DeviceContext with api '{api}' to target"
+                    t" {StaticString(Self.target.__triple())} is not supported"
+                )
+            )
+        var hal = try_cast_target.unwrap_hal()
+        var hal_device = _HALDevice[Self.target](
+            unchecked_from_core=hal._device._core
+        )
+        var hal_context = Context[Self.target](hal._context._core)
+        # FIXME: Avoid a fragile rebind by moving to storing reference counted
+        #   non-generic stream core data.
+        # A `Stream` stores no extension set, so `Stream[A]` and `Stream[B]`
+        # have the same layout. The shared pointer has to be retyped, because
+        # its payload cannot move out of the `ArcPointer`.
+        var hal_stream = rebind_var[ArcPointer[Stream[Self.target]]](
+            hal._stream.copy()
+        )
+        self._impl = Self._HAL(
+            hal._driver.copy(), hal_device^, hal_context^, hal_stream^
+        )
+
     # ===-------------------------------------------------------------------===#
     # Factory methods
     # ===-------------------------------------------------------------------===#
@@ -1419,6 +1462,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         Returns:
             True when flag waits are supported.
         """
+        _comptime_assert_known_static_target[Self.target]()
         comptime if use_legacy_backend():
             return self._impl.supports_flag_wait()
         else:
@@ -3455,6 +3499,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             If enabling peer access fails: the build or `peer`'s driver lacks
             peer access, or the plugin refuses the pair.
         """
+        _comptime_assert_known_static_target[Self.target]()
         comptime guard not use_legacy_backend() else:
             self._impl.enable_peer_access(peer._impl)
             return

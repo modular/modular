@@ -413,13 +413,13 @@ def test_raising_lambda_actually_raises() raises:
 
 
 def test_c_abi_callback() raises:
-    # `abi("C")` goes on the lambda; the variable's type is inferred.
-    var fp = lambda (a: Int32, b: Int32) abi("C") -> Int32: a + b
+    # `abi(.c)` goes on the lambda; the variable's type is inferred.
+    var fp = lambda (a: Int32, b: Int32) abi(.c) -> Int32: a + b
     assert_equal(fp(1, 2), 3)
 
-    # With explicit typing, the annotation must carry `abi("C")` as well.
-    var typed: def(Int32, Int32) thin abi("C") -> Int32 = (
-        lambda (a: Int32, b: Int32) abi("C") -> Int32: a * b
+    # With explicit typing, the annotation must carry `abi(.c)` as well.
+    var typed: def(Int32, Int32) thin abi(.c) -> Int32 = (
+        lambda (a: Int32, b: Int32) abi(.c) -> Int32: a * b
     )
     assert_equal(typed(3, 4), 12)
 

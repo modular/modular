@@ -174,6 +174,7 @@ __all__ = [
     "_UnifiedSpecDecodeModelMixin",
     "build_spec_graph",
     "extra_output_count",
+    "legacy_spec_pair",
     "pairing_draft_architecture_name",
     "route_per_row_verify_layout_error",
     "route_verifies_per_row",
@@ -290,7 +291,7 @@ def _builds_module(
     if role == GraphRole.DRAFT and arch.draft is not None:
         return True
     if role == GraphRole.DECODER and _registered_decoder(arch):
-        return spec_adapters.has_adapter(arch.name)
+        return spec_adapters.has_adapter(_adapter_arch(arch.name, arch))
     builder = _module_builder(arch, role)
     return (
         arch.pipeline_model is None or issubclass(builder, PipelineModel)
@@ -722,11 +723,63 @@ def _adapter_arch(target_arch: str, target: SupportedArchitecture) -> str:
     """Returns the name spec decoding finds the target's call under.
 
     A ModuleV3 target's is its variant's name, since its module calls
-    unlike its graph twin's.
+    unlike its graph twin's. A registered decoder whose class has a call of
+    its own is found by the class's name: architectures of one name can
+    register different decoders.
     """
-    if _builds_modulev3(target):
-        return target.name
-    return target_arch
+    if not _builds_modulev3(target):
+        return target_arch
+    decoder = target.modules.get(GraphRole.DECODER)
+    if decoder is not None and spec_adapters.has_adapter(decoder.__name__):
+        return decoder.__name__
+    return target.name
+
+
+_LEGACY_DRAFT_PAIRS: Mapping[
+    tuple[str, str], tuple[str, SpeculativeMethod | None]
+] = {
+    ("MiniMaxM3SparseForConditionalGeneration", "DSparkMiniMaxDraftModel"): (
+        "UnifiedDSparkMiniMaxM3SparseForConditionalGeneration",
+        "dspark",
+    ),
+    ("MiniMaxM3SparseForConditionalGeneration", "LlamaForCausalLMEagle3"): (
+        "Eagle3MHAMiniMaxM3SparseForConditionalGeneration",
+        None,
+    ),
+}
+_LEGACY_SELF_DRAFT_PAIRS: Mapping[tuple[str, str], str] = {
+    ("MiniMaxM3SparseForConditionalGeneration", "mtp"): (
+        "UnifiedMTPMiniMaxM3SparseForConditionalGeneration"
+    ),
+}
+
+
+def legacy_spec_pair(
+    target_arch: str, method: str | None, draft_arch: str | None
+) -> tuple[str | None, SpeculativeMethod | None]:
+    """Returns the legacy pair's runtime architecture and required method."""
+    if draft_arch is not None:
+        return _LEGACY_DRAFT_PAIRS.get((target_arch, draft_arch), (None, None))
+    if method is None:
+        return None, None
+    return _LEGACY_SELF_DRAFT_PAIRS.get((target_arch, method)), None
+
+
+def _route_adapter_arch(
+    target_arch: str,
+    method: str,
+    draft_arch: str | None,
+    *,
+    prefer_module_v3: bool,
+) -> str:
+    """Resolves the adapter name before the export builds the pipeline."""
+    pair_arch, required_method = legacy_spec_pair(
+        target_arch, method, draft_arch
+    )
+    if pair_arch is not None and required_method in (None, method):
+        return pair_arch
+    target = _target_architecture(target_arch, prefer_module_v3, draft_arch)
+    return target_arch if target is None else _adapter_arch(target_arch, target)
 
 
 def route_verifies_per_row(
@@ -734,6 +787,7 @@ def route_verifies_per_row(
     method: str,
     *,
     prefer_module_v3: bool,
+    draft_arch: str | None = None,
     data_parallel_degree: int = 1,
     hisparse: bool = False,
     decode_context_parallel_degree: int = 1,
@@ -745,9 +799,10 @@ def route_verifies_per_row(
     layout arguments are the export's, and an adapter with no layout rule
     serves every layout its method does.
     """
-    target = _target_architecture(target_arch, prefer_module_v3)
-    return target is not None and spec_adapters.verifies_per_row(
-        _adapter_arch(target_arch, target),
+    return spec_adapters.verifies_per_row(
+        _route_adapter_arch(
+            target_arch, method, draft_arch, prefer_module_v3=prefer_module_v3
+        ),
         method,
         data_parallel_degree=data_parallel_degree,
         hisparse=hisparse,
@@ -757,8 +812,10 @@ def route_verifies_per_row(
 
 def route_per_row_verify_layout_error(
     target_arch: str,
+    method: str,
     *,
     prefer_module_v3: bool,
+    draft_arch: str | None = None,
     data_parallel_degree: int,
     hisparse: bool,
     decode_context_parallel_degree: int,
@@ -769,11 +826,10 @@ def route_per_row_verify_layout_error(
     build would pick; a route with no adapter, or whose adapter declares
     no layout rule, serves every layout.
     """
-    target = _target_architecture(target_arch, prefer_module_v3)
-    if target is None:
-        return None
     return spec_adapters.per_row_verify_layout_error(
-        _adapter_arch(target_arch, target),
+        _route_adapter_arch(
+            target_arch, method, draft_arch, prefer_module_v3=prefer_module_v3
+        ),
         data_parallel_degree=data_parallel_degree,
         hisparse=hisparse,
         decode_context_parallel_degree=decode_context_parallel_degree,
@@ -2827,6 +2883,11 @@ def _driver_call(
             ctx_at_draft_cache_length=getattr(
                 proposer, "ctx_at_draft_cache_length", False
             ),
+            # The target's adapter opts its per-row block verify into the
+            # merged-rows host marker; the driver declares it only then.
+            merged_rows_marker=spec_adapters.merged_rows_marker(
+                target_arch, method
+            ),
             **driver_kwargs,
         )
     else:
@@ -3065,6 +3126,12 @@ class _SpecDecodeModuleV3PipelineModel(SpecDecodePipelineModel):
             name=_graph_name(self.pairing, call.method),
             signal_buffer_index=call.driver.input_spec.signal_buffer_index,
             signals_group=tp_signals,
+            # The modules' own kernel packages, as a registered decoder's
+            # graph loads them.
+            custom_extensions=[
+                *getattr(modules.target, "custom_extensions", ()),
+                *getattr(modules.draft, "custom_extensions", ()),
+            ],
         )
         if call.input_tree is not None:
             self._batching.bind_input_tree(call.input_tree)

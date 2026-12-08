@@ -41,6 +41,10 @@ from max.nn.kv_cache import (
 )
 from max.pipelines.lib import KVCacheConfig
 from max.pipelines.speculative.config import SpeculativeMethod
+from max.pipelines.speculative.decoder_replay import (
+    DECODER_REPLAY_DEFAULT,
+    checkpoint_decoder_replay,
+)
 
 ExpertForm = Literal["per_expert", "stacked"]
 
@@ -98,10 +102,6 @@ _E8M0 = DType.float8_e8m0fnu
 
 # DSpark draft stages when the checkpoint config names none.
 _DEFAULT_DSPARK_STAGES = 3
-
-DECODER_REPLAY_DEFAULT = False
-"""Whether an export takes the decoder's host-planned kept rows when its text
-config says nothing, which is MAX's default for the same replay."""
 
 ENGRAM_LOOKBACK_HISTORY_DEFAULT = False
 """Whether an export's Engram lookback reads a device-recorded history when
@@ -230,10 +230,12 @@ class V41Config:
             hc_mult=text["hc_mult"],
             engram_layer_ids=tuple(text["engram_layer_ids"]),
             has_vision=has_vision_tower(config),
-            decoder_replay=bool(
-                text.get(
-                    "decoder_replay", artifact_export or DECODER_REPLAY_DEFAULT
-                )
+            decoder_replay=checkpoint_decoder_replay(
+                config,
+                artifact_export=artifact_export,
+                # This config path is the planning architecture's own, so
+                # its checkpoint's missing key resolves here and only here.
+                arch_plans_replay=True,
             ),
             engram_lookback_history=bool(
                 text.get(

@@ -1832,13 +1832,6 @@ StructType::getElementOffsets(TargetInfoAttr target) const {
   return offsets;
 }
 
-std::optional<ArrayRef<int64_t>>
-KGEN::getInterpreterStructElementOffsets(StructType type,
-                                         InterpreterState &state) {
-  return state.getStructElementOffsets(
-      type, [&] { return type.getElementOffsets(state.getTarget()); });
-}
-
 std::optional<int64_t> StructType::getTypeSize(TargetInfoAttr target) const {
   // A struct backed by a concrete ParamListAttr has a known size.
   if (ParamListAttr attr = getVariadicIfResolved()) {
@@ -1881,10 +1874,12 @@ ErrorOrSuccess StructType::writeTo(TypedAttr value, int64_t addr,
   if (!structValue)
     return Error("struct not a writeable type, got " +
                  mlir::debugString(value) + " instead");
-  std::optional<ArrayRef<int64_t>> offsets =
-      getInterpreterStructElementOffsets(*this, state);
+
+  std::optional<SmallVector<int64_t>> offsets =
+      getElementOffsets(state.getTarget());
   if (!offsets || offsets->size() != structValue.getValues().size())
     return Error(kStructElemLayoutError);
+
   for (auto [offset, element] :
        llvm::zip_equal(*offsets, structValue.getValues())) {
     ErrorOrSuccess result =
@@ -1900,15 +1895,17 @@ ErrorOr<TypedAttr> StructType::readFrom(int64_t addr,
   std::optional<SmallVector<Type>> elementTypes = getElementTypes();
   if (!elementTypes)
     return Error("cannot read from parametric struct type");
-  std::optional<ArrayRef<int64_t>> offsets =
-      getInterpreterStructElementOffsets(*this, state);
+
+  std::optional<SmallVector<int64_t>> offsets =
+      getElementOffsets(state.getTarget());
   if (!offsets)
     return Error(kStructElemLayoutError);
+
   SmallVector<TypedAttr> values;
   values.reserve(elementTypes->size());
-  for (auto [offset, elType] : llvm::zip_equal(*offsets, *elementTypes)) {
+  for (auto [offset, elementType] : llvm::zip_equal(*offsets, *elementTypes)) {
     ErrorOr<TypedAttr> value =
-        state.readAttributeFromMemory(addr + offset, elType);
+        state.readAttributeFromMemory(addr + offset, elementType);
     if (value.isError())
       return value.takeError();
     values.push_back(value.takeValue());

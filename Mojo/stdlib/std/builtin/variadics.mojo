@@ -1246,9 +1246,9 @@ struct VariadicList[
     ](
         out self,
         value: Pointer[
-            _MLIR.POPArrayType[size, Self._EltPointerType._mlir_lit_ref],
+            _MLIR.POPArrayType[size, Self._EltPointerType._mlir_type],
             container_origin,
-        ]._mlir_lit_ref,
+        ]._mlir_type,
     ):
         """Constructs a VariadicList from a compiler-generated array of element
         pointers.

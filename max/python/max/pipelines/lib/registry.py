@@ -69,6 +69,7 @@ from .arch_lookup import (
 # The public arch_lookup names reach `max.pipelines.lib` through here rather
 # than directly
 from .arch_lookup import PipelineModelType as PipelineModelType
+from .arch_lookup import ServeEngine as ServeEngine
 from .embeddings_pipeline import EmbeddingsPipeline
 from .graph_specs import GraphRole
 from .interfaces import PipelineModel
@@ -545,21 +546,21 @@ class PipelineRegistry:
     def refuse_mach_only(self, pipeline_config: PipelineConfig) -> None:
         """Raises if only Mach serves the config's architecture.
 
-        The MAX model worker cannot serve such an architecture;
-        ``max serve --cascade`` serves it on Mach.
+        The legacy server calls this; it serves the Python engine only.
 
         Args:
             pipeline_config: The config to serve.
 
         Raises:
-            ValueError: If the architecture is
-                :attr:`~max.pipelines.lib.arch_lookup.SupportedArchitecture.mach_only`.
+            ValueError: If the architecture's
+                :attr:`~max.pipelines.lib.arch_lookup.SupportedArchitecture.engine`
+                is ``MACH_ONLY``.
         """
         arch = self.architecture_for_config(pipeline_config)
-        if arch is not None and arch.mach_only:
+        if arch is not None and arch.engine is ServeEngine.MACH_ONLY:
             raise ValueError(
-                f"{arch.name} is served on Mach only. Serve it with"
-                " `max serve --cascade`."
+                f"{arch.name} runs only on Mach, which max serve runs through"
+                " cascade. Drop --no-cascade (and --headless) to serve it."
             )
 
     def get_active_huggingface_config(

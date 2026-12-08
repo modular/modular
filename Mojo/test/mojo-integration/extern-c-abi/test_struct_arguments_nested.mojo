@@ -66,7 +66,7 @@ struct FloatArray3(Copyable):
 
 # `external_call` cannot return a struct that is not `RegisterPassable`.
 @extern("c_func_float_array_12byte")
-def c_func_float_array_12byte(s: FloatArray3) abi("C") -> FloatArray3:
+def c_func_float_array_12byte(s: FloatArray3) abi(.c) -> FloatArray3:
     ...
 
 

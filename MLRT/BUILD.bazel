@@ -536,6 +536,7 @@ _DEVICE_CONTEXT_HDRS = [
     "include/MLRT/Driver/DeviceContext/DeviceAPINames.h",
     "include/MLRT/Driver/DeviceContext/DeviceContext.h",
     "include/MLRT/Driver/DeviceContext/DeviceGraphBuilder.h",
+    "include/MLRT/Driver/DeviceContext/DriverPluginMojoTarget.h",
     "include/MLRT/Driver/DeviceContext/ErrorMacros.h",
     "include/MLRT/Driver/DeviceContext/HALDeviceContext.h",
     "include/MLRT/Driver/DeviceContext/LaunchTraceEntry.h",

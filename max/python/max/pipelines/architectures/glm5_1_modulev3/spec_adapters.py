@@ -36,7 +36,10 @@ from max.nn.common_layers.multi_latent_attention import (
 from max.nn.ep import init as ep_init
 from max.nn.outputs import ReturnHiddenStates, ReturnLogits
 from max.pipelines.lib.data_parallel import replica_mapping
-from max.pipelines.lib.utils import split_replicated_batch
+from max.pipelines.lib.utils import (
+    _split_replicated_row_values,
+    split_replicated_batch,
+)
 from max.pipelines.speculative._tensor_compat import (
     as_graph_values,
     as_tensors,
@@ -150,6 +153,18 @@ def _context_lengths(batch: _Batch) -> Tensor:
     )
 
 
+def _replica_live_ends(batch: _Batch) -> Tensor | None:
+    """The merged live ends a per-row verify gathers back from, if any.
+
+    Only a data-parallel merge anchors replicas and parks filler behind a
+    row's live end; one replica's merge compacts, so its span ends serve.
+    """
+    if batch.verify_lengths is None or batch.data_parallel_degree == 1:
+        return None
+    assert batch.merged_live_ends is not None
+    return as_tensors(batch.merged_live_ends)
+
+
 class Glm5_1Target:
     """The GLM-5.x decoder's verify, and its output layout.
 
@@ -229,6 +244,7 @@ class Glm5_1Target:
                 if batch.verify_lengths is not None
                 else None
             ),
+            live_ends=_replica_live_ends(batch),
         )
         # Under data parallelism each device's shard is its replica's rows,
         # the layout the proposer's step 0 reads.
@@ -310,6 +326,7 @@ class Glm5_1MTPProposer(TensorAdapter):
                 batch.return_n_logits,
                 self.mesh,
                 batch.data_parallel_degree,
+                live_ends=self._local_live_ends(batch),
             )
         else:
             rows, _ = gather_variable_rows(
@@ -370,6 +387,24 @@ class Glm5_1MTPProposer(TensorAdapter):
         if batch.data_parallel_degree > 1:
             return _replica_rows(self.mesh)
         return DeviceMapping.replicated(self.mesh)
+
+    def _local_live_ends(self, batch: _Batch) -> Tensor | None:
+        """Each replica's merged live ends, rebased like its offsets."""
+        live_ends = _replica_live_ends(batch)
+        if live_ends is None:
+            return None
+        assert batch.distributed is not None
+        return _split_replicated_row_values(
+            F.distributed_broadcast(live_ends, self.mesh),
+            Tensor.from_shard_values(
+                batch.query_offsets_per_dev,
+                DeviceMapping.replicated(self.mesh),
+            ),
+            batch.distributed.data_parallel_splits,
+            self._rows(batch),
+            replica_size(self.mesh),
+            prefix="mtp_prefill_live_ends",
+        )
 
     def _project(self, h: Tensor) -> Tensor:
         config = self.draft.config

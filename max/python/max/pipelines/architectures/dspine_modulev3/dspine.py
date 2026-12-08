@@ -20,7 +20,6 @@ from dataclasses import dataclass
 from max import functional as F
 from max.driver import CPU
 from max.dtype import DType
-from max.graph import DeviceRef
 from max.nn import Linear, Module, ModuleList
 from max.nn.attention_mask import MHAMaskVariant
 from max.nn.common_layers.embedding import VocabParallelEmbedding
@@ -37,7 +36,6 @@ from max.tensor import Tensor, default_dtype
 from max.tensor.sharding import DeviceMesh
 
 from .model_config import DSpineModuleConfig
-from .ops import bridge_codes, bridge_norm
 
 _F32_TINY = 1.1754943508222875e-38
 
@@ -198,20 +196,13 @@ class DSpineBridge(Module[[], None]):
         u: Tensor,
         anchor_ids: Tensor,
         layer: int,
-        fused: bool = True,
     ) -> tuple[Tensor, Tensor, Tensor]:
         """Writes the gated predecessor message to each non-anchor row.
-
-        With ``fused`` set, the RMS-plus-normalize and the code
-        length-plus-scale pairs each run in one launch on GPU; the
-        staged expressions stay on CPU. The bridge test's staged arm
-        passes ``fused=False`` for the staged chain.
 
         Args:
             u: Pre-write hidden rows, packed in block order.
             anchor_ids: One token ID per block.
             layer: Index of the decoder layer that produced the rows.
-            fused: Whether the GPU path may take the fused row kernels.
 
         Returns:
             Post-write rows, packed code projections and pre-write RMS.
@@ -222,15 +213,8 @@ class DSpineBridge(Module[[], None]):
             .reshape([blocks, self.block_size, hidden])
             .cast(DType.float32)
         )
-        on_gpu = fused and DeviceRef.from_device(u.device).is_gpu()
-        if on_gpu:
-            flat = f.reshape([-1, hidden])
-            normed_flat, rms_flat = bridge_norm(flat, self.eps, u.dtype)
-            normalized = normed_flat.reshape([blocks, self.block_size, hidden])
-            rms = rms_flat.reshape([blocks, self.block_size, 1])
-        else:
-            rms = F.sqrt(F.elementwise_max(F.mean(f * f, axis=-1), _F32_TINY))
-            normalized = (f / (rms + self.eps)).cast(u.dtype)
+        rms = F.sqrt(F.elementwise_max(F.mean(f * f, axis=-1), _F32_TINY))
+        normalized = (f / (rms + self.eps)).cast(u.dtype)
         read = (
             self.read_weight
             if layer == self.num_layers - 1
@@ -238,16 +222,8 @@ class DSpineBridge(Module[[], None]):
         )
         projected = (normalized @ read.T).cast(DType.float32)
         scale = math.sqrt(self.code_size)
-        if on_gpu:
-            codes = bridge_codes(
-                projected.reshape([-1, projected.shape[-1]]),
-                self.eps,
-                scale,
-                u.dtype,
-            ).reshape([blocks, self.block_size, self.code_size])
-        else:
-            length = F.sqrt(F.sum(projected * projected, axis=-1))
-            codes = (scale * projected / (length + self.eps)).cast(u.dtype)
+        length = F.sqrt(F.sum(projected * projected, axis=-1))
+        codes = (scale * projected / (length + self.eps)).cast(u.dtype)
         anchors = F.gather(self.codebook, anchor_ids, axis=0).cast(
             DType.float32
         )

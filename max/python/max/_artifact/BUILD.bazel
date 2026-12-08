@@ -75,6 +75,7 @@ modular_py_library(
         ":_artifact",
         ":model_artifact",
         ":overlap_helpers",
+        "//max/python/max:_core",
         "//max/python/max:tensor",
         "//max/python/max/_kv_cache_ops",
         "//max/python/max/driver",

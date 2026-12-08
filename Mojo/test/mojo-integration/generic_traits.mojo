@@ -62,7 +62,7 @@ def generic_arg[T: SimpleTrait](x: T) -> Index:
 
 
 @export
-def top(a: MemType, b: RegType, c: RegTypeTrivial) abi("Mojo"):
+def top(a: MemType, b: RegType, c: RegTypeTrivial) abi(.mojo):
     _ = generic_arg(a)
     _ = generic_arg(b)
     _ = generic_arg(c)
@@ -102,7 +102,7 @@ def take_father[T: Father](value: T):
 
 # CHECK: kgen.func export @like_father_like
 @export
-def like_father_like(value: Son) abi("Mojo"):
+def like_father_like(value: Son) abi(.mojo):
     # CHECK: kgen.call tail [[TAKE_FATHER]]
     take_father(value)
 
@@ -120,5 +120,5 @@ def drop_copy[T: ImplicitlyCopyable & Deinitable](value: T):
 
 
 @export
-def copy_destroy(x: SomeType) abi("Mojo"):
+def copy_destroy(x: SomeType) abi(.mojo):
     drop_copy(x)

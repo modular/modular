@@ -252,8 +252,104 @@ def _row_plan(
     out_rows: Dim,
     device: DeviceRef,
     batch_dim: DimLike = "batch_size",
+    first_row: TensorValue | None = None,
+    width: TensorValue | None = None,
+    replica_end: TensorValue | None = None,
 ) -> tuple[TensorValue, TensorValue]:
-    """Returns the replay rows of ``accepted`` and their ragged offsets."""
+    """Returns the replay rows of ``accepted`` and their ragged offsets.
+
+    The offsets are the running sum of ``accepted``, unless ``first_row``,
+    ``width`` and ``replica_end`` are given. Then every replica's first
+    row sits at its mirror slot ``first_row * width`` instead, and each
+    replica's unspent budget pads its rows as filler behind their
+    ``accepted`` rows, earliest first, up to ``stride + 1`` rows a span,
+    so the offsets end at the packed extent ``out_rows``.
+
+    Args:
+        starts: ``[batch_size]`` int64 first source row of each request.
+        stride: When given, each request's rows are one ``stride + 1``
+            slot apart, so request ``r`` starts at ``r * (stride + 1)``
+            and ``starts`` must be ``None``.
+        accepted: ``[batch_size]`` int64 live rows per request.
+        total_rows: Source row bound of the gather.
+        out_rows: Output row count.
+        device: The device the indices are built on.
+        batch_dim: The batch's dimension, as :func:`accepted_lengths`.
+        first_row: ``[batch_size]`` int64 first row of each row's
+            replica; given with ``width`` and ``replica_end`` for the
+            anchored layout.
+        width: Scalar int64 packed slots per row, the anchor stride.
+        replica_end: ``[batch_size]`` int64 one past the last row of
+            each row's replica.
+
+    Returns:
+        A tuple of two tensors:
+            - ``[out_rows]`` int64 source rows.
+            - ``[batch_size + 1]`` int64 ragged offsets over the output.
+    """
+    if first_row is not None or width is not None or replica_end is not None:
+        assert (
+            first_row is not None
+            and width is not None
+            and replica_end is not None
+        ), "the anchored plan needs first_row, width and replica_end"
+        assert stride is not None, "the anchored plan reads the row stride"
+        batch = Dim(batch_dim)
+        live = ops.rebind(ops.cumsum(accepted, axis=0), [batch])
+        live_offsets = ops.concat(
+            [
+                ops.constant(0, accepted.dtype, device=device).reshape([1]),
+                live,
+            ],
+            axis=0,
+        )
+        first_row = ops.rebind(first_row, [batch])
+        replica_end = ops.rebind(replica_end, [batch])
+        before = ops.rebind(
+            ops.gather(live_offsets, first_row, axis=0), [batch]
+        )
+        replica_live = (
+            ops.rebind(ops.gather(live_offsets, replica_end, axis=0), [batch])
+            - before
+        )
+        filler = (replica_end - first_row) * width - replica_live
+        row = ops.range(
+            start=0,
+            stop=ops.shape_to_tensor([batch])[0],
+            out_dim=batch,
+            device=device,
+            dtype=accepted.dtype,
+        )
+        # Filling the earliest rows to K first caps each span at K slots
+        # and never below its live rows, so a decode row fits the window.
+        rows_before = row - first_row
+        packed_before = ops.min(
+            ops.rebind(live_offsets[:-1], [batch]) - before + filler,
+            rows_before * stride + rows_before,
+        )
+        starts_at = first_row * width + packed_before
+        offsets = ops.concat(
+            [
+                starts_at,
+                _shape_to_scalar(
+                    out_rows, device, dtype=accepted.dtype
+                ).reshape([1]),
+            ],
+            axis=0,
+        )
+        return (
+            _ragged_source_rows(
+                None,
+                stride,
+                offsets,
+                total_rows,
+                out_rows,
+                device,
+                batch_dim,
+                live=accepted,
+            ),
+            offsets,
+        )
     replay_offsets = ops.concat(
         [
             ops.constant(0, DType.int64, device=device).reshape([1]),
@@ -283,12 +379,19 @@ def _ragged_source_rows(
     out_rows: Dim,
     device: DeviceRef,
     batch_dim: DimLike = "batch_size",
+    live: TensorValue | None = None,
 ) -> TensorValue:
     """Returns the source row of each of ``out_rows`` ragged output rows.
 
     Request ``r`` owns output rows ``[offsets[r], offsets[r + 1])`` and reads
     them from source rows ``starts[r]`` on. Output rows past
     ``offsets[-1]`` repeat a clamped row; callers stop at that total.
+
+    When ``live`` is given, the offsets are anchored and a request's span
+    can hold gap positions past its own live rows. Each live position
+    reads its request's own slot, and each gap position repeats the last
+    live draft at or before it, so a request with no live drafts reads
+    the preceding live request's last slot.
 
     Args:
         starts: ``[batch_size]`` int64 first source row of each request.
@@ -300,6 +403,9 @@ def _ragged_source_rows(
             slot apart, so request ``r`` starts at ``r * (stride + 1)``
             and ``starts`` must be ``None``.
         batch_dim: The batch's dimension, as :func:`accepted_lengths`.
+        live: ``[batch_size]`` int64 live rows per request; given for the
+            anchored layout, whose gap positions clamp to the last live
+            draft at or before them.
 
     Returns:
         ``[out_rows]`` int64 source rows.
@@ -327,16 +433,55 @@ def _ragged_source_rows(
         ops.rebind(ops.cumsum(ends_per_pos, axis=0)[:-1], [out_rows]),
         last_row,
     )
-    if stride is not None:
+    if live is not None:
+        assert stride is not None, "the anchored mapping reads the row stride"
+        batch = Dim(batch_dim)
+        row_ids = ops.range(
+            start=0,
+            stop=ops.shape_to_tensor([batch])[0],
+            out_dim=batch,
+            device=device,
+            dtype=offsets.dtype,
+        )
+        live = ops.rebind(live, [batch])
+        # Count slot k holds the row index of the (k + 1)-th live row; a
+        # dead row adds zero into the slot of the live row before it.
+        is_live = ops.cast(live > 0, offsets.dtype)
+        live_so_far = ops.cumsum(is_live, axis=0)
+        slot = ops.max(live_so_far - 1, 0)
+        count_to_row = ops.scatter_add(
+            row_ids * 0, row_ids * is_live, slot, axis=0
+        )
+        last_live = ops.gather(count_to_row, slot, axis=0)
+        live_end = ops.rebind(offsets[:-1], [batch]) + live
+        # The last live draft position at or before each row's span end.
+        last_pos = ops.max(ops.gather(live_end, last_live, axis=0) - 1, 0)
+        row_live = ops.gather(last_live, row_of_pos, axis=0)
+        clamped = ops.min(out_pos, ops.gather(last_pos, row_of_pos, axis=0))
+        # ``row_live * K`` with the + 1 folded in, as below.
+        row_indices = (
+            row_live * stride
+            + row_live
+            + (clamped - ops.gather(offsets[:-1], row_live, axis=0))
+        )
+        # Filler before the first live row has no live draft to repeat, so
+        # it reads the first draft slot.
+        row_indices = ops.where(
+            ops.gather(live_so_far, row_of_pos, axis=0) > 0, row_indices, 0
+        )
+    elif stride is not None:
         # ``row_of_pos * K + row_of_pos`` is ``row_of_pos * (K + 1)`` with
         # the + 1 folded in, so no ``[1]``-sized add breaks the fusion.
         row_base = row_of_pos * stride + row_of_pos
+        row_indices = row_base + (
+            out_pos - ops.gather(offsets[:-1], row_of_pos, axis=0)
+        )
     else:
         assert starts is not None
         row_base = ops.gather(starts, row_of_pos, axis=0)
-    row_indices = row_base + (
-        out_pos - ops.gather(offsets[:-1], row_of_pos, axis=0)
-    )
+        row_indices = row_base + (
+            out_pos - ops.gather(offsets[:-1], row_of_pos, axis=0)
+        )
     # Rows past the total are never read; clamp them so the gather itself
     # stays in bounds.
     return ops.min(row_indices, _shape_to_scalar(total_rows, device) - 1)

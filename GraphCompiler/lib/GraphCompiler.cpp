@@ -584,7 +584,7 @@ static void gcPipelineImpl(mlir::OpPassManager &pm,
   // it, once the patterns that fuse them have run.
   buildStage(
       [&](auto &p) {
-        p.addPass(MO::createTmpDecomposeComposites());
+        p.addPass(MO::createDecomposeComposites());
         p.addPass(MO::createMarkStableTensorsPass());
         p.addPass(MO::createMOToMAP());
       },

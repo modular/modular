@@ -80,7 +80,7 @@ def getNFromTraitWithAlias[T: TraitWithAlias](t: T) -> ZInt:
 # TraitWithAlias, and it contains an entry for `N` of the right type.`
 # CHECK-LABEL: lit.fn export @"testTraitWithAliasAndStructWithMatchingAlias
 @export
-def testTraitWithAliasAndStructWithMatchingAlias() abi("Mojo"):
+def testTraitWithAliasAndStructWithMatchingAlias() abi(.mojo):
     # CHECK: {{.*}} = lit.call @associated_aliases::@"getNFromTraitWithAlias{{.*}}<:!TraitWithAlias_AnyType !StructWithMatchingAlias>(%1)
     _ = getNFromTraitWithAlias(StructWithMatchingAlias())
 

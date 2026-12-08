@@ -21,7 +21,7 @@ from std.testing import testing, TestSuite
 def test_read_until_delimiter_raises_eof() raises:
     var stdin = _FDOpen["r"](std.sys.stdin)
     with testing.assert_raises(contains="EOF"):
-        _ = stdin.read_until_delimiter("\n")
+        _ = stdin.read_until_delimiter(Byte(ord("\n")))
 
 
 def main() raises:

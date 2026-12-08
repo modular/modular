@@ -1,4 +1,4 @@
-// RUN: mo-opt %s --mogg-import-packages --mo-tmp-decompose-composites --mo-to-map --map-fuse-kernels | FileCheck %s
+// RUN: mo-opt %s --mogg-import-packages --mo-decompose-composites --mo-to-map --map-fuse-kernels | FileCheck %s
 
 // rms_norm with a per-token FP8 quantize fuses into one rowwise kernel: a sum
 // fold, a max fold over the normalized row, the scale and its reciprocal once

@@ -41,6 +41,7 @@ from max.pipelines.lib.data_parallel import (
     replica_mapping,
     split_replicas,
 )
+from max.pipelines.lib.utils import _replica_live_ends
 from max.pipelines.speculative.driver import (
     gather_variable_rows,
     gather_verify_prefix,
@@ -298,6 +299,7 @@ class Glm5_1TextModel(Module[..., tuple[Tensor, ...]]):
         hisparse: HiSparseInputs | None = None,
         boundary: Sequence[Tensor] | None = None,
         verify_lengths: Tensor | None = None,
+        live_ends: Tensor | None = None,
     ) -> tuple[Tensor, ...]:
         """Runs the embedding and decoder stack over the tokens.
 
@@ -332,6 +334,7 @@ class Glm5_1TextModel(Module[..., tuple[Tensor, ...]]):
             n = self.mesh.num_devices
             h = Tensor.from_shard_values(boundary[:n], replicated)
             carried = Tensor.from_shard_values(boundary[n:], replicated)
+        global_offsets = input_row_offsets
         if self.config.data_parallel_degree > 1:
             assert data_parallel_splits is not None
             assert input_row_offsets_i64 is not None
@@ -341,6 +344,15 @@ class Glm5_1TextModel(Module[..., tuple[Tensor, ...]]):
                 input_row_offsets,
                 DataParallelBatch(input_row_offsets_i64, data_parallel_splits),
                 group_size=replica_size(self.mesh),
+            )
+        if live_ends is not None:
+            assert self.mesh is not None
+            live_ends = _replica_live_ends(
+                live_ends,
+                global_offsets,
+                data_parallel_splits,
+                self.mesh,
+                self.config.data_parallel_degree,
             )
 
         freqs_cis = F.cast(self.rope.freqs_cis, h.dtype)
@@ -426,6 +438,7 @@ class Glm5_1TextModel(Module[..., tuple[Tensor, ...]]):
                     return_n_logits,
                     verify_lengths,
                     data_parallel_splits,
+                    live_ends,
                 )
             )
         if self.return_hidden_states is ReturnHiddenStates.ALL_NORMALIZED:
@@ -596,6 +609,7 @@ class Glm5_1TextModel(Module[..., tuple[Tensor, ...]]):
         return_n_logits: Tensor,
         verify_lengths: Tensor | None = None,
         data_parallel_splits: Tensor | None = None,
+        live_ends: Tensor | None = None,
     ) -> tuple[Tensor, Tensor]:
         assert self.mesh is not None
         # Under data parallelism each replica holds only its own rows, and
@@ -609,6 +623,7 @@ class Glm5_1TextModel(Module[..., tuple[Tensor, ...]]):
                 return_n_logits,
                 self.mesh,
                 self.config.data_parallel_degree,
+                live_ends=live_ends,
             )
         else:
             variable_h, offsets = gather_variable_rows(

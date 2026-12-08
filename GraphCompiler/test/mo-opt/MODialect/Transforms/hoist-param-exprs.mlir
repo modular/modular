@@ -59,6 +59,31 @@ mo.graph @scoped_multiple_complex_expression<N, M>(%arg0: !mo.tensor<[N], f32>, 
 }
 
 
+// A branch op that reads a value defined outside the mo.if keeps one type for
+// its operands and result: the outer value is rebound to the alias in the
+// branch.
+// CHECK-LABEL: mo.graph @branch_reads_outer_value
+// CHECK:       mo.if({{.*}}) -> !mo.tensor<[[[P:param_expr_[0-9]+]], 6, 1, 256], bf16, gpu:0> {
+// CHECK:         %[[A:.*]] = mo.add(%[[X:.*]], %[[X]]) : !mo.tensor<[[[P]], 6, 1, 256], bf16, gpu:0>
+// CHECK-NEXT:    mo.yield %[[A]] : !mo.tensor<[[[P]], 6, 1, 256], bf16, gpu:0>
+// CHECK:       } else {
+// CHECK:         mo.mul
+// CHECK:         mo.yield {{.*}} : !mo.tensor<[[[P]], 6, 1, 256], bf16, gpu:0>
+mo.graph @branch_reads_outer_value<batch, seq>(%arg0: !mo.tensor<[batch, seq, 1536], bf16, gpu:0>, %cond: !mo.tensor<[], bool>) -> !mo.tensor<[batch, seq, 1536], bf16, gpu:0> {
+  %four = mo.constant <#M.dense_array<4.000000e+00> : tensor<bf16>> : !mo.tensor<[], bf16, gpu:0>
+  %x = mo.static.reshape(%arg0) : !mo.tensor<[batch, seq, 1536], bf16, gpu:0> -> !mo.tensor<[mul_no_wrap(batch, seq), 6, 1, 256], bf16, gpu:0>
+  %y = mo.if(%cond : !mo.tensor<[], bool>) -> !mo.tensor<[mul_no_wrap(batch, seq), 6, 1, 256], bf16, gpu:0> {
+    %a = mo.add(%x, %x) : !mo.tensor<[mul_no_wrap(batch, seq), 6, 1, 256], bf16, gpu:0>
+    mo.yield %a : !mo.tensor<[mul_no_wrap(batch, seq), 6, 1, 256], bf16, gpu:0>
+  } else {
+    %b = mo.static.broadcast_to(%four) : !mo.tensor<[], bf16, gpu:0> -> !mo.tensor<[mul_no_wrap(batch, seq), 6, 1, 256], bf16, gpu:0>
+    %m = mo.mul(%x, %b) : !mo.tensor<[mul_no_wrap(batch, seq), 6, 1, 256], bf16, gpu:0>
+    mo.yield %m : !mo.tensor<[mul_no_wrap(batch, seq), 6, 1, 256], bf16, gpu:0>
+  }
+  %z = mo.static.reshape(%y) : !mo.tensor<[mul_no_wrap(batch, seq), 6, 1, 256], bf16, gpu:0> -> !mo.tensor<[batch, seq, 1536], bf16, gpu:0>
+  mo.output %z : !mo.tensor<[batch, seq, 1536], bf16, gpu:0>
+}
+
 // A shape check declared both outside an mo.if and in its branch: rewriting the
 // mo.if's composite dim must leave the branch's `!mo.chain` declaration alone.
 // CHECK-LABEL: mo.graph @scoped_shape_check
@@ -180,6 +205,37 @@ mo.graph @parallel_bundle_param_expr<D0>(
     mo.yield %1 : !mo.tensor<[div(D0, 2), 3], f32>
   }
   // CHECK-DAG: mo.tensor.unbundle{{.*}} -> (!mo.tensor<[[[ALIAS_PARALLEL]], 3], f32>, !mo.tensor<[[[ALIAS_PARALLEL]], 3], f32>)
+  %res_0, %res_1 = mo.tensor.unbundle(%res_bundle)
+      : (!mo.bundle<[!mo.tensor<[div(D0, 2), 3], f32>, !mo.tensor<[div(D0, 2), 3], f32>]>)
+      -> (!mo.tensor<[div(D0, 2), 3], f32>, !mo.tensor<[div(D0, 2), 3], f32>)
+  mo.output %res_0, %res_1
+      : !mo.tensor<[div(D0, 2), 3], f32>, !mo.tensor<[div(D0, 2), 3], f32>
+}
+
+// A mo.parallel body that reads an outer tensor gets it rebound before the
+// mo.parallel, since the body stays rebind-free.
+// CHECK-LABEL: mo.graph @parallel_reads_outer_value
+// CHECK:       %[[Y:.*]] = mo.rebind(%arg2) {{.*}} -> !mo.tensor<[[[P:param_expr_[0-9]+]], 3], f32>
+// CHECK-NEXT:  mo.parallel
+// CHECK-NOT:     mo.rebind
+// CHECK:         mo.add(%{{.*}}, %[[Y]]) : !mo.tensor<[[[P]], 3], f32>
+mo.graph @parallel_reads_outer_value<D0>(
+    %arg0: !mo.tensor<[D0, 3], f32>,
+    %arg1: !mo.tensor<[D0, 3], f32>,
+    %arg2: !mo.tensor<[D0, 3], f32>)
+    -> (!mo.tensor<[div(D0, 2), 3], f32>, !mo.tensor<[div(D0, 2), 3], f32>) {
+  %r0 = mo.rebind(%arg0) : !mo.tensor<[D0, 3], f32> -> !mo.tensor<[div(D0, 2), 3], f32>
+  %r1 = mo.rebind(%arg1) : !mo.tensor<[D0, 3], f32> -> !mo.tensor<[div(D0, 2), 3], f32>
+  %y = mo.rebind(%arg2) : !mo.tensor<[D0, 3], f32> -> !mo.tensor<[div(D0, 2), 3], f32>
+  %bundle = mo.tensor.bundle(%r0, %r1)
+      : (!mo.tensor<[div(D0, 2), 3], f32>, !mo.tensor<[div(D0, 2), 3], f32>)
+      -> (!mo.bundle<[!mo.tensor<[div(D0, 2), 3], f32>, !mo.tensor<[div(D0, 2), 3], f32>]>)
+  %res_bundle = mo.parallel (%x) in
+      (%bundle : !mo.bundle<[!mo.tensor<[div(D0, 2), 3], f32>, !mo.tensor<[div(D0, 2), 3], f32>]>)
+      -> (!mo.bundle<[!mo.tensor<[div(D0, 2), 3], f32>, !mo.tensor<[div(D0, 2), 3], f32>]>) {
+    %1 = mo.add(%x, %y) : !mo.tensor<[div(D0, 2), 3], f32>
+    mo.yield %1 : !mo.tensor<[div(D0, 2), 3], f32>
+  }
   %res_0, %res_1 = mo.tensor.unbundle(%res_bundle)
       : (!mo.bundle<[!mo.tensor<[div(D0, 2), 3], f32>, !mo.tensor<[div(D0, 2), 3], f32>]>)
       -> (!mo.tensor<[div(D0, 2), 3], f32>, !mo.tensor<[div(D0, 2), 3], f32>)

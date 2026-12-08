@@ -424,6 +424,16 @@ def unsafe_memmove[
 
 @inline(.nodebug)
 def _memset_impl(ptr: MutPointer[Byte, ...], value: Byte, count: Int):
+    # On the CPU, `llvm.memset` becomes the libc `memset`, which fills whole
+    # vectors for any length. A vector loop of our own leaves scalar stores
+    # for the tail and is not recognized as a `memset`. The comptime
+    # interpreter cannot evaluate `llvm.memset`, and GPUs keep the vector
+    # loop, as `_memcpy_impl` does.
+    comptime if not is_gpu():
+        if not __is_run_in_comptime_interpreter:
+            llvm_intrinsic["llvm.memset", NoneType](ptr, value, count, False)
+            return
+
     def fill[width: Int](offset: Int) {imm}:
         ptr.unsafe_store(offset, SIMD[.uint8, width](value))
 
@@ -511,7 +521,7 @@ def _malloc[
         Pointer[T, MutUntrackedOrigin, address_space=.generic]
     ],
 ):
-    comptime MlirPointerType = type_of(result).T._mlir_type
+    comptime MlirPointerType = type_of(result).T._mlir_kgen_pointer_type
     var mlir_pointer: MlirPointerType
 
     comptime if is_gpu():
@@ -559,7 +569,7 @@ def _free(ptr: Optional[MutPointer[...]]):
             ]()[]
         )
     else:
-        comptime KgenPointerType = type_of(ptr).T._mlir_type
+        comptime KgenPointerType = type_of(ptr).T._mlir_kgen_pointer_type
         # SAFETY: Due to the niche optimization, `Optional[Pointer]` is
         # represented exactly as the `KgenPointerType` so we can do a bit-cast.
         var kgen_pointer = Pointer(to=ptr).unsafe_bitcast[KgenPointerType]()[]

@@ -8,6 +8,10 @@ This version is still a work in progress.
 
 ## Documentation
 
+- Replaced the self-hosted endpoints tutorial with a
+  [cloud GPU deployment guide](/serve/local-to-cloud/) that runs the MAX
+  container on a GPU virtual machine from any cloud provider.
+
 ## Models
 
 - Qwen3 text generation (`Qwen3ForCausalLM`, `Qwen3MoeForCausalLM`) and
@@ -71,6 +75,10 @@ This version is still a work in progress.
   video input.
 
 ## Inference server
+
+- **Breaking change.** `--num-speculative-tokens` now takes a width list, such
+  as `3,5`, for adaptive verification. The largest width sets the number of
+  drafted tokens. This removes the `--adaptive-speculative-widths` flag.
 
 - `max serve` now sends about ten tokens per streamed chunk instead of one,
   which cuts network traffic and per-chunk overhead without changing time to

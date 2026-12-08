@@ -432,7 +432,7 @@ struct DeviceBuffer[dtype: DType](
             self._impl._inner[]._buffer._core.byte_size,
         )
         var view = DeviceBuffer[view_type](
-            self.context(),
+            self.context_unknown(),
             Pointer[Scalar[view_type], MutUntrackedOrigin](
                 unsafe_from_address=Int(
                     self._impl._inner[]._device_addr + UInt64(byte_range[0])
@@ -516,8 +516,11 @@ struct DeviceBuffer[dtype: DType](
                 " not support host pointers"
             )
 
-    def context(self) raises -> DeviceContext[]:
-        """Returns the device context associated with this buffer.
+    def context_unknown(self) raises -> DeviceContext.Unknown:
+        """Returns the device context associated with this buffer, with its
+        static target erased.
+
+        A `DeviceBuffer` carries no target, so its context has none to give.
 
         Returns:
             The device context that owns this buffer.
@@ -526,9 +529,11 @@ struct DeviceBuffer[dtype: DType](
             If the query fails.
         """
         comptime guard not use_legacy_backend() else:
-            return DeviceContext[](_impl=self._impl.context())
+            return rebind_var[DeviceContext.Unknown](
+                DeviceContext[](_impl=self._impl.context())
+            )
 
-        return rebind_var[DeviceContext[]](self._impl._ctx)
+        return self._impl._ctx
 
     @inline(.always)
     def take_ptr(var self) -> Self._DevicePtr:
@@ -573,7 +578,7 @@ struct DeviceBuffer[dtype: DType](
         Raises:
             If the operation fails.
         """
-        dst.context().enqueue_copy(dst, self)
+        dst.context_unknown().enqueue_copy(dst, self)
 
     def enqueue_copy_to(self, dst: HostBuffer[Self.dtype]) raises:
         """Enqueues an asynchronous copy from this buffer to a host buffer.
@@ -602,7 +607,7 @@ struct DeviceBuffer[dtype: DType](
         Raises:
             If the operation fails.
         """
-        self.context().enqueue_copy(dst_ptr, self)
+        self.context_unknown().enqueue_copy(dst_ptr, self)
 
     def enqueue_copy_from(self, src: DeviceBuffer[Self.dtype]) raises:
         """Enqueues an asynchronous copy to this buffer from another device
@@ -618,7 +623,7 @@ struct DeviceBuffer[dtype: DType](
         Raises:
             If the operation fails.
         """
-        self.context().enqueue_copy(self, src)
+        self.context_unknown().enqueue_copy(self, src)
 
     def enqueue_copy_from(self, src: HostBuffer[Self.dtype]) raises:
         """Enqueues an asynchronous copy from a host buffer to this buffer.
@@ -633,7 +638,7 @@ struct DeviceBuffer[dtype: DType](
         Raises:
             If the operation fails.
         """
-        self.context().enqueue_copy(self, src)
+        self.context_unknown().enqueue_copy(self, src)
 
     def enqueue_copy_from(
         self, src_ptr: Pointer[mut=False, Scalar[Self.dtype], _]
@@ -650,7 +655,7 @@ struct DeviceBuffer[dtype: DType](
         Raises:
             If the operation fails.
         """
-        self.context().enqueue_copy(self, src_ptr)
+        self.context_unknown().enqueue_copy(self, src_ptr)
 
     def enqueue_copy_from(
         self, src: Span[mut=False, Scalar[Self.dtype], _]
@@ -663,7 +668,7 @@ struct DeviceBuffer[dtype: DType](
         Raises:
             If the operation fails.
         """
-        self.context().enqueue_copy(self, src)
+        self.context_unknown().enqueue_copy(self, src)
 
     def enqueue_copy_to(
         self, dst: Span[mut=True, Scalar[Self.dtype], _]
@@ -676,7 +681,7 @@ struct DeviceBuffer[dtype: DType](
         Raises:
             If the operation fails.
         """
-        self.context().enqueue_copy(dst, self)
+        self.context_unknown().enqueue_copy(dst, self)
 
     def enqueue_fill(self, val: Scalar[Self.dtype]) raises:
         """Enqueues an operation to fill this buffer with a specified value.
@@ -691,7 +696,7 @@ struct DeviceBuffer[dtype: DType](
         Raises:
             If the operation fails.
         """
-        self.context().enqueue_memset(self, val)
+        self.context_unknown().enqueue_memset(self, val)
 
     comptime _Handle = (
         _LegacyDeviceBufferPtr[
@@ -919,7 +924,9 @@ struct DeviceBuffer[dtype: DType](
         ```
         """
         comptime assert not is_gpu(), "DeviceBuffer is not supported on GPUs"
-        mapped_buffer = _HostMappedBuffer[Self.dtype](self.context(), self)
+        mapped_buffer = _HostMappedBuffer[Self.dtype](
+            self.context_unknown(), self
+        )
 
     def write_to(self, mut writer: Some[Writer]):
         """Writes a string representation of this buffer to the provided writer.
@@ -941,13 +948,13 @@ struct _HostMappedBuffer[dtype: DType]:
     Written against the wrapper types, so both backends share it.
     """
 
-    var _ctx: DeviceContext[]
+    var _ctx: DeviceContext.Unknown
     var _dev_buf: DeviceBuffer[Self.dtype]
     var _cpu_buf: HostBuffer[Self.dtype]
 
     def __init__(
         out self,
-        ctx: DeviceContext[],
+        ctx: DeviceContext.Unknown,
         buf: DeviceBuffer[Self.dtype],
     ) raises:
         var cpu_buf = ctx.enqueue_create_host_buffer[Self.dtype](len(buf))

@@ -45,22 +45,22 @@ __enum Two:
 
 
 @extern("c_enum_two")
-def c_enum_two(value: Two) abi("C") -> Two:
+def c_enum_two(value: Two) abi(.c) -> Two:
     ...
 
 
 @export
-def forward_enum_two(value: Two) abi("C") -> Two:
+def forward_enum_two(value: Two) abi(.c) -> Two:
     return c_enum_two(value)
 
 
 @extern("c_enum_wide")
-def c_enum_wide(value: Many) abi("C") -> Many:
+def c_enum_wide(value: Many) abi(.c) -> Many:
     ...
 
 
 @export
-def forward_enum_wide(value: Many) abi("C") -> Many:
+def forward_enum_wide(value: Many) abi(.c) -> Many:
     return c_enum_wide(value)
 
 

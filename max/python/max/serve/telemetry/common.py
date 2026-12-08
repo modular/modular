@@ -424,6 +424,7 @@ def configure_logging(
     components_to_log = [
         "root",
         "max._entrypoints",
+        "max.experimental.cascade",
         "max.pipelines",
         "max.serve",
         "uvicorn",

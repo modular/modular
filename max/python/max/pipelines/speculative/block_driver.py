@@ -367,6 +367,13 @@ class BlockBatch(Generic[_T, _B, _V]):
     """``K``, so a phase can turn :attr:`draft_slot_ids`' extent into a
     sequence count. Zero only on a batch built before the driver knew it."""
 
+    merged_live_ends: _T | None = None
+    """Each row's live end in the merged frame, ``None`` on other exports.
+
+    An anchored per-row merge parks a replica's unspent budget as filler
+    behind its last row's live end, so a consumer that wants a row's last
+    live row reads this tensor instead of ``merged_offsets[j + 1]``."""
+
     @property
     def drafts_all_rows(self) -> bool:
         """Whether every row in the batch drafts, as it always did."""
@@ -884,6 +891,7 @@ class BlockDriver(
         trailing_input_types: Sequence[TensorType | BufferType] = (),
         hisparse_input_types: Sequence[TensorType | BufferType] = (),
         fold_index_glue: bool = False,
+        merged_rows_marker: bool = False,
     ) -> None:
         super().__init__()
         self._verify = verify
@@ -923,6 +931,10 @@ class BlockDriver(
             ),
             include_per_row_verify=speculative_config.per_row_verify,
             num_draft_positions=num_speculative_tokens,
+            # Only a per-row verify reads the width off the merged extent.
+            include_merged_rows_marker=(
+                merged_rows_marker and speculative_config.per_row_verify
+            ),
         )
         self.devices = self._input_spec.devices
         self.data_parallel_degree = self._input_spec.data_parallel_degree
@@ -1251,6 +1263,7 @@ class BlockDriver(
             draft_slot_ids = draft_block_offsets = None
         signals = signal_buffers or []
         verify_lengths: TensorValue | None = None
+        merged_live_ends: TensorValue | None = None
         packed: Dim | None = None
         if self._input_spec.include_per_row_verify:
             assert draft_scores is not None and draft_score_coeffs is not None
@@ -1261,6 +1274,11 @@ class BlockDriver(
             draft_tokens = draft_tokens.rebind(
                 ["batch_size", num_draft_positions]
             )
+            # The adapter reads a static K + 1 slots per row; the merged
+            # extent, not the staged scalar, carries the step's verify width.
+            return_n_logits = ops.constant(
+                num_draft_positions + 1, DType.int64, DeviceRef.CPU()
+            ).broadcast_to([1])
             # The export binds `merged_seq_len` at the uniform merged
             # extent, so the packed count is that dim minus the prompt tokens.
             packed = Dim("merged_seq_len") - tokens.shape[0]
@@ -1284,12 +1302,15 @@ class BlockDriver(
             verify_lengths = select_replica_verify_lengths(
                 survival, w, data_parallel_splits
             )
-            merged_tokens, merged_offsets = merge_draft_prefixes(
-                tokens,
-                input_row_offsets,
-                draft_tokens,
-                verify_lengths,
-                packed,
+            merged_tokens, merged_offsets, merged_live_ends = (
+                merge_draft_prefixes(
+                    tokens,
+                    input_row_offsets,
+                    draft_tokens,
+                    verify_lengths,
+                    packed,
+                    data_parallel_splits,
+                )
             )
         else:
             merged_tokens, merged_offsets = self.merger(
@@ -1340,6 +1361,7 @@ class BlockDriver(
             verify_lengths=verify_lengths,
             packed_drafts=packed,
             block_size=self.block_size,
+            merged_live_ends=merged_live_ends,
         )
 
         pre_cache_lengths = self._pre_cache_lengths(batch)

@@ -532,13 +532,17 @@ class _RecordingTarget:
         draft_width: Tensor | None = None,
         history: Any = None,
         vision: VisionInputs[Tensor] | None = None,
+        live_ends: Tensor | None = None,
     ) -> Any:
         self.assembled = (tokens, input_row_offsets, kv, extras)
         self.history = history
         self.draft_width = draft_width
         self.vision = vision
+        self.live_ends = live_ends
         return SimpleNamespace(
-            row_offsets=input_row_offsets, positions=self.positions
+            row_offsets=input_row_offsets,
+            positions=self.positions,
+            live_ends=live_ends,
         )
 
     def embed_stream(self, b: Any) -> tuple[Tensor, Tensor]:
@@ -618,11 +622,13 @@ class _RecordingDPTarget(_RecordingTarget):
         draft_width: Tensor | None = None,
         history: Any = None,
         vision: VisionInputs[Tensor] | None = None,
+        live_ends: Tensor | None = None,
     ) -> Any:
         self.assembled = (tokens, input_row_offsets, kv, extras)
         self.draft_width = draft_width
         self.history = history
         self.vision = vision
+        self.live_ends = live_ends
         assert data_parallel_splits is not None
         # The host knows the split; reading the device offsets back here
         # would realize inside the still-open eager context.
@@ -633,6 +639,7 @@ class _RecordingDPTarget(_RecordingTarget):
         return SimpleNamespace(
             row_offsets=Tensor.from_shard_values(shards, _DP_ROWS),
             positions=self.positions,
+            live_ends=live_ends,
         )
 
     def logits_all_rows(self, hidden: Tensor) -> Tensor:
@@ -2108,6 +2115,7 @@ def test_a_tp4_per_row_verify_places_the_lengths_on_the_mesh() -> None:
             return_n_logits: Tensor,
             mesh: DeviceMesh,
             data_parallel_degree: int = 1,
+            live_ends: Tensor | None = None,
         ) -> tuple[Tensor, Tensor]:
             seen.append(verify_lengths)
             return real_gather(
@@ -2117,6 +2125,7 @@ def test_a_tp4_per_row_verify_places_the_lengths_on_the_mesh() -> None:
                 return_n_logits,
                 mesh,
                 data_parallel_degree,
+                live_ends,
             )
 
         spec_driver.gather_prefix_rows = record

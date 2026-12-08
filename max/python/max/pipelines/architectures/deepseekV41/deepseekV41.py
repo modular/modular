@@ -52,7 +52,10 @@ from max.pipelines.lib.data_parallel import (
     replica_rows_mapping,
 )
 from max.pipelines.lib.role_contracts import VisionInputs
-from max.pipelines.lib.utils import split_replicated_batch
+from max.pipelines.lib.utils import (
+    _split_replicated_row_values,
+    split_replicated_batch,
+)
 from max.pipelines.lib.vlm_utils import F_merge_multimodal_embeddings
 from max.pipelines.speculative.driver import slice_requests
 from max.tensor import Tensor, default_device, default_dtype
@@ -192,14 +195,15 @@ def _dp_axis_name(mesh: DeviceMesh) -> str:
 def _host_total_rows(
     splits: TensorValue, row_bounds: TensorValue, *, last: int
 ) -> TensorValue:
-    """The batch's total token rows as a host-resident 0-d int64 scalar.
+    """The first ``last`` replicas' token rows as a host 0-d int64 scalar.
 
-    ``splits[last]`` is the global request count (the DP split pair's last
-    boundary) and ``row_bounds`` holds the cumulative row offsets, so the
-    entry there is the last request's end row: the total every rank's shard
-    rows sum to, without a device read. Both inputs are CPU-resident, which
-    is what makes the grouped-MoE tile-regime estimate host arithmetic the
-    launch reads in place instead of a device-to-host materialization.
+    ``splits[last]`` is those replicas' request count (the global count when
+    ``last`` is the DP degree) and ``row_bounds`` holds the cumulative row
+    offsets, so the entry there is the last request's end row: the total
+    their shard rows sum to, without a device read. Both inputs are
+    CPU-resident, which is what makes the grouped-MoE tile-regime estimate
+    host arithmetic the launch reads in place instead of a device-to-host
+    materialization.
     """
     return row_bounds[splits[last]]
 
@@ -251,11 +255,11 @@ def _replay_decoder_start(config: DeepseekV41Config) -> int:
 def _host_plan_rows(
     splits: TensorValue, host_kept: TensorValue, *, last: int
 ) -> TensorValue:
-    """The kept rows' global count as a host int64 scalar.
+    """The first ``last`` replicas' kept rows as a host int64 scalar.
 
-    ``host_kept`` is the plan's cumulative kept bounds and ``splits[last]`` the
-    global request count, so the entry there is the total, read the way
-    :func:`_host_total_rows` reads the full batch's.
+    ``host_kept`` is the plan's cumulative kept bounds and ``splits[last]``
+    those replicas' request count, so the entry there is their total, read
+    the way :func:`_host_total_rows` reads the batch's rows.
     """
     return host_kept[splits[last]]
 
@@ -357,6 +361,12 @@ class Batch:
     draft_width: Tensor | None = None
     replay: ReplayRows | None = None
     vision: VisionInputs[Tensor] | None = None
+    live_ends: Tensor | None = None
+    """Each row's live end in this batch's frame, ``None`` when every row
+    ends at its span end.
+
+    A merge whose layout parks filler behind a row's live end must pass
+    it, so a last-row gather reads the live row, not a filler row."""
 
     @property
     def row_offsets(self) -> Tensor:
@@ -405,10 +415,13 @@ class DeepseekV41(Module[..., ModuleV3Outputs]):
         self.mesh = mesh
         self.dp = data_parallel_degree
         self.ep_config = ep_config
-        if self.dp > 1 and mesh.num_devices != self.dp:
+        # A mesh of fewer devices than replicas holds the first replicas,
+        # one a device: its graph is their share of the data-parallel step.
+        if self.dp > 1 and mesh.num_devices > self.dp:
             raise ValueError(
-                f"data_parallel_degree {self.dp} must equal the mesh size "
-                f"({mesh.num_devices}); DP attention runs TP=1 per rank."
+                f"data_parallel_degree {self.dp} needs at most {self.dp}"
+                f" devices, one replica each, got {mesh.num_devices}; DP"
+                " attention runs TP=1 per rank."
             )
         if self.dp > 1 and ep_config is None:
             # The routed experts shard over the same DP mesh, so a
@@ -518,6 +531,7 @@ class DeepseekV41(Module[..., ModuleV3Outputs]):
         draft_width: Tensor | None = None,
         history: RecurrentLeafInputs[Tensor, Tensor] | None = None,
         vision: VisionInputs[Tensor] | None = None,
+        live_ends: Tensor | None = None,
     ) -> Batch:
         """Stages already-split inputs onto the mesh, as a :class:`Batch`.
 
@@ -530,6 +544,10 @@ class DeepseekV41(Module[..., ModuleV3Outputs]):
         Under data parallelism (``self.dp > 1``) the DP split inputs are
         required and every per-row/per-request field comes out per rank.
 
+        ``live_ends``, when given, splits per rank the same way, so a
+        last-row gather reads each row's last live row even when the
+        merge's layout parks filler behind it.
+
         Raises:
             ValueError: If ``self.dp > 1`` and either half of the DP split
                 pair is missing.
@@ -537,6 +555,8 @@ class DeepseekV41(Module[..., ModuleV3Outputs]):
         mesh = self.mesh
         tokens = F.distributed_broadcast(tokens, mesh)
         offsets = F.distributed_broadcast(input_row_offsets, mesh)
+        if live_ends is not None:
+            live_ends = F.distributed_broadcast(live_ends, mesh)
         swa_begin = F.distributed_broadcast(extras["swa_begin"], mesh)
         floor = F.distributed_broadcast(extras["global_write_floor"], mesh)
         image_token_mask = F.distributed_broadcast(
@@ -600,6 +620,13 @@ class DeepseekV41(Module[..., ModuleV3Outputs]):
                 data_parallel_splits,
                 shard_mapping,
             )
+            if live_ends is not None:
+                live_ends = _split_replicated_row_values(
+                    live_ends,
+                    offsets_full,
+                    data_parallel_splits,
+                    shard_mapping,
+                )
             # The image mask is per step token (the router reads it per
             # row), so it splits with the tokens.
             image_token_mask, _ = split_replicated_batch(
@@ -695,6 +722,7 @@ class DeepseekV41(Module[..., ModuleV3Outputs]):
             draft_width=draft_width,
             replay=replay,
             vision=vision,
+            live_ends=live_ends,
         )
 
     def _rebased(
@@ -788,21 +816,24 @@ class DeepseekV41(Module[..., ModuleV3Outputs]):
         if artifact:
             # Each replica's share arrives on its own device, so no host
             # index cuts it and a captured step replays any plan.
+            replicas = range(len(rows.offsets.local_shards))
             row_shards = [
-                TensorValue(extras[f"replay.row_indices.{r}"])
-                for r in range(self.dp)
+                TensorValue(extras[f"replay.row_indices.{r}"]) for r in replicas
             ]
             kept_off_shards = [
                 TensorValue(extras[f"replay.kept_offsets.{r}"])
-                for r in range(self.dp)
+                for r in replicas
             ]
             rank_longest = [
                 _host_extent(extras[f"replay.longest_rows.{r}"])
-                for r in range(self.dp)
+                for r in replicas
             ]
         else:
             longest = extras["replay.rank_longest"]
-            rank_longest = [longest[r : r + 1] for r in range(self.dp)]
+            rank_longest = [
+                longest[r : r + 1]
+                for r in range(len(rows.offsets.local_shards))
+            ]
             host_kept = extras["replay.host_kept_offsets"]
             kept_offsets = F.distributed_broadcast(
                 extras["replay.kept_offsets"], mesh
@@ -976,14 +1007,17 @@ class DeepseekV41(Module[..., ModuleV3Outputs]):
         rows = self._with_live_positions(b.rows)
         offsets = rows.offsets
         positions = rows.positions
-        # The grouped MoE's tile-regime estimate: the batch's total token
-        # rows read off the CPU DP pair, so the launch needs no
-        # device-to-host materialization. ``None`` without data parallelism.
+        # The grouped MoE's tile-regime estimate: the token rows of the
+        # replicas the mesh holds, read off the CPU DP pair, so the launch
+        # needs no device-to-host materialization. ``None`` without data
+        # parallelism.
         total_rows = (
             None
             if b.data_parallel_splits is None or b.input_row_offsets_i64 is None
             else _host_total_rows_op(
-                b.data_parallel_splits, b.input_row_offsets_i64, last=self.dp
+                b.data_parallel_splits,
+                b.input_row_offsets_i64,
+                last=len(offsets.local_shards),
             )
         )
         y, post, comb = mhc_identity_writeback(stream)
@@ -1003,7 +1037,7 @@ class DeepseekV41(Module[..., ModuleV3Outputs]):
                     total_rows = _host_plan_rows_op(
                         b.data_parallel_splits,
                         TensorValue(host_offsets),
-                        last=self.dp,
+                        last=len(offsets.local_shards),
                     )
                 b = self._cut_to_replay(b)
                 rows = self._with_live_positions(b.rows)
@@ -1295,10 +1329,16 @@ class DeepseekV41(Module[..., ModuleV3Outputs]):
         stream, pre = self.embed_stream(b)
         stream, pre, _ = self._run_trunk(b, stream, pre, ())
         hidden = mhc_final_collapse(stream, pre)
-        return self._outputs(hidden, b.row_offsets, return_n_logits)
+        return self._outputs(
+            hidden, b.row_offsets, return_n_logits, live_ends=b.live_ends
+        )
 
     def _outputs(
-        self, hidden: Tensor, offsets: Tensor, return_n_logits: Tensor
+        self,
+        hidden: Tensor,
+        offsets: Tensor,
+        return_n_logits: Tensor,
+        live_ends: Tensor | None = None,
     ) -> ModuleV3Outputs:
         if self.dp > 1:
             # One request's last row lives on its own rank (the offsets are
@@ -1307,11 +1347,16 @@ class DeepseekV41(Module[..., ModuleV3Outputs]):
             # construction of the splits -- hands the head every
             # replica's requests.
             normalized = self.norm(hidden)
-            last = gather_replica_rows(gather_last_tokens(normalized, offsets))
+            last = gather_replica_rows(
+                gather_last_tokens(normalized, offsets, live_ends)
+            )
             return ModuleV3Outputs(next_token_logits=self._compute_logits(last))
-        last_raw = F.gather(hidden, offsets[1:] - 1, axis=0)
+        # A merge whose layout parks filler behind a row's live end must
+        # pass the live ends, or the gather reads a filler row.
+        last_idx = (live_ends if live_ends is not None else offsets[1:]) - 1
+        last_raw = F.gather(hidden, last_idx, axis=0)
         hidden = self.norm(hidden)
-        last = F.gather(hidden, offsets[1:] - 1, axis=0)
+        last = F.gather(hidden, last_idx, axis=0)
         next_logits = self._compute_logits(last)
         logits = None
         logit_offsets = None

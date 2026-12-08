@@ -74,7 +74,7 @@ has become the common choice for several reasons:
   `extern "C"`, Python's standard interpreter exposes a
   [C API](https://docs.python.org/3/c-api/index.html), and
   Mojo provides the
-  [`abi("C")`](/docs/reference/function-declarations/#abi-c) effect
+  [`abi(.c)`](/docs/reference/function-declarations/#abi-c) effect
   and the [`@export`](/docs/reference/decorators/export) decorator.
 
 There's no single, universal C ABI. Each platform defines its own
@@ -110,7 +110,7 @@ application written in C, C++, Rust, or Python.
 Three pieces make this work:
 
 - `@export("add")` exports the function with the C symbol name `add`.
-- `abi("C")` uses the platform's C calling convention.
+- `abi(.c)` uses the platform's C calling convention.
 - `c_long` matches C's `long` type on the target platform.
 
 The function adds two numbers, keeping the focus on calling Mojo
@@ -120,7 +120,7 @@ from another language:
 from std.ffi import c_long  # 64-bit on macOS and Linux
 
 @export("add")
-def add(x: c_long, y: c_long) abi("C") -> c_long:
+def add(x: c_long, y: c_long) abi(.c) -> c_long:
     return x + y
 ```
 

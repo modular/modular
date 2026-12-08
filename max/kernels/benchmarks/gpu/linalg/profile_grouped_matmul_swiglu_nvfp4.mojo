@@ -774,7 +774,7 @@ def main() raises:
         #   120 + i = M{i}_IA  (MMA input-pipeline acquired for k_tile=0;
         #                       before SFB barrier when MMA_N<64)
         # MMA wait decomposition:
-        #   output_wait = M{i}_OA - M{i}_D     (wait on EPI[i-2] AccumBarrier)
+        #   output_wait = M{i}_OA - M{i}_D     (wait on EPI[i-2] arrive_consumer)
         #   input_wait  = M{i}_IA - M{i}_OA    (wait on TMA load data)
         #   sfb_wait    = M{i}_S  - M{i}_IA    (wait on SFB-load barrier)
         # Issue latency = X_S − X_D. Real-work span = X_E − X_S.

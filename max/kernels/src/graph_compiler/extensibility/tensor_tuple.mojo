@@ -223,12 +223,7 @@ struct TensorTuple[*Ts: AnyType](
         Returns:
             A reference to the element.
         """
-        var storage = Pointer(to=self._mlir_value)._get_kgen_pointer()
-        var element = __mlir_op.`kgen.struct.gep`[
-            index=idx.__mlir_index__(),
-            _type=Pointer[Self.Ts[idx]]._mlir_type,
-        ](storage)
-        return Pointer[_, origin_of(self)](_mlir_value=element)[]
+        return rebind[Self.Ts[idx]](__struct_field_ref(idx, self._mlir_value))
 
     @inline(.always)
     def _to_device_type(

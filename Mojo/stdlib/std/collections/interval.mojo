@@ -630,6 +630,12 @@ struct IntervalTree[
                 left[].max_end,
             )
 
+        if case .some(right) = rotation_left_child_nn[].right():
+            rotation_left_child_nn[].max_end = max(
+                rotation_left_child_nn[].max_end,
+                right[].max_end,
+            )
+
     def insert(mut self, interval: Tuple[Self.T, Self.T], data: Self.U):
         """Insert a new interval into the tree using a tuple representation.
 
@@ -912,10 +918,13 @@ struct IntervalTree[
                 if node[].interval.overlaps(interval):
                     result.append(node[].data.copy())
                 if case .some(left) = node[].left():
-                    if left[].interval.start <= interval.end:
+                    if left[].max_end > interval.start:
                         work_list.append(left)
                 if case .some(right) = node[].right():
-                    if right[].max_end >= interval.start:
+                    if (
+                        node[].interval.start < interval.end
+                        and right[].max_end > interval.start
+                    ):
                         work_list.append(right)
 
         return result^

@@ -188,7 +188,7 @@ def test_micro_kernel[
 
 
 @export
-def kernel_export_dynamic(m: Int, n: Int, k: Int) abi("Mojo") raises:
+def kernel_export_dynamic(m: Int, n: Int, k: Int) abi(.mojo) raises:
     test_micro_kernel[.float32, .float32, .float32](m, n, k)
 
 

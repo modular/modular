@@ -481,23 +481,24 @@ def unpack_state_ctx(
 
 @inline(.never)
 def unpack_device_ctx[
-    device_kind: StaticString
-](
-    async_ref: AnyAsyncValueRef,
-    out result: DeviceContext[
-        CompilationTarget[
-            _mlir_value=(
-                CompilationTarget.current()._mlir_value if device_kind
-                == "cpu" else default_accelerator()._mlir_value
-            )
-        ]()
-    ],
-):
+    device_kind: StaticString,
+    target: CompilationTarget = CompilationTarget[
+        _mlir_value=(
+            CompilationTarget.current()._mlir_value if device_kind
+            == "cpu" else default_accelerator()._mlir_value
+        )
+    ](),
+](async_ref: AnyAsyncValueRef, out result: DeviceContext[target],):
     """Unpacks the runtime's device context as a `DeviceContext` whose static
     target matches the graph's device.
 
     Parameters:
         device_kind: The device kind of the graph value, either "cpu" or "gpu".
+        target: The compilation target of the graph's device. The graph
+            compiler passes the target that the device's driver plugin names,
+            so that the result type does not depend on `default_accelerator()`.
+            By default it is the host for "cpu" and the default accelerator
+            otherwise.
 
     Args:
         async_ref: The async value holding the runtime's device context.
@@ -798,7 +799,7 @@ def mgp_device_graph_alloc[
 def mgp_buffer_constant(
     resource_ptr: OpaquePointer[MutAnyOrigin],
     resource_bytecount: Int,
-) abi("Mojo") -> OwnedByteBuffer:
+) abi(.mojo) -> OwnedByteBuffer:
     # Should we keep the alignment? It seems that the static alignment is
     # dropped in the kernels anyway.
     # Constant memory is owned by the resource system, not refcounted, so the

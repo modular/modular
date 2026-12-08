@@ -1273,7 +1273,7 @@ SERVE_METRICS: dict[str, SupportedInstruments] = {
     "max.tokenizer.chat_encoder_requests": _meter.create_counter(
         "max.tokenizer.chat_encoder_requests",
         description=(
-            "Count of chat requests a --tokenizer-impl encoder was asked to "
+            "Count of chat requests the fast chat encoder was asked to "
             "encode, split by the 'outcome' tag: 'custom' when it served the "
             "request, 'fallback' when it failed and HuggingFace encoded the "
             "request instead."

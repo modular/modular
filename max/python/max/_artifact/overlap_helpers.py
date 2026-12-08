@@ -1080,7 +1080,9 @@ _PLAIN_ROLES: dict[HelperRole, Callable[[DeviceRef], Graph]] = {
 }
 
 
-def artifact_helper_builds(spec_feed: SpecFeed | None) -> list[HelperBuild]:
+def artifact_helper_builds(
+    spec_feed: SpecFeed | None, per_row_verify: bool = False
+) -> list[HelperBuild]:
     """Returns the overlap helpers an artifact stores, named by role.
 
     Every export gets the plain token feeds. A speculative one also gets its
@@ -1090,6 +1092,10 @@ def artifact_helper_builds(spec_feed: SpecFeed | None) -> list[HelperBuild]:
     Args:
         spec_feed: The geometry of a speculative export's feeds, or
             ``None``.
+        per_row_verify: Whether the pipeline verifies a per-row prefix, so
+            its feeds also scatter the previous step's draft scores, under
+            the ``_scores`` names a per-row boot demands. ``False`` keeps
+            today's builds, which a non-per-row boot requires by name.
 
     Returns:
         The helpers, plain ones first.
@@ -1106,6 +1112,7 @@ def artifact_helper_builds(spec_feed: SpecFeed | None) -> list[HelperBuild]:
         dp=max(spec_feed.dp, 1),
         next_draft_dtype=spec_feed.next_draft_dtype,
         positions=spec_feed.positions,
+        draft_scores=per_row_verify,
     )
     builds += [
         HelperBuild(

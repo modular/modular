@@ -243,7 +243,7 @@ struct DivT(RegisterPassable):  # C's div_t
 `DivT` conforms to `RegisterPassable` because `external_call()` requires
 that trait for its return type, as does `OwnedDLHandle.get_function()`.
 The restriction belongs to those helpers, not to the C ABI: an exported
-`abi("C")` function can return a struct that isn't `RegisterPassable`. A
+`abi(.c)` function can return a struct that isn't `RegisterPassable`. A
 struct that you only pass to C, by value or through a pointer, needs no
 particular trait.
 
@@ -357,24 +357,24 @@ Mojo](/docs/manual/interop/passing-data-to-mojo#strings).
 A *callback* is a function you give to foreign code so that foreign code
 can call it. C passes a callback as a bare function pointer, so the Mojo
 function must be *thin*: it captures no state, and its address alone is
-enough to call it. Marking it `abi("C")` makes it use C's calling
+enough to call it. Marking it `abi(.c)` makes it use C's calling
 convention. Wherever a C function expects a callback, you can pass any of
 these:
 
-- A named function declared with `abi("C")`
-- A thin lambda marked `abi("C")`, written inline or stored in a `var`
-- A variable typed as `def(...) thin abi("C") -> ...`
+- A named function declared with `abi(.c)`
+- A thin lambda marked `abi(.c)`, written inline or stored in a `var`
+- A variable typed as `def(...) thin abi(.c) -> ...`
 
 Follow these rules:
 
-- Mark every callback `abi("C")`. The FFI helpers don't validate the
+- Mark every callback `abi(.c)`. The FFI helpers don't validate the
   callback signature against the foreign function's declaration, so an
   incompatible callback can cause undefined behavior.
 - Pass only non-capturing functions as callbacks. The compiler rejects a
   capturing or mismatched function at a parameter typed
-  `def(...) thin abi("C") -> ...`, but `external_call()` accepts any
+  `def(...) thin abi(.c) -> ...`, but `external_call()` accepts any
   argument, so a capturing closure passed there still compiles.
-- Report errors through the return value. A callback marked `abi("C")`
+- Report errors through the return value. A callback marked `abi(.c)`
   can't raise.
 
 [Callbacks and
@@ -403,7 +403,7 @@ type for a callback that takes a context looks like this:
 from std.ffi import c_double
 
 comptime Context = MutOpaquePointer[MutUntrackedOrigin]
-comptime Progress = def(c_double, Context) thin abi("C")
+comptime Progress = def(c_double, Context) thin abi(.c)
 ```
 
 Examples: [Mojo calls

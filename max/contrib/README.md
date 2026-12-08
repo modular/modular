@@ -45,10 +45,10 @@ architecture's `(name, module, symbol)`, which MAX registers lazily, and
 feeds the wheel and conda package.
 
 MAX asks for the newer architecture name for a checkpoint first and falls back
-to the base name. It resolves `Qwen3ForCausalLM` for text generation: the
-built-in embeddings architecture holds the newer name, and a lookup for a task
-that an architecture does not serve raises an error naming that architecture
-instead of running another task's implementation.
+to the base name. Qwen3 text generation shares `Qwen3ForCausalLM` with the
+built-in Qwen3 embeddings architecture, so MAX tells the two apart by task: a
+lookup for a task that an architecture does not serve raises an error naming
+that architecture instead of running another task's implementation.
 
 ## Shared modules
 

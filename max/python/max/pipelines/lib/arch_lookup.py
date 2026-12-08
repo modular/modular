@@ -27,6 +27,7 @@ import os
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, TypeAlias
 
@@ -96,6 +97,19 @@ class TokenizerModelConfig(Protocol):
         """The revision the checkpoint was requested at."""
 
 
+class ServeEngine(str, Enum):
+    """Which engine ``max serve`` uses for an architecture by default."""
+
+    PYTHON = "python"
+    """The Python engine on the legacy server. Never picked for Mach."""
+
+    MACH = "mach"
+    """Mach on cascade when the config fits it, the Python engine otherwise."""
+
+    MACH_ONLY = "mach_only"
+    """Mach on cascade, or a startup error that names what doesn't fit."""
+
+
 _TOKENIZER_FILE_NAMES = ("tokenizer.json", "tokenizer_config.json")
 """The files a checkpoint's own directory must hold to own its tokenizer."""
 
@@ -118,7 +132,7 @@ class ArchitectureTaskMismatch(ValueError):
 
     Raised by :meth:`ArchLookup.resolve` so a caller never runs another task's
     implementation, such as a text-generation request answered by an
-    embeddings declaration that holds the newer architecture name.
+    embeddings declaration that holds the same architecture name.
     """
 
     def __init__(
@@ -421,6 +435,15 @@ class SupportedArchitecture:
     Read only when :attr:`checkpoints_recurrent_state` is set: a graph-API
     recurrent target always turns it off under speculation."""
 
+    plans_decoder_replay: bool = False
+    """Whether the architecture's decoder plans a host-planned kept-row
+    replay at all.
+
+    Only an architecture that plans one resolves a missing
+    ``decoder_replay`` key on under a pipeline artifact export; one
+    without the mechanism serves and exports with no replay, so its
+    per-row verify exports refuse on no replay ground."""
+
     context_validators: list[
         Callable[[TextContext | TextAndVisionContext | PixelContext], None]
     ] = field(default_factory=list)
@@ -495,12 +518,15 @@ class SupportedArchitecture:
     unconstrained.
     """
 
-    mach_only: bool = False
-    """Whether only Mach serves this architecture.
+    engine: ServeEngine = ServeEngine.PYTHON
+    """Which engine ``max serve`` uses for this architecture by default.
 
-    ``max export`` builds its pipeline artifact for Mach. ``max serve
-    --cascade`` serves it on Mach and never falls back to the MAX model
-    worker; ``max serve`` without ``--cascade`` refuses it.
+    ``PYTHON`` keeps it on the Python engine. ``MACH`` serves it on Mach
+    through cascade when the config fits the Mach worker, and on the Python
+    engine otherwise. ``MACH_ONLY`` serves it only on Mach: ``max export``
+    builds its pipeline artifact for Mach, ``max serve --no-cascade`` refuses
+    it, and a config Mach can't serve fails at startup. See
+    :func:`max.pipelines.lib.serve_engine.select_engine`.
     """
 
     tokenizer_family: (

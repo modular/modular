@@ -29,6 +29,7 @@
 #include "mlir/IR/SymbolTable.h"
 
 #include "llvm/ADT/ScopedHashTable.h"
+#include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/TypeName.h"
@@ -96,6 +97,18 @@ struct EmitMojoState {
   SmallVector<std::tuple<MojoValue, MojoValue>> mojoConstantResources;
 
   MojoRegistry &registry;
+
+  /// The Mojo function that names each device's default accelerator target,
+  /// keyed by device label, for the devices whose driver plugin names one.
+  /// Filled once per module, before any op is lowered.
+  llvm::StringMap<std::string> deviceMojoTargets;
+
+  /// Returns the Mojo function that names `device`'s target, or "" when its
+  /// driver plugin names none.
+  llvm::StringRef getMojoTargetFor(DeviceRefAttr device) const {
+    auto it = deviceMojoTargets.find(device.getLabel());
+    return it == deviceMojoTargets.end() ? llvm::StringRef() : it->second;
+  }
 
   /// Looks up the functions backing call-like operations, so a walk over a
   /// whole body shares one table.

@@ -51,14 +51,10 @@
       "items": [
         {
           "type": "doc",
-          "id": "serve/local-to-cloud",
-          "className": "tutorial-link"
-        },
-        {
-          "type": "doc",
           "id": "serve/benchmark",
           "className": "tutorial-link"
         },
+        "serve/local-to-cloud",
         "serve/prefix-caching",
         "serve/prefill-decode-disaggregation",
         "serve/lora-adapters",

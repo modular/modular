@@ -37,6 +37,9 @@ from max._driver.max_license.hal.extensions.traits import (
     SupportsPeerAccessV1,
 )
 from max._driver.max_license.hal.event import EVENT_FLAG_CPU_VISIBLE
+from max._driver.max_license.hal.context import (
+    _comptime_assert_known_static_target,
+)
 from .device_context import use_legacy_backend
 from max.gpu.host._legacy.device_context import (
     LegacyCompletionFlag,
@@ -137,6 +140,9 @@ struct DeviceStream[target: CompilationTarget = default_accelerator()](
     comptime _HAL = _HALDeviceStream[Self.target]
     comptime _Impl = Self._Legacy if use_legacy_backend() else Self._HAL
 
+    comptime Unknown = DeviceStream[CompilationTarget._unknown()]
+    """`DeviceStream` type whose static target is erased."""
+
     # ===-------------------------------------------------------------------===#
     # Fields
     # ===-------------------------------------------------------------------===#
@@ -183,6 +189,27 @@ struct DeviceStream[target: CompilationTarget = default_accelerator()](
             use_legacy_backend()
         ), "unwrap_legacy is only available in a legacy DeviceContext build"
         return self._impl
+
+    @doc_hidden
+    def __init__(
+        out self, *, try_cast_target: DeviceStream.Unknown
+    ) raises where not use_legacy_backend():
+        """Recovers the static target of a stream with an unknown target.
+
+        Args:
+            try_cast_target: The stream to recover the target of.
+
+        Raises:
+            If the stream's context API does not match `target`.
+        """
+        var hal = try_cast_target.unwrap_hal()
+        # A `Stream` stores no extension set, so `Stream[A]` and `Stream[B]`
+        # have the same layout. The shared pointer has to be retyped, because
+        # its payload cannot move out of the `ArcPointer`.
+        self._impl = Self._HAL(
+            DeviceContext[Self.target](try_cast_target=hal._ctx),
+            rebind_var[ArcPointer[Stream[Self.target]]](hal._stream.copy()),
+        )
 
     def unwrap_hal(self) -> Self._HAL:
         """Returns the underlying HAL stream.
@@ -698,7 +725,7 @@ struct DeviceEvent(ImplicitlyCopyable):
 
     var _impl: Self._Impl
 
-    def __init__(out self, ctx: DeviceContext[default_accelerator()]) raises:
+    def __init__(out self, ctx: DeviceContext) raises:
         """Creates a new event recorded on the given context's default stream.
 
         Args:
@@ -1261,6 +1288,7 @@ struct Device[target: CompilationTarget, origin: ImmOrigin]:
         Raises:
             If the plugin query fails.
         """
+        _comptime_assert_known_static_target[Self.target]()
         comptime guard not use_legacy_backend() else:
             return self._impl.can_access_peer(peer._impl)
 

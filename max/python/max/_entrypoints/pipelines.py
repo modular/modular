@@ -39,6 +39,20 @@ logger = logging.getLogger("max._entrypoints")
 _P = ParamSpec("_P")
 _R = TypeVar("_R")
 
+# Pipeline flags that change how max export runs or how a server names the
+# model, never what the artifact holds. Any other flag counts as a change
+# on a rerun, so a flag missing here costs an --overwrite, not a stale
+# artifact.
+_EXPORT_IGNORED_ARGS = {
+    "cascade",
+    "config_file",
+    "force_download",
+    "model_worker_impl",
+    "section_name",
+    "served_model_name",
+    "verbose",
+}
+
 # Subcommands that should not configure/emit telemetry.
 _TELEMETRY_OPT_OUT_COMMANDS = {
     "benchmark",
@@ -345,14 +359,14 @@ def _refuse_context_parallel(
 def click_option_requires(
     requires: str,
 ) -> Callable[..., Callable[..., Any]]:
-    """Decorator factory for a ``click.option`` that requires another flag.
+    """Decorator factory for a ``click.option`` that needs another flag on.
 
-    Returns a function that builds a click option whose eager-gating callback
-    rejects the flag when ``--{requires}`` was not supplied. This centralizes
-    the dependency so the flag name is declared exactly once and stays in sync
-    between the CLI option and the error message. Gated flags default to
-    ``None`` or empty tuple, so values outside ``(None, ())`` mean the user
-    supplied them.
+    Returns a function that builds a click option whose callback rejects the
+    flag when ``--no-{requires}`` turned the other flag off. Left unset, the
+    other flag is decided later (``max serve`` picks the server per model),
+    so the flag parses and the command checks it against that pick. Gated
+    flags default to ``None`` or empty tuple, so values outside
+    ``(None, ())`` mean the user supplied them.
     """
 
     def option_for_flag(
@@ -362,8 +376,10 @@ def click_option_requires(
         def _callback(
             ctx: click.Context, param: click.Parameter, value: Any
         ) -> Any:
-            if value not in (None, ()) and not ctx.params.get(requires):
-                raise click.UsageError(f"--{flag} requires --{requires}.")
+            if value not in (None, ()) and ctx.params.get(requires) is False:
+                raise click.UsageError(
+                    f"--{flag} is not supported with --no-{requires}."
+                )
             return value
 
         def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
@@ -401,65 +417,54 @@ def click_option_requires(
 )
 @click.option(
     "--cascade/--no-cascade",
-    default=False,
-    # Eager so the click_option_requires("cascade") callbacks on the context
-    # knobs below see ctx.params['cascade'] populated before they run.
+    default=None,
+    # Eager so the click_option_requires("cascade") callbacks on the
+    # deployment knobs below see ctx.params['cascade'] before they run.
     is_eager=True,
     help=(
-        "Serve via the experimental Cascade server "
-        "(`max.experimental.cascade.serve.main.serve`) instead of the "
-        "standard API server + model worker. The resolved PipelineArgs is "
-        "forwarded to the Cascade entrypoint."
+        "Force the server. By default max serve picks per model: a model "
+        "that migrated to the Rust engine (Mach) serves on Cascade, and every "
+        "other model on the standard API server and model worker. --cascade "
+        "serves on Cascade, on Mach whenever the build carries it, and "
+        "--no-cascade on the standard server."
     ),
 )
-# Cascade-only deployment knobs: these size the Cascade worker process
-# pools and select the worker transport.
+# Cascade-only deployment knobs. Cascade decides the transport and runs every
+# local worker in the server process, so only the remote pool endpoints and the
+# internal worker implementation imports remain configurable.
 @click_option_requires("cascade")(
-    "cascade-transport",
-    type=click.Choice(["http", "grpc"], case_sensitive=False),
+    "model-worker-impl",
+    type=str,
     default=None,
-    help="[--cascade] Worker transport: ``http`` (default) or ``grpc``. "
-    "Sets the address format expected by ``--cascade-remote-cpu-workers`` / "
-    "``--cascade-remote-gpu-workers``.",
-)
-@click_option_requires("cascade")(
-    "cascade-local-cpu-workers",
-    type=int,
-    default=None,
-    help="[--cascade] Number of local CPU worker subprocesses. "
-    "Defaults to ``0`` when the pipeline serves on Mach, otherwise ``2``.",
-)
-@click_option_requires("cascade")(
-    "cascade-local-gpu-workers",
-    type=int,
-    default=None,
+    hidden=True,
     help=(
-        "[--cascade] Number of local GPU worker subprocesses. When unset, "
-        "auto-sized from ``--devices`` (one per distinct GPU set). With "
-        "``--cascade-local-cpu-workers 0`` and no remote CPU workers, every "
-        "worker runs in the server process and this must be unset or 0."
+        "[--cascade] Import path of a ``ModelWorker`` subclass, as "
+        "``module.path:ClassName``. Used by internal builds that ship a model "
+        "worker."
     ),
 )
 @click_option_requires("cascade")(
     "cascade-remote-cpu-workers",
     multiple=True,
     type=str,
+    hidden=True,
     help=(
         "[--cascade] Addresses of already-running remote CPU workers "
-        "to include in the pool (repeatable). Format depends on "
-        "``--cascade-transport``: an ``http://`` or ``unix://`` URL for "
-        "``http``, ``host:port`` (or ``grpc://host:port``) for ``grpc``."
+        "to include in the pool (repeatable). Cascade picks the transport "
+        "from the address: an ``http://`` or ``unix://`` URL selects HTTP, "
+        "and ``host:port`` (or ``grpc://host:port``) selects gRPC."
     ),
 )
 @click_option_requires("cascade")(
     "cascade-remote-gpu-workers",
     multiple=True,
     type=str,
+    hidden=True,
     help=(
         "[--cascade] Addresses of already-running remote GPU workers "
-        "to include in the pool (repeatable). Format depends on "
-        "``--cascade-transport``: an ``http://`` or ``unix://`` URL for "
-        "``http``, ``host:port`` (or ``grpc://host:port``) for ``grpc``."
+        "to include in the pool (repeatable). Cascade picks the transport "
+        "from the address: an ``http://`` or ``unix://`` URL selects HTTP, "
+        "and ``host:port`` (or ``grpc://host:port``) selects gRPC."
     ),
 )
 def cli_serve(
@@ -473,9 +478,7 @@ def cli_serve(
     task_arg: tuple[str, ...],
     pretty_print_config: bool,
     allow_cold_interpreter_cache: bool,
-    cascade_transport: str | None,
-    cascade_local_cpu_workers: int | None,
-    cascade_local_gpu_workers: int | None,
+    model_worker_impl: str | None,
     cascade_remote_cpu_workers: tuple[str, ...],
     cascade_remote_gpu_workers: tuple[str, ...],
     **config_kwargs: Any,
@@ -492,6 +495,7 @@ def cli_serve(
     from max.pipelines import PipelineArgs
     from max.pipelines.context import SamplingParams, SamplingParamsInput
     from max.pipelines.lib import MAXModelConfig
+    from max.pipelines.lib.pipeline_args import is_cascade_local_model_path
     from max.serve.config import Settings
     from max.serve.telemetry.common import configure_logging
 
@@ -526,6 +530,8 @@ def cli_serve(
         is click.core.ParameterSource.DEFAULT
     ):
         config_kwargs.pop("cascade", None)
+    if model_worker_impl is not None:
+        config_kwargs["model_worker_impl"] = model_worker_impl
 
     # Initialize config, and serve.
     # Load tokenizer & pipeline.
@@ -555,49 +561,14 @@ def cli_serve(
             "  max serve --model modularai/Llama-3.1-8B-Instruct-GGUF"
         )
 
-    if pipeline_args.cascade:
-        import asyncio
-
-        from max.experimental.cascade.deployment.context_config import (
-            ContextConfig,
-        )
-        from max.experimental.cascade.serve.main import (
-            _serve_deployed as cascade_serve,
-        )
-
-        # ``from_flat_kwargs`` already built ``pipeline_args``.
-        # ``_serve_deployed`` uses it unchanged. Its docstring says why
-        # this skips ``serve``.
-
-        # Build the Cascade deployment context from the cascade-only CLI
-        # knobs. Unset values fall through to ContextConfig's defaults so
-        # ``--local-gpu-workers`` unset still auto-sizes from ``--devices``
-        # inside the Cascade entrypoint.
-        context_kwargs: dict[str, Any] = {}
-        for attr, cli_value in (
-            ("transport", cascade_transport),
-            ("local_cpu_workers", cascade_local_cpu_workers),
-            ("local_gpu_workers", cascade_local_gpu_workers),
-            ("remote_cpu_workers", cascade_remote_cpu_workers),
-            ("remote_gpu_workers", cascade_remote_gpu_workers),
-        ):
-            if cli_value is not None and cli_value != ():
-                context_kwargs[attr] = cli_value
-
-        asyncio.run(
-            cascade_serve(
-                pipeline_args=pipeline_args,
-                context_config=ContextConfig(**context_kwargs),
-                host=host if host is not None else settings.host,
-                port=port if port is not None else settings.port,
-            )
-        )
-        return
-
-    # Log Pipeline and Sampling Configuration
+    # Log Pipeline and Sampling Configuration. The in-process fixtures have no
+    # Hugging Face config or sampling defaults to report.
     if pretty_print_config:
         # Log Default Sampling Configuration (only for single-model pipelines)
-        if pipeline_args.model_path:
+        if pipeline_args.model_path and not (
+            pipeline_args.cascade
+            and is_cascade_local_model_path(pipeline_args.model_path)
+        ):
             model_config = MAXModelConfig.from_pipeline_args(pipeline_args)
             sampling_params = SamplingParams.from_input_and_generation_config(
                 SamplingParamsInput(),
@@ -610,6 +581,76 @@ def cli_serve(
 
     # Configure Logging Globally
     configure_logging(settings)
+
+    if pipeline_args.cascade:
+        if headless:
+            raise click.UsageError(
+                "--headless is not supported with --cascade. Pass "
+                "--no-cascade to run the standard headless model worker."
+            )
+        if eplb_stats is not None:
+            raise click.UsageError(
+                "--eplb-stats is not supported with --cascade. Pass "
+                "--no-cascade to serve with EPLB rebalancing."
+            )
+
+    legacy_only = None
+    if headless:
+        legacy_only = "--headless runs the standard model worker"
+    elif eplb_stats is not None:
+        legacy_only = "--eplb-stats runs on the standard server"
+    # Imported here, not at the top: every max import stays inside its
+    # command to keep `max --help` fast.
+    from max._artifact.export import SubprocessExporter
+    from max.pipelines.lib.serve_engine import select_engine
+
+    choice = select_engine(
+        pipeline_args,
+        force_cascade=pipeline_args.cascade,
+        legacy_only=legacy_only,
+        exporter=SubprocessExporter(),
+    )
+    logger.info(choice.describe(pipeline_args.model_path))
+
+    if choice.server != "cascade":
+        cascade_only = {
+            "--model-worker-impl": model_worker_impl,
+            "--cascade-remote-cpu-workers": cascade_remote_cpu_workers,
+            "--cascade-remote-gpu-workers": cascade_remote_gpu_workers,
+        }
+        if given := [flag for flag, v in cascade_only.items() if v]:
+            raise click.UsageError(
+                f"{', '.join(given)} configures Cascade, but "
+                f"{pipeline_args.model_path} serves on the standard server "
+                f"({choice.reason}). Pass --cascade to serve it on Cascade."
+            )
+
+    if choice.server == "cascade":
+        import asyncio
+
+        from max.experimental.cascade.deployment.context_config import (
+            ContextConfig,
+        )
+        from max.experimental.cascade.serve.main import serve_deployed
+
+        # Cascade runs its own local workers in the server process and picks
+        # the transport from the remote endpoints, so only the remote pools
+        # are configurable.
+        context_kwargs: dict[str, Any] = {}
+        if cascade_remote_cpu_workers:
+            context_kwargs["remote_cpu_workers"] = cascade_remote_cpu_workers
+        if cascade_remote_gpu_workers:
+            context_kwargs["remote_gpu_workers"] = cascade_remote_gpu_workers
+
+        asyncio.run(
+            serve_deployed(
+                pipeline_args=pipeline_args,
+                settings=settings,
+                context_config=ContextConfig(**context_kwargs),
+                mach_artifact=choice.artifact,
+            )
+        )
+        return
 
     if headless:
         start_workers(
@@ -1028,8 +1069,16 @@ def cli_warm_cache(target: str | None, **config_kwargs) -> None:
     required=True,
     help=(
         "Where to write the pipeline artifact directory. ``.m`` is appended"
-        " if missing. The path must not exist."
+        " if missing. If an artifact exported with the same settings is"
+        " there, the export is skipped. One exported with other settings"
+        " needs --overwrite."
     ),
+)
+@click.option(
+    "--overwrite",
+    is_flag=True,
+    default=False,
+    help="Replace the artifact at --output, whatever settings it has.",
 )
 @click.option(
     "--format-spec",
@@ -1062,6 +1111,7 @@ def cli_warm_cache(target: str | None, **config_kwargs) -> None:
 )
 def cli_export(
     output: Path,
+    overwrite: bool,
     format_spec: Path | None,
     prefill_token_budget: int | None,
     prefill_graph_max_tokens: int,
@@ -1086,7 +1136,9 @@ def cli_export(
     runs.
     """
     from max._artifact import ArtifactError
-    from max._artifact.export import export_pipeline
+    from max._artifact.export import export_input_changes, export_pipeline
+    from max._artifact.serialization import artifact_path
+    from max._artifact.value_types import JsonValue, sha256_file
     from max.pipelines import PipelineArgs, PipelineConfig
 
     if target:
@@ -1132,6 +1184,36 @@ def cli_export(
     _refuse_eager(config_kwargs.get("eager"), refusal)
     pipeline_args = PipelineArgs.from_flat_kwargs(**config_kwargs)
     _refuse_eager(pipeline_args.runtime.eager, refusal)
+    inputs: dict[str, JsonValue] = {
+        "pipeline": pipeline_args.model_dump(
+            mode="json", exclude=_EXPORT_IGNORED_ARGS
+        ),
+        "target": target,
+        "format_spec_sha256": sha256_file(format_spec)
+        if format_spec is not None
+        else None,
+        "prefill_token_budget": prefill_token_budget,
+        "prefill_graph_max_tokens": prefill_graph_max_tokens,
+    }
+    dest = artifact_path(output)
+    # Before the config resolves, so a skip is quick.
+    if dest.exists() and not overwrite:
+        try:
+            changes = export_input_changes(dest, inputs)
+        except ArtifactError as e:
+            raise click.ClickException(str(e)) from e
+        if not changes:
+            click.echo(
+                f"{dest} is already exported with these settings. Pass"
+                " --overwrite to export it again."
+            )
+            return
+        listed = "".join(f"\n  {change}" for change in changes)
+        raise click.ClickException(
+            f"{dest} already exists and doesn't match these settings:{listed}"
+            "\nIf this command is intentional, add --overwrite to replace"
+            f" {dest}."
+        )
     pipeline_config = PipelineConfig.from_args(pipeline_args)
     try:
         dest = export_pipeline(
@@ -1140,6 +1222,8 @@ def cli_export(
             format_spec,
             prefill_token_budget=prefill_token_budget,
             prefill_capture_tokens=prefill_graph_max_tokens,
+            inputs=inputs,
+            overwrite=overwrite,
         )
     except ArtifactError as e:
         raise click.ClickException(str(e)) from e

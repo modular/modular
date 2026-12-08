@@ -72,7 +72,7 @@ class ProportionalRotaryEmbedding(RotaryEmbedding):
         iota = F.arange(
             0, 2 * rope_angles, step=2, dtype=DType.float64, device=CPU()
         )
-        inv_freqs = F.cast(1.0 / (self.theta ** (iota / n)), DType.float32)
+        inv_freqs = (1.0 / (self.theta ** (iota / n))).cast(DType.float32)
 
         if nope_angles > 0:
             zeros = Tensor.zeros(

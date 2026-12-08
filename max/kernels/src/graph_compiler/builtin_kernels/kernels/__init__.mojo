@@ -45,7 +45,6 @@ from builtin_kernels.conv_filter_layout import (
     layout_transform_conv_transpose_filter_common,
 )
 
-from extensibility import StaticTensorSpec
 from max.gpu.host import (
     CompletionFlag,
     DeviceBuffer,
@@ -72,7 +71,6 @@ from nn.argmaxmin import argmax
 from nn.conv.conv_transpose import (
     pack_filter_shape as pack_filter_shape_conv_transpose,
 )
-from nn.dspine_bridge import bridge_codes, bridge_norm
 from nn.dspine_draft_head import batched_dot_fp32
 from nn.topk_per_row import topk_row_ids_gpu
 from nn.fold import fold, fold_shape
@@ -186,7 +184,6 @@ from max.runtime.tracing import trace_arg
 from extensibility import (
     Fused,
     Input,
-    InputTensor,
     InputVariadicTensors,
     LoadAccess,
     Loadable,
@@ -217,7 +214,6 @@ from std.logger import Logger
 
 comptime logger = Logger()
 
-from std.utils import IndexList
 from std.utils.static_tuple import StaticTuple
 from nn.learnable_2d_interp_pos_emb import learnable_2d_interp_pos_emb
 from nn.spatial_merge import spatial_merge
@@ -228,7 +224,7 @@ from nn.tpool_patch_merger import (
 
 # TODO(MOCO-1413): remove this need to keep imported exported funcs alive.
 @export
-def export() abi("Mojo"):
+def export() abi(.mojo):
     """Keeps the managed-tensor-slice load/store entry points alive for export when this package is linked.
     """
     comptime _simd_load_from_managed_tensor_slice = simd_load_from_managed_tensor_slice
@@ -1022,62 +1018,6 @@ def random_uniform_shape[
 # ===-----------------------------------------------------------------------===#
 # Concat kernels
 # ===-----------------------------------------------------------------------===#
-
-
-# NOTE: there are a lot of similarities between this and the shape func
-# for mo.concat.
-def concat_from_list_shape_impl[
-    dtype: DType, rank: Int
-](
-    axis0: Int,
-    inputs: List[
-        InputTensor[
-            static_spec=StaticTensorSpec[dtype, rank, ...].get_unknown(),
-        ]
-    ],
-) raises -> IndexList[rank]:
-    """Computes the concatenated output shape for a variadic list of input tensors.
-
-    Parameters:
-        dtype: Element type of the input tensors.
-        rank: Number of dimensions in each input tensor.
-
-    Args:
-        axis0: Axis along which to concatenate; negative values index
-            from the last dimension.
-        inputs: List of input tensors to concatenate, all matching in
-            shape except along the concat axis.
-
-    Returns:
-        The output shape with the concat axis dimension summed across
-        all inputs.
-    """
-    var axis = normalize_neg_index(axis0, rank)
-
-    @inline(.always)
-    def shape_equal_ignore_axis(
-        s1: IndexList[rank], s2: IndexList[rank]
-    ) {imm} -> Bool:
-        for i in range(rank):
-            if i != axis and s1[i] != s2[i]:
-                return False
-        return True
-
-    var concat_axis_dim_sum = 0
-    for i in range(len(inputs)):
-        concat_axis_dim_sum += inputs[i].dim_size(axis)
-        if not shape_equal_ignore_axis(
-            inputs[0].shape(),
-            inputs[i].shape(),
-        ):
-            raise Error(
-                "[concat] input shapes must match except at concat axis"
-            )
-
-    # compute and return the output shape
-    var output_shape = inputs[0].shape()
-    output_shape[axis] = concat_axis_dim_sum
-    return output_shape
 
 
 # ===-----------------------------------------------------------------------===#
@@ -7752,129 +7692,4 @@ struct BatchedDotFp32:
             m,
             n,
             k,
-        )
-
-
-@extensibility.register("rms_normalize")
-struct RmsNormalize:
-    """Fuses the bridge read's RMS and normalize into one launch.
-
-    Computes `rms = sqrt(max(mean(f * f), tiny))` and
-    `normalized = (f / (rms + eps)).cast(dtype)` per row, matching the
-    staged write's first two steps bit for bit.
-
-    Tensor Shapes:
-        - normed : [rows, hidden]                     (OUT)
-        - rms    : [rows, 1] float32                  (OUT)
-        - f      : [rows, hidden]
-    """
-
-    @staticmethod
-    def execute(
-        normed: Some[Output & Tensor],
-        rms: Some[Output & Tensor],
-        f: Some[Input & Tensor],
-        eps: Float32,
-        ctx: DeviceContext,
-    ) raises:
-        comptime assert conforms_to(type_of(normed), TileTensorable)
-        comptime assert conforms_to(type_of(rms), TileTensorable)
-        comptime assert conforms_to(type_of(f), TileTensorable)
-        comptime dtype = type_of(normed).dtype
-        comptime assert type_of(normed).rank == 2
-        comptime assert type_of(rms).rank == 2
-        comptime assert type_of(f).rank == 2
-        comptime assert (
-            type_of(rms).dtype == DType.float32
-        ), "rms_normalize rms must be float32"
-        comptime assert (
-            type_of(f).dtype == DType.float32
-        ), "rms_normalize f must be float32"
-        comptime assert ctx.target.is_gpu(), "rms_normalize is GPU only"
-        var f_tt = f.to_tile_tensor[DType.float32]()
-        var normed_tt = normed.to_tile_tensor[dtype]()
-        var rms_tt = rms.to_tile_tensor[DType.float32]()
-        var shape = f_tt.layout.shape_coord()
-
-        @inline(.always)
-        def load[
-            width: Int, alignment: Int
-        ](idx: Coord) {var f_tt} -> SIMD[DType.float32, width]:
-            return f_tt.load[width=width, alignment=alignment](idx)
-
-        @inline(.always)
-        def store_normed[
-            width: SIMDLength, alignment: Int
-        ](idx: Coord, val: SIMD[dtype, width]) {var normed_tt}:
-            normed_tt.store[width=width, alignment=alignment](idx, val)
-
-        @inline(.always)
-        def store_rms[
-            width: SIMDLength
-        ](idx: Coord, val: SIMD[.float32, width]) {var rms_tt}:
-            rms_tt.store[width=width, alignment=4](idx, val)
-
-        bridge_norm[dtype, 2, reduce_dim=1](
-            load,
-            store_normed,
-            store_rms,
-            shape,
-            eps,
-            ctx,
-        )
-
-
-@extensibility.register("scale_normalize")
-struct ScaleNormalize:
-    """Fuses the bridge code length and scale into one launch.
-
-    Computes `codes = (scale * projected / (sqrt(sum(projected^2)) +
-    eps)).cast(dtype)` per row, matching the staged write's code step bit
-    for bit.
-
-    Tensor Shapes:
-        - codes     : [rows, code_size]               (OUT)
-        - projected : [rows, code_size] float32
-    """
-
-    @staticmethod
-    def execute(
-        codes: Some[Output & Tensor],
-        projected: Some[Input & Tensor],
-        eps: Float32,
-        scale: Float32,
-        ctx: DeviceContext,
-    ) raises:
-        comptime assert conforms_to(type_of(codes), TileTensorable)
-        comptime assert conforms_to(type_of(projected), TileTensorable)
-        comptime dtype = type_of(codes).dtype
-        comptime assert type_of(codes).rank == 2
-        comptime assert type_of(projected).rank == 2
-        comptime assert (
-            type_of(projected).dtype == DType.float32
-        ), "scale_normalize projected must be float32"
-        comptime assert ctx.target.is_gpu(), "scale_normalize is GPU only"
-        var projected_tt = projected.to_tile_tensor[DType.float32]()
-        var codes_tt = codes.to_tile_tensor[dtype]()
-        var shape = projected_tt.layout.shape_coord()
-
-        @inline(.always)
-        def load[
-            width: Int, alignment: Int
-        ](idx: Coord) {var projected_tt} -> SIMD[DType.float32, width]:
-            return projected_tt.load[width=width, alignment=alignment](idx)
-
-        @inline(.always)
-        def store_codes[
-            width: SIMDLength, alignment: Int
-        ](idx: Coord, val: SIMD[dtype, width]) {var codes_tt}:
-            codes_tt.store[width=width, alignment=alignment](idx, val)
-
-        bridge_codes[dtype, 2, reduce_dim=1](
-            load,
-            store_codes,
-            shape,
-            eps,
-            scale,
-            ctx,
         )

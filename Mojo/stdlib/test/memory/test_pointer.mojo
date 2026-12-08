@@ -90,6 +90,25 @@ def test_pointer_to() raises:
     assert_not_equal(0, Pointer(to=local)[])
 
 
+@fieldwise_init
+struct _PointerNode(Movable):
+    var value: Int
+    var next: Optional[Pointer[Self, UntrackedOrigin[mut=False]]]
+
+
+def test_recursive_pointee() raises:
+    var tail = _PointerNode(7, None)
+    var head = _PointerNode(
+        3,
+        Pointer(to=tail)
+        .as_imm()
+        .unsafe_origin_cast[UntrackedOrigin[mut=False]](),
+    )
+    assert_equal(head.next.value()[].value, 7)
+    # The untracked link does not keep the tail alive.
+    assert_equal(tail.value, 7)
+
+
 # Test pointer merging with ternary operation.
 def test_merge() raises:
     var a: List = [1, 2, 3]

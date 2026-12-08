@@ -65,8 +65,6 @@ from std.sys import size_of
 
 comptime logger = Logger()
 
-from std.utils import IndexList
-from std.utils.index import Index
 
 # ===-----------------------------------------------------------------------===#
 from builtin_kernels.conv_filter_layout import (
@@ -443,10 +441,10 @@ struct _ConvAttrs[spatial_rank: Int]:
         spatial_rank: Number of spatial dimensions in the convolution.
     """
 
-    var stride: IndexList[Self.spatial_rank]
-    var dilation: IndexList[Self.spatial_rank]
+    var stride: DynamicCoord[.int, Self.spatial_rank]
+    var dilation: DynamicCoord[.int, Self.spatial_rank]
     # One `(before, after)` pair per spatial dimension, interleaved.
-    var padding: IndexList[2 * Self.spatial_rank]
+    var padding: DynamicCoord[.int, 2 * Self.spatial_rank]
 
     def __init__(
         out self,
@@ -467,30 +465,32 @@ struct _ConvAttrs[spatial_rank: Int]:
         if paddings.num_elements() != 2 * Self.spatial_rank:
             raise Error("(2*(input_rank-2)) value expected in conv paddings")
 
-        self.stride = _index_list[Self.spatial_rank](strides)
-        self.dilation = _index_list[Self.spatial_rank](dilation)
-        self.padding = _index_list[2 * Self.spatial_rank](paddings)
+        self.stride = _dynamic_coord[Self.spatial_rank](strides)
+        self.dilation = _dynamic_coord[Self.spatial_rank](dilation)
+        self.padding = _dynamic_coord[2 * Self.spatial_rank](paddings)
 
-    def pad_d(self) -> IndexList[2]:
+    def pad_d(self) -> DynamicCoord[.int, 2]:
         """Returns the depth padding, zero for a 1-D or 2-D convolution."""
         return self._pad[0]()
 
-    def pad_h(self) -> IndexList[2]:
+    def pad_h(self) -> DynamicCoord[.int, 2]:
         """Returns the height padding, zero for a 1-D convolution."""
         return self._pad[1]()
 
-    def pad_w(self) -> IndexList[2]:
+    def pad_w(self) -> DynamicCoord[.int, 2]:
         """Returns the width padding."""
         return self._pad[2]()
 
-    def _pad[dim: Int](self) -> IndexList[2]:
+    def _pad[dim: Int](self) -> DynamicCoord[.int, 2]:
         # `dim` counts depth, height, and width. A convolution with fewer
         # spatial dimensions lacks the leading ones.
         comptime i = dim - (3 - Self.spatial_rank)
         comptime if i < 0:
-            return IndexList[2](0)
+            return DynamicCoord[.int, 2]()
         else:
-            return Index(self.padding[2 * i], self.padding[2 * i + 1])
+            return DynamicCoord[.int, 2](
+                Int(self.padding[2 * i]), Int(self.padding[2 * i + 1])
+            )
 
 
 # Shared by both `ConvCPU.execute` overloads: the static attributes
@@ -590,11 +590,11 @@ struct ConvCPU:
             input.to_tile_tensor(),
             filter.to_tile_tensor(),
             row_major(output.shape()),
-            Coord(attrs.stride),
-            Coord(attrs.dilation),
-            Coord(attrs.pad_d()),
-            Coord(attrs.pad_h()),
-            Coord(attrs.pad_w()),
+            attrs.stride,
+            attrs.dilation,
+            attrs.pad_d(),
+            attrs.pad_h(),
+            attrs.pad_w(),
             Int(num_groups),
             output_fn,
             ctx,
@@ -648,11 +648,11 @@ struct ConvCPU:
             input.to_tile_tensor(),
             filter.to_tile_tensor(),
             output.to_tile_tensor(),
-            Coord(attrs.stride),
-            Coord(attrs.dilation),
-            Coord(attrs.pad_d()),
-            Coord(attrs.pad_h()),
-            Coord(attrs.pad_w()),
+            attrs.stride,
+            attrs.dilation,
+            attrs.pad_d(),
+            attrs.pad_h(),
+            attrs.pad_w(),
             Int(num_groups),
             no_conv_simd_epilogue_fn,
             Optional(ctx.assert_cpu_target()),
@@ -705,9 +705,9 @@ def _conv_gpu[
         input_mut,
         filter,
         output,
-        Coord(attrs.stride),
-        Coord(attrs.dilation),
-        Coord(attrs.padding),
+        attrs.stride,
+        attrs.dilation,
+        attrs.padding,
         num_groups,
         ctx,
         epilogue_fn=epilogue_fn,
@@ -1022,11 +1022,11 @@ def _check_conv_transpose_attrs[
         )
 
 
-def _index_list[size: Int](values: TileTensor) -> IndexList[size]:
-    var result = IndexList[size](0)
+def _dynamic_coord[size: Int](values: TileTensor) -> DynamicCoord[.int, size]:
+    var result = DynamicCoord[.int, size]()
 
     comptime for i in range(size):
-        result[i] = Int(values.load((i,)))
+        result.replace_dynamic[i](Scalar[DType.int](Int(values.load((i,)))))
     return result
 
 
@@ -1055,20 +1055,20 @@ def _conv_transpose_cpu[
         strides, dilation, paddings, output_paddings
     )
 
-    var pads = _index_list[2 * spatial_rank](paddings)
-    var pad_d = IndexList[2](0)
-    var pad_h = IndexList[2](0)
-    var pad_w = IndexList[2](0)
+    var pads = _dynamic_coord[2 * spatial_rank](paddings)
+    var pad_d = DynamicCoord[.int, 2]()
+    var pad_h = DynamicCoord[.int, 2]()
+    var pad_w = DynamicCoord[.int, 2]()
 
     comptime if input.rank == 3:
-        pad_w = Index(pads[0], pads[1])
+        pad_w = DynamicCoord[.int, 2](Int(pads[0]), Int(pads[1]))
     elif input.rank == 4:
-        pad_h = Index(pads[0], pads[1])
-        pad_w = Index(pads[2], pads[3])
+        pad_h = DynamicCoord[.int, 2](Int(pads[0]), Int(pads[1]))
+        pad_w = DynamicCoord[.int, 2](Int(pads[2]), Int(pads[3]))
     elif input.rank == 5:
-        pad_d = Index(pads[0], pads[1])
-        pad_h = Index(pads[2], pads[3])
-        pad_w = Index(pads[4], pads[5])
+        pad_d = DynamicCoord[.int, 2](Int(pads[0]), Int(pads[1]))
+        pad_h = DynamicCoord[.int, 2](Int(pads[2]), Int(pads[3]))
+        pad_w = DynamicCoord[.int, 2](Int(pads[4]), Int(pads[5]))
 
     # FIXME: The fused epilogue captures output while the convolution also
     # takes it mutably; each row is read only after convolution writes it.
@@ -1081,11 +1081,11 @@ def _conv_transpose_cpu[
         output_untracked,
         input,
         filter,
-        Coord(_index_list[spatial_rank](strides)),
-        Coord(_index_list[spatial_rank](dilation)),
-        Coord(pad_d),
-        Coord(pad_h),
-        Coord(pad_w),
+        _dynamic_coord[spatial_rank](strides),
+        _dynamic_coord[spatial_rank](dilation),
+        pad_d,
+        pad_h,
+        pad_w,
         epilogue_fn,
         Optional(ctx.assert_cpu_target()),
     )
@@ -1204,9 +1204,9 @@ def _conv_transpose_gpu_attrs[
     paddings: TileTensor,
     output_paddings: TileTensor,
 ) raises -> Tuple[
-    IndexList[input.rank - 2],
-    IndexList[input.rank - 2],
-    IndexList[input.rank - 2],
+    DynamicCoord[.int, input.rank - 2],
+    DynamicCoord[.int, input.rank - 2],
+    DynamicCoord[.int, input.rank - 2],
 ]:
     comptime assert (
         input.rank == 4 and filter.rank == 4
@@ -1220,12 +1220,16 @@ def _conv_transpose_gpu_attrs[
         strides, dilation, paddings, output_paddings
     )
 
-    var padding = IndexList[spatial_rank](0)
-    padding[0] = Int(paddings.load((0,)))
-    padding[1] = Int(paddings.load((2,)))
+    # The GPU kernels take one pad per spatial dim: the `before` of each
+    # interleaved `(before, after)` pair.
+    var padding = DynamicCoord[.int, spatial_rank]()
+    comptime for i in range(spatial_rank):
+        padding.replace_dynamic[i](
+            Scalar[DType.int](Int(paddings.load((2 * i,))))
+        )
     return (
-        _index_list[spatial_rank](strides),
-        _index_list[spatial_rank](dilation),
+        _dynamic_coord[spatial_rank](strides),
+        _dynamic_coord[spatial_rank](dilation),
         padding,
     )
 
@@ -1302,9 +1306,9 @@ struct ConvTransposeGPU:
             row_major(output.shape()),
             input_tt,
             filter_tt,
-            Coord(attrs[0]),
-            Coord(attrs[1]),
-            Coord(attrs[2]),
+            attrs[0],
+            attrs[1],
+            attrs[2],
             output_fn,
             ctx,
         )
@@ -1348,9 +1352,9 @@ struct ConvTransposeGPU:
             output.to_tile_tensor(),
             input_tt,
             filter_tt,
-            Coord(attrs[0]),
-            Coord(attrs[1]),
-            Coord(attrs[2]),
+            attrs[0],
+            attrs[1],
+            attrs[2],
             ctx,
         )
 

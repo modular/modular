@@ -136,7 +136,7 @@ def attn_dispatch_resolve_c(
     result: _BytePtr,
     error_buffer: _BytePtr,
     error_capacity: Int64,
-) abi("C") -> Int32:
+) abi(.c) -> Int32:
     """Resolves one decode dispatch for `M_attnDispatchResolve`.
 
     The caller passes non-null pointers. On failure the message is written to

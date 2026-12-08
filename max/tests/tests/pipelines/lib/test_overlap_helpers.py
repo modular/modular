@@ -192,6 +192,86 @@ def test_the_mixed_feed_lands_each_row_at_its_token_offset() -> None:
     np.testing.assert_array_equal(positions, np.tile(expected, (3, 1)))
 
 
+@pytest.mark.parametrize(
+    "role",
+    [HelperRole.SPEC_REALIZE_INPLACE, HelperRole.SPEC_REALIZE_MIXED_INPLACE],
+    ids=["inplace", "mixed_inplace"],
+)
+def test_the_scored_feed_scatters_each_rows_scores(role: HelperRole) -> None:
+    """The `_scores` builds land the previous step's draft scores beside its
+    drafts: each surviving row's leading k scores at its flat offset in the
+    scores destination, a wider previous step trimmed to k, and a departed
+    row skipped — the same scatter for the in-place and mixed builds, whose
+    only difference is where the bonus token lands."""
+    feed = SpecFeed(tp=1, kv_groups=1, dp=1, next_draft_dtype=DType.int32)
+    (helper,) = [
+        helper
+        for helper in artifact_helper_builds(feed, per_row_verify=True)
+        if helper.name == role.value
+    ]
+    graph = helper.build([DeviceRef.from_device(CPU())])
+    # Two previous rows survive into a 3-row batch; the departed third gets the
+    # OOB sentinel the scatter skips, and the 3 previous drafts trim to k=2.
+    drafts = np.zeros((3, 2), dtype=np.int64)
+    scores = np.full(6, 9.0, dtype=np.float32)
+    cache = np.full(3, 10, dtype=np.uint32)
+    accepted = np.array([1, 2, 0], dtype=np.int64)
+    next_tokens = np.array([7, 8, 9], dtype=np.int64)
+    next_drafts = np.array([[1, 2, 3], [4, 5, 6], [7, 8, 9]], dtype=np.int32)
+    prev_scores = np.array(
+        [[0.5, 0.25, 0.125], [1.5, 1.25, 0.375], [2.5, 2.25, 0.625]],
+        dtype=np.float32,
+    )
+    row_map = np.array([1, 2, 3], dtype=np.int64)
+    splits = np.array([0, 3], dtype=np.int64)
+    if role == HelperRole.SPEC_REALIZE_INPLACE:
+        tokens = np.zeros(3, dtype=np.int64)
+        _executed(
+            graph,
+            tokens,
+            drafts,
+            scores,
+            cache,
+            accepted,
+            next_tokens,
+            next_drafts,
+            prev_scores,
+            row_map,
+            splits,
+        )
+        # The bonus token lands at its row; the departed row's is skipped.
+        np.testing.assert_array_equal(tokens, [0, 7, 8])
+    else:
+        tokens = np.zeros(10, dtype=np.int64)
+        # Row 0's bonus token lands at packed token offset 4, row 1's at 7;
+        # 10 is the skip sentinel for a 10-token input.
+        offsets = np.array([4, 7, 10], dtype=np.int64)
+        _executed(
+            graph,
+            tokens,
+            drafts,
+            scores,
+            cache,
+            accepted,
+            next_tokens,
+            next_drafts,
+            prev_scores,
+            row_map,
+            offsets,
+            splits,
+        )
+        np.testing.assert_array_equal(tokens, [0] * 4 + [7, 0, 0, 8, 0, 0])
+    # Drafts and scores take the same path: each surviving row's leading k, at
+    # its row in the drafts and its flat offset (row k stride) in the scores.
+    np.testing.assert_array_equal(drafts, [[0, 0], [1, 2], [4, 5]])
+    # Dyadic values, exact in float32: the scatter copies the previous
+    # step's scores bit for bit.
+    np.testing.assert_array_equal(scores, [9.0, 9.0, 0.5, 0.25, 1.5, 1.25])
+    # The cache lengths bump by each surviving row's accepted count plus
+    # one, sliced by the one replica's whole-batch bounds.
+    np.testing.assert_array_equal(cache, [10, 12, 13])
+
+
 def test_a_scored_feed_builds_the_scores_graph() -> None:
     """A per-row verify boot's feed also scatters the previous step's draft
     scores, under the ``_scores`` name the boot's gate demands."""

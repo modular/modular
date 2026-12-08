@@ -23,6 +23,9 @@
 #      StopIteration to end the loop -> test_for_custom_iterator
 #  4. `for var` copies, `for ref` writes through -> test_for_conventions
 #  5. Loop `else` runs without `break`, not with it -> test_*_else_*
+#  5a. `guard` on a false condition exits the scope (return, continue);
+#      a guard binding stays bound afterward -> test_guard_bool_exits_on_false,
+#      test_guard_in_loop
 #  6. try/except/else/finally run order -> test_try_full_structure_*
 #  7. `except name` binds; bare `except` catches -> test_except_*
 #  8. `raises T` infers the bound error's type -> test_typed_raises
@@ -275,6 +278,36 @@ def test_while_else_no_break() raises:
         ran_else = True
     assert_equal(i, 5)
     assert_true(ran_else)
+
+
+# --- Guard statement ---
+
+
+# Mirrors the page's `roll()`, with the coin toss passed in so the result
+# is deterministic.
+def _roll(toss: Bool, die: Int64) -> Optional[Int64]:
+    guard toss else:
+        return None
+    return die
+
+
+def test_guard_bool_exits_on_false() raises:
+    assert_true(_roll(True, 4))
+    assert_equal(_roll(True, 4).value(), 4)
+    assert_false(_roll(False, 4))
+
+
+def test_guard_in_loop() raises:
+    var rolls: List[Optional[Int]] = [3, None, 5, None, 6]
+    var score = 0
+    var turns = 0
+    for roll in rolls:
+        guard case .some(value) = roll else:
+            continue
+        score += value  # value remains bound after the guard
+        turns += 1
+    assert_equal(score, 14)
+    assert_equal(turns, 3)
 
 
 # --- Error handling ---
@@ -1018,6 +1051,8 @@ def main() raises:
     test_for_else_no_break()
     test_for_else_with_break()
     test_while_else_no_break()
+    test_guard_bool_exits_on_false()
+    test_guard_in_loop()
     test_try_except_basic()
     test_try_full_structure_no_error()
     test_try_full_structure_with_error()

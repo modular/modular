@@ -46,7 +46,7 @@ def MOComposite_ReduceRMSNormOp : MO_CompositeOp<"reduce.rms_norm", [
 
     A composite: MO patterns fuse it with its neighbors (a residual add,
     RoPE, an allreduce, a quantize). A target that registers a kernel for it
-    runs that kernel; elsewhere `mo-tmp-decompose-composites` replaces it with
+    runs that kernel; elsewhere `mo-decompose-composites` replaces it with
     the ops it is made of.
 
     `epsilon` and `weight_offset` are compile-time constants: targets that
@@ -103,7 +103,7 @@ def MOComposite_ReduceLayerNormOp : MO_CompositeOp<"reduce.layer_norm", [
 
     A composite: MO patterns fuse it with its neighbors (RoPE). A target that
     registers a kernel for it runs that kernel; elsewhere
-    `mo-tmp-decompose-composites` replaces it with the ops it is made of.
+    `mo-decompose-composites` replaces it with the ops it is made of.
 
     Example:
 
@@ -143,7 +143,7 @@ def MOComposite_ReduceSoftmaxOp : MO_CompositeOp<"reduce.softmax", [
     Returns `exp(x) / sum(exp(x))`, summing along `axis`.
 
     A composite: a target that registers a kernel for it runs that kernel;
-    elsewhere `mo-tmp-decompose-composites` replaces it with the ops it is
+    elsewhere `mo-decompose-composites` replaces it with the ops it is
     made of.
 
     Example:
@@ -642,7 +642,7 @@ def MOComposite_RMSNormFusedQuantizeDynamicScaledFP8Op
       output, scale = quantize_dynamic_scaled_float8(normed, scale_ub)
 
     `scale` is per-token. GPU only. A target that registers a kernel for it
-    runs that kernel; elsewhere `mo-tmp-decompose-composites` replaces it
+    runs that kernel; elsewhere `mo-decompose-composites` replaces it
     with the ops it is made of.
   }];
 

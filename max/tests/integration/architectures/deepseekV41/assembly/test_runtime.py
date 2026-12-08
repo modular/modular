@@ -118,7 +118,7 @@ from transformers import AutoConfig, AutoTokenizer, PreTrainedTokenizerFast
 
 def test_registered_runtime_takes_text_and_images() -> None:
     assert deepseekV41_arch.tokenizer is DeepseekV41Tokenizer
-    # The text tokenizer carries the --tokenizer-impl chat encoder.
+    # The text tokenizer carries the tokenizer_impl chat encoder.
     assert issubclass(DeepseekV41Tokenizer, TextTokenizer)
     assert deepseekV41_arch.context_type is TextAndVisionContext
     assert deepseekV41_arch.input_modalities == {
@@ -891,7 +891,7 @@ def test_real_fused_dspark_named_history_virtual_sm100(
         )
         speculative = SpeculativeConfig.model_construct(
             speculative_method="dspark",
-            num_speculative_tokens=5,
+            verify_widths=5,
             draft_proposal="sampled",
             use_greedy_acceptance=False,
             draft_probs_layout="replica" if dp > 1 else "device0",

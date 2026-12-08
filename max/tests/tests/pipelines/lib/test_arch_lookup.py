@@ -26,6 +26,7 @@ from max.pipelines.lib import PipelineArgs, auto_model
 from max.pipelines.lib.arch_lookup import (
     ArchitectureTaskMismatch,
     ArchLookup,
+    ServeEngine,
     SupportedArchitecture,
 )
 from max.pipelines.lib.config import PipelineConfig
@@ -153,36 +154,30 @@ def test_task_lookup_rejects_another_tasks_architecture(
 ) -> None:
     """A name registered for one task must not answer a lookup for another.
 
-    Qwen3's embeddings architecture holds ``Qwen3ForCausalLM_ModuleV3``, and a
-    text-generation lookup asks for that name first when it prefers the
-    ModuleV3 variant; answering with the embeddings declaration runs the wrong
-    task.
+    Qwen3's embeddings architecture holds ``Qwen3ForCausalLM``, the name a
+    Qwen3 text-generation lookup asks for; answering with the embeddings
+    declaration runs the wrong task.
     """
     lookup = ArchLookup()
     embeddings = make_arch(
-        "Qwen3ForCausalLM_ModuleV3", PipelineTask.EMBEDDINGS_GENERATION
+        "Qwen3ForCausalLM", PipelineTask.EMBEDDINGS_GENERATION
     )
     register_lazy_module(
         monkeypatch, lookup, embeddings, "fake_qwen3_embedding"
     )
 
     assert (
-        lookup.resolve(
-            "Qwen3ForCausalLM_ModuleV3", PipelineTask.EMBEDDINGS_GENERATION
-        )
+        lookup.resolve("Qwen3ForCausalLM", PipelineTask.EMBEDDINGS_GENERATION)
         is embeddings
     )
     with pytest.raises(
         ArchitectureTaskMismatch,
         match=(
-            "'Qwen3ForCausalLM_ModuleV3' does not support the"
-            " 'text_generation' task: it is registered for"
-            " 'embeddings_generation'"
+            "'Qwen3ForCausalLM' does not support the 'text_generation' task:"
+            " it is registered for 'embeddings_generation'"
         ),
     ):
-        lookup.resolve(
-            "Qwen3ForCausalLM_ModuleV3", PipelineTask.TEXT_GENERATION
-        )
+        lookup.resolve("Qwen3ForCausalLM", PipelineTask.TEXT_GENERATION)
 
 
 def test_find_reports_the_architecture_asked_for_when_no_variant_matches(
@@ -221,17 +216,17 @@ def test_find_falls_back_to_base_name_when_the_suffixed_name_is_another_task(
     """The ModuleV3 preference falls back to the base name for text generation."""
     lookup = ArchLookup()
     embeddings = make_arch(
-        "Qwen3ForCausalLM_ModuleV3", PipelineTask.EMBEDDINGS_GENERATION
+        "ExampleForCausalLM_ModuleV3", PipelineTask.EMBEDDINGS_GENERATION
     )
     register_lazy_module(
-        monkeypatch, lookup, embeddings, "fake_qwen3_embedding"
+        monkeypatch, lookup, embeddings, "fake_example_embedding"
     )
-    text = make_arch("Qwen3ForCausalLM", PipelineTask.TEXT_GENERATION)
+    text = make_arch("ExampleForCausalLM", PipelineTask.TEXT_GENERATION)
     lookup.register(text)
 
     assert (
         lookup.find(
-            "Qwen3ForCausalLM",
+            "ExampleForCausalLM",
             prefer_module_v3=True,
             task=PipelineTask.TEXT_GENERATION,
         )
@@ -239,7 +234,7 @@ def test_find_falls_back_to_base_name_when_the_suffixed_name_is_another_task(
     )
     assert (
         lookup.find(
-            "Qwen3ForCausalLM",
+            "ExampleForCausalLM",
             prefer_module_v3=True,
             task=PipelineTask.EMBEDDINGS_GENERATION,
         )
@@ -407,11 +402,9 @@ def test_auto_model_rewrites_a_task_mismatch(
     assert isinstance(info.value.__cause__, ArchitectureTaskMismatch)
 
 
-def _registry_config(mach_only: bool) -> tuple[PipelineRegistry, Any]:
+def _registry_config(engine: ServeEngine) -> tuple[PipelineRegistry, Any]:
     arch = make_arch("MachOnlyForCausalLM", PipelineTask.TEXT_GENERATION)
-    registry = PipelineRegistry(
-        [dataclasses.replace(arch, mach_only=mach_only)]
-    )
+    registry = PipelineRegistry([dataclasses.replace(arch, engine=engine)])
     config = types.SimpleNamespace(
         models=types.SimpleNamespace(
             main_architecture_name="MachOnlyForCausalLM"
@@ -423,12 +416,12 @@ def _registry_config(mach_only: bool) -> tuple[PipelineRegistry, Any]:
 
 
 def test_max_serve_refuses_a_mach_only_architecture() -> None:
-    registry, config = _registry_config(mach_only=True)
-    with pytest.raises(ValueError, match="Mach only") as info:
+    registry, config = _registry_config(ServeEngine.MACH_ONLY)
+    with pytest.raises(ValueError, match=r"runs only on Mach.*--no-cascade"):
         registry.refuse_mach_only(config)
-    assert "max serve --cascade" in str(info.value)
 
 
-def test_max_serve_serves_any_other_architecture() -> None:
-    registry, config = _registry_config(mach_only=False)
+@pytest.mark.parametrize("engine", [ServeEngine.PYTHON, ServeEngine.MACH])
+def test_max_serve_serves_any_other_architecture(engine: ServeEngine) -> None:
+    registry, config = _registry_config(engine)
     registry.refuse_mach_only(config)

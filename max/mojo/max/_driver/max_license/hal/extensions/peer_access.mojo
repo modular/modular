@@ -37,7 +37,7 @@ struct RawPluginPeerAccess(HALSymbolGroup, PeerAccessV1):
             device: DeviceHandle,
             peer: DeviceHandle,
             out_can_access: OutParam[Bool, _],
-        ) thin abi("C") -> PluginResultCode,
+        ) thin abi(.c) -> PluginResultCode,
         required=True,
     ]
     var context_enable_peer_access: HALFunction[
@@ -45,7 +45,7 @@ struct RawPluginPeerAccess(HALSymbolGroup, PeerAccessV1):
         def(
             context: ContextHandle,
             peer: ContextHandle,
-        ) thin abi("C") -> PluginResultCode,
+        ) thin abi(.c) -> PluginResultCode,
         required=True,
     ]
 

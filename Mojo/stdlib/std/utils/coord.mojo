@@ -1699,16 +1699,7 @@ struct _RegTuple[*Ts: CoordLike](
         Returns:
             A reference to the specified element.
         """
-        # Return a reference to an element at the specified index, propagating
-        # mutability of self.
-        var storage_kgen_ptr = Pointer(to=self._mlir_value)._get_kgen_pointer()
-
-        # KGenPointer to the element.
-        var elt_kgen_ptr = __mlir_op.`kgen.struct.gep`[
-            index=idx.__mlir_index__(),
-            _type=Pointer[Self.Ts[idx]]._mlir_type,
-        ](storage_kgen_ptr)
-        return Pointer[_, origin_of(self)](_mlir_value=elt_kgen_ptr)[]
+        return rebind[Self.Ts[idx]](__struct_field_ref(idx, self._mlir_value))
 
     @inline(.nodebug)
     def __init__[*ElementTypes: CoordLike](out self: _RegTuple[*ElementTypes]):

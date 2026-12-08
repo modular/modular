@@ -317,6 +317,26 @@ def test_max_get_server_cmd_variant_resolves_yaml(
     assert "--trust-remote-code" not in cmd
 
 
+@pytest.mark.parametrize(
+    ("variant", "pinned"),
+    [
+        ("meta-llama/Llama-3.1-8B-Instruct__modulev3", True),
+        ("nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4__modulev3", True),
+        ("google/gemma-4-31B-it__cascade", False),
+    ],
+)
+def test_max_rows_pin_the_server_their_recipe_names(
+    monkeypatch: MonkeyPatch, variant: str, pinned: bool
+) -> None:
+    # max serve would pick Mach for the ModuleV3 Llama and Nemotron rows; they
+    # stay on the standard server unless the recipe asks for Cascade.
+    monkeypatch.setattr(smoke_test, "_inside_bazel", lambda: False)
+    cmd, _ = smoke_test.get_server_cmd(
+        "max", variant, gpu_spec=("NVIDIA B200", 1)
+    )
+    assert ("--no-cascade" in cmd) is pinned
+
+
 def test_merge_serve_extra_args_appends_when_absent() -> None:
     args = ["prog", "model", "--framework", "max-ci"]
     merged = smoke_test.merge_serve_extra_args(

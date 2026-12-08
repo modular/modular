@@ -40,7 +40,7 @@ struct Storage(Copyable):
             __get_mvalue_as_litref(self.raw)
         )
         var typed_member = rebind[
-            Pointer[Self.Cases()[id], origin_of(self.raw)]._mlir_lit_ref
+            Pointer[Self.Cases()[id], origin_of(self.raw)]._mlir_type
         ](member)
         return Pointer[Self.Cases()[id], origin_of(self)](
             _mlir_value=__mlir_op.`lit.ref.to_pointer`(typed_member)

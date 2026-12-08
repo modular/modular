@@ -29,5 +29,5 @@
 
 
 @export
-def foo() abi("C"):
+def foo() abi(.c):
     pass

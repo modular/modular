@@ -22,7 +22,7 @@ def count(*args: PythonObject) raises -> PythonObject:
 
 
 @export
-def PyInit_variadic() abi("C") -> PythonObject:
+def PyInit_variadic() abi(.c) -> PythonObject:
     try:
         var module = PythonModuleBuilder("variadic")
         module.def_function[count]("count")

@@ -2236,11 +2236,12 @@ struct DefaultEngine[*, element_width: Int = 1](TensorOps):
             A handle referring to the same storage, viewed with the new type
             parameters.
         """
-        result = {
-            _mlir_value = __mlir_op.`pop.pointer.bitcast`[
-                _type=type_of(result)._mlir_type,
-            ](storage._get_kgen_pointer())
-        }
+        result = (
+            storage.unsafe_bitcast[type_of(result).T]()
+            .unsafe_mut_cast[to_mut]()
+            .unsafe_origin_cast[to_origin]()
+            .unsafe_address_space_cast[to_address_space]()
+        )
 
     comptime OffsetResultType[
         offset_types: TypeList[Trait=CoordLike, ...],
@@ -5318,11 +5319,12 @@ struct StaticOffsetEngine[*, static_offset: Int, element_width: Int = 1](
             A handle referring to the same storage, viewed with the new type
             parameters.
         """
-        result = {
-            _mlir_value = __mlir_op.`pop.pointer.bitcast`[
-                _type=type_of(result)._mlir_type,
-            ](storage._get_kgen_pointer())
-        }
+        result = (
+            storage.unsafe_bitcast[type_of(result).T]()
+            .unsafe_mut_cast[to_mut]()
+            .unsafe_origin_cast[to_origin]()
+            .unsafe_address_space_cast[to_address_space]()
+        )
 
     comptime OffsetResultType[
         offset_types: TypeList[Trait=CoordLike, ...],

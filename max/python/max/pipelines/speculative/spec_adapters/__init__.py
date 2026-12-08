@@ -22,6 +22,9 @@ Llama 3's and holds a target's differences under one speculative method in
 ``by_method``. A target whose ModuleV3 variant builds a module of another
 kind names that variant's adapter under the variant's own name.
 
+A package outside MAX registers its target's module with
+:func:`register_target_adapter` when it registers its architectures.
+
 A module is imported only when one of its targets runs, so spec decoding
 imports no architecture it doesn't run, and a build that doesn't ship a private
 target's package never imports it.
@@ -72,10 +75,12 @@ __all__ = [
     "has_adapter",
     "hisparse_input_types",
     "host_token_domain",
+    "merged_rows_marker",
     "per_row_verify_layout_error",
     "per_row_verify_route_error",
     "prepares_every_batch",
     "primary_kv",
+    "register_target_adapter",
     "relaxed_thinking_acceptance",
     "replay_enabled",
     "replay_extra",
@@ -151,20 +156,51 @@ _TARGET_ADAPTERS: Mapping[str, str] = {
         ".qwen3_5_modulev3.spec_adapters"
     ),
     "Qwen4ExpForConditionalGeneration": "qwen4_exp_spec",
+    "UnifiedDSparkMiniMaxM3SparseForConditionalGeneration": (
+        "minimax_m3_dspark.spec_adapters"
+    ),
+    "UnifiedMTPMiniMaxM3SparseForConditionalGeneration": (
+        "minimax_m3_mtp.target_adapter"
+    ),
 }
+
+
+_REGISTERED_ADAPTERS: dict[str, str] = {}
+"""The adapter modules that packages outside MAX register, by target name."""
+
+
+def register_target_adapter(name: str, module: str) -> None:
+    """Names the module that holds a custom target's :class:`TargetAdapter`.
+
+    Spec decoding then finds the target's call under ``name``, which is an
+    architecture's name or a registered decoder's class name.
+
+    Args:
+        name: The target's name.
+        module: The importable module that defines ``ADAPTER``.
+    """
+    _REGISTERED_ADAPTERS[name] = module
+
+
+def _adapter_module(target_arch: str) -> str | None:
+    """Returns the module of the target's adapter, or ``None``."""
+    if target_arch in _TARGET_ADAPTERS:
+        return _TARGET_ADAPTERS[target_arch]
+    return _REGISTERED_ADAPTERS.get(target_arch)
 
 
 def _target_adapter(target_arch: str) -> TargetAdapter:
     # A ModuleV3 variant without an adapter of its own is its target's only
     # variant, and takes the adapter named for the target.
-    if target_arch not in _TARGET_ADAPTERS:
+    if _adapter_module(target_arch) is None:
         target_arch = target_arch.removesuffix("_ModuleV3")
-    if target_arch not in _TARGET_ADAPTERS:
+    module = _adapter_module(target_arch)
+    if module is None:
         raise ValueError(
             f"Spec decoding has no call for a {target_arch} target."
         )
     adapter = importlib.import_module(
-        _TARGET_ADAPTERS[target_arch], "max.pipelines.architectures"
+        module, "max.pipelines.architectures"
     ).ADAPTER
     assert isinstance(adapter, TargetAdapter)
     return adapter
@@ -175,7 +211,7 @@ def has_adapter(target_arch: str) -> bool:
 
     A ModuleV3 variant counts only when it names an adapter of its own.
     """
-    return target_arch in _TARGET_ADAPTERS
+    return _adapter_module(target_arch) is not None
 
 
 def _adapter_if_any(target_arch: str) -> TargetAdapter | None:
@@ -379,6 +415,28 @@ def verifies_per_row(
         )
         is None
     )
+
+
+def merged_rows_marker(target_arch: str, method: str) -> bool:
+    """Whether the per-row verify pins the merged extent via ``merged_rows``.
+
+    The block driver's per-row width read host-reads ``merged_seq_len``;
+    a signature that leaves the dim unpinned closes a dependency cycle at
+    compile, because the prefix merge consumes the packed count a shape
+    read computes from the merge's own output extent. This is the DSV4.1
+    ``image_token_mask`` pattern extended to a route that does not
+    already carry a pin, so a target that does, as DSV4.1's own strictly
+    validated engine contract records, must not opt in.
+
+    Args:
+        target_arch: The target checkpoint's architecture name.
+        method: The speculative method the pairing runs.
+
+    Returns:
+        Whether the driver declares the marker under ``method``.
+    """
+    adapter = _adapter_if_any(target_arch)
+    return adapter is not None and method in adapter.merged_rows_marker_methods
 
 
 def per_row_verify_layout_error(

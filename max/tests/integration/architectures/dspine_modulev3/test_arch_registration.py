@@ -179,11 +179,15 @@ def test_the_width_matches_pipeline_request(
     assert config.speculative.draft_width == expected
 
 
-@pytest.mark.parametrize("requested", [0, 16], ids=["zero", "overflow"])
+@pytest.mark.parametrize(
+    ("requested", "message"),
+    [(0, r"0 is not a verify width"), (16, r"width 16 .*\[1, 15\]")],
+    ids=["zero", "overflow"],
+)
 def test_pipeline_refuses_out_of_range_width(
-    pipeline_args: PipelineArgs, requested: int
+    pipeline_args: PipelineArgs, requested: int, message: str
 ) -> None:
-    with pytest.raises(ValueError, match=rf"width {requested} .*\[1, 15\]"):
+    with pytest.raises(ValueError, match=message):
         _pipeline_with_width(pipeline_args, requested)
 
 
