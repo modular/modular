@@ -381,7 +381,7 @@ struct _DefaultVariantStorage[*Ts: AnyType](
         comptime idx = _get_type_index[T, *Self.Ts]()
         return {
             _mlir_value = __mlir_op.`pop.variant.bitcast`[
-                _type=Pointer[T, origin_of(self)]._mlir_type,
+                _type=Pointer[T, origin_of(self)]._mlir_kgen_pointer_type,
                 index=idx.__mlir_index__(),
             ](Pointer(to=self._impl)._get_kgen_pointer())
         }

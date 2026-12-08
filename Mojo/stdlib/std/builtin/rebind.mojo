@@ -73,7 +73,7 @@ def rebind[
         A reference to the value rebound as `DestType`.
     """
     var lit = __get_mvalue_as_litref(src)
-    var rebound = rebind[Pointer[DestType, origin_of(src)]._mlir_lit_ref](lit)
+    var rebound = rebind[Pointer[DestType, origin_of(src)]._mlir_type](lit)
     return __get_litref_as_mvalue(rebound)
 
 

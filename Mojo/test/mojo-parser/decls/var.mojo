@@ -137,7 +137,7 @@ def walrus_control_flow(a: Int) raises:
 # CHECK-LABEL: lit.fn @"addrSpaces
 def addrSpaces[lt1: MutOrigin, lt2: ImmOrigin, as1: AddressSpace]():
     # CHECK: lit.var.decl "ref1" {{.*}}!lit.ref<!MemExample, mut {{.*}}lt1{{.*}}, #lit.struct.extract<:!SIMDLength #lit.struct.extract<:!AddressSpace as1, "_value">, "_mlir_value">>
-    var ref1: Pointer[MemExample, lt1, address_space=as1]._mlir_lit_ref
+    var ref1: Pointer[MemExample, lt1, address_space=as1]._mlir_type
 
     # CHECK: lit.alias.decl [[AS2:.*]]: !AddressSpace = {{.*}} {42}
     comptime as2: AddressSpace = AddressSpace(42)

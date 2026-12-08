@@ -1706,7 +1706,7 @@ struct _RegTuple[*Ts: CoordLike](
         # KGenPointer to the element.
         var elt_kgen_ptr = __mlir_op.`kgen.struct.gep`[
             index=idx.__mlir_index__(),
-            _type=Pointer[Self.Ts[idx]]._mlir_type,
+            _type=Pointer[Self.Ts[idx]]._mlir_kgen_pointer_type,
         ](storage_kgen_ptr)
         return Pointer[_, origin_of(self)](_mlir_value=elt_kgen_ptr)[]
 

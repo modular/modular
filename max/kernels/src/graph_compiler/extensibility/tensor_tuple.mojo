@@ -226,7 +226,7 @@ struct TensorTuple[*Ts: AnyType](
         var storage = Pointer(to=self._mlir_value)._get_kgen_pointer()
         var element = __mlir_op.`kgen.struct.gep`[
             index=idx.__mlir_index__(),
-            _type=Pointer[Self.Ts[idx]]._mlir_type,
+            _type=Pointer[Self.Ts[idx]]._mlir_kgen_pointer_type,
         ](storage)
         return Pointer[_, origin_of(self)](_mlir_value=element)[]
 

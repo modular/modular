@@ -434,7 +434,7 @@ def _fn_ptr_as_opaque[
     """Reinterprets a C ABI function as the `void *` CPython stores it in."""
     return {
         _mlir_value = __mlir_op.`pop.pointer.bitcast`[
-            _type=OpaquePointer[MutUntrackedOrigin]._mlir_type
+            _type=OpaquePointer[MutUntrackedOrigin]._mlir_kgen_pointer_type
         ](func)
     }
 

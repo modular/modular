@@ -235,7 +235,7 @@ struct __UnionStorage[case_types: _MLIR.KGENParamListType[AnyType]](
         var typed_member = rebind[
             Pointer[
                 Self._Cases()[id], origin_of(self.untagged_union)
-            ]._mlir_lit_ref
+            ]._mlir_type
         ](member)
         return Pointer[Self._Cases()[id], origin_of(self)](
             _mlir_value=__mlir_op.`lit.ref.to_pointer`(typed_member)

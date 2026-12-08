@@ -511,7 +511,7 @@ def _malloc[
         Pointer[T, MutUntrackedOrigin, address_space=.generic]
     ],
 ):
-    comptime MlirPointerType = type_of(result).T._mlir_type
+    comptime MlirPointerType = type_of(result).T._mlir_kgen_pointer_type
     var mlir_pointer: MlirPointerType
 
     comptime if is_gpu():
@@ -559,7 +559,7 @@ def _free(ptr: Optional[MutPointer[...]]):
             ]()[]
         )
     else:
-        comptime KgenPointerType = type_of(ptr).T._mlir_type
+        comptime KgenPointerType = type_of(ptr).T._mlir_kgen_pointer_type
         # SAFETY: Due to the niche optimization, `Optional[Pointer]` is
         # represented exactly as the `KgenPointerType` so we can do a bit-cast.
         var kgen_pointer = Pointer(to=ptr).unsafe_bitcast[KgenPointerType]()[]

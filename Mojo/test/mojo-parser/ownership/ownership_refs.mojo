@@ -32,11 +32,11 @@ struct MemExample(ImplicitlyCopyable):
   def mutate(mut self): pass
 
 # CHECK-LABEL: lit.fn @"borrow{{.*}}"<{{.*}}>(%a: !lit.ref<!MemExample, imm *"lt._mlir_origin`">
-def borrow[lt: ImmOrigin](a: Pointer[MemExample, lt]._mlir_lit_ref):
+def borrow[lt: ImmOrigin](a: Pointer[MemExample, lt]._mlir_type):
   pass
 
 # CHECK-LABEL: lit.fn @"mutate{{.*}}"<{{.*}}>(%a: !lit.ref<!MemExample, mut *"lt._mlir_origin`">
-def mutate[lt: MutOrigin](a: Pointer[MemExample, lt]._mlir_lit_ref):
+def mutate[lt: MutOrigin](a: Pointer[MemExample, lt]._mlir_type):
   pass
 
 # CHECK-LABEL: lit.fn @"implicit_borrow
@@ -55,8 +55,8 @@ def implicit_owned(var a: MemExample):
 # CHECK-LABEL: lit.fn @"parametricMut
 # CHECK-SAME: (%a: !lit.ref<!MemExample, mut=#lit.struct.extract<:!Bool *"o.mut`", "_mlir_value">, *"o._mlir_origin`1">) ->
 # CHECK-SAME: !lit.ref<!MemExample, mut=#lit.struct.extract<:!Bool *"o.mut`", "_mlir_value">, *"o._mlir_origin`1">
-def parametricMut[o: Origin](a: Pointer[MemExample, o]._mlir_lit_ref)
-   -> Pointer[MemExample, o]._mlir_lit_ref:
+def parametricMut[o: Origin](a: Pointer[MemExample, o]._mlir_type)
+   -> Pointer[MemExample, o]._mlir_type:
   return a
 
 # CHECK-LABEL: lit.fn @"testParametricMut
@@ -239,7 +239,7 @@ def testLifetimeOf1(a: MemExample) -> Pointer[MemExample, origin_of(a)]:
 # CHECK-LABEL: lit.fn @"testLifetimeOf2
 # CHECK-SAME: (%a: !lit.ref<!MemExample, imm *"a`"> imm_mem) ->
 # CHECK-SAME: !lit.ref<!MemExample, imm *"a`">
-def testLifetimeOf2(a: MemExample) -> Pointer[MemExample, origin_of(a)]._mlir_lit_ref:
+def testLifetimeOf2(a: MemExample) -> Pointer[MemExample, origin_of(a)]._mlir_type:
 
   # CHECK: hlcf.return {{.*}} : !lit.ref<!MemExample, imm *"a`">
   return __get_mvalue_as_litref(a)

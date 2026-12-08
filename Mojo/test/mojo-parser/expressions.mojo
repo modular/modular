@@ -1306,7 +1306,7 @@ def infer_address_space[
     mut: __mlir_type.i1,
     //,
     origin: Origin[mut=mut]
-](a: Pointer[Int, origin, address_space=AddressSpace(4)]._mlir_lit_ref):
+](a: Pointer[Int, origin, address_space=AddressSpace(4)]._mlir_type):
   # Show that we can infer the address space parameter of Pointer from a
   # !lit.ref.
 

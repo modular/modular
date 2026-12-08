@@ -393,4 +393,3 @@ lit.struct.decl @Rec<ty: type> {
 lit.struct.decl @User {
   lit.struct.field r : !lit.struct<@Rec<:type !kgen.scalar<index>>>
 }
-

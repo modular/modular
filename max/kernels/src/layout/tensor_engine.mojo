@@ -2238,7 +2238,7 @@ struct DefaultEngine[*, element_width: Int = 1](TensorOps):
         """
         result = {
             _mlir_value = __mlir_op.`pop.pointer.bitcast`[
-                _type=type_of(result)._mlir_type,
+                _type=type_of(result)._mlir_kgen_pointer_type,
             ](storage._get_kgen_pointer())
         }
 
@@ -5320,7 +5320,7 @@ struct StaticOffsetEngine[*, static_offset: Int, element_width: Int = 1](
         """
         result = {
             _mlir_value = __mlir_op.`pop.pointer.bitcast`[
-                _type=type_of(result)._mlir_type,
+                _type=type_of(result)._mlir_kgen_pointer_type,
             ](storage._get_kgen_pointer())
         }
 

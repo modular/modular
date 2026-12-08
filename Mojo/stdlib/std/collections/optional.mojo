@@ -1193,7 +1193,9 @@ struct _DefaultOptionalRegStorage[T: TrivialRegisterPassable](
         return rebind[Pointer[Tuple[U], origin_of(self)]](
             Pointer[Tuple[Self.T], origin_of(self)](
                 _mlir_value=__mlir_op.`pop.variant.bitcast`[
-                    _type=Pointer[Tuple[Self.T], origin_of(self)]._mlir_type,
+                    _type=Pointer[
+                        Tuple[Self.T], origin_of(self)
+                    ]._mlir_kgen_pointer_type,
                     index=Self._some_index,
                 ](Pointer(to=self._value)._get_kgen_pointer())
             )
