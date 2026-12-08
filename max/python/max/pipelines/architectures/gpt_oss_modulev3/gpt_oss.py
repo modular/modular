@@ -29,9 +29,11 @@ from max.nn.common_layers.rotary_embedding import (
     YarnScalingParams,
 )
 from max.nn.kv_cache import KVCacheParams, MultiKVCacheParams
+from max.nn.outputs import ReturnLogits
 from max.nn.sequential import ModuleList
 from max.pipelines.lib import ModuleV3Outputs
 from max.pipelines.lib.role_contracts import DecoderInputs, DecoderOutputs
+from max.pipelines.speculative.driver import gather_variable_rows
 from max.tensor import Tensor
 from max.tensor.sharding import DeviceMapping, DeviceMesh
 
@@ -185,19 +187,33 @@ class GptOssTextModel(
                 input_row_offsets=input_row_offsets,
             )
 
-        # Get last token logits only (no variable logits support).
-        last_token_indices = input_row_offsets[1:] - 1
-        last_token_h = F.gather(h, last_token_indices, axis=0)
-        # The LM head shards the vocabulary across the TP mesh.
-        logits = F.allgather(
-            self.lm_head(self.norm(last_token_h)), tensor_axis=-1
-        )
-        # Take only the device 0 logits to device-to-host transfer.
-        last_logits = F.cast(logits.local_shards[0], DType.float32)
+        last_token_h = F.gather(h, input_row_offsets[1:] - 1, axis=0)
+        last_logits = self._compute_logits(last_token_h)
 
-        # For now, simplified to return last token only
-        # TODO: Handle VARIABLE and ALL logits cases for distributed processing
-        return ModuleV3Outputs(next_token_logits=last_logits)
+        logits: Tensor | None = None
+        offsets: Tensor | None = None
+        if self.return_logits == ReturnLogits.VARIABLE:
+            variable_h, offsets = gather_variable_rows(
+                h, input_row_offsets, return_n_logits, self.mesh
+            )
+            logits = self._compute_logits(variable_h)
+        elif self.return_logits == ReturnLogits.ALL:
+            logits = self._compute_logits(h)
+            offsets = input_row_offsets.local_shards[0]
+
+        return ModuleV3Outputs(
+            next_token_logits=last_logits, logits=logits, logit_offsets=offsets
+        )
+
+    def _compute_logits(self, h: Tensor) -> Tensor:
+        """Returns float32 logits for ``h`` on the first device.
+
+        The LM head shards the vocabulary across the TP mesh, so the
+        allgather leaves every device with the full rows, and the graph
+        returns only the first device's copy.
+        """
+        logits = F.allgather(self.lm_head(self.norm(h)), tensor_axis=-1)
+        return F.cast(logits.local_shards[0], DType.float32)
 
 
 class GptOss(Module[[DecoderInputs], DecoderOutputs]):
