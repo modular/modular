@@ -3784,12 +3784,15 @@ public:
   /// This method indicates that the specified value needs to be destroyed after
   /// this operation.  If 'fieldsToDestroy' is non-empty then it specifies which
   /// subfields should be destroyed with zeros, otherwise the whole value needs
-  /// to be destroyed.
-  void add(Value value, ValueRef valueRef, BitVector fieldsToDestroy = {}) {
+  /// to be destroyed.  'endsLifetime' is false when a part of the value that
+  /// needs no destructor is still used after this operation.
+  void add(Value value, ValueRef valueRef, BitVector fieldsToDestroy = {},
+           bool endsLifetime = true) {
     // Look through lit.ref.immut ops to find the underlying mutable thing if
     // we can.  This also helps copy elision which checks for pointer identity.
     value = RefImmutOp::strip(value);
-    valuesToDestroy.push_back({value, valueRef, std::move(fieldsToDestroy)});
+    valuesToDestroy.push_back(
+        {value, valueRef, std::move(fieldsToDestroy), endsLifetime});
   }
 
   enum class DtorEmissionResult {
@@ -3860,13 +3863,16 @@ private:
     /// If not zero length, this indicates that some subfields are already dead
     /// and the rest need to be destroyed.
     BitVector fieldsToDestroy;
+    /// Whether destroying the whole value also ends the lifetime of its
+    /// storage.
+    bool endsLifetime;
   };
   SmallVector<ValueToDestroy> valuesToDestroy;
 
   void destroyValueIfNeeded(Value v, ValueRef valueRef,
-                            const BitVector &consumedValues,
+                            const BitVector &consumedValues, bool endsLifetime,
                             ImplicitLocOpBuilder &builder);
-  void emitDestructorCall(Value value, ValueRef valueRef,
+  void emitDestructorCall(Value value, ValueRef valueRef, bool endsLifetime,
                           ImplicitLocOpBuilder &builder);
   DtorEmissionResult optimizeCopyDestroys(Operation *opWithUse);
 
@@ -3917,7 +3923,8 @@ DestructorInserter::emitDestructors(Operation *opWithUse) {
 
   // Emit each value destruction in turn.
   for (auto &v : valuesToDestroy)
-    destroyValueIfNeeded(v.value, v.valueRef, v.fieldsToDestroy, builder);
+    destroyValueIfNeeded(v.value, v.valueRef, v.fieldsToDestroy, v.endsLifetime,
+                         builder);
 
   // Now that we're done, recycle our space for the next iteration.
   valuesToDestroy.clear();
@@ -3929,6 +3936,7 @@ DestructorInserter::emitDestructors(Operation *opWithUse) {
 /// element accesses and calls.
 void DestructorInserter::destroyValueIfNeeded(Value value, ValueRef valueRef,
                                               const BitVector &consumedValues,
+                                              bool endsLifetime,
                                               ImplicitLocOpBuilder &builder) {
 
   // If we've recursed down to a field that is already fully destroyed, then
@@ -3962,7 +3970,7 @@ void DestructorInserter::destroyValueIfNeeded(Value value, ValueRef valueRef,
     // Ok, the value needs to be dead here.  If we're tracking it and this is
     // a whole object destroy, emit a debug kill (unless we're extending the
     // debug lifetime of trivially-destructible types at -O0).
-    if (valueRef.valueId) {
+    if (valueRef.valueId && endsLifetime) {
       const ValueInfo &info = valueSet.getValueInfo(valueRef.valueId);
       if (info.debugVariable &&
           (consumedValues.empty() ||
@@ -3981,11 +3989,14 @@ void DestructorInserter::destroyValueIfNeeded(Value value, ValueRef valueRef,
     // would be better to be explicit and carry this through.
     if (auto refType = dyn_cast<RefType>(value.getType());
         refType && !refType.isDefaultAddrSpace() &&
-        stripToVarDeclLookThrough(value).getDefiningOp<VarDeclOp>())
-      return emitLifetimeEnd(value, builder);
+        stripToVarDeclLookThrough(value).getDefiningOp<VarDeclOp>()) {
+      if (endsLifetime)
+        emitLifetimeEnd(value, builder);
+      return;
+    }
 
     // Emit the destructor.
-    emitDestructorCall(value, valueRef, builder);
+    emitDestructorCall(value, valueRef, endsLifetime, builder);
     return;
   }
 
@@ -4015,7 +4026,7 @@ void DestructorInserter::destroyValueIfNeeded(Value value, ValueRef valueRef,
                                                 indexAttr, storageRef);
       destroyValueIfNeeded(elementRef,
                            valueRef.getSubfield(nextBit, element.numBits),
-                           consumedValues, builder);
+                           consumedValues, endsLifetime, builder);
       if (elementRef.use_empty())
         elementRef.getDefiningOp()->erase();
       nextBit += element.numBits;
@@ -4040,7 +4051,7 @@ void DestructorInserter::destroyValueIfNeeded(Value value, ValueRef valueRef,
     unsigned numBits = valueSet.getTypeDeclInfo().getNumFieldsInType(
         fieldVal.getType().getElementType());
     destroyValueIfNeeded(fieldVal, valueRef.getSubfield(nextBit, numBits),
-                         consumedValues, builder);
+                         consumedValues, endsLifetime, builder);
 
     // If there was no destructor generated (because the element has no
     // destructor) then remove the unused pointer access.
@@ -4100,6 +4111,7 @@ static void attachDeinitMethodNotes(InFlightDiagnostic &diag,
 /// The 'opWithUse' value, if present, is the operation using the overall value
 /// being destroyed.  This allows us to perform copy ctor+temp elision.
 void DestructorInserter::emitDestructorCall(Value value, ValueRef valueRef,
+                                            bool endsLifetime,
                                             ImplicitLocOpBuilder &builder) {
   Type destroyedType =
       ValueRef::getDereferencedType(value.getType(), valueRef.isIndirect);
@@ -4165,8 +4177,11 @@ void DestructorInserter::emitDestructorCall(Value value, ValueRef valueRef,
   TypedAttr dtor = dtorInfo.getMember();
 
   // Emit the marker to denote the end of lifetime for types with trivial dtors.
-  if (!dtor)
-    return emitLifetimeEnd(value, builder);
+  if (!dtor) {
+    if (endsLifetime)
+      emitLifetimeEnd(value, builder);
+    return;
+  }
 
   FuncType signature = cast<FuncTypeGeneratorType>(dtor.getType()).getBody();
   assert(signature.getNumResults() == 1 &&
@@ -4230,7 +4245,8 @@ void DestructorInserter::emitDestructorCall(Value value, ValueRef valueRef,
   // Emit the call to the destructor.
   LIT::CallOp::create(builder, signature.getResults()[0], dtor, implicitOrigins,
                       value);
-  emitLifetimeEnd(value, builder);
+  if (endsLifetime)
+    emitLifetimeEnd(value, builder);
 }
 
 //===----------------------------------------------------------------------===//
@@ -4308,7 +4324,7 @@ DestructorInserter::optimizeCopyDestroys(Operation *opWithUse) {
     ValueToDestroy *deadSrc = nullptr;
     Value copyDst = copyInitCall.getResult(0);
     for (auto [i, elt] : llvm::enumerate(valuesToDestroy)) {
-      if (!elt.fieldsToDestroy.empty())
+      if (!elt.fieldsToDestroy.empty() || !elt.endsLifetime)
         continue; // Can only optimize full object destructions.
 
       // Check to see if the destination is unused.  If so, we can just drop the
@@ -4357,7 +4373,7 @@ DestructorInserter::optimizeCopyDestroys(Operation *opWithUse) {
   // source is dead.
   ValueToDestroy *deadSrc = nullptr;
   for (auto [i, elt] : llvm::enumerate(valuesToDestroy)) {
-    if (!elt.fieldsToDestroy.empty())
+    if (!elt.fieldsToDestroy.empty() || !elt.endsLifetime)
       continue; // Can only optimize full object destructions.
 
     if (elt.value == copyDstMem && elt.valueRef.isIndirect) {
@@ -6115,6 +6131,10 @@ bool DestructorInsertion::scheduleNeededDtors(ValueRef use,
   for (auto origin : valueSet.getOriginFinder().findOriginsIn(valueUseType))
     checkOriginAccesses(origin, dtorInserter);
 
+  // The storage of the value stays alive while any part of it is used below,
+  // including the trivial parts that are cleared next.
+  bool endsLifetime = use.isAllMissing(consumedValues);
+
   // Trivial types don't have __del__ methods and can't be tracked, so if
   // this is referring to one of them, make sure to clear the bits so we
   // don't think they need to be destroyed.
@@ -6126,7 +6146,7 @@ bool DestructorInsertion::scheduleNeededDtors(ValueRef use,
   BitVector fieldsToDestroy;
   if (!use.isAllMissing(consumedValues))
     fieldsToDestroy = consumedValues;
-  dtorInserter.add(value, use, std::move(fieldsToDestroy));
+  dtorInserter.add(value, use, std::move(fieldsToDestroy), endsLifetime);
   use.markBits(consumedValues, true);
 
   // Return true if we destroyed the full reference.

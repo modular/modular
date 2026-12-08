@@ -173,6 +173,46 @@ def take_if_case_optional_reg() -> Int:
     return -1
 
 
+@fieldwise_init
+struct BlockConfig(TrivialRegisterPassable):
+    var blocks: Int
+    var override: OptionalReg[Int]
+
+
+@no_inline
+def make_block_config(override: Int) -> BlockConfig:
+    return BlockConfig(512, OptionalReg(override))
+
+
+# MOCO-5494: the case body stores to the subject's parent while the payload
+# binding is live.
+@no_inline
+def store_parent_field_in_if_case(override: Int) -> Int:
+    var config = make_block_config(override)
+    if case .some(n) = config.override:
+        config.blocks = n
+    return config.blocks
+
+
+@no_inline
+def store_parent_field_in_if_case_var(override: Int) -> Int:
+    var config = make_block_config(override)
+    if case .some(var n) = config.override:
+        config.blocks = n
+    return config.blocks
+
+
+@no_inline
+def store_parent_field_in_match(override: Int) -> Int:
+    var config = make_block_config(override)
+    match config.override:
+        case .some(n):
+            config.blocks = n
+        case .none:
+            pass
+    return config.blocks
+
+
 def classify_if_clauses(enabled: Bool, opt: Optional[Int]) -> String:
     if enabled:
         if case .some(value) = opt:
@@ -954,6 +994,15 @@ def test_if_case():
     print("if-case-borrow-then-take:", borrow_then_take_optional(123))
     # CHECK: if-case-register-payload: 7
     print("if-case-register-payload:", take_if_case_optional_reg())
+    # CHECK: if-case-store-parent-field: 384
+    print("if-case-store-parent-field:", store_parent_field_in_if_case(384))
+    # CHECK: if-case-var-store-parent-field: 384
+    print(
+        "if-case-var-store-parent-field:",
+        store_parent_field_in_if_case_var(384),
+    )
+    # CHECK: match-store-parent-field: 384
+    print("match-store-parent-field:", store_parent_field_in_match(384))
     # CHECK: if-case-moved-tuple-linear: 17
     print("if-case-moved-tuple-linear:", take_if_case_tuple_linear_payload())
     # CHECK: if-case-register-tuple: 17
