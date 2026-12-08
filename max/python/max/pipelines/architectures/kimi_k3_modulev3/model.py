@@ -48,7 +48,7 @@ from max import functional as F
 from max import tree
 from max.driver import CPU
 from max.dtype import DType
-from max.graph import BufferValue, TensorType, TensorValue
+from max.graph import BufferValue, DeviceRef, TensorType, TensorValue
 from max.nn import Embedding, Module
 from max.nn.common_layers.kv_cache import (
     PagedCacheValues,
@@ -92,6 +92,12 @@ from .layers.decoder_layer import (
     tensor_parallel_decoder_layer,
 )
 from .layers.dsa_attention import KimiK3DSAAttention
+from .layers.fused_decode_moe import (
+    FusedMoEHeaps,
+    fused_moe_heap_table,
+    fused_moe_heaps,
+    fused_moe_wanted,
+)
 from .layers.kda_attention import KimiK3KDAAttention
 from .layers.mla_attention import (
     KimiK3MLAAttention,
@@ -666,6 +672,27 @@ class KimiK3Model(Module[..., ModuleV3Outputs]):
             )
         return tokens.to(mesh), input_row_offsets.to(mesh)
 
+    def _fused_moe_heaps(self, hidden_states: Tensor) -> FusedMoEHeaps | None:
+        """The fused MoE's per-device heaps, on an 8-way TP mesh.
+
+        One heap per device, shared by every MegaFFN layer; a model
+        without one, or on any other mesh shape, runs the production
+        chain (see ``fused_decode_moe``).
+        """
+        if not hidden_states.is_distributed:
+            return None
+        mesh = hidden_states.mesh
+        if not fused_moe_wanted(
+            (layer.ffn for layer in self.layers),
+            mesh,
+            self.config.rms_norm_eps,
+        ):
+            return None
+        return fused_moe_heap_table(
+            fused_moe_heaps([DeviceRef.from_device(d) for d in mesh.devices]),
+            mesh,
+        )
+
     def forward(
         self,
         tokens: Tensor,
@@ -799,6 +826,7 @@ class KimiK3Model(Module[..., ModuleV3Outputs]):
         # The layer boundary carries the pending stream between the fold's
         # producer and consumer layers.
         current: Tensor | PendingAttnResStream = hidden_states
+        heaps = self._fused_moe_heaps(hidden_states)
         kda_idx = 0
         for layer_idx, layer in enumerate(self.layers):
             if layer.is_kda:
@@ -816,6 +844,7 @@ class KimiK3Model(Module[..., ModuleV3Outputs]):
                     recurrent_row_id=recurrent.live_row_ids[kda_idx],
                     input_row_offsets=input_row_offsets,
                     ep=ep,
+                    fused_moe_heaps=heaps,
                 )
                 kda_idx += 1
             else:
@@ -828,6 +857,7 @@ class KimiK3Model(Module[..., ModuleV3Outputs]):
                     mla_freqs_cis=mla_freqs_cis,
                     indexer_kv_collection=indexer_collection,
                     ep=ep,
+                    fused_moe_heaps=heaps,
                 )
             if capture_after is not None and layer_idx in capture_after:
                 # The tap layers run with the fold off, so the boundary

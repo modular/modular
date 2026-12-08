@@ -99,6 +99,41 @@ modular_py_test(
 # one stages the graph on virtual gfx950 devices, which is why it is its own
 # target (a process that has opened a real device cannot switch to virtual).
 modular_py_test(
+    name = "fused_decode_moe_gate_tests_cpu",
+    srcs = ["test_fused_decode_moe_gate.py"],
+    # Builds layers and a predicate graph on virtual gfx950 devices; a
+    # process that has opened a real device cannot switch to virtual ones,
+    # so this is its own target.
+    target_compatible_with = REQUIRES_INTERNAL_KERNELS,
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn/legacy",
+        "//max/python/max/pipelines/architectures/kimi_k3_modulev3",
+    ],
+)
+
+modular_py_test(
+    name = "fused_moe_cond_staging_tests_cpu",
+    srcs = ["test_fused_moe_cond_staging.py"],
+    # Stages the fused MoE cond on virtual gfx950 devices; a process that
+    # has opened a real device cannot switch to virtual ones, so this is
+    # its own target.
+    target_compatible_with = REQUIRES_INTERNAL_KERNELS,
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn",
+        "//max/python/max/nn/legacy",
+        "//max/python/max/pipelines/architectures/kimi_k3_modulev3",
+    ],
+)
+
+modular_py_test(
     name = "dsa_prefill_composition_tests_cpu",
     srcs = ["test_dsa_prefill_composition.py"],
     deps = [
