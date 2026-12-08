@@ -191,10 +191,10 @@
 /max/python/max/graph/ @modular/max-sdk
 /max/python/max/mlir/ @modular/max-sdk
 /max/python/max/nn/ @modular/max-sdk
-/max/python/max/pipelines/ @modular/max-sdk @modular/max-serve
+/max/python/max/pipelines/ @modular/max-sdk
 /max/python/max/pipelines/architectures/ @modular/max-serve @copilot-pull-request-reviewer
-/max/python/max/pipelines/modeling/ @modular/max-sdk
-/max/python/max/pipelines/request/ @modular/max-sdk
+/max/python/max/pipelines/kv_cache/ @modular/max-serve @modular/max-sdk
+/max/python/max/pipelines/speculative/ @modular/max-serve @modular/max-sdk
 /max/python/max/serve/ @modular/max-serve
 /max/python/max/serve/recordreplay/ @modular/max-sdk @modular/max-serve
 /max/python/max/support/ @modular/compiler
