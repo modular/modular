@@ -1163,12 +1163,15 @@ def KGEN_SourceLocOp : KGENOp<"source_loc", [Pure,
 
     Example:
     ```mlir
-     %line, %col, %fileName = kgen.source_loc[0]
+     %line, %col, %fileName, %fileNameSize = kgen.source_loc[0]
     ```
+    The filename points to NUL-terminated static bytes. Its byte count does
+    not include the terminator.
   }];
 
   let arguments = (ins AttrOfType<Index>:$inlineCount);
-  let results = (outs Index:$line, Index:$col, KGEN_StringType:$fileName);
+  let results = (outs Index:$line, Index:$col, PointerOf<SI8Scalar>:$fileName,
+                      Index:$fileNameSize);
   let assemblyFormat = [{
     `[` custom<IndexParamValue>($inlineCount) `]` attr-dict
   }];

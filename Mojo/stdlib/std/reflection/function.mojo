@@ -98,10 +98,10 @@ struct ReflectedFn[FuncType: AnyType, //, func: FuncType]:
             print(reflect_fn[my_func].display_name())  # "my_func"
             ```
         """
-        var res = __mlir_attr[
+        comptime res = __mlir_attr[
             `#kgen.get_source_name<`, Self.func, `> : !kgen.string`
         ]
-        return StaticString(res)
+        return StringLiteral[res]().as_string_slice()
 
     @staticmethod
     def linkage_name[
@@ -115,14 +115,14 @@ struct ReflectedFn[FuncType: AnyType, //, func: FuncType]:
         Returns:
             The symbol name as it appears in the linker.
         """
-        var res = __mlir_attr[
+        comptime res = __mlir_attr[
             `#kgen.get_linkage_name<`,
             target._mlir_value,
             `,`,
             Self.func,
             `> : !kgen.string`,
         ]
-        return StaticString(res)
+        return StringLiteral[res]().as_string_slice()
 
     # TODO(reflection): Extend with `parameter_count`, `parameter_names`,
     # `parameter_types`, `return_type`, `is_raising`, `is_async`,

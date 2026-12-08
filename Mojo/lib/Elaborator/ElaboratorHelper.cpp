@@ -52,21 +52,11 @@ ErrorTreeOrSuccess KGEN::materializeOffloadResult(CompileOffloadOp op,
   ImplicitLocOpBuilder b(op.getLoc(), OpBuilder(op));
   SmallVector<Value, 4> values;
   for (StringAttr bytes : {content, moduleName}) {
-    // StringAttr stores a trailing NUL. Keep it in static storage but out
-    // of the reported length, which includes any embedded NULs.
-    StringRef data = bytes.getValue();
-    StringRef terminated = data.empty()
-                               ? StringRef("\0", 1)
-                               : StringRef(data.data(), data.size() + 1);
-    auto handle = MemoryHandleAttr::get(ctx, terminated);
-    auto blob = MemoryBlobAttr::get(handle, MemoryKind::ConstGlobal, {}, {},
-                                    /*addressSpace=*/0);
-    auto model = MemoryModelAttr::get(MemorySpaceAttr::get(ctx, {blob}),
-                                      SymbolArrayAttr::get(ctx, {}));
     values.push_back(ParamConstantOp::create(
-        b, MemRefAttr::get(model, /*index=*/0, /*offset=*/0, pointerType)));
+        b, MemRefAttr::getConstGlobal(
+               MemoryHandleAttr::getNullTerminated(bytes), pointerType)));
     values.push_back(
-        ParamConstantOp::create(b, SIMDAttr::get(data.size(), lengthType)));
+        ParamConstantOp::create(b, SIMDAttr::get(bytes.size(), lengthType)));
   }
   auto result = StructCreateOp::create(b, resultType, values);
   op.replaceAllUsesWith(result.getResult());

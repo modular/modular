@@ -240,14 +240,7 @@ struct StringSpan[origin: ImmOrigin](
         Args:
             lit: The literal to construct this `StringSpan` from.
         """
-        # Since a StaticString has static origin, it will outlive
-        # whatever arbitrary `origin` the user has specified they need this
-        # slice to live for.
-        # SAFETY:
-        #   StaticString is guaranteed to use UTF-8 encoding.
-        # FIXME(MSTDL-160):
-        #   Ensure StringLiteral _actually_ always uses UTF-8 encoding.
-        self = StaticString(lit.value)
+        self = lit.as_string_slice()
 
     @always_inline("builtin")
     def __init__(out self, *, unsafe_from_utf8: ImmSpan[Byte, Self.origin]):

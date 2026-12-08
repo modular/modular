@@ -117,6 +117,8 @@ def MemoryHandleAttr : InterpreterAttr<"MemoryHandle", "memory_handle"> {
   ];
 
   let extraClassDeclaration = [{
+    /// Store the bytes and one trailing NUL, including for an empty string.
+    static MemoryHandleAttr getNullTerminated(::mlir::StringAttr bytes);
     const char *getData() { return getMemory().data.data(); }
     size_t getSize() {  return getMemory().data.size(); }
     uint64_t getAlign() { return getMemory().align; }
@@ -282,6 +284,9 @@ def MemRefAttr : InterpreterAttr<"MemRef", "memref", [TypedAttrInterface]> {
   ];
 
   let genVerifyDecl = 1;
+  let extraClassDeclaration = [{
+    static MemRefAttr getConstGlobal(MemoryHandleAttr handle, Type type);
+  }];
 }
 
 

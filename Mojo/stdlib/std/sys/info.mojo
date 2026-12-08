@@ -184,7 +184,7 @@ struct CompilationTarget[_mlir_value: _TargetType = _current_target(), //](
         Returns:
             True if the triple matches and False otherwise.
         """
-        return StringLiteral[Self.__triple()]()._is_identical(name)
+        return Self.__triple()._is_identical(name)
 
     @inline(.nodebug)
     @staticmethod
@@ -214,9 +214,16 @@ struct CompilationTarget[_mlir_value: _TargetType = _current_target(), //](
     def _arch() -> StaticString:
         return StaticString(Self.__arch())
 
+    comptime _arch_value = __mlir_attr[
+        `#kgen.param.expr<target_get_field,`,
+        Self._mlir_value,
+        `, "arch" : !kgen.string`,
+        `> : !kgen.string`,
+    ]
+
     @inline(.nodebug)
     @staticmethod
-    def __arch() -> __mlir_type.`!kgen.string`:
+    def __arch() -> StringLiteral[Self._arch_value]:
         """Get the target processor string from the compilation target.
 
         Returns:
@@ -224,12 +231,7 @@ struct CompilationTarget[_mlir_value: _TargetType = _current_target(), //](
             the GPU architecture for an accelerator target (e.g., "sm_100a",
             "gfx942"). For the host architecture, see `__triple_arch()`.
         """
-        return __mlir_attr[
-            `#kgen.param.expr<target_get_field,`,
-            Self._mlir_value,
-            `, "arch" : !kgen.string`,
-            `> : !kgen.string`,
-        ]
+        return {}
 
     @staticmethod
     def _is_arch[name: StaticString]() -> Bool:
@@ -247,13 +249,18 @@ struct CompilationTarget[_mlir_value: _TargetType = _current_target(), //](
             True if the target processor is the same as the given name, False
             otherwise.
         """
-        return StringLiteral[Self.__arch()]()._is_identical(
-            StringLiteral._From[name]()
-        )
+        return Self.__arch()._is_identical(StringLiteral._From[name]())
+
+    comptime _triple_arch_value = __mlir_attr[
+        `#kgen.param.expr<target_get_field,`,
+        Self._mlir_value,
+        `, "triple_arch" : !kgen.string`,
+        `> : !kgen.string`,
+    ]
 
     @inline(.nodebug)
     @staticmethod
-    def __triple_arch() -> __mlir_type.`!kgen.string`:
+    def __triple_arch() -> StringLiteral[Self._triple_arch_value]:
         """Get the architecture of the compilation target's triple.
 
         Returns:
@@ -261,22 +268,19 @@ struct CompilationTarget[_mlir_value: _TargetType = _current_target(), //](
             Equivalent spellings are canonicalized, so an `arm64-apple-darwin`
             triple reports "aarch64" and an `i686-*` triple reports "i386".
         """
-        return __mlir_attr[
-            `#kgen.param.expr<target_get_field,`,
-            Self._mlir_value,
-            `, "triple_arch" : !kgen.string`,
-            `> : !kgen.string`,
-        ]
+        return {}
+
+    comptime _triple_value = __mlir_attr[
+        `#kgen.param.expr<target_get_field,`,
+        Self._mlir_value,
+        `, "triple" : !kgen.string`,
+        `> : !kgen.string`,
+    ]
 
     @inline(.nodebug)
     @staticmethod
-    def __triple() -> __mlir_type.`!kgen.string`:
-        return __mlir_attr[
-            `#kgen.param.expr<target_get_field,`,
-            Self._mlir_value,
-            `, "triple" : !kgen.string`,
-            `> : !kgen.string`,
-        ]
+    def __triple() -> StringLiteral[Self._triple_value]:
+        return {}
 
     @staticmethod
     def _is_triple_arch[name: StaticString]() -> Bool:
@@ -294,9 +298,7 @@ struct CompilationTarget[_mlir_value: _TargetType = _current_target(), //](
             True if the target's architecture is the same as the given name,
             False otherwise.
         """
-        return StringLiteral[Self.__triple_arch()]()._is_identical(
-            StringLiteral._From[name]()
-        )
+        return Self.__triple_arch()._is_identical(StringLiteral._From[name]())
 
     @staticmethod
     def _eq_triple_and_arch[other: CompilationTarget]() -> Bool:
@@ -312,22 +314,20 @@ struct CompilationTarget[_mlir_value: _TargetType = _current_target(), //](
             True if both the triple and the processor architecture are the same
             as those of `other`, False otherwise.
         """
-        return StringLiteral[Self.__triple()]()._is_identical(
-            StringLiteral[other.__triple()]()
-        ) and StringLiteral[Self.__arch()]()._is_identical(
-            StringLiteral[other.__arch()]()
-        )
+        return Self.__triple()._is_identical(
+            other.__triple()
+        ) and Self.__arch()._is_identical(other.__arch())
 
     @inline(.nodebug)
     @staticmethod
     def _os() -> StaticString:
-        var res = __mlir_attr[
+        comptime res = __mlir_attr[
             `#kgen.param.expr<target_get_field,`,
             Self._mlir_value,
             `, "os" : !kgen.string`,
             `> : !kgen.string`,
         ]
-        return StaticString(res)
+        return StringLiteral[res]().as_string_slice()
 
     # ===----------------------------------------------------------------------=== #
     # Plugin attribute access
@@ -1006,9 +1006,10 @@ def _accelerator_arch() -> StaticString:
     Returns:
         The accelerator architecture string for the current target accelerator.
     """
-    return StaticString(
+    comptime arch = (
         __mlir_attr.`#kgen.param.expr<accelerator_arch> : !kgen.string`
     )
+    return StringLiteral[arch]().as_string_slice()
 
 
 comptime _sm_80x_archs: List[StaticString] = ["sm_80", "sm_86", "sm_89"]
@@ -1491,14 +1492,13 @@ def stdlib_plugin[target: _TargetType = _current_target()]() -> StaticString:
     Returns:
         The stdlib plugin name for the specified target.
     """
-    return StaticString(
-        __mlir_attr[
-            `#kgen.param.expr<target_get_field,`,
-            target,
-            `, "stdlib_plugin" : !kgen.string`,
-            `> : !kgen.string`,
-        ]
-    )
+    comptime plugin = __mlir_attr[
+        `#kgen.param.expr<target_get_field,`,
+        target,
+        `, "stdlib_plugin" : !kgen.string`,
+        `> : !kgen.string`,
+    ]
+    return StringLiteral[plugin]().as_string_slice()
 
 
 @inline(.nodebug)

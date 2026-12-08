@@ -650,18 +650,20 @@ ErrorTreeOrSuccess IsRunInComptimeInterpreterOp::parametric_interpret(
 // SourceLocOp
 //===----------------------------------------------------------------------===//
 
-/// Resolve negative inlineCounts by inspecting location.
-/// Non-negative inlineCounts can be optionally handled by providing `state`.
-/// On success, pushes the three result attributes into the result vector.
-template <typename ResultList>
-static LogicalResult sourceLocOpHelper(int64_t inlineCount, MLIRContext *ctx,
-                                       Location loc, InterpreterState *state,
-                                       ResultList &results) {
+struct SourceLoc {
+  unsigned line;
+  unsigned column;
+  StringRef filename;
+};
+
+/// Non-negative inline counts require access to the interpreter's call stack.
+static std::optional<SourceLoc>
+resolveSourceLoc(int64_t inlineCount, Location loc, InterpreterState *state) {
   LocationAttr targetLocation;
   StringRef errorLocMsg;
   if (inlineCount >= 0) {
     if (!state)
-      return failure();
+      return std::nullopt;
 
     // Need to fetch upwards in the call stack. Requires `state`.
     // Note that "0" inline count means 1 level up.
@@ -691,21 +693,11 @@ static LogicalResult sourceLocOpHelper(int64_t inlineCount, MLIRContext *ctx,
       errorLocMsg = "<unknown inlined location>";
   }
 
-  OpBuilder b(ctx);
-  auto strType = b.getType<StringType>();
-  if (!targetLocation) {
-    auto zero = b.getIndexAttr(0);
-    results.insert(results.begin(),
-                   {zero, zero, StringAttr::get(errorLocMsg, strType)});
-    return success();
-  }
-
+  if (!targetLocation)
+    return SourceLoc{0, 0, errorLocMsg};
   FileLineColLoc fileLoc = DebugInfo::extractSourceLoc(targetLocation);
-  results.insert(results.begin(),
-                 {b.getIndexAttr(fileLoc.getLine()),
-                  b.getIndexAttr(fileLoc.getColumn()),
-                  StringAttr::get(fileLoc.getFilename().getValue(), strType)});
-  return success();
+  return SourceLoc{fileLoc.getLine(), fileLoc.getColumn(),
+                   fileLoc.getFilename().getValue()};
 }
 
 LogicalResult SourceLocOp::fold(FoldAdaptor adaptor,
@@ -714,8 +706,33 @@ LogicalResult SourceLocOp::fold(FoldAdaptor adaptor,
   if (!inlineCountIntAttr)
     return failure();
 
-  return sourceLocOpHelper(inlineCountIntAttr.getInt(), getContext(), getLoc(),
-                           nullptr, results);
+  auto loc = resolveSourceLoc(inlineCountIntAttr.getInt(), getLoc(), nullptr);
+  if (!loc)
+    return failure();
+
+  Builder b(getContext());
+  auto handle =
+      MemoryHandleAttr::getNullTerminated(b.getStringAttr(loc->filename));
+  results.append({b.getIndexAttr(loc->line), b.getIndexAttr(loc->column),
+                  MemRefAttr::getConstGlobal(handle, getFileName().getType()),
+                  b.getIndexAttr(loc->filename.size())});
+  return success();
+}
+
+static ErrorTreeOrSuccess interpretSourceLoc(SourceLocOp op,
+                                             int64_t inlineCount,
+                                             InterpreterState &state) {
+  auto loc = *resolveSourceLoc(inlineCount, op.getLoc(), &state);
+  Builder b(op.getContext());
+  auto handle =
+      MemoryHandleAttr::getNullTerminated(b.getStringAttr(loc.filename));
+  auto addr = state.mapConstGlobalMemory(handle);
+  if (addr.isError())
+    return ErrorTree(op.getLoc(), addr.takeError());
+  return state.mapResults(
+      {b.getIndexAttr(loc.line), b.getIndexAttr(loc.column),
+       PointerAttr::get(op.getContext(), *addr, op.getFileName().getType()),
+       b.getIndexAttr(loc.filename.size())});
 }
 
 ErrorTreeOrSuccess SourceLocOp::interpret(ArrayRef<Attribute> operands,
@@ -726,10 +743,7 @@ ErrorTreeOrSuccess SourceLocOp::interpret(ArrayRef<Attribute> operands,
     return ErrorTree(getLoc(), Error("inlineCount must be an "
                                      "integer immediate"));
 
-  SmallVector<Attribute> results;
-  (void)sourceLocOpHelper(inlineCountIntAttr.getInt(), getContext(), getLoc(),
-                          &state, results);
-  return state.mapResults(results);
+  return interpretSourceLoc(*this, inlineCountIntAttr.getInt(), state);
 }
 
 ErrorTreeOrSuccess
@@ -742,10 +756,7 @@ SourceLocOp::parametric_interpret(ArrayRef<Attribute> operands,
     return ErrorTree(getLoc(), Error("inlineCount must be an "
                                      "integer immediate"));
 
-  SmallVector<Attribute> results;
-  (void)sourceLocOpHelper(inlineCountIntAttr.getInt(), getContext(), getLoc(),
-                          &state, results);
-  return state.mapResults(results);
+  return interpretSourceLoc(*this, inlineCountIntAttr.getInt(), state);
 }
 
 //===----------------------------------------------------------------------===//

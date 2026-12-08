@@ -16,6 +16,7 @@
 #include "LowerKGENToLLVMRewriteCABIFns.h"
 #include "LowerKGENToLLVMUtils.h"
 #include "Mojo/HLCFDialect/HLCFOps.h"
+#include "Mojo/Interpreter/InterpreterAttrs.h"
 #include "Mojo/KGENDialect/KGENAttrs.h"
 #include "Mojo/KGENDialect/KGENOps.h"
 #include "Mojo/KGENDialect/KGENTypes.h"
@@ -1188,12 +1189,16 @@ struct ConvertKGENSourceLoc : ConvertPOPToLLVMPattern<SourceLocOp> {
     Value col = ParamConstantOp::create(
         rewriter, loc, op.getCol().getType(),
         rewriter.getIndexAttr(frame ? frame.getColumn() : 0));
+    StringAttr fileName = frame ? frame.getFilename()
+                                : rewriter.getStringAttr("<unknown location>");
     Value file = ParamConstantOp::create(
-        rewriter, loc, op.getFileName().getType(),
-        StringAttr::get(frame ? frame.getFilename().getValue()
-                              : StringRef("<unknown location>"),
-                        rewriter.getType<StringType>()));
-    rewriter.replaceOp(op, {line, col, file});
+        rewriter, loc,
+        MemRefAttr::getConstGlobal(
+            MemoryHandleAttr::getNullTerminated(fileName),
+            op.getFileName().getType()));
+    Value fileSize = ParamConstantOp::create(
+        rewriter, loc, rewriter.getIndexAttr(fileName.size()));
+    rewriter.replaceOp(op, {line, col, file, fileSize});
     return success();
   }
 };
