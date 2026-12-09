@@ -31,11 +31,17 @@ import os
 import shutil
 import subprocess
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Protocol
 
+from max._artifact.metadata import ARTIFACT_VERSION, ArtifactMetadata
+from max._artifact.value_types import (
+    ARTIFACT_SUFFIX,
+    METADATA_FILE_NAME,
+    ArtifactError,
+)
 from max.pipelines.modeling.types import PipelineTask
 
 from .arch_lookup import ServeEngine, SupportedArchitecture
@@ -291,6 +297,97 @@ def mach_worker_gap(
     return None
 
 
+ARTIFACT_SERVE_ARGS = frozenset(
+    {"cascade", "force_download", "served_model_name", "verbose"}
+)
+"""The ``PipelineArgs`` fields ``max serve`` takes beside an artifact.
+
+``max export`` records every other field, and the artifact's graphs are
+compiled for those values.
+"""
+
+_EXPORT_ONLY_ARGS = ("quantization_format", "targets", "error_report_dir")
+"""Export-time settings an artifact's graphs already hold.
+
+The quantizers are ops in the exported graphs, so serving the artifact
+builds no quantization config.
+"""
+
+
+def is_artifact_path(model_path: str) -> bool:
+    """Returns whether *model_path* names a ``max export`` artifact.
+
+    The rule is the engine's: a directory whose name ends in ``.m``.
+    """
+    path = Path(model_path)
+    return path.suffix == ARTIFACT_SUFFIX and path.is_dir()
+
+
+def artifact_pipeline_args(
+    artifact: Path, overrides: Mapping[str, object] | None = None
+) -> PipelineArgs:
+    """Rebuilds the arguments *artifact* was exported with, to serve it.
+
+    The model and weight revisions are pinned to the commit the export
+    read, so the tokenizer, chat template and weights match the graphs.
+
+    Args:
+        artifact: A ``max export`` artifact directory.
+        overrides: Values for fields in :data:`ARTIFACT_SERVE_ARGS`.
+
+    Returns:
+        The arguments, with the export-only quantization settings cleared.
+
+    Raises:
+        ArtifactError: If *artifact* has no readable metadata, is of another
+            format version, records no export settings, or holds pipeline
+            stages.
+        ValueError: If *overrides* names a field the artifact fixes.
+    """
+    metadata_file = artifact / METADATA_FILE_NAME
+    if not metadata_file.is_file():
+        raise ArtifactError(
+            f"{artifact} is not a max export artifact: it has no "
+            f"{METADATA_FILE_NAME}"
+        )
+    metadata = ArtifactMetadata.from_dict(json.loads(metadata_file.read_text()))
+    if metadata.artifact_version != ARTIFACT_VERSION:
+        raise ArtifactError(
+            f"{artifact} is artifact format version "
+            f"{metadata.artifact_version}, but this max serve reads version "
+            f"{ARTIFACT_VERSION}; export it again with this MAX build"
+        )
+    inputs = metadata.export_inputs or {}
+    recorded = inputs.get("pipeline")
+    if not isinstance(recorded, dict):
+        raise ArtifactError(
+            f"{artifact} records no export settings to serve it with; "
+            "export it again with this MAX build"
+        )
+    if inputs.get("pipeline_parallel_partition") is not None:
+        raise ArtifactError(
+            f"{artifact} holds pipeline stages, which max serve does not "
+            "serve; export it without --pipeline-parallel-partition"
+        )
+    fixed = sorted(set(overrides or {}) - ARTIFACT_SERVE_ARGS)
+    if fixed:
+        raise ValueError(
+            f"{artifact} fixes {', '.join(fixed)}; pass them to max export"
+        )
+    values: dict[str, object] = {
+        k: v for k, v in recorded.items() if k not in _EXPORT_ONLY_ARGS
+    }
+    values.update(overrides or {})
+    model_path = values.get("model_path")
+    if not values.get("weight_path"):
+        for ref in metadata.model_sources:
+            if ref.repo_id == model_path:
+                values["huggingface_model_revision"] = ref.revision
+                values["huggingface_weight_revision"] = ref.revision
+                break
+    return PipelineArgs.model_validate(values)
+
+
 def _resolve_architecture(args: PipelineArgs) -> SupportedArchitecture | None:
     """Resolves *args*'s main architecture as the serve paths do."""
     PIPELINE_REGISTRY._import_custom_architectures(
@@ -314,6 +411,7 @@ def select_engine(
     legacy_only: str | None = None,
     exporter: Exporter,
     cache: ArtifactCache | None = None,
+    artifact: Path | None = None,
 ) -> EngineChoice:
     """Picks the engine and server for *args*, once, at startup.
 
@@ -325,15 +423,21 @@ def select_engine(
             ``--headless``; ``None`` when nothing does.
         exporter: Exports an artifact on a cache miss.
         cache: Where exported artifacts live. ``None`` uses the default.
+        artifact: The ``max export`` artifact ``--model`` names, which
+            *args* were rebuilt from. Only Mach serves it, and it is booted
+            as it is, with no export.
 
     Returns:
         The pick. A Mach pick carries the artifact to boot.
 
     Raises:
         ValueError: If the architecture runs only on Mach and Mach doesn't
-            serve this config, or declares Mach with no cascade pipeline.
+            serve this config, or declares Mach with no cascade pipeline,
+            or Mach can't serve *artifact*.
         RuntimeError: If the export fails.
     """
+    if artifact is not None:
+        return _artifact_choice(args, artifact, force_cascade, legacy_only)
     if force_cascade is False:
         return EngineChoice("python", "legacy", "--no-cascade")
     if legacy_only is not None:
@@ -396,6 +500,40 @@ def select_engine(
     artifact, cached = mach_artifact(args, config, exporter, cache)
     how = "artifact cached" if cached else "artifact exported"
     return EngineChoice("mach", "cascade", f"{how}: {artifact}", artifact)
+
+
+def _artifact_choice(
+    args: PipelineArgs,
+    artifact: Path,
+    force_cascade: bool | None,
+    legacy_only: str | None,
+) -> EngineChoice:
+    """Picks Mach for a ``max export`` artifact, or says why it can't.
+
+    The Python engine can't read an artifact, so there is no fallback.
+    """
+
+    def refuse(reason: str) -> ValueError:
+        return ValueError(
+            f"{artifact} is a max export artifact, which only the Rust engine "
+            f"(Mach) serves, and {reason}."
+        )
+
+    if force_cascade is False:
+        raise refuse("--no-cascade serves on the standard server")
+    if legacy_only is not None:
+        raise refuse(legacy_only)
+    if (unavailable := _mach_unavailable_reason()) is not None:
+        raise refuse(unavailable)
+    arch = _resolve_architecture(args)
+    if arch is None:
+        raise refuse(f"MAX has no architecture for {args.model_path}")
+    gap = mach_worker_gap(PipelineConfig.from_args(args), arch)
+    if gap is not None:
+        raise refuse(gap)
+    return EngineChoice(
+        "mach", "cascade", f"max export artifact {artifact}", artifact
+    )
 
 
 @dataclass(frozen=True)
@@ -493,13 +631,16 @@ def mach_artifact(
 
 __all__ = [
     "ARTIFACT_CACHE_ENV",
+    "ARTIFACT_SERVE_ARGS",
     "ENGINE_ENV",
     "STANDARD_HANDLING",
     "ArtifactCache",
     "CascadeSupport",
     "EngineChoice",
     "Exporter",
+    "artifact_pipeline_args",
     "cascade_support",
+    "is_artifact_path",
     "mach_artifact",
     "mach_worker_gap",
     "select_engine",

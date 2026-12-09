@@ -18,14 +18,18 @@ No test downloads a config, opens a device or exports a real artifact.
 from __future__ import annotations
 
 import importlib
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
+from max._artifact import ArtifactError, HuggingFaceRef
+from max._artifact.metadata import ARTIFACT_VERSION, ArtifactMetadata
 from max.pipelines.lib import (
     PipelineArgs,
     PipelineConfig,
+    PipelineRuntimeConfig,
     ServeEngine,
     serve_engine,
 )
@@ -34,6 +38,8 @@ from max.pipelines.lib.serve_engine import (
     ArtifactCache,
     EngineChoice,
     _build_identity,
+    artifact_pipeline_args,
+    is_artifact_path,
     select_engine,
 )
 from max.pipelines.modeling.types import PipelineTask
@@ -135,6 +141,7 @@ def _select(
     exporter: _Exporter | None = None,
     model_path: str = "org/model",
     flags: dict[str, Any] | None = None,
+    artifact: Path | None = None,
 ) -> EngineChoice:
     monkeypatch.setattr(
         serve_engine, "_mach_unavailable_reason", runtime or _Runtime()
@@ -145,6 +152,7 @@ def _select(
         legacy_only=legacy_only,
         exporter=exporter or _Exporter(),
         cache=ArtifactCache(tmp_path),
+        artifact=artifact,
     )
 
 
@@ -406,6 +414,137 @@ def test_engine_env_python_keeps_a_mach_architecture_on_python(
     exporter = _Exporter()
     assert _select(tmp_path, monkeypatch, exporter=exporter).engine == "python"
     assert not exporter.exports
+
+
+def test_an_artifact_boots_on_mach_without_exporting(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, no_config_gap: None
+) -> None:
+    # Neither the declaration nor a cascade factory matters for an artifact.
+    _use_arch(monkeypatch, ServeEngine.PYTHON, factory=None)
+    exporter = _Exporter()
+    artifact = tmp_path / "model.m"
+    choice = _select(
+        tmp_path, monkeypatch, exporter=exporter, artifact=artifact
+    )
+    assert (choice.engine, choice.server) == ("mach", "cascade")
+    assert choice.artifact == artifact
+    assert not exporter.exports
+
+
+@pytest.mark.parametrize(
+    ("force_cascade", "legacy_only", "has_mach", "gap", "reason"),
+    [
+        (False, None, True, None, "--no-cascade"),
+        (None, "--headless runs it", True, None, "--headless runs it"),
+        (None, None, False, None, _NO_MACH),
+        (None, None, True, "the Mach worker needs a GPU", "needs a GPU"),
+    ],
+)
+def test_an_artifact_never_falls_back_to_the_python_engine(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    force_cascade: bool | None,
+    legacy_only: str | None,
+    has_mach: bool,
+    gap: str | None,
+    reason: str,
+) -> None:
+    _use_arch(monkeypatch, ServeEngine.MACH)
+    monkeypatch.setattr(serve_engine, "mach_worker_gap", lambda c, a: gap)
+    with pytest.raises(ValueError, match=f"max export artifact.*{reason}"):
+        _select(
+            tmp_path,
+            monkeypatch,
+            force_cascade=force_cascade,
+            legacy_only=legacy_only,
+            runtime=_Runtime(has_mach),
+            artifact=tmp_path / "model.m",
+        )
+
+
+def _write_artifact(
+    path: Path,
+    pipeline: PipelineArgs,
+    *,
+    version: int = ARTIFACT_VERSION,
+    **inputs: Any,
+) -> Path:
+    path.mkdir()
+    metadata = ArtifactMetadata(
+        artifact_version=version,
+        model_sources=(HuggingFaceRef("org/model", "abc123"),),
+        max_version="26.8.0",
+        export_time="2026-12-08T00:00:00Z",
+        host_system="Linux",
+        host_machine="x86_64",
+        files={},
+        export_inputs={
+            "pipeline": pipeline.model_dump(
+                mode="json",
+                exclude={"cascade", "config_file", "section_name"},
+            ),
+            **inputs,
+        },
+    )
+    (path / "metadata.json").write_text(json.dumps(metadata.to_dict()))
+    return path
+
+
+def test_artifact_args_are_the_exported_ones(tmp_path: Path) -> None:
+    exported = PipelineArgs(
+        model_path="org/model",
+        trust_remote_code=True,
+        runtime=PipelineRuntimeConfig(max_batch_size=16),
+        quantization_format="nvfp4",
+        targets=["down_proj"],
+    )
+    artifact = _write_artifact(tmp_path / "model.m", exported)
+    assert is_artifact_path(str(artifact))
+    assert not is_artifact_path(str(tmp_path))
+
+    args = artifact_pipeline_args(artifact, {"served_model_name": "chat"})
+    assert args.model_path == "org/model"
+    assert args.trust_remote_code
+    assert args.runtime.max_batch_size == 16
+    assert args.served_model_name == "chat"
+    # The weights are the commit the export read.
+    assert args.huggingface_model_revision == "abc123"
+    assert args.huggingface_weight_revision == "abc123"
+    # The quantizers are in the graphs already.
+    assert args.quantization_format is None
+    assert args.targets == []
+
+
+def test_artifact_args_refuse_what_the_artifact_fixes(tmp_path: Path) -> None:
+    artifact = _write_artifact(
+        tmp_path / "model.m", PipelineArgs(model_path="org/model")
+    )
+    with pytest.raises(ValueError, match="fixes trust_remote_code"):
+        artifact_pipeline_args(artifact, {"trust_remote_code": True})
+
+
+@pytest.mark.parametrize(
+    ("version", "inputs", "message"),
+    [
+        (ARTIFACT_VERSION - 1, {}, "export it again"),
+        (
+            ARTIFACT_VERSION,
+            {"pipeline_parallel_partition": [10, 10]},
+            "pipeline stages",
+        ),
+    ],
+)
+def test_artifact_args_refuse_an_artifact_serve_cannot_boot(
+    tmp_path: Path, version: int, inputs: dict[str, Any], message: str
+) -> None:
+    artifact = _write_artifact(
+        tmp_path / "model.m",
+        PipelineArgs(model_path="org/model"),
+        version=version,
+        **inputs,
+    )
+    with pytest.raises(ArtifactError, match=message):
+        artifact_pipeline_args(artifact)
 
 
 def test_engine_env_rejects_other_values(

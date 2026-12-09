@@ -262,8 +262,9 @@ async def build_pipeline(
         ValueError: If no model is specified, if ``tokenizer_impl`` or
             ``model_worker_impl`` is set for a pipeline that cannot use it, or
             if the architecture runs only on Mach and Mach is unavailable.
-        NotImplementedError: If *engine* is ``"mach"`` and the architecture
-            declares no cascade pipeline.
+        NotImplementedError: If *engine* is ``"mach"``, there is no
+            *mach_artifact*, and the architecture declares no cascade
+            pipeline.
     """
     model_path = args.model_path
     if not model_path:
@@ -292,6 +293,10 @@ async def build_pipeline(
 
     arch = _resolve_architecture(config)
     factory = arch.cascade_pipeline_factory
+    # A max export artifact records its graphs and inputs, so Mach serves
+    # any text-generation architecture from one, with or without a factory.
+    if factory is None and engine == "mach" and mach_artifact is not None:
+        factory = CommonTextGenPipeline
     overridden = (
         args.tokenizer_impl is not None or args.model_worker_impl is not None
     )

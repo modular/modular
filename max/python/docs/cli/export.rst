@@ -19,6 +19,27 @@ graphs for each pipeline role, such as ``decoder`` and ``sampler``, along with
 files such as ``artifact.json`` and ``metadata.json`` and the tokenizer. The
 model weights stay in the checkpoint.
 
+Serve the artifact
+------------------
+
+Pass the artifact to ``max serve`` as the model. The server boots the Rust
+engine (Mach) on the compiled graphs, without compiling them again:
+
+.. code-block:: bash
+
+    max serve --model qwen38.m
+
+The server reads the settings the artifact was exported with, including the
+model, batch size, maximum length and devices. It downloads the tokenizer and
+weights at the checkpoint revision the export read. To change one of those
+settings, export again: the server refuses those flags beside an artifact. It
+takes ``--served-model-name``, ``--port`` and the other server options.
+
+Only Mach serves an artifact. ``max serve`` stops with an error when the build
+has no Mach runtime, when the artifact targets a CPU, and when the artifact
+needs a feature the Mach worker lacks, such as speculative decoding. It also
+stops on ``--no-cascade`` and ``--headless``, which use the Python engine.
+
 Export again
 ------------
 

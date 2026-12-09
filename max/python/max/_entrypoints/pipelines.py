@@ -22,12 +22,15 @@ import time
 from collections.abc import Callable, Iterator, Sequence
 from datetime import timedelta
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import TYPE_CHECKING, Any, TypeVar
 
 import click
 from click import shell_completion
 from max import _eager_policy
 from typing_extensions import ParamSpec
+
+if TYPE_CHECKING:
+    from max.pipelines import PipelineArgs
 
 # Please keep all max imports inside their respective functions.
 # This is best practice to keep the CLI invocation fast.
@@ -335,6 +338,52 @@ def _refuse_eager(eager: object, reason: str) -> None:
         raise click.UsageError(reason)
 
 
+def _artifact_model_path(model_path: str | None) -> Path | None:
+    """Returns ``--model`` as a path if it names a ``max export`` artifact."""
+    from max.pipelines.lib.serve_engine import is_artifact_path
+
+    if model_path and is_artifact_path(model_path):
+        return Path(model_path)
+    return None
+
+
+def _artifact_serve_args(
+    artifact: Path, config_kwargs: dict[str, Any]
+) -> PipelineArgs:
+    """Rebuilds the pipeline arguments *artifact* was exported with.
+
+    Raises:
+        click.UsageError: If a flag the artifact fixes was passed.
+        click.ClickException: If *artifact* can't be served.
+    """
+    from max._artifact import ArtifactError
+    from max.pipelines.lib.serve_engine import (
+        ARTIFACT_SERVE_ARGS,
+        artifact_pipeline_args,
+    )
+
+    ctx = click.get_current_context()
+    given = {
+        name
+        for name in config_kwargs
+        if name != "model_path"
+        and ctx.get_parameter_source(name)
+        not in (None, click.core.ParameterSource.DEFAULT)
+    }
+    if fixed := sorted(given - ARTIFACT_SERVE_ARGS):
+        flags = ", ".join(f"--{name.replace('_', '-')}" for name in fixed)
+        raise click.UsageError(
+            f"{artifact} is a max export artifact, which fixes {flags}. To"
+            " change a fixed setting, run max export again."
+        )
+    try:
+        return artifact_pipeline_args(
+            artifact, {name: config_kwargs[name] for name in given}
+        )
+    except ArtifactError as e:
+        raise click.ClickException(str(e)) from e
+
+
 def _refuse_context_parallel(
     degree: int | None, prefill: bool | None, command: str
 ) -> None:
@@ -572,7 +621,11 @@ def cli_serve(
         "serve",
     )
     _refuse_hisparse_offload(config_kwargs.get("hisparse_offload"), "serve")
-    pipeline_args = PipelineArgs.from_flat_kwargs(**config_kwargs)
+    artifact = _artifact_model_path(config_kwargs.get("model_path"))
+    if artifact is None:
+        pipeline_args = PipelineArgs.from_flat_kwargs(**config_kwargs)
+    else:
+        pipeline_args = _artifact_serve_args(artifact, config_kwargs)
     _refuse_eager(pipeline_args.runtime.eager, refusal)
     _refuse_context_parallel(
         pipeline_args.decode_context_parallel_degree,
@@ -635,6 +688,7 @@ def cli_serve(
         force_cascade=pipeline_args.cascade,
         legacy_only=legacy_only,
         exporter=SubprocessExporter(),
+        artifact=artifact,
     )
     logger.info(choice.describe(pipeline_args.model_path))
 
