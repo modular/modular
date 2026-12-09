@@ -1837,6 +1837,27 @@ mojo_test(
     ],
 )
 
+# Not legacy Metal: a kernel on another context cannot reach the C API's range.
+mojo_test(
+    name = "test_host_register_kernel.mojo.test",
+    srcs = ["test_host_register_kernel.mojo"],
+    data = _CAPI_TEST_PLUGINS,
+    env = _CAPI_TEST_PLUGIN_ENV,
+    tags = ["gpu"],
+    target_compatible_with = select({
+        "//:nvidia_gpu": [],
+        ":capi_test_hal_apple": [],
+        "//:amd_gpu": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        "//MLRT:Driver/CAPI",
+        "//MLRT:Driver/DeviceContextImpl",
+        "//max:max_mojo",
+        "@mojo//:std",
+    ],
+)
+
 # No CI GPU lane runs these; use --config=hal-device-context + a remote GPU.
 test_suite(
     name = "CAPIHALTests",

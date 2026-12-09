@@ -992,8 +992,8 @@ M_DriverDeviceAllocatorHeadroom(const M_DriverDevice *device, uint64_t *out);
 /// remote peer also maps. Unregister with `M_DriverMappingDestroy`.
 ///
 /// The driver grants access, not ownership: the caller keeps the pages, and
-/// must unmap them only after every context that touched the range has been
-/// synchronized.
+/// unmaps them after the unregister runs. The unregister waits only for this
+/// interface's copies; synchronize other work, such as kernels, first.
 
 /// Makes the host range [`pointer`, `pointer` + `byte_size`) DMA-accessible to
 /// `device`, without allocating or copying it, and writes the resulting
@@ -1017,9 +1017,8 @@ M_DRIVER_API M_DriverStatus M_DriverMemoryRegister(const M_DriverDevice *device,
 /// Queues the unregister of a range registered by `M_DriverMemoryRegister`
 /// and releases the handle. A null handle is `M_DRIVER_INVALID_ARGUMENT`.
 ///
-/// Nothing orders the unregister behind streams that copied through the
-/// range: synchronize them first, and unmap the pages after. The unregister
-/// is queued; `M_DriverDeviceSynchronize` runs it and reports a refused one.
+/// The unregister is queued behind this interface's copies through the range;
+/// `M_DriverDeviceSynchronize` runs it and reports a refused one.
 /// To register the same pages again at once, use
 /// `M_DriverMappingDestroySync`.
 M_DRIVER_API M_DriverStatus M_DriverMappingDestroy(M_DriverMapping *mapping);
@@ -1027,9 +1026,8 @@ M_DRIVER_API M_DriverStatus M_DriverMappingDestroy(M_DriverMapping *mapping);
 /// Unregisters the range on the calling thread and releases the handle,
 /// returning the vendor's unregister status, where `M_DriverMappingDestroy`
 /// only queues the unregister. This is the call to make before unmapping the
-/// pages or registering the same address again. Nothing orders it behind the
-/// streams that copied through the range, so the caller synchronizes every
-/// one of them first. The handle is released whether or not the unregister
+/// pages or registering the same address again. It waits for this
+/// interface's copies. The handle is released whether or not the unregister
 /// succeeded. Unregisters `M_DriverMappingDestroy` queued earlier on the same
 /// device run first and share the status; if one of them fails, this call's
 /// own unregister stays queued for the next `M_DriverDeviceSynchronize`. A
