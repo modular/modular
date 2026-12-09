@@ -43,7 +43,7 @@ from max.gpu.host import (
     LaunchAttributeID,
 )
 from max.gpu.host.compile import _compile_code
-from max.gpu.host._dump import _dump_forms, _KernelDumps
+from max.gpu.host._dump import _KernelDumps
 from max.gpu.host.nvidia import LaunchAttributeHolderExecutionConfig
 from max._driver.max_license.hal import (
     Context,
@@ -313,9 +313,8 @@ struct DeviceFunction[
         else:
             # Dump the caller's kernel, not the plugin's entry wrapper, as the
             # legacy backend does.
-            _dump_forms[
+            self._impl._inner[]._context._dump_once[
                 Self.func,
-                target=Self.target,
                 compile_options=Self.compile_options,
                 link_options=Self.link_options,
                 dumps=dumps,

@@ -112,7 +112,7 @@ from max.gpu.host._legacy.device_context import (
     _LegacyDeviceContextScope,
 )
 from max.gpu.host._driver_common import _DumpPath
-from max.gpu.host._dump import _dump_requested, _KernelDumps
+from max.gpu.host._dump import _KernelDumps, _requests_any
 from max.gpu.host._launch_args import _IdentityWrapper
 from max.gpu.host._driver_common import (
     StreamPriorityRange as _OverlayStreamPriorityRange,
@@ -3076,13 +3076,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                 "the legacy DeviceContext launches only grid and block"
                 " configurations"
             )
-            comptime config_dumps = _config_dumps[ConfigType]()
-            comptime assert not (
-                _dump_requested[config_dumps.asm]()
-                or _dump_requested[config_dumps.vendor_ir]()
-                or _dump_requested[config_dumps.llvm]()
-                or config_dumps.ptxas_info_verbose
-            ), (
+            comptime assert not _requests_any[_config_dumps[ConfigType]()](), (
                 "the legacy DeviceContext reads no dumps from an execution"
                 " config; pass dump_asm, dump_llvm, _dump_sass or"
                 " _ptxas_info_verbose to enqueue_function instead"

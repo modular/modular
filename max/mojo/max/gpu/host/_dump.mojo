@@ -240,6 +240,39 @@ def _write_dump[
         print(text)
 
 
+def _apply_defines[
+    target: CompilationTarget, dumps: _KernelDumps
+]() -> _KernelDumps:
+    """Returns `dumps` with the `DUMP_GPU_*` define of each form's option on
+    `target` applied."""
+    return _KernelDumps(
+        asm=_with_define[_option_for_form["asm", target](), dumps.asm](),
+        vendor_ir=_with_define[
+            _option_for_form["vendor_ir", target](), dumps.vendor_ir
+        ](),
+        llvm=_with_define[_option_for_form["llvm", target](), dumps.llvm](),
+        ptxas_info_verbose=dumps.ptxas_info_verbose,
+    )
+
+
+def _requests_any[dumps: _KernelDumps]() -> Bool:
+    """Returns whether `dumps` asks for any output."""
+    return (
+        _dump_requested[dumps.asm]()
+        or _dump_requested[dumps.vendor_ir]()
+        or _dump_requested[dumps.llvm]()
+        or dumps.ptxas_info_verbose
+    )
+
+
+def _any_dump_requested[
+    target: CompilationTarget, dumps: _KernelDumps
+]() -> Bool:
+    """Returns whether `dumps` or the `DUMP_GPU_*` defines ask `_dump_forms` for
+    any output on `target`."""
+    return _requests_any[_apply_defines[target, dumps]()]()
+
+
 @inline(.always)
 def _dump_forms[
     func_type: TrivialRegisterPassable,
@@ -270,15 +303,10 @@ def _dump_forms[
     Raises:
         If a dump file can't be written, or a CUDA toolkit tool fails.
     """
-    comptime asm_dest = _with_define[
-        _option_for_form["asm", target](), dumps.asm
-    ]()
-    comptime vendor_ir_dest = _with_define[
-        _option_for_form["vendor_ir", target](), dumps.vendor_ir
-    ]()
-    comptime llvm_dest = _with_define[
-        _option_for_form["llvm", target](), dumps.llvm
-    ]()
+    comptime applied = _apply_defines[target, dumps]()
+    comptime asm_dest = applied.asm
+    comptime vendor_ir_dest = applied.vendor_ir
+    comptime llvm_dest = applied.llvm
     comptime do_asm = _dump_requested[asm_dest]()
     comptime do_vendor_ir = _dump_requested[vendor_ir_dest]()
     comptime do_llvm = _dump_requested[llvm_dest]()
@@ -294,7 +322,7 @@ def _dump_forms[
         not ptxas_info_verbose or target.is_nvidia_gpu()
     ), "only NVIDIA targets have `ptxas -v` output"
 
-    comptime if do_asm or do_vendor_ir or do_llvm or ptxas_info_verbose:
+    comptime if _requests_any[applied]():
         # A `%` in a path takes the module name of this compile, so each way
         # to dump a kernel names its files the same.
         var compiled = _compile_code[

@@ -45,7 +45,6 @@ from max.gpu.host import (
     ExecutionConfig,
 )
 from max.gpu.host import LaunchAttribute
-from max.gpu.host._dump import _dump_forms
 from max.gpu.host._launch_args import DeviceFunctionWrapper
 from .execution_config import _config_dumps
 from .execution_config.gpu_execution_config import GPUExecutionConfiguration
@@ -319,9 +318,8 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
         try:
             # Dump the caller's kernel, not the plugin's entry wrapper, as
             # `DeviceFunction` does.
-            _dump_forms[
+            self._context[]._dump_once[
                 kernel,
-                target=Self.target,
                 compile_options=Self.target.default_compile_options(),
                 link_options="",
                 dumps=_config_dumps[ExecutionConfigType](),

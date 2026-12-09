@@ -33,7 +33,7 @@ from .stream import Stream
 from .status import STATUS_SUCCESS, HALError
 
 from std.atomic import Atomic
-from std.collections import Dict
+from std.collections import Dict, Set
 from std.collections.optional import OptionalReg
 from std.memory import (
     ImmPointer,
@@ -51,6 +51,8 @@ from std.compile import CompiledFunctionInfo, compile_info
 
 from std.sys.info import CompilationTarget
 from std.os import abort
+from max.gpu.host._dump import _any_dump_requested, _dump_forms, _KernelDumps
+from std.reflection import get_linkage_name
 
 
 #
@@ -119,6 +121,9 @@ struct _ContextCore(Movable):
     # code and name are static and a cached handle stays loaded until teardown,
     # so an address cannot come to name another function.
     var _function_alias: Dict[_FunctionAlias, FunctionHandle]
+    # The dump keys `_dump_once` has seen, so each kernel dumps once per
+    # context rather than on every launch.
+    var _dump_keys: Set[String]
     var _function_cache_lock: Pointer[Int64, MutUntrackedOrigin]
 
     def __deinit__(deinit self):
@@ -218,6 +223,7 @@ struct Context[target: CompilationTarget](
                 # context.
                 _function_cache=Dict[String, _CachedFunction](),
                 _function_alias=Dict[_FunctionAlias, FunctionHandle](),
+                _dump_keys=Set[String](),
                 _function_cache_lock=function_cache_lock,
             )
         )
@@ -821,6 +827,57 @@ struct Context[target: CompilationTarget](
         """
         var info = self._compile_inner[type_of(func), func]()
         return self.get_or_load_function(info.asm, info.function_name)
+
+    @inline(.always)
+    def _dump_once[
+        func: Some[TrivialRegisterPassable],
+        *,
+        compile_options: StaticString,
+        link_options: StaticString,
+        dumps: _KernelDumps,
+    ](self) raises:
+        """Dumps the forms of `func` that `dumps` and the `DUMP_GPU_*` defines
+        request, the first time this context is asked to.
+
+        Every launch of a kernel asks again, and would write the same output.
+        A request for other dumps of the same kernel is a separate first time,
+        and a dump that raises is tried again by the next launch.
+
+        Parameters:
+            func: The kernel to dump.
+            compile_options: The compile options `func` is compiled with.
+            link_options: The link options `func` is compiled with.
+            dumps: Where to dump each form, and whether to print the `ptxas -v`
+                output.
+
+        Raises:
+            If a dump file can't be written, or a CUDA toolkit tool fails.
+        """
+        comptime dump = _dump_forms[
+            func,
+            target=Self.target,
+            compile_options=compile_options,
+            link_options=link_options,
+            dumps=dumps,
+        ]
+        comptime if _any_dump_requested[Self.target, dumps]():
+            # The symbol of `dump` names both the kernel and the dumps it asks
+            # for.
+            comptime key = get_linkage_name[dump]()
+            self._function_cache_lock_acquire()
+            var first = key not in self._core[]._dump_keys
+            if first:
+                self._core[]._dump_keys.add(String(key))
+            self._function_cache_lock_release()
+            if first:
+                try:
+                    dump()
+                except e:
+                    # A failed dump wrote nothing, so a later launch tries again.
+                    self._function_cache_lock_acquire()
+                    self._core[]._dump_keys.discard(String(key))
+                    self._function_cache_lock_release()
+                    raise e^
 
     def unload_function(self, func: FunctionHandle) raises HALError:
         self._core[]._raw[].unload_function(self._core[]._handle, func)
