@@ -347,6 +347,13 @@ class TextGenOptions(BaseModel):
     the response conforms to the schema.
     """
 
+    grammar: str | None = None
+    """A FormatSpec grammar wire frame the model worker enforces.
+
+    Planned by a pipeline that plans its own constraints, in place of
+    ``response_format``; only the Mach model worker reads it.
+    """
+
     dkv_cache_hint: dict[str, Any] | None = None
     """The orchestrator's dKV cache hint, as the JSON object the client sent.
 
@@ -393,12 +400,26 @@ class GenAIRequest(BaseModel):
     """
 
     tool_choice: Literal["auto", "none"] = "auto"
-    """Whether the model may or must not call a tool. Nothing in cascade can
-    force a call."""
+    """Whether the model may or must not call a tool. A pipeline that
+    :py:attr:`~GenAIInterface.plans_constraints` reads a forced choice from
+    :py:attr:`constraints_json` instead; nothing else in cascade can force
+    a call."""
 
     chat_template_kwargs: dict[str, object] | None = None
     """Variables the chat template renders ``messages`` with, such as
     ``enable_thinking``."""
+
+    constraints_json: str | None = None
+    """The request members a constraint plan reads, as one JSON object: the
+    client's OpenAI ``tools``, ``tool_choice``, ``response_format``,
+    ``parallel_tool_calls`` and ``stop``, and the ``chat_template_kwargs``
+    the prompt renders with.
+
+    A pipeline that :py:attr:`~GenAIInterface.plans_constraints` requires it
+    for a chat request, and the chat route sets it. It keeps what the generic
+    fields drop: a named ``tool_choice``, ``strict``, and each schema's
+    property order, which the grammar enforces.
+    """
 
     text: TextGenOptions = Field(default_factory=TextGenOptions)
 
@@ -430,6 +451,11 @@ class GenAIInterface(ABC):
     A schema-carrying ``response_format`` is refused when it was not, as the
     standard server refuses it.
     """
+
+    plans_constraints: bool = False
+    """Whether the pipeline plans the request's constraints into a grammar
+    from :py:attr:`GenAIRequest.constraints_json`, so it enforces a
+    required or named ``tool_choice`` as well as a ``response_format``."""
 
     @abstractmethod
     def supported_input_modalities(self) -> set[Modality]:

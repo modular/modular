@@ -89,6 +89,12 @@ This version is still a work in progress.
 
 ## Inference server
 
+- Added `max serve --response-format-policy`, which takes the
+  `--tool-call-policy` values and sets how strictly the experimental cascade
+  server's Mach engine holds a `json_schema` `response_format`. Unset, cascade
+  holds a schema unless it says `"strict": false` and rejects one it can't
+  enforce whole with a 400. The standard server ignores the flag.
+
 - **Breaking change.** `--num-speculative-tokens` now takes a width list, such
   as `3,5`, for adaptive verification. The largest width sets the number of
   drafted tokens. This removes the `--adaptive-speculative-widths` flag.

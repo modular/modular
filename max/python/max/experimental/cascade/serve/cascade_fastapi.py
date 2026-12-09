@@ -79,6 +79,17 @@ async def _http_exception_response(
     )
 
 
+def _request_field(exc: RequestValidationError) -> str:
+    """Returns the top-level body field the first error is about, or ``""``.
+
+    A body that is not JSON at all fails at a character offset, not a field.
+    """
+    match exc.errors():
+        case [{"loc": ("body", str() as field, *_)}, *_]:
+            return field
+    return ""
+
+
 class CascadeFastAPI(FastAPI):
     """FastAPI subclass that centralizes the current web-layer integration.
 
@@ -139,7 +150,7 @@ class CascadeFastAPI(FastAPI):
             error=Error(
                 code="400",
                 message=str(exc),
-                param="",
+                param=_request_field(exc),
                 type="invalid_request_error",
             )
         )

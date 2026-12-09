@@ -215,7 +215,9 @@ async def test_structured_output_without_the_flag_is_refused(
         },
     )
     assert resp.status_code == 400
-    assert "--enable-structured-output" in resp.json()["error"]["message"]
+    error = resp.json()["error"]
+    assert "--enable-structured-output" in error["message"]
+    assert error["param"] == "response_format"
 
 
 @pytest.mark.asyncio
@@ -513,12 +515,15 @@ def test_response_format_requires_the_server_flag(kind: str) -> None:
 
 
 def test_response_format_names_a_worker_that_cannot_enforce_it() -> None:
-    with pytest.raises(ValueError, match="does not enforce a grammar"):
+    with pytest.raises(
+        InvalidRequestError, match="does not enforce a grammar"
+    ) as info:
         _response_format(
             _format_request({"type": "json_object"}),
             True,
             "the worker does not enforce a grammar yet",
         )
+    assert info.value.param == "response_format"
 
 
 def test_response_format_without_the_flag_keeps_the_standard_message() -> None:
@@ -668,15 +673,28 @@ class _RefusingPipeline(GenAIInterface):
 
 
 @pytest.mark.parametrize(
-    ("refusal", "code"),
+    ("refusal", "code", "param"),
     [
-        (InvalidRequestError("the Mach engine does not support min_p"), "400"),
+        (
+            InvalidRequestError("the Mach engine does not support min_p"),
+            "400",
+            "",
+        ),
         (
             InvalidRequestError(
                 "input length 9 exceeds the model's context length",
                 code="context_length_exceeded",
             ),
             "context_length_exceeded",
+            "",
+        ),
+        (
+            InvalidRequestError(
+                'named tool "absent" is absent from the tools array',
+                param="tool_choice",
+            ),
+            "400",
+            "tool_choice",
         ),
     ],
 )
@@ -687,6 +705,7 @@ async def test_a_refused_request_is_a_400_with_the_reason(
     runtime: LocalRuntime,
     refusal: InvalidRequestError,
     code: str,
+    param: str,
     route: str,
     stream: bool,
 ) -> None:
@@ -707,6 +726,7 @@ async def test_a_refused_request_is_a_400_with_the_reason(
     error = resp.json()["error"]
     assert error["message"] == str(refusal)
     assert error["code"] == code
+    assert error["param"] == param
     assert error["type"] == "invalid_request_error"
 
 
@@ -754,7 +774,9 @@ async def test_a_tool_choice_cascade_cannot_force_is_refused(
         },
     )
     assert resp.status_code == 400
-    assert "tool_choice" in resp.json()["error"]["message"]
+    error = resp.json()["error"]
+    assert "tool_choice" in error["message"]
+    assert error["param"] == "tool_choice"
 
 
 @pytest.mark.parametrize("tool_choice", ["auto", "none"])
@@ -775,6 +797,131 @@ async def test_an_auto_or_none_tool_choice_is_served(
     assert resp.status_code == 200
     assert spy.last_request is not None
     assert spy.last_request.tool_choice == tool_choice
+    assert spy.last_request.constraints_json is None
+
+
+# The llm-fuzz ``malformed_tool_*`` shapes that must be rejected.
+_MALFORMED_TOOLS = {
+    "missing_type": {"function": {"name": "lookup"}},
+    "missing_function": {"type": "function"},
+    "wrong_type": {"type": "invalid", "function": {"name": "lookup"}},
+    "missing_name": {
+        "type": "function",
+        "function": {"description": "test", "parameters": {}},
+    },
+    "parameters_not_object": {
+        "type": "function",
+        "function": {"name": "lookup", "parameters": "string"},
+    },
+    "string": "not a tool object",
+    "number": 42,
+    "null": None,
+}
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(
+    "tool", _MALFORMED_TOOLS.values(), ids=_MALFORMED_TOOLS
+)
+@pytest.mark.asyncio
+async def test_a_malformed_tool_is_a_400(
+    served_client: AsyncClient, tool: object, stream: bool
+) -> None:
+    resp = await served_client.post(
+        "/v1/chat/completions",
+        json={
+            "model": "dummy",
+            "messages": [{"role": "user", "content": "hi"}],
+            "tools": [tool],
+            "max_tokens": 1,
+            "stream": stream,
+        },
+    )
+    assert resp.status_code == 400
+    error = resp.json()["error"]
+    assert error["param"] == "tools"
+    assert error["type"] == "invalid_request_error"
+    assert error["code"] == "400"
+
+
+class _PlanningSpy(_SpyPipeline):
+    """A spy for a pipeline that plans the request's constraints itself."""
+
+    plans_constraints = True
+    structured_output_enabled = True
+
+
+_ORDERED_SCHEMA = {
+    "type": "object",
+    "properties": {"zeta": {"type": "string"}, "alpha": {"type": "integer"}},
+    "required": ["zeta", "alpha"],
+}
+
+
+@pytest.mark.parametrize(
+    "tool_choice",
+    ["required", {"type": "function", "function": {"name": "lookup"}}],
+)
+@pytest.mark.asyncio
+async def test_a_pipeline_that_plans_constraints_takes_a_forced_tool_choice(
+    runtime: LocalRuntime, tool_choice: object
+) -> None:
+    spy = _PlanningSpy()
+    app = FastAPI()
+    app.include_router(await build_router(spy, runtime))
+    tools = [
+        {
+            "type": "function",
+            "function": {"name": "lookup", "parameters": _ORDERED_SCHEMA},
+        }
+    ]
+    response_format = {
+        "type": "json_schema",
+        "json_schema": {"name": "a", "strict": True, "schema": _ORDERED_SCHEMA},
+    }
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        resp = await c.post(
+            "/v1/chat/completions",
+            json={
+                "model": "dummy",
+                "messages": [{"role": "user", "content": "hi"}],
+                "tools": tools,
+                "tool_choice": tool_choice,
+                "response_format": response_format,
+                "parallel_tool_calls": False,
+                "stop": "END",
+                "reasoning_effort": "high",
+                "max_tokens": 1,
+            },
+        )
+    assert resp.status_code == 200, resp.text
+    assert spy.last_request is not None
+    # The plan enforces the forced choice; the generic field only says one
+    # may be called.
+    assert spy.last_request.tool_choice == "auto"
+    constraints_json = spy.last_request.constraints_json
+    assert constraints_json is not None
+    constraints = json.loads(constraints_json)
+    # The plan reads reasoning from the kwargs the prompt renders with, which
+    # fold in the top-level effort.
+    kwargs = spy.last_request.chat_template_kwargs
+    assert kwargs is not None and kwargs["reasoning_effort"] == "high"
+    assert constraints == {
+        "tools": tools,
+        "tool_choice": tool_choice,
+        "response_format": response_format,
+        "parallel_tool_calls": False,
+        "stop": "END",
+        "chat_template_kwargs": kwargs,
+    }
+    # The grammar enforces property order, so the client's must survive.
+    for schema in (
+        constraints["tools"][0]["function"]["parameters"],
+        constraints["response_format"]["json_schema"]["schema"],
+    ):
+        assert list(schema["properties"]) == ["zeta", "alpha"]
 
 
 @pytest.mark.parametrize(

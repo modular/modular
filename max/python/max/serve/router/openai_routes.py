@@ -2218,12 +2218,7 @@ def _record_request_feature_metrics(
     tools: list[TextGenerationRequestTool] | None,
     completion_request: CreateChatCompletionRequest,
 ) -> None:
-    """Counts the tool-calling and structured-output features a request asked for.
-
-    Takes the converted ``tools``, not ``completion_request.tools``: that one
-    is a lazily-validated pydantic ``Iterable``, truthy even when empty, and
-    iterating it here would consume it before the conversion runs.
-    """
+    """Counts the tool-calling and structured-output features a request asked for."""
     if tools:
         METRICS.tool_call_requests(
             _tool_choice_label(completion_request.tool_choice)

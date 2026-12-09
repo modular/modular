@@ -22,7 +22,6 @@ model is loaded.
 
 from __future__ import annotations
 
-import json
 from collections.abc import (
     AsyncGenerator,
     AsyncIterable,
@@ -55,7 +54,6 @@ from max.experimental.cascade.workers.max_model_worker import (
 from max.experimental.cascade.workers.max_tokenizer import (
     HFTokenizerOptions,
     make_tokenizer_worker,
-    template_tools,
 )
 from max.experimental.cascade.workers.model_worker import ModelWorker
 from max.experimental.cascade.workers.tokenizer_worker import (
@@ -207,15 +205,21 @@ class CommonTextGenPipeline(GenAIPipeline):
         # The special tokens the detokenizer drops. ``None`` drops them all.
         self._skipped_special_ids: list[int] | None = None
         self.parser = ChatParserWorker(self._parser_config)
-        # Mach's output is read with the artifact's FormatSpec document, as
-        # the orchestrator in front of Mach reads it. Without one, the Python
-        # parsers the config names read the detokenized text.
+        # A chat request to Mach is planned and its output read with the
+        # artifact's FormatSpec document, as the orchestrator in front of
+        # Mach plans and reads it. Without one, the Python parsers the config
+        # names read the detokenized text, and nothing is enforced.
         self.format_parser = (
-            FormatSpecParser(config.model.model_path, mach_artifact)
+            FormatSpecParser(
+                config.model.model_path,
+                mach_artifact,
+                config.sampling.tool_call_policy,
+                config.sampling.response_format_policy,
+            )
             if mach_artifact is not None and carries_format_spec(mach_artifact)
             else None
         )
-        self._tool_call_policy = config.sampling.tool_call_policy
+        self.plans_constraints = self.format_parser is not None
 
     async def deploy(self, runtime: Runtime) -> None:
         """Deploys the workers and builds the model's reasoning parser.
@@ -264,6 +268,15 @@ class CommonTextGenPipeline(GenAIPipeline):
         upstream worker) and the orchestrator never sits in the middle of every
         token doing per-chunk RPCs.
         """
+        constraints = None
+        if self.format_parser is not None and req.prompt is None:
+            constraints = req.constraints_json
+            if constraints is None:
+                raise ValueError(
+                    "This pipeline plans a chat request's constraints from "
+                    "GenAIRequest.constraints_json, which the request does "
+                    "not set."
+                )
         if req.prompt is not None:
             encode_prompt = getattr(self.tokenizer, "encode_prompt", None)
             if encode_prompt is None:
@@ -288,8 +301,19 @@ class CommonTextGenPipeline(GenAIPipeline):
         # Materialize the prompt once: the parser reports its length as the
         # prompt-token usage, and the decode request can carry the array.
         token_array = await tokens
+        options = req.text.model_copy(update={"stop": None})
+        plan = None
+        if self.format_parser is not None and constraints is not None:
+            plan = await (
+                await self.format_parser.plan(constraints, token_array)
+            )
+            # The plan's grammar holds the response_format, so the engine
+            # takes the one in its place.
+            options = options.model_copy(
+                update={"response_format": None, "grammar": plan["grammar"]}
+            )
         gen_tokens: AsyncIterable[Int32Array] = await self.model.decode(
-            req.text.model_copy(update={"stop": None}), token_array
+            options, token_array
         )
         # A MAX model worker stops at them itself, after ``min_new_tokens``.
         # Any other, such as Mach, may not, so the pipeline ends the response
@@ -302,13 +326,9 @@ class CommonTextGenPipeline(GenAIPipeline):
             gen_tokens = _through_stop_token(
                 gen_tokens, req.text.stop_token_ids
             )
-        if self.format_parser is not None and req.prompt is None:
+        if self.format_parser is not None and plan is not None:
             return await self.format_parser.parse_stream(
-                gen_tokens,
-                token_array,
-                json.dumps(template_tools(req.tools, self._tool_call_policy)),
-                req.tool_choice,
-                req.text.stop or [],
+                gen_tokens, token_array, plan["parser"]
             )
         text = await self.tokenizer.decode_stream(
             gen_tokens, self._skipped_special_ids

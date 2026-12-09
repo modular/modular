@@ -48,6 +48,7 @@ from openai.types import (
 from openai.types.chat import (
     ChatCompletion as _OpenAIChatCompletion,
     ChatCompletionChunk as _OpenAIChatCompletionChunk,
+    ChatCompletionFunctionToolParam,
     ChatCompletionMessage as _OpenAIChatCompletionMessage,
     ChatCompletionMessageFunctionToolCall as ChatCompletionMessageToolCall,
     ChatCompletionTokenLogprob,
@@ -478,6 +479,11 @@ class CreateChatCompletionRequest(
     # boolean ``schema`` (a valid JSON Schema). Pydantic emits a plain dict;
     # the route reads it via dict access.
     response_format: ResponseFormat | None = None
+
+    # Re-typed from the SDK's lazily validated ``Iterable`` of every tool kind:
+    # a list fails a malformed tool at request validation, not at first read,
+    # and only function tools, the one kind the routes serve, are accepted.
+    tools: list[ChatCompletionFunctionToolParam] | None = None
 
     # ``stream`` lives on the OpenAI streaming/non-streaming subclasses, not
     # on ``CompletionCreateParamsBase`` - declare it explicitly here.

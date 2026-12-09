@@ -33,7 +33,7 @@ import uuid
 from collections.abc import AsyncIterator, Awaitable, Mapping, Sequence
 from typing import Any, Literal
 
-from max.experimental.cascade.core import pipeline_method
+from max.experimental.cascade.core import InvalidRequestError, pipeline_method
 from max.experimental.cascade.interfaces.gen_ai import (
     ChatMessage,
     GenAIChunk,
@@ -125,13 +125,15 @@ def _message_parts(message: Mapping[str, Any]) -> list[GenAIChunk]:
     return parts
 
 
-def _convert_tools(request: CreateChatCompletionRequest) -> list[GenAITool]:
+def _convert_tools(
+    request_tools: Sequence[Mapping[str, Any]],
+) -> list[GenAITool]:
     """Convert the request's tool definitions into their generic form.
 
     Tools without a resolvable name are dropped, matching the MAX Serve route.
     """
     tools: list[GenAITool] = []
-    for tool in request.tools or []:
+    for tool in request_tools:
         name = maybe_name_from_tool(tool)
         if not name:
             continue
@@ -167,8 +169,8 @@ def _response_format(
     ``--enable-structured-output`` was set.
 
     Raises:
-        ValueError: If a schema format is requested without the flag, or the
-            model worker cannot enforce one.
+        InvalidRequestError: If a schema format is requested without the
+            flag, or the model worker cannot enforce one.
     """
     response_format = request.response_format
     if not response_format:
@@ -177,13 +179,16 @@ def _response_format(
     if kind not in ("json_object", "json_schema"):
         return None
     if not structured_output_enabled:
-        raise ValueError(
+        raise InvalidRequestError(
             "response_format requires --enable-structured-output. Restart the "
             "server with --enable-structured-output to allow "
-            "schema-constrained responses."
+            "schema-constrained responses.",
+            param="response_format",
         )
     if structured_output_unsupported is not None:
-        raise ValueError(structured_output_unsupported)
+        raise InvalidRequestError(
+            structured_output_unsupported, param="response_format"
+        )
     if kind == "json_object":
         return {"type": "json_schema", "json_schema": {"type": "object"}}
     schema_param = response_format.get("json_schema") or {}
@@ -220,22 +225,50 @@ def reject_unserved_fields(
 
 
 def _tool_choice(
-    request: CreateChatCompletionRequest,
+    request: CreateChatCompletionRequest, plans_constraints: bool
 ) -> Literal["auto", "none"]:
     """Maps ``tool_choice`` onto the choices cascade honors.
 
+    A required or named choice is ``auto`` here: the pipeline that forces it
+    reads it from :py:attr:`GenAIRequest.constraints_json`.
+
     Raises:
-        ValueError: If it is ``required`` or names a tool. Nothing in cascade
+        InvalidRequestError: If it is ``required`` or names a tool and the
+            pipeline does not plan its constraints. Nothing else in cascade
             forces a tool call, so either would act as ``auto``.
     """
     choice = request.tool_choice
-    if choice is None or choice == "auto":
-        return "auto"
     if choice == "none":
         return "none"
-    raise ValueError(
-        "Cascade does not support a required or named tool_choice; use "
-        "'auto' or 'none'."
+    if choice is None or choice == "auto" or plans_constraints:
+        return "auto"
+    raise InvalidRequestError(
+        "Cascade does not support a required or named tool_choice for this "
+        "model; use 'auto' or 'none'.",
+        param="tool_choice",
+    )
+
+
+def _constraints_json(
+    request: CreateChatCompletionRequest,
+    request_tools: Sequence[Mapping[str, Any]],
+) -> str:
+    """The members a constraint plan reads, as the client sent them.
+
+    Dumped from the validated dicts without sorting, so each schema keeps the
+    property order the grammar enforces. The kwargs are the ones the prompt
+    renders with, so the plan reads the reasoning setting the prompt holds.
+    """
+    members = {
+        "tools": list(request_tools) or None,
+        "tool_choice": request.tool_choice,
+        "response_format": request.response_format,
+        "parallel_tool_calls": request.parallel_tool_calls,
+        "stop": request.stop,
+        "chat_template_kwargs": request.resolved_chat_template_kwargs,
+    }
+    return json.dumps(
+        {name: value for name, value in members.items() if value is not None}
     )
 
 
@@ -288,8 +321,18 @@ def to_gen_ai_request(
     request: CreateChatCompletionRequest,
     structured_output_enabled: bool,
     structured_output_unsupported: str | None = None,
+    plans_constraints: bool = False,
 ) -> GenAIRequest:
     """Convert an OpenAI chat-completion request into a cascade request.
+
+    Args:
+        request: The client's request.
+        structured_output_enabled: Whether ``--enable-structured-output``
+            was set.
+        structured_output_unsupported: Why the pipeline cannot enforce a
+            ``response_format``, or ``None`` when it can.
+        plans_constraints: Whether the pipeline plans the request's
+            constraints itself, from the members this carries verbatim.
 
     Raises:
         ValueError: If the request carries content this schema cannot express,
@@ -301,6 +344,7 @@ def to_gen_ai_request(
         request.n,
         request.logit_bias,
     )
+    request_tools = request.tools or []
     return GenAIRequest(
         messages=[
             ChatMessage(
@@ -310,9 +354,14 @@ def to_gen_ai_request(
             )
             for message in request.messages
         ],
-        tools=_convert_tools(request),
-        tool_choice=_tool_choice(request),
+        tools=_convert_tools(request_tools),
+        tool_choice=_tool_choice(request, plans_constraints),
         chat_template_kwargs=request.resolved_chat_template_kwargs,
+        constraints_json=(
+            _constraints_json(request, request_tools)
+            if plans_constraints
+            else None
+        ),
         text=_text_gen_options(
             request, structured_output_enabled, structured_output_unsupported
         ),
@@ -329,6 +378,7 @@ class OpenAIChatCompletionPipeline(CascadePipeline):
         min_chunk_tokens: int = 1,
         structured_output_enabled: bool = False,
         structured_output_unsupported: str | None = None,
+        plans_constraints: bool = False,
     ) -> None:
         """Wrap *gen_ai*, adding a formatter worker for OpenAI chat responses.
 
@@ -345,9 +395,13 @@ class OpenAIChatCompletionPipeline(CascadePipeline):
                 as the standard server does.
             structured_output_unsupported: Why the model worker cannot
                 enforce a schema response format, or ``None`` when it can.
+            plans_constraints: Whether *gen_ai* plans the request's
+                constraints itself, which lets a required or named
+                ``tool_choice`` through.
         """
         self.structured_output_enabled = structured_output_enabled
         self.structured_output_unsupported = structured_output_unsupported
+        self.plans_constraints = plans_constraints
         self.gen_ai = gen_ai
         self.formatter = OpenAIChatFormatter(
             emit_reasoning_content, min_chunk_tokens
@@ -379,6 +433,7 @@ class OpenAIChatCompletionPipeline(CascadePipeline):
             request,
             self.structured_output_enabled,
             self.structured_output_unsupported,
+            self.plans_constraints,
         )
         return self._sse_frames(
             req, request.model, include_usage, started, turn
@@ -436,6 +491,7 @@ class OpenAIChatCompletionPipeline(CascadePipeline):
             request,
             self.structured_output_enabled,
             self.structured_output_unsupported,
+            self.plans_constraints,
         )
         chunks = await self.gen_ai._generate_iterator(req)
         return await self.formatter.format_complete(

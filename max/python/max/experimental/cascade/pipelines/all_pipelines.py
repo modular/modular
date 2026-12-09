@@ -346,12 +346,15 @@ async def build_pipeline(
         pipeline.structured_output_enabled = (
             config.sampling.enable_structured_output
         )
-        if not isinstance(pipeline.model, MAXModelWorker):
+        if not (
+            isinstance(pipeline.model, MAXModelWorker)
+            or pipeline.plans_constraints
+        ):
             pipeline.structured_output_unsupported = (
                 f"response_format is not supported by the "
-                f"{type(pipeline.model).__name__} model worker, which does not "
-                "enforce a grammar yet. Serve the model with --no-cascade to "
-                "use schema-constrained responses."
+                f"{type(pipeline.model).__name__} model worker without a "
+                "FormatSpec document in its artifact. Serve the model with "
+                "--no-cascade to use schema-constrained responses."
             )
         return pipeline
     for flag, value in (

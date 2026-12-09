@@ -61,8 +61,12 @@ from max.experimental.cascade.pipelines.dummy_textgen import (
 )
 from max.experimental.cascade.pipelines.echo_textgen import EchoTextGenPipeline
 from max.experimental.cascade.pipelines.legacy_serve import LegacyServePipeline
+from max.experimental.cascade.serve.openai_chat_pipeline import (
+    to_gen_ai_request,
+)
 from max.experimental.cascade.workers import max_tokenizer
 from max.experimental.cascade.workers.format_spec_parser import (
+    FormatPlan,
     FormatSpecParser,
 )
 from max.experimental.cascade.workers.max_model_worker import (
@@ -107,8 +111,9 @@ from max.pipelines.modeling.types import (
     PipelineTask,
     ReasoningParser,
 )
-from max.pipelines.sampling import ToolCallPolicy
+from max.pipelines.sampling import SamplingConfig, ToolCallPolicy
 from max.serve.config import Settings
+from max.serve.schemas.openai import CreateChatCompletionRequest
 
 
 class _StubReasoningParser(ReasoningParser):
@@ -137,6 +142,8 @@ class _HalfDeclaredParser(_StubReasoningParser):
 class _StubModelWorker(ModelWorker):
     """Model worker named by ``model_worker_impl`` in these tests."""
 
+    seen: ClassVar[list[TextGenOptions]] = []
+
     def __init__(
         self, config: PipelineConfig, artifact: Path | None = None
     ) -> None:
@@ -148,6 +155,7 @@ class _StubModelWorker(ModelWorker):
     async def decode(
         self, options: TextGenOptions, tokens: Int32Array
     ) -> AsyncIterator[Int32Array]:
+        self.seen.append(options)
         yield tokens
 
 
@@ -456,6 +464,7 @@ async def test_build_pipeline_serves_on_mach_when_available(
     assert isinstance(pipeline, CommonTextGenPipeline)
     assert isinstance(pipeline.tokenizer, _CodePointTokenizer)
     assert isinstance(pipeline.model, _StubModelWorker)
+    assert not pipeline.plans_constraints
     assert pipeline.structured_output_unsupported is not None
     assert "_StubModelWorker" in pipeline.structured_output_unsupported
 
@@ -1453,23 +1462,35 @@ def test_every_modulev3_port_of_a_cascade_architecture_declares_it() -> None:
 class _FormatSpecParserStandIn(Worker):
     """Runs where the Rust ``FormatSpecParser`` would, recording its calls."""
 
-    seen: ClassVar[list[tuple[list[int], str, str, list[str]]]] = []
+    plans: ClassVar[list[tuple[str, list[int]]]] = []
+    parses: ClassVar[list[tuple[list[int], str]]] = []
 
-    def __init__(self, model: str, artifact: Path) -> None:
+    def __init__(
+        self,
+        model: str,
+        artifact: Path,
+        tool_call_policy: ToolCallPolicy | None,
+        response_format_policy: ToolCallPolicy | None,
+    ) -> None:
         super().__init__(deploy_hints=["cpu"])
         self.model = model
         self.artifact = artifact
+        self.tool_call_policy = tool_call_policy
+        self.response_format_policy = response_format_policy
+
+    @worker_method()
+    async def plan(self, request: str, prompt: Int32Array) -> FormatPlan:
+        self.plans.append((request, prompt.tolist()))
+        return {"grammar": "frame", "parser": "opaque"}
 
     @worker_method()
     async def parse_stream(
         self,
         token_iter: AsyncIterable[Int32Array],
         prompt: Int32Array,
-        tools: str,
-        tool_choice: str,
-        stop: list[str],
+        parser: str,
     ) -> AsyncIterator[GenAIChunk]:
-        self.seen.append((prompt.tolist(), tools, tool_choice, stop))
+        self.parses.append((prompt.tolist(), parser))
         async for tokens in token_iter:
             yield GenAITextChunk(text="".join(map(chr, tokens.tolist())))
 
@@ -1483,9 +1504,14 @@ def _artifact(directory: Path, *, format_spec: bool) -> Path:
     return directory
 
 
-def _mach_pipeline(artifact: Path) -> CommonTextGenPipeline:
+def _mach_pipeline(
+    artifact: Path, sampling: SamplingConfig | None = None
+) -> CommonTextGenPipeline:
+    args = _args("some-org/some-llm")
+    if sampling is not None:
+        args = args.model_copy(update={"sampling": sampling})
     return CommonTextGenPipeline(
-        PipelineConfig.from_args(_args("some-org/some-llm")),
+        PipelineConfig.from_args(args),
         tokenizer_impl=f"{__name__}:_CodePointTokenizer",
         model_worker_impl=f"{__name__}:_StubModelWorker",
         mach_artifact=artifact,
@@ -1495,10 +1521,18 @@ def _mach_pipeline(artifact: Path) -> CommonTextGenPipeline:
 def test_a_mach_artifact_with_a_format_spec_parses_with_it(
     tmp_path: Path,
 ) -> None:
-    pipeline = _mach_pipeline(_artifact(tmp_path, format_spec=True))
+    sampling = SamplingConfig(
+        tool_call_policy=ToolCallPolicy.FORCE_UNCONSTRAINED,
+        response_format_policy=ToolCallPolicy.FORCE_STRICT_FALSE,
+    )
+    pipeline = _mach_pipeline(_artifact(tmp_path, format_spec=True), sampling)
     assert isinstance(pipeline.format_parser, FormatSpecParser)
     assert pipeline.format_parser.model == "some-org/some-llm"
     assert pipeline.format_parser.artifact == tmp_path
+    # The Rust worker plans every request under the server's policies.
+    state = pipeline.format_parser.__getstate__()
+    assert state["tool_call_policy"] == "force_unconstrained"
+    assert state["response_format_policy"] == "force_strict_false"
 
 
 def test_a_mach_artifact_without_a_format_spec_keeps_the_python_parsers(
@@ -1511,18 +1545,22 @@ def test_a_mach_artifact_without_a_format_spec_keeps_the_python_parsers(
 
 
 @pytest.mark.asyncio
-async def test_the_format_spec_parser_reads_the_generated_tokens(
+async def test_one_plan_grammars_the_engine_and_seeds_the_parser(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setattr(
         common_textgen, "FormatSpecParser", _FormatSpecParserStandIn
     )
     pipeline = _mach_pipeline(_artifact(tmp_path, format_spec=True))
-    tool = GenAITool(name="lookup", parameters={"type": "object"})
+    assert pipeline.plans_constraints
+    constraints = '{"response_format": {"type": "json_object"}}'
     request = GenAIRequest(
         messages=[ChatMessage.text("user", "hello")],
-        tools=[tool],
-        text=TextGenOptions(stop=["lo"]),
+        constraints_json=constraints,
+        text=TextGenOptions(
+            stop=["lo"],
+            response_format={"type": "json_schema", "json_schema": {}},
+        ),
     )
     async with LocalRuntime() as runtime:
         await pipeline.deploy(runtime)
@@ -1533,13 +1571,34 @@ async def test_the_format_spec_parser_reads_the_generated_tokens(
     assert [c.text for c in chunks if isinstance(c, GenAITextChunk)] == [
         "hello"
     ]
-    prompt, tools, tool_choice, stop = _FormatSpecParserStandIn.seen[-1]
-    assert prompt == [ord(char) for char in "hello"]
-    policy = PipelineConfig.from_args(
-        _args("some-org/some-llm")
-    ).sampling.tool_call_policy
-    assert json.loads(tools) == max_tokenizer.template_tools([tool], policy)
-    assert (tool_choice, stop) == ("auto", ["lo"])
+    prompt = [ord(char) for char in "hello"]
+    assert _FormatSpecParserStandIn.plans[-1] == (constraints, prompt)
+    options = _StubModelWorker.seen[-1]
+    assert options.grammar == "frame"
+    assert options.response_format is None, "the grammar holds it instead"
+    assert _FormatSpecParserStandIn.parses[-1] == (prompt, "opaque")
+
+
+@pytest.mark.asyncio
+async def test_a_planning_pipeline_refuses_a_chat_request_it_cannot_plan(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A response_format without the plan's members is never served
+    unconstrained."""
+    monkeypatch.setattr(
+        common_textgen, "FormatSpecParser", _FormatSpecParserStandIn
+    )
+    pipeline = _mach_pipeline(_artifact(tmp_path, format_spec=True))
+    request = GenAIRequest(
+        messages=[ChatMessage.text("user", "hello")],
+        text=TextGenOptions(response_format={"type": "json_object"}),
+    )
+    decoded = len(_StubModelWorker.seen)
+    async with LocalRuntime() as runtime:
+        await pipeline.deploy(runtime)
+        with pytest.raises(ValueError, match="constraints_json"):
+            [chunk async for chunk in pipeline.generate(request)]
+    assert len(_StubModelWorker.seen) == decoded, "nothing was decoded"
 
 
 @pytest.mark.asyncio
@@ -1552,13 +1611,150 @@ async def test_a_completion_prompt_keeps_the_python_parsers(
     )
     pipeline = _mach_pipeline(_artifact(tmp_path, format_spec=True))
     request = GenAIRequest(prompt="hello", text=TextGenOptions(stop=["lo"]))
-    calls = len(_FormatSpecParserStandIn.seen)
+    calls = len(_FormatSpecParserStandIn.parses)
     async with LocalRuntime() as runtime:
         await pipeline.deploy(runtime)
         chunks = [chunk async for chunk in pipeline.generate(request)]
 
-    assert len(_FormatSpecParserStandIn.seen) == calls
+    assert len(_FormatSpecParserStandIn.parses) == calls
     # The stand-in ignores stop strings; the Python parser cuts at one.
     assert "".join(c.text for c in chunks if isinstance(c, GenAITextChunk)) == (
         "hel"
     )
+
+
+@pytest.mark.asyncio
+async def test_a_mach_pipeline_without_a_format_spec_sends_no_grammar(
+    tmp_path: Path,
+) -> None:
+    pipeline = _mach_pipeline(_artifact(tmp_path, format_spec=False))
+    assert not pipeline.plans_constraints
+    request = GenAIRequest(messages=[ChatMessage.text("user", "hi")])
+    async with LocalRuntime() as runtime:
+        await pipeline.deploy(runtime)
+        [chunk async for chunk in pipeline.generate(request)]
+    assert _StubModelWorker.seen[-1].grammar is None
+
+
+_ORDERED_SCHEMA = {
+    "type": "object",
+    "properties": {"zeta": {"type": "string"}, "alpha": {"type": "integer"}},
+    "required": ["zeta", "alpha"],
+}
+
+
+def _chat_request(**members: object) -> CreateChatCompletionRequest:
+    return CreateChatCompletionRequest.model_validate(
+        {
+            "model": "some-org/some-llm",
+            "messages": [{"role": "user", "content": "hello"}],
+            "tools": [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "lookup",
+                        "parameters": _ORDERED_SCHEMA,
+                    },
+                }
+            ],
+            **members,
+        }
+    )
+
+
+async def _built_mach_pipeline(
+    monkeypatch: pytest.MonkeyPatch, *, format_spec: bool
+) -> CommonTextGenPipeline:
+    _stub_llama_arch(monkeypatch)
+    _install_mach(monkeypatch, reason=None)
+    monkeypatch.setattr(
+        common_textgen, "carries_format_spec", lambda artifact: format_spec
+    )
+    monkeypatch.setattr(
+        common_textgen, "FormatSpecParser", _FormatSpecParserStandIn
+    )
+    pipeline = await all_pipelines.build_pipeline(_args("some-org/some-llm"))
+    assert isinstance(pipeline, CommonTextGenPipeline)
+    # As --enable-structured-output sets it, so only the capability decides.
+    pipeline.structured_output_enabled = True
+    return pipeline
+
+
+@pytest.mark.parametrize(
+    "members",
+    [
+        {"tool_choice": "required"},
+        {"tool_choice": {"type": "function", "function": {"name": "lookup"}}},
+        {
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "answer",
+                    "strict": True,
+                    "schema": _ORDERED_SCHEMA,
+                },
+            }
+        },
+        {"response_format": {"type": "json_object"}},
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_format_spec_mach_pipeline_enforces_what_the_client_forces(
+    monkeypatch: pytest.MonkeyPatch, members: dict[str, object]
+) -> None:
+    pipeline = await _built_mach_pipeline(monkeypatch, format_spec=True)
+    assert pipeline.plans_constraints
+    assert pipeline.structured_output_unsupported is None
+    req = to_gen_ai_request(
+        _chat_request(parallel_tool_calls=False, **members),
+        pipeline.structured_output_enabled,
+        pipeline.structured_output_unsupported,
+        pipeline.plans_constraints,
+    )
+    async with LocalRuntime() as runtime:
+        await pipeline.deploy(runtime)
+        [chunk async for chunk in pipeline.generate(req)]
+
+    # A forced choice reaches the plan, not the generic field.
+    assert req.tool_choice == "auto"
+    body = json.loads(_FormatSpecParserStandIn.plans[-1][0])
+    for name, value in members.items():
+        assert body[name] == value
+    assert body["parallel_tool_calls"] is False
+    # The grammar enforces property order, so the plan sees the client's.
+    tools = body["tools"]
+    assert isinstance(tools, list)
+    assert list(tools[0]["function"]["parameters"]["properties"]) == [
+        "zeta",
+        "alpha",
+    ]
+    response_format = body.get("response_format")
+    if isinstance(response_format, dict) and "json_schema" in response_format:
+        schema = response_format["json_schema"]["schema"]
+        assert list(schema["properties"]) == ["zeta", "alpha"]
+    assert _StubModelWorker.seen[-1].grammar == "frame"
+
+
+@pytest.mark.parametrize(
+    ("members", "field"),
+    [
+        ({"tool_choice": "required"}, "tool_choice"),
+        (
+            {"tool_choice": {"type": "function", "function": {"name": "x"}}},
+            "tool_choice",
+        ),
+        ({"response_format": {"type": "json_object"}}, "response_format"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_mach_pipeline_without_a_format_spec_refuses_what_it_cannot_force(
+    monkeypatch: pytest.MonkeyPatch, members: dict[str, object], field: str
+) -> None:
+    pipeline = await _built_mach_pipeline(monkeypatch, format_spec=False)
+    with pytest.raises(ValueError, match=field):
+        to_gen_ai_request(
+            _chat_request(**members),
+            pipeline.structured_output_enabled,
+            pipeline.structured_output_unsupported,
+            pipeline.plans_constraints,
+        )

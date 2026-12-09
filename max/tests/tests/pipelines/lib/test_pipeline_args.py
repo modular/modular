@@ -369,6 +369,22 @@ def test_tool_call_policy_reaches_worker_config() -> None:
     )
 
 
+def test_response_format_policy_reaches_worker_config() -> None:
+    config = PipelineConfig.from_args(
+        PipelineArgs.from_flat_kwargs(
+            response_format_policy=ToolCallPolicy.FORCE_STRICT_FALSE
+        )
+    )
+    assert (
+        config.sampling.response_format_policy
+        is ToolCallPolicy.FORCE_STRICT_FALSE
+    )
+    assert (
+        PipelineConfig.from_args(PipelineArgs()).sampling.response_format_policy
+        is None
+    )
+
+
 def test_pipeline_args_surface_is_frozen() -> None:
     """Top-level fields are fixed at construction; assignment raises."""
     args = PipelineArgs(max_length=128)

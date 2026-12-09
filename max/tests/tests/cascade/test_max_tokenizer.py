@@ -135,8 +135,11 @@ async def test_encode_refuses_kwargs_the_server_sets(
 ) -> None:
     async with LocalRuntime() as rt, _pipeline_method_scope():
         tokenizer = await rt.deploy(MAXTokenizer(model_path))
-        with pytest.raises(InvalidRequestError, match=f"cannot set '{key}'"):
+        with pytest.raises(
+            InvalidRequestError, match=f"cannot set '{key}'"
+        ) as info:
             await (await tokenizer.encode(MESSAGES, {key: None}))
+    assert info.value.param == "chat_template_kwargs"
 
 
 @pytest.mark.asyncio

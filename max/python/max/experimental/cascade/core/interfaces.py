@@ -60,11 +60,16 @@ class InvalidRequestError(ValueError):
     Serving answers it with a 400; any other worker error is a 500.
     """
 
-    def __init__(self, message: str, code: str | None = None) -> None:
+    def __init__(
+        self, message: str, code: str | None = None, param: str | None = None
+    ) -> None:
         super().__init__(message)
         self.code = code
         """The OpenAI error code, such as ``context_length_exceeded``, or
         ``None`` for a plain 400."""
+        self.param = param
+        """The request field at fault, such as ``tool_choice``, or ``None``
+        when no single field is."""
 
 
 @dataclass

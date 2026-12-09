@@ -70,12 +70,16 @@ def _capacity_response() -> JSONResponse:
 
 def _invalid_request_response(exc: ValueError) -> JSONResponse:
     """Returns the OpenAI 400 for a request the pipeline refused."""
-    code = exc.code if isinstance(exc, InvalidRequestError) else None
+    code, param = (
+        (exc.code, exc.param)
+        if isinstance(exc, InvalidRequestError)
+        else (None, None)
+    )
     body = ErrorResponse(
         error=Error(
             code=code or "400",
             message=str(exc),
-            param="",
+            param=param or "",
             type="invalid_request_error",
         )
     ).model_dump()
@@ -128,6 +132,7 @@ async def build_router(
         settings.stream_min_chunk_tokens if settings is not None else 1,
         getattr(pipeline, "structured_output_enabled", False),
         getattr(pipeline, "structured_output_unsupported", None),
+        pipeline.plans_constraints,
     )
     await chat.deploy(runtime)
 
@@ -142,12 +147,8 @@ async def build_router(
         if header_target:
             request.target_endpoint = header_target
         if request.tools:
-            # The schema's ``tools`` is a lazily validated iterable; read it
-            # once so the metric and the conversion see the same list.
-            tools = list(request.tools)
-            request.tools = tools
             METRICS.tool_call_requests(_tool_choice_label(request.tool_choice))
-            METRICS.tool_call_tools_per_request(len(tools))
+            METRICS.tool_call_tools_per_request(len(request.tools))
         if pipeline.model_name and request.model not in (
             "",
             pipeline.model_name,

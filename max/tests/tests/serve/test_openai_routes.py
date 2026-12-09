@@ -5012,21 +5012,6 @@ def test_tool_choice_label(tool_choice: Any, expected: str) -> None:
     assert _tool_choice_label(tool_choice) == expected
 
 
-def test_empty_tools_array_is_truthy_but_converts_to_empty_list() -> None:
-    """Pins the trap the feature counter has to route around.
-
-    ``CreateChatCompletionRequest.tools`` is a lazily-validated pydantic
-    ``Iterable``: it is truthy even for ``tools: []``, and iterating it
-    consumes it. The converted list is the only safe thing to test.
-    """
-    request = _feature_metrics_request(tools=[])
-    assert bool(request.tools) is True
-    assert (
-        _convert_chat_completion_tools_to_token_generator_tools(request.tools)
-        == []
-    )
-
-
 @pytest.mark.parametrize(
     ("tool_choice", "expected_choice"),
     [

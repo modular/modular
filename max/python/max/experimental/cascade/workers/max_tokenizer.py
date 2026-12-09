@@ -266,7 +266,8 @@ def refuse_server_template_kwargs(
         names = ", ".join(map(repr, taken))
         raise InvalidRequestError(
             f"chat_template_kwargs cannot set {names}, which the server "
-            "sets itself."
+            "sets itself.",
+            param="chat_template_kwargs",
         )
 
 
