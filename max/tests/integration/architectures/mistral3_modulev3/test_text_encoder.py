@@ -44,7 +44,7 @@ def _encoder(num_hidden_layers: int) -> Mistral3TextEncoderTransformer:
         vocab_size=64,
         intermediate_size=64,
         max_seq_len=16,
-        device=DeviceRef.CPU(),
+        devices=[DeviceRef.CPU()],
         hidden_state_layers=_SELECTED_LAYERS,
     )
     with F.lazy(), default_dtype(DType.bfloat16), default_device(CPU()):
