@@ -6,6 +6,7 @@ lit_tests(
     name = "mojo-tool",
     srcs = glob(
         [
+            "**/*.mlir",
             "**/*.test",
             "**/*.mojo",
         ],
