@@ -22,8 +22,12 @@
 #include "Support/Compiler/MLIRDType.h"
 #include "mlir/Dialect/Index/IR/IndexOps.h"
 #include "mlir/IR/Builders.h"
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/Sequence.h"
+#include "llvm/ADT/SmallBitVector.h"
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/ErrorHandling.h"
+#include "llvm/Support/MathExtras.h"
 
 using namespace M;
 using namespace MGP;
@@ -113,4 +117,52 @@ DeviceRefAttr MGP::graphInputDevice(Value v) {
       .Case<MGP::DeviceTensorType, MGP::DeviceBufferType>(
           [](auto type) { return type.getDevice(); })
       .Default(nullptr);
+}
+
+BufferPlan MGP::planBuffers(ArrayRef<int64_t> sizes,
+                            ArrayRef<int64_t> alignments,
+                            const llvm::SmallBitVector &canShare) {
+  size_t n = sizes.size();
+  int64_t maxAlignment = llvm::accumulate(
+      alignments, int64_t{1},
+      [](int64_t acc, int64_t alignment) { return std::max(acc, alignment); });
+
+  struct Block {
+    int64_t offset;
+    int64_t size;
+    // Allocations that can share with every allocation already in the block.
+    llvm::SmallBitVector shareable;
+  };
+  SmallVector<Block> blocks;
+
+  BufferPlan plan;
+  plan.offsets.resize(n);
+  for (size_t i : llvm::seq(n)) {
+    llvm::SmallBitVector row(n);
+    for (size_t j : llvm::seq(n))
+      if (canShare.test(i * n + j))
+        row.set(j);
+
+    Block *best = nullptr;
+    if (row.any()) {
+      for (Block &block : blocks) {
+        if (sizes[i] > block.size || (best && block.size >= best->size))
+          continue;
+        if (block.shareable.test(i))
+          best = &block;
+      }
+    }
+
+    if (best) {
+      best->shareable &= row;
+      plan.offsets[i] = best->offset;
+      continue;
+    }
+
+    int64_t offset = llvm::alignTo(plan.highWatermark, maxAlignment);
+    blocks.push_back({offset, sizes[i], std::move(row)});
+    plan.offsets[i] = offset;
+    plan.highWatermark = offset + sizes[i];
+  }
+  return plan;
 }

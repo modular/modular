@@ -26,6 +26,7 @@
 #include "mlir/Dialect/Index/IR/IndexDialect.h"
 #include "mlir/Dialect/Index/IR/IndexOps.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallBitVector.h"
 #include "llvm/Support/Debug.h"
 #include <numeric>
 
@@ -244,31 +245,28 @@ class DynamicMemoryPlanningPass
         return firstTopoIndex(a) < firstTopoIndex(b);
       });
 
-      SmallVector<uint64_t> alignments;
+      SmallVector<int64_t> alignments;
       SmallVector<Value> runtimeSizes;
 
       // The pool is aligned to the LCM of all alignments.
       uint64_t totalAlignment = 1;
       for (const AllocInfo &a : allocs) {
         runtimeSizes.push_back(a.runtimeSize);
-        alignments.push_back(a.alignment);
+        alignments.push_back(static_cast<int64_t>(a.alignment));
         totalAlignment = std::lcm(totalAlignment, a.alignment);
       }
 
-      // canShare[i][j] = 1 iff all uses of i run after all uses of j, or vice
-      // versa.
+      // canShare[i][j] is set iff all uses of i run after all uses of j, or
+      // vice versa.
       size_t n = allocs.size();
-      SmallVector<uint8_t> canShare(n * n, 0);
+      llvm::SmallBitVector canShare(n * n);
       for (size_t i : llvm::seq(n)) {
         for (size_t j : llvm::seq(i + 1, n)) {
-          uint8_t sharable =
-              (tree.executesAfter(allocs[i].uses, allocs[j].uses) ||
-               tree.executesAfter(allocs[j].uses, allocs[i].uses))
-                  ? 1
-                  : 0;
-
-          canShare[i * n + j] = sharable;
-          canShare[j * n + i] = sharable;
+          if (tree.executesAfter(allocs[i].uses, allocs[j].uses) ||
+              tree.executesAfter(allocs[j].uses, allocs[i].uses)) {
+            canShare.set(i * n + j);
+            canShare.set(j * n + i);
+          }
         }
       }
 
@@ -287,8 +285,7 @@ class DynamicMemoryPlanningPass
       ASSERT_STREAM(deviceContext, "Could not find device context for device");
 
       auto bufferPlanOp = BufferPlanOp::create(execBuilder, loc, runtimeSizes,
-                                               alignments, canShare,
-                                               /*staticSizes=*/{});
+                                               alignments, canShare);
 
       TypedValue<IndexType> poolSize = bufferPlanOp.getHighWatermark();
 

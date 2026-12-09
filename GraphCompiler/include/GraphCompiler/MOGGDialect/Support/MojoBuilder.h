@@ -459,6 +459,11 @@ public:
 
   [[nodiscard]] MojoValue listLiteral(ArrayRef<MojoValue> values);
 
+  /// Declares `var <name>: Array[<elementType>, N] = [values...]` and returns
+  /// the variable's name.
+  [[nodiscard]] MojoValue arrayVar(llvm::StringRef elementType,
+                                   ArrayRef<MojoValue> values);
+
   /// The Mojo tuple type over `elements`, e.g. `Tuple[A, B]`. A stub with more
   /// than one result returns them as one tuple, which the call site
   /// destructures.

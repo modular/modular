@@ -13,7 +13,7 @@
 
 from std.logger import Logger
 from std.bit import bit_width
-from std.math import gcd
+from std.math import align_up, gcd
 from std.ffi import external_call, c_size_t
 from std.sys import size_of, align_of
 from std.sys.info import CompilationTarget
@@ -950,71 +950,61 @@ def mgp_buffer_bulk_slice[
 @register_internal("mgp.buffer.plan")
 @inline(.never)
 def mgp_buffer_plan[
-    num_static_sizes: Int,
-    num_runtime_sizes: Int,
+    num_static: Int,
+    num_allocs: Int,
     //,
-    alignments: Array[Int, num_static_sizes + num_runtime_sizes],
+    alignments: Array[Int, num_allocs],
     can_share: StaticString,
-    static_sizes: Array[Int, num_static_sizes],
-](runtime_sizes: Array[Int, num_runtime_sizes]) -> Tuple[
-    Int, Array[Int, num_static_sizes + num_runtime_sizes]
+    static_offsets: Array[Int, num_static],
+    static_size: Int,
+](sizes: Array[Int, num_allocs]) -> Tuple[
+    Int, Array[Int, num_static + num_allocs]
 ]:
     """Runtime memory planning for buffers.
 
-    Given static and runtime size information along with a sharing matrix for
-    allocations, returns the high watermark size and offsets for each
-    allocation.
-
-    The allocations are ordered as: [static_sizes..., runtime_sizes...]
-    where the first num_static_sizes allocations have compile-time known sizes,
-    and the remaining num_runtime_sizes allocations have runtime sizes.
+    Given runtime sizes and a sharing matrix for allocations, returns the high
+    watermark size and offsets for each allocation. Allocations planned at
+    compile time occupy the first `static_size` bytes of the pool; the runtime
+    allocations are placed after them.
 
     can_share is a string of NxN '0'/'1' digits in row-major order, where
-    digit i*N+j is 1 iff allocations i and j have non-overlapping lifetimes
-    and can therefore occupy the same memory slot.
-    N = num_static_sizes + num_runtime_sizes.
+    N = num_allocs and digit i*N+j is 1 iff runtime allocations i and j have
+    non-overlapping lifetimes and can therefore occupy the same memory slot.
 
     Parameters:
-        num_static_sizes: Number of allocations with static sizes.
-        num_runtime_sizes: Number of allocations with runtime sizes.
-        alignments: Alignment requirements for each allocation.
+        num_static: Number of allocations planned at compile time.
+        num_allocs: Number of allocations planned at runtime.
+        alignments: Alignment requirements for each runtime allocation.
         can_share: NxN sharing matrix (row-major, 0/1 values) as a digit string.
-        static_sizes: Compile-time known sizes for first num_static_sizes allocations.
+        static_offsets: Offsets of the allocations planned at compile time.
+        static_size: Bytes used by the allocations planned at compile time.
 
     Args:
-        runtime_sizes: Runtime sizes for last num_runtime_sizes allocations.
+        sizes: Size of each runtime allocation in bytes.
 
     Returns:
         A tuple containing:
         - highWatermark: Total memory required.
-        - offsets: Offsets for each allocation (static_sizes first, then runtime_sizes).
+        - offsets: The static offsets, then one offset per runtime allocation.
     """
-
-    def compute_static_allocations(
-        out result: BufferPlanState[
-            alignments,
-            can_share,
-        ],
-    ):
-        result = {}
-        result.allocate_greedy(materialize[static_sizes]())
-
-    comptime state = compute_static_allocations()
-
-    # If all sizes are static, then we can avoid materializing the allocator
-    # state.
-    comptime if num_runtime_sizes == 0:
-        comptime stats = state.stats()
-        logger.debug(stats)
-
-        comptime results = state.take_results()
-        return materialize[results]()
+    comptime if num_allocs == 0:
+        return static_size, rebind_var[Array[Int, num_static + num_allocs]](
+            materialize[static_offsets]()
+        )
     else:
-        var runtime_state = materialize[state]()
-        runtime_state.allocate_greedy[start=num_static_sizes](runtime_sizes)
+        var state = BufferPlanState[alignments, can_share]()
+        state.allocate_greedy(sizes)
+        logger.debug(state.stats())
 
-        logger.debug(runtime_state.stats())
-        return runtime_state^.take_results()
+        var base = align_up(static_size, state.max_alignment)
+        var planned = state^.take_results()
+        var offsets = Array[Int, num_static + num_allocs](fill=0)
+        var precomputed = materialize[static_offsets]()
+        for i in range(num_static):
+            offsets[i] = precomputed[i]
+        for i in range(num_allocs):
+            offsets[num_static + i] = base + planned[1][i]
+        return base + planned[0], offsets^
 
 
 @register_internal("mgp.buffer.concat")

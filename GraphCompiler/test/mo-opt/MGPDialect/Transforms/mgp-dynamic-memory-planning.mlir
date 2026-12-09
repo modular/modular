@@ -86,7 +86,7 @@ mgp.model @different_alignments devices [#M.device_ref<"gpu", 0>] init (%arg0: !
   // CHECK: } execute (%[[CHAIN:.*]]: !mef.chain, %[[CTX:.*]]: !mgp.context, %[[WEIGHTS:.*]]: !mgp.opaque<"weights_registry">, %[[GPU_DEV:.*]]: !mgp.device_context<<"gpu", 0>>, %[[SIZE:.*]]: index) -> !mef.chain {
   // Pool should use LCM alignment (64)
   // CHECK: %[[ALIGN_HIGH_WATER:.*]], %[[ALIGN_OFFSETS:.*]]:3 = mgp.buffer.plan
-  // CHECK-SAME: alignments = #M.dense_array<16, 32, 64>
+  // CHECK-SAME: alignments = [16, 32, 64]
   // CHECK: %[[ALIGN_POOL:.*]] = mgp.buffer.alloc %[[CHAIN]], %[[ALIGN_HIGH_WATER]], %[[GPU_DEV]], align 64 : !mgp.buffer<<"gpu", 0>>, !mgp.device_context<<"gpu", 0>>
   // CHECK: %[[ALIGN_SLICES:.*]]:3 = mgp.buffer.bulk_slice %[[ALIGN_POOL]], %[[GPU_DEV]] offsets(%[[ALIGN_OFFSETS]]#0, %[[ALIGN_OFFSETS]]#1, %[[ALIGN_OFFSETS]]#2) sizes(%[[SIZE]], %[[SIZE]], %[[SIZE]]) : <<"gpu", 0>>, !mgp.device_context<<"gpu", 0>>
   %alloc1 = mgp.buffer.alloc %arg0, %arg4, %arg3, align 16 : !mgp.buffer<<"gpu", 0>>, !mgp.device_context<<"gpu", 0>>
@@ -148,7 +148,7 @@ mgp.model @tensor_view_extends_lifetime devices [#M.device_ref<"gpu", 0>] init (
   mef.output %0, %1, %arg0, %arg1 : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"gpu", 0>>
 } execute (%arg0: !mef.chain, %arg1: !mgp.context, %arg2: !mgp.opaque<"weights_registry">, %arg3: !mgp.device_context<<"gpu", 0>>, %arg4: index) -> !mef.chain {
   // CHECK: mgp.buffer.plan
-  // CHECK-SAME: canShare = #M.dense_array<0, 0, 0, 0>
+  // CHECK-SAME: canShare = <"0000">
   %allocA = mgp.buffer.alloc %arg0, %arg4, %arg3, align 16 : !mgp.buffer<<"gpu", 0>>, !mgp.device_context<<"gpu", 0>>
   %spec = mgp.tensor_spec.create : !mgp.tensor_spec<4xsi64>
   %tA = mgp.tensor.create %arg0, %allocA, %spec : !mgp.tensor<4xsi64, <"gpu", 0>>
