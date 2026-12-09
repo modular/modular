@@ -67,7 +67,7 @@ struct RaisingConversionWitness(Copyable, MakeFromInt):
 
 
 def cannotReRaise() raises:
-    # expected-error @below {{a bare 'raise' can only re-raise an error in 'except' block to raise new error use 'raise <error>'}}
+    # expected-error @below {{raise an explicit error type instead}}
     raise
 
 
