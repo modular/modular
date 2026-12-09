@@ -968,8 +968,8 @@ def _allreduce_2stage_kernel[
         # Round-robin access pattern to balance NVLink traffic across GPUs.
         # Skip Signal header.
         comptime PtrType = MutPointer[Scalar[dtype], MutAnyOrigin]
-        var tmps = Array[_, ngpus](
-            fill_with_unrolled=lambda [i: Int]() -> PtrType: (
+        var tmps = Array[PtrType, ngpus](
+            fill_with_unrolled=lambda [i](): (
                 rank_sigs[circular_add[ngpus](_my_rank, i)].unsafe_offset(1)
             ).unsafe_bitcast[Scalar[dtype]]()
         )
@@ -1011,8 +1011,8 @@ def _allreduce_2stage_kernel[
             src_tensors[0][elem_start : (elem_start + n_elements)]
         )
         # Round-robin access pattern to balance NVLink traffic across GPUs.
-        var sliced_tiles = Array[_, num_tensors](
-            fill_with_unrolled=lambda [i: Int]() -> SlicedTile: src_tensors[
+        var sliced_tiles = Array[SlicedTile, num_tensors](
+            fill_with_unrolled=lambda [i](): src_tensors[
                 0 if num_tensors
                 == 1 else circular_add[num_tensors](_my_rank, i)
             ][elem_start : (elem_start + n_elements)]
@@ -1272,8 +1272,8 @@ def _allreduce_1stage_kernel[
         # Two terms sum to the same bits in either order, so keep the
         # round-robin order, which also balances the reads.
         ptrs = rebind[type_of(ptrs)](
-            Array[_, ngpus](
-                fill_with_unrolled=lambda [i: Int]() -> TileType: src_tensors[
+            Array[TileType, ngpus](
+                fill_with_unrolled=lambda [i](): src_tensors[
                     circular_add[ngpus](_my_rank, i)
                 ]
             )
@@ -1315,7 +1315,7 @@ def _allreduce_1stage_kernel[
                     # loads of every iteration.
                     comptime PeerPtr = type_of(ptrs_ngpus[0].unsafe_ptr())
                     var peer_ptrs = Array[PeerPtr, ngpus](
-                        fill_with_unrolled=lambda [i: Int]() -> PeerPtr: (
+                        fill_with_unrolled=lambda [i](): (
                             ptrs_ngpus[i].unsafe_ptr()
                         )
                     )
@@ -1504,8 +1504,8 @@ def _allreduce_lamport_kernel[
     # Peer comm-region bases in round-robin order (balances NVLink/XGMI traffic
     # the same way the existing kernels do).
     comptime PtrType = MutPointer[Scalar[dtype], MutAnyOrigin]
-    var peer_regions = Array[_, ngpus](
-        fill_with_unrolled=lambda [i: Int]() -> PtrType: rank_sigs[
+    var peer_regions = Array[PtrType, ngpus](
+        fill_with_unrolled=lambda [i](): rank_sigs[
             circular_add[ngpus](_my_rank, i)
         ][].lamport_region_ptr[dtype]()
     )
@@ -1760,8 +1760,8 @@ def _allreduce_lamport_2shot_kernel[
 
         var my_region = rank_sigs[_my_rank][].lamport_region_ptr[dtype]()
         comptime PtrType = MutPointer[Scalar[dtype], MutAnyOrigin]
-        var peer_regions = Array[_, ngpus](
-            fill_with_unrolled=lambda [i: Int]() -> PtrType: rank_sigs[
+        var peer_regions = Array[PtrType, ngpus](
+            fill_with_unrolled=lambda [i](): rank_sigs[
                 circular_add[ngpus](_my_rank, i)
             ][].lamport_region_ptr[dtype]()
         )
@@ -1977,8 +1977,8 @@ def _allreduce_lamport_p2p[
         .as_unsafe_any_origin()
     )
     comptime FlatLayout = FlatIn.LayoutType
-    var flat_inputs = Array[_, ngpus](
-        fill_with=lambda (i: Int) -> FlatIn: list_of_in_tensors[i]
+    var flat_inputs = Array[FlatIn, ngpus](
+        fill_with=lambda i: list_of_in_tensors[i]
         .reshape(row_major(num_elements))
         .as_imm()
         .as_unsafe_any_origin()
@@ -2323,8 +2323,8 @@ def _allreduce_p2p[
         .as_unsafe_any_origin()
     )
     comptime FlatLayout = FlatIn.LayoutType
-    var flat_inputs = Array[_, num_tensors](
-        fill_with=lambda (i: Int) -> FlatIn: list_of_in_tensors[
+    var flat_inputs = Array[FlatIn, num_tensors](
+        fill_with=lambda i: list_of_in_tensors[
             0 if use_multimem else group_start + i
         ]
         .reshape(row_major(num_elements))
@@ -2334,10 +2334,8 @@ def _allreduce_p2p[
 
     # This device's GROUP's signal pointers, re-indexed to [0, group_size).
     # Byte-identical to `rank_sigs` for a full-world collective.
-    var group_sigs = Array[_, group_size](
-        fill_with_unrolled=lambda [i: Int]() -> Pointer[
-            Signal, MutAnyOrigin
-        ]: rank_sigs[group_start + i]
+    var group_sigs = Array[Pointer[Signal, MutAnyOrigin], group_size](
+        fill_with_unrolled=lambda [i](): rank_sigs[group_start + i]
     )
 
     var max_num_blocks = dispatch_config.num_blocks

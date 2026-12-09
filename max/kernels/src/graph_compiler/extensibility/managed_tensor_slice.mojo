@@ -951,7 +951,7 @@ def simd_load_from_tensor_pointer[
 
 
 def _strided_lanes_mask[width: Int, stride: Int]() -> Array[SIMDLength, width]:
-    return {fill_with = lambda (i: Int) -> SIMDLength: i * stride}
+    return {fill_with = lambda i: i * stride}
 
 
 @doc_hidden

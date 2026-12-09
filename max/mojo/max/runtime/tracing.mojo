@@ -959,7 +959,7 @@ struct Trace[
             and not _is_gpu_profiler_enabled[Self.category, Self.level]()
         )
         var color_val = self.color.map(
-            lambda (var c: Color) -> UInt32: UInt32(Int(c))
+            lambda (var c) -> UInt32: UInt32(Int(c))
         ).or_else(0)
         var bridges: _BridgeState
         if self._name_value.isa[StaticString]():
@@ -1105,7 +1105,7 @@ struct Trace[
                 _tool_annotation_mark(
                     message,
                     self.color.map(
-                        lambda (var c: Color) -> UInt32: UInt32(Int(c))
+                        lambda (var c) -> UInt32: UInt32(Int(c))
                     ).or_else(0),
                 )
 

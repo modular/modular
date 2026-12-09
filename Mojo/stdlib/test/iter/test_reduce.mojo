@@ -28,7 +28,7 @@ def add_non_negative(a: Int, b: Int) raises NegativeElement -> Int:
 
 # Compiles only if a non-raising reducer makes `reduce` non-raising.
 def offset_sum(nums: List[Int], offset: Int) -> Optional[Int]:
-    return iter(nums).reduce(lambda (a, b) {offset}: a + b + offset)
+    return iter(nums).reduce(lambda a, b {offset}: a + b + offset)
 
 
 def test_reduce_visits_elements_in_order() raises:

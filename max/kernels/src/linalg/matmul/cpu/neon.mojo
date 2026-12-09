@@ -81,14 +81,10 @@ struct Inner_matmul_neon(InnerMatmulKernel, Movable):
             Coord(n_outer_idx, tile_n_k_idx[1], Idx[0])
         )
 
-        var a_vals = Array[_, kernel_rows](
-            fill_with_unrolled=lambda [row: Int]() -> SIMD[
-                c_local.dtype, a_col_size
-            ]: a.load[width=a_col_size](
+        var a_vals = Array[SIMD[c_local.dtype, a_col_size], kernel_rows](
+            fill_with_unrolled=lambda [row](): a.load[width=a_col_size](
                 Coord(global_offset.M + row, global_k)
-            ).cast[
-                c_local.dtype
-            ]()
+            ).cast[c_local.dtype]()
         )
 
         comptime for lane in range(a_col_size):

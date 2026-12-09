@@ -90,13 +90,11 @@ def main() raises:
     var d_level = ctx.enqueue_create_buffer[.uint32](NUM_VERTICES)
     var d_new_vertex_visited = ctx.enqueue_create_buffer[.uint32](1)
 
-    var h_dst_ptrs = List(
+    var h_dst_ptrs = List[UInt32](
         length=NUM_VERTICES + 1,
-        fill_with=lambda (i: Int) -> UInt32: dst_ptrs[i],
+        fill_with=lambda i: dst_ptrs[i],
     )
-    var h_src = List(
-        length=num_edges, fill_with=lambda (i: Int) -> UInt32: src[i]
-    )
+    var h_src = List[UInt32](length=num_edges, fill_with=lambda i: src[i])
 
     ctx.enqueue_copy(d_dst_ptrs, h_dst_ptrs)
     ctx.enqueue_copy(d_src, h_src)

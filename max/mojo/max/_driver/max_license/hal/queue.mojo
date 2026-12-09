@@ -597,9 +597,7 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
             return
 
         var handles = Array[EventHandle, n](
-            fill_with_unrolled=lambda [i: Int]() -> EventHandle: events[
-                i
-            ]._handle()
+            fill_with_unrolled=lambda [i](): events[i]._handle()
         )
         self._raw[].wait_for_events(
             self._handle, handles.unsafe_ptr(), UInt32(n)

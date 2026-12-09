@@ -178,11 +178,9 @@ struct BF16DispatchTest[
         comptime output_len = (
             Self.n_slots * Self.max_recv_num_tokens * Self.hidden_size
         )
-        self.host_output_bufs_list = List(
+        self.host_output_bufs_list = List[List[BFloat16]](
             length=Self.n_ranks,
-            fill_with=lambda (_i: Int) -> List[BFloat16]: List(
-                length=output_len, fill=BFloat16(0)
-            ),
+            fill_with=lambda _i: List(length=output_len, fill=BFloat16(0)),
         )
         for i in range(Self.n_ranks):
             self.device_output_bufs_list.append(
@@ -302,16 +300,18 @@ struct BlockwiseFP8DispatchTest[
         comptime output_len = (
             Self.n_slots * Self.max_recv_num_tokens * Self.hidden_size
         )
-        self.host_output_bufs_list = List(
+        self.host_output_bufs_list = List[List[Scalar[Self.fp8_dtype]]](
             length=Self.n_ranks,
-            fill_with=lambda (_i: Int) -> List[Scalar[Self.fp8_dtype]]: List(
+            fill_with=lambda _i: List(
                 length=output_len, fill=Scalar[Self.fp8_dtype](0)
             ),
         )
         comptime scales_len = output_len // Self.group_size
-        self.host_output_scales_bufs_list = List(
+        self.host_output_scales_bufs_list = List[
+            List[Scalar[Self.scales_dtype]]
+        ](
             length=Self.n_ranks,
-            fill_with=lambda (_i: Int) -> List[Scalar[Self.scales_dtype]]: List(
+            fill_with=lambda _i: List(
                 length=scales_len, fill=Scalar[Self.scales_dtype](0)
             ),
         )
@@ -491,9 +491,9 @@ struct NVFP4DispatchTest[
         comptime output_len = (
             Self.n_slots * Self.max_recv_num_tokens * Self.uint8_last_dim
         )
-        self.host_output_bufs_list = List(
+        self.host_output_bufs_list = List[List[Scalar[Self.fp4_dtype]]](
             length=Self.n_ranks,
-            fill_with=lambda (_i: Int) -> List[Scalar[Self.fp4_dtype]]: List(
+            fill_with=lambda _i: List(
                 length=output_len, fill=Scalar[Self.fp4_dtype](0)
             ),
         )
@@ -503,26 +503,26 @@ struct NVFP4DispatchTest[
             * Self.hidden_size
             // NVFP4_SF_VECTOR_SIZE
         )
-        self.host_output_scales_bufs_list = List(
+        self.host_output_scales_bufs_list = List[
+            List[Scalar[Self.scales_dtype]]
+        ](
             length=Self.n_ranks,
-            fill_with=lambda (_i: Int) -> List[Scalar[Self.scales_dtype]]: List(
+            fill_with=lambda _i: List(
                 length=scales_len, fill=Scalar[Self.scales_dtype](0)
             ),
         )
         comptime scales_offset_len = Self.n_slots * Self.n_local_experts
-        self.host_output_scales_offset_bufs_list = List(
+        self.host_output_scales_offset_bufs_list = List[List[UInt32]](
             length=Self.n_ranks,
-            fill_with=lambda (_i: Int) -> List[UInt32]: List(
-                length=scales_offset_len, fill=UInt32(0)
-            ),
+            fill_with=lambda _i: List(length=scales_offset_len, fill=UInt32(0)),
         )
         self.device_output_rowwise_scales_bufs_list = List[
             DeviceBuffer[.bfloat16]
         ]()
         comptime rowwise_scales_len = Self.n_slots * Self.max_recv_num_tokens
-        self.host_output_rowwise_scales_bufs_list = List(
+        self.host_output_rowwise_scales_bufs_list = List[List[BFloat16]](
             length=Self.n_ranks if Self.dyn_global_scales else 0,
-            fill_with=lambda (_i: Int) -> List[BFloat16]: List(
+            fill_with=lambda _i: List(
                 length=rowwise_scales_len, fill=BFloat16(0)
             ),
         )
@@ -833,16 +833,18 @@ struct MXDispatchTest[
         comptime output_len = (
             Self.n_slots * Self.max_recv_num_tokens * Self.quant_last_dim
         )
-        self.host_output_bufs_list = List(
+        self.host_output_bufs_list = List[List[Scalar[Self.quant_dtype]]](
             length=Self.n_ranks,
-            fill_with=lambda (_i: Int) -> List[Scalar[Self.quant_dtype]]: List(
+            fill_with=lambda _i: List(
                 length=output_len, fill=Scalar[Self.quant_dtype](0)
             ),
         )
         comptime scales_len = Self.n_slots * Self.scales_per_slot
-        self.host_output_scales_bufs_list = List(
+        self.host_output_scales_bufs_list = List[
+            List[Scalar[Self.scales_dtype]]
+        ](
             length=Self.n_ranks,
-            fill_with=lambda (_i: Int) -> List[Scalar[Self.scales_dtype]]: List(
+            fill_with=lambda _i: List(
                 length=scales_len, fill=Scalar[Self.scales_dtype](0)
             ),
         )
@@ -1024,14 +1026,14 @@ def test_dispatch_common[
     var atomic_counters_list = List[DeviceBuffer[.int32]](capacity=n_ranks)
 
     comptime topk_ids_len = n_slots * n_tokens_per_rank * top_k
-    var host_topk_ids_list = List(
+    var host_topk_ids_list = List[List[Int32]](
         length=n_ranks,
-        fill_with=lambda (_i: Int) -> List[Int32]: List(length=topk_ids_len, fill=Int32(0)),
+        fill_with=lambda _i: List(length=topk_ids_len, fill=Int32(0)),
     )
     comptime input_tokens_len = n_slots * n_tokens_per_rank * hidden_size
-    var host_input_tokens_list = List(
+    var host_input_tokens_list = List[List[Scalar[input_type]]](
         length=n_ranks,
-        fill_with=lambda (_i: Int) -> List[Scalar[input_type]]: List(length=input_tokens_len, fill=Scalar[input_type](0)),
+        fill_with=lambda _i: List(length=input_tokens_len, fill=Scalar[input_type](0)),
     )
 
     var device_topk_bufs_list = List[DeviceBuffer[.int32]](capacity=n_ranks)

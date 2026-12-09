@@ -462,7 +462,7 @@ def test_unified_copy_device_to_device_on_queue() raises:
     var queue = ctx[].create_queue()
 
     comptime n = 64
-    var src = List(length=n, fill_with=lambda (i: Int) -> UInt8: UInt8(i))
+    var src = List[UInt8](length=n, fill_with=lambda i: UInt8(i))
     var dst = List(length=n, fill=UInt8(0))
 
     var a_dev = ctx[].alloc_sync(UInt64(n))
@@ -490,7 +490,7 @@ def test_unified_copy_sync_free_function() raises:
     var queue = ctx[].create_queue()
 
     comptime n = 32
-    var src = List(length=n, fill_with=lambda (i: Int) -> UInt8: UInt8(i * 2))
+    var src = List[UInt8](length=n, fill_with=lambda i: UInt8(i * 2))
     var dst = List(length=n, fill=UInt8(0))
 
     var a_dev = ctx[].alloc_sync(UInt64(n))
@@ -543,7 +543,7 @@ def test_unified_copy_on_stream() raises:
     var stream = ctx[].create_stream()
 
     comptime n = 48
-    var src = List(length=n, fill_with=lambda (i: Int) -> UInt8: UInt8(255 - i))
+    var src = List[UInt8](length=n, fill_with=lambda i: UInt8(255 - i))
     var dst = List(length=n, fill=UInt8(0))
 
     var a_dev = ctx[].alloc_sync(UInt64(n))
@@ -589,9 +589,7 @@ def test_unified_copy_front_fill() raises:
     comptime small_n = 16
     var small = ctx[].alloc_sync(UInt64(small_n))
     var big = ctx[].alloc_sync(UInt64(big_n))
-    var host = List(
-        length=small_n, fill_with=lambda (i: Int) -> UInt8: UInt8(i + 1)
-    )
+    var host = List[UInt8](length=small_n, fill_with=lambda i: UInt8(i + 1))
     var out = List(length=big_n, fill=UInt8(0))
 
     # Fill `big` with 0xBB, stage the 16-byte payload into `small`, copy
@@ -705,9 +703,7 @@ def test_unified_copy_inter_device_on_queue() raises:
     var queue1 = ctx1[].create_queue()
 
     comptime n = 64
-    var host_src = List(
-        length=n, fill_with=lambda (i: Int) -> UInt8: UInt8(i + 1)
-    )
+    var host_src = List[UInt8](length=n, fill_with=lambda i: UInt8(i + 1))
     var host_out = List(length=n, fill=UInt8(0))
 
     var src = ctx0[].alloc_sync(UInt64(n))  # device 0
@@ -747,9 +743,7 @@ def test_unified_copy_inter_device_free_function() raises:
     var queue1 = ctx1[].create_queue()
 
     comptime n = 40
-    var host_src = List(
-        length=n, fill_with=lambda (i: Int) -> UInt8: UInt8(i * 3)
-    )
+    var host_src = List[UInt8](length=n, fill_with=lambda i: UInt8(i * 3))
     var host_out = List(length=n, fill=UInt8(0))
 
     var src = ctx0[].alloc_sync(UInt64(n))  # device 0

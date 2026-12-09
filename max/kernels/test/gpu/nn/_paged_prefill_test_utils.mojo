@@ -469,15 +469,13 @@ def run_test_paged_prefill[
     # ------------------------------------------------------------------
     # Step 2: Row-offset tables.
     # ------------------------------------------------------------------
-    var input_row_offsets_host = List(
+    var input_row_offsets_host = List[UInt32](
         length=batch_size + 1,
-        fill_with=lambda (i: Int) {imm seq_len} -> UInt32: UInt32(i * seq_len),
+        fill_with=lambda i {imm seq_len}: UInt32(i * seq_len),
     )
-    var cache_row_offsets_host = List(
+    var cache_row_offsets_host = List[UInt32](
         length=batch_size + 1,
-        fill_with=lambda (i: Int) {imm num_keys} -> UInt32: UInt32(
-            i * num_keys
-        ),
+        fill_with=lambda i {imm num_keys}: UInt32(i * num_keys),
     )
 
     # ------------------------------------------------------------------

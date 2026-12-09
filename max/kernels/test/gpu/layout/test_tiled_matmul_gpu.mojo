@@ -494,12 +494,8 @@ def test_sram_blocked_matmul_dynamic_nd_buffer(ctx: DeviceContext) raises:
     comptime thread_layout = row_major[TH_M, TH_N]()
 
     var mat_c_ptr = List(length=M * N, fill=Float32(0))
-    var mat_a_ptr = List(
-        length=M * K, fill_with=lambda (i: Int) -> Float32: Float32(i)
-    )
-    var mat_b_ptr = List(
-        length=K * N, fill_with=lambda (i: Int) -> Float32: Float32(i)
-    )
+    var mat_a_ptr = List[Float32](length=M * K, fill_with=lambda i: Float32(i))
+    var mat_b_ptr = List[Float32](length=K * N, fill_with=lambda i: Float32(i))
 
     var mat_c_dev = ctx.enqueue_create_buffer[.float32](M * N)
     var mat_a_dev = ctx.enqueue_create_buffer[.float32](M * K)

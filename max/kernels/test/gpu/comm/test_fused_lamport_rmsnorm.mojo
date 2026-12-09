@@ -163,11 +163,9 @@ def rmsnorm_test[
     var gamma_host = List(length=K, fill=Scalar[dtype](0))
     for i in range(K):
         gamma_host[i] = random_float64(min=0.5, max=1.5).cast[dtype]()
-    var act_host = List(
+    var act_host = List[List[Scalar[dtype]]](
         length=ngpus,
-        fill_with=lambda (_i: Int) -> List[Scalar[dtype]]: List(
-            length=act_size, fill=Scalar[dtype](0)
-        ),
+        fill_with=lambda _i: List(length=act_size, fill=Scalar[dtype](0)),
     )
 
     var neg_zero = _neg_zero_bits()
@@ -202,15 +200,11 @@ def rmsnorm_test[
         init_signal_buffer(sigs_ar_devbufs[g], list_of_ctx[g])
         init_signal_buffer(sigs_fused_devbufs[g], list_of_ctx[g])
 
-    var rank_sigs_ar = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(sigs_ar_devbufs[i])
+    var rank_sigs_ar = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(sigs_ar_devbufs[i])
     )
-    var rank_sigs_fused = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(sigs_fused_devbufs[i])
+    var rank_sigs_fused = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(sigs_fused_devbufs[i])
     )
 
     for g in range(ngpus):
@@ -221,8 +215,8 @@ def rmsnorm_test[
     comptime InTensorType = TileTensor[
         dtype, type_of(row_major(0)), ImmAnyOrigin
     ]
-    var in_tensors = Array[_, ngpus](
-        fill_with=lambda (g: Int) -> InTensorType: InTensorType(
+    var in_tensors = Array[InTensorType, ngpus](
+        fill_with=lambda g: InTensorType(
             rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                 act_in[g].unsafe_ptr()
             ),
@@ -232,8 +226,8 @@ def rmsnorm_test[
     comptime OutTensorType = TileTensor[
         dtype, type_of(row_major(0)), MutAnyOrigin
     ]
-    var ar_out_tensors = Array[_, ngpus](
-        fill_with=lambda (g: Int) -> OutTensorType: OutTensorType(
+    var ar_out_tensors = Array[OutTensorType, ngpus](
+        fill_with=lambda g: OutTensorType(
             rebind[MutPointer[Scalar[dtype], MutAnyOrigin]](
                 ar_out[g].unsafe_ptr()
             ),
@@ -383,11 +377,9 @@ def unsynced_skew_test[
     var unfused_big = List[DeviceBuffer[dtype]](capacity=ngpus)
     var fused_big = List[DeviceBuffer[dtype]](capacity=ngpus)
     var gamma = List[DeviceBuffer[dtype]](capacity=ngpus)
-    var act_host = List(
+    var act_host = List[List[Scalar[dtype]]](
         length=ngpus,
-        fill_with=lambda (_i: Int) -> List[Scalar[dtype]]: List(
-            length=total_size, fill=Scalar[dtype](0)
-        ),
+        fill_with=lambda _i: List(length=total_size, fill=Scalar[dtype](0)),
     )
 
     # Separate signal buffers per kernel path -- as in `rmsnorm_test`.
@@ -429,15 +421,11 @@ def unsynced_skew_test[
         init_signal_buffer(sigs_ar_devbufs[g], list_of_ctx[g])
         init_signal_buffer(sigs_fused_devbufs[g], list_of_ctx[g])
 
-    var rank_sigs_ar = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(sigs_ar_devbufs[i])
+    var rank_sigs_ar = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(sigs_ar_devbufs[i])
     )
-    var rank_sigs_fused = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(sigs_fused_devbufs[i])
+    var rank_sigs_fused = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(sigs_fused_devbufs[i])
     )
 
     for g in range(ngpus):
@@ -450,16 +438,16 @@ def unsynced_skew_test[
 
     for it in range(NUM_UNSYNCED_ITERS):
         var base = it * slice_size
-        var in_tensors = Array[_, ngpus](
-            fill_with=lambda (g: Int) -> InType: InType(
+        var in_tensors = Array[InType, ngpus](
+            fill_with=lambda g: InType(
                 rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                     act_big[g].unsafe_ptr().unsafe_offset(base)
                 ),
                 act_layout,
             )
         )
-        var ar_out_tensors = Array[_, ngpus](
-            fill_with=lambda (g: Int) -> OutType: OutType(
+        var ar_out_tensors = Array[OutType, ngpus](
+            fill_with=lambda g: OutType(
                 rebind[MutPointer[Scalar[dtype], MutAnyOrigin]](
                     ar_big[g].unsafe_ptr().unsafe_offset(base)
                 ),

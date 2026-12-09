@@ -573,11 +573,9 @@ def _build_rows_view_collection[
                 1000 + row * 10 + col
             )
 
-    cache_lengths_ptr = List(
+    cache_lengths_ptr = List[UInt32](
         length=num_rows,
-        fill_with=lambda (row: Int) -> UInt32: UInt32(
-            _rows_view_page_size * (row + 1)
-        ),
+        fill_with=lambda row: UInt32(_rows_view_page_size * (row + 1)),
     )
     var cache_lengths = (
         TileTensor(Span(cache_lengths_ptr), row_major(num_rows))
@@ -950,17 +948,17 @@ def _build_continuous_batching_rows_view_collection[
         )
     )
 
-    cache_lengths_ptr = List(
+    cache_lengths_ptr = List[UInt32](
         length=batch_size,
-        fill_with=lambda (i: Int) -> UInt32: UInt32(i + 1),
+        fill_with=lambda i: UInt32(i + 1),
     )
     var cache_lengths = TileTensor(
         Span(cache_lengths_ptr), row_major(batch_size)
     ).reshape(Coord(Int64(batch_size)))
 
     # Row `i` resolves through physical block `i`.
-    lookup_table_ptr = List(
-        length=batch_size, fill_with=lambda (i: Int) -> UInt32: UInt32(i)
+    lookup_table_ptr = List[UInt32](
+        length=batch_size, fill_with=lambda i: UInt32(i)
     )
     var lookup_table = TileTensor(
         Span(lookup_table_ptr), row_major(batch_size)

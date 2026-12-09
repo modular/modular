@@ -65,18 +65,16 @@ def main() raises:
     spmv_cpu(rows, cols, h_row_idx, h_col_idx, h_values, h_x, h_y_ref)
 
     # Prepare host pointers
-    var h_rowIdx_ptr = List(
-        length=numNonzeros, fill_with=lambda (i: Int) -> UInt32: h_row_idx[i]
+    var h_rowIdx_ptr = List[UInt32](
+        length=numNonzeros, fill_with=lambda i: h_row_idx[i]
     )
-    var h_colIdx_ptr = List(
-        length=numNonzeros, fill_with=lambda (i: Int) -> UInt32: h_col_idx[i]
+    var h_colIdx_ptr = List[UInt32](
+        length=numNonzeros, fill_with=lambda i: h_col_idx[i]
     )
-    var h_value_ptr = List(
-        length=numNonzeros, fill_with=lambda (i: Int) -> Float32: h_values[i]
+    var h_value_ptr = List[Float32](
+        length=numNonzeros, fill_with=lambda i: h_values[i]
     )
-    var h_x_ptr = List(
-        length=cols, fill_with=lambda (i: Int) -> Float32: h_x[i]
-    )
+    var h_x_ptr = List[Float32](length=cols, fill_with=lambda i: h_x[i])
     var h_y_ptr = List(length=rows, fill=Float32(0))  # Output on host
 
     var ctx = DeviceContext()

@@ -1054,11 +1054,9 @@ def execute_cont_batch_fused_qkv_matmul[
     # the original draw range `[0, num_blocks - 1]` is a population of
     # `num_blocks` blocks.
     var lut_blocks = random_distinct(num_blocks, batch_size)
-    var lookup_table_host_ptr = List(
+    var lookup_table_host_ptr = List[UInt32](
         length=batch_size,
-        fill_with=lambda (idx: Int) {imm lut_blocks} -> UInt32: UInt32(
-            lut_blocks[idx]
-        ),
+        fill_with=lambda idx {imm lut_blocks}: UInt32(lut_blocks[idx]),
     )
 
     var lookup_table_device = ctx.enqueue_create_buffer[.uint32](batch_size)

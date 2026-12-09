@@ -164,7 +164,7 @@ def _verify_results[
         in_dtype, type_of(row_major(Coord(0, num_cols))), MutAnyOrigin
     ]
     var in_bufs = Array[InTensorType, ngpus](
-        fill_with=lambda (i: Int) -> InTensorType: InTensorType(
+        fill_with=lambda i: InTensorType(
             rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                 cb_inputs[i].offset_ptr(0)
             ),
@@ -560,10 +560,8 @@ def bench_reducescatter_rmsnorm[
         )
         init_signal_buffer(signal_buffers[i], list_of_ctx[i])
 
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
 
     # Gamma weights (shared, read-only; GPU 0 is fine).
@@ -593,7 +591,7 @@ def bench_reducescatter_rmsnorm[
         in_dtype, type_of(row_major(Coord(0))), ImmAnyOrigin
     ]
     var in_bufs = Array[InTensorType, ngpus](
-        fill_with=lambda (i: Int) -> InTensorType: InTensorType(
+        fill_with=lambda i: InTensorType(
             rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                 cb_inputs[i].unsafe_ptr()
             ),
@@ -601,26 +599,20 @@ def bench_reducescatter_rmsnorm[
         )
     )
     var out_shards = Array[OutShardType, ngpus](
-        fill_with=lambda (i: Int) {
-            ref rs_out_shard, imm config
-        } -> OutShardType: OutShardType(
+        fill_with=lambda i {ref rs_out_shard, imm config}: OutShardType(
             rs_out_shard[i].unsafe_ptr().as_unsafe_any_origin(),
             row_major(Coord(config.rank_units(i), num_cols)),
         )
     )
     # Fused-kernel output-shard views: normed + sum, both [rank_units, cols].
     var normed_shards = Array[OutShardType, ngpus](
-        fill_with=lambda (i: Int) {
-            ref normed, imm config
-        } -> OutShardType: OutShardType(
+        fill_with=lambda i {ref normed, imm config}: OutShardType(
             normed[i].unsafe_ptr().as_unsafe_any_origin(),
             row_major(Coord(config.rank_units(i), num_cols)),
         )
     )
     var fused_sum_shards = Array[OutShardType, ngpus](
-        fill_with=lambda (i: Int) {
-            ref fused_sum, imm config
-        } -> OutShardType: OutShardType(
+        fill_with=lambda i {ref fused_sum, imm config}: OutShardType(
             fused_sum[i].unsafe_ptr().as_unsafe_any_origin(),
             row_major(Coord(config.rank_units(i), num_cols)),
         )
@@ -640,19 +632,17 @@ def bench_reducescatter_rmsnorm[
 
     # Per-GPU norm shard pointers, captured once for the timed closures.
     var cold_ptrs = Array[MutPointer[Scalar[in_dtype], MutAnyOrigin], ngpus](
-        fill_with=lambda (i: Int) {ref} -> InDTypePointer: cold_shard[i]
+        fill_with=lambda i {ref}: cold_shard[i]
         .unsafe_ptr()
         .as_unsafe_any_origin()
     )
     var rs_out_ptrs = Array[MutPointer[Scalar[in_dtype], MutAnyOrigin], ngpus](
-        fill_with=lambda (i: Int) {ref} -> InDTypePointer: rs_out_shard[i]
+        fill_with=lambda i {ref}: rs_out_shard[i]
         .unsafe_ptr()
         .as_unsafe_any_origin()
     )
     var normed_ptrs = Array[MutPointer[Scalar[in_dtype], MutAnyOrigin], ngpus](
-        fill_with=lambda (i: Int) {ref} -> InDTypePointer: normed[i]
-        .unsafe_ptr()
-        .as_unsafe_any_origin()
+        fill_with=lambda i {ref}: normed[i].unsafe_ptr().as_unsafe_any_origin()
     )
     var gamma_ptr = rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
         gamma_dev.unsafe_ptr().as_unsafe_any_origin()

@@ -20,7 +20,7 @@ from std.testing import assert_equal
 def test_get_batch_from_row_offsets() raises:
     comptime batch_size = 9
     var storage = Array[UInt32, batch_size + 1](
-        fill_with=lambda (i: Int) -> UInt32: UInt32(i * 100)
+        fill_with=lambda i: UInt32(i * 100)
     )
     var prefix_sums = TileTensor(storage, row_major[batch_size + 1]())
 

@@ -839,7 +839,7 @@ def test_map_reduce() raises:
     def _count_utf8_continuation_bytes(span: Span[Byte, _]) -> Int:
         return span.map_reduce(
             _is_utf8_continuation_byte,
-            lambda (mask) -> Int: mask.reduce_bit_count(),
+            lambda mask -> Int: mask.reduce_bit_count(),
         )
 
     comptime c = UInt8(0b1000_0000)
@@ -872,7 +872,7 @@ def test_map_reduce() raises:
         Int(
             data.map_reduce(
                 lambda [w: SIMDLength](value) -> SIMD[DType.int, w]: value,
-                lambda (value) -> Int: value.reduce_add(),
+                lambda value -> Int: value.reduce_add(),
                 start=start,
             )
         ),
@@ -882,7 +882,7 @@ def test_map_reduce() raises:
         Int(
             data[:0].map_reduce(
                 lambda [w: SIMDLength](value) -> SIMD[DType.int, w]: value,
-                lambda (value) -> Int: value.reduce_add(),
+                lambda value -> Int: value.reduce_add(),
                 start=start,
             )
         ),

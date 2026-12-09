@@ -110,11 +110,11 @@ def _run_case[
     var signal_buffers = List[DeviceBuffer[.uint8]](capacity=ngpus)
 
     # Shared gamma values (replicated per device so each rank reads locally).
-    var gamma_host = List(
+    var gamma_host = List[Scalar[in_dtype]](
         length=num_cols,
-        fill_with=lambda (c: Int) -> Scalar[in_dtype]: (
-            Float64(c + num_cols) / Float64(num_cols)
-        ).cast[in_dtype](),
+        fill_with=lambda c: (Float64(c + num_cols) / Float64(num_cols)).cast[
+            in_dtype
+        ](),
     )
 
     for i in range(ngpus):
@@ -149,10 +149,8 @@ def _run_case[
             list_of_ctx[i].create_buffer_sync[.uint8](size_of[Signal]())
         )
 
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
 
     for i in range(ngpus):
@@ -174,8 +172,8 @@ def _run_case[
     comptime GammaType = TileTensor[
         in_dtype, type_of(row_major(Coord(Index(0)))), ImmAnyOrigin
     ]
-    var in_bufs = Array[_, ngpus](
-        fill_with=lambda (i: Int) -> InTensorType: InTensorType(
+    var in_bufs = Array[InTensorType, ngpus](
+        fill_with=lambda i: InTensorType(
             rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                 in_dev[i].unsafe_ptr()
             ),
@@ -573,11 +571,11 @@ def _run_prod_oracle_case[
     var prod = List[DeviceBuffer[in_dtype]](capacity=ngpus)
     var signal_buffers = List[DeviceBuffer[.uint8]](capacity=ngpus)
 
-    var gamma_host = List(
+    var gamma_host = List[Scalar[in_dtype]](
         length=num_cols,
-        fill_with=lambda (c: Int) -> Scalar[in_dtype]: (
-            Float64(c + num_cols) / Float64(num_cols)
-        ).cast[in_dtype](),
+        fill_with=lambda c: (Float64(c + num_cols) / Float64(num_cols)).cast[
+            in_dtype
+        ](),
     )
 
     for i in range(ngpus):
@@ -608,10 +606,8 @@ def _run_prod_oracle_case[
             list_of_ctx[i].create_buffer_sync[.uint8](size_of[Signal]())
         )
 
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
 
     for i in range(ngpus):
@@ -637,7 +633,7 @@ def _run_prod_oracle_case[
     # internally from `group_size` + `my_rank`. `rank_sigs` is already
     # world-view above.
     var world_bufs = Array[InTensorType, ngpus](
-        fill_with=lambda (i: Int) -> InTensorType: InTensorType(
+        fill_with=lambda i: InTensorType(
             rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                 in_dev[i].unsafe_ptr()
             ),
@@ -937,11 +933,11 @@ def _run_residual_case[
     var sum_b = List[DeviceBuffer[in_dtype]](capacity=ngpus)
     var signal_buffers = List[DeviceBuffer[.uint8]](capacity=ngpus)
 
-    var gamma_host = List(
+    var gamma_host = List[Scalar[in_dtype]](
         length=num_cols,
-        fill_with=lambda (c: Int) -> Scalar[in_dtype]: (
-            Float64(c + num_cols) / Float64(num_cols)
-        ).cast[in_dtype](),
+        fill_with=lambda c: (Float64(c + num_cols) / Float64(num_cols)).cast[
+            in_dtype
+        ](),
     )
 
     # `wide_magnitudes` spans 2^-6..2^14 to broaden exponent coverage. It does
@@ -1008,10 +1004,8 @@ def _run_residual_case[
             list_of_ctx[i].create_buffer_sync[.uint8](size_of[Signal]())
         )
 
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
 
     for i in range(ngpus):
@@ -1037,7 +1031,7 @@ def _run_residual_case[
     # from `group_size` + `my_rank`. Arm A/B read different underlying
     # buffers (`in_dev`/`pre_dev`), so each gets its own world array.
     var world_bufs_a = Array[InTensorType, ngpus](
-        fill_with=lambda (k: Int) -> InTensorType: InTensorType(
+        fill_with=lambda k: InTensorType(
             rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                 in_dev[k].unsafe_ptr()
             ),
@@ -1045,7 +1039,7 @@ def _run_residual_case[
         )
     )
     var world_bufs_b = Array[InTensorType, ngpus](
-        fill_with=lambda (k: Int) -> InTensorType: InTensorType(
+        fill_with=lambda k: InTensorType(
             rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                 pre_dev[k].unsafe_ptr()
             ),
@@ -1381,11 +1375,11 @@ def _run_interleaved_barrier_case[
     var world_out = List[DeviceBuffer[in_dtype]](capacity=ngpus)
     var signal_buffers = List[DeviceBuffer[.uint8]](capacity=ngpus)
 
-    var gamma_host = List(
+    var gamma_host = List[Scalar[in_dtype]](
         length=num_cols,
-        fill_with=lambda (c: Int) -> Scalar[in_dtype]: (
-            Float64(c + num_cols) / Float64(num_cols)
-        ).cast[in_dtype](),
+        fill_with=lambda c: (Float64(c + num_cols) / Float64(num_cols)).cast[
+            in_dtype
+        ](),
     )
 
     for i in range(ngpus):
@@ -1420,10 +1414,8 @@ def _run_interleaved_barrier_case[
             list_of_ctx[i].create_buffer_sync[.uint8](size_of[Signal]())
         )
 
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
 
     # ONE init for the whole run: continuously advancing shared counters are
@@ -1446,8 +1438,8 @@ def _run_interleaved_barrier_case[
         in_dtype, type_of(row_major(Coord(Index(0)))), ImmAnyOrigin
     ]
 
-    var world_bufs = Array[_, ngpus](
-        fill_with=lambda (i: Int) -> InTensorType: InTensorType(
+    var world_bufs = Array[InTensorType, ngpus](
+        fill_with=lambda i: InTensorType(
             rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                 in_dev[i].unsafe_ptr()
             ),
@@ -1489,8 +1481,8 @@ def _run_interleaved_barrier_case[
 
         # Full-world collective on the SAME buffers, barrier domain 0.
         group_start()
-        var world_w = Array[_, ngpus](
-            fill_with=lambda (d: Int) {ref} -> OutShardType: OutShardType(
+        var world_w = Array[OutShardType, ngpus](
+            fill_with=lambda d {ref}: OutShardType(
                 world_out[d].unsafe_ptr().as_unsafe_any_origin(),
                 row_major(Coord(Index(world_cfg.rank_units(d), num_cols))),
             )
@@ -1616,10 +1608,8 @@ def _run_rank_validation_case[
             list_of_ctx[i].create_buffer_sync[.uint8](size_of[Signal]())
         )
 
-    var sigs = Array[_, group_size](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var sigs = Array[MutPointer[Signal, MutAnyOrigin], group_size](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
 
     var gamma_dev = list_of_ctx[0].enqueue_create_buffer[in_dtype](num_cols)
@@ -1640,8 +1630,8 @@ def _run_rank_validation_case[
         in_dtype, type_of(row_major(Coord(Index(0)))), ImmAnyOrigin
     ]
 
-    var bufs = Array[_, group_size](
-        fill_with=lambda (k: Int) -> InTensorType: InTensorType(
+    var bufs = Array[InTensorType, group_size](
+        fill_with=lambda k: InTensorType(
             rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                 in_dev[k].unsafe_ptr()
             ),

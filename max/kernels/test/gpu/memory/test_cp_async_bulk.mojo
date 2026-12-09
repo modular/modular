@@ -70,8 +70,8 @@ def kernel_bulk_g2s[
 
 
 def test_bulk_g2s[NUM_ELEMS: Int](ctx: DeviceContext) raises:
-    var in_host = List(
-        length=NUM_ELEMS, fill_with=lambda (i: Int) -> Float32: Float32(i + 1)
+    var in_host = List[Float32](
+        length=NUM_ELEMS, fill_with=lambda i: Float32(i + 1)
     )
     var out_host = List(length=NUM_ELEMS, fill=Float32(0))
 

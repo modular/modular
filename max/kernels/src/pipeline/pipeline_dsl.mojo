@@ -162,10 +162,8 @@ struct Pipe[N: Int](Copyable, Movable):
     @inline(.always)
     def as_schedule[phase: Phase](self) -> Array[ScheduleEntry, Self.N]:
         """Convert to schedule entries with sequential time slots."""
-        return Array[_, Self.N](
-            fill_with=lambda (i: Int) {
-                imm self
-            } -> ScheduleEntry: ScheduleEntry(
+        return Array[ScheduleEntry, Self.N](
+            fill_with=lambda i {imm self}: ScheduleEntry(
                 op=self.ops[i],
                 time_slot=i,
                 phase=phase,
@@ -178,8 +176,8 @@ struct Pipe[N: Int](Copyable, Movable):
         phase: Phase
     ](self, offset: Int) -> Array[ScheduleEntry, Self.N]:
         """Convert to schedule entries with time slots starting at offset."""
-        return Array[_, Self.N](
-            fill_with=lambda (i: Int) {imm} -> ScheduleEntry: ScheduleEntry(
+        return Array[ScheduleEntry, Self.N](
+            fill_with=lambda i {imm}: ScheduleEntry(
                 op=self.ops[i],
                 time_slot=offset + i,
                 phase=phase,

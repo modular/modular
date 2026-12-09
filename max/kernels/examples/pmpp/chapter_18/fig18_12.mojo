@@ -96,13 +96,11 @@ def main() raises:
     var d_curr_frontier = ctx.enqueue_create_buffer[.uint32](NUM_VERTICES * 2)
     var d_num_curr_frontier = ctx.enqueue_create_buffer[.uint32](1)
 
-    var h_src_ptrs = List(
+    var h_src_ptrs = List[UInt32](
         length=NUM_VERTICES + 1,
-        fill_with=lambda (i: Int) -> UInt32: src_ptrs[i],
+        fill_with=lambda i: src_ptrs[i],
     )
-    var h_dst = List(
-        length=num_edges, fill_with=lambda (i: Int) -> UInt32: dst[i]
-    )
+    var h_dst = List[UInt32](length=num_edges, fill_with=lambda i: dst[i])
 
     ctx.enqueue_copy(d_src_ptrs, h_src_ptrs)
     ctx.enqueue_copy(d_dst, h_dst)

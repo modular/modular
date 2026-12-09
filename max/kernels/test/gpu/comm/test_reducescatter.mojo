@@ -137,10 +137,8 @@ def reducescatter_test[
         )
         init_signal_buffer(signal_buffers[gpu_idx], list_of_ctx[gpu_idx])
 
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
 
     for i in range(ngpus):
@@ -223,11 +221,11 @@ def reducescatter_test[
     # convert once (`outputs_lambda` below still reads the `StaticTuple`
     # directly).
     var out_bufs_arr = Array[OutputTileType, ngpus](
-        fill_with=lambda (k: Int) -> OutputTileType: out_bufs[k]
+        fill_with=lambda k: out_bufs[k]
     )
     comptime OutputLayoutType = type_of(out_bufs[0].layout)
     var out_layouts = Array[OutputLayoutType, ngpus](
-        fill_with=lambda (k: Int) -> OutputLayoutType: out_bufs[k].layout
+        fill_with=lambda k: out_bufs[k].layout
     )
 
     comptime for i in range(ngpus):
@@ -475,10 +473,8 @@ def grouped_reducescatter_test[
         )
         init_signal_buffer(signal_buffers[gpu_idx], list_of_ctx[gpu_idx])
 
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
 
     for i in range(ngpus):
@@ -527,7 +523,7 @@ def grouped_reducescatter_test[
     # device rank); it does its own group-local slicing internally from
     # `group_size` + `my_rank`. `rank_sigs` is already world-view above.
     var world_in_bufs = Array[InputTileType, ngpus](
-        fill_with=lambda (i: Int) -> InputTileType: in_bufs[i]
+        fill_with=lambda i: in_bufs[i]
     )
 
     comptime ResPtrType = ImmPointer[Scalar[dtype], ImmAnyOrigin]

@@ -297,9 +297,7 @@ def test_matmul[
     )
     # SAFETY: The storage is fresh from `alloc`, so no element holds a value to
     # leak.
-    _ = bp_alloc.storage().unsafe_init_with(
-        lambda (_i: Int) -> Scalar[b_type]: 0
-    )
+    _ = bp_alloc.storage().unsafe_init_with(lambda _i: 0)
     var bp_buf = bp_alloc^.into_managed()
 
     var bp = TileTensor(bp_buf.unsafe_ptr(), row_major(padded_k, padded_n))

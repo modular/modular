@@ -192,9 +192,7 @@ def test_simd_load_store_2d() raises:
 
 def test_to_tile_tensor() raises:
     """Test to_tile_tensor() conversion preserves dtype, layout, and pointer."""
-    var storage = Array[Float32, 3 * 4](
-        fill_with=lambda (i: Int) -> Float32: Float32(i)
-    )
+    var storage = Array[Float32, 3 * 4](fill_with=lambda i: Float32(i))
     comptime spec = get_row_major_tensor_spec_static[.float32, 2, 3, 4]()
     var tensor = ManagedTensorSlice[
         mut=True, io_spec=IOSpec.Unknown, static_spec=spec

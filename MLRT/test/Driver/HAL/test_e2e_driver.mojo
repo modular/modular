@@ -63,12 +63,10 @@ def do_execute[
     var queue = ctx.create_queue()
 
     # Fill host buffers and copy to device.
-    var in0_host = List(
-        length=length, fill_with=lambda (i: Int) -> Float32: Float32(i)
-    )
-    var in1_host = List(
+    var in0_host = List[Float32](length=length, fill_with=lambda i: Float32(i))
+    var in1_host = List[Float32](
         length=length,
-        fill_with=lambda (i: Int) -> Float32: Float32((i % 2) * -i * 2),
+        fill_with=lambda i: Float32((i % 2) * -i * 2),
     )
     var out_host = List(length=length, fill=Float32(0.0))
 

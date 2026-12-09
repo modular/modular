@@ -104,17 +104,13 @@ def all_to_all_test[
     for i in range(ngpus):
         list_of_ctx[i].synchronize()
 
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
-    var in_ptrs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> ImmPointer[
-            Scalar[dtype], ImmAnyOrigin
-        ]: rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
-            in_bufs[i].unsafe_ptr()
-        )
+    var in_ptrs = Array[ImmPointer[Scalar[dtype], ImmAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: rebind[
+            ImmPointer[Scalar[dtype], ImmAnyOrigin]
+        ](in_bufs[i].unsafe_ptr())
     )
 
     for i in range(ngpus):

@@ -352,12 +352,8 @@ def bench_matmuls(mut m: Bench, ctx: DeviceContext[]) raises:
 
     comptime assert K10_TN % 4 == 0, "TN must be a multiple of 4"
 
-    var a_host = List(
-        length=M * K, fill_with=lambda (i: Int) -> Float32: Float32(i)
-    )
-    var b_host = List(
-        length=K * N, fill_with=lambda (i: Int) -> Float32: Float32(i + 1)
-    )
+    var a_host = List[Float32](length=M * K, fill_with=lambda i: Float32(i))
+    var b_host = List[Float32](length=K * N, fill_with=lambda i: Float32(i + 1))
     var c_host = List(length=M * N, fill=Float32(0))
     var c_host_naive = List(length=M * N, fill=Float32(0))
 

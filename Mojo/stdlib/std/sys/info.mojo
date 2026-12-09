@@ -164,7 +164,7 @@ struct CompilationTarget[_mlir_value: _TargetType = _current_target(), //](
         """
 
         comptime note_text = note.map(
-            lambda (n) -> String: String(t" Note: {n}")
+            lambda n -> String: String(t" Note: {n}")
         ).or_else("")
         comptime msg = "Current compilation target does not support"
         comptime op_text = String(

@@ -48,9 +48,7 @@ def copy_via_shared[
 
 def run_copy_via_shared(ctx: DeviceContext) raises:
     print("== run_copy_via_shared")
-    var in_data = List(
-        length=16, fill_with=lambda (i: Int) -> Float32: Float32(i + 1)
-    )
+    var in_data = List[Float32](length=16, fill_with=lambda i: Float32(i + 1))
     var out_data = List(length=16, fill=Float32(0))
     var in_data_device = ctx.enqueue_create_buffer[.float32](16)
     var out_data_device = ctx.enqueue_create_buffer[.float32](16)
@@ -197,8 +195,8 @@ def test_copy_with_non_zero_fill(ctx: DeviceContext) raises:
     comptime size = 8
 
     # Allocate arrays of different sizes to trigger an OOB address in test.
-    var a_host = List(
-        length=size, fill_with=lambda (i: Int) -> BFloat16: BFloat16(i + 1)
+    var a_host = List[BFloat16](
+        length=size, fill_with=lambda i: BFloat16(i + 1)
     )
     var b_host = List(length=2 * size, fill=BFloat16(0))
 

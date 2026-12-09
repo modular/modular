@@ -176,9 +176,9 @@ def test_cache_policy_assembly_volatile() raises:
 
 
 def test_buffer[dtype: DType, width: Int](ctx: DeviceContext) raises:
-    var a_host_buf = List(
+    var a_host_buf = List[Scalar[dtype]](
         length=size,
-        fill_with=lambda (i: Int) -> Scalar[dtype]: Scalar[dtype](i + 1),
+        fill_with=lambda i: Scalar[dtype](i + 1),
     )
     var a_device_buf = ctx.enqueue_create_buffer[dtype](size)
 
@@ -196,9 +196,9 @@ def test_buffer[dtype: DType, width: Int](ctx: DeviceContext) raises:
 
 
 def test_buffer_lds[dtype: DType, width: Int](ctx: DeviceContext) raises:
-    var a_host_buf = List(
+    var a_host_buf = List[Scalar[dtype]](
         length=size,
-        fill_with=lambda (i: Int) -> Scalar[dtype]: Scalar[dtype](i + 1),
+        fill_with=lambda i: Scalar[dtype](i + 1),
     )
     var a_device_buf = ctx.enqueue_create_buffer[dtype](size)
 

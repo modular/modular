@@ -352,9 +352,7 @@ struct SegmentMask[
         return bisect_right(
             length,
             id,
-            lambda (offset: Int) {self, start} -> Int32: self._id_at(
-                start + offset
-            ),
+            lambda offset {self, start}: self._id_at(start + offset),
         )
 
     @inline(.always)

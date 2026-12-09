@@ -126,9 +126,7 @@ def create_i1_async_value(value: Bool) -> AnyAsyncValueRef:
 def create_tensor_spec_async_value[
     spec_rank: Int
 ](spec: IndexList[spec_rank]) -> AnyAsyncValueRef:
-    var storage = Array[_, spec_rank](
-        fill_with=lambda (i: Int) {imm spec} -> Int: spec[i]
-    )
+    var storage = Array[Int, spec_rank](fill_with=lambda i {imm spec}: spec[i])
     var handle = external_call[
         "MGP_RT_CreateAsyncTensorShape", _AsyncValuePtr[mut=True]
     ](storage.unsafe_ptr(), spec_rank)

@@ -135,17 +135,15 @@ def _test_swiglu_interleave[
     var a_offsets_host_ptr = List(length=num_active_experts + 1, fill=UInt32(0))
     var a_scale_offsets_ptr = List(length=num_active_experts, fill=UInt32(0))
     var expert_ids_host_ptr = List(length=num_active_experts, fill=Int32(0))
-    var expert_scales_host_ptr = List(
+    var expert_scales_host_ptr = List[Float32](
         length=num_experts,
-        fill_with=lambda (i: Int) -> Float32: (
-            1.0 + Float32(i + 1) / Float32(num_experts)
-        ),
+        fill_with=lambda i: (1.0 + Float32(i + 1) / Float32(num_experts)),
     )
     # Non-trivial, non-uniform per-expert input scales so the SwiGLU
     # quant math actually depends on the per-expert path.
-    var input_scales_host_ptr = List(
+    var input_scales_host_ptr = List[Float32](
         length=num_active_experts,
-        fill_with=lambda (i: Int) -> Float32: 1.0 + Float32(i + 1) * 0.01,
+        fill_with=lambda i: 1.0 + Float32(i + 1) * 0.01,
     )
 
     var a_offsets_device = ctx.enqueue_create_buffer[.uint32](

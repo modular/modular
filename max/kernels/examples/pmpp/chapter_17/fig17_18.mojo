@@ -104,21 +104,19 @@ def main() raises:
     print("CSC Matrix: ", rows, "x", cols, ", ", numNonzeros, " non-zeros.")
 
     # Prepare host pointers
-    var h_colPtrs_ptr = List(
+    var h_colPtrs_ptr = List[UInt32](
         length=cols + 1,
-        fill_with=lambda (i: Int) -> UInt32: h_csc_colPtrs[i],
+        fill_with=lambda i: h_csc_colPtrs[i],
     )
-    var h_rowIdxs_ptr = List(
+    var h_rowIdxs_ptr = List[UInt32](
         length=numNonzeros,
-        fill_with=lambda (i: Int) -> UInt32: h_csc_rowIdxs[i],
+        fill_with=lambda i: h_csc_rowIdxs[i],
     )
-    var h_values_ptr = List(
+    var h_values_ptr = List[Float32](
         length=numNonzeros,
-        fill_with=lambda (i: Int) -> Float32: h_csc_values[i],
+        fill_with=lambda i: h_csc_values[i],
     )
-    var h_x_ptr = List(
-        length=cols, fill_with=lambda (i: Int) -> Float32: h_x[i]
-    )
+    var h_x_ptr = List[Float32](length=cols, fill_with=lambda i: h_x[i])
     var h_y_ptr = List(length=rows, fill=Float32(0))
 
     var ctx = DeviceContext()

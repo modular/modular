@@ -52,8 +52,8 @@ def test_grouped_nvfp4_quantization[
     # Derive row_offsets, tile_starts, scales_offsets from expert_counts.
     var row_offsets_host = List(length=num_experts + 1, fill=UInt32(0))
     var scales_offsets_host = List(length=num_experts, fill=UInt32(0))
-    var expert_ids_host = List(
-        length=num_experts, fill_with=lambda (i: Int) -> Int32: Int32(i)
+    var expert_ids_host = List[Int32](
+        length=num_experts, fill_with=lambda i: Int32(i)
     )
     var sf_tensor_host = tensor_sfs.copy()
     var tile_starts = List(length=num_experts + 1, fill=0)
@@ -271,9 +271,9 @@ def test_grouped_nvfp4_quantization[
     # loads must reproduce the identity run byte for byte, on both the
     # packed payload and the scale tiles. A rotation is not its own inverse
     # beyond two rows, so indices applied in the wrong direction fail.
-    var perm = List(
+    var perm = List[Int](
         length=total_tokens,
-        fill_with=lambda (i: Int) -> Int: (i + 1) % total_tokens,
+        fill_with=lambda i: (i + 1) % total_tokens,
     )
     var indices_host = List(length=total_tokens, fill=Int32(0))
     var shuffled_host = List(length=total_tokens * N, fill=Scalar[dtype](0))
@@ -310,9 +310,9 @@ def test_grouped_nvfp4_quantization[
     # int32 token rows.
     comptime for top_k in [1, 6]:
         comptime idx_dtype = DType.int32 if top_k == 1 else DType.uint32
-        var slots_host = List(
+        var slots_host = List[Scalar[idx_dtype]](
             length=total_tokens,
-            fill_with=lambda (i: Int) {imm indices_host} -> Scalar[idx_dtype]: (
+            fill_with=lambda i {imm indices_host}: (
                 Scalar[idx_dtype](Int(indices_host[i]) * top_k + i % top_k)
             ),
         )
@@ -378,8 +378,8 @@ def test_grouped_nvfp4_zero_rows(ctx: DeviceContext) raises:
 
     var row_offsets_host = List(length=num_experts + 1, fill=UInt32(0))
     var scales_offsets_host = List(length=num_experts, fill=UInt32(0))
-    var expert_ids_host = List(
-        length=num_experts, fill_with=lambda (i: Int) -> Int32: Int32(i)
+    var expert_ids_host = List[Int32](
+        length=num_experts, fill_with=lambda i: Int32(i)
     )
     var sf_host = List(length=num_experts, fill=Float32(1.0))
 

@@ -319,7 +319,7 @@ def _wait_and_check(
         )
     if not status.term_signal:
         var note = contains.map(
-            lambda (s) -> String: String(t' (expected substring: "{s}")')
+            lambda s -> String: String(t' (expected substring: "{s}")')
         ).or_else("")
         raise Error(
             t"assert_aborts: expected the process to abort, but it exited"

@@ -43,8 +43,8 @@ def vec_add(
 def main() raises:
     # Memory allocation for arrays A, B, and C
     comptime n = 10
-    var a = List(length=n, fill_with=lambda (i: Int) -> Float32: Float32(i))
-    var b = List(length=n, fill_with=lambda (i: Int) -> Float32: Float32(i))
+    var a = List[Float32](length=n, fill_with=lambda i: Float32(i))
+    var b = List[Float32](length=n, fill_with=lambda i: Float32(i))
     var c = List(length=n, fill=Float32(0))
 
     # Perform vector addition

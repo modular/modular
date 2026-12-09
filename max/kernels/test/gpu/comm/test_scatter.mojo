@@ -116,10 +116,8 @@ def _test_pull[
         ctxs[i].synchronize()
         signal_bufs.append(sig_buf)
 
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_bufs[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_bufs[i])
     )
 
     # Launch scatter.

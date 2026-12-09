@@ -274,7 +274,7 @@ struct qgemm_Q4_K(QuantizedGemm):
             Int8, origin_of(a_quant_data)
         ] = a_quant_data.unsafe_ptr()
         var a_block_sums = Array[Int32, _block_Q4_K.group_count](
-            fill_with=lambda (i: Int) -> Int32: (
+            fill_with=lambda i: (
                 a_quant_data_ptr.unsafe_load[width=_block_Q4_K.group_size](
                     i * _block_Q4_K.group_size
                 )

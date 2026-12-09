@@ -911,11 +911,7 @@ struct DistributedAllGather:
             # see through.
             var slice_out_tensors = Array[
                 OutputTensorType, num_devices * num_devices
-            ](
-                fill_with_unrolled=lambda [i: Int]() -> OutputTensorType: (
-                    out_tensors[i]
-                )
-            )
+            ](fill_with_unrolled=lambda [i](): (out_tensors[i]))
 
             @inline(.always)
             @__allow_legacy_any_origin_fields

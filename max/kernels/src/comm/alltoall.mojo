@@ -94,10 +94,8 @@ def _all_to_all_p2p_kernel[
 
     # Peers in round-robin order from this rank, to spread the link traffic.
     comptime SrcPtrType = ImmPointer[Scalar[dtype], ImmAnyOrigin]
-    var srcs_rr = Array[_, ngpus](
-        fill_with_unrolled=lambda [i: Int]() -> SrcPtrType: srcs[
-            circular_add[ngpus](_my_rank, i)
-        ]
+    var srcs_rr = Array[SrcPtrType, ngpus](
+        fill_with_unrolled=lambda [i](): srcs[circular_add[ngpus](_my_rank, i)]
     )
 
     var _in_inner = Int(in_inner)
@@ -295,15 +293,11 @@ def all_to_all[
         raise Error("all_to_all requires P2P access between GPUs")
 
     comptime SrcPtrType = ImmPointer[Scalar[dtype], ImmAnyOrigin]
-    var group_srcs = Array[_, group_size](
-        fill_with_unrolled=lambda [i: Int]() -> SrcPtrType: input_ptrs[
-            group_start + i
-        ]
+    var group_srcs = Array[SrcPtrType, group_size](
+        fill_with_unrolled=lambda [i](): input_ptrs[group_start + i]
     )
-    var group_sigs = Array[_, group_size](
-        fill_with_unrolled=lambda [i: Int]() -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: rank_sigs[group_start + i]
+    var group_sigs = Array[MutPointer[Signal, MutAnyOrigin], group_size](
+        fill_with_unrolled=lambda [i](): rank_sigs[group_start + i]
     )
 
     comptime sm_version = ctx.default_device_info.version

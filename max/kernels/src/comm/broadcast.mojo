@@ -324,8 +324,8 @@ def broadcast_pull_2stage_kernel[
     # Get payload buffers from signal pointers (skip Signal header)
     # These are used as scratch space for the scatter-gather pattern
     comptime PtrType = MutPointer[Scalar[dtype], MutAnyOrigin]
-    var payloads = Array[_, ngpus](
-        fill_with_unrolled=lambda [i: Int]() -> PtrType: (
+    var payloads = Array[PtrType, ngpus](
+        fill_with_unrolled=lambda [i](): (
             rank_sigs[i].unsafe_offset(1)
         ).unsafe_bitcast[Scalar[dtype]]()
     )

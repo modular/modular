@@ -262,12 +262,8 @@ def main() raises:
 
     # Initialize matrices
     print("Initializing matrices...")
-    var h_A = List(
-        length=M * K, fill_with=lambda (i: Int) -> Float32: Float32(i + 1)
-    )
-    var h_B = List(
-        length=K * N, fill_with=lambda (i: Int) -> Float32: Float32(i + 1)
-    )
+    var h_A = List[Float32](length=M * K, fill_with=lambda i: Float32(i + 1))
+    var h_B = List[Float32](length=K * N, fill_with=lambda i: Float32(i + 1))
 
     # GPU computation
     with DeviceContext() as ctx:

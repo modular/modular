@@ -76,9 +76,7 @@ def kernel_copy_async_tma(descriptor: TMADescriptor):
 # CHECK-DAG: (1, 1) : 36 37 38 39; 44 45 46 47; 52 53 54 55; 60 61 62 63
 def test_tma_tile_copy(ctx: DeviceContext) raises:
     print("== test_tma_tile_copy")
-    var gmem_host = List(
-        length=8 * 8, fill_with=lambda (i: Int) -> Float32: Float32(i)
-    )
+    var gmem_host = List[Float32](length=8 * 8, fill_with=lambda i: Float32(i))
 
     var gmem_dev = ctx.enqueue_create_buffer[.float32](8 * 8)
 

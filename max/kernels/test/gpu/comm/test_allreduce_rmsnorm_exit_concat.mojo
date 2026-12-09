@@ -246,16 +246,14 @@ def test_exit_concat[
         )
         init_signal_buffer(signal_buffers[i], ctx)
 
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
     comptime InTile = type_of(
         TileTensor(in_dev[0], InLayout).as_unsafe_any_origin().as_imm()
     )
-    var in_tiles = Array[_, ngpus](
-        fill_with=lambda (i: Int) -> InTile: TileTensor(in_dev[i], InLayout)
+    var in_tiles = Array[InTile, ngpus](
+        fill_with=lambda i: TileTensor(in_dev[i], InLayout)
         .as_unsafe_any_origin()
         .as_imm()
     )

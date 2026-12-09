@@ -163,9 +163,7 @@ def test_micro_kernel[
     )
     # SAFETY: The storage is fresh from `alloc`, so no element holds a value to
     # leak.
-    _ = b_packed_alloc.storage().unsafe_init_with(
-        lambda (_i: Int) -> Scalar[b_type]: 1
-    )
+    _ = b_packed_alloc.storage().unsafe_init_with(lambda _i: 1)
     var b_packed_buf = b_packed_alloc^.into_managed()
     # SAFETY: The elements are scalars, which need no destructor, and the list
     # is non-empty, so it hands over real storage.

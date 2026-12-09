@@ -56,9 +56,9 @@ def run[
     var pages_per = ceildiv(CAP + rows_per + 2, PAGE)
     var total_pages = batch * pages_per
 
-    var offsets_h = List(
+    var offsets_h = List[UInt32](
         length=batch + 1,
-        fill_with=lambda (b: Int) -> UInt32: UInt32(b * rows_per),
+        fill_with=lambda b: UInt32(b * rows_per),
     )
     var base_h = List(length=batch, fill=Int32(0))
     var cutoff_h = List(length=m, fill=Int32(0))

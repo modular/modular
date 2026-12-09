@@ -1957,8 +1957,8 @@ struct MLAPrefillSparseQKVFP8[
 
             if k > 0 and any_rescale:
                 tcgen05_load_wait()
-                var o_scaled_0 = Array[_, O_RESCALE_CHUNK](
-                    fill_with_unrolled=lambda [j: Int]() -> Float32: (
+                var o_scaled_0 = Array[Float32, O_RESCALE_CHUNK](
+                    fill_with_unrolled=lambda [j](): (
                         mul_ftz(o_chunk_prefetch[j], scale_for_old)
                     )
                 )
@@ -1978,8 +1978,8 @@ struct MLAPrefillSparseQKVFP8[
                         + UInt32(chunk_idx * O_RESCALE_CHUNK)
                     )
                     tcgen05_load_wait()
-                    var o_scaled = Array[_, O_RESCALE_CHUNK](
-                        fill_with_unrolled=lambda [j: Int]() -> Float32: (
+                    var o_scaled = Array[Float32, O_RESCALE_CHUNK](
+                        fill_with_unrolled=lambda [j](): (
                             mul_ftz(o_chunk[j], scale_for_old)
                         )
                     )

@@ -34,16 +34,14 @@ def test_gather() raises:
 
         # Setup input.
         var input_stack = Array[Float32, num_rows * row_size](
-            fill_with=lambda (idx: Int) -> Float32: Float32(idx // row_size)
+            fill_with=lambda idx: Float32(idx // row_size)
         )
         var input = TileTensor(input_stack, row_major[num_rows, row_size]())
 
         # Setup indices.
         comptime num_indices = 16
         var indices_stack = Array[Scalar[indices_type], num_indices](
-            fill_with=lambda (i: Int) -> Scalar[indices_type]: Scalar[
-                indices_type
-            ](i // 2)
+            fill_with=lambda i: Scalar[indices_type](i // 2)
         )
         var indices = TileTensor(indices_stack, row_major[num_indices]())
 
@@ -95,16 +93,14 @@ def test_gather_3d() raises:
 
         # Setup input.
         var input_stack = Array[Float32, num_rows * row_size * 1](
-            fill_with=lambda (idx: Int) -> Float32: Float32(idx // row_size)
+            fill_with=lambda idx: Float32(idx // row_size)
         )
         var input = TileTensor(input_stack, row_major[num_rows, row_size, 1]())
 
         # Setup indices.
         comptime num_indices = 16
         var indices_stack = Array[Scalar[indices_type], num_indices * 1](
-            fill_with=lambda (i: Int) -> Scalar[indices_type]: Scalar[
-                indices_type
-            ](i // 2)
+            fill_with=lambda i: Scalar[indices_type](i // 2)
         )
         var indices = TileTensor(indices_stack, row_major[num_indices, 1]())
 
@@ -155,7 +151,7 @@ def test_gather_empty_indices() raises:
 
         # Setup input.
         var input_stack = Array[Float32, num_rows * row_size](
-            fill_with=lambda (idx: Int) -> Float32: Float32(idx // row_size)
+            fill_with=lambda idx: Float32(idx // row_size)
         )
         var input = TileTensor(input_stack, row_major[num_rows, row_size]())
 

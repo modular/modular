@@ -169,11 +169,9 @@ def _build_shared_b[
     var b_scales_perm_host_ptr = List(length=b_scales_total, fill=sf_zero)
     var b_scales_host = TileTensor(b_scales_host_ptr, b_scales_shape)
 
-    var expert_scales_host_ptr = List(
+    var expert_scales_host_ptr = List[Float32](
         length=num_experts,
-        fill_with=lambda (i: Int) -> Float32: (
-            1.0 + Float32(i + 1) / Float32(num_experts)
-        ),
+        fill_with=lambda i: (1.0 + Float32(i + 1) / Float32(num_experts)),
     )
 
     # Deterministic fill on the raw byte stream; the kernel interprets

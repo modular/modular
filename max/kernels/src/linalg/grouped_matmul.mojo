@@ -1802,7 +1802,7 @@ def grouped_matmul_rowwise_dynamic_scaled_fp8[
                 bisect_right(
                     num_active_experts,
                     row,
-                    lambda (i: Int) {a_offsets} -> Int: Int(a_offsets[i]),
+                    lambda i {a_offsets}: Int(a_offsets[i]),
                 )
                 - 1,
                 0,

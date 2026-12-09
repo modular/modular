@@ -2899,16 +2899,12 @@ struct TileWriter[
             Self.AccumTmemArray.Tile.wait_load()
             var casted = frags.cast[Self.epilogue_dtype]()
 
-            var upper_frag_casted = Array[_, Self.rep_frag_size](
-                fill_with_unrolled=lambda [i: Int]() -> Scalar[
-                    Self.epilogue_dtype
-                ]: casted.upper[i]
-            )
-            var lower_frag_casted = Array[_, Self.rep_frag_size](
-                fill_with_unrolled=lambda [i: Int]() -> Scalar[
-                    Self.epilogue_dtype
-                ]: casted.lower[i]
-            )
+            var upper_frag_casted = Array[
+                Scalar[Self.epilogue_dtype], Self.rep_frag_size
+            ](fill_with_unrolled=lambda [i](): casted.upper[i])
+            var lower_frag_casted = Array[
+                Scalar[Self.epilogue_dtype], Self.rep_frag_size
+            ](fill_with_unrolled=lambda [i](): casted.lower[i])
 
             comptime if stage == Self.num_stages - 1:
                 output_stage.pipeline.arrive_consumer[Self.cta_group](

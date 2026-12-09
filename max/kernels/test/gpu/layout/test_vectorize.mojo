@@ -87,7 +87,7 @@ def test_native_vectorize_dynamic[width: Int]() raises:
     )
     # SAFETY: The storage is fresh from `alloc`, so no element holds a value to
     # leak.
-    _ = heap_alloc.storage().unsafe_init_with(lambda (_i: Int) -> Int32: 0)
+    _ = heap_alloc.storage().unsafe_init_with(lambda _i: 0)
     var heap = heap_alloc^.into_managed()
     var runtime_layout = Layout(
         Coord(Int32(8), Int32(8)), Coord(Int32(8), Idx[1])

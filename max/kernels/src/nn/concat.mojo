@@ -836,9 +836,9 @@ def _concat_impl[
             comptime InputTileType = TileTensor[
                 dtype, InputLayoutType, input_origin
             ]
-            var inputVec = List(
+            var inputVec = List[InputTileType](
                 length=inputs.size,
-                fill_with=lambda (i: Int) -> InputTileType: inputs[i],
+                fill_with=lambda i: inputs[i],
             )
 
             # Dynamic input length is required by `mo.concat_from_list`

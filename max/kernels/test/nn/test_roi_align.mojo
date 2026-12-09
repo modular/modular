@@ -24,7 +24,7 @@ def test_roi_align_avg[scale_type: DType]() raises:
     comptime roi_layout = row_major[1, 5]()
 
     var input_stack = Array[Float32, in_layout.product()](
-        fill_with=lambda (idx: Int) -> Float32: Float32(idx)
+        fill_with=lambda idx: Float32(idx)
     )
     var input = TileTensor(input_stack, in_layout)
     var output_stack = Array[Float32, out_layout.product()](fill={})
@@ -87,7 +87,7 @@ def test_roi_align_max() raises:
     comptime roi_layout = row_major[1, 5]()
 
     var input_stack = Array[Float32, in_layout.product()](
-        fill_with=lambda (idx: Int) -> Float32: Float32(idx)
+        fill_with=lambda idx: Float32(idx)
     )
     var input = TileTensor(input_stack, in_layout)
     var output_stack = Array[Float32, out_layout.product()](fill={})
@@ -150,7 +150,7 @@ def test_roi_align_KERN_692() raises:
     comptime roi_layout = row_major[1, 5]()
 
     var input_stack = Array[Float32, in_layout.product()](
-        fill_with=lambda (idx: Int) -> Float32: Float32(idx + 1)
+        fill_with=lambda idx: Float32(idx + 1)
     )
     var input = TileTensor(input_stack, in_layout)
     var output_stack = Array[Float32, out_layout.product()](fill={})

@@ -130,11 +130,9 @@ def lamport_allreduce_test[
 
     var in_dev = List[DeviceBuffer[dtype]](capacity=ngpus)
     var out_dev = List[DeviceBuffer[dtype]](capacity=ngpus)
-    var host_buffers = List(
+    var host_buffers = List[List[Scalar[dtype]]](
         length=ngpus,
-        fill_with=lambda (_i: Int) -> List[Scalar[dtype]]: List(
-            length=length, fill=Scalar[dtype](0)
-        ),
+        fill_with=lambda _i: List(length=length, fill=Scalar[dtype](0)),
     )
 
     # Signal buffers: Signal header + scratch for the Lamport region
@@ -172,17 +170,15 @@ def lamport_allreduce_test[
         )
         list_of_ctx[i].enqueue_copy(in_dev[i], host_buffers[i])
 
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
 
     comptime InTensorType = TileTensor[
         dtype, type_of(row_major(length)), ImmAnyOrigin
     ]
-    var in_tensors = Array[_, ngpus](
-        fill_with=lambda (i: Int) -> InTensorType: TileTensor(
+    var in_tensors = Array[InTensorType, ngpus](
+        fill_with=lambda i: TileTensor(
             rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                 in_dev[i].unsafe_ptr()
             ),
@@ -193,10 +189,8 @@ def lamport_allreduce_test[
     comptime OutTensorType = TileTensor[
         dtype, type_of(row_major(length)), MutAnyOrigin
     ]
-    var out_tensors = Array[_, ngpus](
-        fill_with=lambda (i: Int) {
-            mut out_dev, imm
-        } -> OutTensorType: TileTensor(
+    var out_tensors = Array[OutTensorType, ngpus](
+        fill_with=lambda i {mut out_dev, imm}: TileTensor(
             out_dev[i], row_major(length)
         ).as_unsafe_any_origin()
     )
@@ -333,11 +327,9 @@ def lamport_mixed_size_test[
 
     var in_dev = List[DeviceBuffer[dtype]](capacity=ngpus)
     var out_dev = List[DeviceBuffer[dtype]](capacity=ngpus)
-    var host = List(
+    var host = List[List[Scalar[dtype]]](
         length=ngpus,
-        fill_with=lambda (_i: Int) -> List[Scalar[dtype]]: List(
-            length=max_length, fill=Scalar[dtype](0)
-        ),
+        fill_with=lambda _i: List(length=max_length, fill=Scalar[dtype](0)),
     )
 
     var scratch_bytes = 3 * ngpus * Lamport.MAX_SMALL_MESSAGE_BYTES
@@ -352,10 +344,8 @@ def lamport_mixed_size_test[
             )
         )
 
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
 
     # Max-shaped output views + a single epilogue. Per-call `result` tensors are
@@ -401,16 +391,16 @@ def lamport_mixed_size_test[
             comptime OutType = TileTensor[
                 dtype, type_of(row_major(length)), MutAnyOrigin
             ]
-            var in_tensors = Array[_, ngpus](
-                fill_with=lambda (i: Int) -> InType: TileTensor(
+            var in_tensors = Array[InType, ngpus](
+                fill_with=lambda i: TileTensor(
                     rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                         in_dev[i].unsafe_ptr()
                     ),
                     row_major(length),
                 )
             )
-            var out_tensors = Array[_, ngpus](
-                fill_with=lambda (i: Int) -> OutType: TileTensor(
+            var out_tensors = Array[OutType, ngpus](
+                fill_with=lambda i: TileTensor(
                     rebind[MutPointer[Scalar[dtype], MutAnyOrigin]](
                         out_dev[i].unsafe_ptr()
                     ),
@@ -522,11 +512,9 @@ def _lamport_random_call[
 
     var in_dev = List[DeviceBuffer[dtype]](capacity=ngpus)
     var out_dev = List[DeviceBuffer[dtype]](capacity=ngpus)
-    var host = List(
+    var host = List[List[Scalar[dtype]]](
         length=ngpus,
-        fill_with=lambda (_i: Int) -> List[Scalar[dtype]]: List(
-            length=length, fill=Scalar[dtype](0)
-        ),
+        fill_with=lambda _i: List(length=length, fill=Scalar[dtype](0)),
     )
     for i in range(ngpus):
         in_dev.append(list_of_ctx[i].enqueue_create_buffer[dtype](length))
@@ -551,16 +539,16 @@ def _lamport_random_call[
     comptime OutType = TileTensor[
         dtype, type_of(row_major(length)), MutAnyOrigin
     ]
-    var in_tensors = Array[_, ngpus](
-        fill_with=lambda (i: Int) -> InType: InType(
+    var in_tensors = Array[InType, ngpus](
+        fill_with=lambda i: InType(
             rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                 in_dev[i].unsafe_ptr()
             ),
             row_major(length),
         )
     )
-    var out_tensors = Array[_, ngpus](
-        fill_with=lambda (i: Int) -> OutType: OutType(
+    var out_tensors = Array[OutType, ngpus](
+        fill_with=lambda i: OutType(
             rebind[MutPointer[Scalar[dtype], MutAnyOrigin]](
                 out_dev[i].unsafe_ptr()
             ),
@@ -617,10 +605,8 @@ def lamport_mixed_dtype_test[
                 size_of[Signal]() + scratch_bytes
             )
         )
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
     for i in range(ngpus):
         init_signal_buffer(signal_buffers[i], list_of_ctx[i])
@@ -667,11 +653,9 @@ def _lamport_rmsnorm_random_call[
     var in_dev = List[DeviceBuffer[dtype]](capacity=ngpus)
     var out_dev = List[DeviceBuffer[dtype]](capacity=ngpus)
     var gamma_dev = List[DeviceBuffer[dtype]](capacity=ngpus)
-    var host = List(
+    var host = List[List[Scalar[dtype]]](
         length=ngpus,
-        fill_with=lambda (_i: Int) -> List[Scalar[dtype]]: List(
-            length=length, fill=Scalar[dtype](0)
-        ),
+        fill_with=lambda _i: List(length=length, fill=Scalar[dtype](0)),
     )
     var gamma = List(length=cols, fill=Scalar[dtype](0))
     for j in range(cols):
@@ -770,10 +754,8 @@ def lamport_rmsnorm_mixed_dtype_test[
                 size_of[Signal]() + scratch_bytes
             )
         )
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
     for i in range(ngpus):
         init_signal_buffer(signal_buffers[i], list_of_ctx[i])
@@ -822,11 +804,9 @@ def lamport_coexist_test[
     var sout_dev = List[DeviceBuffer[dtype]](capacity=ngpus)
     var lin_dev = List[DeviceBuffer[dtype]](capacity=ngpus)
     var lout_dev = List[DeviceBuffer[dtype]](capacity=ngpus)
-    var shost = List(
+    var shost = List[List[Scalar[dtype]]](
         length=ngpus,
-        fill_with=lambda (_i: Int) -> List[Scalar[dtype]]: List(
-            length=small_len, fill=Scalar[dtype](0)
-        ),
+        fill_with=lambda _i: List(length=small_len, fill=Scalar[dtype](0)),
     )
 
     # Buffer = sizeof(Signal) (counters + embedded Lamport region) + the 2-stage
@@ -848,10 +828,8 @@ def lamport_coexist_test[
         )
         list_of_ctx[i].enqueue_copy(lin_dev[i], lfill)
 
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
 
     comptime LType = TileTensor[
@@ -860,16 +838,16 @@ def lamport_coexist_test[
     comptime LOutType = TileTensor[
         dtype, type_of(row_major(large_len)), MutAnyOrigin
     ]
-    var lin_tensors = Array[_, ngpus](
-        fill_with=lambda (i: Int) -> LType: LType(
+    var lin_tensors = Array[LType, ngpus](
+        fill_with=lambda i: LType(
             rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                 lin_dev[i].unsafe_ptr()
             ),
             row_major(large_len),
         )
     )
-    var lout_tensors = Array[_, ngpus](
-        fill_with=lambda (i: Int) {mut lout_dev, imm} -> LOutType: TileTensor(
+    var lout_tensors = Array[LOutType, ngpus](
+        fill_with=lambda i {mut lout_dev, imm}: TileTensor(
             lout_dev[i], row_major(large_len)
         ).as_unsafe_any_origin()
     )
@@ -880,16 +858,16 @@ def lamport_coexist_test[
     comptime SOutType = TileTensor[
         dtype, type_of(row_major(small_len)), MutAnyOrigin
     ]
-    var sin_tensors = Array[_, ngpus](
-        fill_with=lambda (i: Int) -> SInType: SInType(
+    var sin_tensors = Array[SInType, ngpus](
+        fill_with=lambda i: SInType(
             rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                 sin_dev[i].unsafe_ptr()
             ),
             row_major(small_len),
         )
     )
-    var sout_tensors = Array[_, ngpus](
-        fill_with=lambda (i: Int) {mut sout_dev, imm} -> SOutType: TileTensor(
+    var sout_tensors = Array[SOutType, ngpus](
+        fill_with=lambda i {mut sout_dev, imm}: TileTensor(
             sout_dev[i], row_major(small_len)
         ).as_unsafe_any_origin()
     )
@@ -1015,11 +993,9 @@ def lamport_unsynced_skew_test[
     var total = NUM_UNSYNCED_ITERS * length
     var in_dev = List[DeviceBuffer[dtype]](capacity=ngpus)
     var out_dev = List[DeviceBuffer[dtype]](capacity=ngpus)
-    var host = List(
+    var host = List[List[Scalar[dtype]]](
         length=ngpus,
-        fill_with=lambda (_i: Int) -> List[Scalar[dtype]]: List(
-            length=total, fill=Scalar[dtype](0)
-        ),
+        fill_with=lambda _i: List(length=total, fill=Scalar[dtype](0)),
     )
 
     var scratch_bytes = 3 * ngpus * Lamport.MAX_SMALL_MESSAGE_BYTES
@@ -1046,10 +1022,8 @@ def lamport_unsynced_skew_test[
             )
         )
 
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
 
     # One-time signal-buffer init; sync so every region is ready before any push.
@@ -1068,8 +1042,8 @@ def lamport_unsynced_skew_test[
         comptime OutType = TileTensor[
             dtype, type_of(row_major(length)), MutAnyOrigin
         ]
-        var in_tensors = Array[_, ngpus](
-            fill_with=lambda (i: Int) -> InType: InType(
+        var in_tensors = Array[InType, ngpus](
+            fill_with=lambda i: InType(
                 rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                     in_dev[i].unsafe_ptr().unsafe_offset(base)
                 ),
@@ -1173,7 +1147,7 @@ def lamport_wrap_test[
     var out_dev = List[DeviceBuffer[dtype]](capacity=ngpus)
     var host = List(
         length=ngpus,
-        fill_with=lambda (_i: Int) -> List[Scalar[dtype]]: List(
+        fill_with=lambda _i -> List[Scalar[dtype]]: List(
             length=length, fill=Scalar[dtype](0)
         ),
     )
@@ -1190,10 +1164,8 @@ def lamport_wrap_test[
             )
         )
 
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
 
     comptime OutType = TileTensor[
@@ -1228,16 +1200,16 @@ def lamport_wrap_test[
         comptime InType = TileTensor[
             dtype, type_of(row_major(length)), ImmAnyOrigin
         ]
-        var in_tensors = Array[_, ngpus](
-            fill_with=lambda (i: Int) -> InType: InType(
+        var in_tensors = Array[InType, ngpus](
+            fill_with=lambda i: InType(
                 rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                     in_dev[i].unsafe_ptr()
                 ),
                 row_major(length),
             )
         )
-        var out_tensors = Array[_, ngpus](
-            fill_with=lambda (i: Int) -> OutType: OutType(
+        var out_tensors = Array[OutType, ngpus](
+            fill_with=lambda i: OutType(
                 rebind[MutPointer[Scalar[dtype], MutAnyOrigin]](
                     out_dev[i].unsafe_ptr()
                 ),

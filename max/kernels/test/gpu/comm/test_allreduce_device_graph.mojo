@@ -110,10 +110,8 @@ def device_graph_allreduce_test[
     for i in range(ngpus):
         ctxs[i].synchronize()
 
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
 
     # Which input a graph publishes when it is (re)built. The build closure
@@ -156,9 +154,7 @@ def device_graph_allreduce_test[
             return String(t"stable_allreduce_{length}_{n}")
 
     var cache = DeviceGraphCache()
-    var stable_devices = List[Int](
-        length=ngpus, fill_with=lambda (i: Int) -> Int: i
-    )
+    var stable_devices = List[Int](length=ngpus, fill_with=lambda i: i)
 
     def reset_outputs() raises {imm}:
         for i in range(ngpus):
@@ -233,7 +229,7 @@ def main() raises:
         for i in range(ngpus):
             ctx_list.append(DeviceContext(device_id=i))
         var ctxs = Array[DeviceContext[], ngpus](
-            fill_with=lambda (i: Int) {ref} -> DeviceContext[]: ctx_list[i]
+            fill_with=lambda i {ref}: ctx_list[i]
         )
 
         comptime for length_idx in range(len(test_lengths)):

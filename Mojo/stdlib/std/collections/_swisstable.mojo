@@ -556,7 +556,7 @@ struct SwissTable[
 
         return self.find_slot_matching(
             hash,
-            lambda (stored_key) {imm key}: (stored_key == key),
+            lambda stored_key {imm key}: (stored_key == key),
         )
 
     @inline(.always)

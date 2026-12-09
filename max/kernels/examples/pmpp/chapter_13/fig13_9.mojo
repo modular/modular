@@ -194,11 +194,9 @@ def main() raises:
 
     # Initialize sorted arrays
     # Even numbers: 0, 2, 4, 6, ...
-    var h_A = List(length=m, fill_with=lambda (i: Int) -> Int32: Int32(i * 2))
+    var h_A = List[Int32](length=m, fill_with=lambda i: Int32(i * 2))
     # Odd numbers: 1, 3, 5, 7, ...
-    var h_B = List(
-        length=n, fill_with=lambda (i: Int) -> Int32: Int32(i * 2 + 1)
-    )
+    var h_B = List[Int32](length=n, fill_with=lambda i: Int32(i * 2 + 1))
 
     # Create device context
     var ctx = DeviceContext()

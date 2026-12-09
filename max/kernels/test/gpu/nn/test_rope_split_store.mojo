@@ -142,11 +142,9 @@ def execute_test[
     var row_offsets_device = ctx.enqueue_create_buffer[.uint32](batch_size + 1)
     ctx.enqueue_copy(row_offsets_device, row_offsets_host_ptr)
 
-    var cache_lengths_host_ptr = List(
+    var cache_lengths_host_ptr = List[UInt32](
         length=batch_size,
-        fill_with=lambda (i: Int) {imm cache_lens} -> UInt32: UInt32(
-            cache_lens[i]
-        ),
+        fill_with=lambda i {imm cache_lens}: UInt32(cache_lens[i]),
     )
     var cache_lengths_device = ctx.enqueue_create_buffer[.uint32](batch_size)
     ctx.enqueue_copy(cache_lengths_device, cache_lengths_host_ptr)
@@ -543,11 +541,9 @@ def execute_test_with_position_ids[
     var row_offsets_device = ctx.enqueue_create_buffer[.uint32](batch_size + 1)
     ctx.enqueue_copy(row_offsets_device, row_offsets_host_ptr)
 
-    var cache_lengths_host_ptr = List(
+    var cache_lengths_host_ptr = List[UInt32](
         length=batch_size,
-        fill_with=lambda (i: Int) {imm cache_lens} -> UInt32: UInt32(
-            cache_lens[i]
-        ),
+        fill_with=lambda i {imm cache_lens}: UInt32(cache_lens[i]),
     )
     var cache_lengths_device = ctx.enqueue_create_buffer[.uint32](batch_size)
     ctx.enqueue_copy(cache_lengths_device, cache_lengths_host_ptr)
@@ -953,11 +949,9 @@ def execute_test_fp8[
     var row_offsets_device = ctx.enqueue_create_buffer[.uint32](batch_size + 1)
     ctx.enqueue_copy(row_offsets_device, row_offsets_host_ptr)
 
-    var cache_lengths_host_ptr = List(
+    var cache_lengths_host_ptr = List[UInt32](
         length=batch_size,
-        fill_with=lambda (i: Int) {imm cache_lens} -> UInt32: UInt32(
-            cache_lens[i]
-        ),
+        fill_with=lambda i {imm cache_lens}: UInt32(cache_lens[i]),
     )
     var cache_lengths_device = ctx.enqueue_create_buffer[.uint32](batch_size)
     ctx.enqueue_copy(cache_lengths_device, cache_lengths_host_ptr)

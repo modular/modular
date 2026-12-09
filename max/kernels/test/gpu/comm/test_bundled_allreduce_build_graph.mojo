@@ -105,10 +105,8 @@ def bundled_allreduce_build_graph_test[
     # reads it by reference, so the flip below is visible to later rebuilds.
     var publish_alt = False
 
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
 
     @__allow_legacy_any_origin_fields
@@ -145,9 +143,7 @@ def bundled_allreduce_build_graph_test[
             return String(t"bundled_allreduce_build_graph_{length}_{n}")
 
     var cache = DeviceGraphCache()
-    var stable_devices = List[Int](
-        length=ngpus, fill_with=lambda (i: Int) -> Int: i
-    )
+    var stable_devices = List[Int](length=ngpus, fill_with=lambda i: i)
 
     def reset_outputs() raises {imm}:
         for i in range(ngpus):

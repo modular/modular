@@ -139,7 +139,7 @@ def _batch_of(offsets: In[DType.uint32], batch: Int, token: Int) -> Int:
         bisect_right(
             batch,
             token,
-            lambda (i: Int) {offsets} -> Int: Int(offsets[unsafe_offset=i]),
+            lambda i {offsets}: Int(offsets[unsafe_offset=i]),
         )
         - 1,
         0,

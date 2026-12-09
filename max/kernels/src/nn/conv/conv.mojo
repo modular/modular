@@ -928,10 +928,10 @@ struct ConvDirectNHWC[
         comptime micro_kernel_f_size = micro_kernel_width * simd_size
 
         # Base input offsets.
-        var input_base_stack = Array[_, micro_kernel_height](
-            fill_with=lambda (i: Int) {
+        var input_base_stack = Array[Int32, micro_kernel_height](
+            fill_with=lambda i {
                 imm self, imm n, imm output_flat_coord, imm c_tile_offset
-            } -> Int32: Int32(
+            }: Int32(
                 self.conv_shape.output_flat_coord_to_input_offset(
                     n, output_flat_coord + i
                 )

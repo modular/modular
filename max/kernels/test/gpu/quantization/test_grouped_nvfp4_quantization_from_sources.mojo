@@ -108,12 +108,12 @@ def test_from_sources[
         cursor[key] += 1
 
     var scales_offsets_host = List(length=num_groups, fill=UInt32(0))
-    var expert_ids_host = List(
-        length=num_groups, fill_with=lambda (g: Int) -> Int32: Int32(g)
+    var expert_ids_host = List[Int32](
+        length=num_groups, fill_with=lambda g: Int32(g)
     )
-    var sf_host = List(
+    var sf_host = List[Float32](
         length=num_groups,
-        fill_with=lambda (g: Int) -> Float32: (
+        fill_with=lambda g: (
             Float32(0.5) + Float32(0.03) * Float32(g) if per_expert_sf else 0.75
         ),
     )

@@ -82,15 +82,13 @@ def rows_slice_test[
         )
         init_signal_buffer(signal_buffers[i], list_of_ctx[i % ngpus])
 
-    var ref_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var ref_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
-    var new_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[ngpus + i])
+    var new_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(
+            signal_buffers[ngpus + i]
+        )
     )
 
     # `[device][source]` outputs of the reference (whole shards) and of the
@@ -113,8 +111,8 @@ def rows_slice_test[
     comptime InTileType = type_of(
         TileTensor(in_bufs[0], row_major(total)).as_imm().as_unsafe_any_origin()
     )
-    var tt_in = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> InTileType: (
+    var tt_in = Array[InTileType, ngpus](
+        fill_with=lambda i {ref}: (
             TileTensor(in_bufs[i], row_major(total))
             .as_imm()
             .as_unsafe_any_origin()
@@ -244,20 +242,18 @@ def rows_slice_rejects_bad_shapes[
     comptime OutTileType = type_of(
         TileTensor(out_buf, row_major(total)).as_unsafe_any_origin()
     )
-    var tt_in = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> InTileType: (
+    var tt_in = Array[InTileType, ngpus](
+        fill_with=lambda i {ref}: (
             TileTensor(in_buf, row_major(total)).as_imm().as_unsafe_any_origin()
         )
     )
-    var tt_out = Array[_, ngpus * ngpus](
-        fill_with=lambda (i: Int) {ref} -> OutTileType: (
+    var tt_out = Array[OutTileType, ngpus * ngpus](
+        fill_with=lambda i {ref}: (
             TileTensor(out_buf, row_major(total)).as_unsafe_any_origin()
         )
     )
-    var sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(sig)
+    var sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(sig)
     )
 
     # 6 rows over `ngpus` (a power of two above 2) devices.

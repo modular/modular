@@ -1241,7 +1241,7 @@ struct Span[
         """
 
         return self.map_reduce(
-            func, lambda (mask) -> Int: mask.reduce_bit_count()
+            func, lambda mask -> Int: mask.reduce_bit_count()
         )
 
     @inline(.always)

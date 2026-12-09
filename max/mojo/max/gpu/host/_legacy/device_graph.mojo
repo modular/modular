@@ -945,9 +945,7 @@ struct LegacyDeviceGraph(ImplicitlyCopyable, Writable):
             result[i] = cache[].cache(key^, graph^)
 
         return Array[LegacyDeviceGraph, N](
-            fill_with=lambda (i: Int) {mut result} -> LegacyDeviceGraph: result[
-                i
-            ].take()
+            fill_with=lambda i {mut result}: result[i].take()
         )
 
     @staticmethod

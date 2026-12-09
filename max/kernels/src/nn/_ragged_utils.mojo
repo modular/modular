@@ -42,7 +42,7 @@ def get_batch_from_row_offsets(
         bisect_right(
             row_offsets_size - 1,
             tok_idx,
-            lambda (i: Int) {row_offsets} -> Int: Int(row_offsets[i]),
+            lambda i {row_offsets}: Int(row_offsets[i]),
         )
         - 1,
         0,

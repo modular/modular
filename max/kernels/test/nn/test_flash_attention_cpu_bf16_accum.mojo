@@ -51,11 +51,9 @@ def run_attention[
 
     var cache_len = context_len - seq_len
 
-    var q_buf = List(
+    var q_buf = List[Scalar[dtype]](
         length=len(q_values),
-        fill_with=lambda (i: Int) {imm} -> Scalar[dtype]: q_values[i].cast[
-            dtype
-        ](),
+        fill_with=lambda i {imm}: q_values[i].cast[dtype](),
     )
     var q = TileTensor(Span(q_buf), row_major(len(q_buf))).reshape(
         Coord(
@@ -78,11 +76,9 @@ def run_attention[
         )
     )
 
-    var kv_block_buf = List(
+    var kv_block_buf = List[Scalar[dtype]](
         length=len(kv_values),
-        fill_with=lambda (i: Int) {imm} -> Scalar[dtype]: kv_values[i].cast[
-            dtype
-        ](),
+        fill_with=lambda i {imm}: kv_values[i].cast[dtype](),
     )
     var blocks_shape = Coord[*BlocksLayout.shape_types]()
     blocks_shape[0] = Int64(num_blocks)
@@ -125,20 +121,16 @@ def run_attention[
         output,
     )
 
-    return List(
+    return List[Float32](
         length=len(output_buf),
-        fill_with=lambda (i: Int) {imm} -> Float32: output_buf[i].cast[
-            DType.float32
-        ](),
+        fill_with=lambda i {imm}: output_buf[i].cast[DType.float32](),
     )
 
 
 def bf16_representable(count: Int, stddev: Float64) -> List[Float32]:
-    return List(
+    return List[Float32](
         length=count,
-        fill_with=lambda (i: Int) {imm} -> Float32: Float32(
-            randn_float64(0, stddev)
-        )
+        fill_with=lambda i {imm}: Float32(randn_float64(0, stddev))
         .cast[DType.bfloat16]()
         .cast[DType.float32](),
     )

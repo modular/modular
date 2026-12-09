@@ -184,16 +184,14 @@ def run_cell(cell: Cell, ctx: DeviceContext, seed: Int) raises -> Bool:
                 ]()
 
     var q_elems = total_q * HEADS * QK_DEPTH
-    var q_host = List(
+    var q_host = List[Scalar[.bfloat16]](
         length=q_elems,
-        fill_with=lambda (i: Int) -> Scalar[.bfloat16]: hashed(
-            seed, 1, i, 1.5
-        ).cast[.bfloat16](),
+        fill_with=lambda i: hashed(seed, 1, i, 1.5).cast[.bfloat16](),
     )
 
-    var sink_host = List(
+    var sink_host = List[Float32](
         length=HEADS,
-        fill_with=lambda (h: Int) -> Float32: hashed(seed, 3, h, 1.5),
+        fill_with=lambda h: hashed(seed, 3, h, 1.5),
     )
 
     var total_idx = total_q * WINDOW

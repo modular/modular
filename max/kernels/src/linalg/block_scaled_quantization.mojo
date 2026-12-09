@@ -6879,10 +6879,10 @@ def _mxfp4_dotprod[
                 (a_scales_offset + ko,)
             )
         ).cast[.float32]()
-        var b_scale = Array[_, BLOCK_N](
-            fill_with_unrolled=lambda [bn: Int]() {
+        var b_scale = Array[Float32, BLOCK_N](
+            fill_with_unrolled=lambda [bn]() {
                 imm b_scales_flat, imm b_scales_offset, imm k_groups, imm ko
-            } -> Float32: b_scales_flat.load[width=1, invariant=False](
+            }: b_scales_flat.load[width=1, invariant=False](
                 (b_scales_offset + bn * k_groups + ko,)
             ).cast[
                 .float32
@@ -6895,10 +6895,10 @@ def _mxfp4_dotprod[
                     width=4, alignment=align_of[DType.uint8](), invariant=False
                 ]((a_local_offset + ki,))
             )
-            var b_data = Array[_, BLOCK_N](
-                fill_with_unrolled=lambda [bn: Int]() {
+            var b_data = Array[Int32, BLOCK_N](
+                fill_with_unrolled=lambda [bn]() {
                     imm b_flat, imm b_local_offset, imm K
-                } -> Int32: bitcast[.int32, 1](
+                }: bitcast[.int32, 1](
                     b_flat.load[
                         width=4,
                         alignment=align_of[DType.uint8](),

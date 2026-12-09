@@ -521,7 +521,7 @@ def run_pdl_small_mn_case[
         _get_tuning_list_small_MN_gemms_bf16(), "small_MN_gemms_configs"
     )
     comptime small_mn_configs = small_mn_table.find(
-        rule=lambda (x: TuningConfigSmallMNGemms) -> Bool: x.K == K and x.N == N
+        rule=lambda x: x.K == K and x.N == N
     )
     var routed_to_split_k = False
     comptime for config in small_mn_configs:

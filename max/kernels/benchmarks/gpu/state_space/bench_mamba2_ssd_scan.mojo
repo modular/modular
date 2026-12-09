@@ -282,9 +282,7 @@ def _bench_ssd[
     var his_h = List(length=batch, fill=Scalar[.bool](True))
     var us_h = List(length=batch, fill=Scalar[.bool](True))
     var qsl_h = List(length=batch + 1, fill=Int32(0))
-    var slot_h = List(
-        length=batch, fill_with=lambda (b: Int) -> UInt32: UInt32(b + 1)
-    )
+    var slot_h = List[UInt32](length=batch, fill_with=lambda b: UInt32(b + 1))
     var pool_h = List(length=pool_size, fill=Float32(0))
     var y_h = List(length=y_size + 64, fill=Scalar[dtype](0))
 
