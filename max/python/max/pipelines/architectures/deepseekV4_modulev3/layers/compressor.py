@@ -21,9 +21,11 @@ dfc8109fc0c).
 
 from __future__ import annotations
 
+from max import functional as F
+from max.driver import CPU
 from max.dtype import DType
-from max.nn import Linear, Module
-from max.tensor import Tensor, default_dtype
+from max.nn import Linear, Module, TransparentModule
+from max.tensor import Tensor, default_device, default_dtype, defaults
 
 from ..model_config import DeepseekV4Config
 from .cache import CacheLeaf
@@ -31,7 +33,33 @@ from .kernels import compress_windows_ragged
 from .norm import DeepseekV4RMSNorm
 from .ragged import RaggedRows, window_coff
 
-__all__ = ["DeepseekV4Compressor"]
+__all__ = ["ConcatenatedCompressorProjections", "DeepseekV4Compressor"]
+
+
+class ConcatenatedCompressorProjections(TransparentModule[[Tensor], Tensor]):
+    """The compressor's f32 projection over two stored bf16 projections.
+
+    The transparent container retains the checkpoint's sibling names. The
+    parts stay on the host and the concat and upcast are placed once per
+    device; only weights feed them, so compilation hoists both into init.
+    """
+
+    def __init__(self, in_dim: int, proj_dim: int) -> None:
+        super().__init__()
+        self.mesh = defaults()[1]
+        with default_device(CPU()), default_dtype(DType.bfloat16):
+            self.wkv = Linear(in_dim, proj_dim, bias=False)
+            self.wgate = Linear(in_dim, proj_dim, bias=False)
+
+    @property
+    def weight(self) -> Tensor:
+        """``[wkv; wgate]`` along N, upcast to float32."""
+        rows = F.concat([self.wkv.weight, self.wgate.weight], axis=0)
+        return rows.to(self.mesh).cast(DType.float32)
+
+    def forward(self, x32: Tensor) -> Tensor:
+        """``[wkv; wgate]`` rows, one f32 GEMM over the stacked weight."""
+        return x32 @ self.weight.T
 
 
 class DeepseekV4Compressor(Module[..., Tensor]):
@@ -42,6 +70,7 @@ class DeepseekV4Compressor(Module[..., Tensor]):
     """
 
     ape: Tensor
+    wkv_wgate: ConcatenatedCompressorProjections | Linear
 
     def __init__(
         self,
@@ -59,12 +88,20 @@ class DeepseekV4Compressor(Module[..., Tensor]):
         self.ape = Tensor.zeros(
             [compress_ratio, self.proj_dim], dtype=DType.float32
         )
-        # ``[wkv; wgate]`` stacked by the adapter: one f32 GEMM (GEX-1978).
-        with default_dtype(DType.float32):
-            self.wkv_wgate = Linear(
-                config.hidden_size, 2 * self.proj_dim, bias=False
+        # ``[wkv; wgate]``: one f32 GEMM (GEX-1978). The rules path keeps
+        # the checkpoint's own bf16 leaves and stacks them in the graph.
+        if config.raw_checkpoint_weights:
+            self.wkv_wgate = ConcatenatedCompressorProjections(
+                config.hidden_size, self.proj_dim
             )
-        self.norm = DeepseekV4RMSNorm(head_dim, config.rms_norm_eps)
+        else:
+            with default_dtype(DType.float32):
+                self.wkv_wgate = Linear(
+                    config.hidden_size, 2 * self.proj_dim, bias=False
+                )
+        self.norm = DeepseekV4RMSNorm(
+            head_dim, config.rms_norm_eps, config.norm_dtype
+        )
         self.activation_dtype = config.dtype
 
     def projections(self, x32: Tensor) -> tuple[Tensor, Tensor]:

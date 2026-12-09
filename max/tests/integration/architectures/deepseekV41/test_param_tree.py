@@ -27,6 +27,7 @@ import abi_contract
 import pytest
 from max import functional as F
 from max.graph import DeviceRef
+from max.nn.common_layers.stored_experts import StoredExperts
 from max.pipelines.architectures.deepseekV41.interface import (
     ParamSpec,
     V41Config,
@@ -239,16 +240,12 @@ def test_artifact_projection_keeps_checkpoint_parts() -> None:
 
 
 def test_artifact_draft_experts_keep_checkpoint_parts() -> None:
-    from max.pipelines.architectures.deepseekV41.layers.dspark_moe import (
-        _CheckpointExperts,
-    )
-
     with (
         abi_contract.virtual_devices(1),
         F.lazy(),
         default_device(make_mesh(1)),
     ):
-        experts = _CheckpointExperts(2, 64, 32)
+        experts = StoredExperts(2, 64, 32, scale_name="scale")
         held = {
             name: tuple(int(d) for d in tensor.shape)
             for name, tensor in experts.parameters

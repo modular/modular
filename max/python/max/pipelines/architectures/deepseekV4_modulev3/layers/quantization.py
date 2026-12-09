@@ -24,17 +24,19 @@ import math
 from collections.abc import Mapping
 
 from max import functional as F
+from max.driver import CPU
 from max.dtype import DType
-from max.nn import Linear, Module
+from max.nn import Linear, Module, TransparentModule
 from max.nn.common_layers import quant_ops
 from max.nn.common_layers.mesh_axis import TP
 from max.nn.quant_config import QuantConfig
-from max.tensor import Tensor
+from max.tensor import Tensor, default_device, defaults
 from max.tensor.sharding import NamedMapping
 
 from ..model_config import DeepseekV4Config
 
 __all__ = [
+    "ConcatenatedFp8Linear",
     "DeepseekV4Fp8Linear",
     "block_scale",
     "dequantize_fp8_blocks",
@@ -217,6 +219,41 @@ def fp4_qat_quantize(x: Tensor, block_size: int = FP4_QUANT_BLOCK) -> Tensor:
     return roundtripped.reshape(x.shape).cast(x.dtype)
 
 
+def _fp8_block_gemm(
+    x: Tensor,
+    weight: Tensor,
+    weight_scale_f32: Tensor,
+    quant_config: QuantConfig,
+    out_dim: int,
+) -> Tensor:
+    """One blockwise-fp8 GEMM: quantize ``x`` (e8m0 scales), then matmul.
+
+    ``weight_scale_f32`` is the block scale widened to float32, whatever
+    dtype it is stored in.
+    """
+    leading = list(x.shape[:-1])
+    x2 = x.reshape([-1, x.shape[-1]]) if x.rank != 2 else x
+    quantized, scales = quant_ops.quantize_dynamic_scaled_float8(
+        x2.cast(DType.bfloat16),
+        quant_config.input_scale,
+        quant_config.weight_scale,
+        group_size_or_per_token=LINEAR_QUANT_BLOCK,
+        out_type=DType.float8_e4m3fn,
+        scales_type=DType.float32,
+        pow2_scales=True,
+    )
+    out = quant_ops.dynamic_scaled_matmul(
+        quantized,
+        weight,
+        scales,
+        weight_scale_f32,
+        quant_config.input_scale,
+        quant_config.weight_scale,
+        out_type=DType.bfloat16,
+    ).cast(x.dtype)
+    return out if x.rank == 2 else out.reshape([*leading, out_dim])
+
+
 class DeepseekV4Fp8Linear(Module[[Tensor], Tensor]):
     """``inference/model.py::linear`` for an fp8 weight with 128x128 blocks.
 
@@ -231,7 +268,12 @@ class DeepseekV4Fp8Linear(Module[[Tensor], Tensor]):
     weight_scale: Tensor
 
     def __init__(
-        self, in_dim: int, out_dim: int, quant_config: QuantConfig
+        self,
+        in_dim: int,
+        out_dim: int,
+        quant_config: QuantConfig,
+        *,
+        raw_checkpoint_weights: bool = False,
     ) -> None:
         super().__init__()
         if in_dim % LINEAR_QUANT_BLOCK or out_dim % LINEAR_QUANT_BLOCK:
@@ -243,35 +285,92 @@ class DeepseekV4Fp8Linear(Module[[Tensor], Tensor]):
         self.out_dim = out_dim
         self.quant_config = quant_config
         self.weight = Tensor.zeros([out_dim, in_dim], dtype=DType.float8_e4m3fn)
+        # The rules path declares the checkpoint's e8m0 scale and the
+        # graph widens it; the converter path reads the widened f32 scale.
         self.weight_scale = Tensor.zeros(
             [out_dim // LINEAR_QUANT_BLOCK, in_dim // LINEAR_QUANT_BLOCK],
-            dtype=DType.float32,
+            dtype=(
+                DType.float8_e8m0fnu
+                if raw_checkpoint_weights
+                else DType.float32
+            ),
         )
 
     def forward(self, x: Tensor) -> Tensor:
         """Quantizes ``x`` to fp8 (e8m0 scales) and applies the weight."""
-        qc = self.quant_config
-        leading = list(x.shape[:-1])
-        x2 = x.reshape([-1, x.shape[-1]]) if x.rank != 2 else x
-        quantized, scales = quant_ops.quantize_dynamic_scaled_float8(
-            x2.cast(DType.bfloat16),
-            qc.input_scale,
-            qc.weight_scale,
-            group_size_or_per_token=LINEAR_QUANT_BLOCK,
-            out_type=DType.float8_e4m3fn,
-            scales_type=DType.float32,
-            pow2_scales=True,
-        )
-        out = quant_ops.dynamic_scaled_matmul(
-            quantized,
+        return _fp8_block_gemm(
+            x,
             self.weight,
-            scales,
+            self.weight_scale.cast(DType.float32),
+            self.quant_config,
+            self.out_dim,
+        )
+
+
+class ConcatenatedFp8Linear(TransparentModule[[Tensor], Tensor]):
+    """One fp8 projection over two stored checkpoint projections.
+
+    The transparent container retains the checkpoint's sibling names, so
+    the rules path loads each part as stored. The parts stay on the host and
+    the concat is placed once per device; only weights feed it, so
+    compilation hoists both into init.
+    """
+
+    def __init__(
+        self,
+        in_dim: int,
+        first: tuple[str, int],
+        second: tuple[str, int],
+        quant_config: QuantConfig,
+    ) -> None:
+        super().__init__()
+        self.mesh = defaults()[1]
+        self._first_name, self._second_name = first[0], second[0]
+        with default_device(CPU()):
+            setattr(
+                self,
+                first[0],
+                DeepseekV4Fp8Linear(
+                    in_dim, first[1], quant_config, raw_checkpoint_weights=True
+                ),
+            )
+            setattr(
+                self,
+                second[0],
+                DeepseekV4Fp8Linear(
+                    in_dim, second[1], quant_config, raw_checkpoint_weights=True
+                ),
+            )
+
+    def _concatenate(self, field: str) -> Tensor:
+        rows = F.concat(
+            [
+                getattr(getattr(self, name), field)
+                for name in (self._first_name, self._second_name)
+            ],
+            axis=0,
+        )
+        return rows.to(self.mesh)
+
+    @property
+    def weight(self) -> Tensor:
+        """Concatenates stored code rows without changing their bytes."""
+        return self._concatenate("weight")
+
+    @property
+    def weight_scale(self) -> Tensor:
+        """Concatenates the parts' scales, widened to float32."""
+        return self._concatenate("weight_scale").cast(DType.float32)
+
+    def forward(self, x: Tensor) -> Tensor:
+        """Quantizes the activation once for both stored projections."""
+        return _fp8_block_gemm(
+            x,
+            self.weight,
             self.weight_scale,
-            qc.input_scale,
-            qc.weight_scale,
-            out_type=DType.bfloat16,
-        ).cast(x.dtype)
-        return out if x.rank == 2 else out.reshape([*leading, self.out_dim])
+            getattr(self, self._first_name).quant_config,
+            int(self.weight.shape[0]),
+        )
 
 
 def dequantize_fp8_blocks(
@@ -291,15 +390,23 @@ def dequantize_fp8_blocks(
 
 
 def linear_for(
-    config: DeepseekV4Config, in_dim: int, out_dim: int
+    config: DeepseekV4Config,
+    in_dim: int,
+    out_dim: int,
 ) -> Linear | DeepseekV4Fp8Linear:
     """The fp8 linear on a quantized checkpoint, else a plain bias-free one.
 
-    Only for projections the checkpoint stores in fp8.
+    Only for projections the checkpoint stores in fp8. On the rules path
+    the fp8 linear declares the checkpoint's stored e8m0 scale.
     """
     if config.quant_config is None:
         return Linear(in_dim, out_dim, bias=False)
-    return DeepseekV4Fp8Linear(in_dim, out_dim, config.quant_config)
+    return DeepseekV4Fp8Linear(
+        in_dim,
+        out_dim,
+        config.quant_config,
+        raw_checkpoint_weights=config.raw_checkpoint_weights,
+    )
 
 
 def shard_linear(linear: Linear | DeepseekV4Fp8Linear, axis: int) -> None:

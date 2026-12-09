@@ -35,8 +35,6 @@ The torch oracle is its ``route`` and ``moe``.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-
 import numpy as np
 from max import functional as F
 from max._core.dialects import kgen
@@ -48,12 +46,14 @@ from max.nn._graph_ops import (
     moe_create_indices_with_slots as _moe_create_indices_with_slots,
 )
 from max.nn.common_layers.quant_ops import (
-    block_scales_interleave,
     grouped_matmul_block_scaled,
     grouped_quantize_dynamic_block_scaled,
 )
+from max.nn.common_layers.stored_experts import (
+    StackedExpertWeights,
+    StoredExperts,
+)
 from max.nn.quant_config import ceildiv
-from max.nn.transparent_module import TransparentModule
 from max.tensor import Tensor
 from max.tensor.sharding import (
     AxisAssignment,
@@ -154,9 +154,7 @@ class _PackedExpertWeights(Module[[], None]):
 
     ``weight`` is ``[E, N, K/2]`` uint8 (two E2M1 values per byte) and
     ``weight_scale`` ``[E, N, K/32]`` E8M0 -- exactly the checkpoint's
-    storage stacked by expert id, which the weight adapter builds. The
-    grouped kernel reads the scales in their interleaved SF-atom layout,
-    which :meth:`interleaved` produces.
+    storage stacked by expert id, which the weight adapter builds.
     """
 
     weight: Tensor
@@ -164,9 +162,6 @@ class _PackedExpertWeights(Module[[], None]):
 
     def __init__(self, n_experts: int, out_dim: int, in_dim: int) -> None:
         super().__init__()
-        self.n_experts = n_experts
-        self.out_dim = out_dim
-        self.in_dim = in_dim
         self.weight = Tensor.zeros(
             [n_experts, out_dim, in_dim // 2], dtype=DType.uint8
         )
@@ -175,84 +170,9 @@ class _PackedExpertWeights(Module[[], None]):
             dtype=DType.float8_e8m0fnu,
         )
 
-    def interleaved(self) -> Tensor:
-        """The block scales in the grouped matmul's interleaved layout."""
-        per_expert = F.split(self.weight_scale, [1] * self.n_experts, axis=0)
-        return F.stack(
-            [
-                block_scales_interleave(
-                    F.reshape(expert, [self.out_dim, self.in_dim // 32]),
-                    sf_vector_size=32,
-                )
-                for expert in per_expert
-            ],
-            axis=0,
-        )
-
-
-class _CheckpointProjection(Module[[], None]):
-    weight: Tensor
-    scale: Tensor
-
-    def __init__(self, out_dim: int, in_dim: int) -> None:
-        super().__init__()
-        self.weight = Tensor.zeros([out_dim, in_dim // 2], dtype=DType.uint8)
-        self.scale = Tensor.zeros(
-            [out_dim, in_dim // 32], dtype=DType.float8_e8m0fnu
-        )
-
-    def forward(self) -> None:
-        raise NotImplementedError(
-            "Checkpoint projections run as a grouped stack"
-        )
-
-
-class _CheckpointExpert(Module[[], None]):
-    w1: _CheckpointProjection
-    w2: _CheckpointProjection
-    w3: _CheckpointProjection
-
-    def __init__(self, hidden: int, intermediate: int) -> None:
-        super().__init__()
-        self.w1 = _CheckpointProjection(intermediate, hidden)
-        self.w3 = _CheckpointProjection(intermediate, hidden)
-        self.w2 = _CheckpointProjection(hidden, intermediate)
-
-    def forward(self) -> None:
-        raise NotImplementedError("Checkpoint experts run as a grouped stack")
-
-
-class _CheckpointExperts(TransparentModule[[], None]):
-    """Exposes expert-number children directly below the expert container."""
-
-    def __init__(self, count: int, hidden: int, intermediate: int) -> None:
-        super().__init__()
-        self.count = count
-        for index in range(count):
-            setattr(self, str(index), _CheckpointExpert(hidden, intermediate))
-
-    def forward(self) -> None:
-        raise NotImplementedError("Checkpoint experts run as a grouped stack")
-
-
-@dataclass
-class _PackedProjection:
-    """Weight-only graph values in the grouped kernel's expected layout."""
-
-    weight: Tensor
-    weight_scale: Tensor
-
-    def interleaved(self) -> Tensor:
-        experts, rows, columns = (int(d) for d in self.weight_scale.shape)
-        return F.stack(
-            [
-                block_scales_interleave(
-                    scale.reshape([rows, columns]), sf_vector_size=32
-                )
-                for scale in self.weight_scale.split([1] * experts, axis=0)
-            ],
-            axis=0,
-        )
+    def packed(self) -> StackedExpertWeights:
+        """Returns the pair, stacked by expert id."""
+        return StackedExpertWeights(self.weight, self.weight_scale)
 
 
 def _ones(n: int, mesh: DeviceMesh) -> Tensor:
@@ -324,8 +244,12 @@ class DSparkRoutedExperts(Module[[Tensor, Tensor, Tensor], Tensor]):
         self.swiglu_limit = config.swiglu_limit
         self.raw_checkpoint_weights = config.raw_checkpoint_weights
         if self.raw_checkpoint_weights:
-            self.checkpoint = _CheckpointExperts(
-                n_experts, config.hidden_size, config.moe_intermediate_size
+            # The stage tree keeps the checkpoint's ``.scale`` sibling name.
+            self.checkpoint = StoredExperts(
+                n_experts,
+                config.hidden_size,
+                config.moe_intermediate_size,
+                scale_name="scale",
             )
         else:
             self.gate_up_proj = _PackedExpertWeights(
@@ -336,23 +260,19 @@ class DSparkRoutedExperts(Module[[Tensor, Tensor, Tensor], Tensor]):
             )
 
     def _projection(
-        self, gate_up: bool
-    ) -> _PackedProjection | _PackedExpertWeights:
+        self, gate_up: bool, mesh: DeviceMesh
+    ) -> StackedExpertWeights:
         if not self.raw_checkpoint_weights:
-            return self.gate_up_proj if gate_up else self.down_proj
-        weights, scales = [], []
-        for index in range(self.num_experts):
-            expert = getattr(self.checkpoint, str(index))
-            parts = (expert.w1, expert.w3) if gate_up else (expert.w2,)
-            weights.append(F.concat([part.weight for part in parts], axis=0))
-            scales.append(F.concat([part.scale for part in parts], axis=0))
-        return _PackedProjection(
-            F.stack(weights, axis=0), F.stack(scales, axis=0)
-        )
+            packed = self.gate_up_proj if gate_up else self.down_proj
+            return packed.packed()
+        stacked = self.checkpoint.stack(("w1", "w3") if gate_up else ("w2",))
+        # Every device runs every expert, so the whole stack is replicated.
+        stacked.replicate(mesh)
+        return stacked
 
     def _grouped(
         self,
-        proj: _PackedExpertWeights | _PackedProjection,
+        proj: StackedExpertWeights,
         x: Tensor,
         a_offsets: Tensor,
         scale_offsets: Tensor,
@@ -412,7 +332,11 @@ class DSparkRoutedExperts(Module[[Tensor, Tensor, Tensor], Tensor]):
         h = F.silu(gate.cast(DType.float32)) * up.cast(DType.float32)
         h = h * slot_weight.unsqueeze(-1)
         return self._grouped(
-            self._projection(False), h, a_offsets, scale_offsets, expert_ids
+            self._projection(False, h.mesh),
+            h,
+            a_offsets,
+            scale_offsets,
+            expert_ids,
         )
 
     def forward(self, x: Tensor, weights: Tensor, indices: Tensor) -> Tensor:
@@ -440,7 +364,7 @@ class DSparkRoutedExperts(Module[[Tensor, Tensor, Tensor], Tensor]):
         x_sorted = F.gather(x, slot_token, axis=0)
 
         gate_up = self._grouped(
-            self._projection(True),
+            self._projection(True, x_sorted.mesh),
             x_sorted,
             a_offsets,
             scale_offsets,

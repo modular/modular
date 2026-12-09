@@ -68,6 +68,12 @@ from max.nn.legacy.graph_groups import BatchContext, RaggedBatch, StaticBuffers
 from max.nn.outputs import ReturnLogits
 from max.pipelines.architectures.deepseekV3.deepseekV3 import DeepseekV3
 from max.pipelines.architectures.deepseekV3_2.deepseekV3_2 import DeepseekV3_2
+from max.pipelines.architectures.deepseekV4_modulev3.model_config import (
+    DeepseekV4Config as DeepseekV4ModuleV3Config,
+)
+from max.pipelines.architectures.deepseekV4_modulev3.registration import (
+    RegisteredDeepseekV4Decoder,
+)
 from max.pipelines.architectures.flint.model_config import FlintConfig
 from max.pipelines.architectures.gemma4.batch_processor import (
     Gemma4BatchProcessor,
@@ -632,6 +638,32 @@ def _lfm2_vl() -> tuple[_InputTree, _InputTypes]:
     return types, tuple(tree.leaves(types))
 
 
+def _deepseek_v4_modulev3() -> tuple[_InputTree, _InputTypes]:
+    """DeepSeek-V4's registered decoder: seven mixed KV leaves at TP2."""
+    devices = _gpus(2)
+    kv_params = DeepseekV4ModuleV3Config.construct_kv_params(
+        _fake(
+            num_hidden_layers=2,
+            head_dim=512,
+            index_head_dim=128,
+            sliding_window=128,
+            compress_ratios=[4, 128],
+            dspark_target_layer_ids=[],
+            num_attention_heads=8,
+        ),
+        _fake(model=_fake(data_parallel_degree=1), speculative=None),
+        devices,
+        KVCacheConfig(),
+        DType.bfloat16,
+    )
+    types = decoder_input_types(
+        kv_params,
+        devices[0],
+        input_layout=RegisteredDeepseekV4Decoder.input_layout,
+    )
+    return types, tuple(tree.leaves(types))
+
+
 def _deepseek_v41_artifact(replicas: int) -> tuple[_InputTree, _InputTypes]:
     """The V4.1 producer's eager DP/EP inputs, including startup resources."""
     from max.pipelines.architectures.deepseekV41.interface import (
@@ -714,6 +746,7 @@ def _deepseek_v41_artifact(replicas: int) -> tuple[_InputTree, _InputTypes]:
 
 
 _CASES: dict[str, Callable[[], tuple[_InputTree, _InputTypes]]] = {
+    "deepseekV4_modulev3": _deepseek_v4_modulev3,
     "deepseekV41_artifact_dp4": lambda: _deepseek_v41_artifact(4),
     "deepseekV41_artifact_dp8": lambda: _deepseek_v41_artifact(8),
     "llama3_single_device": lambda: _llama3(_gpus(1)),

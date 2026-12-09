@@ -62,6 +62,7 @@ modular_py_test(
         ":abi_contract",
         "//max/python/max:tensor",
         "//max/python/max/graph",
+        "//max/python/max/nn",
         "//max/python/max/pipelines/architectures/deepseekV41",
     ],
 )

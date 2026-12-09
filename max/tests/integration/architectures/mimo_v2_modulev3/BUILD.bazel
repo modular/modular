@@ -206,6 +206,7 @@ modular_py_test(
         "//max/python/max/nn/_graph_ops",
         "//max/python/max/pipelines/architectures/mimo_v2_modulev3",
         "//max/python/max/pipelines/lib",
+        "//max/tests/integration/test_common:mef_callables",
         requirement("numpy"),
         requirement("transformers"),
     ],
