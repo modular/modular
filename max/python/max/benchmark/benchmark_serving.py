@@ -34,7 +34,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Literal
 from urllib.parse import urlparse
-from uuid import uuid4
+from uuid import uuid4  # noqa: TID251  # Each run needs a unique prefix.
 
 import aiohttp
 import numpy as np
