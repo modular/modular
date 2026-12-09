@@ -92,8 +92,14 @@ from max.benchmark.benchmark_shared.datasets.nemotron_opencode import (
     AnthropicTool,
     _anthropic_tool_to_openai,
 )
+from max.benchmark.benchmark_shared.datasets.random import (
+    _PendingRequest,
+    _PromptBuilder,
+    _TurnDraw,
+)
 from max.benchmark.benchmark_shared.datasets.types import (
     ChatSamples,
+    OpenAIImage,
     RequestSamples,
 )
 from max.benchmark.benchmark_shared.seeds import Seeds
@@ -2406,6 +2412,142 @@ def test_marker_join_counts_a_multibyte_word_it_merges_with(
     assert msg.num_tokens >= real
     if not sys_prompt_ratio:
         assert msg.num_tokens == real
+
+
+def test_random_first_turns_with_equal_draws_share_no_prefix(
+    byte_level_bpe: PreTrainedTokenizerFast,
+) -> None:
+    """Conversations whose draws pick the same offset still open apart.
+
+    Each first turn starts with its conversation's number, so a repeated
+    offset can no longer give two conversations the same prompt.
+    """
+    builder = _PromptBuilder(
+        tokenizer=byte_level_bpe,
+        sys_prompt_pool=[],
+        user_prompt_pool=None,
+        max_context_length=1000,
+    )
+    draw = _TurnDraw(
+        input_len=16,
+        output_len=1,
+        delay_ms=None,
+        sys_prompt_idx=0,
+        token_offset=5,
+        follow_up_prompt=None,
+    )
+    conversations = [1, 2, 11, 12]
+    pending = [
+        builder.build(
+            draw,
+            pool_prompt=None,
+            sys_prompt_ratio=0.0,
+            images=[],
+            first_turn_of=i,
+        )
+        for i in conversations
+    ]
+
+    assert all(len(p.prompt_ids) == draw.input_len for p in pending)
+    texts = [byte_level_bpe.decode(p.prompt_ids) for p in pending]
+    for i, text in zip(conversations, texts, strict=True):
+        assert text.startswith(f"[{i}] ")
+    # A follow-up turn takes no number, so its text is the draw's alone.
+    follow_up = builder.build(
+        draw, pool_prompt=None, sys_prompt_ratio=0.0, images=[]
+    )
+    assert follow_up.prompt_ids[0] == draw.token_offset
+
+
+def test_a_first_turn_marker_keeps_the_prompt_length(
+    byte_level_bpe: PreTrainedTokenizerFast,
+) -> None:
+    """With no user part to hold it, the marker takes system-prompt tokens."""
+    builder = _PromptBuilder(
+        tokenizer=byte_level_bpe,
+        sys_prompt_pool=[
+            byte_level_bpe.encode("abc", add_special_tokens=False)
+        ],
+        user_prompt_pool=None,
+        max_context_length=1000,
+    )
+    draw = _TurnDraw(
+        input_len=16,
+        output_len=1,
+        delay_ms=None,
+        sys_prompt_idx=0,
+        token_offset=5,
+        follow_up_prompt=None,
+    )
+    marker = byte_level_bpe.encode("[3] ", add_special_tokens=False)
+
+    request = builder.build(
+        draw,
+        pool_prompt=None,
+        sys_prompt_ratio=1.0,
+        images=[],
+        first_turn_of=3,
+    )
+
+    assert len(request.prompt_ids) == draw.input_len
+    assert request.prompt_ids[-len(marker) :] == marker
+
+
+def test_random_samplers_number_every_first_turn_and_no_follow_up(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Both samplers pass each conversation's number to its first turn only."""
+    numbers: list[int | None] = []
+    build = _PromptBuilder.build
+
+    def record(
+        self: _PromptBuilder,
+        draw: _TurnDraw,
+        *,
+        pool_prompt: int | None,
+        sys_prompt_ratio: float,
+        images: list[OpenAIImage],
+        first_turn_of: int | None = None,
+    ) -> _PendingRequest:
+        numbers.append(first_turn_of)
+        return build(
+            self,
+            draw,
+            pool_prompt=pool_prompt,
+            sys_prompt_ratio=sys_prompt_ratio,
+            images=images,
+            first_turn_of=first_turn_of,
+        )
+
+    monkeypatch.setattr(_PromptBuilder, "build", record)
+    tok = FakeTokenizer()
+    dataset = BenchmarkDataset.from_flags(dataset_name="random")
+    assert isinstance(dataset, RandomBenchmarkDataset)
+    with TokenizerPool(tok, loader=fake_loader) as pool:
+        dataset.sample_requests(
+            num_requests=3,
+            tokenizer=tok,
+            pool=pool,
+            input_len="32",
+            output_len="8",
+            sys_prompt_ratio=0.5,
+            max_num_unique_sys_prompt=1,
+            seeds=Seeds(0),
+        )
+        assert numbers == [0, 1, 2]
+        numbers.clear()
+        dataset.gen_multiturn_random_requests(
+            input_len=32,
+            output_len=8,
+            num_chat_sessions=3,
+            num_turns=2,
+            delay_between_chat_turns=0,
+            pool=pool,
+            sys_prompt_ratio=0.5,
+            max_num_unique_sys_prompt=1,
+            seeds=Seeds(0),
+        )
+    assert numbers == [0, 1, 2, None, None, None]
 
 
 # ---------------------------------------------------------------------------

@@ -303,6 +303,7 @@ class _PromptBuilder:
         pool_prompt: int | None,
         sys_prompt_ratio: float,
         images: list[OpenAIImage],
+        first_turn_of: int | None = None,
     ) -> _PendingRequest:
         """Builds a request's prompt from its draws.
 
@@ -313,6 +314,12 @@ class _PromptBuilder:
                 draw's token offset instead.
             sys_prompt_ratio: Share of the input taken by the system prompt.
             images: The request's encoded images.
+            first_turn_of: The conversation this request opens, if any. Its
+                number starts the user part, so two conversations part ways
+                within a few tokens of the system prompt, whatever their
+                draws. The marker's tokens come out of the user part, then
+                out of the system prompt, so the prompt keeps its length
+                unless the whole input is shorter than the marker.
         """
         input_len = draw.input_len
         capped = (
@@ -324,26 +331,36 @@ class _PromptBuilder:
                 self.max_context_length - self.image_token_len - draw.output_len
             )
 
+        marker_ids = (
+            self.tokenizer.encode(
+                f"[{first_turn_of}] ", add_special_tokens=False
+            )
+            if first_turn_of is not None
+            else []
+        )
         # Calculate per-request system prompt length based on this request's
         # input length multiplied by sys_prompt_ratio.
-        sys_prompt_len = int(np.floor(input_len * sys_prompt_ratio))
-        user_prompt_len = input_len - sys_prompt_len
+        sys_prompt_len = min(
+            int(np.floor(input_len * sys_prompt_ratio)),
+            max(input_len - len(marker_ids), 0),
+        )
+        body_len = max(input_len - sys_prompt_len - len(marker_ids), 0)
 
         sys_prompt_ids = _repeat_truncate_prompt_tokens(
             self.sys_prompt_pool, sys_prompt_len, draw.sys_prompt_idx
         )
         if self.user_prompt_pool is not None:
             assert pool_prompt is not None
-            user_prompt_ids = _repeat_truncate_prompt_tokens(
-                self.user_prompt_pool, user_prompt_len, pool_prompt
+            body_ids = _repeat_truncate_prompt_tokens(
+                self.user_prompt_pool, body_len, pool_prompt
             )
         else:
             assert draw.token_offset is not None
             vocab_size = self.tokenizer.vocab_size
-            user_prompt_ids = [
-                (draw.token_offset + j) % vocab_size
-                for j in range(user_prompt_len)
+            body_ids = [
+                (draw.token_offset + j) % vocab_size for j in range(body_len)
             ]
+        user_prompt_ids = marker_ids + body_ids
 
         sys_prompt_draft: _SysPromptDraft | None = None
         if sys_prompt_ratio > 0:
@@ -609,6 +626,7 @@ class RandomBenchmarkDataset(LocalBenchmarkDataset):
                 pool_prompt=session_id,
                 sys_prompt_ratio=sys_prompt_ratio,
                 images=[],
+                first_turn_of=session_id,
             )
             for session_id, draws in enumerate(session_draws)
         ]
@@ -997,6 +1015,7 @@ class RandomBenchmarkDataset(LocalBenchmarkDataset):
                 pool_prompt=i,
                 sys_prompt_ratio=sys_prompt_ratio,
                 images=images,
+                first_turn_of=i,
             )
             for i, (draw, images) in enumerate(
                 zip(draws, images_per_request, strict=True)
