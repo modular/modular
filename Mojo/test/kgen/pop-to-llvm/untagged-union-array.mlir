@@ -1,18 +1,18 @@
 // Check compact and padded union conversion in SSA array create, repeat, get and replace operations.
 // RUN: kgen-opt %s -pass-pipeline='builtin.module(kgen-verifier,lower-kgen-to-llvm,lower-global-pop-to-llvm,llvm.func(lower-pop-to-llvm,lower-control-flow,reconcile-unrealized-casts))' | kgen-translate -mlir-to-llvmir | FileCheck %s
 
-// CHECK-LABEL: define internal { i64, [4 x i64] } @array_ssa(
-// CHECK: insertvalue { { i64, [4 x i64] }, [24 x i8] } undef, { i64, [4 x i64] }
-// CHECK: insertvalue [2 x { { i64, [4 x i64] }, [24 x i8] }]
-// CHECK: insertvalue { { i64, [4 x i64] }, [24 x i8] } undef, { i64, [4 x i64] }
-// CHECK: insertvalue [2 x { { i64, [4 x i64] }, [24 x i8] }]
-// CHECK: extractvalue [2 x { { i64, [4 x i64] }, [24 x i8] }]
-// CHECK: extractvalue { { i64, [4 x i64] }, [24 x i8] } {{.*}}, 0
-// CHECK: insertvalue { { i64, [4 x i64] }, [24 x i8] } undef, { i64, [4 x i64] }
-// CHECK: insertvalue [2 x { { i64, [4 x i64] }, [24 x i8] }]
-// CHECK: extractvalue [2 x { { i64, [4 x i64] }, [24 x i8] }]
-// CHECK: extractvalue { { i64, [4 x i64] }, [24 x i8] } {{.*}}, 0
-// CHECK: ret { i64, [4 x i64] }
+// CHECK-LABEL: define internal { [4 x i64], i64 } @array_ssa(
+// CHECK: insertvalue { { [4 x i64], i64 }, [24 x i8] } undef, { [4 x i64], i64 }
+// CHECK: insertvalue [2 x { { [4 x i64], i64 }, [24 x i8] }]
+// CHECK: insertvalue { { [4 x i64], i64 }, [24 x i8] } undef, { [4 x i64], i64 }
+// CHECK: insertvalue [2 x { { [4 x i64], i64 }, [24 x i8] }]
+// CHECK: extractvalue [2 x { { [4 x i64], i64 }, [24 x i8] }]
+// CHECK: extractvalue { { [4 x i64], i64 }, [24 x i8] } {{.*}}, 0
+// CHECK: insertvalue { { [4 x i64], i64 }, [24 x i8] } undef, { [4 x i64], i64 }
+// CHECK: insertvalue [2 x { { [4 x i64], i64 }, [24 x i8] }]
+// CHECK: extractvalue [2 x { { [4 x i64], i64 }, [24 x i8] }]
+// CHECK: extractvalue { { [4 x i64], i64 }, [24 x i8] } {{.*}}, 0
+// CHECK: ret { [4 x i64], i64 }
 
 module attributes {M.target_info = #M.target<triple="arm64-apple-darwin25.6.0", arch="", features="", data_layout="e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-n32:64-S128-Fn32", simd_bit_width=128>} {
 kgen.func @array_ssa(%x: !kgen.untagged_union<simd<4, si64>, struct<(i64, i64, i64, i64, i64)>>, %y: !kgen.untagged_union<simd<4, si64>, struct<(i64, i64, i64, i64, i64)>>) -> !kgen.untagged_union<simd<4, si64>, struct<(i64, i64, i64, i64, i64)>> {

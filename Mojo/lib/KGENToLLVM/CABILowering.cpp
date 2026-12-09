@@ -341,7 +341,8 @@ void CabiUtils::forEachMember(
   // Other types have the same members as their LLVM type.
   mlir::Type llvmType = typeConverter.convertType(type);
   assert(llvmType && "C ABI type must convert to an LLVM type");
-  typeConverter.forEachLeaf(llvmType, offset, callback);
+  typeConverter.forEachLeaf(llvmType, offset, /*openArrays=*/true,
+                            /*allowPacked=*/false, callback);
 }
 
 mlir::IntegerType CabiUtils::getIntegerTypeForSize(int64_t size,

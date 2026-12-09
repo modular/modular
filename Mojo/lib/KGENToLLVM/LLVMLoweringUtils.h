@@ -99,10 +99,11 @@ public:
   getStructFieldOffsets(mlir::LLVM::LLVMStructType type) const;
   /// Walk the LLVM type `type` as a tree and call `callback` for each leaf
   /// with its type and byte offset, in field order. `offset` is the byte
-  /// offset of `type`. Leaves are scalars, vectors and types without size.
-  /// Each array element is visited, so bound the size of `type` first. `type`
-  /// must not contain a packed struct, whose fields can be unaligned.
-  void forEachLeaf(Type type, int64_t offset,
+  /// offset of `type`. Leaves are scalars, vectors and types without size. If
+  /// `openArrays` is true, each array element is visited, so bound the size of
+  /// `type` first. Otherwise an array is a leaf. If `allowPacked` is false,
+  /// `type` must not contain a packed struct, whose fields can be unaligned.
+  void forEachLeaf(Type type, int64_t offset, bool openArrays, bool allowPacked,
                    llvm::function_ref<void(Type, int64_t)> callback) const;
 
   /// Get the target info.

@@ -97,7 +97,7 @@ LLVMDataLayout::getStructFieldOffsets(LLVM::LLVMStructType type) const {
 }
 
 void LLVMDataLayout::forEachLeaf(
-    Type type, int64_t offset,
+    Type type, int64_t offset, bool openArrays, bool allowPacked,
     llvm::function_ref<void(Type, int64_t)> callback) const {
   // A type without size is not opened: an empty struct, a zero-length array,
   // or an array of either.
@@ -106,20 +106,24 @@ void LLVMDataLayout::forEachLeaf(
     return;
   }
 
-  if (auto arrayType = dyn_cast<LLVM::LLVMArrayType>(type)) {
+  if (auto arrayType = dyn_cast<LLVM::LLVMArrayType>(type);
+      arrayType && openArrays) {
     Type elementType = arrayType.getElementType();
     int64_t elementSize = getTypeAllocSize(elementType);
-    for (int64_t i = 0, e = arrayType.getNumElements(); i < e; ++i)
-      forEachLeaf(elementType, offset + i * elementSize, callback);
+    for (int64_t i = 0, e = arrayType.getNumElements(); i < e; ++i) {
+      forEachLeaf(elementType, offset + i * elementSize, openArrays,
+                  allowPacked, callback);
+    }
     return;
   }
 
   if (auto structType = dyn_cast<LLVM::LLVMStructType>(type)) {
-    assert(!structType.isPacked() &&
+    assert((allowPacked || !structType.isPacked()) &&
            "packed structs are not supported; their fields may be unaligned");
     for (auto [fieldType, fieldOffset] : llvm::zip_equal(
              structType.getBody(), getStructFieldOffsets(structType))) {
-      forEachLeaf(fieldType, offset + fieldOffset, callback);
+      forEachLeaf(fieldType, offset + fieldOffset, openArrays, allowPacked,
+                  callback);
     }
     return;
   }
@@ -173,19 +177,64 @@ namespace UnionStorage {
 
 namespace {
 /// A union member paired with the LLVM type it converts to. The payload size
-/// and the representative type are separate readings of the same set, so they
-/// are derived from one conversion rather than accumulated side by side.
+/// and the storage fields are separate readings of the same set, so they are
+/// derived from one conversion rather than accumulated side by side.
 struct Member {
   Type kgenType;
   Type llvmType;
 };
+
+/// A part of a union member that is not a struct: a scalar, a vector, or an
+/// array, at a byte offset in the member. The type is null if no union field
+/// can hold the bytes without loss, or if another member has different data in
+/// these bytes.
+struct Leaf {
+  int64_t offset;
+  int64_t size;
+  Type type;
+};
 } // namespace
 
-/// Whether `type`'s value fills its own storage, e.g. false for `i1` (1 bit
-/// in a whole byte). Reusing an unsafe type as a union's representative
-/// field truncates a sibling's data.
-static bool isSafeReprType(const LLVMDataLayout &dl, Type type) {
-  return dl.getTypeSizeInBits(type) == 8 * dl.getTypeStoreSize(type);
+/// Whether a value of `type` writes every byte of its allocation, and every
+/// element of it does too. For example, false for `i1` (1 bit in a byte) and
+/// for an array of `i1`.
+static bool fillsLeafStorage(const LLVMDataLayout &dl, Type type) {
+  if (isa<LLVM::LLVMStructType>(type))
+    return false;
+  if (auto arrayType = dyn_cast<LLVM::LLVMArrayType>(type))
+    return fillsLeafStorage(dl, arrayType.getElementType());
+  return dl.getTypeSizeInBits(type) == CHAR_BIT * dl.getTypeAllocSize(type);
+}
+
+/// Whether a union field can have the type `type` of a member's leaf. A
+/// scalar can, because dropConflictingLeafTypes() removes the type of a leaf
+/// that another member overlaps, so only values of `type` write its bytes. An
+/// array can if its elements can and fill their storage. A vector can't,
+/// because the rest of the lowering gives a vector the alignment of its
+/// element, which is less than LLVM gives the vector.
+static bool isUsableLeafType(const LLVMDataLayout &dl, Type type) {
+  if (auto arrayType = dyn_cast<LLVM::LLVMArrayType>(type)) {
+    return isUsableLeafType(dl, arrayType.getElementType()) &&
+           fillsLeafStorage(dl, type);
+  }
+  return type.isIntOrFloat() || isa<LLVM::LLVMPointerType>(type);
+}
+
+/// Append the leaves of `type`, the LLVM type of a member. A struct field is
+/// not a leaf, so a union field can keep the type of a member's field at that
+/// field's offset. An array is one leaf, so a union field can keep the type of
+/// the array.
+static void appendLeaves(const LLVMDataLayout &dl, Type type,
+                         SmallVectorImpl<Leaf> &leaves) {
+  dl.forEachLeaf(type, /*offset=*/0, /*openArrays=*/false, /*allowPacked=*/true,
+                 [&](Type leafType, int64_t offset) {
+                   int64_t size = dl.getTypeAllocSize(leafType);
+                   if (size == 0)
+                     return;
+                   bool usable = isUsableLeafType(dl, leafType) &&
+                                 offset % dl.getTypeABIAlign(leafType) == 0;
+                   leaves.push_back({offset, size, usable ? leafType : Type()});
+                 });
 }
 
 /// Bytes the union's payload must span: the widest member, measured in KGEN's
@@ -204,42 +253,6 @@ static int64_t getPayloadSize(const LLVMDataLayout &dl, TargetInfoAttr target,
     payloadSize = std::max(payloadSize, memberSize);
   }
   return payloadSize;
-}
-
-/// The type heading the lowered struct, chosen to carry the union's alignment.
-/// It is sized independently of the payload: whatever it does not cover is
-/// made up by the trailing integer fields.
-static Type getReprType(const LLVMDataLayout &dl, TargetInfoAttr target,
-                        POP::UnionType unionType, ArrayRef<Member> members) {
-  // The most-aligned member, skipping null candidates (MOCO-3275) and types
-  // that do not fill their own storage (MOCO-3900).
-  std::pair<int64_t, Type> maxAlignAndType(1, nullptr);
-  for (const Member &member : members) {
-    auto curAlignAndMember = dl.getTypeABIAlignAndType(member.llvmType);
-    if (curAlignAndMember.second &&
-        isSafeReprType(dl, curAlignAndMember.second) &&
-        curAlignAndMember.first >= maxAlignAndType.first) {
-      maxAlignAndType = curAlignAndMember;
-    }
-  }
-
-  // Fall back to i8 if no member offered a safe candidate.
-  MLIRContext *ctx = unionType.getContext();
-  Type reprType = maxAlignAndType.second ? maxAlignAndType.second
-                                         : IntegerType::get(ctx, 8);
-
-  // That candidate can still under-report the union's true alignment, e.g.
-  // when a wider member was excluded as unsafe. Try to synthesize a plain
-  // integer matching the true alignment in that case.
-  if (auto trueAlign = unionType.getTypeAlign(target);
-      trueAlign && *trueAlign > dl.getTypeABIAlign(reprType)) {
-    Type widened = IntegerType::get(ctx, 8 * *trueAlign);
-    // FIXME(MOCO-4441): Depending on the exact target, the integer may or may
-    // not have the desired alignment. Use widened only when it succeeds.
-    if (dl.getTypeABIAlign(widened) >= *trueAlign)
-      reprType = widened;
-  }
-  return reprType;
 }
 
 /// Append integer fields that cover `length` bytes from `offset`. Each integer
@@ -291,39 +304,152 @@ static void appendIntegerFields(const LLVMDataLayout &dl, MLIRContext *ctx,
   flushRun();
 }
 
-/// Return the typed LLVM struct for a union value of `extent` bytes. Its first
-/// field is the representative from getReprType(). Integer fields from
-/// appendIntegerFields() fill the rest of `extent`. They are no wider than a
-/// pointer, so a 32-bit target will not get any i64 tail fields. For example,
-/// members SIMD[DType.int64, 4] (32 bytes) and five Int64 (40 bytes) give
-/// `{ i64, [4 x i64] }`, and members None and (UInt32, UInt32) give
-/// `{ i32, i32 }`. Return a null type if `extent` is 0, or if LLVM would pad
-/// the struct past `extent`.
+/// Return the type of the most-aligned leaf at offset 0 whose alignment is at
+/// most `align` and that fills its storage, or null if there is none. `leaves`
+/// must be sorted by offset. The leaf's type can differ from the types that
+/// other members have at offset 0, so call this before
+/// dropConflictingLeafTypes(). A type that does not fill its storage, such as
+/// `f80`, would lose the data that other members have in its padding.
+static Type getMostAlignedFirstLeaf(const LLVMDataLayout &dl,
+                                    ArrayRef<Leaf> leaves, int64_t align) {
+  Type mostAligned;
+  int64_t mostAlignedAlign = 0;
+  for (const Leaf &leaf : leaves) {
+    if (leaf.offset != 0)
+      break;
+    if (!leaf.type || !fillsLeafStorage(dl, leaf.type))
+      continue;
+    int64_t leafAlign = dl.getTypeABIAlign(leaf.type);
+    if (leafAlign <= align && leafAlign > mostAlignedAlign) {
+      mostAligned = leaf.type;
+      mostAlignedAlign = leafAlign;
+    }
+  }
+  return mostAligned;
+}
+
+/// Remove the type of each leaf that overlaps a different leaf, or that is
+/// more aligned than the union's alignment `align`. `leaves` must be sorted by
+/// offset, which puts each overlapping leaf after the leaf that it overlaps.
+static void dropConflictingLeafTypes(const LLVMDataLayout &dl, int64_t align,
+                                     MutableArrayRef<Leaf> leaves) {
+  for (size_t i = 0, e = leaves.size(); i < e; ++i) {
+    Leaf &leaf = leaves[i];
+    if (leaf.type && dl.getTypeABIAlign(leaf.type) > align)
+      leaf.type = {};
+    for (size_t j = i + 1; j < e && leaves[j].offset < leaf.offset + leaf.size;
+         ++j) {
+      if (leaves[j].offset != leaf.offset || leaves[j].type != leaf.type) {
+        leaf.type = {};
+        leaves[j].type = {};
+      }
+    }
+  }
+}
+
+/// Return the maximum alignment of `fields`, the fields of a union struct.
+static int64_t getFieldsAlign(const LLVMDataLayout &dl, ArrayRef<Type> fields) {
+  int64_t fieldsAlign = 1;
+  for (Type field : fields)
+    fieldsAlign = std::max(fieldsAlign, dl.getTypeABIAlign(field));
+  return fieldsAlign;
+}
+
+/// Return a first field that gives the union's alignment `align` to fields that
+/// have the alignment `fieldsAlign`. This is an integer of alignment `align`.
+/// If the target has no such integer, it is `firstLeaf` from
+/// getMostAlignedFirstLeaf() if that is more aligned than the fields. Return
+/// null if neither is.
+static Type getAlignedHead(const LLVMDataLayout &dl, MLIRContext *ctx,
+                           int64_t align, int64_t fieldsAlign, Type firstLeaf) {
+  Type head = IntegerType::get(ctx, CHAR_BIT * align);
+  if (dl.getTypeABIAlign(head) >= align)
+    return head;
+  // FIXME(MOCO-4441): Depending on the exact target, the integer may or may
+  // not have the desired alignment. If it does not, use the leaf, whose type
+  // can differ from the other members' types.
+  if (firstLeaf && dl.getTypeABIAlign(firstLeaf) > fieldsAlign)
+    return firstLeaf;
+  return {};
+}
+
+/// Return the typed LLVM struct for a union value of `extent` bytes. Where all
+/// the members that have data at some bytes have the same leaf there, a field
+/// of that leaf's type holds the bytes. Integer fields from
+/// appendIntegerFields() hold all other bytes. They are no wider than a
+/// pointer, so a 32-bit target will not get any i64 fields. For example:
+/// * None and (UInt32, Float64) give `{ i32, i32, double }`.
+/// * (Int32, Int32) and (Float32, Float32) give `{ i32, i32 }`.
+/// * SIMD[DType.int64, 4] (32 bytes) and five Int64 (40 bytes) give
+///   `{ [4 x i64], i64 }`.
+/// Return a null type if `extent` is 0, or if LLVM would pad the struct past
+/// `extent`.
 static LLVM::LLVMStructType getTypedStruct(const LLVMDataLayout &dl,
                                            TargetInfoAttr target,
                                            POP::UnionType unionType,
                                            ArrayRef<Member> members,
                                            int64_t extent) {
-  // Use a typed first field if the struct fits in `extent`.
-  if (extent) {
-    Type reprType = getReprType(dl, target, unionType, members);
-    int64_t reprSize = dl.getTypeAllocSize(reprType);
-    if (reprSize <= extent) {
-      SmallVector<Type> fields{reprType};
-      unsigned maxBits =
-          std::min<unsigned>(64, target.getDataLayout().getPointerBitWidth());
-      appendIntegerFields(dl, unionType.getContext(), reprSize,
-                          extent - reprSize, dl.getTypeABIAlign(reprType),
-                          maxBits, fields);
-      auto candidate =
-          LLVM::LLVMStructType::getLiteral(unionType.getContext(), fields);
-      // LLVM must not add tail padding. The next KGEN field, such as an enum
-      // tag, can start at `extent`.
-      if (dl.getTypeAllocSize(candidate) == extent)
-        return candidate;
+  if (!extent)
+    return {};
+  MLIRContext *ctx = unionType.getContext();
+  int64_t align = 1;
+  if (std::optional<int64_t> unionAlign = unionType.getTypeAlign(target)) {
+    align = *unionAlign;
+  } else {
+    for (const Member &member : members)
+      align = std::max(align, dl.getTypeABIAlign(member.llvmType));
+  }
+
+  SmallVector<Leaf> leaves;
+  for (const Member &member : members)
+    appendLeaves(dl, member.llvmType, leaves);
+  llvm::stable_sort(leaves, [](const Leaf &lhs, const Leaf &rhs) {
+    return lhs.offset < rhs.offset;
+  });
+
+  Type firstLeaf = getMostAlignedFirstLeaf(dl, leaves, align);
+  dropConflictingLeafTypes(dl, align, leaves);
+
+  // Make the fields from `start`, after the field `head` if there is one.
+  unsigned maxBits =
+      std::min<unsigned>(64, target.getDataLayout().getPointerBitWidth());
+  auto makeFields = [&](Type head, int64_t start) {
+    SmallVector<Type> fields;
+    if (head)
+      fields.push_back(head);
+    int64_t end = start;
+    for (const Leaf &leaf : leaves) {
+      // Skip the copies of a leaf from other members.
+      if (!leaf.type || leaf.offset < end)
+        continue;
+      appendIntegerFields(dl, ctx, end, leaf.offset - end, align, maxBits,
+                          fields);
+      fields.push_back(leaf.type);
+      end = leaf.offset + leaf.size;
+    }
+    appendIntegerFields(dl, ctx, end, extent - end, align, maxBits, fields);
+    return fields;
+  };
+
+  SmallVector<Type> fields = makeFields({}, 0);
+  // The fields are less aligned than the union if no leaf has the union's
+  // alignment, such as when members conflict over the most-aligned leaf. Then
+  // give the union's alignment to the first field. If no first field can do
+  // this, the struct stays less aligned than the union (MOCO-5651).
+  int64_t fieldsAlign = getFieldsAlign(dl, fields);
+  if (fieldsAlign < align && align <= extent) {
+    if (Type head = getAlignedHead(dl, ctx, align, fieldsAlign, firstLeaf)) {
+      SmallVector<Type> aligned = makeFields(head, dl.getTypeAllocSize(head));
+      if (extent % getFieldsAlign(dl, aligned) == 0)
+        fields = std::move(aligned);
     }
   }
-  return {};
+
+  // LLVM must not add tail padding. The next KGEN field, such as an enum tag,
+  // can start at `extent`.
+  if (extent % getFieldsAlign(dl, fields) != 0)
+    return {};
+  return LLVM::LLVMStructType::getLiteral(ctx, fields);
 }
 
 /// Return the LLVM value type of the untagged union `type`, whose size is
@@ -354,6 +480,52 @@ static Type getUntaggedType(const POPToLLVMTypeConverter &tc,
   }
   return LLVM::LLVMArrayType::get(IntegerType::get(type.getContext(), 8),
                                   extent);
+}
+
+/// Append a zero integer storage value for each scalar in `type`, a union
+/// storage field. The integer has the scalar's width. If the scalar's
+/// allocation is wider, such as for `i1` or `f80`, a second integer holds the
+/// padding bits.
+static void appendZeroStorageValues(ImplicitLocOpBuilder &b,
+                                    const LLVMDataLayout &dl, Type type,
+                                    SmallVectorImpl<Value> &values) {
+  if (auto arrayType = dyn_cast<LLVM::LLVMArrayType>(type)) {
+    for (int64_t i = 0, e = arrayType.getNumElements(); i < e; ++i)
+      appendZeroStorageValues(b, dl, arrayType.getElementType(), values);
+    return;
+  }
+  assert((type.isIntOrFloat() || isa<LLVM::LLVMPointerType>(type)) &&
+         "union storage fields must be scalars, pointers or arrays");
+  int64_t bits = dl.getTypeSizeInBits(type);
+  values.push_back(LLVM::ConstantOp::create(b, b.getIntegerType(bits), 0));
+  if (int64_t padding = CHAR_BIT * dl.getTypeAllocSize(type) - bits)
+    values.push_back(LLVM::ConstantOp::create(b, b.getIntegerType(padding), 0));
+}
+
+/// Make a value of `type`, a union storage field, from the storage values at
+/// the front of `values`, and remove these storage values from `values`. These
+/// are the integers from appendZeroStorageValues().
+static Value packStorageValues(ImplicitLocOpBuilder &b,
+                               const LLVMDataLayout &dl, Type type,
+                               ArrayRef<Value> &values) {
+  if (auto arrayType = dyn_cast<LLVM::LLVMArrayType>(type)) {
+    Value array = LLVM::UndefOp::create(b, arrayType);
+    for (int64_t i = 0, e = arrayType.getNumElements(); i < e; ++i) {
+      array = LLVM::InsertValueOp::create(
+          b, array,
+          packStorageValues(b, dl, arrayType.getElementType(), values), i);
+    }
+    return array;
+  }
+  Value value = values.front();
+  values = values.drop_front();
+  if (CHAR_BIT * dl.getTypeAllocSize(type) != dl.getTypeSizeInBits(type))
+    values = values.drop_front();
+  if (isa<LLVM::LLVMPointerType>(type))
+    return LLVM::IntToPtrOp::create(b, type, value);
+  if (value.getType() == type)
+    return value;
+  return LLVM::BitcastOp::create(b, type, value);
 }
 
 } // namespace UnionStorage
@@ -724,6 +896,9 @@ unsigned KGEN::getAlignment(const POPToLLVMTypeConverter *tc,
            "lowered untagged union storage must have known alignment");
     return alignment.value();
   }
+  // TODO(MOCO-5651): For a pop.union, this is the alignment of its LLVM
+  // storage struct, which can be less than the union's alignment. Use the KGEN
+  // alignment, as for untagged unions.
   return tc->getTypeABIAlign(tc->convertType(elementType));
 }
 
@@ -842,33 +1017,8 @@ Value VariantHelper::materializeLLVMUnion(
     return LLVM::UndefOp::create(b, unionStructTp);
 
   SmallVector<Value> storageValues;
-  auto maxAlignTp = unionStructTp.getBody().front();
-
-  // Normalize the max_align_t to an (potentially array of) integers.
-  if (auto t = dyn_cast<VectorType>(maxAlignTp)) {
-    // Flatten the vector.
-    for (int i = 0, e = t.getNumElements(); i < e; ++i) {
-      storageValues.push_back(LLVM::ConstantOp::create(
-          b, b.getIntegerType(dl.getTypeSizeInBits(t.getElementType())), 0));
-    }
-  } else if (maxAlignTp.isIntOrFloat() ||
-             isa<LLVM::LLVMPointerType>(maxAlignTp)) {
-    storageValues.push_back(LLVM::ConstantOp::create(
-        b, b.getIntegerType(dl.getTypeSizeInBits(maxAlignTp)), 0));
-  } else {
-    llvm_unreachable(
-        "The first type in lowered union type must be non-aggregated.");
-  }
-
-  // Each tail field is an integer or an array of integers.
-  ArrayRef<Type> tailFields = unionStructTp.getBody().drop_front();
-  for (Type field : tailFields) {
-    auto array = dyn_cast<LLVM::LLVMArrayType>(field);
-    Type element = array ? array.getElementType() : field;
-    int64_t count = array ? array.getNumElements() : 1;
-    for (int64_t i = 0; i < count; ++i)
-      storageValues.push_back(LLVM::ConstantOp::create(b, element, 0));
-  }
+  for (Type field : unionStructTp.getBody())
+    UnionStorage::appendZeroStorageValues(b, dl, field, storageValues);
 
   MutableArrayRef<Value>::iterator valueIt = storageValues.begin();
   unsigned storageOffset = 0;
@@ -877,50 +1027,11 @@ Value VariantHelper::materializeLLVMUnion(
 
   ArrayRef<Value> toPack = storageValues;
   Value content = LLVM::UndefOp::create(b, unionStructTp);
-
-  Value maxAlignV;
-  if (auto vecTp = dyn_cast<VectorType>(maxAlignTp)) {
-    // Aggregate the vector.
-    maxAlignV = LLVM::UndefOp::create(b, vecTp);
-    for (int i = 0, e = vecTp.getNumElements(); i < e; ++i) {
-      auto element = toPack.front();
-      maxAlignV = LLVM::InsertElementOp::create(
-          b, maxAlignV,
-          LLVM::BitcastOp::create(b, vecTp.getElementType(), element),
-          LLVM::ConstantOp::create(b, b.getI32Type(), i));
-
-      toPack = toPack.drop_front();
-    }
-  } else if (isa<LLVM::LLVMPointerType>(maxAlignTp)) {
-    maxAlignV = LLVM::IntToPtrOp::create(b, maxAlignTp, toPack.front());
-    toPack = toPack.drop_front();
-  } else if (maxAlignTp.isIntOrFloat()) {
-    maxAlignV = LLVM::BitcastOp::create(b, maxAlignTp, toPack.front());
-    toPack = toPack.drop_front();
-  } else {
-    llvm_unreachable(
-        "The first type in lowered union type must be non-aggregated.");
+  for (auto [index, field] : llvm::enumerate(unionStructTp.getBody())) {
+    content = LLVM::InsertValueOp::create(
+        b, content, UnionStorage::packStorageValues(b, dl, field, toPack),
+        static_cast<int64_t>(index));
   }
-  content = LLVM::InsertValueOp::create(b, content, maxAlignV,
-                                        static_cast<int64_t>(0));
-
-  for (auto [index, field] : llvm::enumerate(tailFields)) {
-    Value fieldValue;
-    if (auto array = dyn_cast<LLVM::LLVMArrayType>(field)) {
-      fieldValue = LLVM::UndefOp::create(b, array);
-      for (int64_t i = 0, e = array.getNumElements(); i < e; ++i) {
-        fieldValue =
-            LLVM::InsertValueOp::create(b, fieldValue, toPack.front(), i);
-        toPack = toPack.drop_front();
-      }
-    } else {
-      fieldValue = toPack.front();
-      toPack = toPack.drop_front();
-    }
-    content = LLVM::InsertValueOp::create(b, content, fieldValue,
-                                          static_cast<int64_t>(index + 1));
-  }
-
   return content;
 }
 

@@ -146,7 +146,7 @@ def read_named() abi(.mojo) -> Pointer[Action, ImmStaticOrigin]:
 
 
 # LLVM-DAG: @global_constant{{(_[0-9]+)?}} = internal constant <{{.*}}i8 5{{.*}}ptr @{{.*}}::add{{.*}}align 8
-# TYPE-DAG: getelementptr { { i64, [3 x i64] }, i8 }
+# TYPE-DAG: getelementptr { { i64, ptr, i64, i64 }, i8 }
 @export
 def read_action() abi(.mojo) -> Pointer[Action, ImmStaticOrigin]:
     return Pointer(to=global_constant[Action.call(5, Callback(add, 11, 23))]())
