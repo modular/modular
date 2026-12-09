@@ -3290,18 +3290,34 @@ void TypeCheckedFnSignature::verifyFunctionNameBinding(DefASTDecl &decl,
     return shared.emitError(funcOp.getLoc(), message);
   };
 
-  // '__moveinit__' and '__copyinit__' were replaced by '__init__' overloads.
-  // Diagnose them here, rather than as ordinary methods whose 'out self' would
-  // have type 'None'.
-  if (this->selfType) {
-    StringRef replacement =
-        llvm::StringSwitch<StringRef>(name.getValue())
-            .Case("__moveinit__", "__init__(out self, *, deinit move: Self)")
-            .Case("__copyinit__", "__init__(out self, *, copy: Self)")
-            .Default("");
-    if (!replacement.empty())
-      emitError() << name << " is no longer supported; use '" << replacement
-                  << "' instead";
+  // An unannotated 'out self' only means Self in '__init__' (see
+  // typeCheckResult); in any other method it is typed 'None', and every use of
+  // 'self' in the body then fails with "'None' has no attributes". Diagnose
+  // the argument itself and stop here, since the method has no usable 'self'.
+  // The removed '__moveinit__' and '__copyinit__' spellings are the usual way
+  // to write one, so name their replacements. (Checked by name rather than
+  // fnInfo: an '__init__' that already failed another check has had its
+  // fnInfo cleared and must not be reported again here.)
+  if (this->selfType && name.getValue() != "__init__") {
+    const ParsedArgument &resultArg = argList.resultArg;
+    if (resultArg.convention == ParsedArgument::kConventionOut &&
+        !resultArg.typeExpr && resultArg.name &&
+        resultArg.name.getValue() == "self") {
+      MojoInflightDiag diag = emitErrorLoc(
+          resultArg.loc,
+          "'out self' argument requires a type annotation outside of "
+          "'__init__'");
+      StringRef replacement =
+          llvm::StringSwitch<StringRef>(name.getValue())
+              .Case("__moveinit__", "__init__(out self, *, deinit move: Self)")
+              .Case("__copyinit__", "__init__(out self, *, copy: Self)")
+              .Default("");
+      if (!replacement.empty())
+        diag.attachNote(funcOp.getLoc())
+            << name << " is no longer supported; use '" << replacement
+            << "' instead";
+      return;
+    }
   }
 
   // If the argument list has a mut result or mut error, ignore it for type
