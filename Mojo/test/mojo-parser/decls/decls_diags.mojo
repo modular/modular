@@ -789,6 +789,52 @@ struct TestOwnedDeinitErrors(Movable where False):
   # expected-error @+1 {{expected ')' in argument list}}
   def method(owned x): pass
 
+# Issue #7036: an unannotated 'out self' outside '__init__' is an error on the
+# argument instead of typing 'self' as 'None' and failing on its first use. The
+# removed '__moveinit__' and '__copyinit__' spellings get a note naming their
+# '__init__' replacements; the names themselves are not reserved.
+struct LegacyMoveInit(Movable):
+  var x: Int
+
+  def __init__(out self, x: Int):
+    self.x = x
+
+  # expected-error @+2 {{'out self' argument requires a type annotation outside of '__init__'}}
+  # expected-note @+1 {{'__moveinit__' is no longer supported; use '__init__(out self, *, deinit move: Self)' instead}}
+  def __moveinit__(out self, deinit existing: Self):
+    self.x = existing.x
+
+struct LegacyCopyInit(Copyable):
+  var x: Int
+
+  def __init__(out self, x: Int):
+    self.x = x
+
+  # expected-error @+2 {{'out self' argument requires a type annotation outside of '__init__'}}
+  # expected-note @+1 {{'__copyinit__' is no longer supported; use '__init__(out self, *, copy: Self)' instead}}
+  def __copyinit__(out self, existing: Self):
+    self.x = existing.x
+
+  # expected-error @+2 {{'out self' argument requires a type annotation outside of '__init__'}}
+  # expected-note @+1 {{'__moveinit__' is no longer supported; use '__init__(out self, *, deinit move: Self)' instead}}
+  def __moveinit__(out self, var existing: Self):
+    self.x = existing.x
+
+struct UntypedOutSelf:
+  var x: Int
+
+  def __init__(out self, x: Int):
+    self.x = x
+
+  # Any other method: the error, no note.
+  # expected-error @+1 {{'out self' argument requires a type annotation outside of '__init__'}}
+  def reset(out self):
+    self.x = 0
+
+  # With a type the argument is an ordinary named result, old name or not.
+  def __moveinit__(out self: Self, deinit existing: Self):
+    self.x = existing.x
+
 # expected-note @+1 {{previous definition here}}
 struct WrongType(RegisterPassable):
   # expected-error @+3 {{__init__ method must return Self type with 'out' argument}}

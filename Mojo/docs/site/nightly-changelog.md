@@ -943,3 +943,8 @@ Most code that no longer compiles matches one of these patterns:
 
 - Fixed `exp()` for `float64` inputs of large magnitude, which was accurate to
   only about 10 significant digits.
+
+- An unannotated `out self` argument in a method other than `__init__()` is
+  now an error on the argument instead of typing `self` as `None`; the removed
+  `__moveinit__()` and `__copyinit__()` spellings get a note naming the
+  `__init__()` overload to use.
