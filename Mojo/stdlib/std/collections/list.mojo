@@ -1241,7 +1241,7 @@ struct List[T: AnyType, /](
         _ = (
             self._storage.storage()
             ._unchecked_subspan(start=self._len, end=new_length)
-            .unsafe_init_with(lambda (_i: Int) -> Self.T: fill.copy())
+            .unsafe_init_with(lambda (_i): fill.copy())
         )
         self._len = new_length
 
@@ -1527,9 +1527,7 @@ struct List[T: AnyType, /](
 
         return Self(
             length=len(r),
-            fill_with=lambda (idx: Int) -> Self.T: self[
-                start + idx * step
-            ].copy(),
+            fill_with=lambda (idx): self[start + idx * step].copy(),
         )
 
     @stable(since="1.0")

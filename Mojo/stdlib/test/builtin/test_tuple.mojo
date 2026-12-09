@@ -614,7 +614,7 @@ def test_tuple_pinned_default_init() raises:
 
 def test_tuple_init_with_pinned() raises:
     comptime T = Tuple[Pinned, Pinned]
-    var t = T(init_with=lambda [i: Int]() -> T.Ts[i]: Pinned(i + 1))
+    var t = T(init_with=lambda [i](): Pinned(i + 1))
     assert_equal(t[0].data, 1)
     assert_equal(t[1].data, 2)
 
@@ -623,9 +623,7 @@ def test_tuple_init_with_pinned_linear() raises:
     # Elements that are neither `Movable` nor `Deinitable` are built in place
     # and torn down with `deinit_with()`.
     comptime T = Tuple[PinnedExplicitDelOnly, PinnedExplicitDelOnly]
-    var t = T(
-        init_with=lambda [i: Int]() -> T.Ts[i]: PinnedExplicitDelOnly(i + 1)
-    )
+    var t = T(init_with=lambda [i](): PinnedExplicitDelOnly(i + 1))
     var destroyed = List[Int]()
 
     def dispose[idx: Int](var elt: PinnedExplicitDelOnly) {mut destroyed}:
@@ -656,7 +654,7 @@ def test_tuple_init_with_no_moves() raises:
     comptime T = Tuple[MoveCounter[Int], MoveCounter[Int]]
 
     # Each element is constructed directly into the tuple's storage.
-    var t = T(init_with=lambda [i: Int]() -> T.Ts[i]: MoveCounter[Int](i))
+    var t = T(init_with=lambda [i](): MoveCounter[Int](i))
     assert_equal(t[0].move_count, 0)
     assert_equal(t[1].move_count, 0)
 

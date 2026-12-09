@@ -435,7 +435,7 @@ struct Reflected[T: AnyType]:
         comptime raw = _field_names_of[Self.T]()
 
         var result = Array[StaticString, count](
-            fill_with_unrolled=lambda [i: Int]() -> StaticString: comptime (
+            fill_with_unrolled=lambda [i](): comptime (
                 StringLiteral[raw[i]]().as_string_slice()
             )
         )

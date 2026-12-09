@@ -2231,9 +2231,7 @@ struct StringDict[V: Movable](
 
         return self._dict._find_ref_matching(
             hash[DefaultComptimeHasher](key),
-            lambda (stored_key: Self.key_type) {imm key} -> Bool: (
-                stored_key == key
-            ),
+            lambda (stored_key) {imm key}: (stored_key == key),
         )
 
     @__unsafe_nested_origins_read_only

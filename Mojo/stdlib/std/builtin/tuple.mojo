@@ -132,7 +132,7 @@ struct Tuple[*Ts: AnyType](
         Constraints:
             All `Ts` must conform to `Defaultable`.
         """
-        self = Self(init_with=lambda [i: Int]() -> Self.Ts[i]: Self.Ts[i]())
+        self = Self(init_with=lambda [i](): Self.Ts[i]())
 
     @inline(.nodebug)
     def __init__(
@@ -246,9 +246,7 @@ struct Tuple[*Ts: AnyType](
         comptime if Self.__unsafe_is_trivially_copyable:
             self._mlir_value = copy._mlir_value
         else:
-            self = Self(
-                init_with=lambda [i: Int]() -> Self.Ts[i]: copy[i].copy()
-            )
+            self = Self(init_with=lambda [i](): copy[i].copy())
 
     @inline(.nodebug)
     def __init__(

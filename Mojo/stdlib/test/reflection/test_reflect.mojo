@@ -423,7 +423,7 @@ def test_field_offset_by_index_matches_by_name() raises:
 def test_field_offset_iteration() raises:
     comptime r = reflect[OffsetTestStruct]
     var offsets = Array[Int, 4](
-        fill_with_unrolled=lambda [i: Int]() -> Int: r.field_offset[index=i]()
+        fill_with_unrolled=lambda [i](): r.field_offset[index=i]()
     )
     assert_equal(offsets[0], 0)
     assert_equal(offsets[1], 8)

@@ -52,7 +52,7 @@ def test_captures() raises:
     var qb = QuickBench()
 
     qb.run(
-        lambda () -> None: dummy(),
+        lambda (): dummy(),
         bench_id=BenchId("dummy_none"),
         measures=[ThroughputMeasure(BenchMetric.flops, 1)],
     )

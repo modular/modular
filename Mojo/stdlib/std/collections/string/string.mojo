@@ -880,7 +880,7 @@ struct String(
 
         # Initialize the Atomic refcount into the header.
         ptr.unsafe_bitcast[Atomic[Int]]().unsafe_write(
-            init_with=lambda () -> Atomic[Int]: Atomic[Int](1)
+            init_with=lambda (): Atomic[Int](1)
         )
 
         # Return a pointer to right after the header, which is where the string

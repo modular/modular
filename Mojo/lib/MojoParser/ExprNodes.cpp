@@ -3130,9 +3130,14 @@ AnyValue CallNode::emitIR(ExprDest &dest, IREmitter &emitter) const {
 
   // Concretize a lambda before emitting an indirect call.
   auto crVal = calleeVal.getIfCValue();
-  if (auto lambdaUVal = calleeVal.getIfLambda()) {
+  if (calleeVal.getIfLambda()) {
     crVal = emitter.emitCValue({calleeVal, callee},
                                ExprContext::EC_CallCalleeValue);
+    // The lambda already reported why it could not be resolved.
+    if (!crVal) {
+      operandsList.dest.resetForError(emitter);
+      return {};
+    }
   }
 
   // At this point, we must have a concrete RValue, emit an indirect call.
@@ -5023,16 +5028,12 @@ AnyValue LambdaNode::emitIR(ExprDest &dest, IREmitter &emitter) const {
   auto &signatureDecl = emitter.getDeclResolver().createFunctionTypeDecl(
       getLoc(), emitter.declScope);
   signatureDecl.setExplicitParamScope();
-  // TODO: Remove the environment toggle after lambdas are fully migrated to
-  // partial parsing.
-  static const bool doPartialParsing =
-      llvm::sys::Process::GetEnv("MOJO_LAMBDA_PARTIAL_PARSING") == "1";
 
   ParsedParamList parsedParamList;
   parsedParamList.params = llvm::to_vector(parsedParams);
   std::optional<TypeCheckedParamList> paramListOrError =
       TypeCheckedParamList::create(parsedParamList, signatureDecl,
-                                   /*partial=*/doPartialParsing);
+                                   /*partial=*/true);
   if (!paramListOrError)
     return {};
   TypeCheckedParamList &paramList = *paramListOrError;
@@ -5047,7 +5048,7 @@ AnyValue LambdaNode::emitIR(ExprDest &dest, IREmitter &emitter) const {
 
   TypeCheckedFnSignature tcSignature(paramList, argList, /*originExpr=*/nullptr,
                                      /*fnDecl=*/nullptr, StringAttr(),
-                                     /*partial=*/doPartialParsing);
+                                     /*partial=*/true);
 
   FnTypeGeneratorType signature = tcSignature.getFnTypeGeneratorType();
   if (!signature)
@@ -5061,12 +5062,13 @@ AnyValue LambdaNode::emitIR(ExprDest &dest, IREmitter &emitter) const {
   auto lambda = LambdaUValue::create(
       getLoc(), signature, parsedParams, parsedArgs, &resultArg, body, captures,
       hasExplicitCaptureList, captureAllByConvention);
-  if (doPartialParsing)
-    return emitter.emitResult(lambda, this, dest);
 
-  return emitter.emitResult(
-      lambda.emitAsCValue(emitter, lambda.getPartialSignature(), false),
-      lambda.getBodyExpr(), dest);
+  if (auto ctxSig = lambda.finalizeWithoutCtxSig(emitter, nullptr)) {
+    // Already a fully typed lambda, emit against the fully specified type.
+    return emitter.emitResult(lambda.emitAsCValue(emitter, ctxSig, false),
+                              lambda.getBodyExpr(), dest);
+  }
+  return emitter.emitResult(lambda, this, dest);
 }
 
 AnyValue FunctionTypeNode::emitIR(ExprDest &dest, IREmitter &emitter) const {

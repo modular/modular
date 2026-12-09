@@ -968,7 +968,7 @@ struct Variant[*Ts: AnyType](
         self._storage = Self._Storage(unsafe_uninitialized=())
         self._storage.unsafe_set_active[T]()
         self._storage.unsafe_ptr[T]().unsafe_write(
-            init_with=lambda () {ref} -> T: init_with()
+            init_with=lambda () {ref}: init_with()
         )
 
     def isa[T: AnyType](self) -> Bool:

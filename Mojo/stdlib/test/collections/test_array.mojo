@@ -153,11 +153,11 @@ def test_array_getitem_slice() raises:
 
 
 def test_array_fill_with() raises:
-    var squares = Array[Int, 5](fill_with=lambda (i: Int) -> Int: i * i)
+    var squares = Array[Int, 5](fill_with=lambda (i): i * i)
     for i in range(5):
         assert_equal(squares[i], i * i)
 
-    var strs = Array[String, 3](fill_with=lambda (i: Int) -> String: String(i))
+    var strs = Array[String, 3](fill_with=lambda (i): String(i))
     for i in range(3):
         assert_equal(strs[i], String(i))
 
@@ -172,9 +172,7 @@ def test_array_fill_with_named_function() raises:
 
 
 def test_array_fill_with_non_movable() raises:
-    var arr = Array[NonMovable, 3](
-        fill_with=lambda (i: Int) -> NonMovable: NonMovable(i * 10)
-    )
+    var arr = Array[NonMovable, 3](fill_with=lambda (i): NonMovable(i * 10))
     assert_equal(arr[0].value, 0)
     assert_equal(arr[1].value, 10)
     assert_equal(arr[2].value, 20)
@@ -185,7 +183,7 @@ def test_array_fill_with_wide_element() raises:
     # remainder here -- a different batch/remainder split than any scalar case.
     comptime size = 21
     var arr = Array[Array[Int, 4], size](
-        fill_with=lambda (i: Int) -> Array[Int, 4]: Array[Int, 4](fill=i)
+        fill_with=lambda (i): Array[Int, 4](fill=i)
     )
     for i in range(size):
         for j in range(4):
@@ -194,21 +192,21 @@ def test_array_fill_with_wide_element() raises:
 
 def test_array_fill_with_crosses_batch_boundary() raises:
     comptime size = 130
-    var arr = Array[Int, size](fill_with=lambda (i: Int) -> Int: i + 1)
+    var arr = Array[Int, size](fill_with=lambda (i): i + 1)
     for i in range(size):
         assert_equal(arr[i], i + 1)
 
 
 def test_array_fill_with_non_raising_closure_constructs_in_place() raises:
     var squares = Array[MoveCounter[Int], 3](
-        fill_with=lambda (i: Int) -> MoveCounter[Int]: MoveCounter(i * i)
+        fill_with=lambda (i): MoveCounter(i * i)
     )
     for i in range(3):
         assert_equal(squares[i].move_count, 0)
 
 
 def test_array_fill_with_raising_closure() raises:
-    var squares = Array[Int, 3](fill_with=lambda (i: Int) raises -> Int: i * i)
+    var squares = Array[Int, 3](fill_with=lambda (i) raises: i * i)
     for i in range(3):
         assert_equal(squares[i], i * i)
 

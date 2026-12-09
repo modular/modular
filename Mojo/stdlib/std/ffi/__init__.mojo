@@ -968,7 +968,7 @@ def _try_find_dylib[
     """
     # Convert the variadic pack to a list.
     return _try_find_dylib[name](
-        List(length=len(paths), fill_with=lambda (i: Int) -> Path: paths[i])
+        List[Path](length=len(paths), fill_with=lambda (i): paths[i])
     )
 
 
@@ -1064,8 +1064,8 @@ struct _Global[
     def _init_wrapper() -> (
         Optional[Pointer[NoneType, UntrackedOrigin[mut=True]]]
     ):
-        var ptr = OwnedPointer(
-            init_with=lambda () -> Self.StorageType: Self.init_fn()
+        var ptr = OwnedPointer[Self.StorageType](
+            init_with=lambda (): Self.init_fn()
         )
 
         var storage = ptr^.unsafe_take_allocation().unsafe_leak()

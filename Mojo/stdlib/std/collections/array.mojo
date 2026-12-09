@@ -436,9 +436,7 @@ struct Array[T: AnyType, length: Int](
         self = Self(uninitialized=True)
         var ptr = self.unsafe_ptr()
         for i in range(Self.length):
-            ptr.unsafe_offset(i).unsafe_write(
-                init_with=lambda () -> Self.T: Self.T()
-            )
+            ptr.unsafe_offset(i).unsafe_write(init_with=lambda (): Self.T())
 
     @inline(.always)
     def __init__(out self, *, fill: Self.T) where conforms_to(Self.T, Copyable):
@@ -454,7 +452,7 @@ struct Array[T: AnyType, length: Int](
         var filled = Array[Int, 5](fill=42)  # [42, 42, 42, 42, 42]
         ```
         """
-        self = Self(fill_with=lambda (_i: Int) -> Self.T: fill.copy())
+        self = Self(fill_with=lambda (_i): fill.copy())
 
     @inline(.always)
     def __init__(out self, *, fill_with_unrolled: Some[def[Int]() -> Self.T]):
@@ -484,7 +482,7 @@ struct Array[T: AnyType, length: Int](
 
         comptime for i in range(Self.length):
             ptr.unsafe_offset(i).unsafe_write(
-                init_with=lambda () {ref} -> Self.T: fill_with_unrolled[i]()
+                init_with=lambda () {ref}: fill_with_unrolled[i]()
             )
 
     @inline(.always)
@@ -518,11 +516,7 @@ struct Array[T: AnyType, length: Int](
         comptime full_unroll_max = min(MAX_UNROLL_ELEMENTS, 2 * batch_size)
 
         comptime if Self.length <= full_unroll_max:
-            self = {
-                fill_with_unrolled = lambda [i: Int]() {
-                    ref
-                } -> Self.T: fill_with(i)
-            }
+            self = {fill_with_unrolled = lambda [i]() {ref}: fill_with(i)}
         else:
             comptime unroll_end = align_down(Self.length, batch_size)
 
@@ -537,15 +531,13 @@ struct Array[T: AnyType, length: Int](
                     comptime for i in range(batch_size):
                         var idx = batch_start + i
                         ptr.unsafe_write(
-                            init_with=lambda () {ref} -> Self.T: fill_with(idx)
+                            init_with=lambda () {ref}: fill_with(idx)
                         )
                         ptr = ptr.unsafe_offset(1)
 
             # Fill the remainder
             comptime for i in range(unroll_end, Self.length):
-                ptr.unsafe_write(
-                    init_with=lambda () {ref} -> Self.T: fill_with(i)
-                )
+                ptr.unsafe_write(init_with=lambda () {ref}: fill_with(i))
                 ptr = ptr.unsafe_offset(1)
 
     # TODO(MOCO-4470): Merge into the non-raising overload above once a

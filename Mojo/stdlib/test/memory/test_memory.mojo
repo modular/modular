@@ -295,11 +295,9 @@ def _test_memcmp_every_length_and_position[dtype: DType]() raises:
     # difference at the last element that must not decide the result. The
     # values cross 0x80, so a signed comparison would fail.
     comptime max_length = 2 * simd_width_of[dtype]() + 1
-    var a = List(
+    var a = List[Scalar[dtype]](
         length=max_length,
-        fill_with=lambda (i: Int) -> Scalar[dtype]: Scalar[dtype](
-            1 + i * 37 % 254
-        ),
+        fill_with=lambda (i): Scalar[dtype](1 + i * 37 % 254),
     )
     var b = a.copy()
 
@@ -330,8 +328,8 @@ def test_memcmp_short_bytes_64_byte_limit() raises:
     # CI targets CPUs with at most 32-byte vectors, so only this direct call
     # builds the 32-byte windows that 64-byte vector CPUs take.
     comptime limit = 64
-    var a = List(
-        length=limit, fill_with=lambda (i: Int) -> Byte: Byte(1 + i * 37 % 254)
+    var a = List[Byte](
+        length=limit, fill_with=lambda (i): Byte(1 + i * 37 % 254)
     )
     var b = a.copy()
 
@@ -769,7 +767,7 @@ def test_pointer_refitem_string() raises:
     comptime payload = "$Modular!Mojo!HelloWorld^"
     var allocation = alloc[String]({length = 1})
     var ptr = allocation.unsafe_ptr()
-    ptr.unsafe_write(init_with=lambda () -> String: String())
+    ptr.unsafe_write(init_with=lambda (): String())
     ptr[] = payload
     # `assert_equal` can raise, and an `Allocation` must be consumed on every
     # path (including the raising one), so capture the value first.

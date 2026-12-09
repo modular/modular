@@ -152,7 +152,7 @@ struct OwnedPointer[T: AnyType](
         Args:
             other: The `OwnedPointer` to copy.
         """
-        self = {init_with = lambda () -> Self.T: other[].copy()}
+        self = {init_with = lambda (): other[].copy()}
 
     def __init__(
         out self,

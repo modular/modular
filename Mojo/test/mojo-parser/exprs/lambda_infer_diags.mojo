@@ -78,54 +78,62 @@ def take_plain_kwargs(f: Some[def(x: Int) -> Int]):
 
 
 def test_variadic_kind_mismatch():
-    # expected-error @below {{invalid call to 'take_va_list': value passed to 'f' cannot be converted from lambda expression to 'T'}}
-    # expected-note @below {{try resolving the overloaded function first, argument 'x' must be variadic}}
+    # expected-error @below {{invalid call to 'take_va_list': value passed to 'f' cannot be converted from lambda expression to 'T', argument 'x' must be variadic}}
     take_va_list(lambda (x): 1)
 
-    # expected-error @below {{invalid call to 'take_plain': value passed to 'f' cannot be converted from lambda expression to 'T'}}
-    # expected-note @below {{try resolving the overloaded function first, argument 'x' must not be variadic}}
+    # expected-error @below {{invalid call to 'take_plain': value passed to 'f' cannot be converted from lambda expression to 'T', argument 'x' must not be variadic}}
     take_plain(lambda (*x): 1)
 
-    # expected-error @below {{invalid call to 'take_va_pack_param': value passed to 'f' cannot be converted from lambda expression to 'T'}}
-    # expected-note @below {{try resolving the overloaded function first, compile-time parameter 'T' must be variadic}}
+    # expected-error @below {{invalid call to 'take_va_pack_param': value passed to 'f' cannot be converted from lambda expression to 'T', compile-time parameter 'T' must be variadic}}
     take_va_pack_param(lambda [T](*x): 1)
 
-    # expected-error @below {{invalid call to 'take_va_pack_arg': value passed to 'f' cannot be converted from lambda expression to 'T'}}
-    # expected-note @below {{try resolving the overloaded function first, argument 'x' must be a variadic pack}}
+    # expected-error @below {{invalid call to 'take_va_pack_arg': value passed to 'f' cannot be converted from lambda expression to 'T', argument 'x' must be a variadic pack}}
     take_va_pack_arg(lambda [*Ts](x): 1)
 
 
 def test_convention_mismatch():
-    # expected-error @below {{invalid call to 'take_va_list_conv': value passed to 'f' cannot be converted from lambda expression to 'T'}}
-    # expected-note @below {{try resolving the overloaded function first, argument 'x': expected 'imm' convention, found 'mut'}}
+    # expected-error @below {{invalid call to 'take_va_list_conv': value passed to 'f' cannot be converted from lambda expression to 'T', argument 'x': expected 'imm' convention, found 'mut'}}
     take_va_list_conv(lambda (mut *x): 1)
 
-    # expected-error @below {{invalid call to 'take_typed_va_list_conv': value passed to 'f' cannot be converted from lambda expression to 'T'}}
-    # expected-note @below {{try resolving the overloaded function first, argument 'x': expected 'imm' convention, found 'mut'}}
+    # expected-error @below {{invalid call to 'take_typed_va_list_conv': value passed to 'f' cannot be converted from lambda expression to 'T', argument 'x': expected 'imm' convention, found 'mut'}}
     take_typed_va_list_conv(lambda (mut *x: Int): 1)
 
-    # expected-error @below {{invalid call to 'take_va_pack_conv': value passed to 'f' cannot be converted from lambda expression to 'T'}}
-    # expected-note @below {{try resolving the overloaded function first, argument 'x': expected 'imm' convention, found 'mut'}}
+    # expected-error @below {{invalid call to 'take_va_pack_conv': value passed to 'f' cannot be converted from lambda expression to 'T', argument 'x': expected 'imm' convention, found 'mut'}}
     take_va_pack_conv(lambda [*Ts](mut *x): 1)
 
-    # expected-error @below {{invalid call to 'take_var_arg': value passed to 'f' cannot be converted from lambda expression to 'T'}}
-    # expected-note @below {{try resolving the overloaded function first, argument 'x': expected 'var' convention, found 'mut'}}
+    # expected-error @below {{invalid call to 'take_var_arg': value passed to 'f' cannot be converted from lambda expression to 'T', argument 'x': expected 'var' convention, found 'mut'}}
     take_var_arg(lambda (mut x): x)
 
 
 def test_kwargs_mismatch():
-    # expected-error @below {{invalid call to 'take_kwargs_plain': value passed to 'f' cannot be converted from lambda expression to 'T'}}
-    # expected-note @below {{try resolving the overloaded function first, function must take a '**kwargs' argument}}
+    # expected-error @below {{invalid call to 'take_kwargs_plain': value passed to 'f' cannot be converted from lambda expression to 'T', function must take a '**kwargs' argument}}
     take_kwargs_plain(lambda (kw): 1)
 
-    # expected-error @below {{invalid call to 'take_kwargs_va': value passed to 'f' cannot be converted from lambda expression to 'T'}}
-    # expected-note @below {{try resolving the overloaded function first, function must take a '**kwargs' argument}}
+    # expected-error @below {{invalid call to 'take_kwargs_va': value passed to 'f' cannot be converted from lambda expression to 'T', function must take a '**kwargs' argument}}
     take_kwargs_va(lambda (*kw): 1)
 
-    # expected-error @below {{invalid call to 'take_va_list_kwargs': value passed to 'f' cannot be converted from lambda expression to 'T'}}
-    # expected-note @below {{try resolving the overloaded function first, function must not take a '**kwargs' argument}}
+    # expected-error @below {{invalid call to 'take_va_list_kwargs': value passed to 'f' cannot be converted from lambda expression to 'T', function must not take a '**kwargs' argument}}
     take_va_list_kwargs(lambda (var **x): 1)
 
-    # expected-error @below {{invalid call to 'take_plain_kwargs': value passed to 'f' cannot be converted from lambda expression to 'T'}}
-    # expected-note @below {{try resolving the overloaded function first, function must not take a '**kwargs' argument}}
+    # expected-error @below {{invalid call to 'take_plain_kwargs': value passed to 'f' cannot be converted from lambda expression to 'T', function must not take a '**kwargs' argument}}
     take_plain_kwargs(lambda (var **x): 1)
+
+
+# A lambda whose result does not fit the selected overload reports only that
+# mismatch.
+struct Bench:
+    def __init__(out self):
+        pass
+
+    def run[T: TrivialRegisterPassable, //](mut self, func: Some[def() -> T]):
+        pass
+
+    def run(mut self, func: Some[def() -> None]):
+        pass
+
+
+def lambda_fails_on_selected_overload():
+    var x = 1
+    var bench = Bench()
+    # expected-error @below {{cannot implicitly convert 'Int' value to 'None' in return value}}
+    bench.run(lambda () {x}: x + 1)

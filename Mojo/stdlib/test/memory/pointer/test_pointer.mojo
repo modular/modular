@@ -182,7 +182,7 @@ def test_unsafepointer_unsafe_write() raises:
 def test_unsafepointer_unsafe_write_closure() raises:
     var x = 66
     var ptr = Pointer(to=x)
-    ptr.unsafe_write(init_with=lambda () -> Int: 42)
+    ptr.unsafe_write(init_with=lambda (): 42)
     assert_equal(ptr[], 42)
 
 

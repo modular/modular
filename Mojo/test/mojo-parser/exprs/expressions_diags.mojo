@@ -717,23 +717,12 @@ def testLambdaTypedArgWithoutParens() raises:
   # expected-error @+1 {{unparenthesized lambda arguments are not supported}}
   _ = lambda x: Int: x + 1
 
-# A parenthesized but untyped arg keeps its own clear error (shown with an
+# An untyped arg needs a contextual type to infer it from (shown with an
 # explicit `{}`/`-> Int` so the untyped arg is what is rejected).
 def testLambdaParenthesizedUntypedArg() raises:
-  # expected-error @+1 {{argument type must be specified}}
+  # expected-error @+1 {{lambda is not fully typed, add missing type annotations on arguments and parameters}}
   _ = lambda (x) {} -> Int: x
 
-# Fully bare `lambda: EXPR` is arg-less, thin, and `None`-returning, so a non-None
-# body is rejected (like an elided-return `def`).
-def testLambdaBareNonNoneBody() raises:
-  # expected-error @+1 {{cannot implicitly convert 'IntLiteral[5]' value to 'None' in return value}}
-  _ = lambda: 5
-
-# Elided return type defaults to None (like a `def` with no `->`), so a non-None body is
-# rejected just as `def f(x: Int): return x + 1` is.
-def testLambdaElidedReturnNonNoneBody() raises:
-  # expected-error @+1 {{cannot implicitly convert 'Int' value to 'None' in return value}}
-  _ = lambda (x: Int) {}: x + 1
 
 # A specific capture list names some outer vars but not others; a used-but-unnamed
 # outer var has no capture convention (and there's no capture-all), so it is rejected.
@@ -810,7 +799,8 @@ def takesFnParam[F: def(x: Int) -> Int]():
   pass
 
 def testLambdaNonThinCallParam() raises:
-  # expected-error @+1 {{invalid call to 'takesFnParam': 'takesFnParam' parameter 'F' has 'def(x: Int) -> Int' type, but value has type 'def `lambda_5(x: Int) thin -> Int'}}
+  # TODO: the error message is pretty bad here.
+  # expected-error @+1 {{invalid call to 'takesFnParam': 'takesFnParam' parameter 'F' has 'def(x: Int) -> Int' type, but value has type 'def `lambda_3(x: Int) thin -> Int'}}
   takesFnParam[lambda (x: Int) {} -> Int: x + 1]()
 
 # A `def` reference is rejected identically -- def-parity, not a lambda-specific

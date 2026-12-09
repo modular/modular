@@ -272,15 +272,17 @@ LogicalResult VerifiedParamBindings::reEmitIfNecessary() {
   return success();
 }
 
-TypedAttr
-VerifiedParamBindings::specializeStructType(StructDeclOp structOp) const {
+TypedAttr VerifiedParamBindings::specializeStructType(StructDeclOp structOp) {
   assert(*this && "specializing with failed inference bindings");
+  if (failed(reEmitIfNecessary()))
+    return {};
   return PValue(structOp.bindReference(evaluationContext, bindings));
 }
 
-TypedAttr
-VerifiedParamBindings::specializeGenerator(TypedAttr generator) const {
+TypedAttr VerifiedParamBindings::specializeGenerator(TypedAttr generator) {
   assert(*this && "specializing with failed inference bindings");
+  if (failed(reEmitIfNecessary()))
+    return {};
   assert(sugarIsa<GeneratorType>(generator.getType()) &&
          "generator type expected");
   Type specializedType =

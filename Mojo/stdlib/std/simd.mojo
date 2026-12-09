@@ -2998,7 +2998,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
         ), "size of the mask must match the output SIMD size"
 
         comptime array = Array[SIMDLength, output_size](
-            fill_with_unrolled=lambda [i: Int]() -> SIMDLength: mask[i]
+            fill_with_unrolled=lambda [i](): mask[i]
         )
         return self._shuffle_list[output_size, array](other)
 
@@ -3282,7 +3282,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
         """
 
         comptime indices = Array[SIMDLength, 2 * Int(Self.length)](
-            fill_with=lambda (i: Int) -> SIMDLength: i
+            fill_with=lambda (i): i
         )
         return self._shuffle_list[2 * Self.length, indices](other)
 

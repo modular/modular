@@ -28,6 +28,7 @@
 #include "ParamInf.h"
 #include "ParserBase.h"
 #include "ParserEvaluationContext.h"
+#include "Traits.h"
 
 #include "Mojo/MojoParser/ASTDecl.h"
 #include "Mojo/MojoParser/Constraints.h"
@@ -767,7 +768,21 @@ static PValue emitDefault(ArrayRef<ParsedArgument> args, unsigned argIdx,
       if (!cv) {
         // If we have a uvalue, we need to emit the UValue as the contextual
         // type to resolve things like {}.
-        cv = emitter.emitExprCValue(initExpr, exprContext, type);
+        if (auto lambda = irValue.getIfLambda()) {
+          auto ctxSig = sugarDynCast<FnTypeGeneratorType>(type);
+          if (!ctxSig) {
+            if (auto trait = dyn_cast<TraitType>(type.extractMetaType())) {
+              if (auto expected = extractClosureSymbol(emitter.shared, trait)) {
+                ctxSig = emitter.shared.getClosureFnSigWithoutSelf(expected);
+              }
+            }
+          }
+          // At this point, if we still don't have the contextual type.
+          // It has to be thin in order to be emitted as a default PValue.
+          cv = lambda.emitAsCValue(emitter, ctxSig, true);
+        } else {
+          cv = emitter.emitExprCValue(initExpr, exprContext, type);
+        }
       }
 
       if (cv) {
@@ -2651,6 +2666,10 @@ static void typeCheckResult(ParsedArgument resultArg, DefASTDecl *fnDecl,
       if (!hasAddress(parsedArg.kgenConvention) ||
           parsedArg.kgenConvention == ArgConvention::Ref ||
           parsedArg.kgenConvention == ArgConvention::MutRef)
+        continue;
+
+      // An untyped argument of a partially typed lambda has no origin yet.
+      if (isa<UnresolvedType>(fullType))
         continue;
 
       // The argument is only a potential problem if it is generic that might

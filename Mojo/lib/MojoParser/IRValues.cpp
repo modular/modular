@@ -561,11 +561,20 @@ LambdaUValue::getCaptureAllByConvention() const {
 
 FnTypeGeneratorType LambdaUValue::finalizeWithoutCtxSig(IREmitter &emitter,
                                                         Type resultType) const {
-  assert(!isa<UnresolvedType>(resultType));
+  if (!hasFullyTypedArgParamList())
+    return nullptr;
+
+  FnTypeGeneratorType partialSig = getPartialSignature();
+  // If there is no provided result type, then the signature should have
+  // specified it.
+  if (!resultType)
+    resultType = partialSig.getUserResultType();
+  if (isa<UnresolvedType>(resultType))
+    return nullptr;
+
   SharedState &shared = emitter.shared;
   MLIRContext *ctx = shared.getContext();
 
-  FnTypeGeneratorType partialSig = getPartialSignature();
   FuncType partialBody = partialSig.getBody();
   ArrayRef<Type> argTypes = partialBody.getArguments();
   ArrayRef<ArgConvention> argConventions = partialBody.getArgConventions();
@@ -580,10 +589,12 @@ FnTypeGeneratorType LambdaUValue::finalizeWithoutCtxSig(IREmitter &emitter,
 
   // If error/result type are specified, adjust the number of implicit origin
   // created for them: they will be added later when resolving the types.
+  // A signature with explicit effects, such as `abi("C")`, may have neither
+  // slot.
   size_t numImplicitOrigins = metadata.getNumImplicitOriginDecls();
-  if (!isa<UnresolvedType>(partialBody.getUserThrownType()))
+  if (mightThrow && !isa<UnresolvedType>(partialBody.getUserThrownType()))
     --numImplicitOrigins;
-  if (!isa<UnresolvedType>(partialBody.getUserResultType()))
+  if (hasResultSlot && !isa<UnresolvedType>(partialBody.getUserResultType()))
     --numImplicitOrigins;
 
   // Finalize the arg types of the function types first.
@@ -938,6 +949,11 @@ CValue LambdaUValue::emitAsCValue(IREmitter &emitter,
   return emitter.getDeclResolver()
       .resolveAnonymousClosure(*this, ctxSig, requireThin, emitter)
       .getIfCValue();
+}
+
+bool LambdaUValue::hasFullyTypedArgParamList() const {
+  auto typed = [](const ParsedArgument &a) -> bool { return a.typeExpr; };
+  return llvm::all_of(getParams(), typed) && llvm::all_of(getArgs(), typed);
 }
 
 //===----------------------------------------------------------------------===//

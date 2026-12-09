@@ -471,7 +471,7 @@ public:
   /// filling each unresolved entry with its default with the given result type.
   ///
   /// NOTE:This function assumes that all parameters/arguments types are fully
-  /// specified in the lambda expression.
+  /// specified in the lambda expression, it returns nullptr if not.
   FnTypeGeneratorType finalizeWithoutCtxSig(IREmitter &emitter,
                                             Type resultType) const;
 
@@ -488,6 +488,7 @@ public:
   CValue emitAsCValue(IREmitter &emitter, FnTypeGeneratorType ctxSig,
                       bool requireThin);
 
+  bool hasFullyTypedArgParamList() const;
   bool mightBeThin() const {
     return !getCaptureAllByConvention().has_value() && getCaptures().empty();
   }

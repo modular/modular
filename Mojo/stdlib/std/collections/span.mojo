@@ -1163,9 +1163,7 @@ struct Span[
         self: Span[Scalar[dtype], _, address_space=_],
         map_fn: MapFn,
         reduce_fn: ReduceFn,
-        accum_fn: AccumFn = lambda (
-            lhs: Scalar[accum_dtype], rhs: Scalar[accum_dtype]
-        ) -> Scalar[accum_dtype]: (lhs + rhs),
+        accum_fn: AccumFn = lambda (lhs, rhs): (lhs + rhs),
         *,
         start: Scalar[accum_dtype] = 0,
     ) -> Scalar[accum_dtype]:
@@ -1238,7 +1236,7 @@ struct Span[
         """
 
         return self.map_reduce(
-            func, lambda (mask: SIMD[.bool, _]) -> Int: mask.reduce_bit_count()
+            func, lambda (mask) -> Int: mask.reduce_bit_count()
         )
 
     @inline(.always)
@@ -1501,9 +1499,7 @@ struct Span[
         # `unsafe_assume_init`.
         var data = self._data.unsafe_bitcast[U]()
         for i in range(len(self)):
-            data.unsafe_offset(i).unsafe_write(
-                init_with=lambda () {ref} -> U: f(i)
-            )
+            data.unsafe_offset(i).unsafe_write(init_with=lambda () {ref}: f(i))
         return {unsafe_ptr = data, length = len(self)}
 
     @inline(.always)
@@ -1561,7 +1557,7 @@ struct Span[
         else:
             for i in range(len(self)):
                 self._data.unsafe_offset(i)[].unsafe_write(
-                    init_with=lambda () -> U: copy_from._data.unsafe_offset(
+                    init_with=lambda (): copy_from._data.unsafe_offset(
                         i
                     )[].copy()
                 )
@@ -1627,7 +1623,7 @@ struct Span[
         else:
             for i in range(len(self)):
                 self._data.unsafe_offset(i)[].unsafe_write(
-                    init_with=lambda () -> U: move_from._data.unsafe_offset(
+                    init_with=lambda (): move_from._data.unsafe_offset(
                         i
                     ).unsafe_take_pointee()
                 )

@@ -22,10 +22,12 @@
 #include "Mojo/MojoParser/Constraints.h"
 #include "Mojo/MojoParser/ModuleLoader.h"
 #include "MojoUtils.h"
+#include "ParamMatcher.h"
 #include "ParserBase.h"
 #include "ParserEvaluationContext.h"
 #include "ParserProfiler.h"
 #include "Signatures.h"
+#include "SpecializeInf.h"
 #include "StabilityMarkers.h"
 #include "StructEmitter.h"
 #include "Traits.h"
@@ -1924,25 +1926,31 @@ AnyValue DeclResolver::resolveAnonymousClosure(LambdaUValue lambda,
                                                IREmitter &emitter) {
   // Check ctxSig is fully resolved if present
   assert(!ctxSig || !ctxSig.hasUnresolvedEntry());
-  // TODO: This should not be an assertion, we should properly emit an error
-  // here: It is possible that we have a unverified context signature provided
-  // by user (though unlikely) as in:
-  //
-  // var x : def (Int) thin -> Int = lambda () : return
-  //
-  // which we should reject.
-  assert(!ctxSig ||
-         (lambda.getParams().size() <= ctxSig.getInputParamTypes().size() &&
-          lambda.getArgs().size() <= ctxSig.getArguments().size()) &&
-             "signature must have the lambda's parameters and arguments");
-
-  // Build the synthetic anonymous `def` the lambda desugars to.
   SMLoc lambdaLoc = lambda.getLoc();
+  // The contextual signature may come straight from a user-written type, so
+  // the lambda's own signature has not been checked against it yet.
+  if (ctxSig) {
+    SpecializeInf paramInf(emitter.getDeclScope(), lambda.getBodyExpr(),
+                           /*no params to infer*/ {},
+                           PogListAttr::get(ctxSig.getContext(), {}), lambdaLoc,
+                           /*discardError=*/false);
+    ParamMatcher matcher(lambda.getBodyExpr(), paramInf,
+                         /*allowImplicitConversions=*/false);
+    if (failed(matcher.matchFunctionTypes(lambda.getPartialSignature(), ctxSig,
+                                          /*isPartiallyTypedActual=*/true))) {
+      auto diag = emitter.emitError(lambdaLoc);
+      diag << "cannot implicitly convert lambda expression to "
+           << ASTType(ctxSig);
+      matcher.failureReason->addExplanation(diag);
+      return {};
+    }
+  }
+
   if (requireThin && !lambda.mightBeThin()) {
-    // TODO: better error message.
-    emitter.emitError(lambdaLoc,
-                      "lambda expression has explicit captures, can not be "
-                      "converted to a thin function pointer.");
+    auto diag = emitter.emitError(lambdaLoc);
+    diag << "cannot implicitly convert lambda with captures to a thin function";
+    if (ctxSig)
+      diag << " " << ASTType(ctxSig);
     return {};
   }
 
@@ -1951,17 +1959,17 @@ AnyValue DeclResolver::resolveAnonymousClosure(LambdaUValue lambda,
       lambda.getCaptureAllByConvention();
   ASTDecl &parentScope = emitter.declScope;
 
-  // A null `emitter.builder` is exactly a parameter context.
+  // A null `emitter.builder` is exactly a parameter context. A compile-time
+  // lambda value cannot capture runtime vars, whatever type it converts to.
+  // (Implicit captures are dealt with after body analysis.)
   bool insideParamContext = !emitter.builder;
+  if (insideParamContext && (!captures.empty() || captureAllByConvention)) {
+    emitter.emitErrorForDynamicValueInParameter(
+        lambdaLoc, "cannot use a capturing lambda");
+    return {};
+  }
   OpBuilder paramBuilder(shared.getContext());
   if (insideParamContext) {
-    // A compile-time lambda value cannot capture runtime vars.
-    // (Implicit captures are dealt with after body analysis.)
-    if (!captures.empty() || captureAllByConvention) {
-      emitter.emitErrorForDynamicValueInParameter(
-          lambdaLoc, "cannot use a capturing lambda");
-      return {};
-    }
     // Anchor the synthetic def at the nearest enclosing declaration with an
     // operation. The param-list scope isn't an op, so walk up through it.
     Operation *anchor = nullptr;
@@ -1981,23 +1989,10 @@ AnyValue DeclResolver::resolveAnonymousClosure(LambdaUValue lambda,
   Location mlirLoc = shared.translateLocation(lambdaLoc);
   auto provisionalSig = ctxSig;
   if (!provisionalSig) {
-    // If there is no ctxSig, then, we can only handle result type inference.
-    auto diagnoseUntyped = [&](ArrayRef<ParsedArgument> entries,
-                               StringRef kind) -> LogicalResult {
-      for (const ParsedArgument &entry : entries) {
-        if (entry.typeExpr)
-          continue;
-        emitter.emitError(entry.loc)
-            << "lambda " << kind << " " << entry.name
-            << " must have a type when there is no contextual type to infer "
-               "it from";
-        return failure();
-      }
-      return success();
-    };
-
-    if (failed(diagnoseUntyped(lambda.getParams(), "parameter")) ||
-        failed(diagnoseUntyped(lambda.getArgs(), "argument"))) {
+    if (!lambda.hasFullyTypedArgParamList()) {
+      emitter.emitError(lambdaLoc) << "lambda is not fully typed, add missing "
+                                      "type annotations on arguments "
+                                      "and parameters";
       return {};
     }
 
@@ -2116,13 +2111,16 @@ AnyValue DeclResolver::resolveAnonymousClosure(LambdaUValue lambda,
   // infer the result type (if there isn't one).
   auto resultType = provisionalSig.getUserResultType();
   if (isa<UnresolvedType>(resultType)) {
-    emitter.emitExpressionWithoutEvaluatingIt(
-        lambda.getBodyExpr(), EC_TypeOf,
-        [&](CValue result, IREmitter &emitter, Block &) {
-          resultType = result.getRValueType();
-          if (auto nm = ASTType(resultType).getNonmaterializableTarget(shared))
-            resultType = nm;
-        });
+    // Emit a type_of(body_expr) for the missing result type.
+    IREmitter(draftDecl, EC_TypeOf)
+        .emitExpressionWithoutEvaluatingIt(
+            lambda.getBodyExpr(), EC_TypeOf,
+            [&](CValue result, IREmitter &emitter, Block &) {
+              resultType = result.getRValueType();
+              if (auto nm =
+                      ASTType(resultType).getNonmaterializableTarget(shared))
+                resultType = nm;
+            });
 
     if (isa<UnresolvedType>(resultType))
       return {};

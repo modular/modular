@@ -424,15 +424,8 @@ LogicalResult ParamMatcher::matchFunctionTypes(FnTypeGeneratorType actual,
   };
   auto matchPartialConv = [&](size_t actualArgIdx, ArgConvention actualConv,
                               ArgConvention expectedConv) -> LogicalResult {
-    bool matches = [&]() {
-      // If this is a partial match, we don't allow conversion, the user
-      // provided convention (if there is one) must be lined up with the actual
-      // one in the ctx type.
-      if (isPartiallyTypedActual)
-        return actualConv == ArgConvention::Unresolved ||
-               actualConv == expectedConv;
-      return checkConventionsConvertible(expectedConv, actualConv);
-    }();
+    bool matches = actualConv == ArgConvention::Unresolved ||
+                   checkConventionsConvertible(expectedConv, actualConv);
 
     if (matches)
       return success();

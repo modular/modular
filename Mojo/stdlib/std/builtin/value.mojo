@@ -107,7 +107,7 @@ def _default_init_field[
     origin: MutOrigin,
     //,
 ](ptr: MutPointer[T, origin]) where conforms_to(T, Defaultable):
-    ptr.unsafe_write(init_with=lambda () -> T: T())
+    ptr.unsafe_write(init_with=lambda (): T())
 
 
 trait TrivialRegisterPassable(
