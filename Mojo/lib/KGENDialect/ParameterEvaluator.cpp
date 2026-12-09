@@ -675,9 +675,11 @@ Type ParameterEvaluator::doReplace(Type type, size_t depth) {
   result = tryConcretizeDeferredType(result, evaluationContext);
 
   // If an evaluatable type persists, try to simplify it with additional
-  // context.
+  // context. A type with an escaping parameter reference is still abstract, so
+  // do not evaluate it until that parameter is bound.
   if (evaluationContext) {
-    if (auto evalType = dyn_cast<ContextuallyEvaluatedTypeInterface>(result)) {
+    auto evalType = dyn_cast<ContextuallyEvaluatedTypeInterface>(result);
+    if (evalType && !EscapingReferenceFinder::check(result)) {
       FailureOr<Type> foldedType =
           evalType.evaluateWithContext(*evaluationContext);
       if (succeeded(foldedType))

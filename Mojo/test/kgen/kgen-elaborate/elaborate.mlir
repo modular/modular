@@ -2459,3 +2459,21 @@ kgen.generator @downcast_in_trait_list_layout(%arg0: !kgen.struct<:!kgen.param_l
   %0 = kgen.rebind %arg0 : !kgen.struct<:!kgen.param_list<!lit.trait<@BaseTrait>> [#kgen.type<array<1, i1>> : !BaseTrait] layout> to !kgen.struct<:!kgen.param_list<!lit.trait<@BaseTrait>> [#kgen.downcast<#kgen.type<array<1, i1>> : !kgen.type> : !BaseTrait] layout>
   hlcf.return
 }
+
+// -----
+
+// A struct alignment that refers to a parameter of a generic signature folds
+// when the signature is bound, not when the elaborator walks the signature.
+
+kgen.generator @aligned_sink<A: index>(%arg0: !kgen.pointer<struct<(index) align(A)>>) {
+  hlcf.return
+}
+
+// CHECK-LABEL: kgen.func @bind_generic_aligned_signature
+// CHECK: kgen.call @"aligned_sink,A=16"(%{{.*}}) : (!kgen.pointer<struct<(index) align(16)>>) -> ()
+kgen.generator @bind_generic_aligned_signature() {
+  kgen.param.declare sink: <index>(!kgen.pointer<struct<(index) align(*(0,0))>>) -> () = <@aligned_sink<*(0,0)>>
+  %0 = pop.stack_allocation 1 x struct<(index) align(16)>
+  kgen.call_param[(!kgen.pointer<struct<(index) align(16)>>) -> (): bind_params(:<index>(!kgen.pointer<struct<(index) align(*(0,0))>>) -> () sink, 16)](%0)
+  hlcf.return
+}
