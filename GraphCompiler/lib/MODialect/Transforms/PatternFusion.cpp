@@ -53,7 +53,8 @@ struct PatternFusionPass : public impl::PatternFusionBase<PatternFusionPass> {
       allReduceOps.push_back(allReduceSumOp);
     });
     for (auto allReduceOp : allReduceOps) {
-      MO::applyFuseAllReduceAddRMSNormQuantFP8(allReduceOp, targetDeviceRef);
+      MO::applyFuseAllReduceAddRMSNormQuantFP8(allReduceOp, targetDeviceRef,
+                                               registry);
       MO::applyFuseAllReduceRMSNormFusedResidualAdd(allReduceOp, registry);
     }
 
@@ -68,7 +69,7 @@ struct PatternFusionPass : public impl::PatternFusionBase<PatternFusionPass> {
       if (!bundledAllReduceOp.getOperation()->getBlock())
         continue;
       MO::applyFuseParallelBundledAllReduceAddRMSNormQuantFP8(
-          bundledAllReduceOp);
+          bundledAllReduceOp, registry);
     }
 
     MO::GraphOp graphOp = getOperation();
@@ -84,13 +85,10 @@ struct PatternFusionPass : public impl::PatternFusionBase<PatternFusionPass> {
     }
 
     MO::PackParamCache cache;
-    MO::DeviceInfoMapping deviceInfoMapping(
-        graphOp->getParentOfType<mlir::ModuleOp>());
 
     RewritePatternSet patterns{ctx};
     // Register SwiGLU before the split-to-slice lowering below.
-    MO::populateFusionPatterns(patterns, cache, targetDeviceRef,
-                               deviceInfoMapping, registry);
+    MO::populateFusionPatterns(patterns, cache, targetDeviceRef, registry);
 
     if (failed(applyPatternsGreedily(graphOp, std::move(patterns))))
       return signalPassFailure();
@@ -99,13 +97,9 @@ struct PatternFusionPass : public impl::PatternFusionBase<PatternFusionPass> {
     {
       RewritePatternSet splitToSlicePatterns{ctx};
       splitToSlicePatterns.add<SplitToSlicePattern<>>(ctx);
-      MO::populateFusionMatmulAddPatterns(deviceInfoMapping,
-                                          splitToSlicePatterns);
-      // The mega_ffn_nvfp4 kernel is MAX-only, so OSS builds (where it is
-      // unregistered) disable this; the pattern arch-gates SM100 itself.
+      MO::populateFusionMatmulAddPatterns(registry, splitToSlicePatterns);
       if (enableMegaFFNPattern.getValue())
-        MO::populateFusionMegaFFNPatterns(deviceInfoMapping,
-                                          splitToSlicePatterns);
+        MO::populateFusionMegaFFNPatterns(registry, splitToSlicePatterns);
       if (failed(
               applyPatternsGreedily(graphOp, std::move(splitToSlicePatterns))))
         return signalPassFailure();

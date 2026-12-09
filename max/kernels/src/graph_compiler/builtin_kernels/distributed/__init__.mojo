@@ -1186,7 +1186,8 @@ struct DistributedScatter:
 
 
 @extensibility.register(
-    "mo.composite.distributed.allreduce_add_rms_norm_quant_fp8"
+    "mo.composite.distributed.allreduce_add_rms_norm_quant_fp8",
+    extensibility.CUDA | extensibility.HIP | extensibility.METAL,
 )
 struct DistributedAllReduceAddRMSNormQuantFP8:
     """Registers the `mo.composite.distributed.allreduce_add_rms_norm_quant_fp8` graph op with the graph compiler.

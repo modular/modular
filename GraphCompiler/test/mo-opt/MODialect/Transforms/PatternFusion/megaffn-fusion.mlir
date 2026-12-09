@@ -1,11 +1,14 @@
 // RUN: mo-opt %s --mo-pattern-fusion="mega-ffn-enable=true" | FileCheck %s
 // RUN: mo-opt %s --mo-pattern-fusion="mega-ffn-enable=false" | FileCheck %s --check-prefix=DISABLED
 
-// The target arch is read from the module's `mo.device_info_mapping`. The
-// MegaFFN pattern arch-gates itself to sm_100a via DeviceInfoMapping (mirroring
-// MatmulAddPattern) and is additionally behind the `mega-ffn-enable` pass
-// option. This module is sm_100a, so the chain fuses when the option is on.
+// The MegaFFN pattern fuses where a kernel for `mo.composite.mega_ffn_nvfp4`
+// is registered for the device, and only behind the `mega-ffn-enable` pass option. The kernel is
+// declared for CUDA sm_100a and this module is sm_100a, so the chain fuses
+// when the option is on.
+!pred = !kgen.generator<!lit.generator<<"label": string, "api": string, "arch": string, "model": string>scalar<bool>>>
+#kf = #mogg.kernel_function<!lit.generator<() -> i1>, [], [], []>
 module attributes {mo.device_info_mapping = {gpu = #M.device_info<"gpu", "cuda", "sm_100a", "">}} {
+mogg.kernel.decl @mega_ffn_nvfp4 registration = "mo.composite.mega_ffn_nvfp4" platform_predicate = #kgen.gen<and(identical(:string *(0,0), "gpu"), identical(:string *(0,1), "cuda"), identical(:string *(0,2), "sm_100a"))> : !pred execute = #kf struct_params = [] is_user_defined = false
 
 // Positive: the gate-up (swiglu) -> down (block-scaled) NVFP4 MoE FFN chain,
 // with both intermediates single-use and shared EP routing tensors, fuses into

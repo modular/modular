@@ -334,6 +334,13 @@ struct DecomposeSmallReduceAddPattern
   }
 };
 
+static std::string noKernelMessage(StringRef name, DeviceRefAttr device) {
+  std::string msg;
+  llvm::raw_string_ostream os(msg);
+  os << "no kernel for '" << name << "' resolves on " << device;
+  return msg;
+}
+
 static LogicalResult validate2DTranspose(Value perm) {
   std::optional<SmallVector<int64_t>> maybePerm =
       MO::tryGetConstantIntVector(cast<MO::TensorValue>(perm));
@@ -1159,17 +1166,20 @@ static bool normMatchesInputDtype(MO::Composite::ReduceRMSNormOp rmsNormOp,
 /// Validates the fused `allreduce + add + rms_norm [+ quantize_fp8]` chain.
 /// `inputTy` is the tensor type entering the add op (the allreduce output on
 /// the relevant device); a null `quantizeOp` is the chain that stops at the
-/// norm, which the kernel serves in the input dtype.
+/// norm, which the kernel serves in the input dtype. `compositeName` is the op
+/// the chain fuses into, which needs a kernel on the chain's device.
 static bool
 verifyFusedAllReducePath(TensorType inputTy, MO::AddOp residualOp,
                          MO::Composite::ReduceRMSNormOp rmsNormOp,
-                         MO::Composite::QuantizeDynamicScaledFP8Op quantizeOp) {
+                         MO::Composite::QuantizeDynamicScaledFP8Op quantizeOp,
+                         const MOGG::MojoRegistry &registry,
+                         StringRef compositeName) {
   if (!inputTy.hasRank())
     return false;
-  // The fused kernel needs P2P between the peers and flattens to [rows, cols].
   DeviceRefAttr device = inputTy.getDeviceRef();
-  if (!device || device.getLabel() != M::kGPULabel)
+  if (!device || !registry.resolvesKernel(compositeName, device))
     return false;
+  // The fused kernel flattens to [rows, cols].
   size_t rank = inputTy.getRank();
   if (rank < 2)
     return false;
@@ -1558,10 +1568,11 @@ private:
 
 struct FuseAllReduceAddRMSNormQuantFP8PatternMatcher {
 public:
-  FuseAllReduceAddRMSNormQuantFP8PatternMatcher(MO::AllReduceSumOp allReduceOp,
-                                                DeviceRefAttr targetDevice)
+  FuseAllReduceAddRMSNormQuantFP8PatternMatcher(
+      MO::AllReduceSumOp allReduceOp, DeviceRefAttr targetDevice,
+      const MOGG::MojoRegistry &registry)
       : allReduceOp(allReduceOp), targetDevice(targetDevice),
-        builder(allReduceOp->getContext()) {}
+        registry(registry), builder(allReduceOp->getContext()) {}
 
   void apply() {
     unsigned devicesCount = allReduceOp.getOutputs().size();
@@ -1664,6 +1675,7 @@ public:
 private:
   MO::AllReduceSumOp allReduceOp;
   DeviceRefAttr targetDevice;
+  const MOGG::MojoRegistry &registry;
   OpBuilder builder;
   llvm::DenseMap<DeviceRefAttr, MO::AddOp> residualOps;
   llvm::DenseMap<DeviceRefAttr, MO::Composite::ReduceRMSNormOp> rmsNormOps;
@@ -1746,8 +1758,9 @@ private:
     // Optional; a null quantizeOp selects the kernel's no-quantize path.
     matchQuantizeOp(rmsNormOp.getResult(), quantizeOp);
 
-    if (!verifyFusedAllReducePath(allReduceOut.getType(), residualOp, rmsNormOp,
-                                  quantizeOp))
+    if (!verifyFusedAllReducePath(
+            allReduceOut.getType(), residualOp, rmsNormOp, quantizeOp, registry,
+            MO::Composite::AllReduceAddRMSNormQuantFP8Op::getOperationName()))
       return false;
 
     residualOps[device] = residualOp;
@@ -1812,9 +1825,10 @@ static bool opsMatchModuloDevice(Operation *a, Operation *b) {
 
 struct FuseParallelBundledAllReduceAddRMSNormQuantFP8PatternMatcher {
 public:
-  explicit FuseParallelBundledAllReduceAddRMSNormQuantFP8PatternMatcher(
-      MO::BundledAllReduceSumOp allReduceOp)
-      : allReduceOp(allReduceOp), builder(allReduceOp->getContext()) {}
+  FuseParallelBundledAllReduceAddRMSNormQuantFP8PatternMatcher(
+      MO::BundledAllReduceSumOp allReduceOp, const MOGG::MojoRegistry &registry)
+      : allReduceOp(allReduceOp), registry(registry),
+        builder(allReduceOp->getContext()) {}
 
   void apply() {
     if (!matchAll())
@@ -1825,6 +1839,7 @@ public:
 private:
   // Inputs.
   MO::BundledAllReduceSumOp allReduceOp;
+  const MOGG::MojoRegistry &registry;
   OpBuilder builder;
 
   // Captured during matching.
@@ -1914,7 +1929,10 @@ private:
       auto launchTy = dyn_cast<TensorType>(launchAllredOut.getType());
       if (!launchTy)
         return false;
-      if (!verifyFusedAllReducePath(launchTy, addOp, rmsNormOp, quantizeOp))
+      if (!verifyFusedAllReducePath(
+              launchTy, addOp, rmsNormOp, quantizeOp, registry,
+              MO::Composite::BundledAllReduceAddRMSNormQuantFP8Op::
+                  getOperationName()))
         return false;
       if (!claimedAdds.insert(addOp.getOperation()).second ||
           !claimedNorms.insert(rmsNormOp.getOperation()).second ||
@@ -2650,12 +2668,11 @@ static MO::MatmulOp matchMatmulThroughAdd(Value val,
 }
 struct MatmulAddPattern
     : public MO::DeviceAwareRewritePattern<OpRewritePattern, MO::AddOp> {
-  MatmulAddPattern(MLIRContext *ctx, MO::DeviceInfoMapping deviceInfoMapping)
-      : DeviceAwareRewritePattern(ctx, 2),
-        _deviceInfoMapping(std::move(deviceInfoMapping)) {}
+  MatmulAddPattern(MLIRContext *ctx, const MOGG::MojoRegistry &registry)
+      : DeviceAwareRewritePattern(ctx, 2), registry(registry) {}
 
 private:
-  MO::DeviceInfoMapping _deviceInfoMapping;
+  const MOGG::MojoRegistry &registry;
 
   static bool wouldBlockPrologueFusion(Value value) {
     Operation *op = value.getDefiningOp();
@@ -2719,16 +2736,12 @@ private:
                              MO::DeviceAwareRewriter &rewriter) const override {
     auto resultTy = cast<MO::TensorType>(addOp.getResult().getType());
     DeviceRefAttr device = resultTy.getDeviceRef();
-    if (!device || device.getLabel() != M::kGPULabel) {
+    if (!device)
+      return rewriter.notifyMatchFailure(addOp, "no device");
+    StringRef fusedName = MO::Composite::FusedMatmulAddOp::getOperationName();
+    if (!registry.resolvesKernel(fusedName, device))
       return rewriter.notifyMatchFailure(addOp,
-                                         "matmul+add fusion only on GPU");
-    }
-
-    DeviceInfoAttr deviceInfo = _deviceInfoMapping.get(device);
-    if (deviceInfo.getArch() != "sm_100a") {
-      return rewriter.notifyMatchFailure(
-          addOp, "matmul+add fusion only applies to NVIDIA sm_100a");
-    }
+                                         noKernelMessage(fusedName, device));
 
     if (wouldBlockEpilogueFusion(addOp.getResult())) {
       return rewriter.notifyMatchFailure(
@@ -2835,25 +2848,24 @@ private:
 //   %out   = mo.mul(%s, %u)                           ; [M, H]
 //
 // into `mo.composite.matmul_swiglu`, or `mo.composite.matmul_swiglu_bias`
-// when a `[2H]` bias is added to the matmul result before the split. The SM100
-// epilogue pairs output columns (2i, 2i + 1) as (silu operand, multiplier), so
-// the pattern permutes the weight's half-rows into adjacent rows; those ops
-// depend only on the weight, so the constant pipeline folds them or lifts them
-// to the init phase rather than running them per invocation.
+// when a `[2H]` bias is added to the matmul result before the split. The
+// kernel's epilogue pairs output columns (2i, 2i + 1) as (silu operand,
+// multiplier), so the pattern permutes the weight's half-rows into adjacent
+// rows; those ops depend only on the weight, so the constant pipeline folds
+// them or lifts them to the init phase rather than running them per
+// invocation.
 //
-// Only fires on sm_100a GPUs on BF16, and only for a constant-built weight:
-// permuting a runtime weight would cost a kernel per invocation. A block that
-// keeps its activations at rank N (the [batch, tokens, hidden] layout) wraps
-// the matmul in a reshape; the pattern peels it and re-applies it to the fused
+// Only fires where a kernel is registered for the device. A block that keeps
+// its activations at rank N (the [batch, tokens, hidden] layout) wraps the
+// matmul in a reshape; the pattern peels it and re-applies it to the fused
 // [M, H] result.
 struct MatmulSwiGLUPattern
     : public MO::DeviceAwareRewritePattern<OpRewritePattern, MO::MulOp> {
-  MatmulSwiGLUPattern(MLIRContext *ctx, MO::DeviceInfoMapping deviceInfoMapping)
-      : DeviceAwareRewritePattern(ctx, 2),
-        _deviceInfoMapping(std::move(deviceInfoMapping)) {}
+  MatmulSwiGLUPattern(MLIRContext *ctx, const MOGG::MojoRegistry &registry)
+      : DeviceAwareRewritePattern(ctx, 2), registry(registry) {}
 
 private:
-  MO::DeviceInfoMapping _deviceInfoMapping;
+  const MOGG::MojoRegistry &registry;
 
   /// The fused kernel reads B as `[N, K]` rows, which `transpose_b` says
   /// directly or the `NK` layout the canonicalizer rederives implies. Packed
@@ -2929,10 +2941,8 @@ private:
 
     auto resultType = cast<MO::TensorType>(mulOp.getResult().getType());
     DeviceRefAttr device = resultType.getDeviceRef();
-    if (!device || device.getLabel() != M::kGPULabel ||
-        _deviceInfoMapping.get(device).getArch() != "sm_100a")
-      return rewriter.notifyMatchFailure(
-          mulOp, "swiglu fusion only applies to NVIDIA sm_100a GPUs");
+    if (!device)
+      return rewriter.notifyMatchFailure(mulOp, "no device");
     if (!resultType.getElementType().isBF16())
       return rewriter.notifyMatchFailure(mulOp, "swiglu requires bfloat16");
 
@@ -3018,6 +3028,13 @@ private:
             mulOp, "bias must be a rank-1 [2H] constant");
     }
 
+    StringRef fusedName =
+        biasFold.add ? MO::Composite::MatmulSwiGLUBiasOp::getOperationName()
+                     : MO::Composite::MatmulSwiGLUOp::getOperationName();
+    if (!registry.resolvesKernel(fusedName, device))
+      return rewriter.notifyMatchFailure(mulOp,
+                                         noKernelMessage(fusedName, device));
+
     if (!rewriter.addOps({matmulOp, splitOp, biasFold.add}))
       return rewriter.notifyMatchFailure(
           mulOp, "matched ops have inconsistent devices");
@@ -3066,11 +3083,11 @@ private:
 // into a single `mo.composite.mega_ffn_nvfp4`, anchored on L2. The
 // intermediate (`down_in`, `silu_scales`) is consumed only by L2 and dropped.
 //
-// SM100 only, and behind the `mega-ffn-enable` pass option. The kernel's host
-// invariants (front-packed active experts, ids[e] >= 0 => tokens > 0,
-// device-only routing buffers) are upstream EP-gate guarantees the pattern
-// cannot prove statically; it only fires on the gate-up composite producer,
-// which satisfies them.
+// Fires only where a kernel is registered for the device, and behind the
+// `mega-ffn-enable` pass option. The kernel's host invariants (front-packed
+// active experts, ids[e] >= 0 => tokens > 0, device-only routing buffers) are
+// upstream EP-gate guarantees the pattern cannot prove statically; it only
+// fires on the gate-up composite producer, which satisfies them.
 struct MegaFFNNvfp4Pattern
     : public MO::DeviceAwareRewritePattern<
           OpRewritePattern, MO::Composite::GroupedMatmulBlockScaledOp> {
@@ -3079,12 +3096,11 @@ struct MegaFFNNvfp4Pattern
   // MegaFFN kernels and the EP frontend are exercised only up to 128 experts.
   static constexpr int64_t kMaxNumExperts = 128;
 
-  MegaFFNNvfp4Pattern(MLIRContext *ctx, MO::DeviceInfoMapping deviceInfoMapping)
-      : DeviceAwareRewritePattern(ctx, 2),
-        _deviceInfoMapping(std::move(deviceInfoMapping)) {}
+  MegaFFNNvfp4Pattern(MLIRContext *ctx, const MOGG::MojoRegistry &registry)
+      : DeviceAwareRewritePattern(ctx, 2), registry(registry) {}
 
 private:
-  MO::DeviceInfoMapping _deviceInfoMapping;
+  const MOGG::MojoRegistry &registry;
 
 public:
   LogicalResult
@@ -3092,13 +3108,12 @@ public:
                              MO::DeviceAwareRewriter &rewriter) const override {
     auto resultTy = cast<MO::TensorType>(downOp.getOutput().getType());
     DeviceRefAttr device = resultTy.getDeviceRef();
-    if (!device || device.getLabel() != M::kGPULabel)
-      return rewriter.notifyMatchFailure(downOp, "mega_ffn fusion only on GPU");
-
-    DeviceInfoAttr deviceInfo = _deviceInfoMapping.get(device);
-    if (deviceInfo.getArch() != "sm_100a")
-      return rewriter.notifyMatchFailure(
-          downOp, "mega_ffn fusion only applies to NVIDIA sm_100a");
+    if (!device)
+      return rewriter.notifyMatchFailure(downOp, "no device");
+    StringRef fusedName = MO::Composite::MegaFFNNvfp4Op::getOperationName();
+    if (!registry.resolvesKernel(fusedName, device))
+      return rewriter.notifyMatchFailure(downOp,
+                                         noKernelMessage(fusedName, device));
 
     // The down op's activations must come from a gate-up SwiGLU+quant op (L1).
     auto l1 = downOp.getHiddenStates()
@@ -3266,18 +3281,23 @@ public:
 struct MatmulFusedPartialRMSNormPattern
     : public MO::DeviceAwareRewritePattern<OpRewritePattern,
                                            MO::Composite::ReduceRMSNormOp> {
-  MatmulFusedPartialRMSNormPattern(MLIRContext *ctx)
-      : DeviceAwareRewritePattern(ctx, 2) {}
+  const MOGG::MojoRegistry &registry;
+  MatmulFusedPartialRMSNormPattern(MLIRContext *ctx,
+                                   const MOGG::MojoRegistry &registry)
+      : DeviceAwareRewritePattern(ctx, 2), registry(registry) {}
 
   LogicalResult
   deviceAwareMatchAndRewrite(MO::Composite::ReduceRMSNormOp rmsNormOp,
                              MO::DeviceAwareRewriter &rewriter) const override {
     auto normedOutputTy = cast<MO::TensorType>(rmsNormOp.getResult().getType());
     DeviceRefAttr device = normedOutputTy.getDeviceRef();
-    if (!device || device.getLabel() != M::kGPULabel) {
-      return rewriter.notifyMatchFailure(
-          rmsNormOp, "GEMV+partial RMS norm fusion only supported on GPU");
-    }
+    if (!device)
+      return rewriter.notifyMatchFailure(rmsNormOp, "no device");
+    StringRef fusedName =
+        MO::Composite::MatmulFusedPartialRMSNormOp::getOperationName();
+    if (!registry.resolvesKernel(fusedName, device))
+      return rewriter.notifyMatchFailure(rmsNormOp,
+                                         noKernelMessage(fusedName, device));
 
     Value rmsInput = rmsNormOp.getInput();
     auto rmsInputSplitOp = rmsInput.getDefiningOp<MO::SplitOp>();
@@ -3377,15 +3397,17 @@ struct MatmulFusedPartialRMSNormPattern
 // KimiK2.5 TP+EP pattern). The kernel hardcodes `transpose_b=true` and expects
 // each B in [N, K].
 //
-// GPU-only. The kernel exists only for SM100, but only non-GPU targets are
-// refused; ideally this would filter by arch.
+// Fuses only where a kernel for the composite is registered for the device.
 struct FuseMatmulReduceScatterPattern
     : public OpRewritePattern<MO::ReduceScatterSumOp> {
   DeviceRefAttr targetDevice;
-  FuseMatmulReduceScatterPattern(MLIRContext *ctx, DeviceRefAttr targetDevice)
+  const MOGG::MojoRegistry &registry;
+  FuseMatmulReduceScatterPattern(MLIRContext *ctx, DeviceRefAttr targetDevice,
+                                 const MOGG::MojoRegistry &registry)
       // This could inherit from DeviceAwareRewritePattern but it trips a
       // single-device assert
-      : OpRewritePattern(ctx, 2), targetDevice(targetDevice) {}
+      : OpRewritePattern(ctx, 2), targetDevice(targetDevice),
+        registry(registry) {}
 
   LogicalResult matchAndRewrite(MO::ReduceScatterSumOp rsOp,
                                 PatternRewriter &rewriter) const override {
@@ -3394,8 +3416,13 @@ struct FuseMatmulReduceScatterPattern
       device = cast<TensorValue>(rsOp.getInputs()[0]).getType().getDeviceRef();
     if (!device)
       device = targetDevice;
-    if (!device || device.getLabel() != M::kGPULabel)
-      return rewriter.notifyMatchFailure(rsOp, "fused op requires GPU");
+    if (!device)
+      return rewriter.notifyMatchFailure(rsOp, "no device");
+    StringRef fusedName =
+        MO::Composite::DistributedMatmulReduceScatterSumOp::getOperationName();
+    if (!registry.resolvesKernel(fusedName, device))
+      return rewriter.notifyMatchFailure(rsOp,
+                                         noKernelMessage(fusedName, device));
 
     unsigned numDevices = rsOp.getInputs().size();
     if (numDevices == 0)
@@ -3524,9 +3551,10 @@ private:
 } // namespace
 
 void applyFuseAllReduceAddRMSNormQuantFP8(MO::AllReduceSumOp allReduceOp,
-                                          M::DeviceRefAttr targetDeviceRef) {
-  FuseAllReduceAddRMSNormQuantFP8PatternMatcher fuser(allReduceOp,
-                                                      targetDeviceRef);
+                                          M::DeviceRefAttr targetDeviceRef,
+                                          const MOGG::MojoRegistry &registry) {
+  FuseAllReduceAddRMSNormQuantFP8PatternMatcher fuser(
+      allReduceOp, targetDeviceRef, registry);
   fuser.apply();
 }
 
@@ -3536,43 +3564,45 @@ void applyFuseAllReduceRMSNormFusedResidualAdd(
 }
 
 void applyFuseParallelBundledAllReduceAddRMSNormQuantFP8(
-    MO::BundledAllReduceSumOp bundledAllReduceOp) {
+    MO::BundledAllReduceSumOp bundledAllReduceOp,
+    const MOGG::MojoRegistry &registry) {
   FuseParallelBundledAllReduceAddRMSNormQuantFP8PatternMatcher(
-      bundledAllReduceOp)
+      bundledAllReduceOp, registry)
       .apply();
 }
 
 void populateFusionPatterns(mlir::RewritePatternSet &patterns,
                             PackParamCache &cache,
                             M::DeviceRefAttr targetDeviceRef,
-                            const DeviceInfoMapping &deviceInfoMapping,
                             const MOGG::MojoRegistry &registry) {
   mlir::MLIRContext *ctx = patterns.getContext();
 
   patterns.add<MatmulConstBPattern>(ctx, cache, targetDeviceRef);
   patterns.add<ConvConstFilterPattern>(ctx, targetDeviceRef);
-  patterns.add<MatmulSwiGLUPattern>(ctx, deviceInfoMapping);
+  patterns.add<MatmulSwiGLUPattern>(ctx, registry);
 
   patterns.add<GatherSumPattern, DecomposeSmallReduceAddPattern,
                MatmulTranspBPattern, ConcatZeroAxisPattern,
                ConvTransposeConstFilterPattern, SplitZeroAxisPattern>(ctx);
   patterns.add<RMSNormResidualAddPattern>(ctx, registry);
+  patterns.add<MatmulFusedPartialRMSNormPattern>(ctx, registry);
   patterns.add<ReduceLayerNormRopeRaggedPattern, RopeRaggedSplitConcatPattern,
-               MatmulFusedPartialRMSNormPattern, BatchMatmulAdjBPattern>(ctx);
+               BatchMatmulAdjBPattern>(ctx);
 
   patterns.add<ForceMatmulTransposeBForGPU,
-               RMSNormFusedQuantizeDynamicScaledFP8Pattern,
-               FuseMatmulReduceScatterPattern>(ctx, targetDeviceRef);
+               RMSNormFusedQuantizeDynamicScaledFP8Pattern>(ctx,
+                                                            targetDeviceRef);
+  patterns.add<FuseMatmulReduceScatterPattern>(ctx, targetDeviceRef, registry);
 }
 
-void populateFusionMatmulAddPatterns(const DeviceInfoMapping &deviceInfoMapping,
+void populateFusionMatmulAddPatterns(const MOGG::MojoRegistry &registry,
                                      mlir::RewritePatternSet &patterns) {
-  patterns.add<MatmulAddPattern>(patterns.getContext(), deviceInfoMapping);
+  patterns.add<MatmulAddPattern>(patterns.getContext(), registry);
 }
 
-void populateFusionMegaFFNPatterns(const DeviceInfoMapping &deviceInfoMapping,
+void populateFusionMegaFFNPatterns(const MOGG::MojoRegistry &registry,
                                    mlir::RewritePatternSet &patterns) {
-  patterns.add<MegaFFNNvfp4Pattern>(patterns.getContext(), deviceInfoMapping);
+  patterns.add<MegaFFNNvfp4Pattern>(patterns.getContext(), registry);
 }
 
 } // namespace M::MO
