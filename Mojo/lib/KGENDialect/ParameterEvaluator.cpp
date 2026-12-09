@@ -148,6 +148,24 @@ bool KGEN::isParameterizedType(Type type) {
       [&] { return isParameterizedTypeUncached(type); });
 }
 
+static bool isParameterizedAttrUncached(Attribute attr) {
+  SmallVector<ParamDeclRefAttr> paramDecls;
+  bool hasCtxEvalExpr = false;
+  size_t requiredSignatureDepth = 0;
+  collectParameterReferences(attr, paramDecls, hasCtxEvalExpr,
+                             requiredSignatureDepth);
+  return !paramDecls.empty() || hasCtxEvalExpr || requiredSignatureDepth != 0;
+}
+
+bool KGEN::isParameterizedAttr(Attribute attr) {
+  if (ParameterAttr::isSimpleConstant(attr))
+    return false;
+  return CompilerCaches::getOrCompute(
+      attr.getContext(), &CompilerCaches::parameterized,
+      attr.getAsOpaquePointer(),
+      [&] { return isParameterizedAttrUncached(attr); });
+}
+
 //===----------------------------------------------------------------------===//
 // ParameterEvaluationContext
 //===----------------------------------------------------------------------===//

@@ -882,7 +882,7 @@ ParametricIREvaluator::concretizeParameterExpr(PImplNode *parent, Location loc,
   Attribute result = getReboundAttribute(expr);
   if (error)
     return std::move(*error);
-  if (pending && result && !ParameterAttr::isSimpleConstant(result))
+  if (pending && result && isParameterizedAttr(result))
     return std::move(*pending);
   return result;
 }

@@ -657,7 +657,7 @@ ErrorTreeOr<Attribute> IREvaluator::concretizeParameterExpr(ImplNode *parent,
   Attribute result = evaluator.getReboundAttribute(expr);
   if (error)
     return std::move(*error);
-  if (pending && result && !ParameterAttr::isSimpleConstant(result))
+  if (pending && result && isParameterizedAttr(result))
     return std::move(*pending);
   return result;
 }
