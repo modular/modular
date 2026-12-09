@@ -255,10 +255,10 @@ class PipelineArgs(ConfigFileModel):
         description=(
             "Which server ``max serve`` runs. ``None`` (the default) picks per "
             "model with :func:`max.pipelines.lib.serve_engine.select_engine`: "
-            "cascade with Mach for a model that migrated to Mach, the standard "
-            "API server and model worker otherwise. ``True`` serves on "
-            "cascade with the engine the default would pick, and ``False`` "
-            "serves on the standard server."
+            "cascade for every model it can build, with Mach for a model "
+            "that migrated to Mach and the MAX model worker otherwise, and "
+            "the legacy API server for the rest. ``True`` always serves on "
+            "cascade, and ``False`` always serves on the legacy server."
         ),
     )
 

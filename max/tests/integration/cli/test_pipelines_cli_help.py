@@ -285,7 +285,7 @@ class _Served:
 _MACH = EngineChoice(
     "mach", "cascade", "artifact cached", Path("/cache/model.m")
 )
-_LEGACY = EngineChoice("python", "legacy", "not migrated to Mach")
+_LEGACY = EngineChoice("python", "legacy", "no MAX architecture for this model")
 
 
 def _serve(*flags: str) -> Result:
@@ -359,6 +359,6 @@ def test_serve_cascade_knobs_refused_on_a_legacy_pick(
     result = _serve("--cascade-remote-gpu-workers=a:9001")
     assert result.exit_code == 2, result.output
     assert "--cascade-remote-gpu-workers configures Cascade" in result.output
-    assert "not migrated to Mach" in result.output
+    assert "no MAX architecture for this model" in result.output
     assert "Pass --cascade" in result.output
     assert served.calls == []

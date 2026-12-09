@@ -1429,7 +1429,7 @@ def test_real_architectures_reach_their_engine(
     choice = serve_engine.select_engine(
         args, force_cascade=None, exporter=_NoExport()
     )
-    assert (choice.engine, choice.server) == ("python", "legacy")
+    assert (choice.engine, choice.server) == ("python", "cascade")
     assert choice.reason == reason
 
 

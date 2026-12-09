@@ -492,11 +492,13 @@ def click_option_requires(
     # deployment knobs below see ctx.params['cascade'] before they run.
     is_eager=True,
     help=(
-        "Force the server. By default max serve picks per model: a model "
-        "that migrated to the Rust engine (Mach) serves on Cascade, and every "
-        "other model on the standard API server and model worker. --cascade "
-        "serves every model on Cascade, on the engine the default would pick, "
-        "and --no-cascade on the standard server."
+        "Force the server. By default max serve runs every model it can on "
+        "Cascade: on the Rust engine (Mach) when the model has migrated to "
+        "it, and on the MAX model worker otherwise, with the same routes and "
+        "request handling as the legacy server. A model Cascade cannot serve "
+        "stays on the legacy API server, and the startup log says so. "
+        "--cascade refuses such a model instead, and --no-cascade serves "
+        "every model on the legacy server."
     ),
 )
 # Cascade-only deployment knobs. Cascade decides the transport and runs every

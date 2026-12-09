@@ -117,7 +117,7 @@ class Server:
 
 
 def _serve(
-    cascade: bool,
+    cascade: bool | None,
     port: int,
     model_dir: str,
     weight_file: str,
@@ -129,7 +129,12 @@ def _serve(
         "-c",
         "from max._entrypoints.pipelines import main; main()",
         "serve",
-        "--cascade" if cascade else "--no-cascade",
+        # None passes no flag, so max serve picks the server itself.
+        *(
+            []
+            if cascade is None
+            else ["--cascade" if cascade else "--no-cascade"]
+        ),
         "--model",
         model_dir,
         "--weight-path",
@@ -866,6 +871,59 @@ def test_cascade_exits_when_the_model_worker_dies() -> None:
         os.kill(int(workers[0]), signal.SIGKILL)
         code = server.process.wait(timeout=30)
         assert code != 0
+    finally:
+        server.stop()
+
+
+@pytest.mark.parametrize(
+    ("extra_args", "migrated"),
+    [
+        # The default ModuleV3 Llama architecture has migrated to Mach.
+        ([], True),
+        # The graph-API Llama architecture has not.
+        (["--no-prefer-module-v3"], False),
+    ],
+)
+def test_max_serve_picks_the_engine_without_a_flag(
+    extra_args: list[str], migrated: bool
+) -> None:
+    """With no flag, ``max serve`` serves both kinds of model on cascade.
+
+    A migrated model takes Mach where the Mach worker serves the config (it
+    needs a GPU) and the MAX model worker otherwise; an unmigrated model
+    takes the MAX model worker. Either way the server answers a request.
+    """
+    server = _serve(
+        None,
+        _free_port(),
+        _runfile(MODEL_DIR),
+        _runfile(WEIGHT_FILE),
+        extra_args=extra_args,
+    )
+    try:
+        server.wait_ready()
+        picks = [line for line in server.log.splitlines() if "Engine: " in line]
+        assert len(picks) == 1, server.log
+        (pick,) = picks
+        if migrated and DEVICES != "cpu":
+            assert "Mach on cascade" in pick, pick
+        else:
+            assert "Python engine on cascade" in pick, pick
+            if not migrated:
+                assert "not migrated to Mach" in pick, pick
+        status, text = _post(
+            server,
+            "/v1/chat/completions",
+            {
+                "model": _served_model(server),
+                "messages": [{"role": "user", "content": "Hi"}],
+                "max_tokens": 4,
+                "temperature": 0,
+            },
+            {},
+        )
+        assert status == 200, text
+        assert json.loads(text)["choices"][0]["message"] is not None
     finally:
         server.stop()
 

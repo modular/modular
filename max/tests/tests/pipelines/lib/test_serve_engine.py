@@ -194,21 +194,28 @@ def test_a_cascade_fixture_stays_on_cascade(
     assert (choice.engine, choice.server) == ("python", "cascade")
 
 
-def test_an_unknown_architecture_is_python(
+def test_an_unknown_architecture_stays_on_legacy(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    # Cascade cannot build a pipeline without an architecture, so the
+    # automatic pick leaves the model on the legacy server and says so.
     _use_arch(monkeypatch, None)
-    assert _select(tmp_path, monkeypatch).engine == "python"
+    choice = _select(tmp_path, monkeypatch)
+    assert (choice.engine, choice.server) == ("python", "legacy")
+    assert "legacy server" in choice.describe("some-org/some-llm")
 
 
-def test_an_unmigrated_architecture_is_python(
+def test_an_unmigrated_architecture_is_python_on_cascade(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    # With no flag, every model cascade can build serves on cascade: the
+    # MAX model worker when the architecture has not migrated to Mach.
     _use_arch(monkeypatch, ServeEngine.PYTHON)
     runtime = _Runtime()
     choice = _select(tmp_path, monkeypatch, runtime=runtime)
-    assert (choice.engine, choice.server) == ("python", "legacy")
+    assert (choice.engine, choice.server) == ("python", "cascade")
     assert choice.reason == "not migrated to Mach"
+    assert "on cascade" in choice.describe("some-org/some-llm")
     assert runtime.probes == 0
 
 
@@ -300,15 +307,14 @@ def test_cascade_worker_overrides_skip_the_export(
     assert not exporter.exports
 
 
-def test_a_worker_override_keeps_an_unmigrated_model_on_legacy(
+def test_a_worker_override_serves_an_unmigrated_model_on_cascade(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    # The CLI then refuses the cascade-only flag and asks for --cascade.
     _use_arch(monkeypatch, ServeEngine.PYTHON)
     choice = _select(
         tmp_path, monkeypatch, flags={"model_worker_impl": "pkg.mod:Worker"}
     )
-    assert (choice.engine, choice.server) == ("python", "legacy")
+    assert (choice.engine, choice.server) == ("python", "cascade")
 
 
 def test_cascade_keeps_other_pipelines_on_the_python_engine(
@@ -346,7 +352,7 @@ def test_a_mach_architecture_falls_back_in_a_build_without_mach(
     choice = _select(
         tmp_path, monkeypatch, runtime=_Runtime(False), exporter=exporter
     )
-    assert (choice.engine, choice.server) == ("python", "legacy")
+    assert (choice.engine, choice.server) == ("python", "cascade")
     assert choice.reason == _NO_MACH
     assert not exporter.exports
 

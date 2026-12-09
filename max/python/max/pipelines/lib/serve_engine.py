@@ -19,6 +19,11 @@ declarations only: the architecture's
 Mach worker's limits in :func:`mach_worker_gap`, and whether this build has
 the Mach runtime. A Mach pick exports the config's pipeline artifact, or
 reuses its cached one; a failed export fails startup.
+
+With no flag, every model cascade can build serves on cascade: on Mach when
+the pick is Mach, and otherwise on the MAX model worker behind the standard
+server's request handling. A model cascade cannot build, or a flag only the
+legacy server implements, keeps the legacy server.
 """
 
 from __future__ import annotations
@@ -100,8 +105,12 @@ class EngineChoice:
         """Returns the startup line for *model*."""
         if self.engine == "mach":
             return f"Engine: {model} → Mach on cascade ({self.reason})"
-        where = "cascade" if self.server == "cascade" else "legacy"
-        return f"Engine: {model} → Python engine ({where}): {self.reason}"
+        if self.server == "cascade":
+            return f"Engine: {model} → Python engine on cascade: {self.reason}"
+        return (
+            f"Engine: {model} → Python engine on the legacy server: "
+            f"{self.reason}"
+        )
 
 
 class Exporter(Protocol):
@@ -621,9 +630,11 @@ def select_engine(
     if is_cascade_local_model_path(args.model_path):
         return EngineChoice("python", "cascade", "a cascade test fixture")
 
-    def python(reason: str) -> EngineChoice:
-        # A forced --cascade keeps cascade, with the MAX model worker.
-        server: Server = "cascade" if force_cascade else "legacy"
+    def python(reason: str, *, buildable: bool = True) -> EngineChoice:
+        # Cascade serves a MAX-engine model with the standard server's
+        # request handling and model worker. Only a model it cannot build
+        # stays on the legacy server, unless --cascade asks for cascade.
+        server: Server = "cascade" if force_cascade or buildable else "legacy"
         return EngineChoice("python", server, reason)
 
     if os.environ.get("MAX_SERVE_DUMMY_MODEL"):
@@ -639,7 +650,7 @@ def select_engine(
 
     arch = _resolve_architecture(args)
     if arch is None:
-        return python("no MAX architecture for this model")
+        return python("no MAX architecture for this model", buildable=False)
     # --cascade picks the server, not the engine: the architecture's
     # declaration and the Mach worker's gaps pick the engine either way.
     engine = ServeEngine.MACH_ONLY if override == "mach" else arch.engine

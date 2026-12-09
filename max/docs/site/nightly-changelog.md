@@ -89,6 +89,16 @@ This version is still a work in progress.
 
 ## Inference server
 
+- `max serve` now runs on the Cascade server by default. A model that has
+  migrated to the Rust engine (Mach) serves on it, and every other model
+  serves on the MAX model worker with the same routes, request handling and
+  metrics as before. A model Cascade cannot serve, and the `--headless` and
+  `--eplb-stats` flags, keep the legacy API server, and the startup log names
+  the server and the reason
+  (`Engine: <model> → Python engine on the legacy server: ...`). Pass
+  `--no-cascade` to serve any model on the legacy server, or `--cascade` to
+  require Cascade and fail at startup when it cannot serve the model.
+
 - Added `max serve --response-format-policy`, which takes the
   `--tool-call-policy` values and sets how strictly the experimental cascade
   server's Mach engine holds a `json_schema` `response_format`. Unset, cascade
