@@ -22,6 +22,8 @@ from max.pipelines.lib import MAXModelConfigBase, SupportedEncoding
 from max.pipelines.modeling.config_enums import supported_encoding_dtype
 from pydantic import Field
 
+__all__ = ["AutoencoderKLConfigBase", "AutoencoderKLFlux2Config"]
+
 
 class AutoencoderKLConfigBase(MAXModelConfigBase):
     """Settings shared by every autoencoder in the FLUX family."""

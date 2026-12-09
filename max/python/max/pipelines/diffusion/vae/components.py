@@ -11,15 +11,11 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""VAE encoder/decoder building blocks for the standalone ``flux_modulev3``.
+"""VAE encoder/decoder building blocks for the FLUX.2 VAE.
 
 Encoder, Decoder, and their interior blocks (``DownEncoderBlock2D``,
 ``UpDecoderBlock2D``, ``MidBlock2D``) used by the unified
-:class:`Vae` Module.  Mirrors the equivalent block library in
-``autoencoders_modulev3.vae`` but lives entirely inside this package
-so the demonstration of the
-single-Module-with-two-forward-methods-and-shared-weights pattern is
-self-contained.
+:class:`Vae` Module.
 """
 
 from max import functional as F
@@ -29,6 +25,14 @@ from max.nn import Conv2d, GroupNorm, Module, ModuleList
 from max.tensor import Tensor
 
 from .layers import Downsample2D, ResnetBlock2D, Upsample2D, VAEAttention
+
+__all__ = [
+    "Decoder",
+    "DownEncoderBlock2D",
+    "Encoder",
+    "MidBlock2D",
+    "UpDecoderBlock2D",
+]
 
 
 class DownEncoderBlock2D(Module[[Tensor], Tensor]):

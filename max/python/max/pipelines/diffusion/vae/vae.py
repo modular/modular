@@ -25,7 +25,7 @@ shared BN parameters live on one Module by construction rather than
 being duplicated across two siblings.
 
 This package is self-contained: every supporting block, layer, and
-config class is local to ``flux_modulev3``.
+config class is local to ``max.pipelines.diffusion.vae``.
 """
 
 from __future__ import annotations
@@ -39,7 +39,7 @@ from max.graph import DeviceRef, TensorType
 from max.nn import Module
 from max.pipelines.lib import SupportedEncoding
 from max.pipelines.lib.weight_loader import WeightLoader, rename
-from max.tensor import Tensor
+from max.tensor import Tensor, default_dtype
 
 from .components import Decoder, Encoder
 from .model_config import AutoencoderKLFlux2Config
@@ -66,6 +66,11 @@ class Vae(Module[..., Tensor]):
     so the caller only needs to wrap construction in
     :func:`max.functional.lazy` and drive compilation
     on the parent Module.
+
+    ``quantization_encoding`` sets the dtype of every parameter and
+    activation (``None`` means ``"bfloat16"``).  Only bfloat16 runs on a
+    GPU today: the float32 attention kernel fails to launch at the VAE's
+    head dimension of 512.
 
     Weight loading is decoupled from construction.  The static
     :meth:`adapt_loader` wraps a source
@@ -100,34 +105,37 @@ class Vae(Module[..., Tensor]):
         self._patch_w: int = patch_w
         self._num_channels: int = vae_config.latent_channels * patch_h * patch_w
 
-        self.encoder = Encoder(
-            in_channels=vae_config.in_channels,
-            out_channels=vae_config.latent_channels,
-            down_block_types=tuple(vae_config.down_block_types),
-            block_out_channels=tuple(vae_config.block_out_channels),
-            layers_per_block=vae_config.layers_per_block,
-            norm_num_groups=vae_config.norm_num_groups,
-            act_fn=vae_config.act_fn,
-            double_z=True,
-            mid_block_add_attention=vae_config.mid_block_add_attention,
-            use_quant_conv=vae_config.use_quant_conv,
-            device=device_ref,
-            dtype=vae_config.dtype,
-        )
+        # GroupNorm and Linear create their parameters in the default
+        # dtype, which follows the default device, not the VAE dtype.
+        with default_dtype(vae_config.dtype):
+            self.encoder = Encoder(
+                in_channels=vae_config.in_channels,
+                out_channels=vae_config.latent_channels,
+                down_block_types=tuple(vae_config.down_block_types),
+                block_out_channels=tuple(vae_config.block_out_channels),
+                layers_per_block=vae_config.layers_per_block,
+                norm_num_groups=vae_config.norm_num_groups,
+                act_fn=vae_config.act_fn,
+                double_z=True,
+                mid_block_add_attention=vae_config.mid_block_add_attention,
+                use_quant_conv=vae_config.use_quant_conv,
+                device=device_ref,
+                dtype=vae_config.dtype,
+            )
 
-        self.decoder = Decoder(
-            in_channels=vae_config.latent_channels,
-            out_channels=vae_config.out_channels,
-            up_block_types=tuple(vae_config.up_block_types),
-            block_out_channels=tuple(vae_config.block_out_channels),
-            layers_per_block=vae_config.layers_per_block,
-            norm_num_groups=vae_config.norm_num_groups,
-            act_fn=vae_config.act_fn,
-            mid_block_add_attention=vae_config.mid_block_add_attention,
-            use_post_quant_conv=vae_config.use_post_quant_conv,
-            device=device_ref,
-            dtype=vae_config.dtype,
-        )
+            self.decoder = Decoder(
+                in_channels=vae_config.latent_channels,
+                out_channels=vae_config.out_channels,
+                up_block_types=tuple(vae_config.up_block_types),
+                block_out_channels=tuple(vae_config.block_out_channels),
+                layers_per_block=vae_config.layers_per_block,
+                norm_num_groups=vae_config.norm_num_groups,
+                act_fn=vae_config.act_fn,
+                mid_block_add_attention=vae_config.mid_block_add_attention,
+                use_post_quant_conv=vae_config.use_post_quant_conv,
+                device=device_ref,
+                dtype=vae_config.dtype,
+            )
 
         # Shared per-channel batch-norm statistics used by both
         # :meth:`encode` and :meth:`decode`.  Loaded from

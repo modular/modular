@@ -10,7 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Tests for the standalone unified ``Vae`` Module in ``flux_modulev3``.
+"""Tests for the unified ``Vae`` Module in ``max.pipelines.diffusion.vae``.
 
 Exercises the single-Module-with-two-forward-methods-and-shared-weights
 pattern (MXF-460):
@@ -45,7 +45,8 @@ from max.dtype import DType
 from max.graph import DeviceRef, TensorType
 from max.graph.weights import WeightData
 from max.nn import Module, module_dataclass
-from max.pipelines.architectures.flux_modulev3 import Vae
+from max.pipelines.diffusion.vae import Vae
+from max.pipelines.lib import SupportedEncoding
 from max.pipelines.lib.weight_loader import dict_loader
 from max.tensor import Tensor
 
@@ -148,6 +149,24 @@ def test_vae_construction_smoke(vae: Vae) -> None:
     assert list(vae.bn_var.shape) == [vae.num_channels]
     assert vae.bn_mean.dtype == DType.bfloat16
     assert vae.bn_var.dtype == DType.bfloat16
+
+
+@pytest.mark.parametrize(
+    ("encoding", "dtype"),
+    [("bfloat16", DType.bfloat16), ("float32", DType.float32)],
+)
+def test_vae_parameters_follow_encoding(
+    device_spec: DeviceSpec, encoding: SupportedEncoding, dtype: DType
+) -> None:
+    # GroupNorm and Linear take the default dtype unless the Vae sets it, so
+    # a mismatch here would otherwise only surface as a compile failure.
+    with F.lazy():
+        vae = Vae(
+            huggingface_config=_tiny_flux2_vae_config(),
+            quantization_encoding=encoding,
+            device_specs=[device_spec],
+        )
+    assert {param.dtype for _, param in vae.parameters} == {dtype}
 
 
 # ---------------------------------------------------------------------------

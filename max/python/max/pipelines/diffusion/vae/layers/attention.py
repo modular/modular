@@ -23,6 +23,8 @@ from max.nn._graph_ops import flash_attention_gpu as _flash_attention_gpu
 from max.nn.attention_mask import MHAMaskVariant
 from max.tensor import Tensor
 
+__all__ = ["VAEAttention", "flash_attention_gpu"]
+
 flash_attention_gpu = F.functional(_flash_attention_gpu)
 
 

@@ -20,6 +20,8 @@ from max.graph.ops import CoordinateTransformMode, RoundMode
 from max.nn import Conv2d, Module
 from max.tensor import Tensor
 
+__all__ = ["Upsample2D", "interpolate_2d_nearest"]
+
 
 def interpolate_2d_nearest(
     x: Tensor,
