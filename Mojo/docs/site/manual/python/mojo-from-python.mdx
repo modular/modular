@@ -424,7 +424,7 @@ Each chained call adds one thing Python can do with the type:
   it the same way. The downcast checks the type, so passing a list raises
   an error that names the expected type. Mojo doesn't track aliasing
   through a downcast pointer, so see [Interop
-  safety](/docs/manual/interop/safety#silently-wrong-at-runtime) before
+  safety](/docs/manual/interop/safety/) before
   you mutate through two of them.
 - **Return new objects.**
   [`def_staticmethod()`](/docs/std/python/bindings/PythonTypeBuilder/#def_staticmethod)
@@ -492,7 +492,7 @@ and [`PythonTypeBuilder`](/docs/std/python/bindings/PythonTypeBuilder/).
   `ValueError`, whatever caused it. To raise a specific Python exception type,
   use
   [`raise_python_exception()`](/docs/std/python/bindings/raise_python_exception/).
-  See [Interop safety](/docs/manual/interop/safety#limitations).
+  See [Interop safety](/docs/manual/interop/safety/).
 
 ## Build and ship
 
@@ -513,7 +513,7 @@ imports `fast_primes.so` like any other extension module, without
 `mojo.importer`. Ship the `.so` file with your Python package.
 
 For Python version support and the runtime libraries a prebuilt module
-needs, see [Interop safety](/docs/manual/interop/safety).
+needs, see [Interop safety](/docs/manual/interop/safety/).
 
 ## Worth knowing
 
