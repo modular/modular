@@ -333,8 +333,8 @@ modular_py_test(
         "//conditions:default": [],
     }),
     ignore_extra_deps = [
-        # Resolves Gemma 3 by name at runtime.
-        "//max/python/max/pipelines/architectures/gemma3multimodal",
+        # Resolves Gemma 3 by name at runtime, from max[contrib].
+        "//max/contrib/python/max_contrib",
         # Renders the chat template.
         requirement("jinja2"),
     ],
@@ -346,8 +346,8 @@ modular_py_test(
         "requires-network",
     ],
     deps = [
+        "//max/contrib/python/max_contrib",
         "//max/python/max/pipelines",
-        "//max/python/max/pipelines/architectures/gemma3multimodal",
         requirement("huggingface-hub"),
         requirement("jinja2"),
         requirement("pillow"),
@@ -456,9 +456,8 @@ modular_py_test(
         "//conditions:default": [],
     }),
     ignore_extra_deps = [
-        # Resolves Gemma 3 by name at runtime.
-        "//max/python/max/pipelines/architectures/gemma3multimodal",
-        "//max/python/max/pipelines/architectures/gemma3_modulev3",
+        # Resolves Gemma 3 by name at runtime, from max[contrib].
+        "//max/contrib/python/max_contrib",
     ],
     tags = [
         "gpu",
@@ -469,44 +468,9 @@ modular_py_test(
     ],
     deps = [
         ":auto_model_vision_checks",
+        "//max/contrib/python/max_contrib",
         "//max/python/max/pipelines",
-        "//max/python/max/pipelines/architectures/gemma3_modulev3",
-        "//max/python/max/pipelines/architectures/gemma3multimodal",
         requirement("pillow"),
-    ],
-)
-
-modular_py_test(
-    name = "test_auto_model_vision_gemma3_modulev3_gpu",
-    size = "large",
-    srcs = ["test_auto_model_vision_gemma3_modulev3_gpu.py"],
-    exec_properties = {
-        # Gemma 3 4B plans 8 GiB of weights and 15 GiB of activations. A test
-        # can use less than it asks for (23 gives about 20 GiB), so this asks
-        # for 40.
-        "test.resources:gpu-memory": "40",
-    },
-    gpu_constraints = ["//:has_gpu"] + select({
-        "//:apple_gpu": ["@platforms//:incompatible"],  # FIXME: MOCO-2411
-        "//conditions:default": [],
-    }),
-    ignore_extra_deps = [
-        # Resolves Gemma 3 by name at runtime.
-        "//max/python/max/pipelines/architectures/gemma3multimodal",
-        "//max/python/max/pipelines/architectures/gemma3_modulev3",
-    ],
-    tags = [
-        "gpu",
-        # Loads a full checkpoint, so it stays out of presubmit. Run it by name.
-        "manual",
-        "no-sandbox",
-        "requires-network",
-    ],
-    deps = [
-        ":auto_model_vision_checks",
-        "//max/python/max/pipelines",
-        "//max/python/max/pipelines/architectures/gemma3_modulev3",
-        "//max/python/max/pipelines/architectures/gemma3multimodal",
     ],
 )
 
@@ -551,8 +515,7 @@ modular_py_test(
         "//max/python/max/graph",
         "//max/python/max/nn:core",
         "//max/python/max/nn/kv_cache",
-        "//max/python/max/pipelines/architectures/gemma3_modulev3",
-        "//max/python/max/pipelines/architectures/gemma3multimodal",
+        "//max/python/max/pipelines/architectures/gemma4_modulev3",
         "//max/python/max/pipelines/architectures/internvl",
         "//max/python/max/pipelines/context",
         "//max/python/max/pipelines/lib",
@@ -718,8 +681,7 @@ modular_py_test(
         "//max/python/max/engine",
         "//max/python/max/graph",
         "//max/python/max/nn:core",
-        "//max/python/max/pipelines/architectures/gemma3_modulev3",
-        "//max/python/max/pipelines/architectures/gemma3multimodal",
+        "//max/python/max/pipelines/architectures/gemma4_modulev3",
         "//max/python/max/pipelines/architectures/internvl",
         "//max/python/max/pipelines/context",
         "//max/python/max/pipelines/lib",

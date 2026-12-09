@@ -46,9 +46,6 @@ config the Mach worker does not serve (`mach_worker_gap`), and
 | Flux2KleinPipeline                             | pixel_generation      | python | standard server handling | not migrated to Mach |
 | Flux2Pipeline                                  | pixel_generation      | python | standard server handling | not migrated to Mach |
 | Flux2Pipeline_ModuleV3                         | pixel_generation      | python | standard server handling | not migrated to Mach |
-| Gemma3ForCausalLM_ModuleV3                     | text_generation       | python | standard server handling | not migrated to Mach |
-| Gemma3ForConditionalGeneration                 | text_generation       | python | standard server handling | not migrated to Mach |
-| Gemma3ForConditionalGeneration_ModuleV3        | text_generation       | python | standard server handling | not migrated to Mach |
 | Gemma4AssistantForCausalLM                     | text_generation       | python | standard server handling | not migrated to Mach |
 | Gemma4AssistantForCausalLM_ModuleV3            | text_generation       | python | standard server handling | not migrated to Mach |
 | Gemma4DSparkModel                              | text_generation       | python | standard server handling | not migrated to Mach |

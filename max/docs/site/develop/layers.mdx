@@ -121,7 +121,7 @@ with `.to(device)`.
 When your component combines several existing layers, build a new `Module` from
 them: declare the children in `__init__()`, then call them in `forward()`. Real
 layers do this at scale.
-[Gemma 3's attention](https://github.com/modular/modular/blob/main/max/python/max/pipelines/architectures/gemma3_modulev3/layers/attention.py)
+[Gemma 4's attention](https://github.com/modular/modular/blob/main/max/python/max/pipelines/architectures/gemma4_modulev3/layers/attention.py)
 normalizes the query and key projections per head with `RMSNorm` modules it
 declares beside its projections.
 

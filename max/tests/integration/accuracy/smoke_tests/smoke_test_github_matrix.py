@@ -75,9 +75,6 @@ MODELS: Mapping[str, set[str]] = {
     "deepseek-ai/DeepSeek-V4.1-Flash-1017": NIGHTLY | MACH | _4xB200,
     "deepseek-ai/DeepSeek-V4.1-Flash-1017__dep8": VARIANT | MACH | _8xB200,
     "google/diffusiongemma-26B-A4B-it": _1xB200,
-    "google/gemma-3-1b-it": _1xB200,  # TODO(KERN-3014)
-    "google/gemma-3-27b-it": _1xB200 | _1xMI355,
-    "google/gemma-3-27b-it__modulev3": VARIANT | _1xB200 | _1xMI355 | _2xB200 | _2xMI355,
     "google/gemma-4-12B-it": MACH | _1xB200,
     "google/gemma-4-12B-it__device_graph_synthesis": VARIANT | _1xB200 | _1xMI355,
     "google/gemma-4-12B-it__dspark": NIGHTLY | VARIANT | _1xB200 | _1xMI355,
@@ -139,7 +136,6 @@ MODELS: Mapping[str, set[str]] = {
     "RadixArk/Qwen3.8-27B-NVFP4__modulev3_mtp": VARIANT | _1xB200,
     "RadixArk/Qwen3.8-27B-NVFP4__mtp": NIGHTLY | VARIANT | _1xB200,
     "RecursiveSI/flint": NIGHTLY | _1xB200,
-    "RedHatAI/gemma-3-27b-it-FP8-dynamic": _1xB200 | _1xMI355,  # TODO(MODELS-1021)
     "RedHatAI/Meta-Llama-3.1-405B-Instruct-FP8-dynamic": _4xMI355 | _8xB200,
     "reflection/Beam-1.0-501B-A23B-NVFP4": NIGHTLY | _4xB200,
     "reflection/Beam-1.0-501B-A23B-NVFP4__dflash2": NIGHTLY | VARIANT | MACH | _4xB200,

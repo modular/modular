@@ -298,7 +298,7 @@ def test_max_get_server_cmd_variant_resolves_yaml(
     """
     monkeypatch.setattr(smoke_test, "_inside_bazel", lambda: False)
 
-    variant = "google/gemma-3-27b-it__modulev3"
+    variant = "google/gemma-4-31B-it__modulev3"
     recipe_path = MODEL_RECIPES[variant]
     cmd, _ = smoke_test.get_server_cmd(
         "max", variant, gpu_spec=("NVIDIA L40S", 1)

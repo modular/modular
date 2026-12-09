@@ -11,54 +11,54 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Implements the Gemma3 model."""
+"""Implements the Gemma3 model using the ModuleV3 API."""
 
 from __future__ import annotations
 
 import functools
-from collections.abc import Sequence
 
-from max import tree
+from max import functional as F
+from max.driver import CPU
 from max.dtype import DType
-from max.graph import BufferValue, ShardingStrategy, TensorValue, ops
-from max.nn.kv_cache import KVCacheParams, MultiKVCacheParams, PagedCacheValues
-from max.nn.legacy.layer import LayerList, Module
-from max.nn.legacy.linear import MLP, ColumnParallelLinear
-from max.nn.legacy.rotary_embedding import Llama3RotaryEmbedding
-from max.nn.legacy.transformer import DecoderOutputs
-from max.nn.legacy.transformer.distributed_transformer import (
-    DistributedLogitsPostprocessMixin,
-)
+from max.nn import Module
+from max.nn.common_layers.kv_cache import PagedCacheValues, kv_input_values
+from max.nn.common_layers.linear import ColumnParallelLinear
+from max.nn.common_layers.mlp import MLP
+from max.nn.kv_cache import KVCacheParams, MultiKVCacheParams
+from max.nn.outputs import ReturnLogits
 from max.nn.rope_scaling import Llama3RopeScalingParams
-from max.pipelines.architectures.gemma_common.layers.attention import (
-    Gemma3Attention,
-)
-from max.pipelines.architectures.gemma_common.layers.rms_norm import (
-    Gemma3RMSNorm,
-)
-from max.pipelines.architectures.gemma_common.layers.scaled_word_embedding import (
-    ScaledWordEmbedding,
-)
-from max.pipelines.architectures.gemma_common.layers.transformer_block import (
-    Gemma3TransformerBlock,
-)
-from max.pipelines.architectures.gemma_common.model_config import Gemma3Config
-from max.pipelines.lib.registration_graph_api import decoder_outputs
-from max.pipelines.lib.role_contracts import DecoderInputs
-from max.pipelines.lib.role_contracts import DecoderOutputs as RoleOutputs
+from max.nn.sequential import ModuleList
+from max.pipelines.lib import ModuleV3Outputs
+from max.pipelines.lib.role_contracts import DecoderInputs, DecoderOutputs
+from max.tensor import Tensor
+from max.tensor.sharding import DeviceMesh
+
+from .layers.attention import Gemma3Attention
+from .layers.rms_norm import Gemma3RMSNorm
+from .layers.rotary_embedding import Llama3RotaryEmbedding
+from .layers.scaled_word_embedding import ScaledEmbedding
+from .layers.transformer_block import Gemma3TransformerBlock
+from .model_config import Gemma3Config
 
 
-class Gemma3TextModel(DistributedLogitsPostprocessMixin, Module):
-    """The Gemma 3 language model."""
+class Gemma3TextModel(
+    Module[
+        [Tensor, PagedCacheValues, PagedCacheValues, Tensor, Tensor],
+        ModuleV3Outputs,
+    ]
+):
+    """The Gemma3 language model."""
 
     def __init__(self, config: Gemma3Config) -> None:
         super().__init__()
-        self.devices = config.devices
+        self.mesh = config.mesh
+        self.dtype = config.dtype
+
         # Use scaling_params for both cases (with and without scaling)
         scaling_params = (
             Llama3RopeScalingParams(
                 factor=config.rope_scaling.factor,
-                low_freq_factor=1e38,  # This degenerates to linear scaling
+                low_freq_factor=1e38,  # degenerates to linear scaling
                 high_freq_factor=1e38,
                 orig_max_position=config.max_position_embeddings,
             )
@@ -66,63 +66,51 @@ class Gemma3TextModel(DistributedLogitsPostprocessMixin, Module):
             else None
         )
 
-        rope_global = Llama3RotaryEmbedding(
+        device = config.mesh.devices[0]
+
+        self.rope_global = Llama3RotaryEmbedding(
             dim=config.hidden_size,
             n_heads=config.num_attention_heads,
             theta=config.rope_theta,
             max_seq_len=config.max_position_embeddings,
+            device=device,
             head_dim=config.head_dim,
             interleaved=False,
             scaling_params=scaling_params,
         )
 
-        # rope_local doesn't use scaling
-        rope_local = Llama3RotaryEmbedding(
+        self.rope_local = Llama3RotaryEmbedding(
             dim=config.hidden_size,
             n_heads=config.num_attention_heads,
             theta=config.rope_local_base_freq,
             max_seq_len=config.max_position_embeddings,
+            device=device,
             head_dim=config.head_dim,
             interleaved=False,
-            scaling_params=None,  # No scaling
+            scaling_params=None,
         )
 
-        embedding_output_dtype = config.dtype
-        if config.quant_config and config.quant_config.embedding_output_dtype:
-            embedding_output_dtype = config.quant_config.embedding_output_dtype
-
-        self.embed_tokens = ScaledWordEmbedding(
+        self.embed_tokens = ScaledEmbedding(
             config.vocab_size,
-            config.hidden_size,
-            embedding_output_dtype,
-            config.devices,
+            dim=config.hidden_size,
             embed_scale=config.hidden_size**0.5,
         )
 
-        self.norm = Gemma3RMSNorm(
-            config.hidden_size,
-            DType.bfloat16,
-            config.rms_norm_eps,
-        )
-        self.norm.sharding_strategy = ShardingStrategy.replicate(
-            len(config.devices)
-        )
-        self.norm_shards = self.norm.shard(config.devices)
+        self.norm = Gemma3RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
 
-        self.lm_head = ColumnParallelLinear(
-            config.hidden_size,
-            config.vocab_size,
-            dtype=config.dtype,
-            devices=config.devices,
-            tied_weight=(
-                self.embed_tokens.weight if config.tie_word_embeddings else None
-            ),
-        )
+        self.tie_word_embeddings = config.tie_word_embeddings
+        if config.tie_word_embeddings:
+            self.lm_head = None
+        else:
+            self.lm_head = ColumnParallelLinear(
+                in_dim=config.hidden_size,
+                out_dim=config.vocab_size,
+                bias=False,
+            )
 
         create_norm = functools.partial(
             Gemma3RMSNorm,
             config.hidden_size,
-            DType.bfloat16,
             eps=config.rms_norm_eps,
         )
 
@@ -142,34 +130,28 @@ class Gemma3TextModel(DistributedLogitsPostprocessMixin, Module):
             layers.append(
                 Gemma3TransformerBlock(
                     attention=Gemma3Attention(
-                        rope_global=rope_global,
-                        rope_local=rope_local,
+                        rope_global=self.rope_global,
+                        rope_local=self.rope_local,
                         num_attention_heads=config.num_attention_heads,
                         num_key_value_heads=config.num_key_value_heads,
                         hidden_size=config.hidden_size,
                         kv_params=kv_params_by_type[layer_type],
                         layer_idx=layer_idx_in_cache,
                         is_sliding=is_sliding,
-                        dtype=config.dtype,
-                        devices=config.devices,
+                        sliding_window_pattern=config.sliding_window_pattern,
+                        has_bias=config.attention_bias,
                         qk_norm_eps=config.rms_norm_eps,
                         local_window_size=config.sliding_window,
-                        quant_config=config.quant_config,
                     ),
                     mlp=MLP(
-                        dtype=config.dtype,
-                        quantization_encoding=None,
                         hidden_dim=config.hidden_size,
                         feed_forward_length=config.intermediate_size,
-                        devices=config.devices,
                         activation_function=config.hidden_activation,
-                        quant_config=config.quant_config,
                     ),
                     input_layernorm=create_norm(),
                     post_attention_layernorm=create_norm(),
                     pre_feedforward_layernorm=create_norm(),
                     post_feedforward_layernorm=create_norm(),
-                    devices=config.devices,
                 )
             )
 
@@ -180,84 +162,123 @@ class Gemma3TextModel(DistributedLogitsPostprocessMixin, Module):
             for i in range(config.num_hidden_layers)
         ]
 
-        self.dim = config.hidden_size
-        self.n_heads = config.num_attention_heads
-        self.layers = LayerList(layers)
+        self.layers = ModuleList(layers)
         self.kv_params = config.kv_params
         self.return_logits = config.return_logits
 
-    def __call__(
+    def _compute_logits(self, h: Tensor) -> Tensor:
+        """Compute logits from hidden states, handling weight tying."""
+        if self.tie_word_embeddings:
+            outputs = F.matmul(h, F.transpose(self.embed_tokens.weight, -1, -2))
+            outputs = F.allgather(outputs, tensor_axis=-1)
+            return F.cast(outputs.local_shards[0], DType.float32)
+        assert self.lm_head is not None
+        return F.cast(self.lm_head(h), DType.float32)
+
+    def prepare_freq_cis(self, mesh: DeviceMesh) -> None:
+        """Casts both towers' RoPE tables to the model dtype on ``mesh``."""
+        self.rope_global.freqs_cis = self.rope_global.freqs_cis.cast(
+            self.dtype
+        ).to(mesh)
+        self.rope_local.freqs_cis = self.rope_local.freqs_cis.cast(
+            self.dtype
+        ).to(mesh)
+
+    def forward(
         self,
-        tokens: TensorValue,
-        signal_buffers: Sequence[BufferValue],
-        sliding_kv_collections: Sequence[PagedCacheValues],
-        global_kv_collections: Sequence[PagedCacheValues],
-        return_n_logits: TensorValue,
-        input_row_offsets: Sequence[TensorValue],
-        **kwargs,
-    ) -> DecoderOutputs:
-        """Run the decoder layers and return their logits."""
-        h = self.embed_tokens(tokens, signal_buffers)
+        tokens: Tensor,
+        sliding_kv_collection: PagedCacheValues,
+        global_kv_collection: PagedCacheValues,
+        return_n_logits: Tensor,
+        input_row_offsets: Tensor,
+    ) -> ModuleV3Outputs:
+        """Runs the text model over the graph inputs."""
+        tokens = tokens.to(self.mesh)
+        input_row_offsets = input_row_offsets.to(self.mesh)
+        h = self.embed_tokens(tokens)
+        self.prepare_freq_cis(self.mesh)
 
-        kv_collections_by_type = {
-            "sliding_attention": sliding_kv_collections,
-            "full_attention": global_kv_collections,
+        kv_by_type = {
+            "sliding_attention": sliding_kv_collection,
+            "full_attention": global_kv_collection,
         }
-
-        # Run through transformer layers
         for idx, layer in enumerate(self.layers):
-            layer_idx_tensor = ops.constant(
-                idx, DType.uint32, device=self.devices[0]
-            )
+            layer_idx_tensor = F.constant(idx, DType.uint32, device=CPU())
             h = layer(
                 layer_idx_tensor,
                 h,
-                signal_buffers,
-                kv_collections_by_type[self._layer_kv_key[idx]],
+                kv_by_type[self._layer_kv_key[idx]],
                 input_row_offsets=input_row_offsets,
-                **kwargs,
             )
 
-        return self._postprocess_logits(
-            h, input_row_offsets, return_n_logits, signal_buffers
+        # Gather last tokens and compute last-token logits.
+        last_h = F.gather(h, input_row_offsets[1:] - 1, axis=0)
+        last_logits = self._compute_logits(self.norm(last_h))
+
+        logits: Tensor | None = None
+        offsets: Tensor | None = None
+
+        if self.return_logits == ReturnLogits.VARIABLE:
+            return_n_logits_range = F.range(
+                return_n_logits[0],
+                0,
+                -1,
+                out_dim="return_n_logits_range",
+                device=CPU(),
+                dtype=DType.int64,
+            )
+            offsets = (
+                F.unsqueeze(input_row_offsets[1:], -1) - return_n_logits_range
+            )
+            last_indices = F.reshape(offsets, shape=(-1,))
+            last_tokens = F.gather(h, last_indices, axis=0)
+            logits = self._compute_logits(self.norm(last_tokens))
+            offsets = F.range(
+                0,
+                last_indices.shape[0] + return_n_logits[0],
+                return_n_logits[0],
+                out_dim="logit_offsets",
+                device=CPU(),
+                dtype=DType.int64,
+            )
+        elif self.return_logits == ReturnLogits.ALL:
+            logits = self._compute_logits(self.norm(h))
+            offsets = input_row_offsets
+
+        return ModuleV3Outputs(
+            next_token_logits=last_logits, logits=logits, logit_offsets=offsets
         )
 
 
-class Gemma3(Module):
-    """The Gemma 3 text decoder, registered for the ``DECODER`` role."""
+class Gemma3(Module[[DecoderInputs], DecoderOutputs]):
+    """The Gemma3 decoder, registered for the ``DECODER`` role.
 
-    graph_name = "gemma3_text"
-    """The name the graph compiled under before registration, which keys
-    precompiled MEFs."""
-
-    always_signal_buffers = True
+    Unflattens the hybrid KV inputs and delegates to
+    :class:`Gemma3TextModel`.
+    """
 
     def __init__(self, config: Gemma3Config) -> None:
         super().__init__()
         self.language_model = Gemma3TextModel(config)
+        self.config = config
+        self.kv_params = config.kv_params
 
-    def __call__(
-        self, inputs: DecoderInputs[TensorValue]
-    ) -> RoleOutputs[TensorValue]:
-        """Runs the language model on the batch and returns its logits."""
-        sliding_kv, global_kv = (
-            self.language_model.kv_params.unflatten_basic_kv_tree(
-                iter(tree.leaves(inputs.kv))
-            )
+    def forward(self, inputs: DecoderInputs) -> DecoderOutputs:
+        """Unflattens the hybrid KV leaves, then runs the text model."""
+        kv_inputs = iter(kv_input_values(inputs.kv))
+        kv_cache_local, kv_cache_global = (
+            self.kv_params.unflatten_basic_kv_tree(kv_inputs)
         )
-        outputs = self.language_model(
+        sliding_kv = PagedCacheValues.from_upstream(
+            kv_cache_local, inputs.tokens.mapping
+        )
+        global_kv = PagedCacheValues.from_upstream(
+            kv_cache_global, inputs.tokens.mapping
+        )
+        return self.language_model(
             inputs.tokens,
-            list(inputs.signals or ()),
             sliding_kv,
             global_kv,
             inputs.return_n_logits,
-            # Each device's layers read the row offsets on their own device.
-            [
-                inputs.input_row_offsets,
-                *(
-                    inputs.input_row_offsets.to(device)
-                    for device in self.language_model.devices[1:]
-                ),
-            ],
+            inputs.input_row_offsets,
         )
-        return decoder_outputs(outputs)

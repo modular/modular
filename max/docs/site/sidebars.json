@@ -519,7 +519,6 @@
                 "api/python/pipelines.architectures.eagle_llama3",
                 "api/python/pipelines.architectures.flint",
                 "api/python/pipelines.architectures.flux2",
-                "api/python/pipelines.architectures.gemma3multimodal",
                 "api/python/pipelines.architectures.gemma4",
                 "api/python/pipelines.architectures.gemma4_assistant",
                 "api/python/pipelines.architectures.glm5_next",

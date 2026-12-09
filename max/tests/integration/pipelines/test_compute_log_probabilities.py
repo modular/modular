@@ -22,12 +22,7 @@ from max.driver import CPU, Accelerator, Buffer, accelerator_count
 from max.engine import InferenceSession, Model
 from max.graph import DeviceRef
 from max.nn.outputs import ReturnLogits
-from max.pipelines.architectures.gemma3_modulev3 import (
-    gemma3_multimodal_modulev3_arch,
-)
-from max.pipelines.architectures.gemma3multimodal.model import (
-    Gemma3_MultiModalModel,
-)
+from max.pipelines.architectures.gemma4_modulev3 import gemma4_modulev3_arch
 from max.pipelines.architectures.internvl.model import InternVLModel
 from max.pipelines.context import LogProbabilities
 from max.pipelines.lib import ModelInputs, ModelOutputs
@@ -782,10 +777,9 @@ class _MixinState:
     "model_cls",
     [
         InternVLModel,
-        Gemma3_MultiModalModel,
         pytest.param(
-            gemma3_multimodal_modulev3_arch.pipeline_model,
-            id="Gemma3ModuleV3",
+            gemma4_modulev3_arch.pipeline_model,
+            id="Gemma4ModuleV3",
         ),
     ],
 )

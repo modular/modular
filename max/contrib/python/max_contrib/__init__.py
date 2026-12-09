@@ -39,6 +39,11 @@ __all__ = ["ARCHITECTURES", "LAZY_ARCHITECTURES"]
 
 LAZY_ARCHITECTURES: list[tuple[str, str, str]] = [
     ("Gemma3ForCausalLM", "max_contrib.architectures.gemma3", "gemma3_arch"),
+    (
+        "Gemma3ForConditionalGeneration",
+        "max_contrib.architectures.gemma3",
+        "gemma3_multimodal_arch",
+    ),
     ("Qwen3ForCausalLM", "max_contrib.architectures.qwen3", "qwen3_arch"),
     (
         "Qwen3MoeForCausalLM",

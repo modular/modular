@@ -223,21 +223,6 @@ def register_all_models() -> None:
             ".flux2_modulev3",
             "flux2_modulev3_arch",
         ),
-        _LazyArch(
-            "Gemma3ForCausalLM_ModuleV3",
-            ".gemma3_modulev3",
-            "gemma3_modulev3_arch",
-        ),
-        _LazyArch(
-            "Gemma3ForConditionalGeneration",
-            ".gemma3multimodal",
-            "gemma3_multimodal_arch",
-        ),
-        _LazyArch(
-            "Gemma3ForConditionalGeneration_ModuleV3",
-            ".gemma3_modulev3",
-            "gemma3_multimodal_modulev3_arch",
-        ),
         _LazyArch("Gemma4ForConditionalGeneration", ".gemma4", "gemma4_arch"),
         _LazyArch(
             "Gemma4UnifiedForConditionalGeneration",

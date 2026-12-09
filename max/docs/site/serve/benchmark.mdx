@@ -25,15 +25,15 @@ MI355X / MI325X / MI300X**.
 
 MAX can serve models on a wide range of CPUs and GPUs, but the largest models
 require memory that's available only on the latest datacenter GPUs. This
-tutorial uses the [Gemma 3 27B
-model](https://huggingface.co/google/gemma-3-27b-it), which requires at least
-60 GiB of memory.
+tutorial uses the [Gemma 4 31B
+model](https://huggingface.co/google/gemma-4-31B-it), whose bfloat16 weights
+alone take about 63 GB of memory.
 
 :::
 
 Deploying AI inference workloads means balancing accuracy, latency, and cost.
 This tutorial benchmarks a
-[Gemma 3](https://huggingface.co/google/gemma-3-27b-it) endpoint with the
+[Gemma 4](https://huggingface.co/google/gemma-4-31B-it) endpoint with the
 `max benchmark` CLI command, which reports the following metrics:
 
 - Request throughput
@@ -72,19 +72,14 @@ guide](/get-started).
 From here on, you should be running commands on the system with your GPU.
 If you haven't already, open a shell to that system now.
 
-You'll first need to authorize your Hugging Face account to access the Gemma
-model:
-
-1. Obtain a [Hugging Face access
+The Gemma 4 model isn't gated, but a Hugging Face access token raises your
+download rate limits. Obtain a [Hugging Face access
 token](https://huggingface.co/settings/tokens) and set it as an environment
 variable:
 
-    ```bash
-    export HF_TOKEN="hf_..."
-    ```
-
-2. Agree to the [Gemma 3 license on Hugging
-Face](https://huggingface.co/google/gemma-3-27b-it).
+```bash
+export HF_TOKEN="hf_..."
+```
 
 ## Start the model endpoint
 
@@ -105,7 +100,7 @@ Use this command to pull the MAX container and start the model endpoint:
     -v ~/.cache/huggingface:/root/.cache/huggingface \
     -v ~/.cache/max_cache:/opt/venv/share/max/.max_cache \
     modular/max-nvidia-full:latest \
-    --model google/gemma-3-27b-it
+    --model google/gemma-4-31B-it
   ```
 
   </TabItem>
@@ -122,7 +117,7 @@ Use this command to pull the MAX container and start the model endpoint:
     -v ~/.cache/huggingface:/root/.cache/huggingface \
     -v ~/.cache/max_cache:/opt/venv/share/max/.max_cache \
     modular/max-amd:latest \
-    --model google/gemma-3-27b-it
+    --model google/gemma-4-31B-it
   ```
 
   </TabItem>
@@ -153,7 +148,7 @@ To benchmark MAX with the `sonnet` dataset, use this command:
 
 ```bash
 max benchmark \
-  --model google/gemma-3-27b-it \
+  --model google/gemma-4-31B-it \
   --backend modular \
   --endpoint /v1/chat/completions \
   --dataset-name sonnet \
@@ -175,11 +170,11 @@ Hugging Face cache. You might need to change permissions with `chown`.
 
 When you want to save your own benchmark configurations, you can define one in a
 YAML file and pass it to the `--config-file` option. For example, copy our
-[`gemma-3-27b-sonnet-decode-heavy-prefix200.yaml`](https://github.com/modular/modular/tree/main/max/python/max/benchmark/configs/gemma-3-27b-sonnet-decode-heavy-prefix200.yaml)
+[`gemma-4-31b-sonnet-decode-heavy-prefix200.yaml`](https://github.com/modular/modular/tree/main/max/python/max/benchmark/configs/gemma-4-31b-sonnet-decode-heavy-prefix200.yaml)
 from GitHub, then benchmark the same model with this command:
 
 ```sh
-max benchmark --config-file gemma-3-27b-sonnet-decode-heavy-prefix200.yaml
+max benchmark --config-file gemma-4-31b-sonnet-decode-heavy-prefix200.yaml
 ```
 
 For more information, including other datasets and configuration options, see
@@ -208,7 +203,7 @@ max benchmark \
 
 ### Benchmark with image inputs
 
-Vision models such as Gemma 3 and Qwen3-VL accept image inputs, and a single
+Vision models such as Gemma 4 and Qwen3-VL accept image inputs, and a single
 image can add hundreds of prefill tokens, depending on the model's vision
 encoder. `max benchmark` can generate images and mix them into any text
 dataset's requests.
@@ -218,7 +213,7 @@ workload, add the image-mixing flags to the benchmark command:
 
 ```bash
 max benchmark \
-  --model google/gemma-3-27b-it \
+  --model google/gemma-4-31B-it \
   --backend modular \
   --endpoint /v1/chat/completions \
   --dataset-name sonnet \
@@ -250,7 +245,7 @@ request. `Cat()` samples from a list of values with explicit weights:
 
 ```bash
 max benchmark \
-  --model google/gemma-3-27b-it \
+  --model google/gemma-4-31B-it \
   --backend modular \
   --endpoint /v1/chat/completions \
   --dataset-name sonnet \
@@ -385,7 +380,7 @@ following command:
 
 ## Next steps
 
-Now that you have detailed benchmarking results for Gemma 3 on
+Now that you have detailed benchmarking results for Gemma 4 on
 MAX using an NVIDIA or AMD GPU, you can explore more advanced scaling
 optimizations:
 

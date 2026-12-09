@@ -115,6 +115,7 @@ _TOKENIZER_FILE_NAMES = ("tokenizer.json", "tokenizer_config.json")
 
 _COMMUNITY_TEXT_ARCHITECTURES: dict[str, str] = {
     "Gemma3ForCausalLM": "max[contrib]",
+    "Gemma3ForConditionalGeneration": "max[contrib]",
     "Qwen3ForCausalLM": "max[contrib]",
     "Qwen3MoeForCausalLM": "max[contrib]",
 }

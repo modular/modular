@@ -255,7 +255,7 @@ To verify that pipeline outputs match PyTorch reference implementations:
 ./bazelw run //max/tests/integration/tools:generate_llm_logits -- \
   --device gpu \
   --framework max \
-  --pipeline gemma3-1b \
+  --pipeline meta-llama/Llama-3.1-8B-Instruct \
   --encoding bfloat16 \
   --output /tmp/max-logits.json
 
@@ -263,7 +263,7 @@ To verify that pipeline outputs match PyTorch reference implementations:
 ./bazelw run //max/tests/integration/tools:generate_llm_logits -- \
   --device gpu \
   --framework torch \
-  --pipeline gemma3-1b \
+  --pipeline meta-llama/Llama-3.1-8B-Instruct \
   --encoding bfloat16 \
   --output /tmp/torch-logits.json
 
@@ -278,7 +278,7 @@ To verify that pipeline outputs match PyTorch reference implementations:
 
 # Run verification pipeline directly (combines all steps)
 ./bazelw run //max/tests/integration/accuracy:verify_pipelines -- \
-  --pipeline Gemma-3-1B-bfloat16 \
+  --pipeline meta-llama/Llama-3.1-8B-Instruct-bfloat16 \
   --devices='gpu'
 
 # Trigger Pipeline Logit Verification GitHub workflow (runs logit verification on CI)
@@ -331,7 +331,7 @@ When investigating model issues or comparing configurations between models:
 1. **Model configurations are available on HuggingFace**:
    - Format: `https://huggingface.co/{org}/{model}/blob/main/config.json`
    - Example:
-     `https://huggingface.co/google/gemma-3-12b-it/blob/main/config.json`
+     `https://huggingface.co/google/gemma-4-12B-it/blob/main/config.json`
 
 2. **For gated models requiring authentication**:
 
@@ -346,9 +346,9 @@ When investigating model issues or comparing configurations between models:
    curl -s -H "Authorization: Bearer $HF_TOKEN" \
      https://huggingface.co/{org}/{model}/resolve/main/config.json | python3 -m json.tool
 
-   # Example for Gemma models:
+   # Example for a gated Llama model:
    curl -s -H "Authorization: Bearer $HF_TOKEN" \
-     https://huggingface.co/google/gemma-3-12b-it/resolve/main/config.json | python3 -m json.tool
+     https://huggingface.co/meta-llama/Llama-3.1-8B-Instruct/resolve/main/config.json | python3 -m json.tool
    ```
 
 3. **Model versions are locked in**:

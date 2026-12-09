@@ -11,10 +11,10 @@
 # limitations under the License.
 ##===----------------------------------------------------------------------===##
 
-# max serve --model google/gemma-3-27b-it
-# max benchmark --config-file gemma-3-27b-sonnet-decode-heavy-prefix200.yaml
+# max serve --model google/gemma-4-31B-it
+# max benchmark --config-file gemma-4-31b-sonnet-decode-heavy-prefix200.yaml
 benchmark_config:
-  model: google/gemma-3-27b-it
+  model: google/gemma-4-31B-it
   backend: modular
   endpoint: /v1/chat/completions
   dataset_name: sonnet

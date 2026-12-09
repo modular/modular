@@ -5,7 +5,7 @@ description: Install the max[contrib] package, lay out a community model archite
 
 `max[contrib]` installs the `max_contrib` package, the home for model
 architectures that MAX supports as community contributions rather than as part
-of the built-in model tree. Qwen3 and Gemma 3 text generation are the first
+of the built-in model tree. Qwen3 text generation and Gemma 3 are the first
 entries.
 
 ## Install and serve
@@ -43,7 +43,14 @@ max/contrib/python/max_contrib/
     ├── gemma3/
     │   ├── __init__.py
     │   ├── arch.py
+    │   ├── batch_processor.py
     │   ├── gemma3.py
+    │   ├── layers/
+    │   ├── model_config.py
+    │   ├── modules.py
+    │   ├── multimodal_config.py
+    │   ├── recipes/
+    │   ├── vision_model/
     │   └── weight_adapters.py
     └── qwen3/
         ├── __init__.py
@@ -68,13 +75,14 @@ would fail a Gemma 3 request. `_architectures()` imports the families only when
 
 ### Shared modules live in neutral built-in packages
 
-The text architecture lives in the community package, but the config and
-layers that built-in architectures also read stay in the built-in tree, in
-neutral packages that both trees import:
+A community architecture can import config and layers that built-in
+architectures also read, from neutral packages in the built-in tree that both
+trees import. Qwen3 text does this. Gemma 3 imports no other architecture: its
+directory holds its own config and layers.
 
-- `max/python/max/pipelines/architectures/gemma_common/` holds `Gemma3Config`
-  and `layers/`, which Gemma 4, Gemma 4 Assistant, Gemma 3 multimodal, and the
-  layer benchmarks read.
+- `max/python/max/pipelines/architectures/gemma_common/` holds the graph-API
+  `Gemma3Config` and `layers/`, which Gemma 4, Gemma 4 Assistant, and the layer
+  benchmarks read.
 - `max/python/max/pipelines/architectures/qwen3_common/` holds `Qwen3Config`,
   `layers/`, and `text_encoder/`, which InternVL, FLUX.2, and the layer
   benchmarks read.
@@ -154,7 +162,7 @@ registration detail: an architecture can declare `SupportedArchitecture.modules`
 and still name a legacy decoder, which the registry accepts. The community
 Qwen3 text and Qwen3 MoE implementations do exactly that today, so both need
 migration with a verified export before 27.1. Gemma 3's community
-implementation has the same dependency.
+implementation is written in ModuleV3 and still needs a verified export.
 
 ## Test a community architecture
 

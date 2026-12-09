@@ -35,10 +35,10 @@ def __getattr__(name: str) -> object:
 
 def _architectures() -> list[SupportedArchitecture]:
     """Imports every community family and returns its declarations."""
-    from .gemma3 import gemma3_arch
+    from .gemma3 import gemma3_arch, gemma3_multimodal_arch
     from .qwen3 import qwen3_arch, qwen3_moe_arch
 
-    return [gemma3_arch, qwen3_arch, qwen3_moe_arch]
+    return [gemma3_arch, gemma3_multimodal_arch, qwen3_arch, qwen3_moe_arch]
 
 
 __all__ = ["ARCHITECTURES"]

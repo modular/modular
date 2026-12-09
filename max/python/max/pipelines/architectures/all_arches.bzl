@@ -38,8 +38,6 @@ ALL_ARCHITECTURES = [
     "//max/python/max/pipelines/architectures/flint",
     "//max/python/max/pipelines/architectures/flux2",
     "//max/python/max/pipelines/architectures/flux2_modulev3",
-    "//max/python/max/pipelines/architectures/gemma3_modulev3",
-    "//max/python/max/pipelines/architectures/gemma3multimodal",
     "//max/python/max/pipelines/architectures/gemma4",
     "//max/python/max/pipelines/architectures/gemma4_assistant",
     "//max/python/max/pipelines/architectures/gemma4_modulev3",

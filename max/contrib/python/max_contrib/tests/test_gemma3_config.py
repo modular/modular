@@ -22,10 +22,8 @@ import numpy as np
 from max.dtype import DType
 from max.graph.weights import WeightData
 from max.nn.outputs import ReturnLogits
-from max.pipelines.architectures.gemma3_modulev3.model_config import (
-    Gemma3Config,
-)
 from max.pipelines.lib.interfaces.arch_config import ModelOutputConfig
+from max_contrib.architectures.gemma3.model_config import Gemma3Config
 
 
 def _config() -> Gemma3Config:

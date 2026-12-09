@@ -24,7 +24,7 @@ Mix images into 50% of a `sonnet` benchmark's requests:
 
 ```bash
 max benchmark \
-  --model google/gemma-3-27b-it \
+  --model google/gemma-4-31B-it \
   --backend modular \
   --endpoint /v1/chat/completions \
   --dataset-name sonnet \
@@ -60,7 +60,7 @@ image:
 
 ```bash
 max benchmark \
-  --model google/gemma-3-27b-it \
+  --model google/gemma-4-31B-it \
   --backend modular-chat \
   --endpoint /v1/chat/completions \
   --dataset-name sharegpt \
@@ -144,7 +144,7 @@ For example, to draw 70% of images at 1024px, 20% at 512px, and 10% at
 
 ```bash
 max benchmark \
-  --model google/gemma-3-27b-it \
+  --model google/gemma-4-31B-it \
   --dataset-name sonnet \
   --num-prompts 100 \
   --image-fraction 0.1 \
@@ -171,7 +171,7 @@ image-long-side-pixel table when the images are data URIs:
 
 ```bash
 max benchmark \
-  --model google/gemma-3-27b-it \
+  --model google/gemma-4-31B-it \
   --dataset-name sonnet \
   --num-prompts 100 \
   --image-fraction 0.5 \

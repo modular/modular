@@ -30,7 +30,10 @@ from max.pipelines import PIPELINE_REGISTRY, SupportedArchitecture
 from max.pipelines.lib.arch_lookup import ArchLookup
 from max.pipelines.modeling.types import PipelineTask
 from max_contrib.architectures import ARCHITECTURES
-from max_contrib.architectures.gemma3 import gemma3_arch
+from max_contrib.architectures.gemma3 import (
+    gemma3_arch,
+    gemma3_multimodal_arch,
+)
 from max_contrib.architectures.qwen3 import qwen3_arch, qwen3_moe_arch
 
 _TEXT = PipelineTask.TEXT_GENERATION
@@ -38,6 +41,7 @@ _EMBEDDINGS = PipelineTask.EMBEDDINGS_GENERATION
 
 _COMMUNITY = [
     ("Gemma3ForCausalLM", gemma3_arch),
+    ("Gemma3ForConditionalGeneration", gemma3_multimodal_arch),
     ("Qwen3ForCausalLM", qwen3_arch),
     ("Qwen3MoeForCausalLM", qwen3_moe_arch),
 ]
@@ -65,22 +69,13 @@ def test_registry_resolves_community_architecture(
 def test_default_serving_resolves_community_text_architectures() -> None:
     """A no-flag ``max serve`` resolves the community architecture.
 
-    MAX asks for the newer architecture name first. Qwen3 text has one
-    implementation, under the base name, so its text lookup falls back to the
-    base name, where the task sets it apart from the built-in embeddings
-    architecture of the same name. Gemma 3's newer
-    implementation stays in the built-in tree, so default serving selects it
-    and the community declaration answers the base name.
+    MAX asks for the newer architecture name first. Every community
+    architecture has one implementation, under the base name, so the lookup
+    falls back to it. For Qwen3 text, the task sets it apart from the built-in
+    embeddings architecture of the same name.
     """
-    assert _preferred("Qwen3ForCausalLM") is qwen3_arch
-    assert _preferred("Qwen3MoeForCausalLM") is qwen3_moe_arch
-    preferred_gemma3 = _preferred("Gemma3ForCausalLM")
-    assert preferred_gemma3 is not None
-    assert preferred_gemma3.task is _TEXT
-    assert (
-        PIPELINE_REGISTRY.retrieve_architecture("Gemma3ForCausalLM", task=_TEXT)
-        is gemma3_arch
-    )
+    for name, arch in _COMMUNITY:
+        assert _preferred(name) is arch
 
 
 def test_auto_detected_task_is_text_generation() -> None:
@@ -97,7 +92,7 @@ def test_qwen3_embeddings_lookup_is_preserved() -> None:
 
 def test_custom_architectures_loader_registers_the_package() -> None:
     """``--custom-architectures max_contrib`` accepts the same package."""
-    expected = [gemma3_arch, qwen3_arch, qwen3_moe_arch]
+    expected = [gemma3_arch, gemma3_multimodal_arch, qwen3_arch, qwen3_moe_arch]
     # ``ARCHITECTURES`` resolves through the module's ``__getattr__``.
     assert getattr(max_contrib, "ARCHITECTURES") == expected  # noqa: B009
     assert ARCHITECTURES == expected
@@ -110,6 +105,10 @@ def test_custom_architectures_loader_registers_the_package() -> None:
     assert lookup.resolve("Qwen3ForCausalLM", _TEXT) is qwen3_arch
     assert lookup.resolve("Qwen3MoeForCausalLM", _TEXT) is qwen3_moe_arch
     assert lookup.resolve("Gemma3ForCausalLM", _TEXT) is gemma3_arch
+    assert (
+        lookup.resolve("Gemma3ForConditionalGeneration", _TEXT)
+        is gemma3_multimodal_arch
+    )
 
 
 def test_importing_max_loads_one_family_at_a_time() -> None:
