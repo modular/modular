@@ -17,7 +17,11 @@ import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
-from mojo.importer import _resolve_cache_dir
+import pytest
+from mojo.importer import (
+    _compile_mojo_to_so_atomically,
+    _resolve_cache_dir,
+)
 
 _CACHE_FILENAME = "__init__.hash-0123456789abcdef.so"
 
@@ -107,3 +111,38 @@ def test_read_only_tree_without_cache_root_falls_back_in_tree() -> None:
             )
 
     assert result == mojo_dir / "__mojocache__"
+
+
+def test_compile_writes_output_only_when_complete() -> None:
+    """The cached `.so` appears only after the compile finishes."""
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        output = Path(tmp_dir) / _CACHE_FILENAME
+
+        def fake_compile(root: Path, so_path: Path) -> None:
+            assert so_path != output
+            assert not output.exists()
+            so_path.write_bytes(b"built")
+
+        with patch("mojo.importer._compile_mojo_to_so", fake_compile):
+            _compile_mojo_to_so_atomically(Path("mod.mojo"), output)
+
+        assert output.read_bytes() == b"built"
+        assert [p.name for p in Path(tmp_dir).iterdir()] == [_CACHE_FILENAME]
+
+
+def test_failed_compile_leaves_no_files() -> None:
+    """A failed compile removes its temporary file and leaves no output."""
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        output = Path(tmp_dir) / _CACHE_FILENAME
+
+        def fake_compile(root: Path, so_path: Path) -> None:
+            so_path.write_bytes(b"partial")
+            raise ImportError("compile failed")
+
+        with (
+            patch("mojo.importer._compile_mojo_to_so", fake_compile),
+            pytest.raises(ImportError),
+        ):
+            _compile_mojo_to_so_atomically(Path("mod.mojo"), output)
+
+        assert list(Path(tmp_dir).iterdir()) == []
