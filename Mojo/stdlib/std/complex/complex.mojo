@@ -255,6 +255,21 @@ struct ComplexSIMD[dtype: DType, length: SIMDLength](
         Returns:
             A quotient of this and RHS complex values.
         """
+        comptime if Self.dtype.is_floating_point():
+            # Smith's algorithm (as in CPython) avoids overflow and underflow.
+            var re_is_larger = std.math.abs(rhs.re).ge(std.math.abs(rhs.im))
+            var larger = re_is_larger.select(rhs.re, rhs.im)
+            var smaller = re_is_larger.select(rhs.im, rhs.re)
+            var ratio = smaller / larger
+            var denom = smaller.fma(ratio, larger)
+            var re = re_is_larger.select(
+                self.im.fma(ratio, self.re), self.re.fma(ratio, self.im)
+            )
+            var im = re_is_larger.select(
+                self.re.fma(-ratio, self.im), self.im.fma(ratio, -self.re)
+            )
+            return Self(re / denom, im / denom)
+
         var denom = rhs.squared_norm()
         return Self(
             self.re.fma(rhs.re, self.im * rhs.im) / denom,
