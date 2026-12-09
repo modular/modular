@@ -137,6 +137,8 @@ class Mistral3TextEncoderTransformer(Module[[Tensor], Tensor]):
             interleaved=False,
         )
 
+        # Layers after the last selected hidden state do not affect the
+        # output. They are not built, so their weights are not loaded.
         self.layers = ModuleList(
             [
                 EncoderTransformerBlock(
@@ -148,7 +150,7 @@ class Mistral3TextEncoderTransformer(Module[[Tensor], Tensor]):
                     rms_norm_eps=config.rms_norm_eps,
                     scale=config.attention_multiplier,
                 )
-                for _ in range(config.num_hidden_layers)
+                for _ in range(self._sorted_hidden_state_layers[-1])
             ]
         )
 
@@ -186,13 +188,10 @@ class Mistral3TextEncoderTransformer(Module[[Tensor], Tensor]):
         # where hidden_states[0] = embedding output and hidden_states[k]
         # = output of transformer layer k-1. So hidden_states[10] means
         # the output after the 10th transformer block (0-indexed layer 9).
-        max_layer = self._sorted_hidden_state_layers[-1] - 1
         for i, layer in enumerate(self.layers):
             h = layer(h, self.rope)
             if (i + 1) in self._hidden_state_layers:
                 selected[i + 1] = h
-            if i == max_layer:
-                break
 
         hidden_states = [selected[i] for i in self._sorted_hidden_state_layers]
 
