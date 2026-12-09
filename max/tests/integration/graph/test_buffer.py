@@ -338,3 +338,33 @@ def test_custom_buffer_error(custom_ops_path: Path) -> None:
             )[0]
 
         graph.output()
+
+
+def test_gpu_scratch_buffer_round_trip(session: InferenceSession) -> None:
+    """Moves a host buffer through a GPU scratch buffer and back.
+
+    `ops.buffer_create` without an init value makes a scratch buffer that each
+    run creates again. The graph copies the host buffer into it, doubles it on
+    the GPU, and writes the result back to the host buffer.
+    """
+    gpu = DeviceRef.GPU()
+    with Graph(
+        "gpu_scratch_buffer",
+        input_types=[BufferType(DType.float32, [2, 2], device=DeviceRef.CPU())],
+    ) as graph:
+        host = graph.inputs[0].buffer
+        scratch = ops.buffer_create(
+            BufferType(DType.float32, [2, 2], device=gpu)
+        )
+        buffer_store(scratch, buffer_load(host).to(gpu))
+        loaded = buffer_load(scratch)
+        buffer_store(scratch, loaded + loaded)
+        buffer_store(host, buffer_load(scratch).to(DeviceRef.CPU()))
+        graph.output()
+    model = session.load(graph)
+
+    host_buffer = Buffer.from_numpy(np.ones((2, 2), dtype=np.float32))
+    model.execute(host_buffer)
+    np.testing.assert_array_equal(
+        host_buffer.to_numpy(), np.full((2, 2), 2.0, dtype=np.float32)
+    )

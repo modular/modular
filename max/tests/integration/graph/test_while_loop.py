@@ -98,6 +98,55 @@ def test_while_loop_body_with_multiple_args(session: InferenceSession) -> None:
     assert result[1].to_numpy() == 10
 
 
+def test_while_loop_with_cond_in_body(session: InferenceSession) -> None:
+    """Runs a loop whose body holds an ops.cond that picks a branch on every
+    iteration.
+    """
+    with Graph(
+        "while_loop_with_cond_in_body",
+        input_types=[
+            TensorType(DType.int64, [], device=device_ref),
+            TensorType(DType.float32, [], device=device_ref),
+        ],
+    ) as graph:
+        i, x = graph.inputs
+
+        def body_fn(i: TensorValue, x: TensorValue) -> list[TensorValue]:
+            (new_x,) = ops.cond(
+                ops.transfer_to(x > 4, DeviceRef.CPU()),
+                [TensorType(DType.float32, [], device=device_ref)],
+                lambda: x + 4,
+                lambda: x - 4,
+            )
+            return [i + 1, new_x]
+
+        results = ops.while_loop(
+            (i, x),
+            lambda i, x: ops.transfer_to(i < 10, DeviceRef.CPU()),
+            body_fn,
+        )
+        graph.output(results[1])
+
+    compiled = session.load(graph)
+
+    def run(x0: float) -> np.ndarray:
+        result = compiled.execute(
+            Buffer.from_numpy(np.array(0, dtype=np.int64)).to(
+                compiled.input_devices[0]
+            ),
+            Buffer.from_numpy(np.array(x0, dtype=np.float32)).to(
+                compiled.input_devices[1]
+            ),
+        )
+        assert isinstance(result[0], Buffer)
+        return result[0].to_numpy()
+
+    # x starts above 4 and only rises, so every iteration takes the then
+    # branch; from 1 it only falls, so every iteration takes the else branch.
+    assert run(5) == 45
+    assert run(1) == -39
+
+
 @pytest.mark.skipif(
     accelerator_count() == 0, reason="requires a GPU to test device check"
 )

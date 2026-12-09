@@ -29,6 +29,7 @@ from max.graph import (
     Graph,
     TensorType,
     TensorValue,
+    ops,
 )
 
 
@@ -111,6 +112,49 @@ def test_debug_print_buffer(
     assert (
         "test_x_value = tensor([[1.1235, 1.1235, 1.1235, ..., 1.1235,"
         " 1.1235, 1.1235]], dtype=f32, shape=[20])" in captured.out
+    )
+
+
+def test_debug_print_gpu_tensor(
+    session: InferenceSession,
+    capfd: pytest.CaptureFixture,  # type: ignore[type-arg]
+) -> None:
+    """Prints GPU-resident tensors: a graph input and a host constant moved to
+    the GPU.
+    """
+    gpu = DeviceRef.GPU()
+
+    def print_on_gpu(x: TensorValue) -> TensorValue:
+        x.print("gpu_input")
+        constant = ops.constant(
+            np.arange(4, dtype=np.float32),
+            DType.float32,
+            device=DeviceRef.CPU(),
+        )
+        constant.to(gpu).print("gpu_constant")
+        return x
+
+    model = session.load(
+        Graph(
+            "test_print_gpu",
+            print_on_gpu,
+            [TensorType(DType.float32, [4], device=gpu)],
+        )
+    )
+    session.set_debug_print_options("COMPACT")
+    (out,) = model.execute(
+        Buffer.from_numpy(np.ones(4, np.float32)).to(model.input_devices[0])
+    )
+    assert isinstance(out, Buffer)
+    np.testing.assert_array_equal(out.to_numpy(), np.ones(4, np.float32))
+    captured = capfd.readouterr()
+    assert (
+        "gpu_input = tensor([[1.0000, 1.0000, 1.0000, 1.0000]], dtype=f32,"
+        " shape=[4])" in captured.out
+    )
+    assert (
+        "gpu_constant = tensor([[0.0000, 1.0000, 2.0000, 3.0000]], dtype=f32,"
+        " shape=[4])" in captured.out
     )
 
 

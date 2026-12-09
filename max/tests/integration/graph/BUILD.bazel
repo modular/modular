@@ -18,20 +18,30 @@ _AMD_ONLY_TESTS = [
 
 # CPU-only tests that don't require GPU
 _CPU_ONLY_TESTS = [
+    "test_band_part.py",
     "test_bf16_cpu_error.py",
+    "test_buffer_in_place_cpu.py",
+    "test_buffer_store_slice_shape.py",
+    "test_concat_variadic_cpu.py",
+    "test_conv_cpu.py",
+    "test_conv_transpose_epilogue.py",
     "test_devices_infos_mapping.py",
+    "test_elementwise_ops_cpu.py",
     "test_flatten_shapes.py",
     "test_host_float8_outputs.py",
     "test_int_indexing.py",
     "test_is_inf.py",
     "test_is_nan.py",
+    "test_matmul_cpu.py",
     "test_matmul_packed.py",
+    "test_pad.py",
     "test_range_execute.py",
     "test_reduce_add.py",
     "test_rowwise_fusion.py",
     "test_shard_and_stack.py",
     "test_symbolic_dimension_validation.py",
     "test_view_fusion.py",
+    "test_view_shape_functions.py",
 ]
 
 # Tests with their own targets due to special configurations
@@ -139,6 +149,7 @@ modular_py_test(
             "_rowwise_reduction_specs.py",
             "buffer_create_init_shared.py",
             "fusion_utils.py",
+            "run_time_ops.py",
             "test_nan_check.py",
         ],
     ),
@@ -310,6 +321,19 @@ modular_py_library(
         "//max/python/max/engine",
         "//max/python/max/graph",
         requirement("numpy"),
+    ],
+)
+
+# Shared by the CPU test targets below that build MO ops with run-time operands.
+modular_py_library(
+    name = "run_time_ops",
+    testonly = True,
+    srcs = ["run_time_ops.py"],
+    imports = ["."],
+    deps = [
+        "//max/python/max:_core",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
     ],
 )
 
@@ -685,6 +709,83 @@ modular_py_test(
     ],
     deps = [
         ":fusion_utils",
+        ":run_time_ops",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        requirement("hypothesis"),
+        requirement("numpy"),
+    ],
+)
+
+# Own targets for the same reasons as `test_view_fusion`: each file compiles
+# all its graphs in one `load_all`.
+modular_py_test(
+    name = "test_matmul_cpu",
+    srcs = [
+        "conftest.py",
+        "test_matmul_cpu.py",
+    ],
+    deps = [
+        ":fusion_utils",
+        ":run_time_ops",
+        "//max/python/max:_core",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        requirement("hypothesis"),
+        requirement("numpy"),
+        requirement("torch"),
+    ],
+)
+
+modular_py_test(
+    name = "test_conv_cpu",
+    srcs = [
+        "conftest.py",
+        "test_conv_cpu.py",
+    ],
+    deps = [
+        ":fusion_utils",
+        "//max/python/max:_core",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        requirement("hypothesis"),
+        requirement("numpy"),
+        requirement("torch"),
+    ],
+)
+
+# Own targets for the same reasons as `test_view_fusion`: each file compiles
+# all its graphs in one `load_all`.
+modular_py_test(
+    name = "test_concat_variadic_cpu",
+    srcs = [
+        "conftest.py",
+        "test_concat_variadic_cpu.py",
+    ],
+    deps = [
+        ":fusion_utils",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        requirement("hypothesis"),
+        requirement("numpy"),
+    ],
+)
+
+modular_py_test(
+    name = "test_buffer_in_place_cpu",
+    srcs = [
+        "conftest.py",
+        "test_buffer_in_place_cpu.py",
+    ],
+    deps = [
         "//max/python/max/driver",
         "//max/python/max/dtype",
         "//max/python/max/engine",
@@ -837,13 +938,19 @@ modular_py_test(
     size = "medium",
     srcs = [
         "conftest.py",
+        "test_band_part.py",
         "test_bf16_cpu_error.py",
+        "test_buffer_store_slice_shape.py",
+        "test_conv_transpose_epilogue.py",
         "test_devices_infos_mapping.py",
+        "test_elementwise_ops_cpu.py",
         "test_host_float8_outputs.py",
         "test_int_indexing.py",
         "test_is_inf.py",
         "test_is_nan.py",
+        "test_pad.py",
         "test_range_execute.py",
+        "test_view_shape_functions.py",
     ],
     # TODO(GEX-3773): test_is_nan times out at 600s on slow macOS BuildBuddy
     # workers; disable the whole group on macOS until investigated.
@@ -852,6 +959,9 @@ modular_py_test(
         "//conditions:default": [],
     }),
     deps = [
+        ":fusion_utils",
+        ":run_time_ops",
+        "//max/python/max:_core",
         "//max/python/max/driver",
         "//max/python/max/dtype",
         "//max/python/max/engine",

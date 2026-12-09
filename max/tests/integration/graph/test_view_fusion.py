@@ -32,10 +32,11 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+import run_time_ops
 from fusion_utils import check_fusion, execute
 from max.dtype import DType
 from max.engine import InferenceSession, Model
-from max.graph import DeviceRef, Graph, Module, TensorType, ops
+from max.graph import DeviceRef, Graph, Module, TensorType, TensorValue, ops
 
 _MODULE = Module()
 
@@ -143,6 +144,43 @@ def test_transpose_static(models: dict[str, Model]) -> None:
     np.testing.assert_allclose(out, a.T, rtol=1e-5, atol=1e-5)
 
 
+with _graph("transpose_of_negate", [2, 3], [3, 2]) as transpose_of_negate:
+    x, y = (v.tensor for v in transpose_of_negate.inputs)
+    transpose_of_negate.output(ops.transpose(ops.negate(x), 0, 1) + y)
+
+
+def test_transpose_reads_elementwise_producer(
+    models: dict[str, Model],
+) -> None:
+    """Checks that an elementwise producer read through a transpose is
+    computed at the transposed index of its consumer.
+    """
+    model = models[transpose_of_negate.name]
+    check_fusion(model, r"^(?=.*mo\.negative)(?=.*mo\.add)")
+    a = np.random.randn(2, 3).astype(np.float32)
+    b = np.random.randn(3, 2).astype(np.float32)
+    (out,) = execute(model, a, b)
+    np.testing.assert_allclose(out, (-a).T + b, rtol=1e-5, atol=1e-5)
+
+
+with _graph("transpose_into_sum", [3, 2]) as transpose_into_sum:
+    (x,) = (v.tensor for v in transpose_into_sum.inputs)
+    transposed = ops.transpose(x, 0, 1)
+    transpose_into_sum.output(
+        ops.sum(transposed, axis=0), ops.sum(transposed, axis=1)
+    )
+
+
+def test_transpose_into_sum(models: dict[str, Model]) -> None:
+    """Checks that a reduction reads its input through a transpose at the
+    transposed index, on the outer and the inner axis.
+    """
+    a = np.arange(1, 7, dtype=np.float32).reshape(3, 2)
+    outer, inner = execute(models[transpose_into_sum.name], a)
+    np.testing.assert_allclose(outer, [[3.0, 7.0, 11.0]], rtol=1e-6)
+    np.testing.assert_allclose(inner, [[9.0], [12.0]], rtol=1e-6)
+
+
 _PERMUTE_DTYPES = [DType.uint8, DType.float32]
 _PERMUTE_CHANNELS = [2, 3, 4, 5, 8]
 _PERMUTE_GRAPHS: dict[tuple[DType, int], Graph] = {}
@@ -201,6 +239,85 @@ def test_chained_slice_fuses(models: dict[str, Model]) -> None:
     a = np.random.randn(10, 10).astype(np.float32)
     (out,) = execute(model, a)
     np.testing.assert_allclose(out, a[1:9, 1:9][1:7, 1:7], rtol=1e-5, atol=1e-5)
+
+
+_NEGATIVE_STEP_INPUT_SHAPE = (3, 11, 5)
+# (start, stop, step) per axis, with a negative step on at least one axis.
+_NEGATIVE_STEP_SLICES = [
+    ((2, 0, -1), (-4, 0, -1), (3, 0, -1)),
+    ((1, 3, 1), (10, 0, -3), (0, 3, 2)),
+    ((3, 1, -1), (0, 10, 3), (3, 0, -2)),
+    ((-1, 1, -1), (-2, 4, -1), (-1, 2, -1)),
+]
+_NEGATIVE_STEP_GRAPHS: dict[tuple[int, bool], Graph] = {}
+
+
+def _numpy_slices(
+    bounds: tuple[tuple[int, int, int], ...],
+) -> tuple[slice, ...]:
+    return tuple(slice(*b) for b in bounds)
+
+
+for _case, _bounds in enumerate(_NEGATIVE_STEP_SLICES):
+    _out_shape = np.empty(_NEGATIVE_STEP_INPUT_SHAPE)[
+        _numpy_slices(_bounds)
+    ].shape
+    for _fused in (False, True):
+        with _graph(
+            f"negative_step_slice_{_case}{'_fused' if _fused else ''}",
+            _cpu(DType.int32, list(_NEGATIVE_STEP_INPUT_SHAPE)),
+        ) as negative_step:
+            (x,) = (v.tensor for v in negative_step.inputs)
+            s = ops.slice_tensor(
+                x,
+                [
+                    (slice(*b), d)
+                    for b, d in zip(_bounds, _out_shape, strict=True)
+                ],
+            )
+            negative_step.output((s + s) * 3 if _fused else s)
+        _NEGATIVE_STEP_GRAPHS[_case, _fused] = negative_step
+
+
+@pytest.mark.parametrize("fused", [False, True], ids=["alone", "fused"])
+@pytest.mark.parametrize("case", range(len(_NEGATIVE_STEP_SLICES)))
+def test_negative_step_slice(
+    models: dict[str, Model], case: int, fused: bool
+) -> None:
+    """Checks that a slice with a negative step reads its input backwards,
+    alone and as a view fused into an elementwise consumer.
+    """
+    model = models[_NEGATIVE_STEP_GRAPHS[case, fused].name]
+    if fused:
+        # Canonicalization turns `s + s` into a multiply.
+        check_fusion(model, r"mo\.slice.*mo\.mul")
+    a = (
+        np.arange(np.prod(_NEGATIVE_STEP_INPUT_SHAPE))
+        .astype(np.int32)
+        .reshape(_NEGATIVE_STEP_INPUT_SHAPE)
+    )
+    s = a[_numpy_slices(_NEGATIVE_STEP_SLICES[case])]
+    (out,) = execute(model, a)
+    np.testing.assert_array_equal(out, (s + s) * 3 if fused else s)
+
+
+with _graph("negative_step_slice_of_add", [5, 3], [5, 3]) as slice_of_add:
+    x, y = (v.tensor for v in slice_of_add.inputs)
+    slice_of_add.output(
+        ops.slice_tensor(x + y, [(slice(-1, 0, -2), 2), (slice(-1, 0, -1), 2)])
+    )
+
+
+def test_negative_step_slice_of_elementwise_result(
+    models: dict[str, Model],
+) -> None:
+    """Checks that a negative-step slice with static output dims reads an
+    elementwise producer backwards.
+    """
+    a = np.arange(15, dtype=np.float32).reshape(5, 3)
+    b = np.random.randn(5, 3).astype(np.float32)
+    (out,) = execute(models[slice_of_add.name], a, b)
+    np.testing.assert_allclose(out, (a + b)[-1:0:-2, -1:0:-1], rtol=1e-6)
 
 
 with _graph(
@@ -474,4 +591,126 @@ def test_concat_innermost_dynamic(
     (out,) = execute(models[concat_innermost_dynamic.name], a, b)
     np.testing.assert_allclose(
         out, np.concatenate([a, b], axis=-1), rtol=1e-5, atol=1e-5
+    )
+
+
+with _graph("concat_empty", _cpu(DType.int32, ["n"])) as concat_empty:
+    (x,) = (v.tensor for v in concat_empty.inputs)
+    gathered = ops.gather(
+        ops.constant(np.array([1]), DType.int64, device=DeviceRef.CPU()),
+        x,
+        axis=0,
+    )
+    concat_empty.output(
+        ops.concat([x, x], axis=0), ops.concat([gathered, gathered], axis=0)
+    )
+
+
+@pytest.mark.parametrize("n", [0, 2])
+def test_concat_empty(models: dict[str, Model], n: int) -> None:
+    """Checks that a concat of zero-length inputs, from a graph input and
+    from a gather, returns an empty tensor of the input dtype.
+    """
+    indices = np.zeros(n, dtype=np.int32)
+    of_input, of_gather = execute(models[concat_empty.name], indices)
+    np.testing.assert_array_equal(of_input, np.zeros(2 * n, dtype=np.int32))
+    np.testing.assert_array_equal(of_gather, np.ones(2 * n, dtype=np.int64))
+    assert of_input.dtype == np.int32
+    assert of_gather.dtype == np.int64
+
+
+_INDICES_3 = _cpu(DType.int32, [3])
+_SLICE_TRANSPOSE_INPUTS = (
+    _cpu(DType.float32, ["v0", "v1", "v2"]),
+    *([_INDICES_3] * 4),
+)
+
+
+def _slice_transpose(graph: Graph) -> TensorValue:
+    x, start, stop, step, perm = (v.tensor for v in graph.inputs)
+    sliced = run_time_ops.slice_tensor(
+        x, start, stop, step, ["sliced0", "sliced1", "sliced2"]
+    )
+    return run_time_ops.transpose(
+        sliced, perm, ["transposed0", "transposed1", "transposed2"]
+    )
+
+
+with _graph(
+    "run_time_slice_transpose", *_SLICE_TRANSPOSE_INPUTS
+) as run_time_slice_transpose:
+    run_time_slice_transpose.output(_slice_transpose(run_time_slice_transpose))
+
+with _graph(
+    "run_time_slice_transpose_add", *_SLICE_TRANSPOSE_INPUTS
+) as run_time_slice_transpose_add:
+    transposed = _slice_transpose(run_time_slice_transpose_add)
+    run_time_slice_transpose_add.output(transposed + transposed)
+
+# Each case walks some axes backwards and writes some bounds as negative
+# indices. A backwards walk that ends at index 0 stops at -(dim + 1), which
+# means "before index 0" to NumPy and to `mo.slice` alike.
+_RUN_TIME_SLICES = [
+    ((0, -1, -4), (5, -11, -1), (2, -1, 1), (2, 0, 1)),
+    ((4, 1, 3), (-6, 9, 0), (-2, 2, -1), (1, 2, 0)),
+]
+
+
+@pytest.mark.parametrize("bounds", _RUN_TIME_SLICES, ids=str)
+def test_run_time_slice_transpose(
+    models: dict[str, Model],
+    bounds: tuple[tuple[int, int, int], ...],
+) -> None:
+    """Checks a slice whose bounds and a transpose whose permutation are graph
+    inputs, as the graph output and as both operands of an add.
+    """
+    view = models[run_time_slice_transpose.name]
+    added = models[run_time_slice_transpose_add.name]
+    # The compiler rewrites `x + x` to a multiply by 2. The slice reads its
+    # bounds at run time and runs as a kernel of its own.
+    check_fusion(added, r"mo\.transpose.*mo\.mul")
+    start, stop, step, perm = bounds
+    x = np.random.default_rng(0).uniform(-2.0, 2.0, (5, 10, 5))
+    x = x.astype(np.float32)
+    indices = [np.array(b, dtype=np.int32) for b in bounds]
+    expected = np.transpose(x[tuple(map(slice, start, stop, step))], perm)
+    (out,) = execute(view, x, *indices)
+    np.testing.assert_array_equal(out, expected)
+    (out,) = execute(added, x, *indices)
+    np.testing.assert_array_equal(out, expected + expected)
+
+
+with _graph(
+    "run_time_transpose_into_sum",
+    ["r0", "r1", "r2", "r3"],
+    _cpu(DType.int32, [4]),
+) as run_time_transpose_into_sum:
+    x, perm = (v.tensor for v in run_time_transpose_into_sum.inputs)
+    run_time_transpose_into_sum.output(
+        ops.sum(
+            run_time_ops.transpose(
+                x,
+                perm,
+                ["transposed0", "transposed1", "transposed2", "transposed3"],
+            ),
+            axis=3,
+        )
+    )
+
+
+@pytest.mark.parametrize("perm", [(2, 0, 3, 1), (1, 3, 0, 2)], ids=str)
+def test_run_time_transpose_into_sum(
+    models: dict[str, Model], perm: tuple[int, ...]
+) -> None:
+    """Checks that a reduction over the innermost axis reads its input
+    through a transpose whose permutation is a graph input.
+    """
+    model = models[run_time_transpose_into_sum.name]
+    check_fusion(model, r"mo\.transpose.*mo\.reduce\.add")
+    # Small integers keep the float32 sums exact in any order.
+    x = np.random.default_rng(0).integers(-5, 5, (65, 67, 3, 17))
+    x = x.astype(np.float32)
+    (out,) = execute(model, x, np.array(perm, dtype=np.int32))
+    np.testing.assert_array_equal(
+        out, np.transpose(x, perm).sum(axis=3, keepdims=True)
     )
