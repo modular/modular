@@ -1394,8 +1394,14 @@ ErrorOr<size_t> commitPageSize(Device &dev) {
 }
 
 /// Whether the device's memory manager can hand physical memory back.
+///
+/// Not on HIP, even with its VMM arena on: there `hipMemRelease` of an unmapped
+/// page keeps the physical memory until the address range it was mapped in is
+/// freed (ROCm 7.2.4), and the manager keeps its arena reserved. A carve-out
+/// would lower the budget and free nothing, so the commit it was for runs out
+/// of memory.
 bool canCarveOut(DeviceContext &ctx) {
-  return ctx.device().vmmSupported() &&
+  return ctx.device().vmmSupported() && ctx.device().api() != Device::hipAPI &&
          ctx.device().memoryManager().isVmmEnabled();
 }
 
@@ -1448,7 +1454,7 @@ M_DriverStatus M_DriverBufferCreateReserved(const M_DriverDevice *device,
     return fail(M_DRIVER_NOT_SUPPORTED,
                 "M_DriverBufferCreateReserved: the device has no virtual "
                 "memory management, or its memory manager has no VMM arena "
-                "to take committed memory from");
+                "that hands committed memory back (HIP's does not)");
   ErrorOr<size_t> granularity = commitPageSize(dev);
   if (granularity.isError())
     return fail(granularity, "M_DriverBufferCreateReserved");
@@ -1650,7 +1656,7 @@ M_DriverStatus M_DriverDeviceAllocatorHeadroom(const M_DriverDevice *device,
   if (!canCarveOut(ctx))
     return fail(M_DRIVER_NOT_SUPPORTED,
                 "M_DriverDeviceAllocatorHeadroom: the device's memory manager "
-                "has no VMM arena, so it cannot hand memory back");
+                "has no VMM arena that hands memory back (HIP's does not)");
   *out = ctx.device().memoryManager().carvableBytes();
   return succeed();
 #endif
