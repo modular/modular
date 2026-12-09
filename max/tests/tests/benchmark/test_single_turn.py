@@ -27,6 +27,7 @@ from max.benchmark.benchmark_shared.datasets.types import (
     TextContentBlock,
 )
 from max.benchmark.benchmark_shared.request import RequestFuncInput
+from max.benchmark.benchmark_shared.seeds import Seeds
 from max.benchmark.benchmark_shared.single_turn import (
     build_single_turn_request_input,
     get_request,
@@ -41,8 +42,6 @@ async def generate_test_intervals(
     seed: int = 42,
 ) -> list[float]:
     """Generate request intervals using the actual get_request function."""
-    np.random.seed(seed)
-
     mock_requests = [
         make_sampled_request(f"Test prompt {i}", prompt_len=10, output_len=20)
         for i in range(num_samples)
@@ -51,7 +50,11 @@ async def generate_test_intervals(
     timing_data: dict[str, list[float]] = {}
 
     async for _ in get_request(
-        mock_requests, request_rate, timing_data, burstiness
+        mock_requests,
+        request_rate,
+        timing_data,
+        Seeds(seed),
+        burstiness,
     ):
         pass
 
@@ -169,6 +172,7 @@ async def test_get_request_stops_when_sleep_would_exceed_deadline() -> None:
         timing_data=timing_data,
         burstiness=1.0,
         benchmark_should_end_time=deadline_ns,
+        seeds=Seeds(0),
     ):
         yielded += 1
     elapsed = time.perf_counter() - start

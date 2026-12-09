@@ -159,10 +159,8 @@ def _eligible_turns(
     assert_never(turn)
 
 
-def move_first_turn_response_format(
-    sessions: Sequence[ChatSession],
-) -> list[ChatSession]:
-    """Moves each warmed session's first-turn constraint to its first sent turn.
+def move_first_turn_response_format(session: ChatSession) -> ChatSession:
+    """Moves a warmed session's first-turn constraint to its first sent turn.
 
     `chat_session_driver` replays a session's first `prefix_turns` turns
     locally and never sends their `response_format`. With
@@ -170,36 +168,29 @@ def move_first_turn_response_format(
     `prefix_turns`, the first turn the driver sends. Run this after
     `pick_warmup_population` assigns `prefix_turns`.
 
-    The sessions share their messages with the sampled workload, which later
+    The session shares its messages with the sampled workload, which later
     runs pick start turns from again, so this copies the messages it changes.
 
     Args:
-        sessions: Sessions whose `prefix_turns` are assigned, each below the
-            session's user-turn count. Only the opening user turn of each may
-            carry a `response_format`.
+        session: A session whose `prefix_turns` is assigned, below its
+            user-turn count. Only its opening user turn may carry a
+            `response_format`.
 
     Returns:
-        The sessions, with each warmed session's constraint moved.
+        The session, with its constraint moved if it is warmed.
     """
-    moved: list[ChatSession] = []
-    for session in sessions:
-        user_indices = [
-            i for i, m in enumerate(session.messages) if m.source == "user"
-        ]
-        if session.prefix_turns == 0 or not user_indices:
-            moved.append(session)
-            continue
-        first = session.messages[user_indices[0]]
-        if first.response_format is None:
-            moved.append(session)
-            continue
-        target = user_indices[session.prefix_turns]
-        messages = list(session.messages)
-        messages[user_indices[0]] = dataclasses.replace(
-            first, response_format=None
-        )
-        messages[target] = dataclasses.replace(
-            messages[target], response_format=first.response_format
-        )
-        moved.append(dataclasses.replace(session, messages=messages))
-    return moved
+    user_indices = [
+        i for i, m in enumerate(session.messages) if m.source == "user"
+    ]
+    if session.prefix_turns == 0 or not user_indices:
+        return session
+    first = session.messages[user_indices[0]]
+    if first.response_format is None:
+        return session
+    target = user_indices[session.prefix_turns]
+    messages = list(session.messages)
+    messages[user_indices[0]] = dataclasses.replace(first, response_format=None)
+    messages[target] = dataclasses.replace(
+        messages[target], response_format=first.response_format
+    )
+    return dataclasses.replace(session, messages=messages)

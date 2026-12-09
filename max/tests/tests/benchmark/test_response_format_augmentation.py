@@ -179,7 +179,7 @@ def test_first_turn_constraint_moves_to_the_first_sent_turn() -> None:
     """A warmed session replays its opening turns locally and never sends their
     response_format, so the constraint goes on turn `prefix_turns`."""
     warmed = _first_turn_constrained(prefix_turns=2)
-    (moved,) = move_first_turn_response_format([warmed])
+    moved = move_first_turn_response_format(warmed)
     assert _constrained_turn_indices(moved) == [2]
     assert moved.messages[4].response_format == _RF
     assert moved.prefix_turns == 2
@@ -188,7 +188,7 @@ def test_first_turn_constraint_moves_to_the_first_sent_turn() -> None:
 def test_first_turn_move_leaves_the_sampled_session_unchanged() -> None:
     """Each run picks start turns again from the same sampled sessions."""
     warmed = _first_turn_constrained(prefix_turns=3)
-    move_first_turn_response_format([warmed])
+    move_first_turn_response_format(warmed)
     assert _constrained_turn_indices(warmed) == [0]
 
 
@@ -197,9 +197,8 @@ def test_first_turn_move_skips_cold_and_unconstrained_sessions() -> None:
     unconstrained = dataclasses.replace(
         make_session(1, num_user_turns=4), prefix_turns=2
     )
-    moved = move_first_turn_response_format([cold, unconstrained])
-    assert moved[0] is cold
-    assert moved[1] is unconstrained
+    assert move_first_turn_response_format(cold) is cold
+    assert move_first_turn_response_format(unconstrained) is unconstrained
 
 
 def test_seed_makes_selection_reproducible() -> None:

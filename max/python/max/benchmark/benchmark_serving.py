@@ -82,7 +82,7 @@ from max.benchmark.benchmark_shared.datasets.tool_augmentation import (
 )
 from max.benchmark.benchmark_shared.datasets.types import (
     ChatSamples,
-    ChatSession,
+    IndexedChatSession,
     RequestSamples,
     Samples,
 )
@@ -121,6 +121,7 @@ from max.benchmark.benchmark_shared.request import (
     get_request_driver_class,
     progressbar_request_driver,
 )
+from max.benchmark.benchmark_shared.seeds import Seeds
 from max.benchmark.benchmark_shared.server_metrics import (
     MACH_METRICS_QUIET_S,
     MissingEngineMetricsError,
@@ -500,11 +501,11 @@ async def _benchmark_with_client(
     # pick_warmup_population assigns each picked session a random
     # prefix_turns; prerun_warmup_turns fires one request per session
     # covering that prefix. Sessions arriving mid-benchmark start cold.
-    chat_sessions: Sequence[ChatSession] | None = None
+    chat_sessions: list[IndexedChatSession] | None = None
     plan = _warmup_plan(args, session.samples, request_rate, max_concurrency)
     if isinstance(session.samples, ChatSamples):
         assert session.tokenizer is not None
-        chat_sessions = session.samples.chat_sessions
+        chat_sessions = session.samples.indexed_sessions()
         if plan is not None and plan.count:
             warmup_count = plan.count
             chat_sessions, report = pick_warmup_population(
@@ -513,7 +514,7 @@ async def _benchmark_with_client(
                 warmup_multiturn=True,
                 warmup_oversample_factor=plan.oversample_factor,
                 main_pool_target=plan.main_pool_target,
-                rng=np.random.default_rng(args.seed),
+                seeds=session.seeds,
                 delay_biased=args.warmup_delay_biased,
                 est_ttft_ms=args.warmup_delay_estimated_ttft_ms,
                 est_tpot_ms=args.warmup_delay_estimated_tpot_ms,
@@ -526,9 +527,16 @@ async def _benchmark_with_client(
                 args.openai_response_format is not None
                 and args.response_format_turn == "first"
             ):
-                chat_sessions = move_first_turn_response_format(chat_sessions)
+                chat_sessions = [
+                    IndexedChatSession(
+                        s.index, move_first_turn_response_format(s.session)
+                    )
+                    for s in chat_sessions
+                ]
             cold_count = sum(
-                1 for s in chat_sessions[:warmup_count] if s.prefix_turns == 0
+                1
+                for s in chat_sessions[:warmup_count]
+                if s.session.prefix_turns == 0
             )
             logger.info(
                 "Warming up multi-turn sessions: %d sessions (%d will"
@@ -538,7 +546,7 @@ async def _benchmark_with_client(
                 cold_count,
             )
         await prerun_warmup_turns(
-            sessions=chat_sessions,
+            sessions=[s.session for s in chat_sessions],
             request_driver=base_driver,
             model_id=session.model_id,
             api_url=session.api_url,
@@ -666,6 +674,7 @@ async def _benchmark_with_client(
                 max_output_len=args.max_output_len,
                 sampling=args.sampling,
                 lora_manager=session.lora_manager,
+                seeds=session.seeds,
                 run_prefix=run_prefix,
                 run_prefix_len=run_prefix_len,
                 disable_ignore_eos=args.disable_ignore_eos,
@@ -700,6 +709,7 @@ async def _benchmark_with_client(
                 tokenizer=session.tokenizer,
                 ignore_first_turn_stats=args.ignore_first_turn_stats,
                 lora_manager=session.lora_manager,
+                seeds=session.seeds,
                 warmup_delay_ms=args.chat_warmup_delay_ms,
                 sampling=args.sampling,
                 run_prefix=run_prefix,
@@ -751,6 +761,7 @@ async def _benchmark_with_client(
                 tokenizer=session.tokenizer,
                 ignore_first_turn_stats=args.ignore_first_turn_stats,
                 lora_manager=session.lora_manager,
+                seeds=session.seeds,
                 warmup_delay_ms=args.chat_warmup_delay_ms,
                 max_concurrency=max_concurrency,
                 sampling=args.sampling,
@@ -1069,6 +1080,7 @@ class BenchmarkSession:
     tokenizer: PreTrainedTokenizerBase | None
     samples: Samples
     lora_manager: LoRABenchmarkManager | None
+    seeds: Seeds
     trace_path: str | None
     orig_skip_first: int | None
     orig_skip_last: int | None
@@ -1361,19 +1373,15 @@ def _build_session(
         args, benchmark_dataset, benchmark_task, tokenizer, chat, args.seed
     )
 
+    assert args.seed is not None, "resolve_seed must run first"
+    seeds = Seeds(args.seed)
     lora_manager = None
     if args.lora_paths:
-        num_requests = (
-            len(samples.requests)
-            if isinstance(samples, RequestSamples)
-            else len(samples.chat_sessions)
-        )
         lora_manager = LoRABenchmarkManager(
             lora_paths=args.lora_paths,
-            num_requests=num_requests,
+            seeds=seeds,
             traffic_ratios=args.per_lora_traffic_ratio or None,
             uniform_ratio=args.lora_uniform_traffic_ratio,
-            seed=args.seed,
             max_concurrent_lora_ops=args.max_concurrent_lora_ops,
         )
         lora_manager.log_traffic_distribution()
@@ -1395,6 +1403,7 @@ def _build_session(
         tokenizer=tokenizer,
         samples=samples,
         lora_manager=lora_manager,
+        seeds=seeds,
         trace_path=trace_path,
         orig_skip_first=args.skip_first_n_requests,
         orig_skip_last=args.skip_last_n_requests,
@@ -1559,12 +1568,12 @@ def _run_dry_run_sweep(
                 logger.info("This run will not pre-warm any sessions.")
                 continue
             _, report = pick_warmup_population(
-                session.samples.chat_sessions,
+                session.samples.indexed_sessions(),
                 plan.count,
                 warmup_multiturn=True,
                 warmup_oversample_factor=plan.oversample_factor,
                 main_pool_target=plan.main_pool_target,
-                rng=np.random.default_rng(args.seed),
+                seeds=session.seeds,
                 delay_biased=args.warmup_delay_biased,
                 est_ttft_ms=args.warmup_delay_estimated_ttft_ms,
                 est_tpot_ms=args.warmup_delay_estimated_tpot_ms,
@@ -1628,11 +1637,6 @@ def _run_benchmark_sweep(
                     )
 
                 logger.info("mc=%s seed=%d", mc, args.seed)
-                # Every run draws its arrival times from the seed, so runs
-                # at different loads pace the same workload alike.
-                random.seed(args.seed)
-                np.random.seed(args.seed)
-
                 result, ok = uvloop.run(benchmark(args, session, mc, rr))
                 iteration_results.append(result)
                 if not ok:
