@@ -1,7 +1,5 @@
 // RUN: mo-opt %s --mo-shape-inference --gc-pipeline=constant-fold=false -o %t.mlir
-
-// RUN: mo-opt %s --mo-shape-inference --gc-pipeline="constant-fold=false fuse-jit-kernels=false" -o %t_no_fuse.mlir
-// RUN: python3 %mo_vs_numpy_py -n ElementwiseBoolOps -f %t_no_fuse.mlir | FileCheck %s
+// RUN: python3 %mo_vs_numpy_py -n ElementwiseBoolOps -f %t.mlir | FileCheck %s
 
 // CHECK: All MO values match numpy
 

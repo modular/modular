@@ -1,12 +1,6 @@
 // RUN: mo-opt --gc-pipeline %s -o %t.mlir
 // RUN: mt --execute --model-inputs=ones %t.mlir | FileCheck %s
 
-// RUN: mo-opt --gc-pipeline="fuse-mutable-load-store=false" %s -o %t.mlir
-// RUN: mt --execute --model-inputs=ones %t.mlir | FileCheck %s
-
-// RUN: mo-opt --gc-pipeline="fuse-jit-kernels=false" %s -o %t.mlir
-// RUN: mt --execute --model-inputs=ones %t.mlir | FileCheck %s
-
 // CHECK-LABEL: --- Running 'basic_if_tb':
 // CHECK{LITERAL}: 'basic_if_tb' returned tensor([[2.0000, 2.0000],
 // CHECK{LITERAL}: [2.0000, 2.0000]], dtype=f32, shape=[2,2])

@@ -1,9 +1,6 @@
 // RUN: mo-opt %s --gc-pipeline="constant-fold=false" -o %t.mlir
 // RUN: mt --execute --result-output-style=full %t.mlir | FileCheck %s
 
-// RUN: mo-opt %s --gc-pipeline="trivial-kernel-opt=false constant-fold=false" -o %t_no_opt.mlir
-// RUN: mt --execute --result-output-style=full %t_no_opt.mlir | FileCheck %s
-
 // Generated from numpy:
 // Add i to each input
 // Reshape each input
@@ -62,7 +59,6 @@ mo.graph @concat_0axis_special_reshape_10_num10_test(%arg0 : !mo.tensor<[10], si
 // CHECK-LABEL: --- Running 'concat_0axis_special_reshape_10_num10_test'
 // CHECK: 'concat_0axis_special_reshape_10_num10_test' returned tensor<10x10xsi32> [4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40]
 
-
 mo.graph @concat_0axis_special_reshape_2_2_num10_test(%arg0 : !mo.tensor<[2, 2], si32>) -> (!mo.tensor<[10, 2, 2], si32>) {
 	%cst_0 = mo.constant <#M.dense_array<1> : tensor<1xsi32>> : !mo.tensor<[1], si32>
 	%bcast_0 = mo.static.broadcast_to(%cst_0) : !mo.tensor<[1], si32> -> !mo.tensor<[2, 2], si32>
@@ -115,7 +111,6 @@ mo.graph @concat_0axis_special_reshape_2_2_num10_test(%arg0 : !mo.tensor<[2, 2],
 // CHECK-LABEL: --- Running 'concat_0axis_special_reshape_2_2_num10_test'
 // CHECK: 'concat_0axis_special_reshape_2_2_num10_test' returned tensor<10x2x2xsi32> [4, 4, 4, 4, 8, 8, 8, 8, 12, 12, 12, 12, 16, 16, 16, 16, 20, 20, 20, 20, 24, 24, 24, 24, 28, 28, 28, 28, 32, 32, 32, 32, 36, 36, 36, 36, 40, 40, 40, 40]
 
-
 mo.graph @concat_0axis_special_reshape_2_2_4_num10_test(%arg0 : !mo.tensor<[2, 2, 4], si32>) -> (!mo.tensor<[10, 2, 2, 4], si32>) {
 	%cst_0 = mo.constant <#M.dense_array<1> : tensor<1xsi32>> : !mo.tensor<[1], si32>
 	%bcast_0 = mo.static.broadcast_to(%cst_0) : !mo.tensor<[1], si32> -> !mo.tensor<[2, 2, 4], si32>
@@ -167,7 +162,6 @@ mo.graph @concat_0axis_special_reshape_2_2_4_num10_test(%arg0 : !mo.tensor<[2, 2
 
 // CHECK-LABEL: --- Running 'concat_0axis_special_reshape_2_2_4_num10_test'
 // CHECK: 'concat_0axis_special_reshape_2_2_4_num10_test' returned tensor<10x2x2x4xsi32> [4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40]
-
 
 mo.graph @concat_0axis_special_reshape_1_2_1_1_2_1_4_num10_test(%arg0 : !mo.tensor<[1, 2, 1, 1, 2, 1, 4], si32>) -> (!mo.tensor<[10, 1, 2, 1, 1, 2, 1, 4], si32>) {
 	%cst_0 = mo.constant <#M.dense_array<1> : tensor<1xsi32>> : !mo.tensor<[1], si32>

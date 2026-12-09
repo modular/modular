@@ -1,9 +1,6 @@
 // RUN: mo-opt %s --gc-pipeline=constant-fold=false -o %t.mlir
 // RUN: python3 %mo_vs_numpy_py -n ElementwiseBoolOpsStatic -f %t.mlir | FileCheck %s
 
-// RUN: mo-opt %s --gc-pipeline="constant-fold=false fuse-jit-kernels=false" -o %t_no_fuse.mlir
-// RUN: python3 %mo_vs_numpy_py -n ElementwiseBoolOpsStatic -f %t_no_fuse.mlir | FileCheck %s
-
 // CHECK: All MO values match numpy
 
 module {

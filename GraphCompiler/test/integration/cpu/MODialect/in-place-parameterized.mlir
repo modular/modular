@@ -1,12 +1,6 @@
 // RUN: mo-opt --gc-pipeline %s -o %t.mlir
 // RUN: mt --execute --model-inputs=ones --input-shapes=4x4 --input-shapes=2x2 %t.mlir | FileCheck %s
 
-// RUN: mo-opt --gc-pipeline="fuse-mutable-load-store=false" %s -o %t.mlir
-// RUN: mt --execute --model-inputs=ones --input-shapes=4x4 --input-shapes=2x2 %t.mlir | FileCheck %s
-
-// RUN: mo-opt --gc-pipeline="fuse-jit-kernels=false" %s -o %t.mlir
-// RUN: mt --execute --model-inputs=ones --input-shapes=4x4 --input-shapes=2x2 %t.mlir | FileCheck %s
-
 // CHECK-LABEL: --- Running 'parameterized':
 // CHECK{LITERAL}: 'parameterized' returned tensor([[-2.0000, 1.0000, -2.0000, 1.0000],
 // CHECK{LITERAL}: [1.0000, 1.0000, 1.0000, 1.0000],

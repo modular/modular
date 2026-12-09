@@ -41,12 +41,6 @@ struct GCPipelineOptions : public mlir::PassPipelineOptions<GCPipelineOptions> {
           "If the symbolic optimizer is allowed to assume that there will be no"
           "undefined math operations such as divisions by 0"),
       llvm::cl::init(true)};
-  Option<bool> fuseJitKernels{
-      *this, "fuse-jit-kernels",
-      llvm::cl::desc(
-          "Fusing kernels is on by default but will do nothing if useJit is "
-          "off. If use jit is on then we will fuse incoming jit kernels."),
-      llvm::cl::init(true)};
   Option<bool> enableProfileScopeTracing{
       *this, "enable-profile-scope-tracing",
       llvm::cl::desc("Synthesize profiler trace ranges from contiguous runs"
@@ -71,16 +65,6 @@ struct GCPipelineOptions : public mlir::PassPipelineOptions<GCPipelineOptions> {
       llvm::cl::desc("Stop after emit-mojo instead of JIT-compiling the "
                      "kernels."),
       llvm::cl::init(false)};
-  Option<bool> fuseMutableLoadStore{
-      *this, "fuse-mutable-load-store",
-      llvm::cl::desc("If set to false will disable the creation of in-place "
-                     "kernels, instead lowering to explicit copies into and "
-                     "out of mo.buffer values. Primarily used for testing."),
-      llvm::cl::init(true)};
-  Option<bool> usePatterns{
-      *this, "use-patterns",
-      llvm::cl::desc("Lower to hand-fused kernels using pattern matching."),
-      llvm::cl::init(true)};
   Option<std::string> cacheDir{
       *this, "cache-dir",
       llvm::cl::desc("Path used by the CAS subsystem to establish its backing "
@@ -103,13 +87,6 @@ struct GCPipelineOptions : public mlir::PassPipelineOptions<GCPipelineOptions> {
       *this, "mo-shape-inference",
       llvm::cl::desc("Run shape inference on the input before other "
                      "optimizations and lowering."),
-      llvm::cl::init(true)};
-  Option<bool> performTrivialKernelOpt{
-      *this, "trivial-kernel-opt",
-      llvm::cl::desc(
-          "If true we will promote trivial kernels to synchronous kernels"
-          "which then can be soft-fused together. This is the default but"
-          "is available as a flag for tests."),
       llvm::cl::init(true)};
   Option<std::string> saveTempPrefix{
       *this, "save-temp-prefix",
@@ -145,10 +122,6 @@ struct GCPipelineOptions : public mlir::PassPipelineOptions<GCPipelineOptions> {
       *this, "enable-compiled-regions-fusion",
       llvm::cl::desc("If false, will disable compiled region fusion"),
       llvm::cl::init(true)};
-  Option<bool> enablePostABIRegionFusion{
-      *this, "enable-post-abi-regions-fusion",
-      llvm::cl::desc("If false, will disable post-abi compiled region fusion"),
-      llvm::cl::init(false)};
   Option<bool> debugPrintAllTensors{
       *this, "debug-print-all-tensors",
       llvm::cl::desc("If enabled, print all intermediate tensors. The usual "
@@ -172,12 +145,6 @@ struct GCPipelineOptions : public mlir::PassPipelineOptions<GCPipelineOptions> {
   ListOption<std::string> dimNames{
       *this, "dim-names",
       llvm::cl::desc("Named dimensions for each input of the MO graph")};
-  Option<size_t> softFusionNonHostKernelLimit{
-      *this, "soft-fusion-non-host-kernel-limit",
-      llvm::cl::desc(
-          "Maximum number of non-host kernels to place in a single soft fused "
-          "kernel."),
-      llvm::cl::init(3)};
   Option<bool> timeMOGGCompile{
       *this, "time-mogg-compile",
       llvm::cl::desc("Turns on timing for the KGEN passes invoked by mogg"),
@@ -326,10 +293,6 @@ struct MoPipelineOptions : public mlir::PassPipelineOptions<MoPipelineOptions> {
           "from another module via `MOGG::copyKernelDecls`). Skips the "
           "`mogg-import-packages` pass entirely."),
       llvm::cl::init(false)};
-  Option<bool> usePatterns{
-      *this, "use-patterns",
-      llvm::cl::desc("Lower to hand-fused kernels using pattern matching."),
-      llvm::cl::init(true)};
   Option<bool> sanityCheckShapeFuncs{
       *this, "sanity-check-shape-funcs",
       llvm::cl::desc(
@@ -358,23 +321,6 @@ struct MoPipelineOptions : public mlir::PassPipelineOptions<MoPipelineOptions> {
                      "defaultDevice. For example, for NVIDIA GPUs this is the "
                      "compute capability (i.e. sm_X)"),
       llvm::cl::init("")};
-  Option<bool> fuseJitKernels{
-      *this, "fuse-jit-kernels",
-      llvm::cl::desc(
-          "Fusing kernels is on by default but will do nothing if useJit is "
-          "off. If use jit is on then we will fuse incoming jit kernels."),
-      llvm::cl::init(true)};
-};
-
-/// Options for `map-pipeline`.
-struct MapPipelineOptions
-    : public mlir::PassPipelineOptions<MapPipelineOptions> {
-  Option<bool> fuseMutableLoadStore{
-      *this, "fuse-mutable-load-store",
-      llvm::cl::desc("If set to false will disable the creation of in-place "
-                     "kernels, instead lowering to explicit copies into and "
-                     "out of mo.buffer values. Primarily used for testing."),
-      llvm::cl::init(true)};
 };
 
 /// Options for `mogg-pipeline`.
@@ -435,7 +381,7 @@ struct MgpPipelineOptions
 /// Builds individual sub-pipelines.
 void buildMoPipeline(mlir::OpPassManager &pm, const MoPipelineOptions &opts);
 /// Passes between `mo-to-map` and `mogg-to-mgp`.
-void buildMapPipeline(mlir::OpPassManager &pm, const MapPipelineOptions &opts);
+void buildMapPipeline(mlir::OpPassManager &pm);
 void buildMoggPipeline(mlir::OpPassManager &pm,
                        const MoggPipelineOptions &opts);
 void buildMgpPipeline(mlir::OpPassManager &pm, const MgpPipelineOptions &opts);

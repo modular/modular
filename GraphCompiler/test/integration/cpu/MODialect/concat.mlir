@@ -1,9 +1,6 @@
 // RUN: mo-opt %s --mo-shape-inference --gc-pipeline=constant-fold=false -o %t.mlir
 // RUN: mt --execute --model-inputs=ones --result-output-style=full %t.mlir | FileCheck %s
 
-// RUN: mo-opt %s --mo-shape-inference --gc-pipeline="trivial-kernel-opt=false constant-fold=false" -o %t_no_opt.mlir
-// RUN: mt --execute --model-inputs=ones --result-output-style=full %t_no_opt.mlir | FileCheck %s
-
 // CHECK: --- Running 'concat_static_output':
 // CHECK-NEXT: 'concat_static_output' returned tensor<6xsi32> [2, 1, 1, 3, 3, 3]
 mo.graph @concat_static_output(%arg2: !mo.tensor<[2], si32>) -> (!mo.tensor<[6], si32>) {

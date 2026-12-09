@@ -245,7 +245,7 @@ Pass definition:
 #### Description
 
 "Fuses" an `mo.mutable.load` into a `map.iter.elementwise` so the loop reads the
-buffer-semantic tensor directly. Enabled by the `fuseMutableLoadStore` option.
+buffer-semantic tensor directly.
 
 #### Dialects
 

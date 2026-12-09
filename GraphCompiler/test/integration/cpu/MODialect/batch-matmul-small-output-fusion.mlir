@@ -1,4 +1,4 @@
-// RUN: mo-opt %s --gc-pipeline="trivial-kernel-opt=false constant-fold=false" | FileCheck %s --check-prefix=CHECK-IR
+// RUN: mo-opt %s --gc-pipeline=constant-fold=false | FileCheck %s --check-prefix=CHECK-IR
 // RUN: mt --execute --result-output-style=full %s | FileCheck %s --check-prefix=CHECK-MT
 
 // The two fusion systems nest the broadcast differently inside the summary, so

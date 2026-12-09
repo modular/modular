@@ -5,8 +5,8 @@
 // body is compiled on the host before projection, so its load reaches the
 // access-disabled proxy and trips the gate. The gate keys on what is captured,
 // not on the closure flavor or how many layers it is threaded through.
-// Positive counterpart:
-// `mogg-kernel-api-e2e-trait-fused-load-host-unified-closure.mlir`.
+// Positive counterpart: `quantize_static_scaled_float8`, whose closure captures
+// `unsafe_fused_view` of its input (`test_static_scaled_fp8_quant_fusion.py`).
 // CHECK: fused load is only valid on an access-enabled tensor
 mo.graph @trait_fused_load_host_closure_negative_graph(%x: !mo.tensor<[4], f32>) -> !mo.tensor<[4], f32> {
     %ch0 = mo.chain.create()

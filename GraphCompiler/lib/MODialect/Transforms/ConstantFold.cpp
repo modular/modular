@@ -771,9 +771,6 @@ ErrorOr<ModelsWithBuffer> ConstantFoldPass::lowerSubgraphs(ModuleOp module) {
   moOpts.constantFold = false;
   // Reduce Memory overhead by not fusing compiled-regions primitives.
   moOpts.enableCompiledRegionsFusion = false;
-  // This will fold sequence of trivial kernels not on host, leading to huge
-  // kernels (in terms of code size).
-  moOpts.performTrivialKernelOpt = false;
   // Assign ops to CPU so we can constant fold there.
   moOpts.defaultDeviceLabel = kCPULabel;
   // The folded model runs in this process, so compile for the host even when
@@ -782,9 +779,6 @@ ErrorOr<ModelsWithBuffer> ConstantFoldPass::lowerSubgraphs(ModuleOp module) {
   moOpts.compileForHostExecution = true;
   // Force all kernels to be synchronous. This prevents higher memory usage.
   moOpts.forceSync = true;
-  // Constant subgraphs are mostly isolated, so post-ABI fusion only costs
-  // compile time.
-  moOpts.enablePostABIRegionFusion = false;
   MO::buildGCPipeline(pm, moOpts);
   if (failed(runPipeline(pm, module)))
     return Error("Failed to run MOToMGP pipeline");
