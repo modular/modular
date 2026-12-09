@@ -41,6 +41,7 @@ from std.sys import (
 )
 
 from std.algorithm import vectorize
+from std.memory.alloc import Layout, alloc, dealloc
 
 # ===-----------------------------------------------------------------------===#
 # memcmp
@@ -384,29 +385,21 @@ def unsafe_memmove[
         count: The number of elements to copy.
     """
     var n = count * size_of[T]()
-    # The interpreter does not support `llvm.memmove`
+    # The interpreter cannot evaluate `llvm.memmove`, but it runs
+    # `llvm.memcpy` natively. A copy through a temporary buffer takes two
+    # calls for any overlap. A chunked copy takes one call per
+    # `dest - src` bytes, which is slow for small shifts.
     if __is_run_in_comptime_interpreter:
-        var distance = Int(dest) - Int(src)
-        if distance == 0:
+        if n == 0 or Int(dest) == Int(src):
             return
-        var chunk = abs(distance)
-        var dest_bytes = dest.unsafe_bitcast[Byte]()
-        var src_bytes = src.unsafe_bitcast[Byte]()
-        if distance > 0:
-            for end in range(n, 0, -chunk):
-                var start = max(end - chunk, 0)
-                unsafe_memcpy(
-                    dest=dest_bytes.unsafe_offset(start),
-                    src=src_bytes.unsafe_offset(start),
-                    count=end - start,
-                )
-        else:
-            for start in range(0, n, chunk):
-                unsafe_memcpy(
-                    dest=dest_bytes.unsafe_offset(start),
-                    src=src_bytes.unsafe_offset(start),
-                    count=min(chunk, n - start),
-                )
+        var tmp = alloc(Layout[Byte](length=n))
+        unsafe_memcpy(
+            dest=tmp.unsafe_ptr(), src=src.unsafe_bitcast[Byte](), count=n
+        )
+        unsafe_memcpy(
+            dest=dest.unsafe_bitcast[Byte](), src=tmp.unsafe_ptr(), count=n
+        )
+        dealloc(tmp^)
     else:
         llvm_intrinsic["llvm.memmove", NoneType](
             # <dest>, <src>, <len>, <isvolatile>
