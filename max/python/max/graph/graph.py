@@ -663,6 +663,21 @@ def _set_output_param_decls(op: Operation, params: dict[str, None]) -> None:
         )
 
 
+def _string_value(attr: object) -> str:
+    assert isinstance(attr, builtin.StringAttr)
+    return attr.value
+
+
+def _recorded_kernel_paths(op: _mo.GraphOp) -> list[Path]:
+    """Returns the kernel library paths that ``op`` records."""
+    attrs = op.discardable_attributes
+    if _KERNEL_LIBRARY_PATHS_ATTR_NAME not in attrs:
+        return []
+    paths = attrs[_KERNEL_LIBRARY_PATHS_ATTR_NAME]
+    assert isinstance(paths, builtin.ArrayAttr)
+    return [Path(_string_value(path)) for path in paths.value]
+
+
 class Module:
     """A container for one or more :class:`Graph` instances compiled together.
 
@@ -759,6 +774,64 @@ class Module:
             if isinstance(op, _mo.GraphOp) and not op.is_subgraph:
                 names.append(op.sym_name)
         return names
+
+    @property
+    def bytecode(self) -> bytes:
+        """The module as MLIR bytecode.
+
+        :meth:`from_bytecode` reads it back exactly.
+        """
+        return self.mlir_module.bytecode
+
+    @classmethod
+    def from_bytecode(cls, data: bytes | memoryview) -> Module:
+        """Reads a module from MLIR bytecode.
+
+        Args:
+            data: Bytecode from :attr:`bytecode`.
+
+        Returns:
+            A new :class:`Module` holding the deserialized graphs.
+
+        Raises:
+            ValueError: If ``data`` is not valid MLIR bytecode.
+        """
+        # Operation.from_bytecode takes bytes, so a memoryview is copied here.
+        return cls(mlir_module=Operation.from_bytecode(bytes(data)))
+
+    def graph(self, name: str) -> Graph:
+        """Returns the graph called ``name`` as a read-only view.
+
+        The returned :class:`Graph` shares this module's MLIR, reports its
+        :attr:`~Graph.inputs` and :attr:`~Graph.output_types`, and carries the
+        kernel libraries recorded in the module. It is for inspection and
+        compilation: adding ops to it is not supported, because the chain
+        values a built graph threads through its ops are not recovered.
+
+        Args:
+            name: The name of a graph in this module.
+
+        Returns:
+            The graph.
+
+        Raises:
+            ValueError: If the module has no graph named ``name``.
+        """
+        graphs = (
+            op for op in self.mlir_module.body if isinstance(op, _mo.GraphOp)
+        )
+        op = next((op for op in graphs if op.sym_name == name), None)
+        if op is None:
+            raise ValueError(
+                f"module has no graph {name!r}; its top-level graphs are"
+                f" {self.top_level_graph_names()}"
+            )
+        paths = _recorded_kernel_paths(op)
+        graph = Graph.__new__(Graph)
+        graph.name = name
+        graph.strict_device_placement = DevicePlacementPolicy.Warn
+        graph._attach(self.mlir_module, op, KernelLibrary(paths), paths)
+        return graph
 
     def _to_mlir_str(self, *, source_locations: bool = False) -> str:
         """Serializes this module to MLIR assembly text.
@@ -1063,13 +1136,9 @@ class Graph:
             the ``input_types`` passed at construction, excluding internal
             chain values.
         """
-        body_args = self._graph_body.arguments
-        chain_count = len(self.device_chains) if self._has_chain_input else 0
-        if body_args and chain_count:
-            body_args = body_args[:-chain_count]
-
+        args = (_Value._from_cmlir(arg) for arg in self._graph_body.arguments)
         return tuple(
-            Value.from_mlir(_Value._from_cmlir(arg)) for arg in body_args
+            Value.from_mlir(arg) for arg in args if not _is_chain_value(arg)
         )
 
     def add_subgraph(
@@ -1650,28 +1719,36 @@ class Graph:
         return tree.unflatten(self._output_structure, types)
 
     def _load_mlir(self, path: Path) -> None:
+        with open(path) as f, _location():
+            module = _parse_module_via_cmlir(f.read(), default_mlir_context())
+        # The mo.graph op is the first operation in the module body block.
+        op = module.body[0]
+        assert isinstance(op, _mo.GraphOp)
+        paths = _recorded_kernel_paths(op)
+        self._attach(module, op, KernelLibrary(paths), paths)
+
+    def _attach(
+        self,
+        module: builtin.ModuleOp,
+        op: _mo.GraphOp,
+        kernel_library: KernelLibrary,
+        source_extension_paths: Sequence[Path],
+    ) -> None:
+        """Makes this graph a view of ``op``, an ``mo.graph`` in ``module``.
+
+        A loaded, copied or looked-up graph wraps ops that were built
+        elsewhere. It sets what reading and compiling a graph use, not the
+        state that adding ops needs (weights, chains, params), so the result
+        is for inspection and compilation only.
+        """
         self._context_state = []
         self._data_dependent_dims = 0
-        with open(path) as f:
-            context = default_mlir_context()
-            with _location():
-                self._module = _parse_module_via_cmlir(f.read(), context)
-                # Set the mo.graph op, which is the first operation in the
-                # module body block.
-                self._mlir_op = mlir.Operation._CAPICreate(
-                    self._module.body[0]._CAPIPtr
-                )
-
-        # Initialize the Kernel Library
-        kernels_paths = []
-        if _KERNEL_LIBRARY_PATHS_ATTR_NAME in self._mlir_op.attributes:
-            paths_attr = self._mlir_op.attributes[
-                _KERNEL_LIBRARY_PATHS_ATTR_NAME
-            ]
-            if isinstance(paths_attr, mlir.ArrayAttr):
-                kernels_paths = [Path(str(x)) for x in paths_attr]
-        self._kernel_library = KernelLibrary(kernels_paths)
-        self._source_extension_paths = kernels_paths
+        self._module = module
+        self._mlir_op = mlir.Operation._CAPICreate(op._CAPIPtr)
+        self._graph_body = self._mlir_op.regions[0].blocks[0]
+        self._current_block = self._graph_body
+        self._kernel_library = kernel_library
+        self._source_extension_paths = list(source_extension_paths)
 
     def copy(self) -> Graph:
         """Creates a deep copy of this graph.
@@ -1699,17 +1776,14 @@ class Graph:
             )
         module = self._module.clone()
         assert isinstance(module, builtin.ModuleOp)
+        op = module.body[0]
+        assert isinstance(op, _mo.GraphOp)
         copied = Graph.__new__(Graph)
         copied.name = self.name
         copied.strict_device_placement = self.strict_device_placement
-        copied._context_state = []
-        copied._module = module
-        # Mirrors _load_mlir: the mo.graph op is the first operation in the
-        # module body block.
-        copied._mlir_op = mlir.Operation._CAPICreate(module.body[0]._CAPIPtr)
-        copied._kernel_library = self._kernel_library
-        copied._source_extension_paths = list(self._source_extension_paths)
-        copied._data_dependent_dims = 0
+        copied._attach(
+            module, op, self._kernel_library, self._source_extension_paths
+        )
         return copied
 
     def _allocate_data_dependent_ordinal(self) -> int:
