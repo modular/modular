@@ -355,8 +355,8 @@ def main():
         c_size_t(len(c_values)),
         c_size_t(size_of[c_int]()),
         lambda (
-            a: MutOpaquePointer[MutUntrackedOrigin],
-            b: MutOpaquePointer[MutUntrackedOrigin],
+            a: MutOpaquePointer[MutUnsafeUntrackedOrigin],
+            b: MutOpaquePointer[MutUnsafeUntrackedOrigin],
         ) abi(.c) -> c_int: a.unsafe_bitcast[c_int]()[]
         - b.unsafe_bitcast[c_int]()[]
     )

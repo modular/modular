@@ -79,7 +79,7 @@ struct Stats:
     var mean: Float64
 
 
-comptime Handle = MutOpaquePointer[MutUntrackedOrigin]
+comptime Handle = MutOpaquePointer[MutUnsafeUntrackedOrigin]
 
 
 @export("stats_new")
@@ -166,7 +166,7 @@ from std.math import sqrt
 
 @export("rms")
 def rms(
-    samples: Pointer[Float32, ImmUntrackedOrigin], count: c_size_t
+    samples: Pointer[Float32, ImmUnsafeUntrackedOrigin], count: c_size_t
 ) abi(.c) -> Float64:
     var total: Float64 = 0
     for sample in Span(unsafe_ptr=samples, length=Int(count)):
@@ -182,8 +182,8 @@ def rms(
 # counting up to the terminating zero.
 @export("greet")
 def greet(
-    name: Pointer[c_char, ImmUntrackedOrigin]
-) abi(.c) -> Pointer[c_char, MutUntrackedOrigin]:
+    name: Pointer[c_char, ImmUnsafeUntrackedOrigin]
+) abi(.c) -> Pointer[c_char, MutUnsafeUntrackedOrigin]:
     # An export can't raise, so the lossy conversion stands in for a check.
     var span = CStringSpan(unsafe_from_ptr=name)
     var text = "Hello, " + String(from_utf8_lossy=span.as_bytes()) + "!"
@@ -197,7 +197,7 @@ def greet(
 
 
 @export("free_string")
-def free_string(string: Pointer[c_char, MutUntrackedOrigin]) abi(.c):
+def free_string(string: Pointer[c_char, MutUnsafeUntrackedOrigin]) abi(.c):
     var length = Int(external_call["strlen", c_size_t](string))
     dealloc(
         Allocation(
@@ -211,7 +211,7 @@ from std.ffi import c_double, c_int
 from std.math import pi, sin
 from std.memory import MutOpaquePointer
 
-comptime Context = MutOpaquePointer[MutUntrackedOrigin]
+comptime Context = MutOpaquePointer[MutUnsafeUntrackedOrigin]
 comptime Progress = def(c_double, Context) thin abi(.c)
 
 

@@ -185,7 +185,7 @@ def test_platform_map() raises:
 
 # --- Opaque handles ---
 
-comptime FILE = Optional[MutOpaquePointer[MutUntrackedOrigin]]
+comptime FILE = Optional[MutOpaquePointer[MutUnsafeUntrackedOrigin]]
 
 
 def test_file_alias() raises:
@@ -235,7 +235,7 @@ def test_nested_fields() raises:
     assert_equal(size_of[Device](), 24)
     var device = Device(name=Array[c_char, 16](fill=0), pair=DivT(0, 0))
     # char *strcpy(char *dst, const char *src);
-    _ = external_call["strcpy", Pointer[c_char, MutUntrackedOrigin]](
+    _ = external_call["strcpy", Pointer[c_char, MutUnsafeUntrackedOrigin]](
         device.name.unsafe_ptr(), "sensor0".as_c_string_span()
     )
     var name = CStringSpan(unsafe_from_ptr=device.name.unsafe_ptr())
@@ -252,9 +252,9 @@ def test_pass_any_struct() raises:
     # 127.0.0.1 in network byte order, read as a little-endian UInt32.
     var addr = InAddr(s_addr=0x0100007F)
     # char *inet_ntoa(struct in_addr in);
-    var text = external_call["inet_ntoa", Pointer[c_char, ImmUntrackedOrigin]](
-        addr
-    )
+    var text = external_call[
+        "inet_ntoa", Pointer[c_char, ImmUnsafeUntrackedOrigin]
+    ](addr)
     var span = CStringSpan(unsafe_from_ptr=text)
     assert_equal(String(from_utf8=span.as_bytes()), "127.0.0.1")
 
@@ -364,7 +364,7 @@ def test_utf8_choices() raises:
 
 # --- Function pointers ---
 
-comptime Context = MutOpaquePointer[MutUntrackedOrigin]
+comptime Context = MutOpaquePointer[MutUnsafeUntrackedOrigin]
 comptime Progress = def(c_double, Context) thin abi(.c)
 
 
@@ -372,7 +372,7 @@ def record(fraction: c_double, context: Context) abi(.c):
     context.unsafe_bitcast[c_double]()[] = fraction
 
 
-comptime ConstIntPointer = Pointer[c_int, ImmUntrackedOrigin]
+comptime ConstIntPointer = Pointer[c_int, ImmUnsafeUntrackedOrigin]
 
 
 def ascending(left: ConstIntPointer, right: ConstIntPointer) abi(.c) -> c_int:
@@ -419,7 +419,7 @@ def test_function_types() raises:
         Pointer(to=latest)
         .unsafe_bitcast[NoneType]()
         .unsafe_mut_cast[True]()
-        .unsafe_origin_cast[MutUntrackedOrigin](),
+        .unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
     )
     assert_equal(latest, 0.5)
 

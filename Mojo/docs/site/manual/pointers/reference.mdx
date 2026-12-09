@@ -47,7 +47,7 @@ to the next node:
 struct Node[T: ImplicitlyCopyable & Writable & Deinitable](
     Movable
 ):
-    comptime NodePointer = Pointer[Self, MutUntrackedOrigin]
+    comptime NodePointer = Pointer[Self, MutUnsafeUntrackedOrigin]
 
 
     var value: Optional[Self.T] # The `Node`'s value
@@ -64,7 +64,7 @@ struct Node[T: ImplicitlyCopyable & Writable & Deinitable](
 The code defines a type-specific `NodePointer` type alias built on
 [`Pointer`](/docs/std/memory/pointer/Pointer/).
 
-[`MutUntrackedOrigin`](/docs/manual/values/lifetimes/)
+[`MutUnsafeUntrackedOrigin`](/docs/manual/values/lifetimes/)
 lets the pointer represent dynamically-allocated memory that the lifetime
 checker doesn't track. You need to both allocate and deallocate memory as
 needed.
@@ -260,7 +260,7 @@ comptime ListNode = Node[Element]  # Constructing a LinkedList
 
 
 struct Node[T: ImplicitlyCopyable & Writable & Deinitable](Movable):
-    comptime NodePointer = Pointer[Self, MutUntrackedOrigin]
+    comptime NodePointer = Pointer[Self, MutUnsafeUntrackedOrigin]
 
     var value: Optional[Self.T]  # The `Node`'s value
     var next: Optional[Self.NodePointer]  # Pointer to the next `Node`

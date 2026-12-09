@@ -77,8 +77,8 @@ def test_struct_by_pointer() raises:
 
 
 def ascending(
-    a: ImmOpaquePointer[ImmUntrackedOrigin],
-    b: ImmOpaquePointer[ImmUntrackedOrigin],
+    a: ImmOpaquePointer[ImmUnsafeUntrackedOrigin],
+    b: ImmOpaquePointer[ImmUnsafeUntrackedOrigin],
 ) abi(.c) -> c_int:
     var a_value = a.unsafe_bitcast[c_int]()[]
     var b_value = b.unsafe_bitcast[c_int]()[]

@@ -41,7 +41,7 @@ from std.memory import OpaquePointer
 @export("my_func")
 def my_function(
     name: StaticString,
-    ptr: OpaquePointer[MutUntrackedOrigin],
+    ptr: OpaquePointer[MutUnsafeUntrackedOrigin],
 ) abi(.c) -> None:
     pass
 ```

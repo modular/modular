@@ -129,7 +129,9 @@ def test_numeric_creation() raises:
     assert_true(int_default == 42 and float_default > 3.0)
     assert_true(Float16(3.14) > 3.1)  # a literal takes the type you name
     assert_equal(size_of[Float64](), 8)  # Float64 is always 64 bits
-    assert_equal(size_of[Int](), size_of[OpaquePointer[MutUntrackedOrigin]]())
+    assert_equal(
+        size_of[Int](), size_of[OpaquePointer[MutUnsafeUntrackedOrigin]]()
+    )
     var i32 = Int32(42)  # a literal becomes the type you name
     var f32 = Float32(3.14)
     assert_equal(i32, 42)
@@ -230,7 +232,9 @@ def test_pointers() raises:
     assert_equal(vec.reduce_add(), 6)  # 0+1+2+3
     assert_equal(r.unsafe_ptr()[unsafe_offset=0], 0)  # deref one element
     assert_equal(r.unsafe_ptr().unsafe_offset(2)[], 2)  # arithmetic, then deref
-    var none = Optional[Pointer[Int, MutUntrackedOrigin]]()  # nullable pointer
+    var none = Optional[
+        Pointer[Int, MutUnsafeUntrackedOrigin]
+    ]()  # nullable pointer
     assert_false(Bool(none))
 
 

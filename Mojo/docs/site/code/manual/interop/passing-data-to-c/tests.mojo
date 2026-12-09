@@ -70,7 +70,7 @@ from std.testing import (
     assert_true,
 )
 
-comptime FILE = Optional[MutOpaquePointer[MutUntrackedOrigin]]
+comptime FILE = Optional[MutOpaquePointer[MutUnsafeUntrackedOrigin]]
 
 
 # --- C-style out arguments ---
@@ -134,7 +134,7 @@ def test_file_handle() raises:
     var line = Array[c_char, 256](fill=0)
     # char *fgets(char *buf, int size, FILE *stream);
     var read = external_call[
-        "fgets", Optional[Pointer[c_char, MutUntrackedOrigin]]
+        "fgets", Optional[Pointer[c_char, MutUnsafeUntrackedOrigin]]
     ](line.unsafe_ptr(), c_int(len(line)), file)
     assert_true(Bool(read))
     assert_true(external_call["strlen", c_size_t](line.unsafe_ptr()) > 0)
@@ -151,7 +151,7 @@ def test_malloc() raises:
     comptime SIZE = 64
     # void *malloc(size_t size);
     var block = external_call[
-        "malloc", Optional[Pointer[UInt8, MutUntrackedOrigin]]
+        "malloc", Optional[Pointer[UInt8, MutUnsafeUntrackedOrigin]]
     ](c_size_t(SIZE))
     guard case .some(ptr) = block else:
         raise Error("malloc failed")
@@ -166,15 +166,15 @@ def test_malloc() raises:
 
 # The page's CBuffer, plus a counter so the test can see `__exit__()` run.
 struct CBuffer:
-    var ptr: Pointer[UInt8, MutUntrackedOrigin]
+    var ptr: Pointer[UInt8, MutUnsafeUntrackedOrigin]
     var size: Int
-    var frees: Pointer[Int, MutUntrackedOrigin]
+    var frees: Pointer[Int, MutUnsafeUntrackedOrigin]
 
     def __init__(
-        out self, size: Int, frees: Pointer[Int, MutUntrackedOrigin]
+        out self, size: Int, frees: Pointer[Int, MutUnsafeUntrackedOrigin]
     ) raises:
         var block = external_call[
-            "malloc", Optional[Pointer[UInt8, MutUntrackedOrigin]]
+            "malloc", Optional[Pointer[UInt8, MutUnsafeUntrackedOrigin]]
         ](c_size_t(size))
         guard case .some(ptr) = block else:
             raise Error("malloc failed")
@@ -182,7 +182,7 @@ struct CBuffer:
         self.size = size
         self.frees = frees
 
-    def __enter__(self) -> Span[UInt8, MutUntrackedOrigin]:
+    def __enter__(self) -> Span[UInt8, MutUnsafeUntrackedOrigin]:
         return Span(unsafe_ptr=self.ptr, length=self.size)
 
     def __exit__(self):
@@ -192,7 +192,9 @@ struct CBuffer:
 
 def test_cbuffer() raises:
     var frees = 0
-    var counter = Pointer(to=frees).unsafe_origin_cast[MutUntrackedOrigin]()
+    var counter = Pointer(to=frees).unsafe_origin_cast[
+        MutUnsafeUntrackedOrigin
+    ]()
     with CBuffer(1024, counter) as buf:
         assert_equal(len(buf), 1024)
         buf[0] = 42
@@ -231,14 +233,14 @@ def test_environment() raises:
     var setting = String("OMP_NUM_THREADS=4")
     # char *strdup(const char *s);
     var copy = external_call[
-        "strdup", Optional[Pointer[c_char, MutUntrackedOrigin]]
+        "strdup", Optional[Pointer[c_char, MutUnsafeUntrackedOrigin]]
     ](setting.as_c_string_span())
     assert_true(Bool(copy))
     # int putenv(char *string);
     assert_equal(external_call["putenv", c_int](copy), 0)
     # char *getenv(const char *name);
     var value = external_call[
-        "getenv", Optional[Pointer[c_char, ImmUntrackedOrigin]]
+        "getenv", Optional[Pointer[c_char, ImmUnsafeUntrackedOrigin]]
     ]("OMP_NUM_THREADS".as_c_string_span())
     assert_true(Bool(value))
     var text = CStringSpan(unsafe_from_ptr=value.value())
@@ -273,8 +275,8 @@ def test_getcwd() raises:
 
 
 def compare_ports(
-    key: ImmOpaquePointer[ImmUntrackedOrigin],
-    item: ImmOpaquePointer[ImmUntrackedOrigin],
+    key: ImmOpaquePointer[ImmUnsafeUntrackedOrigin],
+    item: ImmOpaquePointer[ImmUnsafeUntrackedOrigin],
 ) abi(.c) -> c_int:
     var wanted = key.unsafe_bitcast[UInt16]()[]
     var entry = item.unsafe_bitcast[UInt16]()[]
@@ -287,7 +289,7 @@ def lookup(port: UInt16) -> Bool:
     # void *bsearch(const void *key, const void *base, size_t count,
     #               size_t size, int (*compare)(const void *, const void *));
     var found = external_call[
-        "bsearch", Optional[Pointer[UInt16, ImmUntrackedOrigin]]
+        "bsearch", Optional[Pointer[UInt16, ImmUnsafeUntrackedOrigin]]
     ](
         Pointer(to=key),
         well_known.unsafe_ptr(),
@@ -310,10 +312,10 @@ def compare(a: UInt16, b: UInt16) -> c_int:
     return compare_ports(
         Pointer(to=a)
         .unsafe_bitcast[NoneType]()
-        .unsafe_origin_cast[ImmUntrackedOrigin](),
+        .unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
         Pointer(to=b)
         .unsafe_bitcast[NoneType]()
-        .unsafe_origin_cast[ImmUntrackedOrigin](),
+        .unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
     )
 
 

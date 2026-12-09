@@ -573,6 +573,14 @@ This version is still a work in progress.
   from std.memory import MutOpaquePointer
   ```
 
+- `UnsafeUntrackedOrigin`, `ImmUnsafeUntrackedOrigin`, and
+  `MutUnsafeUntrackedOrigin` are new names for `UntrackedOrigin`,
+  `ImmUntrackedOrigin`, and `MutUntrackedOrigin`. An untracked origin is the
+  empty origin, so a reference with one keeps no value alive, and you must
+  make sure that the memory it points to outlives every use. The `Unsafe`
+  prefix makes that visible wherever the origin appears. The old names still
+  work.
+
 - `Dict.setdefault()` is renamed to `Dict.get_or_insert()`, which says what
   it does. `setdefault()` remains as a deprecated alias.
 

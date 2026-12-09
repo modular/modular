@@ -75,10 +75,10 @@ Each side owns its own copy, and nothing needs freeing. Pointers, strings,
 buffers, and handles cross as addresses of shared memory. One side owns
 that memory, and the other side borrows it.
 
-Memory that foreign code allocates has no Mojo owner. Declare pointers to
-it with an untracked origin, such as `MutUntrackedOrigin`. When the library
-says the caller frees it, call the deallocator the library documents, and
-make sure nothing uses the memory afterward.
+Memory that foreign code allocates has no Mojo owner. Declare pointers to it
+with an untracked origin, such as `MutUnsafeUntrackedOrigin`. When the library
+says the caller frees it, call the deallocator the library documents, and make
+sure nothing uses the memory afterward.
 
 ### How long a borrowed pointer stays valid
 
@@ -208,14 +208,14 @@ library understands. C's `FILE*` is one. You get it from `fopen()`, pass it
 to other functions, and give it back to `fclose()`. You never read its
 fields.
 
-Declare a handle as an `OpaquePointer` with `MutUntrackedOrigin`, because
+Declare a handle as an `OpaquePointer` with `MutUnsafeUntrackedOrigin`, because
 the library owns the memory behind it. Wrap it in `Optional` when the
 function that creates it can return null:
 
 ```mojo
 from std.memory import MutOpaquePointer
 
-comptime FILE = Optional[MutOpaquePointer[MutUntrackedOrigin]]
+comptime FILE = Optional[MutOpaquePointer[MutUnsafeUntrackedOrigin]]
 ```
 
 A Mojo library can hand out handles. Foreign code holds the handle and
@@ -405,7 +405,7 @@ type for a callback that takes a context looks like this:
 from std.ffi import c_double
 from std.memory import MutOpaquePointer
 
-comptime Context = MutOpaquePointer[MutUntrackedOrigin]
+comptime Context = MutOpaquePointer[MutUnsafeUntrackedOrigin]
 comptime Progress = def(c_double, Context) thin abi(.c)
 ```
 
@@ -417,19 +417,19 @@ Mojo](/docs/manual/interop/passing-data-to-mojo#callbacks).
 
 {/* markdownlint-disable MD013 */}
 
-| Data                                 | Owner                  | Who frees it, and how                         | Valid until                   | Mojo declares                                               |
-|--------------------------------------|------------------------|-----------------------------------------------|-------------------------------|-------------------------------------------------------------|
-| Numbers, `bool`, enums               | Each side (copied)     | Nothing to free                               | Always                        | `c_int`, `Bool`, `comptime` constants                       |
-| Struct passed by value               | Each side (copied)     | Nothing to free                               | Always                        | Struct with scalar or integer-array fields                  |
-| C-style out argument                 | Mojo                   | Mojo, automatically                           | The call returns              | `Pointer(to=result)`                                        |
-| Buffer Mojo passes                   | Mojo                   | Mojo, automatically                           | The call returns              | `unsafe_ptr()` and a count                                  |
-| Buffer an exported function receives | Caller                 | Caller                                        | The call returns              | `Pointer[T, ImmUntrackedOrigin]` and a count                |
-| String Mojo passes                   | Mojo                   | Mojo, automatically                           | The call returns              | `as_c_string_span()`                                        |
-| String C keeps (`getenv()`)          | C                      | Nobody                                        | C changes it; copy it at once | `Optional[Pointer[c_char, ImmUntrackedOrigin]]`             |
-| String C allocates (`strdup()`)      | Caller, after the call | Caller, with `free()`, unless C keeps it      | It's freed                    | `Optional[Pointer[c_char, MutUntrackedOrigin]]`             |
-| String an exported function returns  | Caller, after the call | Caller, with Mojo's exported free function    | It's freed                    | `Pointer[c_char, MutUntrackedOrigin]` from `unsafe_leak()`  |
-| Handle from a C library (`FILE*`)    | The library            | The library's close function                  | It's closed                   | `Optional[MutOpaquePointer[MutUntrackedOrigin]]`            |
-| Handle an exported function returns  | Mojo library           | Caller, with Mojo's exported destroy function | It's destroyed                | `MutOpaquePointer[MutUntrackedOrigin]` from `unsafe_leak()` |
-| Callback context                     | Caller                 | Caller                                        | The last callback returns     | `MutOpaquePointer[MutUntrackedOrigin]`                      |
+| Data                                 | Owner                  | Who frees it, and how                         | Valid until                   | Mojo declares                                                     |
+|--------------------------------------|------------------------|-----------------------------------------------|-------------------------------|-------------------------------------------------------------------|
+| Numbers, `bool`, enums               | Each side (copied)     | Nothing to free                               | Always                        | `c_int`, `Bool`, `comptime` constants                             |
+| Struct passed by value               | Each side (copied)     | Nothing to free                               | Always                        | Struct with scalar or integer-array fields                        |
+| C-style out argument                 | Mojo                   | Mojo, automatically                           | The call returns              | `Pointer(to=result)`                                              |
+| Buffer Mojo passes                   | Mojo                   | Mojo, automatically                           | The call returns              | `unsafe_ptr()` and a count                                        |
+| Buffer an exported function receives | Caller                 | Caller                                        | The call returns              | `Pointer[T, ImmUnsafeUntrackedOrigin]` and a count                |
+| String Mojo passes                   | Mojo                   | Mojo, automatically                           | The call returns              | `as_c_string_span()`                                              |
+| String C keeps (`getenv()`)          | C                      | Nobody                                        | C changes it; copy it at once | `Optional[Pointer[c_char, ImmUnsafeUntrackedOrigin]]`             |
+| String C allocates (`strdup()`)      | Caller, after the call | Caller, with `free()`, unless C keeps it      | It's freed                    | `Optional[Pointer[c_char, MutUnsafeUntrackedOrigin]]`             |
+| String an exported function returns  | Caller, after the call | Caller, with Mojo's exported free function    | It's freed                    | `Pointer[c_char, MutUnsafeUntrackedOrigin]` from `unsafe_leak()`  |
+| Handle from a C library (`FILE*`)    | The library            | The library's close function                  | It's closed                   | `Optional[MutOpaquePointer[MutUnsafeUntrackedOrigin]]`            |
+| Handle an exported function returns  | Mojo library           | Caller, with Mojo's exported destroy function | It's destroyed                | `MutOpaquePointer[MutUnsafeUntrackedOrigin]` from `unsafe_leak()` |
+| Callback context                     | Caller                 | Caller                                        | The last callback returns     | `MutOpaquePointer[MutUnsafeUntrackedOrigin]`                      |
 
 {/* markdownlint-enable MD013 */}

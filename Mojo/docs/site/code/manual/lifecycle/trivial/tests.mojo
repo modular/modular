@@ -87,11 +87,11 @@ from std.traits import (
 
 # --- Recording helper: an origin-erased handle to a list of events ---
 
-comptime Recorder = Pointer[List[String], MutUntrackedOrigin]
+comptime Recorder = Pointer[List[String], MutUnsafeUntrackedOrigin]
 
 
 def recorder(mut events: List[String]) -> Recorder:
-    return Pointer(to=events).unsafe_origin_cast[MutUntrackedOrigin]()
+    return Pointer(to=events).unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
 
 
 def record(into: Recorder, var event: String):
@@ -108,7 +108,9 @@ def test_builtin_register_types() raises:
     assert_true(conforms_to(Bool, TrivialRegisterPassable))
     assert_true(conforms_to(SIMD[DType.float32, 4], TrivialRegisterPassable))
     assert_true(
-        conforms_to(Pointer[Int, MutUntrackedOrigin], TrivialRegisterPassable)
+        conforms_to(
+            Pointer[Int, MutUnsafeUntrackedOrigin], TrivialRegisterPassable
+        )
     )
     assert_true(conforms_to(Int, RegisterPassable))
     assert_false(conforms_to(String, RegisterPassable))
