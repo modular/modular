@@ -200,6 +200,60 @@ kgen.func @narrowing_bitcast_decomposes(%x: index) -> !kgen.scalar<si32> {
   hlcf.return %v : !kgen.scalar<si32>
 }
 
+// An aggregate view as wide as the field, and no more aligned, stays
+// inside it. A single-field struct around a pointer is how an optional
+// pointer holds its payload.
+// CHECK-LABEL: @bitcast_to_an_aggregate_of_the_same_width_decomposes
+// CHECK: %[[F:.*]] = pop.stack_allocation 1 x pointer<none>
+// CHECK-NOT: pop.stack_allocation 1 x struct
+// CHECK: pop.load %[[F]]
+kgen.func @bitcast_to_an_aggregate_of_the_same_width_decomposes(
+    %p: !kgen.pointer<none>) -> !kgen.pointer<none> {
+  %a = pop.stack_allocation 1 x !kgen.struct<(struct<(pointer<none>)>)>
+  %g0 = kgen.struct.gep %a[0] : <struct<(struct<(pointer<none>)>)>>
+  %g1 = kgen.struct.gep %g0[0] : <struct<(pointer<none>)>>
+  pop.store %p, %g1 : !kgen.pointer<pointer<none>>
+  %c = pop.pointer.bitcast %g1 : !kgen.pointer<pointer<none>> to !kgen.pointer<struct<(struct<(pointer<none>)>)>>
+  %g2 = kgen.struct.gep %c[0] : <struct<(struct<(pointer<none>)>)>>
+  %g3 = kgen.struct.gep %g2[0] : <struct<(pointer<none>)>>
+  %v = pop.load %g3 : !kgen.pointer<pointer<none>>
+  hlcf.return %v : !kgen.pointer<none>
+}
+
+// An aggregate view wider than the field reaches the field after it, so
+// the allocation stays whole.
+// CHECK-LABEL: @bitcast_to_a_wider_aggregate_keeps_aggregate
+// CHECK: pop.stack_allocation 1 x struct<(index, index)>
+// CHECK-NOT: pop.stack_allocation 1 x index
+kgen.func @bitcast_to_a_wider_aggregate_keeps_aggregate(%x: index) -> index {
+  %a = pop.stack_allocation 1 x !kgen.struct<(index, index)>
+  %g0 = kgen.struct.gep %a[0] : <struct<(index, index)>>
+  %g1 = kgen.struct.gep %a[1] : <struct<(index, index)>>
+  pop.store %x, %g1 : !kgen.pointer<index>
+  %b = pop.pointer.bitcast %g0 : !kgen.pointer<index> to !kgen.pointer<struct<(index, index)>>
+  %g = kgen.struct.gep %b[1] : <struct<(index, index)>>
+  %v = pop.load %g : !kgen.pointer<index>
+  hlcf.return %v : index
+}
+
+// A view whose alignment is still a parametric expression states no number
+// to compare, so the allocation stays whole. The allocation's own alignment
+// is a number here, so nothing else declines it first.
+// CHECK-LABEL: @bitcast_to_a_parametric_alignment_keeps_aggregate
+// CHECK: pop.stack_allocation 1 x struct<(index, index)>
+// CHECK-NOT: pop.stack_allocation 1 x index
+kgen.generator @bitcast_to_a_parametric_alignment_keeps_aggregate<n>(%v: index)
+    -> index {
+  %a = pop.stack_allocation 1 x !kgen.struct<(index, index)>
+  %g0 = kgen.struct.gep %a[0] : <struct<(index, index)>>
+  %g1 = kgen.struct.gep %a[1] : <struct<(index, index)>>
+  pop.store %v, %g1 : !kgen.pointer<index>
+  %b = pop.pointer.bitcast %g0 : !kgen.pointer<index> to !kgen.pointer<struct<(index) align(n)>>
+  %c = kgen.struct.gep %b[0] : <struct<(index) align(n)>>
+  %r = pop.load %c : !kgen.pointer<index>
+  hlcf.return %r : index
+}
+
 // A bitcast that leaves the address space names memory the scalar allocation
 // does not hold.
 // CHECK-LABEL: @bitcast_across_address_spaces_keeps_aggregate

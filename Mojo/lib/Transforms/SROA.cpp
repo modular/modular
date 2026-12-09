@@ -212,6 +212,10 @@ private:
 ///   pop.pointer.bitcast %f : <index> to <si32>            // fits
 ///   pop.pointer.bitcast %f : <index> to <simd<2, index>>  // reaches field 1
 ///
+/// The width and the alignment decide this, not the kind of type. The
+/// layout measures an aggregate on the same terms as a scalar, and SROA
+/// declines any type the layout cannot measure.
+///
 /// A bitcast to one of a union's own members needs no comparison: the union
 /// is as wide, and as aligned, as its widest member.
 static bool canRebindBitcast(PointerBitcastOp cast, TargetInfoAttr target) {
@@ -229,14 +233,9 @@ static bool canRebindBitcast(PointerBitcastOp cast, TargetInfoAttr target) {
              return ParamType::get(member) == to;
            });
   }
-  auto isSizedType = [](Type type) {
-    return isa<mlir::IntegerType, mlir::FloatType, mlir::IndexType, SIMDType,
-               PointerType>(type);
-  };
   // Only the width comparison needs a layout, and a detached function carries
   // no module to hold one: `compileIfNecessary` optimizes a `func.clone()`.
-  if (!isSizedType(from) || !isSizedType(to) || !target ||
-      target.getDataLayout().toString().empty())
+  if (!target || target.getDataLayout().toString().empty())
     return false;
   auto fromSize = DataLayoutInterface::getTypeStoreSize(target, from);
   auto toSize = DataLayoutInterface::getTypeStoreSize(target, to);

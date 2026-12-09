@@ -1859,12 +1859,12 @@ std::optional<int64_t> StructType::getTypeAlign(TargetInfoAttr target) const {
   if (!naturalAlign)
     return std::nullopt;
 
-  // Respect explicit minimum alignment from @align(N) decorator.
-  // minAlignment is a TypedAttr to support future parametric alignment.
-  // For now, it should always be a concrete IntegerAttr with default value 1.
+  // Respect the minimum alignment an @align(N) decorator states. A
+  // parametric alignment states no number, and the optional result exists
+  // to report that.
   auto intAttr = dyn_cast<IntegerAttr>(getMinAlignment());
-  assert(intAttr && "minAlignment should be IntegerAttr until parametric "
-                    "alignment is implemented");
+  if (!intAttr)
+    return std::nullopt;
   return std::max(*naturalAlign, intAttr.getInt());
 }
 
