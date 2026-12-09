@@ -204,6 +204,11 @@ async def build_router(
             )
         except RequestQueueFull:
             return _capacity_response()
+        except RuntimeError as exc:
+            # A Rust worker's admission refusal reaches Python only as text.
+            if not str(exc).startswith(f"{RequestQueueFull.__name__}:"):
+                raise
+            return _capacity_response()
         except ValueError as exc:
             return _invalid_request_response(exc)
 

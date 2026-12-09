@@ -145,11 +145,15 @@ class _StubModelWorker(ModelWorker):
     seen: ClassVar[list[TextGenOptions]] = []
 
     def __init__(
-        self, config: PipelineConfig, artifact: Path | None = None
+        self,
+        config: PipelineConfig,
+        artifact: Path | None = None,
+        settings: Settings | None = None,
     ) -> None:
         super().__init__(deploy_hints=["rust"])
         self.config = config
         self.artifact = artifact
+        self.settings = settings
 
     @worker_method()
     async def decode(
@@ -497,12 +501,14 @@ async def test_build_pipeline_boots_the_artifact_max_serve_exported(
     _stub_llama_arch(monkeypatch)
     _install_mach(monkeypatch, reason=None)
     exported = Path("/exported/model.m")
+    settings = Settings(mw_timeout_s=5)
     pipeline = await all_pipelines.build_pipeline(
-        _args("some-org/some-llm"), mach_artifact=exported
+        _args("some-org/some-llm"), settings, mach_artifact=exported
     )
     assert isinstance(pipeline, CommonTextGenPipeline)
     assert isinstance(pipeline.model, _StubModelWorker)
     assert pipeline.model.artifact == exported
+    assert pipeline.model.settings is settings
     assert isinstance(pipeline.tokenizer, _CodePointTokenizer)
     assert pipeline.tokenizer.artifact == exported
 

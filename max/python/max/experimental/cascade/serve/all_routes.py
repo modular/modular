@@ -146,9 +146,9 @@ async def build_router(
     # deployed, so a plain 200 here signals readiness. This matches the
     # ``/health`` endpoint standard tooling (load balancers, k8s probes, and the
     # serving benchmark's readiness check) expects.
-    @router.get("/health", response_class=PlainTextResponse)
-    async def health() -> str:
-        return "OK"
+    @router.get("/health")
+    async def health() -> Response:
+        return Response(status_code=200)
 
     @router.get("/metrics", response_class=PlainTextResponse)
     async def get_metrics() -> str:

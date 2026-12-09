@@ -1121,6 +1121,49 @@ async def test_served_completion_stream_coalesces_by_the_settings(
     assert len(texts) == 2, resp.text
 
 
+class _QueueFullPipeline(_TokenPipeline):
+    """Refuses every request as the Rust model worker does at capacity."""
+
+    async def _generate_iterator(
+        self, req: GenAIRequest
+    ) -> AsyncIterable[GenAIChunk]:
+        async def _stream() -> AsyncIterator[GenAIChunk]:
+            raise RuntimeError("RequestQueueFull: request queue is full")
+            yield GenAITextChunk(text="A", num_tokens=1)
+
+        return _stream()
+
+
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [
+        (
+            "/v1/chat/completions",
+            {"messages": [{"role": "user", "content": "hi"}]},
+        ),
+        ("/v1/completions", {"prompt": "hi"}),
+    ],
+)
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.asyncio
+async def test_a_rust_worker_queue_refusal_is_a_429(
+    runtime: LocalRuntime, path: str, body: dict[str, object], stream: bool
+) -> None:
+    app = FastAPI()
+    app.include_router(
+        await all_routes.build_router(_QueueFullPipeline(), runtime)
+    )
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        resp = await c.post(
+            path, json={"model": "", "max_tokens": 1, "stream": stream, **body}
+        )
+    assert resp.status_code == 429, resp.text
+    assert resp.headers["retry-after"] == "1"
+    assert resp.json()["error"]["type"] == "rate_limit_error"
+
+
 @pytest.mark.asyncio
 async def test_a_request_cancelled_before_its_body_clears_the_running_gauge(
     running_gauge: list[int],

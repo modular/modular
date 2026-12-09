@@ -387,7 +387,7 @@ def make_model_worker(
         settings: The server settings :class:`MAXModelWorker` reads for its
             queue caps, heartbeat, and telemetry.
         mach_artifact: The pipeline artifact the Mach model worker boots,
-            passed to the worker as its second argument when set.
+            passed to the worker with *settings* when set.
 
     Raises:
         ValueError: If *model_worker_impl* is a string that is not in
@@ -414,7 +414,8 @@ def make_model_worker(
     if issubclass(cls, MAXModelWorker):
         return cls(config, settings)
     if mach_artifact is not None:
-        return cast(Callable[[PipelineConfig, Path], ModelWorker], cls)(
-            config, mach_artifact
-        )
+        return cast(
+            "Callable[[PipelineConfig, Path, Settings | None], ModelWorker]",
+            cls,
+        )(config, mach_artifact, settings)
     return cast(Callable[[PipelineConfig], ModelWorker], cls)(config)

@@ -19,7 +19,7 @@ import contextlib
 import signal
 import sys
 import types
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterable, AsyncIterator, Callable, Iterator
 from types import SimpleNamespace
 
 import pytest
@@ -27,14 +27,20 @@ from httpx import ASGITransport, AsyncClient
 from max.experimental.cascade import LocalRuntime, Runtime, Worker
 from max.experimental.cascade.deployment.context_config import ContextConfig
 from max.experimental.cascade.deployment.routing import HybridRuntime
-from max.experimental.cascade.interfaces.gen_ai import Modality
+from max.experimental.cascade.interfaces.gen_ai import (
+    GenAIChunk,
+    GenAIInterface,
+    GenAIRequest,
+    Modality,
+)
 from max.experimental.cascade.interfaces.pipeline import CascadePipeline
 from max.experimental.cascade.pipelines.legacy_serve import LegacyServePipeline
 from max.experimental.cascade.serve import main
+from max.experimental.cascade.serve.all_routes import build_router
 from max.experimental.cascade.serve.cascade_fastapi import CascadeFastAPI
 from max.pipelines.lib import PipelineArgs
 from max.pipelines.modeling.types import PipelineTask
-from max.serve.api_server import configure_app, fastapi_app
+from max.serve.api_server import configure_app, fastapi_app, health
 from max.serve.config import Settings
 from max.serve.process_control import SubprocessExit
 from max.serve.telemetry.metrics import METRICS
@@ -161,6 +167,87 @@ async def test_serve_deployed_serves_settings_host_and_port(
             {"max_bytes": 1024, "body_timeout_s": 7},
         )
     ]
+
+
+@pytest.mark.asyncio
+async def test_the_server_binds_only_after_the_pipeline_deploys(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[str] = []
+
+    class _DeployingPipeline(_Pipeline):
+        async def deploy(self, runtime: Runtime) -> None:
+            await super().deploy(runtime)
+            events.append("deploy")
+
+    class _App:
+        def include_router(self, router: object) -> None:
+            pass
+
+        def add_middleware(self, cls: object, **kwargs: object) -> None:
+            pass
+
+        async def serve(
+            self, host: str, port: int, settings: object = None
+        ) -> None:
+            events.append("serve")
+
+    async def build_pipeline(
+        args: PipelineArgs,
+        settings: object = None,
+        mach_artifact: object = None,
+        engine: object = None,
+    ) -> _Pipeline:
+        return _DeployingPipeline("cpu")
+
+    async def build_router(
+        pipeline: _Pipeline,
+        runtime: Runtime,
+        emit: bool,
+        settings: object = None,
+    ) -> None:
+        return None
+
+    monkeypatch.setattr(main, "build_pipeline", build_pipeline)
+    monkeypatch.setattr(main, "build_router", build_router)
+    monkeypatch.setattr(main, "CascadeFastAPI", _App)
+
+    await main.serve_deployed(PipelineArgs(), Settings(), ContextConfig())
+
+    assert events == ["deploy", "serve"]
+
+
+class _NoOutputPipeline(GenAIInterface):
+    def supported_input_modalities(self) -> set[Modality]:
+        return {Modality.TEXT}
+
+    def supported_output_modalities(self) -> set[Modality]:
+        return set()
+
+    async def _generate_iterator(
+        self, req: GenAIRequest
+    ) -> AsyncIterable[GenAIChunk]:
+        raise NotImplementedError
+
+
+@pytest.mark.asyncio
+async def test_health_answers_as_the_standard_server() -> None:
+    app = CascadeFastAPI()
+    async with LocalRuntime() as runtime:
+        app.include_router(
+            await build_router(
+                _NoOutputPipeline(), runtime, settings=Settings()
+            )
+        )
+    legacy = await health()
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        for path in ("/health", "/v1/health"):
+            response = await client.get(path)
+            assert response.status_code == legacy.status_code, path
+            assert response.content == legacy.body, path
+            assert "content-type" not in response.headers, path
 
 
 class _ServeForever(CascadeFastAPI):
