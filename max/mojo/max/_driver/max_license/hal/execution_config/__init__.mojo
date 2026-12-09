@@ -43,6 +43,23 @@ trait VendorIRDumpableExecutionConfig(ExecutionConfig):
     """Where to dump the vendor IR, as for `asm_dump_path`."""
 
 
+trait PtxasInfoExecutionConfig(ExecutionConfig):
+    """An `ExecutionConfig` that can print `ptxas -v` resource usage for the
+    kernel, such as its register and shared memory counts.
+
+    Only NVIDIA GPUs have it, and it needs the CUDA toolkit.
+    """
+
+    comptime ptxas_info_verbose: Bool = False
+    """Whether to print the `ptxas -v` output when the kernel compiles."""
+
+
+def _ptxas_info_verbose[ConfigType: ExecutionConfig]() -> Bool:
+    comptime if conforms_to(ConfigType, PtxasInfoExecutionConfig):
+        return downcast[ConfigType, PtxasInfoExecutionConfig].ptxas_info_verbose
+    return False
+
+
 def _asm_dump_path[ConfigType: ExecutionConfig]() -> _DumpPath:
     comptime if conforms_to(ConfigType, AsmDumpableExecutionConfig):
         return downcast[ConfigType, AsmDumpableExecutionConfig].asm_dump_path
@@ -69,6 +86,7 @@ def _config_dumps[ConfigType: ExecutionConfig]() -> _KernelDumps:
         asm=_asm_dump_path[ConfigType](),
         vendor_ir=_vendor_ir_dump_path[ConfigType](),
         llvm=_llvm_dump_path[ConfigType](),
+        ptxas_info_verbose=_ptxas_info_verbose[ConfigType](),
     )
 
 

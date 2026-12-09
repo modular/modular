@@ -109,6 +109,7 @@ struct CudaMaxPluginHooks[hooks_target: CompilationTarget](MaxPluginHooks):
         has_constant_memory=True,
         has_asm=True,
         has_vendor_ir=True,
+        has_ptxas_info=True,
     ]
     comptime extensions = CUDAHALExtensions
 
@@ -144,6 +145,7 @@ struct CudaMaxPluginHooks[hooks_target: CompilationTarget](MaxPluginHooks):
             has_constant_memory=True,
             has_asm=True,
             has_vendor_ir=True,
+            has_ptxas_info=True,
         ](config, attributes=Optional(attributes))
 
     @staticmethod

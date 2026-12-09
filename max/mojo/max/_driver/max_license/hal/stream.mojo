@@ -275,6 +275,7 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
             has_constant_memory=_,
             has_asm=_,
             has_vendor_ir=_,
+            has_ptxas_info=_,
             dumps=_,
         ],
         args: UntypedKernelArgsSpan,

@@ -69,6 +69,7 @@ from max._driver.max_license.hal.event import EVENT_FLAG_CPU_VISIBLE
 from max._driver.max_license.hal.stream import _is_same_stream
 from max._driver.max_license.hal.execution_config import (
     AsmDumpableExecutionConfig,
+    PtxasInfoExecutionConfig,
     VendorIRDumpableExecutionConfig,
     _config_dumps,
 )
@@ -656,6 +657,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         asm_dump: _DumpPath = False,
         vendor_ir_dump: _DumpPath = False,
         llvm_dump: _DumpPath = False,
+        print_ptxas_info: Bool = False,
     ] = GPUExecutionConfiguration[
         has_cluster_dim=conforms_to(
             Self.ContextExecutionConfigType, ClusterExecutionConfig
@@ -672,8 +674,15 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         and conforms_to(
             Self._PluginExecutionConfigType, VendorIRDumpableExecutionConfig
         ),
+        has_ptxas_info=not use_legacy_backend()
+        and conforms_to(
+            Self._PluginExecutionConfigType, PtxasInfoExecutionConfig
+        ),
         dumps=_KernelDumps(
-            asm=asm_dump, vendor_ir=vendor_ir_dump, llvm=llvm_dump
+            asm=asm_dump,
+            vendor_ir=vendor_ir_dump,
+            llvm=llvm_dump,
+            ptxas_info_verbose=print_ptxas_info,
         ),
     ]
     """A grid/block `ContextExecutionConfigType` that also names where a
@@ -684,9 +693,10 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
     `vendor_ir_dump` for the vendor IR and `llvm_dump` for the optimized LLVM
     IR. Each takes `True` to print the form, or a path or a function
     returning one, and a `%` in a path is replaced with the module name.
-    Asking for a form the target lacks fails to compile. Only the HAL
-    `DeviceContext` reads dumps from a configuration; the legacy one takes
-    them as `enqueue_function` options.
+    Asking for a form the target lacks fails to compile. On NVIDIA targets,
+    `print_ptxas_info` also prints the `ptxas -v` resource usage. Only the
+    HAL `DeviceContext` reads dumps from a configuration; the legacy one
+    takes them as `enqueue_function` options.
 
     The paths are compile-time values, so a launch can keep a dump that a
     define of your own turns on, and it costs nothing while the define is
@@ -3025,10 +3035,11 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                 _dump_requested[config_dumps.asm]()
                 or _dump_requested[config_dumps.vendor_ir]()
                 or _dump_requested[config_dumps.llvm]()
+                or config_dumps.ptxas_info_verbose
             ), (
                 "the legacy DeviceContext reads no dumps from an execution"
-                " config; pass dump_asm, dump_llvm or _dump_sass to"
-                " enqueue_function instead"
+                " config; pass dump_asm, dump_llvm, _dump_sass or"
+                " _ptxas_info_verbose to enqueue_function instead"
             )
             comptime assert (
                 ConfigType == GridBlockLaunchConfig

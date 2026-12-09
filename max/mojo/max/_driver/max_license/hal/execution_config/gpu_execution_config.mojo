@@ -34,6 +34,7 @@ from . import (
     AsmDumpableExecutionConfig,
     ConstantMemoryMappingExecutionConfig,
     LlvmDumpableExecutionConfig,
+    PtxasInfoExecutionConfig,
     VendorIRDumpableExecutionConfig,
 )
 
@@ -50,6 +51,7 @@ struct GPUExecutionConfiguration[
     has_constant_memory: Bool = False,
     has_asm: Bool = False,
     has_vendor_ir: Bool = False,
+    has_ptxas_info: Bool = False,
     dumps: _KernelDumps = _KernelDumps(),
 ](
     AsmDumpableExecutionConfig where has_asm,
@@ -63,6 +65,7 @@ struct GPUExecutionConfiguration[
     LlvmDumpableExecutionConfig,
     Movable,
     NearComputeGeneralPurposeScratchpadExecutionConfig,
+    PtxasInfoExecutionConfig where has_ptxas_info,
     VendorIRDumpableExecutionConfig where has_vendor_ir,
 ):
     """Describes the execution configuration of a GPU kernel launch.
@@ -83,7 +86,9 @@ struct GPUExecutionConfiguration[
             `ConstantMemoryMappingExecutionConfig`.
         has_asm: Whether the target has an assembly form to dump.
         has_vendor_ir: Whether the target has a vendor IR form to dump.
-        dumps: Where to dump each form of the kernel.
+        has_ptxas_info: Whether the target can print `ptxas -v` resource usage.
+        dumps: Where to dump each form of the kernel, and whether to print
+            `ptxas -v` output.
     """
 
     comptime asm_dump_path: _DumpPath = Self.dumps.asm
@@ -92,6 +97,8 @@ struct GPUExecutionConfiguration[
     """Where to dump the kernel's optimized LLVM IR."""
     comptime vendor_ir_dump_path: _DumpPath = Self.dumps.vendor_ir
     """Where to dump the kernel's vendor IR."""
+    comptime ptxas_info_verbose: Bool = Self.dumps.ptxas_info_verbose
+    """Whether to print `ptxas -v` resource usage."""
 
     # ===-------------------------------------------------------------------===#
     # Fields
@@ -127,8 +134,8 @@ struct GPUExecutionConfiguration[
             Self.has_vendor_ir or not _dump_requested[Self.dumps.vendor_ir]()
         ), "a vendor IR dump needs a configuration with `has_vendor_ir`"
         comptime assert (
-            not Self.dumps.ptxas_info_verbose
-        ), "a GPU execution configuration can't print `ptxas -v` output yet"
+            Self.has_ptxas_info or not Self.dumps.ptxas_info_verbose
+        ), "`ptxas -v` output needs a configuration with `has_ptxas_info`"
         self.grid_dim = grid_dim
         self.block_dim = block_dim
         comptime if Self.has_cluster_dim:
@@ -370,6 +377,7 @@ def _to_gpu_execution_config[
     has_constant_memory: Bool = False,
     has_asm: Bool = False,
     has_vendor_ir: Bool = False,
+    has_ptxas_info: Bool = False,
 ](
     execution_config: ExecutionConfigType,
     attributes: Optional[
@@ -381,6 +389,7 @@ def _to_gpu_execution_config[
     has_constant_memory=has_constant_memory,
     has_asm=has_asm,
     has_vendor_ir=has_vendor_ir,
+    has_ptxas_info=has_ptxas_info,
 ]:
     """Converts a generic execution config to a concrete GPU config.
 
@@ -477,6 +486,7 @@ def _to_gpu_execution_config[
         has_constant_memory=has_constant_memory,
         has_asm=has_asm,
         has_vendor_ir=has_vendor_ir,
+        has_ptxas_info=has_ptxas_info,
     ](
         grid_dim=grid_dim,
         block_dim=block_dim,
