@@ -239,6 +239,7 @@
 /max/tests/tests/test_compile_pool_gpu.py @modular/max-sdk
 /max/tests/tests/test_compile_serialization.py @modular/max-sdk
 /max/tests/tests/test_compiled_callable.py @modular/max-sdk
+/max/tests/tests/test_core_telemetry.py @modular/max-sdk
 /max/tests/tests/test_dim_substitute.py @modular/max-sdk
 /max/tests/tests/test_eager_cold_start_policy.py @modular/max-sdk
 /max/tests/tests/test_eager_usage_validator.py @modular/max-sdk

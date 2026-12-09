@@ -61,6 +61,9 @@ from . import (
     safetensors as safetensors,
 )
 from . import (
+    telemetry as telemetry,
+)
+from . import (
     xgrammar as xgrammar,
 )
 from . import (

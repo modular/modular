@@ -224,6 +224,7 @@ NB_MODULE(_core, m) {
   Python::bindXXHashModule(m.def_submodule("xxhash"));
   Python::bindXGrammarModule(m.def_submodule("xgrammar"));
   Python::bindMetricsModule(m.def_submodule("metrics"));
+  Python::bindTelemetryModule(m.def_submodule("telemetry"));
   Python::bindRequestContextModule(m.def_submodule("request_context"));
   Python::bindDLPackModule(m.def_submodule("dlpack"));
 
