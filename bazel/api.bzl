@@ -31,13 +31,12 @@ load("//bazel/internal:mojo_package_group.bzl", _mojo_package_group = "mojo_pack
 load("//bazel/internal:mojo_shared_library.bzl", _mojo_shared_library = "mojo_shared_library")  # buildifier: disable=bzl-visibility
 load("//bazel/internal:mojo_test.bzl", _mojo_test = "mojo_test")  # buildifier: disable=bzl-visibility
 load("//bazel/internal:mojo_test_environment.bzl", _mojo_test_environment = "mojo_test_environment")  # buildifier: disable=bzl-visibility
-load("//bazel/internal:mojo_toolchain.bzl", _MojoBuildEnvInfo = "MojoBuildEnvInfo", _mojo_toolchain = "mojo_toolchain")  # buildifier: disable=bzl-visibility
+load("//bazel/internal:mojo_toolchain.bzl", _mojo_toolchain = "mojo_toolchain")  # buildifier: disable=bzl-visibility
 load("//bazel/internal:overlay_layer.bzl", _overlay_layer = "overlay_layer")  # buildifier: disable=bzl-visibility
 load("//bazel/internal:overlay_srcs.bzl", _overlay_srcs = "overlay_srcs")  # buildifier: disable=bzl-visibility
 load("//bazel/internal:py_repl.bzl", _py_repl = "py_repl")  # buildifier: disable=bzl-visibility
 load("//bazel/pip:pip_requirement.bzl", _requirement = "pip_requirement")
 
-MojoBuildEnvInfo = _MojoBuildEnvInfo
 dialect_checksum = _dialect_checksum
 kgen_kernel = _kgen_kernel
 lit_tests = _lit_tests
