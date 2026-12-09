@@ -172,14 +172,7 @@ trait SupportsHostPointerV1(Deinitable, Movable):
         Raises:
             If the plugin fails to answer for this allocation.
         """
-        # An empty allocation has a null handle, which plugins may not accept.
-        if buffer._core.byte_size == 0:
-            return False
-        return (
-            buffer._context[]
-            .raw_driver()[]
-            .get_memory_property["host_reachable", Bool](buffer._core._handle)
-        )
+        return buffer_host_reachable(buffer)
 
     def unsafe_host_ptr[
         target: CompilationTarget, mut: Bool, //, origin: Origin[mut=mut]
@@ -209,15 +202,74 @@ trait SupportsHostPointerV1(Deinitable, Movable):
             If `host_reachable(buffer)` is False, or the plugin fails to map
             the memory.
         """
-        if not self.host_reachable(buffer):
-            raise HALError(
-                STATUS_INVALID_ARG,
-                message=(
-                    "the host cannot reach this memory; copy it with a queue"
-                    " transfer instead"
-                ),
-            )
-        return buffer._context[].memory_get_host_address[origin](buffer)
+        return buffer_unsafe_host_ptr(buffer)
+
+
+def buffer_host_reachable[
+    target: CompilationTarget, //
+](buffer: Buffer[target]) raises HALError -> Bool:
+    """Reports whether the host may dereference `buffer`'s memory.
+
+    This needs only the base HAL memory calls, so it serves a buffer whose
+    context has its target erased and so carries no extension set.
+    `SupportsHostPointerV1.host_reachable` documents the contract.
+
+    Parameters:
+        target: The device the buffer lives on.
+
+    Args:
+        buffer: The allocation to ask about.
+
+    Returns:
+        True if `buffer_unsafe_host_ptr` can map `buffer`. False for an empty
+        buffer.
+
+    Raises:
+        If the plugin fails to answer for this allocation.
+    """
+    # An empty allocation has a null handle, which plugins may not accept.
+    if buffer._core.byte_size == 0:
+        return False
+    return (
+        buffer._context[]
+        .raw_driver()[]
+        .get_memory_property["host_reachable", Bool](buffer._core._handle)
+    )
+
+
+def buffer_unsafe_host_ptr[
+    target: CompilationTarget, mut: Bool, //, origin: Origin[mut=mut]
+](ref[origin] buffer: Buffer[target]) raises HALError -> Pointer[UInt8, origin]:
+    """Returns a host pointer to `buffer`'s memory.
+
+    Like `buffer_host_reachable`, this serves a buffer whose context has its
+    target erased. `SupportsHostPointerV1.unsafe_host_ptr` documents the
+    contract.
+
+    Parameters:
+        target: The device the buffer lives on.
+        mut: Whether the borrow of `buffer` is mutable.
+        origin: The origin of the borrow of `buffer`.
+
+    Args:
+        buffer: The allocation to map.
+
+    Returns:
+        A host pointer to the first byte of `buffer`.
+
+    Raises:
+        If `buffer_host_reachable(buffer)` is False, or the plugin fails to
+        map the memory.
+    """
+    if not buffer_host_reachable(buffer):
+        raise HALError(
+            STATUS_INVALID_ARG,
+            message=(
+                "the host cannot reach this memory; copy it with a queue"
+                " transfer instead"
+            ),
+        )
+    return buffer._context[].memory_get_host_address[origin](buffer)
 
 
 trait PeerAccessV1(TrivialRegisterPassable):

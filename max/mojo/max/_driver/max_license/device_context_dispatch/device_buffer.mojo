@@ -24,10 +24,13 @@ from std.sys import is_gpu, size_of
 from std.utils import Variant
 
 from max._driver.max_license.hal import Buffer
-from max._driver.max_license.hal.extensions.traits import (
-    SupportsHostPointerV1,
-    SupportsTensorMapV1,
+from max._driver.max_license.hal.extensions.tensor_map import (
+    RawPluginTensorMap,
 )
+from max._driver.max_license.hal.extensions.traits import (
+    buffer_unsafe_host_ptr,
+)
+from max._driver.max_license.hal.plugins import ContextHandle, load_optional
 from max.gpu.host._driver_handles import (
     _DeviceBufferPtr as _HALDeviceBufferPtr,
 )
@@ -497,24 +500,14 @@ struct DeviceBuffer[dtype: DType](
         comptime assert not use_legacy_backend()  # TODO(MOCO-5393)
 
         comptime assert not is_gpu(), "DeviceBuffer is not supported on GPUs"
-        # A backend without the extension raises rather than failing to
-        # compile, matching the legacy `DeviceContext`.
-        # The buffer's own context has its target erased, so it has no
-        # extensions. The buffer's `DeviceContext` still has them.
-        comptime Ext = type_of(self._impl._ctx._impl._context[].extensions())
-        comptime if conforms_to(Ext, SupportsHostPointerV1):
-            ref ext = self._impl._ctx._impl._context[].extensions()
-            var host_ptr = ext.unsafe_host_ptr(self._impl._inner[]._buffer)
-            return (
-                host_ptr.unsafe_bitcast[Scalar[Self.dtype]]()
-                .unsafe_mut_cast[mut]()
-                .unsafe_origin_cast[origin]()
-            )
-        else:
-            raise Error(
-                "DeviceBuffer.unsafe_host_ptr: this device's HAL plugin does"
-                " not support host pointers"
-            )
+        # The buffer's context has its target erased, so it has no extension
+        # set; whether the memory maps is the plugin's per-allocation answer.
+        var host_ptr = buffer_unsafe_host_ptr(self._impl._inner[]._buffer)
+        return (
+            host_ptr.unsafe_bitcast[Scalar[Self.dtype]]()
+            .unsafe_mut_cast[mut]()
+            .unsafe_origin_cast[origin]()
+        )
 
     def context_unknown(self) raises -> DeviceContext.Unknown:
         """Returns the device context associated with this buffer, with its
@@ -796,28 +789,25 @@ struct DeviceBuffer[dtype: DType](
             return
 
         ref ctx = self._impl._ctx._impl._context[]
-        comptime Ext = type_of(ctx.extensions())
-        comptime if conforms_to(Ext, SupportsTensorMapV1):
-            # Same-width reinterpret of the callers' signed arrays to the C
-            # ABI's unsigned element types.
-            ctx.extensions().encode_tensor_map_tiled(
-                ctx.raw_driver()[],
-                ctx.handle(),
-                tensor_map,
-                data_type,
-                rank,
-                self._impl._inner[]._device_addr,
-                global_dim.unsafe_bitcast[UInt64](),
-                global_strides.unsafe_bitcast[UInt64](),
-                box_dim.unsafe_bitcast[UInt32](),
-                element_strides.unsafe_bitcast[UInt32](),
-                interleave,
-                swizzle,
-                l2_promotion,
-                oob_fill,
-            )
-        else:
-            raise Error("this device's plugin has no tensor map encoder")
+        var raw_driver = ctx.raw_driver()
+        # Same-width reinterpret of the callers' signed arrays to the C ABI's
+        # unsigned element types.
+        self._tensor_map_group().encode_tiled(
+            raw_driver[],
+            rebind[ContextHandle](ctx.handle()),
+            tensor_map,
+            data_type,
+            rank,
+            self._impl._inner[]._device_addr,
+            global_dim.unsafe_bitcast[UInt64](),
+            global_strides.unsafe_bitcast[UInt64](),
+            box_dim.unsafe_bitcast[UInt32](),
+            element_strides.unsafe_bitcast[UInt32](),
+            interleave,
+            swizzle,
+            l2_promotion,
+            oob_fill,
+        )
 
     def _tensor_map_encode_im2col(
         self,
@@ -860,29 +850,43 @@ struct DeviceBuffer[dtype: DType](
             return
 
         ref ctx = self._impl._ctx._impl._context[]
-        comptime Ext = type_of(ctx.extensions())
-        comptime if conforms_to(Ext, SupportsTensorMapV1):
-            ctx.extensions().encode_tensor_map_im2col(
-                ctx.raw_driver()[],
-                ctx.handle(),
-                tensor_map,
-                data_type,
-                rank,
-                self._impl._inner[]._device_addr,
-                global_dim.unsafe_bitcast[UInt64](),
-                global_strides.unsafe_bitcast[UInt64](),
-                pixel_box_lower_corner,
-                pixel_box_upper_corner,
-                channels_per_pixel,
-                pixels_per_column,
-                element_strides.unsafe_bitcast[UInt32](),
-                interleave,
-                swizzle,
-                l2_promotion,
-                oob_fill,
-            )
-        else:
-            raise Error("this device's plugin has no tensor map encoder")
+        var raw_driver = ctx.raw_driver()
+        self._tensor_map_group().encode_im2col(
+            raw_driver[],
+            rebind[ContextHandle](ctx.handle()),
+            tensor_map,
+            data_type,
+            rank,
+            self._impl._inner[]._device_addr,
+            global_dim.unsafe_bitcast[UInt64](),
+            global_strides.unsafe_bitcast[UInt64](),
+            pixel_box_lower_corner,
+            pixel_box_upper_corner,
+            channels_per_pixel,
+            pixels_per_column,
+            element_strides.unsafe_bitcast[UInt32](),
+            interleave,
+            swizzle,
+            l2_promotion,
+            oob_fill,
+        )
+
+    def _tensor_map_group(self) raises -> RawPluginTensorMap:
+        """Resolves the plugin's tensor map encoders for this buffer.
+
+        The buffer's context has its target erased, so its extension set is
+        empty; the encoders come from the plugin library instead.
+        """
+        comptime assert not use_legacy_backend()  # TODO(MOCO-5393)
+        # TODO(MSTDL-3329): This looks up the plugin's symbols on every encode.
+        # Cache the group per context if encoding shows up in host profiles.
+        var raw_driver = self._impl._ctx._impl._context[].raw_driver()
+        ref raw = raw_driver[]._raw
+        if case .some(group) = load_optional[RawPluginTensorMap](
+            raw._lib, raw.so_path
+        ):
+            return group
+        raise Error("this device's plugin has no tensor map encoder")
 
     def map_to_host(
         self,
