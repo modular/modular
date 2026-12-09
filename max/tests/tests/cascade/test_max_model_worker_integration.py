@@ -140,7 +140,7 @@ async def test_greedy_decode_answers_capital_of_france(model_path: str) -> None:
         tokenizer = await rt.deploy(pipeline.tokenizer)
         model = await rt.deploy(pipeline.model)
 
-        prompt = await (await tokenizer.encode(messages))
+        prompt = await (await tokenizer.encode(messages, None))
         req = TextGenOptions(num_tokens=20, temperature=0.0)
         chunks = [chunk async for chunk in await model.decode(req, prompt)]
         generated = (

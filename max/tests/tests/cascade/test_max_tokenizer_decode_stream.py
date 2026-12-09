@@ -77,7 +77,7 @@ async def _decode_stream(
     # on the instance (the proxy path returns a ResultIter handle instead).
     stream = cast(
         "AsyncIterator[RawTextChunk]",
-        tok.decode_stream(token_iter(), True),
+        tok.decode_stream(token_iter(), None),
     )
     return [piece async for piece in stream]
 

@@ -18,7 +18,7 @@ import importlib
 import importlib.util
 import json
 import logging
-from collections.abc import AsyncIterable, AsyncIterator, Callable
+from collections.abc import AsyncIterable, AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -26,7 +26,7 @@ from typing import Any, cast
 
 import numpy as np
 import numpy.typing as npt
-from max.experimental.cascade.core import worker_method
+from max.experimental.cascade.core import InvalidRequestError, worker_method
 from max.experimental.cascade.interfaces.gen_ai import (
     ChatMessage,
     GenAITextChunk,
@@ -237,6 +237,39 @@ def flatten_message(message: ChatMessage) -> dict[str, Any]:
     return flattened
 
 
+# The chat-template keywords the server passes itself. Hugging Face raises a
+# TypeError (a 500) on a repeated one, and the native renderer overwrites it.
+_SERVER_TEMPLATE_KEYWORDS = frozenset(
+    {
+        "conversation",
+        "tools",
+        "tokenize",
+        "add_generation_prompt",
+        "return_dict",
+        "return_tensors",
+    }
+)
+
+
+def refuse_server_template_kwargs(
+    chat_template_kwargs: Mapping[str, object] | None,
+) -> None:
+    """Refuses a request's chat-template variable that the server sets itself.
+
+    Raises:
+        InvalidRequestError: If *chat_template_kwargs* sets one.
+    """
+    taken = sorted(
+        (chat_template_kwargs or {}).keys() & _SERVER_TEMPLATE_KEYWORDS
+    )
+    if taken:
+        names = ", ".join(map(repr, taken))
+        raise InvalidRequestError(
+            f"chat_template_kwargs cannot set {names}, which the server "
+            "sets itself."
+        )
+
+
 def template_tools(
     tools: list[GenAITool], policy: ToolCallPolicy | None
 ) -> list[dict[str, Any]]:
@@ -298,20 +331,40 @@ class MAXTokenizer(TokenizerWorker):
             self._tokenizer.chat_template = self._hf.chat_template
         yield self
 
-    @worker_method()
-    async def encode(
-        self, messages: list[ChatMessage]
-    ) -> npt.NDArray[np.int32]:
-        """Tokenize a conversation into ``int32`` token ids via the chat template."""
+    def _apply_chat_template(
+        self,
+        messages: list[ChatMessage],
+        tools: list[dict[str, Any]] | None,
+        chat_template_kwargs: dict[str, object] | None,
+    ) -> Int32Array:
         assert self._tokenizer is not None, "MAXTokenizer must be deployed"
+        arguments: dict[str, object] = {
+            "tools": tools,
+            "tokenize": True,
+            "add_generation_prompt": True,
+            "return_dict": True,
+            "return_tensors": "np",
+        }
+        refuse_server_template_kwargs(chat_template_kwargs)
         token_ids = self._tokenizer.apply_chat_template(
             [flatten_message(message) for message in messages],
-            tokenize=True,
-            add_generation_prompt=True,
-            return_dict=True,
-            return_tensors="np",
+            **arguments,
+            **(chat_template_kwargs or {}),
         )["input_ids"][0]
         return np.asarray(token_ids, dtype=np.int32)
+
+    @worker_method()
+    async def encode(
+        self,
+        messages: list[ChatMessage],
+        chat_template_kwargs: dict[str, object] | None,
+    ) -> Int32Array:
+        """Tokenize a conversation into ``int32`` token ids via the chat template.
+
+        *chat_template_kwargs* reach the template as variables, as the
+        standard server passes them.
+        """
+        return self._apply_chat_template(messages, None, chat_template_kwargs)
 
     @worker_method()
     async def max_length(self) -> int | None:
@@ -340,24 +393,22 @@ class MAXTokenizer(TokenizerWorker):
 
     @worker_method()
     async def encode_with_tools(
-        self, messages: list[ChatMessage], tools: list[GenAITool]
-    ) -> npt.NDArray[np.int32]:
+        self,
+        messages: list[ChatMessage],
+        tools: list[GenAITool],
+        chat_template_kwargs: dict[str, object] | None,
+    ) -> Int32Array:
         """Tokenize a conversation with the request's tool definitions.
 
         Chat templates put the tool menu in the system prompt, so omitting it
         changes the prompt -- and the model's answer -- for any tool request.
         The standard server passes ``tools`` to the template; so does this.
         """
-        assert self._tokenizer is not None, "MAXTokenizer must be deployed"
-        token_ids = self._tokenizer.apply_chat_template(
-            [flatten_message(message) for message in messages],
-            tools=template_tools(tools, self._tool_call_policy),
-            tokenize=True,
-            add_generation_prompt=True,
-            return_dict=True,
-            return_tensors="np",
-        )["input_ids"][0]
-        return np.asarray(token_ids, dtype=np.int32)
+        return self._apply_chat_template(
+            messages,
+            template_tools(tools, self._tool_call_policy),
+            chat_template_kwargs,
+        )
 
     @worker_method()
     async def decode(
@@ -381,7 +432,9 @@ class MAXTokenizer(TokenizerWorker):
 
     @worker_method()
     async def decode_stream(
-        self, token_iter: AsyncIterable[Int32Array], skip_special_tokens: bool
+        self,
+        token_iter: AsyncIterable[Int32Array],
+        skipped_special_ids: list[int] | None,
     ) -> AsyncIterator[RawTextChunk]:
         """Detokenize a stream of token-id chunks into a stream of text.
 
@@ -392,10 +445,10 @@ class MAXTokenizer(TokenizerWorker):
         """
         assert self._tokenizer is not None, "MAXTokenizer must be deployed"
         tokenizer = self._tokenizer
+        skip = skipped_special_ids is None
         async for piece in stream_incremental_text(
             token_iter,
-            lambda ids: tokenizer.decode(
-                ids, skip_special_tokens=skip_special_tokens
-            ),
+            lambda ids: tokenizer.decode(ids, skip_special_tokens=skip),
+            skipped_special_ids or (),
         ):
             yield piece

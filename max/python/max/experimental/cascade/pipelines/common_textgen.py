@@ -22,10 +22,18 @@ model is loaded.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterable
+import json
+from collections.abc import (
+    AsyncGenerator,
+    AsyncIterable,
+    AsyncIterator,
+    Sequence,
+)
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import numpy as np
+from max.experimental.cascade.core import Runtime
 from max.experimental.cascade.interfaces.gen_ai import (
     GenAIChunk,
     GenAIRequest,
@@ -36,19 +44,34 @@ from max.experimental.cascade.pipelines.chat_parser import (
     ChatParserConfig,
     ChatParserWorker,
 )
+from max.experimental.cascade.workers.format_spec_parser import (
+    FormatSpecParser,
+    carries_format_spec,
+)
 from max.experimental.cascade.workers.max_model_worker import (
+    MAXModelWorker,
     make_model_worker,
 )
 from max.experimental.cascade.workers.max_tokenizer import (
     HFTokenizerOptions,
     make_tokenizer_worker,
+    template_tools,
 )
 from max.experimental.cascade.workers.model_worker import ModelWorker
-from max.experimental.cascade.workers.tokenizer_worker import TokenizerWorker
+from max.experimental.cascade.workers.tokenizer_worker import (
+    Int32Array,
+    TokenizerWorker,
+)
 from max.pipelines.lib.config import PipelineConfig
 from max.pipelines.lib.pipeline_runtime_config import DISABLE_PARSER_SENTINEL
+from max.pipelines.lib.reasoning import create as create_reasoning_parser
 from max.pipelines.lib.reasoning import get_parser_cls as reasoning_parser_cls
-from max.pipelines.lib.registry import _retrieve_chat_template
+from max.pipelines.lib.registry import (
+    PIPELINE_REGISTRY,
+    _retrieve_chat_template,
+)
+from max.pipelines.lib.tokenizer import convert_token_to_id
+from max.pipelines.modeling.types import ReasoningParser
 
 if TYPE_CHECKING:
     from max.serve.config import Settings
@@ -81,6 +104,10 @@ def chat_parser_config(config: PipelineConfig) -> ChatParserConfig:
     if parser_name and (parser_cls := reasoning_parser_cls(parser_name)):
         reasoning_start = parser_cls.REASONING_START
         reasoning_end = parser_cls.REASONING_END
+        # Gemma 4 opens its block with ``<|channel>thought\n``, and its
+        # parser drops the text after the token as part of the opener.
+        if reasoning_start is not None:
+            reasoning_start += getattr(parser_cls, "reasoning_prefix", "")
         if (reasoning_start is None) != (reasoning_end is None):
             raise ValueError(
                 f"Reasoning parser {parser_name!r} declares "
@@ -96,6 +123,28 @@ def chat_parser_config(config: PipelineConfig) -> ChatParserConfig:
         reasoning_end=reasoning_end,
         tool_parser=config.runtime.tool_parser,
     )
+
+
+async def _through_stop_token(
+    tokens: AsyncIterable[Int32Array], stop_token_ids: Sequence[int]
+) -> AsyncIterator[Int32Array]:
+    """Ends *tokens* with the first stop token, as MAX Serve ends at an EOS.
+
+    The stop token itself is kept, so the detokenizer drops it only when it
+    is a special token. Closing *tokens* on a match stops the model worker
+    now rather than when the request ends.
+    """
+    chunks = aiter(tokens)
+    try:
+        async for chunk in chunks:
+            hits = np.flatnonzero(np.isin(chunk, stop_token_ids))
+            if hits.size:
+                yield chunk[: hits[0] + 1]
+                return
+            yield chunk
+    finally:
+        if isinstance(chunks, AsyncGenerator):
+            await chunks.aclose()
 
 
 class CommonTextGenPipeline(GenAIPipeline):
@@ -144,7 +193,57 @@ class CommonTextGenPipeline(GenAIPipeline):
         self.model = make_model_worker(
             config, model_worker_impl, settings, mach_artifact
         )
-        self.parser = ChatParserWorker(chat_parser_config(config))
+        # Read before deploy replaces the worker with a proxy.
+        self._model_stops_at_stop_tokens = isinstance(
+            self.model, MAXModelWorker
+        )
+        self._config = config
+        self._parser_config = chat_parser_config(config)
+        # The model's reasoning parser and the ids of its opening and closing
+        # delimiters, built at deploy, since a parser's constructor is async.
+        self._reasoning: (
+            tuple[ReasoningParser, int | None, int | None] | None
+        ) = None
+        # The special tokens the detokenizer drops. ``None`` drops them all.
+        self._skipped_special_ids: list[int] | None = None
+        self.parser = ChatParserWorker(self._parser_config)
+        # Mach's output is read with the artifact's FormatSpec document, as
+        # the orchestrator in front of Mach reads it. Without one, the Python
+        # parsers the config names read the detokenized text.
+        self.format_parser = (
+            FormatSpecParser(config.model.model_path, mach_artifact)
+            if mach_artifact is not None and carries_format_spec(mach_artifact)
+            else None
+        )
+        self._tool_call_policy = config.sampling.tool_call_policy
+
+    async def deploy(self, runtime: Runtime) -> None:
+        """Deploys the workers and builds the model's reasoning parser.
+
+        The parser decides from the prompt whether a reply starts in
+        reasoning, as it does on the standard server, from the model's own
+        tokenizer. The FormatSpec document decides that on its own path.
+        """
+        await super().deploy(runtime)
+        name = self._config.runtime.reasoning_parser
+        parser_cls = reasoning_parser_cls(name) if name else None
+        start = parser_cls.REASONING_START if parser_cls else None
+        end = parser_cls.REASONING_END if parser_cls else None
+        if name and start and end and self.format_parser is None:
+            tokenizer = PIPELINE_REGISTRY.retrieve_tokenizer(self._config)
+            self._reasoning = (
+                await create_reasoning_parser(name, tokenizer),
+                await convert_token_to_id(tokenizer, start),
+                await convert_token_to_id(tokenizer, end),
+            )
+            # A tokenizer that keeps the special tokens its tool parser reads
+            # says which it drops, as Gemma 4's does. The text parser also
+            # reads the reasoning delimiters.
+            skipped = getattr(tokenizer, "skipped_special_token_ids", None)
+            if skipped is not None:
+                self._skipped_special_ids = sorted(
+                    set(skipped) - set(self._reasoning[1:])
+                )
 
     def supported_input_modalities(self) -> set[Modality]:
         """Accept text prompts."""
@@ -179,20 +278,70 @@ class CommonTextGenPipeline(GenAIPipeline):
                 else None
             )
             if encode_with_tools is not None:
-                tokens = await encode_with_tools(req.messages, req.tools)
+                tokens = await encode_with_tools(
+                    req.messages, req.tools, req.chat_template_kwargs
+                )
             else:
-                tokens = await self.tokenizer.encode(req.messages)
+                tokens = await self.tokenizer.encode(
+                    req.messages, req.chat_template_kwargs
+                )
         # Materialize the prompt once: the parser reports its length as the
         # prompt-token usage, and the decode request can carry the array.
         token_array = await tokens
-        gen_tokens = await self.model.decode(
+        gen_tokens: AsyncIterable[Int32Array] = await self.model.decode(
             req.text.model_copy(update={"stop": None}), token_array
         )
-        text = await self.tokenizer.decode_stream(gen_tokens, True)
+        # A MAX model worker stops at them itself, after ``min_new_tokens``.
+        # Any other, such as Mach, may not, so the pipeline ends the response
+        # at the first one. As for an EOS token, ``ignore_eos`` ignores them.
+        if (
+            req.text.stop_token_ids
+            and not req.text.ignore_eos
+            and not self._model_stops_at_stop_tokens
+        ):
+            gen_tokens = _through_stop_token(
+                gen_tokens, req.text.stop_token_ids
+            )
+        if self.format_parser is not None and req.prompt is None:
+            return await self.format_parser.parse_stream(
+                gen_tokens,
+                token_array,
+                json.dumps(template_tools(req.tools, self._tool_call_policy)),
+                req.tool_choice,
+                req.text.stop or [],
+            )
+        text = await self.tokenizer.decode_stream(
+            gen_tokens, self._skipped_special_ids
+        )
         return await self.parser.parse_stream(
             text,
-            req.tools_enabled,
-            req.tool_schemas(),
+            req.tools,
+            req.tool_choice,
             req.text.stop,
             int(token_array.shape[0]),
+            self._starts_in_reasoning(req, token_array),
+        )
+
+    def _starts_in_reasoning(
+        self, req: GenAIRequest, prompt: Int32Array
+    ) -> bool:
+        """Whether the prompt leaves a reasoning region open for the reply.
+
+        The model's reasoning parser decides, but a parser may also predict
+        reasoning the model has yet to open, as Gemma 4 does from its
+        ``<|think|>`` hint. The text parser finds an opener the model writes,
+        so only one the prompt leaves open starts the reply in reasoning. A
+        raw completion prompt is not a rendered template, so it never does.
+        """
+        if req.prompt is not None or self._reasoning is None:
+            return False
+        parser, opener, closer = self._reasoning
+        ids = prompt.tolist()
+        last = next((i for i in reversed(ids) if i in (opener, closer)), None)
+        # Every request shares the parser, so clear what the last one left.
+        parser.reset()
+        return (
+            last is not None
+            and last == opener
+            and parser.will_reason_after_prompt(ids)
         )

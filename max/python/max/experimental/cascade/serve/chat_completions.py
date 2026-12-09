@@ -23,7 +23,7 @@ from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
-from max.experimental.cascade.core import Runtime
+from max.experimental.cascade.core import InvalidRequestError, Runtime
 from max.experimental.cascade.interfaces.gen_ai import GenAIInterface
 from max.experimental.cascade.serve._request_metrics import (
     start_request,
@@ -66,6 +66,20 @@ def _capacity_response() -> JSONResponse:
     return JSONResponse(
         status_code=429, content=body, headers={"Retry-After": "1"}
     )
+
+
+def _invalid_request_response(exc: ValueError) -> JSONResponse:
+    """Returns the OpenAI 400 for a request the pipeline refused."""
+    code = exc.code if isinstance(exc, InvalidRequestError) else None
+    body = ErrorResponse(
+        error=Error(
+            code=code or "400",
+            message=str(exc),
+            param="",
+            type="invalid_request_error",
+        )
+    ).model_dump()
+    return JSONResponse(status_code=400, content=body)
 
 
 async def _prime(stream: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
@@ -177,6 +191,6 @@ async def build_router(
         except RequestQueueFull:
             return _capacity_response()
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            return _invalid_request_response(exc)
 
     return router

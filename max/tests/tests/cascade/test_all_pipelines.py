@@ -22,8 +22,11 @@ architecture declares the common text pipeline class).
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import dataclasses
 import importlib.machinery
+import json
 import logging
 import sys
 from collections.abc import AsyncIterable, AsyncIterator, Iterator, Sequence
@@ -35,16 +38,19 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 from max.experimental.cascade import LocalRuntime
-from max.experimental.cascade.core import worker_method
+from max.experimental.cascade.core import Worker, worker_method
 from max.experimental.cascade.interfaces.gen_ai import (
     ChatMessage,
+    GenAIChunk,
+    GenAIReasoningChunk,
     GenAIRequest,
     GenAITextChunk,
     GenAITool,
+    GenAIToolCall,
     RawTextChunk,
     TextGenOptions,
 )
-from max.experimental.cascade.pipelines import all_pipelines
+from max.experimental.cascade.pipelines import all_pipelines, common_textgen
 from max.experimental.cascade.pipelines.common_textgen import (
     CommonTextGenPipeline,
     chat_parser_config,
@@ -56,8 +62,13 @@ from max.experimental.cascade.pipelines.dummy_textgen import (
 from max.experimental.cascade.pipelines.echo_textgen import EchoTextGenPipeline
 from max.experimental.cascade.pipelines.legacy_serve import LegacyServePipeline
 from max.experimental.cascade.workers import max_tokenizer
+from max.experimental.cascade.workers.format_spec_parser import (
+    FormatSpecParser,
+)
 from max.experimental.cascade.workers.max_model_worker import (
     MAXModelWorker,
+    _eos_tracker,
+    _sampling_params_input,
     make_model_worker,
 )
 from max.experimental.cascade.workers.max_tokenizer import (
@@ -73,6 +84,14 @@ from max.experimental.cascade.workers.tokenizer_worker import (
     stream_incremental_text,
 )
 from max.pipelines.architectures import register_all_models
+from max.pipelines.architectures.gemma4.reasoning import Gemma4ReasoningParser
+from max.pipelines.architectures.laguna.reasoning import LagunaReasoningParser
+from max.pipelines.context import (
+    SamplingParams,
+    SamplingParamsGenerationConfigDefaults,
+    TextContext,
+    TokenBuffer,
+)
 from max.pipelines.lib import (
     PIPELINE_REGISTRY,
     PipelineArgs,
@@ -135,6 +154,11 @@ class _StubModelWorker(ModelWorker):
 _STUB_MODEL_WORKER = f"{__name__}:_StubModelWorker"
 
 
+def _rendered_kwargs(chat_template_kwargs: dict[str, object] | None) -> str:
+    """Spells the chat-template kwargs the stub tokenizers put in the prompt."""
+    return json.dumps(chat_template_kwargs) if chat_template_kwargs else ""
+
+
 class _CodePointTokenizer(TokenizerWorker):
     """Offline tokenizer: one token per character, its Unicode code point."""
 
@@ -144,14 +168,22 @@ class _CodePointTokenizer(TokenizerWorker):
         self.artifact = artifact
 
     @worker_method()
-    async def encode(self, messages: list[ChatMessage]) -> Int32Array:
-        text = "".join(
+    async def encode(
+        self,
+        messages: list[ChatMessage],
+        chat_template_kwargs: dict[str, object] | None,
+    ) -> Int32Array:
+        text = _rendered_kwargs(chat_template_kwargs) + "".join(
             part.text
             for message in messages
             for part in message.content
             if isinstance(part, GenAITextChunk)
         )
         return np.array([ord(char) for char in text], dtype=np.int32)
+
+    @worker_method()
+    async def encode_prompt(self, prompt: str) -> Int32Array:
+        return np.array([ord(char) for char in prompt], dtype=np.int32)
 
     @worker_method()
     async def decode(
@@ -161,7 +193,9 @@ class _CodePointTokenizer(TokenizerWorker):
 
     @worker_method()
     async def decode_stream(
-        self, token_iter: AsyncIterable[Int32Array], skip_special_tokens: bool
+        self,
+        token_iter: AsyncIterable[Int32Array],
+        skipped_special_ids: list[int] | None,
     ) -> AsyncIterator[RawTextChunk]:
         async for piece in stream_incremental_text(
             token_iter, lambda ids: "".join(map(chr, ids))
@@ -203,13 +237,20 @@ class _ToolMenuTokenizer(_CodePointTokenizer):
 
     @worker_method()
     async def encode_with_tools(
-        self, messages: list[ChatMessage], tools: list[GenAITool]
+        self,
+        messages: list[ChatMessage],
+        tools: list[GenAITool],
+        chat_template_kwargs: dict[str, object] | None,
     ) -> Int32Array:
-        text = "TOOLS:" + "".join(
-            part.text
-            for message in messages
-            for part in message.content
-            if isinstance(part, GenAITextChunk)
+        text = (
+            "TOOLS:"
+            + _rendered_kwargs(chat_template_kwargs)
+            + "".join(
+                part.text
+                for message in messages
+                for part in message.content
+                if isinstance(part, GenAITextChunk)
+            )
         )
         return np.array([ord(char) for char in text], dtype=np.int32)
 
@@ -358,6 +399,10 @@ def _install_mach(monkeypatch: pytest.MonkeyPatch, reason: str | None) -> None:
         monkeypatch,
         f"{_FAKE_MACH_PACKAGE}.mach_model_worker",
         MachModelWorker=_StubModelWorker,
+    )
+    # These artifacts are only paths, so none holds a FormatSpec document.
+    monkeypatch.setattr(
+        common_textgen, "carries_format_spec", lambda artifact: False
     )
 
 
@@ -688,6 +733,82 @@ async def test_tool_choice_none_keeps_the_tool_menu_out_of_the_prompt(
     assert text.startswith("TOOLS:") is rendered
 
 
+class _ToolCallingModelWorker(ModelWorker):
+    """Replies with text and then a call in the echo tool grammar."""
+
+    REPLY: ClassVar[str] = 'Sure. <tool_call>lookup\n{"q": 1}</tool_call>'
+
+    def __init__(self, config: PipelineConfig) -> None:
+        super().__init__(deploy_hints=["gpu"])
+
+    @worker_method()
+    async def decode(
+        self, options: TextGenOptions, tokens: Int32Array
+    ) -> AsyncIterator[Int32Array]:
+        yield np.array([ord(char) for char in self.REPLY], dtype=np.int32)
+
+
+@pytest.mark.parametrize(
+    ("tool_choice", "calls"), [("auto", ["lookup"]), ("none", [])]
+)
+@pytest.mark.asyncio
+async def test_tool_choice_none_drops_a_call_the_model_writes(
+    tool_choice: Literal["auto", "none"], calls: list[str]
+) -> None:
+    pipeline = CommonTextGenPipeline(
+        PipelineConfig.from_args(
+            PipelineArgs(
+                model_path="some-org/some-llm",
+                runtime=PipelineRuntimeConfig(tool_parser="echo"),
+            )
+        ),
+        tokenizer_impl=f"{__name__}:_CodePointTokenizer",
+        model_worker_impl=f"{__name__}:_ToolCallingModelWorker",
+    )
+    request = GenAIRequest(
+        messages=[ChatMessage.text("user", "hello")],
+        tools=[GenAITool(name="lookup")],
+        tool_choice=tool_choice,
+        text=TextGenOptions(num_tokens=64),
+    )
+    async with LocalRuntime() as runtime:
+        await pipeline.deploy(runtime)
+        chunks = [chunk async for chunk in pipeline.generate(request)]
+    assert (
+        "".join(c.text for c in chunks if isinstance(c, GenAITextChunk))
+        == "Sure. "
+    )
+    assert [
+        c.name for c in chunks if isinstance(c, GenAIToolCall) and c.name
+    ] == calls
+
+
+@pytest.mark.parametrize("tools", [[], [GenAITool(name="lookup")]])
+@pytest.mark.asyncio
+async def test_chat_template_kwargs_reach_the_tokenizer(
+    tools: list[GenAITool],
+) -> None:
+    pipeline = CommonTextGenPipeline(
+        PipelineConfig.from_args(_args("some-org/some-llm")),
+        tokenizer_impl=f"{__name__}:_ToolMenuTokenizer",
+        model_worker_impl=f"{__name__}:_EchoModelWorker",
+    )
+    request = GenAIRequest(
+        messages=[ChatMessage.text("user", "hello")],
+        tools=tools,
+        chat_template_kwargs={"enable_thinking": False},
+        text=TextGenOptions(num_tokens=64),
+    )
+    async with LocalRuntime() as runtime:
+        await pipeline.deploy(runtime)
+        chunks = [chunk async for chunk in pipeline.generate(request)]
+    text = "".join(
+        chunk.text for chunk in chunks if isinstance(chunk, GenAITextChunk)
+    )
+    menu = "TOOLS:" if tools else ""
+    assert text == menu + '{"enable_thinking": false}hello'
+
+
 def test_make_tokenizer_worker_rejects_a_non_tokenizer_class() -> None:
     not_a_tokenizer = cast(type[TokenizerWorker], _StubModelWorker)
     with pytest.raises(TypeError, match="expected a TokenizerWorker subclass"):
@@ -866,6 +987,358 @@ def test_reasoning_parser_without_delimiters_opts_out() -> None:
     assert not parser_config.reasoning_enabled
 
 
+class _ReasoningVocabulary:
+    """The model tokenizer a reasoning parser is built from.
+
+    Each delimiter is one private-use code point, so a prompt from
+    :class:`_CodePointTokenizer` carries it as one token, as a real
+    tokenizer carries a special token.
+    """
+
+    IDS: ClassVar[dict[str, int]] = {
+        LagunaReasoningParser.REASONING_START: 0xE000,
+        LagunaReasoningParser.REASONING_END: 0xE001,
+        Gemma4ReasoningParser.REASONING_START: 0xE002,
+        Gemma4ReasoningParser.REASONING_END: 0xE003,
+        "<|think|>": 0xE004,
+        "<|tool_call>": 0xE005,
+        "<tool_call|>": 0xE006,
+        '<|"|>': 0xE007,
+        "<turn|>": 0xE008,
+    }
+
+    async def encode(
+        self, prompt: str, add_special_tokens: bool = False
+    ) -> Int32Array:
+        if prompt in self.IDS:
+            return np.array([self.IDS[prompt]], dtype=np.int32)
+        return np.array([ord(char) for char in prompt], dtype=np.int32)
+
+
+(
+    _OPEN,
+    _CLOSE,
+    _CHANNEL,
+    _CHANNEL_END,
+    _THINK,
+    _TOOL_CALL,
+    _TOOL_CALL_END,
+    _STRING,
+    _TURN_END,
+) = map(chr, _ReasoningVocabulary.IDS.values())
+
+
+def _thinking_reply(parser: str | None) -> str:
+    """Reasoning, the parser's closing delimiter, then the answer."""
+    assert parser is not None
+    parser_cls = reasoning_parser_cls(parser)
+    assert parser_cls is not None
+    return f"Greet back.{parser_cls.REASONING_END}Hello!"
+
+
+class _ThinkingModelWorker(ModelWorker):
+    """Generates :func:`_thinking_reply` for the configured parser."""
+
+    def __init__(self, config: PipelineConfig) -> None:
+        super().__init__(deploy_hints=["gpu"])
+        self.reply = _thinking_reply(config.runtime.reasoning_parser)
+
+    @worker_method()
+    async def decode(
+        self, options: TextGenOptions, tokens: Int32Array
+    ) -> AsyncIterator[Int32Array]:
+        yield np.array([ord(char) for char in self.reply], dtype=np.int32)
+
+
+@pytest.mark.parametrize(
+    ("parser", "prompt", "reasoning"),
+    [
+        ("laguna", f"hi{_OPEN}\n", "Greet back."),
+        # Thinking off: the template renders an empty region.
+        ("laguna", f"hi{_OPEN}{_CLOSE}", ""),
+        # Laguna's rule reads the whole prompt: an opener with no closer
+        # after it leaves reasoning open, wherever it sits.
+        ("laguna", f"say {_OPEN} then answer", "Greet back."),
+        # A closed region earlier in the prompt closes it.
+        ("laguna", f"{_OPEN}a{_CLOSE}b{_OPEN}", ""),
+        ("laguna", "hi", ""),
+        # Gemma 4's parser predicts reasoning from the thinking hint alone,
+        # but the model may answer without opening a channel.
+        ("gemma4", f"{_THINK}hi", ""),
+        ("gemma4", f"{_THINK}hi{_CHANNEL}thought\n", "Greet back."),
+        ("gemma4", f"{_THINK}{_CHANNEL}a{_CHANNEL_END}hi", ""),
+    ],
+)
+@pytest.mark.asyncio
+async def test_reasoning_the_prompt_opens_is_kept_out_of_content(
+    parser: str,
+    prompt: str,
+    reasoning: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only a reasoning region the prompt leaves open, by the model's own
+    reasoning parser, starts the reply in reasoning."""
+    monkeypatch.setattr(
+        PIPELINE_REGISTRY,
+        "retrieve_tokenizer",
+        lambda config: _ReasoningVocabulary(),
+    )
+    pipeline = CommonTextGenPipeline(
+        _config_using_reasoning_parser(parser),
+        tokenizer_impl=f"{__name__}:_CodePointTokenizer",
+        model_worker_impl=f"{__name__}:_ThinkingModelWorker",
+    )
+    request = GenAIRequest(
+        messages=[ChatMessage.text("user", prompt)],
+        text=TextGenOptions(num_tokens=64),
+    )
+    async with LocalRuntime() as runtime:
+        await pipeline.deploy(runtime)
+        chunks = [chunk async for chunk in pipeline.generate(request)]
+    assert (
+        "".join(c.text for c in chunks if isinstance(c, GenAIReasoningChunk))
+        == reasoning
+    )
+    assert "".join(c.text for c in chunks if isinstance(c, GenAITextChunk)) == (
+        "Hello!" if reasoning else _thinking_reply(parser)
+    )
+
+
+class _Gemma4Vocabulary(_ReasoningVocabulary):
+    """Names the special tokens Gemma 4's tokenizer drops: all but its
+    tool-call tokens."""
+
+    skipped_special_token_ids: ClassVar[set[int]] = {
+        _ReasoningVocabulary.IDS[token]
+        for token in ("<|channel>", "<channel|>", "<|think|>", "<turn|>")
+    }
+
+
+class _SpecialTokenTokenizer(_CodePointTokenizer):
+    """Spells each vocabulary id as its special token, which a decode that
+    skips special tokens drops."""
+
+    @worker_method()
+    async def decode_stream(
+        self,
+        token_iter: AsyncIterable[Int32Array],
+        skipped_special_ids: list[int] | None,
+    ) -> AsyncIterator[RawTextChunk]:
+        tokens = {id_: token for token, id_ in _ReasoningVocabulary.IDS.items()}
+
+        def text(ids: Sequence[int]) -> str:
+            return "".join(
+                tokens.get(id_, chr(id_))
+                for id_ in ids
+                if skipped_special_ids is not None or id_ not in tokens
+            )
+
+        async for piece in stream_incremental_text(
+            token_iter, text, skipped_special_ids or ()
+        ):
+            yield piece
+
+
+class _Gemma4ModelWorker(_FixedReplyModelWorker):
+    REPLY: ClassVar[str] = (
+        f"{_CHANNEL}thought\nGreet back.{_CHANNEL_END}Hello!"
+        f"{_TOOL_CALL}call:lookup{{q:{_STRING}x{_STRING}}}{_TOOL_CALL_END}"
+        f"{_TURN_END}"
+    )
+
+
+@pytest.mark.asyncio
+async def test_gemma4_special_tokens_reach_its_parsers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Gemma 4's channel and tool-call tags are special tokens. They reach
+    the parsers, which split the reply as the standard server does, and its
+    turn end stays out of the text."""
+    monkeypatch.setattr(
+        PIPELINE_REGISTRY,
+        "retrieve_tokenizer",
+        lambda config: _Gemma4Vocabulary(),
+    )
+    args = PipelineArgs(
+        model_path="some-org/some-llm",
+        runtime=PipelineRuntimeConfig(
+            reasoning_parser="gemma4", tool_parser="gemma4"
+        ),
+    )
+    pipeline = CommonTextGenPipeline(
+        PipelineConfig.from_args(args),
+        tokenizer_impl=f"{__name__}:_SpecialTokenTokenizer",
+        model_worker_impl=f"{__name__}:_Gemma4ModelWorker",
+    )
+    tool = GenAITool(
+        name="lookup",
+        description="Looks it up.",
+        parameters={"type": "object", "properties": {"q": {"type": "string"}}},
+    )
+    request = GenAIRequest(
+        messages=[ChatMessage.text("user", f"{_THINK}hi")],
+        tools=[tool],
+        text=TextGenOptions(num_tokens=64),
+    )
+    async with LocalRuntime() as runtime:
+        await pipeline.deploy(runtime)
+        chunks = [chunk async for chunk in pipeline.generate(request)]
+    calls = [c for c in chunks if isinstance(c, GenAIToolCall)]
+    assert (
+        "".join(c.text for c in chunks if isinstance(c, GenAIReasoningChunk))
+        == "Greet back."
+    )
+    assert (
+        "".join(c.text for c in chunks if isinstance(c, GenAITextChunk))
+        == "Hello!"
+    )
+    assert "".join(c.name or "" for c in calls) == "lookup"
+    assert json.loads("".join(c.arguments or "" for c in calls)) == {"q": "x"}
+
+
+class _EndlessModelWorker(ModelWorker):
+    """Generates ``Hi!there`` forever, recording the options it was sent."""
+
+    sent: ClassVar[list[TextGenOptions]] = []
+
+    def __init__(self, config: PipelineConfig) -> None:
+        super().__init__(deploy_hints=["gpu"])
+
+    @worker_method()
+    async def decode(
+        self, options: TextGenOptions, tokens: Int32Array
+    ) -> AsyncIterator[Int32Array]:
+        self.sent.append(options)
+        while True:
+            yield np.array([ord(char) for char in "Hi!there"], dtype=np.int32)
+
+
+class _SpecialBangTokenizer(_CodePointTokenizer):
+    """Treats ``!`` as a special token, which a skipping decode drops."""
+
+    @worker_method()
+    async def decode_stream(
+        self,
+        token_iter: AsyncIterable[Int32Array],
+        skipped_special_ids: list[int] | None,
+    ) -> AsyncIterator[RawTextChunk]:
+        def text(ids: Sequence[int]) -> str:
+            chars = map(chr, ids)
+            return "".join(
+                char
+                for char in chars
+                if char != "!" or skipped_special_ids is not None
+            )
+
+        async for piece in stream_incremental_text(token_iter, text):
+            yield piece
+
+
+@pytest.mark.parametrize(
+    ("tokenizer", "expected"),
+    [
+        pytest.param("_CodePointTokenizer", "Hi!", id="kept_as_text"),
+        pytest.param("_SpecialBangTokenizer", "Hi", id="special_dropped"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_stop_token_ends_the_response_in_cascade(
+    tokenizer: str, expected: str
+) -> None:
+    """The stop token ends the text as MAX Serve's EOS set does: a special
+    token is skipped by the detokenizer, any other is kept."""
+    pipeline = CommonTextGenPipeline(
+        PipelineConfig.from_args(_args("some-org/some-llm")),
+        tokenizer_impl=f"{__name__}:{tokenizer}",
+        model_worker_impl=f"{__name__}:_EndlessModelWorker",
+    )
+    request = GenAIRequest(
+        messages=[ChatMessage.text("user", "hello")],
+        text=TextGenOptions(stop_token_ids=[ord("!")]),
+    )
+    async with LocalRuntime() as runtime:
+        await pipeline.deploy(runtime)
+
+        async def collect() -> str:
+            return "".join(
+                [
+                    chunk.text
+                    async for chunk in pipeline.generate(request)
+                    if isinstance(chunk, GenAITextChunk)
+                ]
+            )
+
+        text = await asyncio.wait_for(collect(), timeout=30)
+    assert text == expected
+    assert _EndlessModelWorker.sent[-1].stop_token_ids == [ord("!")]
+
+
+class _MAXReplyModelWorker(MAXModelWorker):
+    """A MAX model worker that generates ``Hi!there`` without a model."""
+
+    def __init__(
+        self, config: PipelineConfig, settings: Settings | None = None
+    ) -> None:
+        ModelWorker.__init__(self, deploy_hints=["gpu"])
+
+    @contextlib.asynccontextmanager
+    async def open(self) -> AsyncIterator[_MAXReplyModelWorker]:
+        yield self
+
+    @worker_method()
+    async def decode(
+        self, options: TextGenOptions, tokens: Int32Array
+    ) -> AsyncIterator[Int32Array]:
+        yield np.array([ord(char) for char in "Hi!there"], dtype=np.int32)
+
+
+@pytest.mark.asyncio
+async def test_a_max_worker_stops_at_stop_tokens_itself() -> None:
+    """The pipeline leaves stop tokens to a MAX model worker, which holds them
+    back until ``min_new_tokens``."""
+    pipeline = CommonTextGenPipeline(
+        PipelineConfig.from_args(_args("some-org/some-llm")),
+        tokenizer_impl=f"{__name__}:_CodePointTokenizer",
+        model_worker_impl=f"{__name__}:_MAXReplyModelWorker",
+    )
+    request = GenAIRequest(
+        messages=[ChatMessage.text("user", "hello")],
+        text=TextGenOptions(stop_token_ids=[ord("!")], min_new_tokens=4),
+    )
+    async with LocalRuntime() as runtime:
+        await pipeline.deploy(runtime)
+        chunks = [chunk async for chunk in pipeline.generate(request)]
+    assert (
+        "".join(c.text for c in chunks if isinstance(c, GenAITextChunk))
+        == "Hi!there"
+    )
+
+
+@pytest.mark.parametrize(
+    ("ignore_eos", "ends"), [(False, {2, 33}), (True, set())]
+)
+def test_a_max_worker_context_masks_stop_tokens_until_min_new_tokens(
+    ignore_eos: bool, ends: set[int]
+) -> None:
+    options = TextGenOptions(
+        stop_token_ids=[33], min_new_tokens=2, ignore_eos=ignore_eos
+    )
+    context = TextContext(
+        max_length=16,
+        tokens=TokenBuffer(np.array([1, 5], dtype=np.int64)),
+        eos_tracker=_eos_tracker(options, {2}),
+        sampling_params=SamplingParams.from_input_and_generation_config(
+            _sampling_params_input(options),
+            SamplingParamsGenerationConfigDefaults(),
+        ),
+    )
+    assert context.eos_tracker.eos_token_ids == ends
+    first, second, third = context.get_min_token_logit_mask(3)
+    assert {int(token) for _, token in first} == ends
+    assert {int(token) for _, token in second} == ends
+    assert third.size == 0
+
+
 def test_half_declared_reasoning_delimiters_are_fatal() -> None:
     # One end of a span cannot bound it, so neither honoring nor ignoring the
     # declaration is right; fail while the pipeline is being built.
@@ -975,3 +1448,117 @@ def test_every_modulev3_port_of_a_cascade_architecture_declares_it() -> None:
         ), resolved.name
         checked.append(resolved.name)
     assert checked, "no ModuleV3 port was checked"
+
+
+class _FormatSpecParserStandIn(Worker):
+    """Runs where the Rust ``FormatSpecParser`` would, recording its calls."""
+
+    seen: ClassVar[list[tuple[list[int], str, str, list[str]]]] = []
+
+    def __init__(self, model: str, artifact: Path) -> None:
+        super().__init__(deploy_hints=["cpu"])
+        self.model = model
+        self.artifact = artifact
+
+    @worker_method()
+    async def parse_stream(
+        self,
+        token_iter: AsyncIterable[Int32Array],
+        prompt: Int32Array,
+        tools: str,
+        tool_choice: str,
+        stop: list[str],
+    ) -> AsyncIterator[GenAIChunk]:
+        self.seen.append((prompt.tolist(), tools, tool_choice, stop))
+        async for tokens in token_iter:
+            yield GenAITextChunk(text="".join(map(chr, tokens.tolist())))
+
+
+def _artifact(directory: Path, *, format_spec: bool) -> Path:
+    """Writes the ``artifact.json`` of a pipeline artifact into *directory*."""
+    sections: dict[str, object] = {}
+    if format_spec:
+        sections["format_spec"] = {"document": {"$file": "format_spec.json"}}
+    (directory / "artifact.json").write_text(json.dumps(sections))
+    return directory
+
+
+def _mach_pipeline(artifact: Path) -> CommonTextGenPipeline:
+    return CommonTextGenPipeline(
+        PipelineConfig.from_args(_args("some-org/some-llm")),
+        tokenizer_impl=f"{__name__}:_CodePointTokenizer",
+        model_worker_impl=f"{__name__}:_StubModelWorker",
+        mach_artifact=artifact,
+    )
+
+
+def test_a_mach_artifact_with_a_format_spec_parses_with_it(
+    tmp_path: Path,
+) -> None:
+    pipeline = _mach_pipeline(_artifact(tmp_path, format_spec=True))
+    assert isinstance(pipeline.format_parser, FormatSpecParser)
+    assert pipeline.format_parser.model == "some-org/some-llm"
+    assert pipeline.format_parser.artifact == tmp_path
+
+
+def test_a_mach_artifact_without_a_format_spec_keeps_the_python_parsers(
+    tmp_path: Path,
+) -> None:
+    assert (
+        _mach_pipeline(_artifact(tmp_path, format_spec=False)).format_parser
+        is None
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_format_spec_parser_reads_the_generated_tokens(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(
+        common_textgen, "FormatSpecParser", _FormatSpecParserStandIn
+    )
+    pipeline = _mach_pipeline(_artifact(tmp_path, format_spec=True))
+    tool = GenAITool(name="lookup", parameters={"type": "object"})
+    request = GenAIRequest(
+        messages=[ChatMessage.text("user", "hello")],
+        tools=[tool],
+        text=TextGenOptions(stop=["lo"]),
+    )
+    async with LocalRuntime() as runtime:
+        await pipeline.deploy(runtime)
+        chunks = [chunk async for chunk in pipeline.generate(request)]
+
+    # The stand-in returns the generated tokens, which the stub model worker
+    # echoes from the prompt: no detokenizer or Python parser ran first.
+    assert [c.text for c in chunks if isinstance(c, GenAITextChunk)] == [
+        "hello"
+    ]
+    prompt, tools, tool_choice, stop = _FormatSpecParserStandIn.seen[-1]
+    assert prompt == [ord(char) for char in "hello"]
+    policy = PipelineConfig.from_args(
+        _args("some-org/some-llm")
+    ).sampling.tool_call_policy
+    assert json.loads(tools) == max_tokenizer.template_tools([tool], policy)
+    assert (tool_choice, stop) == ("auto", ["lo"])
+
+
+@pytest.mark.asyncio
+async def test_a_completion_prompt_keeps_the_python_parsers(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A raw prompt is not the chat template's, which the document reads."""
+    monkeypatch.setattr(
+        common_textgen, "FormatSpecParser", _FormatSpecParserStandIn
+    )
+    pipeline = _mach_pipeline(_artifact(tmp_path, format_spec=True))
+    request = GenAIRequest(prompt="hello", text=TextGenOptions(stop=["lo"]))
+    calls = len(_FormatSpecParserStandIn.seen)
+    async with LocalRuntime() as runtime:
+        await pipeline.deploy(runtime)
+        chunks = [chunk async for chunk in pipeline.generate(request)]
+
+    assert len(_FormatSpecParserStandIn.seen) == calls
+    # The stand-in ignores stop strings; the Python parser cuts at one.
+    assert "".join(c.text for c in chunks if isinstance(c, GenAITextChunk)) == (
+        "hel"
+    )

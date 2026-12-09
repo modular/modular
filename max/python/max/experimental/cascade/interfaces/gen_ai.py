@@ -329,7 +329,8 @@ class TextGenOptions(BaseModel):
     model workers never see them."""
 
     stop_token_ids: list[int] | None = None
-    """Token ids that terminate generation when produced."""
+    """Token ids that end the response after the first one produced. The
+    pipeline matches them for a model worker that cannot."""
 
     target_endpoint: str | None = None
     """Prefill endpoint the orchestrator pins this request to.
@@ -391,8 +392,13 @@ class GenAIRequest(BaseModel):
     as a call.
     """
 
-    tool_choice: Literal["auto", "none", "required"] = "auto"
-    """Whether the model may, must not, or must call a tool."""
+    tool_choice: Literal["auto", "none"] = "auto"
+    """Whether the model may or must not call a tool. Nothing in cascade can
+    force a call."""
+
+    chat_template_kwargs: dict[str, object] | None = None
+    """Variables the chat template renders ``messages`` with, such as
+    ``enable_thinking``."""
 
     text: TextGenOptions = Field(default_factory=TextGenOptions)
 
@@ -402,14 +408,6 @@ class GenAIRequest(BaseModel):
     def tools_enabled(self) -> bool:
         """Whether tool calls are possible for this request."""
         return bool(self.tools) and self.tool_choice != "none"
-
-    def tool_schemas(self) -> dict[str, dict[str, object]]:
-        """Map each offered tool's name to its parameter JSON Schema."""
-        return {
-            tool.name: tool.parameters
-            for tool in self.tools
-            if tool.parameters is not None
-        }
 
 
 class GenAIInterface(ABC):

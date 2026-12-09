@@ -133,18 +133,23 @@ class EchoTextGenPipeline(GenAIPipeline):
                 else None
             )
             if encode_with_tools is not None:
-                tokens = await encode_with_tools(req.messages, req.tools)
+                tokens = await encode_with_tools(
+                    req.messages, req.tools, req.chat_template_kwargs
+                )
             else:
-                tokens = await self.tokenizer.encode(req.messages)
+                tokens = await self.tokenizer.encode(
+                    req.messages, req.chat_template_kwargs
+                )
         token_array = await tokens
         gen_tokens = await self.transformer.decode(
             req.text.model_copy(update={"stop": None}), token_array
         )
-        text = await self.tokenizer.decode_stream(gen_tokens, True)
+        text = await self.tokenizer.decode_stream(gen_tokens, None)
         return await self.parser.parse_stream(
             text,
-            req.tools_enabled,
-            req.tool_schemas(),
+            req.tools,
+            req.tool_choice,
             req.text.stop,
             int(token_array.shape[0]),
+            False,
         )

@@ -141,6 +141,9 @@ class GlmReasoningParser(ReasoningParser):
         Multi-turn prompts also carry ``<think>``/``</think>`` from prior turns.
         Scan right-to-left: the last delimiter before generation is the chat
         template's prefilled ``<think>``.
+
+        A prompt with no delimiter had no chat template applied, such as a
+        raw ``/v1/completions`` prompt. Its output is content.
         """
         end_token_ids: tuple[int, ...]
         if self.tool_call_start_token_id is not None:
@@ -156,8 +159,7 @@ class GlmReasoningParser(ReasoningParser):
                 return True
             if token_id in end_token_ids:
                 return False
-        # No delimiters at all: matches the implicit pre-fill seeding.
-        return True
+        return False
 
     @classmethod
     async def from_tokenizer(

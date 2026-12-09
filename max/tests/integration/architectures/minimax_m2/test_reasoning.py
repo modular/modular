@@ -99,7 +99,8 @@ def test_will_reason_after_prompt_tool_call_token_does_not_disable_reasoning() -
     parser = _make_parser()
     # The MiniMax chat template embeds <minimax:tool_call> in the prompt when
     # tools are provided. This must NOT disable reasoning for generation.
-    prompt = [10, 20, 300, 30, 40]  # 300 = tool_call_start_token_id
+    # 300 = tool_call_start_token_id; the template ends with <think> (100).
+    prompt = [10, 20, 300, 30, 40, 100]
     assert parser.will_reason_after_prompt(prompt) is True
 
 
@@ -110,9 +111,13 @@ def test_will_reason_after_prompt_think_end_disables_reasoning() -> None:
     assert parser.will_reason_after_prompt(prompt) is False
 
 
-def test_will_reason_after_prompt_empty_prompt_stays_active() -> None:
+@pytest.mark.parametrize("prompt", [[], [10, 20, 30]])
+def test_will_reason_after_prompt_without_template_is_content(
+    prompt: list[int],
+) -> None:
+    """A raw ``/v1/completions`` prompt has no pre-filled ``<think>``."""
     parser = _make_parser()
-    assert parser.will_reason_after_prompt([]) is True
+    assert parser.will_reason_after_prompt(prompt) is False
 
 
 @pytest.mark.asyncio

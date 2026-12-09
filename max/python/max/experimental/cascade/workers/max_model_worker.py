@@ -86,6 +86,19 @@ def _sampling_params_input(req: TextGenOptions) -> SamplingParamsInput:
     )
 
 
+def _eos_tracker(req: TextGenOptions, model_eos: set[int]) -> EOSTracker:
+    """Build the token ids that end *req*, as ``max.serve``'s tokenizer does.
+
+    The request's ``stop_token_ids`` join the model's EOS ids, so the
+    scheduler masks them until ``min_new_tokens`` and stops at them after.
+    ``ignore_eos`` strips the whole set: the scheduler ends a request at any
+    token in it, whatever ``sampling_params.ignore_eos`` says.
+    """
+    if req.ignore_eos:
+        return EOSTracker(eos_token_ids=set())
+    return EOSTracker(eos_token_ids=model_eos | set(req.stop_token_ids or ()))
+
+
 def _structured_output(
     req: TextGenOptions,
 ) -> tuple[str | None, GrammarEnforcementState]:
@@ -326,20 +339,12 @@ class MAXModelWorker(ModelWorker):
             request_max_length = min(
                 request_max_length, int(prompt_tokens.shape[0]) + req.num_tokens
             )
-        # Mirror max-serve's tokenizer behaviour: when ignore_eos is set,
-        # strip the EOS triggers entirely. The scheduler terminates a request
-        # as soon as it samples any token in ``eos_token_ids``, regardless of
-        # ``sampling_params.ignore_eos`` -- so leaving the default EOS set
-        # populated would silently cap generation early.
-        ctx_eos_token_ids: set[int] = (
-            set() if req.ignore_eos else set(self._eos_token_ids)
-        )
         json_schema, grammar_state = _structured_output(req)
         ctx = self._context_type(
             request_id=request_id,
             max_length=request_max_length,
             tokens=TokenBuffer(prompt_tokens),
-            eos_tracker=EOSTracker(eos_token_ids=ctx_eos_token_ids),
+            eos_tracker=_eos_tracker(req, self._eos_token_ids),
             sampling_params=sampling_params,
             target_endpoint=req.target_endpoint,
             dkv_cache_hint=encode_dkv_cache_hint(req.dkv_cache_hint),

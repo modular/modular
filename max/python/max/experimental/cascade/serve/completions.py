@@ -21,6 +21,7 @@ expresses with ``prompt`` rather than ``messages``.
 from __future__ import annotations
 
 import time
+import uuid
 from collections.abc import AsyncIterator
 from typing import Literal
 
@@ -39,9 +40,13 @@ from max.experimental.cascade.serve._request_metrics import (
 )
 from max.experimental.cascade.serve.chat_completions import (
     _capacity_response,
+    _invalid_request_response,
     _prime,
 )
 from max.experimental.cascade.serve.openai_chat_formatter import _coalesce
+from max.experimental.cascade.serve.openai_chat_pipeline import (
+    reject_unserved_fields,
+)
 from max.serve.config import Settings
 from max.serve.schemas.openai import (
     CompletionResponseChoice,
@@ -56,9 +61,6 @@ from openai.types.completion_usage import (
     PromptTokensDetails,
 )
 from pydantic import BaseModel, Field
-
-# TODO(GEX-2412): mint a unique id per request.
-REQUEST_ID = "cmpl-cascade"
 
 FinishReason = Literal["stop", "length", "content_filter"]
 
@@ -194,13 +196,16 @@ async def build_router(
         requested = gen_request.text.num_tokens
         started = start_request(http_request)
         try:
+            reject_unserved_fields(
+                request.logprobs is not None, request.n, request.logit_bias
+            )
             return await _respond(
                 pipeline, request, gen_request, requested, started
             )
         except RequestQueueFull:
             return _capacity_response()
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            return _invalid_request_response(exc)
 
     async def _respond(
         pipeline: GenAIInterface,
@@ -252,7 +257,7 @@ async def build_router(
             chunk_times=chunk_times,
         )
         body = CreateCompletionResponse(
-            id=REQUEST_ID,
+            id=f"cmpl-{uuid.uuid4().hex}",
             object="text_completion",
             created=int(time.time()),
             model=request.model,
@@ -292,6 +297,7 @@ async def _stream(
     min_chunk_tokens: int = 1,
 ) -> AsyncIterator[bytes]:
     """Forward the chunk stream as legacy completion SSE frames."""
+    request_id = f"cmpl-{uuid.uuid4().hex}"
     created = int(time.time())
     prompt_tokens = 0
     completion_tokens = 0
@@ -310,7 +316,7 @@ async def _stream(
             chunk_times.append(now)
         yield _frame(
             _StreamResponse(
-                id=REQUEST_ID,
+                id=request_id,
                 created=created,
                 model=model,
                 object="text_completion",
@@ -319,7 +325,7 @@ async def _stream(
         )
     yield _frame(
         _StreamResponse(
-            id=REQUEST_ID,
+            id=request_id,
             created=created,
             model=model,
             object="text_completion",
@@ -337,7 +343,7 @@ async def _stream(
     if include_usage:
         yield _frame(
             _StreamResponse(
-                id=REQUEST_ID,
+                id=request_id,
                 created=created,
                 model=model,
                 object="text_completion",

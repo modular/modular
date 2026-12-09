@@ -353,6 +353,8 @@ class OpenAIChatFormatter(Worker):
         """
         first_token_at: float | None = None
         chunk_times: list[float] = []
+        # OpenAI names the speaker on the stream's first delta only.
+        role: Literal["assistant"] | None = "assistant"
         saw_tool_call = False
         prompt_tokens = 0
         completion_tokens = 0
@@ -377,15 +379,12 @@ class OpenAIChatFormatter(Worker):
                 and not chunk.text
             ):
                 continue
-            yield _frame(
-                chunk_to_delta(chunk, self.emit_reasoning_content),
-                model,
-                request_id,
-                created,
-                None,
-            )
+            delta = chunk_to_delta(chunk, self.emit_reasoning_content)
+            delta.role = role
+            role = None
+            yield _frame(delta, model, request_id, created, None)
         yield _frame(
-            ChatCompletionStreamResponseDelta(),
+            ChatCompletionStreamResponseDelta(role=role),
             model,
             request_id,
             created,

@@ -15,7 +15,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import AsyncIterable, AsyncIterator, Callable
+from collections.abc import AsyncIterable, AsyncIterator, Callable, Collection
 
 import numpy as np
 import numpy.typing as npt
@@ -40,9 +40,17 @@ class TokenizerWorker(Worker, ABC):
 
     @abstractmethod
     async def encode(
-        self, messages: MaybeAsync[list[ChatMessage]], /
+        self,
+        messages: MaybeAsync[list[ChatMessage]],
+        chat_template_kwargs: MaybeAsync[dict[str, object] | None],
+        /,
     ) -> Result[Int32Array]:
-        """Tokenize chat messages into token ids."""
+        """Tokenize chat messages into token ids.
+
+        *chat_template_kwargs* are the request's extra chat-template
+        variables, such as ``enable_thinking``. They are required, not
+        defaulted, so that a tokenizer cannot drop them by omission.
+        """
         ...
 
     @abstractmethod
@@ -63,10 +71,14 @@ class TokenizerWorker(Worker, ABC):
     async def decode_stream(
         self,
         token_iter: MaybeAsync[AsyncIterable[Int32Array]],
-        skip_special_tokens: MaybeAsync[bool],
+        skipped_special_ids: MaybeAsync[list[int] | None],
         /,
     ) -> ResultIter[RawTextChunk]:
-        """Detokenize a stream of token-id chunks into :class:`RawTextChunk`."""
+        """Detokenize a stream of token-id chunks into :class:`RawTextChunk`.
+
+        ``None`` drops every special token from the text. A list drops only
+        those ids, so a special token a parser reads keeps its text.
+        """
         ...
 
 
@@ -77,6 +89,7 @@ _REPLACEMENT_CHAR = "\ufffd"
 async def stream_incremental_text(
     token_iter: AsyncIterable[Int32Array],
     decode: Callable[[list[int]], str],
+    skipped_ids: Collection[int] = (),
 ) -> AsyncIterator[RawTextChunk]:
     """Detokenize a stream of token-id chunks into a stream of text.
 
@@ -86,6 +99,7 @@ async def stream_incremental_text(
     the tokenizer workers; *decode* maps an id window to text for whichever
     backend is in use.
     """
+    skipped = frozenset(skipped_ids)
     all_ids: list[int] = []
     # ``prefix_offset``/``read_offset`` bound the window that is re-decoded each
     # step, so cost stays proportional to the un-emitted tail rather than the
@@ -99,7 +113,7 @@ async def stream_incremental_text(
         if chunk.size == 0:
             continue
         new_ids = np.asarray(chunk, dtype=np.int32).reshape(-1).tolist()
-        all_ids.extend(new_ids)
+        all_ids.extend(i for i in new_ids if i not in skipped)
         pending += len(new_ids)
 
         prefix_text = decode(all_ids[prefix_offset:read_offset])

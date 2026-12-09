@@ -54,6 +54,19 @@ R = TypeVar("R")
 P = ParamSpec("P")
 
 
+class InvalidRequestError(ValueError):
+    """A worker refused a request that the caller can fix.
+
+    Serving answers it with a 400; any other worker error is a 500.
+    """
+
+    def __init__(self, message: str, code: str | None = None) -> None:
+        super().__init__(message)
+        self.code = code
+        """The OpenAI error code, such as ``context_length_exceeded``, or
+        ``None`` for a plain 400."""
+
+
 @dataclass
 class Worker:
     """Base class for cascade workers with deployment metadata."""

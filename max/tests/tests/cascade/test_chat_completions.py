@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import AsyncIterable, AsyncIterator
 from typing import cast
 
@@ -24,11 +25,14 @@ from httpx import ASGITransport, AsyncClient
 from max.experimental.cascade import (
     GenAIChunk,
     GenAIInterface,
+    GenAIReasoningChunk,
     GenAIRequest,
     GenAITextChunk,
+    GenAIToolCall,
     LocalRuntime,
     Modality,
 )
+from max.experimental.cascade.core import InvalidRequestError
 from max.experimental.cascade.pipelines.dummy_textgen import (
     build_dummy_textgen_pipeline,
 )
@@ -46,6 +50,7 @@ from max.experimental.cascade.serve.openai_chat_formatter import (
 )
 from max.experimental.cascade.serve.openai_chat_pipeline import (
     _response_format,
+    to_gen_ai_request,
 )
 from max.serve.config import Settings
 from max.serve.schemas.openai import CreateChatCompletionRequest
@@ -121,8 +126,6 @@ async def test_streaming_response(client: AsyncClient) -> None:
     # Last event should be the [DONE] sentinel.
     assert events[-1] == "[DONE]"
 
-    import json
-
     chunks = [json.loads(e) for e in events[:-1]]
     for chunk in chunks:
         assert chunk["object"] == "chat.completion.chunk"
@@ -188,7 +191,7 @@ async def test_unsupported_content_type(
         },
     )
     assert resp.status_code == 400
-    assert "image_url" in resp.json()["detail"]
+    assert "image_url" in resp.json()["error"]["message"]
 
 
 @pytest.mark.parametrize(
@@ -212,7 +215,7 @@ async def test_structured_output_without_the_flag_is_refused(
         },
     )
     assert resp.status_code == 400
-    assert "--enable-structured-output" in resp.json()["detail"]
+    assert "--enable-structured-output" in resp.json()["error"]["message"]
 
 
 @pytest.mark.asyncio
@@ -435,6 +438,41 @@ async def test_text_free_chunk_alone_still_terminates_the_stream() -> None:
     assert frames[-1] == DONE_SSE
 
 
+_THERE = GenAITextChunk(text="there", num_tokens=1)
+
+
+@pytest.mark.parametrize(
+    "chunks",
+    [
+        pytest.param(
+            [GenAITextChunk(text="hi", num_tokens=1), _THERE], id="text"
+        ),
+        pytest.param(
+            [GenAIReasoningChunk(text="hm", num_tokens=1), _THERE],
+            id="reasoning",
+        ),
+        # The FormatSpec parser's chunks open with a call.
+        pytest.param(
+            [GenAIToolCall(index=0, id="call_1", name="f", arguments="{}")],
+            id="tool_call",
+        ),
+        # Then the finish frame is the first.
+        pytest.param([], id="empty"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_only_the_first_streamed_delta_names_the_assistant(
+    chunks: list[GenAIChunk],
+) -> None:
+    frames = await _sse_frames(chunks)
+    roles = [
+        json.loads(frame.removeprefix(b"data: "))["choices"][0]["delta"]["role"]
+        for frame in frames
+        if frame != DONE_SSE
+    ]
+    assert roles == ["assistant"] + [None] * (len(roles) - 1)
+
+
 def _format_request(
     response_format: object,
 ) -> CreateChatCompletionRequest:
@@ -495,6 +533,23 @@ def test_response_format_without_the_flag_keeps_the_standard_message() -> None:
 def test_response_format_text_is_ignored() -> None:
     request = _format_request({"type": "text"})
     assert _response_format(request, False) is None
+
+
+def test_chat_template_kwargs_reach_the_request() -> None:
+    def kwargs(**fields: object) -> dict[str, object] | None:
+        request = CreateChatCompletionRequest.model_validate(
+            {"model": "m", "messages": [{"role": "user", "content": "x"}]}
+            | fields
+        )
+        return to_gen_ai_request(request, False).chat_template_kwargs
+
+    assert kwargs() is None
+    assert kwargs(chat_template_kwargs={"enable_thinking": False}) == {
+        "enable_thinking": False
+    }
+    # As in the standard server, a top-level effort folds into the kwargs.
+    folded = kwargs(reasoning_effort="none")
+    assert folded is not None and folded["enable_thinking"] is False
 
 
 @pytest.fixture()
@@ -586,6 +641,247 @@ async def test_completions_forward_the_routing_hints(
     # The header wins over the body field, as on the standard server.
     assert spy.last_request.text.target_endpoint == "prefill-header:9000"
     assert spy.last_request.text.dkv_cache_hint == {"blocks": [1, 2]}
+
+
+class _RefusingPipeline(GenAIInterface):
+    """Raises the refusal a model worker sends once the stream starts."""
+
+    def __init__(self, refusal: Exception) -> None:
+        self.refusal = refusal
+
+    def supported_input_modalities(self) -> set[Modality]:
+        """Accept text prompts."""
+        return {Modality.TEXT}
+
+    def supported_output_modalities(self) -> set[Modality]:
+        """Emit assistant text."""
+        return {Modality.TEXT}
+
+    async def _generate_iterator(
+        self, req: GenAIRequest
+    ) -> AsyncIterable[GenAIChunk]:
+        async def _stream() -> AsyncIterator[GenAIChunk]:
+            raise self.refusal
+            yield GenAITextChunk(text="")
+
+        return _stream()
+
+
+@pytest.mark.parametrize(
+    ("refusal", "code"),
+    [
+        (InvalidRequestError("the Mach engine does not support min_p"), "400"),
+        (
+            InvalidRequestError(
+                "input length 9 exceeds the model's context length",
+                code="context_length_exceeded",
+            ),
+            "context_length_exceeded",
+        ),
+    ],
+)
+@pytest.mark.parametrize("route", ["/v1/chat/completions", "/v1/completions"])
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.asyncio
+async def test_a_refused_request_is_a_400_with_the_reason(
+    runtime: LocalRuntime,
+    refusal: InvalidRequestError,
+    code: str,
+    route: str,
+    stream: bool,
+) -> None:
+    app = CascadeFastAPI()
+    app.include_router(
+        await all_routes.build_router(_RefusingPipeline(refusal), runtime)
+    )
+    body: dict[str, object] = {"model": "", "max_tokens": 1, "stream": stream}
+    if route == "/v1/completions":
+        body["prompt"] = "hi"
+    else:
+        body["messages"] = [{"role": "user", "content": "hi"}]
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        resp = await c.post(route, json=body)
+    assert resp.status_code == 400
+    error = resp.json()["error"]
+    assert error["message"] == str(refusal)
+    assert error["code"] == code
+    assert error["type"] == "invalid_request_error"
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.asyncio
+async def test_a_worker_failure_stays_a_500(
+    runtime: LocalRuntime, stream: bool
+) -> None:
+    app = CascadeFastAPI()
+    app.include_router(
+        await all_routes.build_router(
+            _RefusingPipeline(RuntimeError("the engine failed")), runtime
+        )
+    )
+    async with AsyncClient(
+        transport=ASGITransport(app=app, raise_app_exceptions=False),
+        base_url="http://test",
+    ) as c:
+        resp = await c.post(
+            "/v1/chat/completions",
+            json={
+                "model": "",
+                "messages": [{"role": "user", "content": "hi"}],
+                "stream": stream,
+            },
+        )
+    assert resp.status_code == 500
+
+
+@pytest.mark.parametrize(
+    "tool_choice",
+    ["required", {"type": "function", "function": {"name": "lookup"}}],
+)
+@pytest.mark.asyncio
+async def test_a_tool_choice_cascade_cannot_force_is_refused(
+    spy_client: AsyncClient, tool_choice: object
+) -> None:
+    resp = await spy_client.post(
+        "/v1/chat/completions",
+        json={
+            "model": "dummy",
+            "messages": [{"role": "user", "content": "hi"}],
+            "tools": [{"type": "function", "function": {"name": "lookup"}}],
+            "tool_choice": tool_choice,
+        },
+    )
+    assert resp.status_code == 400
+    assert "tool_choice" in resp.json()["error"]["message"]
+
+
+@pytest.mark.parametrize("tool_choice", ["auto", "none"])
+@pytest.mark.asyncio
+async def test_an_auto_or_none_tool_choice_is_served(
+    spy_client: AsyncClient, spy: _SpyPipeline, tool_choice: str
+) -> None:
+    resp = await spy_client.post(
+        "/v1/chat/completions",
+        json={
+            "model": "dummy",
+            "messages": [{"role": "user", "content": "hi"}],
+            "tools": [{"type": "function", "function": {"name": "lookup"}}],
+            "tool_choice": tool_choice,
+            "max_tokens": 1,
+        },
+    )
+    assert resp.status_code == 200
+    assert spy.last_request is not None
+    assert spy.last_request.tool_choice == tool_choice
+
+
+@pytest.mark.parametrize(
+    ("field", "named"),
+    [
+        ({"logprobs": True}, "logprobs"),
+        ({"logprobs": False, "top_logprobs": 2}, "logprobs"),
+        ({"n": 2}, "n > 1"),
+        ({"logit_bias": {"42": 5}}, "logit_bias"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_an_unserved_chat_field_is_refused(
+    spy_client: AsyncClient, field: dict[str, object], named: str
+) -> None:
+    resp = await spy_client.post(
+        "/v1/chat/completions",
+        json={
+            "model": "dummy",
+            "messages": [{"role": "user", "content": "hi"}],
+            **field,
+        },
+    )
+    assert resp.status_code == 400
+    assert named in resp.json()["error"]["message"]
+
+
+@pytest.mark.asyncio
+async def test_neutral_values_of_unserved_fields_are_served(
+    spy_client: AsyncClient,
+) -> None:
+    resp = await spy_client.post(
+        "/v1/chat/completions",
+        json={
+            "model": "dummy",
+            "messages": [{"role": "user", "content": "hi"}],
+            "max_tokens": 1,
+            "logprobs": False,
+            "n": 1,
+            "logit_bias": {},
+        },
+    )
+    assert resp.status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("field", "named"),
+    [
+        ({"logprobs": 0}, "logprobs"),
+        ({"n": 3}, "n > 1"),
+        ({"logit_bias": {"42": 5}}, "logit_bias"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_an_unserved_completion_field_is_refused(
+    spy: _SpyPipeline, field: dict[str, object], named: str
+) -> None:
+    app = FastAPI()
+    app.include_router(await completions.build_router(spy))
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        resp = await c.post(
+            "/v1/completions",
+            json={"model": "", "prompt": "hi", "max_tokens": 1, **field},
+        )
+    assert resp.status_code == 400
+    assert named in resp.json()["error"]["message"]
+
+
+def _sse_ids(body: str) -> set[str]:
+    return {
+        json.loads(line.removeprefix("data: "))["id"]
+        for line in body.splitlines()
+        if line.startswith("data: {")
+    }
+
+
+@pytest.mark.parametrize(
+    ("route", "body", "prefix"),
+    [
+        (
+            "/v1/chat/completions",
+            {"messages": [{"role": "user", "content": "hi"}]},
+            "chatcmpl-",
+        ),
+        ("/v1/completions", {"prompt": "hi"}, "cmpl-"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_each_response_has_its_own_id(
+    runtime: LocalRuntime, route: str, body: dict[str, object], prefix: str
+) -> None:
+    app = FastAPI()
+    app.include_router(await all_routes.build_router(_TokenPipeline(), runtime))
+    request = {"model": "", "max_tokens": 2, **body}
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        ids = [
+            (await c.post(route, json=request)).json()["id"] for _ in range(2)
+        ]
+        streamed = await c.post(route, json={**request, "stream": True})
+    stream_ids = _sse_ids(streamed.text)
+    assert len(stream_ids) == 1
+    assert len({*ids, *stream_ids}) == 3
+    assert all(i.startswith(prefix) for i in {*ids, *stream_ids})
 
 
 class _TokenPipeline(GenAIInterface):

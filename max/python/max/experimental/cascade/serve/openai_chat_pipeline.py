@@ -29,8 +29,9 @@ from __future__ import annotations
 
 import json
 import time
+import uuid
 from collections.abc import AsyncIterator, Awaitable, Mapping, Sequence
-from typing import Any
+from typing import Any, Literal
 
 from max.experimental.cascade.core import pipeline_method
 from max.experimental.cascade.interfaces.gen_ai import (
@@ -50,9 +51,6 @@ from max.experimental.cascade.serve.openai_chat_formatter import (
 )
 from max.pipelines.lib.tool_parsing import maybe_name_from_tool
 from max.serve.schemas.openai import CreateChatCompletionRequest
-
-# TODO(GEX-2412): mint a unique id per request.
-REQUEST_ID = "chatcmpl-cascade"
 
 
 def _convert_stop(stop: str | Sequence[str] | None) -> list[str] | None:
@@ -198,6 +196,49 @@ def _response_format(
     return {"type": "json_schema", "json_schema": schema or {}}
 
 
+def reject_unserved_fields(
+    logprobs: bool, n: int | None, logit_bias: Mapping[str, int] | None
+) -> None:
+    """Refuses the OpenAI fields no cascade pipeline serves.
+
+    Raises:
+        ValueError: If the request asks for log probabilities, several
+            choices, or a logit bias. Ignoring them would answer a different
+            request than the client sent.
+    """
+    unserved = [
+        name
+        for name, requested in (
+            ("logprobs", logprobs),
+            ("n > 1", (n or 1) > 1),
+            ("logit_bias", bool(logit_bias)),
+        )
+        if requested
+    ]
+    if unserved:
+        raise ValueError(f"Cascade does not support {', '.join(unserved)}.")
+
+
+def _tool_choice(
+    request: CreateChatCompletionRequest,
+) -> Literal["auto", "none"]:
+    """Maps ``tool_choice`` onto the choices cascade honors.
+
+    Raises:
+        ValueError: If it is ``required`` or names a tool. Nothing in cascade
+            forces a tool call, so either would act as ``auto``.
+    """
+    choice = request.tool_choice
+    if choice is None or choice == "auto":
+        return "auto"
+    if choice == "none":
+        return "none"
+    raise ValueError(
+        "Cascade does not support a required or named tool_choice; use "
+        "'auto' or 'none'."
+    )
+
+
 def _text_gen_options(
     request: CreateChatCompletionRequest,
     structured_output_enabled: bool,
@@ -252,11 +293,14 @@ def to_gen_ai_request(
 
     Raises:
         ValueError: If the request carries content this schema cannot express,
-            or a ``response_format`` the model worker cannot enforce.
+            a ``response_format`` the model worker cannot enforce, or a field
+            cascade does not serve.
     """
-    tool_choice = "auto"
-    if request.tool_choice in ("none", "required"):
-        tool_choice = request.tool_choice
+    reject_unserved_fields(
+        bool(request.logprobs) or bool(request.top_logprobs),
+        request.n,
+        request.logit_bias,
+    )
     return GenAIRequest(
         messages=[
             ChatMessage(
@@ -267,7 +311,8 @@ def to_gen_ai_request(
             for message in request.messages
         ],
         tools=_convert_tools(request),
-        tool_choice=tool_choice,  # type: ignore[arg-type]
+        tool_choice=_tool_choice(request),
+        chat_template_kwargs=request.resolved_chat_template_kwargs,
         text=_text_gen_options(
             request, structured_output_enabled, structured_output_unsupported
         ),
@@ -358,7 +403,7 @@ class OpenAIChatCompletionPipeline(CascadePipeline):
         async for frame in await self.formatter.format_stream(
             chunks,
             model,
-            REQUEST_ID,
+            f"chatcmpl-{uuid.uuid4().hex}",
             int(time.time()),
             include_usage,
             req.text.num_tokens,
@@ -396,7 +441,7 @@ class OpenAIChatCompletionPipeline(CascadePipeline):
         return await self.formatter.format_complete(
             chunks,
             request.model,
-            REQUEST_ID,
+            f"chatcmpl-{uuid.uuid4().hex}",
             int(time.time()),
             req.text.num_tokens,
             "/v1/chat/completions",

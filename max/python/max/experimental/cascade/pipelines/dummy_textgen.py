@@ -111,10 +111,11 @@ class DummyTextGenPipeline(GenAIPipeline):
         text = await self.tokenizer.decode_streaming(gen_tokens)
         return await self.parser.parse_stream(
             text,
-            req.tools_enabled,
-            req.tool_schemas(),
+            req.tools,
+            req.tool_choice,
             req.text.stop,
             int(token_array.shape[0]),
+            False,
         )
 
 
