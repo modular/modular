@@ -156,6 +156,35 @@ mojo_test(
     ],
 )
 
+mojo_test(
+    name = "test_device_context_shared_context.mojo.test",
+    srcs = ["test_device_context_shared_context.mojo"],
+    data = select({
+        ":hal_nvidia_gpu": ["//Target:CUDAPlugin.so"],
+        ":hal_amd_gpu": ["//Target:HIPPlugin.so"],
+        ":hal_apple_gpu": ["//Target:MetalPlugin.so"],
+        "//conditions:default": [],
+    }),
+    env = select({
+        ":hal_nvidia_gpu": {
+            "MODULAR_DRIVER_PLUGINS": "CUDA@$(rootpath //Target:CUDAPlugin.so)",
+        },
+        ":hal_amd_gpu": {
+            "MODULAR_DRIVER_PLUGINS": "HIP@$(rootpath //Target:HIPPlugin.so)",
+        },
+        ":hal_apple_gpu": {
+            "MODULAR_DRIVER_PLUGINS": "Metal@$(rootpath //Target:MetalPlugin.so)",
+        },
+        "//conditions:default": {},
+    }),
+    tags = ["gpu"],
+    target_compatible_with = ["//:has_gpu"],
+    deps = [
+        "//max:max_mojo",
+        "@mojo//:std",
+    ],
+)
+
 # Under the HAL `DeviceContext`, `test_device_view` loads the CPU plugin for
 # its CPU peer and the GPU vendor's plugin through `MODULAR_DRIVER_PLUGINS`.
 [

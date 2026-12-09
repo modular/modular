@@ -24,6 +24,7 @@ from std.atomic import Atomic
 from std.ffi import _Global, c_size_t
 from std.iter import downcast
 from std.memory import ArcPointer, OpaquePointer, Pointer
+from std.memory.arc_pointer import WeakPointer
 from std.os import abort, getenv
 from std.runtime import parallelism_level
 from std.runtime._asyncrt import TaskGroup
@@ -63,6 +64,7 @@ from max._driver.max_license.hal.extensions.traits import (
     SupportsPeerAccessV1,
 )
 from max._driver.max_license.hal.context import (
+    _ContextCore,
     _comptime_assert_known_static_target,
 )
 from max._driver.max_license.hal.event import EVENT_FLAG_CPU_VISIBLE
@@ -404,6 +406,46 @@ def _init_peer_state() -> _PeerState:
 
 
 comptime _PEER_STATE = _Global["MODULAR_HAL_PEER_STATE", _init_peer_state]
+
+
+@fieldwise_init
+struct _SharedContexts(Movable):
+    """One HAL context per device: plugins keep buffer tables per context."""
+
+    var lock: BlockingSpinLock
+    # Device ids repeat across drivers, so the key includes the driver.
+    var contexts: Dict[Tuple[Int, Int], WeakPointer[_ContextCore]]
+
+
+def _init_shared_contexts() -> _SharedContexts:
+    return _SharedContexts(
+        lock=BlockingSpinLock(),
+        contexts=Dict[Tuple[Int, Int], WeakPointer[_ContextCore]](),
+    )
+
+
+comptime _SHARED_CONTEXTS = _Global[
+    "MODULAR_HAL_SHARED_CONTEXTS", _init_shared_contexts
+]
+
+
+# TODO(DRIV-839): move into the HAL as an explicit `Device.shared_context()`.
+def _shared_context[
+    target: CompilationTarget
+](driver: ArcPointer[Driver], device: _HALDevice[target]) raises -> Context[
+    target
+]:
+    """Returns the device's live context, or creates and records one."""
+    var key = (Int(Pointer(to=driver[])), Int(device._core[].id))
+    var shared = _SHARED_CONTEXTS.get_or_create_ptr()
+    # Create under the lock: a one-context-per-device plugin refuses a second.
+    with BlockingScopedLock(shared[].lock):
+        if case .some(weak) = shared[].contexts.get(key):
+            if case .some(core) = weak.try_upgrade():
+                return Context[target](core)
+        var context = device.get_context()
+        shared[].contexts[key] = WeakPointer(downgrade=context._core)
+        return context
 
 
 def _check_copy_src_size(dst: Buffer[_], src: Buffer[_]) raises:
@@ -832,7 +874,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         var hal_device = _HALDevice[Self.target](
             unchecked_from_core=unchecked_from_core
         )
-        var hal_context = hal_device[].get_context()
+        var hal_context = _shared_context(driver, hal_device)
         var hal_stream = ArcPointer(hal_context[].create_stream())
         self._impl = Self._HAL(driver^, hal_device^, hal_context^, hal_stream^)
 
@@ -3680,7 +3722,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                 # A non-vendor `.so` may lack the group; stay a no-op.
                 if not device[].extensions().supports_peer_access():
                     return
-                contexts.append(device[].get_context())
+                contexts.append(_shared_context(driver, device))
             # Concurrent callers may repeat a grant; the plugin treats an
             # already-enabled pair as success.
             for i in range(count):

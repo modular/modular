@@ -129,12 +129,10 @@ TEST(HALBridgeErrorTest, RefusedReleaseKeepsOwnership) {
   EXPECT_EQ((*buffer)->ptr(), ptr);
 }
 
+// Later contexts are shared, not created, so only the first can be refused.
 TEST(HALBridgeErrorTest, RefusedContextIsAnError) {
-  ErrorOr<DeviceRef> device = Device::create(Device::gpuAPI, 0);
-  ASSERT_FALSE(device.isError()) << device.getError();
-
   MockRefusal refusal("M_driver_context_create");
-  EXPECT_TRUE((*device)->createContext().isError());
+  EXPECT_TRUE(Device::create(Device::gpuAPI, 0).isError());
 }
 
 // Device 1, so that contexts the other tests hold on device 0 don't count
