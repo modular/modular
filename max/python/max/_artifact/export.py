@@ -353,18 +353,27 @@ def model_artifact(
     )
 
 
-def ships_overlap_helpers(devices: Sequence[Device]) -> bool:
+def ships_overlap_helpers(
+    devices: Sequence[Device], step_limits: StepLimits | None
+) -> bool:
     """Returns whether an export onto ``devices`` ships the overlap helpers.
 
     Overlap scheduling runs only on accelerators, so a host-only artifact
-    could never load the helpers.
+    could never load the helpers. The engine refuses overlap for a graph
+    that declares step limits, so such an artifact could never load them
+    either.
 
     Args:
         devices: The devices the exported pipeline runs on.
+        step_limits: The steps the pipeline's graph runs, or ``None`` when
+            it runs any step.
 
     Returns:
-        ``True`` if any device is an accelerator.
+        ``True`` if any device is an accelerator and the graph declares no
+        step limits.
     """
+    if step_limits is not None:
+        return False
     return not all(device.is_host for device in devices)
 
 
@@ -1889,7 +1898,9 @@ def _build(pipeline_config: PipelineConfig) -> _Build:
     if (
         pipeline_model is not None
         and stage is None
-        and ships_overlap_helpers(pipeline_model.devices)
+        and ships_overlap_helpers(
+            pipeline_model.devices, pipeline_model.step_limits
+        )
     ):
         started = time.monotonic()
         helpers = pipeline_overlap_helpers(

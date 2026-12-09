@@ -170,6 +170,7 @@ from max.profiler import Tracer, traced
 
 from .. import memory_ledger
 from ..memory_plan import MemoryPlan
+from ..shape_dispatch import StepLimits
 from ._label_scoring import BatchLabelScorer
 from .spec_decode_pipeline_model import (
     SpecDecodePipelineModel,
@@ -528,6 +529,17 @@ def in_flight_draft_placeholders(
     if not ctx.tokens.generated_length:
         return []
     return [_OOB_IDX] * num_draft_tokens_to_verify
+
+
+def overlap_disabled(
+    disable_overlap: bool, step_limits: StepLimits | None
+) -> bool:
+    """Returns whether the pipeline synchronizes after every execution.
+
+    A graph that declares step limits takes its inputs on the host, which
+    overlap does not feed, so it never overlaps.
+    """
+    return disable_overlap or step_limits is not None
 
 
 def _is_constrained(ctx: TextGenerationContextType) -> bool:
@@ -2319,8 +2331,25 @@ class OverlapTextGenerationPipeline(
 
         # Overlap scheduling specific initialization.
 
+        step_limits = self._pipeline_model.step_limits
+        self._disable_overlap = overlap_disabled(
+            pipeline_config.runtime.disable_overlap, step_limits
+        )
+        if pipeline_config.runtime.disable_overlap:
+            logger.info(
+                "disable_overlap: synchronizing after every execution."
+                " CPU/GPU overlap is off and throughput will drop."
+            )
+        elif self._disable_overlap:
+            logger.info(
+                "The model's graph declares step limits, so CPU/GPU overlap"
+                " is off and the pipeline synchronizes after every execution."
+            )
+
         # Load the realize future tokens graph — not needed on prefill-only
-        # workers (no decode phase, so no future tokens to scatter).
+        # workers (no decode phase, so no future tokens to scatter), nor for
+        # a graph that declares step limits, which never overlaps and so
+        # never carries a future token.
         num_speculative_tokens = (
             self._spec_decode_state.num_speculative_tokens
             if self._spec_decode_state is not None
@@ -2358,6 +2387,7 @@ class OverlapTextGenerationPipeline(
             )
             if self._pipeline_config.runtime.pipeline_role
             in ("prefill_and_decode", "decode_only")
+            and step_limits is None
             else None
         )
         # Set previous asynchronously executing batch to None.
@@ -2374,13 +2404,6 @@ class OverlapTextGenerationPipeline(
         self._max_graph_capture_batch_size: int = _MAX_GRAPH_CAPTURE_BATCH_SIZE
         # Cache-length bucket aligner for the device-graph-synthesis pathway.
         self._synthesis_aligner: SynthesisBucketAligner | None = None
-
-        self._disable_overlap = pipeline_config.runtime.disable_overlap
-        if self._disable_overlap:
-            logger.info(
-                "disable_overlap: synchronizing after every execution."
-                " CPU/GPU overlap is off and throughput will drop."
-            )
 
         # The pipeline (and the spec-decode state) hold the null cache now;
         # this frame's reference would keep its slab alive past the swap.

@@ -340,9 +340,65 @@ class _LoadsItsOwnGraphs(PipelineModelWithKVCache[Any, Any, Any]):
 def test_only_an_accelerator_export_ships_the_overlap_helpers() -> None:
     accelerator = Mock(spec=Device)
     accelerator.is_host = False
-    assert not ships_overlap_helpers([CPU()])
-    assert ships_overlap_helpers([accelerator])
-    assert ships_overlap_helpers([CPU(), accelerator])
+    assert not ships_overlap_helpers([CPU()], None)
+    assert ships_overlap_helpers([accelerator], None)
+    assert ships_overlap_helpers([CPU(), accelerator], None)
+
+
+def test_an_export_with_step_limits_ships_no_overlap_helpers() -> None:
+    accelerator = Mock(spec=Device)
+    accelerator.is_host = False
+    limits = StepLimits(one_row_tokens=128, rows_by_row_tokens={1: 4})
+    assert not ships_overlap_helpers([accelerator], limits)
+
+
+def test_export_asks_about_overlap_helpers_with_the_models_step_limits() -> (
+    None
+):
+    accelerator = Mock(spec=Device)
+    accelerator.is_host = False
+    limits = StepLimits(one_row_tokens=128, rows_by_row_tokens={1: 4})
+    pipeline = NonCallableMock(spec=TextGenerationPipelineInterface)
+    pipeline.compiled_modules = {}
+    pipeline._pipeline_model = _fake(devices=[accelerator], step_limits=limits)
+    asked: list[StepLimits | None] = []
+
+    class _Asked(Exception):
+        pass
+
+    def ships(
+        devices: Sequence[Device], step_limits: StepLimits | None
+    ) -> bool:
+        asked.append(step_limits)
+        raise _Asked
+
+    registry = export_module.PIPELINE_REGISTRY
+    with (
+        patch.object(
+            ModelManifest,
+            "main_architecture_name",
+            new_callable=PropertyMock,
+            return_value="LlamaForCausalLM",
+        ),
+        patch.object(registry, "retrieve_pipeline_task"),
+        patch.object(registry, "architecture_for_config"),
+        patch.object(registry, "retrieve_architecture", return_value=None),
+        patch.object(
+            registry,
+            "retrieve_factory",
+            return_value=_fake(factory=lambda: pipeline, memory_plan=None),
+        ),
+        patch.object(export_module, "_check_batch_context_window"),
+        patch.object(
+            export_module, "pipeline_modules", return_value=_fake(roles={})
+        ),
+        patch.object(export_module, "ships_overlap_helpers", ships),
+        pytest.raises(_Asked),
+    ):
+        export_module._build(
+            _pipeline_config(sampling=SamplingConfig.model_construct())
+        )
+    assert asked == [limits]
 
 
 def _export_helpers(
