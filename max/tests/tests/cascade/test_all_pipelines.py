@@ -469,6 +469,27 @@ async def test_build_pipeline_serves_on_mach_when_available(
     assert "_StubModelWorker" in pipeline.structured_output_unsupported
 
 
+@pytest.mark.parametrize("capture", [None, True, False])
+@pytest.mark.asyncio
+async def test_the_mach_worker_gets_the_capture_flag_as_given(
+    monkeypatch: pytest.MonkeyPatch, capture: bool | None
+) -> None:
+    # Resolution turns an unset flag off here (no GPU), and for any
+    # architecture the Python engine can't capture. Mach must not see that.
+    _stub_llama_arch(monkeypatch)
+    _install_mach(monkeypatch, reason=None)
+    args = PipelineArgs(
+        model_path="some-org/some-llm",
+        runtime=PipelineRuntimeConfig(device_graph_capture=capture),
+    )
+    pipeline = await all_pipelines.build_pipeline(
+        args, mach_artifact=Path("/exported/model.m")
+    )
+    assert isinstance(pipeline, CommonTextGenPipeline)
+    assert isinstance(pipeline.model, _StubModelWorker)
+    assert pipeline.model.config.runtime.device_graph_capture is capture
+
+
 @pytest.mark.asyncio
 async def test_build_pipeline_boots_the_artifact_max_serve_exported(
     monkeypatch: pytest.MonkeyPatch,

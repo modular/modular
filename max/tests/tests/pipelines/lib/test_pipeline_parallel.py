@@ -266,6 +266,16 @@ def test_pipeline_stage_is_not_a_config_field() -> None:
     assert pickle.loads(pickle.dumps(config)).pipeline_stage == stage
 
 
+def test_a_pickled_model_config_keeps_its_set_fields() -> None:
+    # A spawned exporter rebuilds the serve config from pickled args and
+    # reads which draft-model fields the user set.
+    # A field with no repo to resolve, so the test needs no network.
+    config = MAXModelConfig(trust_remote_code=True)
+    restored = pickle.loads(pickle.dumps(config))
+    assert restored.model_fields_set == config.model_fields_set
+    assert "trust_remote_code" in restored.model_fields_set
+
+
 def test_even_split_puts_the_remainder_first() -> None:
     assert split_layers(PartitionSpec(num_layers=10), 4) == [3, 3, 2, 2]
 

@@ -339,6 +339,21 @@ async def build_pipeline(
             if mach_model_worker := _mach_model_worker(arch):
                 model_worker_impl = mach_model_worker
                 artifact = mach_artifact or _export_mach_artifact(args, config)
+                # Mach decides capture for itself, so its worker gets the
+                # serve flag as given. Resolution turns an unset flag off for
+                # architectures the Python engine can't capture, which
+                # would turn Mach's capture off too.
+                config = config.model_copy(
+                    update={
+                        "runtime": config.runtime.model_copy(
+                            update={
+                                "device_graph_capture": (
+                                    args.runtime.device_graph_capture
+                                )
+                            }
+                        )
+                    }
+                )
         pipeline = CommonTextGenPipeline(
             config, tokenizer_impl, model_worker_impl, settings, artifact
         )
