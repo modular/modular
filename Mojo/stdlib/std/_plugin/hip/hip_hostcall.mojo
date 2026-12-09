@@ -56,9 +56,11 @@ struct amd_signal_t(Copyable):
 def update_mbox(sig: ImmPointer[amd_signal_t, ...]):
     var mb = sig[].event_mailbox_ptr
     if Int(mb) != Int(_Null[address_space=.global]()):
-        var mb_ptr = Pointer[
-            UInt64, UntrackedOrigin[mut=True], address_space=.global
-        ](unsafe_from_address=Int(mb))
+        # `print()` reaches this through the hostcall, so it can't use the
+        # checking constructor, whose abort calls `print()`.
+        var mb_ptr = Pointer(to=Int(mb)).unsafe_bitcast[
+            Pointer[UInt64, UntrackedOrigin[mut=True], address_space=.global]
+        ]()[]
         var id = sig[].event_id.cast[.uint64]()
         Atomic.store[ordering=.release](mb_ptr, id)
         sendmsg(1 | (0 << 4), readfirstlane(id.cast[.int32]()) & 0xFF)

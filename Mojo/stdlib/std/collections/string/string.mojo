@@ -413,9 +413,12 @@ struct String(
     @inline(.nodebug)
     def __init__(out self):
         """Construct an empty string."""
-        # this is UB if we ever touch the pointer, but so is
-        # an uninitialized pointer
-        self._ptr_or_data = {unsafe_from_address = Int(0)}
+        # An empty inline string stores all-zero bytes in this field, which
+        # `unsafe_from_address` would reject as a null address.
+        var zero = 0
+        self._ptr_or_data = Pointer(to=zero).unsafe_bitcast[
+            Pointer[UInt8, MutUntrackedOrigin]
+        ]()[]
         self._len_or_data = 0
         self._capacity_or_data = Self._flag_is_inline
 

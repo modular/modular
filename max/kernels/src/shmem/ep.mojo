@@ -1561,9 +1561,13 @@ def ep_combine_async_kernel_api[
                     ),
                 )
 
-        var send_ptr = MutPointer[UInt8, MutUntrackedOrigin](
-            unsafe_from_address=Int(send_ptrs[gpu_id])
-        )
+        # On one node `ep.init` allocates no combine send buffer and stores 0
+        # for it; the combine kernels read the buffer only with `use_shmem`.
+        var send_ptr = MutPointer[UInt8, MutUntrackedOrigin].unsafe_dangling()
+        comptime if use_shmem:
+            send_ptr = MutPointer[UInt8, MutUntrackedOrigin](
+                unsafe_from_address=Int(send_ptrs[gpu_id])
+            )
         # Create inline arrays to store all the p2p accessible pointers
         var recv_ptrs_arr = pack_ptrs_array[.uint8](recv_ptrs, my_rank)
         var recv_count_ptrs_arr = pack_ptrs_array[.uint64](
@@ -2411,9 +2415,13 @@ def _ep_fused_combine_protocol[
                     ),
                 )
 
-        var send_ptr = MutPointer[UInt8, MutUntrackedOrigin](
-            unsafe_from_address=Int(send_ptrs[gpu_id])
-        )
+        # On one node `ep.init` allocates no combine send buffer and stores 0
+        # for it; the combine kernels read the buffer only with `use_shmem`.
+        var send_ptr = MutPointer[UInt8, MutUntrackedOrigin].unsafe_dangling()
+        comptime if use_shmem:
+            send_ptr = MutPointer[UInt8, MutUntrackedOrigin](
+                unsafe_from_address=Int(send_ptrs[gpu_id])
+            )
         # Create inline arrays to store all the p2p accessible pointers
         var recv_ptrs_arr = pack_ptrs_array[
             DType.uint8, local_rank_only=skip_a2a

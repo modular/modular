@@ -26,6 +26,7 @@ from std.memory import Pointer
 """
 
 from std.sys import (
+    CompilationTarget,
     align_of,
     bit_width_of,
     is_gpu,
@@ -44,13 +45,14 @@ from std.builtin.format_int import _write_int
 from std.collections import OptionalReg
 from std.simd import _simd_construction_checks
 from std.format._utils import FormatStruct, Named, TypeNames
-from std.reflection import reflect
+from std.reflection import call_location, reflect
 from std.traits import is_trivially_deinitable, is_trivially_movable
 from std.memory.address_space import AddressSpace
 from std.memory import unsafe_memcpy
 from std.memory.memory import _free
 from std.memory import MaybeUninit
 from std.memory._poison import _check_not_poison
+from std.os import abort
 from std._plugin import CurrentPlugin
 from std.python import PythonObject
 from std.utils._nicheable import (
@@ -555,6 +557,10 @@ struct Pointer[
     def __init__(out self, *, unsafe_from_address: Int):
         """Create a pointer from a raw address.
 
+        On a CPU, aborts if `unsafe_from_address` is `0`: `Pointer` is
+        non-nullable. Use `Optional[Pointer]` to model an absent address. An
+        accelerator, such as a GPU, doesn't check the address.
+
         Args:
             unsafe_from_address: The raw address to create a pointer from.
 
@@ -565,6 +571,20 @@ struct Pointer[
             must also ensure the pointer's origin and mutability is valid for
             the address, failure to do may result in undefined behavior.
         """
+        # TODO: Check on accelerators too. Kernels can build a pointer from
+        # an address on every load and store, and even a `debug_assert` (on
+        # under `-D ASSERT=all`, as tests build) changes the ISA that
+        # hand-scheduled kernels and their ISA tests rely on.
+        comptime if not CompilationTarget.current().is_accelerator():
+            if unsafe_from_address == 0:
+                abort(
+                    (
+                        "Pointer is non-nullable: cannot create a Pointer from"
+                        " address 0. Use Optional[Pointer] to model a null"
+                        " pointer."
+                    ),
+                    location=call_location(),
+                )
         # Some address spaces have pointers narrower than `Int` (for example,
         # AMDGPU `SHARED` is 32-bit); reject addresses that don't fit. The
         # guard also keeps `1 << bit_width_of[Self]()` from overflowing when
@@ -1293,7 +1313,10 @@ struct Pointer[
         # initializing it first! The pointer is not null but isn't valid either!
         ```
         """
-        return Self(unsafe_from_address=align_of[Self.T]())
+        # `print()` and `abort()` reach this, so it can't call the checking
+        # `unsafe_from_address` constructor, whose abort calls them.
+        var address = align_of[Self.T]()
+        return Pointer(to=address).unsafe_bitcast[Self]()[]
 
     @__allow_legacy_custom_self_type
     @inline(.nodebug)

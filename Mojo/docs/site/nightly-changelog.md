@@ -297,6 +297,11 @@ This version is still a work in progress.
 
 ## Library changes
 
+- On a CPU, `Pointer(unsafe_from_address=...)` now aborts when the address is
+  `0`, in every build mode, and the message names the line that builds the
+  pointer. `Pointer` is non-nullable, so a null address was already undefined
+  behavior. Use `Optional[Pointer]` to represent a pointer that can be null.
+
 - `Dict` has a new `keep_if()` method, which removes in place every entry for
   which a predicate returns `False`. The predicate gets each key and a
   mutable reference to its value, so it can also update the entries it
