@@ -253,6 +253,11 @@ class GrammarMatcher(Protocol):
         ...
 
 
+def grammar_completed(matcher: GrammarMatcher) -> bool:
+    """Returns whether ``matcher`` stopped on an accepted stop token."""
+    return matcher.is_stopped() and matcher.is_accepting()
+
+
 @dataclass
 class GrammarEnforcementState:
     """Manages grammar enforcement state for constrained decoding.
@@ -820,7 +825,8 @@ class TextContext:
     def update_enforcement_state(self, token: int) -> bool:
         """Advance the grammar-enforcement state machine by one token.
 
-        Forwards to :meth:`GrammarEnforcementState.update_enforcement_state`.
+        Forwards to :meth:`GrammarEnforcementState.update_enforcement_state`
+        unless the matcher has completed its grammar.
 
         Args:
             token: The newly committed token.
@@ -828,6 +834,13 @@ class TextContext:
         Returns:
             True if the matcher should consume the token.
         """
+        # Generation continues past the grammar's stop token only when the
+        # request ignores EOS. Those tokens are outside the grammar, so a
+        # later tool-call start must not turn enforcement back on against
+        # the completed matcher.
+        if self.matcher is not None and grammar_completed(self.matcher):
+            self.grammar_state.grammar_enforced = False
+            return False
         return self.grammar_state.update_enforcement_state(token)
 
     def snapshot_grammar_state(self) -> GrammarEnforcementSnapshot:
@@ -996,7 +1009,7 @@ class TextContext:
             self.grammar_state.grammar_enforced = False
         else:
             was_enforced = self.grammar_state.grammar_enforced
-            if self.grammar_state.update_enforcement_state(token):
+            if self.update_enforcement_state(token):
                 tokens = self._tokens_for_consume(token, was_enforced)
                 if self.matcher.try_consume_tokens(tokens) != len(tokens):
                     _logger.error(
@@ -1007,6 +1020,8 @@ class TextContext:
                         token,
                         self.request_id,
                     )
+                    self.grammar_state.grammar_enforced = False
+                elif grammar_completed(self.matcher):
                     self.grammar_state.grammar_enforced = False
 
         return True
