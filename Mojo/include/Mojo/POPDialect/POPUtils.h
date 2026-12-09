@@ -82,6 +82,11 @@ ErrorTreeOrSuccess interpretMemcpy(Attribute dst, Attribute src, Attribute len,
                                    Location loc,
                                    ParametricInterpreterState &state);
 
+/// Whether `op` is an access that may be volatile. A pass walking arbitrary
+/// IR asks this rather than `mightBeVolatile`, which each access op declares
+/// for itself.
+bool isVolatileAccess(Operation *op);
+
 } // namespace M::KGEN::POP
 
 #endif // KGEN_POPDIALECT_POPUTILS_H

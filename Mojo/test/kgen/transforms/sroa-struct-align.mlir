@@ -15,7 +15,9 @@ kgen.func @aligned_struct() {
   %g0 = kgen.struct.gep %a[0] : <struct<(scalar<index>, scalar<index>, scalar<index>) align(64)>>
   %g1 = kgen.struct.gep %a[1] : <struct<(scalar<index>, scalar<index>, scalar<index>) align(64)>>
   %g2 = kgen.struct.gep %a[2] : <struct<(scalar<index>, scalar<index>, scalar<index>) align(64)>>
-  "test.use"(%g0, %g1, %g2) : (!kgen.pointer<scalar<index>>, !kgen.pointer<scalar<index>>, !kgen.pointer<scalar<index>>) -> ()
+  %l0 = pop.load %g0 : !kgen.pointer<scalar<index>>
+  %l1 = pop.load %g1 : !kgen.pointer<scalar<index>>
+  %l2 = pop.load %g2 : !kgen.pointer<scalar<index>>
   hlcf.return
 }
 
@@ -28,7 +30,7 @@ kgen.func @nested_aligned_struct() {
   %a = pop.stack_allocation 1 x !kgen.struct<(struct<(scalar<index>) align(128)>)>
   %g = kgen.struct.gep %a[0] : <struct<(struct<(scalar<index>) align(128)>)>>
   %gg = kgen.struct.gep %g[0] : <struct<(scalar<index>) align(128)>>
-  "test.use"(%gg) : (!kgen.pointer<scalar<index>>) -> ()
+  %l0 = pop.load %gg : !kgen.pointer<scalar<index>>
   hlcf.return
 }
 
@@ -46,7 +48,9 @@ kgen.func @nested_both_aligned_struct() {
   %g1 = kgen.struct.gep %a[1] : <struct<(scalar<index>, struct<(scalar<index>, scalar<index>) align(32)>) align(128)>>
   %g10 = kgen.struct.gep %g1[0] : <struct<(scalar<index>, scalar<index>) align(32)>>
   %g11 = kgen.struct.gep %g1[1] : <struct<(scalar<index>, scalar<index>) align(32)>>
-  "test.use"(%g0, %g10, %g11) : (!kgen.pointer<scalar<index>>, !kgen.pointer<scalar<index>>, !kgen.pointer<scalar<index>>) -> ()
+  %l0 = pop.load %g0 : !kgen.pointer<scalar<index>>
+  %l1 = pop.load %g10 : !kgen.pointer<scalar<index>>
+  %l2 = pop.load %g11 : !kgen.pointer<scalar<index>>
   hlcf.return
 }
 
@@ -58,7 +62,21 @@ kgen.func @allocation_align_larger() {
   %a = pop.stack_allocation 1 x !kgen.struct<(scalar<index>, scalar<index>) align(16)> align 128
   %g0 = kgen.struct.gep %a[0] : <struct<(scalar<index>, scalar<index>) align(16)>>
   %g1 = kgen.struct.gep %a[1] : <struct<(scalar<index>, scalar<index>) align(16)>>
-  "test.use"(%g0, %g1) : (!kgen.pointer<scalar<index>>, !kgen.pointer<scalar<index>>) -> ()
+  %l0 = pop.load %g0 : !kgen.pointer<scalar<index>>
+  %l1 = pop.load %g1 : !kgen.pointer<scalar<index>>
+  hlcf.return
+}
+
+// A field pointer reaching an operation the walk has not proved a rebound
+// pointer survives keeps the aggregate whole, so the cases above state their
+// alignments through a load rather than an opaque user.
+// CHECK-LABEL: @opaque_user_keeps_struct
+// CHECK: pop.stack_allocation 1 x struct<(scalar<index>, scalar<index>) align(64)>
+// CHECK-NOT: pop.stack_allocation 1 x scalar<index>
+kgen.func @opaque_user_keeps_struct() {
+  %a = pop.stack_allocation 1 x !kgen.struct<(scalar<index>, scalar<index>) align(64)>
+  %g0 = kgen.struct.gep %a[0] : <struct<(scalar<index>, scalar<index>) align(64)>>
+  "test.use"(%g0) : (!kgen.pointer<scalar<index>>) -> ()
   hlcf.return
 }
 
@@ -69,7 +87,8 @@ kgen.func @unaligned_struct() {
   %a = pop.stack_allocation 1 x !kgen.struct<(scalar<index>, scalar<index>)>
   %g0 = kgen.struct.gep %a[0] : <struct<(scalar<index>, scalar<index>)>>
   %g1 = kgen.struct.gep %a[1] : <struct<(scalar<index>, scalar<index>)>>
-  "test.use"(%g0, %g1) : (!kgen.pointer<scalar<index>>, !kgen.pointer<scalar<index>>) -> ()
+  %l0 = pop.load %g0 : !kgen.pointer<scalar<index>>
+  %l1 = pop.load %g1 : !kgen.pointer<scalar<index>>
   hlcf.return
 }
 
@@ -87,7 +106,8 @@ kgen.func @aligned_struct_no_target() {
   %a = pop.stack_allocation 1 x !kgen.struct<(scalar<index>, scalar<index>) align(64)>
   %g0 = kgen.struct.gep %a[0] : <struct<(scalar<index>, scalar<index>) align(64)>>
   %g1 = kgen.struct.gep %a[1] : <struct<(scalar<index>, scalar<index>) align(64)>>
-  "test.use"(%g0, %g1) : (!kgen.pointer<scalar<index>>, !kgen.pointer<scalar<index>>) -> ()
+  %l0 = pop.load %g0 : !kgen.pointer<scalar<index>>
+  %l1 = pop.load %g1 : !kgen.pointer<scalar<index>>
   hlcf.return
 }
 
@@ -103,7 +123,8 @@ kgen.generator @parametric_align_aligned_struct<a>() {
   %a = pop.stack_allocation 1 x !kgen.struct<(scalar<index>, scalar<index>) align(64)> align a
   %g0 = kgen.struct.gep %a[0] : <struct<(scalar<index>, scalar<index>) align(64)>>
   %g1 = kgen.struct.gep %a[1] : <struct<(scalar<index>, scalar<index>) align(64)>>
-  "test.use"(%g0, %g1) : (!kgen.pointer<scalar<index>>, !kgen.pointer<scalar<index>>) -> ()
+  %l0 = pop.load %g0 : !kgen.pointer<scalar<index>>
+  %l1 = pop.load %g1 : !kgen.pointer<scalar<index>>
   hlcf.return
 }
 
@@ -116,6 +137,7 @@ kgen.generator @parametric_align_unaligned_struct<a>() {
   %a = pop.stack_allocation 1 x !kgen.struct<(scalar<index>, scalar<index>)> align a
   %g0 = kgen.struct.gep %a[0] : <struct<(scalar<index>, scalar<index>)>>
   %g1 = kgen.struct.gep %a[1] : <struct<(scalar<index>, scalar<index>)>>
-  "test.use"(%g0, %g1) : (!kgen.pointer<scalar<index>>, !kgen.pointer<scalar<index>>) -> ()
+  %l0 = pop.load %g0 : !kgen.pointer<scalar<index>>
+  %l1 = pop.load %g1 : !kgen.pointer<scalar<index>>
   hlcf.return
 }

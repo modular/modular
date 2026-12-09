@@ -24,6 +24,7 @@
 #include "Mojo/KGENDialect/KGENOps.h"
 #include "Mojo/KGENDialect/KGENUtils.h"
 #include "Mojo/POPDialect/POPAttrs.h"
+#include "Mojo/POPDialect/POPOps.h"
 #include "mlir/IR/Builders.h"
 
 using namespace M;
@@ -390,6 +391,14 @@ static ErrorTreeOrSuccess interpretMemcpy(Attribute dst, Attribute src,
     return ErrorTree(loc, cpyResult.takeError());
 
   return success();
+}
+
+bool POP::isVolatileAccess(Operation *op) {
+  if (auto load = dyn_cast<POP::LoadOp>(op))
+    return load.mightBeVolatile();
+  if (auto store = dyn_cast<POP::StoreOp>(op))
+    return store.mightBeVolatile();
+  return false;
 }
 
 ErrorTreeOrSuccess POP::interpretMemcpy(Attribute dst, Attribute src,
