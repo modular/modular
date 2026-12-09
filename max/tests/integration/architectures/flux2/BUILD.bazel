@@ -22,6 +22,19 @@ modular_py_test(
     ],
 )
 
+# Guards the float16 clamp bounds against changes in max.graph.dtype_promotion.
+modular_py_test(
+    name = "test_modulev3_transformer_blocks",
+    srcs = ["test_modulev3_transformer_blocks.py"],
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/pipelines/architectures/flux2_modulev3",
+    ],
+)
+
 modular_py_test(
     name = "test_repeat_per_image",
     srcs = ["test_repeat_per_image.py"],
