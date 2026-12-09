@@ -67,6 +67,11 @@ from max._driver.max_license.hal.context import (
 )
 from max._driver.max_license.hal.event import EVENT_FLAG_CPU_VISIBLE
 from max._driver.max_license.hal.stream import _is_same_stream
+from max._driver.max_license.hal.execution_config import (
+    AsmDumpableExecutionConfig,
+    VendorIRDumpableExecutionConfig,
+    _config_dumps,
+)
 from max._driver.max_license.hal.extensions.traits import (
     SupportsCompletionFlagResetV1,
 )
@@ -104,7 +109,7 @@ from max.gpu.host._legacy.device_context import (
     _LegacyDeviceContextScope,
 )
 from max.gpu.host._driver_common import _DumpPath
-from max.gpu.host._dump import _KernelDumps
+from max.gpu.host._dump import _dump_requested, _KernelDumps
 from max.gpu.host._launch_args import _IdentityWrapper
 from max.gpu.host._driver_common import (
     StreamPriorityRange as _OverlayStreamPriorityRange,
@@ -644,6 +649,58 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
     Generic code checks for a capability with `conforms_to`, for example
     `conforms_to(DeviceContext[].ContextExecutionConfigType,
     ClusterExecutionConfig)`.
+    """
+
+    comptime ExecutionConfigWithDumps[
+        *,
+        asm_dump: _DumpPath = False,
+        vendor_ir_dump: _DumpPath = False,
+        llvm_dump: _DumpPath = False,
+    ] = GPUExecutionConfiguration[
+        has_cluster_dim=conforms_to(
+            Self.ContextExecutionConfigType, ClusterExecutionConfig
+        ),
+        has_launch_attributes=conforms_to(
+            Self.ContextExecutionConfigType,
+            LaunchAttributeHolderExecutionConfig,
+        ),
+        has_asm=not use_legacy_backend()
+        and conforms_to(
+            Self._PluginExecutionConfigType, AsmDumpableExecutionConfig
+        ),
+        has_vendor_ir=not use_legacy_backend()
+        and conforms_to(
+            Self._PluginExecutionConfigType, VendorIRDumpableExecutionConfig
+        ),
+        dumps=_KernelDumps(
+            asm=asm_dump, vendor_ir=vendor_ir_dump, llvm=llvm_dump
+        ),
+    ]
+    """A grid/block `ContextExecutionConfigType` that also names where a
+    launch dumps its kernel.
+
+    It has the launch capabilities of `ContextExecutionConfigType` and the
+    dump forms this target's plugin has: `asm_dump` for the assembly,
+    `vendor_ir_dump` for the vendor IR and `llvm_dump` for the optimized LLVM
+    IR. Each takes `True` to print the form, or a path or a function
+    returning one, and a `%` in a path is replaced with the module name.
+    Asking for a form the target lacks fails to compile. Only the HAL
+    `DeviceContext` reads dumps from a configuration; the legacy one takes
+    them as `enqueue_function` options.
+
+    The paths are compile-time values, so a launch can keep a dump that a
+    define of your own turns on, and it costs nothing while the define is
+    unset:
+
+    ```mojo
+    from std.sys import get_defined_bool
+
+    ctx.enqueue_function[kernel](
+        execution_config=DeviceContext[].ExecutionConfigWithDumps[
+            asm_dump=get_defined_bool["DUMP_MY_KERNELS"]()
+        ](grid_dim=1, block_dim=1)
+    )
+    ```
     """
 
     # ===-------------------------------------------------------------------===#
@@ -2963,6 +3020,16 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                 "the legacy DeviceContext launches only grid and block"
                 " configurations"
             )
+            comptime config_dumps = _config_dumps[ConfigType]()
+            comptime assert not (
+                _dump_requested[config_dumps.asm]()
+                or _dump_requested[config_dumps.vendor_ir]()
+                or _dump_requested[config_dumps.llvm]()
+            ), (
+                "the legacy DeviceContext reads no dumps from an execution"
+                " config; pass dump_asm, dump_llvm or _dump_sass to"
+                " enqueue_function instead"
+            )
             comptime assert (
                 ConfigType == GridBlockLaunchConfig
                 or ConfigType == ClusterLaunchConfig
@@ -3015,7 +3082,12 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             )
             return
 
-        var gpu_kernel = self.compile_function[func]()
+        # Not `compile_function`, which would dump for the `DUMP_GPU_*` defines
+        # a second time.
+        var gpu_kernel = DeviceFunction[
+            func, Self.MaxPlugin.FunctionWrapper, target=Self.target
+        ](self)
+        gpu_kernel._dump[_config_dumps[ConfigType]()]()
         comptime for idx in range(HostArgs.length):
             type_of(gpu_kernel)._check_trailing_host[
                 HostArgs[idx], encoded_types.length + idx
@@ -3399,6 +3471,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         var gpu_kernel = DeviceFunction[FuncType.__call__, target=Self.target](
             self
         )
+        gpu_kernel._dump[_config_dumps[ExecutionConfigType]()]()
 
         gpu_kernel._do_call_closure_checked(
             self._impl._stream[],

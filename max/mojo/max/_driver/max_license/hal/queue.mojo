@@ -30,6 +30,7 @@ from max._driver.max_license.device_context_dispatch.device_function import (
 )
 from .status import (
     STATUS_SUCCESS,
+    STATUS_UNKNOWN_ERROR,
     HALError,
 )
 from std.collections import Array, OptionalReg
@@ -44,7 +45,9 @@ from max.gpu.host import (
     ExecutionConfig,
 )
 from max.gpu.host import LaunchAttribute
+from max.gpu.host._dump import _dump_forms
 from max.gpu.host._launch_args import DeviceFunctionWrapper
+from .execution_config import _config_dumps
 from .execution_config.gpu_execution_config import GPUExecutionConfiguration
 from .kernel_args import _is_kernel_arg, UntypedKernelArgsSpan
 
@@ -313,6 +316,21 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
             ]()
         except e:
             raise HALError(e.status, message=loc.prefix(e.message))
+        try:
+            # Dump the caller's kernel, not the plugin's entry wrapper, as
+            # `DeviceFunction` does.
+            _dump_forms[
+                kernel,
+                target=Self.target,
+                compile_options=Self.target.default_compile_options(),
+                link_options="",
+                dumps=_config_dumps[ExecutionConfigType](),
+            ]()
+        except e:
+            raise HALError(
+                STATUS_UNKNOWN_ERROR,
+                message=loc.prefix(String(t"failed to dump the kernel: {e}")),
+            )
         self.execute[kernel](
             *args,
             function=func,

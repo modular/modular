@@ -22,6 +22,7 @@ from std.testing import TestSuite, assert_equal, assert_true
 from max.gpu import thread_idx
 from max.gpu.host import _DumpPath
 from max.gpu.host._dump import _dump_forms, _KernelDumps
+from max.gpu.host.compile import _compile_code
 from max.gpu.host.info import get_gpu_target
 
 comptime _NVIDIA = get_gpu_target["sm_90a"]()
@@ -61,7 +62,7 @@ def _dump[target: CompilationTarget, dumps: _KernelDumps]() raises:
         compile_options=target.default_compile_options(),
         link_options="",
         dumps=dumps,
-    ]("module")
+    ]()
 
 
 def _describe[path: _DumpPath]() -> String:
@@ -95,6 +96,26 @@ def test_apple_vendor_ir_is_air() raises:
     comptime if CompilationTarget.is_macos():
         _dump[_APPLE, _KernelDumps(vendor_ir=_apple_air)]()
         _assert_contains(_apple_air(), 'target triple = "air64-apple')
+
+
+def test_percent_is_the_module_name_of_the_asm_compile() raises:
+    def kernel(x: Pointer[Int, MutUntrackedOrigin]):
+        x[unsafe_offset=0] = thread_idx.x
+
+    _dump_forms[
+        kernel,
+        target=_AMD,
+        compile_options=_AMD.default_compile_options(),
+        link_options="",
+        dumps=_KernelDumps(llvm=StaticString("./%.percent.ll")),
+    ]()
+    var module_name = _compile_code[
+        kernel,
+        emission_kind="asm",
+        target=_AMD,
+        compile_options=_AMD.default_compile_options(),
+    ]().module_name
+    _assert_contains(Path(String(t"./{module_name}.percent.ll")), "define ")
 
 
 def test_options_select_forms() raises:

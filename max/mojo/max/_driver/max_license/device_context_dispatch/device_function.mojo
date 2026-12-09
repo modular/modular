@@ -319,7 +319,7 @@ struct DeviceFunction[
                 compile_options=Self.compile_options,
                 link_options=Self.link_options,
                 dumps=dumps,
-            ](self._impl._func_info.module_name)
+            ]()
 
     # Out of line, x86 copies by-value arguments such as 128-byte TMA
     # descriptors one byte at a time.

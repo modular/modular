@@ -2629,7 +2629,7 @@ struct LegacyDeviceFunction[
             compile_options=Self.compile_options,
             link_options=Self.link_options,
             dumps=dumps,
-        ](self._func_impl.module_name)
+        ]()
 
     @inline(.always)
     def _check_pdl_wait(imm self, attributes: List[LaunchAttribute]) raises:

@@ -250,9 +250,9 @@ def _dump_forms[
     compile_options: StaticString,
     link_options: StaticString,
     dumps: _KernelDumps,
-](module_name: StringSpan) raises:
+]() raises:
     """Dumps the forms of `func` that `dumps` and the `DUMP_GPU_*` defines
-    request.
+    request. Every way to dump a kernel calls this.
 
     The define of the option that selects a form on `target` overrides the
     form's path. Each form is compiled only when it is dumped, and the function
@@ -266,10 +266,6 @@ def _dump_forms[
         link_options: The link options `func` is compiled with.
         dumps: Where to dump each form, and whether to print the `ptxas -v`
             output.
-
-    Args:
-        module_name: The name of the compiled module, which replaces each `%`
-            in a dump path.
 
     Raises:
         If a dump file can't be written, or a CUDA toolkit tool fails.
@@ -298,39 +294,43 @@ def _dump_forms[
         not ptxas_info_verbose or target.is_nvidia_gpu()
     ), "only NVIDIA targets have `ptxas -v` output"
 
-    comptime if do_asm or do_vendor_ir or ptxas_info_verbose:
-        # The compiler's assembly emission is the vendor IR on NVIDIA and
-        # Apple GPUs, and the assembly everywhere else.
-        var emitted = _cleanup_asm(
-            _compile_code[
+    comptime if do_asm or do_vendor_ir or do_llvm or ptxas_info_verbose:
+        # A `%` in a path takes the module name of this compile, so each way
+        # to dump a kernel names its files the same.
+        var compiled = _compile_code[
+            func,
+            emission_kind="asm",
+            target=target,
+            compile_options=compile_options,
+            link_options=link_options,
+        ]()
+        var module_name = compiled.module_name
+
+        comptime if do_asm or do_vendor_ir or ptxas_info_verbose:
+            # The compiler's assembly emission is the vendor IR on NVIDIA and
+            # Apple GPUs, and the assembly everywhere else.
+            var emitted = _cleanup_asm(compiled.asm)
+
+            comptime if ptxas_info_verbose:
+                print(_ptxas_compile[target](emitted, options="-v"))
+
+            comptime if do_vendor_ir:
+                _write_dump[vendor_ir_dest](emitted, module_name=module_name)
+
+            comptime if do_asm:
+                comptime if target.is_nvidia_gpu():
+                    _write_dump[asm_dest](
+                        _to_sass[target](emitted), module_name=module_name
+                    )
+                else:
+                    _write_dump[asm_dest](emitted, module_name=module_name)
+
+        comptime if do_llvm:
+            var llvm_text = _compile_code[
                 func,
-                emission_kind="asm",
+                emission_kind="llvm-opt",
                 target=target,
                 compile_options=compile_options,
                 link_options=link_options,
             ]().asm
-        )
-
-        comptime if ptxas_info_verbose:
-            print(_ptxas_compile[target](emitted, options="-v"))
-
-        comptime if do_vendor_ir:
-            _write_dump[vendor_ir_dest](emitted, module_name=module_name)
-
-        comptime if do_asm:
-            comptime if target.is_nvidia_gpu():
-                _write_dump[asm_dest](
-                    _to_sass[target](emitted), module_name=module_name
-                )
-            else:
-                _write_dump[asm_dest](emitted, module_name=module_name)
-
-    comptime if do_llvm:
-        var llvm_text = _compile_code[
-            func,
-            emission_kind="llvm-opt",
-            target=target,
-            compile_options=compile_options,
-            link_options=link_options,
-        ]().asm
-        _write_dump[llvm_dest](String(llvm_text), module_name=module_name)
+            _write_dump[llvm_dest](String(llvm_text), module_name=module_name)
