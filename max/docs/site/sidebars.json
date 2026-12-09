@@ -1161,6 +1161,17 @@
             },
             {
               "type": "category",
+              "label": "sharding.rules",
+              "link": {
+                "type": "doc",
+                "id": "api/python/tensor.sharding.rules"
+              },
+              "items": [
+                "__AUTOGEN:max.tensor.sharding.rules__"
+              ]
+            },
+            {
+              "type": "category",
               "label": "testing",
               "link": {
                 "type": "doc",

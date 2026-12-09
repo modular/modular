@@ -214,9 +214,9 @@ def mla_decode_graph_cp(q: Tensor, **kwargs: Any) -> tuple[Tensor, Tensor]:
         dtype of ``q``, ``[total_seq_len, num_heads, v_head_dim]``, or
         ``[total_seq_len, num_heads, kv_lora_rank]`` with ``latent_output``.
         The LSE is float32, ``[total_seq_len, num_heads]``. Both have an
-        ``Unknown()`` placement on the decode context-parallel mesh axis,
-        because each rank holds a different partial result. On the other
-        axes they keep the placements of ``q``.
+        :class:`~max.tensor.sharding.Unknown` placement on the decode
+        context-parallel mesh axis, because each rank holds a different
+        partial result. On the other axes they keep the placements of ``q``.
 
     Raises:
         ValueError: If the cache's key and value head dims differ.

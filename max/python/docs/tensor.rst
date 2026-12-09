@@ -21,6 +21,7 @@ Submodules
    max.tensor.realization_context
    max.tensor.sharding
    max.tensor.sharding.per_shard_dim
+   max.tensor.sharding.rules
    max.tensor.testing
    max.tensor.validation
 
@@ -32,6 +33,7 @@ Submodules
    tensor.realization_context
    tensor.sharding
    tensor.sharding.per_shard_dim
+   tensor.sharding.rules
    tensor.testing
    tensor.validation
 
