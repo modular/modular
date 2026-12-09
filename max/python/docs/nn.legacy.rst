@@ -87,6 +87,8 @@ Rotary embeddings
    :toctree: generated
    :template: autosummary/class.rst
 
+   ~max.nn.legacy.rotary_embedding.DeepseekYarnRopeScalingParams
+   ~max.nn.legacy.rotary_embedding.DeepseekYarnRotaryEmbedding
    DynamicRotaryEmbedding
    LinearScalingParams
    Llama3RopeScalingParams
@@ -191,6 +193,14 @@ Quantization
    ScaleOrigin
    WeightScaleSpec
 
+.. autosummary::
+   :nosignatures:
+   :toctree: generated
+   :template: autosummary/data.rst
+
+   ~max.nn.legacy.quant_config.MXFP4_BLOCK_SIZE
+   ~max.nn.legacy.quant_config.NVFP4_BLOCK_SIZE
+
 Hooks
 -----
 
@@ -217,6 +227,13 @@ Functions
    :toctree: generated
    :template: autosummary/function.rst
 
+   ~max.nn.legacy.activation.activation_function_from_name
    build_max_lengths_tensors
    clamp
+   ~max.nn.legacy.quant_config.ceildiv
+   ~max.nn.legacy.image_preprocess.composite_on_white
    forward_moe_sharded_layers
+   ~max.nn.legacy.quant_config.fp4_packed_k
+   ~max.nn.legacy.image_preprocess.image_preprocess_input_types
+   ~max.nn.legacy.image_preprocess.resize_bicubic_to
+   ~max.nn.legacy.image_preprocess.video_preprocess_input_types
