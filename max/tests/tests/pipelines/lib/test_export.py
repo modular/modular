@@ -1909,8 +1909,21 @@ def test_a_cli_export_for_a_target_needs_a_batch_size(
     )
     from max.pipelines import PipelineArgs
 
+    # The check reads the merged args, so the stub returns them and fails
+    # only once the export goes on past the check.
     def reached(**kwargs: Any) -> Any:
-        raise RuntimeError(f"built with batch {kwargs['max_batch_size']}")
+        batch = kwargs.get("max_batch_size")
+
+        def model_dump(**_: Any) -> Any:
+            raise RuntimeError(f"built with batch {batch}")
+
+        return SimpleNamespace(
+            runtime=SimpleNamespace(eager=None, max_batch_size=batch),
+            quantization_format=None,
+            targets=[],
+            error_report_dir=None,
+            model_dump=model_dump,
+        )
 
     monkeypatch.setattr(PipelineArgs, "from_flat_kwargs", staticmethod(reached))
     args = [

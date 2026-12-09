@@ -479,6 +479,20 @@ def _strip_default_params(
     }
 
 
+# PipelineArgs fields whose flags pipeline_config_options declares directly
+# rather than through config_to_flag.
+_QUANTIZATION_PARAM_NAMES = frozenset(
+    {
+        "quantization_format",
+        "targets",
+        "error_report_dir",
+        "verbose",
+        "mse_sweep_scales",
+        "source_format",
+    }
+)
+
+
 def pipeline_config_options(func: Callable[_P, _R]) -> Callable[_P, _R]:
     # The order of these decorators must be preserved - ie. PipelineConfig
     # must be applied only after KVCacheConfig, ProfilingConfig etc.
@@ -584,6 +598,16 @@ def pipeline_config_options(func: Callable[_P, _R]) -> Callable[_P, _R]:
                 isinstance(value, list)
                 and all(isinstance(x, int) for x in value)
             )
+
+        ctx = click.get_current_context(silent=True)
+        if ctx is not None and _config_file_is_set(ctx, kwargs):
+            # As config_to_flag does, so the config file can set them.
+            for name in _QUANTIZATION_PARAM_NAMES:
+                if (
+                    ctx.get_parameter_source(name)
+                    is click.core.ParameterSource.DEFAULT
+                ):
+                    kwargs.pop(name, None)
 
         # Remove the options from kwargs and replace with unified device_specs.
         devices = kwargs.pop("devices")

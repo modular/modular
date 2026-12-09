@@ -1053,15 +1053,18 @@ def quantize(
     from max._entrypoints.cli.quantize import quantize_pipeline
     from max.pipelines import PipelineArgs
 
-    # Checkpoint export always needs a format; match the previous CLI default.
-    if not config_kwargs.get("quantization_format"):
-        config_kwargs["quantization_format"] = "nvfp4"
-    if not config_kwargs.get("targets"):
-        raise click.ClickException(
-            "Pass --targets with one or more module-path regexes of the"
-            " linears to quantize."
-        )
+    # After the --config-file merge, so a value from the file counts.
     pipeline_args = PipelineArgs.from_flat_kwargs(**config_kwargs)
+    # Checkpoint export always needs a format; match the previous CLI default.
+    if not pipeline_args.quantization_format:
+        pipeline_args = pipeline_args.model_copy(
+            update={"quantization_format": "nvfp4"}
+        )
+    if not pipeline_args.targets:
+        raise click.ClickException(
+            "Pass --targets or set targets in the config file, with one or"
+            " more module-path regexes of the linears to quantize."
+        )
     if pipeline_args.error_report_dir is not None:
         _refuse_eager(
             pipeline_args.runtime.eager,
@@ -1266,49 +1269,51 @@ def cli_export(
     from max._artifact.value_types import JsonValue, sha256_file
     from max.pipelines import PipelineArgs, PipelineConfig
 
+    refusal = (
+        "--eager runs the decoder without compiling it, so max export has "
+        "nothing to export. Drop --eager."
+    )
+    _refuse_eager(config_kwargs.get("eager"), refusal)
+    # The checks below read the merged args: with --config-file, a value the
+    # command line leaves unset comes from the file.
+    pipeline_args = PipelineArgs.from_flat_kwargs(**config_kwargs)
+    _refuse_eager(pipeline_args.runtime.eager, refusal)
+
     if target:
         # The device options already switched to virtual devices for it.
         logging.info("Exporting for target %s on virtual devices", target)
         # Virtual devices have no memory to size the batch from, and the
         # artifact records the batch size and captures every size up to it.
-        if config_kwargs.get("max_batch_size") is None:
+        if pipeline_args.runtime.max_batch_size is None:
             raise click.UsageError(
                 "--target compiles on virtual devices, which cannot size the"
-                " batch; pass --max-batch-size"
+                " batch; pass --max-batch-size or set runtime.max_batch_size"
+                " in the config file"
             )
 
-    refusal = (
-        "--eager runs the decoder without compiling it, so max export has "
-        "nothing to export. Drop --eager."
-    )
-    ctx = click.get_current_context()
-    quantization_format = config_kwargs.get("quantization_format")
-    targets = config_kwargs.get("targets") or ()
+    if pipeline_args.quantization_format is None and pipeline_args.targets:
+        raise click.ClickException(
+            "Pass --quantization-format or set quantization_format in the"
+            " config file to insert the targets quantizers into the exported"
+            " graphs."
+        )
     if (
-        quantization_format is None
-        and ctx.get_parameter_source("targets")
-        is not click.core.ParameterSource.DEFAULT
+        pipeline_args.quantization_format is not None
+        and not pipeline_args.targets
     ):
         raise click.ClickException(
-            "Pass --quantization-format to insert the --targets quantizers"
-            " into the exported graphs."
-        )
-    if quantization_format is not None and not targets:
-        raise click.ClickException(
-            "Pass --targets with one or more module-path regexes of the"
-            " linears to quantize."
+            "Pass --targets or set targets in the config file, with one or"
+            " more module-path regexes of the linears to quantize."
         )
     if (
-        config_kwargs.get("error_report_dir") is not None
-        and quantization_format is None
+        pipeline_args.error_report_dir is not None
+        and pipeline_args.quantization_format is None
     ):
         raise click.ClickException(
             "--error-report-dir measures the --quantization-format"
-            " quantizers, so it needs that option."
+            " quantizers, so it needs --quantization-format or"
+            " quantization_format in the config file."
         )
-    _refuse_eager(config_kwargs.get("eager"), refusal)
-    pipeline_args = PipelineArgs.from_flat_kwargs(**config_kwargs)
-    _refuse_eager(pipeline_args.runtime.eager, refusal)
     inputs: dict[str, JsonValue] = {
         "pipeline": pipeline_args.model_dump(
             mode="json", exclude=_EXPORT_IGNORED_ARGS
