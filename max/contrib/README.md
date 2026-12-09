@@ -50,7 +50,7 @@ built-in Qwen3 embeddings architecture, so MAX tells the two apart by task: a
 lookup for a task that an architecture does not serve raises an error naming
 that architecture instead of running another task's implementation.
 
-## Shared modules
+## Neutral built-in packages
 
 The Qwen3 text architectures live here, but the config and layers that
 built-in architectures also read stay in the built-in tree, in neutral packages
@@ -62,7 +62,9 @@ holds its own config and layers.
   benchmarks read.
 - `max/python/max/pipelines/architectures/qwen3_common/` holds `Qwen3Config`,
   `layers/`, and `text_encoder/`, which InternVL, FLUX.2, and the layer
-  benchmarks read.
+  benchmarks read. The community Qwen3 family serves the same text model, so
+  it carries its own copy of the config and of the attention and MoE gate
+  layers rather than importing the built-in architecture.
 
 The packages are neutral, not community, because core code must never import
 `max_contrib`: a distribution that core imports would make `max-contrib` a

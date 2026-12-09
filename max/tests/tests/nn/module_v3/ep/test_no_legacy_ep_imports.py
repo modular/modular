@@ -42,7 +42,6 @@ _MODULEV2_ARCHITECTURES = frozenset(
         "laguna",
         "llama3",
         "minimax_m2",
-        "qwen3",
         "step3p5",
     }
 )

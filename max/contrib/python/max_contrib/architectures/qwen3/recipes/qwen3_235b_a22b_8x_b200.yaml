@@ -12,12 +12,11 @@
 ##===----------------------------------------------------------------------===##
 model:
   model_path: Qwen/Qwen3-235B-A22B-Instruct-2507
-  device_specs: [0, 1, 2, 3, 4, 5, 6, 7]
-  data_parallel_degree: 8
+  # Four KV heads, one per device, so the mesh is tensor-parallel 4.
+  device_specs: [0, 1, 2, 3]
   kv_cache:
-    device_memory_utilization: 0.8
+    device_memory_utilization: 0.6
 
 runtime:
   prefer_module_v3: false
-  ep_size: 8
   max_batch_input_tokens: 1024
