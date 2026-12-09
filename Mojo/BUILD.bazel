@@ -1195,14 +1195,21 @@ modular_cc_library(
 modular_cc_library(
     name = "TargetTraits",
     # TargetLowering.{cpp,h} live in this same directory but belong to the
-    # separate :TargetLowering target, so exclude them from this recursive glob.
+    # separate :TargetLowering target, and NVPTX belongs to :NVPTXTraits, so
+    # exclude them from this recursive glob.
     srcs = glob(
         ["lib/Target/**/*.cpp"],
-        exclude = ["lib/Target/TargetLowering.cpp"],
+        exclude = [
+            "lib/Target/TargetLowering.cpp",
+            "lib/Target/max_license/NVPTX/**",
+        ],
     ),
     hdrs = glob(
         ["lib/Target/**/*.h"],
-        exclude = ["lib/Target/TargetLowering.h"],
+        exclude = [
+            "lib/Target/TargetLowering.h",
+            "lib/Target/max_license/NVPTX/**",
+        ],
     ),
     strip_include_prefix = "lib",
     visibility = [
@@ -1221,6 +1228,23 @@ modular_cc_library(
     alwayslink = True,
 )
 
+# NVPTX is built outside the per-target globs so a compiler plugin can link it
+# too. :ObjectCompiler links :NVPTXLowering and :NVPTXBackend, so every binary
+# with a codegen stack keeps NVPTX.
+modular_cc_library(
+    name = "NVPTXTraits",
+    srcs = glob(["lib/Target/max_license/NVPTX/*.cpp"]),
+    hdrs = glob(["lib/Target/max_license/NVPTX/*.h"]),
+    strip_include_prefix = "lib",
+    deps = [
+        ":TargetTraits",
+        "@llvm-project//llvm:Support",
+        "@llvm-project//llvm:TargetParser",
+    ],
+    # Self-registered via static initializer, never referenced directly.
+    alwayslink = True,
+)
+
 modular_cc_library(
     name = "KGENToLLVM",
     srcs = glob(
@@ -1228,16 +1252,16 @@ modular_cc_library(
             "lib/KGENToLLVM/*.cpp",
             "lib/KGENToLLVM/Target/**/*.cpp",
         ],
-        # For OSS
-        allow_empty = True,
+        # Owned by :NVPTXLowering.
+        exclude = ["lib/KGENToLLVM/Target/max_license/NVPTX/**"],
     ),
     hdrs = glob(
         [
             "lib/KGENToLLVM/*.h",
             "lib/KGENToLLVM/Target/**/*.h",
         ],
-        # For OSS
-        allow_empty = True,
+        # Owned by :NVPTXLowering.
+        exclude = ["lib/KGENToLLVM/Target/max_license/NVPTX/**"],
     ),
     strip_include_prefix = "lib",
     visibility = [
@@ -1261,6 +1285,29 @@ modular_cc_library(
     # TargetLowering implementations self-register via a static initializer and
     # aren't referenced directly, so the linker would drop them. Force them to
     # be linked.
+    alwayslink = True,
+)
+
+modular_cc_library(
+    name = "NVPTXLowering",
+    srcs = glob(["lib/KGENToLLVM/Target/max_license/NVPTX/*.cpp"]),
+    deps = [
+        ":KGENDialect",
+        ":KGENToLLVM",
+        ":NVPTXTraits",
+        ":POPDialect",
+        ":TargetLowering",
+        "//Support:Compiler",
+        "//Support:DebugInfoDialect",
+        "@llvm-project//llvm:Support",
+        "@llvm-project//llvm:TargetParser",
+        "@llvm-project//mlir:IR",
+        "@llvm-project//mlir:LLVMDialect",
+        "@llvm-project//mlir:NVVMDialect",
+        "@llvm-project//mlir:NVVMToLLVM",
+        "@llvm-project//mlir:Pass",
+    ],
+    # Self-registered via static initializer, never referenced directly.
     alwayslink = True,
 )
 
@@ -1377,8 +1424,12 @@ modular_cc_library(
             "lib/Compiler/ObjectCompiler/LLVM/Transforms/*.h",
             "lib/Compiler/ObjectCompiler/Target/**/*.h",
         ],
-        # Owned by :HostBackend.
-        exclude = ["lib/Compiler/ObjectCompiler/Target/Host/HostBackend.h"],
+        exclude = [
+            # Owned by :ObjectCompiler.SetFunctionAttributes.
+            "lib/Compiler/ObjectCompiler/LLVM/Transforms/SetFunctionAttributes.h",
+            # Owned by :HostBackend.
+            "lib/Compiler/ObjectCompiler/Target/Host/HostBackend.h",
+        ],
     ),
     strip_include_prefix = "lib/Compiler/ObjectCompiler",
     tags = ["no-clang-tidy-headers"],
@@ -1442,6 +1493,44 @@ modular_cc_library(
     alwayslink = True,
 )
 
+# Split out to break the :ObjectCompiler -> :NVPTXBackend -> :ObjectCompiler
+# cycle.
+modular_cc_library(
+    name = "ObjectCompiler.SetFunctionAttributes",
+    srcs = ["lib/Compiler/ObjectCompiler/LLVM/Transforms/SetFunctionAttributes.cpp"],
+    hdrs = ["lib/Compiler/ObjectCompiler/LLVM/Transforms/SetFunctionAttributes.h"],
+    strip_include_prefix = "lib/Compiler/ObjectCompiler",
+    visibility = ["//visibility:private"],
+    deps = [
+        "@llvm-project//llvm:CodeGen",
+        "@llvm-project//llvm:Core",
+        "@llvm-project//llvm:Support",
+    ],
+)
+
+modular_cc_library(
+    name = "NVPTXBackend",
+    srcs = glob(["lib/Compiler/ObjectCompiler/Target/max_license/NVPTX/*.cpp"]),
+    deps = [
+        ":HostBackend",
+        ":NVPTXTraits",
+        ":ObjectCompiler.SetFunctionAttributes",
+        ":TargetBackend.headers",
+        ":ToolCommon",
+        "//Support:Buffer",
+        "//Support:DebugInfoDialect",
+        "@llvm-project//llvm:Core",
+        "@llvm-project//llvm:Passes",
+        "@llvm-project//llvm:Support",
+        "@llvm-project//llvm:Target",
+        "@llvm-project//llvm:TargetParser",
+        "@llvm-project//mlir:IR",
+        "@llvm-project//mlir:NVVMDialect",
+    ],
+    # Self-registered via static initializer, never referenced directly.
+    alwayslink = True,
+)
+
 modular_cc_library(
     name = "ObjectCompiler",
     srcs = glob(
@@ -1452,18 +1541,25 @@ modular_cc_library(
             "lib/Compiler/ObjectCompiler/Target/**/*.cpp",
             "lib/Compiler/ObjectCompiler/Target/**/*.h",
         ],
-        # Owned by :HostBackend.
         exclude = [
+            # Owned by :ObjectCompiler.SetFunctionAttributes.
+            "lib/Compiler/ObjectCompiler/LLVM/Transforms/SetFunctionAttributes.cpp",
+            # Owned by :HostBackend.
             "lib/Compiler/ObjectCompiler/Target/TargetBackend.cpp",
             "lib/Compiler/ObjectCompiler/Target/Host/HostBackend.cpp",
             "lib/Compiler/ObjectCompiler/Target/Host/HostBackend.h",
+            # Owned by :NVPTXBackend.
+            "lib/Compiler/ObjectCompiler/Target/max_license/NVPTX/**",
         ],
     ),
     deps = [
         ":Compiler",
         ":HostBackend",
         ":KGENToLLVM",
+        ":NVPTXBackend",
+        ":NVPTXLowering",
         ":ObjectCompiler.BitcodeWriter",
+        ":ObjectCompiler.SetFunctionAttributes",
         ":Pipeline",
         ":TargetBackend.headers",
         ":TargetTraits",
