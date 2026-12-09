@@ -980,8 +980,13 @@ def _kv_tree(
         _draft_checkpoint(pipeline_config).huggingface_config,
         pipeline_config,
         list(pool.devices),
+        # Only the target's latent offloads to a HiSparse host mirror; the
+        # draft's cache stays resident.
         pipeline_config.model.kv_cache.model_copy(
-            update={"kv_cache_page_size": pool.page_size}
+            update={
+                "kv_cache_page_size": pool.page_size,
+                "hisparse_offload": False,
+            }
         ),
         pool.dtype,
     )

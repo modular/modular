@@ -566,9 +566,17 @@ def batch_processor_dims(
     processor = model.batch_processor
     if processor is None or processor.input_tree is None:
         return None
-    return BatchProcessorDims(
-        processor.max_dims(per_step_dims(decoder.in_layouts), model.kv_params)
-    )
+    dims = [
+        dim
+        for dim in per_step_dims(decoder.in_layouts)
+        if dim not in _BOOT_BOUND_DIMS
+    ]
+    return BatchProcessorDims(processor.max_dims(dims, model.kv_params))
+
+
+# The engine binds the HiSparse host mirror once at boot, at the size
+# --hisparse-host-gb asks for, so its dim has no per-step maximum.
+_BOOT_BOUND_DIMS = frozenset({"hisparse_mirror_bytes"})
 
 
 def per_step_dims(layouts: Sequence[TensorLayout]) -> list[str]:
