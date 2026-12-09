@@ -159,13 +159,15 @@ async def test_segfault() -> None:
 
 @async_timeout(30)
 async def test_hard_exit() -> None:
-    with pytest.raises(SubprocessExit, match="1"):
+    with pytest.raises(SubprocessExit, match="1") as exc:
         async with subprocess_manager("test1") as proc:
             alive = Liveness(ctx)
             proc.start(run_exit, alive)
             await proc.ready(alive, timeout=10)
             await asyncio.sleep(11)
             raise AssertionError("Should not reach here")
+    assert exc.value.exitcode == 1
+    assert exc.value.process_name == "test1"
 
 
 @async_timeout(30)

@@ -68,7 +68,11 @@ from max.serve.pipelines.eplb_stats_rpc import (
 )
 from max.serve.pipelines.reset_prefix_cache import ResetPrefixCacheBackend
 from max.serve.pipelines.telemetry_worker import MetricClient
-from max.serve.process_control import Liveness, subprocess_manager
+from max.serve.process_control import (
+    MODEL_WORKER_NAME,
+    Liveness,
+    subprocess_manager,
+)
 from max.serve.scheduler import load_scheduler
 from max.serve.scheduler.base import SchedulerProgress
 from max.serve.telemetry import _log_context, _tracing
@@ -862,7 +866,7 @@ async def start_model_worker(
     _enable_driver_staging_for_worker(pipeline_config)
 
     mp = multiprocessing.get_context("spawn")
-    async with subprocess_manager("Model Worker") as proc:
+    async with subprocess_manager(MODEL_WORKER_NAME) as proc:
         liveness = Liveness(mp)
         spawn_start_wall_ts = time.time()
         proc.start(

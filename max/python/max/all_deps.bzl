@@ -38,5 +38,6 @@ ALL_MAX_PYTHON_DEPS = ALL_ARCHITECTURES + [
     "//max/python/max/profiler",
     "//max/python/max/serve",
     "//max/python/max/serve/mocks",
+    "//max/python/max/serve/telemetry:serve_run",
     "//max/python/max/support",
 ]
