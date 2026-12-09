@@ -151,6 +151,7 @@ from ..pipeline_stage import PipelineStage
 from ..registration_draft import (
     DraftRegistration,
     RegisteredDraftBuilder,
+    _first_leaf,
     default_target_hidden_states,
 )
 from ..registration_runtime import (
@@ -953,14 +954,6 @@ def _with_num_draft_tokens(
             for name, child in params.children.items()
         }
     )
-
-
-def _first_leaf(params: CacheLeafParamInterface) -> KVCacheParams:
-    """The first leaf of a KV params tree, which carries pool-wide fields."""
-    while isinstance(params, MultiKVCacheParams):
-        params = next(iter(params.children.values()))
-    assert isinstance(params, KVCacheParams)
-    return params
 
 
 def _kv_tree(

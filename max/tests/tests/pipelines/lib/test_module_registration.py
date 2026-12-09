@@ -15,6 +15,8 @@
 from __future__ import annotations
 
 import pickle
+import subprocess
+import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, fields, replace
 from types import SimpleNamespace
@@ -89,6 +91,10 @@ from max.pipelines.lib.pipeline_parallel import PipelinedModel, StageTraced
 from max.pipelines.lib.pipeline_stage import PipelineStage
 from max.pipelines.lib.pipeline_variants.block_diffusion_text_generation import (
     BlockDiffusionTextGenerationPipeline,
+)
+from max.pipelines.lib.registration_draft import (
+    draft_context_architecture,
+    draft_context_pipeline_model,
 )
 from max.pipelines.lib.registration_graph_api import registered_pipeline_model
 from max.pipelines.lib.registration_runtime import (
@@ -1121,6 +1127,49 @@ def test_a_registered_pipeline_model_pickles_as_its_registration() -> None:
     assert pickle.loads(pickle.dumps(model)) is model
 
 
+def test_a_draft_context_pipeline_model_pickles_as_its_rebuild() -> None:
+    model = _arch(modules={GraphRole.DECODER: ToyDecoder}).pipeline_model
+    assert isinstance(model, type)
+    assert issubclass(model, ModuleV3DecoderPipelineModel)
+    writing = draft_context_pipeline_model(model)
+    assert writing is draft_context_pipeline_model(model)
+    assert issubclass(writing, model)
+    assert writing.__qualname__ == model.__qualname__
+    assert pickle.loads(pickle.dumps(writing)) is writing
+
+
+def test_a_config_with_no_main_model_keeps_its_architecture() -> None:
+    """A diffusion manifest has no main model, so the architecture stays what
+    the registry resolved."""
+
+    class DiffusionConfig:
+        @property
+        def model(self) -> Any:
+            raise ValueError(
+                "No main model configured. For diffusion pipelines, access "
+                "component models via pipeline_config.models[<role>]."
+            )
+
+    class DiffusionPipelineModel(PipelineModel[Any]):
+        pass
+
+    arch = _arch(pipeline_model=DiffusionPipelineModel)
+    pipeline_config: Any = DiffusionConfig()
+    assert draft_context_architecture(arch, pipeline_config) is arch
+
+
+@pytest.mark.parametrize(
+    "module",
+    ["module_registration", "registration_draft", "arch_lookup", "registry"],
+)
+def test_each_registration_module_imports_first(module: str) -> None:
+    """The framework modules import in any order."""
+    subprocess.run(
+        [sys.executable, "-c", f"import max.pipelines.lib.{module}"],
+        check=True,
+    )
+
+
 def test_a_derived_architecture_keeps_its_own_pipeline_model() -> None:
     arch = _arch(modules={GraphRole.DECODER: ToyDecoder})
 
@@ -1833,7 +1882,9 @@ def _staged_model(
     )
     model = cls.__new__(cls)
     pipeline_config: Any = SimpleNamespace(
-        model=SimpleNamespace(pipeline_stage=stage, data_parallel_degree=1)
+        model=SimpleNamespace(pipeline_stage=stage, data_parallel_degree=1),
+        draft_model=None,
+        speculative=None,
     )
     model.pipeline_config = pipeline_config
     model.return_hidden_states = ReturnHiddenStates.NONE
@@ -1870,6 +1921,16 @@ def test_a_stage_before_the_last_traces_what_it_hands_on() -> None:
     with pytest.raises(StageTraced) as traced:
         model.graph_specs(StagedConfig(layers=stage.layers))
     assert traced.value.boundary_types == (X,)
+
+
+def test_a_stage_whose_class_resolves_no_draft_refuses_its_draft_model() -> (
+    None
+):
+    stage = PipelineStage(1, 2, range(1, 2), boundary_types=(X,))
+    model = _staged_model(StagedDecoder, stage)
+    model.pipeline_config.draft_model = SimpleNamespace()
+    with pytest.raises(ValueError, match="architecture_for_config"):
+        model.graph_specs(StagedConfig(layers=stage.layers))
 
 
 def test_a_later_stage_starts_from_the_boundary_with_its_own_weights() -> None:

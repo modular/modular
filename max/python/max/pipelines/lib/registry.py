@@ -84,6 +84,7 @@ from .pipeline_variants.spec_decode_pipeline_model import (
 )
 from .pipeline_variants.text_generation import TextGenerationPipeline
 from .reasoning import get_parser_cls
+from .registration_draft import draft_context_architecture
 from .tokenizer import TextTokenizer
 
 logger = logging.getLogger("max.pipelines")
@@ -551,8 +552,10 @@ class PipelineRegistry:
             prefer_module_v3=pipeline_config.runtime.prefer_module_v3,
             task=task,
         )
-        if arch is None or not pipeline_config.speculative:
-            return arch
+        if arch is None:
+            return None
+        if not pipeline_config.speculative:
+            return draft_context_architecture(arch, pipeline_config)
         draft = pipeline_config.models.get("draft")
         draft_archs = (
             draft.huggingface_config.architectures

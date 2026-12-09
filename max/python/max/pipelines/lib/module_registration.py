@@ -105,8 +105,10 @@ from typing import (
     TYPE_CHECKING,
     Any,
     ClassVar,
+    Generic,
     Protocol,
     TypeAlias,
+    TypeVar,
     cast,
     runtime_checkable,
 )
@@ -120,12 +122,21 @@ from max.driver import Buffer, Device
 from max.dtype import DType
 from max.engine import InferenceSession, Model
 from max.graph import BufferType, DeviceRef, StaticDim, TensorType, Type
-from max.graph.weights import WeightsAdapter
+from max.graph.weights import (
+    WeightData,
+    WeightsAdapter,
+    load_weights,
+    weights_format,
+)
 from max.nn import Module
 from max.nn._weight_utils import declaring_parameters
 from max.nn.common_layers.mesh_axis import DP, TP
 from max.nn.ep import init as ep_init
-from max.nn.kv_cache import KVCacheInputs, KVCacheParamInterface
+from max.nn.kv_cache import (
+    KVCacheInputs,
+    KVCacheParamInterface,
+    MultiKVCacheParams,
+)
 from max.nn.legacy.graph_groups import (
     BatchContext,
     BlockDiffusionGraphInputs,
@@ -229,6 +240,7 @@ from .weight_transform import (
 
 if TYPE_CHECKING:
     from .config import PipelineConfig
+    from .registration_draft import RegisteredDraftBuilder, _ContextStage
 
 __all__ = [
     "DecoderBatchProcessor",
@@ -246,6 +258,7 @@ __all__ = [
     "module_pipeline_model",
     "supports_pipeline_stages",
     "token_position_type",
+    "writes_draft_context",
 ]
 
 # Roles that the framework builds, never an architecture.
@@ -973,6 +986,33 @@ _Decoder: TypeAlias = (
 of its outputs on a stage before the last."""
 
 
+_LeafT = TypeVar("_LeafT")
+
+
+@dataclass(frozen=True)
+class _DraftBoundary(Generic[_LeafT]):
+    """What crosses a cut between stages that write a draft's context.
+
+    Mach hands a ``stage_boundary`` group's leaves on in flatten order: the
+    handoff's leaves, then the running sum. Each is ``[tokens, width]``.
+    """
+
+    handoff: tree.Tree[_LeafT]
+    running_sum: tree.Tree[_LeafT]
+
+    def __tree_flatten__(
+        self,
+    ) -> tuple[tuple[tree.Tree[_LeafT], tree.Tree[_LeafT]], None]:
+        return (self.handoff, self.running_sum), None
+
+    @classmethod
+    def __tree_unflatten__(
+        cls, meta: None, children: Sequence[tree.Tree[_LeafT]]
+    ) -> _DraftBoundary[_LeafT]:
+        handoff, running_sum = children
+        return cls(handoff, running_sum)
+
+
 class _DecoderGraph(
     Module[[DecoderGraphInputs], _GroupedOutputs | DecoderOutputs]
 ):
@@ -996,6 +1036,7 @@ class _DecoderGraph(
         return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE,
         stage: PipelineStage | None = None,
         ep_mesh: DeviceMesh | None = None,
+        draft: _ContextStage | None = None,
     ) -> None:
         super().__init__()
         # The LoRA weight adapter nests every checkpoint key under `model.`.
@@ -1007,6 +1048,7 @@ class _DecoderGraph(
         self.pipeline_stage = stage
         self.last_stage = stage is None or stage.is_last
         self.ep_mesh = ep_mesh
+        self.draft = draft
 
     def forward(
         self, inputs: DecoderGraphInputs
@@ -1027,6 +1069,8 @@ class _DecoderGraph(
         if fields.lora is not None:
             assert self.lora_manager is not None
             self.lora_manager.bind_inputs(self.model, fields.lora)
+        if self.draft is not None:
+            return self._writing_draft_context(fields)
         outputs: object = self.model(fields)
         if not self.last_stage:
             if isinstance(outputs, StageOutputs):
@@ -1047,6 +1091,57 @@ class _DecoderGraph(
             # The next stage's boundary types are read off this tree.
             return cast(DecoderOutputs, outputs)
         return cast(DecoderOutputs, stage_outputs(stage, outputs))
+
+    def _writing_draft_context(
+        self, fields: DecoderInputs
+    ) -> _GroupedOutputs | DecoderOutputs:
+        """Runs the decoder on a stage that writes a draft's context.
+
+        Each stage adds the terms of its taps to the running sum. The last stage
+        writes the draft's KV from the sum.
+        """
+        assert self.draft is not None
+        running: Tensor | None = None
+        if (boundary := fields.stage_boundary) is not None:
+            assert isinstance(boundary, _DraftBoundary)
+            assert isinstance(boundary.running_sum, Tensor)
+            running = boundary.running_sum
+            fields = dataclasses.replace(
+                fields, stage_boundary=boundary.handoff
+            )
+        kv = fields.kv
+        if self.last_stage:
+            fields = dataclasses.replace(fields, kv=kv["target"])
+        outputs: tree.Tree[Tensor] | DecoderOutputs | StageOutputs = self.model(
+            fields
+        )
+        if self.draft.columns:
+            if isinstance(outputs, DecoderOutputs):
+                captures = outputs.hidden_states
+                outputs = dataclasses.replace(outputs, hidden_states=None)
+            else:
+                assert isinstance(outputs, StageOutputs)
+                captures = outputs.captures
+                outputs = outputs.handoff
+            assert isinstance(captures, Tensor)
+            terms = self.draft.terms(captures)
+            if running is not None:
+                received = Tensor.from_shard_values(
+                    running.local_shards, terms.mapping
+                )
+                terms = (
+                    received.cast(DType.float32) + terms.cast(DType.float32)
+                ).cast(terms.dtype)
+            running = terms
+        assert running is not None
+        if not self.last_stage:
+            assert not isinstance(outputs, (DecoderOutputs, StageOutputs))
+            return self._handed_on(
+                _DraftBoundary(outputs, running.local_shards[0])
+            )
+        self.draft.write(running, kv["draft"], fields.input_row_offsets)
+        assert isinstance(outputs, DecoderOutputs)
+        return _grouped_outputs(outputs, self.return_hidden_states)
 
 
 def _grouped_outputs(
@@ -1216,18 +1311,46 @@ def _decoder_mesh(
     return device_mesh(devices, replicas)
 
 
-class _ModulePipelineModelMeta(ABCMeta):
-    """Lets a pipeline model built from a registration be pickled.
+def writes_draft_context(pipeline_config: PipelineConfig) -> bool:
+    """Returns whether a pipeline stage writes its draft's context.
 
-    Serving pickles the pipeline model class into the model worker. A class
-    :func:`module_pipeline_model` builds has no importable name, so it
-    pickles as the registration that rebuilds it.
+    It does when it has a draft model and no speculative config.
+    """
+    return (
+        pipeline_config.model.pipeline_stage is not None
+        and pipeline_config.draft_model is not None
+        and pipeline_config.speculative is None
+    )
+
+
+@dataclass(frozen=True)
+class _DraftContext:
+    """What a pipeline stage builds to write its share of a draft's context."""
+
+    config: ArchConfig
+    """The decoder config that captures the stage's taps."""
+    module: _ContextStage
+    """The stage's part of the draft."""
+    weights: dict[str, WeightData]
+    """The draft weights that the part declares, by graph name."""
+    entries: tuple[WeightEntry, ...]
+    """Names those weights from the draft checkpoint."""
+
+
+class _ModulePipelineModelMeta(ABCMeta):
+    """Pickles a pipeline model class that a registration builds.
+
+    The class pickles as the call that rebuilds it, because it has no importable
+    name.
     """
 
 
 def _reduce_module_pipeline_model(
     cls: _ModulePipelineModelMeta,
 ) -> str | tuple[Any, ...]:
+    # A derived builder names its own rebuild.
+    if (rebuild := cls.__dict__.get("_rebuild")) is not None:
+        return rebuild
     registration = cls.__dict__.get("_registration")
     if registration is None:
         return cls.__qualname__
@@ -1369,6 +1492,18 @@ class ModuleV3DecoderPipelineModel(
             }
             return self._checkpoint
         return super()._load_state_dict()
+
+    @classmethod
+    def draft_context_builder(
+        cls, pipeline_config: PipelineConfig
+    ) -> RegisteredDraftBuilder | None:
+        """Returns the builder of the draft whose context a stage writes.
+
+        It returns ``None`` when the class resolves no draft. The registry
+        serves such a stage through a subclass that resolves the draft.
+        """
+        del pipeline_config
+        return None
 
     def _create_model_config(self, state_dict: dict[str, Any]) -> Any:
         """Finalizes the config, then completes it with the deployment.
@@ -1627,21 +1762,103 @@ class ModuleV3DecoderPipelineModel(
             return None
         return getattr(vision_cls, name, None)
 
+    def _draft_context(
+        self, model_config: ArchConfig, stage: PipelineStage
+    ) -> _DraftContext | None:
+        """Builds what this pipeline stage writes of a draft's context.
+
+        A stage that holds no tap passes the running sum on unchanged.
+
+        Raises:
+            ValueError: If the class resolves no draft, or if the decoder
+                config can't capture the taps. Also if the stage spans several
+                devices, or if the first stage holds no tap.
+        """
+        builder = type(self).draft_context_builder(self.pipeline_config)
+        if builder is None:
+            if writes_draft_context(self.pipeline_config):
+                raise ValueError(
+                    f"{type(self).__qualname__} resolves no draft, so it can't"
+                    " write the draft model's context on a pipeline stage."
+                    " Resolve the architecture with"
+                    " PIPELINE_REGISTRY.architecture_for_config."
+                )
+            return None
+        if len(self.devices) != 1:
+            raise ValueError(
+                "A pipeline stage writes a draft's context on one device,"
+                f" got {len(self.devices)}."
+            )
+        draft = self.pipeline_config.draft_model
+        assert draft is not None
+        paths = draft.resolved_weight_paths()
+        loaded = ModelLoadContext.from_pipeline_model(self)
+        kv_params = self.kv_params
+        context = dataclasses.replace(
+            loaded,
+            weights=load_weights(paths),
+            adapter=builder.architecture.checkpoint_adapters(
+                draft.huggingface_config,
+                artifact_export=self.pipeline_config.artifact_export,
+            ).get(weights_format(paths)),
+            kv_params=kv_params.children["draft"]
+            if isinstance(kv_params, MultiKVCacheParams) and stage.is_last
+            else None,
+            target_config=model_config,
+        )
+        module, held = builder.build_context_stage(
+            context, stage.layers, stage.is_last, self.devices
+        )
+        if stage.is_first and not held:
+            raise ValueError(
+                "The first pipeline stage must hold one of the draft's taps,"
+                " which start its context's running sum."
+            )
+        if held:
+            if not isinstance(model_config, DeploymentConfig):
+                raise ValueError(
+                    f"{type(model_config).__qualname__} can't capture the"
+                    " draft's taps"
+                )
+            model_config = model_config.apply_model_load_context(
+                dataclasses.replace(
+                    loaded,
+                    return_hidden_states=ReturnHiddenStates.SELECTED_LAYERS,
+                    target_layer_ids=held,
+                )
+            )
+        return _DraftContext(
+            config=model_config,
+            module=module,
+            weights={
+                f"draft.{name}": value
+                for name, value in builder.checkpoint_weights(
+                    context, None
+                ).items()
+            },
+            entries=tuple(
+                entry.with_prefix("draft.")
+                for entry in builder.weight_entries(context, None)
+            ),
+        )
+
     def graph_specs(self, model_config: Any) -> dict[str, GraphSpec]:
         """Returns the decoder graph, and the vision graph when registered.
 
-        Under a pipeline stage the decoder graph is the stage's: after the
-        first it also takes what the previous stage returned, and it binds
-        only its own layers' weights.
+        On a pipeline stage, the decoder graph is the stage's graph. A stage
+        after the first also takes what the previous stage returned. A stage
+        binds only the weights of its own layers. A stage that writes a draft's
+        context also builds its share (:meth:`_draft_context`).
 
         Raises:
             NotImplementedError: If it serves LoRA adapters under data
                 parallelism.
-            ValueError: If the config carries a pipeline stage the decoder
-                doesn't build, or a stage that only traces hands the next a
+            ValueError: If the config has a pipeline stage that the decoder
+                doesn't build. Also if a traced stage gives the next stage a
                 tensor on several devices.
-            StageTraced: On a stage that only traces, carrying the types of
-                what it hands the next stage, in the tree it returns them.
+            StageTraced: On a stage that only traces. It carries the types of
+                what the stage gives the next stage, in the tree that the stage
+                returns them in.
         """
         stage = self.pipeline_config.model.pipeline_stage
         decoder_cls = type(self).decoder_cls
@@ -1649,6 +1866,11 @@ class ModuleV3DecoderPipelineModel(
             raise ValueError(
                 f"{decoder_cls.__qualname__} doesn't build pipeline stages"
             )
+        draft = (
+            None if stage is None else self._draft_context(model_config, stage)
+        )
+        if draft is not None:
+            model_config = draft.config
         lora_manager = (
             self._lora_manager
             if isinstance(self._lora_manager, LoRAManagerV3)
@@ -1668,6 +1890,15 @@ class ModuleV3DecoderPipelineModel(
             model_config,
             GraphRole.DECODER,
         )
+        if draft is not None:
+            state_dict |= draft.weights
+            self.weight_naming = {
+                **self.weight_naming,
+                GraphRole.DECODER: (
+                    *self.weight_naming.get(GraphRole.DECODER, ()),
+                    *draft.entries,
+                ),
+            }
         self._init_distributed_runtime(model_config)
         constant_provider = getattr(decoder_cls, "constant_inputs", None)
         constants = (
@@ -1748,6 +1979,7 @@ class ModuleV3DecoderPipelineModel(
             return_hidden_states=self.return_hidden_states,
             stage=stage,
             ep_mesh=self._runtime.mesh,
+            draft=None if draft is None else draft.module,
         )
         # Compile the decoder's own kernel packages into its graph.
         custom_extensions = getattr(decoder, "custom_extensions", ())
