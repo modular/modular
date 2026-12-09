@@ -11,20 +11,19 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Tests for staging and executing mo.parallel from the Python Graph API.
-
-Mirrors the MLIR integration test in
-GraphCompiler/test/integration/gpu/MODialect/parallel.mlir.
-"""
+"""Tests for staging and executing mo.parallel from the Python Graph API."""
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import numpy as np
+import numpy.typing as npt
 import pytest
 from max.driver import CPU, Accelerator, Buffer, accelerator_count
 from max.dtype import DType
 from max.engine import InferenceSession
-from max.graph import DeviceRef, Graph, TensorType, ops
+from max.graph import DeviceRef, Graph, TensorType, TensorValue, ops
 
 
 def _gpu_device_configs() -> list[tuple[str, list[int]]]:
@@ -136,3 +135,54 @@ def test_parallel_relu_symbolic_dim(
         np.testing.assert_array_equal(
             out_buf.to(host).to_numpy(), np.maximum(inp, 0)
         )
+
+
+_CPU_BODIES = {
+    # add(x, x) becomes mul(x, 2), so the body captures a constant.
+    "captured_constant": (
+        lambda x: ops.relu(x + x),
+        lambda x: np.maximum(x + x, 0),
+    ),
+    "diamond": (
+        lambda x: ops.relu(x) + ops.negate(x),
+        lambda x: np.maximum(x, 0) - x,
+    ),
+    "matmul_relu": (
+        lambda x: ops.relu(x @ x),
+        lambda x: np.maximum(x @ x, 0),
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    "body, reference", _CPU_BODIES.values(), ids=_CPU_BODIES.keys()
+)
+def test_parallel_cpu_multi_kernel_body(
+    session: InferenceSession,
+    body: Callable[[TensorValue], TensorValue],
+    reference: Callable[[npt.NDArray[np.float32]], npt.NDArray[np.float32]],
+) -> None:
+    """Runs a body of several kernels in parallel on the CPU."""
+    input_data = [
+        np.array([[1.0, 0.0], [0.0, -1.0]], dtype=np.float32),
+        np.array([[0.0, 1.0], [-1.0, 0.0]], dtype=np.float32),
+    ]
+    tensor_type = TensorType(
+        DType.float32, shape=[2, 2], device=DeviceRef.CPU()
+    )
+
+    with Graph(
+        "parallel_cpu_multi_kernel_body", input_types=[tensor_type] * 2
+    ) as graph:
+        inputs = [inp.tensor for inp in graph.inputs]
+        bundles = ops.parallel([inputs], body, result_types=[[tensor_type] * 2])
+        assert isinstance(bundles, list)
+        [results] = bundles
+        graph.output(*results)
+
+    compiled = session.load(graph)
+    output = compiled.execute(*[Buffer.from_numpy(d) for d in input_data])
+
+    for out_buf, inp in zip(output, input_data, strict=True):
+        assert isinstance(out_buf, Buffer)
+        np.testing.assert_allclose(out_buf.to_numpy(), reference(inp))

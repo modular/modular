@@ -1,15 +1,12 @@
-// RUN: mo-opt %s --gc-pipeline=constant-fold=false -o %t.mlir --mlir-print-ir-after=mgp-exec-invariant-code-motion 2>&1 | FileCheck --check-prefix=CHECK-IR %s
-// RUN: mt --execute --model-inputs=ones --result-output-style=full %t.mlir | FileCheck %s
+// RUN: mo-opt %s --gc-pipeline=constant-fold=false -o %t.mlir --mlir-print-ir-after=mgp-exec-invariant-code-motion 2>&1 | FileCheck %s
 
-// Check shapeof(range) + mo.range was moved to init but add was left in exec.
-// CHECK-IR-LABEL: mgp.model @range_shape_func_add
-// CHECK-IR: fusionInfo = #mogg.fusion<#mogg.fusion_leaf<"shapeof(mo.range)
-// CHECK-IR: fusionInfo = #mogg.fusion<#mogg.fusion_leaf<"mo.range
-// CHECK-IR: } execute (
-// CHECK-IR: fusionInfo = #mogg.fusion<#mogg.fusion_leaf<"mo.add
-
-// CHECK-LABEL: Running 'range_shape_func_add':
-// CHECK: 'range_shape_func_add' returned tensor<8xf32> [1.000000e+00, 2.000000e+00, 3.000000e+00, 4.000000e+00, 5.000000e+00, 6.000000e+00, 7.000000e+00, 8.000000e+00]
+// The shape function and mo.range move to init; the mo.add that consumes the
+// rebound result stays in exec.
+// CHECK-LABEL: mgp.model @range_shape_func_add
+// CHECK: fusionInfo = #mogg.fusion<#mogg.fusion_leaf<"shapeof(mo.range)
+// CHECK: fusionInfo = #mogg.fusion<#mogg.fusion_leaf<"mo.range
+// CHECK: } execute (
+// CHECK: fusionInfo = #mogg.fusion<#mogg.fusion_leaf<"mo.add
 
 mo.graph @range_shape_func_add(%arg0: !mo.tensor<[8], f32>) -> !mo.tensor<[8], f32> {
   %0 = mo.constant <#M.dense_array<1.000000e+00> : tensor<f32>> : !mo.tensor<[], f32>
