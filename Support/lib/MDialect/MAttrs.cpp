@@ -1521,6 +1521,33 @@ InOutSignatureAttr::append(ArrayRef<InOutSemantics> newArgs) {
 }
 
 //===----------------------------------------------------------------------===//
+// BitVectorAttr
+//===----------------------------------------------------------------------===//
+
+FailureOr<llvm::SmallBitVector> M::parseBitVector(AsmParser &parser) {
+  auto loc = parser.getCurrentLocation();
+  std::string digits;
+  if (parser.parseString(&digits))
+    return failure();
+
+  llvm::SmallBitVector bits(digits.size());
+  for (auto [i, digit] : llvm::enumerate(digits)) {
+    if (digit != '0' && digit != '1')
+      return parser.emitError(loc, "expected only '0' and '1' in bits");
+    if (digit == '1')
+      bits.set(i);
+  }
+  return bits;
+}
+
+void M::printBitVector(AsmPrinter &printer, const llvm::SmallBitVector &bits) {
+  printer << '"';
+  for (size_t i : llvm::seq(bits.size()))
+    printer << (bits.test(i) ? '1' : '0');
+  printer << '"';
+}
+
+//===----------------------------------------------------------------------===//
 // ODS-Generated Definitions
 //===----------------------------------------------------------------------===//
 

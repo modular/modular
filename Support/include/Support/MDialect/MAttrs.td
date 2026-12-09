@@ -640,6 +640,46 @@ def M_InOutSignatureAttr : MAttr<"InOutSignature", "inout_sig"> {
   ];
 }
 
+//===----------------------------------------------------------------------===//
+// BitVectorAttr
+//===----------------------------------------------------------------------===//
+
+def M_BitVectorParameter : AttrParameter<"::llvm::SmallBitVector",
+    "a bit vector", "const ::llvm::SmallBitVector &"> {
+  let parser = "::M::parseBitVector($_parser)";
+  let printer = "::M::printBitVector($_printer, $_self)";
+}
+
+def M_BitVectorAttr : MAttr<"BitVector", "bits"> {
+  let summary = "A fixed-size vector of bits.";
+  let description = [{
+    Holds an `llvm::SmallBitVector`. It prints as a string with one `0` or `1`
+    digit per bit, starting from bit 0.
+
+    Example:
+    ```mlir
+    #M.bits<"0110"> // 4 bits; bits 1 and 2 are set
+    ```
+  }];
+
+  let parameters = (ins M_BitVectorParameter:$value);
+  let assemblyFormat = "`<` $value `>`";
+
+  // As an op attribute, the getter returns the bits and the builder takes
+  // them.
+  let returnType = "const ::llvm::SmallBitVector &";
+  let convertFromStorage = "$_self.getValue()";
+  let constBuilderCall = "::M::BitVectorAttr::get($_builder.getContext(), $0)";
+
+  let extraClassDeclaration = [{
+    /// Returns the number of bits.
+    size_t size() const { return getValue().size(); }
+
+    /// Returns bit `i`.
+    bool operator[](size_t i) const { return getValue().test(i); }
+  }];
+}
+
 
 
 #endif // MATTRS_TD

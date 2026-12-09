@@ -24,6 +24,8 @@
 #include "mlir/IR/BuiltinAttributeInterfaces.h"
 #include "mlir/IR/BuiltinDialect.h"
 #include "mlir/IR/BuiltinTypes.h"
+#include "llvm/ADT/Hashing.h"
+#include "llvm/ADT/SmallBitVector.h"
 #include "llvm/Support/CodeGen.h"
 #include "llvm/TargetParser/Triple.h"
 
@@ -177,7 +179,23 @@ private:
   Type elementType;
 };
 } // namespace detail
+
+//===----------------------------------------------------------------------===//
+// BitVectorAttr
+//===----------------------------------------------------------------------===//
+
+FailureOr<llvm::SmallBitVector> parseBitVector(AsmParser &parser);
+void printBitVector(AsmPrinter &printer, const llvm::SmallBitVector &bits);
 } // namespace M
+
+namespace llvm {
+/// Hashes the bits for attribute uniquing. Found by ADL from the generated
+/// storage of `M::BitVectorAttr`.
+inline hash_code hash_value(const SmallBitVector &bits) {
+  uintptr_t store;
+  return hash_combine(bits.size(), hash_combine_range(bits.getData(store)));
+}
+} // namespace llvm
 
 //===----------------------------------------------------------------------===//
 // ODS-Generated Declarations
