@@ -1348,3 +1348,25 @@ kgen.generator export @nested_replace_keeps_siblings_top() -> () {
   %0 = kgen.param.constant: index = <X>
   hlcf.return
 }
+
+// -----
+
+// `si24` stores three bytes but is four-aligned, so it occupies four and
+// field 1 of `struct<(si24, si8)>` begins at byte 4, not byte 3. The
+// interpreter has to put it where `getElementOffsets` and the GEP do.
+kgen.generator @padded_field_offset() -> index {
+  %p = pop.stack_allocation 1 x !kgen.struct<(si24, si8)>
+  %g = kgen.struct.gep %p[1] : <struct<(si24, si8)>>
+  %base = pop.pointer_to_index %p : !kgen.pointer<struct<(si24, si8)>>
+  %field = pop.pointer_to_index %g : !kgen.pointer<si8>
+  %d = pop.sub %field, %base : !kgen.scalar<index>
+  %r = pop.cast_to_builtin %d : !kgen.scalar<index> to index
+  hlcf.return %r : index
+}
+
+// CHECK-LABEL: kgen.func @padded_field_layout
+kgen.generator @padded_field_layout() {
+  // CHECK-NEXT: = <4>
+  %0 = kgen.param.constant = <apply(:() -> index @padded_field_offset)>
+  hlcf.return
+}

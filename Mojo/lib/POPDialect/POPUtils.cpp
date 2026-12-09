@@ -37,6 +37,35 @@ using namespace POP;
 // verifyConversionCast / foldCastToBuiltin / foldCastFromBuiltin migrated to
 // KGENUtils.h/cpp.
 
+std::optional<SmallVector<int64_t>>
+POP::getAggregateElementOffsets(TargetInfoAttr target, Type aggregate) {
+  if (auto arrayTy = dyn_cast_or_null<POP::ArrayType>(aggregate)) {
+    std::optional<int64_t> count = arrayTy.getResolvedSize();
+    std::optional<int64_t> stride =
+        DataLayoutInterface::getTypeAllocSize(target, arrayTy.getElementType());
+    if (!count || *count < 0 || !stride)
+      return std::nullopt;
+    SmallVector<int64_t> offsets;
+    offsets.reserve(*count + 1);
+    for (int64_t index = 0; index <= *count; ++index)
+      offsets.push_back(index * *stride);
+    return offsets;
+  }
+
+  auto structTy = dyn_cast_or_null<StructType>(aggregate);
+  if (!structTy)
+    return std::nullopt;
+  // Where the layout puts each field, which a sum of their sizes is not.
+  std::optional<SmallVector<int64_t>> offsets =
+      structTy.getElementOffsets(target);
+  std::optional<int64_t> whole =
+      DataLayoutInterface::getTypeStoreSize(target, structTy);
+  if (!offsets || !whole)
+    return std::nullopt;
+  offsets->push_back(*whole);
+  return offsets;
+}
+
 /// Fold a cast between two SIMD types.
 OpFoldResult POP::foldCast(TypedAttr operand, SIMDType resultType,
                            SIMDType inputType, SIMDType outputType,

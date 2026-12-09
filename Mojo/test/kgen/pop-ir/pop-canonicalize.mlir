@@ -3066,3 +3066,215 @@ kgen.func @struct_create_nested_mixed_parents(
   hlcf.return %3 : !kgen.struct<(i32, f32)>
 }
 
+// -----
+
+// A byte offset that lands exactly on an element becomes a GEP, and one that
+// lands in the padding before it does not. `i24` stores 3 bytes but strides 4,
+// so element 1 begins at byte 4.
+
+module attributes {M.target_info = #M.target<triple = "x86_64-unknown-linux-gnu", arch = "", features = "", data_layout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128", simd_bit_width = 128>} {
+
+// CHECK-LABEL: @offset_byte_to_padded_array_element
+// CHECK: pop.array.gep %{{.*}}[%{{.*}}]
+kgen.func @offset_byte_to_padded_array_element(
+    %p: !kgen.pointer<array<2, i24>>) -> !kgen.pointer<scalar<ui8>> {
+  %b = pop.pointer.bitcast %p : !kgen.pointer<array<2, i24>> to !kgen.pointer<scalar<ui8>>
+  %four = kgen.param.constant: scalar<index> = <4>
+  %q = pop.offset %b[%four] : !kgen.pointer<scalar<ui8>>
+  hlcf.return %q : !kgen.pointer<scalar<ui8>>
+}
+
+// CHECK-LABEL: @offset_byte_into_padding_stays_an_offset
+// CHECK-NOT: pop.array.gep
+// CHECK: pop.offset
+kgen.func @offset_byte_into_padding_stays_an_offset(
+    %p: !kgen.pointer<array<2, i24>>) -> !kgen.pointer<scalar<ui8>> {
+  %b = pop.pointer.bitcast %p : !kgen.pointer<array<2, i24>> to !kgen.pointer<scalar<ui8>>
+  %three = kgen.param.constant: scalar<index> = <3>
+  %q = pop.offset %b[%three] : !kgen.pointer<scalar<ui8>>
+  hlcf.return %q : !kgen.pointer<scalar<ui8>>
+}
+
+// CHECK-LABEL: @offset_byte_to_struct_field
+// CHECK: kgen.struct.gep %{{.*}}[1]
+kgen.func @offset_byte_to_struct_field(
+    %p: !kgen.pointer<struct<(index, index)>>) -> !kgen.pointer<scalar<ui8>> {
+  %b = pop.pointer.bitcast %p : !kgen.pointer<struct<(index, index)>> to !kgen.pointer<scalar<ui8>>
+  %eight = kgen.param.constant: scalar<index> = <8>
+  %q = pop.offset %b[%eight] : !kgen.pointer<scalar<ui8>>
+  hlcf.return %q : !kgen.pointer<scalar<ui8>>
+}
+
+// The aggregate is found through however many casts stand between it and the
+// byte pointer, typically an opaque `pointer<none>` result slot.
+// CHECK-LABEL: @offset_byte_through_two_bitcasts
+// CHECK: kgen.struct.gep %{{.*}}[1]
+kgen.func @offset_byte_through_two_bitcasts(
+    %p: !kgen.pointer<struct<(index, index)>>) -> !kgen.pointer<scalar<ui8>> {
+  %none = pop.pointer.bitcast %p : !kgen.pointer<struct<(index, index)>> to !kgen.pointer<none>
+  %b = pop.pointer.bitcast %none : !kgen.pointer<none> to !kgen.pointer<scalar<ui8>>
+  %eight = kgen.param.constant: scalar<index> = <8>
+  %q = pop.offset %b[%eight] : !kgen.pointer<scalar<ui8>>
+  hlcf.return %q : !kgen.pointer<scalar<ui8>>
+}
+
+// The aggregate's own size is the end of the last element, not the start of
+// another, and a byte past it names nothing at all.
+// CHECK-LABEL: @offset_byte_to_the_end_stays_an_offset
+// CHECK-NOT: kgen.struct.gep
+// CHECK: pop.offset
+kgen.func @offset_byte_to_the_end_stays_an_offset(
+    %p: !kgen.pointer<struct<(index, index)>>) -> !kgen.pointer<scalar<ui8>> {
+  %b = pop.pointer.bitcast %p : !kgen.pointer<struct<(index, index)>> to !kgen.pointer<scalar<ui8>>
+  %sixteen = kgen.param.constant: scalar<index> = <16>
+  %q = pop.offset %b[%sixteen] : !kgen.pointer<scalar<ui8>>
+  hlcf.return %q : !kgen.pointer<scalar<ui8>>
+}
+
+// CHECK-LABEL: @offset_byte_past_the_end_stays_an_offset
+// CHECK-NOT: kgen.struct.gep
+// CHECK: pop.offset
+kgen.func @offset_byte_past_the_end_stays_an_offset(
+    %p: !kgen.pointer<struct<(index, index)>>) -> !kgen.pointer<scalar<ui8>> {
+  %b = pop.pointer.bitcast %p : !kgen.pointer<struct<(index, index)>> to !kgen.pointer<scalar<ui8>>
+  %c24 = kgen.param.constant: scalar<index> = <24>
+  %q = pop.offset %b[%c24] : !kgen.pointer<scalar<ui8>>
+  hlcf.return %q : !kgen.pointer<scalar<ui8>>
+}
+
+// A field that occupies nothing starts where the next one does, so it is not
+// what a byte offset landing there names.
+// CHECK-LABEL: @offset_byte_past_a_zero_sized_field
+// CHECK: kgen.struct.gep %{{.*}}[2]
+kgen.func @offset_byte_past_a_zero_sized_field(
+    %p: !kgen.pointer<struct<(index, struct<()>, index)>>)
+    -> !kgen.pointer<scalar<ui8>> {
+  %b = pop.pointer.bitcast %p : !kgen.pointer<struct<(index, struct<()>, index)>> to !kgen.pointer<scalar<ui8>>
+  %eight = kgen.param.constant: scalar<index> = <8>
+  %q = pop.offset %b[%eight] : !kgen.pointer<scalar<ui8>>
+  hlcf.return %q : !kgen.pointer<scalar<ui8>>
+}
+
+}
+
+// -----
+
+// Which element a byte offset names is a question about the layout, so with
+// no module attribute to supply one the offset stays as it is.
+
+// CHECK-LABEL: @offset_byte_without_a_layout_stays_an_offset
+// CHECK-NOT: kgen.struct.gep
+// CHECK: pop.offset
+kgen.func @offset_byte_without_a_layout_stays_an_offset(
+    %p: !kgen.pointer<struct<(index, index)>>) -> !kgen.pointer<scalar<ui8>> {
+  %b = pop.pointer.bitcast %p : !kgen.pointer<struct<(index, index)>> to !kgen.pointer<scalar<ui8>>
+  %eight = kgen.param.constant: scalar<index> = <8>
+  %q = pop.offset %b[%eight] : !kgen.pointer<scalar<ui8>>
+  hlcf.return %q : !kgen.pointer<scalar<ui8>>
+}
+
+// -----
+
+// `pop.offset` advances by the pointee's alloc size, so the byte it lands on
+// is the index scaled by that stride, not the index itself. Here `i1` is
+// two-byte aligned, so index 2 is byte 4.
+
+module attributes {M.target_info = #M.target<triple = "x86_64-unknown-linux-gnu", arch = "", features = "", data_layout = "e-p:64:64-i1:16-i16:16-i32:32-i64:64-n8:16:32:64-S128", simd_bit_width = 128>} {
+
+// Byte 4 is where element 2 of `array<3, i16>` begins.
+// CHECK-LABEL: @offset_by_an_overaligned_unit_names_an_element
+// CHECK: %[[GEP:.*]] = pop.array.gep
+// CHECK: pop.pointer.bitcast %[[GEP]]
+// CHECK-NOT: pop.offset
+kgen.func @offset_by_an_overaligned_unit_names_an_element(
+    %p: !kgen.pointer<array<3, i16>>) -> !kgen.pointer<i1> {
+  %b = pop.pointer.bitcast %p : !kgen.pointer<array<3, i16>> to !kgen.pointer<i1>
+  %two = kgen.param.constant: scalar<index> = <2>
+  %q = pop.offset %b[%two] : !kgen.pointer<i1>
+  hlcf.return %q : !kgen.pointer<i1>
+}
+
+// The same stride into an array of wider elements lands at byte 2, part way
+// through element 0.
+// CHECK-LABEL: @offset_landing_inside_an_element_stays_an_offset
+// CHECK-NOT: pop.array.gep
+// CHECK: pop.offset
+kgen.func @offset_landing_inside_an_element_stays_an_offset(
+    %p: !kgen.pointer<array<3, i32>>) -> !kgen.pointer<i1> {
+  %b = pop.pointer.bitcast %p : !kgen.pointer<array<3, i32>> to !kgen.pointer<i1>
+  %one = kgen.param.constant: scalar<index> = <1>
+  %q = pop.offset %b[%one] : !kgen.pointer<i1>
+  hlcf.return %q : !kgen.pointer<i1>
+}
+
+}
+
+// -----
+
+// An element of a large array is found by arithmetic. Building a table of
+// every element's offset would cost memory proportional to the array.
+
+module attributes {M.target_info = #M.target<triple = "x86_64-unknown-linux-gnu", arch = "", features = "", data_layout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128", simd_bit_width = 128>} {
+
+// CHECK-LABEL: @offset_byte_into_a_large_array
+// CHECK: pop.array.gep %{{.*}}[%{{.*}}]
+kgen.func @offset_byte_into_a_large_array(
+    %p: !kgen.pointer<array<1000000000, i32>>) -> !kgen.pointer<scalar<ui8>> {
+  %b = pop.pointer.bitcast %p : !kgen.pointer<array<1000000000, i32>> to !kgen.pointer<scalar<ui8>>
+  %eight = kgen.param.constant: scalar<index> = <8>
+  %q = pop.offset %b[%eight] : !kgen.pointer<scalar<ui8>>
+  hlcf.return %q : !kgen.pointer<scalar<ui8>>
+}
+
+// An offset part way through an element still names none.
+// CHECK-LABEL: @offset_between_large_array_elements
+// CHECK-NOT: pop.array.gep
+// CHECK: pop.offset
+kgen.func @offset_between_large_array_elements(
+    %p: !kgen.pointer<array<1000000000, i32>>) -> !kgen.pointer<scalar<ui8>> {
+  %b = pop.pointer.bitcast %p : !kgen.pointer<array<1000000000, i32>> to !kgen.pointer<scalar<ui8>>
+  %six = kgen.param.constant: scalar<index> = <6>
+  %q = pop.offset %b[%six] : !kgen.pointer<scalar<ui8>>
+  hlcf.return %q : !kgen.pointer<scalar<ui8>>
+}
+
+
+// Doing the arithmetic on the aggregate's pointer instead of the byte view
+// only computes the same address while both name the same address space.
+// CHECK-LABEL: @offset_across_address_spaces
+// CHECK-NOT: kgen.struct.gep
+// CHECK: pop.offset
+kgen.func @offset_across_address_spaces(
+    %p: !kgen.pointer<struct<(si32, si32)>, 270>) -> !kgen.pointer<scalar<ui8>> {
+  %b = pop.pointer.bitcast %p : !kgen.pointer<struct<(si32, si32)>, 270> to !kgen.pointer<scalar<ui8>>
+  %four = kgen.param.constant: scalar<index> = <4>
+  %q = pop.offset %b[%four] : !kgen.pointer<scalar<ui8>>
+  hlcf.return %q : !kgen.pointer<scalar<ui8>>
+}
+
+// A field whose store size is not a multiple of its alignment starts the next
+// one after the padding, so field 1 of `struct<(si24, si8)>` begins at byte 4.
+// CHECK-LABEL: @offset_past_a_padded_field
+// CHECK: kgen.struct.gep %{{.*}}[1]
+kgen.func @offset_past_a_padded_field(
+    %p: !kgen.pointer<struct<(si24, si8)>>) -> !kgen.pointer<scalar<ui8>> {
+  %b = pop.pointer.bitcast %p : !kgen.pointer<struct<(si24, si8)>> to !kgen.pointer<scalar<ui8>>
+  %four = kgen.param.constant: scalar<index> = <4>
+  %q = pop.offset %b[%four] : !kgen.pointer<scalar<ui8>>
+  hlcf.return %q : !kgen.pointer<scalar<ui8>>
+}
+
+// The byte the field's store size ends at is inside that padding and names no
+// element.
+// CHECK-LABEL: @offset_into_a_field_s_padding
+// CHECK-NOT: kgen.struct.gep
+// CHECK: pop.offset
+kgen.func @offset_into_a_field_s_padding(
+    %p: !kgen.pointer<struct<(si24, si8)>>) -> !kgen.pointer<scalar<ui8>> {
+  %b = pop.pointer.bitcast %p : !kgen.pointer<struct<(si24, si8)>> to !kgen.pointer<scalar<ui8>>
+  %three = kgen.param.constant: scalar<index> = <3>
+  %q = pop.offset %b[%three] : !kgen.pointer<scalar<ui8>>
+  hlcf.return %q : !kgen.pointer<scalar<ui8>>
+}
+
+}

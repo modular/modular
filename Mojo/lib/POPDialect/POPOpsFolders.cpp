@@ -26,6 +26,7 @@
 #include "mlir/IR/Matchers.h"
 #include "mlir/IR/PatternMatch.h"
 #include "llvm/Support/MathExtras.h"
+#include <limits>
 #include <mlir/IR/Diagnostics.h>
 #include <unistd.h>
 
@@ -1622,6 +1623,42 @@ OpFoldResult OffsetOp::fold(FoldAdaptor adaptor) {
   return getPtr();
 }
 
+/// The element of `aggregate` that begins exactly `byteOffset` bytes in, or
+/// nullopt when the layout cannot be established or the offset falls part way
+/// through an element.
+static std::optional<unsigned>
+elementStartingAt(TargetInfoAttr target, Type aggregate, int64_t byteOffset) {
+  // A zero offset is already folded away, and rewriting it here would produce
+  // a GEP that folds straight back.
+  if (byteOffset <= 0)
+    return std::nullopt;
+  // Evenly spaced, so the index is arithmetic: a table would be as long as
+  // the array, which a large array type makes arbitrarily expensive.
+  if (auto arrayTy = dyn_cast<POP::ArrayType>(aggregate)) {
+    std::optional<int64_t> count = arrayTy.getResolvedSize();
+    std::optional<int64_t> stride =
+        DataLayoutInterface::getTypeAllocSize(target, arrayTy.getElementType());
+    if (!count || !stride || *stride <= 0 || byteOffset % *stride != 0)
+      return std::nullopt;
+    int64_t index = byteOffset / *stride;
+    if (index >= *count || index > std::numeric_limits<unsigned>::max())
+      return std::nullopt;
+    return static_cast<unsigned>(index);
+  }
+  std::optional<SmallVector<int64_t>> offsets =
+      getAggregateElementOffsets(target, aggregate);
+  if (!offsets)
+    return std::nullopt;
+  // The last entry is the aggregate's own size, which starts no element. An
+  // element that occupies nothing starts where the next one does, and a GEP
+  // onto it addresses none of the bytes the offset named.
+  ArrayRef<int64_t> starts = *offsets;
+  for (auto [index, start] : llvm::enumerate(starts.drop_back()))
+    if (start == byteOffset && starts[index + 1] != start)
+      return index;
+  return std::nullopt;
+}
+
 LogicalResult OffsetOp::canonicalize(OffsetOp op, PatternRewriter &b) {
   // Canonicalize (offset (array.gep a, 0), j) -> (array.gep a, j) when j is a
   // constant index into the array. An offset can go past the end of the array,
@@ -1641,6 +1678,72 @@ LogicalResult OffsetOp::canonicalize(OffsetOp op, PatternRewriter &b) {
     b.replaceOpWithNewOp<ArrayGEPOp>(op, op.getType(), gep.getArray(),
                                      op.getIndex());
     return success();
+  }
+
+  // offset(bitcast(%p : ptr<Agg>, ptr<i8>), C) -> bitcast(gep %p[k], ptr<i8>)
+  //
+  // A byte offset says nothing about which element it names, so SROA, which
+  // rebinds a GEP onto the scalar replacing it, declines the whole allocation.
+  if (auto bytes = op.getPtr().getDefiningOp<PointerBitcastOp>()) {
+    auto resultTy = dyn_cast<PointerType>(op.getType());
+    // The aggregate may sit behind a chain of casts, typically an opaque
+    // `pointer<none>` result slot. The chain is a few hops in well-formed IR;
+    // the bound stops a malformed one from spinning.
+    constexpr unsigned kMaxCastsWalked = 16;
+    Value base = bytes.getInput();
+    for (unsigned walked = 0; walked < kMaxCastsWalked; ++walked) {
+      auto ptrTy = dyn_cast<PointerType>(base.getType());
+      if (ptrTy && isa<StructType, POP::ArrayType>(ptrTy.getElementType()))
+        break;
+      auto cast = base.getDefiningOp<PointerBitcastOp>();
+      if (!cast)
+        break;
+      base = cast.getInput();
+    }
+    auto baseTy = dyn_cast<PointerType>(base.getType());
+    std::optional<int64_t> byteOffset = matchConstantIndex(op.getIndex());
+    // `getTypeStoreSize` asserts on an empty data layout rather than
+    // declining, and canonicalization runs on IR that has none.
+    TargetInfoAttr target = lookupTargetInfo(op);
+    bool haveLayout = target && !target.getDataLayout().toString().empty();
+    // `pop.offset` advances by the view's own stride, so the byte it lands on
+    // is the index scaled by that stride. A byte view strides by one, but it
+    // is not the only view an aggregate is addressed through.
+    std::optional<int64_t> unit = (haveLayout && resultTy)
+                                      ? DataLayoutInterface::getTypeAllocSize(
+                                            target, resultTy.getElementType())
+                                      : std::nullopt;
+    // The arithmetic moves onto the aggregate's pointer, and pointers in two
+    // address spaces need not be the same width.
+    bool sameSpace = resultTy && baseTy &&
+                     resultTy.getAddressSpace() == baseTy.getAddressSpace();
+    int64_t byteStart = 0;
+    bool haveStart = sameSpace && byteOffset && unit && *unit > 0 &&
+                     !llvm::MulOverflow(*byteOffset, *unit, byteStart);
+    if (haveStart) {
+      Type aggregate = baseTy.getElementType();
+      if (std::optional<unsigned> index =
+              elementStartingAt(target, aggregate, byteStart)) {
+        Value element;
+        if (auto arrayTy = dyn_cast<POP::ArrayType>(aggregate)) {
+          auto indexTy = SIMDType::getScalarIndexType(b.getContext());
+          element = ArrayGEPOp::create(
+              b, op.getLoc(), base,
+              ParamConstantOp::create(
+                  b, op.getLoc(),
+                  SIMDAttr::get(static_cast<uint64_t>(*index), indexTy)));
+        } else {
+          auto structTy = cast<StructType>(aggregate);
+          Type fieldTy = (*structTy.getElementTypes())[*index];
+          element = StructGEPOp::create(
+              b, op.getLoc(),
+              PointerType::get(fieldTy, baseTy.getAddressSpace()), base,
+              b.getIndexAttr(*index));
+        }
+        b.replaceOpWithNewOp<PointerBitcastOp>(op, op.getType(), element);
+        return success();
+      }
+    }
   }
 
   // Canonicalize `%ptr[%c0][%c1] -> %ptr[%c0 + %c1]`, where the indices are
