@@ -846,6 +846,111 @@ def _call_mega_ffn_ep_combine_send(
     )
 
 
+def _call_mega_ffn_w4a8_combine_send(
+    arrival_count: BufferValue,
+    atomic_counter: BufferValue,
+    hidden_states: TensorValue,
+    gate_up_weight: TensorValue,
+    gate_up_a_scales: TensorValue,
+    gate_up_b_scales: TensorValue,
+    down_weight: TensorValue,
+    down_b_scales: TensorValue,
+    expert_start_indices: TensorValue,
+    expert_ids: TensorValue,
+    a_scale_offsets: TensorValue,
+    gate_up_expert_scales: TensorValue,
+    down_expert_scales: TensorValue,
+    src_info: TensorValue,
+    recv_buf_ptrs: TensorValue,
+    recv_count_ptrs: TensorValue,
+    estimated_total_m: TensorValue,
+    num_active_experts: TensorValue,
+    config: EPConfig,
+    activation: GatedActivation | None = None,
+    ep_signal_rank_level: bool = False,
+) -> None:
+    """Runs the W4A8 MoE FFN with the EP combine send fused into its epilogue.
+
+    The DeepSeek-V4.1 sibling of :func:`_call_mega_ffn_ep_combine_send`: the
+    down projection scatters each finished row straight into the owning
+    rank's receive buffer and releases the combine's per-`(expert, source
+    rank)` arrival, so the caller runs :func:`call_ep_combine_wait` alone.
+
+    W4A8 takes the send although it cannot take the NVFP4 fusion: the send
+    carries no scale (`P3PeerSendConfig` has none), while the fused L1
+    re-quant would need a per-expert input scale that E8M0 cannot hold.
+
+    This op has no result: the send is the only writer of the output, so the
+    down projection's `(max_recv_tokens, hidden_size)` staging buffer is
+    never allocated.
+
+    Args:
+        arrival_count: The DSV4.1 kernel's own pool-slot counter workspace
+            (``MEGAFFN_DSV41_COUNTER_WORDS`` uint32 words), zeroed once at
+            init and never per launch: the launch generation rotates every
+            word it uses.
+        atomic_counter: EP sync counters for this device. The send reads the
+            combine-async region for its destination resolve.
+        hidden_states: Dispatched rows, E4M3.
+        gate_up_weight: Pre-permuted packed E2M1 gate/up weights.
+        gate_up_a_scales: Token A-scale tile for the gate/up matmul.
+        gate_up_b_scales: Pre-permuted gate/up weight scale tile.
+        down_weight: Packed E2M1 down-projection weights.
+        down_b_scales: Down-projection weight scale tile.
+        expert_start_indices: Per-expert prefix-sum row offsets.
+        expert_ids: Active local expert IDs.
+        a_scale_offsets: Per-expert scale-block offsets.
+        gate_up_expert_scales: Per-expert output scaling for the gate/up leg.
+        down_expert_scales: Per-expert output scaling for the down leg.
+        src_info: Per-row dispatch metadata the send resolves destinations
+            from.
+        recv_buf_ptrs: Peer combine receive-buffer addresses, one per GPU.
+        recv_count_ptrs: Peer receive-count addresses the arrival signal
+            releases, one per GPU.
+        estimated_total_m: Estimated routed rows per device; the launch
+            variant's numerator.
+        num_active_experts: Active expert slots.
+        config: EP configuration.
+        activation: The gated activation applied to each ``(gate, up)`` pair.
+            Defaults to plain SiLU.
+        ep_signal_rank_level: Whether the send publishes the rank-level
+            arrival the wait's ``has_rank_flag`` spins on.
+    """
+    parameters = {
+        **_ep_common_parameters(config),
+        **(activation or GatedActivation()).kernel_parameters(),
+        "ep_signal_rank_level": ep_signal_rank_level,
+        "ep_wide_send": True,
+    }
+
+    ops.inplace_custom(
+        "mega_ffn.w4a8_ep_combine_send",
+        device=hidden_states.device,
+        values=[
+            arrival_count,
+            atomic_counter,
+            hidden_states,
+            gate_up_weight,
+            gate_up_a_scales,
+            gate_up_b_scales,
+            down_weight,
+            down_b_scales,
+            expert_start_indices,
+            expert_ids,
+            a_scale_offsets,
+            gate_up_expert_scales,
+            down_expert_scales,
+            src_info,
+            recv_buf_ptrs,
+            recv_count_ptrs,
+            estimated_total_m,
+            num_active_experts,
+        ],
+        out_types=[],
+        parameters=parameters,
+    )
+
+
 _FUSED_EP_REFUSAL_BYTES = 256
 """Bytes of the refusal text the fused MoE init and plan ops return."""
 
@@ -1062,6 +1167,7 @@ def call_ep_combine_wait(
     num_tokens: Dim,
     router_weights: TensorValue,
     total_tokens: TensorValue | None = None,
+    has_rank_flag: bool = False,
 ) -> TensorValue:
     """Wait for Expert Parallelism token combine and return final outputs.
 
@@ -1086,6 +1192,8 @@ def call_ep_combine_wait(
             Shape: (num_tokens, top_k)
         total_tokens: The same host scalar :func:`call_ep_combine_async` got.
             Required when ``config.combine_mx_min_tokens`` is set.
+        has_rank_flag: Whether the send published the rank-level arrival,
+            so the wait spins on it.
 
     Returns:
         output_tokens: Final output tensor with expert results.
@@ -1111,6 +1219,8 @@ def call_ep_combine_wait(
         op_name += ".mx"
         parameters["mx_min_tokens"] = config.combine_mx_min_tokens
         mx_values.append(total_tokens)
+    elif has_rank_flag:
+        parameters["has_rank_flag"] = True
 
     result = ops.inplace_custom(
         op_name,

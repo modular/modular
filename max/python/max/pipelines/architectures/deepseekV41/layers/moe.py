@@ -16,12 +16,15 @@ The routed experts are NVFP4 or MXFP4, as the checkpoint's
 :class:`~..model_config.RoutedExpertFormat` says.
 """
 
+import os
 from collections.abc import Sequence
+from typing import cast
 
 from max import functional as F
 from max.driver import CPU
 from max.dtype import DType
 from max.nn import Module
+from max.nn._graph_ops import MEGAFFN_DSV41_K1, MEGAFFN_DSV41_K2
 from max.nn.activation import GatedActivation
 from max.nn.common_layers import quant_ops
 from max.nn.common_layers.quant_linear import QuantizedLinear
@@ -36,13 +39,27 @@ from max.nn.common_layers.quant_tensor import (
     NVFP4Tensor,
     QuantAwareTensor,
 )
-from max.nn.ep import EPBuffers, combine, dispatch
+from max.nn.ep import (
+    EPBuffers,
+    Grouped,
+    Route,
+    combine,
+    combine_finish,
+    dispatch,
+    mega_ffn_w4a8_combine_send,
+)
 from max.nn.ep_config import EPConfig
 from max.nn.quant_config import QuantConfig
 from max.nn.sequential import ModuleList
 from max.nn.transparent_module import TransparentModule
 from max.tensor import Tensor, default_device, defaults
-from max.tensor.sharding import DeviceMapping, DeviceMesh, Partial, Replicated
+from max.tensor.sharding import (
+    DeviceMapping,
+    DeviceMesh,
+    Partial,
+    Replicated,
+    Sharded,
+)
 from max.tensor.sharding.action import PerShard
 
 from ..model_config import RoutedExpertFormat
@@ -72,6 +89,19 @@ class _Expert(Module[[], None]):
 
     def forward(self) -> None:
         raise NotImplementedError("Experts are evaluated as local groups")
+
+
+_FUSED_EP_COMBINE_ENV = "MAX_DSV41_FUSED_EP_COMBINE"
+"""Set to ``1`` to fuse the EP combine's peer send and arrival into the routed
+experts' FFN launch, leaving only the combine's wait and weighted reduce as a
+second launch. Off by default: the fused launch is the decode form of the
+DSV4.1 W4A8 kernel, and a deployment that has not qualified it keeps the
+unfused chain."""
+
+
+def fused_ep_combine_enabled() -> bool:
+    """Returns whether ``MAX_DSV41_FUSED_EP_COMBINE=1`` asks for the fusion."""
+    return os.environ.get(_FUSED_EP_COMBINE_ENV) == "1"
 
 
 class RoutedExperts(TransparentModule[[Tensor, Tensor, Tensor], Tensor]):
@@ -294,6 +324,18 @@ class RoutedExperts(TransparentModule[[Tensor, Tensor, Tensor], Tensor]):
             total_rows * int(topk_ids.shape[1]) // config.n_gpus_per_node
         ).cast(DType.uint32)
 
+        if fused_ep_combine_enabled() and self._fuses_ep_combine(config):
+            self._fused_ep_combine(
+                config,
+                ep,
+                grouped,
+                route,
+                estimated_total_m,
+            )
+            return combine_finish(config, ep, x, topk_weights).cast(
+                DType.bfloat16
+            )
+
         down_bundle = [
             self.dispatched(
                 rank,
@@ -318,6 +360,117 @@ class RoutedExperts(TransparentModule[[Tensor, Tensor, Tensor], Tensor]):
             topk_weights,
         )
         return combined.cast(DType.bfloat16)
+
+    def _fuses_ep_combine(self, config: EPConfig) -> bool:
+        """Returns whether the fused W4A8 combine send can serve this layer.
+
+        It needs the DSV4.1 Flash expert geometry (the only one
+        ``mega_ffn_dsv41`` is built for), the W4A8 experts (packed E2M1
+        weights against E4M3 activations), a SwiGLU clamp of 10 and a plain
+        point-to-point exchange.
+        Anything else keeps the unfused chain: the fused launch is the only
+        writer of its output, so there is nothing to fall back to inside it.
+        """
+        return (
+            self.expert_format is RoutedExpertFormat.MXFP4
+            and self.hidden_dim == MEGAFFN_DSV41_K1
+            and self.moe_dim == MEGAFFN_DSV41_K2
+            and config.n_nodes == 1
+            and not config.use_allreduce
+            and not config.fused_shared_expert
+            and self.swiglu_limit == 10.0
+        )
+
+    def _fused_expert_weights(
+        self,
+    ) -> tuple[Tensor, Tensor, Tensor, Tensor]:
+        """Stacks the local experts' weights and scales for the fused launch.
+
+        Returns ``(gate_up, gate_up_scales, down, down_scales)``, each sharded
+        over the mesh by expert, in the layouts the W4A8 kernel reads: the
+        gate/up weights sigma-permuted and their scale tile interleaved the
+        same way, the down weights as the checkpoint stacks them.
+        """
+        gate_up: list[Tensor] = []
+        gate_up_scales: list[Tensor] = []
+        down: list[Tensor] = []
+        down_scales: list[Tensor] = []
+        for rank in range(self.mesh.num_devices):
+            local = self.experts[
+                rank * self.per_rank : (rank + 1) * self.per_rank
+            ]
+            stacked = quant_ops.stack(
+                [
+                    quant_ops.concat_weights(
+                        expert.w1.weight, expert.w3.weight, axis=0
+                    )
+                    for expert in local
+                ]
+            )
+            permuted = sigma_permute_gate_up(cast(MXFP4Tensor, stacked))
+            gate_up.append(permuted.weight)
+            gate_up_scales.append(
+                quant_ops.interleave_grouped_scales(
+                    permuted.weight_scale, sf_vector_size=32
+                )
+            )
+            stacked_down = cast(
+                MXFP4Tensor,
+                quant_ops.stack([expert.w2.weight for expert in local]),
+            )
+            down.append(stacked_down.weight)
+            down_scales.append(
+                quant_ops.kernel_grouped_scales(
+                    stacked_down.weight_scale,
+                    sf_vector_size=stacked_down.block_size[1],
+                )
+            )
+        mapping = DeviceMapping(self.mesh, (Sharded(0),))
+        return (
+            Tensor.from_shard_values(gate_up, mapping),
+            Tensor.from_shard_values(gate_up_scales, mapping),
+            Tensor.from_shard_values(down, mapping),
+            Tensor.from_shard_values(down_scales, mapping),
+        )
+
+    def _fused_ep_combine(
+        self,
+        config: EPConfig,
+        ep: EPBuffers,
+        grouped: Grouped,
+        route: Route,
+        estimated_total_m: Tensor,
+    ) -> None:
+        """Runs the routed experts and the combine's send in one launch a rank.
+
+        The down projection scatters each row into the owning rank's receive
+        buffer and publishes the arrival, so ``combine_finish`` follows with
+        the wait and the weighted reduce, and the FFN's output is never
+        materialized.
+        """
+        gate_up, gate_up_scales, down, down_scales = (
+            self._fused_expert_weights()
+        )
+        assert (
+            grouped.scales is not None and grouped.scales_offset is not None
+        ), "the fused W4A8 launch reads the received rows' own scales"
+        mega_ffn_w4a8_combine_send(
+            config,
+            ep,
+            rows=grouped.tokens,
+            a_scales=grouped.scales,
+            a_scale_offsets=grouped.scales_offset,
+            gate_up_weight=gate_up,
+            gate_up_b_scales=gate_up_scales,
+            down_weight=down,
+            down_b_scales=down_scales,
+            expert_start=grouped.expert_start,
+            expert_ids=grouped.expert_ids,
+            src_info=route.src_info,
+            estimated_total_m=estimated_total_m,
+            num_active_experts=grouped.bounds[1],
+            activation=GatedActivation("silu", limit=self.swiglu_limit or 0.0),
+        )
 
     def dispatched(
         self,

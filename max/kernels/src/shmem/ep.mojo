@@ -17,7 +17,12 @@ Helper functions for Expert Parallelism (EP) Communication Kernels.
 """
 
 from max.gpu.primitives.grid_controls import PDLLevel, pdl_launch_attributes
-from max.gpu.host import DeviceContext, FuncAttribute, GridBlockLaunchConfig
+from max.gpu.host import (
+    DeviceContext,
+    FuncAttribute,
+    GridBlockLaunchConfig,
+    get_gpu_target,
+)
 from max.gpu.host.info import is_gpu
 from std.math import ceildiv
 from layout import DefaultEngine, TensorEngine, TensorLayout, TileTensor
@@ -31,6 +36,7 @@ from shmem.ep_comm import (
     EP_P2P_SMALL_COMBINE_BYTES,
     EP_P2P_SMALL_HIDDEN_MULTIPLE,
     EP_P2P_SMALL_MAX_TOKENS,
+    EP_P2P_SMALL_NV_MAX_TOKENS,
     get_device_alignment,
     MAX_GPUS_PER_NODE,
     EP_PDL_MAX_RANKS,
@@ -47,6 +53,7 @@ from shmem.ep_comm import (
     combine_kernel,
     p2p_small_combine_kernel,
     p2p_small_dispatch_kernel,
+    p2p_small_nv_dispatch_kernel,
     p2p_prefill_combine_kernel,
     p2p_prefill_combine_prep_kernel,
     p2p_prefill_dispatch_count_kernel,
@@ -59,6 +66,7 @@ from shmem.ep_comm import (
     InputScalesFn,
 )
 from shmem.ep_local import ep_local_combine, ep_local_dispatch
+from structured_kernels.trace_buf import NullTrace, TraceBuf
 
 
 @inline(.always)
@@ -247,6 +255,36 @@ def ep_p2p_small_on[
         # The gate cannot see the combine dtype, so it takes the narrowest
         # one (16 elements per vector), which divides every other width.
         and hidden_size % EP_P2P_SMALL_HIDDEN_MULTIPLE == 0
+        and EPLocalSyncCounters[n_experts].has_p2p_small_words(counter_words)
+    )
+
+
+def ep_p2p_small_nv_on[
+    n_experts: Int,
+    top_k: Int,
+    max_token_per_rank: Int,
+    n_gpus_per_node: Int,
+    n_nodes: Int,
+    fused_shared_expert: Bool,
+    skip_a2a: Bool,
+    is_nvidia: Bool,
+    hidden_size: Int,
+    counter_words: Int,
+]() -> Bool:
+    """Returns whether the single-launch NVIDIA P2P small path is eligible."""
+    comptime S = EP_P2P_SMALL_NV_MAX_TOKENS
+    comptime max_row_list_bytes = 28672
+    return (
+        not fused_shared_expert
+        and not skip_a2a
+        and n_nodes == 1
+        and is_nvidia
+        and max_token_per_rank >= 2 * S
+        and n_gpus_per_node <= MAX_GPUS_PER_NODE
+        and n_experts // n_gpus_per_node <= 256
+        and top_k <= 12
+        and n_gpus_per_node * S * top_k * 4 <= max_row_list_bytes
+        and hidden_size % 512 == 0
         and EPLocalSyncCounters[n_experts].has_p2p_small_words(counter_words)
     )
 
@@ -874,6 +912,8 @@ def ep_fused_dispatch_kernel_api[
     dispatch_warp_min_tokens: Int = -1,
     p2p_small_max_tokens: Int = EP_P2P_SMALL_MAX_TOKENS,
     ExpertLoadT: ExpertLoadSink = NullExpertLoad,
+    TraceBufT: TraceBuf = NullTrace,
+    enable_trace: Bool = False,
 ](
     token_handler: token_fmt_type,
     row_offsets: TileTensor[.uint32, Engine=RowOffsetsEngine, ...],
@@ -890,6 +930,8 @@ def ep_fused_dispatch_kernel_api[
     context: DeviceContext,
     input_scales_fn: InputScalesFnType,
     expert_load: ExpertLoadT = NullExpertLoad(),
+    p2p_small_nv_use: Bool = False,
+    trace_buf: TraceBufT = NullTrace(),
 ) raises:
     """Execute the fused Expert Parallelism dispatch kernel.
 
@@ -941,6 +983,10 @@ def ep_fused_dispatch_kernel_api[
             protocol kernels.
         ExpertLoadT: Type of `expert_load`; the default `NullExpertLoad`
             compiles the counting away.
+        TraceBufT: Trace-buffer implementation for the NVIDIA small
+            dispatch. `NullTrace` (the default) compiles every stamp away.
+        enable_trace: When `True`, the NVIDIA small dispatch records
+            per-phase `%globaltimer` stamps into `trace_buf`.
 
     Arguments:
         token_handler: Token handler. Wrapper for the output token tensor.
@@ -958,6 +1004,8 @@ def ep_fused_dispatch_kernel_api[
             copy what it captures.
         expert_load: Receives each local expert's routed-token count, for
             EPLB load statistics.
+        trace_buf: Per-CTA `%globaltimer` slots when `enable_trace` is set;
+            `NullTrace()` otherwise.
     """
 
     # Ensure this kernel only runs on GPU targets
@@ -1002,6 +1050,75 @@ def ep_fused_dispatch_kernel_api[
     # only a fused shared expert guarantees that: the split dispatch cannot
     # carry one, so it never pairs with this combine.
     comptime counter_words = type_of(atomic_counters).static_shape[0]
+    comptime p2p_small_nv = token_fmt_type.supports_p2p_small_nv and ep_p2p_small_nv_on[
+        n_experts,
+        token_fmt_type.top_k,
+        max_token_per_rank,
+        n_gpus_per_node,
+        n_nodes,
+        fused_shared_expert,
+        skip_a2a,
+        gpu_ctx.target.is_nvidia_gpu(),
+        token_fmt_type.hid_dim,
+        counter_words,
+    ]()
+    comptime if p2p_small_nv:
+        if p2p_small_nv_use:
+            # 768 threads keep 24 rows in flight a CTA (one warp a row) at the
+            # same per-thread register budget; measured fastest on B200 at
+            # decode shapes, and 1024 spills.
+            comptime small_nv_threads = 768
+            comptime small_nv_dispatch = p2p_small_nv_dispatch_kernel[
+                dispatch_dtype,
+                small_nv_threads,
+                input_tokens.LayoutType,
+                topk_ids.LayoutType,
+                row_offsets.LayoutType,
+                expert_ids.LayoutType,
+                src_info.LayoutType,
+                n_experts,
+                n_gpus_per_node,
+                max_token_per_rank,
+                token_fmt_type,
+                InputScalesFnType,
+                has_input_scales,
+                EP_P2P_SMALL_NV_MAX_TOKENS,
+                InputTokensEngine=input_tokens.Engine,
+                TopkIdsEngine=topk_ids.Engine,
+                RowOffsetsEngine=row_offsets.Engine,
+                ExpertIdsEngine=expert_ids.Engine,
+                SrcInfoEngine=src_info.Engine,
+                ExpertLoadT=ExpertLoadT,
+                TraceBufT=TraceBufT,
+                enable_trace=enable_trace,
+            ]
+            var small_nv_func = gpu_ctx.compile_function[small_nv_dispatch]()
+            var small_nv_counters = EPLocalSyncCounters[n_experts](
+                MutPointer[Int32, MutUntrackedOrigin](
+                    unsafe_from_address=Int(atomic_counters.unsafe_ptr())
+                )
+            )
+            comptime hw_info = gpu_ctx.default_device_info
+            small_nv_func._call_with_pack_checked(
+                gpu_ctx,
+                input_tokens,
+                topk_ids,
+                token_handler,
+                row_offsets,
+                expert_ids,
+                src_info,
+                pack_ptrs_array[.uint8](recv_ptrs, my_rank),
+                small_nv_counters.get_p2p_small_ptr[counter_words](),
+                small_nv_counters.get_combine_async_ptr(),
+                my_rank,
+                expert_load,
+                trace_buf,
+                host_args=(input_scales_fn,),
+                grid_dim=hw_info.sm_count,
+                block_dim=small_nv_threads,
+            )
+            return
+
     comptime p2p_small = ep_p2p_small_on[
         n_experts,
         token_fmt_type.top_k,
@@ -1436,6 +1553,7 @@ def ep_combine_async_kernel_api[
     n_nodes: Int,
     use_shmem: Bool = (n_nodes > 1),
     mx_msg: Bool = False,
+    has_rank_flag: Bool = False,
 ](
     atomic_counters: TileTensor[.int32, Engine=AtomicCountersEngine, ...],
     input_tokens: TileTensor[
@@ -1473,6 +1591,8 @@ def ep_combine_async_kernel_api[
         use_shmem: Whether to enable SHMEM communication.
         mx_msg: Send each token as MXFP8 (lossy, peer-to-peer only); the
             matching `ep_combine_wait_kernel_api` must take it too.
+        has_rank_flag: Whether the caller reserved a dedicated rank-completion
+            word per source rank in the receive-count buffer tail.
 
     Arguments:
         output_tokens: Output tokens for the shared experts.
@@ -1522,6 +1642,7 @@ def ep_combine_async_kernel_api[
         n_gpus_per_node,
         use_shmem=use_shmem,
         mx_msg=mx_msg,
+        has_rank_flag=has_rank_flag,
         InputTokensEngine=input_tokens.Engine,
         SrcInfoEngine=src_info.Engine,
     ]
@@ -1615,6 +1736,7 @@ def ep_combine_wait_kernel_api[
     max_token_per_rank: Int,
     n_gpus_per_node: Int,
     n_nodes: Int,
+    has_rank_flag: Bool = False,
 ](
     num_tokens: Int,
     atomic_counters: TileTensor[.int32, Engine=AtomicCountersEngine, ...],
@@ -1640,6 +1762,9 @@ def ep_combine_wait_kernel_api[
         max_token_per_rank: Maximum tokens any device can receive.
         n_gpus_per_node: GPUs per physical node.
         n_nodes: Number of physical nodes.
+        has_rank_flag: Whether the producer published at SOURCE-RANK
+            granularity, so the arrival is waited on in the receive-count
+            buffer's rank-flag tail rather than on the per-expert grid.
 
     Arguments:
         num_tokens: Number of output tokens.
@@ -1669,6 +1794,7 @@ def ep_combine_wait_kernel_api[
         n_gpus_per_node,
         n_nodes,
         has_router_weights=False,
+        has_rank_flag=has_rank_flag,
     ](
         num_tokens,
         atomic_counters,
@@ -1697,6 +1823,7 @@ def ep_combine_wait_kernel_api[
     n_nodes: Int,
     has_router_weights: Bool = True,
     mx_msg: Bool = False,
+    has_rank_flag: Bool = False,
 ](
     num_tokens: Int,
     atomic_counters: TileTensor[.int32, Engine=AtomicCountersEngine, ...],
@@ -1731,6 +1858,9 @@ def ep_combine_wait_kernel_api[
             `router_weights_fn` passes `False`.
         mx_msg: The messages are MXFP8, as `ep_combine_async_kernel_api`
             sent them with `mx_msg`.
+        has_rank_flag: Whether the producer published at SOURCE-RANK
+            granularity, so the arrival is waited on in the receive-count
+            buffer's rank-flag tail rather than on the per-expert grid.
 
     Arguments:
         num_tokens: Number of output tokens.
@@ -1782,6 +1912,7 @@ def ep_combine_wait_kernel_api[
         RouterWeightsFnType,
         has_router_weights,
         mx_msg=mx_msg,
+        has_rank_flag=has_rank_flag,
     ]
 
     @inline(.always)
@@ -1816,23 +1947,24 @@ def ep_combine_wait_kernel_api[
             )
         )
 
-        comptime dst_simd_width = simd_width_of[combine_dtype]()
+        # Size the grid with the device vector width: in host code a bare
+        # simd_width_of resolves for the host CPU (32 bf16 lanes on AVX-512 vs
+        # 8 on the GPU).
+        comptime dst_simd_width = simd_width_of[
+            combine_dtype, target=get_gpu_target()
+        ]()
         comptime n_chunks_per_tok = hidden_size // (
             hw_info.warp_size * dst_simd_width
         )
         comptime n_warps_per_block = (
             hw_info.max_thread_block_size // hw_info.warp_size
         )
-        var grid_dim_x: Int
-        comptime if gpu_ctx.target.is_amd_gpu():
-            grid_dim_x = _ep_combine_wait_grid_dim(
-                num_tokens,
-                n_chunks_per_tok,
-                n_warps_per_block,
-                hw_info.sm_count,
-            )
-        else:
-            grid_dim_x = hw_info.sm_count
+        var grid_dim_x = _ep_combine_wait_grid_dim(
+            num_tokens,
+            n_chunks_per_tok,
+            n_warps_per_block,
+            hw_info.sm_count,
+        )
         gpu_ctx.enqueue_function[combine_wait](
             Int32(num_tokens),
             recv_buf_ptr,
@@ -2112,9 +2244,12 @@ def ep_fused_combine_kernel_api[
         if not topk_ids_p:
             raise "topk_ids_p is required when skip_a2a is True."
 
-    # Pairs with the P2P small path in `ep_fused_dispatch_kernel_api`, under
-    # the same gate; each kernel returns at once on the other's steps.
+    # Pairs with the P2P small path in `ep_fused_dispatch_kernel_api`: on the
+    # steps it takes, `p2p_small_nv_dispatch_kernel` writes this kernel's
+    # `src_info` and per-(expert, rank) counters too, so the protocol combine
+    # below runs unchanged.
     comptime counter_words = type_of(atomic_counters).static_shape[0]
+
     comptime p2p_small = ep_p2p_small_on[
         n_experts,
         top_k,
@@ -2441,7 +2576,12 @@ def _ep_fused_combine_protocol[
         #  - wait + reduce: needs num_tokens * n_chunks_per_tok work units
         #    distributed across n_warps_per_block * (grid_dim - 1) warps.
         # Take the max to be safe; cap at sm_count.
-        comptime dst_simd_width = simd_width_of[combine_dtype]()
+        # Size the grid with the device vector width: in host code a bare
+        # simd_width_of resolves for the host CPU (32 bf16 lanes on AVX-512 vs
+        # 8 on the GPU).
+        comptime dst_simd_width = simd_width_of[
+            combine_dtype, target=get_gpu_target()
+        ]()
         comptime n_chunks_per_tok = hidden_size // (
             hw_info.warp_size * dst_simd_width
         )
