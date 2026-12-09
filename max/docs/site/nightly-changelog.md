@@ -27,8 +27,7 @@ This version is still a work in progress.
   Gemma 3 text and vision run only on the ModuleV3 implementation. Without
   the extra, `max serve` doesn't find these architectures, and a Qwen3 text
   request reports that the model needs `max[contrib]` instead of loading
-  another task's architecture. See [Contribute a model to MAX
-  Contrib](/develop/contrib-models/).
+  another task's architecture.
 
 - LiquidAI LFM2-VL checkpoints now serve through the new
   `Lfm2VlForConditionalGeneration` architecture.

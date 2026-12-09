@@ -85,7 +85,4 @@ route.
 
 ## Contributing
 
-See [Contribute a model to MAX
-Contrib](https://max.modular.com/develop/contrib-models/): it covers the
-package layout, the registration contract, and what MAX 27.1 requires of an
-architecture.
+See [Contributing new model architectures](../docs/contributing-models.md).

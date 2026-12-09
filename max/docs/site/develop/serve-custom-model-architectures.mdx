@@ -36,8 +36,7 @@ MAX knows it by name: MAX imports the `max_contrib` package that
 `max[contrib]` installs while it builds its registry, and reads its
 `LAZY_ARCHITECTURES` entries so a model loads on first use. Every other
 package, installed or not, registers through `--custom-architectures`, which
-imports the module and reads the `ARCHITECTURES` list below. [Contribute a
-model to MAX Contrib](/develop/contrib-models/) covers the first path.
+imports the module and reads the `ARCHITECTURES` list below.
 
 A minimal `__init__.py` looks like this:
 

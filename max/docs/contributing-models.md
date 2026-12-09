@@ -25,11 +25,6 @@ An architecture ships in one of two places:
   read lives in a neutral built-in package, such as
   `architectures/gemma_common/`, which both trees import.
 
-[Contribute a model to MAX
-Contrib](https://max.modular.com/develop/contrib-models/) covers the community
-layout, the neutral packages that built-in consumers import, registration, and
-what MAX 27.1 requires of an architecture.
-
 ## 1. Set up your development environment
 
 See the [MAX framework developer guide](/max/docs/development.md) to

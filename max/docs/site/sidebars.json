@@ -168,7 +168,6 @@
           ]
         },
         "develop/serve-custom-model-architectures",
-        "develop/contrib-models",
         "develop/max-pipeline-bring-your-own-model",
         {
           "label": "Graphs",
