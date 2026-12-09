@@ -673,11 +673,14 @@ struct RawDriver(Movable):
 
     def get_device_property_string[
         origin: MutOrigin, //, name: StringLiteral
-    ](self, device: DeviceHandle, buf: Pointer[Int8, origin]) raises HALError:
+    ](self, device: DeviceHandle, buf: MutSpan[c_char, origin]) raises HALError:
         """Queries a string-valued device property into a caller-supplied
         buffer of at least 256 bytes."""
+        debug_assert(len(buf) >= 256)
         var status = self._raw.base.device_property.get()(
-            device, name.as_c_string_span(), buf.unsafe_bitcast[NoneType]()
+            device,
+            name.as_c_string_span(),
+            buf.unsafe_ptr().unsafe_bitcast[NoneType](),
         )
         if status != STATUS_SUCCESS:
             var err = self.get_status_message(status)
