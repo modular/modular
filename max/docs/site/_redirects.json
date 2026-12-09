@@ -188,5 +188,10 @@
     "source": "/layout/tensors/?",
     "dest": "/tile-tensor/tensors/",
     "status": 302
+  },
+  {
+    "source": "/serve/function-calling/?",
+    "dest": "/serve/tool-calling/",
+    "status": 302
   }
 ]

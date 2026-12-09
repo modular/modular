@@ -1,7 +1,6 @@
 ---
-title: Function calling and tool use
-sidebar_label: Function calling
-description: Implement OpenAI-compatible function calling and tool use for agentic GenAI workflows
+title: Tool calling
+description: Implement OpenAI-compatible tool calling for agentic workflows
 ---
 
 import Tabs from '@theme/Tabs';
@@ -9,28 +8,30 @@ import TabItem from '@theme/TabItem';
 import InstallMAX from '../_includes/install-modular.mdx';
 import InstallOpenAI from '../_includes/install-openai.mdx';
 
-Function calling is a feature available with some large language models (LLMs)
-that allows them to call external program functions (or tools). This allows the
-model to interact with external systems to retrieve new data for use as input
-or execute other tasks. This is a foundational building block for agentic AI
-applications, in which an LLM can chain together various functions to achieve
-complex objectives.
+Tool calling lets a model request help from external systems. A model can use a
+tool to look up data or trigger an action, such as starting a workflow.
 
-Function calling is also called "tool use" because the manner in which you tell
-the LLM what functions are available is with a `tools` parameter in the request
-body.
+This page describes how to integrate tool calling into your API requests. In a
+typical workflow, you define a function, run it when the model requests it, and
+send the result back to the model. To create an agentic API application,
+you can build on this workflow to achieve more complex outcomes.
+
+MAX supports a single tool type, `function`, on models that support tool
+calling. The code that sends the inference request defines the available
+functions and handles any calls the model returns. To give a model access to
+web search or file search, expose those capabilities through functions you
+define.
 
 :::note
 
-Function calling is enabled by default with MAX, but its availability is
-model-dependent and will produce valid output only if the model is pretrained
-to return tool-use responses.
+Tool calling support depends on the model's architecture and training.
+Not all models support tool calling.
 
 :::
 
-## When to use function calling
+## When to use tool calling
 
-You should use function calling when you want your LLM to:
+Use tool calling when you want your LLM to:
 
 - **Fetch data**: Such as fetch weather data, stock prices, or news updates
 from a database. The model will call a function to get information, and then
@@ -41,9 +42,9 @@ call upon other AI systems. The model will call another tool to perform an
 action, effectively handing off the request after it determines what the user
 wants.
 
-## How function calling works
+## How tool calling works
 
-When you send an inference request to a model that supports function calling,
+When you send an inference request to a model that supports tool calling,
 you can specify which functions are available to the model using the `tools`
 body parameter.
 
@@ -94,7 +95,7 @@ messages = [
 ]
 
 completion = client.chat.completions.create(
-    model="meta-llama/Llama-3.1-8B-Instruct",
+    model="Qwen/Qwen3.8-27B",
     messages=messages,
     tools=tools
 )
@@ -104,16 +105,15 @@ Let's take a closer look at each parameter shown in the `tools` property:
 
 - `type`: Currently this is always `function`
 - `function`: Definition of the function
-  - `name`: The function name used by the LLM to call it. Must be at most 64
-    characters; the default character set is `[a-zA-Z0-9_-]`, though some model
-    parsers widen it to allow dotted or namespaced names (for example,
-    `my-tool.v2`)
+  - `name`: The function name used by the LLM to call it
   - `description`: A function description that helps the LLM understand when to
     use it
   - `parameters`: Definition of the function parameters
     - `type`: Defines this as an object containing parameters
     - `properties`: Lists all possible function arguments and their types
     - `required`: Specifies which function arguments are required
+  - `strict`: Whether to constrain the call's arguments to the `parameters`
+    schema
 
 This format follows the [OpenAI function calling
 specification](https://platform.openai.com/docs/guides/function-calling) to
@@ -129,17 +129,18 @@ print(completion.choices[0].message.tool_calls)
 ```
 
 ```js
-[ChatCompletionMessageToolCall(
-  id='call_a175692d9ff54554',
+[ChatCompletionMessageFunctionToolCall(
+  id='call_f95e554ca19f41ff',
   function=Function(
-    arguments='{
-      "location": "San Francisco, USA"
-    }',
+    arguments='{"location": "San Francisco, USA"}',
     name='get_weather'
   ),
   type='function'
 )]
 ```
+
+Qwen3.8 reasons before it calls a tool, so the message also includes a
+`reasoning` field. For more information, see [Reasoning](/serve/reasoning/).
 
 From here, you must parse the `tool_calls` body and execute the function as
 appropriate. For example:
@@ -199,37 +200,6 @@ The OpenAI function calling spec is compatible with multiple agent frameworks,
 such as [AutoGen](https://github.com/microsoft/autogen),
 [CrewAI](https://github.com/crewAIInc/crewAI), and more.
 
-:::caution
-
-MAX currently doesn't support
-[streaming with function calling](https://platform.openai.com/docs/guides/function-calling?api-mode=chat&example=get-weather#streaming).
-If using a model that provides streaming, be sure to set the `stream` parameter
-to `False` when making requests with function calling.
-
-:::
-
-## Supported models
-
-Function calling is model-dependent and will produce valid output only if the
-model is pretrained to return tool use responses. Here are just a few that
-we've verified work with function calling:
-
-- [Meta's Llama 3.1 models & evals](https://huggingface.co/collections/meta-llama/metas-llama-31-models-and-evals-675bfd70e574a62dd0e40565)
-  collection
-- [Meta's Llama 3.2 language models & evals](https://huggingface.co/collections/meta-llama/metas-llama-32-language-models-and-evals-675bfd70e574a62dd0e40586)
-  collection
-- [Qwen3.5](https://huggingface.co/Qwen/Qwen3.5-27B), which includes dedicated
-  tool-calling and reasoning parsers
-
-:::note
-
-The Meta Llama 3 models are hosted in gated repositories on Hugging Face. You
-must have a Hugging Face account with access to these repositories and an
-[access token](https://huggingface.co/settings/tokens) configured in your
-environment to deploy these models.
-
-:::
-
 ## Quickstart
 
 Here's how you can quickly try the example code from above using a
@@ -237,12 +207,12 @@ locally-hosted endpoint:
 
 1. Create a virtual environment and install the `max` CLI:
 
-   <InstallMAX folder="function-calling" />
+   <InstallMAX folder="tool-calling" />
 
-2. Start an endpoint with a model that supports function calling:
+2. Start an endpoint with a model that supports tool calling:
 
     ```sh
-    max serve --model meta-llama/Llama-3.1-8B-Instruct
+    max serve --model Qwen/Qwen3.8-27B
     ```
 
 3. Wait until you see this message:
@@ -251,20 +221,20 @@ locally-hosted endpoint:
     Server ready on http://0.0.0.0:8000 (Press CTRL+C to quit)
     ```
 
-   Then open a new terminal send a request with the `tools` parameter:
+   Then open a new terminal and send a request with the `tools` parameter:
 
    <Tabs groupId="client">
    <TabItem value="python" label="Python">
 
    First install the `openai` API (make sure your current working directory is
-   still the `function-calling` directory):
+   still the `tool-calling` directory):
 
    <InstallOpenAI />
 
    Then, create a program to send a request specifying the available
    `get_weather()` function:
 
-    ```python title="function-calling.py"
+    ```python title="tool-calling.py"
     from openai import OpenAI
     import json
 
@@ -303,7 +273,7 @@ locally-hosted endpoint:
     ]
 
     completion = client.chat.completions.create(
-        model="meta-llama/Llama-3.1-8B-Instruct",
+        model="Qwen/Qwen3.8-27B",
         messages=messages,
         tools=tools
     )
@@ -319,7 +289,7 @@ locally-hosted endpoint:
    `pixi shell`):
 
     ```sh
-    python function-calling.py
+    python tool-calling.py
     ```
 
     ```output
@@ -336,7 +306,7 @@ locally-hosted endpoint:
     curl -N http://0.0.0.0:8000/v1/chat/completions \
     -H "Content-Type: application/json" \
     -d '{
-        "model": "meta-llama/Llama-3.1-8B-Instruct",
+        "model": "Qwen/Qwen3.8-27B",
         "stream": false,
         "messages": [
             {"role": "system", "content": "You are a helpful assistant."},
@@ -370,12 +340,12 @@ locally-hosted endpoint:
     ```json
     "tool_calls": [
       {
-        "id": "call_ac73df14fe184349",
-        "type": "function",
+        "id": "call_89ce8b7cf87e4714",
         "function": {
-            "name": "get_weather",
-            "arguments": "{\"location\": \"Boston, MA\"}"
-        }
+          "arguments": "{\"location\": \"Boston, MA\"}",
+          "name": "get_weather"
+        },
+        "type": "function"
       }
     ]
     ```
@@ -383,16 +353,16 @@ locally-hosted endpoint:
    </TabItem>
    </Tabs>
 
-For a more complete walkthrough of how to handle a `tools_call` response and
+For a more complete walkthrough of how to handle a `tool_calls` response and
 send the function results back to the LLM as input, see the
 [OpenAI docs about handling function calls](https://platform.openai.com/docs/guides/function-calling?api-mode=chat&example=get-weather#handling-function-calls).
 
 ## Next steps
 
-Now that you know the basics of function calling, explore these related
+Now that you know the basics of tool calling, explore these related
 features:
 
-- [Structured output](/serve/structured-output): Enable structured output
+- [Structured output](/serve/structured-output/): Enable structured output
   with your GenAI deployments for predictable responses.
-- [Reasoning](/serve/reasoning): Serve reasoning models that separate
+- [Reasoning](/serve/reasoning/): Serve reasoning models that separate
   chain-of-thought tokens from the final answer.

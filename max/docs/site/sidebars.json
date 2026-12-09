@@ -35,7 +35,7 @@
         "serve/audio-generation",
         "serve/embeddings",
         "serve/decisions",
-        "serve/function-calling",
+        "serve/tool-calling",
         "serve/chat-templates",
         "serve/reasoning",
         "serve/structured-output",
