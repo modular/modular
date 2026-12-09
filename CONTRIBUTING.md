@@ -27,6 +27,8 @@ is a template of the information that should accompany every submitted issue.
 - **Summary.** A descriptive summary of the issue.
 - **Description.** A detailed account of the bug, including what was expected
   and what occurred.
+- **How it was found.** Whether you hit this in normal use or with a fuzzer
+  or other automated tool, and what you were working on at the time.
 - **Environment details.**
   - MAX or Mojo version (run `max --version` or `mojo --version`)
   - Operating system version
