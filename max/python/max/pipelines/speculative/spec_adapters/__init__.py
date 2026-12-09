@@ -47,7 +47,12 @@ from ..block_driver import BlockBatch, BlockProposer
 from ..config import SpeculativeConfig
 from ..driver import SequentialBatch, SequentialProposer
 from ..spec_target import Verified
-from .target_adapter import STAGE_BOUNDARY, TargetAdapter
+from .target_adapter import (
+    STAGE_BOUNDARY,
+    SpecGraphTrace,
+    TargetAdapter,
+    TracedSpecGraph,
+)
 
 HISPARSE_INPUTS = "hisparse_inputs"
 """The key of a driver batch's ``extra`` that holds the target's HiSparse
@@ -60,6 +65,8 @@ does, because its latent and indexer stay fully resident."""
 __all__ = [
     "HISPARSE_INPUTS",
     "STAGE_BOUNDARY",
+    "SpecGraphTrace",
+    "TracedSpecGraph",
     "VerifyFn",
     "batch_distributed_buffers",
     "batch_replay_buffers",
@@ -72,6 +79,7 @@ __all__ = [
     "ep_tail",
     "extra",
     "fold_index_glue",
+    "graph_trace",
     "has_adapter",
     "hisparse_input_types",
     "host_token_domain",
@@ -347,6 +355,16 @@ def host_token_domain(target_arch: str) -> bool:
     Its drafts and sampling parameters go with them.
     """
     return _adapter(target_arch).host_token_domain
+
+
+def graph_trace(
+    target_arch: str, pipeline_config: Any, max_batch_size: int
+) -> SpecGraphTrace | None:
+    """Returns how the target traces the fused ModuleV3 graph itself.
+
+    ``None`` for a target whose graph traces once over symbolic dims.
+    """
+    return _adapter(target_arch).graph_trace(pipeline_config, max_batch_size)
 
 
 def prepares_every_batch(target_arch: str) -> bool:

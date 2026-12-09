@@ -20,7 +20,7 @@ import math
 import struct
 from collections import OrderedDict
 from collections.abc import Mapping, Sequence
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -105,6 +105,7 @@ from max.driver import CPU, Device, DeviceSpec
 from max.dtype import DType
 from max.engine import InferenceSession, Model
 from max.graph import BufferType, DeviceRef, Graph, TensorType, TensorValue
+from max.nn import Module as ModuleV3
 from max.nn.kv_cache import (
     KVCacheContextParallel,
     KVCacheQuantizationConfig,
@@ -146,9 +147,15 @@ from max.pipelines.lib.module_registration import (
     DecoderBatchProcessor,
     decoder_input_types,
 )
+from max.pipelines.lib.pipeline_variants import (
+    spec_decode_pipeline_model as spec_decode_module,
+)
 from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
     SpecDecodePipelineModel,
     _BatchProcessor,
+    _DriverCall,
+    _Inputs,
+    _SpecDecodeModuleV3PipelineModel,
 )
 from max.pipelines.lib.pipeline_variants.text_generation import (
     TextGenerationPipelineInterface,
@@ -164,6 +171,8 @@ from max.pipelines.modeling.types import PipelineTask
 from max.pipelines.sampling import SamplingConfig
 from max.pipelines.speculative import SpeculativeConfig, spec_adapters
 from max.pipelines.speculative.config import VerifyWidthRange
+from max.pipelines.speculative.spec_input_types import SpecDecodeInputTypeSpec
+from max.tensor import Tensor
 from max.tensor.compilation import CompiledCallable
 from max.tensor.sharding.types import as_layout
 from typing_extensions import TypedDict, Unpack
@@ -3175,6 +3184,21 @@ def test_spec_decode_max_dims_bounds_merged_rows_marker(
     )
 
 
+def test_fused_export_bounds_a_renamed_dim_as_the_drivers_dim() -> None:
+    target = _fake(max_dims=Mock(side_effect=AssertionError("not asked")))
+    processor = _fused_bounds_processor(target)
+    processor.dim_names = {"traced_seq_len": "merged_total_seq_len"}
+    kv = _fake(page_size=128, num_draft_tokens=3)
+    model = _fake(batch_processor=processor, kv_params=kv)
+    layout = as_layout(
+        TensorType(DType.float32, ["traced_seq_len"], device=DeviceRef.CPU())
+    )
+    decoder = _fake(in_layouts=[layout])
+    assert batch_processor_dims(model, decoder) == BatchProcessorDims(
+        {"traced_seq_len": 76}
+    )
+
+
 def test_fused_export_preserves_the_targets_unbounded_dim_error() -> None:
     target = _fake(
         max_dims=Mock(side_effect=ValueError("target cannot bound model_rows"))
@@ -3192,6 +3216,137 @@ def test_fused_export_preserves_the_targets_unbounded_dim_error() -> None:
     )
     with pytest.raises(ValueError, match="target cannot bound model_rows"):
         batch_processor_dims(model, decoder)
+
+
+class _NamedInputs(ModuleV3[[Mapping[str, Tensor]], Tensor]):
+    """Returns its named tokens, as a graph that takes one input tree."""
+
+    def forward(self, inputs: Mapping[str, Tensor]) -> Tensor:
+        return inputs["tokens"]
+
+
+def _traced_driver_call(
+    input_tree: Mapping[str, object] | None, signal_index: int
+) -> _DriverCall:
+    call = _DriverCall(
+        driver=_fake(input_spec=_fake(signal_buffer_index=signal_index)),
+        target_arch="target",
+        method="mtp",
+        target_config=None,
+        kv_params=Mock(),
+        primary="",
+        penalties=(),
+        input_types=(),
+        boundary_types=(),
+        acceptance_mode="greedy",
+    )
+    call.__dict__["input_tree"] = input_tree
+    return call
+
+
+def _traced_spec_model(
+    monkeypatch: pytest.MonkeyPatch, config: object
+) -> _SpecDecodeModuleV3PipelineModel:
+    model = object.__new__(_SpecDecodeModuleV3PipelineModel)
+    monkeypatch.setattr(model, "arch_config_as", Mock(return_value=config))
+    model.__dict__["pairing"] = _fake(adapter_arch="target")
+    model.compiled_modules = {}
+    return model
+
+
+def test_a_traced_spec_graph_records_what_an_export_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    signal_index = 1
+    call = _traced_driver_call(OrderedDict(tokens=Mock()), signal_index)
+    rows = TensorType(DType.int64, ["rows"], device=DeviceRef.CPU())
+    limits = StepLimits(one_row_tokens=128, rows_by_row_tokens={1: 4})
+    traced = _fake(
+        module=_NamedInputs(),
+        input_tree=OrderedDict(tokens=rows),
+        step_limits=limits,
+        host_inputs=frozenset({0}),
+        dim_names={"rows": "batch_size"},
+    )
+    trace = spec_adapters.SpecGraphTrace(
+        context=nullcontext, trace=Mock(return_value=traced)
+    )
+    engine_model = Mock()
+    staged: dict[str, Graph] = {}
+
+    def stage(
+        session: object, specs: Mapping[str, GraphSpec], **kwargs: object
+    ) -> dict[str, object]:
+        # Stages each graph as a compile would, without compiling it.
+        staged.update({role: spec.trace() for role, spec in specs.items()})
+        return {GraphRole.SPEC_DECODER: _fake(engine_model=engine_model)}
+
+    monkeypatch.setattr(spec_decode_module, "compile_and_init_graphs", stage)
+    monkeypatch.setattr(
+        spec_decode_module, "_cast_to_parameter_dtypes", Mock(return_value={})
+    )
+    monkeypatch.setattr(
+        spec_decode_module, "_graph_name", Mock(return_value="traced")
+    )
+    config = _fake(input_spec=None)
+    model = _traced_spec_model(monkeypatch, config)
+    batching = Mock(spec=_BatchProcessor)
+    model._batch_processor = batching
+    module = _fake(driver_call=Mock(return_value=call))
+
+    modules = _fake(weights={}, target=_fake(), draft=_fake())
+    assert model._load_traced(Mock(), modules, module, trace) is engine_model
+    assert [value.type for value in staged[GraphRole.SPEC_DECODER].inputs] == [
+        rows
+    ]
+    assert model.export_input_types == [rows]
+    assert model.export_acceptance_mode == "greedy"
+    assert model.step_limits is limits
+    assert config.input_spec.signal_buffer_index == signal_index
+    assert batching.dim_names == {"rows": "batch_size"}
+    assert model._host_inputs == frozenset({0})
+
+
+def test_a_traced_spec_graph_needs_named_inputs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    trace = spec_adapters.SpecGraphTrace(
+        context=nullcontext,
+        trace=Mock(side_effect=AssertionError("not traced")),
+    )
+    model = _traced_spec_model(monkeypatch, _fake(input_spec=None))
+    call = _traced_driver_call(None, signal_index=0)
+    module = _fake(driver_call=Mock(return_value=call))
+    modules = _fake(weights={}, target=_fake(), draft=_fake())
+    with pytest.raises(ValueError, match="every input named by group"):
+        model._load_traced(Mock(), modules, module, trace)
+
+
+@pytest.mark.parametrize(
+    ("owns", "index", "expected"),
+    [
+        (True, 2, frozenset({0, 1, 4, 5})),
+        (False, 2, frozenset({0, 1, 2, 3})),
+        (True, None, frozenset({0, 1, 2, 3})),
+    ],
+)
+def test_spec_inputs_map_declared_positions_past_signal_buffers(
+    owns: bool, index: int | None, expected: frozenset[int]
+) -> None:
+    spec = SpecDecodeInputTypeSpec(
+        devices=[DeviceRef.CPU()],
+        distributed=False,
+        trace_owns_signal_buffers=owns,
+        signal_buffer_index=index,
+    )
+    inputs = _Inputs(
+        tokens=Mock(),
+        input_row_offsets=Mock(),
+        return_n_logits=Mock(),
+        signal_buffers=[Mock(), Mock()],
+        spec=spec,
+    )
+    assert inputs.buffer_positions(frozenset({0, 1, 2, 3})) == expected
 
 
 def _safetensors(

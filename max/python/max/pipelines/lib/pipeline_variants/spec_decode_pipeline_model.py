@@ -34,12 +34,13 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from functools import cached_property, partial
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, ClassVar
 
 import numpy as np
 from max import tree
 from max._artifact.vision import VisionMetadata
-from max.driver import Buffer, Device, is_virtual_device_mode
+from max.driver import CPU, Buffer, Device, is_virtual_device_mode
 from max.dtype import DType
 from max.engine import CompiledModel, InferenceSession, Model
 from max.graph import (
@@ -161,6 +162,7 @@ from ..registration_runtime import (
     ExpertParallelInputs,
     initialize_static_inputs,
 )
+from ..shape_dispatch import StepLimits
 from ..utils import CompilationTimer, start_checkpoint_prefetch
 from ..vision_encoder_cache import SupportsVisionEncoding, VisionEncodeResult
 from ..weight_transform import (
@@ -1296,6 +1298,19 @@ class _Inputs(UnifiedSpecDecodeInputs):
         )
         return (*buffers[:at], *self.signal_buffers, *buffers[at:])
 
+    def buffer_positions(self, declared: frozenset[int]) -> frozenset[int]:
+        """Maps positions among the declared inputs to :attr:`buffers`.
+
+        The signal buffers a trace inserts move every later input along.
+        """
+        spec = self.spec
+        assert spec is not None
+        at = spec.signal_buffer_index
+        if not spec.trace_owns_signal_buffers or at is None:
+            return declared
+        shift = len(self.signal_buffers)
+        return frozenset(i + shift if i >= at else i for i in declared)
+
 
 class _BatchProcessor(UnifiedSpecDecodeBatchProcessor[_Inputs]):
     """Ragged batching against the unified graph's built signature.
@@ -1307,6 +1322,10 @@ class _BatchProcessor(UnifiedSpecDecodeBatchProcessor[_Inputs]):
     or whose adapter asks for it, prepares the whole batch, the inputs its
     call takes past the tail included.
     """
+
+    dim_names: Mapping[str, str] = MappingProxyType({})
+    """The driver's dim each symbolic dim of a graph the target traced
+    itself stands for, where the trace renamed it."""
 
     def __init__(
         self, config: SpecDecodeArchConfig, runtime: BatchProcessorRuntime
@@ -1333,16 +1352,21 @@ class _BatchProcessor(UnifiedSpecDecodeBatchProcessor[_Inputs]):
     def max_dims(
         self, dims: Iterable[str], kv_params: KVCacheParamInterface
     ) -> dict[str, int]:
-        """Combines canonical speculative bounds with the target's own bounds."""
+        """Combines canonical speculative bounds with the target's own bounds.
+
+        A dim a target's own trace renamed is bounded as the driver's dim it
+        stands for.
+        """
         bounds: dict[str, int] = {}
         for dim in dims:
+            name = self.dim_names.get(dim, dim)
             try:
-                bounds.update(super().max_dims([dim], kv_params))
+                bounds[dim] = super().max_dims([name], kv_params)[name]
             except ValueError:
                 target = self._target_batching
                 if target is None:
                     raise
-                bounds.update(target.max_dims([dim], kv_params))
+                bounds[dim] = target.max_dims([name], kv_params)[name]
         return bounds
 
     @property
@@ -1734,6 +1758,8 @@ class SpecDecodePipelineModel(
     weights, when the target's adapter enables one."""
     _weight_loads: list[WeightLoad]
     """The weight loads the modules deferred to the compile."""
+    _host_inputs: frozenset[int] = frozenset()
+    """The inputs a graph the target traces itself takes on the host."""
 
     def __init__(
         self,
@@ -1837,7 +1863,17 @@ class SpecDecodePipelineModel(
         if replay:
             assert self.replay_model is not None
             model = self.replay_model
-        model_outputs = model.execute(*model_inputs.buffers)
+        buffers = model_inputs.buffers
+        if self._host_inputs:
+            # Only a traced graph takes host inputs, and its batching builds
+            # _Inputs.
+            assert isinstance(model_inputs, _Inputs)
+            host = model_inputs.buffer_positions(self._host_inputs)
+            buffers = tuple(
+                buffer.to(CPU()) if i in host else buffer
+                for i, buffer in enumerate(buffers)
+            )
+        model_outputs = model.execute(*buffers)
         outputs = UnifiedEagleOutputs.from_buffers(
             model_outputs, skip=extra_output_count(self.pipeline_config)
         )
@@ -3159,6 +3195,13 @@ class _SpecDecodeModuleV3PipelineModel(SpecDecodePipelineModel):
                 signal_buffer_index=None if declared else index,
             ),
         )
+        trace = spec_adapters.graph_trace(
+            self.pairing.adapter_arch, self.pipeline_config, self.max_batch_size
+        )
+        if trace is not None:
+            model = self._load_traced(session, modules, module, trace)
+            self._wire_batch_processor(model, config)
+            return model
         call = module.driver_call()
         # Weights that weight entries name come from the checkpoints uncast.
         compiled = module.compile(
@@ -3189,6 +3232,68 @@ class _SpecDecodeModuleV3PipelineModel(SpecDecodePipelineModel):
         model = compiled.engine_model
         self._wire_batch_processor(model, config)
         return model
+
+    def _load_traced(
+        self,
+        session: InferenceSession,
+        modules: _Modules,
+        module: _SpecDecodeModule,
+        trace: spec_adapters.SpecGraphTrace,
+    ) -> Model:
+        """Compiles the fused module as the target's adapter traces it.
+
+        The graph takes its inputs and returns its outputs by group, so an
+        export names them.
+
+        Raises:
+            ValueError: If the pairing's graph takes inputs no group names.
+        """
+        config = self.arch_config_as(SpecDecodeArchConfig)
+        with trace.context():
+            call = module.driver_call()
+            input_tree = call.input_tree
+            if input_tree is None:
+                raise ValueError(
+                    f"{self.pairing.adapter_arch} traces its fused graph"
+                    " itself, which needs every input named by group"
+                )
+            traced = trace.trace(module, input_tree)
+            # The traced module takes the named tree as its one argument.
+            arguments: tuple[Any, ...] = (traced.input_tree,)
+            spec = GraphSpec(
+                traced.module,
+                _graph_name(self.pairing, call.method),
+                arguments,
+                weights=_cast_to_parameter_dtypes(module, modules.weights),
+                custom_extensions=[
+                    *getattr(modules.target, "custom_extensions", ()),
+                    *getattr(modules.draft, "custom_extensions", ()),
+                ],
+                signal_buffer_index=call.driver.input_spec.signal_buffer_index,
+            )
+            compiled = compile_and_init_graphs(
+                session,
+                {GraphRole.SPEC_DECODER: spec},
+                tile_based_fusion=trace.tile_based_fusion,
+            )[GraphRole.SPEC_DECODER]
+            self.compiled_modules = {
+                **self.compiled_modules,
+                GraphRole.SPEC_DECODER: compiled,
+            }
+        config.input_spec = call.driver.input_spec
+        self.export_input_types = tree.leaves(
+            traced.input_tree,
+            leaf=lambda v: isinstance(v, (TensorType, BufferType)),
+        )
+        self.export_acceptance_mode = call.acceptance_mode
+        limits = traced.step_limits
+        assert limits is None or isinstance(limits, StepLimits)
+        self.step_limits = limits
+        self._host_inputs = traced.host_inputs
+        # An export bounds the graph's per-step inputs through the batching.
+        self._batching.bind_input_tree(OrderedDict(traced.input_tree))
+        self._batching.dim_names = traced.dim_names
+        return compiled.engine_model
 
 
 class _SpecDecodeModuleV3VisionCachePipelineModel(
