@@ -1992,6 +1992,7 @@ def MO_SliceOp : MO_TensorOp<"slice", [
   }];
   let hasVerifier = 1;
   let hasFolder = 1;
+  let hasCanonicalizeMethod = 1;
 }
 
 def MO_SubOp : MO_ElementWiseBinaryMonoTypeOp<"sub", [
