@@ -33,6 +33,7 @@ from std.sys.info import CompilationTarget
 
 from ._driver_common import _DumpPath
 from .compile import _compile_code, _ptxas_compile, _to_sass
+from .info import default_accelerator
 
 
 def _is_path_like(ss: StringSpan) -> Bool:
@@ -227,7 +228,7 @@ def _write_dump[
     boolean."""
     comptime if dest.isa[def() thin -> Path]():
         comptime dest_fn = dest.unsafe_get[def() thin -> Path]()
-        dest_fn().write_text(text)
+        _expand_path(String(dest_fn()), module_name).write_text(text)
     elif dest.isa[Path]():
         _expand_path(String(dest.unsafe_get[Path]()), module_name).write_text(
             text
@@ -362,3 +363,80 @@ def _dump_forms[
                 link_options=link_options,
             ]().asm
             _write_dump[llvm_dest](String(llvm_text), module_name=module_name)
+
+
+def dump_kernel[
+    func_type: TrivialRegisterPassable,
+    //,
+    func: func_type,
+    *,
+    target: CompilationTarget = default_accelerator(),
+    compile_options: StaticString = target.default_compile_options(),
+    link_options: StaticString = "",
+    asm: _DumpPath = False,
+    llvm: _DumpPath = False,
+    _sass: _DumpPath = False,
+    _ptxas_info_verbose: Bool = False,
+]() raises:
+    """Dumps the compiled forms of a kernel without launching it.
+
+    Each form takes `True` to print it, or a path or a function returning one
+    to write it to. A `%` in the path, given or returned, is replaced with the
+    compiled module's name. The `DUMP_GPU_*` defines override these
+    parameters, as they do for every kernel a `DeviceContext` compiles.
+
+    ```mojo
+    from max.gpu.host import dump_kernel
+
+    def kernel(x: Pointer[Int, MutUntrackedOrigin]):
+        x[unsafe_offset=0] = 1
+
+    dump_kernel[kernel, asm=True]()
+    ```
+
+    To dump the code a launch runs, pass the `target`, `compile_options` and
+    `link_options` that the launch compiles `func` with. A
+    `DeviceContext[target]` compiles for its own `target`, and a launch that
+    names no options uses the defaults, as `dump_kernel` does.
+
+    The parameters are compile-time values, so a call can stay in place
+    behind a define of your own, and it costs nothing while the define is
+    unset:
+
+    ```mojo
+    from std.sys import get_defined_bool
+
+    dump_kernel[kernel, asm=get_defined_bool["DUMP_MY_KERNELS"]()]()
+    ```
+
+    Parameters:
+        func_type: The type of `func` (inferred).
+        func: The kernel to dump.
+        target: The target to compile `func` for.
+        compile_options: The compile options to compile `func` with.
+        link_options: The link options to compile `func` with.
+        asm: Where to dump what the compiler emits as assembly: PTX on NVIDIA
+            GPUs, AMDGCN on AMD GPUs and AIR on Apple GPUs.
+        llvm: Where to dump the optimized LLVM IR.
+        _sass: Where to dump the SASS. Only NVIDIA targets have it, and it
+            needs the CUDA toolkit.
+        _ptxas_info_verbose: Whether to print the `ptxas -v` output. Only
+            NVIDIA targets have it, and it needs the CUDA toolkit.
+
+    Raises:
+        If a dump file can't be written, or a CUDA toolkit tool fails.
+    """
+    comptime dumps = _KernelDumps.from_options[
+        target,
+        dump_asm=asm,
+        dump_llvm=llvm,
+        dump_sass=_sass,
+        ptxas_info_verbose=_ptxas_info_verbose,
+    ]()
+    _dump_forms[
+        func,
+        target=target,
+        compile_options=compile_options,
+        link_options=link_options,
+        dumps=dumps,
+    ]()
