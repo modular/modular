@@ -22,13 +22,20 @@ from max.gpu.host import (
     LaunchAttribute,
     NearComputeGeneralPurposeScratchpadExecutionConfig,
 )
+from max.gpu.host import _DumpPath
+from max.gpu.host._dump import _dump_requested, _KernelDumps
 from max.gpu.host.nvidia import LaunchAttributeHolderExecutionConfig
 from max.gpu.host.nvidia.launch_config import (
     _CLUSTER_DIM_ATTRIBUTE_ERROR,
     _holds_cluster_dim_attribute,
 )
 from ..status import STATUS_INVALID_ARG, STATUS_UNSUPPORTED, HALError
-from . import ConstantMemoryMappingExecutionConfig
+from . import (
+    AsmDumpableExecutionConfig,
+    ConstantMemoryMappingExecutionConfig,
+    LlvmDumpableExecutionConfig,
+    VendorIRDumpableExecutionConfig,
+)
 
 
 # ===-----------------------------------------------------------------------===#
@@ -41,7 +48,11 @@ struct GPUExecutionConfiguration[
     has_cluster_dim: Bool = False,
     has_launch_attributes: Bool = False,
     has_constant_memory: Bool = False,
+    has_asm: Bool = False,
+    has_vendor_ir: Bool = False,
+    dumps: _KernelDumps = _KernelDumps(),
 ](
+    AsmDumpableExecutionConfig where has_asm,
     BlockExecutionConfig,
     ClusterExecutionConfig where has_cluster_dim,
     ConstantMemoryMappingExecutionConfig where has_constant_memory,
@@ -49,8 +60,10 @@ struct GPUExecutionConfiguration[
     ExecutionConfig,
     GridBlockExecutionConfig,
     LaunchAttributeHolderExecutionConfig where has_launch_attributes,
+    LlvmDumpableExecutionConfig,
     Movable,
     NearComputeGeneralPurposeScratchpadExecutionConfig,
+    VendorIRDumpableExecutionConfig where has_vendor_ir,
 ):
     """Describes the execution configuration of a GPU kernel launch.
 
@@ -68,7 +81,17 @@ struct GPUExecutionConfiguration[
         has_constant_memory: Whether the target supports constant memory
             mappings. If so, the configuration holds them and conforms to
             `ConstantMemoryMappingExecutionConfig`.
+        has_asm: Whether the target has an assembly form to dump.
+        has_vendor_ir: Whether the target has a vendor IR form to dump.
+        dumps: Where to dump each form of the kernel.
     """
+
+    comptime asm_dump_path: _DumpPath = Self.dumps.asm
+    """Where to dump the kernel's assembly."""
+    comptime llvm_dump_path: _DumpPath = Self.dumps.llvm
+    """Where to dump the kernel's optimized LLVM IR."""
+    comptime vendor_ir_dump_path: _DumpPath = Self.dumps.vendor_ir
+    """Where to dump the kernel's vendor IR."""
 
     # ===-------------------------------------------------------------------===#
     # Fields
@@ -97,6 +120,15 @@ struct GPUExecutionConfiguration[
         var shared_mem_bytes: Int = 0,
     ):
         """The 'all members' constructor with reasonable defaults set."""
+        comptime assert (
+            Self.has_asm or not _dump_requested[Self.dumps.asm]()
+        ), "an assembly dump needs a configuration with `has_asm`"
+        comptime assert (
+            Self.has_vendor_ir or not _dump_requested[Self.dumps.vendor_ir]()
+        ), "a vendor IR dump needs a configuration with `has_vendor_ir`"
+        comptime assert (
+            not Self.dumps.ptxas_info_verbose
+        ), "a GPU execution configuration can't print `ptxas -v` output yet"
         self.grid_dim = grid_dim
         self.block_dim = block_dim
         comptime if Self.has_cluster_dim:
@@ -336,6 +368,8 @@ def _to_gpu_execution_config[
     has_cluster_dim: Bool = False,
     has_launch_attributes: Bool = False,
     has_constant_memory: Bool = False,
+    has_asm: Bool = False,
+    has_vendor_ir: Bool = False,
 ](
     execution_config: ExecutionConfigType,
     attributes: Optional[
@@ -345,6 +379,8 @@ def _to_gpu_execution_config[
     has_cluster_dim=has_cluster_dim,
     has_launch_attributes=has_launch_attributes,
     has_constant_memory=has_constant_memory,
+    has_asm=has_asm,
+    has_vendor_ir=has_vendor_ir,
 ]:
     """Converts a generic execution config to a concrete GPU config.
 
@@ -439,6 +475,8 @@ def _to_gpu_execution_config[
         has_cluster_dim=has_cluster_dim,
         has_launch_attributes=has_launch_attributes,
         has_constant_memory=has_constant_memory,
+        has_asm=has_asm,
+        has_vendor_ir=has_vendor_ir,
     ](
         grid_dim=grid_dim,
         block_dim=block_dim,
