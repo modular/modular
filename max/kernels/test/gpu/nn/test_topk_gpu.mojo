@@ -23,7 +23,13 @@ from std.benchmark import (
     BenchMetric,
     ThroughputMeasure,
 )
+from max.gpu import thread_idx
 from max.gpu.host import DeviceContext
+from max.gpu.primitives.grid_controls import (
+    PDLLevel,
+    launch_dependent_grids,
+    pdl_launch_attributes,
+)
 
 from layout import (
     Coord,
@@ -44,6 +50,7 @@ from nn.topk import (
     gumbel_sampling_gpu,
     topk_gpu,
 )
+from std.time import sleep
 from std.testing import assert_almost_equal, assert_equal, assert_true
 
 from std.utils import IndexList
@@ -951,6 +958,105 @@ def test_topk_zero_k_row[dtype: DType](ctx: DeviceContext[]) raises:
             )
 
 
+def _publish_k_late(
+    k: MutPointer[Int64, MutUntrackedOrigin],
+    rows: Int32,
+    value: Int64,
+    delay_us: Int32,
+):
+    """Releases the dependent grid, sleeps, then writes `k[row] = value`."""
+    launch_dependent_grids()
+    sleep(Float64(delay_us) * 1e-6)
+    var row = Int(thread_idx.x)
+    if row < Int(rows):
+        k.unsafe_offset(row).unsafe_store(value)
+
+
+def test_k_from_pdl_predecessor[
+    max_k: Int
+](ctx: DeviceContext, num_blocks_per_input: Optional[Int]) raises:
+    """A per-row `k` that the kernel launched just before writes is honored.
+
+    Top-k launches with PDL, so it can start before the kernel that writes its
+    per-row `k` ends. The producer here releases its dependent at once and
+    writes `k` only after a delay. A top-k kernel that reads `k` before its PDL
+    wait keeps the stale `k = 1` and leaves dead values in slots `1..max_k`.
+    The two calls reach the warp kernel (no block count) and the in-place
+    stage 1 (a block count). The driver may not overlap every launch, so the
+    check runs over several.
+    """
+    comptime N = 1024
+    comptime batch_size = 4
+    comptime launches = 8
+    print(
+        "==== Top-K [k from a PDL predecessor] max_k=",
+        max_k,
+        " num_blocks_per_input=",
+        num_blocks_per_input.or_else(0),
+    )
+
+    var device_in = ctx.enqueue_create_buffer[DType.float32](batch_size * N)
+    var device_k = ctx.enqueue_create_buffer[.int64](batch_size)
+    var device_out_vals = ctx.enqueue_create_buffer[DType.float32](
+        batch_size * max_k
+    )
+    var device_out_idxs = ctx.enqueue_create_buffer[.int64](batch_size * max_k)
+    with device_in.map_to_host() as in_host:
+        for row in range(batch_size):
+            for col in range(N):
+                in_host[row * N + col] = Float32(col)
+
+    var device_in_tt = TileTensor(device_in, row_major(batch_size, N))
+    var device_out_vals_tt = TileTensor(
+        device_out_vals, row_major(batch_size, max_k)
+    )
+    var device_out_idxs_tt = TileTensor(
+        device_out_idxs, row_major(batch_size, max_k)
+    )
+    var k_tt = TileTensor(device_k, row_major(batch_size))
+    var vals_host = ctx.enqueue_create_host_buffer[DType.float32](
+        batch_size * max_k
+    )
+
+    for launch in range(launches):
+        ctx.enqueue_memset[.int64](device_k, 1)
+        ctx.enqueue_function[_publish_k_late](
+            device_k,
+            Int32(batch_size),
+            Int64(max_k),
+            Int32(2000),
+            grid_dim=1,
+            block_dim=batch_size,
+            attributes=pdl_launch_attributes(PDLLevel.ON),
+        )
+        topk_gpu[sampling=False](
+            ctx,
+            max_k,
+            device_in_tt,
+            device_out_vals_tt,
+            device_out_idxs_tt,
+            k=k_tt.as_unsafe_any_origin().as_imm(),
+            num_blocks_per_input=num_blocks_per_input,
+        )
+        ctx.enqueue_copy(vals_host, device_out_vals)
+        ctx.synchronize()
+        for row in range(batch_size):
+            for j in range(max_k):
+                assert_equal(
+                    vals_host[row * max_k + j],
+                    Float32(N - 1 - j),
+                    String(
+                        t"launch {launch}, row {row}, slot {j}: top-k used a"
+                        t" stale k"
+                    ),
+                )
+
+    _ = device_in^
+    _ = device_k^
+    _ = device_out_vals^
+    _ = device_out_idxs^
+
+
 def main() raises:
     comptime llama3_vocab_size = 128256
     with DeviceContext() as ctx:
@@ -1308,3 +1414,9 @@ def main() raises:
 
         # Regression: a per-row k=0 must emit the skip-token sentinel (0), not garbage.
         test_topk_zero_k_row[dtype](ctx)
+
+        # Regression: each top-k kernel reads a per-row k written by its PDL
+        # predecessor after its wait.
+        comptime if ctx.target.is_nvidia_gpu():
+            test_k_from_pdl_predecessor[5](ctx, None)
+            test_k_from_pdl_predecessor[5](ctx, 2)
