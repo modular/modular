@@ -1021,3 +1021,6 @@ Most code that no longer compiles matches one of these patterns:
 - [#7918](https://github.com/modular/modular/issues/7918) - The compiler now
   rejects initializing or assigning a value from a call whose result has a
   wider origin than the destination.
+
+- A program that crashes under `mojo run` no longer makes `mojo` send a crash
+  report of itself to Modular.
