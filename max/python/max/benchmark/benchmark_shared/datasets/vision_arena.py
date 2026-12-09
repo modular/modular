@@ -18,6 +18,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from datasets import load_dataset
+from max.benchmark.benchmark_shared.seeds import Seeds
 from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 
 from .local import LocalBenchmarkDataset
@@ -39,6 +40,8 @@ class VisionArenaBenchmarkDataset(LocalBenchmarkDataset):
         tokenizer: PreTrainedTokenizerBase,
         output_lengths: Sequence[int] | None = None,
         shuffle: bool = True,
+        *,
+        seeds: Seeds,
         **kwargs,
     ) -> RequestSamples:
         """Samples vision requests from the VisionArena dataset."""

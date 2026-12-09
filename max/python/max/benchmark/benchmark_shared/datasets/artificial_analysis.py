@@ -32,10 +32,11 @@ than emit uniform synthetic text.
 from __future__ import annotations
 
 import logging
-import random
 from collections.abc import Iterator, Sequence
 
 from datasets import Dataset, load_dataset
+from max.benchmark.benchmark_shared.ratio_split import RatioSplit
+from max.benchmark.benchmark_shared.seeds import Seeds
 from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 
 from .distribution import BaseDistribution, DistributionParameter
@@ -102,6 +103,12 @@ class ArtificialAnalysisBenchmarkDataset(BenchmarkDataset):
     def fetch(self) -> None:
         """No-op: content is loaded lazily in :meth:`sample_requests`."""
 
+    def _load_dataset(self) -> Dataset:
+        """Load the article split, memory-mapped rather than materialized."""
+        dataset = load_dataset(DEFAULT_HF_REPO, split=DEFAULT_HF_SPLIT)
+        assert isinstance(dataset, Dataset)
+        return dataset
+
     def sample_requests(
         self,
         num_requests: int,
@@ -110,7 +117,8 @@ class ArtificialAnalysisBenchmarkDataset(BenchmarkDataset):
         shuffle: bool = True,
         input_len: DistributionParameter | None = None,
         output_len: DistributionParameter | None = None,
-        seed: int | None = None,
+        *,
+        seeds: Seeds,
         **kwargs,
     ) -> RequestSamples:
         """Generate ``num_requests`` AA-style prompts sized to an input budget.
@@ -123,7 +131,8 @@ class ArtificialAnalysisBenchmarkDataset(BenchmarkDataset):
                 When provided, they take precedence over ``output_len`` and
                 ``ignore_eos`` is enabled so the model generates the full
                 budget (AA requires "at least N" output tokens).
-            shuffle: Whether to shuffle the content order. Default ``True``.
+            shuffle: Whether to shuffle the article order that the requests
+                read their content from in turn. Default ``True``.
             input_len: Input-token budget per prompt as a distribution (such as
                 ``"N(10000, 1500)"`` or a constant like ``10000``); sampled
                 per request and measured with the served model's tokenizer
@@ -132,7 +141,11 @@ class ArtificialAnalysisBenchmarkDataset(BenchmarkDataset):
                 sampled per request when ``output_lengths`` is not given. The
                 sample is used as a max-tokens cap with EOS left enabled (the
                 model may stop early but cannot run away).
-            seed: Seed for reproducible content/length sampling. Default 0.
+            seeds: Seeds of the benchmark's random draws. Request ``i`` draws
+                its budgets from its own stream and reads on from the articles
+                the requests before it used, so it depends only on them. Each
+                block of ``len(_TASK_TEMPLATES)`` requests uses every task
+                once.
             **kwargs: Accepted for interface compatibility; unused.
 
         Returns:
@@ -157,13 +170,18 @@ class ArtificialAnalysisBenchmarkDataset(BenchmarkDataset):
             else None
         )
 
-        # Balanced task mix, shuffled so task doesn't track request order.
-        rng = random.Random(seed)
         task_pool = tuple(_TASK_TEMPLATES)
-        tasks = [task_pool[i % len(task_pool)] for i in range(num_requests)]
-        rng.shuffle(tasks)
-
-        content_iter = self._iter_articles(shuffle, seed)
+        task_split = RatioSplit(
+            [1 / len(task_pool)] * len(task_pool), order=seeds.task_order
+        )
+        tasks: list[str] = []
+        dataset = self._load_dataset()
+        article_order: Sequence[int] = range(len(dataset))
+        if shuffle:
+            article_order = seeds.row_order().shuffled(article_order)
+        # One walk through the articles across all requests, so no two
+        # requests share content and none is a cache hit for another.
+        articles = _iter_articles(dataset, article_order)
 
         def count(text: str) -> int:
             return len(tokenizer.encode(text, add_special_tokens=False))
@@ -177,13 +195,15 @@ class ArtificialAnalysisBenchmarkDataset(BenchmarkDataset):
         sampled: list[SampledRequest] = []
         prompt_lens: list[int] = []
         for i in range(num_requests):
-            task = tasks[i]
+            rng = seeds.conversation(i).stream()
+            task = task_pool[task_split.category(i)]
+            tasks.append(task)
             prefix, suffix = _TASK_TEMPLATES[task]
 
             # Per-request input budget sampled from the distribution; reserve
             # the template's own tokens so the whole prompt lands near it.
             req_input_len = max(
-                round(input_dist.sample_value()), _MIN_INPUT_LEN
+                round(input_dist.sample_value(rng)), _MIN_INPUT_LEN
             )
             overhead = task_overhead[task]
             content_budget = req_input_len - overhead
@@ -193,9 +213,7 @@ class ArtificialAnalysisBenchmarkDataset(BenchmarkDataset):
                     f"'{task}' (template overhead is {overhead} model tokens)"
                 )
 
-            content = self._fill_content(
-                content_iter, content_budget, tokenizer
-            )
+            content = self._fill_content(articles, content_budget, tokenizer)
             prompt = f"{prefix}{content}{suffix}"
 
             prompt_len = count(prompt)
@@ -209,7 +227,7 @@ class ArtificialAnalysisBenchmarkDataset(BenchmarkDataset):
                 req_ignore_eos = True
             elif output_dist is not None:
                 req_output_len = max(
-                    round(output_dist.sample_value()), _MIN_OUTPUT_LEN
+                    round(output_dist.sample_value(rng)), _MIN_OUTPUT_LEN
                 )
                 req_ignore_eos = False
             else:
@@ -238,23 +256,6 @@ class ArtificialAnalysisBenchmarkDataset(BenchmarkDataset):
             )
 
         return RequestSamples(requests=sampled)
-
-    def _iter_articles(self, shuffle: bool, seed: int | None) -> Iterator[str]:
-        """Yield non-empty article texts from the HF dataset.
-
-        Loads the full split (memory-mapped Arrow, not materialized) and walks
-        index order, shuffled for content diversity. Articles are read lazily,
-        so only as many as the prompts need are fetched.
-        """
-        dataset = load_dataset(DEFAULT_HF_REPO, split=DEFAULT_HF_SPLIT)
-        assert isinstance(dataset, Dataset)
-        indices = list(range(len(dataset)))
-        if shuffle:
-            random.Random(seed).shuffle(indices)
-        for idx in indices:
-            text = (dataset[idx][DEFAULT_HF_TEXT_FIELD] or "").strip()
-            if text:
-                yield text
 
     def _fill_content(
         self,
@@ -293,3 +294,15 @@ class ArtificialAnalysisBenchmarkDataset(BenchmarkDataset):
             )
 
         return tokenizer.decode(token_ids[:budget], skip_special_tokens=True)
+
+
+def _iter_articles(dataset: Dataset, order: Sequence[int]) -> Iterator[str]:
+    """Yields the non-empty articles in ``order``.
+
+    Articles are read lazily from the memory-mapped split, so only as many as
+    the prompts need are fetched.
+    """
+    for idx in order:
+        text = (dataset[idx][DEFAULT_HF_TEXT_FIELD] or "").strip()
+        if text:
+            yield text

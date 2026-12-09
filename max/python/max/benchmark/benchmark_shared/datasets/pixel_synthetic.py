@@ -20,6 +20,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from max.benchmark.benchmark_shared.seeds import Seeds
 from PIL import Image
 from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 from typing_extensions import override
@@ -62,6 +63,8 @@ class SyntheticPixelBenchmarkDataset(PixelBenchmarkDataset):
         tokenizer: PreTrainedTokenizerBase | None,
         output_lengths: Sequence[int] | None = None,
         shuffle: bool = True,
+        *,
+        seeds: Seeds,
         **kwargs: Any,
     ) -> RequestSamples:
         image_options = self._build_image_options(

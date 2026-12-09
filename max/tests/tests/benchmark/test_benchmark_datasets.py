@@ -26,8 +26,8 @@ from typing import TypedDict
 from unittest.mock import Mock, mock_open, patch
 
 import msgspec
-import numpy as np
 import pytest
+from datasets import Dataset
 from huggingface_hub import errors as hf_hub_errors
 from max.benchmark.benchmark_shared import datasets
 from max.benchmark.benchmark_shared.config import ServingBenchmarkConfig
@@ -68,6 +68,9 @@ from max.benchmark.benchmark_shared.datasets.agentic_tools import (
 from max.benchmark.benchmark_shared.datasets.all import (
     _resolve_agentic_tool_profiles,
 )
+from max.benchmark.benchmark_shared.datasets.artificial_analysis import (
+    _TASK_TEMPLATES,
+)
 from max.benchmark.benchmark_shared.datasets.chat_judge import (
     ChatJudgeBenchmarkDataset,
 )
@@ -93,6 +96,7 @@ from max.benchmark.benchmark_shared.datasets.types import (
     ChatSamples,
     RequestSamples,
 )
+from max.benchmark.benchmark_shared.seeds import Seeds
 from PIL import Image
 from tests.benchmark.benchmark_fakes import FakeTokenizer, fake_loader
 from transformers import PreTrainedTokenizerFast
@@ -482,6 +486,7 @@ def _sample_random_requests(
             sys_prompt_ratio=sys_prompt_ratio,
             max_num_unique_sys_prompt=max_num_unique_sys_prompt,
             **optional_options,
+            seeds=Seeds(0),
         )
 
 
@@ -498,6 +503,65 @@ def test_random_sample_requests() -> None:
     assert len(samples.requests) == 2
     for request in samples.requests:
         assert isinstance(request, SampledRequest)
+
+
+def test_random_requests_do_not_depend_on_the_request_count() -> None:
+    """Request i is the same whether 4 or 12 requests are sampled."""
+    tok = FakeTokenizer()
+    dataset = BenchmarkDataset.from_flags(dataset_name="random")
+    assert isinstance(dataset, RandomBenchmarkDataset)
+
+    def sample(num_requests: int) -> list[tuple[int, int | None]]:
+        with TokenizerPool(tok, loader=fake_loader) as pool:
+            samples = dataset.sample_requests(
+                num_requests=num_requests,
+                tokenizer=tok,
+                pool=pool,
+                input_len="N(64, 16)",
+                output_len="N(16, 4)",
+                sys_prompt_ratio=0.25,
+                max_num_unique_sys_prompt=3,
+                seeds=Seeds(0),
+            )
+        return [(r.prompt_len, r.output_len) for r in samples.requests]
+
+    first = sample(12)
+    assert first[:4] == sample(4)
+    assert len(set(first)) > 1
+
+
+def test_random_sessions_do_not_depend_on_the_session_count() -> None:
+    """Session i is the same whether 4 or 12 sessions are sampled."""
+    tok = FakeTokenizer()
+    dataset = BenchmarkDataset.from_flags(dataset_name="random")
+    assert isinstance(dataset, RandomBenchmarkDataset)
+
+    def sample(
+        num_sessions: int,
+    ) -> list[list[tuple[str, int, float | None]]]:
+        with TokenizerPool(tok, loader=fake_loader) as pool:
+            samples = dataset.gen_multiturn_random_requests(
+                input_len="N(64, 16)",
+                output_len="N(16, 4)",
+                num_chat_sessions=num_sessions,
+                num_turns="N(3, 1)",
+                delay_between_chat_turns="N(500, 100)",
+                pool=pool,
+                sys_prompt_ratio=0.25,
+                max_num_unique_sys_prompt=3,
+                seeds=Seeds(0),
+            )
+        return [
+            [
+                (m.source, m.num_tokens, m.delay_until_next_message)
+                for m in session.messages
+            ]
+            for session in samples.chat_sessions
+        ]
+
+    first = sample(12)
+    assert first[:4] == sample(4)
+    assert len({len(session) for session in first}) > 1
 
 
 @pytest.mark.parametrize("sys_prompt_ratio", [0.0, 0.9])
@@ -539,7 +603,7 @@ def test_random_sample_requests_rejects_output_that_fills_context() -> None:
     with pytest.raises(
         ValueError,
         match=(
-            r"Output length 92 \(longest sampled from output_len='92'\)"
+            r"Output length 92 \(sampled from output_len='92'\)"
             r" leaves no room for a prompt of at least 4"
             r" tokens: 92 \+ 4 exceeds 95 tokens \(0\.95 x model max"
             r" length 100\)\."
@@ -656,7 +720,7 @@ def test_random_sample_requests_rejects_images_that_fill_context() -> None:
     with pytest.raises(
         ValueError,
         match=(
-            r"Output length 10 \(longest sampled from output_len='10'\)"
+            r"Output length 10 \(sampled from output_len='10'\)"
             r" plus 1024 image tokens \(4 x 256\) leaves no room for a"
             r" prompt of at least 4 tokens: 10 \+ 1024 \+ 4 exceeds 950"
             r" tokens \(0\.95 x model max length 1000\)\. Lower the"
@@ -781,11 +845,8 @@ def test_from_flags_with_dataset_path_is_local_mode(
     assert dataset.dataset_mode == "local"
 
 
-@patch("os.path.exists")
-def test_obfuscated_conversations_missing_seed(mock_exists: Mock) -> None:
-    """Test that ObfuscatedConversationsBenchmarkDataset requires seed parameter."""
-    mock_exists.return_value = True
-
+def test_obfuscated_conversations_samples_with_replacement() -> None:
+    """ObfuscatedConversationsBenchmarkDataset samples the requested count."""
     # Mock tokenizer
     mock_tokenizer = Mock(spec=PreTrainedTokenizerBase)
     mock_tokenizer.vocab_size = 1000
@@ -794,35 +855,6 @@ def test_obfuscated_conversations_missing_seed(mock_exists: Mock) -> None:
     mock_tokenizer.decode.return_value = "random text"
     mock_tokenizer.return_value.input_ids = [100, 101, 102]
 
-    dataset = BenchmarkDataset.from_flags(
-        dataset_name="obfuscated-conversations",
-        dataset_path="/path/to/obfuscated.jsonl",
-    )
-    assert isinstance(dataset, ObfuscatedConversationsBenchmarkDataset)
-
-    # Test that missing seed parameter raises ValueError
-    with pytest.raises(
-        ValueError,
-        match="seed is required for ObfuscatedConversationsBenchmarkDataset",
-    ):
-        dataset.sample_requests(
-            num_requests=2,
-            tokenizer=mock_tokenizer,
-            output_lengths=[10, 20],
-        )
-
-
-def test_obfuscated_conversations_with_seed() -> None:
-    """Test that ObfuscatedConversationsBenchmarkDataset works with seed parameter."""
-    # Mock tokenizer
-    mock_tokenizer = Mock(spec=PreTrainedTokenizerBase)
-    mock_tokenizer.vocab_size = 1000
-    mock_tokenizer.all_special_ids = {0, 1, 2}
-    mock_tokenizer.encode.return_value = [100]
-    mock_tokenizer.decode.return_value = "random text"
-    mock_tokenizer.return_value.input_ids = [100, 101, 102]
-
-    # Test that providing seed parameter works
     with (
         patch(
             "builtins.open",
@@ -841,7 +873,7 @@ def test_obfuscated_conversations_with_seed() -> None:
             num_requests=2,
             tokenizer=mock_tokenizer,
             output_lengths=[10, 20],
-            seed=42,
+            seeds=Seeds(42),
         )
         assert len(samples.requests) == 2
         for request in samples.requests:
@@ -913,6 +945,7 @@ def test_code_debug_pinned_output_lengths_survive_skipped_prompts(
         tokenizer=FakeTokenizer(model_max_length=2000),
         output_lengths=pinned_output_lengths,
         shuffle=False,
+        seeds=Seeds(0),
     )
 
     assert [
@@ -1020,6 +1053,7 @@ def test_image_edit_dataset_sample_requests(tmp_path: Path) -> None:
         image_width=1024,
         image_steps=28,
         image_guidance_scale=3.5,
+        seeds=Seeds(0),
     )
     request = samples.requests[0]
     assert isinstance(request, PixelGenerationSampledRequest)
@@ -1059,6 +1093,7 @@ def test_image_edit_dataset_forwards_num_frames(tmp_path: Path) -> None:
         image_width=832,
         image_height=480,
         num_frames=81,
+        seeds=Seeds(0),
     )
     request = samples.requests[0]
     assert isinstance(request, PixelGenerationSampledRequest)
@@ -1076,7 +1111,7 @@ def test_image_edit_dataset_invalid_jsonl(tmp_path: Path) -> None:
     )
 
     with pytest.raises(ValueError, match="Invalid JSON"):
-        dataset.sample_requests(num_requests=1, tokenizer=None)
+        dataset.sample_requests(num_requests=1, tokenizer=None, seeds=Seeds(0))
 
 
 def test_synthetic_pixel_dataset_sample_requests_for_image_to_image() -> None:
@@ -1091,6 +1126,7 @@ def test_synthetic_pixel_dataset_sample_requests_for_image_to_image() -> None:
         image_height=832,
         image_steps=18,
         image_guidance_scale=3.0,
+        seeds=Seeds(0),
     )
 
     assert len(samples.requests) == 2
@@ -1117,6 +1153,7 @@ def test_synthetic_pixel_dataset_sample_requests_for_image_to_video() -> None:
         image_width=832,
         image_height=480,
         num_frames=81,
+        seeds=Seeds(0),
     )
 
     assert len(samples.requests) == 2
@@ -1146,6 +1183,7 @@ def test_random_multiturn_emits_zero_prefix_turns() -> None:
             pool=pool,
             sys_prompt_ratio=0.0,
             max_num_unique_sys_prompt=1,
+            seeds=Seeds(0),
         )
 
     assert all(s.prefix_turns == 0 for s in samples.chat_sessions)
@@ -1159,7 +1197,6 @@ def test_random_multiturn_truncation_logged_once_as_warning(
     # 0.95 * 200 = 190 usable tokens and each turn takes 32 + 16 = 48, so a
     # session fits 3 turns. Sessions planned at 2 turns fit; sessions planned
     # at 5 keep 3 and drop 2.
-    np.random.seed(42)
     tok = FakeTokenizer(model_max_length=200)
     dataset = BenchmarkDataset.from_flags(dataset_name="random")
     assert isinstance(dataset, RandomBenchmarkDataset)
@@ -1177,6 +1214,7 @@ def test_random_multiturn_truncation_logged_once_as_warning(
                 pool=pool,
                 sys_prompt_ratio=0.0,
                 max_num_unique_sys_prompt=1,
+                seeds=Seeds(0),
             )
 
     kept_turns = [len(s.messages) // 2 for s in samples.chat_sessions]
@@ -1207,9 +1245,10 @@ def test_random_multiturn_truncation_logged_once_as_warning(
 
 
 def test_resolve_constant_delay_ms() -> None:
-    assert resolve_constant_delay_ms(None) is None
-    assert resolve_constant_delay_ms(12) == 12.0
-    assert resolve_constant_delay_ms("0") == 0.0
+    rng = Seeds(0).constant_delay().stream()
+    assert resolve_constant_delay_ms(None, rng) is None
+    assert resolve_constant_delay_ms(12, rng) == 12.0
+    assert resolve_constant_delay_ms("0", rng) == 0.0
 
 
 @pytest.mark.parametrize("max_output_len", [None, 12])
@@ -1239,6 +1278,7 @@ def test_instruct_coder_multiturn_fit_distributions(
             max_output_len=max_output_len,
             delay_between_turns_dist="100",
             sys_prompt_ratio=0.0,
+            seeds=Seeds(0),
         )
 
     assert len(samples.chat_sessions) == 4
@@ -1288,6 +1328,7 @@ def test_instruct_coder_multiturn_compatible_with_image_augmentation(
             output_len="20",
             delay_between_turns_dist="100",
             sys_prompt_ratio=0.0,
+            seeds=Seeds(0),
         )
 
     augment_samples_with_images(
@@ -1297,6 +1338,7 @@ def test_instruct_coder_multiturn_compatible_with_image_augmentation(
         image_long_side=256,
         image_aspect_ratio=1.0,
         turn="first",
+        seeds=Seeds(0),
     )
 
     assert len(samples.chat_sessions) == 4
@@ -1341,6 +1383,7 @@ def test_chat_judge_gen_chat_sessions_sets_per_turn_delay(
         tokenizer=FakeTokenizer(),
         shuffle=False,
         delay_between_turns_dist="100",
+        seeds=Seeds(0),
     )
 
     (session,) = samples.chat_sessions
@@ -1369,6 +1412,7 @@ def test_chat_judge_gen_chat_sessions_no_delay_by_default(
         num_sessions=1,
         tokenizer=FakeTokenizer(),
         shuffle=False,
+        seeds=Seeds(0),
     )
 
     (session,) = samples.chat_sessions
@@ -1393,7 +1437,7 @@ def test_every_user_body_is_marked_distinct() -> None:
             delay_between_turns_dist=None,
             sys_prompt_ratio=0.0,
             max_num_unique_sys_prompt=1,
-            shuffle_pool=False,
+            seeds=Seeds(0),
             log_prefix="test-wrap",
         )
 
@@ -1431,7 +1475,6 @@ def test_a_session_does_not_depend_on_the_session_count() -> None:
     tok = FakeTokenizer(model_max_length=50_000)
 
     def sessions(num_sessions: int) -> list[list[tuple[str, int]]]:
-        np.random.seed(42)
         with TokenizerPool(tok, loader=fake_loader) as pool:
             samples = build_fitted_chat_samples(
                 pool=pool,
@@ -1443,7 +1486,7 @@ def test_a_session_does_not_depend_on_the_session_count() -> None:
                 delay_between_turns_dist="U(0, 1000)",
                 sys_prompt_ratio=0.0,
                 max_num_unique_sys_prompt=1,
-                shuffle_pool=False,
+                seeds=Seeds(0),
                 log_prefix="test-invariant",
             )
         return [
@@ -1472,7 +1515,7 @@ def test_a_truncated_session_still_ends_without_a_delay() -> None:
             delay_between_turns_dist="30000",
             sys_prompt_ratio=0.0,
             max_num_unique_sys_prompt=1,
-            shuffle_pool=False,
+            seeds=Seeds(0),
             log_prefix="test",
         )
     assert samples.chat_sessions, "expected truncated-but-usable sessions"
@@ -1507,7 +1550,7 @@ def test_truncated_sessions_logged_once_in_aggregate(
                 delay_between_turns_dist=None,
                 sys_prompt_ratio=0.0,
                 max_num_unique_sys_prompt=1,
-                shuffle_pool=False,
+                seeds=Seeds(0),
                 log_prefix="test-truncate",
             )
 
@@ -1632,6 +1675,7 @@ def test_nemotron_opencode_sample_requests(mock_stream: Mock) -> None:
         shuffle=False,
         min_prompt_len=1,
         min_output_len=1,
+        seeds=Seeds(0),
     )
 
     # Row 1 (multi-turn ending on assistant) and row 3 (single user/assistant)
@@ -1676,6 +1720,7 @@ def test_nemotron_opencode_disable_tool_calls(mock_stream: Mock) -> None:
         enable_tool_calls=False,
         min_prompt_len=1,
         min_output_len=1,
+        seeds=Seeds(0),
     )
 
     # Only row 3 has zero tool/non-chat messages.
@@ -1701,6 +1746,7 @@ def test_nemotron_opencode_gen_multiturn(mock_stream: Mock) -> None:
         shuffle=False,
         min_input_len=1,
         min_output_len=1,
+        seeds=Seeds(0),
     )
 
     # Row 1 yields 2 user/assistant turns, row 2 has no assistant pair and
@@ -1811,7 +1857,7 @@ def test_nemotron_opencode_rejects_unknown_subset() -> None:
     dataset.subset = "does-not-exist"
     tok = Mock(spec=PreTrainedTokenizerBase)
     with pytest.raises(ValueError, match="Unknown Nemotron-OpenCode subset"):
-        dataset.sample_requests(num_requests=1, tokenizer=tok)
+        dataset.sample_requests(num_requests=1, tokenizer=tok, seeds=Seeds(0))
 
 
 def test_nemotron_opencode_rejects_dataset_path() -> None:
@@ -1887,11 +1933,20 @@ def _prompt_text(req: SampledRequest) -> str:
     return req.prompt_formatted
 
 
+class _FixedArticlesDataset(ArtificialAnalysisBenchmarkDataset):
+    """AA dataset that loads a fixed article list instead of the Hub split."""
+
+    def __init__(self, articles: list[str]) -> None:
+        super().__init__()
+        self._articles = Dataset.from_list([{"article": a} for a in articles])
+
+    def _load_dataset(self) -> Dataset:
+        return self._articles
+
+
 def _make_aa_dataset(articles: list[str]) -> ArtificialAnalysisBenchmarkDataset:
-    """AA dataset with ``_iter_articles`` stubbed to a fixed article list."""
-    dataset = ArtificialAnalysisBenchmarkDataset()
-    dataset._iter_articles = lambda *a, **k: iter(articles)  # type: ignore[method-assign]
-    return dataset
+    """AA dataset with its article split stubbed to a fixed article list."""
+    return _FixedArticlesDataset(articles)
 
 
 def test_aa_in_registry() -> None:
@@ -1907,7 +1962,9 @@ def test_aa_requires_input_len() -> None:
     """input_len is mandatory."""
     dataset = _make_aa_dataset(["word " * 100])
     with pytest.raises(ValueError, match="input_len is required"):
-        dataset.sample_requests(num_requests=1, tokenizer=FakeTokenizer())
+        dataset.sample_requests(
+            num_requests=1, tokenizer=FakeTokenizer(), seeds=Seeds(0)
+        )
 
 
 def test_aa_sizes_prompts_to_budget_and_rotates_tasks() -> None:
@@ -1924,14 +1981,18 @@ def test_aa_sizes_prompts_to_budget_and_rotates_tasks() -> None:
         tokenizer=FakeTokenizer(),
         output_lengths=[1000, 1500, 2000, 1000],
         input_len=input_len,
+        seeds=Seeds(0),
     )
 
     requests = samples.requests
     assert len(requests) == 4
 
-    # Balanced over AA's full task mix: distinct task prefixes per request.
-    leading_lines = {_prompt_text(r).split("\n", 1)[0] for r in requests}
-    assert len(leading_lines) == 4
+    # Four requests are one block, which uses each of AA's tasks once.
+    assert len(_TASK_TEMPLATES) == 4
+    template_heads = {p.split("\n", 1)[0] for p, _ in _TASK_TEMPLATES.values()}
+    assert {
+        _prompt_text(r).split("\n", 1)[0] for r in requests
+    } == template_heads
 
     for r, expected_out in zip(requests, [1000, 1500, 2000, 1000], strict=True):
         # Whole prompt is sized to the model-tokenizer budget.
@@ -1951,6 +2012,7 @@ def test_aa_without_output_lengths_leaves_eos_enabled() -> None:
         num_requests=2,
         tokenizer=FakeTokenizer(),
         input_len=2000,
+        seeds=Seeds(0),
     )
 
     for r in samples.requests:
@@ -1968,6 +2030,7 @@ def test_aa_sampled_output_len_caps_with_eos_enabled() -> None:
         tokenizer=FakeTokenizer(),
         input_len=2000,
         output_len=50,  # constant distribution -> deterministic cap
+        seeds=Seeds(0),
     )
 
     for r in samples.requests:
@@ -2023,7 +2086,7 @@ def test_system_prefix_lands_on_the_first_turn_only() -> None:
             delay_between_turns_dist=None,
             sys_prompt_ratio=0.5,
             max_num_unique_sys_prompt=1,
-            shuffle_pool=False,
+            seeds=Seeds(0),
             log_prefix="test-sys",
         )
 
@@ -2382,6 +2445,7 @@ def _build(
             agentic_rounds_per_turn=rounds,
             tool_text_pool=tool_pool,
             log_prefix="test",
+            seeds=Seeds(0),
         )
 
 
@@ -2469,6 +2533,7 @@ def test_full_flag_path_builds_the_documented_shape() -> None:
             agentic_rounds_per_turn=args.agentic_rounds_per_turn,
             tool_text_pool=[f"TOOL-{i} " * 20 for i in range(60)],
             log_prefix="test",
+            seeds=Seeds(0),
         )
 
     for session in samples.chat_sessions:
@@ -2549,6 +2614,7 @@ def test_block_output_lengths_rotate_onto_the_calls() -> None:
             agentic_rounds_per_turn="2",
             tool_text_pool=[f"TOOL-{i} " * 25 for i in range(12)],
             log_prefix="test",
+            seeds=Seeds(0),
         )
     decodes = [
         m.num_tokens
@@ -2577,6 +2643,7 @@ def test_a_block_without_rounds_keeps_its_own_output_len() -> None:
             max_num_unique_sys_prompt=1,
             min_input_len=4,
             log_prefix="test",
+            seeds=Seeds(0),
         )
     decodes = [
         m.num_tokens
@@ -2610,6 +2677,7 @@ def test_agentic_arguments_are_required_together(
                 max_num_unique_sys_prompt=1,
                 tools=tools,
                 agentic_rounds_per_turn=rounds,
+                seeds=Seeds(0),
             )
 
 
@@ -2630,6 +2698,7 @@ def test_round_tool_mix_follows_the_weights() -> None:
             tools=_weighted_tools(),
             agentic_rounds_per_turn="25",
             log_prefix="test",
+            seeds=Seeds(0),
         )
 
     lens = _round_input_lens(samples)
@@ -2656,6 +2725,7 @@ def test_fitted_output_ceiling_precedes_context_budget(
             sys_prompt_ratio=0,
             max_num_unique_sys_prompt=1,
             max_output_len=max_output_len,
+            seeds=Seeds(0),
         )
     if max_output_len is None:
         assert not samples.chat_sessions
@@ -2706,6 +2776,7 @@ def test_agentic_code_pinned_output_lengths_cover_only_sampled_requests(
         tokenizer=FakeTokenizer(),
         output_lengths=pinned_output_lengths,
         shuffle=False,
+        seeds=Seeds(0),
     )
 
     assert [
@@ -2725,4 +2796,5 @@ def test_agentic_code_rejects_too_few_pinned_output_lengths(
             tokenizer=FakeTokenizer(),
             output_lengths=[100],
             shuffle=False,
+            seeds=Seeds(0),
         )

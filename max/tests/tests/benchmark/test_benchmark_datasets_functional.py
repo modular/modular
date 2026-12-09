@@ -23,6 +23,7 @@ from max.benchmark.benchmark_shared.datasets._tokenizer_pool import (
 from max.benchmark.benchmark_shared.datasets.multiturn_distribution_fit import (
     _replacement_token_id,
 )
+from max.benchmark.benchmark_shared.seeds import Seeds
 from max.pipelines.lib import generate_local_model_path
 from transformers import AutoTokenizer, PreTrainedTokenizerBase
 
@@ -119,6 +120,7 @@ def test_random_dataset_sys_prompt_ratio_matches_requested(
                 sys_prompt_ratio=sys_prompt_ratio,
                 max_num_unique_sys_prompt=1,
                 shuffle=False,
+                seeds=Seeds(0),
             )
             assert len(samples.requests) == 10, "Expected 10 requests"
 

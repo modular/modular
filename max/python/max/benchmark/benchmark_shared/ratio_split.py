@@ -17,11 +17,19 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Sequence
+from typing import NamedTuple
 
 import numpy as np
 import numpy.typing as npt
 
 from .seeds import Seed
+
+
+class Selection(NamedTuple):
+    """The conversations a category took, and those it tried and refused."""
+
+    taken: list[int]
+    refused: list[int]
 
 
 class RatioSplit:
@@ -98,3 +106,71 @@ class RatioSplit:
         return int(
             np.searchsorted(np.cumsum(self.quotas(block)), rank, "right")
         )
+
+    def select(
+        self,
+        category: int,
+        num_conversations: int,
+        accepts: Callable[[int], bool],
+    ) -> Selection:
+        """Picks ``category``'s share of ``num_conversations`` conversations.
+
+        Walks each block's slots in order. The first slots, as many as the
+        block's quota for ``category``, are the block's own picks, and each
+        is taken if ``accepts`` it. A slot at or past ``num_conversations``
+        stands in for its own pick, so whether a conversation is taken does
+        not depend on how many follow it. A refused pick passes its place to
+        the next untried conversation: later in its block, in a later block,
+        or, past the last block, from the last block back. So a refusal costs
+        the category nothing while any conversation can take its place, and
+        only a refusal can make a result depend on how many conversations
+        follow.
+
+        Args:
+            category: The category to pick for.
+            num_conversations: How many conversations exist.
+            accepts: Whether a conversation can join ``category``.
+
+        Returns:
+            The conversations taken and those refused, each in the order
+            tried.
+        """
+        taken: list[int] = []
+        refused: list[int] = []
+        tried: set[int] = set()
+
+        def attempt(conversation: int) -> bool:
+            tried.add(conversation)
+            if accepts(conversation):
+                taken.append(conversation)
+                return True
+            refused.append(conversation)
+            return False
+
+        passed = 0
+        num_blocks = -(-num_conversations // self.block_size)
+        for block in range(num_blocks):
+            quota = self.quotas(block)[category]
+            for rank, slot in enumerate(self.order(block)):
+                if rank >= quota and passed == 0:
+                    break
+                conversation = block * self.block_size + int(slot)
+                if conversation >= num_conversations:
+                    continue
+                if rank < quota:
+                    if not attempt(conversation):
+                        passed += 1
+                elif attempt(conversation):
+                    passed -= 1
+        for block in reversed(range(num_blocks)):
+            for slot in self.order(block):
+                if passed == 0:
+                    return Selection(taken, refused)
+                conversation = block * self.block_size + int(slot)
+                if (
+                    conversation < num_conversations
+                    and conversation not in tried
+                    and attempt(conversation)
+                ):
+                    passed -= 1
+        return Selection(taken, refused)

@@ -256,7 +256,9 @@ def test_response_format_injection_clears_ignore_eos() -> None:
     with patch(
         "max.benchmark.benchmark_serving.sample_requests", return_value=samples
     ):
-        _sample_for_seed(args, MagicMock(), "text-generation", None, False, 0)
+        _sample_for_seed(
+            args, MagicMock(), "text-generation", None, False, Seeds(0)
+        )
 
     assert request.response_format is not None
     assert not request.ignore_eos
@@ -270,7 +272,9 @@ def test_ignore_eos_survives_without_a_response_format() -> None:
     with patch(
         "max.benchmark.benchmark_serving.sample_requests", return_value=samples
     ):
-        _sample_for_seed(args, MagicMock(), "text-generation", None, False, 0)
+        _sample_for_seed(
+            args, MagicMock(), "text-generation", None, False, Seeds(0)
+        )
 
     assert request.response_format is None
     assert request.ignore_eos
@@ -306,7 +310,9 @@ def test_response_format_injection_marks_every_user_turn() -> None:
     with patch(
         "max.benchmark.benchmark_serving.sample_requests", return_value=samples
     ):
-        _sample_for_seed(args, MagicMock(), "text-generation", None, True, 0)
+        _sample_for_seed(
+            args, MagicMock(), "text-generation", None, True, Seeds(0)
+        )
 
     by_source: dict[str, list[ResponseFormat | None]] = {
         "user": [],
@@ -340,7 +346,9 @@ def test_response_format_lands_on_the_last_turn_left_after_a_cut() -> None:
     with patch(
         "max.benchmark.benchmark_serving.sample_requests", return_value=samples
     ):
-        _sample_for_seed(args, MagicMock(), "text-generation", None, True, 0)
+        _sample_for_seed(
+            args, MagicMock(), "text-generation", None, True, Seeds(0)
+        )
 
     user_turns = [m for m in session.messages if m.source == "user"]
     assert len(user_turns) == 1
@@ -355,7 +363,9 @@ def test_chat_turns_unmarked_without_a_response_format() -> None:
     with patch(
         "max.benchmark.benchmark_serving.sample_requests", return_value=samples
     ):
-        _sample_for_seed(args, MagicMock(), "text-generation", None, True, 0)
+        _sample_for_seed(
+            args, MagicMock(), "text-generation", None, True, Seeds(0)
+        )
 
     assert all(m.response_format is None for m in session.messages)
 

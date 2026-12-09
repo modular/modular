@@ -44,6 +44,7 @@ from max.benchmark.benchmark_shared.request import (
     _build_sglang_video_form,
     get_request_driver_class,
 )
+from max.benchmark.benchmark_shared.seeds import Seeds
 from max.benchmark.benchmark_shared.single_turn import (
     build_single_turn_request_input,
 )
@@ -124,6 +125,7 @@ def test_synthetic_pixel_dataset_propagates_num_frames() -> None:
         image_height=480,
         image_steps=8,
         num_frames=17,
+        seeds=Seeds(0),
     )
     assert len(samples.requests) == 2
     for request in samples.requests:

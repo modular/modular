@@ -31,12 +31,10 @@ from __future__ import annotations
 import functools
 import json
 import logging
-import random
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, TypedDict
 
-import numpy as np
 from max.benchmark.benchmark_shared.datasets import (
     BenchmarkDataset,
     SampledRequest,
@@ -45,6 +43,7 @@ from max.benchmark.benchmark_shared.datasets._tokenizer_pool import (
     TokenizerPool,
     _default_loader,
 )
+from max.benchmark.benchmark_shared.seeds import Seeds
 from max.benchmark.benchmark_shared.utils import get_tokenizer, resolve_revision
 from transformers import PreTrainedTokenizerBase
 
@@ -166,7 +165,7 @@ def sample_workload(
 ) -> list[WorkloadEntry]:
     """Sample and tokenize a workload from a shared dataset loader.
 
-    Seeds NumPy and the ``random`` module from ``seed`` first, so a given
+    Every random draw comes from ``seed``, so a given
     ``(dataset, tokenizer, num_prompts, seed)`` reproduces the same bytes
     across the CLI and every runner that calls this.
 
@@ -174,7 +173,7 @@ def sample_workload(
         dataset: Dataset name (sharegpt, sonnet, random, …).
         tokenizer_name: HuggingFace tokenizer id or path.
         num_prompts: Number of requests to sample.
-        seed: Seed for the dataset sampler (and the RNGs it draws from).
+        seed: Root seed of the dataset sampler's random draws.
         dataset_path: Local dataset file, overriding the HuggingFace download.
         trust_remote_code: Trust remote code when loading the tokenizer.
         max_new_tokens: Override ``max_new_tokens`` for every request. ``None``
@@ -187,9 +186,6 @@ def sample_workload(
     Returns:
         The sampled workload entries, prompt tokens already resolved.
     """
-    np.random.seed(seed)
-    random.seed(seed)
-
     # Via ``get_tokenizer`` rather than ``AutoTokenizer`` so this matches what
     # ``TokenizerPool``'s workers build: the workers load through
     # ``get_tokenizer`` unconditionally, and it installs family-specific
@@ -231,6 +227,7 @@ def sample_workload(
         samples = benchmark_dataset.sample_requests(
             num_requests=num_prompts,
             tokenizer=tokenizer,
+            seeds=Seeds(seed),
             pool=pool,
             **kwargs,
         )

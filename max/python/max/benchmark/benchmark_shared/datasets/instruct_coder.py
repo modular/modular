@@ -17,9 +17,9 @@ from __future__ import annotations
 
 import json
 import logging
-import random
 from collections.abc import Sequence
 
+from max.benchmark.benchmark_shared.seeds import Seeds
 from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 
 from ._hf_download import hf_hub_download_with_retry
@@ -143,6 +143,8 @@ class InstructCoderBenchmarkDataset(HuggingFaceBenchmarkDataset):
         tokenizer: PreTrainedTokenizerBase,
         output_lengths: Sequence[int] | None = None,
         shuffle: bool = True,
+        *,
+        seeds: Seeds,
         **kwargs,
     ) -> RequestSamples:
         """Sample single-turn requests from the InstructCoder dataset.
@@ -154,6 +156,7 @@ class InstructCoderBenchmarkDataset(HuggingFaceBenchmarkDataset):
                 ``None``, the actual tokenized length of the ``output`` field
                 is used.
             shuffle: Whether to shuffle the dataset before sampling.
+            seeds: Seeds of the benchmark's random draws.
             **kwargs: Accepted for interface compatibility; unused.
         """
         pairs = self._load_pairs()
@@ -163,7 +166,7 @@ class InstructCoderBenchmarkDataset(HuggingFaceBenchmarkDataset):
                 raise NotImplementedError(
                     "TODO: Add support for shuffling + pinned output lengths"
                 )
-            random.shuffle(pairs)
+            pairs = seeds.row_order().shuffled(pairs)
 
         filtered_dataset: list[SampledRequest] = []
         for i in range(len(pairs)):
@@ -207,6 +210,7 @@ class InstructCoderBenchmarkDataset(HuggingFaceBenchmarkDataset):
         delay_between_chat_turns: float | None = None,
         shuffle: bool = True,
         *,
+        seeds: Seeds,
         pool: TokenizerPool | None = None,
         fit_length_distributions: bool = False,
         num_turns: DistributionParameter | None = None,
@@ -237,6 +241,7 @@ class InstructCoderBenchmarkDataset(HuggingFaceBenchmarkDataset):
             delay_between_chat_turns: Delay in ms after each assistant message
                 when ``fit_length_distributions`` is False (constant per turn).
             shuffle: Whether to shuffle entries before grouping.
+            seeds: Seeds of the benchmark's random draws.
             pool: Tokenizer pool the fitted session encoding runs under.
                 Required when ``fit_length_distributions`` is True.
             fit_length_distributions: If True, use ``num_turns``, ``input_len``,
@@ -263,7 +268,7 @@ class InstructCoderBenchmarkDataset(HuggingFaceBenchmarkDataset):
         pairs = self._load_pairs()
 
         if shuffle:
-            random.shuffle(pairs)
+            pairs = seeds.row_order().shuffled(pairs)
 
         if fit_length_distributions:
             if (
@@ -295,6 +300,7 @@ class InstructCoderBenchmarkDataset(HuggingFaceBenchmarkDataset):
                 max_output_len=max_output_len,
                 tools=tools,
                 agentic_rounds_per_turn=agentic_rounds_per_turn,
+                seeds=seeds,
             )
 
         # Pre-tokenize to get lengths and filter unusable entries.
@@ -365,6 +371,7 @@ class InstructCoderBenchmarkDataset(HuggingFaceBenchmarkDataset):
         max_output_len: int | None,
         tools: Sequence[ToolConfig] | None,
         agentic_rounds_per_turn: DistributionParameter | None,
+        seeds: Seeds,
     ) -> ChatSamples:
         """Build multiturn sessions with sampled lengths (see ``gen_multiturn_sessions``)."""
         return build_fitted_chat_samples(
@@ -380,8 +387,8 @@ class InstructCoderBenchmarkDataset(HuggingFaceBenchmarkDataset):
             min_input_len=min_input_len,
             min_output_len=min_output_len,
             max_output_len=max_output_len,
-            shuffle_pool=False,
             tools=tools,
             agentic_rounds_per_turn=agentic_rounds_per_turn,
             log_prefix="instruct-coder",
+            seeds=seeds,
         )

@@ -33,11 +33,11 @@ from __future__ import annotations
 import json
 import logging
 import math
-import random
 from collections.abc import Mapping, Sequence
 from typing import Any
 
 import numpy as np
+from max.benchmark.benchmark_shared.seeds import Seeds, Stream
 from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 
 from .chat_judge import ChatJudgeChatSamples
@@ -60,8 +60,8 @@ def augment_samples_with_tools(
     tools: Sequence[Mapping[str, Any]],
     fraction: float,
     tokenizer: PreTrainedTokenizerBase | None,
-    seed: int | None = None,
     count: DistributionParameter | None = None,
+    seeds: Seeds,
 ) -> None:
     """Attach ``tools`` to a fraction of already-sampled requests/sessions.
 
@@ -81,7 +81,7 @@ def augment_samples_with_tools(
     With ``count`` set, each selected session or request draws a tool count k
     once and sends the first k of ``tools``. Sessions that draw the same k
     share one list object and one block, and each is trimmed by its own
-    block's cost. The draws come from a stream of their own, so setting
+    block's cost. The count is drawn after the selection, so setting
     ``count`` does not change which sessions or requests are selected.
 
     ``ignore_eos`` is left as drawn. With the default ``tool_choice`` of auto,
@@ -98,13 +98,14 @@ def augment_samples_with_tools(
         tokenizer: Sizes the rendered tool block for the prompt carve-out.
             Without one the carve-out is skipped, and the prompt grows by the
             block.
-        seed: Seed for this function's own RNGs, so the selection and tool
-            counts are reproducible without displacing the draws any later
-            augmentation makes.
         count: Distribution of the tool count k, drawn once per selected
             session or request and rounded to an integer. Must be a constant,
             ``Cat``, ``DU`` or ``U`` distribution whose values all round into
             [1, ``len(tools)``]. ``None`` sends the whole list.
+        seeds: Seeds of the benchmark's random draws. Request or session
+            ``i`` draws its selection and tool count from ``seeds.tools(i)``
+            alone, so neither depends on how many others were sampled or on
+            another augmentation.
 
     Raises:
         ValueError: If ``fraction`` is outside [0, 1], ``tools`` is empty, or
@@ -127,10 +128,7 @@ def augment_samples_with_tools(
         return
 
     tool_list = [dict(tool) for tool in tools]
-    blocks = _ToolBlocks(tool_list, tokenizer, count_dist, seed)
-    # Salted so a run mixing tools and response_format under one seed does not
-    # draw both selections from the same stream, which would correlate them.
-    rng = random.Random(None if seed is None else f"tools-{seed}")
+    blocks = _ToolBlocks(tool_list, tokenizer, count_dist)
 
     max_context = tokenizer.model_max_length if tokenizer is not None else None
     if isinstance(samples, RequestSamples):
@@ -139,13 +137,14 @@ def augment_samples_with_tools(
         over_context = 0
         kept_dataset_tools = 0
         untrimmed = 0
-        for request in samples.requests:
+        for index, request in enumerate(samples.requests):
             if request.tools:
                 kept_dataset_tools += 1
                 continue
+            rng = seeds.tools(index).stream()
             if rng.random() >= fraction:
                 continue
-            request.tools, block_tokens = blocks.draw()
+            request.tools, block_tokens = blocks.draw(rng)
             selected += 1
             if tokenizer is None:
                 continue
@@ -197,12 +196,13 @@ def augment_samples_with_tools(
         total_turns = 0
         grown = 0
         over_context = 0
-        for session in samples.chat_sessions:
+        for index, session in enumerate(samples.chat_sessions):
             user_turns = [m for m in session.messages if m.source == "user"]
             total_turns += len(user_turns)
+            rng = seeds.tools(index).stream()
             if not user_turns or rng.random() >= fraction:
                 continue
-            session_tools, block_tokens = blocks.draw()
+            session_tools, block_tokens = blocks.draw(rng)
             for message in user_turns:
                 message.tools = session_tools
             if tokenizer is not None:
@@ -250,18 +250,10 @@ class _ToolBlocks:
         tools: list[dict[str, Any]],
         tokenizer: PreTrainedTokenizerBase | None,
         count: BaseDistribution | None,
-        seed: int | None,
     ) -> None:
         self._tools = tools
         self._tokenizer = tokenizer
         self._count = count
-        # Separate from the selection stream, so drawing counts does not move
-        # which units are selected.
-        self._rng = np.random.RandomState(
-            None
-            if seed is None
-            else random.Random(f"tools-count-{seed}").getrandbits(32)
-        )
         self._lists: dict[int, list[dict[str, Any]]] = {}
         self._tokens: dict[int, int] = {}
         self._drawn_counts: list[int] = []
@@ -279,11 +271,15 @@ class _ToolBlocks:
             )
         return self._lists[k], self._tokens[k]
 
-    def draw(self) -> tuple[list[dict[str, Any]], int]:
-        """Returns the next selected unit's tool list and its block tokens."""
+    def draw(self, rng: Stream) -> tuple[list[dict[str, Any]], int]:
+        """Returns a selected unit's tool list and its block tokens.
+
+        Args:
+            rng: The unit's own stream, which draws its tool count.
+        """
         if self._count is None:
             return self._block(len(self._tools))
-        k = round(self._count.sample_value(self._rng))
+        k = round(self._count.sample_value(rng))
         tools, tokens = self._block(k)
         self._drawn_counts.append(k)
         self._drawn_tokens.append(tokens)

@@ -20,6 +20,7 @@ import json
 from collections.abc import Sequence
 
 import numpy as np
+from max.benchmark.benchmark_shared.seeds import Seeds
 from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 
 from .local import LocalBenchmarkDataset
@@ -51,6 +52,8 @@ class AxolotlBenchmarkDataset(LocalBenchmarkDataset):
         tokenizer: PreTrainedTokenizerBase,
         output_lengths: Sequence[int] | None = None,
         shuffle: bool = True,
+        *,
+        seeds: Seeds,
         **kwargs,
     ) -> RequestSamples:
         """Sample requests from an Axolotl-formatted dataset.
@@ -78,6 +81,10 @@ class AxolotlBenchmarkDataset(LocalBenchmarkDataset):
             num_requests: Number of requests to sample
             tokenizer: Tokenizer for computing token lengths
             output_lengths: Optional list of request lengths for outputs
+            shuffle: Whether request ``i`` picks a random prompt rather than
+                the ``i``-th one, cycling.
+            seeds: Seeds of the benchmark's random draws.
+
         Returns:
             Sampled requests
         """
@@ -102,9 +109,14 @@ class AxolotlBenchmarkDataset(LocalBenchmarkDataset):
                 raise NotImplementedError(
                     "TODO: Add support for shuffling + pinned output lengths"
                 )
-            # Randomly sample with replacement
-            sampled_prompts = np.random.choice(
-                prompts, size=num_requests, replace=True
+            # Sample with replacement, one pick per request.
+            sampled_prompts = np.array(
+                [
+                    prompts[
+                        seeds.conversation(i).stream().randint(len(prompts))
+                    ]
+                    for i in range(num_requests)
+                ]
             )
         else:
             num_repeats = int(np.ceil(num_requests / len(prompts)))

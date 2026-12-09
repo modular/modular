@@ -27,9 +27,9 @@ from __future__ import annotations
 
 import dataclasses
 import logging
-import random
 from collections.abc import Sequence
 
+from max.benchmark.benchmark_shared.seeds import Seeds
 from typing_extensions import assert_never
 
 from .chat_judge import ChatJudgeChatSamples
@@ -52,7 +52,7 @@ def augment_samples_with_response_format(
     response_format: ResponseFormat,
     fraction: float,
     turn: TurnSelector = "every",
-    seed: int | None = None,
+    seeds: Seeds,
 ) -> None:
     """Constrain a fraction of already-sampled requests/turns to a schema.
 
@@ -74,9 +74,11 @@ def augment_samples_with_response_format(
             `response_format`.
         turn: Which user turns of a multi-turn session are eligible: "every"
             (any turn), "first", or "last". Ignored for single-turn requests.
-        seed: Seed for this function's own RNG. Drawing from a private stream
-            rather than the global one keeps the selection reproducible without
-            displacing the draws any later augmentation makes.
+        seeds: Seeds of the benchmark's random draws. Request or session
+            ``i`` draws for itself and its turns from
+            ``seeds.response_format(i)`` alone, so its selection does not
+            depend on how many others were sampled or on another
+            augmentation.
 
     Raises:
         ValueError: If `fraction` is outside [0, 1].
@@ -93,12 +95,10 @@ def augment_samples_with_response_format(
         )
         return
 
-    rng = random.Random(seed)
-
     if isinstance(samples, RequestSamples):
         constrained = 0
-        for request in samples.requests:
-            if rng.random() >= fraction:
+        for index, request in enumerate(samples.requests):
+            if seeds.response_format(index).stream().random() >= fraction:
                 continue
             request.response_format = response_format
             request.ignore_eos = False
@@ -118,7 +118,8 @@ def augment_samples_with_response_format(
     elif isinstance(samples, ChatSamples):
         constrained = 0
         eligible = 0
-        for session in samples.chat_sessions:
+        for index, session in enumerate(samples.chat_sessions):
+            rng = seeds.response_format(index).stream()
             for message in _eligible_turns(session.messages, turn):
                 eligible += 1
                 if rng.random() >= fraction:

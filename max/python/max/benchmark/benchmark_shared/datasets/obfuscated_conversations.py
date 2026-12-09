@@ -15,13 +15,13 @@
 
 from __future__ import annotations
 
-import random
 from collections.abc import Sequence
 
 import msgspec
-import numpy as np
+from max.benchmark.benchmark_shared.seeds import Seeds
 from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 
+from .distribution import BaseDistribution
 from .local import LocalBenchmarkDataset
 from .types import RequestSamples, SampledRequest
 
@@ -43,20 +43,34 @@ class ObfuscatedConversationsBenchmarkDataset(LocalBenchmarkDataset):
         tokenizer: PreTrainedTokenizerBase,
         output_lengths: Sequence[int] | None = None,
         shuffle: bool = True,
+        *,
+        seeds: Seeds,
+        output_len: BaseDistribution | None = None,
         **kwargs,
     ) -> RequestSamples:
-        """Samples requests from the obfuscated conversations."""
-        # Extract required parameters from kwargs
-        seed = kwargs.get("seed")
-        if seed is None:
-            raise ValueError(
-                "seed is required for ObfuscatedConversationsBenchmarkDataset"
-            )
+        """Samples requests from the obfuscated conversations.
 
-        # Validate required parameters
-        if output_lengths is None:
+        With ``shuffle``, request ``i`` picks a conversation at random, with
+        replacement; without it, requests take a window of consecutive
+        conversations at a random start, wrapping at the end of the file.
+        Request ``i`` draws its conversation and output length from
+        ``seeds.conversation(i)``.
+
+        Args:
+            num_requests: Number of requests to sample.
+            tokenizer: Tokenizer that measures each prompt.
+            output_lengths: Pinned output lengths, one per request. They take
+                precedence over ``output_len``.
+            shuffle: Whether each request picks a random conversation rather
+                than taking the next one of a window.
+            seeds: Seeds of the benchmark's random draws.
+            output_len: Distribution each request draws its output length
+                from when ``output_lengths`` is not given.
+            **kwargs: Accepted for interface compatibility; unused.
+        """
+        if output_lengths is None and output_len is None:
             raise ValueError(
-                "output_lengths is required for"
+                "output_lengths or output_len is required for"
                 " ObfuscatedConversationsBenchmarkDataset"
             )
 
@@ -64,9 +78,6 @@ class ObfuscatedConversationsBenchmarkDataset(LocalBenchmarkDataset):
             "dataset_path must be provided for"
             " ObfuscatedConversationsBenchmarkDataset"
         )
-        random.seed(seed)
-        np.random.seed(seed)
-
         with open(self.dataset_path) as jsonl_file:
             decoded_lines = [
                 msgspec.json.decode(json_line, type=ObfuscatedConversationsLine)
@@ -79,29 +90,36 @@ class ObfuscatedConversationsBenchmarkDataset(LocalBenchmarkDataset):
                 f" {num_requests} were requested"
             )
 
-        if shuffle:
-            conversation_indices = random.choices(
-                range(len(decoded_lines)), k=num_requests
-            )
-        else:
-            max_start = max(0, len(decoded_lines) - num_requests)
-            start_idx = random.randint(0, max_start)
-            conversation_indices = list(
-                range(start_idx, start_idx + num_requests)
-            )
+        num_lines = len(decoded_lines)
+        # The start does not depend on num_requests, so a longer window
+        # extends a shorter one.
+        start_idx = (
+            0
+            if shuffle
+            else int(seeds.row_order().stream().random() * num_lines)
+        )
 
         sampled_requests: list[SampledRequest] = []
-        for i, conversation_idx in enumerate(conversation_indices):
-            item = decoded_lines[conversation_idx]
-            prompt = item.messages
-            prompt_len = len(tokenizer.encode(prompt))
+        for i in range(num_requests):
+            rng = seeds.conversation(i).stream()
+            conversation_idx = (
+                rng.randint(num_lines)
+                if shuffle
+                else (start_idx + i) % num_lines
+            )
+            if output_lengths is not None:
+                request_output_len = output_lengths[i]
+            else:
+                assert output_len is not None
+                request_output_len = max(round(output_len.sample_value(rng)), 1)
+            prompt = decoded_lines[conversation_idx].messages
             sampled_requests.append(
                 SampledRequest(
                     prompt_formatted=prompt,
-                    prompt_len=prompt_len,
-                    output_len=output_lengths[i],
+                    prompt_len=len(tokenizer.encode(prompt)),
+                    output_len=request_output_len,
                     encoded_images=[],
-                    ignore_eos=(output_lengths[i] is not None),
+                    ignore_eos=True,
                 )
             )
         return RequestSamples(requests=sampled_requests)

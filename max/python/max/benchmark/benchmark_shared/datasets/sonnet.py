@@ -16,9 +16,9 @@
 from __future__ import annotations
 
 import importlib.resources
-import random
 from collections.abc import Sequence
 
+from max.benchmark.benchmark_shared.seeds import Seeds
 from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 
 from .local import LocalBenchmarkDataset
@@ -50,9 +50,14 @@ class SonnetBenchmarkDataset(LocalBenchmarkDataset):
         tokenizer: PreTrainedTokenizerBase,
         output_lengths: Sequence[int] | None = None,
         shuffle: bool = True,
+        *,
+        seeds: Seeds,
         **kwargs,
     ) -> RequestSamples:
-        """Samples requests from the Sonnet dataset."""
+        """Samples requests from the Sonnet dataset.
+
+        Request ``i`` draws its poem lines from ``seeds.conversation(i)``.
+        """
         # Extract required parameters from kwargs
         input_len = kwargs.get("input_len")
         prefix_len = kwargs.get("prefix_len")
@@ -122,9 +127,17 @@ class SonnetBenchmarkDataset(LocalBenchmarkDataset):
         # Sample the rest of lines per request.
         sampled_requests: list[SampledRequest] = []
         for i in range(num_requests):
+            line_indices = (
+                seeds.conversation(i)
+                .stream()
+                .choice(
+                    len(poem_lines),
+                    size=num_input_lines - num_prefix_lines,
+                    replace=False,
+                )
+            )
             sampled_lines = "".join(
-                prefix_lines
-                + random.sample(poem_lines, num_input_lines - num_prefix_lines)
+                prefix_lines + [poem_lines[k] for k in line_indices]
             )
 
             prompt = f"{base_prompt}{sampled_lines}"

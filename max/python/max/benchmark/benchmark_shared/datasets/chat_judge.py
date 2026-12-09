@@ -17,10 +17,10 @@ from __future__ import annotations
 
 import json
 import logging
-import random
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from max.benchmark.benchmark_shared.seeds import Seeds
 from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 
 from .distribution import BaseDistribution, DistributionParameter
@@ -80,6 +80,8 @@ class ChatJudgeBenchmarkDataset(LocalBenchmarkDataset):
         tokenizer: PreTrainedTokenizerBase,
         output_lengths: Sequence[int] | None = None,
         shuffle: bool = True,
+        *,
+        seeds: Seeds,
         **kwargs,
     ) -> RequestSamples:
         """Samples chat sessions for judging by a model."""
@@ -93,7 +95,8 @@ class ChatJudgeBenchmarkDataset(LocalBenchmarkDataset):
         num_sessions: int,
         tokenizer: PreTrainedTokenizerBase,
         shuffle: bool = True,
-        seed: int | None = None,
+        *,
+        seeds: Seeds,
         delay_between_turns_dist: DistributionParameter | None = None,
     ) -> ChatJudgeChatSamples:
         """Build chat-judge sessions from the backing JSONL file.
@@ -102,7 +105,7 @@ class ChatJudgeBenchmarkDataset(LocalBenchmarkDataset):
             num_sessions: Number of sessions to return.
             tokenizer: Tokenizer used to estimate per-turn token counts.
             shuffle: Whether to shuffle sessions before slicing.
-            seed: Seed for the shuffle RNG.
+            seeds: Seeds of the benchmark's random draws.
             delay_between_turns_dist: Optional inter-turn delay (ms), sampled
                 per turn and stored on each user message's
                 `delay_until_next_message`. The final turn of a session gets
@@ -127,8 +130,7 @@ class ChatJudgeBenchmarkDataset(LocalBenchmarkDataset):
         # only tokenize what we'll actually use.
         indexed_sessions = list(enumerate(raw_sessions))
         if shuffle:
-            rng = random.Random(seed)
-            rng.shuffle(indexed_sessions)
+            indexed_sessions = seeds.row_order().shuffled(indexed_sessions)
 
         chat_sessions: list[ChatSession] = []
         for line_idx, raw in indexed_sessions:
@@ -168,12 +170,13 @@ class ChatJudgeBenchmarkDataset(LocalBenchmarkDataset):
             # so it rides each user message. The final turn gets none: there
             # is no next turn to wait for.
             if delay_dist is not None:
+                rng = seeds.conversation(len(chat_sessions)).stream()
                 user_messages = [
                     m for m in session_messages if m.source == "user"
                 ]
                 for msg in user_messages[:-1]:
                     msg.delay_until_next_message = max(
-                        float(delay_dist.sample_value()), 0.0
+                        float(delay_dist.sample_value(rng)), 0.0
                     )
 
             chat_sessions.append(

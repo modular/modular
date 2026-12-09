@@ -15,10 +15,10 @@
 
 from __future__ import annotations
 
-import random
 from collections.abc import Sequence
 
 import msgspec
+from max.benchmark.benchmark_shared.seeds import Seeds
 from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 
 from ._hf_download import hf_hub_download_with_retry
@@ -79,6 +79,8 @@ class CodeDebugBenchmarkDataset(HuggingFaceBenchmarkDataset):
         num_chat_sessions: int,
         delay_between_chat_turns: DistributionParameter | None,
         tokenizer: PreTrainedTokenizerBase,
+        *,
+        seeds: Seeds,
     ) -> ChatSamples:
         """Builds two-turn long-context sessions from Code.debug rows."""
         # Expand code_debug dataset to 2-turn chats with a pre-defined followup question
@@ -90,11 +92,13 @@ class CodeDebugBenchmarkDataset(HuggingFaceBenchmarkDataset):
         request_samples = self.sample_requests(
             num_requests=num_chat_sessions,
             tokenizer=tokenizer,
+            seeds=seeds,
         )
 
         sessions: list[ChatSession] = []
         for session_id, input_request in enumerate(request_samples.requests):
             assert isinstance(input_request.prompt_formatted, str)
+            rng = seeds.conversation(session_id).stream()
             messages = [
                 build_chat_message(
                     "user", input_request.prompt_formatted, tokenizer
@@ -106,7 +110,9 @@ class CodeDebugBenchmarkDataset(HuggingFaceBenchmarkDataset):
                     DUMMY_OUTPUT,
                     tokenizer,
                     2,
-                    delay_until_next_message=max(delay_dist.sample_value(), 0)
+                    delay_until_next_message=max(
+                        delay_dist.sample_value(rng), 0
+                    )
                     if delay_dist
                     else None,
                 ),
@@ -117,7 +123,9 @@ class CodeDebugBenchmarkDataset(HuggingFaceBenchmarkDataset):
                     "assistant",
                     DUMMY_OUTPUT,
                     tokenizer,
-                    delay_until_next_message=max(delay_dist.sample_value(), 0)
+                    delay_until_next_message=max(
+                        delay_dist.sample_value(rng), 0
+                    )
                     if delay_dist
                     else None,
                 ),
@@ -132,6 +140,8 @@ class CodeDebugBenchmarkDataset(HuggingFaceBenchmarkDataset):
         tokenizer: PreTrainedTokenizerBase,
         output_lengths: Sequence[int] | None = None,
         shuffle: bool = True,
+        *,
+        seeds: Seeds,
         **kwargs,
     ) -> RequestSamples:
         """The Long-Context workload, based on InfiniteBench Code.debug."""
@@ -161,7 +171,7 @@ class CodeDebugBenchmarkDataset(HuggingFaceBenchmarkDataset):
                 raise NotImplementedError(
                     "TODO: Add support for shuffling + pinned output lengths"
                 )
-            random.shuffle(dataset)
+            dataset = seeds.row_order().shuffled(dataset)
 
         # Filter out sequences that are too long or too short
         filtered_dataset: list[SampledRequest] = []

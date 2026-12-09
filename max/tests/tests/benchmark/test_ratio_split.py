@@ -56,3 +56,50 @@ def test_a_share_within_float_error_of_zero_counts_as_zero() -> None:
     split = _split([1.0 - sum(ratios), *ratios])
     assert split.block_size == 10
     assert 0 not in {split.category(i) for i in range(100)}
+
+
+def test_a_category_does_not_depend_on_how_many_conversations_follow() -> None:
+    def taken(num_conversations: int) -> list[int]:
+        selection = _split([0.3, 0.7]).select(
+            0, num_conversations, lambda _: True
+        )
+        return sorted(selection.taken)
+
+    split = _split([0.3, 0.7])
+    assert taken(7) == [c for c in taken(50) if c < 7]
+    assert taken(50) == [c for c in range(50) if split.category(c) == 0]
+
+
+def test_a_refused_conversation_passes_its_place_on() -> None:
+    """A conversation that cannot join a category leaves its share intact."""
+    for root in range(20):
+        selection = _split([0.5, 0.5], root).select(0, 20, lambda c: c != 0)
+        assert 0 not in selection.taken
+        assert len(selection.taken) == 10
+
+
+def test_a_selection_reports_the_conversations_it_refused() -> None:
+    accepted = set(range(1, 20))
+    for root in range(20):
+        selection = _split([0.5, 0.5], root).select(
+            0, 20, accepted.__contains__
+        )
+        assert set(selection.refused) <= {0}
+        assert set(selection.taken) <= accepted
+
+
+def test_a_refusal_near_the_end_still_passes_its_place_on() -> None:
+    """A refused pick's place goes to a conversation that exists, even when
+    the slots after it lie past the last conversation."""
+    for root in range(20):
+        for num_conversations in range(5, 40):
+            split = _split([0.3, 0.7], root)
+            picks = [
+                c for c in range(num_conversations) if split.category(c) == 0
+            ]
+            accepted = set(range(num_conversations)) - {picks[-1]}
+            selection = _split([0.3, 0.7], root).select(
+                0, num_conversations, accepted.__contains__
+            )
+            assert len(selection.taken) == len(picks)
+            assert picks[-1] not in selection.taken

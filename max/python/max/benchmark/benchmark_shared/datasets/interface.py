@@ -19,6 +19,7 @@ import os
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
 
+from max.benchmark.benchmark_shared.seeds import Seeds
 from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 
 from ._tokenizer_pool import TokenizerPool
@@ -217,6 +218,7 @@ class BenchmarkDataset(ABC):
         output_lengths: Sequence[int] | None = None,
         shuffle: bool = True,
         *,
+        seeds: Seeds,
         pool: TokenizerPool | None = None,
         **kwargs,
     ) -> RequestSamples:
@@ -232,6 +234,9 @@ class BenchmarkDataset(ABC):
                 If None, uses the actual completion lengths from the dataset.
                 If provided, must have length equal to num_requests.
             shuffle: Whether to shuffle the dataset before sampling. Default is True.
+            seeds: Seeds of the benchmark's random draws. Request ``i`` draws
+                only from seeds keyed by ``i``, so it is the same whatever
+                ``num_requests`` is.
             pool: Optional tokenizer process pool. Required by datasets that
                 fan tokenize work out to workers (such as Random/Synthetic).
                 Datasets that don't tokenize via the pool ignore it.

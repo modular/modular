@@ -82,7 +82,7 @@ def test_image_mixing_pipeline_end_to_end(
             delay_between_turns_dist=None,
             sys_prompt_ratio=0.0,
             max_num_unique_sys_prompt=1,
-            shuffle_pool=False,
+            seeds=Seeds(0),
             log_prefix="test-integration",
         )
 
@@ -93,6 +93,7 @@ def test_image_mixing_pipeline_end_to_end(
         image_long_side=64,
         image_aspect_ratio=1.0,
         turn="first",
+        seeds=Seeds(0),
     )
 
     # The first user turn of every session should carry exactly one image.

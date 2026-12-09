@@ -74,13 +74,17 @@ attach an image to every user turn instead of just one.
 
 ### What the fraction counts
 
-In a multi-turn run `--image-fraction` selects *sessions*, not requests: exactly
-that share of them, rounded at random when it isn't whole, or fewer if too few
-sessions can carry images (no user turn, or over the max chat length). That
-matters when you
-are calibrating against a per-request production figure, because the chat driver
-resends a session's history: once a turn carries an image, every later turn of
-that session carries it again.
+In a multi-turn run `--image-fraction` selects *sessions*, not requests. That
+matters when you are calibrating against a per-request production figure,
+because the chat driver resends a session's history: once a turn carries an
+image, every later turn of that session carries it again.
+
+The first `n` sessions hold the fraction's share of `n` to within about two for
+every `n`, so each concurrency in a sweep gets its share, and the picked
+sessions are spread through the run rather than bunched. A session that can't
+carry images (no user turn, or over the max chat length) passes its place to
+the next one that can, so the share falls short only when too few sessions can
+carry images.
 
 With `--image-turn every` and `--image-count 1` the two coincide — newly encoded
 images per request and the share of requests carrying one are equal, and match

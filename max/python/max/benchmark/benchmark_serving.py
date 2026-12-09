@@ -19,7 +19,6 @@ import asyncio
 import contextlib
 import logging
 import os
-import random
 import shlex
 import subprocess
 import sys
@@ -1196,17 +1195,16 @@ def _sample_for_seed(
     benchmark_task: BenchmarkTask,
     tokenizer: PreTrainedTokenizerBase | None,
     chat: bool,
-    seed: int | None,
+    seeds: Seeds,
 ) -> Samples:
-    """Draw one deterministic workload sample from ``seed``."""
-    random.seed(seed)
-    np.random.seed(seed)
+    """Draw one deterministic workload sample from ``seeds``."""
     samples = sample_requests(
         args=args,
         benchmark_dataset=benchmark_dataset,
         benchmark_task=benchmark_task,
         tokenizer=tokenizer,
         chat=chat,
+        seeds=seeds,
     )
 
     if args.tools is not None:
@@ -1215,8 +1213,8 @@ def _sample_for_seed(
             tools=args.tools,
             fraction=args.tools_fraction,
             tokenizer=tokenizer,
-            seed=seed,
             count=args.tools_count,
+            seeds=seeds,
         )
 
     if args.image_fraction > 0:
@@ -1232,9 +1230,7 @@ def _sample_for_seed(
                 tokenizer.model_max_length if tokenizer is not None else None
             ),
             run_prefix_len=_run_prefix_len(args, benchmark_task, tokenizer),
-            # Offset from the response-format mixer's stream so the two pick
-            # independently rather than in lockstep.
-            seed=None if seed is None else seed + 1,
+            seeds=seeds,
         )
 
     # After images, which can cut sessions: a constraint on a cut turn
@@ -1246,7 +1242,7 @@ def _sample_for_seed(
             response_format=response_format,
             fraction=args.response_format_fraction,
             turn=args.response_format_turn,
-            seed=seed,
+            seeds=seeds,
         )
 
     return samples
@@ -1369,12 +1365,12 @@ def _build_session(
             if model_max_length is not None:
                 tokenizer.model_max_length = model_max_length
 
-    samples = _sample_for_seed(
-        args, benchmark_dataset, benchmark_task, tokenizer, chat, args.seed
-    )
-
     assert args.seed is not None, "resolve_seed must run first"
     seeds = Seeds(args.seed)
+    samples = _sample_for_seed(
+        args, benchmark_dataset, benchmark_task, tokenizer, chat, seeds
+    )
+
     lora_manager = None
     if args.lora_paths:
         lora_manager = LoRABenchmarkManager(

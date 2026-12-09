@@ -18,7 +18,6 @@ from __future__ import annotations
 import logging
 import os
 
-import numpy as np
 import yaml
 from max.benchmark.benchmark_shared.config import (
     PIXEL_GENERATION_TASKS,
@@ -53,6 +52,9 @@ from max.benchmark.benchmark_shared.datasets.chat_judge import (
 from max.benchmark.benchmark_shared.datasets.code_debug import (
     CodeDebugBenchmarkDataset,
 )
+from max.benchmark.benchmark_shared.datasets.distribution import (
+    NormalDistribution,
+)
 from max.benchmark.benchmark_shared.datasets.instruct_coder import (
     InstructCoderBenchmarkDataset,
 )
@@ -85,6 +87,7 @@ from max.benchmark.benchmark_shared.datasets.types import Samples
 from max.benchmark.benchmark_shared.datasets.vision_arena import (
     VisionArenaBenchmarkDataset,
 )
+from max.benchmark.benchmark_shared.seeds import Seeds
 from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 
 logger = logging.getLogger(__name__)
@@ -203,6 +206,7 @@ def sample_requests(
     benchmark_task: BenchmarkTask,
     tokenizer: PreTrainedTokenizerBase | None,
     chat: bool,
+    seeds: Seeds,
 ) -> Samples:
     """Sample requests from the dataset for use in a benchmark.
 
@@ -212,6 +216,7 @@ def sample_requests(
         benchmark_task: What type of model is being benchmarked.
         tokenizer: Tokenizer for measuring token lengths of samples.
         chat: Whether the model is being benchmarked with a chat endpoint.
+        seeds: Seeds of the sample's random draws.
 
     Returns:
         The sampled requests.
@@ -281,6 +286,7 @@ def sample_requests(
                         " code-debug"
                     )
                 return benchmark_dataset.gen_twoturn_longcontext_requests(
+                    seeds=seeds,
                     num_chat_sessions=args.num_chat_sessions,
                     delay_between_chat_turns=args.delay_between_chat_turns,
                     tokenizer=tokenizer,
@@ -288,6 +294,7 @@ def sample_requests(
             else:
                 assert args.num_prompts is not None
                 return benchmark_dataset.sample_requests(
+                    seeds=seeds,
                     num_requests=args.num_prompts,
                     tokenizer=tokenizer,
                     output_lengths=output_lengths,
@@ -300,6 +307,7 @@ def sample_requests(
         elif isinstance(benchmark_dataset, ShareGPTBenchmarkDataset):
             assert args.num_prompts is not None
             return benchmark_dataset.sample_requests(
+                seeds=seeds,
                 num_requests=args.num_prompts,
                 tokenizer=tokenizer,
                 output_lengths=output_lengths,
@@ -314,6 +322,7 @@ def sample_requests(
             # Sample sonnet requests with common parameters
             assert args.num_prompts is not None
             return benchmark_dataset.sample_requests(
+                seeds=seeds,
                 num_requests=args.num_prompts,
                 tokenizer=tokenizer,
                 output_lengths=output_lengths,
@@ -325,6 +334,7 @@ def sample_requests(
         elif isinstance(benchmark_dataset, VisionArenaBenchmarkDataset):
             assert args.num_prompts is not None
             return benchmark_dataset.sample_requests(
+                seeds=seeds,
                 num_requests=args.num_prompts,
                 tokenizer=tokenizer,
                 output_lengths=output_lengths,
@@ -332,6 +342,7 @@ def sample_requests(
         elif isinstance(benchmark_dataset, ArtificialAnalysisBenchmarkDataset):
             assert args.num_prompts is not None
             return benchmark_dataset.sample_requests(
+                seeds=seeds,
                 num_requests=args.num_prompts,
                 tokenizer=tokenizer,
                 output_lengths=output_lengths,
@@ -340,7 +351,6 @@ def sample_requests(
                 ),
                 input_len=args.random_input_len,
                 output_len=args.random_output_len,
-                seed=args.seed,
             )
         elif isinstance(benchmark_dataset, ArxivSummarizationBenchmarkDataset):
             if output_lengths:
@@ -350,6 +360,7 @@ def sample_requests(
                 )
             assert args.num_prompts is not None
             return benchmark_dataset.sample_requests(
+                seeds=seeds,
                 num_requests=args.num_prompts,
                 tokenizer=tokenizer,
                 shuffle=not args.record_output_lengths,
@@ -366,6 +377,7 @@ def sample_requests(
             ) as pool:
                 if args.num_chat_sessions:
                     return benchmark_dataset.gen_multiturn_random_requests(
+                        seeds=seeds,
                         input_len=args.random_input_len,
                         output_len=args.random_output_len,
                         num_chat_sessions=_inflated_chat_session_count(
@@ -380,6 +392,7 @@ def sample_requests(
                 else:
                     assert args.num_prompts is not None
                     return benchmark_dataset.sample_requests(
+                        seeds=seeds,
                         num_requests=args.num_prompts,
                         tokenizer=tokenizer,
                         pool=pool,
@@ -393,6 +406,7 @@ def sample_requests(
         elif isinstance(benchmark_dataset, AxolotlBenchmarkDataset):
             assert args.num_prompts is not None
             return benchmark_dataset.sample_requests(
+                seeds=seeds,
                 num_requests=args.num_prompts,
                 tokenizer=tokenizer,
                 output_lengths=output_lengths,
@@ -410,6 +424,7 @@ def sample_requests(
                         tokenizer, disable_tqdm=args.disable_tqdm
                     ) as pool:
                         return benchmark_dataset.gen_multiturn_sessions(
+                            seeds=seeds,
                             num_sessions=inflated_n,
                             tokenizer=tokenizer,
                             pool=pool,
@@ -427,16 +442,19 @@ def sample_requests(
                         )
                 else:
                     return benchmark_dataset.gen_multiturn_sessions(
+                        seeds=seeds,
                         num_sessions=inflated_n,
                         tokenizer=tokenizer,
                         shuffle=(not args.record_output_lengths),
                         delay_between_chat_turns=resolve_constant_delay_ms(
-                            args.delay_between_chat_turns
+                            args.delay_between_chat_turns,
+                            seeds.constant_delay().stream(),
                         ),
                     )
             else:
                 assert args.num_prompts is not None
                 return benchmark_dataset.sample_requests(
+                    seeds=seeds,
                     num_requests=args.num_prompts,
                     tokenizer=tokenizer,
                     output_lengths=output_lengths,
@@ -448,31 +466,23 @@ def sample_requests(
         elif isinstance(
             benchmark_dataset, ObfuscatedConversationsBenchmarkDataset
         ):
-            if output_lengths is None:
-                output_scale = (
-                    args.obfuscated_conversations_average_output_len
-                    * args.obfuscated_conversations_coefficient_of_variation
-                )
-                output_lengths = np.random.normal(
-                    loc=args.obfuscated_conversations_average_output_len,
-                    scale=output_scale,
-                    size=num_requests,
-                ).tolist()
-                output_lengths = np.round(output_lengths).astype(int).tolist()
-                output_lengths = [
-                    max(output_len, 1) for output_len in output_lengths
-                ]
             assert args.num_prompts is not None
             return benchmark_dataset.sample_requests(
+                seeds=seeds,
                 num_requests=args.num_prompts,
                 tokenizer=tokenizer,
                 output_lengths=output_lengths,
                 shuffle=args.obfuscated_conversations_shuffle,
-                seed=args.seed,
+                output_len=NormalDistribution(
+                    mean=args.obfuscated_conversations_average_output_len,
+                    std=args.obfuscated_conversations_average_output_len
+                    * args.obfuscated_conversations_coefficient_of_variation,
+                ),
             )
         elif isinstance(benchmark_dataset, BatchJobBenchmarkDataset):
             assert args.num_prompts is not None
             return benchmark_dataset.sample_requests(
+                seeds=seeds,
                 num_requests=args.num_prompts,
                 tokenizer=tokenizer,
                 output_lengths=output_lengths,
@@ -488,12 +498,12 @@ def sample_requests(
                     "single-turn mode is not supported."
                 )
             return benchmark_dataset.gen_chat_sessions(
+                seeds=seeds,
                 num_sessions=_inflated_chat_session_count(
                     args, args.num_chat_sessions
                 ),
                 tokenizer=tokenizer,
                 shuffle=(not args.record_output_lengths),
-                seed=args.seed,
                 delay_between_turns_dist=args.delay_between_chat_turns,
             )
         elif isinstance(benchmark_dataset, AgenticCodeBenchmarkDataset):
@@ -506,6 +516,7 @@ def sample_requests(
                         tokenizer, disable_tqdm=args.disable_tqdm
                     ) as pool:
                         return benchmark_dataset.gen_multiturn_sessions(
+                            seeds=seeds,
                             num_sessions=inflated_n,
                             tokenizer=tokenizer,
                             pool=pool,
@@ -524,6 +535,7 @@ def sample_requests(
                         )
                 else:
                     return benchmark_dataset.gen_multiturn_sessions(
+                        seeds=seeds,
                         num_sessions=inflated_n,
                         shuffle=(not args.record_output_lengths),
                         enable_tool_calls=args.tool_calls,
@@ -531,6 +543,7 @@ def sample_requests(
             else:
                 assert args.num_prompts is not None
                 return benchmark_dataset.sample_requests(
+                    seeds=seeds,
                     num_requests=args.num_prompts,
                     tokenizer=tokenizer,
                     output_lengths=output_lengths,
@@ -550,6 +563,7 @@ def sample_requests(
                         tokenizer, disable_tqdm=args.disable_tqdm
                     ) as pool:
                         return benchmark_dataset.gen_multiturn_sessions(
+                            seeds=seeds,
                             num_sessions=inflated_n,
                             tokenizer=tokenizer,
                             pool=pool,
@@ -567,6 +581,7 @@ def sample_requests(
                         )
                 else:
                     return benchmark_dataset.gen_multiturn_sessions(
+                        seeds=seeds,
                         num_sessions=inflated_n,
                         tokenizer=tokenizer,
                         shuffle=(not args.record_output_lengths),
@@ -575,6 +590,7 @@ def sample_requests(
             else:
                 assert args.num_prompts is not None
                 return benchmark_dataset.sample_requests(
+                    seeds=seeds,
                     num_requests=args.num_prompts,
                     tokenizer=tokenizer,
                     output_lengths=output_lengths,
@@ -659,6 +675,7 @@ def sample_requests(
             )
         logger.info("sampling requests")
         return benchmark_dataset.sample_requests(
+            seeds=seeds,
             num_requests=args.num_prompts,
             tokenizer=None,
             benchmark_task=benchmark_task,

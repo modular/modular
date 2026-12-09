@@ -89,9 +89,9 @@ modular_py_test(
     deps = [
         ":unit_test_helpers",
         "//max/python/max/benchmark/benchmark_shared",
+        requirement("datasets"),
         requirement("huggingface-hub"),
         requirement("msgspec"),
-        requirement("numpy"),
         requirement("pillow"),
         requirement("transformers"),
     ],

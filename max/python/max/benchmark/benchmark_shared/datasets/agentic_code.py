@@ -16,11 +16,11 @@
 from __future__ import annotations
 
 import logging
-import random
 from collections.abc import Sequence
 from typing import Any, Literal
 
 import msgspec
+from max.benchmark.benchmark_shared.seeds import Seeds
 from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 
 from ._hf_download import hf_hub_download_with_retry
@@ -131,6 +131,8 @@ class AgenticCodeBenchmarkDataset(HuggingFaceBenchmarkDataset):
         output_lengths: Sequence[int] | None = None,
         shuffle: bool = True,
         enable_tool_calls: bool = True,
+        *,
+        seeds: Seeds,
         **kwargs,
     ) -> RequestSamples:
         """Samples chat sessions from the agentic coding dataset."""
@@ -179,7 +181,7 @@ class AgenticCodeBenchmarkDataset(HuggingFaceBenchmarkDataset):
                 raise NotImplementedError(
                     "Shuffling with pinned output_lengths is not supported"
                 )
-            random.shuffle(turns)
+            turns = seeds.row_order().shuffled(turns)
 
         sampled: list[SampledRequest] = []
         for i, (messages, input_tokens, output_tokens) in enumerate(turns):
@@ -300,6 +302,7 @@ class AgenticCodeBenchmarkDataset(HuggingFaceBenchmarkDataset):
         max_turns_per_session: int | None = None,
         shuffle: bool = True,
         *,
+        seeds: Seeds,
         pool: TokenizerPool | None = None,
         fit_length_distributions: bool = False,
         num_turns: DistributionParameter | None = None,
@@ -330,6 +333,7 @@ class AgenticCodeBenchmarkDataset(HuggingFaceBenchmarkDataset):
                 distributions. Ignored when fitting.
             shuffle: Whether to shuffle before sampling (session order when not
                 fitting; user-turn pool when fitting).
+            seeds: Seeds of the benchmark's random draws.
             pool: Tokenizer pool the fitted session encoding runs under.
                 Required when ``fit_length_distributions`` is True.
             fit_length_distributions: Build sessions from pooled turns and CLI
@@ -373,7 +377,7 @@ class AgenticCodeBenchmarkDataset(HuggingFaceBenchmarkDataset):
                 )
             user_texts = self._collect_user_turn_texts(enable_tool_calls)
             if shuffle:
-                random.shuffle(user_texts)
+                user_texts = seeds.row_order().shuffled(user_texts)
             tool_texts = (
                 self._collect_tool_turn_texts() if tools is not None else None
             )
@@ -390,11 +394,11 @@ class AgenticCodeBenchmarkDataset(HuggingFaceBenchmarkDataset):
                 min_input_len=min_input_len,
                 min_output_len=min_output_len,
                 max_output_len=max_output_len,
-                shuffle_pool=False,
                 tools=tools,
                 agentic_rounds_per_turn=agentic_rounds_per_turn,
                 tool_text_pool=tool_texts,
                 log_prefix="agentic-code",
+                seeds=seeds,
             )
 
         with open(self.dataset_path, "rb") as f:
@@ -469,7 +473,7 @@ class AgenticCodeBenchmarkDataset(HuggingFaceBenchmarkDataset):
                 all_messages.append(messages)
 
         if shuffle:
-            random.shuffle(all_messages)
+            all_messages = seeds.row_order().shuffled(all_messages)
 
         chat_sessions: list[ChatSession] = [
             ChatSession(session_id, messages)

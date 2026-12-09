@@ -16,12 +16,12 @@
 from __future__ import annotations
 
 import logging
-import random
 from collections.abc import Iterable, Sequence
 from typing import Any
 
 import msgspec
 from huggingface_hub import HfFileSystem
+from max.benchmark.benchmark_shared.seeds import Seeds
 from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 
 from ._tokenizer_pool import TokenizerPool
@@ -65,6 +65,15 @@ _CHAT_ONLY_ROLES = frozenset({"system", "user", "assistant"})
 # dataset has hundreds of thousands of rows; this is just defensive headroom
 # so we do not loop forever if every row is filtered out by user options.
 _MAX_STREAM_ROWS_PER_REQUEST = 50
+
+# A seeded sample keeps each streamed row with this probability, so N samples
+# read about N / _KEEP_FRACTION rows. Whether row j is kept depends only on the
+# seed and j, so the first N samples are the same for any larger N.
+_KEEP_FRACTION = 0.25
+
+# The fitted path's user texts. A fixed size keeps the pool, and so every
+# session built from it, independent of the session count.
+_FIT_POOL_SIZE = 4096
 
 
 class MessageContentPart(msgspec.Struct):
@@ -234,6 +243,22 @@ class NemotronOpenCodeBenchmarkDataset(HuggingFaceBenchmarkDataset):
             except (msgspec.ValidationError, msgspec.DecodeError):
                 continue
 
+    def _sample_rows(
+        self, seeds: Seeds, thin: bool
+    ) -> Iterable[NemotronOpenCodeRow]:
+        """Stream the rows a run samples from, in source order.
+
+        With ``thin``, keeps each row with probability ``_KEEP_FRACTION``.
+        Rows are numbered by their position in the decoded stream, before any
+        usability filter, so whether a row is kept does not depend on the
+        filters a run configures.
+        """
+        for j, row in enumerate(self._iter_rows()):
+            if not thin or (
+                seeds.stream_row(j).stream().random() < _KEEP_FRACTION
+            ):
+                yield row
+
     def _stream_jsonl_lines(self) -> Iterable[bytes]:
         """Stream raw JSONL byte lines for the configured subset.
 
@@ -329,6 +354,8 @@ class NemotronOpenCodeBenchmarkDataset(HuggingFaceBenchmarkDataset):
         enable_tool_calls: bool = True,
         min_prompt_len: int = 4,
         min_output_len: int = 4,
+        *,
+        seeds: Seeds,
         **kwargs,
     ) -> RequestSamples:
         """Sample single-turn requests by collapsing each row.
@@ -344,9 +371,9 @@ class NemotronOpenCodeBenchmarkDataset(HuggingFaceBenchmarkDataset):
             output_lengths: Optional pinned per-request output lengths. When
                 set, ``ignore_eos`` is ``True`` and the dataset's reference
                 completion length is ignored.
-            shuffle: Whether to shuffle the buffered candidates before
-                sampling. Note that the HF stream itself is not random; this
-                only shuffles within an oversampled buffer.
+            shuffle: Whether to sample a seeded subset of the streamed rows
+                rather than take every row in source order. The HF stream
+                itself is not random.
             enable_tool_calls: When ``False``, rows whose prompt history
                 contains a ``tool`` or non-``user/assistant/system`` role are
                 skipped. The corpus is heavily tool-flavoured so disabling
@@ -354,24 +381,28 @@ class NemotronOpenCodeBenchmarkDataset(HuggingFaceBenchmarkDataset):
             min_prompt_len: Floor on tokenised prompt length.
             min_output_len: Floor on tokenised completion length (ignored when
                 ``output_lengths`` is provided).
+            seeds: Seeds of the benchmark's random draws.
             **kwargs: Accepted for interface compatibility; unused.
         """
         if num_requests <= 0:
             self.last_loaded_tool_schemas = []
             return RequestSamples(requests=[])
 
-        # Oversample so ``shuffle=True`` is not a no-op; cap defensively so we
-        # do not iterate the full multi-GB stream when only a handful of rows
-        # are needed.
-        candidate_count = min(
-            max(num_requests * 4, num_requests + 32),
-            num_requests + _MAX_STREAM_ROWS_PER_REQUEST * num_requests,
+        if shuffle and output_lengths is not None:
+            raise NotImplementedError(
+                "Shuffling with pinned output_lengths is not supported"
+            )
+        # Cap defensively so we do not stream the full multi-GB blob when
+        # every row is filtered out by user options.
+        max_candidates = (
+            num_requests + _MAX_STREAM_ROWS_PER_REQUEST * num_requests
         )
 
-        candidates: list[tuple[list[Message], str, list[AnthropicTool]]]
-        candidates = []
-        for row in self._iter_rows():
-            if len(candidates) >= candidate_count:
+        sampled: list[SampledRequest] = []
+        sampled_tool_schemas: list[list[AnthropicTool]] = []
+        num_candidates = 0
+        for row in self._sample_rows(seeds, thin=shuffle):
+            if len(sampled) >= num_requests or num_candidates >= max_candidates:
                 break
             if not row.messages:
                 continue
@@ -382,22 +413,9 @@ class NemotronOpenCodeBenchmarkDataset(HuggingFaceBenchmarkDataset):
             split = self._split_prompt_and_completion(row.messages)
             if split is None:
                 continue
+            num_candidates += 1
             prompt_messages, completion = split
             tools_raw = row.tools or []
-            candidates.append((prompt_messages, completion, tools_raw))
-
-        if shuffle:
-            if output_lengths is not None:
-                raise NotImplementedError(
-                    "Shuffling with pinned output_lengths is not supported"
-                )
-            random.shuffle(candidates)
-
-        sampled: list[SampledRequest] = []
-        sampled_tool_schemas: list[list[AnthropicTool]] = []
-        for prompt_messages, completion, tools_raw in candidates:
-            if len(sampled) >= num_requests:
-                break
             chat_messages = self._to_chat_messages(prompt_messages)
             if not chat_messages:
                 continue
@@ -450,7 +468,7 @@ class NemotronOpenCodeBenchmarkDataset(HuggingFaceBenchmarkDataset):
                 "nemotron-opencode: only %d valid rows yielded after streaming "
                 "%d candidates from subset %r; requested %d.",
                 len(sampled),
-                len(candidates),
+                num_candidates,
                 self.subset,
                 num_requests,
             )
@@ -465,6 +483,7 @@ class NemotronOpenCodeBenchmarkDataset(HuggingFaceBenchmarkDataset):
         max_turns_per_session: int | None = None,
         shuffle: bool = True,
         *,
+        seeds: Seeds,
         pool: TokenizerPool | None = None,
         fit_length_distributions: bool = False,
         num_turns: DistributionParameter | None = None,
@@ -492,6 +511,11 @@ class NemotronOpenCodeBenchmarkDataset(HuggingFaceBenchmarkDataset):
         ``instruct-coder`` / ``agentic-code`` "fit" path: user texts are
         pooled and synthetic sessions are built to match
         ``num_turns`` / ``input_len`` / ``output_len`` distributions.
+
+        With ``shuffle``, sessions come from a seeded subset of the streamed
+        rows; without it, they take rows in source order. The fitted path
+        takes its user-turn pool in a seeded order with ``shuffle`` and in
+        source order without it.
         """
         if fit_length_distributions:
             if (
@@ -509,11 +533,10 @@ class NemotronOpenCodeBenchmarkDataset(HuggingFaceBenchmarkDataset):
                     f" output_len={output_len!r}."
                 )
             user_texts = self._collect_user_turn_texts(
-                enable_tool_calls=enable_tool_calls,
-                num_sessions=num_sessions,
+                enable_tool_calls=enable_tool_calls
             )
             if shuffle:
-                random.shuffle(user_texts)
+                user_texts = seeds.row_order().shuffled(user_texts)
             return build_fitted_chat_samples(
                 pool=pool,
                 user_text_pool=user_texts,
@@ -526,21 +549,26 @@ class NemotronOpenCodeBenchmarkDataset(HuggingFaceBenchmarkDataset):
                 max_num_unique_sys_prompt=max_num_unique_sys_prompt,
                 min_input_len=min_input_len,
                 min_output_len=min_output_len,
-                shuffle_pool=False,
                 tools=tools,
                 agentic_rounds_per_turn=agentic_rounds_per_turn,
                 log_prefix="nemotron-opencode",
+                seeds=seeds,
             )
 
-        # Oversample so shuffling is meaningful but bounded.
-        candidate_count = min(
-            max(num_sessions * 2, num_sessions + 8),
-            num_sessions + _MAX_STREAM_ROWS_PER_REQUEST * num_sessions,
+        # Cap defensively so we do not stream the full multi-GB blob when
+        # every row is filtered out by user options.
+        max_candidates = (
+            num_sessions + _MAX_STREAM_ROWS_PER_REQUEST * num_sessions
         )
 
-        candidates: list[tuple[list[SessionMessage], list[AnthropicTool]]] = []
-        for row in self._iter_rows():
-            if len(candidates) >= candidate_count:
+        chat_sessions: list[ChatSession] = []
+        session_tool_schemas: list[list[AnthropicTool]] = []
+        num_candidates = 0
+        for row in self._sample_rows(seeds, thin=shuffle):
+            if (
+                len(chat_sessions) >= num_sessions
+                or num_candidates >= max_candidates
+            ):
                 break
             if not row.messages:
                 continue
@@ -548,6 +576,7 @@ class NemotronOpenCodeBenchmarkDataset(HuggingFaceBenchmarkDataset):
                 m.role not in _CHAT_ONLY_ROLES for m in row.messages
             ):
                 continue
+            num_candidates += 1
             session_messages = self._build_session_messages(
                 row.messages,
                 tokenizer=tokenizer,
@@ -557,19 +586,10 @@ class NemotronOpenCodeBenchmarkDataset(HuggingFaceBenchmarkDataset):
             )
             if not session_messages:
                 continue
-            tools_raw = row.tools or []
-            candidates.append((session_messages, tools_raw))
-
-        if shuffle:
-            random.shuffle(candidates)
-
-        chat_sessions: list[ChatSession] = []
-        session_tool_schemas: list[list[AnthropicTool]] = []
-        for idx, (session_messages, tools_raw) in enumerate(candidates):
-            if len(chat_sessions) >= num_sessions:
-                break
-            chat_sessions.append(ChatSession(idx, session_messages))
-            session_tool_schemas.append(tools_raw)
+            chat_sessions.append(
+                ChatSession(len(chat_sessions), session_messages)
+            )
+            session_tool_schemas.append(row.tools or [])
 
         self.last_loaded_tool_schemas = session_tool_schemas
 
@@ -648,13 +668,11 @@ class NemotronOpenCodeBenchmarkDataset(HuggingFaceBenchmarkDataset):
         self,
         *,
         enable_tool_calls: bool,
-        num_sessions: int,
     ) -> list[str]:
         """Flatten user-side messages across rows into a pool of texts."""
-        target = max(num_sessions * 8, num_sessions + 32)
         texts: list[str] = []
         for row in self._iter_rows():
-            if len(texts) >= target:
+            if len(texts) >= _FIT_POOL_SIZE:
                 break
             if not row.messages:
                 continue

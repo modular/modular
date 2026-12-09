@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import logging
 import os
-import random
 import shutil
 import tarfile
 import tempfile
@@ -25,6 +24,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Annotated, Literal
 
+from max.benchmark.benchmark_shared.seeds import Seeds
 from pydantic import BaseModel, Field
 from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 
@@ -184,6 +184,8 @@ class BatchJobBenchmarkDataset(LocalBenchmarkDataset):
         tokenizer: PreTrainedTokenizerBase,
         output_lengths: Sequence[int] | None = None,
         shuffle: bool = False,
+        *,
+        seeds: Seeds,
         **kwargs,
     ) -> RequestSamples:
         """Sample requests from batch job dataset.
@@ -193,6 +195,7 @@ class BatchJobBenchmarkDataset(LocalBenchmarkDataset):
             tokenizer: Tokenizer for computing token lengths
             output_lengths: Optional list of output lengths
             shuffle: Whether to shuffle the dataset
+            seeds: Seeds of the benchmark's random draws.
             **kwargs: Additional parameters including:
                 - image_dir: Directory where server can access images (for file reference mode)
         """
@@ -213,7 +216,7 @@ class BatchJobBenchmarkDataset(LocalBenchmarkDataset):
                 raise NotImplementedError(
                     "TODO: Add support for shuffling + pinned output lengths"
                 )
-            random.shuffle(batch_jobs)
+            batch_jobs = seeds.row_order().shuffled(batch_jobs)
 
         # Prepare image directory if in file reference mode
         if image_dir:

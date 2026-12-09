@@ -16,11 +16,11 @@
 from __future__ import annotations
 
 import json
-import random
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from max.benchmark.benchmark_shared.seeds import Seeds
 from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 from typing_extensions import override
 
@@ -38,6 +38,8 @@ class LocalImageBenchmarkDataset(PixelBenchmarkDataset):
         tokenizer: PreTrainedTokenizerBase | None,
         output_lengths: Sequence[int] | None = None,
         shuffle: bool = True,
+        *,
+        seeds: Seeds,
         **kwargs: Any,
     ) -> RequestSamples:
         assert self.dataset_path is not None, (
@@ -68,7 +70,7 @@ class LocalImageBenchmarkDataset(PixelBenchmarkDataset):
         if not rows:
             raise ValueError("Dataset is empty.")
         if shuffle:
-            random.shuffle(rows)
+            rows = seeds.row_order().shuffled(rows)
         if len(rows) >= num_requests:
             rows = rows[:num_requests]
         else:

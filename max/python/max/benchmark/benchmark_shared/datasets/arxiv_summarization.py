@@ -15,10 +15,10 @@
 
 from __future__ import annotations
 
-import random
 from collections.abc import Sequence
 
 from datasets import load_dataset
+from max.benchmark.benchmark_shared.seeds import Seeds
 from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 
 from .local import LocalBenchmarkDataset
@@ -40,6 +40,8 @@ class ArxivSummarizationBenchmarkDataset(LocalBenchmarkDataset):
         tokenizer: PreTrainedTokenizerBase,
         output_lengths: Sequence[int] | None = None,
         shuffle: bool = True,
+        *,
+        seeds: Seeds,
         **kwargs,
     ) -> RequestSamples:
         """Samples summarization requests from the arXiv dataset."""
@@ -70,7 +72,7 @@ class ArxivSummarizationBenchmarkDataset(LocalBenchmarkDataset):
         # Shuffle the dataset indices
         indices = list(range(len(dataset)))  # type: ignore[arg-type]
         if shuffle:
-            random.shuffle(indices)
+            indices = seeds.row_order().shuffled(indices)
 
         # Create a summarization prompt
         prompt_prefix = "Summarize the following research paper:\n\n"

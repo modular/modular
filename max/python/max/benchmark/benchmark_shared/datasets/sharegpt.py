@@ -16,9 +16,9 @@
 from __future__ import annotations
 
 import json
-import random
 from collections.abc import Sequence
 
+from max.benchmark.benchmark_shared.seeds import Seeds
 from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 
 from ._hf_download import hf_hub_download_with_retry
@@ -43,6 +43,8 @@ class ShareGPTBenchmarkDataset(HuggingFaceBenchmarkDataset):
         tokenizer: PreTrainedTokenizerBase,
         output_lengths: Sequence[int] | None = None,
         shuffle: bool = True,
+        *,
+        seeds: Seeds,
         **kwargs,
     ) -> RequestSamples:
         """Sample requests from ShareGPT dataset."""
@@ -69,7 +71,7 @@ class ShareGPTBenchmarkDataset(HuggingFaceBenchmarkDataset):
                 raise NotImplementedError(
                     "TODO: Add support for shuffling + pinned output lengths"
                 )
-            random.shuffle(dataset)
+            dataset = seeds.row_order().shuffled(dataset)
 
         # Filter out sequences that are too long or too short
         filtered_dataset: list[SampledRequest] = []

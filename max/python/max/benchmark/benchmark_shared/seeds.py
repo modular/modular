@@ -21,14 +21,16 @@ many other draws a run makes, and every run of a sweep sees the same values.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import ClassVar, TypeAlias
+from typing import ClassVar, TypeAlias, TypeVar
 
 import numpy as np
 
 Stream: TypeAlias = np.random.RandomState
 """A random stream built from one :class:`Seed`."""
+
+_T = TypeVar("_T")
 
 
 @dataclass(frozen=True)
@@ -46,6 +48,10 @@ class Seed:
             )
         )
 
+    def shuffled(self, items: Sequence[_T]) -> list[_T]:
+        """Returns ``items`` in an order drawn from this seed's stream."""
+        return [items[j] for j in self.stream().permutation(len(items))]
+
 
 @dataclass(frozen=True)
 class Seeds:
@@ -58,6 +64,17 @@ class Seeds:
         "arrival",
         "first_submit",
         "lora_order",
+        "row_order",
+        "stream_row",
+        "conversation",
+        "system_prompt",
+        "tools",
+        "response_format",
+        "images",
+        "constant_delay",
+        "task_order",
+        "image_order",
+        "image_pixels",
     )
     _NUMBERS: ClassVar[Mapping[str, int]] = {
         purpose: number for number, purpose in enumerate(_PURPOSES)
@@ -81,6 +98,53 @@ class Seeds:
     def lora_order(self, block: int) -> Seed:
         """Seeds which adapter each conversation of one block is sent to."""
         return self._seed("lora_order", block)
+
+    def row_order(self) -> Seed:
+        """Seeds the order of a dataset's rows, or of texts taken from them."""
+        return self._seed("row_order")
+
+    def stream_row(self, row: int) -> Seed:
+        """Seeds whether a dataset read as a stream keeps its ``row``-th row."""
+        return self._seed("stream_row", row)
+
+    def conversation(self, conversation: int) -> Seed:
+        """Seeds everything a sampler draws to build a conversation.
+
+        A single-turn request is a conversation with one turn.
+        """
+        return self._seed("conversation", conversation)
+
+    def system_prompt(self, variant: int) -> Seed:
+        """Seeds the text of one shared system prompt."""
+        return self._seed("system_prompt", variant)
+
+    def tools(self, conversation: int) -> Seed:
+        """Seeds whether, and how, a conversation carries tools."""
+        return self._seed("tools", conversation)
+
+    def response_format(self, conversation: int) -> Seed:
+        """Seeds whether, and where, a conversation is constrained."""
+        return self._seed("response_format", conversation)
+
+    def images(self, conversation: int) -> Seed:
+        """Seeds how many images a conversation carries, and their sizes."""
+        return self._seed("images", conversation)
+
+    def image_pixels(self, conversation: int) -> Seed:
+        """Seeds the pixels of a conversation's images."""
+        return self._seed("image_pixels", conversation)
+
+    def constant_delay(self) -> Seed:
+        """Seeds the one delay every turn of a workload shares."""
+        return self._seed("constant_delay")
+
+    def task_order(self, block: int) -> Seed:
+        """Seeds which task each request of one block of consecutive ones takes."""
+        return self._seed("task_order", block)
+
+    def image_order(self, block: int) -> Seed:
+        """Seeds which conversations of one block of consecutive ones carry images."""
+        return self._seed("image_order", block)
 
 
 def draw_seed() -> int:

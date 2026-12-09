@@ -42,6 +42,7 @@ from max.benchmark.benchmark_shared.metrics import (
     ThroughputMetrics,
     build_result_groups,
 )
+from max.benchmark.benchmark_shared.seeds import Seeds
 from max.benchmark.benchmark_shared.serving_result_output import (
     BenchmarkRunResultLabels,
     PercentileRow,
@@ -489,7 +490,9 @@ def test_print_workload_stats_request_samples_without_images_omits_section(
 def test_print_workload_stats_request_samples_with_images_prints_section(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    image = encode_image(generate_random_image(64, 64))
+    image = encode_image(
+        generate_random_image(64, 64, Seeds(0).images(0).stream())
+    )
     samples = RequestSamples(
         requests=[_make_request(encoded_images=[image]) for _ in range(3)]
     )
@@ -502,7 +505,9 @@ def test_print_workload_stats_request_samples_with_images_prints_section(
 def test_print_workload_stats_chat_samples_with_images_prints_per_session(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    image = encode_image(generate_random_image(32, 32))
+    image = encode_image(
+        generate_random_image(32, 32, Seeds(0).images(0).stream())
+    )
     session = ChatSession(
         id=0,
         messages=[
@@ -522,7 +527,9 @@ def test_print_workload_stats_reports_image_aspect_ratio(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Long side alone hides what shape a sampled aspect ratio produced."""
-    image = encode_image(generate_random_image(256, 1024))
+    image = encode_image(
+        generate_random_image(256, 1024, Seeds(0).images(0).stream())
+    )
     samples = RequestSamples(
         requests=[_make_request(encoded_images=[image]) for _ in range(3)]
     )
@@ -532,12 +539,16 @@ def test_print_workload_stats_reports_image_aspect_ratio(
 
 
 def test_image_dimensions_decodes_width_and_height() -> None:
-    image = encode_image(generate_random_image(48, 96))
+    image = encode_image(
+        generate_random_image(48, 96, Seeds(0).images(0).stream())
+    )
     assert _image_dimensions(image) == (96, 48)
 
 
 def test_image_long_side_decodes_data_uri() -> None:
-    image = encode_image(generate_random_image(48, 96))
+    image = encode_image(
+        generate_random_image(48, 96, Seeds(0).images(0).stream())
+    )
     assert _image_long_side(image) == 96
 
 
