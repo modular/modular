@@ -498,45 +498,47 @@ def pipeline_overlap_helpers(
     modules: PipelineModules,
     kv_params: CacheLeafParamInterface | None,
 ) -> dict[str, CompiledCallable[..., Any]]:
-    """Compiles the overlap helpers a serving engine may load, by role.
+    """Compiles the overlap feed a serving engine loads, by role.
 
-    A speculative pipeline's in-place feeds are sized from its devices, its
-    data-parallel degree, the attention caches in its KV tree, the dtype of
-    the drafts its ``spec_decoder`` graph returns, and whether that graph
-    takes 3-axis positions. A pipeline that verifies a per-row prefix also
-    ships the ``_scores`` builds that scatter the previous step's draft
-    scores; every other pipeline keeps the builds its boot requires by name.
+    The feed is sized from the pipeline's devices, its data-parallel
+    degree, the attention caches in its KV tree, and whether its forward
+    takes 3-axis positions. A speculative pipeline's feed also lands the
+    drafts its ``spec_decoder`` graph returns, at their dtype, and, when it
+    verifies a per-row prefix, their scores; a sampled decoder's lands
+    tokens and cache lengths only.
 
     Args:
         pipeline_config: The pipeline's configuration.
-        pipeline_model: The built pipeline model, whose devices the helpers
-            compile for.
+        pipeline_model: The built pipeline model, whose devices the feed
+            compiles for.
         modules: The pipeline's graphs, keyed by role.
         kv_params: The pipeline's KV cache parameters, if it has a cache.
 
     Returns:
-        Each helper's graph, keyed by its
+        The feed's graph, keyed by its
         :class:`~.overlap_helpers.HelperRole`, to store beside the
         pipeline's own roles.
     """
     spec_decoder = modules.roles.get(GraphRole.SPEC_DECODER.value)
-    spec_feed = None
-    if spec_decoder is not None and kv_params is not None:
-        outputs = spec_decoder.out_layouts
-        spec_feed = SpecFeed(
-            tp=len(pipeline_model.devices),
-            kv_groups=attention_cache_count(kv_params),
-            dp=pipeline_config.model.data_parallel_degree,
-            # The graph returns its next drafts third.
-            next_draft_dtype=outputs[2].dtype
-            if len(outputs) > 2
-            else DType.int64,
-            positions=_takes_mrope_positions(spec_decoder),
-        )
+    forward = spec_decoder or modules.roles[GraphRole.DECODER.value]
+    outputs = forward.out_layouts
+    feed = SpecFeed(
+        tp=len(pipeline_model.devices),
+        kv_groups=attention_cache_count(kv_params)
+        if kv_params is not None
+        else 0,
+        dp=pipeline_config.model.data_parallel_degree,
+        # A speculative graph returns its next drafts third.
+        next_draft_dtype=outputs[2].dtype
+        if spec_decoder is not None and len(outputs) > 2
+        else DType.int64,
+        positions=_takes_mrope_positions(forward),
+        drafts=spec_decoder is not None,
+    )
     return compile_helpers(
         pipeline_model.devices,
         artifact_helper_builds(
-            spec_feed,
+            feed,
             per_row_verify=(
                 pipeline_config.speculative is not None
                 and pipeline_config.speculative.per_row_verify

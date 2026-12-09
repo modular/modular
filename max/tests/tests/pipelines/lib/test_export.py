@@ -86,7 +86,6 @@ from max._artifact.kv_cache import (
 from max._artifact.model_artifact import ModelArtifact
 from max._artifact.overlap_helpers import (
     HelperRole,
-    spec_realize_inplace_dp_graph_name,
     spec_realize_mixed_inplace_graph_name,
 )
 from max._artifact.pipeline_modules import PipelineModules
@@ -417,45 +416,67 @@ def _export_helpers_for(
     return helpers, names
 
 
-def test_a_per_row_export_ships_the_scores_feeds(
+def test_a_per_row_export_ships_the_scores_feed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A per-row verify export ships the ``_scores`` builds under both
-    realize roles, two inputs more than today's build, so a build without
-    them fails at startup rather than in the feed."""
+    """A per-row verify export ships the ``_scores`` build of its one feed,
+    two inputs more than today's build, so a build without them fails at
+    startup rather than in the feed."""
     scored, scored_names = _export_helpers(True, monkeypatch)
     plain, _ = _export_helpers(False, monkeypatch)
-    for role, name in (
-        (
-            HelperRole.SPEC_REALIZE_INPLACE.value,
-            spec_realize_inplace_dp_graph_name(
-                2, 2, DType.int32, draft_scores=True
-            ),
-        ),
-        (
-            HelperRole.SPEC_REALIZE_MIXED_INPLACE.value,
-            spec_realize_mixed_inplace_graph_name(
-                2, 2, DType.int32, draft_scores=True
-            ),
-        ),
-    ):
-        assert name in scored_names
-        assert len(scored[role].in_layouts) == len(plain[role].in_layouts) + 2
+    role = HelperRole.SPEC_REALIZE_MIXED_INPLACE.value
+    assert scored_names == [
+        spec_realize_mixed_inplace_graph_name(
+            2, 2, DType.int32, draft_scores=True
+        )
+    ]
+    assert len(scored[role].in_layouts) == len(plain[role].in_layouts) + 2
 
 
 @pytest.mark.parametrize("per_row_verify", [None, False])
-def test_a_non_per_row_export_keeps_today_s_feeds(
+def test_a_non_per_row_export_keeps_today_s_feed(
     per_row_verify: bool | None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An overlapped export without per-row verify ships today's builds.
+    """An overlapped export without per-row verify ships today's build.
 
-    An unconditional flip would ship the +2-input ``_scores`` builds that
+    An unconditional flip would ship the +2-input ``_scores`` build that
     the boot refuses by name, breaking every re-exported non-per-row
     overlapped artifact, so only a per-row export scores."""
     _, names = _export_helpers(per_row_verify, monkeypatch)
-    assert spec_realize_inplace_dp_graph_name(2, 2, DType.int32) in names
-    assert spec_realize_mixed_inplace_graph_name(2, 2, DType.int32) in names
-    assert not any("_scores" in name for name in names)
+    assert names == [spec_realize_mixed_inplace_graph_name(2, 2, DType.int32)]
+
+
+def test_a_sampled_export_ships_the_feed_without_drafts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pipeline with no speculative graph ships the same one feed, built
+    without drafts, over its own decoder's devices and caches."""
+    signature: tuple[list[object], tree.TreeDef] = ([], tree.flatten({})[1])
+    decoder: CompiledCallable[..., object] = _fake(
+        out_layouts=[_fake(dtype=DType.float32)],
+        graph_signature=lambda: signature,
+    )
+    kv_params = MagicMock(spec=MultiKVCacheParams)
+    kv_params.children = {"mha": MagicMock(spec=MHAKVCacheParams)}
+    names: list[str] = []
+
+    class FakeSession:
+        def __init__(self, devices: list[CPU]) -> None:
+            pass
+
+        def compile(self, graph: Graph) -> object:
+            names.append(graph.name)
+            return Mock(export_mef=lambda path: None)
+
+    monkeypatch.setattr(overlap_helpers, "InferenceSession", FakeSession)
+    helpers = pipeline_overlap_helpers(
+        _pipeline_config(sampling=SamplingConfig.model_construct()),
+        _fake(devices=[CPU(), CPU()]),
+        PipelineModules({GraphRole.DECODER.value: decoder}),
+        kv_params,
+    )
+    assert list(helpers) == [HelperRole.SPEC_REALIZE_MIXED_INPLACE.value]
+    assert names == [spec_realize_mixed_inplace_graph_name(2, 1, drafts=False)]
 
 
 def test_only_a_graph_with_mrope_positions_takes_the_positions_feed() -> None:

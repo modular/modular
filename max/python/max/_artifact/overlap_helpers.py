@@ -57,10 +57,9 @@ from .value_types import ArtifactError
 _TOK = DType.int64
 
 # The names a registry engine looks for the helpers by beside a model MEF,
-# where each carries the MEF's stem. The first five hold no geometry, so the
+# where each carries the MEF's stem. The first four hold no geometry, so the
 # shared name, as `gen_overlap_helpers` writes them, serves any export that has
 # no file of its own.
-REALIZE_MEF = "overlap-realize-future-tokens.mef"
 REALIZE_INPLACE_MEF = "overlap-realize-future-tokens-inplace.mef"
 REALIZE_DRAFTS_MEF = "overlap-realize-draft-tokens.mef"
 UPDATE_CACHE_LENGTHS_MEF = "overlap-update-cache-lengths.mef"
@@ -72,61 +71,15 @@ SPEC_REALIZE_SHARED_INPLACE_MEF = "overlap-spec-realize-shared-inplace.mef"
 SPEC_REALIZE_MIXED_INPLACE_MEF = "overlap-spec-realize-mixed-inplace.mef"
 
 
-def _build_realize_future_tokens(device_ref: DeviceRef) -> Graph:
-    """Builds the graph that realizes the next decode batch's token input.
-
-    It reads the previous batch's sampled tokens (the async-overlap
-    device-feedback primitive).
-
-    This is the plain-decode simplification of MAX's
-    ``build_realize_future_token_graph``
-    (``pipelines/lib/pipeline_variants/overlap_text_generation.py``). Instead of
-    a persistent per-slot accumulator buffer (which a functional scatter cannot
-    update in-place under dispatch-before-commit), the previous batch's sampler
-    output is threaded device-side and scattered directly into the current
-    batch's token placeholders:
-
-        realized[curr] = scatter(curr_tokens, prev_generated_tokens,
-                                 indices=prev_to_curr_map)
-
-    ``prev_to_curr_map[i]`` is the position in the current batch's flat token
-    input where previous-batch row ``i``'s request starts (a token offset, which
-    a widened row ahead of it moves past the row index), or an out-of-range
-    sentinel when that request departed — those rows are skipped, leaving the
-    current placeholder (e.g. a freshly-prefilled request's first decode token)
-    untouched. Shapes are symbolic so one MEF serves every batch size.
-    """
-    curr_tokens_type = TensorType(_TOK, ["curr_batch"], device_ref)
-    prev_tokens_type = TensorType(_TOK, ["prev_batch"], device_ref)
-    prev_to_curr_type = TensorType(_TOK, ["prev_batch"], device_ref)
-    with Graph(
-        "realize_future_tokens",
-        input_types=[curr_tokens_type, prev_tokens_type, prev_to_curr_type],
-    ) as graph:
-        curr_tokens = graph.inputs[0].tensor
-        prev_generated_tokens = graph.inputs[1].tensor
-        prev_to_curr_map = graph.inputs[2].tensor
-        # scatter_nd indexes axis 0, so indices are shape [prev_batch, 1].
-        realized = scatter_nd_skip_oob_indices(
-            input=curr_tokens,
-            updates=prev_generated_tokens,
-            indices=ops.unsqueeze(prev_to_curr_map, axis=-1),
-        )
-        graph.output(realized)
-    return graph
-
-
 def _build_realize_future_tokens_inplace(device_ref: DeviceRef) -> Graph:
-    """Builds the in-place form of :func:`_build_realize_future_tokens`.
+    """Builds the graph that feeds the next decode batch's token input in place.
 
-    It runs overlap together with CUDA graph capture.
-
-    A captured forward is replayed against the buffer addresses it was captured
-    with, so the functional helper cannot feed it: that one returns a fresh
-    tensor each step, which the launch path threads into the forward's token
-    slot by name, and a replay has no way to rewire a slot. This form instead
-    scatters into the token buffer the engine already wired, leaving the address
-    the capture baked untouched.
+    It reads the previous batch's sampled tokens on the device (the
+    async-overlap device-feedback primitive) and feeds every plain step, eager
+    or captured. A captured forward is replayed against the buffer addresses it
+    was captured with, and a replay has no way to rewire an input slot to a
+    fresh tensor, so this scatters into the token buffer the engine already
+    wired, leaving the address the capture baked untouched.
 
     ``dest_tokens`` is both the base and the destination. The host has already
     copied this step's placeholder tokens into it (correct for freshly-prefilled
@@ -135,7 +88,11 @@ def _build_realize_future_tokens_inplace(device_ref: DeviceRef) -> Graph:
 
         dest_tokens[prev_to_curr_map[i]] = prev_generated_tokens[i]
 
-    Out-of-range map entries are skipped, as in the functional helper.
+    ``prev_to_curr_map[i]`` is the position in the current batch's flat token
+    input where previous-batch row ``i``'s request starts (a token offset, which
+    a widened row ahead of it moves past the row index), or an out-of-range
+    sentinel when that request departed; those rows are skipped. Shapes are
+    symbolic so one MEF serves every batch size.
     """
     dest_type = BufferType(_TOK, ["curr_batch"], device_ref)
     prev_tokens_type = TensorType(_TOK, ["prev_batch"], device_ref)
@@ -169,9 +126,9 @@ def _build_realize_draft_tokens(device_ref: DeviceRef) -> Graph:
     ``[batch, k]``) on device. To launch step N+1 before retiring N, those
     drafts must feed N+1's ``draft_tokens`` input WITHOUT a host round-trip.
     This scatters each previous row's whole ``k``-wide draft slice into its
-    current-batch row (same KV slot), mirroring ``realize_future_tokens`` but
-    for the 2-D ``[batch, k]`` draft tensor — ``scatter_nd`` with rank-1 index
-    depth replaces the entire ``[k]`` row slice:
+    current-batch row (same KV slot), as ``realize_future_tokens_inplace``
+    does a token, but for the 2-D ``[batch, k]`` draft tensor — ``scatter_nd``
+    with rank-1 index depth replaces the entire ``[k]`` row slice:
 
         realized[curr] = scatter(curr_draft, prev_next_draft,
                                  indices=prev_to_curr_map)
@@ -261,6 +218,7 @@ def spec_realize_mixed_inplace_graph_name(
     next_draft_dtype: DType = DType.int32,
     positions: bool = False,
     draft_scores: bool = False,
+    drafts: bool = True,
 ) -> str:
     """Name of the mixed-step fused spec feed for a ``(dp, kv_groups)`` geometry.
 
@@ -268,9 +226,15 @@ def spec_realize_mixed_inplace_graph_name(
     per-previous-row offsets the bonus token lands at. A registry engine
     requires the name, so it can never wire a decode feed built for one
     geometry in the mixed step's place. ``draft_scores`` adds the
-    ``_scores`` suffix a per-row boot demands.
+    ``_scores`` suffix a per-row boot demands, and a build without drafts,
+    a sampled decoder's, is ``_nodrafts``.
     """
-    suffix = "_i32drafts" if next_draft_dtype == DType.int32 else ""
+    if not drafts:
+        suffix = "_nodrafts"
+    elif next_draft_dtype == DType.int32:
+        suffix = "_i32drafts"
+    else:
+        suffix = ""
     if positions:
         suffix += "_positions"
     if draft_scores:
@@ -583,6 +547,7 @@ def _build_spec_realize_inplace_dp(
     positions: bool = False,
     draft_scores: bool = False,
     name: str | None = None,
+    drafts: bool = True,
 ) -> Graph:
     """Graph: the spec-overlap device feed, sliced by data-parallel replica.
 
@@ -643,12 +608,21 @@ def _build_spec_realize_inplace_dp(
     lands, so they take the drafts' path. The name gains the ``_scores``
     suffix, because the two extra inputs are the only arity a per-row boot
     adds and a mismatched helper must fail at startup, not in the feed.
+
+    ``drafts=False`` builds a sampled decoder's feed, the same graph at no
+    drafts: no draft (or scores) destination, no previous drafts, and a
+    window one token wide. It is always the mixed build, since a sampled
+    step packs prompt chunks beside its decode rows.
     """
     n_devices = len(device_refs)
     if data_parallel_degree < 1 or n_devices % data_parallel_degree:
         raise ValueError(
             f"DP spec feedback needs a replica count dividing {n_devices}, "
             f"got {data_parallel_degree}"
+        )
+    if not drafts and (draft_scores or not packed_token_offsets):
+        raise ValueError(
+            "a feed without drafts is the mixed build and scatters no scores"
         )
     per_replica = n_devices // data_parallel_degree
     dev0 = device_refs[0]
@@ -659,12 +633,14 @@ def _build_spec_realize_inplace_dp(
             ["curr_tokens" if packed_token_offsets else "curr_batch"],
             dev0,
         ),
-        BufferType(_TOK, ["curr_batch", "k"], dev0),
     ]
+    if drafts:
+        dest_types.append(BufferType(_TOK, ["curr_batch", "k"], dev0))
     if draft_scores:
         dest_types.append(
             BufferType(DType.float32, ["curr_batch_times_k"], dev0)
         )
+    first_cache = len(dest_types)
     for _group in range(kv_groups):
         for i, dev in enumerate(device_refs):
             dest_types.append(
@@ -677,8 +653,11 @@ def _build_spec_realize_inplace_dp(
     prev_types = [
         TensorType(_TOK, ["prev_batch"], dev0),  # num_accepted
         TensorType(_TOK, ["prev_batch"], dev0),  # next_tokens
-        TensorType(next_draft_dtype, ["prev_batch", "prev_k"], dev0),  # drafts
     ]
+    if drafts:
+        prev_types.append(
+            TensorType(next_draft_dtype, ["prev_batch", "prev_k"], dev0)
+        )
     if draft_scores:
         prev_types.append(
             TensorType(DType.float32, ["prev_batch", "prev_k"], dev0)
@@ -703,6 +682,7 @@ def _build_spec_realize_inplace_dp(
                 next_draft_dtype,
                 positions,
                 draft_scores,
+                drafts,
             )
             if packed_token_offsets
             else spec_realize_inplace_dp_graph_name(
@@ -716,29 +696,24 @@ def _build_spec_realize_inplace_dp(
     with Graph(name, input_types=[*dest_types, *prev_types]) as graph:
         n_dest = len(dest_types)
         n_cache = kv_groups * n_devices
+        prev = iter(graph.inputs[n_dest:])
         dest_tokens = graph.inputs[0].buffer
-        dest_draft = graph.inputs[1].buffer
-        first_cache = 2 + int(draft_scores)
         dest_cache = [
             graph.inputs[first_cache + i].buffer for i in range(n_cache)
         ]
-        prev_num_accepted = graph.inputs[n_dest].tensor
-        prev_next_tokens = graph.inputs[n_dest + 1].tensor
-        prev_next_draft = graph.inputs[n_dest + 2].tensor
-        prev_to_curr_map = graph.inputs[n_dest + 3 + int(draft_scores)].tensor
-        splits = graph.inputs[
-            n_dest + 4 + int(draft_scores) + int(packed_token_offsets)
-        ].tensor
+        prev_num_accepted = next(prev).tensor
+        prev_next_tokens = next(prev).tensor
+        prev_next_draft = next(prev).tensor if drafts else None
+        prev_scores = next(prev).tensor if draft_scores else None
+        prev_to_curr_map = next(prev).tensor
+        offsets = next(prev).tensor if packed_token_offsets else None
+        splits = next(prev).tensor
 
         indices = ops.unsqueeze(prev_to_curr_map, axis=-1)
         # The drafts and the cache bump stay row-indexed; only the bonus token
         # goes where the batch's packed token input holds its row.
         token_indices = (
-            ops.unsqueeze(
-                graph.inputs[n_dest + 4 + int(draft_scores)].tensor, axis=-1
-            )
-            if packed_token_offsets
-            else indices
+            ops.unsqueeze(offsets, axis=-1) if offsets is not None else indices
         )
         ops.buffer_store(
             dest_tokens,
@@ -748,26 +723,36 @@ def _build_spec_realize_inplace_dp(
                 indices=token_indices,
             ),
         )
-        # A narrower draft source widens here; the int64 default casts
-        # nothing.
-        draft_updates = (
-            prev_next_draft
-            if next_draft_dtype == _TOK
-            else prev_next_draft.cast(_TOK)
-        )
-        _feed_drafts(dest_draft, draft_updates, indices)
-        if draft_scores:
+        k: Dim
+        curr_batch: Dim
+        if prev_next_draft is not None:
+            dest_draft = graph.inputs[1].buffer
+            # A narrower draft source widens here; the int64 default casts
+            # nothing.
+            draft_updates = (
+                prev_next_draft
+                if next_draft_dtype == _TOK
+                else prev_next_draft.cast(_TOK)
+            )
+            _feed_drafts(dest_draft, draft_updates, indices)
+            k = dest_draft.shape[1]
+            curr_batch = Dim("curr_batch")
+        else:
+            k = Dim(0)
+            # Without drafts no destination is a whole-batch row vector, so
+            # the batch is the replicas' rows end to end.
+            curr_batch = Dim("replica_0_batch")
+            for replica in range(1, data_parallel_degree):
+                curr_batch = curr_batch + Dim(f"replica_{replica}_batch")
+        if prev_scores is not None:
             _feed_flat(
-                graph.inputs[2].buffer,
-                graph.inputs[n_dest + 3].tensor,
-                prev_to_curr_map,
-                Dim("k"),
+                graph.inputs[2].buffer, prev_scores, prev_to_curr_map, Dim("k")
             )
         one = ops.broadcast_to(
             ops.constant(1, dtype=_TOK, device=dev0), ["prev_batch"]
         )
         zeros = ops.broadcast_to(
-            ops.constant(0, dtype=_TOK, device=dev0), ["curr_batch"]
+            ops.constant(0, dtype=_TOK, device=dev0), [curr_batch]
         )
         # One global increment per current row, scattered from the previous
         # step's accepted counts; each destination takes its replica's slice.
@@ -793,18 +778,16 @@ def _build_spec_realize_inplace_dp(
                     DType.uint32
                 )
                 ops.buffer_store(dest, bumped)
-        if positions and packed_token_offsets:
+        if positions and offsets is not None:
             # Each current row ahead of a fed row, a prompt row too, puts its
             # k drafts between the token offset and the row's window, which
             # starts at the row's one fed token. An unmatched row's start is
             # the merged length only while the engine's two skip sentinels are
             # the token count and the current row count.
-            k = dest_draft.shape[1]
             _advance_packed_positions(
                 graph.inputs[first_cache + n_cache].buffer,
                 prev_num_accepted + one,
-                graph.inputs[n_dest + 4 + int(draft_scores)].tensor
-                + prev_to_curr_map * _dim_on_device(k, dev0),
+                offsets + prev_to_curr_map * _dim_on_device(k, dev0),
                 k + 1,
             )
         elif positions:
@@ -902,6 +885,9 @@ class SpecFeed:
     draft_scores: bool = False
     """Whether the data-parallel build also scatters the previous step's
     draft scores. The tensor-parallel build has no scores destination."""
+    drafts: bool = True
+    """Whether the step feeds drafts: ``False`` for a sampled decoder's
+    feed, which only the mixed build (:meth:`packed_build`) serves."""
     graph_name: str | None = None
     """The name to build the graph under, for an engine that requires one
     other than the geometry's."""
@@ -958,6 +944,7 @@ class SpecFeed:
             packed_token_offsets=True,
             positions=self.positions,
             draft_scores=self.draft_scores,
+            drafts=self.drafts,
         )
 
 
@@ -988,7 +975,6 @@ class HelperBuild:
 
 
 _PLAIN_HELPERS: tuple[tuple[Callable[[DeviceRef], Graph], str], ...] = (
-    (_build_realize_future_tokens, REALIZE_MEF),
     (_build_realize_future_tokens_inplace, REALIZE_INPLACE_MEF),
     (_build_realize_draft_tokens, REALIZE_DRAFTS_MEF),
     (_build_update_cache_lengths, UPDATE_CACHE_LENGTHS_MEF),
@@ -1047,84 +1033,55 @@ def helper_builds(
 
 
 class HelperRole(str, Enum):
-    """The roles of an artifact's overlap helpers.
+    """The role an artifact's overlap feed is stored under.
 
-    An artifact's ``model`` component stores the helpers under these roles,
-    beside the pipeline's own graphs.
+    An artifact's ``model`` component stores the feed beside the
+    pipeline's own graphs.
     """
 
-    REALIZE_FUTURE_TOKENS = "realize_future_tokens"
-    """This step's tokens, the previous step's sampled tokens, and where each
-    previous row lands, to the realized tokens."""
-
-    REALIZE_FUTURE_TOKENS_INPLACE = "realize_future_tokens_inplace"
-    """:attr:`REALIZE_FUTURE_TOKENS` writing its first input, for a captured
-    step."""
-
-    SPEC_REALIZE_INPLACE = "spec_realize_inplace"
-    """A verify step's whole device feed in one graph, in place: tokens,
-    drafts, every (KV group, device) cache length and, for an M-RoPE graph,
-    positions. Sliced by replica; see :func:`_build_spec_realize_inplace_dp`
-    for its inputs."""
-
     SPEC_REALIZE_MIXED_INPLACE = "spec_realize_mixed_inplace"
-    """:attr:`SPEC_REALIZE_INPLACE` for a mixed prefill and verify step,
-    which also takes the token offset each bonus token lands at."""
-
-
-_PLAIN_ROLES: dict[HelperRole, Callable[[DeviceRef], Graph]] = {
-    HelperRole.REALIZE_FUTURE_TOKENS: _build_realize_future_tokens,
-    HelperRole.REALIZE_FUTURE_TOKENS_INPLACE: (
-        _build_realize_future_tokens_inplace
-    ),
-}
+    """The one overlap feed, in place: a step's tokens, drafts (when it
+    verifies any), every (KV group, device) cache length and, for an M-RoPE
+    graph, positions, from the step in flight, each bonus token at its row's
+    token offset. Sliced by replica; see :func:`_build_spec_realize_inplace_dp`
+    for its inputs. The name predates sampled decoders storing it."""
 
 
 def artifact_helper_builds(
-    spec_feed: SpecFeed | None, per_row_verify: bool = False
+    feed: SpecFeed, per_row_verify: bool = False
 ) -> list[HelperBuild]:
-    """Returns the overlap helpers an artifact stores, named by role.
+    """Returns the overlap feed an artifact stores, named by its role.
 
-    Every export gets the plain token feeds. A speculative one also gets its
-    in-place verify and mixed-step feeds, both built sliced by replica, so
-    one input list serves every parallel layout.
+    Every export ships one feed, the mixed build sliced by replica, so one
+    input list serves every parallel layout and every step: a decode step's
+    token offsets are its row indices.
 
     Args:
-        spec_feed: The geometry of a speculative export's feeds, or
-            ``None``.
+        feed: The geometry of the export's feed; a sampled decoder's has
+            ``drafts=False``.
         per_row_verify: Whether the pipeline verifies a per-row prefix, so
-            its feeds also scatter the previous step's draft scores, under
-            the ``_scores`` names a per-row boot demands. ``False`` keeps
-            today's builds, which a non-per-row boot requires by name.
+            its feed also scatters the previous step's draft scores, under
+            the ``_scores`` name a per-row boot demands.
 
     Returns:
-        The helpers, plain ones first.
+        The feed's build.
     """
-    builds = [
-        HelperBuild(role.value, 1, partial(_on_device_zero, build))
-        for role, build in _PLAIN_ROLES.items()
-    ]
-    if spec_feed is None:
-        return builds
     sliced = SpecFeed(
-        tp=spec_feed.tp,
-        kv_groups=spec_feed.kv_groups,
-        dp=max(spec_feed.dp, 1),
-        next_draft_dtype=spec_feed.next_draft_dtype,
-        positions=spec_feed.positions,
-        draft_scores=per_row_verify,
+        tp=feed.tp,
+        kv_groups=feed.kv_groups,
+        dp=max(feed.dp, 1),
+        next_draft_dtype=feed.next_draft_dtype,
+        positions=feed.positions,
+        draft_scores=per_row_verify and feed.drafts,
+        drafts=feed.drafts,
     )
-    builds += [
-        HelperBuild(
-            HelperRole.SPEC_REALIZE_INPLACE.value, sliced.tp, sliced.build()
-        ),
+    return [
         HelperBuild(
             HelperRole.SPEC_REALIZE_MIXED_INPLACE.value,
             sliced.tp,
             sliced.packed_build(),
-        ),
+        )
     ]
-    return builds
 
 
 def compile_helpers(

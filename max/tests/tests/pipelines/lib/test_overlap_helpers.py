@@ -26,7 +26,6 @@ from max._artifact import overlap_helpers
 from max._artifact.model_artifact import ModelArtifact
 from max._artifact.overlap_helpers import (
     REALIZE_INPLACE_MEF,
-    REALIZE_MEF,
     SPEC_REALIZE_INPLACE_MEF,
     SPEC_REALIZE_MIXED_INPLACE_MEF,
     HelperRole,
@@ -36,6 +35,7 @@ from max._artifact.overlap_helpers import (
     compile_helpers,
     helper_builds,
     spec_realize_inplace_dp_graph_name,
+    spec_realize_mixed_inplace_graph_name,
 )
 from max._artifact.pipeline_modules import PipelineModules
 from max._artifact.serialization import deserialize, serialize
@@ -52,7 +52,7 @@ from max.nn.kv_cache import (
 )
 from max.tensor.sharding import BufferLayout
 
-_PLAIN = 5
+_PLAIN = 4
 
 
 def _tree(**children: object) -> MultiKVCacheParams:
@@ -64,7 +64,7 @@ def _tree(**children: object) -> MultiKVCacheParams:
 def test_the_plain_helpers_are_shipped_without_a_spec_feed() -> None:
     names = [helper.name for helper in helper_builds(None)]
     assert len(names) == _PLAIN
-    assert REALIZE_MEF in names
+    assert "overlap-realize-future-tokens.mef" not in names
     assert REALIZE_INPLACE_MEF in names
     assert all(helper.n_devices == 1 for helper in helper_builds(None))
 
@@ -90,54 +90,58 @@ def test_attention_caches_are_counted_without_recurrent_state() -> None:
     assert attention_cache_count(params) == 3
 
 
-def test_a_plain_artifact_ships_the_token_feeds() -> None:
-    builds = artifact_helper_builds(None)
-    assert [helper.name for helper in builds] == [
-        HelperRole.REALIZE_FUTURE_TOKENS.value,
-        HelperRole.REALIZE_FUTURE_TOKENS_INPLACE.value,
-    ]
-    assert all(helper.n_devices == 1 for helper in builds)
+_FEED = HelperRole.SPEC_REALIZE_MIXED_INPLACE.value
+
+
+def test_a_sampled_artifact_ships_the_one_feed_without_drafts() -> None:
+    (feed,) = artifact_helper_builds(
+        SpecFeed(tp=2, kv_groups=1, dp=2, drafts=False)
+    )
+    assert feed.name == _FEED
+    assert feed.n_devices == 2
+    graph = feed.build([DeviceRef.CPU()] * 2)
+    assert graph.name == spec_realize_mixed_inplace_graph_name(
+        2, 1, drafts=False
+    )
+    # Tokens and one cache length per device are written in place; then the
+    # accepted counts, next tokens, row map, token offsets and bounds.
+    assert len(graph.inputs) == 3 + 5
+    assert int(graph.inputs[-1].tensor.shape[0]) == 3
+
+
+def test_a_feed_without_drafts_takes_no_scores() -> None:
+    with pytest.raises(ValueError, match="without drafts"):
+        SpecFeed(
+            tp=1, kv_groups=1, dp=1, drafts=False, draft_scores=True
+        ).packed_build()([DeviceRef.CPU()])
 
 
 @pytest.mark.parametrize("dp", [0, 1, 4])
-def test_a_speculative_artifact_ships_every_feed_sliced_by_replica(
+def test_a_speculative_artifact_ships_its_one_feed_sliced_by_replica(
     dp: int,
 ) -> None:
-    builds = artifact_helper_builds(SpecFeed(tp=4, kv_groups=2, dp=dp))
-    by_name = {helper.name: helper for helper in builds}
-    assert sorted(by_name) == sorted(role.value for role in HelperRole)
-    devices = [DeviceRef.CPU()] * 4
-    for role in (
-        HelperRole.SPEC_REALIZE_INPLACE,
-        HelperRole.SPEC_REALIZE_MIXED_INPLACE,
-    ):
-        helper = by_name[role.value]
-        assert helper.n_devices == 4
-        graph = helper.build(devices)
-        # Every layout takes the replica bounds last, one more than the
-        # replicas: a tensor-parallel export is one replica.
-        bounds = graph.inputs[-1].tensor
-        assert int(bounds.shape[0]) == max(dp, 1) + 1
-        # Tokens, drafts, then each (group, device) cache length.
-        caches = [value.buffer for value in graph.inputs[2 : 2 + 2 * 4]]
-        assert all(cache.dtype == DType.uint32 for cache in caches)
+    (helper,) = artifact_helper_builds(SpecFeed(tp=4, kv_groups=2, dp=dp))
+    assert helper.name == _FEED
+    assert helper.n_devices == 4
+    graph = helper.build([DeviceRef.CPU()] * 4)
+    # Every layout takes the replica bounds last, one more than the
+    # replicas: a tensor-parallel export is one replica.
+    bounds = graph.inputs[-1].tensor
+    assert int(bounds.shape[0]) == max(dp, 1) + 1
+    # Tokens, drafts, then each (group, device) cache length.
+    caches = [value.buffer for value in graph.inputs[2 : 2 + 2 * 4]]
+    assert all(cache.dtype == DType.uint32 for cache in caches)
 
 
-def test_the_artifact_feeds_advance_positions_for_an_mrope_graph() -> None:
-    builds = artifact_helper_builds(
+def test_the_artifact_feed_advances_positions_for_an_mrope_graph() -> None:
+    (helper,) = artifact_helper_builds(
         SpecFeed(tp=2, kv_groups=1, dp=2, positions=True)
     )
-    for helper in builds:
-        if helper.name not in (
-            HelperRole.SPEC_REALIZE_INPLACE.value,
-            HelperRole.SPEC_REALIZE_MIXED_INPLACE.value,
-        ):
-            continue
-        graph = helper.build([DeviceRef.CPU()] * 2)
-        # The positions follow the two cache lengths.
-        positions = graph.inputs[4].buffer
-        assert positions.dtype == DType.int64
-        assert int(positions.shape[0]) == 3
+    graph = helper.build([DeviceRef.CPU()] * 2)
+    # The positions follow the two cache lengths.
+    positions = graph.inputs[4].buffer
+    assert positions.dtype == DType.int64
+    assert int(positions.shape[0]) == 3
 
 
 def _executed(graph: object, *buffers: np.ndarray) -> None:
@@ -192,24 +196,54 @@ def test_the_mixed_feed_lands_each_row_at_its_token_offset() -> None:
     np.testing.assert_array_equal(positions, np.tile(expected, (3, 1)))
 
 
-@pytest.mark.parametrize(
-    "role",
-    [HelperRole.SPEC_REALIZE_INPLACE, HelperRole.SPEC_REALIZE_MIXED_INPLACE],
-    ids=["inplace", "mixed_inplace"],
-)
-def test_the_scored_feed_scatters_each_rows_scores(role: HelperRole) -> None:
+def test_the_feed_without_drafts_lands_tokens_and_bumps_lengths() -> None:
+    """A sampled step's feed lands each previous row's token at its token
+    offset and bumps the row's cache length (and position) by its staged
+    accepted count plus one: -1 keeps the length the host staged."""
+    (feed,) = artifact_helper_builds(
+        SpecFeed(tp=1, kv_groups=1, dp=1, positions=True, drafts=False)
+    )
+    graph = feed.build([DeviceRef.from_device(CPU())])
+    # Row 0 prefills 3 tokens, rows 1 and 2 decode one each; the third
+    # previous row has left, at the skip sentinels.
+    tokens = np.zeros(5, dtype=np.int64)
+    cache = np.full(3, 10, dtype=np.uint32)
+    staged = np.arange(5, dtype=np.int64)
+    positions = np.tile(staged, (3, 1))
+    _executed(
+        graph,
+        tokens,
+        cache,
+        positions,
+        np.array([0, -1, 0], dtype=np.int64),  # accepted
+        np.array([7, 8, 9], dtype=np.int64),  # next tokens
+        np.array([1, 2, 3], dtype=np.int64),  # previous row -> current row
+        np.array([3, 4, 5], dtype=np.int64),  # token offsets
+        np.array([0, 3], dtype=np.int64),  # replica bounds
+    )
+    np.testing.assert_array_equal(tokens, [0, 0, 0, 7, 8])
+    np.testing.assert_array_equal(cache, [10, 11, 10])
+    expected = staged.copy()
+    expected[3] += 1
+    np.testing.assert_array_equal(positions, np.tile(expected, (3, 1)))
+
+
+@pytest.mark.parametrize("packed", [False, True], ids=["inplace", "mixed"])
+def test_the_scored_feed_scatters_each_rows_scores(packed: bool) -> None:
     """The `_scores` builds land the previous step's draft scores beside its
     drafts: each surviving row's leading k scores at its flat offset in the
     scores destination, a wider previous step trimmed to k, and a departed
     row skipped — the same scatter for the in-place and mixed builds, whose
     only difference is where the bonus token lands."""
-    feed = SpecFeed(tp=1, kv_groups=1, dp=1, next_draft_dtype=DType.int32)
-    (helper,) = [
-        helper
-        for helper in artifact_helper_builds(feed, per_row_verify=True)
-        if helper.name == role.value
-    ]
-    graph = helper.build([DeviceRef.from_device(CPU())])
+    feed = SpecFeed(
+        tp=1,
+        kv_groups=1,
+        dp=1,
+        next_draft_dtype=DType.int32,
+        draft_scores=True,
+    )
+    build = feed.packed_build() if packed else feed.build()
+    graph = build([DeviceRef.from_device(CPU())])
     # Two previous rows survive into a 3-row batch; the departed third gets the
     # OOB sentinel the scatter skips, and the 3 previous drafts trim to k=2.
     drafts = np.zeros((3, 2), dtype=np.int64)
@@ -224,7 +258,7 @@ def test_the_scored_feed_scatters_each_rows_scores(role: HelperRole) -> None:
     )
     row_map = np.array([1, 2, 3], dtype=np.int64)
     splits = np.array([0, 3], dtype=np.int64)
-    if role == HelperRole.SPEC_REALIZE_INPLACE:
+    if not packed:
         tokens = np.zeros(3, dtype=np.int64)
         _executed(
             graph,
@@ -314,7 +348,7 @@ def _stub_compile(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     return sessions
 
 
-def test_compiled_helpers_are_hashed_model_roles(
+def test_the_compiled_feed_is_a_hashed_model_role(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     sessions = _stub_compile(monkeypatch)
@@ -322,27 +356,23 @@ def test_compiled_helpers_are_hashed_model_roles(
     helpers = compile_helpers(
         devices, artifact_helper_builds(SpecFeed(tp=1, kv_groups=2, dp=1))
     )
-    assert sorted(helpers) == sorted(role.value for role in HelperRole)
-    assert sessions == [1] * len(HelperRole)
-    inplace = helpers[HelperRole.SPEC_REALIZE_INPLACE.value]
+    assert list(helpers) == [_FEED]
+    assert sessions == [1]
+    feed = helpers[_FEED]
     # Tokens, drafts and two cache lengths are written in place.
-    assert [
-        isinstance(layout, BufferLayout) for layout in inplace.in_layouts
-    ] == [True] * 4 + [False] * 5
-    assert inplace.out_layouts == []
+    assert [isinstance(layout, BufferLayout) for layout in feed.in_layouts] == [
+        True
+    ] * 4 + [False] * 6
+    assert feed.out_layouts == []
 
     dest = serialize(
         ModelArtifact(model=PipelineModules(helpers)), tmp_path / "a"
     )
     files = json.loads((dest / "metadata.json").read_text())["files"]
-    for role in HelperRole:
-        assert f"{role.value}/model.mef" in files, role
+    assert f"{_FEED}/model.mef" in files
     loaded = deserialize(dest).model
     assert loaded is not None
     assert sorted(loaded.roles) == sorted(helpers)
-    realize = loaded.roles[HelperRole.REALIZE_FUTURE_TOKENS.value]
-    assert len(realize.in_layouts) == 3
-    assert len(realize.out_layouts) == 1
 
 
 def test_a_helper_wider_than_the_export_is_refused() -> None:
