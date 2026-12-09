@@ -143,6 +143,7 @@ Mesh axes
    :template: autosummary/function.rst
 
    ~max.nn.common_layers.mesh_axis.dcp_axis
+   ~max.nn.common_layers.mesh_axis.replica_size
 
 Context parallelism
 -------------------
@@ -185,6 +186,8 @@ it in ``forward`` and return the completed tensor with its resulting mapping.
    :toctree: generated
    :template: autosummary/class.rst
 
+   ~max.nn.common_layers.stored_experts.StackedExpertWeights
+   ~max.nn.common_layers.stored_experts.StoredExperts
    ~max.nn.common_layers.moe_exchange.SupportsInputMapping
 
 .. autosummary::
