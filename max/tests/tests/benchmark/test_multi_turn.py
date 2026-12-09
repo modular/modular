@@ -24,7 +24,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import msgspec
 import pytest
-from max.benchmark.benchmark_shared.config import SamplingConfig
+from max.benchmark.benchmark_shared.config import (
+    SamplingConfig,
+    ServingBenchmarkConfig,
+)
 from max.benchmark.benchmark_shared.datasets.response_format_augmentation import (
     move_first_turn_response_format,
 )
@@ -1493,8 +1496,6 @@ def test_unpaced_first_turn_fires_at_once_when_generation_dominates() -> None:
 
 def test_warmup_runtime_estimates_require_delay_biased() -> None:
     """Setting estimates without --warmup-delay-biased is a config error."""
-    from max.benchmark.benchmark_shared.config import ServingBenchmarkConfig
-
     with pytest.raises(ValueError, match="warmup-delay-biased"):
         ServingBenchmarkConfig(warmup_delay_estimated_ttft_ms=10.0)
 

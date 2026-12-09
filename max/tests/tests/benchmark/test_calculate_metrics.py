@@ -18,7 +18,9 @@ from __future__ import annotations
 import json
 import logging
 import math
+import random
 import statistics
+import warnings
 from array import array
 from collections.abc import Mapping, Sequence
 from types import SimpleNamespace
@@ -673,8 +675,6 @@ def test_skip_all_requests_warns() -> None:
     ]
 
     tokenizer = _make_mock_tokenizer({"only": 2})
-
-    import warnings
 
     with warnings.catch_warnings(record=True) as w:
         warnings.simplefilter("always")
@@ -1597,9 +1597,6 @@ def test_build_text_generation_result_with_outlier_inputs() -> None:
         has enough natural spread for MAD > 0,
     (c) the not-detected fallback path handles concurrency=1 without rejection.
     """
-    import math
-    import random
-
     random.seed(42)
 
     # 110 stable-phase requests with small natural spread so MAD > 0.

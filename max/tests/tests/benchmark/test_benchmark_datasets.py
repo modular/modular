@@ -29,6 +29,7 @@ import msgspec
 import numpy as np
 import pytest
 from huggingface_hub import errors as hf_hub_errors
+from max.benchmark.benchmark_shared import datasets
 from max.benchmark.benchmark_shared.config import ServingBenchmarkConfig
 from max.benchmark.benchmark_shared.datasets import (
     DATASET_REGISTRY,
@@ -246,8 +247,6 @@ def test_dataset_registry_multiturn_support_mapping() -> None:
 
 def test_dataset_registry_class_names_exist() -> None:
     """Test that all referenced class names exist in globals."""
-    from max.benchmark.benchmark_shared import datasets
-
     for dataset_info in DATASET_REGISTRY.values():
         class_name = dataset_info.class_name
         assert hasattr(datasets, class_name), (

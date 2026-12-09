@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import random
 
+import numpy as np
 from max.benchmark.benchmark_shared.request import RequestFuncOutput
 from max.benchmark.benchmark_shared.steady_state import (
     _rolling_mad_over_median,
@@ -388,8 +389,6 @@ def test_reject_metric_outliers_constant_0645_factor() -> None:
     checking that a value just at the boundary is kept and one beyond is
     dropped.
     """
-    import numpy as np
-
     # Build 10 values with median=0 and MAD=1.
     # Boundary: |mz| = 0.6745 * |x| / 1 = 3.5  =>  |x| = 3.5/0.6745 ≈ 5.189
     base = [-1.0, -1.0, -1.0, -1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]
