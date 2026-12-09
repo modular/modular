@@ -27,9 +27,17 @@ from typing import Generic, NamedTuple, TypeVar
 
 from max import functional as F
 from max import tree
-from max.driver import CPU
+from max.driver import CPU, accelerator_api
 from max.dtype import DType
-from max.graph import DeviceRef, Dim, DimLike, TensorType
+from max.graph import (
+    DeviceRef,
+    Dim,
+    DimLike,
+    Graph,
+    TensorType,
+    TensorValue,
+    ops,
+)
 from max.nn import Linear, Module, RMSNorm
 from max.nn._graph_ops.state_space.kimi_delta import (
     STATE_LAYOUT,
@@ -200,6 +208,81 @@ def _kda_operands(
             DType.int32
         ),
     )
+
+
+_IN_PROJ_OP = "glm5_next.kda_in_proj"
+
+
+def _in_proj_servable(*tensors: Tensor) -> bool:
+    """Whether the build runs a layer's six input projections as one op."""
+    return (
+        accelerator_api() == "cuda"
+        and all(t.dtype == DType.bfloat16 for t in tensors)
+        and _IN_PROJ_OP in Graph.current._kernel_library
+    )
+
+
+def _in_proj_op(
+    x: TensorValue, weight: TensorValue, rank: int, heads: int
+) -> tuple[TensorValue, TensorValue, TensorValue, TensorValue, TensorValue]:
+    """Runs ``x @ weight.T`` with each column run stored as its own output.
+
+    The outputs are q|k|v, the two gate down projections and the float32
+    beta logits. ``weight`` holds the q, k, v, forget-gate down, output-gate
+    down and beta rows in that order; ``rank`` and ``heads`` are the widths
+    of the gate and beta runs.
+    """
+    rows = x.shape[0]
+    width = int(weight.shape[0])
+
+    def out(dtype: DType, columns: int) -> TensorType:
+        return TensorType(dtype, [rows, columns], x.device)
+
+    qkv, f_down, g_down, beta, product = ops.custom(
+        _IN_PROJ_OP,
+        x.device,
+        [x, weight],
+        [
+            out(DType.bfloat16, width - 2 * rank - heads),
+            out(DType.bfloat16, rank),
+            out(DType.bfloat16, rank),
+            out(DType.float32, heads),
+            # The GEMM output the copy reads.
+            out(DType.bfloat16, width),
+        ],
+    )
+    return (
+        qkv.tensor,
+        f_down.tensor,
+        g_down.tensor,
+        beta.tensor,
+        product.tensor,
+    )
+
+
+_in_proj = F.functional(_in_proj_op)
+
+
+def _project(
+    x: Tensor,
+    q: Tensor,
+    k: Tensor,
+    v: Tensor,
+    f_a: Tensor,
+    g_a: Tensor,
+    b: Tensor,
+) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor, Tensor]:
+    """Runs one device's six input projections as one GEMM.
+
+    The op writes every output from one GEMM and one copy kernel; the
+    compiler's own merge of the six adds three slice kernels.
+    """
+    weight = F.concat([q, k, v, f_a, g_a, b], axis=0)
+    qkv, f_down, g_down, beta, _ = _in_proj(
+        x, weight, int(f_a.shape[0]), int(b.shape[0])
+    )
+    q_out, k_out, v_out = qkv.split([int(q.shape[0])] * 3, axis=-1)
+    return q_out, k_out, v_out, f_down, g_down, beta
 
 
 def _split_heads(
@@ -724,7 +807,28 @@ class KimiDeltaAttention(Module[[Tensor, KdaStateAccess, Tensor], Tensor]):
             else x.mapping
         )
         verify = self.verify
-        raw_gate, norm_gate = self._gates(x, head_split)
+        weights = [
+            proj.weight
+            for proj in (
+                self.q_proj,
+                self.k_proj,
+                self.v_proj,
+                self.f_a_proj,
+                self.g_a_proj,
+                self.b_proj,
+            )
+        ]
+        if _in_proj_servable(x, *weights):
+            q, k, v, f_down, g_down, beta = F.call_on_mesh(
+                _project,
+                x.mesh,
+                out_specs=[head_split] * 3 + [x.mapping] * 2 + [head_split],
+            )(x, *weights)
+        else:
+            q, k, v = self.q_proj(x), self.k_proj(x), self.v_proj(x)
+            f_down, g_down = self.f_a_proj(x), self.g_a_proj(x)
+            beta = self.b_proj(x)
+        raw_gate, norm_gate = self._gates(f_down, g_down, head_split)
         core = functools.partial(
             kda_core,
             head_dim=self.head_dim,
@@ -733,16 +837,16 @@ class KimiDeltaAttention(Module[[Tensor, KdaStateAccess, Tensor], Tensor]):
             position=state.position,
         )
         normed = F.call_on_mesh(core, x.mesh, out_specs=head_split)(
-            self.q_proj(x),
-            self.k_proj(x),
-            self.v_proj(x),
+            q,
+            k,
+            v,
             self.q_conv1d,
             self.k_conv1d,
             self.v_conv1d,
             state.conv_pool,
             state.conv_rows,
             raw_gate,
-            self.b_proj(x),
+            beta,
             norm_gate,
             self.A_log,
             self.dt_bias,
@@ -763,7 +867,7 @@ class KimiDeltaAttention(Module[[Tensor, KdaStateAccess, Tensor], Tensor]):
         return self.o_proj(normed)
 
     def _gates(
-        self, x: Tensor, head_split: DeviceMapping
+        self, f_down: Tensor, g_down: Tensor, head_split: DeviceMapping
     ) -> tuple[Tensor, Tensor]:
         """Returns the raw forget gate and the output gate after its sigmoid.
 
@@ -771,8 +875,6 @@ class KimiDeltaAttention(Module[[Tensor, KdaStateAccess, Tensor], Tensor]):
         build serves :func:`~max.nn.kernels.kda_gate_up`, both up-projections
         take one op, which a verify's few tokens run as one launch.
         """
-        f_down = self.f_a_proj(x)
-        g_down = self.g_a_proj(x)
         f_up = self.f_b_proj.weight
         g_up = self.g_b_proj.weight
         if all(
@@ -780,7 +882,7 @@ class KimiDeltaAttention(Module[[Tensor, KdaStateAccess, Tensor], Tensor]):
             for t in (f_down, g_down, f_up, g_up)
         ):
             raw_gate, norm_gate = F.call_on_mesh(
-                kda_gate_up, x.mesh, out_specs=[head_split, head_split]
+                kda_gate_up, f_down.mesh, out_specs=[head_split, head_split]
             )(f_down, g_down, f_up, g_up)
             return raw_gate, norm_gate
         return (
