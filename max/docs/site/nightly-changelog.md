@@ -11,6 +11,11 @@ This version is still a work in progress.
 - Replaced the self-hosted endpoints tutorial with a
   [cloud GPU deployment guide](/serve/local-to-cloud/) that runs the MAX
   container on a GPU virtual machine from any cloud provider.
+- Corrected the [REST API reference](/rest-api/) wherever it disagreed with
+  the server.
+- Added REST API endpoint pages for retrieving a model, getting the server
+  version, resetting the prefix cache, and downloading generated images,
+  video, and audio.
 
 ## Models
 

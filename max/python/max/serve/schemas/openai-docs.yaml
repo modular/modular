@@ -646,7 +646,7 @@ paths:
   /v1/images/{image_id}/content:
     get:
       operationId: getImageContent
-      summary: Download a generated image
+      summary: Download an image
       description: |
         Downloads an image that
         [`POST /v1/responses`](/rest-api/create-response) generated. The
@@ -704,7 +704,7 @@ paths:
   /v1/videos/{video_id}/content:
     get:
       operationId: getVideoContent
-      summary: Download a generated video
+      summary: Download a video
       description: |
         Downloads a video that
         [`POST /v1/responses`](/rest-api/create-response) generated. The
@@ -753,7 +753,7 @@ paths:
   /v1/audio/{audio_id}/content:
     get:
       operationId: getAudioContent
-      summary: Download generated audio
+      summary: Download audio
       description: |
         Downloads audio that
         [`POST /v1/responses`](/rest-api/create-response) generated. The
@@ -801,9 +801,11 @@ paths:
       summary: Create chat completion
       description: |
         Creates a completion for the chat message. MAX supports streaming and
-        a subset of OpenAI's chat completion parameters. MAX returns one
-        choice for each request, so `choices` always has one item.
+        a subset of OpenAI's chat completion parameters. For compatibility
+        with OpenAI clients, MAX accepts some additional OpenAI parameters.
+        These parameters have no effect on the response.
 
+        MAX returns one choice for each request.
         When `stream` is `true`, the response is a stream of server-sent
         events that each hold a `chat.completion.chunk` object.
       x-codeSamples:
@@ -1026,7 +1028,9 @@ paths:
       summary: Create completion
       description: |
         Completes the provided prompt. MAX supports streaming
-        and a subset of OpenAI's completion parameters.
+        and a subset of OpenAI's completion parameters. For compatibility
+        with OpenAI clients, MAX accepts some additional OpenAI parameters.
+        These parameters have no effect on the response.
 
         When `stream` is `true`, the response is a stream of server-sent
         events that each hold a `text_completion` object.
@@ -1167,6 +1171,9 @@ paths:
         also supports text generation, as Qwen3-Embedding does, start the
         server with `--task embeddings_generation`. For the embedding models
         that MAX supports, see [Supported models](/models).
+
+        For compatibility with OpenAI clients, MAX accepts some additional
+        OpenAI parameters. These parameters have no effect on the response.
       x-codeSamples:
         - lang: Python
           source: |
@@ -1371,7 +1378,9 @@ paths:
       summary: Create speech
       description: |
         Generates audio from a text prompt. Only compatible with
-        audio or music generation models.
+        audio or music generation models. For compatibility with OpenAI
+        clients, MAX accepts some additional OpenAI parameters. These
+        parameters have no effect on the response.
 
         For a full walkthrough, see the
         [audio generation guide](/serve/audio-generation).
@@ -1432,11 +1441,6 @@ paths:
                     A description of how the audio sounds,
                     such as the genre, tempo, key, mood, vocal, and
                     arrangement. Music models require this field.
-                voice:
-                  type: string
-                  description: |
-                    The voice to use. Exists for OpenAI compatibility only;
-                    MAX accepts the field and ignores its value.
                 response_format:
                   type: string
                   description: |
@@ -2178,13 +2182,6 @@ components:
             MAX also adds `reasoning_effort`, `reasoning`, and `thinking` to
             this object. Keys that you set here take precedence over the
             ones that MAX adds.
-        reasoning_split:
-          type: boolean
-          default: true
-          description: |
-            MAX extension. Applies only to MiniMax M3 models. If `false`, the
-            server returns the reasoning in `content`, inside
-            `<think></think>` tags, instead of in `reasoning`.
         prompt_tokens:
           type: array
           items:
@@ -2203,43 +2200,6 @@ components:
             `tcp://` and include a port, or start with `ipc://`. If the
             request also has an `X-Target-Endpoint` header, the header takes
             precedence.
-        n:
-          type: integer
-          description: |
-            Accepted for OpenAI compatibility. MAX ignores it and always
-            returns one choice.
-        user:
-          type: string
-          description: Accepted for OpenAI compatibility. MAX ignores it.
-        logit_bias:
-          type: object
-          description: Accepted for OpenAI compatibility. MAX ignores it.
-        parallel_tool_calls:
-          type: boolean
-          description: Accepted for OpenAI compatibility. MAX ignores it.
-        metadata:
-          type: object
-          description: Accepted for OpenAI compatibility. MAX ignores it.
-        store:
-          type: boolean
-          description: Accepted for OpenAI compatibility. MAX ignores it.
-        service_tier:
-          type: string
-          description: Accepted for OpenAI compatibility. MAX ignores it.
-        functions:
-          type: array
-          deprecated: true
-          description: |
-            Accepted for OpenAI compatibility. MAX ignores it. Use `tools`
-            instead.
-        function_call:
-          deprecated: true
-          oneOf:
-            - type: string
-            - type: object
-          description: |
-            Accepted for OpenAI compatibility. MAX ignores it. Use
-            `tool_choice` instead.
 
     ChatCompletionMessage:
       type: object
@@ -2861,23 +2821,6 @@ components:
             `tcp://` and include a port, or start with `ipc://`. If the
             request also has an `X-Target-Endpoint` header, the header takes
             precedence.
-        n:
-          type: integer
-          description: |
-            Accepted for OpenAI compatibility. MAX ignores it and returns one
-            choice for each prompt.
-        best_of:
-          type: integer
-          description: Accepted for OpenAI compatibility. MAX ignores it.
-        suffix:
-          type: string
-          description: Accepted for OpenAI compatibility. MAX ignores it.
-        user:
-          type: string
-          description: Accepted for OpenAI compatibility. MAX ignores it.
-        logit_bias:
-          type: object
-          description: Accepted for OpenAI compatibility. MAX ignores it.
 
     CreateCompletionResponse:
       type: object
@@ -3083,20 +3026,6 @@ components:
             The input to embed. Send a string, a list of strings, a list of
             token IDs, or a list of token ID lists. MAX returns one embedding
             for each string or token ID list.
-        encoding_format:
-          type: string
-          enum: [float, base64]
-          description: |
-            Accepted for OpenAI compatibility. MAX ignores it and always
-            returns the embedding as a list of floats.
-        dimensions:
-          type: integer
-          description: |
-            Accepted for OpenAI compatibility. MAX ignores it and returns the
-            model's full embedding size.
-        user:
-          type: string
-          description: Accepted for OpenAI compatibility. MAX ignores it.
 
     CreateDecisionsRequest:
       type: object
@@ -3563,9 +3492,6 @@ components:
         owned_by:
           type: string
           description: Always an empty string.
-        shutdown_date:
-          type: "null"
-          description: Always `null`.
         max_model_len:
           type: [integer, "null"]
           description: |
