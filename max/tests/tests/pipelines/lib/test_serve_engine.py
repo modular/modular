@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import importlib
 import json
+import subprocess
+from collections.abc import Mapping
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -38,6 +40,7 @@ from max.pipelines.lib.serve_engine import (
     ArtifactCache,
     EngineChoice,
     _build_identity,
+    _gpu_target,
     artifact_pipeline_args,
     is_artifact_path,
     select_engine,
@@ -570,6 +573,90 @@ def test_cache_key_ignores_overlap_but_tracks_its_inputs(
     monkeypatch.setattr(serve_engine, "_gpu_target", lambda: "B200")
     monkeypatch.setattr(serve_engine, "_build_identity", lambda: "b2")
     assert cache.key(_config(), "1") != base
+
+
+_MI355_JSON = json.dumps(
+    {
+        "gpu_data": [
+            {
+                "gpu": gpu,
+                "asic": {
+                    "market_name": "AMD Instinct MI355X",
+                    "target_graphics_version": "gfx950",
+                },
+            }
+            for gpu in range(2)
+        ]
+    }
+)
+
+
+def _fake_smi(
+    monkeypatch: pytest.MonkeyPatch,
+    outputs: Mapping[str, str | None],
+    seen_env: list[Mapping[str, str]] | None = None,
+) -> None:
+    """Installs fake GPU listing tools; a ``None`` output exits nonzero."""
+    monkeypatch.setattr(
+        serve_engine.shutil,
+        "which",
+        lambda name: f"/usr/bin/{name}" if name in outputs else None,
+    )
+
+    def run(command: list[str], **kwargs: Any) -> SimpleNamespace:
+        if seen_env is not None:
+            seen_env.append(kwargs["env"])
+        output = outputs[command[0]]
+        if output is None:
+            raise subprocess.CalledProcessError(1, command)
+        return SimpleNamespace(stdout=output)
+
+    monkeypatch.setattr(serve_engine.subprocess, "run", run)
+
+
+def test_gpu_target_reads_amd_smi_json_without_bazel_python_env(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(serve_engine, "_KFD_NODES", tmp_path)
+    monkeypatch.setenv("PYTHONPATH", "/bazel/runfiles")
+    monkeypatch.setenv("RUNFILES_DIR", "/bazel/runfiles")
+    seen_env: list[Mapping[str, str]] = []
+    _fake_smi(monkeypatch, {"amd-smi": _MI355_JSON}, seen_env)
+    assert _gpu_target() == "AMD Instinct MI355X,gfx950"
+    assert "PYTHONPATH" not in seen_env[0]
+    assert "RUNFILES_DIR" not in seen_env[0]
+
+
+def test_gpu_target_falls_back_to_kfd_topology_when_amd_smi_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    for node, version in (("0", "0"), ("1", "90500"), ("2", "90500")):
+        (tmp_path / node).mkdir()
+        (tmp_path / node / "properties").write_text(
+            f"cpu_cores_count 0\ngfx_target_version {version}\n"
+        )
+    monkeypatch.setattr(serve_engine, "_KFD_NODES", tmp_path)
+    _fake_smi(monkeypatch, {"amd-smi": None})
+    assert _gpu_target() == "gfx_target_version 90500"
+
+
+def test_gpu_target_survives_every_listing_failing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(serve_engine, "_KFD_NODES", tmp_path)
+    _fake_smi(monkeypatch, {"nvidia-smi": None, "amd-smi": "not json"})
+    assert _gpu_target() == "no-gpu-listing"
+
+
+def test_gpu_target_reads_nvidia_smi(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(serve_engine, "_KFD_NODES", tmp_path)
+    _fake_smi(
+        monkeypatch,
+        {"nvidia-smi": "NVIDIA B200, 10.0\nNVIDIA B200, 10.0\n"},
+    )
+    assert _gpu_target() == "NVIDIA B200, 10.0"
 
 
 @pytest.mark.parametrize(

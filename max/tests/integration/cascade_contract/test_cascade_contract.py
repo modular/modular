@@ -589,10 +589,10 @@ def test_models_reset_health(servers: tuple[Server, Server]) -> None:
 
 _FAMILY = re.compile(r"^# TYPE (\S+)", re.MULTILINE)
 
-# Families cascade's frontend records itself (there is no separate API metrics
-# process as on the standard server), so the worker exposition it merges may
-# not contain them yet. They are the same max_* names, not drift.
-_FRONTEND_ONLY_FAMILIES = frozenset(
+# Backlog families a background task samples once a second. A server exposes
+# them only after its first sample, so a scrape can find them on either server
+# or on neither. They are the same max_* names, not drift.
+_SAMPLED_FAMILIES = frozenset(
     {
         "max_num_responses_buffered",
         "max_responses_buffered",
@@ -605,6 +605,7 @@ _LEGACY_ONLY_FAMILIES = frozenset(
         "max_di_api_pre_tokenize_milliseconds",
         "max_di_api_submit_milliseconds",
         "max_num_requests_awaiting_admission",
+        "max_requests_awaiting_admission",
         "max_prefix_coverage_per_request_percent",
         "max_request_cached_input_tokens",
         "max_request_uncached_input_tokens",
@@ -647,10 +648,10 @@ def test_metrics_names(servers: tuple[Server, Server]) -> None:
         )
 
     extra = sorted(cascade_names - legacy_names)
-    missing = sorted(legacy_names - cascade_names - _LEGACY_ONLY_FAMILIES)
-    unexpected_extra = [
-        name for name in extra if name not in _FRONTEND_ONLY_FAMILIES
-    ]
+    missing = sorted(
+        legacy_names - cascade_names - _LEGACY_ONLY_FAMILIES - _SAMPLED_FAMILIES
+    )
+    unexpected_extra = [name for name in extra if name not in _SAMPLED_FAMILIES]
     assert not missing and not unexpected_extra, (
         f"metrics names differ: missing={missing} extra={unexpected_extra}"
     )

@@ -27,6 +27,7 @@ import hashlib
 import importlib
 import importlib.util
 import json
+import logging
 import os
 import shutil
 import subprocess
@@ -48,6 +49,8 @@ from .arch_lookup import ServeEngine, SupportedArchitecture
 from .config import PipelineConfig
 from .pipeline_args import PipelineArgs, is_cascade_local_model_path
 from .registry import PIPELINE_REGISTRY
+
+_logger = logging.getLogger("max.pipelines")
 
 ARTIFACT_CACHE_ENV = "MAX_SERVE_ARTIFACT_CACHE_DIR"
 """The environment variable that sets where exported artifacts are cached."""
@@ -147,26 +150,86 @@ def _build_identity() -> str:
     return digest.hexdigest()
 
 
+_KFD_NODES = Path("/sys/class/kfd/kfd/topology/nodes")
+
+
+def _get_command_stdout(command: list[str]) -> str | None:
+    """Returns *command*'s stdout, or ``None`` if it is absent or fails."""
+    if shutil.which(command[0]) is None:
+        return None
+    # amd-smi is a Python program: under a bazel-launched server it would
+    # import from MAX's interpreter and runfiles and exit nonzero.
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith("PYTHON") and "RUNFILES" not in key
+    }
+    try:
+        return subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=True,
+            env=env,
+        ).stdout
+    except (OSError, subprocess.SubprocessError) as error:
+        stderr = getattr(error, "stderr", None) or ""
+        _logger.warning("%s failed: %s %s", command[0], error, stderr.strip())
+        return None
+
+
+def _amd_smi_target(listed: str) -> str | None:
+    """Names the GPUs in ``amd-smi static --json`` output."""
+    try:
+        data = json.loads(listed)
+        gpus = data["gpu_data"] if isinstance(data, dict) else data
+        names = {
+            f"{gpu['asic']['market_name']},"
+            f"{gpu['asic']['target_graphics_version']}"
+            for gpu in gpus
+        }
+    except (ValueError, KeyError, TypeError) as error:
+        _logger.warning("Can't read amd-smi's GPU listing: %s", error)
+        return None
+    return ";".join(sorted(names)) or None
+
+
+def _kfd_target(nodes: Path) -> str | None:
+    """Names the AMD GPUs from the kernel driver's topology in sysfs.
+
+    The fallback when ``amd-smi`` fails. CPU nodes report version 0.
+    """
+    versions: set[str] = set()
+    for properties in nodes.glob("*/properties"):
+        try:
+            lines = properties.read_text().splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            name, _, value = line.partition(" ")
+            if name == "gfx_target_version" and value.strip() not in ("", "0"):
+                versions.add(f"gfx_target_version {value.strip()}")
+    return ";".join(sorted(versions)) or None
+
+
 def _gpu_target() -> str:
     """Names the visible GPUs' architecture, for the cache key.
 
-    Reads ``nvidia-smi`` or ``amd-smi`` so this process never opens a device
-    context: the legacy model worker plans its KV cache from free memory.
+    Reads ``nvidia-smi``, ``amd-smi`` or the AMD driver's sysfs topology, so
+    this process never opens a device context: the legacy model worker plans
+    its KV cache from free memory. A failed listing falls through to the next
+    source instead of failing startup.
     """
-    for command in (
-        [
-            "nvidia-smi",
-            "--query-gpu=name,compute_cap",
-            "--format=csv,noheader",
-        ],
-        ["amd-smi", "static", "--asic", "--csv"],
-    ):
-        if shutil.which(command[0]) is not None:
-            listed = subprocess.run(
-                command, capture_output=True, text=True, timeout=30, check=True
-            ).stdout
-            return ";".join(sorted(set(listed.split("\n")) - {""}))
-    return "no-gpu-listing"
+    listed = _get_command_stdout(
+        ["nvidia-smi", "--query-gpu=name,compute_cap", "--format=csv,noheader"]
+    )
+    if listed is not None:
+        return ";".join(sorted(set(listed.split("\n")) - {""}))
+    listed = _get_command_stdout(["amd-smi", "static", "--json"])
+    if listed is not None and (target := _amd_smi_target(listed)):
+        return target
+    return _kfd_target(_KFD_NODES) or "no-gpu-listing"
 
 
 def _stable(value: object) -> object:
