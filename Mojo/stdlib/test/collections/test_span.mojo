@@ -221,10 +221,11 @@ def test_span_conforms_to_equatable() raises:
     def do_eq[T: Equatable](a: T, b: T) -> Bool:
         return a == b
 
-    var a: List = [1, 2, 3]
-    var b: List = [1, 2, 3]
-    comptime SpanT = ImmSpan[Int, origin_of(a, b)]
-    assert_true(do_eq(SpanT(a), SpanT(b)))
+    # Equal elements at different addresses, so a field-wise comparison of the
+    # two spans would report them unequal.
+    var a: List = [1, 2, 3, 1, 2, 3]
+    var span: ImmSpan[Int, _] = a
+    assert_true(do_eq(span[0:3], span[3:6]))
 
 
 def test_fill() raises:

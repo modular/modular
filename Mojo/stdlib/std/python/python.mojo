@@ -483,7 +483,9 @@ struct Python(Defaultable, ImplicitlyCopyable):
             Mojo string representing the given Python object.
         """
         ref cpy = self.cpython()
-        return cpy.PyUnicode_AsUTF8AndSize(obj._obj_ptr).or_else("")
+        return cpy.PyUnicode_AsUTF8AndSize(obj._obj_ptr).or_else(
+            StaticString("")
+        )
 
     @staticmethod
     def type(obj: PythonObject) -> PythonObject:

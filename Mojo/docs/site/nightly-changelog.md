@@ -263,7 +263,7 @@ This version is still a work in progress.
 - `List.insert`
 - `List.clear`
 - `Span.__getitem__(self, slice: ContiguousSlice) -> Self:`
-- `Span.__init__(out self, ref[Self.origin] list: List[Self.T]):`
+- `Span.__init__[list_origin: Origin[mut=Self.mut], //](ref[list_origin] list: List[Self.T], out self: Span[Self.T, List[Self.T]._InteriorOrigin[list_origin]]):`
 - `Span.__init__(out self, ref[Self.origin, Self.address_space] array: Array[Self.T, _]):`
 - `Span.__len__(self) -> Int:`
 - `Hashable`
@@ -629,10 +629,13 @@ instead of the value's own origin. Reassigning the value, or calling a
 a compile-time error; before, it compiled and read freed or destroyed memory.
 These APIs now return interior origins:
 
-- `List.unsafe_ptr()`.
+- `List.unsafe_ptr()`, and `Span(list)`, which also converts a `List` to a
+  `Span` implicitly.
 - `String.unsafe_ptr()`, `String.unsafe_ptr_mut()`, `as_c_string_span()`,
   `split_at_grapheme()`, and the `String` iterators, such as `codepoints()`
   and `bytes()`.
+- `StringSpan(string)`, which also converts a `String` to a `StringSpan`
+  implicitly.
 - `Optional.value()`, `Optional.unsafe_value()`, and `Optional.__getitem__()`.
 - `OwnedPointer.ptr()` and `Variant.unsafe_get()`.
 - The pointers and spans that `Allocation`, `ManagedAllocation`, and
@@ -640,12 +643,15 @@ These APIs now return interior origins:
 
 Most code that no longer compiles matches one of these patterns:
 
-- A pointer held across a mutation, such as `append()`, that can reallocate.
+- A pointer or span held across a mutation, such as `append()`, that can
+  reallocate.
 
   ```mojo
   var p = list.unsafe_ptr()
+  var span: Span[Int, _] = list
   list.append(4)
   print(p[])  # error: use of invalidated interior reference 'list["element"]'
+  print(span[0])  # error: use of invalidated interior reference 'list["element"]'
   ```
 
 - A reference used after its owner is reassigned.
@@ -662,6 +668,32 @@ Most code that no longer compiles matches one of these patterns:
   # error: use of invalidated interior reference 's["bytes"]'
   for c in s.codepoints():
       s += String(c)
+  ```
+
+- A span of a `List` or `String` whose type names the owner's own origin,
+  such as `Span[Byte, origin_of(list)]`, `StringSpan[origin_of(s)]`, or a
+  `Span[T, o]` return type where `o` is the origin of a `ref[o]` list
+  argument. Leave the origin unbound (`Span[Byte, _]`), take a `Span` argument
+  instead of the list, or declare the type as `type_of(Span(list))`.
+
+  ```mojo
+  # error: invalid call to '__init__': lacking evidence to prove correctness
+  var span: Span[Byte, origin_of(list)] = list
+
+  def to_span[o: Origin](ref[o] list: List[Byte]) -> Span[Byte, o]:
+      return Span(list)  # error: lacking evidence to prove correctness
+  ```
+
+- An assignment to a string from an expression that reads a span of the same
+  string, such as `s = "0" + s`. Assign the result to a new variable first.
+
+  ```mojo
+  # error: aliasing values passed immutably to 'other' argument and
+  # constructed as a result in '__add__' call
+  s = "0" + s
+
+  var padded = "0" + s
+  s = padded^  # OK
   ```
 
 ## GPU programming

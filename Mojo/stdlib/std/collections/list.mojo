@@ -48,7 +48,6 @@ from .optional import Optional
 # ===-----------------------------------------------------------------------===#
 
 
-@fieldwise_init
 struct _ListIter[
     mut: Bool,
     //,
@@ -75,13 +74,28 @@ struct _ListIter[
     var _data: Pointer[Self.T, Self.origin]
     var _length: Int
 
+    # Written out instead of `@fieldwise_init` so that creating an iterator does
+    # not count as an access to the list's elements.
     @inline(.always)
-    def __iter__(ref self) -> Self.IteratorType[origin_of(self)]:
-        return self.copy()
+    def __init__(
+        out self, index: Int, data: Pointer[Self.T, Self.origin], length: Int
+    ) __accesses(none Self.origin):
+        self._index = index
+        self._data = data
+        self._length = length
+
+    @inline(.always)
+    def __iter__(
+        ref self,
+    ) -> Self.IteratorType[origin_of(self)] __accesses(none Self.origin):
+        # `self.copy()` counts as an access through `Self.origin`.
+        return Self(self._index, self._data, self._length)
 
     def __next__(
         mut self,
-    ) raises StopIteration -> ref[Self.origin] Self.Element:
+    ) raises StopIteration -> ref[Self.origin] Self.Element __accesses(
+        none Self.origin
+    ):
         comptime if Self.forward:
             if self._index >= self._length:
                 raise StopIteration()
@@ -94,7 +108,7 @@ struct _ListIter[
             return self._data[unsafe_offset=self._index]
 
     @inline(.always)
-    def bounds(self) -> Tuple[Int, Optional[Int]]:
+    def bounds(self) -> Tuple[Int, Optional[Int]] __accesses(none Self.origin):
         var iter_len: Int
 
         comptime if Self.forward:

@@ -506,12 +506,14 @@ struct GemmContext[qgemm: QuantizedGemm](Movable):
 
     def a(
         ref self,
-    ) -> TileTensor[.float32, MatrixLayout, origin_of(self.a_buffer)]:
+    ) -> TileTensor[
+        .float32, MatrixLayout, type_of(Span(self.a_buffer)).origin
+    ]:
         return TileTensor(Span(self.a_buffer), row_major(self.m, self.k))
 
     def b(
         ref self,
-    ) -> TileTensor[.uint8, MatrixLayout, origin_of(self.b_buffer)]:
+    ) -> TileTensor[.uint8, MatrixLayout, type_of(Span(self.b_buffer)).origin]:
         return TileTensor(
             Span(self.b_buffer),
             row_major(self.n, len(self.b_buffer) // self.n),
@@ -519,7 +521,9 @@ struct GemmContext[qgemm: QuantizedGemm](Movable):
 
     def b_packed(
         ref self,
-    ) -> TileTensor[.uint8, MatrixLayout, origin_of(self.b_packed_buffer)]:
+    ) -> TileTensor[
+        .uint8, MatrixLayout, type_of(Span(self.b_packed_buffer)).origin
+    ]:
         return TileTensor(
             Span(self.b_packed_buffer),
             row_major(self.n, len(self.b_packed_buffer) // self.n),
@@ -527,12 +531,16 @@ struct GemmContext[qgemm: QuantizedGemm](Movable):
 
     def c(
         ref self,
-    ) -> TileTensor[.float32, MatrixLayout, origin_of(self.c_buffer)]:
+    ) -> TileTensor[
+        .float32, MatrixLayout, type_of(Span(self.c_buffer)).origin
+    ]:
         return TileTensor(Span(self.c_buffer), row_major(self.m, self.n))
 
     def c_golden(
         ref self,
-    ) -> TileTensor[.float32, MatrixLayout, origin_of(self.c_golden_buffer)]:
+    ) -> TileTensor[
+        .float32, MatrixLayout, type_of(Span(self.c_golden_buffer)).origin
+    ]:
         return TileTensor(Span(self.c_golden_buffer), row_major(self.m, self.n))
 
 

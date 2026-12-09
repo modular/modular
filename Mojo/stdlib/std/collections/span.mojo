@@ -320,26 +320,31 @@ struct Span[
         self._data = unsafe_ptr
         self._len = length
 
-    # Without this, building a mutable span counts as a write to the list and
-    # invalidates its existing pointers and views. This is safe because
-    # forming a span does not change the list or its elements.
+    # `list_origin` takes its mutability from the target span, so that a
+    # conversion to `ImmSpan[T, _]` can infer the origin from a mutable list.
     @inline(.always)
     @stable(since="1.3")
     @implicit
-    def __init__(
-        out self,
-        ref[Self.origin] list: List[Self.T],
+    def __init__[
+        list_origin: Origin[mut=Self.mut], //
+    ](
+        ref[list_origin] list: List[Self.T],
         /,
+        out self: Span[Self.T, List[Self.T]._InteriorOrigin[list_origin]],
     ):
         """Construct a `Span` from a `List`.
+
+        The span carries the list's interior origin. Mutating or reassigning
+        the list can move its storage, so the compiler rejects any use of the
+        span after that.
+
+        Parameters:
+            list_origin: The origin of the list.
 
         Args:
             list: The list to which the span refers.
         """
-        # TODO: This should carry the List's interior origin and should not
-        # need a rebind.
-        self._data = rebind[type_of(self._data)](list._storage_ptr())
-        self._len = len(list)
+        self = {unsafe_ptr = list.unsafe_ptr(), length = len(list)}
 
     @inline(.always)
     @stable(since="1.3")

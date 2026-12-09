@@ -321,35 +321,35 @@ You can also name the origin explicitly. This is useful if you want to
 restrict the argument to either a `ImmOrigin` or `MutOrigin`, or if you
 want to bind a function's return value to the origin of an argument.
 
-For example, the `Span` type is a non-owning view of contiguous data (like
-a substring of a string, or a subset of a list). Because it points to data
-that it doesn't own, it is parameterized on an origin value that represents
-the lifetime and ownership of the data it points to.
+For example, the `Pointer` type is a non-owning reference to a value. Because
+it points to a value that it doesn't own, it is parameterized on an origin
+value that represents the lifetime and ownership of the value it points to.
 
-In the following example, the `to_byte_span()` function takes a
-`List[Byte]` and returns a `Span[Byte]` with the same origin as the list:
+In the following example, the `pointer_to()` function takes a `List[Byte]` and
+returns a `Pointer` to it with the same origin as the list:
 
 ```mojo
-from std.collections import List, Span
+from std.memory import Pointer
 
-def to_byte_span[
+def pointer_to[
     is_mutable: Bool,
     //,
     origin: Origin[mut=is_mutable],
-](ref[origin] list: List[Byte]) -> Span[Byte, origin]:
-    return Span(list)
+](ref[origin] list: List[Byte]) -> Pointer[List[Byte], origin]:
+    return Pointer(to=list)
 
 def main():
     var list: List[Byte] = [77, 111, 106, 111]
-    _ = to_byte_span(list)
+    _ = pointer_to(list)
 ```
 
 In this example, the `origin` parameter is inferred from the `list` argument,
-and then used as the origin for the returned `Span`.
+and then used as the origin for the returned `Pointer`.
 
-Since the `Span` takes on the origin of the `list` argument, the Mojo compiler
-can identify the span's data as owned by the list. The span will have the same
-lifetime as the list, and the span will be mutable if the list is mutable.
+Since the `Pointer` takes on the origin of the `list` argument, the Mojo
+compiler can identify the value it points to as the list. The list stays alive
+as long as the pointer is in use, and the pointer is mutable if the list is
+mutable.
 
 ### `ref` return values
 

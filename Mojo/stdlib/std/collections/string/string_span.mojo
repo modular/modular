@@ -291,14 +291,47 @@ struct StringSpan[origin: ImmOrigin](
         _validate_utf8(from_utf8.as_imm())
         self = Self(unsafe_from_utf8=from_utf8)
 
+    # A compile-time `String` is a static constant that is never mutated or
+    # destroyed, so its bytes live as long as the static origin does.
+    @doc_hidden
     @implicit
-    def __init__(out self, ref[Self.origin] value: String):
-        """Construct a StringSpan from a String.
+    def __init__(out self: StaticString, ref[ImmStaticOrigin] value: String):
+        """Construct a `StaticString` from a compile-time `String`.
 
         Args:
             value: The string value.
         """
-        self._slice = rebind[type_of(self._slice)](value.as_bytes())
+        self = StaticString(
+            unsafe_from_utf8=value.as_bytes().unsafe_origin_cast[
+                ImmStaticOrigin
+            ]()
+        )
+
+    # Spell the interior origin directly: naming `String._InteriorOrigin` here
+    # is a recursive reference, because resolving `String` resolves this
+    # conversion for its `StaticString` default arguments.
+    @implicit
+    def __init__[
+        string_origin: Origin, //
+    ](
+        ref[string_origin] value: String,
+        out self: StringSpan[
+            ImmOrigin(string_origin._get_owned_interior["bytes"])
+        ],
+    ):
+        """Construct a `StringSpan` from a `String`.
+
+        The span carries the string's interior origin. Mutating or reassigning
+        the string can move its bytes, so the compiler rejects any use of the
+        span after that.
+
+        Parameters:
+            string_origin: The origin of the string.
+
+        Args:
+            value: The string value.
+        """
+        self = StringSpan(unsafe_from_utf8=value.as_bytes())
 
     # ===------------------------------------------------------------------===#
     # Trait implementations

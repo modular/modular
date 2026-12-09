@@ -1165,7 +1165,7 @@ struct _AxisTaps(Movable):
         return self.start_of(i) + self.count_of(i)
 
     @inline(.always)
-    def weights(self, i: Int) -> Span[Float32, origin_of(self.coeffs)]:
+    def weights(self, i: Int) -> type_of(Span(self.coeffs)):
         """Returns the weights of output i, one per input it reads."""
         return Span(self.coeffs).unsafe_subspan(
             offset=self.offset.unsafe_get(i), length=self.count_of(i)
