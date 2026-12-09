@@ -52,6 +52,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
+import pytest
 from max import functional as F
 from max.driver import CPU, Accelerator, Buffer
 from max.dtype import DType
@@ -468,6 +469,44 @@ def test_compress_ratio_one_drops_the_state_ring_arguments() -> None:
     want = _rms(kv.astype(np.float64), np.ones(HEAD))
     np.testing.assert_allclose(got, want, rtol=2.0**-7, atol=2.0**-7)
     assert valid.to_numpy().all()
+
+
+@pytest.mark.parametrize("ratio", [1, 2])
+def test_compress_project_is_the_float64_linear(ratio: int) -> None:
+    """``project`` multiplies the bf16 rows by the bf16 leaves, fp32 out.
+
+    A bf16 product is exact in fp32, so against the float64 product of the
+    same bf16 values only the fp32 summation order is left (a bf16-rounded
+    output would miss by ~2**-8 relative). At ratio 2 the values come
+    first and the gate scores second, from one GEMM over the stacked
+    leaves.
+    """
+    config = _model_config(text_config())
+    with default_device(Accelerator()):
+        compressor = Compressor(config, ratio, _mesh())
+    rng = np.random.default_rng(31 + ratio)
+    rows = 144
+    hidden = config.hidden_size
+
+    def bf16(x: np.ndarray) -> Tensor:
+        return _dev(x.astype(np.float32)).cast(DType.bfloat16)
+
+    def f64(x: Tensor) -> np.ndarray:
+        return x.cast(DType.float32).to_numpy().astype(np.float64)
+
+    compressor.wkv.weight = bf16(rng.standard_normal((HEAD, hidden)) * 0.02)
+    leaves = [compressor.wkv.weight]
+    if ratio == 2:
+        compressor.wgate.weight = bf16(
+            rng.standard_normal((HEAD, hidden)) * 0.02
+        )
+        leaves.append(compressor.wgate.weight)
+    h = bf16(rng.standard_normal((rows, hidden)) * 2)
+
+    got = compressor.project(h)
+    assert got.dtype == DType.float32
+    want = np.concatenate([f64(h) @ f64(w).T for w in leaves], axis=-1)
+    np.testing.assert_allclose(got.to_numpy(), want, rtol=1e-4, atol=1e-4)
 
 
 def test_compress_ratio_two_pools_and_saves_the_ring() -> None:

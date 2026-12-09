@@ -23,8 +23,13 @@ from typing import cast
 from max import functional as F
 from max.driver import CPU
 from max.dtype import DType
+from max.graph import TensorType, TensorValue, ops
 from max.nn import Module
-from max.nn._graph_ops import MEGAFFN_DSV41_K1, MEGAFFN_DSV41_K2
+from max.nn._graph_ops import (
+    MEGAFFN_DSV41_K1,
+    MEGAFFN_DSV41_K2,
+    _is_sm10x_gpu,
+)
 from max.nn.activation import GatedActivation
 from max.nn.common_layers import quant_ops
 from max.nn.common_layers.quant_linear import QuantizedLinear
@@ -62,9 +67,23 @@ from max.tensor.sharding import (
 )
 from max.tensor.sharding.action import PerShard
 
-from ..model_config import RoutedExpertFormat
+from ..model_config import (
+    RoutedExpertFormat,
+    fused_shared_ffn_enabled,
+    mxfp8_splitk_enabled,
+)
 from . import mxfp4_ops, nvfp4_ops
-from .mxfp8_linear import ConcatenatedMXFP8Linear, MXFP8Linear, Mxfp8Rows
+from .mxfp8_linear import (
+    ConcatenatedMXFP8Linear,
+    MXFP8Linear,
+    Mxfp8Rows,
+    _matmul,
+    _quantize,
+    _shared_ffn,
+    _swiglu_dense,
+    shared_ffn_op,
+    trace_device_is_gpu,
+)
 
 
 class _Expert(Module[[], None]):
@@ -325,16 +344,18 @@ class RoutedExperts(TransparentModule[[Tensor, Tensor, Tensor], Tensor]):
         ).cast(DType.uint32)
 
         if fused_ep_combine_enabled() and self._fuses_ep_combine(config):
+            rank_level = config.combine_mx_min_tokens == 0
             self._fused_ep_combine(
                 config,
                 ep,
                 grouped,
                 route,
                 estimated_total_m,
+                ep_signal_rank_level=rank_level,
             )
-            return combine_finish(config, ep, x, topk_weights).cast(
-                DType.bfloat16
-            )
+            return combine_finish(
+                config, ep, x, topk_weights, has_rank_flag=rank_level
+            ).cast(DType.bfloat16)
 
         down_bundle = [
             self.dispatched(
@@ -440,6 +461,8 @@ class RoutedExperts(TransparentModule[[Tensor, Tensor, Tensor], Tensor]):
         grouped: Grouped,
         route: Route,
         estimated_total_m: Tensor,
+        *,
+        ep_signal_rank_level: bool = False,
     ) -> None:
         """Runs the routed experts and the combine's send in one launch a rank.
 
@@ -470,6 +493,7 @@ class RoutedExperts(TransparentModule[[Tensor, Tensor, Tensor], Tensor]):
             estimated_total_m=estimated_total_m,
             num_active_experts=grouped.bounds[1],
             activation=GatedActivation("silu", limit=self.swiglu_limit or 0.0),
+            ep_signal_rank_level=ep_signal_rank_level,
         )
 
     def dispatched(
@@ -643,6 +667,48 @@ class SharedExpert(Module[[Tensor], Tensor]):
         return partial
 
 
+#: Device stream the shared expert's FFN runs on when the block overlaps it.
+SHARED_FFN_STREAM_ID = 2
+
+
+def _runs_fused_shared_ffn(device: object) -> bool:
+    """Whether the shared expert's rows on ``device`` take the fused op."""
+    return (
+        fused_shared_ffn_enabled()
+        and mxfp8_splitk_enabled()
+        and _is_sm10x_gpu()
+        and trace_device_is_gpu(device)
+    )
+
+
+def _shared_ffn_body(
+    w13: tuple[TensorValue, TensorValue],
+    w2: tuple[TensorValue, TensorValue],
+    limit: float,
+    x: TensorValue | None,
+    codes: TensorValue | None,
+    scales: TensorValue | None,
+) -> TensorValue:
+    """The shared expert's dense FFN over one device's rows, bf16 out.
+
+    The ops of :meth:`StackedSharedExpert.partial` before its float32 cast,
+    on graph values, so a side-stream body returns the inline path's bits.
+    ``codes`` and ``scales`` are the rows' MXFP8 operands when the caller has
+    them; otherwise ``x`` is quantized here.
+    """
+    if codes is not None and _runs_fused_shared_ffn(codes.device):
+        assert scales is not None
+        return _shared_ffn(codes, scales, w13[0], w13[1], w2[0], w2[1], limit)
+    if codes is None:
+        assert x is not None
+        codes, a_scales = _quantize(x)
+    else:
+        assert scales is not None
+        a_scales = scales
+    gate_up = _matmul(codes, a_scales, *w13)
+    return _swiglu_dense(gate_up, *w2, limit)
+
+
 class StackedSharedExpert(Module[[Tensor], Tensor]):
     """The trunk's dense MXFP8 expert over the adapter's stacked ``w13``.
 
@@ -706,14 +772,129 @@ class StackedSharedExpert(Module[[Tensor], Tensor]):
         ``x_rows``, when the caller has ``x`` already quantized, feeds the
         ``w13`` GEMM in place of its own quantize.
         """
-        gate_up = (
-            self.w13(x)
-            if x_rows is None
-            else self.w13.forward_quantized(x_rows)
-        )
-        partial = self.w2.forward_swiglu(gate_up, self.swiglu_limit)
+        if (
+            x_rows is not None
+            and self.data_parallel
+            and _runs_fused_shared_ffn(x_rows.codes.mesh.devices[0])
+        ):
+            partial = shared_ffn_op(
+                x_rows.codes,
+                x_rows.scales,
+                self.w13.weight,
+                self.w13.scale,
+                self.w2.weight,
+                self.w2.scale,
+                self.swiglu_limit or 0.0,
+            )
+        else:
+            gate_up = (
+                self.w13(x)
+                if x_rows is None
+                else self.w13.forward_quantized(x_rows)
+            )
+            partial = self.w2.forward_swiglu(gate_up, self.swiglu_limit)
         # The generic cast cannot carry Partial and would reduce in bf16.
         partial = F.call_on_mesh(
             F.cast, partial.mesh, out_specs=partial.mapping
         )(partial, DType.float32)
         return partial
+
+    def partial_on_side_stream(
+        self, x: Tensor, x_rows: Mxfp8Rows | None = None
+    ) -> Tensor:
+        """Returns :meth:`partial`'s values in bf16, computed on a side stream.
+
+        The region forks once the rows it reads exist and joins at the
+        caller's first read of the result. Read it only at the sum with the
+        routed experts so it overlaps their dispatch, FFN and combine.
+
+        Args:
+            x: The layer's normalized rows, ``[rows, hidden]``.
+            x_rows: ``x`` already quantized, when the caller has it.
+        """
+        if not self.data_parallel:
+            raise ValueError(
+                "the shared expert's side stream runs each rank's whole "
+                "expert on that rank's rows: it needs data parallelism"
+            )
+        limit = self.swiglu_limit or 0.0
+
+        if x.mesh.num_devices == 1:
+            # Single-device code: the region binds the one device's stream.
+            weights13 = (
+                TensorValue(self.w13.weight),
+                TensorValue(self.w13.scale),
+            )
+            weights2 = (TensorValue(self.w2.weight), TensorValue(self.w2.scale))
+            codes = None if x_rows is None else TensorValue(x_rows.codes)
+            scales = None if x_rows is None else TensorValue(x_rows.scales)
+            out_type = TensorType(DType.bfloat16, x.type.shape, x.type.device)
+
+            def body(x_value: Tensor) -> Tensor:
+                out = _shared_ffn_body(
+                    weights13,
+                    weights2,
+                    limit,
+                    TensorValue(x_value),
+                    codes,
+                    scales,
+                )
+                return Tensor.from_graph_value(out)
+
+            (out,) = F.side_stream(
+                [x],
+                body,
+                result_types=[out_type],
+                stream_id=SHARED_FFN_STREAM_ID,
+            )
+            return out
+
+        # Each rank runs its whole expert on its own rows: one region per
+        # device, each bound to that device's stream.
+        def on_rank(
+            w13_w: Tensor,
+            w13_s: Tensor,
+            w2_w: Tensor,
+            w2_s: Tensor,
+            x: Tensor,
+            codes: Tensor | None,
+            scales: Tensor | None,
+        ) -> Tensor:
+            rank13 = (TensorValue(w13_w), TensorValue(w13_s))
+            rank2 = (TensorValue(w2_w), TensorValue(w2_s))
+            rows: list[TensorValue] | None = None
+            if codes is not None and scales is not None:
+                rows = [TensorValue(codes), TensorValue(scales)]
+            inputs = [TensorValue(x)] if rows is None else rows
+            out_type = TensorType(DType.bfloat16, x.type.shape, x.type.device)
+
+            def body(*values: TensorValue) -> list[TensorValue]:
+                if rows is None:
+                    return [
+                        _shared_ffn_body(
+                            rank13, rank2, limit, values[0], None, None
+                        )
+                    ]
+                return [
+                    _shared_ffn_body(
+                        rank13, rank2, limit, None, values[0], values[1]
+                    )
+                ]
+
+            (out,) = ops.side_stream(
+                inputs,
+                body,
+                result_types=[out_type],
+                stream_id=SHARED_FFN_STREAM_ID,
+            )
+            return Tensor.from_graph_value(out)
+
+        return F.call_on_mesh(on_rank, x.mesh, out_specs=x.mapping)(
+            self.w13.weight,
+            self.w13.scale,
+            self.w2.weight,
+            self.w2.scale,
+            x,
+            None if x_rows is None else x_rows.codes,
+            None if x_rows is None else x_rows.scales,
+        )

@@ -767,7 +767,9 @@ def _simd_store_at_flat_index[
     def store_stride1() {imm}:
         comptime if dtype == .bool:
             var v = value.cast[.uint8]()
-            tensor._ptr.unsafe_bitcast[UInt8]().unsafe_store(flat_index, v)
+            tensor._ptr.unsafe_bitcast[UInt8]().unsafe_store[
+                alignment=max_alignment
+            ](flat_index, v)
         else:
             tensor._ptr.unsafe_store[alignment=max_alignment](flat_index, value)
 
@@ -982,8 +984,13 @@ def _simd_load_at_flat_index[
     @inline(.always)
     def load_stride1() {imm} -> SIMD[dtype, simd_width]:
         comptime if dtype == .bool:
+            # Pass the known alignment: a 1-byte load at the default
+            # alignment of 1 takes the NVIDIA lane-by-lane fallback in
+            # `unsafe_load`, a runtime-indexed insert that goes through local
+            # memory for every lane.
             var v = tensor._ptr.unsafe_bitcast[UInt8]().unsafe_load[
                 width=simd_width,
+                alignment=max_alignment,
                 invariant=invariant,
             ](flat_index)
             return v.cast[dtype]()

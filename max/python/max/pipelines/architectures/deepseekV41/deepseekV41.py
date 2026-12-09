@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import numpy as np
 from max import functional as F
@@ -81,11 +81,15 @@ from .layers.attention import (
     row_ids,
 )
 from .layers.block import DecoderLayer, leaf_values, slot_constants
-from .layers.engram import Engram
+from .layers.engram import Engram, join_engram_side_stream
 from .layers.mhc import mhc_final_collapse, mhc_identity_writeback, mhc_post
 from .layers.norm import RMSNorm
 from .layers.rope import RopeParams
-from .model_config import DeepseekV41Config, position_capacity
+from .model_config import (
+    DeepseekV41Config,
+    engram_side_stream_enabled,
+    position_capacity,
+)
 
 __all__ = ["Batch", "DeepseekV41", "validate_dspark_taps"]
 
@@ -1024,6 +1028,66 @@ class DeepseekV41(Module[..., ModuleV3Outputs]):
         taps: dict[int, Tensor] | None = {} if tap_set else None
         hc = self.config.hc_mult
         selection: dict[str, Tensor] = {}
+        engram_pending: tuple[Tensor, Tensor, Tensor, Tensor] | None = None
+        engram_joined: dict[int, tuple[Tensor, Tensor]] | None = None
+        engram_ids = tuple(self.config.engram_layer_ids)
+
+        def tie_engram_offsets() -> Tensor:
+            if self.dp > 1:
+                # The engram kernel wants the offsets' length tied to
+                # the batch it shares with ``lookback``. Under DP each
+                # rank's sliced fields carry their own dims, so the
+                # tie is per rank -- a global-shape rebind would
+                # misread the row-sharded offsets -- and the rule-less
+                # tie drops the placement, so re-claim the row
+                # sharding.
+                return _tie_shape_op(
+                    offsets, b.lookback, offset=1
+                ).rebind_mapping(b.lookback.mapping)
+            return F.rebind(
+                offsets,
+                [b.lookback.shape[0] + 1],
+                "Engram offsets contain batch+1 entries",
+            )
+
+        if (
+            engram_side_stream_enabled()
+            and len(engram_ids) == 2
+            and engram_ids[0] > 0
+            and b.tables
+        ):
+            first_engram_layer = next(
+                (
+                    candidate
+                    for candidate in self.layers
+                    if candidate.layer_id == engram_ids[0]
+                ),
+                None,
+            )
+            if first_engram_layer is not None and hasattr(
+                first_engram_layer, "engram"
+            ):
+                engram_tied_offsets = tie_engram_offsets()
+                engram_pending = cast(
+                    Engram, first_engram_layer.engram
+                ).launch_side_stream(
+                    b.tokens,
+                    positions.cast(DType.int64),
+                    engram_tied_offsets,
+                    b.tables,
+                    b.lookback,
+                    b.lookback_dead,
+                    b.image_token_mask,
+                )
+        # A hoisted index list names the window leaf's layer-0 slots; each
+        # layer's window records start ``slots["swa"]`` pages further in, so
+        # every consumer adds that byte offset.
+        window_blocks = b.kv["swa"].kv_blocks
+        window_page_bytes = (
+            int(window_blocks.shape[3])
+            * int(window_blocks.shape[4])
+            * int(window_blocks.shape[5])
+        )
         for index, layer in enumerate(self.layers):
             if b.replay is not None and index == self.decoder_start:
                 src = b.replay.indices
@@ -1053,45 +1117,53 @@ class DeepseekV41(Module[..., ModuleV3Outputs]):
                 stream = mhc_post(
                     y, stream, post, comb.reshape([stream.shape[0], hc, hc]), hc
                 )
-                # A constant per device: broadcasting it would cost a
-                # cross-GPU launch per Engram layer for a literal.
-                ordinal = F.constant(
-                    self.config.engram_layer_ids.index(layer.layer_id),
-                    DType.uint32,
-                    device=DeviceMapping.replicated(self.mesh),
-                )
-                if self.dp > 1:
-                    # The engram kernel wants the offsets' length tied to
-                    # the batch it shares with ``lookback``. Under DP each
-                    # rank's sliced fields carry their own dims, so the
-                    # tie is per rank -- a global-shape rebind would
-                    # misread the row-sharded offsets -- and the rule-less
-                    # tie drops the placement, so re-claim the row
-                    # sharding.
-                    tied_offsets = _tie_shape_op(
-                        offsets, b.lookback, offset=1
-                    ).rebind_mapping(b.lookback.mapping)
-                else:
-                    tied_offsets = F.rebind(
-                        offsets,
-                        [b.lookback.shape[0] + 1],
-                        "Engram offsets contain batch+1 entries",
+                if engram_pending is not None:
+                    if engram_joined is None:
+                        c0, c1, s0, s1 = engram_pending
+                        js0, js1 = join_engram_side_stream(stream, s0, s1)
+                        engram_joined = {
+                            engram_ids[0]: (c0, js0),
+                            engram_ids[1]: (c1, js1),
+                        }
+                    codes, scales = engram_joined[layer.layer_id]
+                    stream = cast(Engram, layer.engram).apply_operand(
+                        stream, codes, scales, b.image_token_mask
                     )
-                (stream,) = layer.engram(
-                    [],
-                    b.tables,
-                    [ordinal, b.lookback, b.lookback_dead, b.image_token_mask],
-                    hidden=stream,
-                    tokens=b.tokens,
-                    positions=positions.cast(DType.int64),
-                    query_start_loc=tied_offsets,
-                )
+                else:
+                    # A constant per device: broadcasting it would cost a
+                    # cross-GPU launch per Engram layer for a literal.
+                    ordinal = F.constant(
+                        self.config.engram_layer_ids.index(layer.layer_id),
+                        DType.uint32,
+                        device=DeviceMapping.replicated(self.mesh),
+                    )
+                    tied_offsets = tie_engram_offsets()
+                    (stream,) = layer.engram(
+                        [],
+                        b.tables,
+                        [
+                            ordinal,
+                            b.lookback,
+                            b.lookback_dead,
+                            b.image_token_mask,
+                        ],
+                        hidden=stream,
+                        tokens=b.tokens,
+                        positions=positions.cast(DType.int64),
+                        query_start_loc=tied_offsets,
+                    )
                 y, post, comb = mhc_identity_writeback(stream)
             routed = {
                 "reuse_r2": selection.get("top_k_r2"),
                 "reindex_r1": selection.get("pool"),
                 "reuse_r1": selection.get("top_k_r1"),
             }.get(layer.group)
+            # A reuse layer reads the list its selection's source built.
+            index_list = (
+                selection.get("index_list")
+                if layer.group in ("reuse_r2", "reuse_r1")
+                else None
+            )
             stream, pre, y, post, comb, entry, produced = layer(
                 stream,
                 pre,
@@ -1105,11 +1177,21 @@ class DeepseekV41(Module[..., ModuleV3Outputs]):
                 leaf_values(layer.plan, b.kv),
                 slot_constants(layer.plan),
                 [] if routed is None else [routed],
+                [] if index_list is None else [index_list],
+                ops.constant(
+                    [layer.plan.slots["swa"] * window_page_bytes],
+                    DType.int64,
+                    DeviceRef.CPU(),
+                ),
                 b.ep,
                 total_rows,
             )
             if taps is not None and layer.layer_id in tap_set:
                 taps[layer.layer_id] = _hc_mean(entry)
+            # A selection's owner also built the group's index list: it is
+            # the last of the layer's produced values.
+            if layer.group in ("full_r2", "full_r1_cand", "reindex_r1"):
+                selection["index_list"] = produced[-1]
             if layer.group == "full_r2":
                 selection["top_k_r2"] = produced[0]
             elif layer.group == "full_r1_cand":

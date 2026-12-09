@@ -25,9 +25,10 @@ The pooling itself runs on the registered V4.1 ops:
   preserved across multi-token prefill and incremental decode.
 
 The module owns the checkpoint's bf16 leaves
-(``attn.compressor.{wkv,norm,wgate}.weight``); the pooling math runs in
-fp32 against their promoted values, the same one-rounding promotion the
-HF reference's fp32-declared linears perform.
+(``attn.compressor.{wkv,norm,wgate}.weight``). The projection is one bf16
+GEMM with fp32 output: a bf16 product is exact in fp32, so it computes the
+HF reference's fp32-declared linears' products and differs only in the
+summation order, and the pooling math runs in fp32.
 """
 
 from __future__ import annotations
@@ -283,16 +284,25 @@ class Compressor(Module[..., tuple[Tensor, Tensor]]):
 
         ``wkv(h)`` first and, at ratio 2, ``wgate(h)`` second -- the
         exact layout the pooling op consumes (values then gate scores,
-        both fp32; the checkpoint keeps both bf16 and the math runs
-        against the promoted fp32 weights, the same one-rounding
-        promotion the HF reference's fp32-declared linears perform).
+        both fp32). A bf16 ``h`` multiplies the bf16 weights directly with
+        fp32 accumulation and output: every product is exact, as in the HF
+        reference's fp32-declared linears, so only the summation order
+        differs. Other activation dtypes keep the promoted-fp32 path.
         """
-        h32 = F.cast(h, DType.float32)
-        kv = h32 @ F.cast(self.wkv.weight, DType.float32).T
-        if self.ratio == 1:
-            return kv
-        gate = h32 @ F.cast(self.wgate.weight, DType.float32).T
-        return F.concat([kv, gate], axis=-1)
+        if h.dtype != DType.bfloat16:
+            h32 = F.cast(h, DType.float32)
+            kv = h32 @ F.cast(self.wkv.weight, DType.float32).T
+            if self.ratio == 1:
+                return kv
+            gate = h32 @ F.cast(self.wgate.weight, DType.float32).T
+            return F.concat([kv, gate], axis=-1)
+        # One GEMM per layer: ``wkv`` and, at ratio 2, ``wgate`` stack along N
+        # (a weight-only concat, folded at compile time), since the graph
+        # compiler does not merge two GEMMs that share their input.
+        weight = self.wkv.weight
+        if self.ratio == 2:
+            weight = F.concat([self.wkv.weight, self.wgate.weight], axis=0)
+        return F.matmul(h, weight.T, out_dtype=DType.float32)
 
     def forward(
         self,

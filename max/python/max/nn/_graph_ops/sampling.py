@@ -215,7 +215,11 @@ def _set_domain_seed(seed: TensorValue, domain: int) -> None:
     ``ops.random.set_seed`` keys one stream for the whole graph, so a rank-1
     per-row seed contributes only its row-0 value.
     """
-    scalar = seed[0] if seed.rank == 1 else seed
+    if seed.rank == 1:
+        pad = ops.constant([0], dtype=seed.dtype, device=seed.device)
+        scalar = ops.concat([seed, pad], axis=0)[0]
+    else:
+        scalar = seed
     ops.random.set_seed(scalar + domain)
 
 

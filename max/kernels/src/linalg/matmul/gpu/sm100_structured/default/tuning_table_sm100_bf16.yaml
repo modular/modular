@@ -633,6 +633,64 @@ params:
   NUM_CLC_PIPELINE_STAGES: 0
   NUM_SPLIT_K: 16
   NUM_PIPELINE_STAGES: 5
+# DeepSeek-V4.1's compressor projections, bf16 rows with fp32 output: ratio
+# 2's stacked wkv and wgate (N=1024) and ratio 1's wkv above the 17-128 row
+# (N=512). Without these rows they fall to vendor BLAS, which is up to 1.9x
+# slower on B200. Each split-K grid stays co-resident (at most 128 CTAs).
+- <<: *defaults
+  M: 17
+  M_END: 129
+  N: 1024
+  K: 5120
+  MMA_M: 128
+  MMA_N: 64
+  CTA_GROUP: 1
+  CLUSTER_X: 1
+  CLUSTER_Y: 1
+  BLOCK_SWIZZLE_SIZE: 0
+  RASTERIZE_ORDER: 1
+  SWAP_AB: true
+  K_GROUP_SIZE: 1
+  NUM_ACCUM_PIPELINE_STAGES: 1
+  NUM_CLC_PIPELINE_STAGES: 0
+  NUM_SPLIT_K: 8
+  NUM_PIPELINE_STAGES: 5
+- <<: *defaults
+  M: 129
+  M_END: 193
+  N: 1024
+  K: 5120
+  MMA_M: 128
+  MMA_N: 96
+  CTA_GROUP: 1
+  CLUSTER_X: 1
+  CLUSTER_Y: 1
+  BLOCK_SWIZZLE_SIZE: 0
+  RASTERIZE_ORDER: 1
+  SWAP_AB: true
+  K_GROUP_SIZE: 1
+  NUM_ACCUM_PIPELINE_STAGES: 1
+  NUM_CLC_PIPELINE_STAGES: 0
+  NUM_SPLIT_K: 8
+  NUM_PIPELINE_STAGES: 4
+- <<: *defaults
+  M: 129
+  M_END: 257
+  N: 512
+  K: 5120
+  MMA_M: 128
+  MMA_N: 64
+  CTA_GROUP: 1
+  CLUSTER_X: 1
+  CLUSTER_Y: 1
+  BLOCK_SWIZZLE_SIZE: 0
+  RASTERIZE_ORDER: 1
+  SWAP_AB: true
+  K_GROUP_SIZE: 1
+  NUM_ACCUM_PIPELINE_STAGES: 1
+  NUM_CLC_PIPELINE_STAGES: 0
+  NUM_SPLIT_K: 8
+  NUM_PIPELINE_STAGES: 5
 # GLM-5.3-Flash's router gate GEMM, fp32 logits of bf16 [M, 4096] x
 # [288, 4096]^T, above the fused router's 128-row GEMV window: under the EP
 # all-reduce exchange every GPU routes all of a verify step's rows. Vendor
@@ -657,6 +715,22 @@ params:
   NUM_CLC_PIPELINE_STAGES: 0
   NUM_SPLIT_K: 8
   NUM_PIPELINE_STAGES: 4
+# The replica LM head at decode row counts (target M=96, draft M=80). The
+# heuristic's swapped tile pads nothing but streams the weight up to 4% slower
+# than this unswapped 128-row tile. The shape is bound by the weight read, so
+# the padded MMA work of the 128-row tile is free.
+- <<: *defaults
+  M: 65
+  M_END: 97
+  N: 129280
+  K: 5120
+  MMA_M: 128
+  MMA_N: 256
+  CLUSTER_X: 2
+  CLUSTER_Y: 1
+  BLOCK_SWIZZLE_SIZE: 4
+  RASTERIZE_ORDER: 1
+  SWAP_AB: false
 # The served vocab-weight GEMM has K 5120. These rows hold the measured
 # winners for the M ranges where the wave heuristic's tile loses: a 2-SM
 # 128x256 tile for the small-M range and a 2-SM 256x192 tile with a 2-wide
@@ -690,6 +764,46 @@ params:
   BLOCK_SWIZZLE_SIZE: 2
   RASTERIZE_ORDER: 1
   SWAP_AB: true
+  K_GROUP_SIZE: 1
+  NUM_ACCUM_PIPELINE_STAGES: 2
+  NUM_CLC_PIPELINE_STAGES: 2
+
+# The same served vocab-weight GEMM at TP4: N = 129280 / 4 = 32320. The rows
+# above never match it (the dispatch filters on the exact (N, K)), and between
+# 257 and 576 rows the heuristic picks swapped tiles only 160 or 192 rows wide,
+# which stream the weight slower than an unswapped tile. Around 480 rows the
+# heuristic already picks an unswapped 256x224 tile, so only the two losing
+# bands get rows. The 128-row band stops at 384 rows: at 480 its three tiles
+# pad to 512 and read the whole weight one extra time.
+- <<: *defaults
+  M: 257
+  M_END: 385
+  N: 32320
+  K: 5120
+  MMA_M: 128
+  MMA_N: 224
+  CLUSTER_X: 2
+  CLUSTER_Y: 1
+  BLOCK_SWIZZLE_SIZE: 4
+  RASTERIZE_ORDER: 1
+  SWAP_AB: false
+  K_GROUP_SIZE: 1
+  NUM_ACCUM_PIPELINE_STAGES: 2
+  NUM_CLC_PIPELINE_STAGES: 2
+# From 513 rows the heuristic's swapped 256x192 loses 10% to an unswapped
+# 256x224, whose throughput more than pays for padding 576 rows to 768.
+- <<: *defaults
+  M: 513
+  M_END: 577
+  N: 32320
+  K: 5120
+  MMA_M: 256
+  MMA_N: 224
+  CLUSTER_X: 2
+  CLUSTER_Y: 1
+  BLOCK_SWIZZLE_SIZE: 1
+  RASTERIZE_ORDER: 1
+  SWAP_AB: false
   K_GROUP_SIZE: 1
   NUM_ACCUM_PIPELINE_STAGES: 2
   NUM_CLC_PIPELINE_STAGES: 2
