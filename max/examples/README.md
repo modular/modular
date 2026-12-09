@@ -53,6 +53,11 @@ A tiled matrix multiplication that demonstrates block-level and warp-level
 synchronization, accompanying [GPU block and warp operations and
 synchronization](https://max.modular.com/gpu/block-and-warp/).
 
+## [GPU debugging](gpu-debugging/)
+
+Kernels with deliberate bugs, for practicing with the memory checkers and GPU
+debuggers in [Debug a kernel](https://max.modular.com/gpu/debugging/).
+
 ## [GPU tensor cores](gpu-tensor-cores/)
 
 A weight-only int4 matrix multiplication that dequantizes 4-bit weights in
