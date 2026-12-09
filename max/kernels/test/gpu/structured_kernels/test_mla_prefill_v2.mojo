@@ -45,7 +45,7 @@ compile.
 from std.math import ceildiv, exp, rsqrt
 from std.memory import alloc
 from std.random import randn, seed
-from max.gpu.host import DeviceContext
+from max.gpu.host import DeviceContext, dump_kernel
 from std.sys import get_defined_bool, get_defined_int, get_defined_string
 
 from layout import TileTensor
@@ -251,10 +251,9 @@ def _mla_prefill_v2_launch[
     ]
 
     comptime _DUMP_ASM: StaticString = get_defined_string["dump_asm", ""]()
+    dump_kernel[kernel_run, compile_options=_PREFILL_IGLP_OPTS, asm=_DUMP_ASM]()
     var compiled = ctx.compile_function[
-        kernel_run,
-        compile_options=_PREFILL_IGLP_OPTS,
-        dump_asm=_DUMP_ASM,
+        kernel_run, compile_options=_PREFILL_IGLP_OPTS
     ]()
     # Persistent grid `(num_cu,)` when `-D persistent=true`; else the
     # static `(num_heads, ceildiv(seq, BM), batch)` grid. Both run the same

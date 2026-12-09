@@ -688,6 +688,22 @@ This version is still a work in progress.
   `FuncAttribute.MAX_DYNAMIC_SHARED_SIZE_BYTES` is no longer needed and has
   no effect.
 
+- Removed the `dump_asm`, `dump_llvm`, `_dump_sass` and `_ptxas_info_verbose`
+  parameters from `DeviceContext.compile_function()`, `enqueue_function()`
+  and `enqueue_closure()`, and from `DeviceGraphBuilder.add_function()`, along
+  with `DeviceFunction.dump_rep()`. To dump every kernel a program compiles,
+  build it with a `DUMP_GPU_ASM`, `DUMP_GPU_LLVM` or `DUMP_GPU_SASS` define.
+  To dump one kernel, call the new `dump_kernel()` from `max.gpu.host`, which
+  needs no device:
+
+  ```mojo
+  # Before:
+  _ = ctx.compile_function[kernel, dump_asm=True]()
+
+  # After:
+  dump_kernel[kernel, asm=True]()
+  ```
+
 ## Tools
 
 - Added the ability to install `max-serve` and `max-benchmark` as Conda extras,

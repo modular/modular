@@ -5959,7 +5959,7 @@ def _enqueue_gemm_mma_cpasync[
             pdl_level=pdl_level,
             swapAB=swapAB,
         ]
-        ctx.enqueue_function[kernel, dump_asm=False](
+        ctx.enqueue_function[kernel](
             c,
             a_operand,
             b_operand,
@@ -5992,7 +5992,7 @@ def _enqueue_gemm_mma_cpasync[
             pdl_level=pdl_level,
             swapAB=swapAB,
         ]
-        ctx.enqueue_function[kernel, dump_asm=False](
+        ctx.enqueue_function[kernel](
             c,
             a_operand,
             b_operand,
@@ -6024,7 +6024,7 @@ def _enqueue_gemm_mma_cpasync[
             pdl_level=pdl_level,
             swapAB=swapAB,
         ]
-        ctx.enqueue_function[kernel, dump_asm=False](
+        ctx.enqueue_function[kernel](
             c,
             a_operand,
             b_operand,

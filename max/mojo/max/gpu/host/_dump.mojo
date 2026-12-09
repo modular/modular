@@ -10,9 +10,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Dumps the compiled forms of a kernel for the legacy and the HAL
-`DeviceContext`, so both backends honor the same dump options and `DUMP_GPU_*`
-defines.
+"""Dumps the compiled forms of a kernel for `dump_kernel` and for the legacy
+and the HAL `DeviceContext`, so all three honor the same `DUMP_GPU_*` defines.
 
 A kernel has three forms to dump:
 
@@ -22,8 +21,8 @@ A kernel has three forms to dump:
   assembly, PTX on NVIDIA GPUs and AIR on Apple GPUs.
 - `"llvm"`, the optimized LLVM IR.
 
-Each dump option and its `DUMP_GPU_*` define selects one form, as
-`_option_for_form` maps them.
+Each dump option of `dump_kernel` and its `DUMP_GPU_*` define selects one form,
+as `_option_for_form` maps them.
 """
 
 from std.pathlib import Path
@@ -102,8 +101,8 @@ struct _KernelDumps(ImplicitlyCopyable):
         dump_sass: _DumpPath,
         ptxas_info_verbose: Bool,
     ]() -> Self:
-        """Returns the dumps that the dump options of
-        `DeviceContext.compile_function` ask for on `target`.
+        """Returns the dumps that the dump options of `dump_kernel` ask for on
+        `target`.
 
         Parameters:
             target: The target the kernel is compiled for.
@@ -116,8 +115,7 @@ struct _KernelDumps(ImplicitlyCopyable):
             The dumps, by form.
         """
         comptime assert (
-            not _dump_requested[_with_define["sass", dump_sass]()]()
-            or target.is_nvidia_gpu()
+            not _dump_requested[dump_sass]() or target.is_nvidia_gpu()
         ), "only NVIDIA targets have SASS to dump"
         return Self(
             asm=_option_value[
@@ -148,9 +146,9 @@ def _option_for_form[
     """Returns the name of the dump option that selects `form` on `target`, or
     an empty name when no option does.
 
-    The `dump_asm` option dumps what the compiler emits as assembly. That is
-    the vendor IR on NVIDIA and Apple GPUs, so NVIDIA's assembly, SASS, has its
-    own `_dump_sass` option.
+    The `asm` option dumps what the compiler emits as assembly. That is the
+    vendor IR on NVIDIA and Apple GPUs, so NVIDIA's assembly, SASS, has its own
+    `_sass` option.
     """
     comptime if form == "llvm":
         return "llvm"
@@ -246,6 +244,12 @@ def _apply_defines[
 ]() -> _KernelDumps:
     """Returns `dumps` with the `DUMP_GPU_*` define of each form's option on
     `target` applied."""
+    # Every way to dump a kernel calls this, so a define that can't apply to
+    # `target` fails every compile rather than being ignored.
+    comptime assert (
+        not _dump_requested[_with_define["sass", False]()]()
+        or target.is_nvidia_gpu()
+    ), "only NVIDIA targets have SASS to dump; unset DUMP_GPU_SASS"
     return _KernelDumps(
         asm=_with_define[_option_for_form["asm", target](), dumps.asm](),
         vendor_ir=_with_define[

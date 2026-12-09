@@ -18,7 +18,7 @@ from std.pathlib import Path
 from std.sys._assembly import inlined_assembly
 from std.testing import assert_raises, assert_true
 
-from max.gpu.host import DeviceContext, dump_kernel
+from max.gpu.host import dump_kernel
 from max.gpu.host.info import default_accelerator, get_gpu_target
 
 comptime ptxas_path = Path("/usr/local/cuda/bin/ptxas")
@@ -40,8 +40,7 @@ def dump_sass() raises:
             UInt32(100)
         )
 
-    with DeviceContext() as ctx:
-        _ = ctx.compile_function[kernel_inlined_assembly, _dump_sass=True]()
+    dump_kernel[kernel_inlined_assembly, _sass=True]()
 
 
 def test__dump_sass() raises:

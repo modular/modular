@@ -741,8 +741,8 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
     returning one, and a `%` in a path is replaced with the module name.
     Asking for a form the target lacks fails to compile. On NVIDIA targets,
     `print_ptxas_info` also prints the `ptxas -v` resource usage. Only the
-    HAL `DeviceContext` reads dumps from a configuration; the legacy one
-    takes them as `enqueue_function` options.
+    HAL `DeviceContext` reads dumps from a configuration; with the legacy
+    one, call `dump_kernel` instead.
 
     The paths are compile-time values, so a launch can keep a dump that a
     define of your own turns on, and it costs nothing while the define is
@@ -2452,10 +2452,6 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         *,
         compile_options: StaticString = (Self.target.default_compile_options()),
         link_options: StaticString = "",
-        dump_asm: _DumpPath = False,
-        dump_llvm: _DumpPath = False,
-        _dump_sass: _DumpPath = False,
-        _ptxas_info_verbose: Bool = False,
     ](
         self,
         *,
@@ -2466,7 +2462,6 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             target=Self.target,
             compile_options=compile_options,
             link_options=link_options,
-            _ptxas_info_verbose=_ptxas_info_verbose,
         ],
     ) raises:
         """Compiles the provided function for execution on this device.
@@ -2477,16 +2472,6 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             compile_options: Change the compile options to different options
                 than the ones associated with this `DeviceContext`.
             link_options: Additional linker flags and options as a string.
-            dump_asm: To dump the compiled assembly, pass `True`, or a file
-                path to dump to, or a function returning a file path.
-            dump_llvm: To dump the generated LLVM code, pass `True`, or a file
-                path to dump to, or a function returning a file path.
-            _dump_sass: Only runs on NVIDIA targets, and requires CUDA toolkit
-                to be installed. Pass `True`, or a file path to dump to, or a
-                function returning a file path.
-            _ptxas_info_verbose: Only runs on NVIDIA targets, and requires CUDA
-                toolkit to be installed. Changes `dump_asm` to output verbose
-                PTX assembly (default `False`).
 
         Args:
             func_attribute: An attribute to use when compiling the code (such
@@ -2532,15 +2517,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         else:
             result = type_of(result)(self, func_attribute=func_attribute)
 
-        result._dump[
-            _KernelDumps.from_options[
-                Self.target,
-                dump_asm=dump_asm,
-                dump_llvm=dump_llvm,
-                dump_sass=_dump_sass,
-                ptxas_info_verbose=_ptxas_info_verbose,
-            ]()
-        ]()
+        result._dump[_KernelDumps()]()
 
     def compile_closure[
         ClosureType: RegisterPassable & def() -> None,
@@ -2886,10 +2863,6 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         func: def(*args: *declared_arg_types) thin -> None,
         *encoded_types: DevicePassable,
         link_options: StaticString = "",
-        dump_asm: _DumpPath = False,
-        dump_llvm: _DumpPath = False,
-        _dump_sass: _DumpPath = False,
-        _ptxas_info_verbose: Bool = False,
     ](
         self,
         *encoded_args: *encoded_types,
@@ -2927,14 +2900,6 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             func: The function to compile and launch.
             encoded_types: The types of the device arguments.
             link_options: The link options for the function.
-            dump_asm: To dump the compiled assembly, pass `True`, or a file
-                path to dump to, or a function returning a file path.
-            dump_llvm: To dump the generated LLVM code, pass `True`, or a file
-                path to dump to, or a function returning a file path.
-            _dump_sass: Only runs on NVIDIA targets, and requires CUDA toolkit
-                to be installed.
-            _ptxas_info_verbose: Only runs on NVIDIA targets, and requires CUDA
-                toolkit to be installed.
 
         Args:
             encoded_args: The device arguments to pass to the kernel.
@@ -2959,12 +2924,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                 block_dim, location=call_location()
             )
             var gpu_kernel = self.compile_function[
-                func,
-                dump_asm=dump_asm,
-                dump_llvm=dump_llvm,
-                link_options=link_options,
-                _dump_sass=_dump_sass,
-                _ptxas_info_verbose=_ptxas_info_verbose,
+                func, link_options=link_options
             ](func_attribute=func_attribute)
             comptime if Self.MaxPlugin._handles_enqueue_function:
                 comptime assert (
@@ -2997,13 +2957,9 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                 )
             return
 
-        var gpu_kernel = self.compile_function[
-            func,
-            dump_asm=dump_asm,
-            dump_llvm=dump_llvm,
-            _dump_sass=_dump_sass,
-            _ptxas_info_verbose=_ptxas_info_verbose,
-        ](func_attribute=func_attribute)
+        var gpu_kernel = self.compile_function[func](
+            func_attribute=func_attribute
+        )
         gpu_kernel._call_with_pack_checked(
             self,
             *encoded_args,
@@ -3078,8 +3034,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             )
             comptime assert not _requests_any[_config_dumps[ConfigType]()](), (
                 "the legacy DeviceContext reads no dumps from an execution"
-                " config; pass dump_asm, dump_llvm, _dump_sass or"
-                " _ptxas_info_verbose to enqueue_function instead"
+                " config; call dump_kernel instead"
             )
             comptime assert (
                 ConfigType == GridBlockLaunchConfig
@@ -3199,10 +3154,6 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
     def enqueue_closure[
         FuncType: DevicePassable & def() -> None,
         //,
-        dump_asm: _DumpPath = False,
-        dump_llvm: _DumpPath = False,
-        _dump_sass: _DumpPath = False,
-        _ptxas_info_verbose: Bool = False,
     ](
         self,
         func: FuncType,
@@ -3225,14 +3176,6 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
 
         Parameters:
             FuncType: The type of the capturing kernel.
-            dump_asm: To dump the compiled assembly, pass `True`, or a file
-                path to dump to, or a function returning a file path.
-            dump_llvm: To dump the generated LLVM code, pass `True`, or a file
-                path to dump to, or a function returning a file path.
-            _dump_sass: Only runs on NVIDIA targets, and requires CUDA toolkit
-                to be installed.
-            _ptxas_info_verbose: Only runs on NVIDIA targets, and requires CUDA
-                toolkit to be installed.
 
         Args:
             func: The capturing kernel function to compile and launch.
@@ -3290,18 +3233,12 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             )
 
             var gpu_kernel = LegacyDeviceFunction[
-                FuncType.__call__,
-                target=Self.target,
-                _ptxas_info_verbose=_ptxas_info_verbose,
+                FuncType.__call__, target=Self.target
             ](
                 self._impl,
                 func_attribute=func_attribute,
             )
-            gpu_kernel.dump_rep[
-                dump_asm=dump_asm,
-                dump_llvm=dump_llvm,
-                _dump_sass=_dump_sass,
-            ]()
+            gpu_kernel._dump[_KernelDumps()]()
 
             gpu_kernel._call_with_pack_checked(
                 self._impl,
@@ -3321,15 +3258,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                 "the HAL backend launches only copyable, register-passable"
                 " closures"
             )
-            self._enqueue_closure_hal[
-                dumps=_KernelDumps.from_options[
-                    Self.target,
-                    dump_asm=dump_asm,
-                    dump_llvm=dump_llvm,
-                    dump_sass=_dump_sass,
-                    ptxas_info_verbose=_ptxas_info_verbose,
-                ]()
-            ](
+            self._enqueue_closure_hal(
                 rebind[
                     downcast[FuncType, ImplicitlyCopyable & RegisterPassable]
                 ](func),
@@ -3346,10 +3275,6 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
     def enqueue_closure[
         FuncType: ImplicitlyCopyable & RegisterPassable & def() -> None,
         //,
-        dump_asm: _DumpPath = False,
-        dump_llvm: _DumpPath = False,
-        _dump_sass: _DumpPath = False,
-        _ptxas_info_verbose: Bool = False,
     ](
         self,
         func: FuncType,
@@ -3373,14 +3298,6 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
 
         Parameters:
             FuncType: The type of the capturing kernel.
-            dump_asm: To dump the compiled assembly, pass `True`, or a file
-                path to dump to, or a function returning a file path.
-            dump_llvm: To dump the generated LLVM code, pass `True`, or a file
-                path to dump to, or a function returning a file path.
-            _dump_sass: Only runs on NVIDIA targets, and requires CUDA toolkit
-                to be installed.
-            _ptxas_info_verbose: Only runs on NVIDIA targets, and requires CUDA
-                toolkit to be installed.
 
         Args:
             func: The capturing kernel function to compile and launch.
@@ -3405,18 +3322,12 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             )
 
             var gpu_kernel = LegacyDeviceFunction[
-                FuncType.__call__,
-                target=Self.target,
-                _ptxas_info_verbose=_ptxas_info_verbose,
+                FuncType.__call__, target=Self.target
             ](
                 self._impl,
                 func_attribute=func_attribute,
             )
-            gpu_kernel.dump_rep[
-                dump_asm=dump_asm,
-                dump_llvm=dump_llvm,
-                _dump_sass=_dump_sass,
-            ]()
+            gpu_kernel._dump[_KernelDumps()]()
 
             gpu_kernel._call_with_pack_checked(
                 self._impl,
@@ -3430,15 +3341,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                 location=location.or_else(call_location()),
             )
         else:
-            self._enqueue_closure_hal[
-                dumps=_KernelDumps.from_options[
-                    Self.target,
-                    dump_asm=dump_asm,
-                    dump_llvm=dump_llvm,
-                    dump_sass=_dump_sass,
-                    ptxas_info_verbose=_ptxas_info_verbose,
-                ]()
-            ](
+            self._enqueue_closure_hal(
                 func,
                 grid_dim=grid_dim,
                 block_dim=block_dim,
@@ -3453,9 +3356,6 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
     @inline(.always)
     def _enqueue_closure_hal[
         FuncType: ImplicitlyCopyable & RegisterPassable & def() -> None,
-        //,
-        *,
-        dumps: _KernelDumps,
     ](
         self,
         func: FuncType,
@@ -3472,7 +3372,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         var gpu_kernel = DeviceFunction[FuncType.__call__, target=Self.target](
             self, func_attribute=func_attribute
         )
-        gpu_kernel._dump[dumps]()
+        gpu_kernel._dump[_KernelDumps()]()
         gpu_kernel._call_closure_checked(
             self._impl._stream[],
             func,

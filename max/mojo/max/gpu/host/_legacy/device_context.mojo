@@ -2405,7 +2405,6 @@ struct LegacyDeviceFunction[
     target: CompilationTarget = default_accelerator(),
     compile_options: StaticString = target.default_compile_options(),
     link_options: StaticString = "",
-    _ptxas_info_verbose: Bool = False,
 ](ImplicitlyCopyable):
     """Represents a compiled device function for GPU execution.
 
@@ -2422,7 +2421,6 @@ struct LegacyDeviceFunction[
         target: The target architecture for compilation. Defaults to the current GPU target.
         compile_options: The string of compilation options to pass to the compiler.
         link_options: The string of linker options to pass to the linker.
-        _ptxas_info_verbose: Whether to enable verbose PTX assembly output. Defaults to False.
 
     Example:
 
@@ -2570,47 +2568,6 @@ struct LegacyDeviceFunction[
                 c_size_t(mapping.byte_count),
             )
         )
-
-    @inline(.never)
-    def dump_rep[
-        dump_asm: _DumpPath = False,
-        dump_llvm: _DumpPath = False,
-        _dump_sass: _DumpPath = False,
-    ](imm self) raises:
-        """Dumps various representations of the compiled device function.
-
-        This method dumps the assembly, LLVM IR, and/or SASS code for the compiled
-        device function based on the provided parameters. The output can be directed
-        to stdout or written to files.
-
-        Parameters:
-            dump_asm: Controls dumping of assembly code. Can be a boolean, a file path,
-                or a function returning a file path.
-            dump_llvm: Controls dumping of LLVM IR. Can be a boolean, a file path,
-                or a function returning a file path.
-            _dump_sass: Controls dumping of SASS code (internal use). Can be a boolean,
-                a file path, or a function returning a file path. Runs
-                the `ptxas` and `nvdisasm` named by the `MODULAR_PTXAS_PATH`
-                and `MODULAR_NVDISASM_PATH` environment variables if set,
-                otherwise the ones in `/usr/local/cuda/bin`.
-
-        Raises:
-            If any file operations fail during the dumping process.
-
-        Notes:
-
-        When a path contains '%', it will be replaced with the module name to
-        help disambiguate multiple kernel dumps.
-        """
-        self._dump[
-            _KernelDumps.from_options[
-                Self.target,
-                dump_asm=dump_asm,
-                dump_llvm=dump_llvm,
-                dump_sass=_dump_sass,
-                ptxas_info_verbose=Self._ptxas_info_verbose,
-            ]()
-        ]()
 
     @doc_hidden
     def _dump[dumps: _KernelDumps](imm self) raises:

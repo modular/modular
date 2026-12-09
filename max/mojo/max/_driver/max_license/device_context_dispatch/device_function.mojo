@@ -149,7 +149,6 @@ struct DeviceFunction[
     target: CompilationTarget = default_accelerator(),
     compile_options: StaticString = (target.default_compile_options()),
     link_options: StaticString = "",
-    _ptxas_info_verbose: Bool = False,
 ](ImplicitlyCopyable):
     """Represents a compiled device function for GPU execution.
 
@@ -188,7 +187,6 @@ struct DeviceFunction[
         target: The target architecture it was compiled for.
         compile_options: The compilation options used.
         link_options: The linker options used.
-        _ptxas_info_verbose: Whether verbose PTX assembly output is enabled.
     """
 
     # ===-------------------------------------------------------------------===#
@@ -201,7 +199,6 @@ struct DeviceFunction[
         target=Self.target,
         compile_options=Self.compile_options,
         link_options=Self.link_options,
-        _ptxas_info_verbose=Self._ptxas_info_verbose,
     ]
     comptime _HAL = _HALDeviceFunction[
         Self.func, Self.Wrapper, target=Self.target

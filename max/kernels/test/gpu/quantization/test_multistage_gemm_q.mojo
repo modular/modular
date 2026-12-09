@@ -673,8 +673,6 @@ def test_quantized[
         b_ref_tensor,
         grid_dim=(ceildiv(N, 128), ceildiv(K, 32), 1),
         block_dim=(128, 1, 1),
-        # dump_llvm=Path("./pipeline-gemm.ir"),
-        # dump_asm=Path("./pipeline-gemm-2.ptx"),
     )
 
     comptime kernels_ref = MatmulKernels[a_type, a_type, a_type, True]()

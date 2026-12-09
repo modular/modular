@@ -109,6 +109,10 @@ mojo_test(
 mojo_test(
     name = "test_kernel_dumps.mojo.test",
     srcs = ["test_kernel_dumps.mojo"],
+    copts = [
+        "-D",
+        "DUMP_GPU_LLVM=./launch.ll",
+    ],
     tags = ["gpu"],
     target_compatible_with = ["//:has_gpu"],
     deps = [
@@ -306,7 +310,10 @@ mojo_test(
 lit_tests(
     name = "lit",
     size = "small",
-    srcs = ["test_device_arg_acceptor_size_mismatch_fail.mojo"],
+    srcs = [
+        "test_device_arg_acceptor_size_mismatch_fail.mojo",
+        "test_dump_sass_define_fail.mojo",
+    ],
     mojo_deps = [
         "//max:max_mojo",
         "@mojo//:std",

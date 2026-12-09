@@ -59,7 +59,7 @@ end-to-end correctness coverage.
 
 from std.math import ceildiv
 
-from max.gpu.host import DeviceContext, GridBlockLaunchConfig
+from max.gpu.host import DeviceContext, GridBlockLaunchConfig, dump_kernel
 
 from layout import TileTensor
 
@@ -404,7 +404,8 @@ def amd_4wave_conv[
         var num_blocks_n = ceildiv(N, config.block_shape[1])
         var num_blocks_m = ceildiv(M, config.block_shape[0])
         comptime if dump_asm_path != "":
-            ctx.enqueue_function[kernel, dump_asm=dump_asm_path](
+            dump_kernel[kernel, target=type_of(ctx).target, asm=dump_asm_path]()
+            ctx.enqueue_function[kernel](
                 a,
                 b,
                 c,
