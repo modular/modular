@@ -178,8 +178,10 @@ from .interfaces.pipeline_model import (
 from .log_probabilities import LogProbabilitiesMixin
 from .pipeline_parallel import (
     PipelinedModel,
+    PipelineStage,
     raise_stage_traced,
     stage_input_types,
+    stage_outputs,
 )
 from .registration_runtime import (
     BatchContextLengths,
@@ -205,6 +207,7 @@ from .role_contracts import (
     BlockDiffusionOutputs,
     DecoderInputs,
     DecoderOutputs,
+    StageOutputs,
     VisionInputs,
 )
 from .utils import (
@@ -696,7 +699,9 @@ class DecoderModelInputs(ModelInputs):
     scratch: tuple[Buffer, ...] = ()
     """The decoder's workspace buffers, when it declares any."""
     stage_boundary: tree.Tree[Buffer] | None = None
-    """The preceding stage's forwarded tensors, in its declared tree."""
+    """The preceding stage's forwarded tensors, in a
+    :class:`~max.nn.legacy.graph_groups.StageBoundary` group, since the batch
+    processor binds the graph's input tree."""
 
     request_ids: tuple[RequestID, ...] = ()
     """The step's requests in batch order, when the decoder keeps state for
@@ -976,7 +981,8 @@ class _DecoderGraph(
     The graph takes the :func:`decoder_input_types` tree as its one argument
     and returns the decoder's outputs named by group, so an exported graph
     names both. A pipeline stage before the last returns what it hands the
-    next stage, in the tree the decoder returns it. The graph binds the LoRA
+    next stage in a ``hidden_states`` group, under ``stage_boundary``, and a
+    trace-only stage returns the decoder's own tree. The graph binds the LoRA
     inputs into the decoder's LoRA layers before calling it. It is
     name-transparent to the decoder, so the weight names are the decoder's
     own.
@@ -988,7 +994,7 @@ class _DecoderGraph(
         *,
         lora_manager: LoRAManagerV3 | None = None,
         return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE,
-        last_stage: bool = True,
+        stage: PipelineStage | None = None,
         ep_mesh: DeviceMesh | None = None,
     ) -> None:
         super().__init__()
@@ -997,7 +1003,9 @@ class _DecoderGraph(
         self.model = decoder
         self.lora_manager = lora_manager
         self.return_hidden_states = return_hidden_states
-        self.last_stage = last_stage
+        # Not ``stage``: that name is ``Module``'s own method.
+        self.pipeline_stage = stage
+        self.last_stage = stage is None or stage.is_last
         self.ep_mesh = ep_mesh
 
     def forward(
@@ -1005,16 +1013,40 @@ class _DecoderGraph(
     ) -> _GroupedOutputs | DecoderOutputs:
         """Groups the graph's inputs into fields and runs the decoder."""
         fields = DecoderInputs(**_decoder_fields(inputs, self.ep_mesh))
+        if (boundary := fields.stage_boundary) is not None:
+            # The decoder starts from the tree the previous stage returned.
+            stage = self.pipeline_stage
+            assert stage is not None and stage.boundary_types is not None
+            fields = dataclasses.replace(
+                fields,
+                stage_boundary=tree.unflatten(
+                    tree.flatten(stage.boundary_types)[1],
+                    list(boundary["values"]),
+                ),
+            )
         if fields.lora is not None:
             assert self.lora_manager is not None
             self.lora_manager.bind_inputs(self.model, fields.lora)
-        outputs = self.model(fields)
+        outputs: object = self.model(fields)
         if not self.last_stage:
-            # Only the export reads a stage's tuple, so the graph keeps the
-            # last stage's output type for its other callers.
-            return cast(DecoderOutputs, outputs)
+            if isinstance(outputs, StageOutputs):
+                outputs = outputs.handoff
+            return self._handed_on(outputs)
         assert isinstance(outputs, DecoderOutputs)
         return _grouped_outputs(outputs, self.return_hidden_states)
+
+    def _handed_on(self, outputs: object) -> DecoderOutputs:
+        """Returns what a stage before the last hands to the next stage.
+
+        A trace-only stage returns ``outputs`` as they are. Any other stage
+        returns their leaves in a ``hidden_states`` group.
+        """
+        stage = self.pipeline_stage
+        assert stage is not None
+        if stage.trace_only:
+            # The next stage's boundary types are read off this tree.
+            return cast(DecoderOutputs, outputs)
+        return cast(DecoderOutputs, stage_outputs(stage, outputs))
 
 
 def _grouped_outputs(
@@ -1708,14 +1740,13 @@ class ModuleV3DecoderPipelineModel(
             input_layout=input_layout,
         )
         # A stage after the first takes the previous stage's return last.
-        if boundary := stage_input_types(stage, ()):
-            (decoder_inputs["stage_boundary"],) = boundary
+        (decoder_inputs,) = stage_input_types(stage, (decoder_inputs,))
         self._bind_graph_inputs(decoder_inputs)
         graph = _DecoderGraph(
             decoder,
             lora_manager=lora_manager,
             return_hidden_states=self.return_hidden_states,
-            last_stage=stage is None or stage.is_last,
+            stage=stage,
             ep_mesh=self._runtime.mesh,
         )
         # Compile the decoder's own kernel packages into its graph.

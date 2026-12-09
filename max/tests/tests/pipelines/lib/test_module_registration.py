@@ -38,9 +38,14 @@ from max.nn.legacy.graph_groups import (
     BatchContext,
     DecoderGraphInputs,
     DecoderGraphScratch,
+    HiddenStates,
     HiSparseTables,
     MRoPEPositions,
+    StageBoundary,
     VisionMerge,
+)
+from max.nn.legacy.graph_groups import (
+    DecoderOutputs as GroupedDecoderOutputs,
 )
 from max.nn.outputs import ReturnHiddenStates, ReturnLogits
 from max.pipelines.context import TextContext
@@ -67,6 +72,7 @@ from max.pipelines.lib.module_registration import (
     _DecoderGraph,
     _max_canvas_batch,
     _registered_weight_naming,
+    _returned_types,
     bind_decoder_scratch,
     consumes_vision,
     decoder_input_types,
@@ -1876,7 +1882,8 @@ def test_a_later_stage_starts_from_the_boundary_with_its_own_weights() -> None:
     assert isinstance(inputs, DecoderGraphInputs)
     # The boundary comes after every other input.
     assert list(inputs)[-1] == "stage_boundary"
-    assert inputs["stage_boundary"] == (X,)
+    assert isinstance(inputs["stage_boundary"], StageBoundary)
+    assert inputs["stage_boundary"] == StageBoundary(values=(X,))
     assert set(spec.weights) == {"layer_1.weight"}
     run = spec.module.compile(*spec.input_types, weights=spec.weights)
     (logits,) = run.execute_raw(
@@ -1898,7 +1905,7 @@ def test_the_bound_inputs_keep_a_nested_stage_boundary_last() -> None:
         ),
         DeviceRef.CPU(),
     )
-    types["stage_boundary"] = {"h": X, "skip": (X,)}
+    types["stage_boundary"] = StageBoundary(values=(X, X))
     processor = _batch_processor(1)
     processor.bind_input_tree(types)
     kv_buffer, h, skip = (
@@ -1910,8 +1917,22 @@ def test_the_bound_inputs_keep_a_nested_stage_boundary_last() -> None:
     inputs = processor.prepare_initial_token_inputs(
         [[_context(1)]], kv_cache_inputs=(kv,)
     )
-    inputs.stage_boundary = {"skip": (skip,), "h": h}
+    inputs.stage_boundary = StageBoundary(values=(h, skip))
     assert inputs.buffers[-2:] == (h, skip)
+
+
+def test_an_exported_stage_before_the_last_hands_on_a_hidden_states_group() -> (
+    None
+):
+    stage = PipelineStage(0, 2, range(1))
+    model = _staged_model(StagedDecoder, stage)
+    spec = model.graph_specs(StagedConfig(layers=stage.layers))[
+        GraphRole.DECODER
+    ]
+    outputs = _returned_types(spec)
+    assert isinstance(outputs, GroupedDecoderOutputs)
+    assert isinstance(outputs["hidden_states"], HiddenStates)
+    assert outputs["hidden_states"]["stage_boundary"] == (X,)
 
 
 class DeclaredVisionDecoder(StagedVisionDecoder):

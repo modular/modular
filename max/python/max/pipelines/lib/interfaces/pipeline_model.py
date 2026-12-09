@@ -65,6 +65,7 @@ from max.pipelines.lib.graph_specs import (
     _EagerCallable,
     compile_and_init_graphs,
 )
+from max.pipelines.lib.interfaces.arch_config import ArchConfig
 from max.pipelines.lib.shape_dispatch import StepLimits
 from max.pipelines.lib.utils import (
     CompilationTimer,
@@ -669,6 +670,9 @@ class ModelLoadContext:
     weight_loads: list[WeightLoad] | None = None
     """The queue :meth:`defer_weight_load` adds to, for a caller that runs
     host-side weight loads once the module's graph is built."""
+    target_config: ArchConfig | None = None
+    """The finalized config of the target that a draft runs beside. A draft that
+    takes its layer settings from its target reads it."""
 
     @classmethod
     def from_pipeline_model(cls, model: PipelineModel[Any]) -> ModelLoadContext:
