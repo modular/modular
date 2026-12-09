@@ -32,7 +32,7 @@ struct Mutex(Defaultable, Deinitable, Movable):
     def __init__(out self):
         var allocation = alloc(Layout[pthread_mutex_t].single())
         allocation.unsafe_ptr().unsafe_write(
-            init_with=lambda -> pthread_mutex_t: pthread_mutex_t()
+            init_with=lambda: pthread_mutex_t()
         )
         self._mtx = OwnedPointer(
             unsafe_from_raw_pointer=allocation^.unsafe_leak()

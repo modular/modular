@@ -836,7 +836,7 @@ struct SwissTable[
 
         # Step 3: Relocate entries.
         var slot_map_alloc = alloc(Layout[Int32](length=self._capacity))
-        _ = slot_map_alloc.storage().unsafe_init_with(lambda (i): Int32(i))
+        _ = slot_map_alloc.storage().unsafe_init_with(lambda i: Int32(i))
         var slot_map = slot_map_alloc.unsafe_ptr()
 
         for i in range(self._capacity):

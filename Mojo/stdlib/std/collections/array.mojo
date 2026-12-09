@@ -452,7 +452,7 @@ struct Array[T: AnyType, length: Int](
         var filled = Array[Int, 5](fill=42)  # [42, 42, 42, 42, 42]
         ```
         """
-        self = Self(fill_with=lambda (_i): fill.copy())
+        self = Self(fill_with=lambda _i: fill.copy())
 
     @inline(.always)
     def __init__(out self, *, fill_with_unrolled: Some[def[Int]() -> Self.T]):

@@ -177,6 +177,19 @@ This version is still a work in progress.
   takes_read(mut_arg)
   ```
 
+- A `lambda` can now leave out the types in its signature. Mojo is able to
+  infer the missing parameter types, argument types, and result type from a
+  contextual type. An untyped argument list can also drop its parentheses:
+
+  ```mojo
+  def apply(f: Some[def(Int, Int) -> Int]) -> Int:
+      return f(1, 2)
+
+  var a = apply(lambda (x: Int, y): x + y)  # partially typed
+  var b = apply(lambda x, y: x + y)         # untyped, no parentheses
+  var double = lambda (x: Int): x * 2       # result type inferred as `Int`
+  ```
+
 ## Language changes
 
 - `@explicit_destroy("<message>")` on a struct is deprecated and now emits a

@@ -505,7 +505,10 @@ parseArgOrParamList(ParserBase &p, SmallVectorImpl<ParsedArgument> &parsedArgs,
     stopTokens.push_back(Token::r_paren);
     break;
   case ArgListKind::kBareLambdaArgList:
-    stopTokens.push_back(Token::colon);
+    // Stop at `:`(body expr), `->` (ret type) and `{` (captures). We currently
+    // support parsing expression like `lambda {} -> None`, just extend the same
+    // pattern to bare arg list as well (but should we?).
+    stopTokens.append({Token::colon, Token::minus_greater, Token::l_brace});
     break;
   }
 

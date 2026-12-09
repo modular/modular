@@ -630,7 +630,7 @@ struct Path(
         """
 
         var ls = listdir(self)
-        return List[Path](length=len(ls), fill_with=lambda (i): ls[i])
+        return List[Path](length=len(ls), fill_with=lambda i: ls[i])
 
     def name(self) -> String:
         """Returns the name of the path.

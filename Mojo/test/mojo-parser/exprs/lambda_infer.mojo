@@ -195,6 +195,16 @@ def untyped_arg_with_origin_result[origin: ImmOrigin]():
     apply_span[lambda (v) -> StringSpan[origin]: v]()
 
 
+# COM: Unparenthesized arguments end at `->` or `{`, with or without a trailing
+# COM: comma.
+def bare_args_before_result_or_captures():
+    take_lambda_arg(lambda x -> Int: x)
+    take_lambda_arg(lambda x, -> Int: x)
+    take_lambda_arg(lambda x {}: x)
+    take_lambda_arg(lambda x, {}: x)
+    _ = reduce(1, lambda a, b, -> Int: a + b)
+
+
 # COM: The lambdas above are emitted after every function, in source order.
 
 # COM: A fully typed lambda keeps its own signature, here an `imm` argument,
@@ -218,3 +228,16 @@ def untyped_arg_with_origin_result[origin: ImmOrigin]():
 # COM: The untyped argument takes its type from the contextual type.
 # CHECK-LABEL: lit.fn @"`lambda_{{[0-9]+}}(::StringSpan[origin._mlir_origin`, origin])`
 # CHECK-SAME: (%0[*""]: !lit.struct<#StringSpan {{.*}}, |) -> !lit.struct<#StringSpan
+
+# COM: Each unparenthesized form takes its argument types from the contextual
+# COM: type.
+# CHECK-LABEL: lit.fn @"`lambda_{{[0-9]+}}(::SIMD[DType.int, 1])`
+# CHECK-SAME: (%0[*""]: !Int, |) -> !Int
+# CHECK-LABEL: lit.fn @"`lambda_{{[0-9]+}}(::SIMD[DType.int, 1])`
+# CHECK-SAME: (%0[*""]: !Int, |) -> !Int
+# CHECK-LABEL: lit.fn @"`lambda_{{[0-9]+}}(::SIMD[DType.int, 1])`
+# CHECK-SAME: (%0[*""]: !Int, |) -> !Int
+# CHECK-LABEL: lit.fn @"`lambda_{{[0-9]+}}(::SIMD[DType.int, 1])`
+# CHECK-SAME: (%0[*""]: !Int, |) -> !Int
+# CHECK-LABEL: lit.fn @"`lambda_{{[0-9]+}}(::SIMD[DType.int, 1],::SIMD[DType.int, 1])`
+# CHECK-SAME: (%0[*""]: !Int, %1[*""]: !Int, |) -> !Int

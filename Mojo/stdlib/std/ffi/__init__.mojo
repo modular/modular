@@ -968,7 +968,7 @@ def _try_find_dylib[
     """
     # Convert the variadic pack to a list.
     return _try_find_dylib[name](
-        List[Path](length=len(paths), fill_with=lambda (i): paths[i])
+        List[Path](length=len(paths), fill_with=lambda i: paths[i])
     )
 
 

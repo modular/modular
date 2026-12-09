@@ -1163,7 +1163,7 @@ struct Span[
         self: Span[Scalar[dtype], _, address_space=_],
         map_fn: MapFn,
         reduce_fn: ReduceFn,
-        accum_fn: AccumFn = lambda (lhs, rhs): (lhs + rhs),
+        accum_fn: AccumFn = lambda lhs, rhs: (lhs + rhs),
         *,
         start: Scalar[accum_dtype] = 0,
     ) -> Scalar[accum_dtype]:

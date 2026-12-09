@@ -33,7 +33,7 @@ def offset_sum(nums: List[Int], offset: Int) -> Optional[Int]:
 
 def test_reduce_visits_elements_in_order() raises:
     var digits = [1, 2, 3]
-    var number = iter(digits).reduce(lambda (acc, x): acc * 10 + x)
+    var number = iter(digits).reduce(lambda acc, x: acc * 10 + x)
     assert_equal(number, Optional(123))
 
 
@@ -44,7 +44,7 @@ def test_reduce_empty_returns_none() raises:
 
 def test_reduce_single_element_skips_reducer() raises:
     var nums = [7]
-    var result = iter(nums).reduce(lambda (a, b): -1)
+    var result = iter(nums).reduce(lambda a, b: -1)
     assert_equal(result, Optional(7))
 
 

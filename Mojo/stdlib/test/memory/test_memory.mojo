@@ -297,7 +297,7 @@ def _test_memcmp_every_length_and_position[dtype: DType]() raises:
     comptime max_length = 2 * simd_width_of[dtype]() + 1
     var a = List[Scalar[dtype]](
         length=max_length,
-        fill_with=lambda (i): Scalar[dtype](1 + i * 37 % 254),
+        fill_with=lambda i: Scalar[dtype](1 + i * 37 % 254),
     )
     var b = a.copy()
 
@@ -328,9 +328,7 @@ def test_memcmp_short_bytes_64_byte_limit() raises:
     # CI targets CPUs with at most 32-byte vectors, so only this direct call
     # builds the 32-byte windows that 64-byte vector CPUs take.
     comptime limit = 64
-    var a = List[Byte](
-        length=limit, fill_with=lambda (i): Byte(1 + i * 37 % 254)
-    )
+    var a = List[Byte](length=limit, fill_with=lambda i: Byte(1 + i * 37 % 254))
     var b = a.copy()
 
     for length in range(4, limit):

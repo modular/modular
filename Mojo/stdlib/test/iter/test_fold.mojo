@@ -33,7 +33,7 @@ def scaled_sum(nums: List[Int], scale: Int) -> Int:
 
 def test_fold_visits_elements_in_order() raises:
     var digits = [1, 2, 3]
-    var number = iter(digits).fold(0, lambda (acc, x): acc * 10 + x)
+    var number = iter(digits).fold(0, lambda acc, x: acc * 10 + x)
     assert_equal(number, 123)
 
 

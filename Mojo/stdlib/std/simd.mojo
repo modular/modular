@@ -3282,7 +3282,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
         """
 
         comptime indices = Array[SIMDLength, 2 * Int(Self.length)](
-            fill_with=lambda (i): i
+            fill_with=lambda i: i
         )
         return self._shuffle_list[2 * Self.length, indices](other)
 

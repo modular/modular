@@ -701,20 +701,15 @@ def type_subscript(t0 : t):
 
 ##===----------------------------------------------------------------------===##
 # lambda errors. The capture list and return type may be elided (omitted capture
-# list -> {imm}/thin; omitted return type -> None); arguments must be
-# parenthesized and typed. The cases below are forms that remain rejected;
-# successful construction is covered by mojo-parser/exprs/lambda.mojo.
+# list -> {imm}/thin; omitted return type -> None). Unparenthesized arguments
+# must be untyped. The cases below are forms that remain rejected; successful
+# construction is covered by mojo-parser/exprs/lambda.mojo.
 ##===----------------------------------------------------------------------===##
 
-# Unparenthesized (Python-style) arguments are guided to the parenthesized form.
-# This fires at parse time, before any elision or type check.
-def testLambdaUnparenthesizedArgs() raises:
-  # expected-error @+1 {{unparenthesized lambda arguments are not supported}}
-  _ = lambda x, y: x + y
-
-# Adding types to unparenthesized arguments does not help.
+# Unparenthesized arguments cannot be typed: the first ':' starts the body.
 def testLambdaTypedArgWithoutParens() raises:
-  # expected-error @+1 {{unparenthesized lambda arguments are not supported}}
+  # TODO: the parsing error here is not very intuitive.
+  # expected-error @+1 {{use of unknown declaration 'x'}}
   _ = lambda x: Int: x + 1
 
 # An untyped arg needs a contextual type to infer it from (shown with an
