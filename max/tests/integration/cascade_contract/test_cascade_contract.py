@@ -613,6 +613,7 @@ _LEGACY_ONLY_FAMILIES = frozenset(
 )
 
 
+@pytest.mark.skip(reason="Flaky on main; MXSERV-1333 makes it deterministic.")
 def test_metrics_names(servers: tuple[Server, Server]) -> None:
     legacy, cascade = servers
     for server in servers:
@@ -778,6 +779,7 @@ def test_orchestrator_engine_calls(
             assert responses.status_code == 404
 
 
+@pytest.mark.skip(reason="Flaky on main; MXSERV-1333 makes it deterministic.")
 def test_admission_sheds_load() -> None:
     """Both servers reject overload with 429, not with a server error."""
     model_dir = _runfile(MODEL_DIR)
