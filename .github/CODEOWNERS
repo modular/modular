@@ -213,6 +213,7 @@
 /max/tests/integration/nn/ @modular/max-sdk
 /max/tests/integration/readme/ @modular/mojo-docs
 /max/tests/integration/serve/ @modular/max-serve
+/max/tests/integration/cascade_contract/ @modular/max-serve
 /max/tests/integration/tensor @modular/max-sdk
 /max/tests/integration/unorganized/sampling @modular/max-serve
 /max/tests/integration/xarch_warm/ @modular/max-sdk
