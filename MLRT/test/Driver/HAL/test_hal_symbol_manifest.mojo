@@ -32,6 +32,9 @@ from max._driver.max_license.hal.extensions.completion_flag import (
 from max._driver.max_license.hal.extensions.cpu import CPUHALExtensions
 from max._driver.max_license.hal.extensions.cuda import CUDAHALExtensions
 from max._driver.max_license.hal.extensions.hip import HIPHALExtensions
+from max._driver.max_license.hal.extensions.host_register import (
+    RawPluginHostRegister,
+)
 from max._driver.max_license.hal.extensions.memory_async import (
     RawPluginMemoryAsync,
 )
@@ -95,6 +98,7 @@ def _bound_entries() -> Set[String]:
     _add_bindings[RawPluginCompletionFlagReset](entries)
     _add_bindings[RawPluginCompletionFlagAddress](entries)
     _add_bindings[RawPluginTraceCapture](entries)
+    _add_bindings[RawPluginHostRegister](entries)
     return entries^
 
 

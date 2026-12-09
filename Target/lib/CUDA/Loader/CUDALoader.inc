@@ -82,6 +82,8 @@ CUDA_FN(cuMemAllocAsync)
 CUDA_FN(cuMemFreeAsync)
 CUDA_FN(cuMemAlloc)
 CUDA_FN(cuMemFree)
+CUDA_FN(cuMemHostRegister)
+CUDA_FN(cuMemHostUnregister)
 
 CUDA_FN(cuMemPoolSetAccess)
 CUDA_FN(cuMemPoolTrimTo)

@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <future>
 #include <optional>
@@ -1319,6 +1320,114 @@ TEST_F(DriverPluginContextTest, PeerAccessNullArgs) {
             M_DRIVER_STATUS_INVALID_ARG);
   EXPECT_EQ(context_enable_peer_access(nullptr, contexts[0]),
             M_DRIVER_STATUS_BAD_CONTEXT);
+}
+
+namespace {
+struct HostRegisterSymbols {
+  M_driver_memory_host_register_func_ptr_t host_register;
+  M_driver_memory_host_unregister_func_ptr_t host_unregister;
+};
+
+HostRegisterSymbols lookupHostRegister(void *soHandle) {
+  return {(M_driver_memory_host_register_func_ptr_t)dlsym(
+              soHandle, "M_driver_memory_host_register"),
+          (M_driver_memory_host_unregister_func_ptr_t)dlsym(
+              soHandle, "M_driver_memory_host_unregister")};
+}
+
+constexpr size_t kHostRegisterBytes = 1 << 16;
+
+struct AlignedHostRange {
+  AlignedHostRange() {
+    if (posix_memalign(&data, kHostRegisterBytes, kHostRegisterBytes) != 0)
+      data = nullptr;
+  }
+  ~AlignedHostRange() { free(data); }
+  uint8_t *bytes() const { return static_cast<uint8_t *>(data); }
+  void *data = nullptr;
+};
+} // namespace
+
+TEST_F(DriverPluginContextTest, HostRegisterRefusesOverlap) {
+  auto [host_register, host_unregister] = lookupHostRegister(soHandle);
+  if (host_register == nullptr)
+    GTEST_SKIP() << "plugin does not export host registration";
+  ASSERT_NE(host_unregister, nullptr)
+      << "a plugin exports both host registration symbols or neither";
+
+  constexpr size_t kHalf = kHostRegisterBytes / 2;
+  for (M_driver_context_t context : contexts) {
+    AlignedHostRange range;
+    ASSERT_NE(range.data, nullptr);
+    M_driver_memory_t registered = nullptr;
+    ASSERT_SUCCESS(
+        host_register(context, range.data, kHostRegisterBytes, &registered));
+    M_driver_memory_t refused = nullptr;
+    EXPECT_NE(host_register(context, range.data, kHostRegisterBytes, &refused),
+              M_DRIVER_STATUS_SUCCESS);
+    EXPECT_NE(host_register(context, range.bytes() + kHalf, kHalf, &refused),
+              M_DRIVER_STATUS_SUCCESS);
+    ASSERT_SUCCESS(host_unregister(context, registered));
+    ASSERT_SUCCESS(
+        host_register(context, range.data, kHostRegisterBytes, &registered));
+    ASSERT_SUCCESS(host_unregister(context, registered));
+  }
+}
+
+TEST_F(DriverPluginContextTest, HostRegisterCopyRoundTrip) {
+  auto [host_register, host_unregister] = lookupHostRegister(soHandle);
+  if (host_register == nullptr)
+    GTEST_SKIP() << "plugin does not export host registration";
+
+  for (M_driver_context_t context : contexts) {
+    AlignedHostRange range;
+    ASSERT_NE(range.data, nullptr);
+    for (size_t i = 0; i < kHostRegisterBytes; i++)
+      range.bytes()[i] = static_cast<uint8_t>(i * 7);
+    std::vector<uint8_t> expected(range.bytes(),
+                                  range.bytes() + kHostRegisterBytes);
+
+    M_driver_memory_t registered = nullptr;
+    ASSERT_SUCCESS(
+        host_register(context, range.data, kHostRegisterBytes, &registered));
+    M_driver_queue_t queue = nullptr;
+    ASSERT_SUCCESS(queue_create(context, &queue));
+    M_driver_memory_t memory = nullptr;
+    ASSERT_SUCCESS(memory_alloc_sync(context, kHostRegisterBytes, &memory));
+
+    M_driver_memory_view view{memory, /*offset=*/0, kHostRegisterBytes};
+    ASSERT_SUCCESS(queue_copy_to_device(queue, &view, range.data));
+    ASSERT_SUCCESS(queue_synchronize(queue));
+    std::memset(range.data, 0, kHostRegisterBytes);
+    ASSERT_SUCCESS(queue_copy_from_device(queue, range.data, &view));
+    ASSERT_SUCCESS(queue_synchronize(queue));
+    EXPECT_TRUE(std::equal(expected.begin(), expected.end(), range.bytes()));
+
+    ASSERT_SUCCESS(memory_free_sync(context, memory));
+    ASSERT_SUCCESS(queue_destroy(context, queue));
+    EXPECT_EQ(memory_free_sync(context, registered),
+              M_DRIVER_STATUS_BAD_MEMORY);
+    ASSERT_SUCCESS(host_unregister(context, registered));
+  }
+}
+
+TEST_F(DriverPluginContextTest, HostRegisterRejectsBadArgs) {
+  auto [host_register, host_unregister] = lookupHostRegister(soHandle);
+  if (host_register == nullptr)
+    GTEST_SKIP() << "plugin does not export host registration";
+  AlignedHostRange range;
+  ASSERT_NE(range.data, nullptr);
+  M_driver_memory_t registered = nullptr;
+  EXPECT_EQ(host_register(nullptr, range.data, kHostRegisterBytes, &registered),
+            M_DRIVER_STATUS_BAD_CONTEXT);
+  EXPECT_EQ(
+      host_register(contexts[0], nullptr, kHostRegisterBytes, &registered),
+      M_DRIVER_STATUS_INVALID_ARG);
+  EXPECT_EQ(host_register(contexts[0], range.data, 0, &registered),
+            M_DRIVER_STATUS_INVALID_ARG);
+  EXPECT_EQ(host_register(contexts[0], range.data, kHostRegisterBytes, nullptr),
+            M_DRIVER_STATUS_INVALID_ARG);
+  EXPECT_EQ(host_unregister(contexts[0], nullptr), M_DRIVER_STATUS_BAD_MEMORY);
 }
 
 namespace {

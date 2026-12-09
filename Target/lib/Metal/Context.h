@@ -47,18 +47,23 @@ struct M_driver_context {
   DriverResult<M_driver_memory_t> memoryWrap(uint64_t address, uint64_t size,
                                              bool owning);
   M_driver_status_t memoryUnwrap(M_driver_memory_t memory);
+  DriverResult<M_driver_memory_t> hostRegister(void *hostPtr, uint64_t size);
+  M_driver_status_t hostUnregister(M_driver_memory_t memory);
 
   void trackBuffer(void *ptr, NS::SharedPtr<MTL::Buffer> buffer) {
     std::lock_guard<std::mutex> lock(mutex);
     allocations[reinterpret_cast<uint64_t>(ptr)] = buffer;
   }
 
-  void untrackBuffer(void *ptr) {
+  // Returns false if the range overlaps a tracked buffer.
+  bool trackRegisteredBuffer(void *ptr, NS::SharedPtr<MTL::Buffer> buffer);
+
+  bool untrackBuffer(void *ptr) {
     std::lock_guard<std::mutex> lock(mutex);
     // The map's `SharedPtr` is the buffer's sole owner, so erasing the entry
     // releases it exactly once; handles hold a non-owning raw pointer and must
     // not release it themselves.
-    allocations.erase(reinterpret_cast<uint64_t>(ptr));
+    return allocations.erase(reinterpret_cast<uint64_t>(ptr)) != 0;
   }
 
   struct BufferWithOffset {

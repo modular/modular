@@ -22,6 +22,7 @@
 #include "M_driver_event.h"
 #include "M_driver_flag.h"
 #include "M_driver_function.h"
+#include "M_driver_host_register.h"
 #include "M_driver_memory.h"
 #include "M_driver_peer.h"
 #include "M_driver_queue.h"

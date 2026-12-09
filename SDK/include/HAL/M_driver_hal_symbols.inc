@@ -150,5 +150,10 @@ M_DRIVER_HAL_GROUP(trace_capture, 0)
 M_DRIVER_HAL_SYMBOL(trace_capture, trace_capture_start)
 M_DRIVER_HAL_SYMBOL(trace_capture, trace_capture_stop)
 
+// M_driver_host_register.h
+M_DRIVER_HAL_GROUP(host_register, 0)
+M_DRIVER_HAL_SYMBOL(host_register, memory_host_register)
+M_DRIVER_HAL_SYMBOL(host_register, memory_host_unregister)
+
 #undef M_DRIVER_HAL_GROUP
 #undef M_DRIVER_HAL_SYMBOL

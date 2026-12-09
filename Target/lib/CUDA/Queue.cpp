@@ -67,6 +67,8 @@ DriverResult<M_driver_memory_t> M_driver_queue::allocAsync(uint64_t size) {
 M_driver_status_t M_driver_queue::freeAsync(M_driver_memory_t memory) {
   if (memory == nullptr)
     return M_DRIVER_STATUS_SUCCESS;
+  if (memory->registeredHost != nullptr)
+    return M_DRIVER_STATUS_BAD_MEMORY;
 
   ScopedContext scope(context.primaryCtx, context.device.driver.rawCuda);
   QUICK_RETURN_IF_ERROR(scope.status);
