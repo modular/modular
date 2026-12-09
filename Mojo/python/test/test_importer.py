@@ -17,7 +17,7 @@ import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
-from mojo.importer import _resolve_cache_dir
+from mojo.importer import _calculate_mojo_source_hash, _resolve_cache_dir
 
 _CACHE_FILENAME = "__init__.hash-0123456789abcdef.so"
 
@@ -107,3 +107,24 @@ def test_read_only_tree_without_cache_root_falls_back_in_tree() -> None:
             )
 
     assert result == mojo_dir / "__mojocache__"
+
+
+def test_source_hash_depends_on_toolchain_and_target() -> None:
+    """Builds for different targets or toolchains get different cache keys."""
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        mojo_dir = Path(tmp_dir)
+        (mojo_dir / "mod.mojo").write_text("def main():\n    pass\n")
+
+        hashes = set()
+        for fingerprint in (
+            b"--target-cpu znver4\n",
+            b"--target-cpu skylake\n",
+            b"--target-cpu znver4\n--target-accelerator sm_90a\n",
+        ):
+            with patch(
+                "mojo.importer._toolchain_fingerprint",
+                return_value=fingerprint,
+            ):
+                hashes.add(_calculate_mojo_source_hash(mojo_dir))
+
+    assert len(hashes) == 3
