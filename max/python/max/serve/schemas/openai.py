@@ -411,8 +411,7 @@ class _MaxRequestExtensions(BaseModel):
     # Returns the prompt and generated token ids on each response choice.
     return_token_ids: bool = False
 
-    # Routing / cache hints used by disaggregated serving.
-    target_endpoint: str | None = None
+    # Cache hint from the orchestrator for the distributed KV cache.
     dkv_cache_hint: dict[str, Any] | None = None
     # Per-request prefix-cache isolation for multi-tenant deployments.
     cache_salt: str | None = Field(

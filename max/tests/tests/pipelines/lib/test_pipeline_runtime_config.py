@@ -14,10 +14,7 @@
 
 import pytest
 from max.pipelines.lib.pipeline_runtime_config import PipelineRuntimeConfig
-from max.pipelines.modeling.config_enums import (
-    EagerValidatorMode,
-    PipelineRole,
-)
+from max.pipelines.modeling.config_enums import EagerValidatorMode
 from max.pipelines.modeling.eager_validation import (
     Phase,
     eager_usage_validator,
@@ -97,36 +94,12 @@ def test_vision_cache_utilization_accepts_in_range_values(
     )
 
 
-@pytest.mark.parametrize(
-    ("pipeline_role", "expected"),
-    [
-        ("prefill_and_decode", False),
-        ("prefill_only", True),
-        ("decode_only", True),
-    ],
-)
-def test_is_disaggregated(pipeline_role: PipelineRole, expected: bool) -> None:
-    runtime = PipelineRuntimeConfig(pipeline_role=pipeline_role)
-    assert runtime.is_disaggregated is expected
-
-
-@pytest.mark.parametrize(
-    ("pipeline_role", "expected"),
-    [
-        ("prefill_and_decode", 1024),
-        ("prefill_only", 1024),
-        ("decode_only", None),
-    ],
-)
-def test_max_num_input_tokens_uncapped_on_decode(
-    pipeline_role: PipelineRole, expected: int | None
-) -> None:
+def test_max_num_input_tokens_follows_chunked_prefill() -> None:
     runtime = PipelineRuntimeConfig(
-        pipeline_role=pipeline_role,
         enable_chunked_prefill=True,
         max_batch_input_tokens=1024,
     )
-    assert runtime.max_num_input_tokens == expected
+    assert runtime.max_num_input_tokens == 1024
 
 
 @pytest.mark.parametrize("utilization", [-0.01, -1, 1.01, 2, 100])

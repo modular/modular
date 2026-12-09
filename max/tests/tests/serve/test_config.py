@@ -22,67 +22,6 @@ from max.serve.api_server import fastapi_config
 from max.serve.config import Settings, parse_api_and_target_arch
 
 
-def test_deprecated_dispatcher_config_fails() -> None:
-    """Test that using deprecated MAX_SERVE_DISPATCHER_CONFIG fails loudly."""
-    # Set the deprecated environment variable
-    os.environ["MAX_SERVE_DISPATCHER_CONFIG"] = "tcp://localhost:5555"
-
-    try:
-        # Attempting to create Settings should raise ValueError
-        with pytest.raises(ValueError) as exc_info:
-            Settings()
-
-        # Verify the error message contains helpful information
-        error_message = str(exc_info.value)
-        assert "MAX_SERVE_DISPATCHER_CONFIG" in error_message
-        assert "deprecated" in error_message.lower()
-        assert "MAX_SERVE_DI_BIND_ADDRESS" in error_message
-        assert "CLIN-608" in error_message
-    finally:
-        # Clean up the environment variable
-        del os.environ["MAX_SERVE_DISPATCHER_CONFIG"]
-
-
-def test_di_bind_address_works_without_deprecated_var() -> None:
-    """Test that MAX_SERVE_DI_BIND_ADDRESS works correctly when deprecated var is not set."""
-    # Ensure the deprecated variable is not set
-    if "MAX_SERVE_DISPATCHER_CONFIG" in os.environ:
-        del os.environ["MAX_SERVE_DISPATCHER_CONFIG"]
-
-    # Test with default value
-    settings = Settings()
-    assert settings.di_bind_address == "tcp://127.0.0.1:5555"
-
-    # Test with custom value via environment variable
-    os.environ["MAX_SERVE_DI_BIND_ADDRESS"] = "tcp://0.0.0.0:6666"
-    try:
-        settings = Settings()
-        assert settings.di_bind_address == "tcp://0.0.0.0:6666"
-    finally:
-        del os.environ["MAX_SERVE_DI_BIND_ADDRESS"]
-
-
-def test_deprecated_dispatcher_config_fails_even_with_valid_di_bind_address() -> (
-    None
-):
-    """Test that deprecated variable causes failure even if new variable is also set."""
-    os.environ["MAX_SERVE_DISPATCHER_CONFIG"] = "tcp://old:5555"
-    os.environ["MAX_SERVE_DI_BIND_ADDRESS"] = "tcp://new:6666"
-
-    try:
-        with pytest.raises(ValueError) as exc_info:
-            Settings()
-
-        error_message = str(exc_info.value)
-        assert "MAX_SERVE_DISPATCHER_CONFIG" in error_message
-        assert "deprecated" in error_message.lower()
-    finally:
-        if "MAX_SERVE_DISPATCHER_CONFIG" in os.environ:
-            del os.environ["MAX_SERVE_DISPATCHER_CONFIG"]
-        if "MAX_SERVE_DI_BIND_ADDRESS" in os.environ:
-            del os.environ["MAX_SERVE_DI_BIND_ADDRESS"]
-
-
 def test_eplb_profile_default_is_false() -> None:
     """EP profiling must default to off — opt-in only."""
     if "MAX_SERVE_EPLB_PROFILE" in os.environ:

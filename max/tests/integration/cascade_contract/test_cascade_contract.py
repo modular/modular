@@ -409,7 +409,7 @@ def _cases(model: str) -> list[tuple[str, str, dict[str, Any], dict[str, str]]]:
                 "temperature": 0,
                 "dkv_cache_hint": {"version": 1, "blocks": []},
             },
-            {"X-Target-Endpoint": "tcp://127.0.0.1:9001"},
+            {},
         ),
         (
             "chat_bad_request",

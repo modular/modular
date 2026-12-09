@@ -1052,13 +1052,6 @@ class Glm5_1Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
             cache_dtype=cache_dtype,
         )
 
-        if pipeline_config.runtime.pipeline_role == "prefill_only":
-            graph_mode = "prefill"
-        elif pipeline_config.runtime.pipeline_role == "decode_only":
-            graph_mode = "decode"
-        else:
-            graph_mode = "auto"
-
         # ``None`` unless ``kv_cache.hisparse_offload`` is set (``max export
         # --hisparse-offload`` or gen-mef's ``--hisparse``), so every other
         # build gets the same config it always did.
@@ -1105,7 +1098,7 @@ class Glm5_1Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
             scoring_func=config.scoring_func,
             attention_bias=config.attention_bias,
             attention_dropout=config.attention_dropout,
-            graph_mode=graph_mode,
+            graph_mode="auto",
             data_parallel_degree=model_config.data_parallel_degree,
             decode_context_parallel_degree=(
                 model_config.decode_context_parallel_degree

@@ -368,7 +368,6 @@ class Lfm3VlTokenizer(TextAndVisionTokenizer):
             ),
             sampling_params=request.sampling_params,
             model_name=request.model_name,
-            target_endpoint=request.target_endpoint,
             dkv_cache_hint=encode_dkv_cache_hint(request.dkv_cache_hint),
             images=metadata,
             vision_token_ids=self.vision_token_ids,

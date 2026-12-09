@@ -193,5 +193,10 @@
     "source": "/serve/function-calling/?",
     "dest": "/serve/tool-calling/",
     "status": 302
+  },
+  {
+    "source": "/serve/prefill-decode-disaggregation/?",
+    "dest": "/serve/parallelism/",
+    "status": 302
   }
 ]

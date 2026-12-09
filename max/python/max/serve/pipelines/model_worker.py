@@ -48,7 +48,6 @@ from max.pipelines.lib import (
     MemoryPlan,
     PipelineConfig,
     PipelineModel,
-    PipelineRole,
     ProfilingConfig,
     memory_ledger,
 )
@@ -107,19 +106,15 @@ GiB = 1024 * 1024 * 1024
 
 
 def _configure_kernel_capture(
-    settings: Settings, pipeline_role: PipelineRole, profiling: ProfilingConfig
+    settings: Settings, profiling: ProfilingConfig
 ) -> KernelCapture | None:
     """Returns the scheduler's kernel capture when requests may arm one.
 
     Also loads the profiler plugin if requests may.
     """
-    # Only load_scheduler's prefill_and_decode scheduler takes a capture, so
-    # other roles skip the profiler plugin, though non-text pipelines in that
-    # role still load it, harmlessly.
-    if (
-        not _tracing.trace_level_header_honored()
-        or pipeline_role != "prefill_and_decode"
-    ):
+    # Only load_scheduler's text generation scheduler takes a capture; other
+    # pipelines still load the profiler plugin, harmlessly.
+    if not _tracing.trace_level_header_honored():
         return None
     # Lazy so default startup skips the capture module.
     from max.serve.telemetry._kernel_capture import (
@@ -146,23 +141,19 @@ def _configure_worker_tracing(
 
 def _warn_raised_kernel_trace_limits(
     profiling: ProfilingConfig,
-    pipeline_role: PipelineRole,
     kernel_capture: bool,
 ) -> None:
     """Warns once for each kernel-tracing limit that is in use and raised.
 
     Args:
         profiling: The model worker's profiling config.
-        pipeline_role: The worker's pipeline role.
         kernel_capture: Whether requests may arm kernel captures.
     """
     # Without a capture, only the link limit can apply, and only while
-    # max.batch spans export: at level batch or higher with tracing on, in
-    # the one role whose scheduler emits them. A capture implies tracing.
+    # max.batch spans export: at level batch or higher with tracing on. A
+    # capture implies tracing.
     batch_spans = kernel_capture or (
-        pipeline_role == "prefill_and_decode"
-        and _tracing.batch_spans_enabled()
-        and _log_context.tracing_enabled()
+        _tracing.batch_spans_enabled() and _log_context.tracing_enabled()
     )
     if not batch_spans:
         return
@@ -397,13 +388,11 @@ class ModelWorker:
         _configure_worker_tracing(settings, pipeline_config.profiling)
         configure_logging(settings, sets_request_ids=False)
         configure_kernel_tracing(settings)
-        pipeline_role = pipeline_config.runtime.pipeline_role
         kernel_capture = _configure_kernel_capture(
-            settings, pipeline_role, pipeline_config.profiling
+            settings, pipeline_config.profiling
         )
         _warn_raised_kernel_trace_limits(
             pipeline_config.profiling,
-            pipeline_role,
             kernel_capture is not None,
         )
         pid = os.getpid()

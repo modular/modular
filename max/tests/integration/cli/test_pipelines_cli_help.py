@@ -20,7 +20,7 @@ import click
 import pytest
 import python.runfiles
 from click.testing import CliRunner, Result
-from max._entrypoints import pipelines, workers
+from max._entrypoints import pipelines
 from max._entrypoints.cli import serve as cli_serve
 from max.experimental.cascade.serve import main as cascade_main
 from max.pipelines.lib import PipelineArgs, serve_engine
@@ -173,16 +173,6 @@ def test_serve_cascade_only_flags_allowed_with_cascade(flag: str) -> None:
     assert "No model specified" in result.output
 
 
-def test_serve_cascade_refuses_headless() -> None:
-    result = CliRunner().invoke(
-        pipelines.main,
-        ["serve", "--cascade", "--headless", "--model", "echo:org/model"],
-    )
-    assert result.exit_code == 2
-    assert "--headless is not supported with --cascade" in result.output
-    assert "--no-cascade" in result.output
-
-
 def test_serve_cascade_refuses_eplb_stats(tmp_path: Path) -> None:
     snapshot = tmp_path / "eplb.json"
     snapshot.write_text("{}")
@@ -259,14 +249,10 @@ class _Served:
         def legacy(**kwargs: Any) -> None:
             self.calls.append(("legacy", kwargs))
 
-        def headless(**kwargs: Any) -> None:
-            self.calls.append(("headless", kwargs))
-
         monkeypatch.setattr(cascade_main, "serve_deployed", cascade)
         monkeypatch.setattr(
             cli_serve, "serve_api_server_and_model_worker", legacy
         )
-        monkeypatch.setattr(workers, "start_workers", headless)
 
     def pick(
         self, monkeypatch: pytest.MonkeyPatch, choice: EngineChoice
@@ -316,16 +302,6 @@ def test_serve_without_a_flag_falls_through_to_legacy(
     result = _serve()
     assert result.exit_code == 0, result.output
     assert served.servers == ["legacy"]
-
-
-def test_serve_headless_without_a_flag_runs_the_standard_worker(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # The real select_engine: --headless needs the legacy model worker.
-    served = _Served(monkeypatch)
-    result = _serve("--headless")
-    assert result.exit_code == 0, result.output
-    assert served.servers == ["headless"]
 
 
 def test_serve_eplb_stats_without_a_flag_runs_on_legacy(

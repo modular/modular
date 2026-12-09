@@ -445,13 +445,6 @@ class KimiK2_5Model(
         # PipelineConfig would automatically resolve it if not set by user.
         assert max_batch_total_tokens is not None, "max_length must be set"
 
-        if pipeline_config.runtime.pipeline_role == "prefill_only":
-            graph_mode = "prefill"
-        elif pipeline_config.runtime.pipeline_role == "decode_only":
-            graph_mode = "decode"
-        else:
-            graph_mode = "auto"
-
         # Initialize config with parameters from pipeline_config
         model_config = KimiK2_5TextConfig.initialize(
             pipeline_config, max_seq_len=max_seq_len
@@ -551,7 +544,7 @@ class KimiK2_5Model(
             state_dict, quant_config, config.num_hidden_layers
         )
         model_config.ep_config = ep_config
-        model_config.graph_mode = graph_mode
+        model_config.graph_mode = "auto"
         model_config.data_parallel_degree = data_parallel_degree
         model_config.dense_mlp_layers_without_quant = (
             dense_mlp_layers_without_quant

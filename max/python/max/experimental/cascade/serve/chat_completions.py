@@ -143,9 +143,6 @@ async def build_router(
         request: CreateChatCompletionRequest,
         http_request: Request,
     ) -> Response | StreamingResponse:
-        header_target = http_request.headers.get("X-Target-Endpoint")
-        if header_target:
-            request.target_endpoint = header_target
         if request.tools:
             METRICS.tool_call_requests(_tool_choice_label(request.tool_choice))
             METRICS.tool_call_tools_per_request(len(request.tools))

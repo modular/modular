@@ -2191,15 +2191,6 @@ components:
             the chat template to `messages`. The request must still include
             `messages`. A request that includes images or videos in
             `messages` can't use this field.
-        target_endpoint:
-          type: string
-          description: |
-            MAX extension for [prefill-decode
-            disaggregation](/serve/prefill-decode-disaggregation). The address
-            of the prefill worker for this request. It must start with
-            `tcp://` and include a port, or start with `ipc://`. If the
-            request also has an `X-Target-Endpoint` header, the header takes
-            precedence.
 
     ChatCompletionMessage:
       type: object
@@ -2812,15 +2803,6 @@ components:
             either from `--reasoning-parser` or the model's default parser. If you omit it,
             the server falls back to its `--thinking-temperature` value, then
             to `temperature`.
-        target_endpoint:
-          type: string
-          description: |
-            MAX extension for [prefill-decode
-            disaggregation](/serve/prefill-decode-disaggregation). The address
-            of the prefill worker for this request. It must start with
-            `tcp://` and include a port, or start with `ipc://`. If the
-            request also has an `X-Target-Endpoint` header, the header takes
-            precedence.
 
     CreateCompletionResponse:
       type: object

@@ -622,7 +622,7 @@ async def test_finished_request_clears_the_running_gauge_once(
 
 
 @pytest.mark.asyncio
-async def test_completions_forward_the_routing_hints(
+async def test_completions_forward_the_dkv_cache_hint(
     spy: _SpyPipeline,
 ) -> None:
     app = FastAPI()
@@ -632,19 +632,15 @@ async def test_completions_forward_the_routing_hints(
     ) as c:
         resp = await c.post(
             "/v1/completions",
-            headers={"X-Target-Endpoint": "prefill-header:9000"},
             json={
                 "model": "",
                 "prompt": "hi",
                 "max_tokens": 1,
-                "target_endpoint": "prefill-body:9000",
                 "dkv_cache_hint": {"blocks": [1, 2]},
             },
         )
     assert resp.status_code == 200
     assert spy.last_request is not None
-    # The header wins over the body field, as on the standard server.
-    assert spy.last_request.text.target_endpoint == "prefill-header:9000"
     assert spy.last_request.text.dkv_cache_hint == {"blocks": [1, 2]}
 
 

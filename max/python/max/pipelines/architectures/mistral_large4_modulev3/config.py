@@ -427,20 +427,6 @@ def pin_verify_split(
         leaf.sparse_row_invariant_verify = True
 
 
-def serving_graph_mode(pipeline_config: PipelineConfig) -> str:
-    """Returns the graph mode a disaggregated role serves.
-
-    ``"prefill"`` or ``"decode"`` for a prefill-only or decode-only engine,
-    else ``"auto"``.
-    """
-    role = pipeline_config.runtime.pipeline_role
-    if role == "prefill_only":
-        return "prefill"
-    if role == "decode_only":
-        return "decode"
-    return "auto"
-
-
 def sparse_selection_width(kv_params: KVCacheParams, index_topk: int) -> int:
     """Returns the width of one token's selected cache rows.
 
@@ -963,9 +949,7 @@ class MistralLarge4Config(
             int(text_config.num_attention_heads) // len(devices),
             kv_params,
         )
-        if pins_verify_split(
-            blocker is None, serving_graph_mode(pipeline_config)
-        ):
+        if pins_verify_split(blocker is None, "auto"):
             pin_verify_split(kv_params, rope_layers)
         return kv_params
 
@@ -1149,7 +1133,7 @@ class MistralLarge4Config(
             rms_norm_eps=config.rms_norm_eps,
             tie_word_embeddings=config.tie_word_embeddings,
             rope_interleave=True,
-            graph_mode=serving_graph_mode(pipeline_config),
+            graph_mode="auto",
             max_batch_context_length=131072,
             data_parallel_degree=model_config.data_parallel_degree,
             final_logit_softcapping=float(

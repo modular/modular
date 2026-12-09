@@ -2131,30 +2131,6 @@ def _convert_stop(stop: str | list[str] | None) -> list[str] | None:
     return stop
 
 
-def _get_target_endpoint(
-    request: Request, body_target_endpoint: str | None
-) -> str | None:
-    """Extract target_endpoint from header or body.
-
-    Header takes precedence over body parameter.
-    Uses the header name 'X-Target-Endpoint'.
-
-    Args:
-        request: FastAPI Request object
-        body_target_endpoint: target_endpoint from the request body
-
-    Returns:
-        target_endpoint value from header if present, otherwise from body
-    """
-    # Check for header first (takes precedence)
-    header_target_endpoint = request.headers.get("X-Target-Endpoint")
-    if header_target_endpoint:
-        return header_target_endpoint
-
-    # Fall back to body parameter
-    return body_target_endpoint
-
-
 _CACHE_SALT_MAX_LEN = 512
 
 
@@ -2641,9 +2617,6 @@ async def openai_create_chat_completion(
             response_format=response_format,
             sampling_params=sampling_params,
             logprobs=logprobs_count,
-            target_endpoint=_get_target_endpoint(
-                request, completion_request.target_endpoint
-            ),
             dkv_cache_hint=completion_request.dkv_cache_hint,
             cache_salt=_get_cache_salt(
                 request,
@@ -3840,9 +3813,6 @@ async def openai_create_completion(
                 ),
                 echo=echo,
                 sampling_params=sampling_params,
-                target_endpoint=_get_target_endpoint(
-                    request, completion_request.target_endpoint
-                ),
                 dkv_cache_hint=completion_request.dkv_cache_hint,
                 cache_salt=_get_cache_salt(
                     request,

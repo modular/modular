@@ -96,12 +96,22 @@ This version is still a work in progress.
 - `max serve` now runs on the Cascade server by default. A model that has
   migrated to the Rust engine (Mach) serves on it, and every other model
   serves on the MAX model worker with the same routes, request handling and
-  metrics as before. A model Cascade cannot serve, and the `--headless` and
-  `--eplb-stats` flags, keep the legacy API server, and the startup log names
-  the server and the reason
+  metrics as before. A model Cascade cannot serve, and the `--eplb-stats`
+  flag, keep the legacy API server, and the startup log names the server and
+  the reason
   (`Engine: <model> → Python engine on the legacy server: ...`). Pass
   `--no-cascade` to serve any model on the legacy server, or `--cascade` to
   require Cascade and fail at startup when it cannot serve the model.
+
+- **Breaking change.** Removed prefill-decode disaggregation from the Python
+  engine and the headless worker mode from `max serve`. This removes the
+  `--pipeline-role`, `--headless`, `--decode-stall-timeout-s` and
+  `--decode-request-ttl-s` flags, the `MAX_SERVE_HEADLESS`,
+  `MAX_SERVE_DI_BIND_ADDRESS`, `MODULAR_DECODE_STALL_TIMEOUT_S` and
+  `MODULAR_DECODE_REQUEST_TTL_S` environment variables, the `target_endpoint`
+  request field and `X-Target-Endpoint` header, and the `max` entry of
+  `provider_options`. A request that still sends `target_endpoint` or
+  `provider_options.max` is rejected as an unknown field.
 
 - Added `max serve --response-format-policy`, which takes the
   `--tool-call-policy` values and sets how strictly the experimental cascade

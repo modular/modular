@@ -1123,36 +1123,6 @@ def test_max_server_response() -> None:
     CreateChatCompletionResponse.model_validate_json(response)
 
 
-def test_create_chat_completion_request_with_target_endpoint() -> None:
-    """Test that CreateChatCompletionRequest correctly parses target_endpoint field."""
-    # Test with target_endpoint provided
-    request_with_target = {
-        "model": "gpt-3.5-turbo",
-        "messages": [{"role": "user", "content": "Hello, world!"}],
-        "target_endpoint": "endpoint-instance-123",
-    }
-
-    parsed_request = CreateChatCompletionRequest.model_validate(
-        request_with_target
-    )
-    assert parsed_request.target_endpoint == "endpoint-instance-123"
-    assert parsed_request.model == "gpt-3.5-turbo"
-    assert len(parsed_request.messages) == 1
-    assert parsed_request.messages[0]["content"] == "Hello, world!"
-
-    # Test without target_endpoint (should default to None)
-    request_without_target = {
-        "model": "gpt-3.5-turbo",
-        "messages": [{"role": "user", "content": "Hello, world!"}],
-    }
-
-    parsed_request_default = CreateChatCompletionRequest.model_validate(
-        request_without_target
-    )
-    assert parsed_request_default.target_endpoint is None
-    assert parsed_request_default.model == "gpt-3.5-turbo"
-
-
 def test_create_chat_completion_request_with_cache_salt() -> None:
     """Test that CreateChatCompletionRequest correctly parses cache_salt field
     and enforces the 512-char length cap."""

@@ -296,7 +296,6 @@ def _text_gen_options(
         repetition_penalty=request.repetition_penalty,
         stop=_convert_stop(request.stop),
         stop_token_ids=request.stop_token_ids,
-        target_endpoint=request.target_endpoint,
         dkv_cache_hint=request.dkv_cache_hint,
         response_format=_response_format(
             request, structured_output_enabled, structured_output_unsupported

@@ -346,7 +346,6 @@ class MAXModelWorker(ModelWorker):
             tokens=TokenBuffer(prompt_tokens),
             eos_tracker=_eos_tracker(req, self._eos_token_ids),
             sampling_params=sampling_params,
-            target_endpoint=req.target_endpoint,
             dkv_cache_hint=encode_dkv_cache_hint(req.dkv_cache_hint),
             json_schema=json_schema,
             grammar_state=grammar_state,

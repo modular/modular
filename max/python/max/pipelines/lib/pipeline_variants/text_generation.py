@@ -428,7 +428,6 @@ class TextGenerationPipeline(
                 max_seq_len=self._pipeline_model.max_seq_len,
                 session=session,
                 available_cache_memory=memory_plan.available_cache_memory,
-                is_di_enabled=pipeline_config.runtime.is_disaggregated,
                 model_name=pipeline_config.model.model_name,
                 max_num_input_tokens=pipeline_config.runtime.max_num_input_tokens,
             )

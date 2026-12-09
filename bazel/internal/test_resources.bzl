@@ -1118,12 +1118,6 @@ TEST_RESOURCES = {
             "cpu": 6,
         },
     },
-    "//max/tests/tests/serve/scheduler:test_di": {
-        "default": {
-            "cpu": 2,
-            "memory": 2719,
-        },
-    },
     "//max/tests/tests/serve/scheduler:test_paged_scheduler": {
         "default": {
             "memory": 4590,

@@ -79,8 +79,8 @@ def ep_fuse_ffn_combine_send_for_pipeline(
 
     Conditions only the layer can see raise there instead of narrowing here.
 
-    Defaults on except for a decode-only worker. Allocation is a graph-level
-    property, so a role serving both phases gets one answer for both.
+    Defaults on. Allocation is a graph-level property, so one answer serves
+    both phases.
 
     Args:
         pipeline_config: Pipeline configuration.
@@ -90,12 +90,7 @@ def ep_fuse_ffn_combine_send_for_pipeline(
         Whether to fuse the combine send into the FFN epilogue.
     """
     explicit = pipeline_config.runtime.ep_fuse_ffn_combine_send
-    requested = (
-        explicit
-        if explicit is not None
-        else pipeline_config.runtime.pipeline_role != "decode_only"
-    )
-    if not requested:
+    if explicit is False:
         return False
 
     # Allreduce routes within the device and never writes peer buffers.

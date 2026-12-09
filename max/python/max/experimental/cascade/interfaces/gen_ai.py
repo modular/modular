@@ -332,13 +332,6 @@ class TextGenOptions(BaseModel):
     """Token ids that end the response after the first one produced. The
     pipeline matches them for a model worker that cannot."""
 
-    target_endpoint: str | None = None
-    """Prefill endpoint the orchestrator pins this request to.
-
-    Routing metadata, not sampling: the model worker hands it to the context
-    the KV cache manager uses, exactly as the standard server does.
-    """
-
     response_format: dict[str, Any] | None = None
     """Constrained-decoding schema, normalized by the route.
 

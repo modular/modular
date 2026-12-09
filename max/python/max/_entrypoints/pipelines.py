@@ -262,13 +262,6 @@ def common_server_options(func: Callable[_P, _R]) -> Callable[_P, _R]:
         help="Interface to bind the HTTP API to. Defaults to MAX_SERVE_HOST.",
     )
     @click.option(
-        "--headless",
-        is_flag=True,
-        show_default=True,
-        default=False,
-        help="Run only the dispatcher service and model worker without the API server.",
-    )
-    @click.option(
         "--log-prefix",
         type=str,
         help="Optional prefix to add to all log messages for this server instance.",
@@ -316,7 +309,7 @@ def _apply_interpreter_cache_policy(allow_cold: bool) -> None:
     """Publishes the eager cold-cache policy to this process and its workers.
 
     Travels through the environment because the model workers that dispatch
-    eager ops are subprocesses (see ``start_workers``).
+    eager ops are subprocesses (see ``start_model_worker``).
 
     Args:
         allow_cold: Whether ``--allow-cold-interpreter-cache`` was passed. The
@@ -542,7 +535,6 @@ def click_option_requires(
 def cli_serve(
     port: int,
     host: str | None,
-    headless: bool,
     log_prefix: str | None,
     eplb_stats: str | None,
     max_queue_size: int | None,
@@ -564,7 +556,6 @@ def cli_serve(
 
     from max._entrypoints.allocator import warn_if_debug_build
     from max._entrypoints.cli.serve import serve_api_server_and_model_worker
-    from max._entrypoints.workers import start_workers
     from max.pipelines import PipelineArgs
     from max.pipelines.context import SamplingParams, SamplingParamsInput
     from max.pipelines.lib import MAXModelConfig
@@ -584,9 +575,6 @@ def cli_serve(
 
     if log_prefix is not None:
         setting_kwargs["MAX_SERVE_LOG_PREFIX"] = log_prefix
-
-    if headless is not None:
-        setting_kwargs["MAX_SERVE_HEADLESS"] = headless
 
     if eplb_stats is not None:
         os.environ["MAX_SERVE_EPLB_STATS"] = eplb_stats
@@ -663,22 +651,14 @@ def cli_serve(
     # Configure Logging Globally
     configure_logging(settings)
 
-    if pipeline_args.cascade:
-        if headless:
-            raise click.UsageError(
-                "--headless is not supported with --cascade. Pass "
-                "--no-cascade to run the standard headless model worker."
-            )
-        if eplb_stats is not None:
-            raise click.UsageError(
-                "--eplb-stats is not supported with --cascade. Pass "
-                "--no-cascade to serve with EPLB rebalancing."
-            )
+    if pipeline_args.cascade and eplb_stats is not None:
+        raise click.UsageError(
+            "--eplb-stats is not supported with --cascade. Pass "
+            "--no-cascade to serve with EPLB rebalancing."
+        )
 
     legacy_only = None
-    if headless:
-        legacy_only = "--headless runs the standard model worker"
-    elif eplb_stats is not None:
+    if eplb_stats is not None:
         legacy_only = "--eplb-stats runs on the standard server"
     # Imported here, not at the top: every max import stays inside its
     # command to keep `max --help` fast.
@@ -735,15 +715,9 @@ def cli_serve(
         )
         return
 
-    if headless:
-        start_workers(
-            settings=settings,
-            pipeline_args=pipeline_args,
-        )
-    else:
-        serve_api_server_and_model_worker(
-            settings=settings, pipeline_args=pipeline_args
-        )
+    serve_api_server_and_model_worker(
+        settings=settings, pipeline_args=pipeline_args
+    )
 
 
 @main.command(name="generate", cls=WithLazySamplingAndPipelineOptions)

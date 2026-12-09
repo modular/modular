@@ -49,7 +49,6 @@ from max.nn._graph_ops.state_space.kimi_delta import (
     kda_chunk_workspace_bytes,
 )
 from max.pipelines.architectures.glm5_next.layers import kda
-from max.pipelines.modeling.config_enums import PipelineRole
 from max.tensor import Tensor
 from max.tensor.realization_context import ensure_context
 
@@ -464,7 +463,6 @@ def test_decode_batch_skips_chunk(
 def _reserved(
     lower_bound: float | None = -5.0,
     state_dtype: DType = DType.float32,
-    pipeline_role: PipelineRole = "prefill_and_decode",
     enable_chunked_prefill: bool = True,
 ) -> int:
     return amd_kda_chunk_workspace_bytes(
@@ -472,7 +470,6 @@ def _reserved(
         head_dim=HEAD_DIM,
         lower_bound=lower_bound,
         state_dtype=state_dtype,
-        decode_only=pipeline_role == "decode_only",
         max_batch_input_tokens=8192,
         enable_chunked_prefill=enable_chunked_prefill,
         max_batch_size=8,
@@ -488,7 +485,6 @@ def test_gfx950_planner_reserves_the_chunk_workspaces(
     assert _reserved() == kda_chunk_workspace_bytes(
         2 * HEADS, HEAD_DIM, 8192, 8
     )
-    assert _reserved(pipeline_role="prefill_only") == _reserved()
 
 
 def test_planner_without_chunked_prefill_reserves_a_whole_prompt(
@@ -582,11 +578,10 @@ def test_planner_reserves_nothing_off_gfx950(
 def test_gfx950_planner_reserves_nothing_where_prefill_stays_sequential(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Mirrors the layer's fallbacks; a decode-only pipeline never prefills."""
+    """Mirrors the layer's fallbacks."""
     _patch_accelerator(monkeypatch, "hip", "gfx950")
     assert _reserved(lower_bound=None) == 0
     assert _reserved(state_dtype=DType.bfloat16) == 0
-    assert _reserved(pipeline_role="decode_only") == 0
 
 
 @pytest.mark.parametrize("tensor_parallel", [1, 2, 4])

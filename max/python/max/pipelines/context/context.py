@@ -485,7 +485,6 @@ class TextContext:
         json_schema: Optional JSON schema for structured output
         sampling_params: Parameters controlling the token sampling strategy
         min_tokens: Minimum number of new tokens to generate.
-        target_endpoint: Optional target endpoint identifier for routing requests
         _status: Current generation status (active, finished, etc)
         _log_probabilities_data: Token log probabilities data
         _is_initial_prompt: Whether this is the initial prompt encoding
@@ -533,8 +532,6 @@ class TextContext:
     """Whether the latest committed tokens are inside a ``<think>...</think>``
     block. Toggled host-side after each commit when a reasoning parser is
     configured."""
-
-    target_endpoint: str | None = field(default=None)
 
     label_token_ids: list[int] | None = field(default=None)
     """Candidate label token ids for a label-scoring request.
@@ -621,19 +618,6 @@ class TextContext:
             raise ValueError(
                 f"min_tokens ({self.min_tokens}) + prompt_len ({self.tokens.prompt_length}) must be less than or equal to max_length ({self.max_length})"
             )
-
-        if self.target_endpoint is not None:
-            if not self.target_endpoint.startswith(("tcp://", "ipc://")):
-                raise ValueError(
-                    f"target_endpoint must be prefixed with 'tcp://' or 'ipc://': {self.target_endpoint}"
-                )
-            if (
-                self.target_endpoint.startswith("tcp://")
-                and ":" not in self.target_endpoint.split("://")[-1]
-            ):
-                raise ValueError(
-                    f"target_endpoint must contain a port if using tcp: {self.target_endpoint}"
-                )
 
     @classmethod
     def new_padding_context(cls, *, max_length: int, model_name: str) -> Self:

@@ -151,7 +151,6 @@ def _pipeline_config(checkpoint: Path) -> Any:
                 ep_fuse_ffn_combine_send=False,
                 ep_use_allreduce=True,
                 max_batch_input_tokens=1024,
-                pipeline_role="prefill_and_decode",
             ),
             model=SimpleNamespace(
                 data_parallel_degree=1,

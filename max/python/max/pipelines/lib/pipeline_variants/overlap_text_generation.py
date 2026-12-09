@@ -761,7 +761,6 @@ class SpecDecodeState:
                 max_seq_len=model.max_seq_len,
                 session=session,
                 available_cache_memory=available_cache_memory,
-                is_di_enabled=pipeline_config.runtime.is_disaggregated,
                 model_name=pipeline_config.model.model_name,
                 max_num_input_tokens=pipeline_config.runtime.max_num_input_tokens,
             )
@@ -2198,7 +2197,6 @@ class OverlapTextGenerationPipeline(
                 max_seq_len=self._pipeline_model.max_seq_len,
                 session=session,
                 available_cache_memory=available_cache_memory,
-                is_di_enabled=self._pipeline_config.runtime.is_disaggregated,
                 model_name=pipeline_config.model.model_name,
                 max_num_input_tokens=self._pipeline_config.runtime.max_num_input_tokens,
             )
@@ -2346,10 +2344,9 @@ class OverlapTextGenerationPipeline(
                 " is off and the pipeline synchronizes after every execution."
             )
 
-        # Load the realize future tokens graph — not needed on prefill-only
-        # workers (no decode phase, so no future tokens to scatter), nor for
-        # a graph that declares step limits, which never overlaps and so
-        # never carries a future token.
+        # Load the realize future tokens graph — not needed for a graph that
+        # declares step limits, which never overlaps and so never carries a
+        # future token.
         num_speculative_tokens = (
             self._spec_decode_state.num_speculative_tokens
             if self._spec_decode_state is not None
@@ -2385,9 +2382,7 @@ class OverlapTextGenerationPipeline(
                     else DType.int64
                 ),
             )
-            if self._pipeline_config.runtime.pipeline_role
-            in ("prefill_and_decode", "decode_only")
-            and step_limits is None
+            if step_limits is None
             else None
         )
         # Set previous asynchronously executing batch to None.

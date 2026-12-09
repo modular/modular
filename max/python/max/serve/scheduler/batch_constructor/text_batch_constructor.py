@@ -153,7 +153,8 @@ class _BoundRequest:
 class _GrammarPendingRequest:
     """A fresh CE request held back while its grammar matcher builds off-thread.
 
-    ``replica_idx`` preserves a caller-pinned replica for promotion.
+    ``replica_idx`` preserves the replica passed to ``enqueue_new_request``,
+    a placement hook for tests, for promotion.
     """
 
     ctx: TextContext
@@ -634,9 +635,8 @@ class TextBatchConstructor:
         self._lora_manager: LoRAManagerV3 | None = get_lora_manager(pipeline)
 
         # Gated requests are held before DP pooling/binding, so the CE
-        # planner only ever prices grammar-ready work. A worker that never
-        # enforces a grammar (prefill_only under DI) gets no gate, so a
-        # forwarded grammar is not compiled on its TTFT path.
+        # planner only ever prices grammar-ready work. A worker with
+        # structured output disabled gets no gate.
         self._grammar_gate = (
             AsyncGrammarGate.create(pipeline)
             if self.structured_output_enabled
@@ -814,31 +814,6 @@ class TextBatchConstructor:
             and pipeline_config.needs_bitmask_constraints
         )
 
-    def submit_grammar_build(self, ctx: TextContext) -> None:
-        """Starts a request's off-thread grammar-matcher build, if needed.
-
-        Exposed so a caller admitting a request before it ever reaches
-        ``enqueue_new_request`` (DI's decode scheduler, at initial
-        admission) can overlap the build with prefill's round trip instead
-        of stacking it sequentially onto TTFT. ``AsyncGrammarGate.submit``
-        is idempotent, so ``enqueue_new_request``'s own submit call later is
-        a no-op re-check, not a duplicate compile.
-        """
-        if self._grammar_gate is not None:
-            self._grammar_gate.submit(ctx)
-
-    def release_grammar_build(self, request_id: RequestID) -> None:
-        """Drops a request's outstanding grammar build, if any.
-
-        Exposed for callers that remove a request before it ever reaches
-        ``enqueue_new_request``/``release_request`` (DI's decode scheduler,
-        on cancellation, TTL eviction, or prefill rejection) but may have
-        already started its build via ``submit_grammar_build``. Safe to call
-        unconditionally: a no-op when nothing was submitted.
-        """
-        if self._grammar_gate is not None:
-            self._grammar_gate.release(request_id)
-
     def enqueue_new_request(
         self, ctx: TextContext, replica_idx: int | None = None
     ) -> None:
@@ -848,9 +823,11 @@ class TextBatchConstructor:
             ctx: The request to enqueue.
             replica_idx: The replica index to assign the request to.
                 If None, the next replica index will be automatically chosen.
+                The scheduler never passes it; it is a placement hook for
+                tests.
         """
-        # Decode-side requests (generated_length != 0) built their matcher at
-        # prefill admission.
+        # Only a fresh request builds a matcher here. A context that already
+        # has generated tokens is a test seeding TG work directly.
         if self._grammar_gate is not None and ctx.tokens.generated_length == 0:
             self._grammar_gate.submit(ctx)
             if not self._grammar_gate.is_ready(ctx):

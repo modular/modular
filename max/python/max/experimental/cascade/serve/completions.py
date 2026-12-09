@@ -108,7 +108,6 @@ def _text_options(request: CreateCompletionRequest) -> TextGenOptions:
         presence_penalty=request.presence_penalty,
         repetition_penalty=request.repetition_penalty,
         stop_token_ids=request.stop_token_ids,
-        target_endpoint=request.target_endpoint,
         dkv_cache_hint=request.dkv_cache_hint,
     )
     if request.max_tokens is not None:
@@ -174,9 +173,6 @@ async def build_router(
         request: CreateCompletionRequest,
         http_request: Request,
     ) -> Response | StreamingResponse:
-        header_target = http_request.headers.get("X-Target-Endpoint")
-        if header_target:
-            request.target_endpoint = header_target
         if pipeline.model_name and request.model not in (
             "",
             pipeline.model_name,

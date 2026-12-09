@@ -605,7 +605,7 @@ def select_engine(
         force_cascade: ``True`` for ``--cascade``, ``False`` for
             ``--no-cascade``, ``None`` to pick automatically.
         legacy_only: Why a flag needs the legacy server, such as
-            ``--headless``; ``None`` when nothing does.
+            ``--eplb-stats``; ``None`` when nothing does.
         exporter: Exports an artifact on a cache miss.
         cache: Where exported artifacts live. ``None`` uses the default.
         artifact: The ``max export`` artifact ``--model`` names, which

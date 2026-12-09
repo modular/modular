@@ -180,10 +180,10 @@ def test_a_legacy_only_flag_never_exports(
     _use_arch(monkeypatch, ServeEngine.MACH)
     exporter = _Exporter()
     choice = _select(
-        tmp_path, monkeypatch, legacy_only="--headless", exporter=exporter
+        tmp_path, monkeypatch, legacy_only="--eplb-stats", exporter=exporter
     )
     assert (choice.engine, choice.server) == ("python", "legacy")
-    assert choice.reason == "--headless"
+    assert choice.reason == "--eplb-stats"
     assert not exporter.exports
 
 
@@ -448,7 +448,7 @@ def test_an_artifact_boots_on_mach_without_exporting(
     ("force_cascade", "legacy_only", "has_mach", "gap", "reason"),
     [
         (False, None, True, None, "--no-cascade"),
-        (None, "--headless runs it", True, None, "--headless runs it"),
+        (None, "--eplb-stats runs it", True, None, "--eplb-stats runs it"),
         (None, None, False, None, _NO_MACH),
         (None, None, True, "the Mach worker needs a GPU", "needs a GPU"),
     ],

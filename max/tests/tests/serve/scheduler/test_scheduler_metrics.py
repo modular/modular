@@ -16,7 +16,7 @@ import json
 import logging
 import queue
 import re
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, call, patch
@@ -38,8 +38,6 @@ from max.pipelines.modeling.types import (
     CompletedBatchStats,
     TextGenerationInputs,
 )
-from max.serve.scheduler.decode_scheduler import DecodeScheduler
-from max.serve.scheduler.prefill_scheduler import PrefillScheduler
 from max.serve.scheduler.utils import (
     BatchMetrics,
     SchedulerLogger,
@@ -48,7 +46,6 @@ from max.serve.scheduler.utils import (
 from pythonjsonlogger import jsonlogger
 from tests.serve.scheduler.common import (
     FakeOverlapPipeline,
-    create_jenga_kv_cache,
     create_paged_scheduler,
     enqueue_request,
 )
@@ -2917,79 +2914,6 @@ def test_sync_executor_interval_excludes_advancement_and_response_publication() 
     step_metrics.scheduler_batch_step_time.assert_called_once_with(
         3250.0, batch_type="CE"
     )
-
-
-@pytest.mark.parametrize("role", ["prefill", "decode"])
-def test_disaggregated_executor_interval_excludes_advancement(
-    role: str,
-) -> None:
-    scheduler, requests = create_paged_scheduler(
-        max_seq_len=17,
-        num_blocks=64,
-        max_batch_size=4,
-        page_size=8,
-        kv_cache=create_jenga_kv_cache(
-            num_blocks=64, max_seq_len=17, max_batch_size=4, page_size=8
-        ),
-    )
-    actor: PrefillScheduler | DecodeScheduler
-    # The transfer engine is a GPU/NIXL boundary; scheduler state is real.
-    with patch(
-        f"max.serve.scheduler.{role}_scheduler.KVTransferEngine.from_paged_kv_cache"
-    ):
-        if role == "prefill":
-            actor = PrefillScheduler(
-                pipeline=scheduler.pipeline,
-                scheduler_config=scheduler.scheduler_config,
-                kv_cache=scheduler.batch_constructor.kv_cache,
-                dispatcher=MagicMock(),
-            )
-        else:
-            actor = DecodeScheduler(
-                pipeline=scheduler.pipeline,
-                scheduler_config=scheduler.scheduler_config,
-                kv_cache=scheduler.batch_constructor.kv_cache,
-                request_queue=scheduler.request_queue,
-                response_queue=scheduler.response_queue,
-                cancel_queue=scheduler.cancel_queue,
-                dispatcher=MagicMock(),
-            )
-    actor.batch_constructor = scheduler.batch_constructor
-    enqueue_request(requests, prompt_len=16, max_seq_len=17)
-    scheduler._retrieve_pending_requests()
-    inputs = actor.batch_constructor.construct_batch()
-    clock = [0.0]
-    execute = actor.pipeline.execute
-    advance = actor.batch_constructor.advance_requests
-
-    def timed_execute(batch: Any) -> Any:
-        outputs = execute(batch)
-        clock[0] += 0.25
-        return outputs
-
-    def delayed_advance(batch: Any) -> None:
-        advance(batch)
-        clock[0] += 10.0
-
-    with (
-        patch.object(actor, "initiate_transfer_and_send_reply")
-        if isinstance(actor, PrefillScheduler)
-        else nullcontext(),
-        patch(
-            f"max.serve.scheduler.{role}_scheduler.time",
-            SimpleNamespace(monotonic=lambda: clock[0]),
-        ),
-        patch.object(scheduler.pipeline, "execute", side_effect=timed_execute),
-        patch.object(
-            scheduler.batch_constructor,
-            "advance_requests",
-            side_effect=delayed_advance,
-        ),
-    ):
-        result = actor.schedule(inputs)
-    assert result.execution_time_s == 0.25
-    assert result.output_tokens == 1
-    assert clock[0] == 10.25
 
 
 def test_dkv_attach_wait_metrics_reach_the_log_and_the_counters() -> None:

@@ -851,7 +851,6 @@ def size_kv_cache(pipeline: Any, plan: MemoryPlan) -> MemoryPlan:
     model = pipeline._pipeline_model
     params = model.kv_params
     utilization = config.model.kv_cache.device_memory_utilization
-    is_di = config.runtime.is_disaggregated
     model_name = config.model.model_name
     max_length = plan.planned_max_length
     assert max_length is not None
@@ -868,7 +867,6 @@ def size_kv_cache(pipeline: Any, plan: MemoryPlan) -> MemoryPlan:
         available_cache_memory=1 << 50,
         max_batch_size=1,
         max_seq_len=chunk,
-        is_di_enabled=is_di,
         model_name=model_name,
     )
 
@@ -900,7 +898,6 @@ def size_kv_cache(pipeline: Any, plan: MemoryPlan) -> MemoryPlan:
                 max_seq_len=length,
                 session=pipeline.session,
                 available_cache_memory=cache_bytes,
-                is_di_enabled=is_di,
                 model_name=model_name,
                 max_num_input_tokens=config.runtime.max_num_input_tokens,
             ),
@@ -941,7 +938,6 @@ def size_kv_cache(pipeline: Any, plan: MemoryPlan) -> MemoryPlan:
         capacity = max_seq_len_fitting_in_cache(
             params=params,
             available_cache_memory=kv_bytes,
-            is_di_enabled=is_di,
             model_name=model_name,
         )
         length = max_length

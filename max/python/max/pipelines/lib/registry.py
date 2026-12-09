@@ -589,7 +589,7 @@ class PipelineRegistry:
         if arch is not None and arch.engine is ServeEngine.MACH_ONLY:
             raise ValueError(
                 f"{arch.name} runs only on Mach, which max serve runs through"
-                " cascade. Drop --no-cascade (and --headless) to serve it."
+                " cascade. Drop --no-cascade to serve it."
             )
 
     def get_active_huggingface_config(

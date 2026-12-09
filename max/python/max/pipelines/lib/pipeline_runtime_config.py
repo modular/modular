@@ -23,10 +23,7 @@ from max.pipelines.diffusion.config import (
     DEFAULT_DENOISING_CACHE_CONFIG,
     DenoisingCacheConfig,
 )
-from max.pipelines.modeling.config_enums import (
-    EagerValidatorMode,
-    PipelineRole,
-)
+from max.pipelines.modeling.config_enums import EagerValidatorMode
 from pydantic import ConfigDict, Field, PrivateAttr
 
 #: Default max batch input tokens for chunked prefill and memory estimation.
@@ -53,14 +50,6 @@ class PipelineRuntimeConfig(ConfigModel):
     """
 
     model_config = ConfigDict(frozen=True)
-
-    pipeline_role: PipelineRole = Field(
-        default="prefill_and_decode",
-        description=(
-            "Whether the pipeline should serve both a prefill or decode role or "
-            "both."
-        ),
-    )
 
     max_batch_size: int | None = Field(
         default=None,
@@ -463,32 +452,6 @@ class PipelineRuntimeConfig(ConfigModel):
         ),
     )
 
-    decode_stall_timeout_s: float | None = Field(
-        default=float(os.environ["MODULAR_DECODE_STALL_TIMEOUT_S"])
-        if "MODULAR_DECODE_STALL_TIMEOUT_S" in os.environ
-        else None,
-        description=(
-            "Seconds of no-batch-activity after which the decode worker exits "
-            "to trigger a pod restart. ``None`` (the default) disables the "
-            "watchdog. Set with the ``MODULAR_DECODE_STALL_TIMEOUT_S`` environment "
-            "variable."
-        ),
-    )
-
-    decode_request_ttl_s: float | None = Field(
-        default=float(os.environ["MODULAR_DECODE_REQUEST_TTL_S"])
-        if "MODULAR_DECODE_REQUEST_TTL_S" in os.environ
-        else None,
-        description=(
-            "Per-request TTL in seconds for the decode-side ``prefill_reqs`` "
-            "and ``inflight_transfers`` dicts. Entries older than this are "
-            "evicted individually (KV blocks released, failure surfaced to "
-            "the client) before the stall watchdog fires. ``None`` (the "
-            "default) disables eviction. Set with the "
-            "``MODULAR_DECODE_REQUEST_TTL_S`` environment variable."
-        ),
-    )
-
     enable_overlap_scheduler: bool | None = Field(
         default=None,
         description=(
@@ -766,18 +729,8 @@ class PipelineRuntimeConfig(ConfigModel):
 
         Chunked prefill cuts a CE batch at ``max_batch_input_tokens``, which is
         also what a request has to be allocated for. Without it a prompt is
-        admitted in full, so nothing bounds the allocation. A decode worker
-        encodes no prompt: it receives the whole prompt's KV from prefill in
-        one transfer, so it must hold every page up front.
+        admitted in full, so nothing bounds the allocation.
         """
-        if (
-            not self.enable_chunked_prefill
-            or self.pipeline_role == "decode_only"
-        ):
+        if not self.enable_chunked_prefill:
             return None
         return self.max_batch_input_tokens
-
-    @property
-    def is_disaggregated(self) -> bool:
-        """Whether this worker is part of a disaggregated prefill/decode deployment."""
-        return self.pipeline_role in ("prefill_only", "decode_only")

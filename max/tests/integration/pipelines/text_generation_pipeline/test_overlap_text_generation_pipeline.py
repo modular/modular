@@ -455,39 +455,11 @@ def test_effective_max_cache_length_capped_to_pool_capacity() -> None:
     assert pipeline._effective_max_cache_length == 128
 
 
-def _make_pipeline_config_mock(
-    *, enable_overlap: bool, pipeline_role: str
-) -> MagicMock:
+def test_overlap_enabled_gets_overlap_pipeline() -> None:
+    """Text generation uses the overlap pipeline when overlap is enabled."""
     config = MagicMock()
-    config.runtime.enable_overlap_scheduler = enable_overlap
-    config.runtime.pipeline_role = pipeline_role
+    config.runtime.enable_overlap_scheduler = True
     config.speculative = None
-    return config
-
-
-def test_prefill_only_gets_overlap_pipeline() -> None:
-    """Prefill-only DI workers use the overlap pipeline when overlap is enabled."""
-    config = _make_pipeline_config_mock(
-        enable_overlap=True, pipeline_role="prefill_only"
-    )
-    result = get_pipeline_for_task(PipelineTask.TEXT_GENERATION, config)
-    assert result is OverlapTextGenerationPipeline[TextContext]
-
-
-def test_decode_only_gets_overlap_pipeline() -> None:
-    """Decode-only workers use the overlap pipeline when overlap is enabled."""
-    config = _make_pipeline_config_mock(
-        enable_overlap=True, pipeline_role="decode_only"
-    )
-    result = get_pipeline_for_task(PipelineTask.TEXT_GENERATION, config)
-    assert result is OverlapTextGenerationPipeline[TextContext]
-
-
-def test_prefill_and_decode_gets_overlap_pipeline() -> None:
-    """Non-DI workers continue to use the overlap pipeline as before."""
-    config = _make_pipeline_config_mock(
-        enable_overlap=True, pipeline_role="prefill_and_decode"
-    )
     result = get_pipeline_for_task(PipelineTask.TEXT_GENERATION, config)
     assert result is OverlapTextGenerationPipeline[TextContext]
 

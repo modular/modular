@@ -406,7 +406,6 @@ class KimiK3VLTokenizer(_KimiK3ReasoningIds, TextAndVisionTokenizer):
             log_probabilities=request.logprobs,
             log_probabilities_echo=request.echo,
             sampling_params=request.sampling_params,
-            target_endpoint=request.target_endpoint,
             dkv_cache_hint=encode_dkv_cache_hint(request.dkv_cache_hint),
             grid_thws=grids,
             position_ids=compute_position_ids(grids),
