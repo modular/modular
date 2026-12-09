@@ -673,6 +673,17 @@
                     "__AUTOGEN:max.pipelines.diffusion.schedulers__"
                   ]
                 },
+                {
+                  "type": "category",
+                  "label": "vae",
+                  "link": {
+                    "type": "doc",
+                    "id": "api/python/pipelines.diffusion.vae"
+                  },
+                  "items": [
+                    "__AUTOGEN:max.pipelines.diffusion.vae__"
+                  ]
+                },
                 "__AUTOGEN:max.pipelines.diffusion__"
               ]
             },

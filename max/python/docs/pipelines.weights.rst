@@ -42,6 +42,7 @@ Weight loading
    :template: autosummary/class.rst
 
    ModelOptModuleQuant
+   ~max.pipelines.weights.hf_utils.RepoFileSource
    WeightPathParser
 
 .. autosummary::
@@ -52,6 +53,7 @@ Weight loading
    apply_fused_kernel_flags
    auto_cast_weights_from_env
    build_modelopt_nvfp4_config
+   ~max.pipelines.weights.hf_utils.fetch_repo_file
    gptq_quant_config
    parse_quant_config
    read_modelopt_quantized_layers

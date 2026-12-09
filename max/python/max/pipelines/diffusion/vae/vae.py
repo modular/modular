@@ -10,22 +10,16 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Standalone unified FLUX VAE ``Module``.
+"""Defines the :class:`Vae` Module for the FLUX VAE.
 
-Reference implementation of the
-*single-Module-with-two-forward-methods-and-shared-weights* pattern
-called out in MXF-460.  The same :class:`Vae` instance owns both the
-encoder and decoder *plus* a single pair of per-channel batch-norm
-statistics, and exposes the two halves as :meth:`Vae.encode` and
-:meth:`Vae.decode` rather than a single ``forward``.  Each method is
-invoked at a different point in a containing pipeline's ``forward``
-(encoder up front on the input image, decoder at the end on the
-denoised latents); both halves land in the same traced graph, so the
-shared BN parameters live on one Module by construction rather than
-being duplicated across two siblings.
-
-This package is self-contained: every supporting block, layer, and
-config class is local to ``max.pipelines.diffusion.vae``.
+The same :class:`Vae` instance owns both the encoder and the decoder, plus
+a single pair of per-channel batch-norm statistics. It exposes the two
+halves as :meth:`Vae.encode` and :meth:`Vae.decode` rather than a single
+``forward``. Each method is invoked at a different point in a containing
+pipeline's ``forward``: the encoder runs on the input image up front, and
+the decoder runs on the denoised latents at the end. Both halves land in the
+same traced graph, so the shared BN parameters live on one Module instead of
+being duplicated across two sibling Modules.
 """
 
 from __future__ import annotations
