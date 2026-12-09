@@ -350,7 +350,12 @@ private:
   friend class DeviceContext;
 
   /// Which MojoHAL_*_release entry frees `mojoBox_`.
-  enum class BoxKind : uint8_t { Device, Host, Mmap };
+  enum class BoxKind : uint8_t { Device, Host, Mmap, HostRegister };
+
+  /// Delays a registered range's unregister until `ctx`'s work on it drains.
+  void recordUsedOnContext(DeviceContext &ctx);
+
+  void *hostSidePtr() const { return hostPtr_ ? hostPtr_ : ptr_; }
 
   DeviceBuffer(MojoHALBufferBox *mojoBox, void *ptr, size_t byteSize,
                bool isHost, BoxKind kind, DeviceContextRef context,
@@ -361,6 +366,8 @@ private:
   MojoHALBufferBox
       *mojoBox_; // Heap-boxed Mojo buffer (DeviceBuffer/HostBuffer/mmap).
   void *ptr_;
+  /// CPU address of a registered range; `ptr_` is its device address.
+  void *hostPtr_ = nullptr;
   size_t byteSize_;
   bool isHost_;
   BoxKind kind_;
@@ -373,6 +380,9 @@ private:
   /// non-owning: frees through the driver on destruction unless a destructor
   /// was set or the pointer was released.
   bool freeOnDestroy_ = false;
+  /// Other contexts that copied a registered range; its unregister waits.
+  std::mutex usedContextsMu_;
+  llvm::SmallVector<DeviceContextRef, 1> usedContexts_;
 };
 
 /// RAII guard that makes a context's driver context current on the calling
@@ -790,11 +800,8 @@ public:
     return Error("getHostAccessiblePointer is not supported on this device");
   }
 
-  /// Grants the device access to a host range. The HAL API has no host-wrap
-  /// primitive yet, so this reports the legacy "unsupported" default.
-  ErrorOr<DeviceBufferRef> wrapHostMemory(void *ptr, size_t byteSize) {
-    return Error("wrapHostMemory is not supported on this device");
-  }
+  /// Registers a host range; device copies use the returned `ptr()`, not `ptr`.
+  ErrorOr<DeviceBufferRef> wrapHostMemory(void *ptr, size_t byteSize);
 
   /// Runs `handler` on a later poll, once the work enqueued so far completes.
   ErrorOrSuccess enqueueEventHandler(std::function<void()> handler);

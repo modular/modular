@@ -1225,10 +1225,7 @@ modular_cc_test(
 modular_cc_test(
     name = "GPUDeviceContextTest",
     size = "small",
-    srcs = [
-        "GPUDeviceContextTest.cpp",
-        "HostMapping.h",
-    ],
+    srcs = ["GPUDeviceContextTest.cpp"],
     # Setup environment ensuring that the memory manager is properly configured
     # for the tests being run.
     env = {
@@ -1263,10 +1260,7 @@ modular_cc_test(
 modular_cc_test(
     name = "MetalGPUDeviceContextTest",
     size = "small",
-    srcs = [
-        "GPUDeviceContextTest.cpp",
-        "HostMapping.h",
-    ],
+    srcs = ["GPUDeviceContextTest.cpp"],
     gpu_constraints = ["//:apple_gpu"],
     tags = ["gpu"],
     target_compatible_with = select({
@@ -1792,6 +1786,36 @@ modular_cc_test(
     ]
 ]
 
+# Metal gets its own target: //:has_gpu does not include Metal yet.
+[
+    modular_cc_test(
+        name = name,
+        size = "small",
+        srcs = [
+            "HostMapping.h",
+            "WrapHostMemoryTest.cpp",
+        ],
+        data = _CAPI_TEST_PLUGINS,
+        env = _CAPI_TEST_PLUGIN_ENV,
+        gpu_constraints = [gpu],
+        tags = ["gpu"],
+        target_compatible_with = select({
+            incompatible: ["@platforms//:incompatible"],
+            "//conditions:default": [],
+        }),
+        deps = [
+            ":TestUtils",
+            "//MLRT:Driver/DeviceContextAPI",
+            "//MLRT:Driver/DeviceContextImpl",
+            "//Support:Base",
+        ],
+    )
+    for name, gpu, incompatible in [
+        ("WrapHostMemoryTest", "//:has_gpu", "@platforms//os:macos"),
+        ("MetalWrapHostMemoryTest", "//:apple_gpu", "//:asan"),
+    ]
+]
+
 # Meant for --config=hal-device-context; also passes under the legacy driver.
 mojo_test(
     name = "test_completion_flag_graph_handle.mojo.test",
@@ -1813,9 +1837,7 @@ mojo_test(
     ],
 )
 
-# The C API and virtual device parity tests under --config=hal-device-context,
-# which no CI lane runs on a GPU. Run with that config plus a remote GPU
-# config, for example `--config=hal-device-context --config=remote-b200`.
+# No CI GPU lane runs these; use --config=hal-device-context + a remote GPU.
 test_suite(
     name = "CAPIHALTests",
     tags = ["manual"],
@@ -1825,6 +1847,7 @@ test_suite(
         ":CAPIPeerTest",
         ":CAPITest",
         ":VirtualDeviceParityTest",
+        ":WrapHostMemoryTest",
     ],
 )
 

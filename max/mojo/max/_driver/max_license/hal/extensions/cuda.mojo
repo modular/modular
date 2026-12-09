@@ -23,6 +23,7 @@ from .completion_flag import (
     RawPluginCompletionFlagReset,
 )
 from .occupancy import RawPluginOccupancy
+from .host_register import RawPluginHostRegister
 from .peer_access import RawPluginPeerAccess
 from .tensor_map import RawPluginTensorMap
 from .traits import (
@@ -31,6 +32,7 @@ from .traits import (
     SupportsCompletionFlagResetV1,
     SupportsHostPointerV1,
     SupportsOccupancyV1,
+    SupportsHostRegisterV1,
     SupportsPeerAccessV1,
     SupportsTensorMapV1,
 )
@@ -41,6 +43,7 @@ struct CUDAHALExtensions(
     SupportsCompletionFlagAddressV1,
     SupportsCompletionFlagResetV1,
     SupportsHostPointerV1,
+    SupportsHostRegisterV1,
     SupportsOccupancyV1,
     SupportsPeerAccessV1,
     SupportsTensorMapV1,
@@ -53,6 +56,7 @@ struct CUDAHALExtensions(
     comptime FlagGroup = RawPluginCompletionFlag
     comptime ResetGroup = RawPluginCompletionFlagReset
     comptime AddressGroup = RawPluginCompletionFlagAddress
+    comptime HostRegisterGroup = RawPluginHostRegister
     comptime FlagConditions = FlagConditionSet(
         FlagCondition.geq, FlagCondition.eq
     )
@@ -62,6 +66,7 @@ struct CUDAHALExtensions(
     var _flag_address: OptionalReg[RawPluginCompletionFlagAddress]
     var _occupancy: OptionalReg[RawPluginOccupancy]
     var _tensor_map: OptionalReg[RawPluginTensorMap]
+    var _host_register: OptionalReg[RawPluginHostRegister]
 
     def __init__(
         out self, lib: OwnedDLHandle, so_path: StringSpan
@@ -78,6 +83,7 @@ struct CUDAHALExtensions(
         )
         self._occupancy = load_optional[RawPluginOccupancy](lib, so_path)
         self._tensor_map = load_optional[RawPluginTensorMap](lib, so_path)
+        self._host_register = load_optional[RawPluginHostRegister](lib, so_path)
 
     def peer_group(self) -> OptionalReg[Self.PeerGroup]:
         return self._peer
@@ -96,3 +102,6 @@ struct CUDAHALExtensions(
 
     def tensor_map(self) -> OptionalReg[Self.TensorMapGroup]:
         return self._tensor_map
+
+    def host_register(self) -> OptionalReg[Self.HostRegisterGroup]:
+        return self._host_register

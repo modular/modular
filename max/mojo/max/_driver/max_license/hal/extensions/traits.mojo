@@ -34,6 +34,7 @@ from .completion_flag import (
 )
 from .occupancy import OccupancyV1
 from .tensor_map import TensorMapV1
+from .host_register import HostRegisterV1
 
 
 trait HALExtensions(Deinitable, HALPluginConstructable, Movable):
@@ -295,6 +296,16 @@ trait TraceCaptureV1(TrivialRegisterPassable):
     def stop_capture(
         self, driver: RawDriver, context: ContextHandle
     ) raises HALError:
+        ...
+
+
+trait SupportsHostRegisterV1(Deinitable, Movable):
+    """Capability: host memory registration (`M_driver_host_register.h`)."""
+
+    comptime HostRegisterGroup: HostRegisterV1
+
+    def host_register(self) -> OptionalReg[Self.HostRegisterGroup]:
+        """Returns the loaded symbols, or None when the plugin has none."""
         ...
 
 

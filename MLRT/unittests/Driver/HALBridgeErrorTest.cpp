@@ -27,6 +27,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <string>
 #include <vector>
 
 using M::ErrorOr;
@@ -127,6 +128,17 @@ TEST(HALBridgeErrorTest, RefusedReleaseKeepsOwnership) {
   MockRefusal refusal("M_driver_memory_unwrap");
   EXPECT_EQ((*buffer)->releasePtr(), nullptr);
   EXPECT_EQ((*buffer)->ptr(), ptr);
+}
+
+TEST(HALBridgeErrorTest, PluginWithoutHostRegisterRefusesToWrap) {
+  DeviceContextRef ctx = createContext();
+  std::vector<char> memory(64);
+  ErrorOr<DeviceBufferRef> wrapped =
+      ctx->wrapHostMemory(memory.data(), memory.size());
+  ASSERT_TRUE(wrapped.isError());
+  EXPECT_NE(std::string(wrapped.getError()).find("not supported"),
+            std::string::npos)
+      << wrapped.getError();
 }
 
 // Later contexts are shared, not created, so only the first can be refused.
