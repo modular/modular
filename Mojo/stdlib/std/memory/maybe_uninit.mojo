@@ -226,9 +226,9 @@ struct MaybeUninit[T: AnyType](
     comptime __unsafe_is_trivially_movable = is_trivially_movable[Self.T]
     comptime __unsafe_is_trivially_copyable = is_trivially_copyable[Self.T]
 
-    comptime _mlir_type = __mlir_type[`!pop.array<1, `, Self.T, `>`]
+    comptime _mlir_type = __mlir_type[`!kgen.untagged_union<`, Self.T, `>`]
 
-    var _array: Self._mlir_type
+    var _storage: Self._mlir_type
 
     @inline(.always)
     def __init__(out self):
@@ -428,7 +428,7 @@ struct MaybeUninit[T: AnyType](
           through it before the memory is initialized is undefined behavior.
         """
         return (
-            Pointer(to=self._array)
+            Pointer(to=self._storage)
             .unsafe_origin_cast[origin_of(self)]()
             .unsafe_bitcast[Self.T]()
         )

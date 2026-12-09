@@ -112,7 +112,7 @@ struct _DefaultNicheStorage[T: AnyType](
     Defaultable, not Movable, _NicheStorage
 ):
     """Default niche backing: stores the value in `MaybeUninit[T]`
-    (lowers to `pop.array<1, T>`)."""
+    (lowers to `kgen.untagged_union<T>`)."""
 
     var _memory: MaybeUninit[Self.T]
 

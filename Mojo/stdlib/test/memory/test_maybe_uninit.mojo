@@ -20,7 +20,7 @@ from std.traits import (
     is_trivially_deinitable,
     is_trivially_movable,
 )
-from std.sys import size_of
+from std.sys import align_of, size_of
 from test_utils import (
     AbortOnDel,
     ConfigureTrivial,
@@ -230,6 +230,25 @@ def test_linear_payload_round_trip() raises:
 def test_pinned_linear_payload_stays_pinned() raises:
     assert_false(conforms_to(MaybeUninit[PinnedExplicitDelOnly], Deinitable))
     assert_false(conforms_to(MaybeUninit[PinnedExplicitDelOnly], Movable))
+
+
+@fieldwise_init
+struct TailPadded(ImplicitlyCopyable):
+    var wide: Int64
+    var narrow: Int8
+
+
+def assert_same_layout[T: AnyType]() raises:
+    assert_equal(size_of[MaybeUninit[T]](), size_of[T]())
+    assert_equal(align_of[MaybeUninit[T]](), align_of[T]())
+
+
+def test_layout() raises:
+    assert_same_layout[Int8]()
+    assert_same_layout[Int]()
+    assert_same_layout[SIMD[DType.float32, 4]]()
+    assert_same_layout[String]()
+    assert_same_layout[TailPadded]()
 
 
 def main() raises:
