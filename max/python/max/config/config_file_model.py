@@ -112,13 +112,27 @@ class ConfigFileModel(ConfigModel):
         ```
     """
 
-    config_file: str | None = None
+    config_file: str | None = Field(
+        default=None,
+        description=(
+            "Path to a YAML file of option values, such as a recipe. Options"
+            " passed on the command line override the file's values."
+        ),
+    )
     """Path to the configuration file."""
 
     # TODO: This is very similar to _config_file_section_name in MAXConfig.
     # We'll deprecate that and use this instead in the future once we've fully
     # migrated to cyclopts for our CLI bindings.
-    section_name: str | None = Field(default=None, exclude=True)
+    section_name: str | None = Field(
+        default=None,
+        exclude=True,
+        description=(
+            "Top-level key of the config file section to read the values"
+            " from. When unset, the values are read from the top level of the"
+            " file."
+        ),
+    )
     """Optional section name for comprehensive/multi-section config files.
 
     If not provided, values are loaded from the YAML top-level (treating the file

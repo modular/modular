@@ -17,19 +17,15 @@ For example, generate a short completion from a prompt:
       --seed 42 \
       --prompt "Explain quantum computing"
 
+``max generate`` also runs image generation models, such as FLUX.2, and saves
+the images to ``--output``:
 
-.. raw:: markdown
+.. code-block:: bash
 
-    :::note
-
-    You can adjust parameters like `--max-batch-size` and `--max-length` depending on
-    your system's available resources such as GPU memory.
-
-    :::
-
-    For more information on how to use the `generate` command with vision models,
-    see [Image to text](/serve/image-to-text).
-
+    max generate \
+      --model black-forest-labs/FLUX.2-klein-4B \
+      --prompt "A watercolor painting of a lighthouse at dawn" \
+      --output lighthouse.png
 .. click:: max._entrypoints.pipelines:cli_pipeline
   :prog: max generate
   :hide-description:

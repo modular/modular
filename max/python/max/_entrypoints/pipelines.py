@@ -208,7 +208,7 @@ def _handle_import_error(
         ["DEBUG", "INFO", "WARNING", "ERROR"], case_sensitive=False
     ),
     default="INFO",
-    help="Set logging level explicitly (ignored if --verbose or --quiet is used).",
+    help="Logging level for the command's output.",
 )
 @click.pass_context
 def main(ctx: click.Context, log_level: str = "INFO") -> None:
@@ -474,7 +474,7 @@ def click_option_requires(
     "--pretty-print-config",
     is_flag=True,
     default=False,
-    help="Pretty Print Entire Config",
+    help="Log the default sampling parameters and the server settings at startup.",
 )
 @click.option(
     "--allow-cold-interpreter-cache",
@@ -1082,7 +1082,7 @@ def quantize(
     "--prompt",
     type=str,
     default="I believe the meaning of life is",
-    help="The text prompt to use for further generation.",
+    help="The text to encode into an embedding.",
 )
 @click.option(
     "--num-warmups",
@@ -1565,7 +1565,7 @@ def cli_warm_interpreter_cache(
     is_flag=True,
     show_default=True,
     default=False,
-    help="Print the list of pipelines options in JSON format.",
+    help="Print the architectures as JSON.",
 )
 def cli_list(json: bool) -> None:
     """List available pipeline configurations and models.

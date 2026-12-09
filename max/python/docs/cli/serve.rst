@@ -14,33 +14,16 @@ For example, start a server for a Qwen3.8 model on the first GPU:
       --device-memory-utilization 0.9 \
       --max-length 16384
 
-The endpoints exposed depend on the value of the ``MAX_SERVE_API_TYPES``
-environment variable, a JSON array of API type names (default:
-``["openai","sagemaker"]``). For example,
-``MAX_SERVE_API_TYPES='["openai","responses"]'`` serves the OpenAI and
-Responses routes. The API types are:
-
-- ``openai``: ``/v1/completions``, ``/v1/chat/completions``,
-  ``/v1/embeddings``, ``/v1/models``, ``/v1/health``
-- ``sagemaker``: SageMaker-compatible inference endpoints
-- ``kserve``: KServe-compatible inference endpoints
-- ``responses``: ``/v1/responses`` (required for the ``pixel_generation``
-  task)
-
-The OpenAI routes are always registered when the ``openai`` API type is
-enabled, but each only functions when the model is served with a
-compatible ``--task`` value (for example ``embeddings_generation`` for
-``/v1/embeddings``).
-
 To run inference without an HTTP server, see
-`max generate </cli/generate>`_ (text completion) or
+`max generate </cli/generate>`_ (text and image generation) or
 `max encode </cli/encode>`_ (embeddings).
 
 For details about the endpoint APIs provided by the server, see [the MAX REST
 API reference](/rest-api/).
 
-Running on multiple GPUs
-------------------------
+.. raw:: markdown
+
+    ## Running on multiple GPUs
 
 Pass a comma-separated list of GPU IDs to ``--devices``:
 

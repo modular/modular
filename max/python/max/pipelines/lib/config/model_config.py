@@ -908,7 +908,8 @@ class MAXModelConfig(MAXModelConfigBase):
     huggingface_weight_revision: str = Field(
         default=hf_hub_constants.DEFAULT_REVISION,
         description=(
-            "Branch or Git revision of Hugging Face model repository to use."
+            "Branch or Git revision of the Hugging Face repository to load"
+            " the weights from."
         ),
     )
     """The branch or Git revision of the Hugging Face weights repository."""

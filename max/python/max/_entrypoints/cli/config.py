@@ -665,7 +665,7 @@ def sampling_params_options(func: Callable[_P, _R]) -> Callable[_P, _R]:
         type=int,
         show_default=False,
         default=None,
-        help="Limits the sampling to the K most probable tokens. This defaults to 255. For greedy sampling, set to 1.",
+        help="Limits the sampling to the K most probable tokens. Defaults to the model's generation config, or -1 (all tokens) if it doesn't set one. For greedy sampling, set to 1.",
     )
     @click.option(
         "--top-p",
@@ -721,7 +721,7 @@ def sampling_params_options(func: Callable[_P, _R]) -> Callable[_P, _R]:
         type=int,
         show_default=False,
         default=None,
-        help="Maximum number of new tokens to generate during a single inference pass of the model.",
+        help="Maximum number of new tokens to generate. Defaults to 100.",
     )
     @click.option(
         "--min-new-tokens",
