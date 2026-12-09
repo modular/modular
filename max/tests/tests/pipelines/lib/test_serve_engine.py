@@ -35,6 +35,10 @@ from max.pipelines.lib import (
     ServeEngine,
     serve_engine,
 )
+from max.pipelines.lib.registration_runtime import (
+    DeploymentConfig,
+    ExpertParallelDeploymentConfig,
+)
 from max.pipelines.lib.serve_engine import (
     ENGINE_ENV,
     ArtifactCache,
@@ -567,6 +571,24 @@ def test_cache_key_ignores_overlap_but_tracks_its_inputs(
     overlap_off = _config(runtime={"disable_overlap": True})
     assert cache.key(overlap_off, "1") == base
     assert cache.key(_config(max_batch_size=8), "1") != base
+    # The KV tier is built at boot, so it doesn't change the graphs.
+    tier = {"type": "rust_tiered", "host_offload_max_gb": 400}
+    no_tier = cache.key(_config(models={"main": {"kv_cache": {}}}), "1")
+    assert (
+        cache.key(
+            _config(
+                models={"main": {"kv_cache": {"kv_connector_config": tier}}}
+            ),
+            "1",
+        )
+        == no_tier
+    )
+    assert (
+        cache.key(
+            _config(models={"main": {"kv_cache": {"page_size": 64}}}), "1"
+        )
+        != no_tier
+    )
     assert cache.key(_config(), "2") != base
     monkeypatch.setattr(serve_engine, "_gpu_target", lambda: "MI355")
     assert cache.key(_config(), "1") != base
@@ -679,35 +701,74 @@ def test_build_identity_tracks_native_libraries_and_kernels(
     assert _build_identity() != before
 
 
-def test_mach_worker_gap_names_unsupported_features() -> None:
-    def config(**overrides: Any) -> PipelineConfig:
-        fields: dict[str, Any] = {
-            "model": SimpleNamespace(
-                default_device_spec=SimpleNamespace(device_type="gpu"),
-                data_parallel_degree=1,
-                kv_cache=SimpleNamespace(
-                    kv_connector_config=SimpleNamespace(
-                        type=SimpleNamespace(value="null")
-                    )
-                ),
-            ),
-            "speculative": None,
-            "runtime": SimpleNamespace(ep_size=1),
-            "lora": None,
-        }
-        fields.update(overrides)
-        return cast(PipelineConfig, SimpleNamespace(**fields))
+def _gap_config(**overrides: Any) -> PipelineConfig:
+    """A config the Mach worker serves, with *overrides* replacing fields."""
+    connector = overrides.pop("connector", {})
+    model = SimpleNamespace(
+        default_device_spec=SimpleNamespace(device_type="gpu"),
+        device_specs=[object()] * overrides.pop("devices", 8),
+        data_parallel_degree=overrides.pop("dp", 1),
+        kv_cache=SimpleNamespace(
+            kv_connector_config=SimpleNamespace(
+                type=SimpleNamespace(value=connector.get("type", "null")),
+                block_store_endpoint=connector.get("block_store_endpoint"),
+                host_offload_max_gb=connector.get("host_offload_max_gb"),
+            )
+        ),
+    )
+    fields: dict[str, Any] = {
+        "model": model,
+        "speculative": None,
+        "runtime": SimpleNamespace(ep_size=overrides.pop("ep", 1)),
+        "lora": None,
+    }
+    fields.update(overrides)
+    return cast(PipelineConfig, SimpleNamespace(**fields))
 
-    arch = cast(Any, SimpleNamespace(task=PipelineTask.TEXT_GENERATION))
+
+class _ReplicatedDecoder:
+    supports_data_parallel = True
+
+
+class _ExpertParallelConfig(ExpertParallelDeploymentConfig):
+    pass
+
+
+class _LocalExpertConfig(DeploymentConfig):
+    expert_parallel_communication = False
+
+
+def _gap_arch(**overrides: Any) -> Any:
+    fields: dict[str, Any] = {
+        "name": "Arch",
+        "task": PipelineTask.TEXT_GENERATION,
+        "modules": {"decoder": object},
+        "config": object,
+        "prefix_caching_in_artifacts": False,
+        "required_arguments": {},
+    }
+    fields.update(overrides)
+    return SimpleNamespace(**fields)
+
+
+def _spec(**overrides: Any) -> SimpleNamespace:
+    fields: dict[str, Any] = {
+        "speculative_method": "mtp",
+        "synthetic_acceptance_rate": None,
+        "use_relaxed_acceptance_for_thinking": False,
+        "use_greedy_acceptance": False,
+    }
+    fields.update(overrides)
+    return SimpleNamespace(**fields)
+
+
+def test_mach_worker_gap_names_unsupported_features() -> None:
+    config = _gap_config
+    arch = _gap_arch()
     assert serve_engine.mach_worker_gap(config(), arch) is None
     assert "LoRA" in str(
         serve_engine.mach_worker_gap(
             config(lora=SimpleNamespace(enable_lora=True)), arch
-        )
-    )
-    assert "expert parallelism" in str(
-        serve_engine.mach_worker_gap(
-            config(runtime=SimpleNamespace(ep_size=8)), arch
         )
     )
     embeddings = cast(
@@ -716,3 +777,89 @@ def test_mach_worker_gap_names_unsupported_features() -> None:
     assert "text generation" in str(
         serve_engine.mach_worker_gap(config(), embeddings)
     )
+
+
+def test_mach_worker_gap_serves_spec_decode_the_engine_boots() -> None:
+    arch = _gap_arch()
+    gap = serve_engine.mach_worker_gap
+    assert gap(_gap_config(speculative=_spec()), arch) is None
+    assert (
+        gap(_gap_config(speculative=_spec(speculative_method=None)), arch)
+        is None
+    )
+    assert "synthetic acceptance" in str(
+        gap(_gap_config(speculative=_spec(synthetic_acceptance_rate=0.5)), arch)
+    )
+    assert "relaxed acceptance" in str(
+        gap(
+            _gap_config(
+                speculative=_spec(use_relaxed_acceptance_for_thinking=True)
+            ),
+            arch,
+        )
+    )
+    assert "greedy-acceptance" in str(
+        gap(_gap_config(speculative=_spec(use_greedy_acceptance=True)), arch)
+    )
+
+
+def test_mach_worker_gap_serves_data_parallel_decoders() -> None:
+    gap = serve_engine.mach_worker_gap
+    replicated = _gap_arch(modules={"decoder": _ReplicatedDecoder})
+    assert gap(_gap_config(dp=8), replicated) is None
+    assert "does not support data parallelism (dp=8)" in str(
+        gap(_gap_config(dp=8), _gap_arch())
+    )
+    # A registration without modules has no decoder to check.
+    assert "data parallelism" in str(
+        gap(_gap_config(dp=8), _gap_arch(modules={}))
+    )
+    assert "one replica per device" in str(gap(_gap_config(dp=4), replicated))
+
+
+def test_mach_worker_gap_serves_single_node_expert_parallelism() -> None:
+    gap = serve_engine.mach_worker_gap
+    exchange = _gap_arch(config=_ExpertParallelConfig)
+    assert gap(_gap_config(ep=8), exchange) is None
+    assert gap(_gap_config(ep=8), _gap_arch(config=_LocalExpertConfig)) is None
+    assert "across nodes" in str(gap(_gap_config(ep=16), exchange))
+    assert "does not support expert parallelism (ep=8)" in str(
+        gap(_gap_config(ep=8), _gap_arch())
+    )
+    assert "does not support expert parallelism" in str(
+        gap(_gap_config(ep=8), _gap_arch(config=DeploymentConfig))
+    )
+
+
+def test_mach_worker_gap_serves_the_engine_kv_tiers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gap = serve_engine.mach_worker_gap
+    arch = _gap_arch()
+    tiered = {"type": "rust_tiered", "host_offload_max_gb": 400}
+    assert gap(_gap_config(connector=tiered), arch) is None
+    assert "needs host_offload_max_gb" in str(
+        gap(_gap_config(connector={"type": "rust_tiered"}), arch)
+    )
+    no_prefix = _gap_arch(required_arguments={"enable_prefix_caching": False})
+    assert "needs prefix caching" in str(
+        gap(_gap_config(connector=tiered), no_prefix)
+    )
+    in_artifacts = _gap_arch(
+        required_arguments={"enable_prefix_caching": False},
+        prefix_caching_in_artifacts=True,
+    )
+    assert gap(_gap_config(connector=tiered), in_artifacts) is None
+    assert "local KV connector" in str(
+        gap(_gap_config(connector={"type": "local"}), arch)
+    )
+
+    dkv = {"type": "dkv", "block_store_endpoint": "ipc:///run/dkv.sock"}
+    monkeypatch.setattr(serve_engine.sys, "platform", "linux")
+    monkeypatch.setattr(serve_engine.platform, "machine", lambda: "x86_64")
+    assert gap(_gap_config(connector=dkv), arch) is None
+    assert "block_store_endpoint" in str(
+        gap(_gap_config(connector={"type": "dkv"}), arch)
+    )
+    monkeypatch.setattr(serve_engine.platform, "machine", lambda: "aarch64")
+    assert "x86_64" in str(gap(_gap_config(connector=dkv), arch))

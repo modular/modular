@@ -29,13 +29,15 @@ import importlib.util
 import json
 import logging
 import os
+import platform
 import shutil
 import subprocess
+import sys
 import tempfile
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol
 
 from max._artifact.metadata import ARTIFACT_VERSION, ArtifactMetadata
 from max._artifact.value_types import (
@@ -47,7 +49,16 @@ from max.pipelines.modeling.types import PipelineTask
 
 from .arch_lookup import ServeEngine, SupportedArchitecture
 from .config import PipelineConfig
+from .graph_specs import GraphRole
+from .module_registration import (
+    supports_data_parallel,
+    supports_multi_device_replicas,
+)
 from .pipeline_args import PipelineArgs, is_cascade_local_model_path
+from .registration_runtime import (
+    DeploymentConfig,
+    ExpertParallelDeploymentConfig,
+)
 from .registry import PIPELINE_REGISTRY
 
 _logger = logging.getLogger("max.pipelines")
@@ -260,12 +271,24 @@ class ArtifactCache:
             )
         self.root = root.expanduser()
 
+    @staticmethod
+    def _model_dumps(dumped: dict[str, Any]) -> list[dict[str, Any]]:
+        """Returns the dumped config's per-role model configs."""
+        models = dumped.get("models")
+        if not isinstance(models, dict):
+            return []
+        return [model for model in models.values() if isinstance(model, dict)]
+
     def key(self, config: PipelineConfig, format_version: str) -> str:
         """Returns the cache key for *config*'s artifact."""
         dumped = config.model_dump(mode="json", fallback=_stable)
         # Overlap is chosen at boot: every accelerator export ships the
         # overlap helper graphs.
         dumped.get("runtime", {}).pop("disable_overlap", None)
+        # The KV tier is built at boot from engine flags; the graphs don't
+        # depend on it.
+        for model in self._model_dumps(dumped):
+            model.get("kv_cache", {}).pop("kv_connector_config", None)
         weights = config.model.huggingface_weight_repo
         keyed = {
             "config": dumped,
@@ -319,10 +342,9 @@ def mach_worker_gap(
 
     This is the declaration of what Mach serves: a config it passes serves on
     Mach, and the worker is assumed to serve it. These are the worker's
-    limits in ``max/mach/docs/cascade-worker.md``: one
-    device or tensor parallel, text generation, no speculative decoding, data
-    or expert parallelism, KV connector or LoRA. Widen this as the worker
-    gains each feature (MXSERV-1126).
+    limits in ``max/mach/docs/cascade-worker.md``. A config the export or the
+    engine boot would refuse must fail here instead, so ``max serve`` falls
+    back to the Python engine rather than failing to start.
 
     Returns:
         A phrase naming the feature, or ``None`` when the worker can serve it.
@@ -331,32 +353,123 @@ def mach_worker_gap(
         return f"the Mach worker serves text generation, not {arch.task.value}"
     if config.model.default_device_spec.device_type == "cpu":
         return "the Mach worker needs a GPU"
-    speculative = config.speculative
-    if speculative is not None and speculative.speculative_method is not None:
-        method = getattr(speculative.speculative_method, "value", None)
-        return (
-            f"spec decode ({method or speculative.speculative_method}) is not"
-            " supported by the Mach worker"
-        )
-    if config.model.data_parallel_degree > 1:
-        return (
-            "data parallelism"
-            f" (dp={config.model.data_parallel_degree}) is not supported by"
-            " the Mach worker"
-        )
-    if config.runtime.ep_size > 1:
-        return (
-            f"expert parallelism (ep={config.runtime.ep_size}) is not"
-            " supported by the Mach worker"
-        )
-    connector = config.model.kv_cache.kv_connector_config.type
-    if connector.value != "null":
-        return (
-            f"the {connector.value} KV connector is not supported by the Mach"
-            " worker"
-        )
     if config.lora is not None and config.lora.enable_lora:
         return "LoRA is not supported by the Mach worker"
+    return (
+        _spec_decode_gap(config)
+        or _data_parallel_gap(config, arch)
+        or _expert_parallel_gap(config, arch)
+        or _kv_connector_gap(config, arch)
+    )
+
+
+def _spec_decode_gap(config: PipelineConfig) -> str | None:
+    """Returns the speculative decoding setting the Mach engine can't boot."""
+    speculative = config.speculative
+    if speculative is None or speculative.speculative_method is None:
+        return None
+    if speculative.synthetic_acceptance_rate is not None:
+        return (
+            "synthetic acceptance is a benchmark mode the Mach worker does not"
+            " serve"
+        )
+    if speculative.use_relaxed_acceptance_for_thinking:
+        return "the Mach engine has no relaxed acceptance for thinking"
+    if speculative.use_greedy_acceptance:
+        # A greedy-acceptance artifact refuses sampled requests, and its boot
+        # refuses a checkpoint that samples by default.
+        return "the Mach worker does not serve greedy-acceptance spec decode"
+    return None
+
+
+def _decoder(arch: SupportedArchitecture) -> type | None:
+    """Returns *arch*'s registered decoder module, if it registers modules."""
+    return arch.modules.get(GraphRole.DECODER.value)
+
+
+def _data_parallel_gap(
+    config: PipelineConfig, arch: SupportedArchitecture
+) -> str | None:
+    """Returns why *arch* can't export *config*'s data-parallel replicas.
+
+    The export records the replicas and the engine places requests on them,
+    so the worker needs no flag; this mirrors the export's own check.
+    """
+    dp = config.model.data_parallel_degree
+    if dp <= 1:
+        return None
+    decoder = _decoder(arch)
+    if decoder is None or not supports_data_parallel(decoder):
+        return f"{arch.name} does not support data parallelism (dp={dp})"
+    devices = len(config.model.device_specs)
+    if dp != devices and not (
+        supports_multi_device_replicas(decoder) and devices % dp == 0
+    ):
+        return (
+            f"data parallelism needs one replica per device, got {dp} replicas"
+            f" over {devices} devices"
+        )
+    return None
+
+
+def _expert_parallel_gap(
+    config: PipelineConfig, arch: SupportedArchitecture
+) -> str | None:
+    """Returns why the worker can't serve *config*'s expert parallelism.
+
+    The export records the expert-parallel group and its init graph, so the
+    worker needs no flag on one node.
+    """
+    ep = config.runtime.ep_size
+    if ep <= 1:
+        return None
+    devices = len(config.model.device_specs)
+    if ep > devices:
+        return (
+            f"expert parallelism across nodes (ep={ep} over {devices} devices)"
+            " is not configured by the Mach worker"
+        )
+    model_config = arch.config
+    if not (
+        isinstance(model_config, type)
+        and issubclass(model_config, DeploymentConfig)
+        and (
+            issubclass(model_config, ExpertParallelDeploymentConfig)
+            or not model_config.expert_parallel_communication
+        )
+    ):
+        return f"{arch.name} does not support expert parallelism (ep={ep})"
+    return None
+
+
+def _kv_connector_gap(
+    config: PipelineConfig, arch: SupportedArchitecture
+) -> str | None:
+    """Returns why the Mach engine can't boot *config*'s KV connector."""
+    connector = config.model.kv_cache.kv_connector_config
+    kind = connector.type.value
+    if kind == "null":
+        return None
+    if kind not in ("rust_tiered", "tiered", "dkv"):
+        return f"the {kind} KV connector is not supported by the Mach worker"
+    # The engine serves the prefix cache the artifact records, which follows
+    # the architecture (max._artifact.export.serves_prefix_caching).
+    if (
+        not arch.prefix_caching_in_artifacts
+        and arch.required_arguments.get("enable_prefix_caching") is False
+    ):
+        return f"the {kind} KV connector needs prefix caching"
+    if kind == "dkv":
+        if not connector.block_store_endpoint:
+            return "the dkv KV connector needs a block_store_endpoint"
+        if (sys.platform, platform.machine()) != ("linux", "x86_64"):
+            return "the Mach engine builds the dkv KV connector only for x86_64"
+    elif connector.host_offload_max_gb is None:
+        # The engine has no default host-tier size.
+        return (
+            f"the {kind} KV connector needs host_offload_max_gb on the Mach"
+            " worker"
+        )
     return None
 
 
