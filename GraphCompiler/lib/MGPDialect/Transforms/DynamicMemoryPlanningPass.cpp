@@ -230,19 +230,28 @@ class DynamicMemoryPlanningPass
     // At the block start, for readability.
     execBuilder.setInsertionPointToStart(block);
 
+    DenseMap<Operation *, unsigned> blockIndex;
+    for (auto [idx, op] : llvm::enumerate(*block))
+      blockIndex[&op] = idx;
+
     for (auto &[device, allocs] : deviceToAllocs) {
       if (allocs.size() <= 1)
         continue;
 
-      // Plan allocations needed sooner first.
-      auto firstTopoIndex = [&](const AllocInfo &info) {
+      // Plan allocations in the order of their first uses. Multi-device models
+      // typically have the same allocations replicated across each device, and
+      // this ordering helps ensure each `mgp.buffer.plan` operation is
+      // identical and can then be CSE'ed.
+      DenseMap<Operation *, unsigned> firstUseIndex;
+      for (const AllocInfo &info : allocs) {
         unsigned minIdx = std::numeric_limits<unsigned>::max();
         for (Operation *use : info.uses)
-          minIdx = std::min(minIdx, tree.getTopoIndex(use));
-        return minIdx;
-      };
-      llvm::sort(allocs, [&](const auto &a, const auto &b) {
-        return firstTopoIndex(a) < firstTopoIndex(b);
+          minIdx = std::min(minIdx, blockIndex.at(use));
+        firstUseIndex[info.alloc] = minIdx;
+      }
+
+      llvm::stable_sort(allocs, [&](const auto &a, const auto &b) {
+        return firstUseIndex.at(a.alloc) < firstUseIndex.at(b.alloc);
       });
 
       SmallVector<int64_t> alignments;

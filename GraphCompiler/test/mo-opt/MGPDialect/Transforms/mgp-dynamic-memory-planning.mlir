@@ -404,3 +404,29 @@ mgp.model @branch_pool_ignores_chain_from_pool devices [#M.device_ref<"gpu", 0>]
   }
   mef.output %ifchain : !mef.chain
 }
+
+// -----
+
+// Two devices that run the same ops get the same plan, even though the join
+// lists GPU 0's uses in the opposite order from GPU 1's.
+// CHECK-LABEL: mgp.model @devices_get_identical_plans
+mgp.model @devices_get_identical_plans devices [#M.device_ref<"gpu", 0>, #M.device_ref<"gpu", 1>] init (%arg0: !mgp.opaque<"weights_registry">, %arg1: !mgp.device_context<<"gpu", 0>>, %arg2: !mgp.device_context<<"gpu", 1>>) {
+  %0 = grt.chain.create ()
+  %1 = mgp.context.create 2
+  mef.output %0, %1, %arg0, %arg1, %arg2 : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"gpu", 0>>, !mgp.device_context<<"gpu", 1>>
+} execute (%arg0: !mef.chain, %arg1: !mgp.context, %arg2: !mgp.opaque<"weights_registry">, %arg3: !mgp.device_context<<"gpu", 0>>, %arg4: !mgp.device_context<<"gpu", 1>>, %arg5: index, %arg6: index) -> !mef.chain {
+  // CHECK: mgp.buffer.plan[[PLAN:\(.*]]
+  // CHECK: mgp.buffer.plan[[PLAN]]
+  %a0 = mgp.buffer.alloc %arg0, %arg5, %arg3, align 16 : !mgp.buffer<<"gpu", 0>>, !mgp.device_context<<"gpu", 0>>
+  %b0 = mgp.buffer.alloc %arg0, %arg6, %arg3, align 16 : !mgp.buffer<<"gpu", 0>>, !mgp.device_context<<"gpu", 0>>
+  %a1 = mgp.buffer.alloc %arg0, %arg5, %arg4, align 16 : !mgp.buffer<<"gpu", 1>>, !mgp.device_context<<"gpu", 1>>
+  %b1 = mgp.buffer.alloc %arg0, %arg6, %arg4, align 16 : !mgp.buffer<<"gpu", 1>>, !mgp.device_context<<"gpu", 1>>
+
+  %ca0 = "use"(%arg0, %a0) : (!mef.chain, !mgp.buffer<<"gpu", 0>>) -> !mef.chain
+  %cb0 = "use"(%arg0, %b0) : (!mef.chain, !mgp.buffer<<"gpu", 0>>) -> !mef.chain
+  %ca1 = "use"(%arg0, %a1) : (!mef.chain, !mgp.buffer<<"gpu", 1>>) -> !mef.chain
+  %cb1 = "use"(%arg0, %b1) : (!mef.chain, !mgp.buffer<<"gpu", 1>>) -> !mef.chain
+  %join = grt.chain.create (%cb0, %ca0, %ca1, %cb1)
+
+  mef.output %join : !mef.chain
+}
