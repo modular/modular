@@ -254,17 +254,17 @@ struct BitSet[size: Int](Boolable, Copyable, Defaultable, Sized, Writable):
 
     @inline(.always)
     def _zero_upper(mut self):
-        """Clears any bits in the last word that lie beyond the logical `size`.
+        """Clears the bits in the last storage word at or beyond `size`.
 
-        When `size` is not a multiple of 64, the last storage word has unused
-        high bits. Operations like `set_all` and `toggle_all` write to the full
-        word, leaving those bits set. This method masks them back to zero so
-        that `__len__` (population count) and other word-level operations
-        remain correct. When `size` is an exact multiple of 64, this method
-        compiles away entirely.
+        The last word has padding bits when `size` is not a multiple of 64,
+        and `BitSet[0]` has one word that is entirely padding. Operations like
+        `set_all` and `toggle_all` write whole words and can set those bits.
+        This method clears them so that `__len__` (population count) and other
+        word-level operations stay correct. When `size` is a nonzero multiple
+        of 64, there is no padding and this method compiles away.
         """
         comptime bits_in_last_word = Self.size % _word_bits
-        comptime if bits_in_last_word != 0:
+        comptime if Self._words_size * _word_bits != Self.size:
             comptime mask = Int64((1 << bits_in_last_word) - 1)
             self._words.unsafe_get(Self._words_size - 1) &= mask
 
