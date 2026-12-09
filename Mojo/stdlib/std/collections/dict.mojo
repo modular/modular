@@ -202,7 +202,7 @@ struct _DictEntryIter[
                 self.index -= 1
 
             var slot = Int(self.src[]._order[idx])
-            if is_occupied(self.src[]._table._ctrl[unsafe_offset=slot]):
+            if is_occupied(self.src[]._table._ctrl.unsafe_offset(slot)[]):
                 self.seen += 1
                 return (
                     (self.src[]._table._slots.unsafe_offset(slot))
@@ -264,7 +264,7 @@ struct _TakeDictEntryIter[
             var slot = Int(self.src[]._order[self.index])
             self.index += 1
 
-            if is_occupied(self.src[]._table._ctrl[unsafe_offset=slot]):
+            if is_occupied(self.src[]._table._ctrl.unsafe_offset(slot)[]):
                 var entry = (
                     self.src[]._table._slots.unsafe_offset(slot)
                 ).unsafe_take_pointee()
@@ -308,7 +308,7 @@ struct _DictEntryIterOwned[
             var slot = Int(self._dict._order[self._index])
             self._index += 1
 
-            if is_occupied(self._dict._table._ctrl[unsafe_offset=slot]):
+            if is_occupied(self._dict._table._ctrl.unsafe_offset(slot)[]):
                 var entry = (
                     self._dict._table._slots.unsafe_offset(slot)
                 ).unsafe_take_pointee()
@@ -1159,7 +1159,10 @@ struct Dict[
             var found, slot_idx = other._table.find_slot(entry._hash, entry.key)
             if not found:
                 return False
-            if entry.value != other._table._slots[unsafe_offset=slot_idx].value:
+            if (
+                entry.value
+                != other._table._slots.unsafe_offset(slot_idx)[].value
+            ):
                 return False
 
         return True
@@ -1316,7 +1319,7 @@ struct Dict[
 
         if found:
             assert is_occupied(
-                self._table._ctrl[unsafe_offset=slot_idx]
+                self._table._ctrl.unsafe_offset(slot_idx)[]
             ), "_find_slot returned found=True but ctrl byte is not occupied"
             return Pointer(
                 to=(self._table._slots.unsafe_offset(slot_idx))[].value
@@ -1349,7 +1352,7 @@ struct Dict[
         var found, slot_idx = self._table.find_slot_matching(hash, key_matches)
 
         if found:
-            assert is_occupied(self._table._ctrl[unsafe_offset=slot_idx]), (
+            assert is_occupied(self._table._ctrl.unsafe_offset(slot_idx)[]), (
                 "find_slot_matching returned found=True but ctrl byte is not"
                 " occupied"
             )
@@ -1470,7 +1473,7 @@ struct Dict[
         if not found:
             return default^
         assert is_occupied(
-            self._table._ctrl[unsafe_offset=slot_idx]
+            self._table._ctrl.unsafe_offset(slot_idx)[]
         ), "find_slot returned found=True but ctrl byte is not occupied"
         var entry = (
             self._table._slots.unsafe_offset(slot_idx)
@@ -1517,7 +1520,7 @@ struct Dict[
 
         if found:
             assert is_occupied(
-                self._table._ctrl[unsafe_offset=slot_idx]
+                self._table._ctrl.unsafe_offset(slot_idx)[]
             ), "_find_slot returned found=True but ctrl byte is not occupied"
             var entry = (
                 self._table._slots.unsafe_offset(slot_idx)
@@ -1561,7 +1564,7 @@ struct Dict[
         var i = len(self._order) - 1
         while i >= 0:
             var slot = Int(self._order[i])
-            if is_occupied(self._table._ctrl[unsafe_offset=slot]):
+            if is_occupied(self._table._ctrl.unsafe_offset(slot)[]):
                 var entry = (
                     self._table._slots.unsafe_offset(slot)
                 ).unsafe_take_pointee()
@@ -1848,7 +1851,7 @@ struct Dict[
         var kept = 0
         for i in range(len(self._order)):
             var slot_idx = Int(self._order.unsafe_get(i))
-            if not is_occupied(self._table._ctrl[unsafe_offset=slot_idx]):
+            if not is_occupied(self._table._ctrl.unsafe_offset(slot_idx)[]):
                 continue
             var slot = self._table._slots.unsafe_offset(slot_idx)
             if predicate(slot[].key, slot[].value):
@@ -1906,7 +1909,7 @@ struct Dict[
             self._table._growth_left -= 1
         else:
             assert is_occupied(
-                self._table._ctrl[unsafe_offset=slot_idx]
+                self._table._ctrl.unsafe_offset(slot_idx)[]
             ), "_find_slot returned found=True but ctrl byte is not occupied"
         return Pointer(
             to=(self._table._slots.unsafe_offset(slot_idx))[].value
@@ -2091,7 +2094,7 @@ struct Dict[
         var compacted = List[Int32](capacity=self._table._len)
         for j in range(len(self._order)):
             var slot = Int(self._order[j])
-            if is_occupied(self._table._ctrl[unsafe_offset=slot]):
+            if is_occupied(self._table._ctrl.unsafe_offset(slot)[]):
                 compacted.append(self._order[j])
         self._order = compacted^
 
@@ -2101,7 +2104,7 @@ struct Dict[
 
         # Update _order with new slot indices
         for j in range(len(self._order)):
-            self._order[j] = slot_map[unsafe_offset=Int(self._order[j])]
+            self._order[j] = slot_map.unsafe_offset(Int(self._order[j]))[]
 
         assert (
             len(self._order) == self._table._len
@@ -2116,7 +2119,7 @@ struct Dict[
         var new_order = List[Int32](capacity=self._table._len)
         for i in range(len(self._order)):
             var slot = Int(self._order[i])
-            if is_occupied(self._table._ctrl[unsafe_offset=slot]):
+            if is_occupied(self._table._ctrl.unsafe_offset(slot)[]):
                 new_order.append(self._order[i])
         self._order = new_order^
 

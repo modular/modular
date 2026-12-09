@@ -1314,7 +1314,7 @@ def test_string_slice_intern() raises:
     var embedded_nul = get_static_string["a", "\x00", "é"]()
     assert_equal(embedded_nul, "a\x00é")
     assert_equal(embedded_nul.byte_length(), 4)
-    assert_equal(embedded_nul.unsafe_ptr()[unsafe_offset=4], Byte(0))
+    assert_equal(embedded_nul.unsafe_ptr().unsafe_offset(4)[], Byte(0))
 
 
 # This is just a compile test

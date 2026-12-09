@@ -47,7 +47,7 @@ def _insertion_sort[
         # Find the placement of the value in the array, shifting as we try to
         # find the position. Throughout, we assume array[start:i] has already
         # been sorted.
-        while j > 0 and cmp_fn(value, array[unsafe_offset=j - 1]):
+        while j > 0 and cmp_fn(value, array.unsafe_offset(j - 1)[]):
             array.unsafe_offset(j).unsafe_write_move_from(
                 array.unsafe_offset(j - 1)
             )
@@ -225,7 +225,7 @@ def _quicksort[
         # already have array[-1] <= array[0]
         var interval_ptr = interval.unsafe_ptr()
         if interval_ptr > span.unsafe_ptr() and not cmp_fn(
-            interval_ptr[unsafe_offset=-1], interval_ptr[unsafe_offset=0]
+            interval_ptr.unsafe_offset(-1)[], interval_ptr.unsafe_offset(0)[]
         ):
             var pivot = _quicksort_partition_left(interval, cmp_fn)
             if len > pivot + 2:

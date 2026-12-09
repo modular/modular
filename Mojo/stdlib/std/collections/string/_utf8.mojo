@@ -213,7 +213,7 @@ def _validate_utf8_comptime(span: ImmSpan[Byte, _]) raises UTF8Error:
     var offset = 0
 
     while offset < length:
-        var b0 = ptr[unsafe_offset=offset]
+        var b0 = ptr.unsafe_offset(offset)[]
         if b0 > biggest_utf8_first_byte:
             raise UTF8Error(valid_up_to=offset)
         var byte_type = _utf8_byte_type(b0)
@@ -226,12 +226,12 @@ def _validate_utf8_comptime(span: ImmSpan[Byte, _]) raises UTF8Error:
         for i in range(1, Int(byte_type)):
             var idx = offset + i
             if idx >= length or not _is_utf8_continuation_byte(
-                ptr[unsafe_offset=idx]
+                ptr.unsafe_offset(idx)[]
             ):
                 raise UTF8Error(valid_up_to=offset)
 
         # special unicode ranges
-        var b1 = ptr[unsafe_offset=offset + 1]
+        var b1 = ptr.unsafe_offset(offset + 1)[]
         if byte_type == 2 and b0 < 0b1100_0010:
             raise UTF8Error(valid_up_to=offset)
         elif b0 == 0xE0 and b1 < 0xA0:
@@ -379,7 +379,7 @@ def _is_newline_char_utf8[
     elif char_len == 4:
         return False
 
-    var b1 = p[unsafe_offset=eol_start + 1]
+    var b1 = p.unsafe_offset(eol_start + 1)[]
     if char_len == 2:
         var is_next_line = b0 == 0xC2 and b1 == 0x85  # unicode next line \x85
 
@@ -389,7 +389,7 @@ def _is_newline_char_utf8[
             return is_next_line
     else:  # unicode line sep or paragraph sep: \u2028 , \u2029
         assert char_len == 3, "invalid UTF-8 byte length"
-        var b2 = p[unsafe_offset=eol_start + 2]
+        var b2 = p.unsafe_offset(eol_start + 2)[]
         return b0 == 0xE2 and b1 == 0x80 and (b2 == 0xA8 or b2 == 0xA9)
 
 

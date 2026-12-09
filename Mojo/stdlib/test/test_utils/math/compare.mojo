@@ -16,13 +16,13 @@
 def _minmax[
     dtype: DType, //
 ](x: Pointer[Scalar[dtype], _], N: Int) -> Tuple[Scalar[dtype], Scalar[dtype]]:
-    var max_val = x[unsafe_offset=0]
-    var min_val = x[unsafe_offset=0]
+    var max_val = x.unsafe_offset(0)[]
+    var min_val = x.unsafe_offset(0)[]
     for i in range(1, N):
-        if x[unsafe_offset=i] > max_val:
-            max_val = x[unsafe_offset=i]
-        if x[unsafe_offset=i] < min_val:
-            min_val = x[unsafe_offset=i]
+        if x.unsafe_offset(i)[] > max_val:
+            max_val = x.unsafe_offset(i)[]
+        if x.unsafe_offset(i)[] < min_val:
+            min_val = x.unsafe_offset(i)[]
     return (min_val, max_val)
 
 
@@ -54,8 +54,8 @@ def compare[
     var rtol = List(length=num_elements, fill=Scalar[dtype](0))
 
     for i in range(num_elements):
-        var d = abs(x[unsafe_offset=i] - y[unsafe_offset=i])
-        var e = abs(d / y[unsafe_offset=i])
+        var d = abs(x.unsafe_offset(i)[] - y.unsafe_offset(i)[])
+        var e = abs(d / y.unsafe_offset(i)[])
         atol[i] = d
         rtol[i] = e
 

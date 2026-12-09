@@ -330,7 +330,6 @@ Use `unsafe_ptr()` to access: `List`, `String`,
 
 ```mojo
 buf.unsafe_ptr() # -> Pointer[T]
-p[unsafe_offset=i] # deref one element
 p.unsafe_offset(i)[] # pointer arithmetic, then deref
 p.unsafe_load[width=N]() # read N lanes -> SIMD[T, N]
 ```

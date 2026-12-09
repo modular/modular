@@ -25,7 +25,7 @@ def vec_reduce[
 ](x: Pointer[Scalar[dtype], ImmAnyOrigin]) -> Scalar[dtype]:
     var total: Scalar[dtype] = 0
     for i in range(N):
-        total += x[unsafe_offset=i]
+        total += x.unsafe_offset(i)[]
     return total
 
 
@@ -36,7 +36,7 @@ def vec_add[
     y: Pointer[Scalar[dtype], ImmAnyOrigin],
 ) -> Pointer[Scalar[dtype], MutAnyOrigin]:
     for i in range(N):
-        x[unsafe_offset=i] += y[unsafe_offset=i]
+        x.unsafe_offset(i)[] += y.unsafe_offset(i)[]
     return x
 
 

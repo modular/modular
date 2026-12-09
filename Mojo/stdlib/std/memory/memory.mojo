@@ -57,8 +57,8 @@ def _memcmp_impl_unconstrained[
     count: Int,
 ) -> Int:
     for i in range(count):
-        var s1i = s1[unsafe_offset=i]
-        var s2i = s2[unsafe_offset=i]
+        var s1i = s1.unsafe_offset(i)[]
+        var s2i = s2.unsafe_offset(i)[]
         if s1i != s2i:
             return 1 if s1i > s2i else -1
     return 0
@@ -172,8 +172,8 @@ def _memcmp_opt_impl_unconstrained[
                     s1.unsafe_bitcast[Byte](), s2.unsafe_bitcast[Byte](), count
                 )
         for i in range(count):
-            var s1i = s1[unsafe_offset=i]
-            var s2i = s2[unsafe_offset=i]
+            var s1i = s1.unsafe_offset(i)[]
+            var s2i = s2.unsafe_offset(i)[]
             if s1i != s2i:
                 return 1 if s1i > s2i else -1
         return 0
@@ -272,12 +272,12 @@ def _memcpy_impl(
     if n < 5:
         if n == 0:
             return
-        dest_data[unsafe_offset=0] = src_data[unsafe_offset=0]
-        dest_data[unsafe_offset=n - 1] = src_data[unsafe_offset=n - 1]
+        dest_data.unsafe_offset(0)[] = src_data.unsafe_offset(0)[]
+        dest_data.unsafe_offset(n - 1)[] = src_data.unsafe_offset(n - 1)[]
         if n <= 2:
             return
-        dest_data[unsafe_offset=1] = src_data[unsafe_offset=1]
-        dest_data[unsafe_offset=n - 2] = src_data[unsafe_offset=n - 2]
+        dest_data.unsafe_offset(1)[] = src_data.unsafe_offset(1)[]
+        dest_data.unsafe_offset(n - 2)[] = src_data.unsafe_offset(n - 2)[]
         return
 
     if n <= 16:

@@ -191,8 +191,8 @@ def greet(
     var copy = alloc(Layout[c_char](length=length + 1)).unsafe_leak()
     var bytes = text.as_bytes()
     for i in range(length):
-        copy[unsafe_offset=i] = c_char(bytes[i])
-    copy[unsafe_offset=length] = 0
+        copy.unsafe_offset(i)[] = c_char(bytes[i])
+    copy.unsafe_offset(length)[] = 0
     return copy
 
 

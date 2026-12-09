@@ -432,7 +432,7 @@ struct _FixedWriteBuffer(Writer):
     ) -> CStringSpan[origin_of(self)]:
         if self._pos + 1 > fixed_write_buffer_bytes:
             _fixed_buffer_exceeded()
-        self._data.unsafe_ptr()[unsafe_offset=self._pos] = 0
+        self._data.unsafe_ptr().unsafe_offset(self._pos)[] = 0
         self._pos += 1
 
         return CStringSpan(

@@ -434,7 +434,7 @@ def test_issue_20421() raises:
     var allocation = alloc(a_layout).into_managed()
     var ptr = allocation.unsafe_ptr()
     for i in range(16 * 64):
-        ptr[unsafe_offset=i] = UInt8(i & 255)
+        ptr.unsafe_offset(i)[] = UInt8(i & 255)
     var av16 = (
         ptr.unsafe_offset(128 + 64 + 4)
         .unsafe_bitcast[Int32]()

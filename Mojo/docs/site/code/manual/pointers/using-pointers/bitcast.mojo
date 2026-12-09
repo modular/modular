@@ -28,7 +28,7 @@ def read_chunks(
         var ui32_ptr = ptr.unsafe_offset(1).unsafe_bitcast[UInt32]()
         var chunk = List[UInt32](capacity=chunk_size)
         for i in range(chunk_size):
-            chunk.append(ui32_ptr[unsafe_offset=i])
+            chunk.append(ui32_ptr.unsafe_offset(i)[])
         # List is not implicitly copyable, so it needs the transfer sigil (^)
         chunks.append(chunk^)
         # Move our pointer to the next byte after the current chunk

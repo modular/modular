@@ -121,7 +121,7 @@ struct TString[origins: ImmOrigin, array_origin: ImmOrigin](
 
         @inline(.always)
         def write_string() {mut writer, imm} -> Int:
-            var literal_length = Int(self._encoded[unsafe_offset=offset])
+            var literal_length = Int(self._encoded.unsafe_offset(offset)[])
             var literal_start = self._encoded.unsafe_offset(offset + 1)
             var string_literal = StringSpan(
                 unsafe_from_utf8=Span(
@@ -276,12 +276,12 @@ def _literal_segment(
     var i = start
     var length = 0
     while i < len(bytes):
-        var byte = bytes.unsafe_ptr()[unsafe_offset=i]
+        var byte = bytes.unsafe_ptr().unsafe_offset(i)[]
         if byte == LBRACE or byte == RBRACE:
             if (
                 byte == LBRACE
                 and i + 1 < len(bytes)
-                and bytes.unsafe_ptr()[unsafe_offset=i + 1] == RBRACE
+                and bytes.unsafe_ptr().unsafe_offset(i + 1)[] == RBRACE
             ):
                 break
             i += 2
@@ -352,7 +352,7 @@ def _encode_format_string(
     var bytes = format.as_bytes()
     var i = 0
 
-    # Note: using `bytes.unsafe_ptr()[unsafe_offset=i]` is intentional over
+    # Note: using `bytes.unsafe_ptr().unsafe_offset(i)[]` is intentional over
     # using `bytes[i]` as it puts less stress on the comptime interpreter
     # resulting in better compile times.
 
@@ -360,7 +360,7 @@ def _encode_format_string(
     def peek_next_is(byte: Byte) {imm} -> Bool:
         return (
             i + 1 < len(bytes)
-            and bytes.unsafe_ptr()[unsafe_offset=i + 1] == byte
+            and bytes.unsafe_ptr().unsafe_offset(i + 1)[] == byte
         )
 
     var first_segment, first_length, _ = _literal_segment(format, 0)
@@ -369,7 +369,7 @@ def _encode_format_string(
     f(Byte(first_length))
 
     while i < len(bytes):
-        var byte = bytes.unsafe_ptr()[unsafe_offset=i]
+        var byte = bytes.unsafe_ptr().unsafe_offset(i)[]
         if byte == LBRACE:
             if peek_next_is(LBRACE):
                 # Escaped brace {{ -> {

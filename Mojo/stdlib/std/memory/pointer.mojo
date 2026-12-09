@@ -360,8 +360,8 @@ struct Pointer[
       that owns heap-allocated memory; get a `Pointer` to it with
       `.unsafe_ptr()`, and release the memory by passing the `Allocation`
       to `dealloc()`.
-    - For simple read/write access, use `ptr.unsafe_offset(i)[]` or
-      `ptr[unsafe_offset=i]` where `i` is the offset size.
+    - For simple read/write access, use `ptr.unsafe_offset(i)[]` where `i`
+      is the offset size.
     - For SIMD operations on numeric data, use `Pointer[Scalar[.xxx]]`
       with `unsafe_load[dtype=DType.xxx]()` and
       `unsafe_store[dtype=DType.xxx]()`.
@@ -370,7 +370,7 @@ struct Pointer[
 
     - `unsafe_offset(i)`: Pointer arithmetic. Returns a new pointer shifted by
       `i` elements. No bounds checking.
-    - `[]` or `[unsafe_offset=i]`: Dereference to a reference of the pointee
+    - `[]` or `.unsafe_offset(i)[]`: Dereference to a reference of the pointee
       (or at offset `i`). Only valid if the memory at that location is
       initialized.
     - `unsafe_load()`: Loads `width` elements starting at `offset` (default 0)
@@ -431,9 +431,9 @@ struct Pointer[
     var ptr = allocation.unsafe_ptr()
     ptr.unsafe_offset(0)[] = 10  # offset by 0, then dereference to write
     ptr.unsafe_offset(1)[] = 20  # offset by 1, then dereference to write
-    ptr[unsafe_offset=2] = 30  # equivalent offset/dereference via brackets
-    var second = ptr[unsafe_offset=1]  # reads the element at index 1
-    print(second, ptr[unsafe_offset=2])  # => 20 30
+    ptr.unsafe_offset(2)[] = 30  # offset by 2, then dereference to write
+    var second = ptr.unsafe_offset(1)[]  # reads the element at index 1
+    print(second, ptr.unsafe_offset(2)[])  # => 20 30
     dealloc(allocation^)
     ```
 
@@ -755,7 +755,7 @@ struct Pointer[
         Returns:
             An offset reference.
         """
-        return self[unsafe_offset=offset]
+        return self.unsafe_offset(offset)[]
 
     @inline(.always)
     def _get_ref_with_unsafe_interior_origin[

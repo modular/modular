@@ -100,12 +100,12 @@ struct _ListIter[
             if self._index >= self._length:
                 raise StopIteration()
             self._index += 1
-            return self._data[unsafe_offset=self._index - 1]
+            return self._data.unsafe_offset(self._index - 1)[]
         else:
             if self._index <= 0:
                 raise StopIteration()
             self._index -= 1
-            return self._data[unsafe_offset=self._index]
+            return self._data.unsafe_offset(self._index)[]
 
     @inline(.always)
     def bounds(self) -> Tuple[Int, Optional[Int]] __accesses(none Self.origin):
@@ -1493,7 +1493,7 @@ struct List[T: AnyType, /](
         var allocation = list.unsafe_take_allocation() # list is now empty
         var ptr = allocation.unsafe_ptr()
         for idx in range(4):
-            print(ptr[unsafe_offset=idx], end=" ")
+            print(ptr.unsafe_offset(idx)[], end=" ")
         print() # Output: 1 2 3 4
         # Free the storage.
         dealloc(allocation^)

@@ -430,7 +430,7 @@ struct SwissTable[
             Layout[SwissTableEntry[Self.K, Self.V]](length=self._capacity)
         ).unsafe_leak()
         for i in range(self._capacity):
-            if is_occupied(self._ctrl[unsafe_offset=i]):
+            if is_occupied(self._ctrl.unsafe_offset(i)[]):
                 (self._slots.unsafe_offset(i)).unsafe_write(
                     copy=(copy._slots.unsafe_offset(i))[]
                 )
@@ -501,7 +501,7 @@ struct SwissTable[
             SwissTableEntry[Self.K, Self.V]
         ]:
             for i in range(self._capacity):
-                if is_occupied(self._ctrl[unsafe_offset=i]):
+                if is_occupied(self._ctrl.unsafe_offset(i)[]):
                     (self._slots.unsafe_offset(i)).unsafe_deinit_pointee()
 
     @inline(.always)
@@ -513,7 +513,7 @@ struct SwissTable[
         The closure counterpart of `_delete_occupied_entries`.
         """
         for i in range(self._capacity):
-            if is_occupied(self._ctrl[unsafe_offset=i]):
+            if is_occupied(self._ctrl.unsafe_offset(i)[]):
                 (
                     self._slots.unsafe_offset(i)
                 ).unsafe_take_pointee().deinit_with(destroy_func)
@@ -531,9 +531,9 @@ struct SwissTable[
             value: The control byte value (h2, EMPTY, or DELETED).
         """
         assert 0 <= index < self._capacity, "ctrl index out of bounds"
-        self._ctrl[unsafe_offset=index] = value
+        self._ctrl.unsafe_offset(index)[] = value
         if index < group_width:
-            self._ctrl[unsafe_offset=self._capacity + index] = value
+            self._ctrl.unsafe_offset(self._capacity + index)[] = value
 
     @inline(.always)
     def find_slot(self, hash: UInt64, key: Self.K) -> Tuple[Bool, Int]:
@@ -783,7 +783,7 @@ struct SwissTable[
         var relocations = List[Tuple[Int, Int]](capacity=self._len)
 
         for i in range(old_capacity):
-            if is_occupied(old_ctrl[unsafe_offset=i]):
+            if is_occupied(old_ctrl.unsafe_offset(i)[]):
                 var entry = (old_slots.unsafe_offset(i)).unsafe_take_pointee()
                 var h2_val = h2(entry._hash)
                 var new_slot = self.find_empty_slot(entry._hash)
@@ -840,7 +840,7 @@ struct SwissTable[
         var slot_map = slot_map_alloc.unsafe_ptr()
 
         for i in range(self._capacity):
-            if self._ctrl[unsafe_offset=i] != ctrl_deleted:
+            if self._ctrl.unsafe_offset(i)[] != ctrl_deleted:
                 continue
 
             var entry = (self._slots.unsafe_offset(i)).unsafe_take_pointee()
@@ -849,13 +849,13 @@ struct SwissTable[
             var source = i
             var target = self.find_empty_slot(entry._hash)
 
-            while self._ctrl[unsafe_offset=target] == ctrl_deleted:
+            while self._ctrl.unsafe_offset(target)[] == ctrl_deleted:
                 self.set_ctrl(target, h2(entry._hash))
                 var displaced = (
                     self._slots.unsafe_offset(target)
                 ).unsafe_take_pointee()
                 (self._slots.unsafe_offset(target)).unsafe_write(entry^)
-                slot_map[unsafe_offset=source] = Int32(target)
+                slot_map.unsafe_offset(source)[] = Int32(target)
 
                 entry = displaced^
                 source = target
@@ -863,7 +863,7 @@ struct SwissTable[
 
             self.set_ctrl(target, h2(entry._hash))
             (self._slots.unsafe_offset(target)).unsafe_write(entry^)
-            slot_map[unsafe_offset=source] = Int32(target)
+            slot_map.unsafe_offset(source)[] = Int32(target)
 
         # Reset growth_left (all tombstones are now EMPTY).
         self._growth_left = self._capacity * 7 // 8 - self._len

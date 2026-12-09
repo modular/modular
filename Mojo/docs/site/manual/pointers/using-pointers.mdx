@@ -263,12 +263,10 @@ ptr[] = 0
 5
 ```
 
-If you've allocated space for multiple values, you can use subscript syntax
-with the `unsafe_offset` keyword argument to access the values:
+If you've allocated space for multiple values, offset the pointer with
+`unsafe_offset()`, then dereference it to access a value:
 
 ```mojo no-test
-ptr[unsafe_offset=3] = 0
-# Equivalent to:
 ptr.unsafe_offset(3)[] = 0
 ```
 
@@ -385,13 +383,13 @@ for offset in range(6):
     float_ptr.unsafe_offset(offset).unsafe_write(0.0)
 ```
 
-Once the values are initialized, you can access them using subscript syntax
-with the `unsafe_offset` keyword argument:
+Once the values are initialized, you can access them by offsetting the
+pointer and dereferencing it:
 
 ```mojo
-float_ptr[unsafe_offset=2] = 3.0
+float_ptr.unsafe_offset(2)[] = 3.0
 for offset in range(6):
-    print(float_ptr[unsafe_offset=offset], end=", ")
+    print(float_ptr.unsafe_offset(offset)[], end=", ")
 ```
 
 ```output
@@ -474,7 +472,7 @@ origin. Here's an example:
 ```mojo
 def print_bytes(bytes: Pointer[mut=False, Byte, _], count: Int):
     for i in range(count):
-        print(hex(bytes[unsafe_offset=i]), end=" ")
+        print(hex(bytes.unsafe_offset(i)[]), end=" ")
     print()
 ```
 
@@ -695,7 +693,7 @@ def share_array() raises:
     var arr = np.array(Python.list(1, 2, 3, 4, 5, 6, 7, 8, 9))
     var ptr = arr.ctypes.data.unsafe_get_as_pointer[.int64]()
     for i in range(9):
-        print(ptr[unsafe_offset=i], end=", ")
+        print(ptr.unsafe_offset(i)[], end=", ")
     print()
 
 def main() raises:
@@ -780,7 +778,7 @@ def read_chunks(
         var ui32_ptr = ptr.unsafe_offset(1).unsafe_bitcast[UInt32]()
         var chunk = List[UInt32](capacity=chunk_size)
         for i in range(chunk_size):
-            chunk.append(ui32_ptr[unsafe_offset=i])
+            chunk.append(ui32_ptr.unsafe_offset(i)[])
         # List is not implicitly copyable, so it needs the transfer sigil (^)
         chunks.append(chunk^)
         # Move our pointer to the next byte after the current chunk
@@ -807,7 +805,7 @@ example, if the function above were reading big-endian data, you'd need to
 change a single line:
 
 ```mojo no-test
-chunk.append(byte_swap(ui32_ptr[unsafe_offset=i]))
+chunk.append(byte_swap(ui32_ptr.unsafe_offset(i)[]))
 ```
 
 ## Working with SIMD vectors

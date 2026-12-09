@@ -81,7 +81,7 @@ def test_alloc_and_free_round_trip_reads_and_writes_values() raises:
     # `dealloc` the handle, and only then assert.
     var all_match = True
     for i in range(5):
-        all_match = all_match and (ptr[unsafe_offset=i] == i)
+        all_match = all_match and (ptr.unsafe_offset(i)[] == i)
     dealloc(a^)
     assert_true(all_match)
 
@@ -182,7 +182,7 @@ def test_allocation_unsafe_leak_then_reconstruct() raises:
     var ptr = alloc(layout).unsafe_leak()
     ptr.write(5)
     ptr.unsafe_offset(1).write(6)
-    var total = ptr[unsafe_offset=0] + ptr[unsafe_offset=1]
+    var total = ptr.unsafe_offset(0)[] + ptr.unsafe_offset(1)[]
     dealloc(ThinAllocation(unsafe_owned_ptr=ptr).unsafe_with_layout(layout))
     assert_equal(total, 11)
 
@@ -326,7 +326,7 @@ def test_many_zst_lifecycle() raises:
     ptr.unsafe_bitcast[Array[ZST, Int.max]]().unsafe_write({fill = ZST(fill=0)})
 
     assert_equal(0, len(ptr[]))
-    assert_equal(0, len(ptr[unsafe_offset=Int.max]))
+    assert_equal(0, len(ptr.unsafe_offset(Int.max)[]))
 
     ptr.unsafe_bitcast[Array[ZST, Int.max]]().unsafe_deinit_pointee()
 

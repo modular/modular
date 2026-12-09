@@ -149,12 +149,12 @@ struct _SpanIter[
 
             var curr = self.index
             self.index += 1
-            return self.src._data[unsafe_offset=curr]
+            return self.src._data.unsafe_offset(curr)[]
         else:
             if self.index <= 0:
                 raise StopIteration()
             self.index -= 1
-            return self.src._data[unsafe_offset=self.index]
+            return self.src._data.unsafe_offset(self.index)[]
 
     @inline(.always)
     def __len__(self) -> Int __accesses(none Self.origin):
@@ -367,7 +367,7 @@ struct Span[
         self,
         index: Int,
     ) -> ref[Self.origin, Self.address_space] Self.T:
-        return self._data[unsafe_offset=index]
+        return self._data.unsafe_offset(index)[]
 
     @inline(.always)
     def _unchecked_subspan(
@@ -402,7 +402,7 @@ struct Span[
         """
         # FIXME(accesses): Use len() once it preserves no-access contracts.
         check_bounds(idx, length=self._len)
-        return self._data[unsafe_offset=idx]
+        return self._data.unsafe_offset(idx)[]
 
     @inline(.always)
     def __getitem__(
@@ -420,7 +420,7 @@ struct Span[
         """
         # FIXME(accesses): Use len() once it preserves no-access contracts.
         check_bounds(index(idx), length=self._len)
-        return self._data[unsafe_offset=idx]
+        return self._data.unsafe_offset(idx)[]
 
     @inline(.always)
     def __getitem__(
@@ -442,7 +442,7 @@ struct Span[
         )
         # FIXME(accesses): Use len() once it preserves no-access contracts.
         check_bounds(idx, length=self._len)
-        return self._data[unsafe_offset=idx]
+        return self._data.unsafe_offset(idx)[]
 
     @inline(.always)
     @stable(since="1.3")
@@ -572,7 +572,7 @@ struct Span[
                     processed += width
 
         for i in range(length - processed):
-            if ptr[unsafe_offset=processed + i] == value:
+            if ptr.unsafe_offset(processed + i)[] == value:
                 return True
         return False
 
@@ -768,7 +768,7 @@ struct Span[
         """
         # FIXME(accesses): Use len() once it preserves no-access contracts.
         check_bounds[cpu_default=False](index(idx), length=self._len)
-        return self._data[unsafe_offset=idx]
+        return self._data.unsafe_offset(idx)[]
 
     @always_inline("builtin")
     def unsafe_ptr(
@@ -944,7 +944,7 @@ struct Span[
         comptime if conforms_to(Self.T, TrivialRegisterPassable):
             for i in range(len(self)):
                 # TODO(MOCO-4220) once fixed update body to:
-                # self._data[unsafe_offset=i]= value
+                # self._data.unsafe_offset(i)[]= value
                 var p = self._data.unsafe_offset(i).unsafe_mut_cast[True]()
                 p[] = value
         else:
@@ -1109,7 +1109,7 @@ struct Span[
 
         for i in range(length - processed):
             ptr.unsafe_offset(processed + i).unsafe_write(
-                func(ptr[unsafe_offset=processed + i])
+                func(ptr.unsafe_offset(processed + i)[])
             )
 
     @__allow_legacy_custom_self_type
@@ -1149,7 +1149,7 @@ struct Span[
                     processed += w
 
         for i in range(length - processed):
-            var vec = ptr[unsafe_offset=processed + i]
+            var vec = ptr.unsafe_offset(processed + i)[]
             if cond(vec):
                 ptr.unsafe_offset(processed + i).unsafe_write(func(vec))
 
