@@ -1125,23 +1125,43 @@ class _DecoderGraph(
                 outputs = outputs.handoff
             assert isinstance(captures, Tensor)
             terms = self.draft.terms(captures)
-            if running is not None:
-                received = Tensor.from_shard_values(
-                    running.local_shards, terms.mapping
-                )
-                terms = (
-                    received.cast(DType.float32) + terms.cast(DType.float32)
-                ).cast(terms.dtype)
-            running = terms
+            running = terms if running is None else _added(running, terms)
         assert running is not None
         if not self.last_stage:
             assert not isinstance(outputs, (DecoderOutputs, StageOutputs))
             return self._handed_on(
-                _DraftBoundary(outputs, running.local_shards[0])
+                _DraftBoundary(outputs, _first_shard(running))
             )
         self.draft.write(running, kv["draft"], fields.input_row_offsets)
         assert isinstance(outputs, DecoderOutputs)
         return _grouped_outputs(outputs, self.return_hidden_states)
+
+
+def _added(received: Tensor, terms: Tensor) -> Tensor:
+    """Returns ``received`` plus ``terms``, added in float32.
+
+    The result has the dtype and placement of ``terms``.
+    """
+    mesh = terms.mesh
+    if mesh.num_devices == 1:
+        whole = Tensor.from_shard_values(received.local_shards, terms.mapping)
+    else:
+        whole = F.distributed_broadcast(received, mesh).to(terms.mapping)
+    return (whole.cast(DType.float32) + terms.cast(DType.float32)).cast(
+        terms.dtype
+    )
+
+
+def _first_shard(running: Tensor) -> Tensor:
+    """Returns the running sum on the first device of its mesh.
+
+    The sum crosses a cut as this one tensor.
+    """
+    mesh = running.mesh
+    if mesh.num_devices == 1:
+        return running.local_shards[0]
+    replicated = DeviceMapping(mesh, (Replicated(),) * len(mesh.mesh_shape))
+    return running.to(replicated).local_shards[0]
 
 
 def _grouped_outputs(
@@ -1770,9 +1790,9 @@ class ModuleV3DecoderPipelineModel(
         A stage that holds no tap passes the running sum on unchanged.
 
         Raises:
-            ValueError: If the class resolves no draft, or if the decoder
-                config can't capture the taps. Also if the stage spans several
-                devices, or if the first stage holds no tap.
+            ValueError: If the class resolves no draft, if the stage runs
+                data-parallel replicas, if the decoder config can't capture
+                the taps, or if the first stage holds no tap.
         """
         builder = type(self).draft_context_builder(self.pipeline_config)
         if builder is None:
@@ -1784,10 +1804,11 @@ class ModuleV3DecoderPipelineModel(
                     " PIPELINE_REGISTRY.architecture_for_config."
                 )
             return None
-        if len(self.devices) != 1:
+        if self._data_parallel_degree > 1:
             raise ValueError(
-                "A pipeline stage writes a draft's context on one device,"
-                f" got {len(self.devices)}."
+                "A pipeline stage can't write a draft's context under data"
+                " parallelism, which would sum one replica's rows into every"
+                " replica"
             )
         draft = self.pipeline_config.draft_model
         assert draft is not None
@@ -1807,7 +1828,7 @@ class ModuleV3DecoderPipelineModel(
             target_config=model_config,
         )
         module, held = builder.build_context_stage(
-            context, stage.layers, stage.is_last, self.devices
+            context, stage.layers, stage.is_last, self._device_mesh()
         )
         if stage.is_first and not held:
             raise ValueError(

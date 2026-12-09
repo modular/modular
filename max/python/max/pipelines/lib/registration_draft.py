@@ -17,7 +17,7 @@ from __future__ import annotations
 import dataclasses
 import functools
 import types
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import (
     TYPE_CHECKING,
@@ -30,7 +30,6 @@ from typing import (
 )
 
 from max import functional as F
-from max.driver import Device
 from max.dtype import DType
 from max.graph import DeviceRef
 from max.graph.weights import WeightData
@@ -528,9 +527,9 @@ class RegisteredDraftBuilder:
         context: ModelLoadContext,
         layers: range,
         is_last: bool,
-        devices: Sequence[Device],
+        mesh: DeviceMesh,
     ) -> tuple[_ContextStage, tuple[int, ...]]:
-        """Builds what a stage writes on ``devices``, and the stage's taps.
+        """Builds what a stage writes on ``mesh``, and the taps that it holds.
 
         The last stage builds the whole draft. Another stage keeps only the
         draft's projection. :meth:`checkpoint_weights` returns the weights.
@@ -555,7 +554,6 @@ class RegisteredDraftBuilder:
         ).layer_ids
         held = tuple(i for i in taps if i in layers)
         columns = tuple(taps.index(i) for i in held)
-        mesh = device_mesh(devices, 1)
         draft: object
         if is_last:
             draft = self._construct(state_dict, config, mesh)

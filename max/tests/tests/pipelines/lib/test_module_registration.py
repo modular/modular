@@ -1933,6 +1933,23 @@ def test_a_stage_whose_class_resolves_no_draft_refuses_its_draft_model() -> (
         model.graph_specs(StagedConfig(layers=stage.layers))
 
 
+def test_a_data_parallel_stage_refuses_to_write_a_draft_context(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stage that runs replicas can't write a draft's context."""
+    stage = PipelineStage(1, 2, range(1, 2), boundary_types=(X,))
+    model = _staged_model(StagedDecoder, stage)
+    model.pipeline_config.draft_model = SimpleNamespace()
+    model.pipeline_config.model.data_parallel_degree = 2
+    monkeypatch.setattr(
+        type(model),
+        "draft_context_builder",
+        classmethod(lambda cls, pipeline_config: object()),
+    )
+    with pytest.raises(ValueError, match="data parallelism"):
+        model.graph_specs(StagedConfig(layers=stage.layers))
+
+
 def test_a_later_stage_starts_from_the_boundary_with_its_own_weights() -> None:
     stage = PipelineStage(1, 2, range(1, 2), boundary_types=(X,))
     model = _staged_model(StagedDecoder, stage)
