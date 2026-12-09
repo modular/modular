@@ -19,6 +19,7 @@ handling paths.
 """
 
 from std.memory import ImmOpaquePointer
+from std.sys import align_of, size_of
 from std.sys.info import CompilationTarget
 from std.os import getenv
 from max._driver import Driver, copy, fill, set_memory
@@ -243,6 +244,50 @@ def test_dense_arg_packer_slot_layout() raises:
             "every slot is 8-byte aligned",
         )
     ctx[].free_sync(buf^)
+
+
+def _wide_kernel(head: Int64, wide: SIMD[.float32, 32], tail: Int32):
+    pass
+
+
+def test_dense_arg_packer_aligns_wide_slots() raises:
+    # The host writes each encoded type into its slot, so the slot is aligned
+    # for that type.
+    comptime Wide = SIMD[.float32, 32]
+    var driver = Driver.create(_get_plugin_spec())
+    var device = driver[].get_device[Int64(0)]()
+    var ctx = device[].get_context()
+
+    var packed = _pack[_wide_kernel](ctx[], Int64(7), Wide(2.5), Int32(3))
+    assert_equal(packed.num_slots(), 3)
+    var slots = packed.slots()
+    assert_equal(Int(slots.addrs[1]) % align_of[Wide](), 0)
+    assert_equal(slots.sizes[1], UInt64(size_of[Wide]()))
+    assert_equal(_slot[Int64](slots.addrs[0]), 7)
+    assert_equal(_slot[Wide](slots.addrs[1]), Wide(2.5))
+    assert_equal(_slot[Int32](slots.addrs[2]), 3)
+
+
+def _host_tail_kernel(n: Int32, state: Int64):
+    pass
+
+
+def test_dense_arg_packer_aligns_host_slots() raises:
+    # A host-layout argument slot is 8-byte aligned, also after an encoded
+    # argument whose size is not a multiple of 8.
+    var driver = Driver.create(_get_plugin_spec())
+    var device = driver[].get_device[Int64(0)]()
+    var ctx = device[].get_context()
+
+    var packed = _pack[_host_tail_kernel](
+        ctx[], Int32(3), host_args=(Int64(9),)
+    )
+    assert_equal(packed.num_slots(), 2)
+    var slots = packed.slots()
+    assert_equal(Int(slots.addrs[1]) % 8, 0)
+    assert_equal(slots.sizes[1], 8)
+    assert_equal(_slot[Int32](slots.addrs[0]), 3)
+    assert_equal(_slot[Int64](slots.addrs[1]), 9)
 
 
 def _two_pointer_kernel(
@@ -920,6 +965,8 @@ def main() raises:
     test_invalid_device_error_message()
     test_memory_wrap_unwrap()
     test_dense_arg_packer_slot_layout()
+    test_dense_arg_packer_aligns_wide_slots()
+    test_dense_arg_packer_aligns_host_slots()
     test_dense_arg_packer_refuses_other_context()
     test_dense_arg_packer_no_args()
     test_queue_native_handle()

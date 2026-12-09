@@ -2833,28 +2833,19 @@ struct LegacyDeviceFunction[
 
         var translated_arg_offsets = validated_args[1].copy()
 
-        # We need the total byte size of arguments as a compile time constant,
-        # so we break out the calculation into a function executed at compile
-        # time.
-        def calculate_args_size() -> Int:
-            var tmp_args_size = 8  # always reserve 8 extra bytes for alignment.
-
-            comptime for i in range(num_encoded):
-                comptime actual_arg_type = Ts[i]
-                tmp_args_size += align_up(
-                    size_of[actual_arg_type.device_type, target=Self.target](),
-                    8,
-                )
-            return tmp_args_size
-
-        comptime args_size = calculate_args_size()
+        comptime args_layout = _launch_args._encoded_args_layout[
+            Self.target, Ts
+        ]()
 
         # Space to store the arguments to the kernel that have been converted
         # from host dtype to device dtype. Shared by both the Metal and the
-        # default branch below.
-        var translated_args = Array[Byte, args_size](uninitialized=True)
+        # default branch below. The extra `args_layout.align` bytes let the
+        # arguments start at an aligned address.
+        var translated_args = Array[Byte, args_layout.size + args_layout.align](
+            uninitialized=True
+        )
         var start_addr = Int(translated_args.unsafe_ptr())
-        var extra_align = align_up(start_addr, 8) - start_addr
+        var extra_align = align_up(start_addr, args_layout.align) - start_addr
 
         # Launch attributes and constant-memory copies are independent of the
         # arg-encoding scheme, so apply them once before branching on backend.

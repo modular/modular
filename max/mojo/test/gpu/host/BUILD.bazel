@@ -293,6 +293,15 @@ mojo_test(
     ],
 )
 
+mojo_test(
+    name = "test_encoded_args_layout.mojo.test",
+    srcs = ["test_encoded_args_layout.mojo"],
+    deps = [
+        "//max:max_mojo",
+        "@mojo//:std",
+    ],
+)
+
 lit_tests(
     name = "lit",
     size = "small",
