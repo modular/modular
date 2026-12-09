@@ -272,8 +272,16 @@ This version is still a work in progress.
   - `Hasher.update`
   - `Hasher.finish`
 - `Pointer.__init__(to=)`
+- `Pointer.__init__(unsafe_from_address=)`
+- `Pointer.__getitem__(self)`
 - `Pointer.__eq__`
 - `Pointer.__ne__`
+- `Pointer.__lt__`
+- `Pointer.__le__`
+- `Pointer.__gt__`
+- `Pointer.__ge__`
+- `Pointer.__int__`
+- `Pointer.unsafe_offset(self, offset: Int, /)`
 - `Pointer.unsafe_bitcast`
 <!-- rumdl-enable MD013 -->
 
