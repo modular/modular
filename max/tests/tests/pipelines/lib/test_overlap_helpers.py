@@ -35,7 +35,6 @@ from max._artifact.overlap_helpers import (
     compile_helpers,
     helper_builds,
     spec_realize_inplace_dp_graph_name,
-    spec_realize_mixed_inplace_graph_name,
 )
 from max._artifact.pipeline_modules import PipelineModules
 from max._artifact.serialization import deserialize, serialize
@@ -90,30 +89,22 @@ def test_attention_caches_are_counted_without_recurrent_state() -> None:
     assert attention_cache_count(params) == 3
 
 
-_FEED = HelperRole.SPEC_REALIZE_MIXED_INPLACE.value
+_FEED = HelperRole.OVERLAP_FEED.value
 
 
-def test_a_sampled_artifact_ships_the_one_feed_without_drafts() -> None:
+def test_a_sampled_artifact_ships_the_token_feed() -> None:
+    """A sampled decoder's feed writes tokens alone, on its first device,
+    whatever its devices, caches and positions: the host counts the tokens
+    a sampled step has in flight."""
     (feed,) = artifact_helper_builds(
-        SpecFeed(tp=2, kv_groups=1, dp=2, drafts=False)
+        SpecFeed(tp=2, kv_groups=3, dp=2, positions=True, drafts=False)
     )
     assert feed.name == _FEED
-    assert feed.n_devices == 2
-    graph = feed.build([DeviceRef.CPU()] * 2)
-    assert graph.name == spec_realize_mixed_inplace_graph_name(
-        2, 1, drafts=False
-    )
-    # Tokens and one cache length per device are written in place; then the
-    # accepted counts, next tokens, row map, token offsets and bounds.
-    assert len(graph.inputs) == 3 + 5
-    assert int(graph.inputs[-1].tensor.shape[0]) == 3
-
-
-def test_a_feed_without_drafts_takes_no_scores() -> None:
-    with pytest.raises(ValueError, match="without drafts"):
-        SpecFeed(
-            tp=1, kv_groups=1, dp=1, drafts=False, draft_scores=True
-        ).packed_build()([DeviceRef.CPU()])
+    assert feed.n_devices == 1
+    graph = feed.build([DeviceRef.CPU()])
+    assert graph.name == "realize_future_tokens_inplace"
+    # The staged tokens, then the next tokens and their token offsets.
+    assert len(graph.inputs) == 3
 
 
 @pytest.mark.parametrize("dp", [0, 1, 4])
@@ -161,7 +152,7 @@ def test_the_mixed_feed_lands_each_row_at_its_token_offset() -> None:
     (mixed,) = [
         helper
         for helper in artifact_helper_builds(feed)
-        if helper.name == HelperRole.SPEC_REALIZE_MIXED_INPLACE.value
+        if helper.name == HelperRole.OVERLAP_FEED.value
     ]
     graph = mixed.build([DeviceRef.from_device(CPU())])
     # As the engine stages a mixed step: row 0 prefills 5 tokens, rows 1 and
@@ -196,36 +187,23 @@ def test_the_mixed_feed_lands_each_row_at_its_token_offset() -> None:
     np.testing.assert_array_equal(positions, np.tile(expected, (3, 1)))
 
 
-def test_the_feed_without_drafts_lands_tokens_and_bumps_lengths() -> None:
+def test_the_token_feed_lands_each_token_at_its_offset() -> None:
     """A sampled step's feed lands each previous row's token at its token
-    offset and bumps the row's cache length (and position) by its staged
-    accepted count plus one: -1 keeps the length the host staged."""
+    offset, and skips a previous row at the skip sentinel."""
     (feed,) = artifact_helper_builds(
-        SpecFeed(tp=1, kv_groups=1, dp=1, positions=True, drafts=False)
+        SpecFeed(tp=1, kv_groups=1, dp=1, drafts=False)
     )
     graph = feed.build([DeviceRef.from_device(CPU())])
     # Row 0 prefills 3 tokens, rows 1 and 2 decode one each; the third
-    # previous row has left, at the skip sentinels.
+    # previous row has left, at the skip sentinel.
     tokens = np.zeros(5, dtype=np.int64)
-    cache = np.full(3, 10, dtype=np.uint32)
-    staged = np.arange(5, dtype=np.int64)
-    positions = np.tile(staged, (3, 1))
     _executed(
         graph,
         tokens,
-        cache,
-        positions,
-        np.array([0, -1, 0], dtype=np.int64),  # accepted
         np.array([7, 8, 9], dtype=np.int64),  # next tokens
-        np.array([1, 2, 3], dtype=np.int64),  # previous row -> current row
         np.array([3, 4, 5], dtype=np.int64),  # token offsets
-        np.array([0, 3], dtype=np.int64),  # replica bounds
     )
     np.testing.assert_array_equal(tokens, [0, 0, 0, 7, 8])
-    np.testing.assert_array_equal(cache, [10, 11, 10])
-    expected = staged.copy()
-    expected[3] += 1
-    np.testing.assert_array_equal(positions, np.tile(expected, (3, 1)))
 
 
 @pytest.mark.parametrize("packed", [False, True], ids=["inplace", "mixed"])

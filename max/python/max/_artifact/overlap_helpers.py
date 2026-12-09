@@ -218,7 +218,6 @@ def spec_realize_mixed_inplace_graph_name(
     next_draft_dtype: DType = DType.int32,
     positions: bool = False,
     draft_scores: bool = False,
-    drafts: bool = True,
 ) -> str:
     """Name of the mixed-step fused spec feed for a ``(dp, kv_groups)`` geometry.
 
@@ -226,12 +225,9 @@ def spec_realize_mixed_inplace_graph_name(
     per-previous-row offsets the bonus token lands at. A registry engine
     requires the name, so it can never wire a decode feed built for one
     geometry in the mixed step's place. ``draft_scores`` adds the
-    ``_scores`` suffix a per-row boot demands, and a build without drafts,
-    a sampled decoder's, is ``_nodrafts``.
+    ``_scores`` suffix a per-row boot demands.
     """
-    if not drafts:
-        suffix = "_nodrafts"
-    elif next_draft_dtype == DType.int32:
+    if next_draft_dtype == DType.int32:
         suffix = "_i32drafts"
     else:
         suffix = ""
@@ -547,7 +543,6 @@ def _build_spec_realize_inplace_dp(
     positions: bool = False,
     draft_scores: bool = False,
     name: str | None = None,
-    drafts: bool = True,
 ) -> Graph:
     """Graph: the spec-overlap device feed, sliced by data-parallel replica.
 
@@ -608,21 +603,12 @@ def _build_spec_realize_inplace_dp(
     lands, so they take the drafts' path. The name gains the ``_scores``
     suffix, because the two extra inputs are the only arity a per-row boot
     adds and a mismatched helper must fail at startup, not in the feed.
-
-    ``drafts=False`` builds a sampled decoder's feed, the same graph at no
-    drafts: no draft (or scores) destination, no previous drafts, and a
-    window one token wide. It is always the mixed build, since a sampled
-    step packs prompt chunks beside its decode rows.
     """
     n_devices = len(device_refs)
     if data_parallel_degree < 1 or n_devices % data_parallel_degree:
         raise ValueError(
             f"DP spec feedback needs a replica count dividing {n_devices}, "
             f"got {data_parallel_degree}"
-        )
-    if not drafts and (draft_scores or not packed_token_offsets):
-        raise ValueError(
-            "a feed without drafts is the mixed build and scatters no scores"
         )
     per_replica = n_devices // data_parallel_degree
     dev0 = device_refs[0]
@@ -633,9 +619,8 @@ def _build_spec_realize_inplace_dp(
             ["curr_tokens" if packed_token_offsets else "curr_batch"],
             dev0,
         ),
+        BufferType(_TOK, ["curr_batch", "k"], dev0),
     ]
-    if drafts:
-        dest_types.append(BufferType(_TOK, ["curr_batch", "k"], dev0))
     if draft_scores:
         dest_types.append(
             BufferType(DType.float32, ["curr_batch_times_k"], dev0)
@@ -653,11 +638,8 @@ def _build_spec_realize_inplace_dp(
     prev_types = [
         TensorType(_TOK, ["prev_batch"], dev0),  # num_accepted
         TensorType(_TOK, ["prev_batch"], dev0),  # next_tokens
+        TensorType(next_draft_dtype, ["prev_batch", "prev_k"], dev0),
     ]
-    if drafts:
-        prev_types.append(
-            TensorType(next_draft_dtype, ["prev_batch", "prev_k"], dev0)
-        )
     if draft_scores:
         prev_types.append(
             TensorType(DType.float32, ["prev_batch", "prev_k"], dev0)
@@ -682,7 +664,6 @@ def _build_spec_realize_inplace_dp(
                 next_draft_dtype,
                 positions,
                 draft_scores,
-                drafts,
             )
             if packed_token_offsets
             else spec_realize_inplace_dp_graph_name(
@@ -703,7 +684,7 @@ def _build_spec_realize_inplace_dp(
         ]
         prev_num_accepted = next(prev).tensor
         prev_next_tokens = next(prev).tensor
-        prev_next_draft = next(prev).tensor if drafts else None
+        prev_next_draft = next(prev).tensor
         prev_scores = next(prev).tensor if draft_scores else None
         prev_to_curr_map = next(prev).tensor
         offsets = next(prev).tensor if packed_token_offsets else None
@@ -723,27 +704,16 @@ def _build_spec_realize_inplace_dp(
                 indices=token_indices,
             ),
         )
-        k: Dim
-        curr_batch: Dim
-        if prev_next_draft is not None:
-            dest_draft = graph.inputs[1].buffer
-            # A narrower draft source widens here; the int64 default casts
-            # nothing.
-            draft_updates = (
-                prev_next_draft
-                if next_draft_dtype == _TOK
-                else prev_next_draft.cast(_TOK)
-            )
-            _feed_drafts(dest_draft, draft_updates, indices)
-            k = dest_draft.shape[1]
-            curr_batch = Dim("curr_batch")
-        else:
-            k = Dim(0)
-            # Without drafts no destination is a whole-batch row vector, so
-            # the batch is the replicas' rows end to end.
-            curr_batch = Dim("replica_0_batch")
-            for replica in range(1, data_parallel_degree):
-                curr_batch = curr_batch + Dim(f"replica_{replica}_batch")
+        dest_draft = graph.inputs[1].buffer
+        # A narrower draft source widens here; the int64 default casts
+        # nothing.
+        draft_updates = (
+            prev_next_draft
+            if next_draft_dtype == _TOK
+            else prev_next_draft.cast(_TOK)
+        )
+        _feed_drafts(dest_draft, draft_updates, indices)
+        k = dest_draft.shape[1]
         if prev_scores is not None:
             _feed_flat(
                 graph.inputs[2].buffer, prev_scores, prev_to_curr_map, Dim("k")
@@ -752,7 +722,7 @@ def _build_spec_realize_inplace_dp(
             ops.constant(1, dtype=_TOK, device=dev0), ["prev_batch"]
         )
         zeros = ops.broadcast_to(
-            ops.constant(0, dtype=_TOK, device=dev0), [curr_batch]
+            ops.constant(0, dtype=_TOK, device=dev0), ["curr_batch"]
         )
         # One global increment per current row, scattered from the previous
         # step's accepted counts; each destination takes its replica's slice.
@@ -887,7 +857,7 @@ class SpecFeed:
     draft scores. The tensor-parallel build has no scores destination."""
     drafts: bool = True
     """Whether the step feeds drafts: ``False`` for a sampled decoder's
-    feed, which only the mixed build (:meth:`packed_build`) serves."""
+    feed, which writes tokens alone (:func:`artifact_helper_builds`)."""
     graph_name: str | None = None
     """The name to build the graph under, for an engine that requires one
     other than the geometry's."""
@@ -944,7 +914,6 @@ class SpecFeed:
             packed_token_offsets=True,
             positions=self.positions,
             draft_scores=self.draft_scores,
-            drafts=self.drafts,
         )
 
 
@@ -1039,12 +1008,14 @@ class HelperRole(str, Enum):
     pipeline's own graphs.
     """
 
-    SPEC_REALIZE_MIXED_INPLACE = "spec_realize_mixed_inplace"
-    """The one overlap feed, in place: a step's tokens, drafts (when it
-    verifies any), every (KV group, device) cache length and, for an M-RoPE
-    graph, positions, from the step in flight, each bonus token at its row's
-    token offset. Sliced by replica; see :func:`_build_spec_realize_inplace_dp`
-    for its inputs. The name predates sampled decoders storing it."""
+    OVERLAP_FEED = "overlap_feed"
+    """The one overlap feed, in place, from the step in flight, each token
+    at its row's token offset. A speculative graph's also writes each row's
+    drafts, every (KV group, device) cache length and, for an M-RoPE graph,
+    positions, sliced by replica (:func:`_build_spec_realize_inplace_dp`). A
+    sampled decoder's writes tokens alone
+    (:func:`_build_realize_future_tokens_inplace`): the host counts the
+    tokens a sampled step has in flight."""
 
 
 def artifact_helper_builds(
@@ -1052,9 +1023,10 @@ def artifact_helper_builds(
 ) -> list[HelperBuild]:
     """Returns the overlap feed an artifact stores, named by its role.
 
-    Every export ships one feed, the mixed build sliced by replica, so one
+    A speculative export ships the mixed build sliced by replica, so one
     input list serves every parallel layout and every step: a decode step's
-    token offsets are its row indices.
+    token offsets are its row indices. A sampled decoder's ships the token
+    feed on its first device.
 
     Args:
         feed: The geometry of the export's feed; a sampled decoder's has
@@ -1066,18 +1038,25 @@ def artifact_helper_builds(
     Returns:
         The feed's build.
     """
+    if not feed.drafts:
+        return [
+            HelperBuild(
+                HelperRole.OVERLAP_FEED.value,
+                1,
+                partial(_on_device_zero, _build_realize_future_tokens_inplace),
+            )
+        ]
     sliced = SpecFeed(
         tp=feed.tp,
         kv_groups=feed.kv_groups,
         dp=max(feed.dp, 1),
         next_draft_dtype=feed.next_draft_dtype,
         positions=feed.positions,
-        draft_scores=per_row_verify and feed.drafts,
-        drafts=feed.drafts,
+        draft_scores=per_row_verify,
     )
     return [
         HelperBuild(
-            HelperRole.SPEC_REALIZE_MIXED_INPLACE.value,
+            HelperRole.OVERLAP_FEED.value,
             sliced.tp,
             sliced.packed_build(),
         )

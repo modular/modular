@@ -514,7 +514,7 @@ def pipeline_overlap_helpers(
     takes 3-axis positions. A speculative pipeline's feed also lands the
     drafts its ``spec_decoder`` graph returns, at their dtype, and, when it
     verifies a per-row prefix, their scores; a sampled decoder's lands
-    tokens and cache lengths only.
+    tokens only.
 
     Args:
         pipeline_config: The pipeline's configuration.

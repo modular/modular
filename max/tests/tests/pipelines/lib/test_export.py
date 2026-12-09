@@ -489,7 +489,7 @@ def test_a_per_row_export_ships_the_scores_feed(
     startup rather than in the feed."""
     scored, scored_names = _export_helpers(True, monkeypatch)
     plain, _ = _export_helpers(False, monkeypatch)
-    role = HelperRole.SPEC_REALIZE_MIXED_INPLACE.value
+    role = HelperRole.OVERLAP_FEED.value
     assert scored_names == [
         spec_realize_mixed_inplace_graph_name(
             2, 2, DType.int32, draft_scores=True
@@ -511,11 +511,11 @@ def test_a_non_per_row_export_keeps_today_s_feed(
     assert names == [spec_realize_mixed_inplace_graph_name(2, 2, DType.int32)]
 
 
-def test_a_sampled_export_ships_the_feed_without_drafts(
+def test_a_sampled_export_ships_the_token_feed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A pipeline with no speculative graph ships the same one feed, built
-    without drafts, over its own decoder's devices and caches."""
+    """A pipeline with no speculative graph ships the token feed under the
+    same role, on its first device."""
     signature: tuple[list[object], tree.TreeDef] = ([], tree.flatten({})[1])
     decoder: CompiledCallable[..., object] = _fake(
         out_layouts=[_fake(dtype=DType.float32)],
@@ -540,8 +540,8 @@ def test_a_sampled_export_ships_the_feed_without_drafts(
         PipelineModules({GraphRole.DECODER.value: decoder}),
         kv_params,
     )
-    assert list(helpers) == [HelperRole.SPEC_REALIZE_MIXED_INPLACE.value]
-    assert names == [spec_realize_mixed_inplace_graph_name(2, 1, drafts=False)]
+    assert list(helpers) == [HelperRole.OVERLAP_FEED.value]
+    assert names == ["realize_future_tokens_inplace"]
 
 
 def test_only_a_graph_with_mrope_positions_takes_the_positions_feed() -> None:
