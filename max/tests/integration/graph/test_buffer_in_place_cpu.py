@@ -397,7 +397,7 @@ with _graph(
 with _graph(
     "matmul_cast_add_store",
     _buffer([4, 4], DType.int32),
-    _tensor([4, 4], DType.float16),
+    _tensor([4, 4], DType.float32),
     _tensor([4, 4], DType.int32),
 ) as matmul_cast_add_store:
     buf = matmul_cast_add_store.inputs[0].buffer
@@ -426,12 +426,12 @@ def test_matmul_epilogue_stores_to_loaded_buffer(
 def test_matmul_dtype_changing_epilogue_stores(
     models: dict[str, Model],
 ) -> None:
-    """Checks a float16 matmul whose epilogue casts to int32 and stores into
+    """Checks a float32 matmul whose epilogue casts to int32 and stores into
     an int32 buffer."""
     (b_after, _, _), _ = _run(
         models[matmul_cast_add_store.name],
         np.zeros((4, 4), dtype=np.int32),
-        np.ones((4, 4), dtype=np.float16),
+        np.ones((4, 4), dtype=np.float32),
         np.ones((4, 4), dtype=np.int32),
     )
     np.testing.assert_array_equal(b_after, np.full((4, 4), 5))
