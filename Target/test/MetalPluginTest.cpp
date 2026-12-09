@@ -1559,3 +1559,29 @@ TEST_F(DriverPluginContextTest, HostReachableAllocations) {
     EXPECT_EQ(reachable, true);
   }
 }
+
+TEST_F(DriverPluginContextTest, WrapResolvesGPUAndHostAddresses) {
+  constexpr uint64_t kSize = 256;
+  M_driver_context_t owner = contexts[0];
+  M_driver_memory_t base = nullptr;
+  ASSERT_SUCCESS(memory_alloc_sync(owner, kSize, &base));
+  auto freeBase = llvm::scope_exit([&] { memory_free_sync(owner, base); });
+  uint64_t address = 0;
+  ASSERT_SUCCESS(
+      memory_property(base, M_DRIVER_MEMORY_PROPERTY_ADDRESS, &address));
+  uint8_t *host = nullptr;
+  ASSERT_SUCCESS(
+      memory_property(base, M_DRIVER_MEMORY_PROPERTY_HOST_ADDRESS, &host));
+
+  M_driver_memory_t wrapped = nullptr;
+  ASSERT_SUCCESS(memory_wrap(owner, address + 16, kSize - 16,
+                             /*owning=*/false, &wrapped));
+  EXPECT_SUCCESS(memory_free_sync(owner, wrapped));
+  ASSERT_SUCCESS(memory_wrap(owner, reinterpret_cast<uint64_t>(host + 16),
+                             kSize - 16, /*owning=*/false, &wrapped));
+  uint64_t wrappedAddress = 0;
+  ASSERT_SUCCESS(memory_property(wrapped, M_DRIVER_MEMORY_PROPERTY_ADDRESS,
+                                 &wrappedAddress));
+  EXPECT_EQ(wrappedAddress, address + 16);
+  EXPECT_SUCCESS(memory_free_sync(owner, wrapped));
+}

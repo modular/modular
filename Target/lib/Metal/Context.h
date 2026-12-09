@@ -61,38 +61,6 @@ struct M_driver_context {
     allocations.erase(reinterpret_cast<uint64_t>(ptr));
   }
 
-  MTL::Buffer *getTrackedBuffer(void *ptr) {
-    std::lock_guard<std::mutex> lock(mutex);
-    auto it = allocations.find(reinterpret_cast<uint64_t>(ptr));
-    if (it != allocations.end())
-      return it->second.get();
-    return nullptr;
-  }
-
-  bool isTrackedBuffer(void *ptr) {
-    std::lock_guard<std::mutex> lock(mutex);
-    return allocations.find(reinterpret_cast<uint64_t>(ptr)) !=
-           allocations.end();
-  }
-
-  DriverResult<MTL::Buffer *>
-  getTrackedBufferFromGPUAddress(MTL::GPUAddress gpuAddress) {
-    std::lock_guard<std::mutex> lock(mutex);
-    for (auto &[_, buffer] : allocations) {
-      if (isGPUAddressWithin(buffer.get(), gpuAddress))
-        return buffer.get();
-    }
-    return tl::unexpected(device->driver->status.create(
-        "MTL::Buffer for GPU address 0x" + Twine::utohexstr(gpuAddress) +
-        " not found"));
-  }
-
-  bool isGPUAddressWithin(MTL::Buffer *buffer, MTL::GPUAddress gpuAddress) {
-    auto begin = buffer->gpuAddress();
-    auto end = begin + buffer->length();
-    return gpuAddress >= begin && gpuAddress < end;
-  }
-
   struct BufferWithOffset {
     MTL::Buffer *buffer;
     size_t offset;
@@ -116,6 +84,11 @@ struct M_driver_context {
     }
     return {nullptr, 0};
   }
+
+  BufferWithOffset findByAddress(uint64_t address);
+
+  // TODO(DRIV-832): O(N) launch and wrap; use MTLResidencySet + address map.
+  void useAllBuffers(MTL::ComputeCommandEncoder *encoder);
 
   std::mutex mutex;
   M_driver_device_t device;

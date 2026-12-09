@@ -29,6 +29,28 @@ M_driver_context_t M_driver_context::create(M_driver_device_t device) {
 
 void M_driver_context::destroy(M_driver_context_t context) { delete context; }
 
+// GPU and host ranges are disjoint; try the O(log N) host lookup first.
+M_driver_context::BufferWithOffset
+M_driver_context::findByAddress(uint64_t address) {
+  if (auto found = getBufferWithOffset(reinterpret_cast<const void *>(address));
+      found.isValid())
+    return found;
+  std::lock_guard<std::mutex> lock(mutex);
+  for (auto &[_, buffer] : allocations) {
+    MTL::GPUAddress begin = buffer->gpuAddress();
+    if (address >= begin && address < begin + buffer->length())
+      return {buffer.get(), static_cast<size_t>(address - begin)};
+  }
+  return {nullptr, 0};
+}
+
+// useResource only records on the encoder, so holding the lock is cheap.
+void M_driver_context::useAllBuffers(MTL::ComputeCommandEncoder *encoder) {
+  std::lock_guard<std::mutex> lock(mutex);
+  for (auto &[_, buffer] : allocations)
+    encoder->useResource(buffer.get(), MTL::ResourceUsageWrite);
+}
+
 DriverResult<M_driver_memory_t> M_driver_context::alloc(uint64_t size) {
   auto autoreleasePool = NS::TransferPtr(NS::AutoreleasePool::alloc()->init());
 
@@ -51,10 +73,8 @@ DriverResult<M_driver_memory_t> M_driver_context::alloc(uint64_t size) {
     return tl::unexpected(M_DRIVER_STATUS_OUT_OF_MEMORY);
 
   void *contents = buffer->contents();
-  if (!contents) {
-    buffer->release();
+  if (!contents)
     return tl::unexpected(M_DRIVER_STATUS_OUT_OF_MEMORY);
-  }
   M_driver_memory_t memory = new (std::nothrow) M_driver_memory{buffer.get()};
   if (!memory)
     return tl::unexpected(M_DRIVER_STATUS_OUT_OF_MEMORY);
@@ -174,17 +194,17 @@ DriverResult<M_driver_memory_t>
 M_driver_context::memoryWrap(uint64_t address, uint64_t size, bool owning) {
   auto autoreleasePool = NS::TransferPtr(NS::AutoreleasePool::alloc()->init());
 
-  auto gpuAddress = address;
-  auto buffer = getTrackedBufferFromGPUAddress(gpuAddress);
-  if (!buffer)
-    return tl::unexpected(buffer.error());
+  // The HAL also wraps pinned host pointers as copy endpoints.
+  auto found = findByAddress(address);
+  if (!found.isValid())
+    return tl::unexpected(device->driver->status.create(
+        "MTL::Buffer for address 0x" + Twine::utohexstr(address) +
+        " not found"));
 
-  M_driver_memory_t memory = new (std::nothrow)
-      M_driver_memory{*buffer, owning, gpuAddress - (*buffer)->gpuAddress()};
-  if (!memory) {
+  M_driver_memory_t memory =
+      new (std::nothrow) M_driver_memory{found.buffer, owning, found.offset};
+  if (!memory)
     return tl::unexpected(M_DRIVER_STATUS_OUT_OF_MEMORY);
-  }
-
   return memory;
 }
 
