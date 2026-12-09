@@ -436,6 +436,10 @@ def _shared_context[
     target
 ]:
     """Returns the device's live context, or creates and records one."""
+    # Each `DeviceContext` makes its own stream, so a plugin that limits the
+    # queues per context gets a context per `DeviceContext`.
+    if Bool(device.max_queues_per_context()):
+        return device.get_context()
     var key = (Int(Pointer(to=driver[])), Int(device._core[].id))
     var shared = _SHARED_CONTEXTS.get_or_create_ptr()
     # Create under the lock: a one-context-per-device plugin refuses a second.
