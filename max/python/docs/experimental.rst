@@ -24,10 +24,12 @@ Modules
 .. autosummary::
    :nosignatures:
 
+   max.experimental.cascade
    max.experimental.torch
 
 .. toctree::
    :maxdepth: 1
    :hidden:
 
+   experimental.cascade
    experimental.torch

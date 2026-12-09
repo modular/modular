@@ -303,6 +303,17 @@
           "items": [
             {
               "type": "category",
+              "label": "cascade",
+              "link": {
+                "type": "doc",
+                "id": "api/python/experimental.cascade"
+              },
+              "items": [
+                "__AUTOGEN:max.experimental.cascade__"
+              ]
+            },
+            {
+              "type": "category",
               "label": "torch",
               "link": {
                 "type": "doc",
