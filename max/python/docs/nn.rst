@@ -175,12 +175,17 @@ Context parallelism
 Mixture of experts
 ------------------
 
+Layers passed to ``moe_forward`` declare their accepted input layouts with
+``accepts_input_mapping``. Return additive contributions with a ``Partial``
+placement on each axis that needs summation. For a custom combination, perform
+it in ``forward`` and return the completed tensor with its resulting mapping.
+
 .. autosummary::
    :nosignatures:
    :toctree: generated
    :template: autosummary/class.rst
 
-   ~max.nn.common_layers.moe_exchange.SumsOverDevices
+   ~max.nn.common_layers.moe_exchange.SupportsInputMapping
 
 .. autosummary::
    :nosignatures:

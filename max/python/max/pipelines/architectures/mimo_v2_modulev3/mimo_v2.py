@@ -74,9 +74,8 @@ class ParallelismMode(enum.Enum):
 
     TP_EP = "tp_ep"
     """TP attention + whole experts per device on the allreduce EP
-    backend. The residual collectives are TP_TP's: the combine emits each
-    device's partial top-k sum and the residual add's allreduce completes
-    it."""
+    backend. The combine emits each device's partial top-k sum. An
+    allreduce completes the sum before the residual addition."""
 
     DP_EP = "dp_ep"
     """DP attention + EP MoE, no residual collectives. Each one-device
@@ -136,12 +135,11 @@ class MiMoV2RMSNorm(RMSNorm):
 
 
 class MiMoV2DecoderLayer(Module[..., Tensor]):
-    """Pre-norm attention and MLP (dense or MoE), per the parallelism mode.
+    """Pre-norm attention followed by a dense MLP or MoE.
 
-    The residual collectives are the placement conversions: an attention or
-    MoE output that lands as a partial sum reduces through its ``.to`` cast
-    back to the residual's mapping, which is a no-op once every shard is
-    already complete (data parallelism).
+    The feed-forward layer declares its accepted input mappings.
+    ``moe_forward`` restores the input mapping so each rank can add its
+    feed-forward output to the corresponding residual.
     """
 
     def __init__(
@@ -150,11 +148,9 @@ class MiMoV2DecoderLayer(Module[..., Tensor]):
         mlp: MiMoV2MLP | MiMoV2MoE,
         input_layernorm: MiMoV2RMSNorm,
         post_attention_layernorm: MiMoV2RMSNorm,
-        data_parallel: bool = False,
     ) -> None:
         self.self_attn = attention
         self.mlp = mlp
-        self.data_parallel = data_parallel
         self.input_layernorm = input_layernorm
         self.post_attention_layernorm = post_attention_layernorm
 
@@ -169,14 +165,15 @@ class MiMoV2DecoderLayer(Module[..., Tensor]):
         """Runs the layer.
 
         Args:
-            h: The replicated residual stream, ``[tokens, hidden]``.
+            h: The residual stream, ``[tokens, hidden]``, replicated for TP
+                attention or sharded by token for DP attention.
             kv_collections: The layer's KV group, one per device.
             freqs_cis: The group's RoPE table, replicated.
-            input_row_offsets: Ragged sequence boundaries, replicated.
+            input_row_offsets: Ragged sequence boundaries for this rank's requests.
             ep: The exchange's buffers, when the MoE runs expert-parallel.
 
         Returns:
-            The layer's output, replicated.
+            The layer's output on the input mapping.
         """
         h = h + self.self_attn(
             h,
@@ -197,15 +194,8 @@ class MiMoV2DecoderLayer(Module[..., Tensor]):
         args: tuple[object, ...] = (
             (ep,) if isinstance(self.mlp, MiMoV2ExpertParallelMoE) else ()
         )
-        # Only data-parallel replicas route through moe_forward: the
-        # tensor-parallel modes complete the feed-forward in the residual
-        # add's allreduce.
-        mlp_out = (
-            moe_forward(self.mlp, norm_h, *args, call=block)
-            if self.data_parallel
-            else block(norm_h, *args)
-        )
-        return h + mlp_out.to(h.mapping)
+        mlp_out = moe_forward(self.mlp, norm_h, *args, call=block)
+        return h + mlp_out
 
 
 class _MiMoV2(Module[..., ModuleV3Outputs]):
@@ -306,10 +296,8 @@ class _MiMoV2(Module[..., ModuleV3Outputs]):
                 "An EP config arrives without an EP parallelism "
                 f"mode: mode={self.mode}, ep_config={config.ep_config}"
             )
-        # The allreduce backend completes each token's top-k sum in the
-        # residual allreduce, which only a replicated stream has; the P2P
-        # backend needs each token on one device, which only DP attention
-        # gives.
+        # The allreduce backend sums contributions for the same tokens on
+        # every rank. The P2P backend takes each token from its DP replica.
         if ep_config is not None and (
             ep_config.use_allreduce == self.dp_attention
         ):
@@ -426,7 +414,6 @@ class _MiMoV2(Module[..., ModuleV3Outputs]):
                     post_attention_layernorm=MiMoV2RMSNorm(
                         config.hidden_size, eps=config.rms_norm_eps
                     ),
-                    data_parallel=self.dp_attention,
                 )
             )
         self.layers = ModuleList(layers)

@@ -33,6 +33,9 @@ from max.graph import DimLike, Graph, TensorValue
 from max.nn import Module
 from max.nn._graph_ops.ep import _SHARED_EXPERT_STREAM_ID
 from max.nn.activation import GatedActivation
+from max.nn.common_layers._layer_distribution import (
+    is_hidden_state_mapping_compatible,
+)
 from max.nn.common_layers._sharding import shard_and_stack
 from max.nn.common_layers.mesh_axis import DP
 from max.nn.common_layers.moe import MoEGate
@@ -158,8 +161,8 @@ def _on_device(module: _M, device: int) -> _M:
 class _EPExchange:
     """The :mod:`max.nn.ep` exchange, over the buffers of one forward.
 
-    Each dispatch returns the tokens each device received, and each combine
-    returns one result per device, in mesh order.
+    Each dispatch returns the tokens each device received. The combine
+    result carries its placement through the shared-expert addition.
     """
 
     def __init__(self, layer: ExpertParallelMoE, buffers: EPBuffers) -> None:
@@ -251,22 +254,16 @@ class _EPExchange:
 
     def combine(
         self, outputs: list[Tensor], x: Tensor, weights: Tensor
-    ) -> list[Tensor]:
+    ) -> Tensor:
         sent, route = self._sent(outputs)
-        return list(
-            combine(
-                self._config, self._buffers, sent, route, x, weights
-            ).local_shards
-        )
+        return combine(self._config, self._buffers, sent, route, x, weights)
 
     def combine_local(
         self, outputs: list[Tensor], weights: Tensor, ids: Tensor
-    ) -> list[Tensor]:
+    ) -> Tensor:
         sent, route = self._sent(outputs)
-        return list(
-            combine_local(
-                self._config, self._buffers, sent, route, weights, ids
-            ).local_shards
+        return combine_local(
+            self._config, self._buffers, sent, route, weights, ids
         )
 
 
@@ -649,24 +646,9 @@ class QuantizedMoE(Module[..., Tensor]):
             stream_id=_SHARED_EXPERT_STREAM_ID,
         )
 
-    @property
-    def needs_every_row(self) -> bool:
-        """Whether every device must hold every row of the input.
-
-        See :class:`~max.nn.common_layers.moe_exchange.SumsOverDevices`.
-        """
-        return False
-
-    def complete_rows(self, y: Tensor) -> Tensor:
-        """Completes a :meth:`forward` result that the devices hold in parts.
-
-        Args:
-            y: What :meth:`forward` returned for rows replicated on the mesh.
-
-        Returns:
-            The complete output rows, replicated on the mesh.
-        """
-        return y
+    def accepts_input_mapping(self, mapping: DeviceMapping) -> bool:
+        """Accepts replicated or token-sharded hidden states."""
+        return is_hidden_state_mapping_compatible(mapping, self.mesh)
 
     def forward(self, x: Tensor) -> Tensor:
         """Forward pass for the MoE layer.
@@ -858,24 +840,12 @@ class TensorParallelMoE(QuantizedMoE):
         router_idx, router_weight = self.gate(x)
         return self._routed_experts_out(x, router_idx, router_weight)
 
-    @property
-    def needs_every_row(self) -> bool:
-        """Whether every device must hold every row of the input.
-
-        Always, because each device holds a slice of every expert.
-        """
-        return True
-
-    def complete_rows(self, y: Tensor) -> Tensor:
-        """Sums the devices' partial outputs.
-
-        Args:
-            y: What :meth:`forward` returned.
-
-        Returns:
-            The complete output rows, replicated on the mesh.
-        """
-        return y.to(DeviceMapping.replicated(y.mesh))
+    def accepts_input_mapping(self, mapping: DeviceMapping) -> bool:
+        """Each tensor-parallel rank consumes every token in its group."""
+        # _set_mesh and the stacked expert kernels split over the sole axis.
+        return self.mesh.ndim == 1 and is_hidden_state_mapping_compatible(
+            mapping, self.mesh, replicated_axes=self.mesh.axis_names
+        )
 
     def forward(self, x: Tensor) -> Tensor:
         """Forward pass for the tensor-parallel MoE layer.
@@ -1404,27 +1374,15 @@ class ExpertParallelMoE(QuantizedMoE):
             mapping=DeviceMapping(self.mesh, (Partial(),)),
         )
 
-    @property
-    def needs_every_row(self) -> bool:
-        """Whether every device must hold every row.
-
-        The all-reduce exchange has each device route every row to its own
-        experts; the peer-to-peer exchange dispatches a device's own rows.
-        """
-        return self.ep_config.use_allreduce
-
-    def complete_rows(self, y: Tensor) -> Tensor:
-        """Sums the devices' partial outputs under the all-reduce exchange.
-
-        Args:
-            y: What :meth:`forward` returned for rows replicated on the mesh.
-
-        Returns:
-            The complete output rows, replicated on the mesh.
-        """
-        if self.ep_config.use_allreduce:
-            return F.allreduce_sum(y)
-        return y
+    def accepts_input_mapping(self, mapping: DeviceMapping) -> bool:
+        """The exchange backend determines how its ranks receive tokens."""
+        required = Replicated() if self.ep_config.use_allreduce else Sharded(0)
+        return is_hidden_state_mapping_compatible(mapping, self.mesh) and all(
+            size == 1 or p == required
+            for size, p in zip(
+                mapping.mesh.mesh_shape, mapping.placements, strict=True
+            )
+        )
 
     def forward(
         self,
@@ -1547,14 +1505,14 @@ class ExpertParallelMoE(QuantizedMoE):
             # was issued back before dispatch.
             combine_results = exchange.combine(down_bundle, x, router_weight)
 
-        # The combine returns each device exactly the tokens it dispatched,
-        # so the output placement matches the input's.
+        # A local combine leaves partial sums; a peer exchange returns each
+        # rank's token rows. Adding the shared experts preserves that layout.
         outputs: list[Tensor] = []
-        for i, out in enumerate(combine_results):
+        for i, out in enumerate(combine_results.local_shards):
             if i in shared_by_device:
                 out = out + shared_by_device[i]
             outputs.append(out.cast(x_shards[i].dtype))
         return Tensor.from_shard_values(
             [TensorValue(shard) for shard in outputs],
-            mapping=x.mapping,
+            mapping=combine_results.mapping,
         )

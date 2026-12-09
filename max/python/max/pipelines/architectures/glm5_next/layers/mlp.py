@@ -28,7 +28,6 @@ from max import functional as F
 from max.driver import accelerator_architecture_name, accelerator_count
 from max.dtype import DType
 from max.graph import StaticDim
-from max.nn import Module
 from max.nn._graph_ops import _is_sm10x_gpu, moe_sigmoid_gemv_router_supports
 from max.nn.common_layers import quant_ops
 from max.nn.common_layers.moe import MoEGate
@@ -352,7 +351,7 @@ def build_mlp(
     config: Glm5NextConfig,
     layer_idx: int,
     ep_config: EPConfig | None,
-) -> Module[..., Tensor]:
+) -> Glm5NextMLP | Glm5NextExpertParallelMoE | Glm5NextTensorParallelMoE:
     """Returns layer ``layer_idx``'s feed-forward block.
 
     Dense below ``first_k_dense_replace``, MoE from there on, quantized as

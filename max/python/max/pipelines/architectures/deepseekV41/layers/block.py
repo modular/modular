@@ -33,7 +33,7 @@ from max.nn.common_layers.moe_exchange import moe_forward
 from max.nn.ep import EPBuffers
 from max.nn.ep_config import EPConfig
 from max.tensor import Tensor
-from max.tensor.sharding import DeviceMapping, DeviceMesh
+from max.tensor.sharding import DeviceMapping, DeviceMesh, Replicated, Sharded
 
 from ..interface import block_group
 from ..layer_resolver import LayerInfo
@@ -234,6 +234,11 @@ class FeedForward(Module[..., Tensor]):
             expert_format=config.routed_expert_format,
             raw_checkpoint_weights=config.raw_checkpoint_weights,
         )
+
+    def accepts_input_mapping(self, mapping: DeviceMapping) -> bool:
+        """DP keeps the same local tokens as the image mask and prequantized inputs."""
+        placement = Sharded(0) if self.data_parallel else Replicated()
+        return mapping.mesh == self.mesh and mapping.placements == (placement,)
 
     def forward(
         self,

@@ -30,6 +30,7 @@ from max.nn.common_layers.quant_linear import (
     QuantizedMLP,
     tensor_parallel_mlp,
 )
+from max.nn.common_layers.quant_moe import QuantizedMoE
 from max.nn.ep import EPBuffers
 from max.nn.ep_config import EPConfig
 from max.nn.norm import RMSNorm
@@ -70,7 +71,7 @@ def _get_mlp(
     mode: ParallelismMode,
     layer_idx: int,
     ep_config: EPConfig | None = None,
-) -> Module[[Tensor], Tensor]:
+) -> QuantizedMLP | QuantizedMoE:
     """Returns either an MoE or MLP module for the given layer index.
 
     Mirrors the V3 selection, with the V3.2 float32-accumulation variants and

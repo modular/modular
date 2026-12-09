@@ -53,7 +53,7 @@ def _get_mlp(
     config: DeepseekV3Config,
     mode: ParallelismMode,
     layer_idx: int,
-) -> Module[[Tensor], Tensor]:
+) -> QuantizedMLP | QuantizedMoE:
     """Returns either an MoE or MLP module for the given layer index.
 
     The MoE variant is selected by the parallelism strategy: expert
