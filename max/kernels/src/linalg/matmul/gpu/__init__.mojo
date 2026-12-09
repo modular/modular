@@ -759,6 +759,99 @@ def _amd_bm16_small_m_block_n[
     return 0
 
 
+def _amd_k31_narrow_k[
+    c_type: DType,
+    a_type: DType,
+    b_type: DType,
+    static_N: Int,
+    static_K: Int,
+](m: Int) -> Bool:
+    """Whether the narrow-K bf16 decode arm owns this shape and row count.
+
+    The arm covers one shape: the MoE exit projection (N=7168, K=1216) for
+    2 <= m <= 64. It launches `AMDMatmul` with block (16, 16) and block_k 128.
+    Compared with the default block (16, 32) and block_k 64, that doubles the
+    CTA count and halves the K-loop trip count, which fills the GPU better at
+    decode M.
+
+    K is pinned to 1216 instead of a `<= 1280` band because the neighboring
+    o_proj (N=7168, K=1536) gains nothing from this tile. gfx950 and bf16
+    output only.
+    """
+    comptime if _accelerator_arch() != "amdgpu:gfx950":
+        return False
+    comptime if not (
+        a_type == .bfloat16 and b_type == .bfloat16 and c_type == .bfloat16
+    ):
+        return False
+
+    comptime if static_N == 7168 and static_K == 1216:
+        return 2 <= m <= 64
+
+    return False
+
+
+def _amd_k31_small_m_tile[
+    c_type: DType,
+    a_type: DType,
+    b_type: DType,
+    static_N: Int,
+    static_K: Int,
+](m: Int) -> Int:
+    """Returns which decode tile the K3.1 bands launch, or 0 to keep the
+    auto-scored block shape.
+
+    The auto-scored arm (`_amdgpu_matmul_build_block_shape_list`) ranks a
+    candidate by how many CTAs sit idle in the last wave. It prefers the tile
+    that exactly fills a 256-CTA wave even when every CTA does a fraction of
+    the work. Two shapes lose the most to that rule:
+
+    - N == 7168, K == 1536 (the `o_proj`): the scorer picks BM16 x BN224.
+      Larger M gets a squarer tile instead:
+      M ==  64 -> code 1, `AMDMatmul` BM16 x BN64
+      M == 128 -> code 2, `AMDMatmul` BM64 x BN64
+      M == 256 -> code 3, `AMDMatmul` BM64 x BN128
+      M == 32 and every other M keep the scorer, whose pick is already close
+      to the best tile there.
+    - N == 8448, K == 7168 (the dense-MLP gate+up, 8448 = 2 x 4224): N is
+      past the 4-wave gate's N <= 8192 cap, so the scorer picks a BM32 tile
+      and the 4-wave split-K arm is unreachable. These bands route to it:
+      17 <= m <= 64   -> code 4, 4-wave split-K(4), BM = BN = 64
+      65 <= m <= 128  -> code 5, 4-wave split-K(2), BM = BN = 128
+      129 <= m <= 256 -> code 6, 4-wave split-K(4), BM = BN = 128, BK = 64
+      m <= 16 keeps the BM16 small-M band, and m > 256 keeps the scorer.
+
+    Both bands are pinned to their (N, K) family and to the listed M ranges;
+    every other shape and M keeps the auto-scored pick. gfx950 and bf16
+    output only.
+    """
+    comptime if _accelerator_arch() != "amdgpu:gfx950":
+        return 0
+    comptime if not (
+        a_type == .bfloat16 and b_type == .bfloat16 and c_type == .bfloat16
+    ):
+        return 0
+
+    comptime if static_N == 7168 and static_K == 1536:
+        if m == 64:
+            return 1
+        if m == 128:
+            return 2
+        if m == 256:
+            return 3
+        return 0
+
+    comptime if static_N == 8448 and static_K == 7168:
+        if 17 <= m <= 64:
+            return 4
+        if 65 <= m <= 128:
+            return 5
+        if 129 <= m <= 256:
+            return 6
+
+    return 0
+
+
 @inline(.always)
 def _matmul_gpu[
     *,
@@ -1253,6 +1346,38 @@ def _matmul_gpu_impl[
                     )
                     return _multistage_gemm[config]()
 
+                # Narrow-K bf16 decode GEMM: the MoE exit projection
+                # (N=7168, K=1216) runs 92 times per decode step. See
+                # `_amd_k31_narrow_k` for the measured before/after and the
+                # shapes it deliberately leaves alone. The win comes from
+                # `block_k` 64 -> 128 and `block_n` 32 -> 16 -- half as many
+                # K-loop tiles per CTA, twice as many CTAs -- not from the
+                # stage count: `num_pipeline_stages` is inert under
+                # `AMDMatmul`, whose single-buffer pipeline
+                # (`build_default_matmul_schedule`) never reads it.
+                comptime if (
+                    transpose_b
+                    and not has_epilogue_fn
+                    and not has_compute_fn
+                    and not get_defined_bool["AUTOTUNING_MODE", False]()
+                    and get_defined_int["TUNE_4WAVE_KERNEL", 0]() == 0
+                ):
+                    var k31_narrow_k = _amd_k31_narrow_k[
+                        c_type, a_type, b_type, static_N, static_K
+                    ](m)
+                    if k31_narrow_k:
+                        comptime narrow_k_config = MatmulConfig[
+                            a_type, b_type, c_type, transpose_b
+                        ](
+                            block_tile_shape=(16, 16, 128),
+                            warp_tile_shape=(16, 16, 128),
+                            num_pipeline_stages=4,
+                        )
+                        logger.info(
+                            "Executing: AMD BM16 x BN16 narrow-K bf16 matmul"
+                        )
+                        return _multistage_gemm[narrow_k_config]()
+
                 comptime if (
                     transpose_b
                     and _is_amd_small_m_gemv[
@@ -1512,6 +1637,111 @@ def _matmul_gpu_impl[
                                 "Executing: AMD BM16 x BN32 small-M bf16 matmul"
                             )
                             return _multistage_gemm[config]()
+
+                    # Measured decode tiles for the two K3.1 shapes the
+                    # wave-count scorer mis-picks: the 7168x1536 `o_proj`
+                    # and the 8448x7168 dense-MLP gate+up. See
+                    # `_amd_k31_small_m_tile` for the per-M table and the
+                    # measured before/after. Every other shape and M keeps
+                    # the auto-scored block shape; autotuning builds keep
+                    # authority over the launch.
+                    comptime if (
+                        not get_defined_bool["AUTOTUNING_MODE", False]()
+                        and get_defined_int["TUNE_4WAVE_KERNEL", 0]() == 0
+                    ):
+                        var k31_tile = _amd_k31_small_m_tile[
+                            c_type, a_type, b_type, static_N, static_K
+                        ](m)
+                        match k31_tile:
+                            case 1:
+                                comptime config = (
+                                    _amdgpu_matmul_config_from_block_shape[
+                                        c_type,
+                                        a_type,
+                                        b_type,
+                                        transpose_b,
+                                        static_K,
+                                        pdl_level,
+                                    ]((16, 64))
+                                )
+                                logger.info(
+                                    "Executing: AMD bf16 7168x1536 o_proj"
+                                    " BM16 x BN64 matmul"
+                                )
+                                return _multistage_gemm[config]()
+                            case 2:
+                                comptime config = (
+                                    _amdgpu_matmul_config_from_block_shape[
+                                        c_type,
+                                        a_type,
+                                        b_type,
+                                        transpose_b,
+                                        static_K,
+                                        pdl_level,
+                                    ]((64, 64))
+                                )
+                                logger.info(
+                                    "Executing: AMD bf16 7168x1536 o_proj"
+                                    " BM64 x BN64 matmul"
+                                )
+                                return _multistage_gemm[config]()
+                            case 3:
+                                comptime config = (
+                                    _amdgpu_matmul_config_from_block_shape[
+                                        c_type,
+                                        a_type,
+                                        b_type,
+                                        transpose_b,
+                                        static_K,
+                                        pdl_level,
+                                    ]((64, 128))
+                                )
+                                logger.info(
+                                    "Executing: AMD bf16 7168x1536 o_proj"
+                                    " BM64 x BN128 matmul"
+                                )
+                                return _multistage_gemm[config]()
+                            case _:
+                                pass
+
+                        # `comptime if`, not `if`: the split-K launcher
+                        # asserts K / num_splits % (2 * BK) == 0, which the
+                        # 7168x1536 o_proj shape (K = 1536) fails, and that
+                        # BK is a multiple of the 128-wide FP8 MMA K, which
+                        # rules out the BK = 64 arm for FP8 inputs. Mojo
+                        # type-checks every branch of a runtime `if`, so both
+                        # gates have to be comptime.
+                        comptime if (
+                            a_type == .bfloat16 and static_K % 1024 == 0
+                        ):
+                            match k31_tile:
+                                case 4:
+                                    logger.info(
+                                        "Executing: AMD 4-wave + split-K(4)"
+                                        " bf16 dense-MLP matmul (BM=BN=64)"
+                                    )
+                                    return _launch_4wave_split_k[
+                                        4, block_m=64, block_n=64
+                                    ]()
+                                case 5:
+                                    logger.info(
+                                        "Executing: AMD 4-wave + split-K(2)"
+                                        " bf16 dense-MLP matmul (BM=BN=128)"
+                                    )
+                                    return _launch_4wave_split_k[
+                                        2, block_m=128, block_n=128
+                                    ]()
+                                case 6:
+                                    logger.info(
+                                        "Executing: AMD 4-wave + split-K(4)"
+                                        " bf16 dense-MLP matmul (BM=BN=128,"
+                                        " BK=64)"
+                                    )
+                                    return _launch_4wave_split_k[
+                                        4, block_m=128, block_n=128, block_k=64
+                                    ]()
+                                case _:
+                                    pass
 
                     comptime if (
                         static_N >= 1024

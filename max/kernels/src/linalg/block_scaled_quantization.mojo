@@ -17,6 +17,7 @@ from std.atomic import Atomic, Ordering
 from std.math import align_up, ceildiv, iota, rsqrt
 from std.math.uutils import uceildiv, udivmod, ufloordiv
 from std.memory import unsafe_stack_allocation
+from std.os import abort
 from max.gpu import (
     block_idx,
     thread_idx,
@@ -5372,9 +5373,12 @@ def moe_gather_quantize_mx_amd[
 
 
 # The one-launch sort+gather+quantize covers at most this many fanned slots:
-# past it the per-CTA O(P) rank scan stops paying against the two-launch
-# `moe_create_indices` + `moe_source_scatter_quantize_mx_amd` chain; the
-# fused arm measured ahead at every covered decode batch.
+# past it the per-CTA O(P) rank scan stops paying against the
+# `moe_create_indices` chain. Measured on MI355 at K3's widths, this launch
+# against `moe_cast_window_bf16` + `moe_create_indices` + the source-major
+# scatter (back-to-back batch mean): 1024 slots 8.0 vs 13.4 us, 2048 14.8 vs
+# 15.7 us, 4096 30.3 vs 20.7 us -- a wash at 2048, behind past it, so the
+# rank scan stays bounded by the slots one block can hold.
 comptime _MOE_SORT_FUSED_MAX_SLOTS = 1024
 
 # Fused-reduce query slots per CTA: the CTA's own pair-key rank plus the CSR
@@ -5633,7 +5637,7 @@ def _moe_sort_gather_quantize_mx_amd_kernel[
                     result[q] = UInt32(0)
             barrier()
 
-        # Fused scan: count the chunk's keys below every query bound, then
+        # Fused scan: count this thread's keys below every query bound, then
         # reduce all counts in one pass (warp shuffle, one LDS partial per
         # query per warp, warp 0 folds the per-warp partials; a ragged
         # block folds the same counts through LDS atomics instead).
@@ -6189,6 +6193,8 @@ def _moe_source_scatter_quantize_mx_amd_kernel[
     ScalesEngine: TensorEngine,
     InputEngine: TensorEngine,
     RestoreEngine: TensorEngine,
+    *,
+    cast_cols: Int = 0,
 ](
     output: TileTensor[
         .float8_e4m3fn, output_layout, MutAnyOrigin, Engine=OutputEngine
@@ -6202,6 +6208,7 @@ def _moe_source_scatter_quantize_mx_amd_kernel[
     ],
     topk: Int32,
     num_slots: Int32,
+    window: Optional[MutPointer[Scalar[.bfloat16], MutAnyOrigin]],
 ):
     """Source-major fan-out scatter + MXFP8 quantize, AMD CDNA4 (MI355X).
 
@@ -6214,7 +6221,9 @@ def _moe_source_scatter_quantize_mx_amd_kernel[
     fan-out this reads each bf16 row once instead of `topk` times, cutting
     the glue chain's dominant traffic. A pair whose expert id was out of
     range never lands in the CSR; its restore entry holds the `num_slots`
-    sentinel and the write is skipped.
+    sentinel and the write is skipped. At `cast_cols > 0` the CTA also
+    rounds the producer row's trailing window to bfloat16 -- the cast
+    `moe_cast_window_bf16` would otherwise run as its own launch.
     """
     comptime assert OutputEngine.element_size == 1
     comptime assert ScalesEngine.element_size == 1
@@ -6254,6 +6263,34 @@ def _moe_source_scatter_quantize_mx_amd_kernel[
                 if tid % 4 == 0:
                     scales.store((pos, tid // 4), e8m0_scale)
 
+        # The producer row's trailing window, rounded to bfloat16 for its own
+        # consumer. The CTA already owns token row `t`, so this costs one
+        # vector step per pass and saves a launch.
+        comptime if cast_cols > 0:
+            guard case .some(window_ptr) = window else:
+                abort(
+                    "moe_source_scatter_quantize_mx_amd: cast_cols is set but"
+                    " no window pointer was passed"
+                )
+            var window_tile = TileTensor(
+                window_ptr,
+                row_major((Int(input.dim(0)), Idx[cast_cols])),
+            )
+            comptime out_align_bf16 = align_of[SIMD[.bfloat16, 8]]()
+            # The CTA has `num_cols // 8` threads, so a window wider than the
+            # quantized columns needs more than one pass.
+            comptime vec = 8
+            comptime stride = num_cols
+            var window_col = vec * tid
+            while window_col < cast_cols:
+                var window_vec = input.load[width=vec, alignment=in_align](
+                    (t, num_cols + window_col)
+                )
+                window_tile.store[alignment=out_align_bf16](
+                    (t, window_col), window_vec.cast[.bfloat16]()
+                )
+                window_col += stride
+
 
 @inline(.always)
 def moe_source_scatter_quantize_mx_amd[
@@ -6261,6 +6298,7 @@ def moe_source_scatter_quantize_mx_amd[
     out_dtype: DType = .float8_e4m3fn,
     scales_dtype: DType = .float8_e8m0fnu,
     in_dtype: DType = .bfloat16,
+    cast_cols: Int = 0,
     //,
     OutputEngine: TensorEngine,
     ScalesEngine: TensorEngine,
@@ -6281,6 +6319,7 @@ def moe_source_scatter_quantize_mx_amd[
         mut=False, .uint32, address_space=.generic, ..., Engine=RestoreEngine
     ],
     topk: Int,
+    window: Optional[MutPointer[Scalar[.bfloat16], MutAnyOrigin]] = None,
 ) raises:
     """Scatters each token's MXFP8-quantized row to its sorted slots.
 
@@ -6305,6 +6344,9 @@ def moe_source_scatter_quantize_mx_amd[
             reduce's output, read without the separate bf16 cast -- rounds
             through bfloat16 before the quantize, so it produces the same
             payload and scales.
+        cast_cols: Width of the trailing window the CTA also rounds to
+            bfloat16, at columns `[num_cols, num_cols + cast_cols)`. Zero
+            leaves the window untouched.
         OutputEngine: Engine policy of the `output_tile` tensor.
         ScalesEngine: Engine policy of the `scales_tile` tensor.
         InputEngine: Engine policy of the `input_tile` tensor.
@@ -6322,6 +6364,8 @@ def moe_source_scatter_quantize_mx_amd[
             uint32 with `P == M * topk`. A pair whose expert id was out of
             range holds the `P` sentinel and is skipped.
         topk: Experts per token; at least 1.
+        window: The `[M, cast_cols]` bfloat16 window output, row-major
+            contiguous when `cast_cols > 0`; unused otherwise.
 
     Raises:
         Error: If any tensor's shape or stride disagrees with the
@@ -6377,6 +6421,20 @@ def moe_source_scatter_quantize_mx_amd[
             "moe_source_scatter_quantize_mx_amd: an output's shape disagrees"
             " with the moe_create_indices + gather+quantize contract"
         )
+    comptime if cast_cols > 0:
+        comptime assert (
+            cast_cols % 8 == 0
+        ), "a cast window needs a multiple of 8 columns"
+        if not window:
+            raise Error(
+                "moe_source_scatter_quantize_mx_amd: cast_cols is set but no"
+                " window was given"
+            )
+        if Int(input_tile.dim[1]()) < num_cols + cast_cols:
+            raise Error(
+                "moe_source_scatter_quantize_mx_amd: the input row must hold"
+                " num_cols + cast_cols columns to cast the window"
+            )
     if not moe_source_scatter_quantize_supported(num_cols):
         raise Error(
             "moe_source_scatter_quantize_mx_amd: "
@@ -6413,6 +6471,7 @@ def moe_source_scatter_quantize_mx_amd[
         ScalesEngine,
         InputEngine,
         RestoreEngine,
+        cast_cols=cast_cols,
     ]
 
     ctx.enqueue_function[kernel](
@@ -6422,6 +6481,7 @@ def moe_source_scatter_quantize_mx_amd[
         restore_tile,
         Int32(topk),
         Int32(num_slots),
+        window,
         grid_dim=(num_tokens, 1, 1),
         block_dim=(num_cols // 8, 1, 1),
         attributes=pdl_launch_attributes(PDLLevel.ON),

@@ -413,6 +413,8 @@ mojo_binary(
             "gpu/linalg/bench_grouped_fp8_unaligned_starts.mojo",
             # Same reason: the GLM-5.3-Flash router arms, timed on remote B200.
             "gpu/linalg/bench_router_gate_gemv_glm.mojo",
+            # Same reason: the K3 MoE routing-glue arms, timed on remote MI355.
+            "gpu/nn/bench_moe_glue_chain.mojo",
         ],
     )
 ]
@@ -475,6 +477,8 @@ mojo_binary(
             "gpu/linalg/bench_grouped_fp8_unaligned_starts.mojo",
             # Same reason: the GLM-5.3-Flash router arms, timed on remote B200.
             "gpu/linalg/bench_router_gate_gemv_glm.mojo",
+            # Same reason: the K3 MoE routing-glue arms, timed on remote MI355.
+            "gpu/nn/bench_moe_glue_chain.mojo",
         ],
     )
 ]
@@ -607,6 +611,37 @@ build_test(
     name = "gpu/linalg/bench_grouped_matmul_bf16_tile_n.mojo.test",
     tags = ["gpu"],
     targets = ["gpu/linalg/bench_grouped_matmul_bf16_tile_n.mojo.run"],
+)
+
+# The K3 MoE routing-glue chain and its fused arms (`--test_arg=--M=...`,
+# `--kernels=...`); out of the `gpu/**` glob so it can be timed on remote
+# MI355, as the benchmarks above.
+mojo_test(
+    name = "gpu/nn/bench_moe_glue_chain.mojo.run",
+    size = "enormous",
+    srcs = ["gpu/nn/bench_moe_glue_chain.mojo"],
+    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
+    enable_assertions = False,
+    exec_properties = {
+        "test.resources:gpu-memory": "32",
+    },
+    tags = [
+        "gpu",
+        "manual",
+    ],
+    target_compatible_with = ["//:mi355_gpu"],
+    deps = [
+        "//max:internal_utils",
+        "//max:layout",
+        "//max:nn",
+        "@mojo//:std",
+    ],
+)
+
+build_test(
+    name = "gpu/nn/bench_moe_glue_chain.mojo.test",
+    tags = ["gpu"],
+    targets = ["gpu/nn/bench_moe_glue_chain.mojo.run"],
 )
 
 # SM100 blockwise-FP8 grouped matmul at GLM-5.3-Flash's EP4 MoE shapes, one
