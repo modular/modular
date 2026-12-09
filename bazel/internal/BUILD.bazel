@@ -213,29 +213,48 @@ mojo_copts_toolchain(
 )
 
 mojo_toolchain(
-    name = "mojo_toolchain_target",
+    name = "macos_mojo_toolchain_impl",
     lld = "@llvm-project//lld:lld",
     mojo = "//Mojo/tools/mojo",
-    tags = [TOP_LEVEL_TAG],  # Used in oss.MODULE.bazel
+    tags = [TOP_LEVEL_TAG],  # Used in MODULE.bazel
 )
 
-# `mojo_toolchain_target` built in the `production` config under `--config=asan`,
-# for `use_production_compiler_for_asan`. Not registered.
+mojo_toolchain(
+    name = "linux_mojo_toolchain_impl",
+    # Only difference: This lets Linux cross compile to Mac.
+    # _not_ a select() since this concerns the exec platform, not the target platform.
+    # If we switch Mac to also using this, we can merge this with the target above.
+    build_env = {"MODULAR_METAL_INTREE_METALLIB": "1"},
+    lld = "@llvm-project//lld:lld",
+    mojo = "//Mojo/tools/mojo",
+    tags = [TOP_LEVEL_TAG],  # Used in MODULE.bazel
+)
+
+# The source-built toolchain, built in the `production` config under
+# `--config=asan`, for `use_production_compiler_for_asan`. Not registered.
+# NOTE: This always uses the Linux toolchain, as we only use it for asan.
 mojo_toolchain_variant(
     name = "mojo_toolchain_production",
-    src = ":mojo_toolchain_target",
+    src = ":linux_mojo_toolchain_impl",
     new_config = asan_to_production_config_select,
     visibility = ["//visibility:public"],
 )
 
-# SDLC-4549: the source-built Mojo toolchain is now the only one (the prebuilt
-# nightly `@mojo_toolchains` and the `use_prebuilt_mojo_toolchain` flag are gone),
-# so it is registered unconditionally.
-# Don't split toolchains on OS, we don't care about cross compilation here.
 toolchain(
-    name = "mojo_toolchain",
-    tags = [TOP_LEVEL_TAG],  # Used in oss.MODULE.bazel
-    toolchain = ":mojo_toolchain_target",
+    name = "macos_mojo_toolchain",
+    exec_compatible_with = ["@platforms//os:macos"],
+    tags = [TOP_LEVEL_TAG],  # Used in MODULE.bazel
+    target_compatible_with = ["@platforms//os:macos"],
+    toolchain = ":macos_mojo_toolchain_impl",
+    toolchain_type = "@rules_mojo//:toolchain_type",
+)
+
+toolchain(
+    name = "linux_mojo_toolchain",
+    exec_compatible_with = ["@platforms//os:linux"],
+    tags = [TOP_LEVEL_TAG],  # Used in MODULE.bazel
+    # Note: No target_compatible_with, to allow cross-compilation
+    toolchain = ":linux_mojo_toolchain_impl",
     toolchain_type = "@rules_mojo//:toolchain_type",
 )
 
@@ -244,11 +263,7 @@ toolchain(
 # anything compiled against the source-built `std`.
 alias(
     name = "prebuilt_mojo_toolchain",
-    actual = select({
-        "//:linux_aarch64": "@mojo_toolchain_linux_aarch64//:mojo_toolchain",
-        "//:linux_x86_64": "@mojo_toolchain_linux_x86_64//:mojo_toolchain",
-        "//:macos_arm64": "@mojo_toolchain_macos_arm64//:mojo_toolchain",
-    }),
+    actual = "@mojo_toolchains//:mojo_toolchain",
     visibility = ["//visibility:public"],
 )
 

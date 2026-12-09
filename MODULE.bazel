@@ -42,7 +42,8 @@ link_hack(
 )
 
 register_toolchains(
-    "//bazel/internal:mojo_toolchain",
+    "//bazel/internal:linux_mojo_toolchain",
+    "//bazel/internal:macos_mojo_toolchain",
     "//bazel/internal/cc-toolchain:all",
     "//bazel/internal:mojo_copts_toolchain",
     "//bazel/internal:pyo3_toolchain",

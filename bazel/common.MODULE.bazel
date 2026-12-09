@@ -45,10 +45,10 @@ bazel_dep(name = "buildifier_prebuilt", version = "8.2.1", dev_dependency = True
 
 archive_override(
     module_name = "rules_mojo",
-    integrity = "sha256-01VgV5cGhicDIPon30trZi7wUl8czK/+/jUVew08zjI=",
-    strip_prefix = "rules_mojo-df703fad02bffd73d705c5747f2617f6fa890d50",
+    integrity = "sha256-H163tN1rg1KpU3Fy9Nz2AttarEAzg0C/RzuboQ71tkA=",
+    strip_prefix = "rules_mojo-db4e1aeddee9abe87155caaaa0c62d593eb7b6ab",
     urls = [
-        "https://github.com/modular/rules_mojo/archive/df703fad02bffd73d705c5747f2617f6fa890d50.tar.gz",
+        "https://github.com/modular/rules_mojo/archive/db4e1aeddee9abe87155caaaa0c62d593eb7b6ab.tar.gz",
     ],
 )
 
@@ -884,9 +884,7 @@ use_repo(
     mojo,
     "mojo_gpu_toolchains",
     "mojo_host_platform",
-    "mojo_toolchain_linux_aarch64",
-    "mojo_toolchain_linux_x86_64",
-    "mojo_toolchain_macos_arm64",
+    "mojo_toolchains",
 )
 
 http_archive(
