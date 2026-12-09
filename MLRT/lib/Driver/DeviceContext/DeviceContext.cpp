@@ -36,25 +36,32 @@ static_assert(
 
 #include "CUDA/CUDACompilationDevice.h"
 #include "CUDA/CUDADeviceContext.h"
+#include "DeviceAllocator.h"
 #include "HIP/HIPCompilationDevice.h"
 #include "HIP/HIPDeviceContext.h"
 #include "MLRT/Driver/DeviceContext/CPU/CpuDeviceContext.h"
-#include "MemoryManager.h"
+#include "MLRT/lib/Driver/MemoryManager/MemoryManager.h"
 #include "Metal/MetalDeviceContext.h"
+#include "PinnedCompletionFlag.h"
 #include "Support/AlignedAlloc.h"
 #include "Support/AssertStream.h"
 #include "Support/ErrorOr.h"
 #include "Support/HashUtils.h"
+#include "Support/Profiling/CaptureLabels.h"
 #include "Support/SymbolExport.h"
-#include "Support/max_license/Tracy/Tracy.h"
+#include "Support/max_license/Profiling/ProfileRange.h"
 #include "Target/DriverPlugin.h"
 #include "Virtual/VirtualDeviceContext.h"
 
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
+#include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/Sequence.h"
+#include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/SmallVectorExtras.h"
+#include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/Twine.h"
 #include "llvm/Support/Format.h"
 #include "llvm/Support/JSON.h"
@@ -139,24 +146,6 @@ DeviceFunctionCacheEntry::DeviceFunctionCacheEntry(const std::string name)
 
 const std::string &DeviceFunctionCacheEntry::name() const { return name_; }
 
-Error DeviceContext::formatError(const char *file, int line, const char *func,
-                                 const llvm::Twine &msg) {
-  static bool syncModeEnabled = DeviceContext::syncModeFromConfig();
-
-  llvm::StringLiteral kErrorMessage = "";
-
-  if (!syncModeEnabled)
-    kErrorMessage = "\nTo get more accurate error information, set "
-                    "MODULAR_DEBUG=device-sync-mode.";
-
-  static bool logVerbose = DeviceContext::configAsBool("log_verbose", false);
-  if (logVerbose) {
-    return Error(llvm::Twine(file) + ":" + llvm::Twine(line) + " - " + func +
-                 " failed: " + msg + kErrorMessage);
-  }
-  return Error(msg + kErrorMessage);
-}
-
 // TODO: Remove once users have been updated to use
 // `Device::preferredAlignment`.
 MODULAR_CXX_EXPORT size_t getPreferredAlignment(std::string label) {
@@ -167,10 +156,10 @@ MODULAR_CXX_EXPORT size_t getPreferredAlignment(std::string label) {
 // ===== Device ===== //
 //
 Device::Device(API api, std::string name, int id, MemInfo memInfo,
-               size_t allocAlignment)
+               size_t allocAlignment, bool useMemoryManager)
     : name_(std::move(name)), id_(id), api_(api), memInfo_(memInfo),
-      allocAlignment_(allocAlignment),
-      hostMemoryManager_(MemoryManager::onHost(*this, allocAlignment)) {}
+      allocAlignment_(allocAlignment), useMemoryManager_(useMemoryManager),
+      hostMemoryManager_(createHostMemoryManager(*this, allocAlignment)) {}
 
 Device::~Device() {
   // Destroy the function map before destroying the context.
@@ -256,6 +245,10 @@ ErrorOr<Device::AllocationRange> Device::allocationRange(void *) const {
   return Error("allocation range queries are not supported on this device");
 }
 
+ErrorOr<std::optional<std::array<uint8_t, 16>>> Device::getUuid() const {
+  return std::optional<std::array<uint8_t, 16>>();
+}
+
 // Default VMM implementations: unsupported. Backends that support VMM (CUDA)
 // override `vmmSupported()` and these methods. The MemoryManager never calls
 // the methods below unless `vmmSupported()` returned true.
@@ -278,6 +271,10 @@ ErrorOrSuccess Device::vmmMapAndSetAccess(void *, size_t, uint64_t) {
 ErrorOrSuccess Device::vmmUnmap(void *, size_t) {
   return vmmUnsupportedError();
 }
+ErrorOrSuccess Device::vmmMap(void *va, size_t byteSize, uint64_t handle) {
+  return vmmMapAndSetAccess(va, byteSize, handle);
+}
+ErrorOrSuccess Device::vmmSetAccess(void *, size_t) { return success(); }
 
 MODULAR_CXX_EXPORT size_t Device::allocationAlignment() const {
   return memoryManager().allocationAlignment();
@@ -430,7 +427,7 @@ std::string Device::FunctionCacheKey::moduleCacheName(StringRef moduleName,
 
 DeviceFunctionCacheEntryRef
 Device::findInFunctionCache(const FunctionCacheKey &key) const {
-  TRACY_ZONE_SCOPED_NC("Device::findInFunctionCache", TRACY_COLOR_PURPLE);
+  M_PROFILE_TRACY_ZONE("Device::findInFunctionCache", M_PROFILE_COLOR_PURPLE);
   std::scoped_lock<std::mutex> lock(mu_);
   return funcMap_.lookup(key);
 }
@@ -438,7 +435,7 @@ Device::findInFunctionCache(const FunctionCacheKey &key) const {
 DeviceFunctionCacheEntryRef
 Device::insertInFunctionCache(const FunctionCacheKey &key,
                               const DeviceFunctionCacheEntry &entry) {
-  TRACY_ZONE_SCOPED_NC("Device::insertInFunctionCache", TRACY_COLOR_PURPLE);
+  M_PROFILE_TRACY_ZONE("Device::insertInFunctionCache", M_PROFILE_COLOR_PURPLE);
   {
     std::scoped_lock<std::mutex> lock(mu_);
     auto iter = funcMap_.find(key);
@@ -1040,7 +1037,17 @@ ErrorOrSuccess DeviceGraphCollection::debugVerifyReplay(
         (*graphs[graphIdx])->baselineLaunchTrace();
 
     // Compute the diff between current trace and baseline
-    LaunchTraceDiff diff = computeLaunchTraceDiff(currentTrace, baseline);
+    // The baseline also holds launches on streams forked into the capture,
+    // which the eager run cannot attribute to this stream: it is not
+    // capturing, so a forked stream has no capture id to resolve. Compare
+    // only the capture stream's own operations.
+    std::vector<KernelLaunchMetadata> captureStreamOps;
+    llvm::copy_if(baseline, std::back_inserter(captureStreamOps),
+                  [](const KernelLaunchMetadata &entry) {
+                    return entry.streamIndex == 0;
+                  });
+    LaunchTraceDiff diff =
+        computeLaunchTraceDiff(currentTrace, captureStreamOps);
 
     // If there are any differences, report them
     if (!diff.empty()) {
@@ -1065,15 +1072,14 @@ DeviceGraphMemoryPool::DeviceGraphMemoryPool(DeviceContextRef context)
   static std::atomic<int64_t> counter = 0;
 
   int64_t id = counter.fetch_add(1);
-  deviceFreeList = std::make_unique<MemoryManagerFreeList>(
-      context.getPointer(), device.memoryManager(),
-      device.memoryManager().freeList(),
+  deviceFreeList = createFreeListForContext(
+      *context, device.memoryManager(), device.memoryManager().freeList(),
       /*disableFlush=*/true,
       /*label=*/
       (Twine("DeviceGraphMemoryPool(id=") + Twine(id) + ", device)").str());
 
-  hostFreeList = std::make_unique<MemoryManagerFreeList>(
-      context.getPointer(), device.hostMemoryManager(),
+  hostFreeList = createFreeListForContext(
+      *context, device.hostMemoryManager(),
       device.hostMemoryManager().freeList(),
       /*disableFlush=*/true,
       /*label=*/
@@ -1091,8 +1097,8 @@ ErrorOr<void *> DeviceGraphMemoryPool::allocate(size_t numBytes, bool isHost) {
     return nullptr;
 
   if (isHost)
-    return hostFreeList->allocate(numBytes, Device::AllocMode::HOST);
-  return deviceFreeList->allocate(numBytes, Device::AllocMode::SYNC);
+    return hostFreeList->allocate(numBytes, AllocatorContext::AllocMode::HOST);
+  return deviceFreeList->allocate(numBytes, AllocatorContext::AllocMode::SYNC);
 }
 
 void DeviceGraphMemoryPool::free(void *ptr, bool isHost) {
@@ -1112,6 +1118,10 @@ beginCaptureAndExecute(ArrayRef<DeviceStreamRef> streams,
                        llvm::function_ref<ErrorOrSuccess()> execute,
                        SmallVectorImpl<DeviceGraphCaptureContext> &captures) {
   captures.reserve(streams.size());
+
+  // The allocator cannot drain frees while capturing.
+  for (const DeviceStreamRef &stream : streams)
+    RETURN_IF_ERROR(stream->releaseFreedMemory());
 
   // Single-arena VMM: physically back the free budget BEFORE capture begins.
   // VMM map/unmap is illegal during capture, so allocations made inside the
@@ -1137,6 +1147,12 @@ beginCaptureAndExecute(ArrayRef<DeviceStreamRef> streams,
 ErrorOr<DeviceGraphCollection>
 DeviceGraph::capture(CPUDevice &cpuDevice, ArrayRef<DeviceStreamRef> streams,
                      llvm::function_ref<ErrorOrSuccess()> execute) {
+  // Op spans that run during the capture label the operations they enqueue;
+  // the labels are what a profiler resolves replayed kernels through.
+  M::Profiling::beginCaptureLabeling();
+  auto endLabeling =
+      llvm::scope_exit([] { M::Profiling::endCaptureLabeling(); });
+  uint64_t minOpSeq = M::Profiling::nextCaptureOpSeq();
   SmallVector<DeviceGraphCaptureContext, 8> captures;
   if (ErrorOrSuccess err = beginCaptureAndExecute(streams, execute, captures))
     return err.takeError();
@@ -1152,6 +1168,24 @@ DeviceGraph::capture(CPUDevice &cpuDevice, ArrayRef<DeviceStreamRef> streams,
     if (graphOr.isError())
       return graphOr.takeError();
     uninstantiatedGraphs.push_back(graphOr.takeValue());
+  }
+  uint64_t maxOpSeq = M::Profiling::nextCaptureOpSeq();
+  std::shared_ptr<const CapturedOpTable> capturedOps =
+      collectCapturedOps(uninstantiatedGraphs, minOpSeq, maxOpSeq);
+  StringRef logDir = DeviceContext::configAsString("log_graph_capture", "");
+  for (DeviceGraphRef &graph : uninstantiatedGraphs) {
+    graph->recordProfilerManifest(capturedOps);
+    // Next to the backends' DOT dumps, so a captured graph's nodes can be
+    // checked against what its manifest names.
+    if (!logDir.empty()) {
+      std::error_code ec;
+      llvm::raw_fd_ostream os((llvm::Twine(logDir) + "/graph_manifest_" +
+                               llvm::Twine(graph->profilerId()) + ".json")
+                                  .str(),
+                              ec);
+      if (!ec)
+        os << graph->profilerManifest();
+    }
   }
 
   // Phase 2: Instantiate graphs in PARALLEL using AsyncRT.
@@ -1217,6 +1251,129 @@ ErrorOrSuccess DeviceGraph::patchStableAddresses() const {
   return success();
 }
 
+// Profiler traces carry the manifest verbatim as a metadata value, and the
+// trace writer strips backslashes, so no string in it may need escaping.
+static std::string manifestString(llvm::StringRef s) {
+  std::string out = s.str();
+  for (char &c : out) {
+    if (c == '"' || c == '\\' || static_cast<unsigned char>(c) < 0x20)
+      c = '\'';
+  }
+  return out;
+}
+
+std::shared_ptr<const DeviceGraph::CapturedOpTable>
+DeviceGraph::collectCapturedOps(ArrayRef<DeviceGraphRef> graphs,
+                                uint64_t minOpSeq, uint64_t maxOpSeq) {
+  llvm::SmallSetVector<uint64_t, 4> threads;
+  // (thread, opSeq) of ops pushed before the capture, by an overlapping one.
+  llvm::SmallSetVector<std::pair<uint64_t, uint64_t>, 4> earlier;
+  for (const DeviceGraphRef &graph : graphs) {
+    for (const KernelLaunchMetadata &entry : graph->baselineLaunchTrace_) {
+      if (entry.opThread == 0)
+        continue;
+      threads.insert(entry.opThread);
+      if (entry.opSeq < minOpSeq)
+        earlier.insert({entry.opThread, entry.opSeq});
+    }
+  }
+  auto table = std::make_shared<CapturedOpTable>();
+  auto append = [&](uint64_t thread, uint64_t lo, uint64_t hi) {
+    for (M::Profiling::CaptureOp &op :
+         M::Profiling::capturedOps(thread, lo, hi))
+      table->push_back(
+          {op.opSeq, op.parentSeq, op.thread, std::move(op.label)});
+  };
+  for (auto [thread, opSeq] : earlier)
+    append(thread, opSeq, opSeq);
+  for (uint64_t thread : threads)
+    append(thread, minOpSeq, maxOpSeq);
+  llvm::sort(*table, [](const CapturedOp &a, const CapturedOp &b) {
+    return a.opSeq < b.opSeq;
+  });
+  return table;
+}
+
+void DeviceGraph::recordProfilerManifest(
+    std::shared_ptr<const CapturedOpTable> ops) {
+  static std::atomic<uint64_t> nextProfilerId{1};
+  profilerId_ = nextProfilerId.fetch_add(1, std::memory_order_relaxed);
+  capturedOps_ = std::move(ops);
+}
+
+const std::string &DeviceGraph::profilerManifest() const {
+  std::call_once(profilerManifestOnce_, [this] {
+    if (profilerId_ != 0)
+      profilerManifest_ = buildProfilerManifest();
+  });
+  return profilerManifest_;
+}
+
+std::string DeviceGraph::buildProfilerManifest() const {
+  // Strings are interned so a graph with hundreds of launches of a few dozen
+  // kernels stays compact.
+  llvm::StringMap<int64_t> stringIndex;
+  llvm::json::Array strings;
+  auto intern = [&](llvm::StringRef value) -> int64_t {
+    auto [it, inserted] = stringIndex.try_emplace(value, strings.size());
+    if (inserted)
+      strings.push_back(manifestString(value));
+    return it->second;
+  };
+
+  // The capture's table also holds other devices' ops; this graph's are the
+  // ones on the threads that enqueued its operations.
+  llvm::SmallDenseSet<uint64_t, 4> threads;
+  for (const KernelLaunchMetadata &entry : baselineLaunchTrace_) {
+    if (entry.opThread != 0)
+      threads.insert(entry.opThread);
+  }
+  ArrayRef<CapturedOp> capturedOps;
+  if (capturedOps_)
+    capturedOps = *capturedOps_;
+  llvm::DenseMap<uint64_t, llvm::StringRef> labels;
+  for (const CapturedOp &op : capturedOps)
+    labels[op.opSeq] = op.label;
+
+  // Each entry: [kind, name, label, opSeq, streamIndex]; kind is k (kernel),
+  // c (memcpy) or s (memset).
+  llvm::json::Array entries;
+  for (const KernelLaunchMetadata &entry : baselineLaunchTrace_) {
+    llvm::StringRef kind =
+        entry.kind == KernelLaunchMetadata::OperationKind::KernelLaunch ? "k"
+        : entry.kind == KernelLaunchMetadata::OperationKind::Memcpy     ? "c"
+                                                                        : "s";
+    entries.push_back(llvm::json::Array{
+        kind, intern(entry.kernelName), intern(labels.lookup(entry.opSeq)),
+        static_cast<int64_t>(entry.opSeq),
+        static_cast<int64_t>(entry.streamIndex)});
+  }
+
+  // Every op pushed during the capture on the threads that enqueued this
+  // graph's work, including ops that enqueued nothing MAX recorded (vendor
+  // library calls): [opSeq, parentSeq, label].
+  llvm::json::Array ops;
+  for (const CapturedOp &op : capturedOps) {
+    if (!threads.contains(op.thread))
+      continue;
+    ops.push_back(llvm::json::Array{static_cast<int64_t>(op.opSeq),
+                                    static_cast<int64_t>(op.parentSeq),
+                                    intern(op.label)});
+  }
+
+  llvm::json::Object manifest;
+  manifest["v"] = 1;
+  manifest["graph"] = static_cast<int64_t>(profilerId_);
+  manifest["device"] = static_cast<int64_t>(device().id());
+  manifest["strings"] = std::move(strings);
+  manifest["entries"] = std::move(entries);
+  manifest["ops"] = std::move(ops);
+  std::string out;
+  llvm::raw_string_ostream os(out);
+  os << llvm::json::Value(std::move(manifest));
+  return out;
+}
+
 //
 // ===== DeviceStream ===== //
 //
@@ -1231,6 +1388,16 @@ ErrorOrSuccess DeviceStream::beginCapture() const {
 
 ErrorOr<DeviceGraphRef> DeviceStream::endCapture() {
   RETURN_ERROR("graph capture not supported on this device");
+}
+
+ErrorOrSuccess DeviceStream::releaseFreedMemory() {
+  DeviceContext &ctx = context_();
+  if (ctx.isGraphCapturing())
+    return success();
+  const bool flushed = ctx.flushIdleStreamViews();
+  if (ctx.freeList().deferCachedToParent() || flushed)
+    RETURN_IF_ERROR(ctx.synchronize());
+  return ctx.device().memoryManager().drainCompletedFrees();
 }
 
 void DeviceStream::beginLaunchTrace() const {}
@@ -1260,13 +1427,12 @@ const DeviceContext &DeviceTimer::context() const { return *context_; }
 //
 // ===== CompletionFlag ===== //
 //
-MODULAR_CXX_EXPORT CompletionFlag::CompletionFlag(DeviceContext &context,
-                                                  void *hostPtr,
-                                                  uint64_t devicePtr)
+PinnedCompletionFlag::PinnedCompletionFlag(DeviceContext &context,
+                                           void *hostPtr, uint64_t devicePtr)
     : context_(DeviceContextRef::copy(&context)), hostPtr_(hostPtr),
       devicePtr_(devicePtr) {}
 
-MODULAR_CXX_EXPORT CompletionFlag::~CompletionFlag() {
+PinnedCompletionFlag::~PinnedCompletionFlag() {
   if (hostPtr_ == nullptr)
     return;
   // Best-effort free. Destructor must not throw; record errors on the
@@ -1277,7 +1443,7 @@ MODULAR_CXX_EXPORT CompletionFlag::~CompletionFlag() {
   hostPtr_ = nullptr;
 }
 
-MODULAR_CXX_EXPORT void CompletionFlag::reset() {
+void PinnedCompletionFlag::reset() {
   // Relaxed: the GPU's cuStreamWaitValue64 uses CUDA-level memory fencing.
   // Stream-ordered enqueue of the wait happens-after this store, so no
   // observer can race here. The release-ordering for the *signal* side
@@ -1286,7 +1452,7 @@ MODULAR_CXX_EXPORT void CompletionFlag::reset() {
       0, std::memory_order_relaxed);
 }
 
-MODULAR_CXX_EXPORT void CompletionFlag::signal(uint64_t value) {
+void PinnedCompletionFlag::signal(uint64_t value) {
   // Release pairs with the GPU-side `cuStreamWaitValue64` (which under
   // CUDA semantics performs the equivalent of an acquire when the
   // observed value satisfies the predicate) and with `load()`'s acquire
@@ -1296,7 +1462,7 @@ MODULAR_CXX_EXPORT void CompletionFlag::signal(uint64_t value) {
       value, std::memory_order_release);
 }
 
-MODULAR_CXX_EXPORT uint64_t CompletionFlag::load() const {
+uint64_t PinnedCompletionFlag::load() const {
   return reinterpret_cast<std::atomic<uint64_t> *>(hostPtr_)->load(
       std::memory_order_acquire);
 }
@@ -1305,23 +1471,17 @@ MODULAR_CXX_EXPORT uint64_t CompletionFlag::load() const {
 // ===== DeviceContext ===== //
 //
 
-// Mutex to protect shared, static data. E.g. config dictionary
-static std::mutex &getGlobalMutex() {
-  static std::mutex mu;
-  return mu;
-}
-
 DeviceContext::DeviceContext(Device &device, TypeID typeID)
     : device_(DeviceRef::copy(&device)), typeID(typeID),
-      freeList_(std::make_unique<MemoryManagerFreeList>(
-          this, device.memoryManager(), device.memoryManager().freeList(),
+      freeList_(createFreeListForContext(
+          *this, device.memoryManager(), device.memoryManager().freeList(),
           /*disableFlush=*/false, /*label=*/"freeList")),
-      hostFreeList_(std::make_unique<MemoryManagerFreeList>(
-          this, device.hostMemoryManager(),
+      hostFreeList_(createFreeListForContext(
+          *this, device.hostMemoryManager(),
           device.hostMemoryManager().freeList(),
           /*disableFlush=*/false, /*label=*/"hostFreeList")),
-      graphFreeList_(std::make_unique<MemoryManagerFreeList>(
-          this, device.memoryManager(), device.memoryManager().freeList(),
+      graphFreeList_(createFreeListForContext(
+          *this, device.memoryManager(), device.memoryManager().freeList(),
           /*disableFlush=*/true, /*label=*/"graphFreeList")),
       syncMode_(0) {
   if (syncModeFromConfig()) {
@@ -1387,11 +1547,32 @@ DeviceContext::getMemoryInfo() const {
   // If we are using the memory manager, get memory information from it.
   MemoryManager &cache = device().memoryManager();
   if (cache.isEnabled()) {
-    return cache.getMemoryInfo();
+    return toDeviceMemInfo(cache.getMemoryInfo());
   }
 
   // Otherwise, go directly to the device.
   return getDeviceMemoryInfo();
+}
+
+DeviceContext::MemoryManagerStats DeviceContext::getMemoryManagerStats() const {
+  MemoryManagerStats out;
+  MemoryManager &cache = device().memoryManager();
+  if (!cache.isEnabled())
+    return out;
+  MemoryManager::AllocationStats s = cache.getAllocationStats();
+  out.liveBytes = s.liveBytes;
+  out.peakLiveBytes = s.peakLiveBytes;
+  out.maxRequestBytes = s.maxRequestBytes;
+  out.driverFallbacks = s.driverFallbacks;
+  out.driverFallbackBytes = s.driverFallbackBytes;
+  out.requestSizes = std::move(s.requestSizes);
+  return out;
+}
+
+void DeviceContext::resetMemoryManagerPeaks() const {
+  MemoryManager &cache = device().memoryManager();
+  if (cache.isEnabled())
+    cache.resetAllocationPeaks();
 }
 
 void DeviceContext::setPendingError(Error err) {
@@ -1453,7 +1634,8 @@ void DeviceContext::setPendingEventHandler(PendingEventHandler *h) {
 }
 
 ErrorOrSuccess DeviceContext::checkPendingError() {
-  TRACY_ZONE_SCOPED_NC("DeviceContext::checkPendingError", TRACY_COLOR_PURPLE);
+  M_PROFILE_TRACY_ZONE("DeviceContext::checkPendingError",
+                       M_PROFILE_COLOR_PURPLE);
 
   // Quickly check if we should check for a pending error.
   if (hasPendingError_.load(std::memory_order_acquire) == 0) {
@@ -1480,7 +1662,7 @@ ErrorOrSuccess DeviceContext::checkPendingError() {
 }
 
 ErrorOrSuccess DeviceContext::pollPendingEvents() {
-  TRACY_ZONE_SCOPED_NC("DeviceContext::pollPendingEvents", TRACY_COLOR_PURPLE);
+  M_PROFILE_SPAN("DeviceContext::pollPendingEvents", M_PROFILE_COLOR_PURPLE);
 
   // During graph capture, events aren't executing - they're graph nodes.
   // cuEventQuery is prohibited during capture, so skip polling. Handlers
@@ -1613,7 +1795,8 @@ ErrorOr<DeviceBufferRef> DeviceContext::allocBuffer(size_t byteSize,
                                      : isGraphCapturing() ? graphFreeList()
                                                           : freeList();
 
-  ErrorOr<void *> errPtr = allocator.allocate(byteSize, mode);
+  ErrorOr<void *> errPtr =
+      allocator.allocate(byteSize, toAllocatorAllocMode(mode));
   if (errPtr.isError())
     return errPtr.takeError();
 
@@ -1775,8 +1958,10 @@ DeviceContext::create(StringRef api, int id) {
 
 MODULAR_CXX_EXPORT ErrorOr<DeviceContextRef>
 DeviceContext::getOrCreate(StringRef api, int id) {
+  // Cached contexts live for the whole process, so the map that holds them
+  // is never destroyed either. A destroyed map would make them leaks.
   static std::mutex mu;
-  static llvm::StringMap<DeviceContext *> contextMap;
+  static auto &contextMap = *new llvm::StringMap<DeviceContext *>();
 
   ErrorOr<DeviceRef> errDev = Device::create(api, id);
   if (errDev.isError())
@@ -1822,6 +2007,14 @@ DeviceContext::operator==(const DeviceContext &other) const {
     return false;
   void *streamOther = (*errStream)->ptr();
 
+  // A backend with no native stream (the CPU, a virtual device) reports a null
+  // one, so two null streams say nothing about which device each context is
+  // on. Without this a CPU context equals a virtual accelerator's, and moving
+  // a host buffer to the virtual device hands back the host buffer.
+  if (!streamThis && !streamOther)
+    return device().api() == other.device().api() &&
+           device().id() == other.device().id();
+
   return streamThis == streamOther;
 }
 
@@ -1839,6 +2032,14 @@ ErrorOr<DeviceContextRef> DeviceContext::selectStream(unsigned streamId) {
     return Error("invalid stream id: " + llvm::Twine(streamId));
   return DeviceContextRef::copy(this);
 }
+
+bool DeviceContext::flushIdleStreamViews() { return false; }
+
+ErrorOr<DeviceEventRef> DeviceContext::enqueueBaseStreamEvent() {
+  return DeviceEventRef();
+}
+
+bool DeviceContext::isBaseStreamCapturing() const { return false; }
 
 MemoryManagerFreeList &DeviceContext::freeList() const { return *freeList_; }
 MemoryManagerFreeList &DeviceContext::hostFreeList() const {
@@ -1897,14 +2098,18 @@ MODULAR_CXX_EXPORT int Device::numberOfDevices(StringRef api) {
 }
 
 MemoryManager &Device::memoryManager() const {
-  // Built lazily on first access rather than in the constructor so onDevice()
-  // sees the fully-constructed derived Device when it queries the virtual
-  // vmmSupported(). First access must therefore occur while the derived Device
-  // is alive: an access during or after subclass destruction queries the base
-  // vmmSupported() (always false) and silently builds a non-VMM manager.
+  // Built lazily on first access rather than in the constructor so
+  // createDeviceMemoryManager() sees the fully-constructed derived Device when
+  // it queries the virtual vmmSupported(). First access must therefore occur
+  // while the derived Device is alive: an access during or after subclass
+  // destruction queries the base vmmSupported() (always false) and silently
+  // builds a non-VMM manager.
   std::call_once(memoryManagerOnce_, [&] {
-    memoryManager_.reset(MemoryManager::onDevice(const_cast<Device &>(*this),
-                                                 memInfo_, allocAlignment_));
+    Device &device = const_cast<Device &>(*this);
+    memoryManager_ =
+        useMemoryManager_
+            ? createDeviceMemoryManager(device, memInfo_, allocAlignment_)
+            : createDisabledMemoryManager(device, allocAlignment_);
   });
   return *memoryManager_;
 }
@@ -1936,9 +2141,6 @@ bool DeviceContext::syncMode() const {
 }
 void DeviceContext::incSyncMode() {
   syncMode_.fetch_add(1, std::memory_order_relaxed);
-}
-void DeviceContext::decSyncMode() {
-  syncMode_.fetch_add(-1, std::memory_order_relaxed);
 }
 
 bool DeviceContext::isGraphCapturing() const { return false; }
@@ -1982,143 +2184,10 @@ ErrorOrSuccess DeviceContext::occupancyMaxActiveBlocksPerMultiprocessor(
       "device");
 }
 
-bool DeviceContext::configAsBool(StringRef key, bool defaultValue,
-                                 bool *isDefault) {
-  std::lock_guard<std::mutex> lock(getGlobalMutex());
-  ErrorOr<Config> &config = getConfig();
-  if (config.isError()) {
-    if (isDefault != nullptr) {
-      *isDefault = true;
-    }
-    return defaultValue;
-  }
-
-  if (isDefault != nullptr) {
-    StringRef s =
-        config->getValue((llvm::Twine("device-context.") + key).str());
-    *isDefault = s.empty();
-  }
-  return config->getValueAsBool((llvm::Twine("device-context.") + key).str(),
-                                defaultValue);
-}
-
-bool DeviceContext::syncModeFromConfig() {
-  // Sync mode can be enabled via the new `max-debug.device-sync-mode` debug
-  // configuration (e.g. `MODULAR_DEBUG=device-sync-mode`) or via the legacy
-  // `device-context.sync-mode` key (e.g. `MODULAR_DEVICE_CONTEXT_SYNC_MODE=1`).
-  if (configAsBool("sync-mode", false))
-    return true;
-  std::lock_guard<std::mutex> lock(getGlobalMutex());
-  ErrorOr<Config> &config = getConfig();
-  if (config.isError())
-    return false;
-  return config->getValueAsBool("max-debug.device-sync-mode", false);
-}
-
-int64_t DeviceContext::configAsInt(StringRef key, int64_t defaultValue,
-                                   bool *isDefault) {
-  std::lock_guard<std::mutex> lock(getGlobalMutex());
-  ErrorOr<Config> &config = getConfig();
-  if (config.isError()) {
-    if (isDefault != nullptr) {
-      *isDefault = true;
-    }
-    return defaultValue;
-  }
-
-  StringRef s = config->getValue((llvm::Twine("device-context.") + key).str());
-  if (isDefault != nullptr) {
-    *isDefault = s.empty();
-  }
-  long long result = defaultValue;
-  if (s.getAsInteger(10, result)) {
-    if (isDefault != nullptr) {
-      *isDefault = true;
-    }
-    return defaultValue;
-  }
-  return result;
-}
-
-StringRef DeviceContext::configAsString(StringRef key, StringRef defaultValue,
-                                        bool *isDefault) {
-  std::lock_guard<std::mutex> lock(getGlobalMutex());
-  ErrorOr<Config> &config = getConfig();
-  if (config.isError()) {
-    if (isDefault != nullptr) {
-      *isDefault = true;
-    }
-    return defaultValue;
-  }
-
-  if (isDefault != nullptr) {
-    StringRef s =
-        config->getValue((llvm::Twine("device-context.") + key).str());
-    *isDefault = s.empty();
-  }
-  return config->getValueOr((llvm::Twine("device-context.") + key).str(),
-                            defaultValue);
-}
-
-bool DeviceContext::isDebugAllocatorEnabled(StringRef name) const {
-  std::lock_guard<std::mutex> lock(getGlobalMutex());
-  ErrorOr<Config> &config = getConfig();
-  return config->isValueInList("debug.device_allocator", name);
-}
-
-ErrorOr<Config> &DeviceContext::getConfig() {
-  static ErrorOr<Config> configuration = Config::open();
-  return configuration;
-}
-
-MODULAR_CXX_EXPORT const std::string &Device::getAcceleratorArchOrEmpty() {
-  static std::string arch = [] {
-    // First check if we're in virtual device mode (cross-compilation).
-    // Virtual device config is set at startup and takes precedence over
-    // physical hardware detection.
-    std::string virtualTargetArch = AsyncRT::getVirtualDeviceTargetArch();
-    if (!virtualTargetArch.empty()) {
-      std::string virtualAPI = AsyncRT::getVirtualDeviceAPI();
-      return (llvm::Twine(apiToVendorPrefix(virtualAPI)) + ":" +
-              virtualTargetArch)
-          .str();
-    }
-
-    // Otherwise, detect from physical hardware
-    std::string vendor("nvidia");
-    ErrorOr<std::string> archName = CUDADevice::getFirstArchName();
-
-    if (archName.isError()) {
-      vendor = "amdgpu";
-      archName = HIPDevice::getArchName(0);
-    }
-
-#if MODULAR_MACOS
-    if (archName.isError()) {
-      vendor = "metal";
-      archName = MetalDevice::getArchName(nullptr);
-    }
-#endif
-
-    // Check all loaded plugins (generic, no hardcoded vendor names).
-    if (archName.isError()) {
-      Plugin::ensurePluginsLoaded();
-      auto pluginResult = Plugin::getArchFromPlugins();
-      if (!pluginResult.isError()) {
-        vendor = pluginResult.get().first;
-        archName = pluginResult.get().second;
-      }
-    }
-
-    if (archName.isError())
-      return std::string();
-
-    return (llvm::Twine(vendor) + ":" + archName.get()).str();
-  }();
-  return arch;
-}
-
-ErrorOrSuccess Device::enablePeerAccess(const Device &peer) {
+// Exported so dynamically linked consumers can reach it: the Python bindings
+// have to go through the AsyncRT C bridge for the all-pairs variant, and a
+// consumer that is not Python (the driver C API) has no bridge to use.
+MODULAR_CXX_EXPORT ErrorOrSuccess Device::enablePeerAccess(const Device &peer) {
   // Call device-specific implementation.
   ErrorOrSuccess result = enablePeerAccessImpl(peer);
   // If successful, set the bitvector to indicate that the peer is accessible.
@@ -2265,7 +2334,10 @@ llvm::json::Value KernelLaunchMetadata::formatJSON() const {
   return llvm::json::Value(std::move(json));
 }
 
-ErrorOrSuccess Device::enableAllPeerAccess() {
+// Exported for the same reason as `enablePeerAccess` above: the Python
+// bindings reach the all-pairs variant through the AsyncRT C bridge, which
+// only exists for Mojo and Python.
+MODULAR_CXX_EXPORT ErrorOrSuccess Device::enableAllPeerAccess() {
   int numDevices = Device::numberOfDevices(Device::gpuAPI);
   if (numDevices <= 1)
     return success();
@@ -2291,7 +2363,7 @@ ErrorOrSuccess Device::enableAllPeerAccess() {
   return success();
 }
 
-ErrorOr<bool> Device::allPeerAccessEnabled() {
+MODULAR_CXX_EXPORT ErrorOr<bool> Device::allPeerAccessEnabled() {
   if (g_allPeerAccessEnabled.load(std::memory_order_relaxed))
     return true;
 

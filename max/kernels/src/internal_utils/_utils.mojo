@@ -13,7 +13,7 @@
 
 import std.time
 from std.collections import Optional
-from std.math import ceildiv, floor
+from std.math import ceildiv, floor, gcd
 from std.os import getenv
 from std.sys import argv, get_defined_bool, get_defined_string
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
@@ -28,9 +28,14 @@ from std.benchmark import (
 )
 from std.compile import compile_info
 from max.gpu import block_dim, global_idx, grid_dim
-from max.gpu.host import DeviceBuffer, DeviceContext, DeviceFunction
+from max.gpu.host import (
+    DeviceBuffer,
+    DeviceContext,
+    DeviceFunction,
+    GridBlockLaunchConfig,
+)
 from std.random import Random
-from std.utils import IndexList
+from std.utils.coord import Coord, DynamicCoord
 
 
 struct InitializationType(
@@ -47,7 +52,7 @@ struct InitializationType(
     # cases do not cover, so the enum is not exhaustive.
     comptime _enum_is_exhaustive = False
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "zero".value,
         "one".value,
         "uniform_distribution".value,
@@ -55,8 +60,8 @@ struct InitializationType(
         "fill".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
-        ParameterList[Self._enum_case_names].length, NoneType
+    comptime _enum_case_types = TypeList.Splat[
+        ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 
     @inline(.always)
@@ -77,10 +82,6 @@ struct InitializationType(
         self, mut encoder: Some[DeviceTypeEncoder], target: MutOpaquePointer[_]
     ):
         encoder.encode_fields[Self](self, target)
-
-    @staticmethod
-    def get_type_name() -> String:
-        return "InitializationType"
 
     def __init__(out self, value: Int):
         self._value = Int64(value)
@@ -113,9 +114,10 @@ struct InitializationType(
 
 # TODO: refactor the following to run exactly once.
 def bench_compile_time[
-    func_type: TrivialRegisterPassable,
+    ret_type: AnyType,
+    declared_arg_types: TypeList[Trait=AnyType, ...],
     //,
-    func: func_type,
+    func: def(*args: *declared_arg_types) thin -> ret_type,
     emission_kind: StaticString = "asm",
 ](mut m: Bench, name: String) raises:
     comptime assert emission_kind in ["asm", "llvm", "ptx"]
@@ -133,12 +135,12 @@ def bench_compile_time[
                     keep(s)
                 case "ptx":
                     with DeviceContext() as ctx:
-                        var func = DeviceFunction[
-                            func, TypeList.of[Trait=AnyType]()
-                        ](ctx)
+                        var func = DeviceFunction[func](ctx)
                         # Ensure that the compilation step is not optimized away.
                         keep(Pointer(to=func))
                         clobber_memory()
+                case _:
+                    pass
 
         b.iter(bench_iter)
 
@@ -215,13 +217,13 @@ def get_defined_shape[name: StaticString, default: StaticString]() -> List[Int]:
     return materialize[shape]()
 
 
-def int_list_to_tuple[x: List[Int]]() -> IndexList[len(x)]:
-    var t = IndexList[len(x)]()
+def int_list_to_tuple[x: List[Int]]() -> DynamicCoord[DType.int, len(x)]:
+    var t = Array[Int, len(x)](fill=0)
 
     comptime for i in range(len(x)):
         comptime xi = x[i]
         t[i] = xi
-    return t
+    return Coord(t)
 
 
 def _get_arg(handle: String) -> Optional[String]:
@@ -248,32 +250,34 @@ def _get_arg(handle: String) -> Optional[String]:
 
 def arg_parse(handle: String, default: Int) raises -> Int:
     var val = _get_arg(handle)
-    if case .Some(val) = val:
+    if case .some(val) = val:
         return Int(val)
     return default
 
 
 def arg_parse(handle: String, default: Bool) raises -> Bool:
     var val = _get_arg(handle)
-    if case .Some(value) = val:
+    if case .some(value) = val:
         match value:
             case "True":
                 return True
             case "False":
                 return False
+            case _:
+                pass
     return default
 
 
 def arg_parse(handle: String, default: String) raises -> String:
     var val = _get_arg(handle)
-    if case .Some(val) = val:
+    if case .some(val) = val:
         return val
     return default
 
 
 def arg_parse(handle: String, default: Float64) raises -> Float64:
     var val = _get_arg(handle)
-    if case .Some(val) = val:
+    if case .some(val) = val:
         return atof(val)
     return default
 
@@ -299,6 +303,8 @@ struct Mode(TrivialRegisterPassable, Writable):
                     self.append(Self.BENCHMARK)
                 case == (String(Self.VERIFY.handle)):
                     self.append(Self.VERIFY)
+                case _:
+                    pass
 
     def append(mut self, other: Self):
         self._value |= other._value
@@ -392,11 +398,14 @@ def init_vector_gpu[
     var tid = global_idx.x
     var stride = grid_dim.x * block_dim.x
 
+    @__allow_legacy_any_origin_fields
     def apply(values: SIMD[dtype, 4]) {mut tid, imm}:
         comptime for i in range(4):
-            comptime if i == 3:
-                if tid >= _len:
-                    return
+            # Every store is guarded, not just the last: the launch rounds the
+            # thread count up to a whole block, so a buffer shorter than four
+            # strides has threads whose first stores already land past the end.
+            if tid >= _len:
+                return
             x[tid] = values[i]
             tid += stride
 
@@ -415,7 +424,7 @@ def init_vector_gpu[
                 values = SIMD[dtype, 4](rng.step_uniform())
 
             elif dtype.is_unsigned():
-                values = (rng.step() & Scalar[dtype].MAX.cast[.uint32]()).cast[
+                values = (rng.step() & Scalar[dtype].max.cast[.uint32]()).cast[
                     dtype
                 ]()
             else:
@@ -430,6 +439,8 @@ def init_vector_gpu[
                 UInt64(tid + 2 * stride).cast[dtype](),
                 UInt64(tid + 3 * stride).cast[dtype](),
             )
+        case _:
+            pass
     apply(values)
 
 
@@ -451,8 +462,10 @@ def init_vector_launch[
         Int32(length),
         init_type,
         value.or_else(0),
-        grid_dim=(num_blocks),
-        block_dim=(block_dim),
+        execution_config=GridBlockLaunchConfig(
+            grid_dim=(num_blocks),
+            block_dim=(block_dim),
+        ),
     )
 
 
@@ -467,11 +480,13 @@ def _init_block_scaled_scales_gpu[
     var tid = global_idx.x
     var stride = grid_dim.x * block_dim.x
 
+    @__allow_legacy_any_origin_fields
     def apply(values: SIMD[dtype, 4]) {mut tid, imm}:
         comptime for i in range(4):
-            comptime if i == 3:
-                if tid >= _len:
-                    return
+            # Same short-buffer guard as `init_vector_gpu`: the last store's
+            # check does not protect the first three.
+            if tid >= _len:
+                return
             x[tid] = Scalar[dtype](values[i])
             tid += stride
 
@@ -501,8 +516,10 @@ def _init_block_scaled_scales_launch[
     context.enqueue_function[kernel](
         out_device,
         Int32(length),
-        grid_dim=(num_blocks),
-        block_dim=(block_dim),
+        execution_config=GridBlockLaunchConfig(
+            grid_dim=(num_blocks),
+            block_dim=(block_dim),
+        ),
     )
 
 
@@ -538,3 +555,21 @@ def human_readable_size(size: Int) -> String:
     if size >= KB:
         return String(t"{_pretty_print_float(Float64(size) / KB)}KB")
     return String(t"{size}B")
+
+
+def coprime_multiplier(n: Int) -> Int:
+    """Returns a stride that visits every position of a length-`n` ring.
+
+    A stride that shares a factor with `n` revisits a subset of the ring, so
+    synthetic top-k indices built from it would touch too few distinct keys.
+
+    Args:
+        n: Ring length to be coprime with.
+
+    Returns:
+        The first of 3, 5, 7, 11 and 13 coprime with `n`, else 1.
+    """
+    for m in [3, 5, 7, 11, 13]:
+        if gcd(m, n) == 1:
+            return m
+    return 1

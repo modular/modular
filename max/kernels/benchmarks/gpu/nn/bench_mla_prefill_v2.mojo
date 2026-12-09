@@ -172,7 +172,7 @@ def run_mla_prefill_v2[
     cache_seq_len: Int,
     batch_size: Int,
     bench: Bool,
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
 ) raises:
     """Run `MlaPrefillV2` over `CacheBustingBuffer`-backed Q/K/V/O.
 
@@ -332,6 +332,7 @@ def run_mla_prefill_v2[
         var num_works = md.num_works
 
         @inline(.always)
+        @__allow_legacy_any_origin_fields
         def bench_func(
             mut b: Bencher,
         ) raises {
@@ -348,7 +349,9 @@ def run_mla_prefill_v2[
             imm,
         }:
             @inline(.always)
-            def _kernel_launch(ctx: DeviceContext, iteration: Int) raises {imm}:
+            def _kernel_launch(
+                ctx: DeviceContext[], iteration: Int
+            ) raises {imm}:
                 var q_ptr = cb_q.offset_ptr(iteration).unsafe_bitcast[
                     Scalar[qkv_type]
                 ]()
@@ -576,12 +579,8 @@ def main() raises:
     print("  q_block_size:", cfg.q_block_size)
     print("  cache_busting:", cfg.cache_busting)
     print(
-        "  seq_len:     ",
-        seq_len,
-        " cache_seq_len:",
-        cache_seq_len,
-        " batch_size:",
-        batch_size,
+        t"  seq_len:      {seq_len}  cache_seq_len: {cache_seq_len} "
+        t" batch_size: {batch_size}"
     )
 
     var m = Bench()

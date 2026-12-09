@@ -37,7 +37,6 @@ from layout.swizzle import make_ldmatrix_swizzle
 from layout.tensor_engine import TensorEngine
 from layout.tma_async import TMATensorTile
 
-from std.utils.index import IndexList
 
 from ....utils import (
     ElementwiseComputeFn,
@@ -68,7 +67,7 @@ struct MatmulTileWriter[
     BM: Int,
     BN: Int,
     swizzle: TensorMapSwizzle,
-    wgmma_shape: IndexList[3],
+    wgmma_shape: Tuple[Int, Int, Int],
     num_consumer: Int = 1,
     use_tma_store: Bool = False,
     swapAB: Bool = False,
@@ -96,8 +95,7 @@ struct MatmulTileWriter[
         BN: Column (N) dimension of the matmul output tile per block.
         swizzle: TMA swizzle mode applied to shared memory for TMA async
             stores.
-        wgmma_shape: Shape of each WGMMA instruction as a 3-element index
-            list `(M, N, K)`.
+        wgmma_shape: Shape of each WGMMA instruction as `(M, N, K)`.
         num_consumer: Number of consumer warp groups sharing the output
             tile (defaults to 1).
         use_tma_store: Whether to use TMA async stores for shared memory
@@ -108,11 +106,13 @@ struct MatmulTileWriter[
     """
 
     comptime N = Self.tensor_layout.static_shape[1]
-    comptime frag_size = Self.wgmma_shape[0] * Self.wgmma_shape[
-        1
-    ] // WARPGROUP_SIZE
-    comptime num_m_mmas = Self.BM // Self.wgmma_shape[0] // Self.num_consumer
-    comptime num_n_mmas = Self.BN // Self.wgmma_shape[1]
+    comptime frag_size = (
+        Int(Self.wgmma_shape[0]) * Int(Self.wgmma_shape[1]) // WARPGROUP_SIZE
+    )
+    comptime num_m_mmas = Self.BM // Int(
+        Self.wgmma_shape[0]
+    ) // Self.num_consumer
+    comptime num_n_mmas = Self.BN // Int(Self.wgmma_shape[1])
     comptime num_consumer_threads = Self.num_consumer * WARPGROUP_SIZE
     comptime simd_size = simd_width_of[Self.dtype]()
 
@@ -126,7 +126,7 @@ struct MatmulTileWriter[
         LayoutType=Self.tensor_layout,
         origin=MutAnyOrigin,
         Engine=Self.output_engine,
-        address_space=.GENERIC,
+        address_space=.generic,
         linear_idx_type=Self.linear_idx_type,
     ]
     comptime lambda_type = def[
@@ -145,7 +145,7 @@ struct MatmulTileWriter[
         origin=MutAnyOrigin,
         # Shared memory is raw-pointer addressed so pin DefaultEngine.
         Engine=DefaultEngine[element_width=1],
-        address_space=.SHARED,
+        address_space=.shared,
     ]
     var warp_group_thread_idx: Int
     var local_warp_group_idx: Int
@@ -164,7 +164,7 @@ struct MatmulTileWriter[
             origin=MutAnyOrigin,
             # Shared memory is raw-pointer addressed so pin DefaultEngine.
             Engine=DefaultEngine[element_width=1],
-            address_space=.SHARED,
+            address_space=.shared,
         ],
         warp_group_thread_idx: Int,
         local_warp_group_idx: Int,
@@ -264,7 +264,7 @@ struct MatmulTileWriter[
     ](
         self,
         reg_tile: TileTensor[
-            accum_type, reg_tile_layout, address_space=.LOCAL, ...
+            accum_type, reg_tile_layout, address_space=.local, ...
         ],
         epilogue_fn: EpilogueFnType,
         compute_fn: ComputeFnType,
@@ -303,8 +303,8 @@ struct MatmulTileWriter[
 
         comptime if has_epilogue_fn or has_compute_fn:
             tile_coords = TileCoordinates(
-                IndexList[2](tile_origin[0], tile_origin[1]),
-                IndexList[2](consumer_coords[0], consumer_coords[1]),
+                Coord(Int(tile_origin[0]), Int(tile_origin[1])),
+                Coord(Int(consumer_coords[0]), Int(consumer_coords[1])),
             )
             max_row = UInt32(self.tensor.dim[0]())
 
@@ -345,10 +345,10 @@ struct MatmulTileWriter[
         self,
         tma_op: TMATensorTile[Self.dtype, tma_tile_shape, tma_desc_shape],
         reg_tile: TileTensor[
-            accum_type, reg_tile_layout, address_space=.LOCAL, ...
+            accum_type, reg_tile_layout, address_space=.local, ...
         ],
         output_tile: TileTensor[mut=True, Self.dtype, ...],
-        tile_origin: IndexList[2],
+        tile_origin: Coord,
         value_epilogue_fn: EpilogueFnType,
         value_compute_fn: ComputeFnType,
     ):
@@ -356,13 +356,13 @@ struct MatmulTileWriter[
         var max_row, max_col = self._calculate_output_bounds()
 
         comptime TMA_BN_regular = (
-            tma_tile_shape.element_types[
+            tma_tile_shape.Ts[
                 1
             ].static_value if Self.use_tma_store else Self.WG_BN
         )
 
         comptime TMA_BN_swapAB = (
-            tma_tile_shape.element_types[
+            tma_tile_shape.Ts[
                 0
             ].static_value if Self.use_tma_store else Self.WG_BM
         )
@@ -376,11 +376,9 @@ struct MatmulTileWriter[
 
         comptime assert needs_x2 == (
             Self.frag_size % 4 == 0 and Self.frag_size % 8 != 0
-        ), (
-            "stmatrix and wgmma register count conflict: needs_x2 = "
-            + String(needs_x2)
-            + " frag_size ="
-            + String(Self.frag_size)
+        ), String(
+            t"stmatrix and wgmma register count conflict: needs_x2 = "
+            t"{needs_x2} frag_size ={Self.frag_size}"
         )
 
         comptime fragment_writer_type[
@@ -431,7 +429,12 @@ struct MatmulTileWriter[
                 tile_rows, tile_cols
             ](Coord(pos_row, pos_col))
 
-            var global_coords = rebind[IndexList[2]](tile_coords) + tile_origin
+            # `Coord` has no element-wise arithmetic, so add the two
+            # coordinate pairs element by element.
+            var global_coords = (
+                Int(tile_coords[0]) + Int(tile_origin[0]),
+                Int(tile_coords[1]) + Int(tile_origin[1]),
+            )
 
             def apply_epilogue[
                 F: ImplicitlyCopyable & RegisterPassable & Self.lambda_type
@@ -486,8 +489,8 @@ struct MatmulTileWriter[
                             Self.WG_BM * TMA_BN * self.local_thread_idx
                         )
                         comptime tma_smem_layout = row_major[
-                            tma_tile_shape.element_types[0].static_value,
-                            tma_tile_shape.element_types[1].static_value,
+                            tma_tile_shape.Ts[0].static_value,
+                            tma_tile_shape.Ts[1].static_value,
                         ]()
                         var tma_tile = TileTensor[
                             mut=True,
@@ -497,7 +500,7 @@ struct MatmulTileWriter[
                             # Shared memory is raw-pointer addressed so pin
                             # DefaultEngine.
                             Engine=DefaultEngine[element_width=1],
-                            address_space=.SHARED,
+                            address_space=.shared,
                         ](smem_offset, tma_smem_layout)
 
                         var tma_coords = (
@@ -521,7 +524,7 @@ struct MatmulTileWriter[
                         half_tile=is_partial_tile,
                         swapAB=Self.swapAB,
                     ](
-                        workgroup_tile.address_space_cast[.GENERIC](),
+                        workgroup_tile.address_space_cast[.generic](),
                         self.local_thread_idx,
                     )
 
@@ -545,7 +548,7 @@ struct MatmulTileWriter[
         self,
         tma_op: TMATensorTile[Self.dtype, tma_tile_shape, tma_desc_shape],
         reg_tile: TileTensor[
-            accum_type, reg_tile_layout, address_space=.LOCAL, ...
+            accum_type, reg_tile_layout, address_space=.local, ...
         ],
         epilogue_fn: EpilogueFnType = no_epilogue_fn,
         compute_fn: ComputeFnType = no_compute_fn,
@@ -589,7 +592,7 @@ struct MatmulTileWriter[
         ](Coord(block_row, block_col))
 
         comptime TMA_BN = (
-            tma_tile_shape.element_types[
+            tma_tile_shape.Ts[
                 1
             ].static_value if Self.use_tma_store else Self.WG_BN
         )
@@ -600,10 +603,10 @@ struct MatmulTileWriter[
         comptime can_use_stmatrix_normal = (
             accum_type == .float32 and Self.dtype == .bfloat16  # F32→BF16
             and Self.frag_size % 4 == 0                               # Register count
-            and Self.BM % Self.wgmma_shape[0] == 0                              # M alignment
+            and Self.BM % Int(Self.wgmma_shape[0]) == 0                              # M alignment
             and Self.WG_BN % 16 == 0                                  # Shared memory
             and Self.num_consumer <= 2                                     # Thread limit
-            and Self.BN == Self.wgmma_shape[1]                                  # Tile size
+            and Self.BN == Int(Self.wgmma_shape[1])                                  # Tile size
             and Self.BM == Self.WG_BM                                      # Block size
             and row_size_aligned                                      # Row alignment
         )
@@ -611,10 +614,10 @@ struct MatmulTileWriter[
         comptime can_use_stmatrix_swapAB = (
             accum_type == .float32 and Self.dtype == .bfloat16             # F32→BF16
             and Self.frag_size % 4 == 0                                              # Register count (at least stmatrix x2 can be used)
-            and Self.BM % Self.wgmma_shape[0] == 0                                   # each consumer should get one wgmma tile
+            and Self.BM % Int(Self.wgmma_shape[0]) == 0                                   # each consumer should get one wgmma tile
             and Self.WG_BM % 8 == 0                                                  # Shared memory, must have at least 8 rows for swapAB
             and Self.num_consumer <= 2                                               # Thread limit
-            and Self.BN == Self.wgmma_shape[1]                                       # Tile size
+            and Self.BN == Int(Self.wgmma_shape[1])                                       # Tile size
             and self.BM == Self.WG_BN                                                # Block size (we load by chunks of BM (this checks that this aligns with it))
             and row_size_aligned                                                     # Row alignment
         )

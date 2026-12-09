@@ -18,9 +18,9 @@ from std.collections.dict import (
     EmptyDictError,
     StringDict,
 )
-from std.collections._swisstable import GROUP_WIDTH
+from std.collections._swisstable import group_width
 
-from std.hash import Hasher, default_comp_time_hasher, default_hasher
+from std.hash import Hasher, DefaultComptimeHasher, DefaultHashBuilder
 
 from test_utils import (
     CopyCounter,
@@ -60,11 +60,11 @@ def test_dict_lazy_allocation() raises:
     # Lookups on a lazy dict must not deref the dangling buffer.
     assert_false(1 in d)
     assert_false(d.find(1))
-    with assert_raises(contains="DictKeyError"):
+    with assert_raises[DictKeyError[Int]]():
         _ = d[1]
 
     # `pop(key)` raises `DictKeyError` on a lazy dict.
-    with assert_raises(contains="DictKeyError"):
+    with assert_raises[DictKeyError[Int]]():
         _ = d.pop(1)
 
     # `pop(key, default)` returns the default without allocating.
@@ -72,7 +72,7 @@ def test_dict_lazy_allocation() raises:
     assert_equal(d._reserved(), 0)
 
     # `popitem` raises `EmptyDictError` on a lazy dict.
-    with assert_raises(contains="EmptyDictError"):
+    with assert_raises[EmptyDictError]():
         _ = d.popitem()
 
     # Iteration over a lazy dict yields nothing — no buffer dereference.
@@ -104,14 +104,14 @@ def test_dict_lazy_allocation() raises:
     var d_copy = d.copy()
     assert_equal(d_copy._reserved(), 0)
 
-    # `setdefault` on a lazy dict allocates and inserts.
+    # `get_or_insert` on a lazy dict allocates and inserts.
     var d_sd = Dict[Int, Int]()
     assert_equal(d_sd._reserved(), 0)
-    assert_equal(d_sd.setdefault(1, 99), 99)
+    assert_equal(d_sd.get_or_insert(1, 99), 99)
     assert_equal(d_sd._reserved(), 16)
     assert_equal(d_sd[1], 99)
 
-    # First insertion triggers allocation at INITIAL_CAPACITY (16).
+    # First insertion triggers allocation at initial_capacity (16).
     d[1] = 10
     assert_equal(d._reserved(), 16)
     assert_equal(d[1], 10)
@@ -313,9 +313,9 @@ def test_pop_default() raises:
 def test_key_error() raises:
     var dict: Dict[String, Int] = {}
 
-    with assert_raises(contains="KeyError"):
+    with assert_raises[DictKeyError[String]]():
         _ = dict["a"]
-    with assert_raises(contains="KeyError"):
+    with assert_raises[DictKeyError[String]]():
         _ = dict.pop("a")
 
 
@@ -352,9 +352,9 @@ def test_iter() raises:
     _test_iter_bounds(dict.__iter__(), len(dict))
 
     var empty_dict: Dict[String, Int] = {}
-    with assert_raises():
+    with assert_raises[StopIteration]():
         var it = iter(empty_dict)
-        _ = it.__next__()  # raises StopIteration
+        _ = it.__next__()
 
 
 def test_iter_keys() raises:
@@ -428,12 +428,12 @@ def test_iter_take_items() raises:
     assert_equal(values, "abc")
     assert_equal(keys, 3)
     assert_equal(len(dict), 0)
-    with assert_raises():
+    with assert_raises[StopIteration]():
         var it = dict.take_items()
-        _ = it.__next__()  # raises StopIteration
+        _ = it.__next__()
 
     for i in range(3):
-        with assert_raises(contains="KeyError"):
+        with assert_raises[DictKeyError[Int]]():
             _ = dict[i]
 
 
@@ -454,12 +454,12 @@ def test_iter_take_items_owned() raises:
     assert_equal(values, "abc")
     assert_equal(keys, 3)
     assert_equal(len(dict), 0)
-    with assert_raises():
+    with assert_raises[StopIteration]():
         var it = dict.take_items()
-        _ = it.__next__()  # raises StopIteration
+        _ = it.__next__()
 
     for i in range(3):
-        with assert_raises(contains="KeyError"):
+        with assert_raises[DictKeyError[MoveOnly[Int]]]():
             _ = dict[MoveOnly(i)]
 
 
@@ -691,7 +691,7 @@ def _test_taking_owned_kwargs_dict(var **kwargs: Int) raises:
     assert_equal(sum, 17)
 
     assert_false(kwargs.find("salad").__bool__())
-    with assert_raises(contains="KeyError"):
+    with assert_raises[DictKeyError[String]]():
         _ = kwargs["salad"]
 
     kwargs["salad"] = 10
@@ -699,7 +699,7 @@ def _test_taking_owned_kwargs_dict(var **kwargs: Int) raises:
 
     assert_equal(kwargs.pop("fruit"), 8)
     assert_equal(kwargs.pop("fruit", 2), 2)
-    with assert_raises(contains="KeyError"):
+    with assert_raises[DictKeyError[String]]():
         _ = kwargs.pop("fruit")
 
     keys = String()
@@ -732,7 +732,7 @@ def test_string_dict_string_span_getitem() raises:
     assert_equal(kwargs[buffer[byte=0:5]], kwargs[String("fruit")])
 
     # A missing key still raises `DictKeyError`.
-    with assert_raises(contains="KeyError"):
+    with assert_raises[DictKeyError[String]]():
         _ = kwargs[StringSpan("salad")]
 
 
@@ -781,7 +781,7 @@ def test_dict_popitem() raises:
     assert_equal(item.key, "a")
     assert_equal(item.value, 1)
     assert_equal(len(dict), 0)
-    with assert_raises(contains="EmptyDictError"):
+    with assert_raises[EmptyDictError]():
         _ = dict.popitem()
 
 
@@ -799,7 +799,7 @@ def test_dict_popitem_full_drain() raises:
         assert_equal(item.value, i * 10)
         assert_equal(len(dict), i)
 
-    with assert_raises(contains="EmptyDictError"):
+    with assert_raises[EmptyDictError]():
         _ = dict.popitem()
 
     for i in range(32):
@@ -818,7 +818,7 @@ def test_dict_popitem_full_drain() raises:
     # A dict emptied by `pop` rather than `popitem` still reports empty.
     dict[1] = 1
     _ = dict.pop(1)
-    with assert_raises(contains="EmptyDictError"):
+    with assert_raises[EmptyDictError]():
         _ = dict.popitem()
 
 
@@ -833,7 +833,7 @@ def test_pop_string_values() raises:
     assert_equal(dict.pop("max"), "engine")
     assert_equal(dict.pop("a"), "")
     assert_equal(dict.pop(""), "a")
-    with assert_raises(contains="KeyError"):
+    with assert_raises[DictKeyError[String]]():
         _ = dict.pop("absent")
 
 
@@ -870,13 +870,13 @@ def test_init_initial_capacity() raises:
     assert_equal(w._reserved(), 16)
 
 
-def test_dict_setdefault() raises:
+def test_dict_get_or_insert() raises:
     var some_dict: Dict[String, Int] = {}
     some_dict["key1"] = 1
     some_dict["key2"] = 2
-    assert_equal(some_dict.setdefault("key1", 0), 1)
-    assert_equal(some_dict.setdefault("key2", 0), 2)
-    assert_equal(some_dict.setdefault("not_key", 0), 0)
+    assert_equal(some_dict.get_or_insert("key1", 0), 1)
+    assert_equal(some_dict.get_or_insert("key2", 0), 2)
+    assert_equal(some_dict.get_or_insert("not_key", 0), 0)
     assert_equal(some_dict["not_key"], 0)
 
     # Check that there is no copy of the default value, so it's performant
@@ -886,8 +886,8 @@ def test_dict_setdefault() raises:
     var b_def = CopyCounter()
     other_dict["a"] = a^
     assert_equal(0, other_dict["a"].copy_count)
-    _ = other_dict.setdefault("a", a_def^)
-    _ = other_dict.setdefault("b", b_def^)
+    _ = other_dict.get_or_insert("a", a_def^)
+    _ = other_dict.get_or_insert("b", b_def^)
     assert_equal(0, other_dict["a"].copy_count)
     assert_equal(0, other_dict["b"].copy_count)
 
@@ -895,8 +895,12 @@ def test_dict_setdefault() raises:
 def test_compile_time_dict() raises:
     comptime N = 10
 
-    def _get_dict() -> Dict[String, Int32, default_comp_time_hasher]:
-        var res = Dict[String, Int32, default_comp_time_hasher]()
+    def _get_dict() -> (
+        Dict[String, Int32, DefaultHashBuilder[DefaultComptimeHasher]]
+    ):
+        var res = Dict[
+            String, Int32, DefaultHashBuilder[DefaultComptimeHasher]
+        ]()
         for i in range(N):
             res[String(i)] = Int32(i)
         return res^
@@ -948,7 +952,7 @@ def test_popitem_no_copies() raises:
     assert_equal(item.key, "a")
     assert_equal(item.value.copy_count, 0)
     assert_equal(len(dict), 0)
-    with assert_raises(contains="EmptyDictError"):
+    with assert_raises[EmptyDictError]():
         _ = dict.popitem()
 
 
@@ -1134,14 +1138,14 @@ def test_reversed_items() raises:
 
 
 def test_minimum_capacity() raises:
-    """Once allocated, the minimum capacity is GROUP_WIDTH (16) for SIMD correctness.
+    """Once allocated, the minimum capacity is group_width (16) for SIMD correctness.
     """
     var d = Dict[Int, Int](capacity=16)
-    assert_true(d._reserved() >= GROUP_WIDTH)
-    # Default constructor is lazy and allocates GROUP_WIDTH on first insertion.
+    assert_true(d._reserved() >= group_width)
+    # Default constructor is lazy and allocates group_width on first insertion.
     var d2 = Dict[Int, Int]()
     d2[0] = 0
-    assert_true(d2._reserved() >= GROUP_WIDTH)
+    assert_true(d2._reserved() >= group_width)
 
 
 def test_inplace_rehash() raises:
@@ -1261,8 +1265,8 @@ def test_inplace_rehash_string_keys() raises:
     assert_equal(d["new_key"], "new_val")
 
 
-def test_inplace_rehash_via_setdefault() raises:
-    """`setdefault` triggers in-place rehash correctly."""
+def test_inplace_rehash_via_get_or_insert() raises:
+    """`get_or_insert` triggers in-place rehash correctly."""
     var capacity = 16
     var max_load = capacity * 7 // 8  # 14
     var d = Dict[Int, Int](capacity=capacity)
@@ -1276,8 +1280,8 @@ def test_inplace_rehash_via_setdefault() raises:
     assert_equal(len(d), 4)
     var cap_before = d._reserved()
 
-    # setdefault calls _ensure_capacity, should trigger in-place rehash
-    var val = d.setdefault(200, 200)
+    # get_or_insert calls _ensure_capacity, should trigger in-place rehash
+    var val = d.get_or_insert(200, 200)
     assert_equal(val, 200)
     assert_equal(d._reserved(), cap_before)
     assert_equal(len(d), 5)
@@ -1313,11 +1317,15 @@ def test_inplace_rehash_all_deleted() raises:
 def test_compile_time_dict_with_rehash() raises:
     """Compile-time dict that triggers in-place rehash."""
 
-    def _build_dict() -> Dict[String, Int32, default_comp_time_hasher]:
+    def _build_dict() -> (
+        Dict[String, Int32, DefaultHashBuilder[DefaultComptimeHasher]]
+    ):
         var capacity = 16
         var max_load = capacity * 7 // 8  # 14
         var keep = 4
-        var d = Dict[String, Int32, default_comp_time_hasher](capacity=capacity)
+        var d = Dict[String, Int32, DefaultHashBuilder[DefaultComptimeHasher]](
+            capacity=capacity
+        )
         # Fill to max_load
         for i in range(max_load):
             d[String(i)] = Int32(i)
@@ -1600,12 +1608,12 @@ def test_dict_move_only_key() raises:
     assert_equal(seen, 2)
     assert_equal(len(d), 0)
 
-    # `setdefault` takes the key by `var`, so it moves a move-only key in.
+    # `get_or_insert` takes the key by `var`, so it moves a move-only key in.
     d = Dict[MoveOnly[Int], Int]()
-    ref existing = d.setdefault(MoveOnly[Int](1), 10)
+    ref existing = d.get_or_insert(MoveOnly[Int](1), 10)
     assert_equal(existing, 10)
     assert_equal(len(d), 1)
-    ref already = d.setdefault(MoveOnly[Int](1), 999)
+    ref already = d.get_or_insert(MoveOnly[Int](1), 999)
     assert_equal(already, 10)
     assert_equal(len(d), 1)
 
@@ -1643,11 +1651,11 @@ def test_dict_move_only_key_and_value() raises:
     _ = entry^
     assert_equal(len(d), 0)
 
-    # `setdefault` moves both the key and the default value in.
-    ref inserted = d.setdefault(MoveOnly[Int](1), MoveOnly[Int](10))
+    # `get_or_insert` moves both the key and the default value in.
+    ref inserted = d.get_or_insert(MoveOnly[Int](1), MoveOnly[Int](10))
     assert_equal(inserted, MoveOnly[Int](10))
     assert_equal(len(d), 1)
-    ref already = d.setdefault(MoveOnly[Int](1), MoveOnly[Int](999))
+    ref already = d.get_or_insert(MoveOnly[Int](1), MoveOnly[Int](999))
     assert_equal(already, MoveOnly[Int](10))
     assert_equal(len(d), 1)
 
@@ -1724,6 +1732,84 @@ def test_dict_clear_with() raises:
     assert_equal(d[4], 40)
 
 
+def test_dict_keep_if() raises:
+    var d = Dict[Int, Int]()
+    for i in range(10):
+        d[i] = i * 10
+
+    var visited = List[Int]()
+
+    def keep_even(key: Int, mut value: Int) {mut visited} -> Bool:
+        visited.append(key)
+        value += 1
+        return key % 2 == 0
+
+    d.keep_if(keep_even)
+
+    sort(visited)
+    assert_equal(visited, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9])
+    assert_equal(len(d), 5)
+    var keys = List[Int]()
+    for entry in d.items():
+        keys.append(entry.key)
+        assert_equal(entry.value, entry.key * 10 + 1)
+    assert_equal(keys, [0, 2, 4, 6, 8])
+    assert_false(3 in d)
+
+    # Removed slots are reusable and new keys go to the end of the order.
+    d[3] = 3
+    d[100] = 100
+    keys.clear()
+    for key in d:
+        keys.append(key)
+    assert_equal(keys, [0, 2, 4, 6, 8, 3, 100])
+
+
+def test_dict_keep_if_skips_stale_order_entries() raises:
+    # Entries popped before `keep_if` leave stale slots in the order array;
+    # the predicate must not see them.
+    var d = Dict[String, Int]()
+    d["a"] = 1
+    d["b"] = 2
+    d["c"] = 3
+    _ = d.pop("b")
+
+    var calls = 0
+
+    def keep_all(key: String, mut value: Int) {mut calls} -> Bool:
+        calls += 1
+        return True
+
+    d.keep_if(keep_all)
+    assert_equal(calls, 2)
+    assert_equal(len(d), 2)
+    assert_equal(d["a"], 1)
+    assert_equal(d["c"], 3)
+
+
+def test_dict_keep_if_none() raises:
+    var d = Dict[Int, String]()
+
+    def drop_all(key: Int, mut value: String) -> Bool:
+        return False
+
+    d.keep_if(drop_all)
+    assert_equal(len(d), 0)
+
+    for i in range(100):
+        d[i] = String(i)
+    d.keep_if(drop_all)
+    assert_equal(len(d), 0)
+    assert_false(0 in d)
+    assert_equal(d.get(50), None)
+
+    # A drained table keeps working through growth and tombstone reclaim.
+    for i in range(200):
+        d[i] = String(i)
+    assert_equal(len(d), 200)
+    assert_equal(d[199], "199")
+
+
 def test_dict_clear_with_empty() raises:
     var d = Dict[Int, ExplicitDestroy]()
     var calls = 0
@@ -1754,9 +1840,7 @@ def test_dict_clear_with_linear() raises:
         value^.destroy()
 
     def dispose_entry(
-        var entry: DictEntry[
-            ExplicitDestroyKey, ExplicitDestroy, default_hasher
-        ]
+        var entry: DictEntry[ExplicitDestroyKey, ExplicitDestroy]
     ) {mut}:
         entry^.deinit_with(dispose_kv)
 
@@ -1820,9 +1904,7 @@ def test_dict_insert_linear_key_and_value() raises:
         value^.destroy()
 
     def dispose_entry(
-        var entry: DictEntry[
-            ExplicitDestroyKey, ExplicitDestroy, default_hasher
-        ]
+        var entry: DictEntry[ExplicitDestroyKey, ExplicitDestroy]
     ) {mut}:
         entry^.deinit_with(dispose_kv)
 
@@ -1915,9 +1997,7 @@ def _test_taking_owned_kwargs_dict_linear_insert_pop(
         disposed.append(value.value)
         value^.destroy()
 
-    def dispose_entry(
-        var entry: DictEntry[String, ExplicitDestroy, default_comp_time_hasher]
-    ) {mut}:
+    def dispose_entry(var entry: DictEntry[String, ExplicitDestroy]) {mut}:
         entry^.deinit_with(dispose_kwarg)
 
     var popped_val: Int
@@ -1945,9 +2025,7 @@ def test_owned_kwargs_dict_linear() raises:
     def dispose_kwarg(var key: String, var value: ExplicitDestroy) {mut}:
         value^.destroy()
 
-    def dispose_val(
-        var entry: DictEntry[String, ExplicitDestroy, default_comp_time_hasher]
-    ) {mut}:
+    def dispose_val(var entry: DictEntry[String, ExplicitDestroy]) {mut}:
         entry^.deinit_with(dispose_kwarg)
 
     var kw1 = StringDict[ExplicitDestroy]()
@@ -1963,6 +2041,24 @@ def test_owned_kwargs_dict_linear() raises:
     var b2 = kw2.insert("linear_dessert", ExplicitDestroy(9))
     b2^.deinit_with(dispose_val)
     _test_taking_owned_kwargs_dict_linear_insert_pop(**kw2^)
+
+
+def test_insert_pointer_with_mutable_origin() raises:
+    # The value's type names a mutable origin, but inserting it borrows
+    # nothing, so it does not alias `self`.
+    var o = 1
+    var d = Dict[Int, Pointer[Int, origin_of(o)]]()
+    d[0] = Pointer(to=o)
+    _ = d.insert(1, Pointer(to=o))
+    _ = d.get_or_insert(2, Pointer(to=o))
+    assert_equal(len(d), 3)
+    assert_equal(d[2][], 1)
+
+    var sd = StringDict[Pointer[Int, origin_of(o)]]()
+    sd["a"] = Pointer(to=o)
+    _ = sd.insert("b", Pointer(to=o))
+    assert_equal(len(sd), 2)
+    assert_equal(sd["b"][], 1)
 
 
 def main() raises:

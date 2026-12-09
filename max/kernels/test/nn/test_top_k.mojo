@@ -23,7 +23,7 @@ from layout import (
     row_major,
 )
 from layout.coord import DynamicCoord
-from layout.tile_layout import Layout
+from layout.layout import Layout
 
 from nn.topk import _top_k_cpu, _top_k_sampling
 
@@ -49,8 +49,8 @@ struct TestTensor[rank: Int, dtype: DType](Movable):
     ) -> TileTensor[
         Self.dtype,
         Layout[
-            shape_types=DynamicCoord[.int64, Self.rank].element_types,
-            stride_types=DynamicCoord[.int64, Self.rank].element_types,
+            shape_types=DynamicCoord[.int64, Self.rank].Ts,
+            stride_types=DynamicCoord[.int64, Self.rank].Ts,
         ],
         origin_of(self.storage),
     ]:
@@ -58,8 +58,8 @@ struct TestTensor[rank: Int, dtype: DType](Movable):
             TileTensor[
                 Self.dtype,
                 Layout[
-                    shape_types=DynamicCoord[.int64, Self.rank].element_types,
-                    stride_types=DynamicCoord[.int64, Self.rank].element_types,
+                    shape_types=DynamicCoord[.int64, Self.rank].Ts,
+                    stride_types=DynamicCoord[.int64, Self.rank].Ts,
                 ],
                 origin_of(self.storage),
             ]
@@ -323,10 +323,7 @@ def main() raises:
             mut=True, dtype, ..., Engine=DefaultEngine[element_width=1]
         ]
     ):
-        var flat_buf = TileTensor(
-            buf._storage,
-            row_major(buf.num_elements()),
-        )
+        var flat_buf = buf.reshape(row_major(buf.num_elements()))
 
         for i in range(flat_buf.num_elements()):
             flat_buf[i] = Scalar[dtype](flat_buf.num_elements() - i - 1)

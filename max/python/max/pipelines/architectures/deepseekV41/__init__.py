@@ -10,19 +10,20 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""DeepSeek-V4.1-Flash mixture-of-experts architecture for text generation.
-
-V4.1 changes the decoder block, hyper-connections, output head, config,
-attention modes and weight layout relative to V4, so it is a separate
-package that reuses V4's unchanged layers.
-"""
+"""The DeepSeek-V4.1-Flash architecture, in the ModuleV3 API."""
 
 from .arch import deepseekV41_arch
 from .model import DeepseekV41Model
-from .model_config import DeepseekV41Config
+from .model_config import (
+    DeepseekV41Config,
+    EngramTableFormat,
+    RoutedExpertFormat,
+)
 
 __all__ = [
     "DeepseekV41Config",
     "DeepseekV41Model",
+    "EngramTableFormat",
+    "RoutedExpertFormat",
     "deepseekV41_arch",
 ]

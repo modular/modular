@@ -40,7 +40,7 @@ from max.gpu.primitives.cluster import (
     elect_one_sync,
 )
 from max.gpu.host.nvidia.tma import TensorMapSwizzle
-from max.gpu import block_idx, lane_id
+from max.gpu import block_idx, grid_dim, lane_id
 from max.gpu.memory import (
     async_copy,
     external_memory,
@@ -59,7 +59,6 @@ from layout import (
     DefaultEngine,
     ComptimeInt,
     Coord,
-    Layout,
     RowMajorLayout,
     TensorEngine,
     TensorLayout,
@@ -67,7 +66,7 @@ from layout import (
     coord,
     row_major,
 )
-from layout.tile_layout import Layout as _NewLayout
+from layout.layout import Layout as _NewLayout
 from structured_kernels.tile_types import (
     SMemTile as TTSMemTile,
     SMemTileArray2DRowMajor,
@@ -76,14 +75,14 @@ from structured_kernels.tile_types import (
     tma_desc_layout_3d,
     tma_desc_layout_3d_explicit_inner,
 )
-from layout.tile_layout import _IntToComptimeInt
+from layout.layout import _IntToComptimeInt
+from layout.layout import row_major as tt_row_major
 from layout.tensor_core_async import (
     tile_layout_k_major_typed,
-    tile_layout_mn_major_typed,
 )
 from layout.tma_async import SharedMemBarrier
 
-from std.utils.index import Index, IndexList
+from std.utils.coord import Coord
 from std.utils.numerics import get_accum_type
 from std.utils.static_tuple import StaticTuple
 
@@ -131,7 +130,10 @@ from ..structured_kernels.tile_scheduler_splitk import (
 from linalg.structuring import SMemPtr
 from linalg.matmul.gpu.profiler import MatmulProfileWarp
 from comm import Signal
-from comm.sync import _multi_gpu_barrier
+from comm.sync import (
+    _multi_gpu_tile_barrier_end,
+    _multi_gpu_tile_barrier_start,
+)
 
 # Import shared kernel components from kernel_common
 from structured_kernels.kernel_common import (
@@ -224,8 +226,8 @@ struct B200MatmulSmem[
     comptime InputTiles = StandardTileStorage[
         Self.a_type,
         Self.b_type,
-        IndexList[2](Self.BM, Self.BK),  # A tile shape
-        IndexList[2](Self.BN, Self.BK),  # B tile shape
+        (Self.BM, Self.BK),  # A tile shape
+        (Self.BN, Self.BK),  # B tile shape
         Self.num_pipeline_stages,
     ]
     # Output tiles: C matrix (different stage count)
@@ -275,20 +277,20 @@ struct B200MatmulSmem[
 
     # ========== Tile Accessors (Delegated) ==========
     @inline(.always)
-    def a_tiles(ref[AddressSpace.SHARED] self) -> Self.ATileArray:
+    def a_tiles(ref[AddressSpace.shared] self) -> Self.ATileArray:
         return self.input_tiles.a_tiles()
 
     @inline(.always)
-    def b_tiles(ref[AddressSpace.SHARED] self) -> Self.BTileArray:
+    def b_tiles(ref[AddressSpace.shared] self) -> Self.BTileArray:
         return self.input_tiles.b_tiles()
 
     @inline(.always)
-    def c_tiles(ref[AddressSpace.SHARED] self) -> Self.CTileArray:
+    def c_tiles(ref[AddressSpace.shared] self) -> Self.CTileArray:
         return self.output_tiles.c_tiles()
 
     @inline(.always)
     def epilogue_load_tiles(
-        ref[AddressSpace.SHARED] self,
+        ref[AddressSpace.shared] self,
     ) -> Self.EpilogueLoadTileArray:
         return Self.EpilogueLoadTileArray(
             self.epilogue_load_tiles_storage.unsafe_ptr()
@@ -302,8 +304,8 @@ struct B200MatmulSmem[
         StandardTilePayload[
             Self.a_type,
             Self.b_type,
-            IndexList[2](Self.BM, Self.BK),  # A tile shape
-            IndexList[2](Self.BN, Self.BK),  # B tile shape
+            (Self.BM, Self.BK),  # A tile shape
+            (Self.BN, Self.BK),  # B tile shape
             Self.num_pipeline_stages,
         ],
         Self.num_epilogue_load_stages,
@@ -356,7 +358,7 @@ struct BlackwellMatmulSM100Kernel[
     transpose_b: Bool,
     config: MatmulConfig[a_type, b_type, c_type, transpose_b],
     # Cluster shape (must match config, needed for LLVM metadata)
-    cluster_shape: StaticTuple[Int32, 3] = StaticTuple[Int32, 3](1),
+    cluster_shape: Coord[Int, Int, Int] = Coord[Int, Int, Int](1, 1, 1),
     # Optional features
     pdl_level: PDLLevel = PDLLevel(),
     max_profiled_tiles_per_SM: UInt32 = 0,
@@ -395,7 +397,7 @@ struct BlackwellMatmulSM100Kernel[
         cluster_shape: Thread block cluster dimensions, must match
             `config.cluster_shape` (defaults to `(1, 1, 1)`).
         pdl_level: Programmatic Dependent Launch level for inter-grid
-            dependency ordering (defaults to `PDLLevel()`, off).
+            dependency ordering (defaults to `PDLLevel.OVERLAP_AT_BEGINNING`).
         max_profiled_tiles_per_SM: Maximum number of tiles to profile per SM
             (defaults to 0, profiling disabled).
         output_writer_type: Output writer policy controlling how C tiles are
@@ -501,16 +503,6 @@ struct BlackwellMatmulSM100Kernel[
 
     # ========== Shared Memory Layout Types ==========
 
-    comptime a_smem_layout = tile_layout_k_major_typed[
-        Self.a_type, Self.BM, Self.BK, swizzle_mode=Self.config.a_swizzle
-    ].to_layout()
-
-    comptime b_smem_layout = tile_layout_k_major_typed[
-        Self.b_type, Self.BN, Self.BK, swizzle_mode=Self.config.b_swizzle
-    ].to_layout() if Self.transpose_b else tile_layout_mn_major_typed[
-        Self.b_type, Self.BN, Self.BK, swizzle_mode=Self.config.b_swizzle
-    ].to_layout()
-
     comptime SmemType = B200MatmulSmem[
         Self.a_type,
         Self.b_type,
@@ -526,7 +518,11 @@ struct BlackwellMatmulSM100Kernel[
         Self.a_type,
         Self.b_type,
         Self.config.block_tile_shape,
-        Self.config.mma_shape,
+        (
+            Self.config.mma_shape[0],
+            Self.config.mma_shape[1],
+            Self.config.mma_shape[2],
+        ),
         accum_type=Self.accum_type,
         cta_group=Self.cta_group,
         cluster_shape=Self.config.cluster_shape,
@@ -539,11 +535,7 @@ struct BlackwellMatmulSM100Kernel[
 
     comptime Scheduler = TileScheduler[
         num_stages=Self.num_clc_pipeline_stages,
-        cluster_shape=Index[dtype=DType.uint32](
-            Self.config.cluster_shape[0],
-            Self.config.cluster_shape[1],
-            Self.config.cluster_shape[2],
-        ),
+        cluster_shape=Self.config.cluster_shape,
         block_swizzle_size=Self.config.block_swizzle_size,
         rasterize_order=Self.config.raster_order,
     ]
@@ -553,8 +545,8 @@ struct BlackwellMatmulSM100Kernel[
     comptime TilePayload = StandardTilePayload[
         Self.a_type,
         Self.b_type,
-        IndexList[2](Self.BM, Self.BK),  # A tile shape
-        IndexList[2](Self.BN, Self.BK),  # B tile shape
+        (Self.BM, Self.BK),  # A tile shape
+        (Self.BN, Self.BK),  # B tile shape
         Self.SmemType.num_pipeline_stages,
     ]
     comptime InputTilePipeline = InputTilePipeline[
@@ -705,9 +697,12 @@ struct BlackwellMatmulSM100Kernel[
     comptime Tmem = TmemAllocation[Self.opc.cta_group]
 
     # Layout-parameterized TMEM tensor for type-safe accumulator access
-    comptime accum_layout = Layout.row_major(Self.MMA_M, Self.MMA_N)
+    comptime accum_layout = tt_row_major[Self.MMA_M, Self.MMA_N]()
     comptime AccumTensor = TmemTensor[
-        Self.accum_type, Self.accum_layout, cta_group=Self.cta_group
+        Self.accum_type,
+        type_of(Self.accum_layout),
+        Self.accum_layout,
+        cta_group=Self.cta_group,
     ]
 
     # ========== Output Tile Pipeline Type ==========
@@ -745,7 +740,11 @@ struct BlackwellMatmulSM100Kernel[
         a_type=Self.a_type,
         accum_type=Self.accum_type,
         block_tile_shape=Self.config.block_tile_shape,
-        mma_shape=Self.config.mma_shape,
+        mma_shape=(
+            Self.config.mma_shape[0],
+            Self.config.mma_shape[1],
+            Self.config.mma_shape[2],
+        ),
         opc=Self.opc,
         c_swizzle=Self.config.c_swizzle,
         transpose_c=Self.config.AB_swapped,
@@ -762,7 +761,11 @@ struct BlackwellMatmulSM100Kernel[
         a_type=Self.a_type,
         accum_type=Self.accum_type,
         block_tile_shape=Self.config.block_tile_shape,
-        mma_shape=Self.config.mma_shape,
+        mma_shape=(
+            Self.config.mma_shape[0],
+            Self.config.mma_shape[1],
+            Self.config.mma_shape[2],
+        ),
         opc=Self.opc,
         c_swizzle=Self.config.c_swizzle,
         transpose_c=Self.config.AB_swapped,
@@ -833,7 +836,11 @@ struct BlackwellMatmulSM100Kernel[
             Self.a_type,
             Self.accum_type,
             Self.config.block_tile_shape,
-            Self.config.mma_shape,
+            (
+                Self.config.mma_shape[0],
+                Self.config.mma_shape[1],
+                Self.config.mma_shape[2],
+            ),
             Self.opc,
             Self.config.c_swizzle,
             Self.config.AB_swapped,
@@ -1005,7 +1012,9 @@ struct BlackwellMatmulSM100Kernel[
             k_start: Starting K iteration (for init_c determination).
         """
         # Get typed accumulator tensor from TMEM stage
-        var accum = tmem_stage.tensor[Self.accum_type, Self.accum_layout]()
+        var accum = tmem_stage.tensor[
+            Self.accum_type, type_of(Self.accum_layout), Self.accum_layout
+        ]()
 
         if elect_one_sync():
             # Build the A/B MMA SMEM descriptors once from the j=0 tile, then
@@ -1521,17 +1530,13 @@ struct BlackwellMatmulSM100Kernel[
     comptime Bias1DTile = TileTensor[
         Self.c_type,
         type_of(Self.Bias1DTileLayout),
-        ImmutAnyOrigin,
+        ImmUntrackedOrigin,
         Engine=Self.BiasEngine,
     ]
 
     comptime WorkIter = WorkIterator[
         Self.num_clc_pipeline_stages,
-        Index[dtype=DType.uint32](
-            Self.config.cluster_shape[0],
-            Self.config.cluster_shape[1],
-            Self.config.cluster_shape[2],
-        ),
+        Self.config.cluster_shape,
         Self.config.raster_order,
         Self.config.block_swizzle_size,
     ]
@@ -1617,10 +1622,16 @@ struct BlackwellMatmulSM100Kernel[
                     # Advance the handle through the engine (not raw pointer
                     # arithmetic) so the offset is correct under any engine,
                     # then take the resulting scalar pointer.
-                    var src_ptr = TileTensor(
-                        bias_1d_tile._offset_storage(gmem_offset + lane_start),
-                        bias_1d_tile.layout,
-                    ).ptr.unsafe_address_space_cast[.GLOBAL]()
+                    var src_ptr = (
+                        TileTensor(
+                            bias_1d_tile._offset_storage(
+                                gmem_offset + lane_start
+                            ),
+                            bias_1d_tile.layout,
+                        )
+                        .unsafe_ptr()
+                        .unsafe_address_space_cast[.global]()
+                    )
                     var dst_ptr = smem_tile._storage.unsafe_offset(lane_start)
                     comptime for chunk in range(num_copies):
                         async_copy[
@@ -1704,7 +1715,13 @@ struct BlackwellMatmulSM100Kernel[
 
     @staticmethod
     @inline(.always)
-    @__llvm_metadata(`nvvm.cluster_dim`=Self.cluster_shape)
+    @__llvm_metadata(
+        `nvvm.cluster_dim`=StaticTuple[Int32, 3](
+            Int32(Self.cluster_shape[0]),
+            Int32(Self.cluster_shape[1]),
+            Int32(Self.cluster_shape[2]),
+        )
+    )
     @__llvm_arg_metadata(a_tma_op, `nvvm.grid_constant`)
     @__llvm_arg_metadata(b_tma_op, `nvvm.grid_constant`)
     @__llvm_arg_metadata(c_tma_ops, `nvvm.grid_constant`)
@@ -1718,7 +1735,7 @@ struct BlackwellMatmulSM100Kernel[
         bias_1d_tile: Self.Bias1DTile,
         cluster_dim: StaticTuple[Int32, 3],
         mnk: StaticTuple[UInt32, 3],
-        workspace: Span[UInt64, MutAnyOrigin],
+        workspace: Span[UInt64, MutUntrackedOrigin],
         rank_sigs: Optional[
             Array[
                 MutPointer[Signal, MutAnyOrigin],
@@ -1767,7 +1784,13 @@ struct BlackwellMatmulSM100Kernel[
 
     @staticmethod
     @inline(.always)
-    @__llvm_metadata(`nvvm.cluster_dim`=Self.cluster_shape)
+    @__llvm_metadata(
+        `nvvm.cluster_dim`=StaticTuple[Int32, 3](
+            Int32(Self.cluster_shape[0]),
+            Int32(Self.cluster_shape[1]),
+            Int32(Self.cluster_shape[2]),
+        )
+    )
     @__llvm_arg_metadata(a_tma_op, `nvvm.grid_constant`)
     @__llvm_arg_metadata(b_tma_op, `nvvm.grid_constant`)
     @__llvm_arg_metadata(c_tma_ops, `nvvm.grid_constant`)
@@ -1786,7 +1809,7 @@ struct BlackwellMatmulSM100Kernel[
         bias_1d_tile: Self.Bias1DTile,
         cluster_dim: StaticTuple[Int32, 3],
         mnk: StaticTuple[UInt32, 3],
-        workspace: Span[UInt64, MutAnyOrigin],
+        workspace: Span[UInt64, MutUntrackedOrigin],
         epilogue_fn: EpilogueFnType,
     ):
         """Kernel entry point for SM100 matmul that stores its output
@@ -1836,17 +1859,24 @@ struct BlackwellMatmulSM100Kernel[
 
     @staticmethod
     @inline(.always)
-    @__llvm_metadata(`nvvm.cluster_dim`=Self.cluster_shape)
+    @__llvm_metadata(
+        `nvvm.cluster_dim`=StaticTuple[Int32, 3](
+            Int32(Self.cluster_shape[0]),
+            Int32(Self.cluster_shape[1]),
+            Int32(Self.cluster_shape[2]),
+        )
+    )
     @__llvm_arg_metadata(a_tma_op, `nvvm.grid_constant`)
     @__llvm_arg_metadata(b_tma_op, `nvvm.grid_constant`)
     @__llvm_arg_metadata(c_tma_ops, `nvvm.grid_constant`)
     @__llvm_arg_metadata(epilogue_load_tma_op, `nvvm.grid_constant`)
     @__name(
         StaticString(Self.config.get_kernel_name())
-        + StaticString("_compute_fn")
+        + StaticString("_compute_fn" if has_compute_fn else "")
     )
     def run_with_compute_fn[
-        ComputeFnType: ElementwiseComputeFn
+        ComputeFnType: ElementwiseComputeFn,
+        has_compute_fn: Bool = True,
     ](
         a_tma_op: Self.ATmaOp,
         b_tma_op: Self.BTmaOp,
@@ -1855,7 +1885,7 @@ struct BlackwellMatmulSM100Kernel[
         bias_1d_tile: Self.Bias1DTile,
         cluster_dim: StaticTuple[Int32, 3],
         mnk: StaticTuple[UInt32, 3],
-        workspace: Span[UInt64, MutAnyOrigin],
+        workspace: Span[UInt64, MutUntrackedOrigin],
         rank_sigs: Optional[
             Array[
                 MutPointer[Signal, MutAnyOrigin],
@@ -1868,10 +1898,12 @@ struct BlackwellMatmulSM100Kernel[
         """Kernel entry point for SM100 matmul with a compute epilogue value.
 
         Same as `run`, with `compute_fn` applied to each output value before
-        the store.
+        the store. With `has_compute_fn=False` it matches `run` and ignores
+        `compute_fn`, so one `enqueue_function` call site can launch either.
 
         Parameters:
             ComputeFnType: Type of the compute epilogue closure.
+            has_compute_fn: Whether to apply `compute_fn`.
 
         Args:
             a_tma_op: 3D TMA descriptor for the A input matrix.
@@ -1889,10 +1921,10 @@ struct BlackwellMatmulSM100Kernel[
             my_rank_dev: Rank index of this GPU for multi-GPU reduce-scatter.
             compute_fn: Element-wise epilogue applied to each output value.
         """
-        comptime assert (
-            not Self.config.use_tma_epilogue_load
+        comptime assert not (
+            has_compute_fn and Self.config.use_tma_epilogue_load
         ), "use_tma_epilogue_load is mutually exclusive with a compute epilogue"
-        Self._run_impl[has_epilogue_fn=False, has_compute_fn=True](
+        Self._run_impl[has_epilogue_fn=False, has_compute_fn=has_compute_fn](
             a_tma_op,
             b_tma_op,
             c_tma_ops,
@@ -1923,7 +1955,7 @@ struct BlackwellMatmulSM100Kernel[
         bias_1d_tile: Self.Bias1DTile,
         cluster_dim: StaticTuple[Int32, 3],
         mnk: StaticTuple[UInt32, 3],
-        workspace: Span[UInt64, MutAnyOrigin],
+        workspace: Span[UInt64, MutUntrackedOrigin],
         rank_sigs: Optional[
             Array[
                 MutPointer[Signal, MutAnyOrigin],
@@ -1950,7 +1982,7 @@ struct BlackwellMatmulSM100Kernel[
         # Access shared memory via bitcast
         ref smem = external_memory[
             UInt8,
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=128,
         ]().unsafe_bitcast[Self.SmemType]()[]
 
@@ -2009,8 +2041,8 @@ struct BlackwellMatmulSM100Kernel[
         comptime if Self.pdl_level == PDLLevel.OVERLAP_AT_BEGINNING:
             launch_dependent_grids()
 
-        comptime MatmulProfilerType[warp_role: UInt32] = MatmulProfileWarp[
-            warp_role, Self.max_profiled_tiles_per_SM
+        comptime MatmulProfilerType = MatmulProfileWarp[
+            _, Self.max_profiled_tiles_per_SM
         ]
 
         if WarpRole.is_main_load():
@@ -2024,13 +2056,11 @@ struct BlackwellMatmulSM100Kernel[
                     comptime assert (
                         Self.config.prefetch_tiles_n
                         <= Self.num_group_pipeline_stages
-                    ), (
-                        "prefetch_tiles_n ("
-                        + String(Self.config.prefetch_tiles_n)
-                        + ") must not exceed num_group_pipeline_stages ("
-                        + String(Self.num_group_pipeline_stages)
-                        + "); Phase 1 would fill the ring before barriers can"
-                        " fire."
+                    ), String(
+                        t"prefetch_tiles_n ({Self.config.prefetch_tiles_n})"
+                        t" must not exceed num_group_pipeline_stages ("
+                        t"{Self.num_group_pipeline_stages}); Phase 1 would "
+                        t"fill the ring before barriers can fire."
                     )
                     with input_pipeline.producer() as producer:
                         for current in load_iter:
@@ -2044,7 +2074,9 @@ struct BlackwellMatmulSM100Kernel[
                                 Int(current.k_start),
                             )
 
-                            # Phase 1: prefetch A (weight) tiles before PDL wait
+                            # Phase 1: prefetch the weight tiles before the PDL
+                            # wait. The weight must be loaded straight from the
+                            # checkpoint, never written by a predecessor grid.
                             var prefetch_stages = StaticTuple[
                                 UInt32, Self.config.prefetch_tiles_n
                             ]()
@@ -2286,6 +2318,14 @@ struct BlackwellMatmulSM100Kernel[
 
         comptime if not Self.config.use_tma_epilogue_load:
             if WarpRole.is_epilogue():
+                # A closure can read what the predecessor grid writes, such as
+                # a residual. These warps skip the load warp's wait, and the
+                # barriers after that wait do not keep their read-only loads
+                # below it (see `wait_on_dependent_grids`).
+                comptime if Self.pdl_level > PDLLevel.OFF and (
+                    has_epilogue_fn or has_compute_fn
+                ):
+                    wait_on_dependent_grids()
                 Self.EpilogueCtx.Sync.wait()  # wait for MMA to publish TMEM addr
 
                 var tmem = Self.Tmem.from_shared(smem.pipelines.tmem_addr())
@@ -2301,17 +2341,22 @@ struct BlackwellMatmulSM100Kernel[
 
                 var epi_iter = scheduler.work_iterator()
 
-                # Pre-barrier: ensure all peers' output buffers are ready
+                # Pre-barrier: every peer has started this launch, so its
+                # output buffer is zeroed. Synced on ranks, not block ids:
+                # CLC cancels a different set of blocks on each rank.
+                var tile_barrier_base = Scalar[Signal.flag_t](0)
                 comptime if Self.output_writer_type.needs_sync:
-                    _multi_gpu_barrier[
+                    # The base is final only once the previous launch completed.
+                    comptime if Self.pdl_level > PDLLevel.OFF:
+                        wait_on_dependent_grids()
+                    tile_barrier_base = _multi_gpu_tile_barrier_start[
                         Self.num_c_tma_descriptors,
-                        is_start=True,
                         named_barrier_threads=Self.EPILOGUE_THREADS,
                     ](rank_sigs.value(), rank_sigs.value()[my_rank], my_rank)
 
+                # Tiles this block wrote; the tile barrier counts them.
+                var tile_idx = 0
                 with epi_ctx:  # signals TMEM dealloc on exit
-                    var tile_idx = 0
-
                     for current in epi_iter:
                         with MatmulProfilerType[3](workspace, UInt32(tile_idx)):
                             with epi_ctx.output_pipeline.consumer() as output_stage:  # waits for MMA
@@ -2329,16 +2374,27 @@ struct BlackwellMatmulSM100Kernel[
                                 )
                         tile_idx += 1
 
-                # Post-barrier: ensure all peers have finished reduce-add writes.
-                # Use a named barrier scoped to the 4 epilogue warps (128 threads).
-                # Note this is only safe because epilogue warps are 0-3...
+                # Post-barrier: count this block's tiles. The rank's last block
+                # waits until every peer finished adding into this rank's
+                # buffer. Named barrier scoped to the 4 epilogue warps; only
+                # safe because epilogue warps are 0-3, which include the
+                # threads 0..ngpus-1 that talk to the peers.
                 comptime if Self.output_writer_type.needs_sync:
-                    _multi_gpu_barrier[
+                    _multi_gpu_tile_barrier_end[
                         Self.num_c_tma_descriptors,
-                        is_start=False,
-                        need_fence=True,
                         named_barrier_threads=Self.EPILOGUE_THREADS,
-                    ](rank_sigs.value(), rank_sigs.value()[my_rank], my_rank)
+                    ](
+                        rank_sigs.value(),
+                        rank_sigs.value()[my_rank],
+                        my_rank,
+                        tile_barrier_base,
+                        Scalar[Signal.flag_t](tile_idx),
+                        # The CLC scheduler gives each grid slot's tile to
+                        # exactly one block, so a launch has one tile per slot.
+                        Scalar[Signal.flag_t](
+                            grid_dim.x * grid_dim.y * grid_dim.z
+                        ),
+                    )
 
         else:
             if WarpRole.is_epilogue():
@@ -2458,7 +2514,13 @@ struct BlackwellMatmulSM100Kernel[
 
     @staticmethod
     @inline(.always)
-    @__llvm_metadata(`nvvm.cluster_dim`=Self.cluster_shape)
+    @__llvm_metadata(
+        `nvvm.cluster_dim`=StaticTuple[Int32, 3](
+            Int32(Self.cluster_shape[0]),
+            Int32(Self.cluster_shape[1]),
+            Int32(Self.cluster_shape[2]),
+        )
+    )
     @__llvm_arg_metadata(a_tma_op, `nvvm.grid_constant`)
     @__llvm_arg_metadata(b_tma_op, `nvvm.grid_constant`)
     @__llvm_arg_metadata(c_tma_op, `nvvm.grid_constant`)
@@ -2482,7 +2544,7 @@ struct BlackwellMatmulSM100Kernel[
         lock_ptr: MutPointer[UInt8, AnyOrigin[mut=True]],
         cluster_dim: StaticTuple[Int32, 3],
         mnk: StaticTuple[UInt32, 3],
-        workspace: Span[UInt64, MutAnyOrigin],
+        workspace: Span[UInt64, MutUntrackedOrigin],
     ):
         """Split-K kernel entry point for better parallelism on small problems.
 
@@ -2510,12 +2572,16 @@ struct BlackwellMatmulSM100Kernel[
             mnk: Problem dimensions (M, N, K).
             workspace: Workspace buffer for profiling/scheduling.
         """
+        comptime assert not Self.output_writer_type.needs_sync, (
+            "split-K has no cross-rank barrier; the reduce-scatter writer"
+            " needs the run() path"
+        )
         Self.validate_constraints()
 
         # Access shared memory via bitcast
         ref smem = external_memory[
             UInt8,
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=128,
         ]().unsafe_bitcast[Self.SmemType]()[]
 
@@ -2548,7 +2614,11 @@ struct BlackwellMatmulSM100Kernel[
             Self.a_type,
             Self.b_type,
             Self.config.block_tile_shape,
-            Self.config.mma_shape,
+            (
+                Self.config.mma_shape[0],
+                Self.config.mma_shape[1],
+                Self.config.mma_shape[2],
+            ),
             accum_type=Self.config.accum_type,
             cta_group=Self.config.cta_group,
             cluster_shape=Self.config.cluster_shape,
@@ -2560,12 +2630,8 @@ struct BlackwellMatmulSM100Kernel[
         # Scheduler owns CLC throttle pipeline internally
         var scheduler = TileSchedulerSplitK[
             num_stages=Self.config.num_clc_pipeline_stages,
-            reduction_tile_shape=Index(Self.BM, Self.MMA_N, Self.BK),
-            cluster_shape=Index[dtype=DType.uint32](
-                Self.config.cluster_shape[0],
-                Self.config.cluster_shape[1],
-                Self.config.cluster_shape[2],
-            ),
+            reduction_tile_shape=(Self.BM, Self.MMA_N, Self.BK),
+            cluster_shape=Self.config.cluster_shape,
             block_swizzle_size=Self.config.block_swizzle_size,
             rasterize_order=Self.config.raster_order,
             num_split_k=Self.config.num_split_k,
@@ -2596,8 +2662,8 @@ struct BlackwellMatmulSM100Kernel[
             cta_group=Self.cta_group,
         ](Pointer(to=b_tma_op), ctx.b_multicast_mask)
 
-        comptime MatmulProfilerType[warp_role: UInt32] = MatmulProfileWarp[
-            warp_role, Self.max_profiled_tiles_per_SM
+        comptime MatmulProfilerType = MatmulProfileWarp[
+            _, Self.max_profiled_tiles_per_SM
         ]
 
         if WarpRole.is_main_load():
@@ -2729,7 +2795,7 @@ struct BlackwellMatmulSM100Kernel[
             else:
                 tile_counters = rebind[SplitKTileCounters](
                     lock_ptr.unsafe_bitcast[UInt32]().unsafe_address_space_cast[
-                        AddressSpace.GLOBAL
+                        AddressSpace.global
                     ]()
                 )
             var tmem = Self.Tmem.from_shared(smem.pipelines.tmem_addr())
@@ -2763,7 +2829,7 @@ struct BlackwellMatmulSM100Kernel[
                                             Scalar[Self.config.accum_type],
                                             MutAnyOrigin,
                                         ]
-                                    ](reduction_tensor.ptr),
+                                    ](reduction_tensor.unsafe_ptr()),
                                     tile_counters,
                                     c_ptr,
                                     Int(c_row_stride),
@@ -2809,10 +2875,10 @@ struct BlackwellMatmulSM100FallbackKernel[
     c_type: DType,
     c_layout: TensorLayout,
     c_engine: TensorEngine,
-    block_tile_shape: IndexList[3],
-    mma_shape: IndexList[3],
+    block_tile_shape: Tuple[Int, Int, Int],
+    mma_shape: Tuple[Int, Int, Int],
     transpose_b: Bool = True,
-    cluster_shape: StaticTuple[Int32, 3] = StaticTuple[Int32, 3](1, 1, 1),
+    cluster_shape: Coord[Int, Int, Int] = Coord[Int, Int, Int](1, 1, 1),
     a_swizzle: TensorMapSwizzle = TensorMapSwizzle.SWIZZLE_128B,
     b_swizzle: TensorMapSwizzle = TensorMapSwizzle.SWIZZLE_128B,
     num_threads: Int = 128,
@@ -2881,11 +2947,11 @@ struct BlackwellMatmulSM100FallbackKernel[
     # Used as stride_layout in tile/tile_with_offset to override
     # the parent TileTensor's dynamic strides with static values.
     comptime CGmemStrideLayout = _NewLayout[
-        Coord[ComptimeInt[Self.static_N], ComptimeInt[1]].element_types,
-        Coord[ComptimeInt[1], ComptimeInt[1]].element_types,
+        Coord[ComptimeInt[Self.static_N], ComptimeInt[1]].Ts,
+        Coord[ComptimeInt[1], ComptimeInt[1]].Ts,
     ]
 
-    # Typed layouts (new Layout from tile_layout.mojo).
+    # Typed layouts (new Layout from layout.mojo).
     # MmaOpSM100_SS requires transpose_b=True, so B is always K-major.
     comptime a_smem_layout_typed = tile_layout_k_major_typed[
         Self.a_type, Self.BM, Self.BK, Self.a_swizzle
@@ -2931,7 +2997,13 @@ struct BlackwellMatmulSM100FallbackKernel[
     # ========== Kernel Entry Point ==========
     @staticmethod
     @inline(.always)
-    @__llvm_metadata(`nvvm.cluster_dim`=Self.cluster_shape)
+    @__llvm_metadata(
+        `nvvm.cluster_dim`=StaticTuple[Int32, 3](
+            Int32(Self.cluster_shape[0]),
+            Int32(Self.cluster_shape[1]),
+            Int32(Self.cluster_shape[2]),
+        )
+    )
     @__llvm_arg_metadata(a_tma_op, `nvvm.grid_constant`)
     @__name(
         t"sm100_matmul_fallback_{Self.a_type}_{Self.b_type}_{Self.c_type}_nt{Self.num_threads}",
@@ -2959,7 +3031,13 @@ struct BlackwellMatmulSM100FallbackKernel[
 
     @staticmethod
     @inline(.always)
-    @__llvm_metadata(`nvvm.cluster_dim`=Self.cluster_shape)
+    @__llvm_metadata(
+        `nvvm.cluster_dim`=StaticTuple[Int32, 3](
+            Int32(Self.cluster_shape[0]),
+            Int32(Self.cluster_shape[1]),
+            Int32(Self.cluster_shape[2]),
+        )
+    )
     @__llvm_arg_metadata(a_tma_op, `nvvm.grid_constant`)
     @__name(
         t"sm100_matmul_fallback_compute_fn_{Self.a_type}_{Self.b_type}_{Self.c_type}_nt{Self.num_threads}",
@@ -3017,7 +3095,7 @@ struct BlackwellMatmulSM100FallbackKernel[
         var a_smem = rebind[SMemPtr[Scalar[Self.a_type]]](
             external_memory[
                 Scalar[Self.a_type],
-                address_space=.SHARED,
+                address_space=.shared,
                 alignment=128,
                 name="tmem_test_dynamic_shared_memory",
             ]()

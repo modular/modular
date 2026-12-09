@@ -27,6 +27,7 @@ from std.memory import (
     forget_deinit,
     dealloc,
 )
+from std.memory.memory import _memcmp_short_bytes
 from std.testing import TestSuite
 from std.testing import (
     assert_almost_equal,
@@ -226,8 +227,8 @@ def _test_memcmp_extensive[
             ptr2[unsafe_offset=i] = nan[dtype]()
             dptr2[unsafe_offset=i] = nan[dtype]()
         elif extremes == "inf":
-            ptr2[unsafe_offset=i] = Scalar[dtype].MAX
-            dptr2[unsafe_offset=i] = Scalar[dtype].MAX
+            ptr2[unsafe_offset=i] = Scalar[dtype].max
+            dptr2[unsafe_offset=i] = Scalar[dtype].max
 
     assert_equal(
         unsafe_memcmp(ptr1, ptr1, count),
@@ -285,6 +286,82 @@ def test_memcmp_extensive() raises:
     _test_memcmp_extensive[.float32, "inf"](3)
     _test_memcmp_extensive[.float32, "inf"](99)
     _test_memcmp_extensive[.float32, "inf"](254)
+
+
+def _test_memcmp_every_length_and_position[dtype: DType]() raises:
+    # Lengths up to past two vectors take every window width of the short
+    # path and the overlapping tail of the vector path. Each one gets a
+    # difference at every position in both directions, plus an opposite
+    # difference at the last element that must not decide the result. The
+    # values cross 0x80, so a signed comparison would fail.
+    comptime max_length = 2 * simd_width_of[dtype]() + 1
+    var a = List(
+        length=max_length,
+        fill_with=lambda (i: Int) -> Scalar[dtype]: Scalar[dtype](
+            1 + i * 37 % 254
+        ),
+    )
+    var b = a.copy()
+
+    for length in range(max_length + 1):
+        assert_equal(unsafe_memcmp(a.unsafe_ptr(), b.unsafe_ptr(), length), 0)
+        for pos in range(length):
+            var last = length - 1
+            b[pos] += 1
+            if last > pos:
+                b[last] -= 1
+            var msg = String(t"length {length}, position {pos}")
+            assert_equal(
+                unsafe_memcmp(a.unsafe_ptr(), b.unsafe_ptr(), length), -1, msg
+            )
+            assert_equal(
+                unsafe_memcmp(b.unsafe_ptr(), a.unsafe_ptr(), length), 1, msg
+            )
+            b[pos] = a[pos]
+            b[last] = a[last]
+
+
+def test_memcmp_every_length_and_position() raises:
+    _test_memcmp_every_length_and_position[.uint8]()
+    _test_memcmp_every_length_and_position[.uint32]()
+
+
+def test_memcmp_short_bytes_64_byte_limit() raises:
+    # CI targets CPUs with at most 32-byte vectors, so only this direct call
+    # builds the 32-byte windows that 64-byte vector CPUs take.
+    comptime limit = 64
+    var a = List(
+        length=limit, fill_with=lambda (i: Int) -> Byte: Byte(1 + i * 37 % 254)
+    )
+    var b = a.copy()
+
+    for length in range(4, limit):
+        assert_equal(
+            _memcmp_short_bytes[limit](a.unsafe_ptr(), b.unsafe_ptr(), length),
+            0,
+        )
+        for pos in range(length):
+            var last = length - 1
+            b[pos] += 1
+            if last > pos:
+                b[last] -= 1
+            var msg = String(t"length {length}, position {pos}")
+            assert_equal(
+                _memcmp_short_bytes[limit](
+                    a.unsafe_ptr(), b.unsafe_ptr(), length
+                ),
+                -1,
+                msg,
+            )
+            assert_equal(
+                _memcmp_short_bytes[limit](
+                    b.unsafe_ptr(), a.unsafe_ptr(), length
+                ),
+                1,
+                msg,
+            )
+            b[pos] = a[pos]
+            b[last] = a[last]
 
 
 def test_memcmp_simd_boundary() raises:
@@ -714,7 +791,7 @@ def test_pointer_refitem_pair() raises:
 
 
 def test_address_space_str() raises:
-    assert_equal(String(AddressSpace.GENERIC), "AddressSpace.GENERIC")
+    assert_equal(String(AddressSpace.generic), "AddressSpace.generic")
     assert_equal(String(AddressSpace(17)), "AddressSpace(17)")
 
 
@@ -852,6 +929,44 @@ def test_memmove_overlapping_regions() raises:
         count=len(list) - 1,
     )
     assert_equal(list, [2, 3, 4, 5, 6, 7, 7])
+
+
+def shift_up_with_memmove() -> List[Int]:
+    var list: List[Int] = [1, 2, 3, 4, 5, 6, 7]
+    # UntrackedOrigin is needed to prevent exclusivity violations
+    var ptr = list.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+    unsafe_memmove(dest=ptr.unsafe_offset(2), src=ptr, count=5)
+    return list^
+
+
+def shift_down_with_memmove() -> List[Int]:
+    var list: List[Int] = [1, 2, 3, 4, 5, 6, 7]
+    # UntrackedOrigin is needed to prevent exclusivity violations
+    var ptr = list.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+    unsafe_memmove(dest=ptr, src=ptr.unsafe_offset(2), count=5)
+    return list^
+
+
+def shift_strings_up_with_memmove() -> List[String]:
+    var list: List[String] = ["a", "b", "c"]
+    # UntrackedOrigin is needed to prevent exclusivity violations
+    var ptr = list.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+    var last = ptr.unsafe_offset(2).unsafe_take_pointee()
+    unsafe_memmove(dest=ptr.unsafe_offset(1), src=ptr, count=2)
+    ptr.unsafe_write(last^)
+    return list^
+
+
+def test_memmove_overlapping_regions_at_compile_time() raises:
+    comptime shifted_up = shift_up_with_memmove()
+    comptime shifted_down = shift_down_with_memmove()
+    assert_equal(materialize[shifted_up](), [1, 2, 1, 2, 3, 4, 5])
+    assert_equal(materialize[shifted_down](), [3, 4, 5, 6, 7, 6, 7])
+
+
+def test_memmove_pointer_holding_type_at_compile_time() raises:
+    comptime rotated = shift_strings_up_with_memmove()
+    assert_equal(materialize[rotated](), ["c", "a", "b"])
 
 
 def test_memmove_non_overlapping_regions() raises:

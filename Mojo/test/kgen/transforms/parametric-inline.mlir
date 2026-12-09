@@ -163,9 +163,9 @@ kgen.generator @parent<A>() {
 
 // CHECK-LABEL: kgen.generator @callee
 kgen.generator @callee() always_inline {
-  hlcf.comptime.for A in ?
-     has_next :() -> i1 ?
-     get_next_iter :() -> () ? {
+  hlcf.comptime.for A in *?
+     has_next :() -> i1 *?
+     get_next_iter :() -> () *? {
     kgen.param.constant = <A>
     hlcf.comptime.for.continue
   } else {
@@ -241,9 +241,9 @@ kgen.generator @callee() always_inline {
       hlcf.comptime.yield
     } else {
       hlcf.comptime.yield
-    } {elseIsolated, thenIsolated}
+    } <elseIsolated, thenIsolated>
     hlcf.comptime.yield
-  } {elseIsolated, thenIsolated}
+  } <elseIsolated, thenIsolated>
   hlcf.return
 }
 
@@ -310,14 +310,14 @@ kgen.generator @callee() always_inline {
 kgen.generator @rebind_call_operands(%arg0: !kgen.scalar<f32>) {
   // CHECK: kgen.param.declare DT: dtype = <f32>
   // CHECK-NEXT: %0 = kgen.rebind %arg0 : !kgen.scalar<f32> to !kgen.scalar<DT>
-  // CHECK: pop.simd.extractelement %0[%idx0] : !kgen.scalar<DT>
+  // CHECK: pop.simd.extractelement %0[%{{.*}}] : !kgen.scalar<DT>
   kgen.call @callee<:dtype f32>(%arg0) : (!kgen.scalar<f32>) -> ()
   hlcf.return
 }
 
 // CHECK-LABEL: kgen.generator @callee
 kgen.generator @callee<DT: dtype>(%arg0: !kgen.scalar<DT>) always_inline {
-  %idx0 = index.constant 0
+  %idx0 = kgen.param.constant: scalar<index> = <0>
   %0 = pop.simd.extractelement %arg0[%idx0] : !kgen.scalar<DT>
   hlcf.return
 }
@@ -328,7 +328,7 @@ kgen.generator @callee<DT: dtype>(%arg0: !kgen.scalar<DT>) always_inline {
 kgen.generator @rebind_mangled_types<DT: dtype>(%arg0: !kgen.scalar<DT>) {
   // CHECK: kgen.param.declare DT0: dtype = <DT>
   // CHECK-NEXT: %0 = kgen.rebind %arg0 : !kgen.scalar<DT> to !kgen.scalar<DT0>
-  // CHECK: %1 = pop.simd.extractelement %0[%idx0] : !kgen.scalar<DT0>
+  // CHECK: %1 = pop.simd.extractelement %0[%{{.*}}] : !kgen.scalar<DT0>
   // CHECK: %2 = kgen.rebind %1 : !kgen.scalar<DT0> to !kgen.scalar<DT>
   %0 = kgen.call @callee<:dtype DT>(%arg0) : (!kgen.scalar<DT>) -> !kgen.scalar<DT>
   hlcf.return
@@ -336,7 +336,7 @@ kgen.generator @rebind_mangled_types<DT: dtype>(%arg0: !kgen.scalar<DT>) {
 
 // CHECK-LABEL: kgen.generator @callee
 kgen.generator @callee<DT: dtype>(%arg0: !kgen.scalar<DT>) -> !kgen.scalar<DT> always_inline {
-  %idx0 = index.constant 0
+  %idx0 = kgen.param.constant: scalar<index> = <0>
   %0 = pop.simd.extractelement %arg0[%idx0] : !kgen.scalar<DT>
   hlcf.return %0 : !kgen.scalar<DT>
 }
@@ -346,7 +346,7 @@ kgen.generator @callee<DT: dtype>(%arg0: !kgen.scalar<DT>) -> !kgen.scalar<DT> a
 // CHECK-LABEL: kgen.generator @replace_in_signature_with_shadow
 kgen.generator @replace_in_signature_with_shadow<width>() {
   // CHECK: kgen.param.declare width0 = <width>
-  // CHECK-NEXT: kgen.param.declare fn: <index>(!kgen.simd<*(0,0), bool>) -> () = <@param_arg>
+  // CHECK-NEXT: kgen.param.declare fn: <index>(!kgen.simd<*(0,0), bool>) -> () = <@param_arg<*(0,0)>>
   // CHECK-NEXT: kgen.param.declare bound: (!kgen.simd<width0, bool>) -> ()
   // CHECK-SAME: = <bind_params(:<index>(!kgen.simd<*(0,0), bool>) -> () fn, width0)>
   kgen.call @callee<width>() : () -> ()
@@ -360,7 +360,7 @@ kgen.generator @param_arg<width>(%arg0: !kgen.simd<width, bool>) {
 
 // CHECK-LABEL: kgen.generator @callee
 kgen.generator @callee<width>() always_inline {
-  kgen.param.declare fn: <index>(!kgen.simd<*(0,0), bool>) -> () = <@param_arg>
+  kgen.param.declare fn: <index>(!kgen.simd<*(0,0), bool>) -> () = <@param_arg<*(0,0)>>
   kgen.param.declare bound: (!kgen.simd<width, bool>) -> () =
     <bind_params(:<index>(!kgen.simd<*(0,0), bool>) -> () fn, width)>
   hlcf.return

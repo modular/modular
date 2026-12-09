@@ -36,6 +36,7 @@
 #include "Mojo/TransformUtils/EliminateDeadSymbolUtils.h"
 #include "Mojo/TransformUtils/ManglingUtils.h"
 #include "Support/Compiler/DiagnosticHandler.h"
+#include "Support/Compiler/Threading.h"
 #include "Support/DebugInfoDialect/IR/DebugInfoOps.h"
 #include "mlir/AsmParser/AsmParser.h"
 #include "mlir/Dialect/Index/IR/IndexDialect.h"
@@ -121,35 +122,7 @@ ImplNode::ImplNode(ParamNode *parent)
   return mutex;
 }
 
-void ImplNode::setToError(ErrorTree &&err) {
-  if (error) {
-#ifndef MODULAR_PRODUCTION
-    std::lock_guard<std::mutex> guard(getGlobalMutex());
-    llvm::errs() << "INTERNAL ELABORATOR ERROR PROCESSING: ";
-    if (parent && parent->gen)
-      llvm::errs() << parent->getMangledName().strref();
-    else if (inst)
-      llvm::errs() << inst.getName();
-    else
-      llvm::errs() << "[ROOT NODE]";
-    llvm::errs() << "\n";
-
-    ErrorLimit errorLimit{this->getEvaluator().getErrorLimit(), 0};
-
-    emitLimitedError(
-        [&] {
-          return std::move(*error).emit(
-              [](Location loc) { return mlir::emitError(loc); }, "HERE",
-              this->getEvaluator().getElabErrorIncludePrelude());
-        },
-        errorLimit);
-
-#endif // MODULAR_PRODUCTION
-    llvm_unreachable("impl node already has an error");
-  }
-  hasError.store(true);
-  error = std::move(err);
-}
+void ImplNode::setToError(ErrorTree &&err) { setFirstError(std::move(err)); }
 
 void ParamNode::emplace() {
   if (done.exchange(DoneState::DONE) == DoneState::NOT_DONE)
@@ -199,10 +172,10 @@ void ExpansionGraph::didCompleteTask() {
 void ExpansionGraph::didAddTask() { ++numOutstandingResources; }
 
 ErrorTreeOr<ImplNode *> ParamNode::getFirstConcreteNode() {
-  if (!impl.error)
-    return &impl;
-  return ErrorTree(gen.getLoc(), "function instantiation failed",
-                   impl.error->copy());
+  if (auto err = impl.copyError())
+    return ErrorTree(gen.getLoc(), "function instantiation failed",
+                     std::move(*err));
+  return &impl;
 }
 
 ErrorTreeOr<FuncOp> ParamNode::getFirstConcreteFunc() {
@@ -215,10 +188,10 @@ ErrorTreeOr<FuncOp> ParamNode::getFirstConcreteFunc() {
 }
 
 ErrorTreeOrSuccess ParamNode::collectErrorsOrSuccess() {
-  if (!impl.error)
-    return success();
-  return ErrorTree(gen.getLoc(), "function instantiation failed",
-                   impl.error->copy());
+  if (auto err = impl.copyError())
+    return ErrorTree(gen.getLoc(), "function instantiation failed",
+                     std::move(*err));
+  return success();
 }
 
 #define HANDLE_EVALUATOR_CONC(VAR, INODE, LOC, EXPR)                           \
@@ -317,9 +290,17 @@ static ElaborationState processParamAssertOp(ImplNode *inode,
 
 /// Convert llvm metadata array attrs into dicts by treating every pair of
 /// attributes in the array as (key, value) pairs, where the key is always a
-/// StringAttr.
+/// StringAttr. The Mojo parser wraps non-`TypedAttr` values (e.g. `ArrayAttr`)
+/// in `#kgen.deferred` to satisfy PValue's typed-attribute contract; strip
+/// those wrappers so the assembled dict exposes concrete attributes.
 static ErrorTreeOr<DictionaryAttr> concretizeLLVMFnAttrArrays(Location loc,
                                                               ArrayAttr array) {
+  mlir::AttrTypeReplacer stripDeferred;
+  stripDeferred.addReplacement(
+      [](DeferredAttr attr) -> std::pair<Attribute, WalkResult> {
+        return {attr.getAttr(), WalkResult::advance()};
+      });
+
   NamedAttrList llvmMetadata;
   DenseSet<StringAttr> seenMetadataNames;
   for (int i = 0, e = array.size(); i < e; i += 2) {
@@ -335,7 +316,7 @@ static ErrorTreeOr<DictionaryAttr> concretizeLLVMFnAttrArrays(Location loc,
       continue;
     }
     seenMetadataNames.insert(name);
-    llvmMetadata.append(name, array[i + 1]);
+    llvmMetadata.append(name, stripDeferred.replace(array[i + 1]));
   }
   return llvmMetadata.getDictionary(array.getContext());
 }
@@ -505,9 +486,9 @@ void Elaborator::finalizeInstance(ImplNode *node) {
 // Elaborator::getConcreteFunction
 //===----------------------------------------------------------------------===//
 
-ErrorTreeOr<FuncOp> Elaborator::getConcreteFunction(ImplNode *parent,
-                                                    Location loc,
-                                                    SymbolConstantAttr symbol) {
+ErrorTreeOr<FuncOp>
+Elaborator::getConcreteFunction(ImplNode *parent, Location loc,
+                                FuncSymbolGenerator symbol) {
   StringAttr name = cast<FlatSymbolRefAttr>(symbol.getSymbol()).getAttr();
   auto gen = oldSymTab.lookup<GeneratorOpInterface>(name);
   // If this doesn't reference anything in the existing module, then it must
@@ -517,8 +498,10 @@ ErrorTreeOr<FuncOp> Elaborator::getConcreteFunction(ImplNode *parent,
       auto iter = insts.find(name);
       return iter == insts.end() ? nullptr : iter->second;
     });
-    if (!implNode)
-      return FuncOp();
+    if (!implNode) {
+      return ErrorTree(loc, "no concrete function for symbol '@" +
+                                name.getValue().str() + "'");
+    }
     // A generator instance is registered under its concrete name before it
     // has elaborated (or failed), so it must go through the same
     // readiness/error protocol as a call by generator name. Only an instance
@@ -616,19 +599,22 @@ ErrorTreeOr<Attribute> Elaborator::concretizeSymbolsWithin(Attribute value,
   mlir::AttrTypeReplacer replacer;
   std::optional<ErrorTree> error;
   replacer.addReplacement(
-      [&](SymbolConstantAttr cst) -> std::pair<Attribute, WalkResult> {
-        // Ignore parametric constants.
-        if (!cst.getType().getInputParamTypes().empty())
-          return {cst, WalkResult::advance()};
-        ErrorTreeOr<FuncOp> func = getConcreteFunction(parent, loc, cst);
+      [&](GeneratorAttr gen)
+          -> std::optional<std::pair<Attribute, WalkResult>> {
+        // Ignore parametric references and non-function generators.
+        auto symbol = FuncSymbolGenerator::dynCast(gen);
+        if (!symbol || !symbol.isFullyBound())
+          return std::nullopt;
+        ErrorTreeOr<FuncOp> func = getConcreteFunction(parent, loc, symbol);
         if (func.isError()) {
           error = func.takeError();
-          return {cst, WalkResult::interrupt()};
+          return std::make_pair(Attribute(gen), WalkResult::interrupt());
         }
         if (!*func)
-          return {cst, WalkResult::interrupt()};
-
-        return {SymbolConstantAttr::get(func.takeValue()), WalkResult::skip()};
+          return std::make_pair(Attribute(gen), WalkResult::interrupt());
+        return std::make_pair(
+            Attribute(FuncSymbolGenerator::get(func.takeValue())),
+            WalkResult::skip());
       });
   if (Attribute result = replacer.replace(value))
     return result;
@@ -688,7 +674,7 @@ ElaborationState Elaborator::processParamConstantOp(ImplNode *parent, OpT op) {
 
 std::pair<ElaborationState, ImplNode *>
 Elaborator::instantiateGeneratorReference(
-    ImplNode *parent, Operation *user, SymbolConstantAttr calleeSymbol,
+    ImplNode *parent, Operation *user, FuncSymbolGenerator calleeSymbol,
     ParameterExprArrayAttr &inputParamKey, GeneratorOpInterface &gen,
     function_ref<bool(ParamNode *)> shouldWait) {
   // Lookup the callee.
@@ -769,16 +755,55 @@ Elaborator::collectConcreteImplementations(Location loc, ImplNode *parent,
 }
 
 //===----------------------------------------------------------------------===//
+// Elaborator::propagateSCCErrors
+//===----------------------------------------------------------------------===//
+
+void Elaborator::propagateSCCErrors(ArrayRef<ParamNode *> nodes) {
+  // Check callees outside the SCC first so that the loop below sees their
+  // errors. completeImplNodeProcessing has not checked them yet because it
+  // waits for the whole SCC.
+  for (ParamNode *node : nodes) {
+    ImplNode *inode = &node->impl;
+    while (!inode->recordedError() && !inode->dependencies.empty()) {
+      auto [loc, genNode] = inode->dependencies.back();
+      inode->dependencies.pop_back();
+      if (failed(collectConcreteImplementations(loc, inode, genNode)))
+        break;
+    }
+  }
+
+  // An error can pass through several SCC nodes, so repeat until no new node
+  // errors.
+  for (bool changed = true; changed;) {
+    changed = false;
+    for (ParamNode *node : nodes) {
+      ImplNode *inode = &node->impl;
+      if (inode->recordedError())
+        continue;
+      for (auto [loc, genNode] : inode->sccRemovedDeps) {
+        if (failed(collectConcreteImplementations(loc, inode, genNode))) {
+          changed = true;
+          break;
+        }
+      }
+    }
+  }
+
+  for (ParamNode *node : nodes)
+    node->impl.sccRemovedDeps.clear();
+}
+
+//===----------------------------------------------------------------------===//
 // Elaborator::processGeneratorUser
 //===----------------------------------------------------------------------===//
 
 ElaborationState
 Elaborator::processGeneratorUser(GeneratorUserOpInterface user,
-                                 SymbolConstantAttr calleeSymbol,
+                                 FuncSymbolGenerator calleeSymbol,
                                  ImplNode *parent) {
   // Not all operations can verify their callee type, if for instance, it is a
   // generic type. Verify here as a fallback.
-  if (!calleeSymbol.getType().getInputParamTypes().empty()) {
+  if (!calleeSymbol || !calleeSymbol.isFullyBound()) {
     parent->setToError(
         ErrorTree(user.getLoc(), "cannot reference parametric function"));
     return ElaborationState::error();
@@ -833,7 +858,8 @@ Elaborator::processGeneratorUser(GeneratorUserOpInterface user,
   // symbol reference immediately.
   IRRewriter b{OpBuilder(user)};
   auto newCallee =
-      SymbolConstantAttr::get(concreteSymName, calleeSymbol.getType());
+      FuncSymbolGenerator::getParamLess(FlatSymbolRefAttr::get(concreteSymName),
+                                        calleeSymbol.getInstantiatedType(), {});
   user.concretizeCallee(b, newCallee);
   return ElaborationState::advance();
 }
@@ -850,32 +876,28 @@ ElaborationState Elaborator::processParamApplyOp(ImplNode *inode,
   Attribute value;
   HANDLE_EVALUATOR_CONC(value, inode, op.getLoc(), op.getOperandsAttr());
 
-  // Attempt to lookup a cached value. This returns a thread local cached value.
   auto operandsAttr = cast<ParameterExprArrayAttr>(value);
-  TypedAttr &cached = lookupCachedInterpretation(func, operandsAttr);
-  if (!cached) {
-    ErrorTreeOr<Attribute> operandsOr =
-        concretizeSymbolsWithin(operandsAttr, inode, op.getLoc());
-    if (operandsOr.isError()) {
-      inode->setToError(operandsOr.takeError());
-      return failure();
-    }
-    operandsAttr = cast_or_null<ParameterExprArrayAttr>(operandsOr.takeValue());
-    if (!operandsAttr)
-      return ElaborationState::skipNode();
-
-    inode->getEvaluator().setErrorLoc(op.getLoc());
-    ErrorTreeOr<TypedAttr> result =
-        inode->getEvaluator().evaluateFunction(func, operandsAttr);
-    if (result.isError()) {
-      inode->setToError(result.takeError());
-      return failure();
-    }
-    // Get the value from the global cache and use it below. This way, all
-    // call sites to this function use exactly the same value.
-    cached =
-        writeGlobalCachedInterpretation(func, operandsAttr, result.takeValue());
+  ErrorTreeOr<TypedAttr> result = interpretWithCache(
+      op.getLoc(), func, operandsAttr,
+      [this, inode, &op,
+       func](ParameterExprArrayAttr &operands) -> ErrorTreeOr<TypedAttr> {
+        ErrorTreeOr<Attribute> operandsOr =
+            concretizeSymbolsWithin(operands, inode, op.getLoc());
+        if (operandsOr.isError())
+          return operandsOr.takeError();
+        operands = cast_or_null<ParameterExprArrayAttr>(operandsOr.takeValue());
+        if (!operands)
+          return TypedAttr();
+        inode->getEvaluator().setErrorLoc(op.getLoc());
+        return inode->getEvaluator().evaluateFunction(func, operands);
+      });
+  if (result.isError()) {
+    inode->setToError(result.takeError());
+    return failure();
   }
+  TypedAttr cached = result.takeValue();
+  if (!cached)
+    return ElaborationState::skipNode();
 
   // Bind the result and erase the operation.
   inode->getEvaluator().setDeclBinding(op.getParamDecl(), cached);
@@ -893,7 +915,7 @@ ElaborationState Elaborator::processCallOp(ImplNode *parent,
   Attribute symbol;
   HANDLE_EVALUATOR_CONC(symbol, parent, call.getLoc(), call.getCallee());
   return processGeneratorUser(
-      call, extractSymbolConstantAttr(cast<TypedAttr>(symbol)), parent);
+      call, extractFuncSymbolGenerator(cast<TypedAttr>(symbol)), parent);
 }
 
 //===----------------------------------------------------------------------===//
@@ -911,40 +933,54 @@ static AttrType concretizeAttr(AttrType attr, mlir::Location loc,
     inode->setToError(exprResult.takeError());
     return {};
   }
-  if (LLVM_UNLIKELY(!*exprResult)) {
-    inode->setToError(ErrorTree(
-        loc, "concretized parameter expression in attribute is null"));
+  // A debug attribute can name a generator this node never depended on, since
+  // dependencies come from ops. The fold then yields null until that value
+  // lands.
+  if (LLVM_UNLIKELY(!*exprResult))
     return {};
-  }
   return cast<AttrType>(*exprResult);
+}
+
+/// Classify a fold that yielded null. Parking is safe because every null here
+/// comes from `specializeGenerator`, which registers the continuation that
+/// resumes the node. An unresolvable symbol errors at its source instead.
+static ElaborationState pendingOrError(ImplNode *inode) {
+  return inode->recordedError() ? ElaborationState::error()
+                                : ElaborationState::skipNode();
 }
 
 /// Concretizes the location of an op or a block argument.
 template <typename ArgOrOp>
-static LogicalResult concretizeLocOf(ArgOrOp &argOrOp, ImplNode *inode) {
+static ElaborationState concretizeLocOf(ArgOrOp &argOrOp, ImplNode *inode) {
   LocationAttr loc = argOrOp.getLoc();
   if (LocationAttr newLocAttr = concretizeAttr<LocationAttr>(loc, loc, inode)) {
     argOrOp.setLoc(newLocAttr);
-    return success();
+    return ElaborationState::advance();
   }
-  return failure();
+  return pendingOrError(inode);
 }
 
-static LogicalResult
+static ElaborationState
 concretizeLocsInScope(iterator_range<Block::iterator> scope, ImplNode *inode) {
-  // Location concretization cannot yield and restart. Add a blocker to ensure
-  // no blockers are set for this node while concretizing locations. Empty
-  // concretization results will result in UnknownLoc.
-  inode->blocker = std::make_pair(inode->inst.getLoc(), nullptr);
+  ElaborationState state = ElaborationState::advance();
+  auto stop = [&](ElaborationState result) {
+    state = result;
+    return WalkResult::interrupt();
+  };
+  auto nullState = [&] { return pendingOrError(inode); };
   for (Operation &op : scope) {
-    op.walk([&](Operation *op) {
-      if (failed(concretizeLocOf(*op, inode)))
-        return WalkResult::interrupt();
+    WalkResult walked = op.walk([&](Operation *op) {
+      if (ElaborationState result = concretizeLocOf(*op, inode);
+          result.isError() || result.shouldSkipNode())
+        return stop(result);
 
       // Update the ValueInfo attr since they contain types.
       if (isa<DebugInfo::ValueOp, DebugInfo::KillOp>(op)) {
-        op->setAttrs(
-            concretizeAttr(op->getAttrDictionary(), op->getLoc(), inode));
+        DictionaryAttr attrs =
+            concretizeAttr(op->getAttrDictionary(), op->getLoc(), inode);
+        if (!attrs)
+          return stop(nullState());
+        op->setAttrs(attrs);
         return WalkResult::advance();
       }
 
@@ -952,8 +988,11 @@ concretizeLocsInScope(iterator_range<Block::iterator> scope, ImplNode *inode) {
       // what we are dealing with.
       if (auto inlined = dyn_cast<DebugInfo::InlinedSubprogramScoped>(op)) {
         if (LocationAttr callLoc = inlined.getCallLocAttr()) {
-          inlined.setCallLocAttr(
-              concretizeAttr<LocationAttr>(callLoc, op->getLoc(), inode));
+          LocationAttr concrete =
+              concretizeAttr<LocationAttr>(callLoc, op->getLoc(), inode);
+          if (!concrete)
+            return stop(nullState());
+          inlined.setCallLocAttr(concrete);
         }
       }
       // When elaboration is complete, only the first block in any region is
@@ -961,8 +1000,9 @@ concretizeLocsInScope(iterator_range<Block::iterator> scope, ImplNode *inode) {
       // is handled). So we only need to go through the region arguments.
       for (Region &r : op->getRegions()) {
         for (BlockArgument arg : r.getArguments())
-          if (failed(concretizeLocOf(arg, inode)))
-            return WalkResult::interrupt();
+          if (ElaborationState result = concretizeLocOf(arg, inode);
+              result.isError() || result.shouldSkipNode())
+            return stop(result);
       }
 
       // Walk over nested scopes.
@@ -971,14 +1011,17 @@ concretizeLocsInScope(iterator_range<Block::iterator> scope, ImplNode *inode) {
 
       return WalkResult::advance();
     });
+    // Stop at the first interrupt: the node suspended, or the first failure is
+    // the root cause and later ones report consequences.
+    if (walked.wasInterrupted())
+      return state;
   }
-  inode->blocker.reset();
-  return success(!inode->error);
+  return ElaborationState::advance();
 }
 
 /// Concretizes the locations of all operations within scope bound by the
 /// specified block.
-static LogicalResult concretizeLocsInScope(Block &scope, ImplNode *inode) {
+static ElaborationState concretizeLocsInScope(Block &scope, ImplNode *inode) {
   return concretizeLocsInScope({scope.begin(), scope.end()}, inode);
 }
 
@@ -1063,7 +1106,7 @@ ElaborationState Elaborator::processComptimeIfOp(ImplNode *parent,
   // When the nested scope completes processing, finish processing the current
   // parameter if.
   item.onComplete = [liveRegion, debug = config.elaborateDebugInfo](
-                        ImplNode *node) -> LogicalResult {
+                        ImplNode *node) -> ElaborationState {
     assert(node->stack.size() >= 2 && "expected at least two work items");
     // Retrieve the current state.
     ImplNode::WorkItem &parentFrame = *std::next(node->stack.rbegin());
@@ -1076,12 +1119,14 @@ ElaborationState Elaborator::processComptimeIfOp(ImplNode *parent,
 
     // First update the locations if necessary
     if (debug) {
-      if (failed(concretizeLocsInScope(block, node)))
-        return failure();
+      if (ElaborationState result = concretizeLocsInScope(block, node);
+          result.isError() || result.shouldSkipNode())
+        return result;
     }
 
     Operation *terminator = block.getTerminator();
     op->getBlock()->getOperations().splice(iter, block.getOperations());
+    Block *deadBlock = nullptr;
 
     // Update the values for the result parameters and do other processing
     // necessary for comptime.yield.
@@ -1094,7 +1139,7 @@ ElaborationState Elaborator::processComptimeIfOp(ImplNode *parent,
     } else if (auto hlcfTerm =
                    dyn_cast<HLCF::ControlFlowTerminator>(terminator)) {
       // If it's an hlcf.return op, we have to split the block after the return.
-      hlcfTerm->getBlock()->splitBlock(++hlcfTerm->getIterator());
+      deadBlock = hlcfTerm->getBlock()->splitBlock(++hlcfTerm->getIterator());
       // Drop all uses of the if op because any of its uses will be null and
       // void at this point.
       op->dropAllDefinedValueUses();
@@ -1110,7 +1155,15 @@ ElaborationState Elaborator::processComptimeIfOp(ImplNode *parent,
     recursivelyEraseFromNestedScopes(node, op);
     op->erase();
     parentFrame.ops.pop_back();
-    return success();
+
+    // Manually remove the ops in the dead block. Cannot drop everything
+    // afterwards since it may contain ops from outer scopes.
+    if (deadBlock) {
+      llvm::erase_if(parentFrame.ops, [&](Operation *o) {
+        return deadBlock->findAncestorOpInBlock(*o) != nullptr;
+      });
+    }
+    return ElaborationState::advance();
   };
 
   parent->stack.push_back(std::move(item));
@@ -1211,7 +1264,7 @@ ElaborationState Elaborator::processComptimeForOp(ImplNode *parent,
                           type);
 
   // Concretize the paramfor_has_next generator function.
-  auto hasNextSymbol = extractSymbolConstantAttr(cast<TypedAttr>(hasNext));
+  auto hasNextSymbol = extractFuncSymbolGenerator(cast<TypedAttr>(hasNext));
   if (!hasNextSymbol) {
     parent->setToError(ErrorTree(op.getLoc(),
                                  "INTERNAL ERROR: paramfor_has_next should "
@@ -1229,7 +1282,7 @@ ElaborationState Elaborator::processComptimeForOp(ImplNode *parent,
 
   // Concretize the sequence generator function.
   auto getNextIterSymbol =
-      extractSymbolConstantAttr(cast<TypedAttr>(getNextIter));
+      extractFuncSymbolGenerator(cast<TypedAttr>(getNextIter));
   if (!getNextIterSymbol) {
     parent->setToError(
         ErrorTree(op.getLoc(), "INTERNAL ERROR: paramfor_get_next_iter should "
@@ -1286,27 +1339,40 @@ ElaborationState Elaborator::processComptimeForOp(ImplNode *parent,
       hasNextInput =
           StoreToMemAttr::get(iterator, hasNextType.getArguments()[0]);
 
-    ErrorTreeOr<TypedAttr> hasNextResult =
-        parent->getEvaluator().evaluateFunction(*hasNextFunc, hasNextInput);
+    // Iterator states recur across instantiations of the enclosing generator.
+    auto hasNextKey =
+        ParameterExprArrayAttr::get(op.getContext(), {hasNextInput});
+    ErrorTreeOr<TypedAttr> hasNextResult = interpretWithCache(
+        op.getLoc(), *hasNextFunc, hasNextKey,
+        [parent, &hasNextFunc,
+         &hasNextInput](ParameterExprArrayAttr &) -> ErrorTreeOr<TypedAttr> {
+          return parent->getEvaluator().evaluateFunction(*hasNextFunc,
+                                                         hasNextInput);
+        });
     if (hasNextResult.isError()) {
       parent->setToError(hasNextResult.takeError());
       return failure();
     }
-    if (!cast<SIMDAttr>(*hasNextResult).getAsBool())
+    if (!cast<SIMDAttr>(hasNextResult.takeValue()).getAsBool())
       break;
 
     // Get the next iterator value.
     iterator =
         StoreToMemAttr::get(iterator, PointerType::get(iterator.getType()));
     parent->getEvaluator().setErrorLoc(op.getLoc());
-    ErrorTreeOr<TypedAttr> result =
-        parent->getEvaluator().evaluateFunctionWithResultSlot(*getNextIterFunc,
-                                                              iterator);
-    if (result.isError()) {
-      parent->setToError(result.takeError());
+    auto nextKey = ParameterExprArrayAttr::get(op.getContext(), {iterator});
+    ErrorTreeOr<TypedAttr> nextResult = interpretWithCache(
+        op.getLoc(), *getNextIterFunc, nextKey,
+        [parent, &getNextIterFunc,
+         &iterator](ParameterExprArrayAttr &) -> ErrorTreeOr<TypedAttr> {
+          return parent->getEvaluator().evaluateFunctionWithResultSlot(
+              *getNextIterFunc, iterator);
+        });
+    if (nextResult.isError()) {
+      parent->setToError(nextResult.takeError());
       return failure();
     }
-    iterator = *result;
+    iterator = nextResult.takeValue();
     ++loopUnrollCount;
   }
 
@@ -1319,6 +1385,16 @@ ElaborationState Elaborator::processComptimeForOp(ImplNode *parent,
                           "compilation time and large code size. (use "
                           "'--loop-unrolling-warn-threshold' to increase the "
                           "threshold or set to `0` to disable this warning)");
+  }
+
+  // Measured here because unrolling clones the body before the completion
+  // runs.
+  std::optional<ComptimeForRecord> record;
+  if (config.printStats) {
+    record = ComptimeForRecord{
+        op.getLoc(),
+        StringAttr::get(op.getContext(), parent->parent->gen.getName()),
+        loopUnrollCount, countOps(op.getBody()), /*resultOps=*/0};
   }
 
   // The else body should be unreachable after LowerSemanticCF.
@@ -1343,8 +1419,8 @@ ElaborationState Elaborator::processComptimeForOp(ImplNode *parent,
   // Add a worklist item to delete the comptime.for op when all the iterations
   // are processed and done and cleanup the result IR.
   ImplNode::WorkItem finalItem{{}, nullptr, parent->getEvaluator()};
-  finalItem.onComplete = [op, parent,
-                          outerLoop](ImplNode *node) mutable -> LogicalResult {
+  finalItem.onComplete = [this, op, parent, outerLoop,
+                          record](ImplNode *node) mutable -> ElaborationState {
     // Remove the original hlcf.comptime.for now that it has been lowered.
     recursivelyEraseFromNestedScopes(parent, op);
     op.erase();
@@ -1356,25 +1432,35 @@ ElaborationState Elaborator::processComptimeForOp(ImplNode *parent,
         break;
     }
 
+    // Count before the outer loop is simplified, which may splice its body
+    // into the parent and erase it.
+    if (record) {
+      record->resultOps = countOps(outerLoop.getBody());
+      comptimeForStats.modify(
+          [&](auto &records) { records.push_back(*record); });
+    }
+
     // Check to see if we can simplify the final outer loop.
     simplifyParamForLoop(outerLoop, outerLoop);
 
     // Each iteration of the hlcf.comptime.for will be turned into a nested
     // hlcf.loop and many of them will be trivial (no breaks/continues out of
     // them other than the final one).  Clean up the IR to improve compile time.
-    return success();
+    return ElaborationState::advance();
   };
   parent->stack.push_back(std::move(finalItem));
 
   // Upon completion of elaboration of each such generated loop, replace the
   // `hlcf.comptime.for` terminators with the appropriate HLCF ones.
   auto makeCompletion =
-      [debug = config.elaborateDebugInfo,
-       outerLabel](Region &region) -> std::function<LogicalResult(ImplNode *)> {
-    return [debug, &region, outerLabel](ImplNode *node) -> LogicalResult {
+      [debug = config.elaborateDebugInfo, outerLabel](
+          Region &region) -> std::function<ElaborationState(ImplNode *)> {
+    return [debug, &region, outerLabel](ImplNode *node) -> ElaborationState {
       if (debug) {
-        if (failed(concretizeLocsInScope(region.front(), node)))
-          return failure();
+        if (ElaborationState result =
+                concretizeLocsInScope(region.front(), node);
+            result.isError() || result.shouldSkipNode())
+          return result;
       }
 
       auto thisLoop = cast<HLCF::LoopOp>(region.getParentOp());
@@ -1398,7 +1484,7 @@ ElaborationState Elaborator::processComptimeForOp(ImplNode *parent,
         return WalkResult::advance();
       });
 
-      return success();
+      return ElaborationState::advance();
     };
   };
 
@@ -1485,7 +1571,7 @@ void Elaborator::completeImplNodeProcessing(ImplNode *inode) {
   // NOTE: This is one of the two spots where an ImplNode may be accessed in
   // parallel. Synchronize the error state check using an atomic. Any data race
   // here is benign but this makes TSAN happy.
-  bool hasError = inode->hasError.load();
+  bool hasError = inode->recordedError();
   if ((!hasError && (--inode->numDependencies != 0)) ||
       inode->done.exchange(true)) {
     signalWorklist();
@@ -1517,17 +1603,7 @@ void Elaborator::completeImplNodeProcessing(ImplNode *inode) {
         break;
     }
 
-    // Check intra-SCC edges that were removed to break the cycle. Any callee
-    // that errored during the first pass needs to propagate its error here.
-    for (auto [loc, genNode] : inode->sccRemovedDeps) {
-      if (inode->error)
-        break;
-      if (failed(collectConcreteImplementations(loc, inode, genNode)))
-        break;
-    }
-    inode->sccRemovedDeps.clear();
-
-    if (!inode->error)
+    if (!inode->recordedError())
       finalizeInstance(inode);
   }
 
@@ -1555,6 +1631,7 @@ void Elaborator::processImplNodeTask(ImplNode *inode) {
     if (!inode->parent->getIsError())
       g.numWorkItems.fetch_add(1);
     completeImplNodeProcessing(inode);
+    flushInterpreterCalls();
   }
   // Signal the worklist that the work is complete.
   if (!inode->parent->getIsError())
@@ -1587,7 +1664,8 @@ LogicalResult Elaborator::processImplNode(ImplNode *inode) {
     ElaborationState result = processScope(inode, item);
     if (result.isError()) {
       // Interrupt indicates a fatal error.
-      assert(inode->error && "node processing interrupted but no error set");
+      assert(inode->recordedError() &&
+             "node processing interrupted but no error set");
       return success();
     }
     if (result.shouldSkipFrame()) {
@@ -1603,13 +1681,19 @@ LogicalResult Elaborator::processImplNode(ImplNode *inode) {
     // Advance indicates the current work item's operation list was exhausted.
     assert(inode->stack.size() == size && "new frame with no skip");
     assert(item.ops.empty() && "advance did not exhaust worklist");
-    if (item.onComplete && failed(item.onComplete(inode))) {
-      assert(inode->error && "callback failed but no error set");
-      return success();
+    if (item.onComplete) {
+      ElaborationState result = item.onComplete(inode);
+      // Keep the frame so the resume runs the callback again.
+      if (result.shouldSkipNode())
+        return failure();
+      if (result.isError()) {
+        assert(inode->recordedError() && "callback failed but no error set");
+        return success();
+      }
     }
     inode->stack.pop_back();
   }
-  assert(!inode->error && "unexpected error");
+  assert(!inode->recordedError() && "unexpected error");
   return success();
 }
 
@@ -1632,10 +1716,6 @@ ElaborationState Elaborator::processScope(ImplNode *node,
 }
 
 ElaborationState Elaborator::processOp(ImplNode *node, Operation *op) {
-  if (Block *block = op->getBlock())
-    if (!block->isEntryBlock())
-      return ElaborationState::advance();
-
   if (auto declare = dyn_cast<ParamDeclareOp>(op))
     return processParamDeclareOp(node, declare);
   if (auto constant = dyn_cast<ParamConstantOp>(op))
@@ -1918,15 +1998,16 @@ ElaborationState Elaborator::specializeGenerator(ImplNode *inode,
     }
   }
 
-  std::function<LogicalResult(ImplNode *)> onComplete;
+  std::function<ElaborationState(ImplNode *)> onComplete;
   if (config.elaborateDebugInfo) {
     // We need to recursively elaborate locations within nested regions, both on
     // ops and block arguments. We do this after the worklist is processed, to
     // ensure that all parameter computation is completed, e.g. we have
     // processed all kgen.param.decl ops.
-    onComplete = [](ImplNode *inode) -> LogicalResult {
-      if (failed(concretizeLocOf(*inode->inst, inode)))
-        return failure();
+    onComplete = [](ImplNode *inode) -> ElaborationState {
+      if (ElaborationState result = concretizeLocOf(*inode->inst, inode);
+          result.isError() || result.shouldSkipNode())
+        return result;
       return concretizeLocsInScope(inode->inst.getBodyRegion().front(), inode);
     };
   }
@@ -2019,10 +2100,6 @@ ErrorTreeOrSuccess Elaborator::bundleCompileOffloadOp(CompileOffloadOp op,
       // the symbol has nothing else to keep it alive -- but it does mean the
       // same callee linked differently depending on how it is referenced.
       mlir::AttrTypeWalker attrWalker;
-      attrWalker.addWalk([&](SymbolConstantAttr ref) {
-        exportedSymbols.insert_or_assign(ref.getSymbol().getRootReference(),
-                                         ExportKind::Exported);
-      });
       attrWalker.addWalk([&](FuncSymbolAttr ref) {
         exportedSymbols.insert_or_assign(ref.getSymbol().getRootReference(),
                                          ExportKind::Exported);
@@ -2035,17 +2112,9 @@ ErrorTreeOrSuccess Elaborator::bundleCompileOffloadOp(CompileOffloadOp op,
     // instantiated with the new target.
     mlir::AttrTypeReplacer replacer;
     replacer.addReplacement(
-        [&](SymbolConstantAttr ref)
-            -> std::optional<std::pair<Attribute, WalkResult>> {
-          if (ref != symbol)
-            exportedSymbols.insert(
-                {ref.getSymbol().getRootReference(), ExportKind::NotExported});
-          return std::nullopt;
-        });
-    replacer.addReplacement(
         [&](FuncSymbolAttr ref)
             -> std::optional<std::pair<Attribute, WalkResult>> {
-          if (ref != symbol)
+          if (ref.getSymbol() != symbol.getSymbol())
             exportedSymbols.insert(
                 {ref.getSymbol().getRootReference(), ExportKind::NotExported});
           return std::nullopt;
@@ -2071,7 +2140,7 @@ ErrorTreeOrSuccess Elaborator::bundleCompileOffloadOp(CompileOffloadOp op,
           Attribute newGenRef = replacer.replace(genRef);
           return std::make_pair(newGenRef, WalkResult::skip());
         });
-    symbol = cast<SymbolConstantAttr>(replacer.replace(symbol));
+    symbol = cast<TypedAttr>(replacer.replace(TypedAttr(symbol)));
 
     // The replacer above reaches the offload function's parameters only, so a
     // struct referenced solely by `opaque_plugin` would never be exported.
@@ -2090,8 +2159,9 @@ ErrorTreeOrSuccess Elaborator::bundleCompileOffloadOp(CompileOffloadOp op,
       sourceName = StringAttr::get(ctx, *srcName);
 
     auto pair = iter->second.insert(
-        {symbol, OffloadInfo::KernelInfo{
-                     name, offloadInfo.numKernels, {}, sourceName}});
+        {symbol.getInstantiatedFuncSymbol(),
+         OffloadInfo::KernelInfo{
+             name, offloadInfo.numKernels, {}, sourceName}});
 
     if (pair.second)
       offloadInfo.numKernels += 1;
@@ -2138,11 +2208,10 @@ ElaborationState Elaborator::processCompileOffload(ImplNode *parent,
       parent->setToError(thunkCallee->takeError());
       return ElaborationState::error();
     }
-    SymbolConstantAttr calleeSym = thunkCallee->takeValue();
+    FuncSymbolGenerator calleeSym = thunkCallee->takeValue();
     if (!calleeSym)
       return ElaborationState::skipNode();
-    symbol = calleeSym;
-    op.setFuncAttr(symbol);
+    op.setFuncAttr(calleeSym);
   }
 
   compileOffloadOps.modify([&](auto &set) { set.insert(op); });
@@ -2421,7 +2490,7 @@ struct GraphEdge {
     // we may break it previously and marked it as errored, we don't
     // want to keep breaking the same node then come back
     // to enter an infinite loop here.
-    return depIdx >= inode.dependencies.size() && !inode.error;
+    return depIdx >= inode.dependencies.size() && !inode.recordedError();
   }
 
   // Comparison operators for GraphTraits.
@@ -2624,11 +2693,12 @@ bool Elaborator::diagnoseAndBreakRecursion(unsigned generation,
 
     // When all of them are done as individual nodes, they will reset their
     // dependency counter to 1 and wait for all chains to complete. Then
-    // sccRemovedDeps on each node is checked to propagate any errors from
-    // callees that errored during the first pass.
+    // propagateSCCErrors spreads errors across the SCC before any node
+    // finalizes.
     AsyncRT::andThenAsyncMoving(sccChains,
                                 [this, nodes = sccNodes.takeVector()](
                                     MutableArrayRef<AnyAsyncValueRef>) {
+                                  propagateSCCErrors(nodes);
                                   for (ParamNode *node : nodes)
                                     completeImplNodeProcessing(&node->impl);
                                 });
@@ -2646,13 +2716,15 @@ bool Elaborator::diagnoseAndBreakRecursion(unsigned generation,
 // Elaborator::run
 //===----------------------------------------------------------------------===//
 
-static WalkResult rewriteCompileOffloadOp(
+/// Replaces `op` with its offload compilation result, or returns an error if
+/// `compiledOffload` has no result for it. Several threads call this at once,
+/// so it only reads `compiledOffload`.
+static std::optional<ErrorTree> rewriteCompileOffloadOp(
     CompileOffloadOp op, Location loc,
-    DenseMap<TargetInfoAttr,
-             llvm::DenseMap<std::string,
-                            DenseMap<uint64_t, OffloadCompilationResult>>>
-        &compiledOffload,
-    bool &failed, ErrorLimit &errorLimit, bool errorIncludePrelude) {
+    const DenseMap<TargetInfoAttr,
+                   llvm::DenseMap<std::string,
+                                  DenseMap<uint64_t, OffloadCompilationResult>>>
+        &compiledOffload) {
   // Plug offload compilation results as strings back to the elaborated IR.
   auto kernelId = cast<IntegerAttr>(op.getKernelIDAttr()).getInt();
   EmitAs emissionKind = cast<EmitAsAttr>(op.getEmissionKindAttr()).getValue();
@@ -2661,56 +2733,22 @@ static WalkResult rewriteCompileOffloadOp(
   std::string groupKey = makeOffloadGroupKey(op);
 
   auto targetIter = compiledOffload.find(target);
-  if (targetIter == compiledOffload.end()) {
-    ErrorTree compileOffloadError(loc, "compile offload result missing target");
-    emitLimitedError(
-        [&] {
-          return std::move(compileOffloadError)
-              .emit([](Location loc) { return mlir::emitError(loc); },
-                    "Compile offload failed.", errorIncludePrelude);
-        },
-        errorLimit);
-    failed = true;
-    return WalkResult::interrupt();
-  }
+  if (targetIter == compiledOffload.end())
+    return ErrorTree(loc, "compile offload result missing target");
 
   auto iter0 = targetIter->second.find(groupKey);
-  if (iter0 == targetIter->second.end()) {
-    ErrorTree compileOffloadError(
-        loc,
-        "compile offload result missing emissionOptions \"" + groupKey + "\"");
-
-    emitLimitedError(
-        [&] {
-          return std::move(compileOffloadError)
-              .emit([](Location loc) { return mlir::emitError(loc); },
-                    "Compile offload failed.", errorIncludePrelude);
-        },
-        errorLimit);
-
-    failed = true;
-    return WalkResult::interrupt();
-  }
+  if (iter0 == targetIter->second.end())
+    return ErrorTree(loc, "compile offload result missing emissionOptions \"" +
+                              groupKey + "\"");
 
   auto iter = iter0->second.find(kernelId);
-  if (iter == iter0->second.end()) {
-    ErrorTree compileOffloadError(loc,
-                                  "compile offload result missing kernelId " +
-                                      std::to_string(kernelId));
-    emitLimitedError(
-        [&] {
-          return std::move(compileOffloadError)
-              .emit([](Location loc) { return mlir::emitError(loc); },
-                    "Compile offload failed.", errorIncludePrelude);
-        },
-        errorLimit);
-    failed = true;
-    return WalkResult::interrupt();
-  }
+  if (iter == iter0->second.end())
+    return ErrorTree(loc, "compile offload result missing kernelId " +
+                              std::to_string(kernelId));
 
   ImplicitLocOpBuilder b(op.getLoc(), OpBuilder(op));
-  StringAttr content = iter->second.contents[emissionKind];
-  StringAttr moduleName = iter->second.moduleNames[emissionKind];
+  StringAttr content = iter->second.contents.lookup(emissionKind);
+  StringAttr moduleName = iter->second.moduleNames.lookup(emissionKind);
   auto structType = StructType::get(op->getContext(),
                                     {content.getType(), moduleName.getType()});
 
@@ -2722,7 +2760,7 @@ static WalkResult rewriteCompileOffloadOp(
   op->replaceUsesOfWith(op.getResult(), newOp);
   op.replaceAllUsesWith(newOp.getResult());
   op.erase();
-  return WalkResult::advance();
+  return std::nullopt;
 }
 
 bool Elaborator::checkCodeGenUnreachable(ModuleOp module,
@@ -2957,7 +2995,7 @@ LogicalResult Elaborator::run(
     VerboseCompilerTimeTraceScope traceScope(
         "processGen", [name = node.gen.getName()] { return name.str(); });
     // Erase all erroneous instances.
-    if (node.impl.error) {
+    if (node.impl.recordedError()) {
       node.impl.inst.erase();
       continue;
     }
@@ -2990,24 +3028,48 @@ LogicalResult Elaborator::run(
   // Update the symbol table with the new one.
   theModule.getBodyRegion().push_back(newBlock);
 
-  renameFunctions(theModule, target.isGPU(), failed);
+  renameFunctions(theModule, sanitizesSymbolNames(target), failed);
 
-  theModule.walk([&](Operation *op) {
-    if (auto offloadOp = dyn_cast<CompileOffloadOp>(op)) {
-      // Plug offload compilation results as strings back to the elaborated
-      // IR.
-      rewriteCompileOffloadOp(offloadOp, theModule.getLoc(), compiledOffload,
-                              failed, errorLimit,
-                              options.elaborationErrorIncludePrelude);
-    } else if (auto isCompileTime =
-                   dyn_cast<IsRunInComptimeInterpreterOp>(op)) {
-      // Rewrite IsCompileTimeOp to cpuDevice value as always false.
-      OpBuilder b(op);
-      isCompileTime->replaceAllUsesWith(ParamConstantOp::create(
-          b, op->getLoc(), SIMDAttr::getScalarBool(b.getContext(), false)));
-      op->erase();
+  // Rewrite each top-level op in parallel. Emit the errors afterward, in module
+  // order, so the error limit keeps the same errors at every thread count.
+  SmallVector<Operation *, 0> topLevelOps;
+  for (Operation &op : theModule.getOps())
+    topLevelOps.push_back(&op);
+  SmallVector<SmallVector<ErrorTree>, 0> rewriteErrors = parallelMap(
+      theModule->getContext(), topLevelOps, [&](Operation *topLevelOp) {
+        SmallVector<ErrorTree> errors;
+        topLevelOp->walk([&](Operation *op) {
+          if (auto offloadOp = dyn_cast<CompileOffloadOp>(op)) {
+            // Plug offload compilation results as strings back to the
+            // elaborated IR.
+            if (std::optional<ErrorTree> error = rewriteCompileOffloadOp(
+                    offloadOp, theModule.getLoc(), compiledOffload))
+              errors.push_back(std::move(*error));
+          } else if (auto isCompileTime =
+                         dyn_cast<IsRunInComptimeInterpreterOp>(op)) {
+            // Rewrite IsCompileTimeOp to cpuDevice value as always false.
+            OpBuilder b(op);
+            isCompileTime->replaceAllUsesWith(ParamConstantOp::create(
+                b, op->getLoc(),
+                SIMDAttr::getScalarBool(b.getContext(), false)));
+            op->erase();
+          }
+        });
+        return errors;
+      });
+  for (SmallVector<ErrorTree> &errors : rewriteErrors) {
+    for (ErrorTree &error : errors) {
+      emitLimitedError(
+          [&] {
+            return std::move(error).emit(
+                [](Location loc) { return mlir::emitError(loc); },
+                "Compile offload failed.",
+                options.elaborationErrorIncludePrelude);
+          },
+          errorLimit);
+      failed = true;
     }
-  });
+  }
 
   for (Operation &op : theModule.getOps())
     if (op.hasTrait<OpTrait::SymbolTable>())
@@ -3019,6 +3081,12 @@ LogicalResult Elaborator::run(
 
   failed |=
       !checkCodeGenUnreachable(theModule, usedSymbols, errorLimit, oldSymTab);
+
+  if (config.printStats) {
+    reportElaborationStats(target.isGPU(), options,
+                           std::move(comptimeForStats.get()),
+                           std::move(interpreterCalls.get()));
+  }
 
   return success(!failed);
 }
@@ -3112,12 +3180,19 @@ public:
                                       useParametricInterpreter,
                                       errorIncludePrelude,
                                       errorVerbose,
-                                      loopUnrollingWarnThreshold};
+                                      loopUnrollingWarnThreshold,
+                                      printStats};
 
     VerboseCompilerTimeTraceScope traceScope("elaborate-generators");
     options.elaborationErrorIncludePrelude = errorIncludePrelude;
     options.elaborationErrorVerbose = errorVerbose;
     options.elaborationMaxDepth = maxDepth;
+
+    // The standalone pass can enable debug info without CompilationOptions.
+    // Nested compile_assembly calls must preserve that debug info too.
+    if (elaborateDebugInfo &&
+        options.debugLevel == CompilationOptions::kNoDebug)
+      options.debugLevel = CompilationOptions::kFullDebugInfo;
 
     // Now, construct and run the elaborator.
     if (useParametricInterpreter) {

@@ -13,7 +13,6 @@
 
 from std.sys import size_of, simd_width_of
 from std.itertools import product
-from std.memory.alloc import unsafe_alloc
 
 from layout import (
     Coord,
@@ -45,6 +44,7 @@ comptime test_lengths = (
     8 * 1024 + 8,  # SIMD-multiple +8 from 8*1024 (chunk-ragged vs base)
     8 * 1024 + 24,  # Larger SIMD-multiple offset
     128 * 1024,  # Larger latency bound
+    160 * 1024 + 8,  # Ragged 2-stage; 64-thread blocks on CDNA4 (8 GPUs, bf16)
     256 * 1024,  # Smallest bandwidth bound
     256 * 1024 + 5,  # Non-multimem: mid size, +5 non-zero rem mod simd_width
     16 * 1024 * 1024,  # Bandwidth bound
@@ -64,7 +64,7 @@ def allreduce_test[
     *,
     use_multimem: Bool,
     use_custom_epilogue: Bool = False,
-](list_of_ctx: List[DeviceContext], length: Int) raises:
+](list_of_ctx: List[DeviceContext[]], length: Int) raises:
     # Using multimem with zero length raises CUDA_ERROR_INVALID_VALUE
     # when setting up the buffers.
     if use_multimem and length == 0:
@@ -77,8 +77,11 @@ def allreduce_test[
     # Create device buffers for all GPUs
     var in_dev = List[DeviceBuffer[dtype]](capacity=ngpus)
     var out_dev = List[DeviceBuffer[dtype]](capacity=ngpus)
-    var host_buffers = List[MutPointer[Scalar[dtype], MutUntrackedOrigin]](
-        capacity=ngpus
+    var host_buffers = List(
+        length=ngpus,
+        fill_with=lambda (i: Int) -> List[Scalar[dtype]]: List(
+            length=length, fill=Scalar[dtype](i + 1)
+        ),
     )
 
     # Create signal buffers for synchronization
@@ -93,14 +96,6 @@ def allreduce_test[
         if not use_multimem:
             in_dev.append(list_of_ctx[i].enqueue_create_buffer[dtype](length))
         out_dev.append(list_of_ctx[i].enqueue_create_buffer[dtype](length))
-
-        # Create and initialize host buffers
-        var host_buffer = unsafe_alloc[Scalar[dtype]](length)
-        host_buffers.append(host_buffer)
-
-        # Initialize host buffer with values (i + 1).0
-        for j in range(length):
-            host_buffer[j] = Scalar[dtype](i + 1)
 
         # Create and initialize signal buffers
         signal_buffers.append(
@@ -121,7 +116,7 @@ def allreduce_test[
 
     # Build TileTensor arrays for the allreduce API.
     comptime InTensorType = TileTensor[
-        dtype, type_of(row_major(length)), ImmutAnyOrigin
+        dtype, type_of(row_major(length)), ImmAnyOrigin
     ]
     var in_tensors = Array[InTensorType, num_buffers](uninitialized=True)
 
@@ -134,7 +129,7 @@ def allreduce_test[
             list_of_ctx[i].enqueue_copy(unicast_buf, host_buffers[i])
         # All GPUs use the same multicast pointer
         in_tensors[0] = TileTensor(
-            rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+            rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                 multicast_buf.multicast_buffer_for(list_of_ctx[0]).unsafe_ptr()
             ),
             row_major(length),
@@ -142,7 +137,7 @@ def allreduce_test[
     else:
         for i in range(ngpus):
             in_tensors[i] = TileTensor(
-                rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+                rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                     in_dev[i].unsafe_ptr()
                 ),
                 row_major(length),
@@ -183,6 +178,7 @@ def allreduce_test[
         comptime if use_custom_epilogue:
             # Custom epilogue that negates values to distinguish from default
             @inline(.always)
+            @__allow_legacy_any_origin_fields
             def outputs_lambda[
                 _dtype: DType,
                 _width: SIMDLength,
@@ -279,10 +275,6 @@ def allreduce_test[
 
     # (RCCL verification is performed above within the benchmark block.)
 
-    # Cleanup
-    for i in range(ngpus):
-        host_buffers[i].unsafe_free()
-
 
 def _get_test_str[
     dtype: DType,
@@ -310,29 +302,28 @@ def allreduce_naive_test() raises -> None:
     comptime length = 8 * 1024
 
     # Create contexts for two devices
-    var ctxs = List[DeviceContext]()
+    var ctxs = List[DeviceContext[]]()
     for i in range(ngpus):
         ctxs.append(DeviceContext(device_id=i))
 
     # Allocate input/output buffers and initialize inputs
     var in_dev = List[DeviceBuffer[.float32]](capacity=ngpus)
     var out_dev = List[DeviceBuffer[.float32]](capacity=ngpus)
-    var host_ptrs = List[MutPointer[Float32, MutUntrackedOrigin]](
-        capacity=ngpus
+    var host_ptrs = List(
+        length=ngpus,
+        fill_with=lambda (i: Int) -> List[Float32]: List(
+            length=length, fill=Float32(i + 1)
+        ),
     )
 
     for i in range(ngpus):
         in_dev.append(ctxs[i].enqueue_create_buffer[.float32](length))
         out_dev.append(ctxs[i].enqueue_create_buffer[.float32](length))
-        var h = unsafe_alloc[Float32](length)
-        host_ptrs.append(h)
-        for j in range(length):
-            h[j] = Float32(i + 1)
         ctxs[i].enqueue_copy(in_dev[i], host_ptrs[i])
 
     # Build TileTensor arrays for the kernel API.
     comptime InTensorType = TileTensor[
-        .float32, type_of(row_major(length)), ImmutAnyOrigin
+        .float32, type_of(row_major(length)), ImmAnyOrigin
     ]
     var in_tensors = Array[_, ngpus](
         fill_with=lambda (i: Int) -> InTensorType: TileTensor(
@@ -361,6 +352,7 @@ def allreduce_naive_test() raises -> None:
     comptime for i in range(ngpus):
 
         @inline(.always)
+        @__allow_legacy_any_origin_fields
         def outputs_lambda[
             _dtype: DType,
             _width: SIMDLength,
@@ -391,9 +383,6 @@ def allreduce_naive_test() raises -> None:
         for j in range(length):
             assert_almost_equal(host_ptrs[i][j], expected)
 
-    for i in range(ngpus):
-        host_ptrs[i].unsafe_free()
-
 
 def run_allreduce_sweep[use_multimem: Bool]() raises:
     # Run tests for each configuration.
@@ -416,7 +405,7 @@ def run_allreduce_sweep[use_multimem: Bool]() raises:
             continue
 
         # Create GPU context.
-        var ctx = List[DeviceContext]()
+        var ctx = List[DeviceContext[]]()
         for i in range(num_gpus):
             ctx.append(DeviceContext(device_id=i))
 

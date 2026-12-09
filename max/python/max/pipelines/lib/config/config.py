@@ -20,10 +20,12 @@ import os
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Literal, TypeVar, get_args
 
-from max.config import ConfigFileModel
+from max.config import ConfigFileModel, ConfigModel
 from max.driver import SymmetricPool, accelerator_api, load_devices
 from max.engine import InferenceSession
-from max.nn.comm import MulticastPool, Signals
+from max.nn import Module as ModuleV3
+from max.nn.legacy.comm import MulticastPool
+from max.nn.quant_config import QuantConfig
 from max.pipelines.diffusion.config import resolve_denoising_cache
 from max.pipelines.kv_cache.config import KVCacheConfig, is_fp4_kv_cache_format
 from max.pipelines.lib._model_components import (
@@ -31,14 +33,13 @@ from max.pipelines.lib._model_components import (
     updated_component,
 )
 from max.pipelines.lib.arch_lookup import (
-    ARCH_LOOKUP,
     SupportedArchitecture,
     find_architecture,
+    find_architecture_task,
     import_custom_architectures,
-    select_speculator,
 )
+from max.pipelines.lib.graph_specs import GraphRole
 from max.pipelines.lib.interfaces import (
-    ArchConfig,
     arch_has_vision_tower,
 )
 from max.pipelines.lib.model_manifest import ModelManifest
@@ -47,6 +48,7 @@ from max.pipelines.lib.pipeline_runtime_config import (
     PipelineRuntimeConfig,
 )
 from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
+    legacy_spec_pair,
     spec_decode_architecture,
 )
 from max.pipelines.lora import LoRAConfig
@@ -114,7 +116,7 @@ def _nested_model_class(annotation: Any) -> type[BaseModel] | None:
     return None
 
 
-_SubConfigT = TypeVar("_SubConfigT", bound=ConfigFileModel)
+_SubConfigT = TypeVar("_SubConfigT", bound=ConfigModel)
 
 
 def _construct_from_user_fields(
@@ -134,7 +136,7 @@ def _construct_from_user_fields(
 
 
 def _resolved_field_changes(
-    sub: ConfigFileModel, **resolved: Any
+    sub: ConfigModel, **resolved: Any
 ) -> dict[str, Any]:
     """Returns the resolved values that differ from the sub-config's fields.
 
@@ -329,6 +331,86 @@ def _validate_kv_cache_format(kv_cache: KVCacheConfig, arch: Any) -> None:
         )
 
 
+def _check_eager(
+    runtime: PipelineRuntimeConfig,
+    model: MAXModelConfig | None,
+    arch: SupportedArchitecture | None,
+    lora: LoRAConfig | None,
+    speculative: SpeculativeConfig | None,
+    task: PipelineTask = PipelineTask.TEXT_GENERATION,
+) -> None:
+    """Fails an eager config before anything loads, if it can't run.
+
+    Every ModuleV3 decoder registered for the ``DECODER`` role runs eagerly.
+
+    Raises:
+        ValueError: If ``runtime.eager`` is set for a task other than text
+            generation, an architecture without a ModuleV3 decoder, more than
+            one device per data-parallel replica, or with device graph capture
+            or synthesis, the overlap scheduler, MEF export, LoRA, speculative
+            decoding or expert
+            parallelism.
+    """
+    if not runtime.eager:
+        return
+    if task is not PipelineTask.TEXT_GENERATION:
+        raise ValueError(
+            "eager=True (--eager) runs text generation, not the"
+            f" {task.value} task."
+        )
+    if arch is None:
+        raise ValueError(
+            "eager=True (--eager) needs a text generation model with a"
+            " ModuleV3 decoder."
+        )
+    decoder = arch.modules.get(GraphRole.DECODER)
+    if decoder is None:
+        raise ValueError(
+            f"{arch.name} builds its graphs in its own pipeline model, with no"
+            " registered ModuleV3 decoder, so it can't run with eager=True"
+            " (--eager) yet."
+        )
+    if not (isinstance(decoder, type) and issubclass(decoder, ModuleV3)):
+        raise ValueError(
+            f"{arch.name} is a graph API architecture, so it can't run with"
+            " eager=True (--eager). MAX picks the graph API version when"
+            " prefer_module_v3 is off, or when the ModuleV3 version doesn't"
+            " support the checkpoint's encoding."
+        )
+    conflicts = [
+        name
+        for name, conflicting in (
+            (
+                "more than one device per data-parallel replica",
+                model is not None
+                and len(model.device_specs) > model.data_parallel_degree,
+            ),
+            (
+                "device_graph_capture=True (--device-graph-capture)",
+                bool(runtime.device_graph_capture),
+            ),
+            (
+                "experimental_device_graph_synthesis=True",
+                runtime.experimental_device_graph_synthesis,
+            ),
+            (
+                "enable_overlap_scheduler=True (--enable-overlap-scheduler)",
+                bool(runtime.enable_overlap_scheduler),
+            ),
+            ("export_mefs (--export-mefs)", runtime.export_mefs is not None),
+            ("LoRA", lora is not None and lora.enable_lora),
+            ("speculative decoding", speculative is not None),
+            ("expert parallelism (ep_size > 1)", runtime.ep_size > 1),
+        )
+        if conflicting
+    ]
+    if conflicts:
+        raise ValueError(
+            "eager=True (--eager) can't be combined with "
+            + ", ".join(conflicts)
+        )
+
+
 def _resolve_overlap_and_device_graph_capture(
     runtime: PipelineRuntimeConfig,
     sampling: SamplingConfig,
@@ -344,6 +426,10 @@ def _resolve_overlap_and_device_graph_capture(
     overlap-compatibility validation, matching its meaning everywhere
     else in construction.
     """
+    if runtime.eager:
+        # An eager decoder has no graph to capture or to overlap.
+        return False, False
+
     device_graph_capture = runtime.device_graph_capture
 
     if runtime.experimental_device_graph_synthesis:
@@ -608,6 +694,55 @@ def _resolved_runtime_and_sampling(
     return runtime, sampling
 
 
+def _resolve_prefer_module_v3(
+    prefer_module_v3: bool,
+    models: Mapping[str, MAXModelConfig],
+    arch_name: str | None,
+    task: PipelineTask | None,
+) -> bool:
+    """Returns the ModuleV3 preference a checkpoint can actually be served on.
+
+    ``prefer_module_v3`` promises a fallback to the graph API architecture,
+    but :func:`find_architecture` only falls back when no ModuleV3 variant is
+    *registered*. A registered variant that does not list the checkpoint's
+    encoding -- a ModuleV3 architecture is often brought up on bfloat16 before
+    its quantized encodings -- would otherwise fail resolution outright rather
+    than fall back. Clearing the preference here keeps every later lookup, the
+    registry's included, on the variant that can serve the checkpoint.
+    """
+    if not prefer_module_v3 or arch_name is None or "main" not in models:
+        return prefer_module_v3
+    v3_arch = find_architecture(arch_name, prefer_module_v3=True, task=task)
+    if v3_arch is None:
+        return prefer_module_v3
+    try:
+        encoding = _select_quantization_encoding(
+            models["main"], v3_arch.default_encoding
+        )
+    except Exception:
+        logger.debug(
+            "Could not resolve the encoding for the ModuleV3 preference; "
+            "keeping it.",
+            exc_info=True,
+        )
+        return prefer_module_v3
+    if encoding in v3_arch.supported_encodings:
+        return prefer_module_v3
+    graph_arch = find_architecture(arch_name, prefer_module_v3=False, task=task)
+    if graph_arch is None or encoding not in graph_arch.supported_encodings:
+        # Neither variant serves the encoding. Keep the preference so the
+        # error names the architecture that was asked for.
+        return prefer_module_v3
+    logger.warning(
+        "Encoding '%s' is not supported by '%s'. Falling back to the graph API"
+        " architecture '%s'.",
+        encoding,
+        v3_arch.name,
+        graph_arch.name,
+    )
+    return False
+
+
 def _apply_speculative_draft_architecture(
     speculative: SpeculativeConfig | None, models: Mapping[str, MAXModelConfig]
 ) -> None:
@@ -646,74 +781,32 @@ def _select_spec_decode_architecture(
     models: Mapping[str, MAXModelConfig],
     prefer_module_v3: bool = False,
 ) -> SupportedArchitecture | None:
-    """Selects the architecture of the target's declared speculator.
-
-    A target's speculators keep the method and draft pairs they declare.
-    Any other pair gets the unified architecture for the target and its
-    draft, if the two pair.
-
-    ``prefer_module_v3`` keeps the speculator in lockstep with the
-    architecture variant the same flag selects.
-
-    Raises:
-        ValueError: If the target offers speculators but none accepts the
-            configured method and draft, and the unified model can't pair
-            them either.
-    """
+    """Returns the unified architecture for the target and its draft, if any."""
     if not speculative:
         return None
 
     target_archs = models["main"].huggingface_config.architectures
     if not target_archs:
         return None
-    target = target_archs[0]
-
     draft_model = models.get("draft")
     draft_archs = (
         draft_model.huggingface_config.architectures
         if draft_model is not None
         else None
     )
-    # Keyed by target name, so a target that declares no speculators never
-    # imports a spec-decode package. The prefer flag keeps the lookup in
-    # lockstep with the architecture variant the same flag selects.
-    declared = ARCH_LOOKUP.speculators_for(
-        target, prefer_module_v3=prefer_module_v3
-    )
-    draft_name = draft_archs[0] if draft_archs else None
-    if not any(
-        speculator.method == speculative.speculative_method
-        and speculator.draft_arch == draft_name
-        for speculator in declared
-    ):
-        unified = spec_decode_architecture(
-            target, speculative.speculative_method, draft_name
-        )
-        # A target with speculators for other pairs only still refuses a
-        # pair nothing runs, below.
-        if unified is not None or not declared:
-            return unified
-
-    draft_arch: str | None = None
-    if draft_model is not None:
-        if not draft_archs:
-            raise ValueError(
-                "Draft model HF config has empty ``architectures=[]``,"
-                f" so no speculator for {target} can be selected."
-            )
-        draft_arch = draft_archs[0]
-
-    speculator = select_speculator(
-        target,
+    return spec_decode_architecture(
+        target_archs[0],
         speculative.speculative_method,
-        draft_arch,
+        draft_archs[0] if draft_archs else None,
         prefer_module_v3=prefer_module_v3,
     )
-    return None if speculator is None else speculator.derive()
 
 
-def _is_gemma4_assistant_pair(models: Mapping[str, MAXModelConfig]) -> bool:
-    """Whether the target is Gemma 4 and the draft its MTP assistant."""
+def _is_nemotron_h_dspark_pair(models: Mapping[str, MAXModelConfig]) -> bool:
+    """Whether the target is Nemotron-H and the draft its DSpark drafter.
+
+    The drafter declares ``architectures: ["Qwen3DSparkModel"]``.
+    """
     target_archs = models["main"].huggingface_config.architectures
     draft_model = models.get("draft")
     draft_archs = (
@@ -723,9 +816,24 @@ def _is_gemma4_assistant_pair(models: Mapping[str, MAXModelConfig]) -> bool:
     )
     return bool(
         target_archs
-        and target_archs[0] == "Gemma4ForConditionalGeneration"
+        and target_archs[0] == "NemotronHForCausalLM"
         and draft_archs
-        and draft_archs[0] == "Gemma4AssistantForCausalLM"
+        and draft_archs[0] == "Qwen3DSparkModel"
+    )
+
+
+def _is_glm_without_nextn(models: Mapping[str, MAXModelConfig]) -> bool:
+    """Whether the target is a GLM-5.x checkpoint with no NextN layer.
+
+    GLM-5.2 and later bake a NextN MTP layer into the target checkpoint.
+    GLM-5.1 shares their architecture name but has no layer to draft with.
+    """
+    target = models["main"].huggingface_config
+    return (
+        models.get("draft") is None
+        and bool(target.architectures)
+        and target.architectures[0] == "GlmMoeDsaForCausalLM"
+        and not getattr(target, "num_nextn_predict_layers", 0)
     )
 
 
@@ -750,9 +858,8 @@ def _apply_speculative_target_architecture(
 ) -> SupportedArchitecture | None:
     """Selects the unified spec-decode architecture for the target.
 
-    A target that declares a :class:`Speculator`, or that pairs with its
-    draft in a unified graph, returns the unified architecture, leaving its
-    ``architectures`` untouched.
+    A target that pairs with its draft in a unified graph returns the unified
+    architecture, leaving its ``architectures`` untouched.
 
     ``prefer_module_v3`` selects the speculator in lockstep with the
     architecture variant the same flag selects.
@@ -761,12 +868,10 @@ def _apply_speculative_target_architecture(
     """
     if not speculative:
         return None
-    if prefer_module_v3 and _is_gemma4_assistant_pair(models):
-        # TODO(MXSERV-698): run ModuleV3 Gemma 4 MTP through
-        # SpecDecodePipelineModel; until then it keeps its fused graph.
-        models["main"].huggingface_config.architectures[0] = (
-            "UnifiedMTPGemma4ForCausalLM"
-        )
+    if _is_nemotron_h_dspark_pair(models):
+        # The unified model would also pair this draft under a DFlash method.
+        _require_dspark(speculative, "Qwen3DSparkModel")
+    if _is_glm_without_nextn(models):
         return None
     spec_arch = _select_spec_decode_architecture(
         speculative, models, prefer_module_v3=prefer_module_v3
@@ -779,51 +884,21 @@ def _apply_speculative_target_architecture(
     if not target_archs:
         # Nothing to rewrite; the lookup below reports the real problem.
         return None
-    # Nemotron-H's DSpark block drafter declares architectures:
-    # ["Qwen3DSparkModel"], the dense Qwen3-style DSpark draft.
-    if target_archs[0] == "NemotronHForCausalLM":
-        draft_archs = (
-            draft_model.huggingface_config.architectures
-            if draft_model is not None
-            else None
+    draft_archs = (
+        draft_model.huggingface_config.architectures
+        if draft_model is not None
+        else None
+    )
+    draft_arch = draft_archs[0] if draft_archs else None
+    if draft_arch is not None or draft_model is None:
+        pair_arch, required_method = legacy_spec_pair(
+            target_archs[0], speculative.speculative_method, draft_arch
         )
-        if draft_archs and draft_archs[0] == "Qwen3DSparkModel":
-            _require_dspark(speculative, draft_archs[0])
-            target_archs[0] = "UnifiedDSparkNemotronHForCausalLM"
-    if target_archs[0] == "MiniMaxM3SparseForConditionalGeneration":
-        draft_archs = (
-            draft_model.huggingface_config.architectures
-            if draft_model is not None
-            else None
-        )
-        if speculative.is_mtp() and models.get("draft") is None:
-            target_archs[0] = (
-                "UnifiedMTPMiniMaxM3SparseForConditionalGeneration"
-            )
-        elif draft_archs and draft_archs[0] == "LlamaForCausalLMEagle3":
-            # M3 target + MHA (Llama-style) Eagle3 draft. The v0 Eagle3
-            # path forbids block-sparse attention.
-            target_archs[0] = "Eagle3MHAMiniMaxM3SparseForConditionalGeneration"
-        elif draft_archs and draft_archs[0] == "DSparkMiniMaxDraftModel":
-            _require_dspark(speculative, draft_archs[0])
-            target_archs[0] = (
-                "UnifiedDSparkMiniMaxM3SparseForConditionalGeneration"
-            )
-    if target_archs[0] == "GlmMoeDsaForCausalLM":
-        # GLM-5.2 bakes a NextN MTP layer into the target checkpoint, so
-        # there is no separate draft model. GLM-5.1 shares the arch name
-        # but has no MTP layer; only override when MTP weights exist.
-        has_mtp = (
-            getattr(
-                models["main"].huggingface_config,
-                "num_nextn_predict_layers",
-                0,
-            )
-            or 0
-        ) > 0
-        if models.get("draft") is None and has_mtp:
-            target_archs[0] = "UnifiedMTPGlmMoeDsaForCausalLM"
-
+        if required_method == "dspark":
+            assert draft_arch is not None
+            _require_dspark(speculative, draft_arch)
+        if pair_arch is not None:
+            target_archs[0] = pair_arch
     # The legacy branches above rewrote the name in place; there is no
     # unified architecture to hand back.
     return None
@@ -937,9 +1012,10 @@ class PipelineConfig(ConfigFileModel):
     """Configuration for a pipeline.
 
     Contains settings for model selection, batch sizing, sampling, profiling,
-    LoRA adapters, and speculative decoding. Once initialized, all fields are
-    resolved to their final values from CLI flags, config files, environment
-    variables, or internal defaults.
+    LoRA adapters, on-the-fly :class:`~max.nn.quant_config.QuantConfig`, and
+    speculative decoding. Once initialized, all fields are resolved to their
+    final values from CLI flags, config files, environment variables, or
+    internal defaults.
     """
 
     model_config = ConfigDict(arbitrary_types_allowed=True, frozen=True)
@@ -952,6 +1028,27 @@ class PipelineConfig(ConfigFileModel):
         ),
     )
     """Whether to run eager verification before device graph replay."""
+
+    export_only: bool = Field(
+        default=False,
+        description=(
+            "Build the module and skip the KV cache, sampler, and warmup. "
+            "Quantized checkpoint export sets this so no generate graph "
+            "is compiled."
+        ),
+    )
+    """Build the module and skip generation setup."""
+
+    artifact_export: bool = Field(
+        default=False,
+        description=(
+            "The pipeline is built for ``max export``'s pipeline artifact, "
+            "which ``max export`` sets. An architecture whose artifact graphs "
+            "take inputs MAX Serve's don't reads it when it initializes its "
+            "config; MAX Serve never sets it."
+        ),
+    )
+    """Whether the pipeline is built for a pipeline artifact."""
 
     tokenizer_impl: str | None = Field(
         default=None,
@@ -1156,6 +1253,17 @@ class PipelineConfig(ConfigFileModel):
     )
     """The LoRA configuration."""
 
+    quant_config: QuantConfig | None = Field(
+        default=None,
+        description=(
+            "On-the-fly :class:`~max.nn.quant_config.QuantConfig`. When set "
+            "with ``source=QUANTIZE`` and ``targets``, the pipeline registry "
+            "wraps the factory so those linears quantize inside the compiled "
+            "graphs."
+        ),
+    )
+    """On-the-fly quantization config, or ``None`` when unused."""
+
     speculative: SpeculativeConfig | None = Field(
         default=None, description="The SpeculativeConfig."
     )
@@ -1263,9 +1371,8 @@ class PipelineConfig(ConfigFileModel):
         """Returns the per-device symmetric multicast pool bytes, or ``0``.
 
         The pool backs NVSwitch (NVLS) allreduce. This is the single place the
-        sizing inputs are read, so the allocation site and the memory estimate
-        cannot disagree; ``0`` means no pool is created and collectives stay
-        peer-to-peer.
+        sizing inputs are read; ``0`` means no pool is created and collectives
+        stay peer-to-peer.
 
         Returns:
             Per-device pool bytes, or ``0`` when no pool will be allocated.
@@ -1282,45 +1389,11 @@ class PipelineConfig(ConfigFileModel):
         )
         if capacity == 0:
             return 0
-        # A multi-GPU box without NVSwitch cannot back a pool; charging for
-        # one the driver will refuse would shrink the KV cache for nothing.
+        # A multi-GPU box without NVSwitch cannot back a pool.
         devices = load_devices(self.model.device_specs)
         if not SymmetricPool.is_supported(devices):
             return 0
-        # The driver rounds the reservation up to its allocation granularity
-        # (2 MiB per GPU on current hardware), well inside the estimate's own
-        # margin, so the request is charged as is.
         return capacity
-
-    def estimate_signal_buffer_memory(
-        self, arch_config: ArchConfig | None = None
-    ) -> int:
-        """Estimates total signal-buffer memory across all devices.
-
-        Signal buffers are fixed-size (:attr:`~max.nn.comm.allreduce.Signals.NUM_BYTES`)
-        per-GPU allocations used by P2P collectives. The only site visible
-        from :class:`PipelineConfig` is the main model graph, and only for
-        multi-GPU pipelines. The ``tiered``/``rust_tiered`` KV connectors fan
-        MLA-replicated blocks out via plain P2P copies, not a signal-buffer
-        broadcast (see ``rust_kv/kv-tier-connector/src/copy_engine.rs``), so they
-        contribute no additional term here.
-
-        The per-GPU symmetric multicast pool backing NVLS allreduce is
-        charged alongside, when :meth:`multicast_pool_bytes` is non-zero.
-
-        Returns 0 for single-device pipelines.
-
-        Args:
-            arch_config: Unused; kept for interface parity with
-                :meth:`MemoryPlanner.estimate_signal_buffer_memory`.
-
-        Returns:
-            Estimated total signal-buffer memory in bytes (across all devices).
-        """
-        ngpus = len(self.model.device_specs)
-        if ngpus <= 1:
-            return 0
-        return (Signals.NUM_BYTES + self.multicast_pool_bytes()) * ngpus
 
     def _validate_repo_access(self) -> None:
         """Validates that every model's repo was provided and is accessible.
@@ -1559,14 +1632,28 @@ class PipelineConfig(ConfigFileModel):
                 exc_info=True,
             )
             denoising_arch_name = None
+        # An unset ``--task`` constrains lookups by the task the checkpoint's
+        # architecture actually serves, because a task-specific lookup rejects
+        # a declaration registered for another one. Text generation is the
+        # fallback for a name that registers no task yet.
+        resolved_task = args.task
+        if resolved_task == PipelineTask.UNDEFINED:
+            resolved_task = (
+                find_architecture_task(denoising_arch_name)
+                or PipelineTask.TEXT_GENERATION
+            )
+        # Resolve the preference before the first lookup, so the denoising
+        # arch, the arch below, and the registry all select the same variant.
+        prefer_module_v3 = _resolve_prefer_module_v3(
+            args.runtime.prefer_module_v3,
+            models,
+            denoising_arch_name,
+            resolved_task,
+        )
         denoising_arch = find_architecture(
             denoising_arch_name,
-            prefer_module_v3=args.runtime.prefer_module_v3,
-            task=(
-                args.task
-                if args.task != PipelineTask.UNDEFINED
-                else PipelineTask.TEXT_GENERATION
-            ),
+            prefer_module_v3=prefer_module_v3,
+            task=resolved_task,
         )
         denoising_cache = resolve_denoising_cache(
             args.denoising_cache,
@@ -1577,9 +1664,26 @@ class PipelineConfig(ConfigFileModel):
         )
 
         runtime = _construct_from_user_fields(
-            args.runtime, denoising_cache=denoising_cache
+            args.runtime,
+            denoising_cache=denoising_cache,
+            **_resolved_field_changes(
+                args.runtime, prefer_module_v3=prefer_module_v3
+            ),
         )
         lora = args.lora.model_copy(deep=True) if args.lora else None
+        quant_config = None
+        if args.quantization_format is not None:
+            from max.pipelines.lib.quantization import on_the_fly_config
+
+            quant_config = on_the_fly_config(
+                args.quantization_format,
+                report_error=args.error_report_dir is not None,
+                targets=args.targets,
+                error_report_dir=args.error_report_dir,
+                verbose=args.verbose,
+                mse_sweep_scales=args.mse_sweep_scales,
+                source_format=args.source_format,
+            )
 
         _apply_speculative_draft_architecture(args.speculative, models)
         # Must precede the arch lookups so every consumer resolves the
@@ -1587,7 +1691,7 @@ class PipelineConfig(ConfigFileModel):
         spec_arch: SupportedArchitecture | None = None
         if args.speculative is not None and "main" in models:
             spec_arch = _apply_speculative_target_architecture(
-                args.speculative, models, args.runtime.prefer_module_v3
+                args.speculative, models, prefer_module_v3
             )
         for model in models.values():
             model.validate_repo_access()
@@ -1609,15 +1713,10 @@ class PipelineConfig(ConfigFileModel):
                     "construction; skipping construction-time resolution.",
                     exc_info=True,
                 )
-            task = (
-                args.task
-                if args.task != PipelineTask.UNDEFINED
-                else PipelineTask.TEXT_GENERATION
-            )
             arch = find_architecture(
                 arch_name,
                 prefer_module_v3=runtime.prefer_module_v3,
-                task=task,
+                task=resolved_task,
             )
             if arch_name is not None and arch is None:
                 raise ValueError(f"No architecture found for {arch_name}")
@@ -1666,10 +1765,29 @@ class PipelineConfig(ConfigFileModel):
                 if arch is not None and arch.checkpoint_draft_width is not None
                 else None
             )
+            ladder = args.speculative.adaptive_verify_widths
+            if ladder is not None and width is not None and ladder[-1] != width:
+                raise ValueError(
+                    f"--num-speculative-tokens widths must end at the "
+                    f"resolved draft width {width}; got {ladder[-1]}"
+                )
             speculative = _construct_from_user_fields(
                 args.speculative,
-                **({"num_speculative_tokens": width} if width else {}),
+                **(
+                    {"num_speculative_tokens": width}
+                    if width and ladder is None
+                    else {}
+                ),
             )
+
+        _check_eager(
+            runtime,
+            models.get("main"),
+            arch,
+            lora,
+            speculative,
+            task=resolved_task,
+        )
 
         top_level: dict[str, Any] = {}
         if arch is not None:
@@ -1713,6 +1831,7 @@ class PipelineConfig(ConfigFileModel):
             runtime=runtime,
             profiling=_construct_from_user_fields(args.profiling),
             lora=lora,
+            quant_config=quant_config,
             speculative=speculative,
             task=args.task,
             debug_verify_replay=args.debug_verify_replay,

@@ -24,6 +24,8 @@ from kv_cache.types import (
 )
 from nn.attention.gpu.mla_index_fp8 import (
     _SCORES_BUDGET_BYTES,
+    BlockSplitTopk,
+    IndexerTopk,
     mla_indexer_ragged_float8_paged,
 )
 from nn.attention.gpu.sparse_index_fp8_sm100 import (
@@ -41,6 +43,7 @@ from nn.attention.mha_operand import (
 from nn.attention.mha_mask import MaskName
 from nn.index_fp8 import _has_gfx950_accelerator, fp8_index_score_amd
 from nn.topk_bitonic import _elems_per_16b
+from nn.topk_filtered import FilteredTopk
 from std.math import align_up, ceildiv, clamp, log
 from std.sys import size_of
 from std.random import rand, random_ui64
@@ -54,6 +57,7 @@ from layout.tile_tensor import ImmTileTensor, MutTileTensor
 from std.utils.index import IndexList
 from std.testing import assert_almost_equal, assert_true
 from std.collections import Set
+from std.utils.index import Index
 
 
 def _score_paged_sm100[
@@ -213,6 +217,7 @@ def test_mla_index_fp8_paged_variable_lengths[
     check_remap: Bool = False,
     check_physical_only: Bool = False,
     check_scale_remap: Bool = False,
+    Topk: IndexerTopk = BlockSplitTopk[],
 ](
     seq_lens: List[Int],
     cache_lens: List[Int],
@@ -286,6 +291,7 @@ def test_mla_index_fp8_paged_variable_lengths[
             count, and a block stride of three layers of pages), and compare
             both halves slot by slot against a host remap of its own logical
             output.
+        Topk: The top-k the op runs (`BlockSplitTopk` by default).
 
     Args:
         seq_lens: Length of each sequence (new tokens) per batch item.
@@ -319,25 +325,11 @@ def test_mla_index_fp8_paged_variable_lengths[
         max_cache_len = max(max_cache_len, cache_lens[i])
 
     print(
-        "test_mla_index_fp8_paged_variable_lengths with params:",
-        "num_heads:",
-        num_heads,
-        "depth:",
-        depth,
-        "page_size:",
-        page_size,
-        "mask:",
-        mask_name,
-        "batch_size:",
-        batch_size,
-        "total_seq_len:",
-        total_seq_len,
-        "max_seq_len:",
-        max_seq_len,
-        "max_cache_len:",
-        max_cache_len,
-        "top_k:",
-        top_k,
+        t"test_mla_index_fp8_paged_variable_lengths with params: num_heads:"
+        t" {num_heads} depth: {depth} page_size: {page_size} mask:"
+        t" {mask_name} batch_size: {batch_size} total_seq_len:"
+        t" {total_seq_len} max_seq_len: {max_seq_len} max_cache_len:"
+        t" {max_cache_len} top_k: {top_k}"
     )
 
     assert (
@@ -407,7 +399,7 @@ def test_mla_index_fp8_paged_variable_lengths[
     ctx.enqueue_copy(cache_lengths_device, cache_lengths_ptr)
 
     # K blocks: [num_blocks, 1, num_layers, page_size, num_heads, head_size]
-    var k_shape = IndexList[6](
+    var k_shape = Index(
         num_blocks,
         1,  # MLA uses single kv
         num_layers,
@@ -423,7 +415,7 @@ def test_mla_index_fp8_paged_variable_lengths[
 
     # K scale blocks
     comptime head_dim_granularity = 1
-    var ks_shape = IndexList[6](
+    var ks_shape = Index(
         num_blocks,
         1,
         num_layers,
@@ -455,7 +447,7 @@ def test_mla_index_fp8_paged_variable_lengths[
                 ks_tail_host[i] = Float32(-log(1.0 - min(u, 0.999999)))
 
     # Page lookup tables
-    var paged_lut_shape = IndexList[2](batch_size, pages_per_seq)
+    var paged_lut_shape = Index(batch_size, pages_per_seq)
 
     var k_lut_device = ctx.enqueue_create_buffer[.uint32](
         paged_lut_shape.flattened_length()
@@ -478,8 +470,8 @@ def test_mla_index_fp8_paged_variable_lengths[
         kv_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
         scale_dtype_=DType.float32,
         quantization_granularity_=128,
@@ -582,6 +574,7 @@ def test_mla_index_fp8_paged_variable_lengths[
             top_k,
             mask_name,
             kpool=kpool,
+            Topk=Topk,
             write_logical=True,
         ](
             o_tile,
@@ -609,6 +602,7 @@ def test_mla_index_fp8_paged_variable_lengths[
             top_k,
             mask_name,
             kpool=kpool,
+            Topk=Topk,
         ](
             o_tile,
             q_tile,
@@ -686,6 +680,7 @@ def test_mla_index_fp8_paged_variable_lengths[
                 top_k,
                 mask_name,
                 kpool=kpool,
+                Topk=Topk,
                 write_logical=False,
             ](
                 TileTensor(untouched_device, row_major(total_seq_len, top_k)),
@@ -944,7 +939,7 @@ def test_mla_index_fp8_paged_variable_lengths[
             ), "the SM100 host reference reads depth-wide rows"
             var sc_size = total_seq_len * total_num_keys_max
             var sc_buf = ctx.enqueue_create_buffer[.float32](sc_size)
-            sc_buf.enqueue_fill(-Float32.MAX)
+            sc_buf.enqueue_fill(-Float32.max)
             var sc_tile = TileTensor(
                 sc_buf, row_major(total_seq_len, total_num_keys_max)
             )
@@ -1101,7 +1096,7 @@ def test_mla_index_fp8_paged_variable_lengths[
 
     comptime if check_scores and _has_gfx950_accelerator():
         comptime assert num_layers == 1, "the host reference reads layer 0"
-        comptime fill = -Float32.MAX
+        comptime fill = -Float32.max
         # Columns past the widest row's candidates: a store that misses the
         # row stride or runs past the key bound lands where the fill must stay.
         var stride = total_num_keys_max // kpool + 3
@@ -1248,7 +1243,7 @@ struct _SelStats(Copyable, Movable):
         self.deficit_sum = 0.0
         self.deficit_max = 0.0
         self.gap_max = 0.0
-        self.spread_min = Float32.MAX
+        self.spread_min = Float32.max
         self.fp_a = 0
         self.fp_b = 0
 
@@ -1269,39 +1264,8 @@ struct _SelStats(Copyable, Movable):
         selected scores sit against the peak, the less any disagreement means.
         """
         print(
-            "SELGATE fold=",
-            _FOLD_DTYPE,
-            " nh=",
-            num_heads,
-            " rows=",
-            total_seq_len,
-            " top_k=",
-            top_k,
-            " exp_tail=",
-            exp_score_tail,
-            " score_max_rel=",
-            score_max_rel,
-            " slots=",
-            self.slots,
-            " below=",
-            self.below,
-            " rows_below=",
-            self.rows_below,
-            " count_mismatch=",
-            self.count_mismatch,
-            " deficit_mean=",
-            self.deficit_sum / Float64(max(self.rows, 1)),
-            " deficit_max=",
-            self.deficit_max,
-            " gap_max=",
-            self.gap_max,
-            " spread_min=",
-            self.spread_min,
-            " fp=",
-            self.fp_a,
-            ":",
-            self.fp_b,
-            sep="",
+            t"SELGATE"
+            t" fold={_FOLD_DTYPE} nh={num_heads} rows={total_seq_len} top_k={top_k} exp_tail={exp_score_tail} score_max_rel={score_max_rel} slots={self.slots} below={self.below} rows_below={self.rows_below} count_mismatch={self.count_mismatch} deficit_mean={self.deficit_sum / Float64(max(self.rows, 1))} deficit_max={self.deficit_max} gap_max={self.gap_max} spread_min={self.spread_min} fp={self.fp_a}:{self.fp_b}"
         )
         # A wall, not an expectation: the limit sits two orders of magnitude
         # above what either fold arm forfeits, so it fires only on a broken
@@ -1510,19 +1474,10 @@ def test_mla_index_frozen_metadata_equivalence[
     assert frozen_cache_len >= max_cache_len
 
     print(
-        "test_mla_index_frozen_metadata_equivalence with params:",
-        "num_heads:",
-        num_heads,
-        "mask:",
-        mask_name,
-        "batch_size:",
-        batch_size,
-        "max_cache_len:",
-        max_cache_len,
-        "frozen_cache_len:",
-        frozen_cache_len,
-        "top_k:",
-        top_k,
+        t"test_mla_index_frozen_metadata_equivalence with params: num_heads:"
+        t" {num_heads} mask: {mask_name} batch_size:"
+        t" {batch_size} max_cache_len: {max_cache_len} frozen_cache_len:"
+        t" {frozen_cache_len} top_k: {top_k}"
     )
 
     comptime kv_params = KVCacheStaticParams(
@@ -1561,7 +1516,7 @@ def test_mla_index_frozen_metadata_equivalence[
         for i in range(batch_size):
             cl_host[i] = UInt32(cache_lens[i])
 
-    var k_shape = IndexList[6](
+    var k_shape = Index(
         num_blocks,
         1,
         num_layers,
@@ -1576,7 +1531,7 @@ def test_mla_index_frozen_metadata_equivalence[
         rand(k_block_host.as_span())
 
     comptime head_dim_granularity = 1
-    var ks_shape = IndexList[6](
+    var ks_shape = Index(
         num_blocks,
         1,
         num_layers,
@@ -1590,7 +1545,7 @@ def test_mla_index_frozen_metadata_equivalence[
     with ks_block_device.map_to_host() as ks_block_host:
         rand(ks_block_host.as_span())
 
-    var paged_lut_shape = IndexList[2](batch_size, lut_pages_per_seq)
+    var paged_lut_shape = Index(batch_size, lut_pages_per_seq)
     var k_lut_device = ctx.enqueue_create_buffer[.uint32](
         paged_lut_shape.flattened_length()
     )
@@ -1625,8 +1580,8 @@ def test_mla_index_frozen_metadata_equivalence[
             kv_params,
             page_size,
             MutAnyOrigin,
-            ImmutAnyOrigin,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
+            ImmAnyOrigin,
             MutAnyOrigin,
             scale_dtype_=DType.float32,
             quantization_granularity_=128,
@@ -1795,27 +1750,12 @@ def test_mla_index_chunked_equivalence[
     var num_chunks = ceildiv(total_seq_len, rows_per_chunk)
 
     print(
-        "test_mla_index_chunked_equivalence with params:",
-        "num_heads:",
-        num_heads,
-        "mask:",
-        mask_name,
-        "batch_size:",
-        batch_size,
-        "total_seq_len:",
-        total_seq_len,
-        "max_seq_len:",
-        max_seq_len,
-        "max_cache_len:",
-        max_cache_len,
-        "top_k:",
-        top_k,
-        "scores_dtype:",
-        scores_dtype,
-        "rows_per_chunk:",
-        rows_per_chunk,
-        "chunks:",
-        num_chunks,
+        t"test_mla_index_chunked_equivalence with params: num_heads:"
+        t" {num_heads} mask: {mask_name} batch_size:"
+        t" {batch_size} total_seq_len: {total_seq_len} max_seq_len:"
+        t" {max_seq_len} max_cache_len: {max_cache_len} top_k:"
+        t" {top_k} scores_dtype: {scores_dtype} rows_per_chunk:"
+        t" {rows_per_chunk} chunks: {num_chunks}"
     )
 
     assert_true(
@@ -1862,7 +1802,7 @@ def test_mla_index_chunked_equivalence[
         for i in range(batch_size):
             cl_host[i] = UInt32(cache_lens[i])
 
-    var k_shape = IndexList[6](
+    var k_shape = Index(
         num_blocks,
         1,
         num_layers,
@@ -1877,7 +1817,7 @@ def test_mla_index_chunked_equivalence[
         rand(k_block_host.as_span())
 
     comptime head_dim_granularity = 1
-    var ks_shape = IndexList[6](
+    var ks_shape = Index(
         num_blocks,
         1,
         num_layers,
@@ -1891,7 +1831,7 @@ def test_mla_index_chunked_equivalence[
     with ks_block_device.map_to_host() as ks_block_host:
         rand(ks_block_host.as_span())
 
-    var paged_lut_shape = IndexList[2](batch_size, pages_per_seq)
+    var paged_lut_shape = Index(batch_size, pages_per_seq)
     var k_lut_device = ctx.enqueue_create_buffer[.uint32](
         paged_lut_shape.flattened_length()
     )
@@ -1921,8 +1861,8 @@ def test_mla_index_chunked_equivalence[
         kv_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
         scale_dtype_=DType.float32,
         quantization_granularity_=128,
@@ -2137,6 +2077,60 @@ def main() raises:
             cache_lens=[128, 192, 256, 320],
             ctx=ctx,
             scores_budget_bytes=23040,
+        )
+
+        # Hy4's prefill on a cached history: 32 heads, top-k 2048 and rows
+        # past 2048 keys, so the top-k is the radix select. The budget splits
+        # the rows into a window of 200, which fills a B200 and takes the
+        # occupancy arm, and a tail of 120, which takes the prefetch arm. No
+        # second run to compare against: at bf16 scores the threshold ties
+        # often, and this top-k picks among tied columns in a different order
+        # from one launch to the next.
+        test_mla_index_fp8_paged_variable_lengths[
+            num_heads=32,
+            depth=128,
+            page_size=128,
+            top_k=2048,
+            mask_name=MaskName.CAUSAL.name,
+            check_remap=True,
+        ](
+            seq_lens=[320],
+            cache_lens=[6000],
+            ctx=ctx,
+            scores_budget_bytes=200 * 6320 * 2,
+        )
+        test_mla_index_fp8_paged_variable_lengths[
+            num_heads=32,
+            depth=128,
+            page_size=128,
+            top_k=2048,
+            mask_name=MaskName.NULL.name,
+            check_scores=True,
+        ](
+            seq_lens=[160],
+            cache_lens=[3000],
+            ctx=ctx,
+        )
+        # The same prefill on a 32K history with the filtered top-k Hy4's op
+        # runs: 320 rows in one window fill a B200 and each holds more than
+        # four times top-k keys, so they take the filtered launches and write
+        # physical rows through the remap. A filtered row's set is
+        # deterministic, so the physical-only rerun must select the same keys;
+        # at random scores no row's bound fails (its margin is five standard
+        # deviations), so no row takes the full select's tie order.
+        test_mla_index_fp8_paged_variable_lengths[
+            num_heads=32,
+            depth=128,
+            page_size=128,
+            top_k=2048,
+            mask_name=MaskName.CAUSAL.name,
+            check_remap=True,
+            check_physical_only=True,
+            Topk=FilteredTopk,
+        ](
+            seq_lens=[320],
+            cache_lens=[32768],
+            ctx=ctx,
         )
 
         # Test with very short sequences (edge case: some num_keys < top_k)

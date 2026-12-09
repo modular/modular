@@ -67,7 +67,7 @@ from std.collections import OptionalReg
 from std.math import ceildiv
 from std.math.constants import log2e
 from std.sys import size_of
-from max.gpu import MAX_THREADS_PER_BLOCK_METADATA, block_idx, warp_id
+from max.gpu import MAX_THREADS_PER_BLOCK_METADATA, warp_id
 from max.gpu.sync import barrier
 from max.gpu.globals import WARPGROUP_SIZE
 from max.gpu.host.nvidia.tma import TensorMapSwizzle
@@ -85,18 +85,17 @@ from layout.tma_async import (
 )
 from layout import (
     ComptimeInt,
-    Layout,
     RowMajorLayout,
     TensorEngine,
     TileTensor,
     row_major,
 )
-from layout.tile_layout import row_major as tt_row_major
+from layout.layout import row_major as tt_row_major
 from nn.attention.gpu.nvidia.common import (
     OptionalPointer,
     KVTMATile,
 )
-from nn.attention.mha_mask import MHAMask
+from nn.attention.mha_mask import CausalMask, MHAMask, NullMask
 from nn.attention.mha_operand import MHAOperand
 from std.utils.numerics import get_accum_type
 from std.utils.static_tuple import StaticTuple
@@ -108,6 +107,8 @@ from nn.attention.gpu.nvidia.sm100.attention_utils import (
 )
 
 from nn.attention.gpu.nvidia.sm100.mla_decode_utils import (
+    decode_pdl_wait,
+    _MLA_PDL_ALWAYS,
     MLA_SM100_Decode_Config,
     MLA_SM100_Decode_Common,
     QOTMATile,
@@ -220,7 +221,6 @@ struct MLA_SM100_Decode_QKV_FP8_PerTokenScale_RopeAware[
     comptime RopeStageElems = Self.NumRopeBlocks * Self.BlockElems
     comptime RopeStageBytes = Self.RopeStageElems * Self.bf16_bytes_per_element
     # Total KV stage: 32768 + 8192 = 40960 bytes
-    comptime KVStageTotalBytes = Self.ContentStageBytes + Self.RopeStageBytes
 
     # P stage element count (FP8): 1 block * 4096 elems = 4096
     comptime PStageElems = Self.BlockElems
@@ -362,15 +362,15 @@ struct MLA_SM100_Decode_QKV_FP8_PerTokenScale_RopeAware[
     ):
         # SlidingWindowCausalMask is supported ONLY by the native FP8 backend
         # (MLA_SM100_Decode_QKV_FP8). Reject it here at comptime.
-        comptime _mask_type_name: String = Self.MaskType.get_type_name()
         comptime assert (
-            _mask_type_name == "NullMask" or _mask_type_name == "CausalMask"
+            Self.MaskType == NullMask or Self.MaskType == CausalMask
         ), (
             "MLA_SM100_Decode_QKV_FP8_PerTokenScale_RopeAware only supports"
             " NullMask and CausalMask. Sliding window is supported only by"
             " MLA_SM100_Decode_QKV_FP8 (native FP8)."
         )
 
+        comptime _pdl_on = Self.config.decoding_warp_split_k or _MLA_PDL_ALWAYS
         # Extract scalar launch args from the stable device buffer.
         var batch_size = Int(scalar_args[0])
         var q_max_seq_len = Int(scalar_args[1])
@@ -397,6 +397,7 @@ struct MLA_SM100_Decode_QKV_FP8_PerTokenScale_RopeAware[
         var mask = mla_decode_pack.mask
         var valid_length = mla_decode_pack.valid_length
         var lse_accum_split_ptr = mla_decode_pack.lse_accum_split_ptr
+        decode_pdl_wait[_pdl_on]()
         var offset_position = OffsetPosition[
             Self.config,
             Self.KVLUTType,
@@ -409,8 +410,8 @@ struct MLA_SM100_Decode_QKV_FP8_PerTokenScale_RopeAware[
             rebind[
                 ImmPointer[
                     Scalar[Self.ValidLengthType.dtype],
-                    ImmutAnyOrigin,
-                    address_space=.GENERIC,
+                    ImmAnyOrigin,
+                    address_space=.generic,
                 ]
             ](valid_length.value()),
             q_max_seq_len,
@@ -432,7 +433,7 @@ struct MLA_SM100_Decode_QKV_FP8_PerTokenScale_RopeAware[
 
         # Early exit for ragged: skip blocks beyond actual sequence length
         comptime if Self.ragged:
-            if block_idx.y >= offset_position.seq_len:
+            if offset_position.seq_idx >= offset_position.seq_len:
                 comptime if Self.config.decoding_warp_split_k:
                     Self.Common_MLA_Op.pdl_early_exit(
                         offset_position.split_idx,
@@ -451,7 +452,7 @@ struct MLA_SM100_Decode_QKV_FP8_PerTokenScale_RopeAware[
         # Q_nope FP8: 64 × 512 × 1 = 32768 bytes (SWIZZLE_64B)
         var q_nope_smem = external_memory[
             Scalar[Self.fp8_type],
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=128,
             name="mha_dynamic_shared_memory",
         ]()
@@ -567,6 +568,7 @@ struct MLA_SM100_Decode_QKV_FP8_PerTokenScale_RopeAware[
             num_out_stages=OutPipeType.num_out_stages,
             num_producer=WARPGROUP_SIZE,
             num_consumer=1,
+            cta_group=Self.config.cta_group,
         ](mbar_base)
         mbar_base = mbar_base.unsafe_offset(out_pipeline.num_mbars())
 
@@ -591,7 +593,7 @@ struct MLA_SM100_Decode_QKV_FP8_PerTokenScale_RopeAware[
                 scale_tma.prefetch_descriptor()
                 o_tma.prefetch_descriptor()
         elif warp_idx == 9:
-            tcgen05_alloc[Self.config.cta_group](
+            tcgen05_alloc[Int32(Self.config.cta_group)](
                 ptr_tmem_addr, Self.config.sm100_tmem_cols
             )
         barrier()
@@ -686,13 +688,12 @@ struct MLA_SM100_Decode_QKV_FP8_PerTokenScale_RopeAware[
                 )
         barrier()
 
-        # PDL: Signal that this CTA is done
-        comptime if Self.config.decoding_warp_split_k:
+        comptime if _pdl_on:
             launch_dependent_grids()
 
         if warp_idx == 9:
-            tcgen05_release_allocation_lock[Self.config.cta_group]()
-            tcgen05_dealloc[Self.config.cta_group](
+            tcgen05_release_allocation_lock[Int32(Self.config.cta_group)]()
+            tcgen05_dealloc[Int32(Self.config.cta_group)](
                 ptr_tmem_addr[0], Self.config.sm100_tmem_cols
             )
 
@@ -799,23 +800,17 @@ struct MLA_SM100_Decode_QKV_FP8_PerTokenScale_RopeAware[
             dtype,
             type_of(tt_row_major[elems]()),
             MutAnyOrigin,
-            address_space=.SHARED,
+            address_space=.shared,
         ]
-        comptime q_nope_elems = type_of(q_nope_tma).tile_shape.element_types[
+        comptime q_nope_elems = type_of(q_nope_tma).tile_shape.Ts[
             0
-        ].static_value * type_of(q_nope_tma).tile_shape.element_types[
-            1
-        ].static_value
-        comptime q_rope_elems = type_of(q_rope_tma).tile_shape.element_types[
+        ].static_value * type_of(q_nope_tma).tile_shape.Ts[1].static_value
+        comptime q_rope_elems = type_of(q_rope_tma).tile_shape.Ts[
             0
-        ].static_value * type_of(q_rope_tma).tile_shape.element_types[
-            1
-        ].static_value
-        comptime scale_elems = type_of(scale_tma).tile_shape.element_types[
+        ].static_value * type_of(q_rope_tma).tile_shape.Ts[1].static_value
+        comptime scale_elems = type_of(scale_tma).tile_shape.Ts[
             0
-        ].static_value * type_of(scale_tma).tile_shape.element_types[
-            1
-        ].static_value
+        ].static_value * type_of(scale_tma).tile_shape.Ts[1].static_value
 
         # Load Q: Q_nope (FP8) and Q_rope (BF16) on the same barrier
         if is_leader:

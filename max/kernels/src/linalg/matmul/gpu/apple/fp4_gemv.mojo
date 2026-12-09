@@ -58,7 +58,7 @@ Two hard M5 constraints, both satisfied by the width-16 decode:
 """
 
 from max.gpu import WARP_SIZE, global_idx, lane_id
-from max.gpu.host import DeviceContext
+from max.gpu.host import DeviceContext, GridBlockLaunchConfig
 from std.math import ceildiv
 import max.gpu.primitives.warp as warp
 
@@ -80,14 +80,12 @@ def fp4_gemv_kernel[
     s_engine: TensorEngine,
 ](
     c: TileTensor[c_type, c_layout, MutAnyOrigin, Engine=c_engine],  # [1, N]
-    a: TileTensor[
-        .bfloat16, a_layout, ImmutAnyOrigin, Engine=a_engine
-    ],  # [1, K]
+    a: TileTensor[.bfloat16, a_layout, ImmAnyOrigin, Engine=a_engine],  # [1, K]
     packed: TileTensor[
-        .uint8, p_layout, ImmutAnyOrigin, Engine=p_engine
+        .uint8, p_layout, ImmAnyOrigin, Engine=p_engine
     ],  # [N, K//2]
     scales: TileTensor[
-        .float8_e4m3fn, s_layout, ImmutAnyOrigin, Engine=s_engine
+        .float8_e4m3fn, s_layout, ImmAnyOrigin, Engine=s_engine
     ],  # [N,K//16]
     n_arg: Int32,
     k_arg: Int32,
@@ -219,6 +217,8 @@ def enqueue_apple_fp4_gemv[
         scales,
         Int32(n),
         Int32(k),
-        grid_dim=grid,
-        block_dim=BLK,
+        execution_config=GridBlockLaunchConfig(
+            grid_dim=grid,
+            block_dim=BLK,
+        ),
     )

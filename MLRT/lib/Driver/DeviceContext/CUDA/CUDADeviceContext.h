@@ -25,6 +25,7 @@
 #include "Support/LLVMForwardDecls.h"
 #include "Support/RCRef.h"
 #include "Support/ReferenceCounted.h"
+#include "Support/SymbolExport.h"
 #include <chrono>
 #include <cstdint>
 #include <mutex>
@@ -45,14 +46,12 @@ class CUDADeviceMulticastBuffer;
 class CUDADeviceStream;
 class CUDADeviceTimer;
 
-using CUDADeviceRef = RCRef<CUDADevice>;
 using CUDADeviceContextRef = RCRef<CUDADeviceContext>;
 using CUDAStreamPoolRef = RCRef<CUDAStreamPool>;
 using CUDADeviceEventRef = RCRef<CUDADeviceEvent>;
 using CUDADeviceGraphRef = RCRef<CUDADeviceGraph>;
 using CUDAModuleFunctionRef = RCRef<const CUDAModuleFunction>;
 using CUDADeviceFunctionRef = RCRef<CUDADeviceFunction>;
-using CUDADeviceFunctionArgumentsRef = RCRef<const CUDADeviceFunctionArguments>;
 using CUDADeviceMulticastBufferRef = RCRef<CUDADeviceMulticastBuffer>;
 using CUDADeviceStreamRef = RCRef<CUDADeviceStream>;
 using CUDADeviceTimerRef = RCRef<CUDADeviceTimer>;
@@ -70,7 +69,6 @@ public:
 
   const CUDADriver &cudaDriver() const;
   CUdevice cudaDevice() const;
-  nvmlDevice_t *getNvmlDevice();
   ErrorOr<CUcontext> cudaContext() const;
 
   ErrorOr<int> getApiVersion() const override;
@@ -87,6 +85,8 @@ public:
 
   ErrorOr<std::string> getPciBusId() const override;
 
+  ErrorOr<std::optional<std::array<uint8_t, 16>>> getUuid() const override;
+
   ErrorOr<bool> supportsMulticast() const override;
 
   ErrorOr<bool> isHostUnified() const override;
@@ -95,6 +95,10 @@ public:
 
   ErrorOrSuccess chunkAlloc(void **ptr, size_t byteSize, bool isHost) override;
   ErrorOrSuccess chunkFree(void *ptr, bool isHost) override;
+
+  // Free with cuMemFreeHost.
+  ErrorOrSuccess hostAlloc(void **ptr, size_t byteSize) const;
+  bool useWriteCombinedHostAlloc() const;
 
   // CUDA Virtual Memory Management (VMM) for the defragmenting allocator.
   // Probes the VMM allocation-granularity query once and caches whether it
@@ -111,6 +115,8 @@ public:
   ErrorOrSuccess vmmMapAndSetAccess(void *va, size_t byteSize,
                                     uint64_t handle) override;
   ErrorOrSuccess vmmUnmap(void *va, size_t byteSize) override;
+  ErrorOrSuccess vmmMap(void *va, size_t byteSize, uint64_t handle) override;
+  ErrorOrSuccess vmmSetAccess(void *va, size_t byteSize) override;
 
   ErrorOr<Device::MemInfo> getMemoryInfo() const override;
   ErrorOr<AllocationRange> allocationRange(void *ptr) const override;
@@ -126,8 +132,6 @@ public:
 
   static const CUDADevice &cast(const Device &device);
   static CUDADevice &cast(Device &device);
-
-  static ErrorOr<std::string> getFirstArchName();
 
   static ErrorOr<int> numberOfGPUs();
   static ErrorOr<CUDADevice &> get(int id);
@@ -189,6 +193,9 @@ private:
   // vmmSupported()).
   mutable std::once_flag vmmSupportedOnce_;
   mutable bool vmmSupportedCached_ = false;
+
+  mutable std::once_flag writeCombinedHostAllocOnce_;
+  mutable bool writeCombinedHostAllocCached_ = false;
   // Device context to be shared across all `CUDADeviceContext` objects. We
   // initialize this with the primary device context for the device to be able
   // to share resources with libraries using the CUDA Runtime API.
@@ -281,7 +288,7 @@ private:
   CUgraphExec exec_ = nullptr; // non-null after instantiate() succeeds
 };
 
-class CUDADeviceStream : public DeviceStream {
+class MODULAR_CXX_EXPORT CUDADeviceStream : public DeviceStream {
 public:
   CUDADeviceStream(CUDADeviceContext &ctx, CUstream stream);
 
@@ -296,8 +303,8 @@ public:
   ErrorOrSuccess enqueueHostFunc(void (*fn)(void *),
                                  void *userData) const override;
 
-  ErrorOrSuccess enqueueWaitOnHostValue(const CompletionFlag &flag,
-                                        uint64_t value) const override;
+  ErrorOrSuccess enqueueWaitOnFlag(const CompletionFlag &flag,
+                                   uint64_t value) const override;
 
   virtual ErrorOrSuccess enqueueFunctionExecDirect(
       const DeviceFunction &func, uint32_t gridX, uint32_t gridY,
@@ -347,7 +354,7 @@ private:
   mutable std::vector<size_t> paramSizes_;
 };
 
-class CUDADeviceFunction : public DeviceFunction {
+class MODULAR_CXX_EXPORT CUDADeviceFunction : public DeviceFunction {
 public:
   CUDADeviceFunction(CUDADeviceContext &context, CUDAModuleFunctionRef modFunc);
   ~CUDADeviceFunction() override;
@@ -427,7 +434,7 @@ private:
   std::vector<CUstream> streams_;
 };
 
-class CUDADeviceContext : public DeviceContext {
+class MODULAR_CXX_EXPORT CUDADeviceContext : public DeviceContext {
 public:
   CUDADeviceContext(CUDADevice &device, CUcontext context, CUstream stream);
   ~CUDADeviceContext() override;
@@ -455,10 +462,10 @@ public:
   }
 
   // DeviceFunction loading.
-  ErrorOr<DeviceFunctionRef>
-  loadFunction(StringRef moduleName, StringRef functionName, StringRef code,
-               int32_t maxDynamicSharedBytes, StringRef debugLevel,
-               int32_t optimizationLevel) override;
+  ErrorOr<DeviceFunctionRef> loadFunction(StringRef moduleName,
+                                          StringRef functionName,
+                                          StringRef code, StringRef debugLevel,
+                                          int32_t optimizationLevel) override;
 
   ErrorOrSuccess enqueueFunctionExecDirect(
       const DeviceFunction &func, uint32_t gridX, uint32_t gridY,
@@ -475,6 +482,7 @@ public:
   ErrorOr<DeviceStreamRef> createStream(int priority = 0) override;
   ErrorOr<DeviceStreamRef> createExternalStream(void *externalStream) override;
   ErrorOr<DeviceContextRef> selectStream(unsigned streamId) override;
+  bool flushIdleStreamViews() override;
   ErrorOr<DeviceGraphBuilderRef>
   createGraphBuilder(DeviceGraphMemoryPoolRef pool) override;
 
@@ -482,6 +490,8 @@ public:
 
   ErrorOr<DeviceEventRef> enqueueEvent() override;
   ErrorOrSuccess enqueueEvent(const DeviceEvent &event) override;
+  ErrorOr<DeviceEventRef> enqueueBaseStreamEvent() override;
+  bool isBaseStreamCapturing() const override;
   ErrorOr<DeviceEventRef> eventCreate(bool enableTiming) override;
   ErrorOrSuccess enqueueWaitFor(DeviceEvent &event) override;
   ErrorOrSuccess enqueueWaitFor(DeviceContext &ctx) override;
@@ -494,6 +504,7 @@ public:
 
   bool isGraphCapturing() const override;
 
+  ErrorOr<std::optional<int>> exportDmaBuf(const DeviceBuffer &buffer) override;
   ErrorOr<CompletionFlagRef> allocateCompletionFlag() override;
   ErrorOrSuccess freeCompletionFlag(void *hostPtr) override;
 
@@ -558,6 +569,15 @@ private:
   // Stress knob for tests: skips function-cache hits, so every launch is a
   // cold kernel load.
   bool bypassFunctionCache_ = false;
+
+  // `selectStream` views by stream id, kept for this context's lifetime. A
+  // captured device graph keeps using the memory its side-stream ops allocated
+  // during capture, which lives in the view's `graphFreeList`; a view dropped
+  // after one execution would flush that memory to the root free list while
+  // the graph still references it. Ordinary frees stay reclaimable through
+  // `flushIdleStreamViews`.
+  std::mutex streamViewsMu_;
+  std::vector<DeviceContextRef> streamViews_;
 
   ErrorOrSuccess memAlloc(void **ptr, size_t byteSize,
                           Device::AllocMode mode) override;

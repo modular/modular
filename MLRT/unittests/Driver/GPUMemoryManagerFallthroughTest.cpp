@@ -28,7 +28,8 @@
 // pool and are never reclaimed. We detect this by counting unique pointers
 // across repeated alloc/free cycles.
 
-#include "MLRT/lib/Driver/DeviceContext/MemoryManager.h"
+#include "MLRT/Driver/DeviceContext/DeviceContext.h"
+#include "MLRT/lib/Driver/MemoryManager/MemoryManager.h"
 #include "TestUtils.h"
 
 #include "gtest/gtest.h"
@@ -71,7 +72,7 @@ TEST_F(GPUMemoryManagerFallthroughTest,
   // 8MB exceeds the 4MB maxCacheSize configured in BUILD, triggering the
   // fallthrough allocation path.
   const size_t allocSize = 8 * 1024 * 1024;
-  const Device::AllocMode mode = Device::AllocMode::SYNC;
+  const AllocatorContext::AllocMode mode = AllocatorContext::AllocMode::SYNC;
 
   // Warmup: one alloc/free cycle to prime the stream-ordered pool.
   ASSIGN_NO_ERR(void *, warmupPtr, freeList.allocate(allocSize, mode));
@@ -111,7 +112,7 @@ TEST_F(GPUMemoryManagerFallthroughTest,
 TEST_F(GPUMemoryManagerFallthroughTest,
        DISABLED_MultipleContextsFallthroughReusesSameAddress) {
   const size_t allocSize = 8 * 1024 * 1024;
-  const Device::AllocMode mode = Device::AllocMode::SYNC;
+  const AllocatorContext::AllocMode mode = AllocatorContext::AllocMode::SYNC;
   const int numContexts = 4;
   const int numCyclesPerContext = 8;
 
@@ -153,6 +154,37 @@ TEST_F(GPUMemoryManagerFallthroughTest,
         << perContextPointers[c].size() << " unique pointers across "
         << numCyclesPerContext << " cycles (GEX-2965).";
   }
+}
+
+// A request past the cache goes to the driver. The memory ledgers add these
+// bytes to the measured peak, so each one is counted until a reset.
+TEST_F(GPUMemoryManagerFallthroughTest, FallthroughIsCountedUntilAReset) {
+  ASSIGN_NO_ERR(DeviceContextRef, ctx, createTestDeviceContext());
+  MemoryManagerFreeList &freeList = ctx->freeList();
+  // 8MB exceeds the 4MB maxCacheSize configured in BUILD.
+  const size_t allocSize = 8 * 1024 * 1024;
+
+  ctx->resetMemoryManagerPeaks();
+  DeviceContext::MemoryManagerStats stats = ctx->getMemoryManagerStats();
+  EXPECT_EQ(stats.driverFallbacks, 0u);
+  EXPECT_EQ(stats.driverFallbackBytes, 0u);
+
+  ASSIGN_NO_ERR(
+      void *, ptr,
+      freeList.allocate(allocSize, AllocatorContext::AllocMode::SYNC));
+  EXPECT_NE(ptr, nullptr);
+  stats = ctx->getMemoryManagerStats();
+  EXPECT_EQ(stats.driverFallbacks, 1u);
+  EXPECT_GE(stats.driverFallbackBytes, allocSize);
+
+  // A free keeps the count; a reset clears it.
+  EXPECT_NO_ERR(freeList.free(ptr));
+  EXPECT_NO_ERR(ctx->synchronize());
+  EXPECT_EQ(ctx->getMemoryManagerStats().driverFallbacks, 1u);
+  ctx->resetMemoryManagerPeaks();
+  stats = ctx->getMemoryManagerStats();
+  EXPECT_EQ(stats.driverFallbacks, 0u);
+  EXPECT_EQ(stats.driverFallbackBytes, 0u);
 }
 
 } // namespace

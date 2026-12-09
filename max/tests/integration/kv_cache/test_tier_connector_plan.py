@@ -30,6 +30,7 @@ import pytest
 from max.nn.kv_cache import KVCacheGroupId
 from max.pipelines.kv_cache.connectors.tier_connector import (
     TierConnector,
+    _leaf_recency,
     _validate_leaves,
 )
 from max.pipelines.kv_cache.kv_connector import KVLoadRefused
@@ -58,9 +59,14 @@ class _FakeRust:
         # (every block when None), and skips reported as already held.
         self.offload_posts: int | None = None
         self.offload_already_held = 0
+        self.touches: list[list[bytes]] = []
 
     def reclaim(self) -> None:
         self.calls.append("reclaim")
+
+    def touch(self, block_hashes: Sequence[bytes]) -> None:
+        self.calls.append("touch")
+        self.touches.append(list(block_hashes))
 
     def lookup(
         self, leaf_idxs: Sequence[int], block_hashes: Sequence[bytes]
@@ -174,6 +180,16 @@ def test_the_flat_answer_is_cut_back_into_one_mask_per_leaf() -> None:
     }
 
 
+def test_one_lookup_prices_every_replica() -> None:
+    hashes = [_h(1), _h(2)]
+    rust = _FakeRust([(0, _h(1))])
+
+    answers = _connector({"a": FULL}, rust).probe(hashes, range(4))
+
+    assert answers == [{"a": [True, False]}] * 4
+    assert rust.calls == ["reclaim", "lookup"]
+
+
 def test_an_empty_request_asks_the_tiers_for_nothing() -> None:
     rust = _FakeRust([])
 
@@ -279,7 +295,11 @@ def test_offload_counts_blocks_the_pool_had_no_room_for_as_dropped() -> None:
     connector = _connector({"a": FULL, "b": FULL}, rust)
 
     run = [_h(1), _h(2), _h(3)]
-    connector.offload({"a": [1, 2, 3], "b": [4, 5, 6]}, {"a": run, "b": run})
+    connector.offload(
+        {"a": [1, 2, 3], "b": [4, 5, 6]},
+        {"a": run, "b": run},
+        placement_key=0,
+    )
 
     assert connector._offload_blocks_dropped == 4
 
@@ -293,7 +313,11 @@ def test_offload_does_not_count_blocks_the_host_tier_already_holds() -> None:
     connector = _connector({"a": FULL, "b": FULL}, rust)
 
     run = [_h(1), _h(2), _h(3)]
-    connector.offload({"a": [1, 2, 3], "b": [4, 5, 6]}, {"a": run, "b": run})
+    connector.offload(
+        {"a": [1, 2, 3], "b": [4, 5, 6]},
+        {"a": run, "b": run},
+        placement_key=0,
+    )
 
     assert connector._offload_blocks_dropped == 0
 
@@ -303,10 +327,53 @@ def test_leaves_of_different_depth_drop_nothing_they_were_not_given() -> None:
     connector = _connector({"a": FULL, "b": FULL}, rust)
 
     connector.offload(
-        {"a": [1, 2, 3], "b": [4]}, {"a": [_h(1), _h(2), _h(3)], "b": [_h(3)]}
+        {"a": [1, 2, 3], "b": [4]},
+        {"a": [_h(1), _h(2), _h(3)], "b": [_h(3)]},
+        placement_key=0,
     )
 
     assert connector._offload_blocks_dropped == 0
+
+
+# ============================================================================
+# touch
+# ============================================================================
+
+
+def test_touch_hands_the_tiers_the_whole_sequence_once() -> None:
+    """The native side orders each leaf; the shim crosses the hashes once."""
+    leaves = {"full": FULL, "window": WINDOW, "ssm": KVCacheGroupId.recurrent()}
+    hashes = [_h(1), _h(2), _h(3), _h(4)]
+    rust = _FakeRust(resident=[])
+
+    _connector(leaves, rust).touch(hashes)
+
+    assert rust.calls == ["reclaim", "touch"]
+    assert rust.touches == [hashes]
+
+
+def test_each_leaf_gets_the_recency_its_attention_reads_back() -> None:
+    assert _leaf_recency(FULL, PAGE_SIZE) == ("full_sequence", 0)
+    assert _leaf_recency(WINDOW, PAGE_SIZE) == ("sliding_window", 2)
+    assert _leaf_recency(KVCacheGroupId.recurrent(), PAGE_SIZE) == (
+        "recurrent",
+        0,
+    )
+
+
+class _FakePanic(BaseException):
+    """Stands in for pyo3's ``PanicException``, which is not an ``Exception``."""
+
+
+class _PanickingTouchRust(_FakeRust):
+    def touch(self, block_hashes: Sequence[bytes]) -> None:
+        raise _FakePanic("tier gone")
+
+
+def test_touch_swallows_a_native_panic() -> None:
+    rust = _PanickingTouchRust(resident=[])
+
+    _connector({"full": FULL}, rust).touch([_h(1)])
 
 
 # ============================================================================

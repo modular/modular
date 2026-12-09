@@ -75,7 +75,7 @@ def _manual_copy[
 ](
     dram_src_ptr: ImmPointer[Scalar[dtype], ...],
     dram_dst_ptr: MutPointer[Scalar[dtype], ...],
-    smem_ptr: MutPointer[Scalar[dtype], address_space=.SHARED, ...],
+    smem_ptr: MutPointer[Scalar[dtype], address_space=.shared, ...],
 ):
     """Copies one leg manually using the benchmark's per-thread layout."""
     comptime rows_per_thread = M // thread_rows
@@ -112,12 +112,12 @@ def _tile_io_copy[
     tile_io_dram_to_sram: Bool,
     tile_io_sram_to_dram: Bool,
 ](
-    src_ptr: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    src_ptr: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     dst_ptr: MutPointer[Scalar[dtype], MutAnyOrigin],
 ):
     comptime thread_layout = row_major(Idx[thread_rows], Idx[thread_cols])
 
-    var smem = stack_allocation[dtype=dtype, address_space=.SHARED](
+    var smem = stack_allocation[dtype=dtype, address_space=.shared](
         row_major[M, N]()
     ).vectorize[1, simd_size]()
 
@@ -135,7 +135,7 @@ def _tile_io_copy[
             thread_cols,
             simd_size,
             _CopyDirection.DRAMToSRAM,
-        ](src_ptr, dst_ptr, smem.ptr)
+        ](src_ptr, dst_ptr, smem.unsafe_ptr())
 
     barrier()
 
@@ -153,7 +153,7 @@ def _tile_io_copy[
             thread_cols,
             simd_size,
             _CopyDirection.SRAMToDRAM,
-        ](src_ptr, dst_ptr, smem.ptr)
+        ](src_ptr, dst_ptr, smem.unsafe_ptr())
 
 
 def tile_io_copy_roundtrip_kernel[
@@ -262,7 +262,7 @@ def bench_copy_roundtrip[
     M: Int,
     N: Int,
     num_threads: Int,
-](ctx: DeviceContext, mut bench: Bench) raises:
+](ctx: DeviceContext[], mut bench: Bench) raises:
     comptime simd_size = simd_width_of[dtype, target=ctx.target]()
 
     comptime assert (
@@ -345,7 +345,7 @@ def bench_copy_roundtrip[
     @inline(.always)
     def bench_tile_io_roundtrip(mut b: Bencher) {var}:
         @inline(.always)
-        def tile_io_roundtrip_launch(ctx: DeviceContext) raises {var}:
+        def tile_io_roundtrip_launch(ctx: DeviceContext[]) raises {var}:
             ctx.enqueue_function[tile_io_kernel](
                 src_dev,
                 tile_io_dst_dev,
@@ -358,7 +358,7 @@ def bench_copy_roundtrip[
     @inline(.always)
     def bench_tile_io_dram_to_sram(mut b: Bencher) {var}:
         @inline(.always)
-        def tile_io_dram_to_sram_launch(ctx: DeviceContext) raises {var}:
+        def tile_io_dram_to_sram_launch(ctx: DeviceContext[]) raises {var}:
             ctx.enqueue_function[tile_io_dram_to_sram_kernel_type](
                 src_dev,
                 tile_io_dst_dev,
@@ -371,7 +371,7 @@ def bench_copy_roundtrip[
     @inline(.always)
     def bench_tile_io_sram_to_dram(mut b: Bencher) {var}:
         @inline(.always)
-        def tile_io_sram_to_dram_launch(ctx: DeviceContext) raises {var}:
+        def tile_io_sram_to_dram_launch(ctx: DeviceContext[]) raises {var}:
             ctx.enqueue_function[tile_io_sram_to_dram_kernel_type](
                 src_dev,
                 tile_io_dst_dev,

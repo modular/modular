@@ -155,7 +155,7 @@ def _run_ragged_at[
         ceildiv(max_full_context_length, page_size) * batch_size
     )
 
-    var kv_block_continuous_shape = IndexList[6](
+    var kv_block_continuous_shape = (
         num_continuous_blocks,
         2,
         num_layers,
@@ -163,7 +163,7 @@ def _run_ragged_at[
         kv_params.num_heads,
         kv_params.head_size,
     )
-    var kv_block_paged_shape = IndexList[6](
+    var kv_block_paged_shape = (
         num_paged_blocks,
         2,
         num_layers,
@@ -218,7 +218,7 @@ def _run_ragged_at[
     lookup_table.to_device()
 
     comptime ContinuousCollection = ContinuousBatchingKVCacheCollection[
-        dtype, kv_params, MutAnyOrigin, ImmutAnyOrigin, ImmutAnyOrigin
+        dtype, kv_params, MutAnyOrigin, ImmAnyOrigin, ImmAnyOrigin
     ]
     var cache_lengths_device = (
         cache_lengths_managed.device_tensor().as_imm().as_unsafe_any_origin()
@@ -320,8 +320,8 @@ def _run_ragged_at[
         kv_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     var kv_collection_paged_device = PagedCollection(
@@ -427,7 +427,7 @@ def _run_ragged_at[
         )
         var rejected_scalar = False
         try:
-            generic_cross_attention_kv_cache[target="gpu", mask_str="causal"](
+            generic_cross_attention_kv_cache[mask_str="causal"](
                 q_ragged_lt,
                 input_row_offsets_dt,
                 TileTensor(invalid_q_max_seq_len, row_major[2]()),
@@ -456,7 +456,7 @@ def _run_ragged_at[
         )
         var rejected_stride = False
         try:
-            generic_cross_attention_kv_cache[target="gpu", mask_str="causal"](
+            generic_cross_attention_kv_cache[mask_str="causal"](
                 q_ragged_lt,
                 input_row_offsets_dt,
                 TileTensor(q_max_seq_len, row_major[1]()),
@@ -474,7 +474,7 @@ def _run_ragged_at[
             rejected_stride = True
         assert_true(rejected_stride)
 
-        generic_cross_attention_kv_cache[target="gpu", mask_str="causal"](
+        generic_cross_attention_kv_cache[mask_str="causal"](
             q_ragged_lt,
             input_row_offsets_dt,
             TileTensor(q_max_seq_len, row_major[1]()),

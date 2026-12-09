@@ -107,21 +107,21 @@ def _rms_norm_full[
         row_major(Coord(Index(rows, num_cols))),
     )
     var gamma_view = TileTensor[
-        in_dtype, type_of(row_major(Coord(Index(0)))), ImmutAnyOrigin
+        in_dtype, type_of(row_major(Coord(Index(0)))), ImmAnyOrigin
     ](
-        rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
-            gamma.unsafe_ptr()
-        ),
+        rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](gamma.unsafe_ptr()),
         row_major(Coord(Index(num_cols))),
     )
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def input_fn[
         width: Int
     ](coords: Coord) {var src_view} -> SIMD[in_dtype, width]:
         return src_view.load[width=width](coords)
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def output_fn[
         width: SIMDLength, alignment: Int
     ](coords: Coord, val: SIMD[in_dtype, width]) {var dst_view} -> None:
@@ -142,7 +142,7 @@ def _run_case[
     use_dispatch: Bool = False,
 ](
     num_rows: Int,
-    list_of_ctx: List[DeviceContext],
+    list_of_ctx: List[DeviceContext[]],
     dispatch_threshold: Int = AG_NORM_FUSE_THRESHOLD,
 ) raises:
     """Run the fused kernel (or `_dispatch_ag_norm`) and gate the norm oracle,
@@ -235,7 +235,7 @@ def _run_case[
     # Peer-shard array (all `ngpus` shards, P2P-accessible) -- identical on every
     # GPU; full `[num_rows, num_cols]` output views.
     comptime ShardType = TileTensor[
-        in_dtype, type_of(row_major(Coord(Index(0, num_cols)))), ImmutAnyOrigin
+        in_dtype, type_of(row_major(Coord(Index(0, num_cols)))), ImmAnyOrigin
     ]
     comptime FullType = TileTensor[
         mut=True,
@@ -244,11 +244,11 @@ def _run_case[
         MutAnyOrigin,
     ]
     comptime GammaType = TileTensor[
-        in_dtype, type_of(row_major(Coord(Index(0)))), ImmutAnyOrigin
+        in_dtype, type_of(row_major(Coord(Index(0)))), ImmAnyOrigin
     ]
     var in_shards = Array[_, ngpus](
         fill_with=lambda (i: Int) -> ShardType: ShardType(
-            rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+            rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                 shard_dev[i].unsafe_ptr()
             ),
             row_major(Coord(Index(config.rank_units(i), num_cols))),
@@ -267,7 +267,7 @@ def _run_case[
             row_major(Coord(Index(num_rows, num_cols))),
         )
         var gamma_view = GammaType(
-            rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+            rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                 gamma_dev[i].unsafe_ptr()
             ),
             row_major(Coord(Index(num_cols))),
@@ -278,6 +278,7 @@ def _run_case[
             # `normed`. `sum_out` must be the gathered stream on both branches
             # (op contract).
             @inline(.always)
+            @__allow_legacy_any_origin_fields
             def two_launch() raises {imm}:
                 _allgather_full[in_dtype, ngpus, num_cols](
                     in_shards, sum_full, config, rank_sigs, list_of_ctx[i], i
@@ -413,22 +414,10 @@ def _run_case[
     var frac_gt1 = Float32(gt1_ulp) / Float32(total_elems)
     comptime mode_tag = "[dispatch straddle] " if use_dispatch else ""
     print(
-        String(
-            "  ",
-            mode_tag,
-            "M=",
-            num_rows,
-            ": NORM(vs host ref) frac>1ULP=",
-            frac_gt1 * 100.0,
-            "% max_ulp=",
-            max_ulp,
-            " | residual mismatches=",
-            sum_mismatch,
-            " max_ulp=",
-            sum_max_ulp,
-            " | replication mismatches=",
-            repl_mismatch,
-        )
+        t"  {mode_tag}M={num_rows}: NORM(vs host ref)"
+        t" frac>1ULP={frac_gt1 * 100.0}% max_ulp={max_ulp} | residual"
+        t" mismatches={sum_mismatch} max_ulp={sum_max_ulp} | replication"
+        t" mismatches={repl_mismatch}"
     )
 
     if frac_gt1 > 0.01 or max_ulp > 4:
@@ -498,7 +487,7 @@ def _allgather_full[
         TileTensor[
             in_dtype,
             type_of(row_major(Coord(Index(0, num_cols)))),
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
         ],
         ngpus,
     ],
@@ -552,7 +541,7 @@ def _run_prod_oracle_case[
     num_cols: Int,
     use_dispatch: Bool = False,
     group_size: Int = ngpus,
-](num_rows: Int, list_of_ctx: List[DeviceContext]) raises -> Int:
+](num_rows: Int, list_of_ctx: List[DeviceContext[]]) raises -> Int:
     """Compare the fused `normed_out` to the ACTUAL M3 production norm; return the
     fused-vs-production exact-mismatch count.
 
@@ -659,7 +648,7 @@ def _run_prod_oracle_case[
         list_of_ctx[i].synchronize()
 
     comptime ShardType = TileTensor[
-        in_dtype, type_of(row_major(Coord(Index(0, num_cols)))), ImmutAnyOrigin
+        in_dtype, type_of(row_major(Coord(Index(0, num_cols)))), ImmAnyOrigin
     ]
     comptime FullType = TileTensor[
         mut=True,
@@ -668,7 +657,7 @@ def _run_prod_oracle_case[
         MutAnyOrigin,
     ]
     comptime GammaType = TileTensor[
-        in_dtype, type_of(row_major(Coord(Index(0)))), ImmutAnyOrigin
+        in_dtype, type_of(row_major(Coord(Index(0)))), ImmAnyOrigin
     ]
 
     # World-view input array `_dispatch_ag_norm` expects (indexed by GLOBAL
@@ -676,7 +665,7 @@ def _run_prod_oracle_case[
     # `group_size` + `my_rank`. `rank_sigs` is already world-view above.
     var world_shards = Array[ShardType, ngpus](
         fill_with=lambda (i: Int) -> ShardType: ShardType(
-            rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+            rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                 shard_dev[i].unsafe_ptr()
             ),
             row_major(
@@ -698,7 +687,7 @@ def _run_prod_oracle_case[
             row_major(Coord(Index(num_rows, num_cols))),
         )
         var gamma_view = GammaType(
-            rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+            rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                 gamma_dev[i].unsafe_ptr()
             ),
             row_major(Coord(Index(num_cols))),
@@ -707,6 +696,7 @@ def _run_prod_oracle_case[
             # Two-launch fallback writes the residual into `sum_full` (the op
             # contract), then norms it into `normed`.
             @inline(.always)
+            @__allow_legacy_any_origin_fields
             def two_launch() raises {imm}:
                 _allgather_full[
                     in_dtype, ngpus, num_cols, group_size=group_size
@@ -835,27 +825,14 @@ def _run_prod_oracle_case[
 
     var rate = Float32(normed_mismatch) / Float32(compared_elems) * 100.0
     comptime mode_tag = "dispatched-op-vs" if use_dispatch else "fused-vs"
+    var result_tag = (
+        "  <-- BIT-IDENTICAL" if normed_mismatch == 0 else "  <-- diverges"
+    )
     print(
-        String(
-            "  M=",
-            num_rows,
-            ": ",
-            mode_tag,
-            "-PRODUCTION mismatch=",
-            normed_mismatch,
-            "/",
-            compared_elems,
-            " (",
-            rate,
-            "%) max_ulp=",
-            normed_max_ulp,
-            " | sum_out mismatch=",
-            sum_mismatch,
-            (
-                "  <-- BIT-IDENTICAL" if normed_mismatch
-                == 0 else "  <-- diverges"
-            ),
-        )
+        t"  M={num_rows}: {mode_tag}-PRODUCTION"
+        t" mismatch={normed_mismatch}/{compared_elems} ({rate}%)"
+        t" max_ulp={normed_max_ulp} | sum_out"
+        t" mismatch={sum_mismatch}{result_tag}"
     )
 
     # sum_out must be bit-identical to a standalone all-gather at every M.
@@ -905,7 +882,7 @@ def _run_interleaved_barrier_case[
     ngpus: Int,
     group_size: Int,
     num_cols: Int,
-](rows_per_dev: Int, rounds: Int, list_of_ctx: List[DeviceContext]) raises:
+](rows_per_dev: Int, rounds: Int, list_of_ctx: List[DeviceContext[]]) raises:
     """Deadlock gate: a GROUPED fused AG+norm interleaved with a FULL-WORLD
     all-gather on the SAME `Signal` buffers, looped `rounds` times with a single
     up-front barrier init.
@@ -1005,7 +982,7 @@ def _run_interleaved_barrier_case[
         list_of_ctx[i].synchronize()
 
     comptime ShardType = TileTensor[
-        in_dtype, type_of(row_major(Coord(Index(0, num_cols)))), ImmutAnyOrigin
+        in_dtype, type_of(row_major(Coord(Index(0, num_cols)))), ImmAnyOrigin
     ]
     comptime FullType = TileTensor[
         mut=True,
@@ -1014,12 +991,12 @@ def _run_interleaved_barrier_case[
         MutAnyOrigin,
     ]
     comptime GammaType = TileTensor[
-        in_dtype, type_of(row_major(Coord(Index(0)))), ImmutAnyOrigin
+        in_dtype, type_of(row_major(Coord(Index(0)))), ImmAnyOrigin
     ]
 
     var world_shards = Array[_, ngpus](
         fill_with=lambda (i: Int) -> ShardType: ShardType(
-            rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+            rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                 shard_dev[i].unsafe_ptr()
             ),
             row_major(Coord(Index(rows_per_dev, num_cols))),
@@ -1038,7 +1015,7 @@ def _run_interleaved_barrier_case[
                 row_major(Coord(Index(grp_rows, num_cols))),
             )
             var gamma_view = GammaType(
-                rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+                rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                     gamma_dev[i].unsafe_ptr()
                 ),
                 row_major(Coord(Index(num_cols))),
@@ -1113,22 +1090,10 @@ def _run_interleaved_barrier_case[
         _ = w_got^
 
     print(
-        String(
-            "  interleaved barrier (",
-            ngpus,
-            " GPUs, ",
-            ngpus // group_size,
-            "x TP",
-            group_size,
-            ", ",
-            rounds,
-            " rounds, rows/dev=",
-            rows_per_dev,
-            "): completed; grouped-gather errors=",
-            grp_bad,
-            " full-world-gather errors=",
-            world_bad,
-        )
+        t"  interleaved barrier ({ngpus} GPUs, {ngpus // group_size}x"
+        t" TP{group_size}, {rounds} rounds, rows/dev={rows_per_dev}):"
+        t" completed; grouped-gather errors={grp_bad} full-world-gather"
+        t" errors={world_bad}"
     )
 
     if grp_bad != 0 or world_bad != 0:
@@ -1161,7 +1126,7 @@ def _run_asymmetric_fuse_gate_case[
     group_size: Int,
     num_cols: Int,
     quant: Bool = False,
-](rows_first: Int, rows_second: Int, list_of_ctx: List[DeviceContext]) raises:
+](rows_first: Int, rows_second: Int, list_of_ctx: List[DeviceContext[]]) raises:
     """Dispatch gate: sibling groups whose gathered heights straddle
     `AG_NORM_FUSE_THRESHOLD`, as they do under TP-within-DP whenever one
     replica is idle.
@@ -1264,7 +1229,7 @@ def _run_asymmetric_fuse_gate_case[
         list_of_ctx[i].synchronize()
 
     comptime ShardType = TileTensor[
-        in_dtype, type_of(row_major(Coord(Index(0, num_cols)))), ImmutAnyOrigin
+        in_dtype, type_of(row_major(Coord(Index(0, num_cols)))), ImmAnyOrigin
     ]
     comptime FullType = TileTensor[
         mut=True,
@@ -1273,7 +1238,7 @@ def _run_asymmetric_fuse_gate_case[
         MutAnyOrigin,
     ]
     comptime GammaType = TileTensor[
-        in_dtype, type_of(row_major(Coord(Index(0)))), ImmutAnyOrigin
+        in_dtype, type_of(row_major(Coord(Index(0)))), ImmAnyOrigin
     ]
     comptime QuantType = TileTensor[
         mut=True,
@@ -1290,7 +1255,7 @@ def _run_asymmetric_fuse_gate_case[
 
     var world_shards = Array[_, ngpus](
         fill_with=lambda (i: Int) -> ShardType: ShardType(
-            rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+            rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                 shard_dev[i].unsafe_ptr()
             ),
             row_major(Coord(Index(rows_of(i), num_cols))),
@@ -1310,7 +1275,7 @@ def _run_asymmetric_fuse_gate_case[
             row_major(Coord(Index(gathered, num_cols))),
         )
         var gamma_view = GammaType(
-            rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+            rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                 gamma_dev[i].unsafe_ptr()
             ),
             row_major(Coord(Index(num_cols))),
@@ -1327,6 +1292,7 @@ def _run_asymmetric_fuse_gate_case[
         # The op's own fallback. Windowed by each device's OWN group height,
         # which is what the symmetric `_allgather_full` cannot express.
         @inline(.always)
+        @__allow_legacy_any_origin_fields
         def two_launch() raises {imm}:
             var world_out_views = Array[FullType, ngpus * group_size](
                 uninitialized=True
@@ -1363,6 +1329,7 @@ def _run_asymmetric_fuse_gate_case[
         # The `{var}` copies are mandatory: captured by reference, these reach
         # the device as host-stack pointers and the stores land out of bounds.
         @inline(.always)
+        @__allow_legacy_any_origin_fields
         def mx_epilogue[
             width: Int
         ](row: Int, col: Int, val: SIMD[in_dtype, width]) {
@@ -1456,7 +1423,7 @@ def _run_rank_validation_case[
     ngpus: Int,
     group_size: Int,
     num_cols: Int,
-](list_of_ctx: List[DeviceContext]) raises:
+](list_of_ctx: List[DeviceContext[]]) raises:
     """Gate the public API's rank / output-size validation.
 
     Neither mistake below is visible to the numeric oracles above: a wrong rank
@@ -1509,7 +1476,7 @@ def _run_rank_validation_case[
     list_of_ctx[0].synchronize()
 
     comptime ShardType = TileTensor[
-        in_dtype, type_of(row_major(Coord(Index(0, num_cols)))), ImmutAnyOrigin
+        in_dtype, type_of(row_major(Coord(Index(0, num_cols)))), ImmAnyOrigin
     ]
     comptime FullType = TileTensor[
         mut=True,
@@ -1518,19 +1485,19 @@ def _run_rank_validation_case[
         MutAnyOrigin,
     ]
     comptime GammaType = TileTensor[
-        in_dtype, type_of(row_major(Coord(Index(0)))), ImmutAnyOrigin
+        in_dtype, type_of(row_major(Coord(Index(0)))), ImmAnyOrigin
     ]
 
     var shards = Array[_, group_size](
         fill_with=lambda (k: Int) -> ShardType: ShardType(
-            rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+            rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                 shard_dev[k].unsafe_ptr()
             ),
             row_major(Coord(Index(rows_per_dev, num_cols))),
         )
     )
     var gamma_view = GammaType(
-        rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+        rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
             gamma_dev.unsafe_ptr()
         ),
         row_major(Coord(Index(num_cols))),
@@ -1609,20 +1576,13 @@ def _run_grouped_suite[
     The full-world cases cannot fail on any of the grouping logic (local rank ==
     device id, one group, whole-world gather), so these are the only cases that
     cover it."""
-    var list_of_ctx = List[DeviceContext]()
+    var list_of_ctx = List[DeviceContext[]]()
     for i in range(ngpus):
         list_of_ctx.append(DeviceContext(device_id=i))
 
     print(
-        "\n=== grouped: ",
-        ngpus,
-        " GPUs as ",
-        ngpus // group_size,
-        "x TP",
-        group_size,
-        " (H=",
-        num_cols,
-        ") ===",
+        t"\n=== grouped:  {ngpus}  GPUs as  {ngpus // group_size} x TP"
+        t" {group_size}  (H= {num_cols} ) ==="
     )
 
     # Every case routes through the dispatch, so bit-identity vs the grouped
@@ -1668,7 +1628,7 @@ def _run_grouped_suite[
         list_of_ctx
     )
 
-    print("grouped ", ngpus // group_size, "x TP", group_size, " passed.")
+    print(t"grouped  {ngpus // group_size} x TP {group_size}  passed.")
     _ = list_of_ctx^
 
 
@@ -1679,7 +1639,7 @@ def _run_suite[
 ]() raises:
     """Run the full correctness suite on `ngpus` GPUs (caller ensures >= ngpus
     are present and P2P is on). Driven at TP2 and TP4 from `main`."""
-    var list_of_ctx = List[DeviceContext]()
+    var list_of_ctx = List[DeviceContext[]]()
     for i in range(ngpus):
         list_of_ctx.append(DeviceContext(device_id=i))
 
@@ -1693,11 +1653,8 @@ def _run_suite[
     # wo=1.0/mbc=True): locates the crossover M* that calibrates the fuse
     # threshold. ---
     print(
-        "\nfused-vs-production bit-identity sweep (wo=1.0, mbc=True, TP",
-        ngpus,
-        "H=",
-        num_cols,
-        "):",
+        t"\nfused-vs-production bit-identity sweep (wo=1.0, mbc=True, TP"
+        t" {ngpus} H= {num_cols} ):"
     )
     var largest_bit_identical_m = 0
     var smallest_diverging_m = 0
@@ -1782,24 +1739,17 @@ def main() raises:
         _run_grouped_suite[in_dtype, 4, 2, num_cols]()
     else:
         print(
-            "\nSKIPPED grouped-TP coverage (needs >= 4 GPUs, found",
-            num_devices,
-            (
-                "): local-rank remap, group-local slicing, per-group gather and"
-                " the barrier-domain deadlock gate are NOT exercised in this"
-                " run."
-            ),
+            t"\nSKIPPED grouped-TP coverage (needs >= 4 GPUs, found"
+            t" {num_devices} ): local-rank remap, group-local slicing,"
+            t" per-group gather and the barrier-domain deadlock gate are NOT"
+            t" exercised in this run."
         )
     if num_devices >= 8:
         _run_grouped_suite[in_dtype, 8, 4, num_cols]()
     else:
         print(
-            (
-                "\nSKIPPED grouped 2xTP4 (M3's production TP4xDP2 topology,"
-                " needs 8 GPUs, found"
-            ),
-            num_devices,
-            ").",
+            t"\nSKIPPED grouped 2xTP4 (M3's production TP4xDP2 topology, needs"
+            t" 8 GPUs, found {num_devices} )."
         )
 
     print("All fused all-gather + RMSNorm tests passed!")

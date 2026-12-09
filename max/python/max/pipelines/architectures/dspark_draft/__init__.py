@@ -15,15 +15,29 @@
 Speculators-format DSpark drafters declare the generic HuggingFace
 architectures ``["DSparkDraftModel"]`` shared across target model lines,
 and the draft nn.Module is likewise target-agnostic: each unified target
-architecture imports it and drives it inside its compiled graph. The
-format helpers (config parsing, d2t vocabulary map, checkpoint weight
-handling) live in the ``speculators_common`` package.
+architecture drives it inside its compiled graph. :class:`DSparkDrafter`
+builds the same draft on ModuleV3.
 """
 
-from .arch import dspark_speculators_draft_arch
+from .arch import (
+    dspark_speculators_draft_arch,
+    dspark_speculators_draft_modulev3_arch,
+)
+from .draft import DSparkDrafter, DSparkDrafterConfig
 from .dspark_speculators_draft import DSparkSpeculatorsDraft
+from .model import DSparkDraftArchConfig
+from .model_config import (
+    DSparkSpeculatorsDraftArchConfig,
+    DSparkSpeculatorsDraftConfig,
+)
 
 __all__ = [
+    "DSparkDraftArchConfig",
+    "DSparkDrafter",
+    "DSparkDrafterConfig",
     "DSparkSpeculatorsDraft",
+    "DSparkSpeculatorsDraftArchConfig",
+    "DSparkSpeculatorsDraftConfig",
     "dspark_speculators_draft_arch",
+    "dspark_speculators_draft_modulev3_arch",
 ]

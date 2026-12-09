@@ -24,7 +24,7 @@ def test_inc_max() raises:
     with assert_raises():
         # Assign the return value to the discard pattern to prevent the Mojo
         # compiler from warning that it is unused.
-        _ = inc(Int.MAX)
+        _ = inc(Int.max)
 
 
 def main() raises:

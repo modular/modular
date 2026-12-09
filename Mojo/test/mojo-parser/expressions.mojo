@@ -13,7 +13,7 @@
 
 # RUN: %parse-mojo-isolated -verify-diagnostics %s | FileCheck %s
 
-# CHECK: module {
+# CHECK: module attributes {kgen.env
 
 def noop(): pass
 
@@ -185,10 +185,10 @@ def implicit_func_conversion():
         pass
 
     # CHECK: %f = lit.var.decl "f"
-    # CHECK: [[CLOSURE:%.*]] = kgen.create_closure
+    # CHECK: [[CLOSURE:%.*]] = kgen.create_func_ptr
     # CHECK: call {{.*}}DummyFunc::@"__init__{{.*}}([[CLOSURE]], %f)
     var f: DummyFunc = take_int
-    # CHECK: [[CLOSURE:%.*]] = kgen.create_closure
+    # CHECK: [[CLOSURE:%.*]] = kgen.create_func_ptr
     # CHECK: call {{.*}}DummyFunc::@"__init__{{.*}}([[CLOSURE]], %__call_result_tmp__)
     # CHECK-NEXT: [[IMMREF:%.*]] = lit.ref.immut %__call_result_tmp__
     # CHECK: call {{.*}}func_arg_conversion{{.*}}([[IMMREF]])
@@ -1254,10 +1254,10 @@ def del_warnings():
 ##===----------------------------------------------------------------------===##
 
 # Test that parameter inference can handle this.
-def dependent_call_it[dtype: DType](ptr: UnsafePointer[SIMD[dtype, 1], AnyOrigin[mut=True]]):
+def dependent_call_it[dtype: DType](ptr: Pointer[SIMD[dtype, 1], AnyOrigin[mut=True]]):
    dependent_callee(ptr, 0.0)
 # This requires substitution to realize that storage.type.type == DType
-def dependent_callee[dtype: DType](storage: UnsafePointer[SIMD[dtype, 1], AnyOrigin[mut=True]],
+def dependent_callee[dtype: DType](storage: Pointer[SIMD[dtype, 1], AnyOrigin[mut=True]],
                    pad_value: SIMD[storage.type.dtype, 1]):
    pass
 
@@ -1306,7 +1306,7 @@ def infer_address_space[
     mut: __mlir_type.i1,
     //,
     origin: Origin[mut=mut]
-](a: Pointer[Int, origin, address_space=AddressSpace(4)]._mlir_lit_ref):
+](a: Pointer[Int, origin, address_space=AddressSpace(4)]._mlir_type):
   # Show that we can infer the address space parameter of Pointer from a
   # !lit.ref.
 

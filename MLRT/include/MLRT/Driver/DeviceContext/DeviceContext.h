@@ -55,10 +55,13 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/SmallVectorExtras.h"
 
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <mutex>
+#include <optional>
 #include <stddef.h>
 #include <string>
 #include <vector>
@@ -70,7 +73,7 @@ class Value;
 namespace M::Driver {
 
 /// Result of comparing two launch traces.
-struct LaunchTraceDiff {
+struct MODULAR_CXX_EXPORT LaunchTraceDiff {
   /// Operations in baseline but missing from current trace, with counts.
   std::map<KernelLaunchMetadata, int> missingOps;
 
@@ -126,7 +129,7 @@ size_t getPreferredAlignment(std::string label);
 void setVirtualCpuTarget(StringRef cpu);
 std::string getVirtualCpuTarget();
 
-class DeviceContextScope {
+class MODULAR_CXX_EXPORT DeviceContextScope {
 public:
   explicit DeviceContextScope(const DeviceContext &ctx);
   ~DeviceContextScope();
@@ -139,7 +142,7 @@ private:
   ErrorOrSuccess err_;
 };
 
-class Device : public ReferenceCounted<Device> {
+class MODULAR_CXX_EXPORT Device : public ReferenceCounted<Device> {
 public:
   enum class Attribute;
 
@@ -167,9 +170,10 @@ public:
   };
 
   struct MemInfo {
-    MemInfo() : total(0), free(0) {}
+    MemInfo() : total(0) {}
     size_t total;
-    size_t free;
+    // Unset when the driver cannot measure free memory.
+    std::optional<size_t> free;
   };
 
   struct GraphMemInfo {
@@ -208,6 +212,13 @@ public:
   virtual ErrorOr<int> getAttribute(Attribute attr) const = 0;
 
   virtual ErrorOr<std::string> getPciBusId() const = 0;
+
+  /// The device's 16 byte UUID, which identifies it across processes and
+  /// across the ordinal numbering of different APIs. An empty optional means
+  /// the backend has no UUID to give, which the base reports and which CUDA and
+  /// HIP report when the vendor driver predates the query, while an error is a
+  /// fault from a driver that does have one.
+  virtual ErrorOr<std::optional<std::array<uint8_t, 16>>> getUuid() const;
 
   virtual ErrorOr<bool> supportsMulticast() const;
 
@@ -273,11 +284,20 @@ public:
   // Create / release one physical granule (handle is opaque, 0 == invalid).
   virtual ErrorOr<uint64_t> vmmCreate(size_t byteSize);
   virtual ErrorOrSuccess vmmRelease(uint64_t handle);
-  // Map `handle` into [va, va+byteSize) and grant this device R/W access.
+  // Map `handle` into [va, va+byteSize) and grant this device R/W access. On
+  // failure nothing is left mapped, even when the map succeeded and the access
+  // grant was refused.
   virtual ErrorOrSuccess vmmMapAndSetAccess(void *va, size_t byteSize,
                                             uint64_t handle);
   // Unmap [va, va+byteSize); the handle remains valid for reuse.
   virtual ErrorOrSuccess vmmUnmap(void *va, size_t byteSize);
+  // Map `handle` into [va, va+byteSize), leaving access to a later
+  // vmmSetAccess over a range that may span several mappings, so a caller
+  // mapping many granules grants access once. A failed vmmSetAccess leaves the
+  // range mapped. The defaults fall back to vmmMapAndSetAccess and a no-op,
+  // for backends that do not split the two.
+  virtual ErrorOrSuccess vmmMap(void *va, size_t byteSize, uint64_t handle);
+  virtual ErrorOrSuccess vmmSetAccess(void *va, size_t byteSize);
 
   virtual ErrorOr<Device::MemInfo> getMemoryInfo() const = 0;
 
@@ -324,13 +344,11 @@ public:
     std::string name;
     std::string functionName = "";
     std::string debugLevel = "";
-    int32_t maxDynamicSharedBytes = -1;
     int32_t optimizationLevel = -1;
 
     bool operator==(const FunctionCacheKey &other) const {
       return name == other.name && functionName == other.functionName &&
              debugLevel == other.debugLevel &&
-             maxDynamicSharedBytes == other.maxDynamicSharedBytes &&
              optimizationLevel == other.optimizationLevel;
     }
 
@@ -364,7 +382,9 @@ public:
   virtual DLDevice getDLDevice(bool pinned) const = 0;
 
 protected:
-  Device(API api, std::string name, int id, MemInfo memInfo, size_t alignment);
+  // A device built with `useMemoryManager` false runs without a MemoryManager.
+  Device(API api, std::string name, int id, MemInfo memInfo, size_t alignment,
+         bool useMemoryManager);
 
   // Enable peer access between devices.
   virtual ErrorOrSuccess enablePeerAccessImpl(const Device &peer);
@@ -389,6 +409,7 @@ private:
   // the inputs that deferred construction needs.
   MemInfo memInfo_;
   size_t allocAlignment_;
+  bool useMemoryManager_;
   mutable std::once_flag memoryManagerOnce_;
   mutable std::unique_ptr<MemoryManager> memoryManager_;
   std::unique_ptr<MemoryManager> hostMemoryManager_;
@@ -427,9 +448,10 @@ struct GPUHealthData {
 
 /// Evaluate GPU health from pre-gathered metrics. Returns an error with a
 /// descriptive message if the GPU is unhealthy.
-ErrorOrSuccess evaluateGPUHealth(const GPUHealthData &data);
+MODULAR_CXX_EXPORT ErrorOrSuccess evaluateGPUHealth(const GPUHealthData &data);
 
-class DeviceBuffer final : public ReferenceCounted<DeviceBuffer> {
+class MODULAR_CXX_EXPORT DeviceBuffer final
+    : public ReferenceCounted<DeviceBuffer> {
 public:
   ~DeviceBuffer();
 
@@ -517,7 +539,8 @@ private:
 // Only the non-virtual members the Python extension calls are exported;
 // exporting the class would duplicate its vtable across every library that
 // links DeviceContext.cpp (an ODR violation).
-class DeviceMulticastBuffer : public ReferenceCounted<DeviceMulticastBuffer> {
+class MODULAR_CXX_EXPORT DeviceMulticastBuffer
+    : public ReferenceCounted<DeviceMulticastBuffer> {
 public:
   virtual ~DeviceMulticastBuffer();
 
@@ -582,7 +605,7 @@ private:
 /// The outputs correspond to the pinned memory allocated by one of the
 /// DeviceGraphs during the record session and are used to ensure the backing
 /// memory lives as long as the allocating DeviceGraph.
-class DeviceGraphCollection {
+class MODULAR_CXX_EXPORT DeviceGraphCollection {
 public:
   explicit DeviceGraphCollection(SmallVector<AsyncDeviceGraphRef> &&graphs)
       : graphs(std::move(graphs)) {}
@@ -628,7 +651,8 @@ private:
 /// Allocator for buffers whose lifetime is tied to a device graph rather than
 /// to a single execution: allocations stay live for as long as the graph that
 /// references them, so a replay can reuse the recorded device pointers.
-class DeviceGraphMemoryPool : public ReferenceCounted<DeviceGraphMemoryPool> {
+class MODULAR_CXX_EXPORT DeviceGraphMemoryPool
+    : public ReferenceCounted<DeviceGraphMemoryPool> {
 public:
   DeviceGraphMemoryPool(DeviceContextRef context);
   ~DeviceGraphMemoryPool();
@@ -661,7 +685,7 @@ private:
 };
 
 /// A captured sequence of GPU operations that can be replayed.
-class DeviceGraph : public ReferenceCounted<DeviceGraph> {
+class MODULAR_CXX_EXPORT DeviceGraph : public ReferenceCounted<DeviceGraph> {
 public:
   virtual ~DeviceGraph() = default;
   Device &device() const;
@@ -722,6 +746,40 @@ public:
 
   /// Check if this graph has a baseline launch trace.
   bool hasBaselineLaunchTrace() const { return hasBaselineLaunchTrace_; }
+
+  /// A process-unique id for this captured graph, assigned at capture. Names
+  /// the graph in profiler traces: several devices' graphs share one replay
+  /// key, but each has its own id.
+  uint64_t profilerId() const { return profilerId_; }
+
+  /// The profiler manifest: JSON mapping each captured operation to the op
+  /// span that enqueued it, plus the ops enqueued during the capture. Built on
+  /// first call, since most processes never profile. Empty for graphs not
+  /// captured from a stream.
+  const std::string &profilerManifest() const;
+
+  /// An op pushed during a capture, kept for the profiler manifest.
+  struct CapturedOp {
+    uint64_t opSeq;
+    uint64_t parentSeq;
+    uint64_t thread;
+    std::string label;
+  };
+  /// A capture's ops in sequence order, shared by every graph it produced.
+  using CapturedOpTable = std::vector<CapturedOp>;
+
+  /// Copy what the profiler manifests of `graphs`, the graphs of the capture
+  /// that just ended, need from the capture-label log before it is dropped:
+  /// the ops pushed on their enqueuing threads with sequence numbers in
+  /// [minOpSeq, maxOpSeq], and any op an operation was enqueued under that
+  /// began before the capture.
+  static std::shared_ptr<const CapturedOpTable>
+  collectCapturedOps(ArrayRef<DeviceGraphRef> graphs, uint64_t minOpSeq,
+                     uint64_t maxOpSeq);
+
+  /// Keep the capture's op table for the profiler manifest and assign
+  /// profilerId().
+  void recordProfilerManifest(std::shared_ptr<const CapturedOpTable> ops);
 
   /// Get the capture stream for this graph.
   const DeviceStream *captureStream() const {
@@ -785,6 +843,12 @@ private:
   DeviceStreamRef captureStream_;
   bool hasBaselineLaunchTrace_ = false;
   std::vector<KernelLaunchMetadata> baselineLaunchTrace_;
+  std::string buildProfilerManifest() const;
+
+  uint64_t profilerId_ = 0;
+  std::shared_ptr<const CapturedOpTable> capturedOps_;
+  mutable std::once_flag profilerManifestOnce_;
+  mutable std::string profilerManifest_;
 
   /// Outputs recorded on the builder whose stable backing memory must outlive
   /// this graph; transferred in by `DeviceGraphBuilder::instantiate()`.
@@ -803,7 +867,7 @@ private:
   DeviceGraphMemoryPoolRef memoryPool;
 };
 
-class DeviceStream : public ReferenceCounted<DeviceStream> {
+class MODULAR_CXX_EXPORT DeviceStream : public ReferenceCounted<DeviceStream> {
 public:
   virtual ~DeviceStream() = default;
   Device &device() const;
@@ -834,18 +898,19 @@ public:
     return Error("enqueueHostFunc is not supported on this device");
   }
 
-  /// Enqueues a wait-value node on this stream: subsequent stream
-  /// operations stall until the 64-bit value held by `flag` equals
-  /// `value`. The call itself returns immediately after enqueuing
-  /// (it does NOT block the caller waiting on the host value). The
-  /// flag must have been allocated via the same device's
-  /// `DeviceContext::allocateCompletionFlag`. Lets a host producer
-  /// (typically calling `flag.signal(value)`) gate stream-side
-  /// consumers on a CPU-produced result, without a second stream or
-  /// a blocking host callback on the consumer's critical path.
-  virtual ErrorOrSuccess enqueueWaitOnHostValue(const CompletionFlag &flag,
-                                                uint64_t value) const {
-    return Error("enqueueWaitOnHostValue is not supported on this device");
+  /// Holds later work on this stream, without blocking the host, until
+  /// `flag` is at least `value`. `flag` must come from this device's
+  /// `DeviceContext::allocateCompletionFlag`. Keep values below 2^63: HIP
+  /// compares them as signed.
+  ///
+  /// While the wait is pending, the thread that signals the flag must not
+  /// block on this stream first: no `synchronize`, no device-to-host copy into
+  /// pageable memory, no large host-to-device copy from pageable memory, and
+  /// don't drop the flag. Stage through a host buffer or signal from another
+  /// thread.
+  virtual ErrorOrSuccess enqueueWaitOnFlag(const CompletionFlag &flag,
+                                           uint64_t value) const {
+    return Error("enqueueWaitOnFlag is not supported on this device");
   }
 
   // Raw device driver pointer to enable passing to PyTorch and similar APIs.
@@ -856,8 +921,13 @@ public:
   /// Returns error if already capturing or capture not supported.
   virtual ErrorOrSuccess beginCapture() const;
 
+  /// Returns memory this stream's context has freed to the memory manager, so
+  /// a capture, which cannot drain frees, can use it.
+  ErrorOrSuccess releaseFreedMemory();
+
   /// End capture and return the captured graph.
-  /// Returns error if not capturing or capture was invalidated.
+  /// Returns error if not capturing or capture was invalidated. On CUDA, an
+  /// invalidated capture is still ended, so the stream accepts work again.
   virtual ErrorOr<DeviceGraphRef> endCapture();
 
   /// Begin recording a device launch trace. Default is a no-op.
@@ -875,7 +945,8 @@ private:
   DeviceContextRef ctx_;
 };
 
-class DeviceFunction : public ReferenceCounted<DeviceFunction> {
+class MODULAR_CXX_EXPORT DeviceFunction
+    : public ReferenceCounted<DeviceFunction> {
 public:
   virtual ~DeviceFunction() = default;
 
@@ -909,45 +980,34 @@ private:
   DeviceContextRef context_;
 };
 
-/// 8-byte completion flag in pinned host memory mapped into the device
-/// address space. The CPU side reads / writes the value via
-/// `reset()` / `signal()` / `load()`; the GPU side waits for a value
-/// via `DeviceStream::enqueueWaitOnHostValue`. Allocated by
-/// `DeviceContext::allocateCompletionFlag()`; freed by the destructor
-/// (which routes through `DeviceContext::freeCompletionFlag`).
+/// A 64-bit value the host sets with `signal()` and a stream waits on with
+/// `DeviceStream::enqueueWaitOnFlag`.
 ///
 /// Refcounted so a single flag can be held simultaneously by, e.g., a
 /// Python-side wrapper and a host-function trampoline that needs to keep
 /// it alive until its AsyncRT worker signals.
-class CompletionFlag final : public ReferenceCounted<CompletionFlag> {
+class CompletionFlag : public ReferenceCounted<CompletionFlag> {
 public:
-  // Constructed only by `DeviceContext::allocateCompletionFlag`.
-  CompletionFlag(DeviceContext &context, void *hostPtr, uint64_t devicePtr);
-  ~CompletionFlag();
+  CompletionFlag() = default;
+  virtual ~CompletionFlag() = default;
 
   CompletionFlag(const CompletionFlag &) = delete;
   CompletionFlag &operator=(const CompletionFlag &) = delete;
 
-  /// Device-visible address (suitable for
-  /// `DeviceStream::enqueueWaitOnHostValue`).
-  uint64_t devicePtr() const { return devicePtr_; }
-
-  /// Relaxed store of 0 to clear the flag.
-  void reset();
-
-  /// Release-ordered store of `value` to the flag.
-  void signal(uint64_t value);
+  /// Release-ordered store of `value` to the flag. On Metal the value never
+  /// decreases: a lower `value` is ignored until `reset()`.
+  virtual void signal(uint64_t value) = 0;
 
   /// Acquire load of the current flag value.
-  uint64_t load() const;
+  virtual uint64_t load() const = 0;
 
-private:
-  DeviceContextRef context_;
-  void *hostPtr_;
-  uint64_t devicePtr_;
+  /// Stores 0. Don't reset while a wait on the flag is pending, and don't
+  /// signal a lower value without a reset.
+  virtual void reset() = 0;
 };
 
-class DeviceContext : public ReferenceCounted<DeviceContext> {
+class MODULAR_CXX_EXPORT DeviceContext
+    : public ReferenceCounted<DeviceContext> {
 public:
   virtual ~DeviceContext();
 
@@ -984,14 +1044,16 @@ public:
   /// CUDA, HIP and Metal only. Rejected while recording a device graph.
   ErrorOr<DeviceBufferRef> wrapHostMemory(void *ptr, size_t byteSize);
 
-  /// Allocates an 8-byte `CompletionFlag` in pinned host memory mapped
-  /// into this device's address space (CUDA:
-  /// `cuMemHostAlloc(... CU_MEMHOSTALLOC_DEVICEMAP)` +
-  /// `cuMemHostGetDevicePointer_v2`). Returns a refcounted handle; the
-  /// allocation is freed when the last ref is dropped via
-  /// `freeCompletionFlag`.
-  ///
-  /// Only implemented for CUDA. Other backends return an error.
+  /// Exports `buffer`, device memory that starts and ends on host page
+  /// boundaries, as a dma-buf for another driver to import, for example with
+  /// `ibv_reg_dmabuf_mr`. Returns the fd, which the caller owns, or nothing
+  /// where the device cannot export. Keep `buffer` alive while the importer
+  /// uses it.
+  virtual ErrorOr<std::optional<int>> exportDmaBuf(const DeviceBuffer &buffer) {
+    return std::nullopt;
+  }
+
+  /// Allocates a `CompletionFlag` holding 0. CUDA, HIP and Metal only.
   virtual ErrorOr<CompletionFlagRef> allocateCompletionFlag() {
     return Error("allocateCompletionFlag is not supported on this device");
   }
@@ -1088,8 +1150,7 @@ public:
   // DeviceFunction loading and execution.
   virtual ErrorOr<DeviceFunctionRef>
   loadFunction(StringRef moduleName, StringRef functionName, StringRef code,
-               int32_t maxDynamicSharedBytes = -1, StringRef debugLevel = "",
-               int32_t optimizationLevel = -1) = 0;
+               StringRef debugLevel = "", int32_t optimizationLevel = -1) = 0;
 
   /// loadFunction with a user-facing debug name to the loaded
   /// function.
@@ -1098,17 +1159,20 @@ public:
   /// the debugName.
   virtual ErrorOr<DeviceFunctionRef>
   loadFunctionWithDebugName(StringRef moduleName, StringRef functionName,
-                            StringRef code, int32_t maxDynamicSharedBytes,
-                            StringRef debugLevel, int32_t optimizationLevel,
-                            StringRef debugName) {
-    return loadFunction(moduleName, functionName, code, maxDynamicSharedBytes,
-                        debugLevel, optimizationLevel);
+                            StringRef code, StringRef debugLevel,
+                            int32_t optimizationLevel, StringRef debugName) {
+    return loadFunction(moduleName, functionName, code, debugLevel,
+                        optimizationLevel);
   }
-  virtual ErrorOrSuccess enqueueFunctionExecDirect(
-      const DeviceFunction &func, uint32_t gridX, uint32_t gridY,
-      uint32_t gridZ, uint32_t blockX, uint32_t blockY, uint32_t blockZ,
-      uint32_t sharedMemBytes, void *attrs, uint32_t numAttrs, void **args,
-      uint32_t argCount = 0, const size_t *argSizes = nullptr) = 0;
+  virtual ErrorOrSuccess enqueueFunctionExecDirect(const DeviceFunction &,
+                                                   uint32_t, uint32_t, uint32_t,
+                                                   uint32_t, uint32_t, uint32_t,
+                                                   uint32_t, void *, uint32_t,
+                                                   void **, uint32_t = 0,
+                                                   const size_t * = nullptr) {
+    return Error("enqueueFunctionExecDirect is not supported by this device "
+                 "context");
+  }
 
   virtual ErrorOrSuccess enqueueHostFunction(void (*resumeFunc)(int8_t *),
                                              void (*destroyFunc)(int8_t *),
@@ -1160,6 +1224,14 @@ public:
   // stream.
   virtual ErrorOr<DeviceContextRef> selectStream(unsigned streamId);
 
+  // Moves the cached free memory of every `selectStream` view that no caller
+  // holds back to the device memory pool, so an allocation miss can retry.
+  // Memory those views allocated during a graph capture stays with them.
+  // Blocks until each such view's stream is idle, then gates the move on the
+  // work queued so far on the base stream. Returns whether any view was
+  // flushed. The caller must not hold the memory manager lock.
+  virtual bool flushIdleStreamViews();
+
   /// \param pool optional externally owned memory pool the builder allocates
   /// from instead of creating a private one, letting multiple graphs share
   /// activation memory. The pool must belong to this context's device. Graphs
@@ -1173,6 +1245,10 @@ public:
 
   virtual ErrorOr<DeviceEventRef> enqueueEvent() = 0;
   virtual ErrorOrSuccess enqueueEvent(const DeviceEvent &event) = 0;
+  // Records an event on the base stream of a `selectStream` view. Returns a
+  // null ref on a context that is its own base.
+  virtual ErrorOr<DeviceEventRef> enqueueBaseStreamEvent();
+  virtual bool isBaseStreamCapturing() const;
 
   /// Creates a device event. Defaults to a not-supported error; backends with
   /// an event model override this.
@@ -1188,6 +1264,26 @@ public:
   stopTimer(const DeviceTimer &timer) = 0;
 
   ErrorOr<Device::MemInfo> getMemoryInfo() const;
+
+  // Allocation statistics of this device's memory manager, for an embedder
+  // that sizes its own pools from what its forwards really allocate (mach's
+  // memory ledger, MAX Serve's memory_ledger.py). See
+  // MemoryManager::AllocationStats for the definitions. All zero when the
+  // memory manager is disabled.
+  struct MemoryManagerStats {
+    uint64_t liveBytes = 0;
+    uint64_t peakLiveBytes = 0;
+    uint64_t maxRequestBytes = 0;
+    uint64_t driverFallbacks = 0;
+    uint64_t driverFallbackBytes = 0;
+    // Distinct request sizes of at least 256 MiB since the last reset,
+    // ascending.
+    std::vector<uint64_t> requestSizes;
+  };
+  MemoryManagerStats getMemoryManagerStats() const;
+  // Restarts the peaks from the live bytes and clears the largest request,
+  // the request sizes and the fallback counts.
+  void resetMemoryManagerPeaks() const;
 
   // Context-level attribute query. Subclasses override to provide
   // context-specific values (e.g. CpuDeviceContext returns the cpuDevice's
@@ -1258,7 +1354,6 @@ public:
   // Debugging helpers.
   bool syncMode() const;
   void incSyncMode();
-  void decSyncMode();
   bool isDebugAllocatorEnabled(StringRef name) const;
 
 protected:
@@ -1341,8 +1436,8 @@ protected:
   void setPendingError(Error err);
 
 private:
-  friend class CompletionFlag;
-  friend class MemoryManagerFreeList;
+  friend class PinnedCompletionFlag;
+  friend class DeviceAllocatorContext;
   friend class DeviceBuffer;
   // Frees run from a `DeviceBuffer` destructor, so a failure can only be
   // recorded as a pending error on the context.
@@ -1493,7 +1588,7 @@ struct DenseMapInfo<M::Driver::Device::FunctionCacheKey> {
   }
   static unsigned getHashValue(const M::Driver::Device::FunctionCacheKey &val) {
     return llvm::hash_combine(val.name, val.functionName, val.debugLevel,
-                              val.maxDynamicSharedBytes, val.optimizationLevel);
+                              val.optimizationLevel);
   }
   static bool isEqual(const M::Driver::Device::FunctionCacheKey &lhs,
                       const M::Driver::Device::FunctionCacheKey &rhs) {

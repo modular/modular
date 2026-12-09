@@ -28,7 +28,7 @@ from std.utils import StaticTuple
 def to_llvm_shared_cluster_mem_ptr[
     type: AnyType
 ](
-    ptr: Pointer[type, address_space=.SHARED_CLUSTER, ...]
+    ptr: Pointer[type, address_space=.shared_cluster, ...]
 ) -> __mlir_type.`!llvm.ptr<7>`:
     """Cast shared cluster memory pointer to LLVMPointer Type.
 
@@ -43,7 +43,7 @@ def to_llvm_shared_cluster_mem_ptr[
 @inline(.always)
 def to_llvm_global_mem_ptr[
     type: AnyType
-](ptr: Pointer[type, address_space=.GLOBAL, ...]) -> __mlir_type.`!llvm.ptr<1>`:
+](ptr: Pointer[type, address_space=.global, ...]) -> __mlir_type.`!llvm.ptr<1>`:
     """Cast global memory pointer to LLVMPointer Type.
 
     Args:
@@ -60,7 +60,7 @@ def to_llvm_global_mem_ptr[
 @inline(.always)
 def to_llvm_shared_mem_ptr[
     type: AnyType
-](ptr: Pointer[type, address_space=.SHARED, ...]) -> __mlir_type.`!llvm.ptr<3>`:
+](ptr: Pointer[type, address_space=.shared, ...]) -> __mlir_type.`!llvm.ptr<3>`:
     """Cast shared memory pointer to LLVMPointer Type.
 
     Args:
@@ -165,13 +165,6 @@ comptime _dtype_to_llvm_type_i32[dtype: DType] = __mlir_type.`i32` if dtype in (
     DType.int32,
     DType.uint32,
 ) else _dtype_to_llvm_type_f64[dtype]
-
-comptime _dtype_to_llvm_type_i64[dtype: DType] = __mlir_type.`i64` if dtype in (
-    DType.int64,
-    DType.uint64,
-) else _dtype_to_llvm_type_i32[dtype]
-
-comptime dtype_to_llvm_type[dtype: DType] = _dtype_to_llvm_type_i64[dtype]
 
 
 @inline(.nodebug)
@@ -320,14 +313,14 @@ def _get_kgen_struct_fields[n: Int, dtype: DType]() -> StaticString:
 
 
 # `!kgen.struct` of N copies of `Scalar[dtype]`, built natively via
-# `TypeList.splat`; extracts work through `kgen.pack.extract` without a
+# `TypeList.Splat`; extracts work through `kgen.pack.extract` without a
 # deferred type.
 comptime _kgen_pack_splat_type[dtype: DType, n: Int] = __mlir_type[
     `!kgen.struct<`,
-    ~TypeList.splat[
-        Trait=TrivialRegisterPassable, count=n, type=Scalar[dtype]
+    ~TypeList.Splat[
+        Trait=TrivialRegisterPassable, count=n, T=Scalar[dtype]
     ]().values,
-    ` isParamPack>`,
+    `>`,
 ]
 
 

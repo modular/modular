@@ -19,12 +19,12 @@ for 1D, 2D, and 3D convolutions in NHWC/NDHWC layouts.
 """
 
 from std.collections import Optional
-from std.math import align_down, ceildiv
+from std.math import align_down, align_up, ceildiv
 from std.math.uutils import udivmod
 from std.memory import ThinAllocation, dealloc
 
 
-from std.os import abort, getenv
+from std.os import abort
 from std.ffi import _get_global_or_null, external_call
 from std.sys.info import align_of, simd_width_of, size_of
 
@@ -107,18 +107,21 @@ from linalg.utils import (
     partial_simd_store,
 )
 from max.gpu import block_dim, block_idx, thread_idx
-from max.gpu.host import DeviceBuffer, DeviceContext
-from max.gpu.host._legacy._amdgpu_hip import HIP
-from max.gpu.host._legacy._nvidia_cuda import CUDA
-from max.gpu.host.info import _is_sm10x_gpu
+from max.gpu.host import DeviceContext, GridBlockLaunchConfig
+from max.gpu.host import HIP
+from max.gpu.host import CUDA
+from max.gpu.host.info import B200, _is_sm10x_gpu
+from max.gpu.primitives.grid_controls import (
+    PDL,
+    PDLLevel,
+    pdl_launch_attributes,
+)
 from layout import (
     Coord,
-    IntTuple,
     TensorEngine,
     TensorLayout,
     TileTensor,
     UNKNOWN_VALUE,
-    coord_to_index_list,
     row_major,
     stack_allocation as tt_stack_allocation,
 )
@@ -128,8 +131,7 @@ from linalg.utils import partition_work
 from max.runtime.asyncrt import parallelism_level
 from max.runtime.tracing import Trace, TraceLevel, trace_arg
 
-from std.sys import has_amd_rdna_gpu_accelerator
-from std.utils.index import Index, IndexList
+from std.sys import get_defined_bool, has_amd_rdna_gpu_accelerator
 from std.utils.numerics import get_accum_type
 
 
@@ -141,6 +143,7 @@ from .conv_utils import (
     ConvSimdComputeFn,
     ConvSimdEpilogueFn,
     NoConvEpilogue,
+    _int_coord,
     align_down_residual,
     get_conv_num_partitions,
     get_conv_shape,
@@ -151,11 +154,12 @@ from .conv_utils import (
     get_partition,
     no_conv_simd_compute_fn,
     no_conv_simd_epilogue_fn,
-    reorder_padding,
 )
 from .gpu.amd.dispatch_3d import dispatch_amd_4wave_conv3d
 from .gpu.im2col_matmul_3d import dispatch_im2col_matmul_conv3d
 from .gpu.matmul_1x1x1_conv3d import dispatch_1x1x1_matmul_conv3d
+from .gpu.nvidia.cudnn_filter import fcrs_to_krsc
+from .gpu.nvidia.sm100.conv3d_dispatch import dispatch_conv3d_sm100
 from .gpu.nvidia.sm100.qslice_conv3d import dispatch_qslice_conv3d_sm100
 from nn.shapes import get_sliding_window_out_dim
 from nn.pad_gpu import pad_constant as pad_constant_gpu
@@ -185,31 +189,31 @@ struct Naive2dConvolution[
     var output: MutPointer[Scalar[Self.output_type], Self.output_origin]
     var input: ImmPointer[Scalar[Self.input_type], Self.input_origin]
     var filter: ImmPointer[Scalar[Self.filter_type], Self.filter_origin]
-    var pad_d: DynamicCoord[.int64, 2]
-    var pad_h: DynamicCoord[.int64, 2]
-    var pad_w: DynamicCoord[.int64, 2]
-    var stride: DynamicCoord[.int64, 3]
-    var dilation: DynamicCoord[.int64, 3]
+    var pad_d: DynamicCoord[DType.int, 2]
+    var pad_h: DynamicCoord[DType.int, 2]
+    var pad_w: DynamicCoord[DType.int, 2]
+    var stride: DynamicCoord[DType.int, 3]
+    var dilation: DynamicCoord[DType.int, 3]
     var num_groups: Int
 
     # Derived params.
-    var output_shape: DynamicCoord[.int64, 5]  # NDHWC layout.
-    var input_shape: DynamicCoord[.int64, 5]  # NDHWC layout.
-    var filter_shape: DynamicCoord[.int64, 5]  # QRSCF layout.
+    var output_shape: DynamicCoord[DType.int, 5]  # NDHWC layout.
+    var input_shape: DynamicCoord[DType.int, 5]  # NDHWC layout.
+    var filter_shape: DynamicCoord[DType.int, 5]  # QRSCF layout.
 
     @staticmethod
     def run(
         output: MutPointer[Scalar[Self.output_type], Self.output_origin],
         input: ImmPointer[Scalar[Self.input_type], Self.input_origin],
         filter: ImmPointer[Scalar[Self.filter_type], Self.filter_origin],
-        output_shape: IndexList[5],
-        input_shape: IndexList[5],
-        filter_shape: IndexList[5],
-        pad_d: IndexList[2],
-        pad_h: IndexList[2],
-        pad_w: IndexList[2],
-        stride: IndexList[3],
-        dilation: IndexList[3],
+        output_shape: Coord,
+        input_shape: Coord,
+        filter_shape: Coord,
+        pad_d: Coord,
+        pad_h: Coord,
+        pad_w: Coord,
+        stride: Coord,
+        dilation: Coord,
         num_groups: Int,
     ):
         # Create an instance of the convolution op.
@@ -238,27 +242,27 @@ struct Naive2dConvolution[
         output: MutPointer[Scalar[Self.output_type], Self.output_origin],
         input: ImmPointer[Scalar[Self.input_type], Self.input_origin],
         filter: ImmPointer[Scalar[Self.filter_type], Self.filter_origin],
-        output_shape: IndexList[5],
-        input_shape: IndexList[5],
-        filter_shape: IndexList[5],
-        pad_d: IndexList[2],
-        pad_h: IndexList[2],
-        pad_w: IndexList[2],
-        stride: IndexList[3],
-        dilation: IndexList[3],
+        output_shape: Coord,
+        input_shape: Coord,
+        filter_shape: Coord,
+        pad_d: Coord,
+        pad_h: Coord,
+        pad_w: Coord,
+        stride: Coord,
+        dilation: Coord,
         num_groups: Int,
     ):
         self.output = output
         self.input = input
         self.filter = filter
-        self.output_shape = Coord(output_shape)
-        self.input_shape = Coord(input_shape)
-        self.filter_shape = Coord(filter_shape)
-        self.pad_d = Coord(pad_d)
-        self.pad_h = Coord(pad_h)
-        self.pad_w = Coord(pad_w)
-        self.stride = Coord(stride)
-        self.dilation = Coord(dilation)
+        self.output_shape = _int_coord[5](output_shape)
+        self.input_shape = _int_coord[5](input_shape)
+        self.filter_shape = _int_coord[5](filter_shape)
+        self.pad_d = _int_coord[2](pad_d)
+        self.pad_h = _int_coord[2](pad_h)
+        self.pad_w = _int_coord[2](pad_w)
+        self.stride = _int_coord[3](stride)
+        self.dilation = _int_coord[3](dilation)
         self.num_groups = num_groups
 
     def _outer_loop(self):
@@ -292,7 +296,6 @@ struct Naive2dConvolution[
         var H = Int(self.input_shape[2])
         var W = Int(self.input_shape[3])
         var C = Int(self.input_shape[4])
-        var image_bound = Index(D, H, W)
         var C_per_group = C // self.num_groups
 
         # Filter dims.
@@ -308,38 +311,35 @@ struct Naive2dConvolution[
 
         var g = f // (F // self.num_groups)
 
-        var stride = coord_to_index_list(self.stride)
-        var dilation = coord_to_index_list(self.dilation)
-        # Padding offset, using the left padding only here.
-        var pad_lower = Index(
-            Int(self.pad_d[0]),
-            Int(self.pad_h[0]),
-            Int(self.pad_w[0]),
-        )
-
         for q in range(Q):
             for r in range(R):
                 for s in range(S):
-                    # Compute input access index, on the H and W dimension.
-                    var dhw = (
-                        # Output HxW with striding.
-                        Index(do, ho, wo) * stride
-                        +
-                        # Filter RxS with dilation.
-                        (Index(q, r, s) * dilation)
-                        - pad_lower
+                    # Input index: output index with striding, plus filter
+                    # index with dilation, minus the lower padding.
+                    var d_in = (
+                        do * self.stride[0]
+                        + q * self.dilation[0]
+                        - self.pad_d[0]
+                    )
+                    var h_in = (
+                        ho * self.stride[1]
+                        + r * self.dilation[1]
+                        - self.pad_h[0]
+                    )
+                    var w_in = (
+                        wo * self.stride[2]
+                        + s * self.dilation[2]
+                        - self.pad_w[0]
                     )
 
                     # Check that the current image index is within valid range
                     #  on the input image data tensor.
-                    if Index(0, 0, 0) <= dhw < image_bound:
+                    if 0 <= d_in < D and 0 <= h_in < H and 0 <= w_in < W:
                         # Iterate on channels dimension.
                         for c in range(C_per_group * g, C_per_group * (g + 1)):
                             # Accumulate product of input data filter data.
                             var input_val = self.input[
-                                c
-                                + C
-                                * (dhw[2] + W * (dhw[1] + H * (dhw[0] + D * n)))
+                                c + C * (w_in + W * (h_in + H * (d_in + D * n)))
                             ]
                             var c_in_group = c % C_per_group
                             var filter_val = self.filter[
@@ -367,24 +367,26 @@ struct Naive2dConvolution[
 
 
 @inline(.always)
-def _m_to_n_ho_wo_nhwc(m: Int, HO: Int, WO: Int) -> IndexList[3]:
+def _m_to_n_ho_wo_nhwc(m: Int, HO: Int, WO: Int) -> Tuple[Int, Int, Int]:
     """Converts post-im2col m dimension index to pre-im2col coordinates on
     (N, Hout, Wout) dimensions.
         Args:
             m (Int): Index on M dimension.
             conv_shape (ConvShape): convolution dimension description.
 
-        Returns (IndexList):
+        Returns (Tuple):
             The translated 3d indices in (N, Hout, Wout) format.
     TODO: This utility should be generalized into a im2col util
     class with some additional layout agnostic logic.
     """
     var n, rem = divmod(m, HO * WO)
     var ho, wo = divmod(rem, WO)
-    return Index(n, ho, wo)
+    return (n, ho, wo)
 
 
-# Reduce helper when the input channel dimension is partitioned.
+# Reduce helper when the input channel dimension is partitioned. Partition 0
+# accumulates in `output`, and `scratch` holds partitions 1 to
+# `num_partitions - 1`, so the reduction adds `scratch` into `output` in place.
 @inline(.always)
 def _reduce_output[
     dtype: DType,
@@ -396,14 +398,14 @@ def _reduce_output[
     scratch: TileTensor[dtype, ...],
     output: TileTensor[mut=True, dtype, ...],
     N: Int,
-    output_space_dims: IndexList,
+    output_space_dims: Coord,
     F: Int,
     num_partitions: Int,
     num_threads: Int,
     epilogue_fn: EpilogueFnType,
     ctx: Optional[DeviceContext.CPU] = None,
 ):
-    var num_rows = N * output_space_dims.flattened_length()
+    var num_rows = N * output_space_dims.product()
     var buf_size = num_rows * F
 
     # Reduce from the output scratch buffer to the actual output.
@@ -413,30 +415,30 @@ def _reduce_output[
         var reduce_range = partition_work(tid, num_threads, num_rows, 1)
 
         @inline(.always)
+        @__allow_legacy_any_origin_fields
         def sum[
             width: Int
         ](offset: Int) {F, scratch, num_partitions, output, imm buf_size, mut}:
             var tid_output_offset = reduce_range[0] * F + offset
-            var vec = scratch.load[width=width, alignment=align_of[dtype]()](
-                Coord(tid_output_offset)
+            var output_coord = output.layout.idx2crd(tid_output_offset)
+            var vec = output.load[width=width, alignment=align_of[dtype]()](
+                output_coord
             )
             # The number of partitions here is typically small.
             # There may not be much benefit from unrolling the reduction axis.
             # Only unroll the last dimension.
             for i in range(1, num_partitions):
                 vec += scratch.load[width=width, alignment=align_of[dtype]()](
-                    Coord(tid_output_offset + i * buf_size)
+                    Coord(tid_output_offset + (i - 1) * buf_size)
                 )
-            output.store[alignment=align_of[dtype]()](
-                output.layout.idx2crd(tid_output_offset), vec
-            )
+            output.store[alignment=align_of[dtype]()](output_coord, vec)
 
         vectorize[simd_size, unroll_factor=4](reduce_range[1] * F, sum)
 
         comptime if has_epilogue:
             for m in range(reduce_range[0], reduce_range[0] + reduce_range[1]):
                 var nhowo = _m_to_n_ho_wo_nhwc(
-                    m, output_space_dims[0], output_space_dims[1]
+                    m, Int(output_space_dims[0]), Int(output_space_dims[1])
                 )
                 epilogue_fn((nhowo[0], nhowo[1], nhowo[2], 0), F)
 
@@ -523,7 +525,7 @@ struct ConvDirectNHWC[
     # padded, only ho is partitioned for now.
     var partition: ConvPartition
 
-    var cf_tile_size: DynamicCoord[.int64, 2]
+    var cf_tile_size: Coord[Int, Int]
 
     var epilogue_fn: Self.EpilogueFnType
 
@@ -567,7 +569,6 @@ struct ConvDirectNHWC[
     # `epilogue_fn` reads back the rows of `output` that `run` writes, which
     # is safe: each row is read only after it has been fully written.
     @staticmethod
-    @__unsafe_nested_origins_read_only
     def run(
         output: TileTensor[
             Self.output_type, Self.output_layout, Self.output_origin
@@ -626,19 +627,26 @@ struct ConvDirectNHWC[
         var num_partitions = get_conv_num_partitions[
             micro_kernel_height, micro_kernel_f_size
         ](num_threads, conv_shape)
-        var num_tasks = num_partitions.flattened_length()
+        var num_tasks = num_partitions.product()
 
-        # Safety: the scratch pointer below will alias the output_ptr, so cast to MutAnyOrigin
-        # here to turn off the check.
-        var output_ptr = output.ptr.unsafe_origin_cast[MutUntrackedOrigin]()
+        # Partition 0 of the input channels accumulates in `output`, and each
+        # other partition accumulates in its own slice of `scratch`.
+        # Safety: the task outputs alias `output`, so cast to an untracked
+        # origin here to turn off the check.
+        var output_ptr = output.unsafe_ptr().unsafe_origin_cast[
+            MutUntrackedOrigin
+        ]()
         var output_size = output.num_elements()
-        var scratch_size = num_partitions[1] * output_size
+        var scratch_size = (num_partitions[1] - 1) * output_size
+        var scratch_ptr = output_ptr
         if num_partitions[1] > 1:
-            output_ptr = alloc[Scalar[Self.output_type]](
+            scratch_ptr = alloc[Scalar[Self.output_type]](
                 {length = scratch_size}
             ).unsafe_leak()
-        # Wrap the pointer inside TileTensor so it can be properly captured by async closure.
-        var output_scratch = TileTensor(output_ptr, row_major(scratch_size))
+        # Wrap the pointers inside TileTensor so they can be properly captured
+        # by async closure.
+        var output_flat = TileTensor(output_ptr, row_major(output_size))
+        var output_scratch = TileTensor(scratch_ptr, row_major(scratch_size))
 
         @inline(.always)
         def task_func(
@@ -646,6 +654,7 @@ struct ConvDirectNHWC[
         ) {
             var num_partitions,
             var cf_tile_size,
+            var output_flat,
             var output_scratch,
             var output_size,
             imm,
@@ -661,18 +670,21 @@ struct ConvDirectNHWC[
             if partition.empty():
                 return
 
-            var task_tile_size = Index(
+            var task_tile_size = Coord(
                 min(cf_tile_size[0], partition.c_size), cf_tile_size[1]
             )
 
             # TODO: Need to have a more robust way to compute task_id_c
             var task_id_c = (task_id // num_partitions[2]) % num_partitions[1]
+            var task_output_ptr = output_flat.unsafe_ptr()
+            if task_id_c > 0:
+                task_output_ptr = output_scratch.unsafe_ptr().unsafe_offset(
+                    (task_id_c - 1) * output_size
+                )
             var task_output = TileTensor[
                 Self.output_type, Self.output_layout, Self.output_origin
             ](
-                (
-                    output_scratch.ptr.unsafe_offset(task_id_c * output_size)
-                ).unsafe_origin_cast[Self.output_origin](),
+                task_output_ptr.unsafe_origin_cast[Self.output_origin](),
                 output.layout,
             )
 
@@ -693,7 +705,7 @@ struct ConvDirectNHWC[
                 filter,
                 conv_shape,
                 partition,
-                Coord(task_tile_size),
+                task_tile_size,
                 epilogue_fn,
             )
             instance._batch_group_loop()
@@ -718,7 +730,7 @@ struct ConvDirectNHWC[
                 ctx,
             )
             dealloc(
-                ThinAllocation(unsafe_owned_ptr=output_ptr).unsafe_with_layout(
+                ThinAllocation(unsafe_owned_ptr=scratch_ptr).unsafe_with_layout(
                     {length = scratch_size}
                 )
             )
@@ -949,13 +961,13 @@ struct ConvDirectNHWC[
             acc.init(0)
         else:
             acc.load[partial_load=has_residual](
-                self.output.ptr.unsafe_offset(output_offset),
+                self.output.unsafe_ptr().unsafe_offset(output_offset),
                 self.conv_shape.f,
                 self.conv_shape.f_per_group() % simd_size,
             )
         var filter_ptr: ImmPointer[
             Scalar[Self.filter_type], Self.filter_origin
-        ] = self.filter.ptr
+        ] = self.filter.unsafe_ptr()
 
         comptime if Self.filter_packed:
             # Move the pointer to the current group's start.
@@ -989,7 +1001,7 @@ struct ConvDirectNHWC[
                 # each c, we access micro_kernel_f_size contiguous elements.
                 # These contiguous segments are strided by F.
                 comptime if not Self.filter_packed:
-                    filter_ptr = self.filter.ptr.unsafe_offset(
+                    filter_ptr = self.filter.unsafe_ptr().unsafe_offset(
                         (s + r * self.conv_shape.s())
                         * self.conv_shape.c
                         * self.conv_shape.f
@@ -1007,7 +1019,7 @@ struct ConvDirectNHWC[
                     input_base_offsets,
                     input_offset,
                     c_tile_size,
-                    self.input.ptr,
+                    self.input.unsafe_ptr(),
                     filter_ptr,
                     acc,
                 )
@@ -1019,7 +1031,7 @@ struct ConvDirectNHWC[
                     )
 
         acc.store[partial_store=has_residual](
-            self.output.ptr.unsafe_offset(output_offset),
+            self.output.unsafe_ptr().unsafe_offset(output_offset),
             self.conv_shape.f,
             self.conv_shape.f_per_group() % simd_size,
         )
@@ -1333,9 +1345,9 @@ struct ConvDirectNHWC[
         var g = self.conv_shape.f_to_group(f_tile_offset)
 
         # Filter pointer to the current cf tile offset location.
-        # Use ImmutAnyOrigin to detach from self's filter_origin for aliasing.
+        # Use ImmAnyOrigin to detach from self's filter_origin for aliasing.
         var filter_ptr: Pointer[
-            Scalar[Self.filter_type], type_of(self.filter.ptr).origin
+            Scalar[Self.filter_type], type_of(self.filter.unsafe_ptr()).origin
         ]
 
         comptime if Self.filter_packed:
@@ -1355,17 +1367,17 @@ struct ConvDirectNHWC[
                 * micro_kernel_f_size
             )
         else:
-            filter_ptr = self.filter.ptr.unsafe_offset(
+            filter_ptr = self.filter.unsafe_ptr().unsafe_offset(
                 c_tile_offset * self.conv_shape.f + f_tile_offset
             )
 
         # Pointer to input and output of the current sample (batch dim).
         # fmt: off
-        var input_ptr  = self.input.ptr.unsafe_offset(c_tile_offset) \
+        var input_ptr  = self.input.unsafe_ptr().unsafe_offset(c_tile_offset) \
                        .unsafe_offset(self.conv_shape.input_image_flat_size() \
                        * self.conv_shape.c * n)
 
-        var output_ptr = self.output.ptr.unsafe_offset(f_tile_offset) \
+        var output_ptr = self.output.unsafe_ptr().unsafe_offset(f_tile_offset) \
                        .unsafe_offset(self.conv_shape.output_image_flat_size() \
                        * self.conv_shape.f * n)
         # fmt: on
@@ -1445,6 +1457,8 @@ struct ConvDirectNHWC[
                     left_pad_impact_end,
                     right_pad_impact_start,
                 )
+            case _:
+                pass
 
     def output_space_loop_1d[
         micro_kernel_height: Int,
@@ -1591,7 +1605,7 @@ struct ConvDirectNHWC[
                     f_tile_size,
                     rebind[ConvShape[2]](self.conv_shape),
                     n,
-                    Index(ho, wo),
+                    Coord(ho, wo),
                     self.epilogue_fn,
                 )
 
@@ -1667,6 +1681,7 @@ struct ConvDirectNHWC[
                 # The bases can't be captured mutably, so derive the per-tile
                 # pointers from wo instead of incrementing across calls.
                 @inline(.always)
+                @__allow_legacy_any_origin_fields
                 def work_fn[
                     height: Int, effected_by_padding: Bool
                 ](wo: Int) {
@@ -1704,7 +1719,7 @@ struct ConvDirectNHWC[
                         f_tile_size,
                         rebind[ConvShape[3]](conv_shape),
                         n,
-                        Index(do, ho, wo),
+                        Coord(do, ho, wo),
                         epilogue_fn,
                     )
 
@@ -1802,20 +1817,24 @@ struct ConvDirectNHWC[
         comptime F = Self.output_layout.static_shape[3]  # NHWC
 
         var filter_base: Pointer[
-            Scalar[Self.filter_type], type_of(self.filter.ptr).origin
+            Scalar[Self.filter_type], type_of(self.filter.unsafe_ptr()).origin
         ]
 
         comptime if Self.filter_packed:
-            filter_base = self.filter.ptr.unsafe_offset(
+            filter_base = self.filter.unsafe_ptr().unsafe_offset(
                 f_tile_offset * C * R * S + c_tile_offset * micro_kernel_f_size
             )
         else:
-            filter_base = self.filter.ptr.unsafe_offset(
+            filter_base = self.filter.unsafe_ptr().unsafe_offset(
                 c_tile_offset * F + f_tile_offset
             )
 
-        var input_curr_image = self.input.ptr.unsafe_offset(n * W * H * C)
-        var output_curr_image = self.output.ptr.unsafe_offset(n * WO * HO * F)
+        var input_curr_image = self.input.unsafe_ptr().unsafe_offset(
+            n * W * H * C
+        )
+        var output_curr_image = self.output.unsafe_ptr().unsafe_offset(
+            n * WO * HO * F
+        )
         var conv_attr_dyn = materialize[Self.conv_attr]()
 
         for ho in range(
@@ -1899,6 +1918,7 @@ struct ConvDirectNHWC[
                 var stride_w = conv_attr_dyn.strides()[1]
 
                 @inline(.always)
+                @__allow_legacy_any_origin_fields
                 def update_middle[
                     height: Int
                 ](wo: Int) {
@@ -2039,7 +2059,7 @@ struct ConvDirectNHWC[
         var acc = _Accumulator[
             Self.output_type, micro_kernel_height, micro_kernel_width, simd_size
         ]()
-        acc.load(output_micro_tile.ptr, micro_kernel_width * simd_size)
+        acc.load(output_micro_tile.unsafe_ptr(), micro_kernel_width * simd_size)
 
         comptime W = Self.input_layout.static_shape[2]  # NHWC
         comptime H = Self.input_layout.static_shape[1]  # NHWC
@@ -2106,7 +2126,9 @@ struct ConvDirectNHWC[
 
             h_shift += conv_attr_dyn.dilations()[0]
 
-        acc.store(output_micro_tile.ptr, micro_kernel_width * simd_size)
+        acc.store(
+            output_micro_tile.unsafe_ptr(), micro_kernel_width * simd_size
+        )
         # Store the micro tile
         self._store_output_micro_tile[
             micro_kernel_height,
@@ -2382,18 +2404,18 @@ def accumulate_wo_tile_2d[
     filter_dt: DType,
 ](
     c_tile_size: Int,
-    RS: IndexList[2],
+    RS: Coord[Int, Int],
     mut acc: _Accumulator,
     input: ImmPointer[Scalar[input_dt], ...],
     input_stride: Int,
-    input_stride_to_nbr: IndexList[2],
+    input_stride_to_nbr: Coord[Int, Int],
     filter: ImmPointer[Scalar[filter_dt], ...],
     filter_stride: Int,
-    filter_stride_to_nbr: IndexList[2],
+    filter_stride_to_nbr: Coord[Int, Int],
     partial_load_filter_size: Int,
-    hw: IndexList[2],
-    HW: IndexList[2],
-    dilation: IndexList[2],
+    hw: Coord[Int, Int],
+    HW: Coord[Int, Int],
+    dilation: Coord[Int, Int],
 ):
     """Accumulates one output row tile for a 2D convolution by iterating over the
     R and S filter-window dimensions and delegating each row to
@@ -2493,7 +2515,7 @@ def conv2d_update_wo_tile[
     f_tile_size: Int,
     conv_shape: ConvShape[2],
     n: Int,
-    howo: IndexList[2],
+    howo: Coord[Int, Int],
     epilogue_fn: EpilogueFnType,
 ):
     """Updates one micro tile of the 2D convolution output for a given
@@ -2568,7 +2590,7 @@ def conv2d_update_wo_tile[
     var filter_stride = micro_kernel_f_size if filter_packed else conv_shape.f
 
     # Input coordinates
-    var hw = Index(
+    var hw = Coord(
         howo[0] * conv_shape.stride_at[0]() - conv_shape.pad_h_lower(),
         howo[1] * conv_shape.stride_at[1]() - conv_shape.pad_w_lower(),
     )
@@ -2607,7 +2629,7 @@ def conv2d_update_wo_tile[
         conv_shape.f % simd_size,
         hw,
         (conv_shape.h(), conv_shape.w()),
-        coord_to_index_list(conv_shape.dilation),
+        _int_coord[2](conv_shape.dilation),
     )
 
     # Store the micro tile
@@ -2654,18 +2676,18 @@ def accumulate_wo_tile_3d[
     filter_dt: DType,
 ](
     c_tile_size: Int,
-    QRS: IndexList[3],
+    QRS: Coord[Int, Int, Int],
     mut acc: _Accumulator,
     input: ImmPointer[Scalar[input_dt], ...],
     input_stride: Int,
-    input_stride_to_nbr: IndexList[3],
+    input_stride_to_nbr: Coord[Int, Int, Int],
     filter: ImmPointer[Scalar[filter_dt], ...],
     filter_stride: Int,
-    filter_stride_to_nbr: IndexList[3],
+    filter_stride_to_nbr: Coord[Int, Int, Int],
     partial_load_filter_size: Int,
-    dhw: IndexList[3],
-    DHW: IndexList[3],
-    dilation: IndexList[3],
+    dhw: Coord[Int, Int, Int],
+    DHW: Coord[Int, Int, Int],
+    dilation: Coord[Int, Int, Int],
 ):
     """Accumulates one output row tile for a 3D convolution by iterating over
     the Q filter-window depth dimension and delegating each depth slice to
@@ -2727,18 +2749,18 @@ def accumulate_wo_tile_3d[
             effected_by_padding,
         ](
             c_tile_size,
-            Index(QRS[1], QRS[2]),
+            Coord(QRS[1], QRS[2]),
             acc,
             input_ptr,
             input_stride,
-            Index(input_stride_to_nbr[1], input_stride_to_nbr[2]),
+            Coord(input_stride_to_nbr[1], input_stride_to_nbr[2]),
             filter_ptr,
             filter_stride,
-            Index(filter_stride_to_nbr[1], filter_stride_to_nbr[2]),
+            Coord(filter_stride_to_nbr[1], filter_stride_to_nbr[2]),
             partial_load_filter_size,
-            Index(dhw[1], dhw[2]),
-            Index(DHW[1], DHW[2]),
-            Index(dilation[1], dilation[2]),
+            Coord(dhw[1], dhw[2]),
+            Coord(DHW[1], DHW[2]),
+            Coord(dilation[1], dilation[2]),
         )
 
 
@@ -2766,7 +2788,7 @@ def conv3d_update_wo_tile[
     f_tile_size: Int,
     conv_shape: ConvShape[3],
     n: Int,
-    dohowo: IndexList[3],
+    dohowo: Coord[Int, Int, Int],
     epilogue_fn: EpilogueFnType,
 ):
     """Updates one micro tile of the 3D convolution output for a given
@@ -2838,7 +2860,7 @@ def conv3d_update_wo_tile[
     var filter_stride = micro_kernel_f_size if filter_packed else conv_shape.f
 
     # Input coordinates
-    var dhw = Index(
+    var dhw = Coord(
         dohowo[0] * conv_shape.stride_at[0]() - conv_shape.pad_d_lower(),
         dohowo[1] * conv_shape.stride_at[1]() - conv_shape.pad_h_lower(),
         dohowo[2] * conv_shape.stride_at[2]() - conv_shape.pad_w_lower(),
@@ -2867,18 +2889,18 @@ def conv3d_update_wo_tile[
         effected_by_padding,
     ](
         c_tile_size,
-        coord_to_index_list(conv_shape.filter_dims),
+        _int_coord[3](conv_shape.filter_dims),
         acc,
         input,
         conv_shape.c * conv_shape.stride_at[2](),
-        Index(input_stride_by_q, input_stride_by_r, input_stride_by_s),
+        Coord(input_stride_by_q, input_stride_by_r, input_stride_by_s),
         filter,
         filter_stride,
-        Index(filter_stride_by_q, filter_stride_by_r, filter_stride_by_s),
+        Coord(filter_stride_by_q, filter_stride_by_r, filter_stride_by_s),
         conv_shape.f % simd_size,
         dhw,
-        coord_to_index_list(conv_shape.input_dims),
-        coord_to_index_list(conv_shape.dilation),
+        _int_coord[3](conv_shape.input_dims),
+        _int_coord[3](conv_shape.dilation),
     )
 
     # Store the micro tile
@@ -2914,52 +2936,9 @@ def conv3d_update_wo_tile[
 
 
 @inline(.always)
-def pack_filter_shape_impl[
-    filter_type: DType
-](Q: Int, R: Int, S: Int, C: Int, F: Int, num_groups: Int) -> IndexList[6]:
-    """
-    Compute the shape of packed filter. The packed layout is FRSCf.
-    shape_ref should be allocated with size 5 outside this kernel.
-
-    Parameters:
-        filter_type: Element type of the filter, used to determine the
-            SIMD width for packing.
-
-    Args:
-        Q: Original Q filter dimension.
-        R: Original R filter dimension.
-        S: Original S filter dimension.
-        C: Original C filter dimension.
-        F: Original F filter dimension.
-        num_groups: Number of groups in the convolution.
-
-    Returns:
-        The output shape.
-    """
-    comptime simd_size = simd_width_of[filter_type]()
-    comptime micro_kernel_width = get_direct_conv_micro_kernel_width()
-    comptime micro_kernel_f_size = micro_kernel_width * simd_size
-
-    assert (
-        F % num_groups == 0
-    ), "number of filters F must be divisible by number of groups"
-    var F_per_group = F // num_groups
-
-    var output_shape = IndexList[6]()
-    output_shape[0] = num_groups * ceildiv(F_per_group, micro_kernel_f_size)
-    output_shape[1] = Q
-    output_shape[2] = R
-    output_shape[3] = S
-    output_shape[4] = C
-    output_shape[5] = micro_kernel_f_size
-
-    return output_shape
-
-
-@inline(.always)
 def pack_conv_filter_shape(
     filter: TileTensor, num_groups: Int
-) -> IndexList[filter.flat_rank + 1]:
+) -> DynamicCoord[DType.int, filter.flat_rank + 1]:
     """
     Compute the output shape of convolution filter packing.
 
@@ -2984,12 +2963,14 @@ def pack_conv_filter_shape(
     var F_per_group = F // num_groups
 
     # FRSCf layout.
-    var packed_shape = IndexList[filter.flat_rank + 1]()
-    packed_shape[0] = num_groups * ceildiv(F_per_group, micro_kernel_f_size)
-    packed_shape[filter.flat_rank] = micro_kernel_f_size
+    var packed_shape = DynamicCoord[DType.int, filter.flat_rank + 1]()
+    packed_shape.replace_dynamic[0](
+        num_groups * ceildiv(F_per_group, micro_kernel_f_size)
+    )
+    packed_shape.replace_dynamic[filter.flat_rank](micro_kernel_f_size)
 
     comptime for i in range(filter.flat_rank - 1):
-        packed_shape[i + 1] = Int(filter.dim[i]())
+        packed_shape.replace_dynamic[i + 1](Int(filter.dim[i]()))
 
     return packed_shape
 
@@ -2997,14 +2978,14 @@ def pack_conv_filter_shape(
 @inline(.always)
 def pack_filter_shape[
     filter_type: DType,
-    input_shape: IntTuple,
-    filter_shape: IntTuple,
-    output_shape: IntTuple,
-    strides: IntTuple,
-    dilations: IntTuple,
-    paddings: IntTuple,
+    input_shape: Coord,
+    filter_shape: Coord,
+    output_shape: Coord,
+    strides: Coord,
+    dilations: Coord,
+    paddings: Coord,
     num_groups: Int,
-](filter: TileTensor) -> IndexList[filter.flat_rank + 1]:
+](filter: TileTensor) -> DynamicCoord[DType.int, filter.rank + 1]:
     """
     Compute the shape of packed filter. The packed layout is FRSCf.
     shape_ref should be allocated with size 5 outside this kernel.
@@ -3031,6 +3012,7 @@ def pack_filter_shape[
     Returns:
         The output shape.
     """
+    comptime assert filter.rank == filter.flat_rank, "filter must be flat"
     comptime simd_size = simd_width_of[filter_type]()
 
     var F = Int(filter.dim[filter.flat_rank - 1]())  # RSCF layout
@@ -3041,23 +3023,18 @@ def pack_filter_shape[
     var F_per_group = F // num_groups
 
     comptime conv_attr = ConvInfoStatic[filter.flat_rank - 2](
-        pad=reorder_padding[filter.flat_rank - 2](IntTuple(paddings)),
-        stride=IntTuple(strides),
-        dilation=IntTuple(dilations),
+        pad=paddings,
+        stride=strides,
+        dilation=dilations,
         num_groups=num_groups,
     )
 
     # TODO: extend to 1D/3D.
-    comptime WO = output_shape[
-        2
-    ].value() if filter.flat_rank == 4 and output_shape[
-        2
-    ].value() != UNKNOWN_VALUE else UNKNOWN_VALUE
-    comptime F_NHWC = output_shape[
-        filter.flat_rank - 1
-    ].value() if output_shape[
-        filter.flat_rank - 1
-    ].value() != UNKNOWN_VALUE else UNKNOWN_VALUE
+    comptime WO = (
+        output_shape.Ts[2].static_value if filter.flat_rank
+        == 4 else UNKNOWN_VALUE
+    )
+    comptime F_NHWC = output_shape.Ts[filter.flat_rank - 1].static_value
     comptime micro_kernel_shape = get_micro_kernel_shape[
         filter.flat_rank - 2,
         WO,
@@ -3070,12 +3047,14 @@ def pack_filter_shape[
     comptime micro_kernel_f_size = micro_kernel_width * simd_size
 
     # FSCf/FRSCf/FQRSCf layout.
-    var packed_shape = IndexList[filter.flat_rank + 1]()
-    packed_shape[0] = num_groups * ceildiv(F_per_group, micro_kernel_f_size)
-    packed_shape[filter.flat_rank] = micro_kernel_f_size
+    var packed_shape = DynamicCoord[DType.int, filter.rank + 1]()
+    packed_shape.replace_dynamic[0](
+        num_groups * ceildiv(F_per_group, micro_kernel_f_size)
+    )
+    packed_shape.replace_dynamic[filter.flat_rank](micro_kernel_f_size)
 
     comptime for i in range(filter.flat_rank - 1):
-        packed_shape[i + 1] = Int(filter.dim[i]())
+        packed_shape.replace_dynamic[i + 1](Int(filter.dim[i]()))
 
     return packed_shape
 
@@ -3113,7 +3092,7 @@ def _get_group_filter_base(
                    * micro_kernel_f_size
     # fmt: on
 
-    return packed_filter.ptr.unsafe_offset(group_idx * group_size)
+    return packed_filter.unsafe_ptr().unsafe_offset(group_idx * group_size)
 
 
 @inline(.always)
@@ -3372,19 +3351,19 @@ def conv_shape[
     dilations_type: DType,
     paddings_type: DType,
 ](
-    input_buf: TileTensor[mut=False, input_type, address_space=.GENERIC, ...],
-    filter_buf: TileTensor[mut=False, filter_type, address_space=.GENERIC, ...],
+    input_buf: TileTensor[mut=False, input_type, address_space=.generic, ...],
+    filter_buf: TileTensor[mut=False, filter_type, address_space=.generic, ...],
     strides_buf: TileTensor[
-        mut=False, strides_type, address_space=.GENERIC, ...
+        mut=False, strides_type, address_space=.generic, ...
     ],
     dilations_buf: TileTensor[
-        mut=False, dilations_type, address_space=.GENERIC, ...
+        mut=False, dilations_type, address_space=.generic, ...
     ],
     paddings_buf: TileTensor[
-        mut=False, paddings_type, address_space=.GENERIC, ...
+        mut=False, paddings_type, address_space=.generic, ...
     ],
     num_groups_scalar: Scalar,
-) raises -> IndexList[input_buf.flat_rank]:
+) raises -> DynamicCoord[DType.int, input_buf.rank]:
     """
     Compute the output shape of a `conv` operation, and assert the inputs are
     compatible.
@@ -3448,9 +3427,9 @@ def conv_shape[
             "[convolution] output_channels must be divisible by num_groups"
         )
 
-    var output_shape = IndexList[input_buf.flat_rank]()
-    output_shape[0] = batch_size
-    output_shape[input_buf.flat_rank - 1] = output_channels
+    var output_shape = DynamicCoord[DType.int, input_buf.rank]()
+    output_shape.replace_dynamic[0](batch_size)
+    output_shape.replace_dynamic[input_buf.flat_rank - 1](output_channels)
 
     comptime for i in range(1, input_buf.flat_rank - 1):
         var input_spatial_dim = Int(input_buf.dim(i))
@@ -3463,7 +3442,7 @@ def conv_shape[
         # below; short-circuit here so the encoder can run unconditionally
         # on an empty placeholder image.
         if input_spatial_dim == 0:
-            output_shape[i] = 0
+            output_shape.replace_dynamic[i](0)
             continue
 
         var output_spatial_dim = get_sliding_window_out_dim(
@@ -3477,14 +3456,11 @@ def conv_shape[
         if output_spatial_dim <= 0:
             raise Error("[convolution] output spatial dim must be positive")
 
-        output_shape[i] = output_spatial_dim
+        output_shape.replace_dynamic[i](output_spatial_dim)
 
     return output_shape
 
 
-# `elementwise_lambda` may read and write `output`, which is safe: it is
-# applied to each output row only after that row has been fully written.
-@__unsafe_nested_origins_read_only
 def conv_nhwc_direct[
     conv_info_rank: Int,
     EpilogueFnType: ConvSimdEpilogueFn,
@@ -3496,14 +3472,14 @@ def conv_nhwc_direct[
     conv_info_static: ConvInfoStatic[conv_info_rank],
     has_epilogue_fusion: Bool,
 ](
-    input: TileTensor[mut=False, input_type, address_space=.GENERIC, ...],
-    filter: TileTensor[mut=False, filter_type, address_space=.GENERIC, ...],
-    output: TileTensor[mut=True, output_type, address_space=.GENERIC, ...],
-    stride: IndexList[conv_info_rank],
-    dilation: IndexList[conv_info_rank],
-    pad_d: IndexList[2],
-    pad_h: IndexList[2],
-    pad_w: IndexList[2],
+    input: TileTensor[mut=False, input_type, address_space=.generic, ...],
+    filter: TileTensor[mut=False, filter_type, address_space=.generic, ...],
+    output: TileTensor[mut=True, output_type, address_space=.generic, ...],
+    stride: Coord,
+    dilation: Coord,
+    pad_d: Coord,
+    pad_h: Coord,
+    pad_w: Coord,
     num_groups: Int,
     elementwise_lambda: EpilogueFnType,
     ctx: Optional[DeviceContext.CPU] = None,
@@ -3553,27 +3529,26 @@ def conv_nhwc_direct[
 
     # Rebuild the views with the default engine and index type that
     # `ConvDirectNHWC` is declared with.
-    var input_tt = TileTensor(input.ptr, input.layout)
-    var filter_tt = TileTensor(filter.ptr, filter.layout)
-    var output_tt = TileTensor(output.ptr, output.layout)
+    var input_tt = TileTensor(input.unsafe_ptr(), input.layout)
+    var filter_tt = TileTensor(filter.unsafe_ptr(), filter.layout)
+    # FIXME: The epilogue captures output while the convolution also takes it
+    # mutably; each row is read only after convolution writes it.
+    var output_tt = TileTensor(
+        output.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+        output.layout,
+    )
 
     @inline(.always)
     def description_fn() {imm} -> String:
         return ";".join(
             [
-                trace_arg(
-                    "input", coord_to_index_list(input.layout.shape_coord())
-                ),
-                trace_arg(
-                    "filter", coord_to_index_list(filter.layout.shape_coord())
-                ),
-                trace_arg(
-                    "output", coord_to_index_list(output.layout.shape_coord())
-                ),
-                "group=" + String(num_groups),
-                "stride=" + "x".join([stride]),
-                "padding_h=" + "x".join([pad_h]),
-                "padding_w=" + "x".join([pad_w]),
+                trace_arg("input", input.layout.shape_coord()),
+                trace_arg("filter", filter.layout.shape_coord()),
+                trace_arg("output", output.layout.shape_coord()),
+                String(t"group={num_groups}"),
+                String(t"stride={stride}"),
+                String(t"padding_h={pad_h}"),
+                String(t"padding_w={pad_w}"),
             ]
         )
 
@@ -3585,11 +3560,11 @@ def conv_nhwc_direct[
             output,
             input,
             filter,
-            stride,
-            dilation,
-            pad_d,
-            pad_h,
-            pad_w,
+            _int_coord[conv_info_rank, DType.int64](stride),
+            _int_coord[conv_info_rank, DType.int64](dilation),
+            _int_coord[2, DType.int64](pad_d),
+            _int_coord[2, DType.int64](pad_h),
+            _int_coord[2, DType.int64](pad_w),
             num_groups,
         )
 
@@ -3599,16 +3574,11 @@ def conv_nhwc_direct[
             comptime simd_size = simd_width_of[output_type]()
 
             @inline(.always)
-            def body[width: Int](idx: Int) {coords, output, imm}:
+            def body[width: Int](idx: Int) {coords, output_tt, imm}:
                 comptime last = input.rank - 1
                 var curr_coords = coords
                 curr_coords.replace_dynamic[last](Int(coords[last]) + idx)
-
-                # Read through the parameter, not the local `output_tt`
-                # view: this closure outlives the last explicit use of the
-                # locals in this frame, and the parameter is alive for the
-                # whole call.
-                var vec = output.load[width=width](curr_coords)
+                var vec = output_tt.load[width=width](curr_coords)
                 elementwise_lambda(curr_coords, vec)
 
             vectorize[simd_size](f_size, body)
@@ -3632,6 +3602,101 @@ def conv_nhwc_direct[
             elementwise_epilogue,
             ctx,
         )
+
+
+def conv_nhwc_direct[
+    conv_info_rank: Int,
+    EpilogueFnType: ConvSimdEpilogueFn,
+    OutputLayoutType: TensorLayout,
+    //,
+    input_type: DType,
+    filter_type: DType,
+    output_type: DType,
+    filter_packed: Bool,
+    conv_info_static: ConvInfoStatic[conv_info_rank],
+](
+    input: TileTensor[mut=False, input_type, address_space=.generic, ...],
+    filter: TileTensor[mut=False, filter_type, address_space=.generic, ...],
+    output_layout: OutputLayoutType,
+    stride: Coord,
+    dilation: Coord,
+    pad_d: Coord,
+    pad_h: Coord,
+    pad_w: Coord,
+    num_groups: Int,
+    elementwise_lambda: EpilogueFnType,
+    ctx: DeviceContext,
+) raises:
+    """Runs a direct (register-tiled) NHWC convolution on CPU and hands every
+    output vector to an elementwise epilogue.
+
+    The same convolution as the overload that takes `output`, for a caller
+    whose epilogue owns every write, such as a graph op whose output is fused.
+    The kernel keeps partial sums in memory between input-channel tiles, so
+    this overload accumulates in a temporary buffer with the output's shape
+    and gives each finished row to `elementwise_lambda`. The output is given
+    as a layout, so the kernel never sees a pointer it could write through.
+
+    Parameters:
+        conv_info_rank: Number of spatial dimensions in the convolution (1,
+            2, or 3) (inferred).
+        EpilogueFnType: Type of `elementwise_lambda` (inferred).
+        OutputLayoutType: Type of `output_layout` (inferred).
+        input_type: Element type of the input tensor.
+        filter_type: Element type of the filter tensor.
+        output_type: Element type of the output values.
+        filter_packed: True when the filter is prepacked for grouped
+            convolution.
+        conv_info_static: Statically known convolution attributes including
+            padding, stride, dilation, and group count.
+
+    Args:
+        input: Input activation TileTensor in NHWC or NDHWC layout.
+        filter: Filter weights TileTensor.
+        output_layout: Layout of the output in NHWC or NDHWC order; only its
+            shape is read.
+        stride: Stride along each spatial dimension.
+        dilation: Dilation factor along each spatial dimension.
+        pad_d: Padding before and after the depth dimension, stored as
+            `(before, after)`.
+        pad_h: Padding before and after the height dimension, stored as
+            `(before, after)`.
+        pad_w: Padding before and after the width dimension, stored as
+            `(before, after)`.
+        num_groups: Number of convolution groups for grouped convolution.
+        elementwise_lambda: Elementwise SIMD function that receives every
+            output vector.
+        ctx: Device context that allocates the accumulation buffer and
+            launches the parallel kernel.
+    """
+    # TODO(GEX-4431): let kernels declare scratch to the graph so this
+    # buffer is memory planned instead of allocated on every call.
+    var accum_buf = ctx.enqueue_create_buffer[output_type](
+        output_layout.product()
+    )
+    var accum = TileTensor(accum_buf, row_major(output_layout.shape_coord()))
+    conv_nhwc_direct[
+        input_type,
+        filter_type,
+        output_type,
+        filter_packed,
+        conv_info_static,
+        has_epilogue_fusion=True,
+    ](
+        input,
+        filter,
+        accum,
+        stride,
+        dilation,
+        pad_d,
+        pad_h,
+        pad_w,
+        num_groups,
+        elementwise_lambda,
+        Optional(ctx.assert_cpu_target()),
+    )
+    # The convolution is synchronous, so the buffer is free to release here.
+    _ = accum_buf^
 
 
 # ===----------------------------------------------------------------------=== #
@@ -3663,9 +3728,9 @@ def conv2d_gpu_naive_nhwc_rscf[
     output: TileTensor[
         output_type, output_layout, MutAnyOrigin, Engine=OutputEngine
     ],
-    stride: IndexList[2],
-    dilation: IndexList[2],
-    padding: IndexList[2],
+    stride: Coord[Int, Int],
+    dilation: Coord[Int, Int],
+    padding: Coord[Int, Int],
     num_groups: Int32,
 ):
     """Naive GPU kernel for 2D NHWC convolution with RSCF filter layout.
@@ -3699,16 +3764,17 @@ def conv2d_gpu_naive_nhwc_rscf[
         num_groups: Number of convolution groups for grouped
             convolution.
     """
-    _conv2d_gpu_naive_nhwc_rscf_impl[has_epilogue_fn=False](
-        input,
-        filter,
-        output,
-        stride,
-        dilation,
-        padding,
-        num_groups,
-        no_conv_simd_epilogue_fn,
-    )
+    with PDL():
+        _conv2d_gpu_naive_nhwc_rscf_impl[has_epilogue_fn=False](
+            input,
+            filter,
+            output,
+            stride,
+            dilation,
+            padding,
+            num_groups,
+            no_conv_simd_epilogue_fn,
+        )
 
 
 @__name(
@@ -3736,9 +3802,9 @@ def conv2d_gpu_naive_nhwc_rscf_epilogue_fn[
     output: TileTensor[
         output_type, output_layout, MutAnyOrigin, Engine=OutputEngine
     ],
-    stride: IndexList[2],
-    dilation: IndexList[2],
-    padding: IndexList[2],
+    stride: Coord[Int, Int],
+    dilation: Coord[Int, Int],
+    padding: Coord[Int, Int],
     num_groups: Int32,
     epilogue_fn: EpilogueFnType,
 ):
@@ -3776,16 +3842,17 @@ def conv2d_gpu_naive_nhwc_rscf_epilogue_fn[
         epilogue_fn: SIMD elementwise epilogue that stores each output
             value in place of the kernel.
     """
-    _conv2d_gpu_naive_nhwc_rscf_impl[has_epilogue_fn=True](
-        input,
-        filter,
-        output,
-        stride,
-        dilation,
-        padding,
-        num_groups,
-        epilogue_fn,
-    )
+    with PDL():
+        _conv2d_gpu_naive_nhwc_rscf_impl[has_epilogue_fn=True](
+            input,
+            filter,
+            output,
+            stride,
+            dilation,
+            padding,
+            num_groups,
+            epilogue_fn,
+        )
 
 
 @inline(.always)
@@ -3795,9 +3862,9 @@ def _conv2d_gpu_naive_nhwc_rscf_impl[
     input: TileTensor[mut=True, ...],
     filter: TileTensor[mut=True, ...],
     output: TileTensor[mut=True, ...],
-    stride: IndexList[2],
-    dilation: IndexList[2],
-    padding: IndexList[2],
+    stride: Coord[Int, Int],
+    dilation: Coord[Int, Int],
+    padding: Coord[Int, Int],
     num_groups: Int32,
     epilogue_fn: EpilogueFnType,
 ):
@@ -3849,7 +3916,11 @@ def _conv2d_gpu_naive_nhwc_rscf_impl[
                         )
 
         comptime if has_epilogue_fn:
-            epilogue_fn(
+            # The element's address is naturally aligned. Left at the default
+            # alignment of 1 the closure's store is split into byte stores,
+            # which the remote B200 executors' toolchain miscompiles after a
+            # half-precision add (low byte wrong).
+            epilogue_fn[alignment=align_of[output_type]()](
                 (n, h, w, co),
                 value.cast[output_type](),
             )
@@ -3969,11 +4040,11 @@ def _get_cudnn_meta(
         The cuDNN metadata.
     """
     # Key the cuDNN metadata cache on the device ID.
-    var cache_key = "CUDA_CUDNN_META_CACHE" + String(ctx.id())
+    var cache_key = String(t"CUDA_CUDNN_META_CACHE{ctx.device().id}")
 
     # Get or create the per-device cache dictionary.
     var ptr_meta = _get_global_or_null(cache_key)
-    if case .Some(ptr_meta) = ptr_meta:
+    if case .some(ptr_meta) = ptr_meta:
         var ptr = ptr_meta.unsafe_bitcast[CuDNNConvMeta]()
         check_cudnn_error(cudnnSetStream(ptr[].ptr_handle, CUDA(ctx.stream())))
         return ptr.as_unsafe_any_origin()
@@ -3982,7 +4053,7 @@ def _get_cudnn_meta(
     new_ptr_meta.unsafe_write(CuDNNConvMeta())
 
     external_call["KGEN_CompilerRT_InsertGlobal", NoneType](
-        StringSlice(cache_key),
+        StringSpan(cache_key),
         new_ptr_meta.unsafe_bitcast[NoneType](),
     )
 
@@ -4098,10 +4169,12 @@ struct CachedCuDNNMetaNHWCFull(ImplicitlyCopyable):
 def _get_cached_cudnn_meta_nhwc_full(
     ctx: DeviceContext,
 ) raises -> MutPointer[CachedCuDNNMetaNHWCFull, AnyOrigin[mut=True]]:
-    var cache_key = "CUDA_CUDNN_CACHED_META_NHWC_FULL_" + String(ctx.id())
+    var cache_key = String(
+        t"CUDA_CUDNN_CACHED_META_NHWC_FULL_{ctx.device().id}"
+    )
 
     var ptr_meta = _get_global_or_null(cache_key)
-    if case .Some(ptr_meta) = ptr_meta:
+    if case .some(ptr_meta) = ptr_meta:
         var ptr = ptr_meta.unsafe_bitcast[CachedCuDNNMetaNHWCFull]()
         check_cudnn_error(cudnnSetStream(ptr[].ptr_handle, CUDA(ctx.stream())))
         return ptr.as_unsafe_any_origin()
@@ -4112,7 +4185,7 @@ def _get_cached_cudnn_meta_nhwc_full(
     new_ptr_meta.unsafe_write(CachedCuDNNMetaNHWCFull())
 
     external_call["KGEN_CompilerRT_InsertGlobal", NoneType](
-        StringSlice(cache_key),
+        StringSpan(cache_key),
         new_ptr_meta.unsafe_bitcast[NoneType](),
     )
 
@@ -4123,6 +4196,20 @@ def _get_cached_cudnn_meta_nhwc_full(
     return new_ptr_meta.as_unsafe_any_origin()
 
 
+comptime _VENDOR_CUDNN_ZERO_OUTPUT = get_defined_bool[
+    "VENDOR_CUDNN_ZERO_OUTPUT", False
+]()
+"""Whether to zero cuDNN's workspace and the epilogue's conv temporary first.
+
+The initcheck lane sets this: compute-sanitizer does not instrument cuDNN's
+engine kernels, so their writes leave no shadow and the epilogue that reads the
+conv's output, or cuDNN reading its own workspace, reports every byte as
+uninitialized. Zeroing both starts the shadow initialized, so the lane still
+gates on the reads MAX performs. Other builds skip it, since each memset costs
+its buffer in traffic. Precedent: `VENDOR_BLAS_ZERO_WORKSPACE` in
+`linalg/matmul/vendor/blas.mojo`."""
+
+
 def _conv_cudnn[
     input_type: DType,
     filter_type: DType,
@@ -4131,9 +4218,9 @@ def _conv_cudnn[
     input: TileTensor[mut=False, input_type, ...],
     filter: TileTensor[mut=False, filter_type, ...],
     output: TileTensor[output_type, ...],
-    stride_list: IndexList[2],
-    dilation_list: IndexList[2],
-    padding_list: IndexList[2],
+    stride_list: Coord[Int, Int],
+    dilation_list: Coord[Int, Int],
+    padding_list: Coord[Int, Int],
     num_groups: Int,
     ctx: DeviceContext,
 ) raises:
@@ -4200,12 +4287,14 @@ def _conv_cudnn[
             )
         )
 
-        # Update Filter Descriptor (NCHW for filter)
+        # Update Filter Descriptor. The filter arrives FCRS; the transpose
+        # below hands cuDNN a KRSC copy so it does not run its own, far
+        # slower, NCHW -> NHWC conversion before every convolution.
         check_cudnn_error(
             cudnnSetFilter4dDescriptor(
                 ptr_meta[].ptr_filter_desc,
                 get_cudnn_dtype[filter_type](),
-                cudnnTensorFormat_t.CUDNN_TENSOR_NCHW,
+                cudnnTensorFormat_t.CUDNN_TENSOR_NHWC,
                 Int32(filt[0]),
                 Int32(filt[1]),
                 Int32(filt[2]),
@@ -4312,10 +4401,29 @@ def _conv_cudnn[
         ptr_meta[].stride = stride
         ptr_meta[].dil = dil
 
-    # Allocate workspace per-call using ctx (runtime-managed buffer)
-    var workspace_buffer = ctx.enqueue_create_buffer[.uint8](
-        ptr_meta[].workspace_size
+    # One scratch allocation per call (stream-ordered, runtime-managed): the
+    # KRSC filter copy, then the workspace. Two allocations cost a graph
+    # memory node each.
+    var filter_bytes = align_up(
+        filter.num_elements() * size_of[filter_type](), 256
     )
+    var scratch = ctx.enqueue_create_buffer[.uint8](
+        filter_bytes + ptr_meta[].workspace_size
+    )
+    comptime if _VENDOR_CUDNN_ZERO_OUTPUT:
+        ctx.enqueue_memset(scratch, UInt8(0))
+    var filter_krsc = TileTensor(
+        scratch.unsafe_ptr()
+        .unsafe_bitcast[Scalar[filter_type]]()
+        .unsafe_origin_cast[MutUntrackedOrigin](),
+        row_major(
+            Int(filter.dim[0]()),
+            Int(filter.dim[2]()),
+            Int(filter.dim[3]()),
+            Int(filter.dim[1]()),
+        ),
+    )
+    fcrs_to_krsc(filter, filter_krsc, ctx)
 
     var alpha: Float32 = 1.0
     var beta: Float32 = 0.0
@@ -4325,19 +4433,21 @@ def _conv_cudnn[
             ptr_meta[].ptr_handle,
             Pointer(to=alpha).unsafe_bitcast[NoneType](),
             ptr_meta[].ptr_input_desc,
-            input.ptr.unsafe_bitcast[NoneType](),
+            input.unsafe_ptr().unsafe_bitcast[NoneType](),
             ptr_meta[].ptr_filter_desc,
-            filter.ptr.unsafe_bitcast[NoneType](),
+            filter_krsc.unsafe_ptr().unsafe_bitcast[NoneType](),
             ptr_meta[].ptr_conv_desc,
             ptr_meta[].best_algo,
-            workspace_buffer.unsafe_ptr().unsafe_bitcast[NoneType](),
+            scratch.unsafe_ptr()
+            .unsafe_offset(filter_bytes)
+            .unsafe_bitcast[NoneType](),
             ptr_meta[].workspace_size,
             Pointer(to=beta).unsafe_bitcast[NoneType](),
             ptr_meta[].ptr_output_desc,
-            output.ptr.unsafe_bitcast[NoneType](),
+            output.unsafe_ptr().unsafe_bitcast[NoneType](),
         )
     )
-    _ = workspace_buffer^
+    _ = scratch^
 
 
 def conv_cudnn[
@@ -4348,9 +4458,9 @@ def conv_cudnn[
     input: TileTensor[mut=False, input_type, ...],
     filter: TileTensor[mut=False, filter_type, ...],
     output: TileTensor[output_type, ...],
-    stride: IndexList[2],
-    dilation: IndexList[2],
-    padding: IndexList[2],
+    stride: Coord[Int, Int],
+    dilation: Coord[Int, Int],
+    padding: Coord[Int, Int],
     num_groups: Int,
     ctx: DeviceContext,
 ) raises:
@@ -4471,11 +4581,11 @@ def _get_cached_miopen_meta[
     CachedMIOpenMeta[conv_rank], MutAnyOrigin
 ]:
     var cache_key = String(
-        "MIOPEN_CACHED_META_", String(conv_rank), "D_", String(ctx.id())
+        "MIOPEN_CACHED_META_", String(conv_rank), "D_", String(ctx.device().id)
     )
 
     var ptr_meta = _get_global_or_null(cache_key)
-    if case .Some(ptr_meta) = ptr_meta:
+    if case .some(ptr_meta) = ptr_meta:
         var ptr = ptr_meta.unsafe_bitcast[CachedMIOpenMeta[conv_rank]]()
         check_miopen_error(miopenSetStream(ptr[].handle, HIP(ctx.stream())))
         return ptr.as_unsafe_any_origin()
@@ -4486,7 +4596,7 @@ def _get_cached_miopen_meta[
     new_ptr_meta.unsafe_write(CachedMIOpenMeta[conv_rank]())
 
     external_call["KGEN_CompilerRT_InsertGlobal", NoneType](
-        StringSlice(cache_key),
+        StringSpan(cache_key),
         new_ptr_meta.unsafe_bitcast[NoneType](),
     )
 
@@ -4498,7 +4608,6 @@ def _get_cached_miopen_meta[
 
 
 def _conv_miopen[
-    conv_rank: Int,
     input_type: DType,
     filter_type: DType,
     output_type: DType,
@@ -4508,15 +4617,15 @@ def _conv_miopen[
     input: TileTensor[mut=False, input_type, ...],
     filter: TileTensor[mut=False, filter_type, ...],
     output: TileTensor[output_type, ...],
-    stride_list: IndexList[conv_rank],
-    dilation_list: IndexList[conv_rank],
-    padding_list: IndexList[conv_rank],
+    stride_list: Coord,
+    dilation_list: Coord,
+    padding_list: Coord,
     num_groups: Int,
     ctx: DeviceContext,
 ) raises:
+    comptime conv_rank = input.rank - 2
     comptime tensor_rank = conv_rank + 2
 
-    comptime assert input.rank == tensor_rank, "incorrect tensor rank"
     comptime assert filter.rank == tensor_rank, "incorrect tensor rank"
     comptime assert output.rank == tensor_rank, "incorrect tensor rank"
 
@@ -4558,7 +4667,7 @@ def _conv_miopen[
             )
             filter_frsc_ptr.unsafe_store(out_idx, val)
 
-        elementwise[1, target="gpu"](
+        elementwise[1](
             transpose_fcrs_to_frsc, (F_dim, R_dim, S_dim, C_dim), ctx
         )
         filter_shape[0] = UInt64(F_dim)
@@ -4593,7 +4702,7 @@ def _conv_miopen[
             )
             filter_frsc_ptr.unsafe_store(out_idx, val)
 
-        elementwise[1, target="gpu"](
+        elementwise[1](
             transpose_rscf_to_frsc, (F_dim, R_dim, S_dim, C_dim), ctx
         )
 
@@ -4638,7 +4747,7 @@ def _conv_miopen[
             )
             filter_frsc_ptr.unsafe_store(out_idx, val)
 
-        elementwise[1, target="gpu"](
+        elementwise[1](
             transpose_qrscf_to_fqrsc, (F_dim, Q_dim, R_dim, S_dim, C_dim), ctx
         )
 
@@ -4666,12 +4775,16 @@ def _conv_miopen[
     @inline(.always)
     def int32_array_from_list[
         name: StaticString
-    ](list: IndexList[conv_rank],) raises -> Array[Int32, conv_rank]:
+    ](list: Coord) raises -> Array[Int32, conv_rank]:
+        comptime assert (
+            list.rank == conv_rank
+        ), "need one value per spatial dimension"
         var array = Array[Int32, conv_rank](fill=0)
-        for i in range(conv_rank):
-            array[i] = Int32(list[i])
-            if Int(array[i]) != list[i]:
-                raise Error(t"{name} value is too large: ", list[i])
+        comptime for i in range(conv_rank):
+            var value = Int(list[i])
+            array[i] = Int32(value)
+            if Int(array[i]) != value:
+                raise Error(t"{name} value is too large: ", value)
         return array^
 
     var padding = int32_array_from_list["padding"](padding_list)
@@ -4787,12 +4900,12 @@ def _conv_miopen[
             miopenFindConvolutionForwardAlgorithm(
                 ptr_meta[].handle,
                 ptr_meta[].input_desc,
-                input.ptr.unsafe_bitcast[NoneType](),
+                input.unsafe_ptr().unsafe_bitcast[NoneType](),
                 ptr_meta[].filter_desc,
                 filter_frsc_ptr.unsafe_bitcast[NoneType](),
                 ptr_meta[].conv_desc,
                 ptr_meta[].output_desc,
-                output.ptr.unsafe_bitcast[NoneType](),
+                output.unsafe_ptr().unsafe_bitcast[NoneType](),
                 Int32(1),
                 Pointer(to=returned_count).as_unsafe_any_origin(),
                 Pointer(to=perf).as_unsafe_any_origin(),
@@ -4801,6 +4914,9 @@ def _conv_miopen[
                 False,  # non-exhaustive search
             )
         )
+        # MIOpen's search ran its candidates in this workspace through its
+        # address; keep the scratch alive until the call returns.
+        _ = find_workspace^
 
         if returned_count == 0:
             raise Error("MIOpen: no algorithm found for convolution")
@@ -4831,22 +4947,25 @@ def _conv_miopen[
             ptr_meta[].handle,
             Pointer(to=alpha).as_imm().as_unsafe_any_origin(),
             ptr_meta[].input_desc,
-            input.ptr.unsafe_bitcast[NoneType](),
+            input.unsafe_ptr().unsafe_bitcast[NoneType](),
             ptr_meta[].filter_desc,
             filter_frsc_ptr.unsafe_bitcast[NoneType](),
             ptr_meta[].conv_desc,
             ptr_meta[].algo,
             Pointer(to=beta).as_imm().as_unsafe_any_origin(),
             ptr_meta[].output_desc,
-            output.ptr.unsafe_bitcast[NoneType](),
+            output.unsafe_ptr().unsafe_bitcast[NoneType](),
             forward_workspace.unsafe_ptr().unsafe_bitcast[NoneType](),
             ptr_meta[].workspace_size,
         )
     )
+    # MIOpen read the filter and workspace through their addresses; keep the
+    # scratch alive until the convolution is enqueued.
+    _ = filter_frsc_buf^
+    _ = forward_workspace^
 
 
 def _conv_miopen[
-    conv_rank: Int,
     input_type: DType,
     filter_type: DType,
     output_type: DType,
@@ -4858,9 +4977,9 @@ def _conv_miopen[
     input: TileTensor[mut=False, input_type, ...],
     filter: TileTensor[mut=False, filter_type, ...],
     output: TileTensor[output_type, ...],
-    stride: IndexList[conv_rank],
-    dilation: IndexList[conv_rank],
-    padding: IndexList[conv_rank],
+    stride: Coord,
+    dilation: Coord,
+    padding: Coord,
     num_groups: Int,
     ctx: DeviceContext,
     epilogue_fn: EpilogueFnType,
@@ -4886,6 +5005,7 @@ def _conv_miopen[
         )
 
         @inline(.always)
+        @__allow_legacy_any_origin_fields
         def miopen_epilogue[
             _width: Int, alignment: Int = 1
         ](coords: Coord) {var output_tmp, var epilogue_fn}:
@@ -4894,10 +5014,7 @@ def _conv_miopen[
                 output_tmp.load[width=_width](coords),
             )
 
-        elementwise[
-            simd_width_of[output_type, target=ctx.target](),
-            target="gpu",
-        ](
+        elementwise[simd_width_of[output_type, target=ctx.target](),](
             miopen_epilogue,
             output.layout.shape_coord(),
             ctx,
@@ -4917,7 +5034,6 @@ def _conv_miopen[
 
 
 def conv_miopen[
-    conv_rank: Int,
     input_type: DType,
     filter_type: DType,
     output_type: DType,
@@ -4927,9 +5043,9 @@ def conv_miopen[
     input: TileTensor[mut=False, input_type, ...],
     filter: TileTensor[mut=False, filter_type, ...],
     output: TileTensor[output_type, ...],
-    stride: IndexList[conv_rank],
-    dilation: IndexList[conv_rank],
-    padding: IndexList[conv_rank],
+    stride: Coord,
+    dilation: Coord,
+    padding: Coord,
     num_groups: Int,
     ctx: DeviceContext,
 ) raises:
@@ -4938,8 +5054,6 @@ def conv_miopen[
     convolution path.
 
     Parameters:
-        conv_rank: Number of spatial dimensions in the convolution (1, 2,
-            or 3) (inferred).
         input_type: Element type of the input tensor (inferred).
         filter_type: Element type of the filter tensor (inferred).
         output_type: Element type of the output tensor (inferred).
@@ -4964,7 +5078,7 @@ def conv_miopen[
 def _conv_compute_in_place[
     ComputeFnType: ConvSimdComputeFn, //
 ](
-    output: TileTensor[mut=True, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, address_space=.generic, ...],
     compute_fn: ComputeFnType,
     ctx: DeviceContext,
 ) raises:
@@ -4991,13 +5105,311 @@ def _conv_compute_in_place[
             coords, compute_fn(coords, vec)
         )
 
-    elementwise[simd_width_of[output_type](), target="gpu"](
+    elementwise[simd_width_of[output_type]()](
         apply, output.layout.shape_coord(), ctx
     )
 
 
+def _conv_gpu_with_residual_epilogue[
+    EpilogueFnType: ConvSimdEpilogueFn,
+    ComputeFnType: ConvSimdComputeFn,
+    //,
+    input_type: DType,
+    filter_type: DType,
+    output_type: DType,
+    has_epilogue_fn: Bool,
+    filter_is_fcrs: Bool,
+    has_compute_fn: Bool,
+](
+    input: TileTensor[mut=True, input_type, address_space=.generic, ...],
+    filter: TileTensor[filter_type, address_space=.generic, ...],
+    output: TileTensor[mut=True, output_type, address_space=.generic, ...],
+    stride: Coord[Int, Int],
+    dilation: Coord[Int, Int],
+    symmetric_padding: Coord[Int, Int],
+    num_groups: Int,
+    ctx: DeviceContext,
+    source_ptr: Optional[MutPointer[Scalar[output_type], MutAnyOrigin]],
+    beta: Float32,
+    epilogue_fn: EpilogueFnType,
+    compute_fn: ComputeFnType,
+) raises:
+    """Runs `conv_gpu` for a residual on a path that cannot fuse one.
+
+    The paths after the fused SM100, RDNA and AMD 4-wave kernels (im2col
+    matmul, MIOpen, cuDNN, the naive kernels) never read `source_ptr`. This
+    folds `D = Conv(A, B) + beta * C` into the store epilogue they all honor:
+    the epilogue adds `beta * C` to the convolution's value in the output
+    dtype, then applies `compute_fn` or hands the sum to `epilogue_fn`, or
+    stores it when there is neither. That is the order and the arithmetic of
+    the fused paths.
+
+    Parameters:
+        EpilogueFnType: Type of `epilogue_fn` (inferred).
+        ComputeFnType: Type of `compute_fn` (inferred).
+        input_type: Element type of the input tensor.
+        filter_type: Element type of the filter tensor.
+        output_type: Element type of the output tensor.
+        has_epilogue_fn: `epilogue_fn` stores the output.
+        filter_is_fcrs: The filter is FCRS rather than RSCF.
+        has_compute_fn: `compute_fn` transforms the output.
+
+    Args:
+        input: Input activation, NHWC.
+        filter: Filter weights.
+        output: Output, NHWC.
+        stride: Stride along the height and width.
+        dilation: Dilation along the height and width.
+        symmetric_padding: Padding along the height and width.
+        num_groups: Number of convolution groups.
+        ctx: Device context.
+        source_ptr: Residual source `C`, dense NHWC like `output`.
+        beta: Residual scale factor.
+        epilogue_fn: Storing epilogue, used when `has_epilogue_fn`.
+        compute_fn: Transforming epilogue, used when `has_compute_fn`.
+    """
+    comptime assert not (
+        has_epilogue_fn and has_compute_fn
+    ), "a store epilogue excludes the compute epilogue"
+    # The closure reads and writes dense NHWC views of its own. `conv_gpu`
+    # takes `output` mutably too, so a closure that borrowed it would alias.
+    var dense = row_major(output.layout.shape_coord())
+    # SAFETY: the caller checked `has_residual`.
+    var src = TileTensor(source_ptr.value(), dense)
+    var dst = TileTensor(
+        output.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](), dense
+    )
+    var beta_out = Scalar[output_type](beta)
+
+    @inline(.always)
+    @__allow_legacy_any_origin_fields
+    def residual_epilogue[
+        _dtype: DType, _width: SIMDLength, alignment: Int = 1
+    ](coords: Coord, val: SIMD[_dtype, _width]) {
+        var dst,
+        var src,
+        var beta_out,
+        var epilogue_fn,
+        var compute_fn,
+    }:
+        # The coordinates are not guaranteed to be vector-aligned, so access
+        # at the element alignment.
+        comptime elem_align = align_of[output_type]()
+        var c = src.load[width=_width, alignment=elem_align](coords)
+        var sum = val + beta_out.cast[_dtype]() * c.cast[_dtype]()
+
+        comptime if has_epilogue_fn:
+            epilogue_fn[alignment=max(alignment, align_of[output_type]())](
+                coords, sum
+            )
+        elif has_compute_fn:
+            dst.store[alignment=elem_align](
+                coords,
+                rebind[SIMD[output_type, _width]](compute_fn(coords, sum)),
+            )
+        else:
+            dst.store[alignment=elem_align](
+                coords, rebind[SIMD[output_type, _width]](sum)
+            )
+
+    conv_gpu[
+        input_type,
+        filter_type,
+        output_type,
+        has_epilogue_fn=True,
+        filter_is_fcrs=filter_is_fcrs,
+    ](
+        input,
+        filter,
+        output,
+        stride,
+        dilation,
+        Coord[Int, Int, Int, Int](
+            symmetric_padding[0],
+            symmetric_padding[0],
+            symmetric_padding[1],
+            symmetric_padding[1],
+        ),
+        num_groups,
+        ctx,
+        None,
+        Float32(0.0),
+        residual_epilogue,
+    )
+
+
+def _conv_gpu_sm100_fp16_dedicated[
+    EpilogueFnType: ConvSimdEpilogueFn,
+    ComputeFnType: ConvSimdComputeFn,
+    //,
+    input_type: DType,
+    filter_type: DType,
+    output_type: DType,
+    has_epilogue_fn: Bool,
+    filter_is_fcrs: Bool,
+    has_residual: Bool,
+    has_compute_fn: Bool,
+](
+    input: TileTensor[mut=True, input_type, address_space=.generic, ...],
+    filter: TileTensor[filter_type, address_space=.generic, ...],
+    output: TileTensor[mut=True, output_type, address_space=.generic, ...],
+    stride: Coord[Int, Int],
+    dilation: Coord[Int, Int],
+    symmetric_padding: Coord[Int, Int],
+    num_groups: Int,
+    ctx: DeviceContext,
+    source_ptr: Optional[MutPointer[Scalar[output_type], MutAnyOrigin]],
+    beta: Float32,
+    epilogue_fn: EpilogueFnType,
+    compute_fn: ComputeFnType,
+) raises -> Bool:
+    """Runs an fp16 `conv_gpu` on the SM100 kernel dedicated to its shape.
+
+    The dedicated kernels are the 1x5 Conv1D (512 -> 1024 channels), the
+    192 -> 192 channel 3x3 (RSCF filter only) and the 3x3 with 96 output
+    channels, each ahead of cuDNN on the shape it serves. They fuse the
+    residual and both epilogues, except a compute epilogue after a residual,
+    which the caller keeps off this path. The closures take `conv_gpu`'s NHWC
+    coordinates and the arithmetic runs in fp16, as cuDNN followed by an
+    elementwise kernel does.
+
+    Parameters:
+        EpilogueFnType: Type of `epilogue_fn` (inferred).
+        ComputeFnType: Type of `compute_fn` (inferred).
+        input_type: Element type of the input tensor.
+        filter_type: Element type of the filter tensor.
+        output_type: Element type of the output tensor.
+        has_epilogue_fn: `epilogue_fn` stores the output.
+        filter_is_fcrs: The filter is FCRS rather than RSCF.
+        has_residual: Fuse `D = Conv(A, B) + beta * C`.
+        has_compute_fn: `compute_fn` transforms the output.
+
+    Args:
+        input: Input activation, NHWC.
+        filter: Filter weights.
+        output: Output, NHWC.
+        stride: Stride along the height and width.
+        dilation: Dilation along the height and width.
+        symmetric_padding: Padding along the height and width.
+        num_groups: Number of convolution groups.
+        ctx: Device context.
+        source_ptr: Residual source `C`, dense NHWC like `output`.
+        beta: Residual scale factor.
+        epilogue_fn: Storing epilogue, used when `has_epilogue_fn`.
+        compute_fn: Transforming epilogue, used when `has_compute_fn`.
+
+    Returns:
+        True if a dedicated kernel ran; False, with nothing enqueued,
+        otherwise.
+    """
+    from nn.conv.gpu.nvidia.sm100.conv2d_column_fprop import (
+        conv2d_column_dispatch,
+    )
+    from nn.conv.gpu.nvidia.sm100.conv2d_f192_fprop import (
+        conv2d_f192_dispatch,
+    )
+    from nn.conv.gpu.nvidia.sm100.conv2d_f96_dispatch import (
+        conv2d_f96_dispatch,
+    )
+    from nn.conv.gpu.nvidia.sm100.conv2d_k1x5_fprop import (
+        conv2d_k1x5_dispatch,
+    )
+
+    if (
+        stride[0] != 1
+        or stride[1] != 1
+        or dilation[0] != 1
+        or dilation[1] != 1
+        or num_groups != 1
+    ):
+        return False
+
+    if conv2d_k1x5_dispatch[
+        filter_is_fcrs,
+        has_residual=has_residual,
+        has_epilogue_fn=has_epilogue_fn,
+        has_compute_fn=has_compute_fn,
+        nhwc_coords=True,
+        round_first=True,
+    ](
+        input,
+        filter,
+        output,
+        symmetric_padding[0],
+        symmetric_padding[1],
+        ctx,
+        source_ptr,
+        beta,
+        epilogue_fn,
+        compute_fn,
+    ):
+        return True
+
+    comptime if not filter_is_fcrs:
+        if conv2d_f192_dispatch[
+            filter_is_fcrs,
+            has_residual=has_residual,
+            has_epilogue_fn=has_epilogue_fn,
+            has_compute_fn=has_compute_fn,
+            nhwc_coords=True,
+            round_first=True,
+        ](
+            input,
+            filter,
+            output,
+            symmetric_padding[0],
+            symmetric_padding[1],
+            ctx,
+            source_ptr,
+            beta,
+            epilogue_fn,
+            compute_fn,
+        ):
+            return True
+
+    if conv2d_column_dispatch[
+        filter_is_fcrs,
+        has_residual=has_residual,
+        has_epilogue_fn=has_epilogue_fn,
+        has_compute_fn=has_compute_fn,
+        nhwc_coords=True,
+        round_first=True,
+    ](
+        input,
+        filter,
+        output,
+        symmetric_padding[0],
+        symmetric_padding[1],
+        ctx,
+        source_ptr,
+        beta,
+        epilogue_fn,
+        compute_fn,
+    ):
+        return True
+
+    return conv2d_f96_dispatch[
+        filter_is_fcrs,
+        has_residual=has_residual,
+        has_epilogue_fn=has_epilogue_fn,
+        has_compute_fn=has_compute_fn,
+        nhwc_coords=True,
+        round_first=True,
+    ](
+        input,
+        filter,
+        output,
+        symmetric_padding[0],
+        symmetric_padding[1],
+        ctx,
+        source_ptr,
+        beta,
+        epilogue_fn,
+        compute_fn,
+    )
+
+
 def conv_gpu[
-    conv_rank: Int,
     EpilogueFnType: ConvSimdEpilogueFn = type_of(no_conv_simd_epilogue_fn),
     ComputeFnType: ConvSimdComputeFn = type_of(no_conv_simd_compute_fn),
     //,
@@ -5009,12 +5421,12 @@ def conv_gpu[
     has_residual: Bool = False,
     has_compute_fn: Bool = False,
 ](
-    input: TileTensor[mut=True, input_type, address_space=.GENERIC, ...],
-    filter: TileTensor[filter_type, address_space=.GENERIC, ...],
-    output: TileTensor[mut=True, output_type, address_space=.GENERIC, ...],
-    stride: IndexList[conv_rank],
-    dilation: IndexList[conv_rank],
-    padding: IndexList[2 * conv_rank],
+    input: TileTensor[mut=True, input_type, address_space=.generic, ...],
+    filter: TileTensor[filter_type, address_space=.generic, ...],
+    output: TileTensor[mut=True, output_type, address_space=.generic, ...],
+    stride: Coord,
+    dilation: Coord,
+    padding: Coord,
     num_groups: Int,
     ctx: DeviceContext,
     source_ptr: Optional[MutPointer[Scalar[output_type], MutAnyOrigin]] = None,
@@ -5028,9 +5440,11 @@ def conv_gpu[
     with optional asymmetric padding pre-processing and elementwise epilogue
     fusion.
 
+    On NVIDIA the dedicated kernels are tried first, and cuDNN is the fallback
+    for the 2-D (FCRS filter) and 3-D (FCQRS filter) convolutions none of them
+    serves.
+
     Parameters:
-        conv_rank: Number of spatial dimensions in the convolution (1, 2,
-            or 3) (inferred).
         EpilogueFnType: Type of `epilogue_fn` (inferred).
         ComputeFnType: Type of `compute_fn` (inferred).
         input_type: Element type of the input tensor.
@@ -5065,7 +5479,16 @@ def conv_gpu[
         compute_fn: Elementwise SIMD transform of each output value; used
             only when `has_compute_fn` is true.
     """
-    comptime assert conv_rank == input.rank - 2
+    comptime conv_rank = input.rank - 2
+    comptime assert (
+        stride.rank == conv_rank
+    ), "stride needs one value per spatial dimension"
+    comptime assert (
+        dilation.rank == conv_rank
+    ), "dilation needs one value per spatial dimension"
+    comptime assert (
+        padding.rank == 2 * conv_rank
+    ), "padding needs a (before, after) pair per spatial dimension"
     comptime assert not (
         has_epilogue_fn and has_compute_fn
     ), "a store epilogue excludes the compute epilogue"
@@ -5080,12 +5503,12 @@ def conv_gpu[
         return
 
     var has_asymmetric_padding = False
-    var pad_before = IndexList[conv_rank](0)
+    var pad_before = DynamicCoord[DType.int, conv_rank]()
 
     comptime for i in range(conv_rank):
-        pad_before[i] = padding[2 * i]
-        var after = padding[2 * i + 1]
-        if pad_before[i] != after:
+        var before = Int(padding[2 * i])
+        pad_before.replace_dynamic[i](before)
+        if before != Int(padding[2 * i + 1]):
             has_asymmetric_padding = True
 
     if has_asymmetric_padding:
@@ -5106,39 +5529,39 @@ def conv_gpu[
             paddings_tensor[2 * axis] = SIMDInt(padding[2 * i])  # before
             paddings_tensor[2 * axis + 1] = SIMDInt(padding[2 * i + 1])  # after
 
-        var input_shape = rebind[IndexList[full_rank]](
-            coord_to_index_list(input.layout.shape_coord())
-        )
-        var padded_shape = IndexList[full_rank]()
+        var input_shape = input.layout.shape_coord()
+        var padded_shape = DynamicCoord[.int, full_rank]()
 
         comptime for axis in range(full_rank):
             var before = 0
             var after = 0
-            if axis > 0 and axis < full_rank - 1:
-                var spatial_idx = axis - 1
-                before = padding[2 * spatial_idx]
-                after = padding[2 * spatial_idx + 1]
-            padded_shape[axis] = input_shape[axis] + before + after
+            comptime if axis > 0 and axis < full_rank - 1:
+                comptime spatial_idx = axis - 1
+                before = Int(padding[2 * spatial_idx])
+                after = Int(padding[2 * spatial_idx + 1])
+            padded_shape.replace_dynamic[axis](
+                Int(input_shape[axis]) + before + after
+            )
 
-        var padded_elements = padded_shape.flattened_length()
+        var padded_elements = padded_shape.product()
         var tmp_buffer = ctx.enqueue_create_buffer[input_type](padded_elements)
         var padded_device_buffer = tmp_buffer.unsafe_ptr()
         var zero_scalar = Scalar[input_type](0)
 
-        pad_constant_gpu[full_rank, input_type, DType.int](
+        pad_constant_gpu[input_type, DType.int](
             padded_device_buffer,
             padded_shape,
             input,
-            paddings_tensor.ptr,
+            paddings_tensor.unsafe_ptr(),
             zero_scalar,
             ctx,
         )
 
         var padded_input_tt = TileTensor(
             tmp_buffer, row_major(padded_elements)
-        ).reshape(Coord(padded_shape))
+        ).reshape(padded_shape)
 
-        var zero_padding = IndexList[2 * conv_rank](0)
+        var zero_padding = DynamicCoord[DType.int, 2 * conv_rank]()
 
         conv_gpu[
             input_type,
@@ -5232,6 +5655,39 @@ def conv_gpu[
         comptime _is_sm100 = _is_sm10x_gpu(ctx.default_device_info)
         comptime _is_supported_dtype = input_type == DType.bfloat16
 
+        # fp16 has no general SM100 conv kernel; the shapes with a dedicated
+        # one are routed there.
+        comptime if (
+            _is_sm100
+            and input_type == .float16
+            and filter_type == .float16
+            and output_type == .float16
+            and not (has_residual and has_compute_fn)
+        ):
+            if _conv_gpu_sm100_fp16_dedicated[
+                input_type,
+                filter_type,
+                output_type,
+                has_epilogue_fn,
+                filter_is_fcrs,
+                has_residual,
+                has_compute_fn,
+            ](
+                input,
+                filter,
+                output,
+                _int_coord[2](stride),
+                _int_coord[2](dilation),
+                _int_coord[2](symmetric_padding),
+                num_groups,
+                ctx,
+                source_ptr,
+                beta,
+                epilogue_fn,
+                compute_fn,
+            ):
+                return
+
         comptime if _is_sm100 and _is_supported_dtype:
             from nn.conv.gpu.nvidia.sm100.dispatch import (
                 dispatch_sm100_conv2d,
@@ -5246,13 +5702,12 @@ def conv_gpu[
             # out_c (GEMM N) does NOT need MMA_N alignment: the output TMA
             # descriptor is created with the actual out_c as its N bound, so
             # the hardware drops OOB stores for the tail, and the filter TMA
-            # zero-fills OOB rows on load. The only remaining constraint is
-            # SIMD-pair alignment in the epilogue lambda path (the
-            # `top_col >= self.N` guard in epilogue_components.mojo fires at
-            # pair granularity, not per-element), hence
-            # `out_c * sizeof(output) % 4 == 0` (bf16: out_c % 2 == 0).
-            var s = rebind[IndexList[2]](stride)
-            var d = rebind[IndexList[2]](dilation)
+            # zero-fills OOB rows on load. out_c is still the row stride of
+            # that descriptor, which TMA requires to be a multiple of 16
+            # bytes, hence `out_c * sizeof(output) % 16 == 0` (bf16:
+            # out_c % 8 == 0); a narrower output takes a route below.
+            var s = _int_coord[2](stride)
+            var d = _int_coord[2](dilation)
             var in_c = Int(input.dim[input.rank - 1]())
             var out_c = Int(output.dim[output.rank - 1]())
             if (
@@ -5307,7 +5762,7 @@ def conv_gpu[
                         input,
                         filter,
                         output,
-                        rebind[IndexList[2]](symmetric_padding),
+                        _int_coord[2](symmetric_padding),
                         ctx,
                         source_ptr,
                         beta,
@@ -5345,7 +5800,7 @@ def conv_gpu[
                         input,
                         filter,
                         output,
-                        rebind[IndexList[2]](symmetric_padding),
+                        _int_coord[2](symmetric_padding),
                         ctx,
                         compute_fn=sm100_compute,
                     )
@@ -5357,7 +5812,7 @@ def conv_gpu[
                         input,
                         filter,
                         output,
-                        rebind[IndexList[2]](symmetric_padding),
+                        _int_coord[2](symmetric_padding),
                         ctx,
                         source_ptr,
                         beta,
@@ -5367,6 +5822,32 @@ def conv_gpu[
                     comptime if has_compute_fn:
                         _conv_compute_in_place(output, compute_fn, ctx)
                 return
+
+        # None of the paths above fuses the residual, and the ones below never
+        # read `source_ptr`: add it in the store epilogue they do honor.
+        comptime if has_residual and not ctx.target.is_amd_gpu():
+            _conv_gpu_with_residual_epilogue[
+                input_type,
+                filter_type,
+                output_type,
+                has_epilogue_fn,
+                filter_is_fcrs,
+                has_compute_fn,
+            ](
+                input,
+                filter,
+                output,
+                _int_coord[2](stride),
+                _int_coord[2](dilation),
+                _int_coord[2](symmetric_padding),
+                num_groups,
+                ctx,
+                source_ptr,
+                beta,
+                epilogue_fn,
+                compute_fn,
+            )
+            return
 
         # SM100 im2col+matmul: route non-128-aligned channels through
         # `_matmul_gpu` (UMMA-on-Blackwell for bf16) instead of the naive
@@ -5384,9 +5865,9 @@ def conv_gpu[
                 input,
                 filter,
                 output,
-                rebind[IndexList[2]](stride),
-                rebind[IndexList[2]](dilation),
-                rebind[IndexList[2]](symmetric_padding),
+                _int_coord[2](stride),
+                _int_coord[2](dilation),
+                _int_coord[2](symmetric_padding),
                 num_groups,
                 ctx,
                 epilogue_fn,
@@ -5419,9 +5900,9 @@ def conv_gpu[
                 input,
                 filter,
                 output,
-                rebind[IndexList[2]](stride),
-                rebind[IndexList[2]](dilation),
-                rebind[IndexList[2]](symmetric_padding),
+                _int_coord[2](stride),
+                _int_coord[2](dilation),
+                _int_coord[2](symmetric_padding),
                 num_groups,
                 ctx,
                 epilogue_fn,
@@ -5439,9 +5920,9 @@ def conv_gpu[
                 input,
                 filter,
                 output,
-                rebind[IndexList[2]](stride),
-                rebind[IndexList[2]](dilation),
-                rebind[IndexList[2]](symmetric_padding),
+                _int_coord[2](stride),
+                _int_coord[2](dilation),
+                _int_coord[2](symmetric_padding),
                 num_groups,
                 ctx,
                 epilogue_fn,
@@ -5468,9 +5949,9 @@ def conv_gpu[
                 input,
                 filter,
                 output,
-                rebind[IndexList[2]](stride),
-                rebind[IndexList[2]](dilation),
-                rebind[IndexList[2]](symmetric_padding),
+                _int_coord[2](stride),
+                _int_coord[2](dilation),
+                _int_coord[2](symmetric_padding),
                 num_groups,
                 ctx,
                 source_ptr.value() if has_residual else MutPointer[
@@ -5492,6 +5973,7 @@ def conv_gpu[
             from nn.conv.gpu.amd.dispatch import dispatch_amd_4wave_conv2d
 
             @inline(.always)
+            @__allow_legacy_any_origin_fields
             def _amd_4wave_dispatch[
                 GemmEpilogueFnType: ElementwiseEpilogueFn,
                 GemmComputeFnType: ElementwiseComputeFn,
@@ -5514,9 +5996,9 @@ def conv_gpu[
                     input,
                     filter,
                     output,
-                    rebind[IndexList[2]](stride),
-                    rebind[IndexList[2]](dilation),
-                    rebind[IndexList[2]](symmetric_padding),
+                    _int_coord[2](stride),
+                    _int_coord[2](dilation),
+                    _int_coord[2](symmetric_padding),
                     num_groups,
                     ctx,
                     source_ptr=source_ptr,
@@ -5524,165 +6006,6 @@ def conv_gpu[
                     epilogue_fn=gemm_epilogue_fn,
                     compute_fn=gemm_compute_fn,
                 )
-
-            # MIOpen-oracle audit. Gated on `MODULAR_CONV_AUDIT_MIOPEN=1`;
-            # re-runs the same conv via MIOpen and emits a single line
-            # with `max_abs / L1_rel / mean_abs` vs the just-produced
-            # `output`.
-            #
-            # Subtlety: the user-supplied `epilogue_fn` is a
-            # closure capturing `output` that writes its
-            # result into the *real* `output` tensor (see e.g.
-            # `Conv2dResidualAdd.output_fn` in kernels) — its
-            # write destination is captured, not derived from the
-            # `output` arg of `_conv_miopen`. So we bracket the MIOpen
-            # call with snapshot/restore D2D copies: snapshot 4-wave
-            # output → run MIOpen (overwrites `output` via the user's
-            # epilogue) → diff snapshot vs `output` → restore `output`
-            # from snapshot so downstream layers still see the 4-wave
-            # result.
-            #
-            # Residual convs (`has_residual=True`) extend the host-side
-            # diff with `+ beta * source[i]`, since MIOpen has no
-            # residual path and the 4-wave kernel does the residual add
-            # in-kernel. We pull `source_ptr`'s contents to host along
-            # with the other two buffers and combine them in the loop.
-            @inline(.always)
-            def _audit_amd_4wave_vs_miopen() raises {imm}:
-                if getenv("MODULAR_CONV_AUDIT_MIOPEN", "0") != "1":
-                    return
-
-                var n_elements = output.num_elements()
-
-                # Snapshot our 4-wave result before MIOpen overwrites
-                # `output` via the user epilogue.
-                var our_buf = ctx.enqueue_create_buffer[output_type](n_elements)
-                var output_view = output.to_device_buffer(ctx)
-                ctx.enqueue_copy(our_buf, output_view)
-
-                # Run MIOpen + user's epilogue. The epilogue writes to
-                # its captured `output`, so `output` now contains
-                # MIOpen+bias.
-                _conv_miopen[
-                    has_epilogue_fn=has_epilogue_fn,
-                    filter_is_fcrs=filter_is_fcrs,
-                ](
-                    input,
-                    filter,
-                    output,
-                    stride,
-                    dilation,
-                    symmetric_padding,
-                    num_groups,
-                    ctx,
-                    epilogue_fn,
-                )
-
-                # Pull both to host for elementwise diff.
-                var host_our = ctx.enqueue_create_host_buffer[output_type](
-                    n_elements
-                )
-                var host_mio = ctx.enqueue_create_host_buffer[output_type](
-                    n_elements
-                )
-                var host_src = ctx.enqueue_create_host_buffer[output_type](
-                    n_elements if (
-                        has_residual and source_ptr.__bool__()
-                    ) else 1
-                )
-                ctx.enqueue_copy(host_our, our_buf)
-                ctx.enqueue_copy(host_mio, output_view)
-
-                comptime if has_residual:
-                    if case .Some(source_ptr) = source_ptr:
-                        var source_view = DeviceBuffer[output_type](
-                            ctx, source_ptr, n_elements, owning=False
-                        )
-                        ctx.enqueue_copy(host_src, source_view)
-                ctx.synchronize()
-
-                var max_abs: Float32 = 0
-                var sum_abs_diff: Float32 = 0
-                var sum_abs_ref: Float32 = 0
-                # The 4-wave residual path does
-                # `result = (conv + beta*source) + bias` in kernel +
-                # epilogue. Our oracle here mirrors that as
-                # `mio + beta*source` (MIOpen already includes +bias
-                # from the user epilogue). Order of `+bias` and
-                # `+beta*source` differs but they commute modulo BF16
-                # rounding; the noise floor is unaffected.
-                var beta_f32: Float32 = beta
-                for i in range(n_elements):
-                    var a = Float32(host_our[i])
-                    var b = Float32(host_mio[i])
-
-                    comptime if has_residual:
-                        if source_ptr:
-                            b += beta_f32 * Float32(host_src[i])
-
-                    var d = abs(a - b)
-                    if d > max_abs:
-                        max_abs = d
-                    sum_abs_diff += d
-                    sum_abs_ref += abs(b)
-                var l1_rel = (
-                    sum_abs_diff / sum_abs_ref if sum_abs_ref
-                    > 0 else Float32(0)
-                )
-                var mean_abs = sum_abs_diff / Float32(n_elements)
-
-                var in_n = Int(input.dim[0]())
-                var in_h = Int(input.dim[1]())
-                var in_w = Int(input.dim[2]())
-                var in_c = Int(input.dim[3]())
-                var out_c = Int(output.dim[3]())
-                var r_dim: Int
-                var s_dim: Int
-
-                comptime if filter_is_fcrs:
-                    r_dim = Int(filter.dim[2]())
-                    s_dim = Int(filter.dim[3]())
-                else:
-                    r_dim = Int(filter.dim[0]())
-                    s_dim = Int(filter.dim[1]())
-
-                var resid_flag = 1 if has_residual else 0
-                print(
-                    "[CONV_AUDIT]",
-                    " N=",
-                    in_n,
-                    " H=",
-                    in_h,
-                    " W=",
-                    in_w,
-                    " C_in=",
-                    in_c,
-                    " C_out=",
-                    out_c,
-                    " R=",
-                    r_dim,
-                    " S=",
-                    s_dim,
-                    " stride=",
-                    stride[0],
-                    " has_resid=",
-                    resid_flag,
-                    " max_abs=",
-                    max_abs,
-                    " L1_rel=",
-                    l1_rel,
-                    " mean_abs=",
-                    mean_abs,
-                )
-
-                # Restore our 4-wave output so downstream layers don't
-                # see MIOpen results.
-                ctx.enqueue_copy(output_view, our_buf)
-
-                _ = our_buf^
-                _ = host_our^
-                _ = host_mio^
-                _ = host_src^
 
             comptime if has_epilogue_fn:
                 # Wrap the 4D NHWC epilogue into a 2D GEMM-space
@@ -5722,7 +6045,6 @@ def conv_gpu[
                 if _amd_4wave_dispatch[has_gemm_epilogue_fn=True](
                     _amd_4wave_void_epilogue
                 ):
-                    _audit_amd_4wave_vs_miopen()
                     return
             elif has_compute_fn and not has_residual:
                 var _amd_4wave_out_h = Int(output.dim[1]())
@@ -5752,8 +6074,6 @@ def conv_gpu[
                         )
                     )
 
-                # The MIOpen audit compares against a conv without
-                # `compute_fn`, so it is skipped here.
                 if _amd_4wave_dispatch[
                     has_gemm_epilogue_fn=False, has_gemm_compute_fn=True
                 ](no_epilogue_fn, _amd_4wave_compute):
@@ -5766,9 +6086,32 @@ def conv_gpu[
                     # add, so a post-residual `compute_fn` runs here.
                     comptime if has_compute_fn:
                         _conv_compute_in_place(output, compute_fn, ctx)
-                    else:
-                        _audit_amd_4wave_vs_miopen()
                     return
+
+        # The RDNA and 4-wave kernels above fuse the residual; MIOpen does not.
+        comptime if has_residual and ctx.target.is_amd_gpu():
+            _conv_gpu_with_residual_epilogue[
+                input_type,
+                filter_type,
+                output_type,
+                has_epilogue_fn,
+                filter_is_fcrs,
+                has_compute_fn,
+            ](
+                input,
+                filter,
+                output,
+                _int_coord[2](stride),
+                _int_coord[2](dilation),
+                _int_coord[2](symmetric_padding),
+                num_groups,
+                ctx,
+                source_ptr,
+                beta,
+                epilogue_fn,
+                compute_fn,
+            )
+            return
 
         # AMD GPU path: fall back to MIOpen for conv2d.
         comptime if ctx.target.is_amd_gpu():
@@ -5779,9 +6122,9 @@ def conv_gpu[
                 input,
                 filter,
                 output,
-                stride,
-                dilation,
-                symmetric_padding,
+                _int_coord[2](stride),
+                _int_coord[2](dilation),
+                _int_coord[2](symmetric_padding),
                 num_groups,
                 ctx,
                 epilogue_fn,
@@ -5802,27 +6145,155 @@ def conv_gpu[
                     " only via cuDNN (NVIDIA)."
                 )
 
+            # The 3 -> 96 channel 3x3 (the VAE `conv_in`) runs on a dedicated
+            # fp32 FMA kernel: its 27-term reduction is too short for a tensor
+            # core tile to pay back, and fusing the epilogue beats cuDNN
+            # followed by an elementwise kernel. Measured on B200 only. A
+            # residual reaches it as a store epilogue, folded by
+            # `_conv_gpu_with_residual_epilogue`.
+            comptime if (
+                ctx.default_device_info == B200
+                and input_type == .float32
+                and filter_type == .float32
+                and output_type == .float32
+                and not has_compute_fn
+                and not has_residual
+            ):
+                from nn.conv.gpu.nvidia.sm100.conv2d_fp32_small_c import (
+                    conv2d_fp32_small_c,
+                    conv2d_fp32_small_c_supported,
+                )
+
+                var _sc_s = _int_coord[2](stride)
+                var _sc_d = _int_coord[2](dilation)
+                var _sc_pad = _int_coord[2](symmetric_padding)
+                # With an epilogue (a bias, or a residual folded into one) the
+                # route beat the old path, cuDNN plus an elementwise kernel, at
+                # every geometry measured on B200: batch 1 and 4, 240x416 and
+                # 512x512, stride and dilation 1 and 2. Without one it beat
+                # cuDNN on every dilation 1 output measured up to 120000
+                # pixels, lost at dilation 2 (cuDNN is faster there) and lost
+                # up to 1.4x on larger outputs.
+                comptime plain_max_pixels = 120_000
+                var _sc_pixels = (
+                    Int(output.dim[0]())
+                    * Int(output.dim[1]())
+                    * Int(output.dim[2]())
+                )
+                var _sc_plain_ok = (
+                    _sc_pixels <= plain_max_pixels
+                    and _sc_d[0] == 1
+                    and _sc_d[1] == 1
+                )
+                if (
+                    num_groups == 1
+                    and (has_epilogue_fn or _sc_plain_ok)
+                    and conv2d_fp32_small_c_supported(
+                        Int(input.dim[3]()),
+                        Int(output.dim[3]()),
+                        Int(filter.dim[2]()),
+                        Int(filter.dim[3]()),
+                    )
+                ):
+                    conv2d_fp32_small_c[has_epilogue_fn](
+                        input,
+                        filter,
+                        output,
+                        _sc_s[0],
+                        _sc_s[1],
+                        _sc_d[0],
+                        _sc_d[1],
+                        _sc_pad[0],
+                        _sc_pad[1],
+                        ctx,
+                        epilogue_fn,
+                    )
+                    return
+
+            # fp32 FCRS convolutions that run on the tf32 tensor core ahead of
+            # cuDNN's tf32 engine (the same arithmetic contract), measured on
+            # B200 only: the 14x14 stride 14 patch embed and the 3x3 channel
+            # conv2d the column kernel serves. Each fuses the storing and
+            # compute epilogues; a residual reaches them already folded into
+            # the store epilogue.
+            comptime if (
+                ctx.default_device_info == B200
+                and input_type == .float32
+                and filter_type == .float32
+                and output_type == .float32
+            ):
+                from nn.conv.gpu.nvidia.sm100.conv2d_column_fprop import (
+                    conv2d_column_dispatch,
+                )
+                from nn.conv.gpu.nvidia.sm100.conv2d_patch_fprop import (
+                    conv2d_patch_dispatch,
+                )
+
+                var _tf_s = _int_coord[2](stride)
+                var _tf_d = _int_coord[2](dilation)
+                var _tf_pad = _int_coord[2](symmetric_padding)
+                if conv2d_patch_dispatch[
+                    has_epilogue_fn=has_epilogue_fn,
+                    has_compute_fn=has_compute_fn,
+                ](
+                    input,
+                    filter,
+                    output,
+                    _tf_s,
+                    _tf_d,
+                    _tf_pad,
+                    num_groups,
+                    ctx,
+                    epilogue_fn,
+                    compute_fn,
+                ):
+                    return
+                if (
+                    _tf_s[0] == 1
+                    and _tf_s[1] == 1
+                    and _tf_d[0] == 1
+                    and _tf_d[1] == 1
+                    and num_groups == 1
+                    and conv2d_column_dispatch[
+                        filter_is_fcrs,
+                        has_epilogue_fn=has_epilogue_fn,
+                        has_compute_fn=has_compute_fn,
+                    ](
+                        input,
+                        filter,
+                        output,
+                        _tf_pad[0],
+                        _tf_pad[1],
+                        ctx,
+                        None,
+                        0.0,
+                        epilogue_fn,
+                        compute_fn,
+                    )
+                ):
+                    return
+
             # Construct row-major TileTensors for cuDNN (shared by both
             # epilogue and non-epilogue paths).
-            var _in_s = coord_to_index_list(input.layout.shape_coord())
+            var _in_s = input.layout.shape_coord()
             var input_rm = input.reshape(
                 row_major(
                     (
-                        _in_s[0],
-                        _in_s[1],
-                        _in_s[2],
-                        _in_s[3],
+                        Int(_in_s[0]),
+                        Int(_in_s[1]),
+                        Int(_in_s[2]),
+                        Int(_in_s[3]),
                     )
                 )
             )
-            var _filt_s = coord_to_index_list(filter.layout.shape_coord())
+            var _filt_s = filter.layout.shape_coord()
             var filter_rm = filter.reshape(
                 row_major(
                     (
-                        _filt_s[0],
-                        _filt_s[1],
-                        _filt_s[2],
-                        _filt_s[3],
+                        Int(_filt_s[0]),
+                        Int(_filt_s[1]),
+                        Int(_filt_s[2]),
+                        Int(_filt_s[3]),
                     )
                 )
             )
@@ -5831,6 +6302,8 @@ def conv_gpu[
                 var output_tmp_data = ctx.enqueue_create_buffer[output_type](
                     output.num_elements()
                 )
+                comptime if _VENDOR_CUDNN_ZERO_OUTPUT:
+                    ctx.enqueue_memset(output_tmp_data, Scalar[output_type](0))
 
                 var output_tmp = TileTensor(output_tmp_data, output.layout)
                 var output_tmp_rm = output_tmp.reshape(
@@ -5841,9 +6314,9 @@ def conv_gpu[
                     input_rm,
                     filter_rm,
                     output_tmp_rm,
-                    rebind[IndexList[2]](stride),
-                    rebind[IndexList[2]](dilation),
-                    rebind[IndexList[2]](symmetric_padding),
+                    _int_coord[2](stride),
+                    _int_coord[2](dilation),
+                    _int_coord[2](symmetric_padding),
                     num_groups,
                     ctx,
                 )
@@ -5855,9 +6328,11 @@ def conv_gpu[
                     var vec = output_tmp.load[
                         width=_width, alignment=align_of[output_type]()
                     ](coords)
-                    epilogue_fn(coords, vec)
+                    epilogue_fn[
+                        alignment=max(alignment, align_of[output_type]())
+                    ](coords, vec)
 
-                elementwise[simd_width_of[output_type](), target="gpu"](
+                elementwise[simd_width_of[output_type]()](
                     epilogue_wrapper,
                     output.layout.shape_coord(),
                     ctx,
@@ -5866,14 +6341,14 @@ def conv_gpu[
                 _ = output_tmp_data^
 
             else:
-                var _out_s = coord_to_index_list(output.layout.shape_coord())
+                var _out_s = output.layout.shape_coord()
                 var output_rm = output.reshape(
                     row_major(
                         (
-                            _out_s[0],
-                            _out_s[1],
-                            _out_s[2],
-                            _out_s[3],
+                            Int(_out_s[0]),
+                            Int(_out_s[1]),
+                            Int(_out_s[2]),
+                            Int(_out_s[3]),
                         )
                     )
                 )
@@ -5882,9 +6357,9 @@ def conv_gpu[
                     input_rm,
                     filter_rm,
                     output_rm,
-                    rebind[IndexList[2]](stride),
-                    rebind[IndexList[2]](dilation),
-                    rebind[IndexList[2]](symmetric_padding),
+                    _int_coord[2](stride),
+                    _int_coord[2](dilation),
+                    _int_coord[2](symmetric_padding),
                     num_groups,
                     ctx,
                 )
@@ -5900,38 +6375,76 @@ def conv_gpu[
                     input.as_unsafe_any_origin(),
                     filter.as_unsafe_any_origin(),
                     output.as_unsafe_any_origin(),
-                    stride,
-                    dilation,
-                    symmetric_padding,
+                    _int_coord[2](stride),
+                    _int_coord[2](dilation),
+                    _int_coord[2](symmetric_padding),
                     Int32(num_groups),
                     host_args=(epilogue_fn,),
                     grid_dim=(grid_dim_x, grid_dim_y, grid_dim_z),
                     block_dim=(block_size, block_size),
+                    attributes=pdl_launch_attributes(PDLLevel.ON),
                 )
             else:
                 ctx.enqueue_function[conv_gpu_n](
                     input.as_unsafe_any_origin(),
                     filter.as_unsafe_any_origin(),
                     output.as_unsafe_any_origin(),
-                    stride,
-                    dilation,
-                    symmetric_padding,
+                    _int_coord[2](stride),
+                    _int_coord[2](dilation),
+                    _int_coord[2](symmetric_padding),
                     Int32(num_groups),
                     grid_dim=(grid_dim_x, grid_dim_y, grid_dim_z),
                     block_dim=(block_size, block_size),
+                    attributes=pdl_launch_attributes(PDLLevel.ON),
                 )
                 comptime if has_compute_fn:
                     _conv_compute_in_place(output, compute_fn, ctx)
 
     elif input.rank == 5:
+        comptime assert (
+            not has_residual
+        ), "a 3D conv has no residual path; no caller fuses one"
+
+        # The WAN VAE's 3-D convs run on dedicated SM100 kernels in either
+        # filter layout; they fuse the store and compute epilogues in the
+        # kernel's own store, and decline every convolution they were not
+        # measured on.
+        comptime if ctx.default_device_info == B200:
+            if dispatch_conv3d_sm100[
+                filter_is_fcrs,
+                has_epilogue_fn=has_epilogue_fn,
+                has_compute_fn=has_compute_fn,
+            ](
+                input,
+                filter,
+                output,
+                _int_coord[3](stride),
+                _int_coord[3](dilation),
+                _int_coord[3](symmetric_padding),
+                num_groups,
+                ctx,
+                epilogue_fn,
+                compute_fn,
+            ):
+                return
+
         comptime if filter_is_fcrs:
+            # cuDNN writes `output` directly and takes no store epilogue, so
+            # with one this path would drop the fused ops, and the fused
+            # execute overload passes it a null output. No graph reaches it
+            # today: the graph compiler rewrites FCQRS filters only on the
+            # host, and no caller builds a GPU 3D conv with one. Reject the
+            # pairing at compile time instead.
+            comptime assert (
+                not has_epilogue_fn
+            ), "a 3D conv with an FCQRS filter cannot apply a fused epilogue"
             conv3d_cudnn[input_type, filter_type, output_type](
                 input,
                 filter,
                 output,
-                rebind[IndexList[3]](stride),
-                rebind[IndexList[3]](dilation),
-                rebind[IndexList[3]](symmetric_padding),
+                _int_coord[3](stride),
+                _int_coord[3](dilation),
+                _int_coord[3](symmetric_padding),
                 num_groups,
                 ctx,
             )
@@ -5949,9 +6462,9 @@ def conv_gpu[
                 input,
                 filter,
                 output,
-                rebind[IndexList[3]](stride),
-                rebind[IndexList[3]](dilation),
-                rebind[IndexList[3]](symmetric_padding),
+                _int_coord[3](stride),
+                _int_coord[3](dilation),
+                _int_coord[3](symmetric_padding),
                 num_groups,
                 ctx,
                 epilogue_fn,
@@ -5979,9 +6492,9 @@ def conv_gpu[
                     input,
                     filter,
                     output,
-                    rebind[IndexList[3]](stride),
-                    rebind[IndexList[3]](dilation),
-                    rebind[IndexList[3]](symmetric_padding),
+                    _int_coord[3](stride),
+                    _int_coord[3](dilation),
+                    _int_coord[3](symmetric_padding),
                     num_groups,
                     ctx,
                     epilogue_fn,
@@ -6052,9 +6565,9 @@ def conv_gpu[
                         input,
                         filter,
                         output,
-                        rebind[IndexList[3]](stride),
-                        rebind[IndexList[3]](dilation),
-                        rebind[IndexList[3]](symmetric_padding),
+                        _int_coord[3](stride),
+                        _int_coord[3](dilation),
+                        _int_coord[3](symmetric_padding),
                         num_groups,
                         ctx,
                         amd_3d_void_epilogue,
@@ -6107,9 +6620,9 @@ def conv_gpu[
                         input,
                         filter,
                         output,
-                        rebind[IndexList[3]](stride),
-                        rebind[IndexList[3]](dilation),
-                        rebind[IndexList[3]](symmetric_padding),
+                        _int_coord[3](stride),
+                        _int_coord[3](dilation),
+                        _int_coord[3](symmetric_padding),
                         num_groups,
                         ctx,
                         compute_fn=amd_3d_compute,
@@ -6125,9 +6638,9 @@ def conv_gpu[
                         input,
                         filter,
                         output,
-                        rebind[IndexList[3]](stride),
-                        rebind[IndexList[3]](dilation),
-                        rebind[IndexList[3]](symmetric_padding),
+                        _int_coord[3](stride),
+                        _int_coord[3](dilation),
+                        _int_coord[3](symmetric_padding),
                         num_groups,
                         ctx,
                     ):
@@ -6144,9 +6657,9 @@ def conv_gpu[
                 input,
                 filter,
                 output,
-                rebind[IndexList[3]](stride),
-                rebind[IndexList[3]](dilation),
-                rebind[IndexList[3]](symmetric_padding),
+                _int_coord[3](stride),
+                _int_coord[3](dilation),
+                _int_coord[3](symmetric_padding),
                 num_groups,
                 ctx,
                 epilogue_fn,
@@ -6162,25 +6675,29 @@ def conv_gpu[
                     input.as_unsafe_any_origin(),
                     filter.as_unsafe_any_origin(),
                     output.as_unsafe_any_origin(),
-                    stride,
-                    dilation,
-                    symmetric_padding,
+                    _int_coord[3](stride),
+                    _int_coord[3](dilation),
+                    _int_coord[3](symmetric_padding),
                     Int32(num_groups),
+                    execution_config=GridBlockLaunchConfig(
+                        grid_dim=(grid_dim_x, grid_dim_y, grid_dim_z),
+                        block_dim=(block_size, block_size),
+                    ),
                     host_args=(epilogue_fn,),
-                    grid_dim=(grid_dim_x, grid_dim_y, grid_dim_z),
-                    block_dim=(block_size, block_size),
                 )
             else:
                 ctx.enqueue_function[conv_gpu_3d](
                     input.as_unsafe_any_origin(),
                     filter.as_unsafe_any_origin(),
                     output.as_unsafe_any_origin(),
-                    stride,
-                    dilation,
-                    symmetric_padding,
+                    _int_coord[3](stride),
+                    _int_coord[3](dilation),
+                    _int_coord[3](symmetric_padding),
                     Int32(num_groups),
-                    grid_dim=(grid_dim_x, grid_dim_y, grid_dim_z),
-                    block_dim=(block_size, block_size),
+                    execution_config=GridBlockLaunchConfig(
+                        grid_dim=(grid_dim_x, grid_dim_y, grid_dim_z),
+                        block_dim=(block_size, block_size),
+                    ),
                 )
                 comptime if has_compute_fn:
                     _conv_compute_in_place(output, compute_fn, ctx)
@@ -6210,9 +6727,9 @@ def conv3d_gpu_naive_ndhwc_qrscf[
     output: TileTensor[
         output_type, output_layout, MutAnyOrigin, Engine=OutputEngine
     ],
-    stride: IndexList[3],
-    dilation: IndexList[3],
-    padding: IndexList[3],
+    stride: Coord[Int, Int, Int],
+    dilation: Coord[Int, Int, Int],
+    padding: Coord[Int, Int, Int],
     num_groups: Int32,
 ):
     """Naive GPU kernel for 3D NDHWC convolution with QRSCF filter layout.
@@ -6246,6 +6763,7 @@ def conv3d_gpu_naive_ndhwc_qrscf[
             width)`.
         num_groups: Number of convolution groups for grouped convolution.
     """
+
     _conv3d_gpu_naive_ndhwc_qrscf_impl[has_epilogue_fn=False](
         input,
         filter,
@@ -6283,9 +6801,9 @@ def conv3d_gpu_naive_ndhwc_qrscf_epilogue_fn[
     output: TileTensor[
         output_type, output_layout, MutAnyOrigin, Engine=OutputEngine
     ],
-    stride: IndexList[3],
-    dilation: IndexList[3],
-    padding: IndexList[3],
+    stride: Coord[Int, Int, Int],
+    dilation: Coord[Int, Int, Int],
+    padding: Coord[Int, Int, Int],
     num_groups: Int32,
     epilogue_fn: EpilogueFnType,
 ):
@@ -6323,6 +6841,7 @@ def conv3d_gpu_naive_ndhwc_qrscf_epilogue_fn[
         epilogue_fn: Elementwise SIMD epilogue that stores each computed
             output value in place of a direct store.
     """
+
     _conv3d_gpu_naive_ndhwc_qrscf_impl[has_epilogue_fn=True](
         input,
         filter,
@@ -6342,9 +6861,9 @@ def _conv3d_gpu_naive_ndhwc_qrscf_impl[
     input: TileTensor[mut=True, ...],
     filter: TileTensor[mut=True, ...],
     output: TileTensor[mut=True, ...],
-    stride: IndexList[3],
-    dilation: IndexList[3],
-    padding: IndexList[3],
+    stride: Coord[Int, Int, Int],
+    dilation: Coord[Int, Int, Int],
+    padding: Coord[Int, Int, Int],
     num_groups: Int32,
     epilogue_fn: EpilogueFnType,
 ):
@@ -6445,7 +6964,8 @@ def _conv3d_gpu_naive_ndhwc_qrscf_impl[
         var value = simd_value.reduce_add() + scalar_value
 
         comptime if has_epilogue_fn:
-            epilogue_fn(
+            # Naturally aligned scalar element; see the 2-D naive kernel.
+            epilogue_fn[alignment=align_of[output_type]()](
                 (n, d_out_idx, h_out_idx, w_out_idx, co),
                 value.cast[output_type](),
             )
@@ -6477,9 +6997,9 @@ def _conv3d_cudnn_depth_tiled[
     input: TileTensor[mut=False, input_type, ...],
     filter: TileTensor[mut=False, filter_type, ...],
     output: TileTensor[output_type, ...],
-    stride: IndexList[3],
-    dilation: IndexList[3],
-    padding: IndexList[3],
+    stride: Coord[Int, Int, Int],
+    dilation: Coord[Int, Int, Int],
+    padding: Coord[Int, Int, Int],
     num_groups: Int,
     ctx: DeviceContext,
 ) raises:
@@ -6702,8 +7222,8 @@ def _conv3d_cudnn_depth_tiled[
         # Compute pointer offsets for input and output tiles.
         var in_offset = d_in_start * in_d_stride
         var out_offset = d_out_start * out_d_stride
-        var in_ptr = input.ptr.unsafe_offset(in_offset)
-        var out_ptr = output.ptr.unsafe_offset(out_offset)
+        var in_ptr = input.unsafe_ptr().unsafe_offset(in_offset)
+        var out_ptr = output.unsafe_ptr().unsafe_offset(out_offset)
 
         var fwd_status = cudnnConvolutionForward(
             ptr_meta[].ptr_handle,
@@ -6711,7 +7231,7 @@ def _conv3d_cudnn_depth_tiled[
             ptr_meta[].ptr_input_desc,
             in_ptr.unsafe_bitcast[NoneType](),
             ptr_meta[].ptr_filter_desc,
-            filter.ptr.unsafe_bitcast[NoneType](),
+            filter.unsafe_ptr().unsafe_bitcast[NoneType](),
             ptr_meta[].ptr_conv_desc,
             algo,
             workspace_buffer.unsafe_ptr().unsafe_bitcast[NoneType](),
@@ -6751,9 +7271,9 @@ def _conv3d_cudnn[
     input: TileTensor[mut=False, input_type, ...],
     filter: TileTensor[mut=False, filter_type, ...],
     output: TileTensor[output_type, ...],
-    stride: IndexList[3],
-    dilation: IndexList[3],
-    padding: IndexList[3],
+    stride: Coord[Int, Int, Int],
+    dilation: Coord[Int, Int, Int],
+    padding: Coord[Int, Int, Int],
     num_groups: Int,
     ctx: DeviceContext,
 ) raises:
@@ -6902,9 +7422,18 @@ def _conv3d_cudnn[
     )
 
     # --- Algorithm selection (cached per shape) ---
+    # The key carries the dtypes: FindEx's pick and its workspace depend on
+    # them, so a shape met at two dtypes in one process would otherwise reuse
+    # the first dtype's algorithm and fail with CUDNN_STATUS_BAD_PARAM.
     var cache_key = String(
         "CONV3D_ALGO_",
-        ctx.id(),
+        ctx.device().id,
+        "_",
+        String(input_type),
+        "_",
+        String(filter_type),
+        "_",
+        String(output_type),
         "_",
         input.dim[0](),
         "_",
@@ -6951,7 +7480,7 @@ def _conv3d_cudnn[
     var workspace_size_var: Int
 
     var ptr_cached = _get_global_or_null(cache_key)
-    if case .Some(ptr_cached) = ptr_cached:
+    if case .some(ptr_cached) = ptr_cached:
         # Cache hit — reuse previously selected algorithm.
         var entry = ptr_cached.unsafe_bitcast[_Conv3dAlgoCacheEntry]()
         algo = entry[].algo
@@ -6970,12 +7499,12 @@ def _conv3d_cudnn[
         var find_status = cudnnFindConvolutionForwardAlgorithmEx(
             ptr_meta[].ptr_handle,
             ptr_meta[].ptr_input_desc,
-            input.ptr.unsafe_bitcast[NoneType](),
+            input.unsafe_ptr().unsafe_bitcast[NoneType](),
             ptr_meta[].ptr_filter_desc,
-            filter.ptr.unsafe_bitcast[NoneType](),
+            filter.unsafe_ptr().unsafe_bitcast[NoneType](),
             ptr_meta[].ptr_conv_desc,
             ptr_meta[].ptr_output_desc,
-            output.ptr.unsafe_bitcast[NoneType](),
+            output.unsafe_ptr().unsafe_bitcast[NoneType](),
             MAX_ALGOS,
             Pointer(to=returned_count),
             perf,
@@ -7052,7 +7581,7 @@ def _conv3d_cudnn[
             )
         )
         external_call["KGEN_CompilerRT_InsertGlobal", NoneType](
-            StringSlice(cache_key),
+            StringSpan(cache_key),
             ptr_entry.unsafe_bitcast[NoneType](),
         )
 
@@ -7065,16 +7594,16 @@ def _conv3d_cudnn[
         ptr_meta[].ptr_handle,
         Pointer(to=alpha).unsafe_bitcast[NoneType](),
         ptr_meta[].ptr_input_desc,
-        input.ptr.unsafe_bitcast[NoneType](),
+        input.unsafe_ptr().unsafe_bitcast[NoneType](),
         ptr_meta[].ptr_filter_desc,
-        filter.ptr.unsafe_bitcast[NoneType](),
+        filter.unsafe_ptr().unsafe_bitcast[NoneType](),
         ptr_meta[].ptr_conv_desc,
         algo,
         workspace_buffer.unsafe_ptr().unsafe_bitcast[NoneType](),
         workspace_size_var,
         Pointer(to=beta).unsafe_bitcast[NoneType](),
         ptr_meta[].ptr_output_desc,
-        output.ptr.unsafe_bitcast[NoneType](),
+        output.unsafe_ptr().unsafe_bitcast[NoneType](),
     )
     # Free workspace BEFORE sync to release the buffer back to the pool.
     _ = workspace_buffer^
@@ -7103,16 +7632,16 @@ def _conv3d_cudnn[
             ptr_meta[].ptr_handle,
             Pointer(to=alpha).unsafe_bitcast[NoneType](),
             ptr_meta[].ptr_input_desc,
-            input.ptr.unsafe_bitcast[NoneType](),
+            input.unsafe_ptr().unsafe_bitcast[NoneType](),
             ptr_meta[].ptr_filter_desc,
-            filter.ptr.unsafe_bitcast[NoneType](),
+            filter.unsafe_ptr().unsafe_bitcast[NoneType](),
             ptr_meta[].ptr_conv_desc,
             algo,
             retry_workspace.unsafe_ptr().unsafe_bitcast[NoneType](),
             0,
             Pointer(to=beta).unsafe_bitcast[NoneType](),
             ptr_meta[].ptr_output_desc,
-            output.ptr.unsafe_bitcast[NoneType](),
+            output.unsafe_ptr().unsafe_bitcast[NoneType](),
         )
         _ = retry_workspace^
 
@@ -7130,7 +7659,7 @@ def _conv3d_cudnn[
                 )
             )
             external_call["KGEN_CompilerRT_InsertGlobal", NoneType](
-                StringSlice(cache_key),
+                StringSpan(cache_key),
                 retry_entry.unsafe_bitcast[NoneType](),
             )
 
@@ -7150,9 +7679,9 @@ def conv3d_cudnn[
     input: TileTensor[mut=False, input_type, ...],
     filter: TileTensor[mut=False, filter_type, ...],
     output: TileTensor[output_type, ...],
-    stride: IndexList[3],
-    dilation: IndexList[3],
-    padding: IndexList[3],
+    stride: Coord[Int, Int, Int],
+    dilation: Coord[Int, Int, Int],
+    padding: Coord[Int, Int, Int],
     num_groups: Int,
     ctx: DeviceContext,
 ) raises:

@@ -21,12 +21,12 @@ and that a packed ragged batch equals independent per-sequence runs.
 """
 
 from std.math import exp, log1p
-from std.memory.alloc import unsafe_alloc
 from std.random import rand, seed
 from std.sys import size_of
 from std.testing import (
     TestSuite,
     assert_almost_equal,
+    assert_equal,
     assert_false,
     assert_true,
 )
@@ -39,6 +39,7 @@ from ssd_scan_test_utils.ssd_scan import (
     check_preserved_slots,
     run_ssd_gpu,
 )
+from state_space.mamba2_ssd_out_mi355 import ssd_out_mi355_supported
 from state_space.mamba2_ssd_chunked import (
     GROUPED_CB_AUTO,
     GROUPED_CB_ON,
@@ -48,10 +49,16 @@ from state_space.mamba2_ssd_chunked import (
 from state_space.mamba2_ssd_scan import (
     mamba2_ssd_chunk_scan_varlen_fwd_inplace_cpu,
 )
+from state_space.row_rule import commit_len, is_prefill_row
 
 
 def _scan_cpu[
-    dtype: DType, state_dtype: DType, //, DSTATE: Int
+    dtype: DType,
+    state_dtype: DType,
+    ROW_RULE: Bool = False,
+    SKIP_LONG_ROWS: Bool = False,
+    //,
+    DSTATE: Int,
 ](
     x: TileTensor[mut=False, dtype, ...],
     dt: TileTensor[mut=False, dtype, ...],
@@ -66,6 +73,7 @@ def _scan_cpu[
     has_initial_state: TileTensor[mut=False, .bool, ...],
     update_state: TileTensor[mut=False, .bool, ...],
     cache_indices: TileTensor[mut=False, .uint32, ...],
+    num_draft_tokens: Int = 0,
 ):
     """Runs the CPU scan with operand functions that read these tensors."""
     comptime elt = size_of[dtype]()
@@ -95,8 +103,11 @@ def _scan_cpu[
     ](b: Int) {var cache_indices} -> SIMD[.uint32, width]:
         return cache_indices.load[width=width]((b,))
 
-    mamba2_ssd_chunk_scan_varlen_fwd_inplace_cpu[DSTATE](
+    mamba2_ssd_chunk_scan_varlen_fwd_inplace_cpu[
+        DSTATE, ROW_RULE=ROW_RULE, SKIP_LONG_ROWS=SKIP_LONG_ROWS
+    ](
         Int(B.dim[1]()),
+        Int32(num_draft_tokens),
         A,
         D,
         dt_bias,
@@ -121,21 +132,21 @@ def _reference_scan[
     ngroups: Int,
     dstate: Int,
     seq_lengths: IndexList,
-    x: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    x: ImmPointer[Scalar[dtype], _],
     x_row: Int,
-    dt: MutPointer[Scalar[dtype], MutUntrackedOrigin],
-    A: MutPointer[Scalar[dtype], MutUntrackedOrigin],
-    B: MutPointer[Scalar[dtype], MutUntrackedOrigin],
-    C: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    dt: ImmPointer[Scalar[dtype], _],
+    A: ImmPointer[Scalar[dtype], _],
+    B: ImmPointer[Scalar[dtype], _],
+    C: ImmPointer[Scalar[dtype], _],
     bc_row: Int,
-    D: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    D: ImmPointer[Scalar[dtype], _],
     has_D: Bool,
-    dt_bias: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    dt_bias: ImmPointer[Scalar[dtype], _],
     has_dt_bias: Bool,
-    initial_states: MutPointer[Float32, MutUntrackedOrigin],
+    initial_states: ImmPointer[Float32, _],
     init_state: Bool,
-    y: MutPointer[Float32, MutUntrackedOrigin],
-    final_states: MutPointer[Float32, MutUntrackedOrigin],
+    y: MutPointer[Float32, _],
+    final_states: MutPointer[Float32, _],
 ):
     """Scalar fp32 reference; `y` is packed `(total_len, nheads, head_dim)`."""
     var heads_per_group = nheads // ngroups
@@ -179,14 +190,14 @@ def _reference_scan[
 def _check_outputs[
     out_dtype: DType, pool_dtype: DType
 ](
-    y_ref: MutPointer[Float32, MutUntrackedOrigin],
-    fs_ref: MutPointer[Float32, MutUntrackedOrigin],
-    slots: MutPointer[UInt32, MutUntrackedOrigin],
+    y_ref: ImmPointer[Float32, _],
+    fs_ref: ImmPointer[Float32, _],
+    slots: ImmPointer[UInt32, _],
     batch: Int,
     y_size: Int,
     state_size: Int,
-    y: MutPointer[Scalar[out_dtype], MutUntrackedOrigin],
-    pool: MutPointer[Scalar[pool_dtype], MutUntrackedOrigin],
+    y: ImmPointer[Scalar[out_dtype], _],
+    pool: ImmPointer[Scalar[pool_dtype], _],
     rtol: Float64,
     label: String,
     atol_frac: Float64 = 0.0,
@@ -245,10 +256,10 @@ def _bf16_ulp_distance(a: BFloat16, b: BFloat16) -> Int:
 def _check_tile_parity[
     dtype: DType, state_dtype: DType
 ](
-    y_base: MutPointer[Scalar[dtype], MutUntrackedOrigin],
-    y_new: MutPointer[Scalar[dtype], MutUntrackedOrigin],
-    pool_base: MutPointer[Scalar[state_dtype], MutUntrackedOrigin],
-    pool_new: MutPointer[Scalar[state_dtype], MutUntrackedOrigin],
+    y_base: ImmPointer[Scalar[dtype], _],
+    y_new: ImmPointer[Scalar[dtype], _],
+    pool_base: ImmPointer[Scalar[state_dtype], _],
+    pool_new: ImmPointer[Scalar[state_dtype], _],
     y_size: Int,
     pool_size: Int,
 ) raises:
@@ -324,7 +335,7 @@ def run_mamba2_ssd[
     ngroups: Int,
     max_slots: Int,
     seq_lengths: IndexList,
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     rtol: Float64 = 0.02,
     row_pad: Int = 0,
     atol_frac: Float64 = 0.0,
@@ -335,6 +346,12 @@ def run_mamba2_ssd[
     `row_pad` widens the token stride of x, B and C, like the column slices of
     the conv output the model passes.
     """
+    comptime if DSTATE_SPLIT < 0 and ctx.target.is_amd_gpu():
+        # MI355's chunk kernels take P 64, N 128 and even heads per group
+        # only; the op keeps any other shape on the serial scan.
+        if not ssd_out_mi355_supported(nheads, ngroups, head_dim, DSTATE):
+            print("skip: no MI355 chunked scan for", nheads, head_dim, ngroups)
+            return
     comptime dstate = DSTATE
     comptime if not check_reference:
         comptime assert (
@@ -358,87 +375,74 @@ def run_mamba2_ssd[
         "pool must contain every scattered slot",
     )
 
-    var x_h = unsafe_alloc[Scalar[dtype]](total_len * x_row)
-    var dt_h = unsafe_alloc[Scalar[dtype]](total_len * nheads)
-    var A_h = unsafe_alloc[Scalar[dtype]](nheads)
-    var B_h = unsafe_alloc[Scalar[dtype]](total_len * bc_row)
-    var C_h = unsafe_alloc[Scalar[dtype]](total_len * bc_row)
-    var D_h = unsafe_alloc[Scalar[dtype]](nheads)
-    var dt_bias_h = unsafe_alloc[Scalar[dtype]](nheads)
-    var his_h = unsafe_alloc[Scalar[.bool]](batch)
-    var us_h = unsafe_alloc[Scalar[.bool]](batch)
-    var qsl_h = unsafe_alloc[Int32](batch + 1)
-    var slot_h = unsafe_alloc[UInt32](batch)
-    var is_h = unsafe_alloc[Float32](batch * state_size)
+    var x_h = List(length=total_len * x_row, fill=Scalar[dtype](0))
+    var dt_h = List(length=total_len * nheads, fill=Scalar[dtype](0))
+    var A_h = List(length=nheads, fill=Scalar[dtype](0))
+    var B_h = List(length=total_len * bc_row, fill=Scalar[dtype](0))
+    var C_h = List(length=total_len * bc_row, fill=Scalar[dtype](0))
+    var D_h = List(length=nheads, fill=Scalar[dtype](0))
+    var dt_bias_h = List(length=nheads, fill=Scalar[dtype](0))
+    var his_h = List(length=batch, fill=Scalar[.bool](init_state))
+    var us_h = List(
+        length=batch,
+        fill_with=lambda (i: Int) -> Scalar[.bool]: Scalar[.bool](
+            not update_flags or i % 2 == 0
+        ),
+    )
+    var qsl_h = List(length=batch + 1, fill=Int32(0))
+    # Slot 0 and gaps between scattered slots must stay untouched.
+    var slot_h = List(
+        length=batch,
+        fill_with=lambda (i: Int) -> UInt32: UInt32(1 + i * slot_stride),
+    )
+    var is_h = List(length=batch * state_size, fill=Float32(0))
 
     comptime if not check_reference:
         seed(1234)
-    rand(x_h, total_len * x_row)
-    rand(dt_h, total_len * nheads)
-    rand(A_h, nheads)
-    rand(B_h, total_len * bc_row)
-    rand(C_h, total_len * bc_row)
-    rand(D_h, nheads)
-    rand(dt_bias_h, nheads)
-    rand(is_h, batch * state_size)
+    rand(x_h)
+    rand(dt_h)
+    rand(A_h)
+    rand(B_h)
+    rand(C_h)
+    rand(D_h)
+    rand(dt_bias_h)
+    rand(is_h)
     comptime if signed:
         for i in range(total_len * x_row):
-            x_h.unsafe_store(
-                i, Scalar[dtype](Float32(x_h.unsafe_load(i)) * 2 - 1)
-            )
+            x_h[i] = Scalar[dtype](Float32(x_h[i]) * 2 - 1)
         for i in range(total_len * bc_row):
-            B_h.unsafe_store(
-                i, Scalar[dtype](Float32(B_h.unsafe_load(i)) * 2 - 1)
-            )
-            C_h.unsafe_store(
-                i, Scalar[dtype](Float32(C_h.unsafe_load(i)) * 2 - 1)
-            )
+            B_h[i] = Scalar[dtype](Float32(B_h[i]) * 2 - 1)
+            C_h[i] = Scalar[dtype](Float32(C_h[i]) * 2 - 1)
         for i in range(batch * state_size):
-            is_h.unsafe_store(i, is_h.unsafe_load(i) * 2 - 1)
+            is_h[i] = is_h[i] * 2 - 1
     # A = -exp(A_log) is negative; keep it in a range where the recurrence
     # stays bounded over the sequence.
     for i in range(nheads):
-        A_h.unsafe_store(
-            i, Scalar[dtype](Float32(A_h.unsafe_load(i)) * -A_scale - 0.1)
-        )
+        A_h[i] = Scalar[dtype](Float32(A_h[i]) * -A_scale - 0.1)
     for i in range(total_len * nheads):
-        dt_h.unsafe_store(
-            i, Scalar[dtype](Float32(dt_h.unsafe_load(i)) + dt_offset)
-        )
+        dt_h[i] = Scalar[dtype](Float32(dt_h[i]) + dt_offset)
     # Pre-round the initial states to state_dtype so the fp32 reference and a
     # bf16 pool start from identical states.
     for i in range(batch * state_size):
-        is_h.unsafe_store(
-            i, is_h.unsafe_load(i).cast[state_dtype]().cast[.float32]()
-        )
-    for i in range(batch):
-        his_h.unsafe_store(i, Scalar[.bool](init_state))
-        us_h.unsafe_store(i, Scalar[.bool](not update_flags or i % 2 == 0))
+        is_h[i] = is_h[i].cast[state_dtype]().cast[.float32]()
     # An empty update_state writes every sequence.
     var us_size = batch if update_flags else 0
-    # Slot 0 and gaps between scattered slots must stay untouched.
-    for i in range(batch):
-        slot_h.unsafe_store(i, UInt32(1 + i * slot_stride))
     var cum = 0
-    qsl_h.unsafe_store(0, Int32(0))
     for i in range(batch):
         cum += seq_lengths[i]
-        qsl_h.unsafe_store(i + 1, Int32(cum))
+        qsl_h[i + 1] = Int32(cum)
 
-    var pool_init_h = unsafe_alloc[Scalar[state_dtype]](pool_size)
-    for i in range(pool_size):
-        pool_init_h.unsafe_store(i, Scalar[state_dtype](0))
+    var pool_init_h = List(length=pool_size, fill=Scalar[state_dtype](0))
     for b in range(batch):
-        var slot = Int(slot_h.unsafe_load(b))
+        var slot = Int(slot_h[b])
         for i in range(state_size):
-            pool_init_h.unsafe_store(
-                slot * state_size + i,
-                is_h.unsafe_load(b * state_size + i).cast[state_dtype](),
-            )
+            pool_init_h[slot * state_size + i] = is_h[b * state_size + i].cast[
+                state_dtype
+            ]()
 
     comptime if not check_reference:
-        var y_check_h = unsafe_alloc[Scalar[dtype]](
-            y_size + (64 if guard_output else 0)
+        var y_check_h = List(
+            length=y_size + (64 if guard_output else 0), fill=Scalar[dtype](0)
         )
         run_ssd_gpu[
             DSTATE,
@@ -463,39 +467,25 @@ def run_mamba2_ssd[
             dt_bias_size,
             batch if init_state else 0,
             us_size,
-            x_h,
-            dt_h,
-            A_h,
-            B_h,
-            C_h,
-            D_h,
-            dt_bias_h,
-            qsl_h,
-            his_h,
-            us_h,
-            slot_h,
-            y_check_h,
-            pool_init_h,
+            x_h.unsafe_ptr(),
+            dt_h.unsafe_ptr(),
+            A_h.unsafe_ptr(),
+            B_h.unsafe_ptr(),
+            C_h.unsafe_ptr(),
+            D_h.unsafe_ptr(),
+            dt_bias_h.unsafe_ptr(),
+            qsl_h.unsafe_ptr(),
+            his_h.unsafe_ptr(),
+            us_h.unsafe_ptr(),
+            slot_h.unsafe_ptr(),
+            y_check_h.unsafe_ptr(),
+            pool_init_h.unsafe_ptr(),
         )
-        y_check_h.unsafe_free()
-        x_h.unsafe_free()
-        dt_h.unsafe_free()
-        A_h.unsafe_free()
-        B_h.unsafe_free()
-        C_h.unsafe_free()
-        D_h.unsafe_free()
-        dt_bias_h.unsafe_free()
-        his_h.unsafe_free()
-        us_h.unsafe_free()
-        qsl_h.unsafe_free()
-        slot_h.unsafe_free()
-        is_h.unsafe_free()
-        pool_init_h.unsafe_free()
         return
 
     else:
-        var y_ref_h = unsafe_alloc[Float32](y_size)
-        var fs_ref_h = unsafe_alloc[Float32](batch * state_size)
+        var y_ref_h = List(length=y_size, fill=Float32(0))
+        var fs_ref_h = List(length=batch * state_size, fill=Float32(0))
 
         _reference_scan(
             nheads,
@@ -503,35 +493,32 @@ def run_mamba2_ssd[
             ngroups,
             dstate,
             seq_lengths,
-            x_h,
+            x_h.unsafe_ptr(),
             x_row,
-            dt_h,
-            A_h,
-            B_h,
-            C_h,
+            dt_h.unsafe_ptr(),
+            A_h.unsafe_ptr(),
+            B_h.unsafe_ptr(),
+            C_h.unsafe_ptr(),
             bc_row,
-            D_h,
+            D_h.unsafe_ptr(),
             has_D,
-            dt_bias_h,
+            dt_bias_h.unsafe_ptr(),
             has_dt_bias,
-            is_h,
+            is_h.unsafe_ptr(),
             init_state,
-            y_ref_h,
-            fs_ref_h,
+            y_ref_h.unsafe_ptr(),
+            fs_ref_h.unsafe_ptr(),
         )
 
         comptime if update_flags:
             # A sequence that does not update leaves its slot as it was seeded.
             for b in range(batch):
                 if b % 2 == 1:
-                    var slot = Int(slot_h.unsafe_load(b))
+                    var slot = Int(slot_h[b])
                     for i in range(state_size):
-                        fs_ref_h.unsafe_store(
-                            b * state_size + i,
-                            pool_init_h.unsafe_load(slot * state_size + i).cast[
-                                .float32
-                            ](),
-                        )
+                        fs_ref_h[b * state_size + i] = pool_init_h[
+                            slot * state_size + i
+                        ].cast[.float32]()
 
         var x_layout = MixedLayout(
             (total_len, nheads, head_dim), (x_row, head_dim, 1)
@@ -542,14 +529,12 @@ def run_mamba2_ssd[
         var his_size = batch if init_state else 0
 
         # ---- CPU kernel (fp32 pool) ----
-        var y_cpu_h = unsafe_alloc[Scalar[dtype]](
-            y_size + (64 if guard_output else 0)
+        var y_cpu_h = List(
+            length=y_size + (64 if guard_output else 0), fill=Scalar[dtype](0)
         )
-        var pool_cpu_h = unsafe_alloc[Float32](pool_size)
+        var pool_cpu_h = List(length=pool_size, fill=Float32(0))
         for i in range(pool_size):
-            pool_cpu_h.unsafe_store(
-                i, pool_init_h.unsafe_load(i).cast[.float32]()
-            )
+            pool_cpu_h[i] = pool_init_h[i].cast[.float32]()
         _scan_cpu[DSTATE](
             TileTensor(x_h, x_layout),
             TileTensor(dt_h, row_major(total_len, nheads)),
@@ -568,26 +553,24 @@ def run_mamba2_ssd[
             TileTensor(slot_h, row_major(batch)),
         )
         _check_outputs(
-            y_ref_h,
-            fs_ref_h,
-            slot_h,
+            y_ref_h.unsafe_ptr(),
+            fs_ref_h.unsafe_ptr(),
+            slot_h.unsafe_ptr(),
             batch,
             y_size,
             state_size,
-            y_cpu_h,
-            pool_cpu_h,
+            y_cpu_h.unsafe_ptr(),
+            pool_cpu_h.unsafe_ptr(),
             rtol,
             "CPU",
             atol_frac,
         )
 
         # ---- GPU kernel ----
-        var y_gpu_h = unsafe_alloc[Scalar[dtype]](
-            y_size + (64 if guard_output else 0)
+        var y_gpu_h = List(
+            length=y_size + (64 if guard_output else 0), fill=Scalar[dtype](0)
         )
-        var pool_gpu_h = unsafe_alloc[Scalar[state_dtype]](pool_size)
-        for i in range(pool_size):
-            pool_gpu_h.unsafe_store(i, pool_init_h.unsafe_load(i))
+        var pool_gpu_h = pool_init_h.copy()
         run_ssd_gpu[
             DSTATE,
             DSTATE_SPLIT,
@@ -611,31 +594,31 @@ def run_mamba2_ssd[
             dt_bias_size,
             his_size,
             us_size,
-            x_h,
-            dt_h,
-            A_h,
-            B_h,
-            C_h,
-            D_h,
-            dt_bias_h,
-            qsl_h,
-            his_h,
-            us_h,
-            slot_h,
-            y_gpu_h,
-            pool_gpu_h,
+            x_h.unsafe_ptr(),
+            dt_h.unsafe_ptr(),
+            A_h.unsafe_ptr(),
+            B_h.unsafe_ptr(),
+            C_h.unsafe_ptr(),
+            D_h.unsafe_ptr(),
+            dt_bias_h.unsafe_ptr(),
+            qsl_h.unsafe_ptr(),
+            his_h.unsafe_ptr(),
+            us_h.unsafe_ptr(),
+            slot_h.unsafe_ptr(),
+            y_gpu_h.unsafe_ptr(),
+            pool_gpu_h.unsafe_ptr(),
         )
         # A bf16 pool adds one rounding at the final write-back (<= 2^-9
         # relative), well inside rtol.
         _check_outputs(
-            y_ref_h,
-            fs_ref_h,
-            slot_h,
+            y_ref_h.unsafe_ptr(),
+            fs_ref_h.unsafe_ptr(),
+            slot_h.unsafe_ptr(),
             batch,
             y_size,
             state_size,
-            y_gpu_h,
-            pool_gpu_h,
+            y_gpu_h.unsafe_ptr(),
+            pool_gpu_h.unsafe_ptr(),
             rtol,
             "GPU",
             atol_frac,
@@ -643,10 +626,10 @@ def run_mamba2_ssd[
 
         if guard_output or slot_stride != 1 or update_flags:
             check_preserved_slots(
-                pool_gpu_h,
-                pool_init_h,
-                slot_h,
-                us_h,
+                pool_gpu_h.unsafe_ptr(),
+                pool_init_h.unsafe_ptr(),
+                slot_h.unsafe_ptr(),
+                us_h.unsafe_ptr(),
                 us_size,
                 batch,
                 state_size,
@@ -658,12 +641,11 @@ def run_mamba2_ssd[
             # states) to bf16, so it is compared with the serial split kernel
             # (split 16, 4 channels per thread, the production decode tile) at a
             # bf16-sized tolerance relative to the largest output and state.
-            var y_ser_h = unsafe_alloc[Scalar[dtype]](
-                y_size + (64 if guard_output else 0)
+            var y_ser_h = List(
+                length=y_size + (64 if guard_output else 0),
+                fill=Scalar[dtype](0),
             )
-            var pool_ser_h = unsafe_alloc[Scalar[state_dtype]](pool_size)
-            for i in range(pool_size):
-                pool_ser_h.unsafe_store(i, pool_init_h.unsafe_load(i))
+            var pool_ser_h = pool_init_h.copy()
             run_ssd_gpu[DSTATE, 16, 4, prefill, guard_output=guard_output](
                 ctx,
                 nheads,
@@ -678,42 +660,46 @@ def run_mamba2_ssd[
                 dt_bias_size,
                 his_size,
                 us_size,
-                x_h,
-                dt_h,
-                A_h,
-                B_h,
-                C_h,
-                D_h,
-                dt_bias_h,
-                qsl_h,
-                his_h,
-                us_h,
-                slot_h,
-                y_ser_h,
-                pool_ser_h,
+                x_h.unsafe_ptr(),
+                dt_h.unsafe_ptr(),
+                A_h.unsafe_ptr(),
+                B_h.unsafe_ptr(),
+                C_h.unsafe_ptr(),
+                D_h.unsafe_ptr(),
+                dt_bias_h.unsafe_ptr(),
+                qsl_h.unsafe_ptr(),
+                his_h.unsafe_ptr(),
+                us_h.unsafe_ptr(),
+                slot_h.unsafe_ptr(),
+                y_ser_h.unsafe_ptr(),
+                pool_ser_h.unsafe_ptr(),
             )
             if guard_output or slot_stride != 1 or update_flags:
                 check_preserved_slots(
-                    pool_ser_h,
-                    pool_init_h,
-                    slot_h,
-                    us_h,
+                    pool_ser_h.unsafe_ptr(),
+                    pool_init_h.unsafe_ptr(),
+                    slot_h.unsafe_ptr(),
+                    us_h.unsafe_ptr(),
                     us_size,
                     batch,
                     state_size,
                     max_slots,
                 )
             check_chunked_parity(
-                y_ser_h, y_gpu_h, pool_ser_h, pool_gpu_h, y_size, pool_size
+                y_ser_h.unsafe_ptr(),
+                y_gpu_h.unsafe_ptr(),
+                pool_ser_h.unsafe_ptr(),
+                pool_gpu_h.unsafe_ptr(),
+                y_size,
+                pool_size,
             )
             # Determinism: no atomics, so a second launch on the same inputs and
             # initial pool must match the first bit for bit.
-            var y_rep_h = unsafe_alloc[Scalar[dtype]](
-                y_size + (64 if guard_output else 0)
+            var y_rep_h = List(
+                length=y_size + (64 if guard_output else 0),
+                fill=Scalar[dtype](0),
             )
-            var pool_rep_h = unsafe_alloc[Scalar[state_dtype]](pool_size)
-            for i in range(pool_size):
-                pool_rep_h.unsafe_store(i, pool_init_h.unsafe_load(i))
+            var pool_rep_h = pool_init_h.copy()
             run_ssd_gpu[
                 DSTATE,
                 DSTATE_SPLIT,
@@ -737,44 +723,39 @@ def run_mamba2_ssd[
                 dt_bias_size,
                 his_size,
                 us_size,
-                x_h,
-                dt_h,
-                A_h,
-                B_h,
-                C_h,
-                D_h,
-                dt_bias_h,
-                qsl_h,
-                his_h,
-                us_h,
-                slot_h,
-                y_rep_h,
-                pool_rep_h,
+                x_h.unsafe_ptr(),
+                dt_h.unsafe_ptr(),
+                A_h.unsafe_ptr(),
+                B_h.unsafe_ptr(),
+                C_h.unsafe_ptr(),
+                D_h.unsafe_ptr(),
+                dt_bias_h.unsafe_ptr(),
+                qsl_h.unsafe_ptr(),
+                his_h.unsafe_ptr(),
+                us_h.unsafe_ptr(),
+                slot_h.unsafe_ptr(),
+                y_rep_h.unsafe_ptr(),
+                pool_rep_h.unsafe_ptr(),
             )
             for i in range(y_size):
-                if y_rep_h.unsafe_load(i) != y_gpu_h.unsafe_load(i):
+                if y_rep_h[i] != y_gpu_h[i]:
                     raise Error(
                         "chunked y is not deterministic at index " + String(i)
                     )
             for i in range(pool_size):
-                if pool_rep_h.unsafe_load(i) != pool_gpu_h.unsafe_load(i):
+                if pool_rep_h[i] != pool_gpu_h[i]:
                     raise Error(
                         "chunked state is not deterministic at pool index "
                         + String(i)
                     )
-            y_rep_h.unsafe_free()
-            pool_rep_h.unsafe_free()
-            y_ser_h.unsafe_free()
-            pool_ser_h.unsafe_free()
 
         comptime if check_parity:
             comptime assert DSTATE_SPLIT > 0, "parity compares split tiles"
-            var y_base_h = unsafe_alloc[Scalar[dtype]](
-                y_size + (64 if guard_output else 0)
+            var y_base_h = List(
+                length=y_size + (64 if guard_output else 0),
+                fill=Scalar[dtype](0),
             )
-            var pool_base_h = unsafe_alloc[Scalar[state_dtype]](pool_size)
-            for i in range(pool_size):
-                pool_base_h.unsafe_store(i, pool_init_h.unsafe_load(i))
+            var pool_base_h = pool_init_h.copy()
             run_ssd_gpu[DSTATE, 8, 1, prefill, guard_output=guard_output](
                 ctx,
                 nheads,
@@ -789,45 +770,28 @@ def run_mamba2_ssd[
                 dt_bias_size,
                 his_size,
                 us_size,
-                x_h,
-                dt_h,
-                A_h,
-                B_h,
-                C_h,
-                D_h,
-                dt_bias_h,
-                qsl_h,
-                his_h,
-                us_h,
-                slot_h,
-                y_base_h,
-                pool_base_h,
+                x_h.unsafe_ptr(),
+                dt_h.unsafe_ptr(),
+                A_h.unsafe_ptr(),
+                B_h.unsafe_ptr(),
+                C_h.unsafe_ptr(),
+                D_h.unsafe_ptr(),
+                dt_bias_h.unsafe_ptr(),
+                qsl_h.unsafe_ptr(),
+                his_h.unsafe_ptr(),
+                us_h.unsafe_ptr(),
+                slot_h.unsafe_ptr(),
+                y_base_h.unsafe_ptr(),
+                pool_base_h.unsafe_ptr(),
             )
             _check_tile_parity(
-                y_base_h, y_gpu_h, pool_base_h, pool_gpu_h, y_size, pool_size
+                y_base_h.unsafe_ptr(),
+                y_gpu_h.unsafe_ptr(),
+                pool_base_h.unsafe_ptr(),
+                pool_gpu_h.unsafe_ptr(),
+                y_size,
+                pool_size,
             )
-            y_base_h.unsafe_free()
-            pool_base_h.unsafe_free()
-
-        x_h.unsafe_free()
-        dt_h.unsafe_free()
-        A_h.unsafe_free()
-        B_h.unsafe_free()
-        C_h.unsafe_free()
-        D_h.unsafe_free()
-        dt_bias_h.unsafe_free()
-        his_h.unsafe_free()
-        us_h.unsafe_free()
-        qsl_h.unsafe_free()
-        slot_h.unsafe_free()
-        is_h.unsafe_free()
-        y_ref_h.unsafe_free()
-        fs_ref_h.unsafe_free()
-        pool_init_h.unsafe_free()
-        y_cpu_h.unsafe_free()
-        pool_cpu_h.unsafe_free()
-        y_gpu_h.unsafe_free()
-        pool_gpu_h.unsafe_free()
 
 
 def test_mamba2_ssd_varlen_no_cross_sequence_bleed() raises:
@@ -842,25 +806,25 @@ def test_mamba2_ssd_varlen_no_cross_sequence_bleed() raises:
     var total_len = 19
     var state_size = nheads * head_dim * dstate
 
-    var x_h = unsafe_alloc[Scalar[dtype]](total_len * nheads * head_dim)
-    var dt_h = unsafe_alloc[Scalar[dtype]](total_len * nheads)
-    var A_h = unsafe_alloc[Scalar[dtype]](nheads)
-    var B_h = unsafe_alloc[Scalar[dtype]](total_len * ngroups * dstate)
-    var C_h = unsafe_alloc[Scalar[dtype]](total_len * ngroups * dstate)
-    var D_h = unsafe_alloc[Scalar[dtype]](nheads)
-    var dt_bias_h = unsafe_alloc[Scalar[dtype]](nheads)
-    var his_h = unsafe_alloc[Scalar[.bool]](1)
-    rand(x_h, total_len * nheads * head_dim)
-    rand(dt_h, total_len * nheads)
-    rand(A_h, nheads)
-    rand(B_h, total_len * ngroups * dstate)
-    rand(C_h, total_len * ngroups * dstate)
-    rand(D_h, nheads)
-    rand(dt_bias_h, nheads)
+    var x_h = List(length=total_len * nheads * head_dim, fill=Scalar[dtype](0))
+    var dt_h = List(length=total_len * nheads, fill=Scalar[dtype](0))
+    var A_h = List(length=nheads, fill=Scalar[dtype](0))
+    var B_h = List(length=total_len * ngroups * dstate, fill=Scalar[dtype](0))
+    var C_h = List(length=total_len * ngroups * dstate, fill=Scalar[dtype](0))
+    var D_h = List(length=nheads, fill=Scalar[dtype](0))
+    var dt_bias_h = List(length=nheads, fill=Scalar[dtype](0))
+    var his_h = List(length=1, fill=Scalar[.bool](False))
+    rand(x_h)
+    rand(dt_h)
+    rand(A_h)
+    rand(B_h)
+    rand(C_h)
+    rand(D_h)
+    rand(dt_bias_h)
     for i in range(nheads):
-        A_h.unsafe_store(i, Float32(A_h.unsafe_load(i)) * -1.0 - 0.1)
+        A_h[i] = Float32(A_h[i]) * -1.0 - 0.1
     for i in range(total_len * nheads):
-        dt_h.unsafe_store(i, Float32(dt_h.unsafe_load(i)) - 0.5)
+        dt_h[i] = Float32(dt_h[i]) - 0.5
 
     var A_tt = TileTensor(A_h, row_major(nheads))
     var D_tt = TileTensor(D_h, row_major(nheads))
@@ -869,16 +833,17 @@ def test_mamba2_ssd_varlen_no_cross_sequence_bleed() raises:
     var us_tt = TileTensor(his_h, row_major(0))
 
     # Packed run: sequence b writes pool slot b.
-    var y_packed = unsafe_alloc[Scalar[dtype]](total_len * nheads * head_dim)
-    var pool_packed = unsafe_alloc[Float32](batch * state_size)
-    var qsl_h = unsafe_alloc[Int32](batch + 1)
-    var slot_h = unsafe_alloc[UInt32](batch)
+    var y_packed = List(
+        length=total_len * nheads * head_dim, fill=Scalar[dtype](0)
+    )
+    var pool_packed = List(length=batch * state_size, fill=Float32(0))
+    var qsl_h = List(length=batch + 1, fill=Int32(0))
+    var slot_h = List(length=batch, fill=UInt32(0))
     var cum = 0
-    qsl_h.unsafe_store(0, Int32(0))
     for i in range(batch):
         cum += seq_lengths[i]
-        qsl_h.unsafe_store(i + 1, Int32(cum))
-        slot_h.unsafe_store(i, UInt32(i))
+        qsl_h[i + 1] = Int32(cum)
+        slot_h[i] = UInt32(i)
     _scan_cpu[dstate](
         TileTensor(x_h, row_major(total_len, nheads, head_dim)),
         TileTensor(dt_h, row_major(total_len, nheads)),
@@ -896,41 +861,42 @@ def test_mamba2_ssd_varlen_no_cross_sequence_bleed() raises:
     )
 
     # Independent runs over views into the packed buffers.
-    var y_indep = unsafe_alloc[Scalar[dtype]](total_len * nheads * head_dim)
-    var pool_indep = unsafe_alloc[Float32](batch * state_size)
-    var qsl_s_h = unsafe_alloc[Int32](2)
-    var slot_s_h = unsafe_alloc[UInt32](1)
-    qsl_s_h.unsafe_store(0, Int32(0))
-    slot_s_h.unsafe_store(0, UInt32(0))
+    var y_indep = List(
+        length=total_len * nheads * head_dim, fill=Scalar[dtype](0)
+    )
+    var pool_indep = List(length=batch * state_size, fill=Float32(0))
+    var qsl_s_h = List(length=2, fill=Int32(0))
+    var slot_s_h: List[UInt32] = [0]
     var off = 0
     for s in range(batch):
         var slen = seq_lengths[s]
-        qsl_s_h.unsafe_store(1, Int32(slen))
+        qsl_s_h[1] = Int32(slen)
         _scan_cpu[dstate](
             TileTensor(
-                x_h.unsafe_offset(off * nheads * head_dim),
+                x_h.unsafe_ptr().unsafe_offset(off * nheads * head_dim),
                 row_major(slen, nheads, head_dim),
             ),
             TileTensor(
-                dt_h.unsafe_offset(off * nheads), row_major(slen, nheads)
+                dt_h.unsafe_ptr().unsafe_offset(off * nheads),
+                row_major(slen, nheads),
             ),
             A_tt,
             TileTensor(
-                B_h.unsafe_offset(off * ngroups * dstate),
+                B_h.unsafe_ptr().unsafe_offset(off * ngroups * dstate),
                 row_major(slen, ngroups, dstate),
             ),
             TileTensor(
-                C_h.unsafe_offset(off * ngroups * dstate),
+                C_h.unsafe_ptr().unsafe_offset(off * ngroups * dstate),
                 row_major(slen, ngroups, dstate),
             ),
             D_tt,
             dt_bias_tt,
             TileTensor(
-                y_indep.unsafe_offset(off * nheads * head_dim),
+                y_indep.unsafe_ptr().unsafe_offset(off * nheads * head_dim),
                 row_major(slen, nheads, head_dim),
             ),
             TileTensor(
-                pool_indep.unsafe_offset(s * state_size),
+                pool_indep.unsafe_ptr().unsafe_offset(s * state_size),
                 row_major(1, nheads, head_dim, dstate),
             ),
             TileTensor(qsl_s_h, row_major(2)),
@@ -943,31 +909,12 @@ def test_mamba2_ssd_varlen_no_cross_sequence_bleed() raises:
     # Same fp32 ops in the same order, so the runs agree to rounding.
     for i in range(total_len * nheads * head_dim):
         assert_almost_equal(
-            Float32(y_packed.unsafe_load(i)),
-            Float32(y_indep.unsafe_load(i)),
+            Float32(y_packed[i]),
+            Float32(y_indep[i]),
             rtol=1e-5,
         )
     for i in range(batch * state_size):
-        assert_almost_equal(
-            pool_packed.unsafe_load(i), pool_indep.unsafe_load(i), rtol=1e-5
-        )
-
-    x_h.unsafe_free()
-    dt_h.unsafe_free()
-    A_h.unsafe_free()
-    B_h.unsafe_free()
-    C_h.unsafe_free()
-    D_h.unsafe_free()
-    dt_bias_h.unsafe_free()
-    his_h.unsafe_free()
-    y_packed.unsafe_free()
-    pool_packed.unsafe_free()
-    qsl_h.unsafe_free()
-    slot_h.unsafe_free()
-    y_indep.unsafe_free()
-    pool_indep.unsafe_free()
-    qsl_s_h.unsafe_free()
-    slot_s_h.unsafe_free()
+        assert_almost_equal(pool_packed[i], pool_indep[i], rtol=1e-5)
 
 
 def test_mamba2_ssd_dstate_split() raises:
@@ -1092,7 +1039,7 @@ def test_mamba2_ssd_dstate_split_chunk_boundaries() raises:
 
 def _channel_blocked_decode_shapes[
     update_flags: Bool
-](ctx: DeviceContext) raises:
+](ctx: DeviceContext[]) raises:
     """Verify/replay rows 1 to 8 (one masked staged chunk) and a decode."""
     run_mamba2_ssd[
         .bfloat16,
@@ -1126,6 +1073,59 @@ def _channel_blocked_decode_shapes[
         ngroups=4,
         max_slots=5,
         seq_lengths=Index(1, 1, 1, 1),
+        ctx=ctx,
+    )
+    # The decode tiles the graph op picks: split 16 with 2 channels a thread
+    # on NVIDIA, split 32 with 4 on AMD. Both run on either vendor.
+    run_mamba2_ssd[
+        .bfloat16,
+        128,
+        16,
+        init_state=True,
+        update_flags=update_flags,
+        CH_PER_THREAD=2,
+        prefill=False,
+        check_parity=True,
+    ](
+        nheads=32,
+        head_dim=64,
+        ngroups=4,
+        max_slots=5,
+        seq_lengths=Index(1, 1, 1, 1),
+        ctx=ctx,
+    )
+    run_mamba2_ssd[
+        .bfloat16,
+        128,
+        32,
+        init_state=True,
+        update_flags=update_flags,
+        CH_PER_THREAD=4,
+        prefill=False,
+        check_parity=True,
+    ](
+        nheads=32,
+        head_dim=64,
+        ngroups=4,
+        max_slots=5,
+        seq_lengths=Index(1, 1, 1, 1),
+        ctx=ctx,
+    )
+    run_mamba2_ssd[
+        .bfloat16,
+        128,
+        32,
+        init_state=True,
+        update_flags=update_flags,
+        CH_PER_THREAD=4,
+        prefill=False,
+        check_parity=True,
+    ](
+        nheads=8,
+        head_dim=72,
+        ngroups=2,
+        max_slots=4,
+        seq_lengths=Index(1, 1, 1),
         ctx=ctx,
     )
 
@@ -1327,6 +1327,510 @@ def test_mamba2_ssd_update_state_flag() raises:
             )
 
 
+def run_mamba2_ssd_row_rule[
+    dtype: DType,
+    DSTATE: Int,
+    DSTATE_SPLIT: Int,
+    CH_PER_THREAD: Int,
+    PREFILL: Bool,
+    SKIP_LONG_ROWS: Bool,
+    ON_CPU: Bool,
+    CHUNKED: Bool = False,
+](
+    nheads: Int,
+    head_dim: Int,
+    ngroups: Int,
+    max_slots: Int,
+    seq_lengths: IndexList,
+    num_draft_tokens: Int,
+    ctx: DeviceContext[],
+    update_state: Bool = False,
+) raises:
+    """The row rule against main's kernel.
+
+    Main's kernel on the real tokens only (`len - K`, `update_state` true)
+    names the state a prefill row must commit; main's kernel on the full
+    row names every token's output. Rows of `len <= K + 1` keep main's
+    behavior: their slot follows the `update_state` flag. `CHUNKED` runs
+    the row-rule launch on the chunked scan, whose bf16 GEMMs are covered
+    by `check_chunked_parity`'s tolerance; a decode row then gets no
+    chunk, so its outputs and slot must keep what they started with.
+    """
+    comptime dstate = DSTATE
+    var batch = len(seq_lengths)
+    var total_len = 0
+    for i in range(batch):
+        total_len += seq_lengths[i]
+    var x_row = nheads * head_dim
+    var bc_row = ngroups * dstate
+    var y_size = total_len * nheads * head_dim
+    var state_size = nheads * head_dim * dstate
+    var pool_size = max_slots * state_size
+
+    var x_h = List(length=total_len * x_row, fill=Scalar[dtype](0))
+    var dt_h = List(length=total_len * nheads, fill=Scalar[dtype](0))
+    var A_h = List(length=nheads, fill=Scalar[dtype](0))
+    var B_h = List(length=total_len * bc_row, fill=Scalar[dtype](0))
+    var C_h = List(length=total_len * bc_row, fill=Scalar[dtype](0))
+    var D_h = List(length=nheads, fill=Scalar[dtype](0))
+    var dt_bias_h = List(length=nheads, fill=Scalar[dtype](0))
+    var his_h = List(length=batch, fill=Scalar[.bool](True))
+    var us_h = List(length=batch, fill=Scalar[.bool](update_state))
+    var qsl_h = List(length=batch + 1, fill=Int32(0))
+    var slot_h = List(
+        length=batch, fill_with=lambda (i: Int) -> UInt32: UInt32(1 + i)
+    )
+    var is_h = List(length=batch * state_size, fill=Float32(0))
+    rand(x_h)
+    rand(dt_h)
+    rand(A_h)
+    rand(B_h)
+    rand(C_h)
+    rand(D_h)
+    rand(dt_bias_h)
+    rand(is_h)
+    # A = -exp(A_log) keeps the recurrence bounded over the row.
+    for i in range(nheads):
+        A_h[i] = Scalar[dtype](Float32(A_h[i]) * -1 - 0.1)
+    var cum = 0
+    for i in range(batch):
+        cum += seq_lengths[i]
+        qsl_h[i + 1] = Int32(cum)
+
+    var pool_init_h = List(length=pool_size, fill=Scalar[.float32](0))
+    for b in range(batch):
+        var slot = Int(slot_h[b])
+        for i in range(state_size):
+            pool_init_h[slot * state_size + i] = is_h[b * state_size + i]
+
+    var x_layout = MixedLayout(
+        (total_len, nheads, head_dim), (x_row, head_dim, 1)
+    )
+    var bc_layout = MixedLayout(
+        (total_len, ngroups, dstate), (bc_row, dstate, 1)
+    )
+
+    # The row-rule run: `update_state` false, as the verify graph passes it.
+    # A skipped or chunk-mapped row writes only part of `y`; the -1 sentinel
+    # proves which rows the launch left alone.
+    var y_rule_h = List(length=y_size, fill=Scalar[dtype](-1))
+    var pool_rule_h = pool_init_h.copy()
+    comptime if CHUNKED:
+        run_ssd_gpu[DSTATE, -1, 1, prefill=True, ROW_RULE=True](
+            ctx,
+            nheads,
+            head_dim,
+            ngroups,
+            max_slots,
+            batch,
+            total_len,
+            x_row,
+            bc_row,
+            nheads,
+            nheads,
+            batch,
+            batch,
+            x_h.unsafe_ptr(),
+            dt_h.unsafe_ptr(),
+            A_h.unsafe_ptr(),
+            B_h.unsafe_ptr(),
+            C_h.unsafe_ptr(),
+            D_h.unsafe_ptr(),
+            dt_bias_h.unsafe_ptr(),
+            qsl_h.unsafe_ptr(),
+            his_h.unsafe_ptr(),
+            us_h.unsafe_ptr(),
+            slot_h.unsafe_ptr(),
+            y_rule_h.unsafe_ptr(),
+            pool_rule_h.unsafe_ptr(),
+            num_draft_tokens,
+        )
+    elif not ON_CPU:
+        run_ssd_gpu[
+            DSTATE,
+            DSTATE_SPLIT,
+            CH_PER_THREAD,
+            prefill=PREFILL,
+            ROW_RULE=True,
+            SKIP_LONG_ROWS=SKIP_LONG_ROWS,
+        ](
+            ctx,
+            nheads,
+            head_dim,
+            ngroups,
+            max_slots,
+            batch,
+            total_len,
+            x_row,
+            bc_row,
+            nheads,
+            nheads,
+            batch,
+            batch,
+            x_h.unsafe_ptr(),
+            dt_h.unsafe_ptr(),
+            A_h.unsafe_ptr(),
+            B_h.unsafe_ptr(),
+            C_h.unsafe_ptr(),
+            D_h.unsafe_ptr(),
+            dt_bias_h.unsafe_ptr(),
+            qsl_h.unsafe_ptr(),
+            his_h.unsafe_ptr(),
+            us_h.unsafe_ptr(),
+            slot_h.unsafe_ptr(),
+            y_rule_h.unsafe_ptr(),
+            pool_rule_h.unsafe_ptr(),
+            num_draft_tokens,
+        )
+    else:
+        _scan_cpu[ROW_RULE=True, SKIP_LONG_ROWS=SKIP_LONG_ROWS, DSTATE](
+            TileTensor(x_h, x_layout),
+            TileTensor(dt_h, row_major(total_len, nheads)),
+            TileTensor(A_h, row_major(nheads)),
+            TileTensor(B_h, bc_layout),
+            TileTensor(C_h, bc_layout),
+            TileTensor(D_h, row_major(nheads)),
+            TileTensor(dt_bias_h, row_major(nheads)),
+            TileTensor(y_rule_h, row_major(total_len, nheads, head_dim)),
+            TileTensor(
+                pool_rule_h, row_major(max_slots, nheads, head_dim, dstate)
+            ),
+            TileTensor(qsl_h, row_major(batch + 1)),
+            TileTensor(his_h, row_major(batch)),
+            TileTensor(us_h, row_major(batch)),
+            TileTensor(slot_h, row_major(batch)),
+            num_draft_tokens,
+        )
+
+    # Main's kernel on the full row names every token's output.
+    var y_main_h = List(length=y_size, fill=Scalar[dtype](0))
+    var pool_main_h = pool_init_h.copy()
+    comptime if not ON_CPU:
+        run_ssd_gpu[DSTATE, DSTATE_SPLIT, CH_PER_THREAD, prefill=PREFILL](
+            ctx,
+            nheads,
+            head_dim,
+            ngroups,
+            max_slots,
+            batch,
+            total_len,
+            x_row,
+            bc_row,
+            nheads,
+            nheads,
+            batch,
+            batch,
+            x_h.unsafe_ptr(),
+            dt_h.unsafe_ptr(),
+            A_h.unsafe_ptr(),
+            B_h.unsafe_ptr(),
+            C_h.unsafe_ptr(),
+            D_h.unsafe_ptr(),
+            dt_bias_h.unsafe_ptr(),
+            qsl_h.unsafe_ptr(),
+            his_h.unsafe_ptr(),
+            us_h.unsafe_ptr(),
+            slot_h.unsafe_ptr(),
+            y_main_h.unsafe_ptr(),
+            pool_main_h.unsafe_ptr(),
+        )
+    else:
+        _scan_cpu[DSTATE](
+            TileTensor(x_h, x_layout),
+            TileTensor(dt_h, row_major(total_len, nheads)),
+            TileTensor(A_h, row_major(nheads)),
+            TileTensor(B_h, bc_layout),
+            TileTensor(C_h, bc_layout),
+            TileTensor(D_h, row_major(nheads)),
+            TileTensor(dt_bias_h, row_major(nheads)),
+            TileTensor(y_main_h, row_major(total_len, nheads, head_dim)),
+            TileTensor(
+                pool_main_h, row_major(max_slots, nheads, head_dim, dstate)
+            ),
+            TileTensor(qsl_h, row_major(batch + 1)),
+            TileTensor(his_h, row_major(batch)),
+            TileTensor(us_h, row_major(batch)),
+            TileTensor(slot_h, row_major(batch)),
+        )
+
+    # Main's kernel on the real tokens only, `update_state` true, names the
+    # committed state.
+    var real_lengths = List[Int](fill=0, length=batch)
+    for i in range(batch):
+        real_lengths[i] = commit_len(seq_lengths[i], num_draft_tokens)
+    var real_total = 0
+    for i in range(batch):
+        real_total += real_lengths[i]
+    var x_real_h = List(length=real_total * x_row, fill=Scalar[dtype](0))
+    var dt_real_h = List(length=real_total * nheads, fill=Scalar[dtype](0))
+    var B_real_h = List(length=real_total * bc_row, fill=Scalar[dtype](0))
+    var C_real_h = List(length=real_total * bc_row, fill=Scalar[dtype](0))
+    var real_start = 0
+    for i in range(batch):
+        var src = Int(qsl_h[i])
+        for l in range(real_lengths[i]):
+            for j in range(x_row):
+                x_real_h[real_start * x_row + l * x_row + j] = x_h[
+                    (src + l) * x_row + j
+                ]
+            for j in range(nheads):
+                dt_real_h[real_start * nheads + l * nheads + j] = dt_h[
+                    (src + l) * nheads + j
+                ]
+            for j in range(bc_row):
+                B_real_h[real_start * bc_row + l * bc_row + j] = B_h[
+                    (src + l) * bc_row + j
+                ]
+                C_real_h[real_start * bc_row + l * bc_row + j] = C_h[
+                    (src + l) * bc_row + j
+                ]
+        real_start += real_lengths[i]
+    var qsl_real_h = List(length=batch + 1, fill=Int32(0))
+    var real_cum = 0
+    for i in range(batch):
+        real_cum += real_lengths[i]
+        qsl_real_h[i + 1] = Int32(real_cum)
+    var y_ref_h = List(
+        length=real_total * nheads * head_dim, fill=Scalar[dtype](0)
+    )
+    var pool_ref_h = pool_init_h.copy()
+    var x_real_layout = MixedLayout(
+        (real_total, nheads, head_dim), (x_row, head_dim, 1)
+    )
+    var bc_real_layout = MixedLayout(
+        (real_total, ngroups, dstate), (bc_row, dstate, 1)
+    )
+    comptime if not ON_CPU:
+        # Empty `us_size`: every sequence writes its final state.
+        run_ssd_gpu[DSTATE, DSTATE_SPLIT, CH_PER_THREAD, prefill=PREFILL](
+            ctx,
+            nheads,
+            head_dim,
+            ngroups,
+            max_slots,
+            batch,
+            real_total,
+            x_row,
+            bc_row,
+            nheads,
+            nheads,
+            batch,
+            0,
+            x_real_h.unsafe_ptr(),
+            dt_real_h.unsafe_ptr(),
+            A_h.unsafe_ptr(),
+            B_real_h.unsafe_ptr(),
+            C_real_h.unsafe_ptr(),
+            D_h.unsafe_ptr(),
+            dt_bias_h.unsafe_ptr(),
+            qsl_real_h.unsafe_ptr(),
+            his_h.unsafe_ptr(),
+            us_h.unsafe_ptr(),
+            slot_h.unsafe_ptr(),
+            y_ref_h.unsafe_ptr(),
+            pool_ref_h.unsafe_ptr(),
+        )
+    else:
+        _scan_cpu[DSTATE](
+            TileTensor(x_real_h, x_real_layout),
+            TileTensor(dt_real_h, row_major(real_total, nheads)),
+            TileTensor(A_h, row_major(nheads)),
+            TileTensor(B_real_h, bc_real_layout),
+            TileTensor(C_real_h, bc_real_layout),
+            TileTensor(D_h, row_major(nheads)),
+            TileTensor(dt_bias_h, row_major(nheads)),
+            TileTensor(y_ref_h, row_major(real_total, nheads, head_dim)),
+            TileTensor(
+                pool_ref_h, row_major(max_slots, nheads, head_dim, dstate)
+            ),
+            TileTensor(qsl_real_h, row_major(batch + 1)),
+            TileTensor(his_h, row_major(batch)),
+            # Empty: every sequence writes its final state.
+            TileTensor(us_h, row_major(0)),
+            TileTensor(slot_h, row_major(batch)),
+        )
+
+    comptime if CHUNKED:
+        # A prefill row's real tokens match main at the chunked tolerance;
+        # its drafts and every decode row keep the sentinel, and a decode
+        # row's slot keeps its seed.
+        var y_max = Float32(0)
+        for i in range(y_size):
+            y_max = max(y_max, abs(Float32(y_main_h[i])))
+        for b in range(batch):
+            var seqlen = seq_lengths[b]
+            var start = Int(qsl_h[b])
+            var commit = commit_len(seqlen, num_draft_tokens)
+            var real = is_prefill_row(seqlen, num_draft_tokens)
+            for t in range(seqlen):
+                for hp in range(nheads * head_dim):
+                    var idx = (start + t) * nheads * head_dim + hp
+                    if real and t < commit:
+                        assert_almost_equal(
+                            Float32(y_main_h[idx]),
+                            Float32(y_rule_h[idx]),
+                            rtol=0.03,
+                            atol=Float64(0.01 * y_max),
+                            msg="chunked row-rule y mismatch at token "
+                            + String(start + t),
+                        )
+                    else:
+                        # The launch left this row alone: the sentinel.
+                        assert_equal(y_rule_h[idx], Scalar[dtype](-1))
+
+        var s_max = Float32(0)
+        for i in range(pool_size):
+            s_max = max(s_max, abs(Float32(pool_ref_h[i])))
+        for b in range(batch):
+            var seqlen = seq_lengths[b]
+            var slot = Int(slot_h[b])
+            if is_prefill_row(seqlen, num_draft_tokens):
+                for i in range(state_size):
+                    assert_almost_equal(
+                        Float32(pool_ref_h[slot * state_size + i]),
+                        Float32(pool_rule_h[slot * state_size + i]),
+                        rtol=0.03,
+                        atol=Float64(0.01 * s_max),
+                        msg="chunked row-rule state mismatch at slot "
+                        + String(slot),
+                    )
+            else:
+                # An untouched slot reads back bit-identical.
+                for i in range(state_size):
+                    assert_equal(
+                        pool_rule_h[slot * state_size + i],
+                        pool_init_h[slot * state_size + i],
+                    )
+
+    comptime if not SKIP_LONG_ROWS and not CHUNKED:
+        # Outputs stay as main computes them for every token.
+        for i in range(y_size):
+            assert_equal(y_rule_h[i], y_main_h[i])
+
+        for b in range(batch):
+            var seqlen = seq_lengths[b]
+            var is_prefill = is_prefill_row(seqlen, num_draft_tokens)
+            var slot = Int(slot_h[b])
+            for i in range(state_size):
+                var expected = pool_init_h[slot * state_size + i]
+                if is_prefill:
+                    expected = pool_ref_h[slot * state_size + i]
+                elif update_state:
+                    expected = pool_main_h[slot * state_size + i]
+                assert_equal(pool_rule_h[slot * state_size + i], expected)
+
+    comptime if SKIP_LONG_ROWS:
+        # A skipped prefill row leaves its real tokens' outputs and its
+        # slot untouched; its draft rows' outputs are zero.
+        for b in range(batch):
+            var seqlen = seq_lengths[b]
+            var slot = Int(slot_h[b])
+            for i in range(state_size):
+                var expected = pool_init_h[slot * state_size + i]
+                if not is_prefill_row(seqlen, num_draft_tokens):
+                    if update_state:
+                        # A decode row writes at its row end, as on main.
+                        expected = pool_main_h[slot * state_size + i]
+                assert_equal(pool_rule_h[slot * state_size + i], expected)
+
+        for b in range(batch):
+            var seqlen = seq_lengths[b]
+            var start = Int(qsl_h[b])
+            var commit = commit_len(seqlen, num_draft_tokens)
+            for t in range(seqlen):
+                for hp in range(nheads * head_dim):
+                    var idx = (start + t) * nheads * head_dim + hp
+                    var expected = Scalar[dtype](-1)
+                    if not is_prefill_row(seqlen, num_draft_tokens):
+                        # A decode row is not skipped: main's output.
+                        expected = y_main_h[idx]
+                    elif t >= commit:
+                        expected = Scalar[dtype](0)
+                    assert_equal(y_rule_h[idx], expected)
+
+
+def test_mamba2_ssd_row_rule() raises:
+    """A prefill row commits its state at its last real token.
+
+    `update_state` false: prefill rows still write, decode rows keep their
+    seed. One batch runs the flag true: a decode row then writes at its row
+    end, as on main. The CPU kernel runs the token path; the cooperative
+    split runs the token path and the staged path (a multi-token row), the
+    Apple kernel one case.
+    """
+    with DeviceContext() as ctx:
+        # CPU kernel, token path.
+        run_mamba2_ssd_row_rule[.bfloat16, 128, 0, 1, False, False, True](
+            8, 16, 2, 6, Index(8, 8, 8), 7, ctx
+        )
+        # CPU kernel, multi-token rows.
+        run_mamba2_ssd_row_rule[.bfloat16, 128, 0, 1, True, False, True](
+            8, 16, 2, 6, Index(10, 9, 8), 7, ctx
+        )
+        comptime if ctx.target.is_nvidia_gpu() or ctx.target.is_amd_gpu():
+            # Cooperative split, token path.
+            run_mamba2_ssd_row_rule[.bfloat16, 128, 8, 1, False, False, False](
+                8, 16, 2, 6, Index(8, 8, 8), 7, ctx
+            )
+            # Cooperative split, staged path: a multi-token row.
+            run_mamba2_ssd_row_rule[.bfloat16, 128, 8, 1, True, False, False](
+                8, 16, 2, 6, Index(10, 9, 8), 7, ctx
+            )
+            # A 15-token row: the commit point lands on a staged chunk
+            # edge.
+            run_mamba2_ssd_row_rule[.bfloat16, 128, 8, 1, True, False, False](
+                8, 16, 2, 6, Index(15, 8), 7, ctx
+            )
+            # A decode row with the flag true writes at its row end.
+            run_mamba2_ssd_row_rule[.bfloat16, 128, 8, 1, False, False, False](
+                8, 16, 2, 6, Index(8, 9), 7, ctx, update_state=True
+            )
+            # A narrowed width: K is the argument, never a constant.
+            run_mamba2_ssd_row_rule[.bfloat16, 128, 8, 1, True, False, False](
+                8, 16, 2, 6, Index(7, 6), 5, ctx
+            )
+        # Apple kernel, one case.
+        run_mamba2_ssd_row_rule[.bfloat16, 128, 0, 1, True, False, False](
+            8, 16, 2, 6, Index(10, 9, 8), 7, ctx
+        )
+
+
+def test_mamba2_ssd_skip_long_rows() raises:
+    """A skipped prefill row writes zero outputs for its draft rows only.
+
+    Its real tokens keep main's outputs (the chunked launch owns them), its
+    slot keeps its seed, and decode rows match main. The CPU kernel runs
+    the token path; the cooperative split runs the token path and the
+    staged path, the Apple kernel one case.
+    """
+    with DeviceContext() as ctx:
+        # CPU kernel, token path.
+        run_mamba2_ssd_row_rule[.bfloat16, 128, 0, 1, False, True, True](
+            8, 16, 2, 6, Index(8, 8, 8), 7, ctx
+        )
+        # CPU kernel, multi-token rows.
+        run_mamba2_ssd_row_rule[.bfloat16, 128, 0, 1, True, True, True](
+            8, 16, 2, 6, Index(10, 9, 8), 7, ctx
+        )
+        comptime if ctx.target.is_nvidia_gpu() or ctx.target.is_amd_gpu():
+            # Cooperative split, token path.
+            run_mamba2_ssd_row_rule[.bfloat16, 128, 8, 1, False, True, False](
+                8, 16, 2, 6, Index(8, 8, 8), 7, ctx
+            )
+            # Cooperative split, staged path: a multi-token row.
+            run_mamba2_ssd_row_rule[.bfloat16, 128, 8, 1, True, True, False](
+                8, 16, 2, 6, Index(10, 9, 8), 7, ctx
+            )
+            # A narrowed width: K is the argument, never a constant.
+            run_mamba2_ssd_row_rule[.bfloat16, 128, 8, 1, True, True, False](
+                8, 16, 2, 6, Index(7, 6), 5, ctx
+            )
+        # Apple kernel, one case.
+        run_mamba2_ssd_row_rule[.bfloat16, 128, 0, 1, True, True, False](
+            8, 16, 2, 6, Index(10, 9, 8), 7, ctx
+        )
+
+
 def test_mamba2_ssd_chunked() raises:
     """The chunked prefill scan matches the fp32 reference.
 
@@ -1335,7 +1839,10 @@ def test_mamba2_ssd_chunked() raises:
     seeds nonzero initial states.
     """
     with DeviceContext() as ctx:
-        comptime if not ctx.target._is_sm_8x_or_newer():
+        # the chunked scan runs on NVIDIA SM80+ and MI355
+        comptime if not (
+            ctx.target._is_sm_8x_or_newer() or ctx.target.is_amd_gpu["gfx950"]()
+        ):
             return
         # One sequence, 2 full chunks + a 188-token tail, nonzero state.
         run_mamba2_ssd[DType.bfloat16, 128, -1, init_state=True](
@@ -1357,6 +1864,26 @@ def test_mamba2_ssd_chunked() raises:
         ](8, 64, 4, 6, Index(257, 5, 1000, 64, 256), ctx, row_pad=8)
 
 
+def test_mamba2_ssd_chunked_wide_state_pass() raises:
+    """8 sequences x 64 heads reach the 4-vectors-per-thread state pass.
+
+    batch * nheads = 512 picks that specialization. With 8 heads per group a
+    B200 also takes the sm100 kernels, whose entering states are bf16; with
+    one head per group (odd) every target takes the generic kernels and fp32
+    entering states. Both mix a multi-chunk sequence, initial states and
+    skipped write-backs.
+    """
+    with DeviceContext() as ctx:
+        comptime if not ctx.target._is_sm_8x_or_newer():
+            return
+        run_mamba2_ssd[
+            DType.bfloat16, 128, -1, init_state=True, update_flags=True
+        ](64, 64, 8, 9, Index(600, 1, 257, 33, 300, 2, 128, 64), ctx)
+        run_mamba2_ssd[
+            DType.bfloat16, 128, -1, init_state=True, update_flags=True
+        ](64, 64, 64, 9, Index(600, 1, 257, 33, 300, 2, 128, 64), ctx)
+
+
 def test_mamba2_ssd_chunked_boundaries() raises:
     """Sequence lengths around the 256-token chunk size, one launch each.
 
@@ -1366,7 +1893,10 @@ def test_mamba2_ssd_chunked_boundaries() raises:
     against the serial kernel at 1% of the largest output.
     """
     with DeviceContext() as ctx:
-        comptime if not ctx.target._is_sm_8x_or_newer():
+        # the chunked scan runs on NVIDIA SM80+ and MI355
+        comptime if not (
+            ctx.target._is_sm_8x_or_newer() or ctx.target.is_amd_gpu["gfx950"]()
+        ):
             return
         # 1, 255, 256, 257 (chunk -1/0/+1), 511, 512, 513 (two chunks -1/0/+1),
         # fresh and seeded states.
@@ -1386,10 +1916,40 @@ def test_mamba2_ssd_chunked_boundaries() raises:
         )
 
 
+def test_mamba2_ssd_chunked_row_rule() raises:
+    """The chunked scan maps a prefill row's real tokens and commits there.
+
+    `update_state` false everywhere, as the verify graph passes it: a
+    prefill row still writes its state at its last real token, and a
+    decode row gets no chunk, so its outputs and slot keep what they
+    started with. The state and the real tokens' outputs are compared
+    against the serial kernel at the chunked tests' tolerance, which
+    covers the bf16 rounding of the chunked score and state GEMMs.
+    """
+    with DeviceContext() as ctx:
+        # the chunked scan runs on NVIDIA SM80+ and MI355
+        comptime if not (
+            ctx.target._is_sm_8x_or_newer() or ctx.target.is_amd_gpu["gfx950"]()
+        ):
+            return
+        # A commit that is a multiple of the chunk, one that is not, a
+        # row of len = K + 2, and decode rows beside them.
+        run_mamba2_ssd_row_rule[.bfloat16, 128, 0, 1, True, False, False, True](
+            8, 64, 2, 6, Index(519, 300, 9, 8), 7, ctx
+        )
+        # A narrowed width: K is the argument, never a constant.
+        run_mamba2_ssd_row_rule[.bfloat16, 128, 0, 1, True, False, False, True](
+            8, 64, 2, 5, Index(261, 7, 6), 5, ctx
+        )
+
+
 def test_mamba2_ssd_chunked_many_sequences() raises:
     """Many sequences in one launch, mixing 1-token and multi-chunk rows."""
     with DeviceContext() as ctx:
-        comptime if not ctx.target._is_sm_8x_or_newer():
+        # the chunked scan runs on NVIDIA SM80+ and MI355
+        comptime if not (
+            ctx.target._is_sm_8x_or_newer() or ctx.target.is_amd_gpu["gfx950"]()
+        ):
             return
         run_mamba2_ssd[DType.bfloat16, 128, -1, init_state=True](
             4,
@@ -1439,7 +1999,10 @@ def test_mamba2_ssd_chunked_many_sequences() raises:
 def test_mamba2_ssd_chunked_shapes() raises:
     """Head layouts the Nemotron configs use, and optional inputs."""
     with DeviceContext() as ctx:
-        comptime if not ctx.target._is_sm_8x_or_newer():
+        # the chunked scan runs on NVIDIA SM80+ and MI355
+        comptime if not (
+            ctx.target._is_sm_8x_or_newer() or ctx.target.is_amd_gpu["gfx950"]()
+        ):
             return
         # One group shared by every head; 8 heads per group; 2 heads per group
         # with head_dim 128 (two head tiles).
@@ -1475,7 +2038,10 @@ def test_mamba2_ssd_chunked_shapes() raises:
 def test_mamba2_ssd_chunked_decay_range() raises:
     """Very strong and very weak decay stay finite and match the reference."""
     with DeviceContext() as ctx:
-        comptime if not ctx.target._is_sm_8x_or_newer():
+        # the chunked scan runs on NVIDIA SM80+ and MI355
+        comptime if not (
+            ctx.target._is_sm_8x_or_newer() or ctx.target.is_amd_gpu["gfx950"]()
+        ):
             return
         # Strong decay: exp2 of the cumulative log decay underflows to 0 within
         # a chunk; the carry and the masked scores must not produce NaN or inf.
@@ -1499,7 +2065,10 @@ def test_mamba2_ssd_chunked_signed_slow_decay() raises:
     absolute tolerance of 2% of the largest value to the 2% relative one.
     """
     with DeviceContext() as ctx:
-        comptime if not ctx.target._is_sm_8x_or_newer():
+        # the chunked scan runs on NVIDIA SM80+ and MI355
+        comptime if not (
+            ctx.target._is_sm_8x_or_newer() or ctx.target.is_amd_gpu["gfx950"]()
+        ):
             return
         run_mamba2_ssd[
             DType.bfloat16, 128, -1, init_state=True, dt_offset=-9.0
@@ -1678,8 +2247,8 @@ def test_mamba2_ssd_grouped_auto() raises:
             or ctx.target.is_nvidia_gpu["sm_100a"]()
         ):
             assert_true(use_grouped_cb_ssd(8192, 1, 32, 128, 4))
-            print("SSD_AUTO_DEVICE_NAME,", ctx.name(), sep="")
-            if ctx.name() == "NVIDIA B200":
+            print("SSD_AUTO_DEVICE_NAME,", ctx.device().get_name(), sep="")
+            if ctx.device().get_name() == "NVIDIA B200":
                 run_mamba2_ssd[
                     .bfloat16,
                     128,

@@ -30,7 +30,6 @@ from layout import (
     TensorLayout,
     TensorEngine,
     TileTensor,
-    coord_to_index_list,
     row_major,
 )
 from nn.topk import TopK_2, _block_reduce_topk, _topk_dead_val
@@ -83,7 +82,7 @@ def _argmax_scan[
     unroll: Int,
     alignment: Int,
 ](
-    row: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    row: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     num_elements: Int,
     tid: Int,
     block_size: Int,
@@ -147,7 +146,7 @@ def _argmax_collapse_lanes[
 def _argmax_block_partial[
     dtype: DType, simd_width: Int, unroll: Int
 ](
-    row: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    row: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     begin: Int,
     count: Int,
     aligned: Bool,
@@ -197,8 +196,8 @@ def _argmax_combine_kernel[
         MutAnyOrigin,
         Engine=OutIdxEngine,
     ],
-    part_vals: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
-    part_idxs: ImmPointer[Int32, ImmutAnyOrigin],
+    part_vals: ImmPointer[Scalar[dtype], ImmAnyOrigin],
+    part_idxs: ImmPointer[Int32, ImmAnyOrigin],
     num_splits_arg: Int32,
 ):
     """Reduces one row's per-slice winners to the final index.
@@ -258,11 +257,9 @@ def _argmax_biased_scan[
     bias_engine: TensorEngine,
 ](
     logits: TileTensor[
-        dtype, logits_layout, ImmutAnyOrigin, Engine=logits_engine
+        dtype, logits_layout, ImmAnyOrigin, Engine=logits_engine
     ],
-    bias: TileTensor[
-        bias_dtype, bias_layout, ImmutAnyOrigin, Engine=bias_engine
-    ],
+    bias: TileTensor[bias_dtype, bias_layout, ImmAnyOrigin, Engine=bias_engine],
     row_id: Int,
     position: Int,
     col_begin: Int,
@@ -332,11 +329,9 @@ def _argmax_biased_scan_kernel[
     bias_engine: TensorEngine,
 ](
     logits: TileTensor[
-        dtype, logits_layout, ImmutAnyOrigin, Engine=logits_engine
+        dtype, logits_layout, ImmAnyOrigin, Engine=logits_engine
     ],
-    bias: TileTensor[
-        bias_dtype, bias_layout, ImmutAnyOrigin, Engine=bias_engine
-    ],
+    bias: TileTensor[bias_dtype, bias_layout, ImmAnyOrigin, Engine=bias_engine],
     part_vals: MutPointer[Float32, MutAnyOrigin],
     part_idxs: MutPointer[Int32, MutAnyOrigin],
     num_elements_arg: Int32,
@@ -380,11 +375,9 @@ def _argmax_biased_scan_kernel[
     var begin = min(split * Int(split_len_arg), num_elements)
     var count = min(Int(split_len_arg), num_elements - begin)
 
+    var best_vals = SIMD[.float32, simd_width](_topk_dead_val[.float32, True]())
+    var best_idxs = SIMD[.int32, simd_width](0)
     with PDL():
-        var best_vals = SIMD[.float32, simd_width](
-            _topk_dead_val[.float32, True]()
-        )
-        var best_idxs = SIMD[.int32, simd_width](0)
         if aligned_arg != 0:
             _argmax_biased_scan[
                 dtype,
@@ -493,11 +486,11 @@ def argmax_with_bias_gpu[
     comptime assert bias.rank == 2, "bias must be rank 2"
     comptime assert output.rank == 1, "output must be rank 1"
 
-    var shape = coord_to_index_list(logits.layout.shape_coord())
-    var bias_shape = coord_to_index_list(bias.layout.shape_coord())
-    var num_rows = shape[0]
-    var positions = shape[1]
-    var num_elements = shape[2]
+    var shape = logits.layout.shape_coord()
+    var bias_shape = bias.layout.shape_coord()
+    var num_rows = Int(shape[0])
+    var positions = Int(shape[1])
+    var num_elements = Int(shape[2])
 
     def trace_information() {imm} -> String:
         return String(";").join(
@@ -505,7 +498,7 @@ def argmax_with_bias_gpu[
                 [
                     trace_arg("logits", shape, dtype),
                     trace_arg("bias", bias_shape, bias_dtype),
-                    "position=" + String(position),
+                    String(t"position={position}"),
                 ]
             )
         )
@@ -513,7 +506,7 @@ def argmax_with_bias_gpu[
     with Trace[TraceLevel.OP, target=StaticString("gpu")](
         "argmax_with_bias_gpu",
         Trace[TraceLevel.OP]._get_detail_str(trace_information),
-        task_id=Int(ctx.id()),
+        task_id=Int(ctx.device().id),
     ):
         if position < 0 or position >= positions:
             raise Error(
@@ -523,13 +516,13 @@ def argmax_with_bias_gpu[
                 positions,
                 ")",
             )
-        if bias_shape[0] != num_rows or bias_shape[1] != num_elements:
+        if Int(bias_shape[0]) != num_rows or Int(bias_shape[1]) != num_elements:
             raise Error("argmax_with_bias_gpu: bias must be [rows, n]")
-        if Int(coord_to_index_list(output.layout.shape_coord())[0]) != num_rows:
+        if Int(output.layout.shape_coord()[0]) != num_rows:
             raise Error("argmax_with_bias_gpu: output must be [rows]")
         if num_rows == 0 or num_elements == 0:
             return
-        if num_elements > Int(Int32.MAX):
+        if num_elements > Int(Int32.max):
             raise Error(
                 "argmax_with_bias_gpu: inner dimension exceeds the int32 index"
                 " range"
@@ -551,11 +544,15 @@ def argmax_with_bias_gpu[
             ceildiv(ceildiv(num_elements, num_splits), simd_width) * simd_width
         )
 
-        var logits_ptr = logits.ptr.unsafe_offset(position * num_elements)
+        var logits_ptr = logits.unsafe_ptr().unsafe_offset(
+            position * num_elements
+        )
         var aligned = (
             num_elements % simd_width == 0
             and Int(logits_ptr) % align_of[SIMD[dtype, simd_width]]() == 0
-            and Int(bias.ptr) % align_of[SIMD[bias_dtype, simd_width]]() == 0
+            and Int(bias.unsafe_ptr())
+            % align_of[SIMD[bias_dtype, simd_width]]()
+            == 0
         )
 
         comptime warp_size = ctx.default_device_info.warp_size
@@ -563,13 +560,13 @@ def argmax_with_bias_gpu[
             next_power_of_two(ceildiv(split_len, simd_width)), 1024
         )
         block_size = max(block_size, warp_size)
-        # Same-type scans with both vocabularies static use 70--77 registers per
+        # Scans with both vocabularies static fully unroll the loop and keep
+        # every SIMD accumulator in registers, using 70--77 registers per
         # thread on B200, exceeding the 64-register budget at 1024 threads.
         # Use 512 threads for these specializations; keep other specializations
         # on their existing launch sizes.
         comptime if (
             ctx.target.is_nvidia_gpu()
-            and dtype == bias_dtype
             and (
                 logits.LayoutType._shape_types[2].is_static_value
                 and bias.LayoutType._shape_types[1].is_static_value

@@ -15,18 +15,24 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 import logging
 import multiprocessing as mp
+import os
+import re
 from pathlib import Path
+from typing import TypedDict
 from unittest.mock import Mock, mock_open, patch
 
 import msgspec
+import numpy as np
 import pytest
 from huggingface_hub import errors as hf_hub_errors
 from max.benchmark.benchmark_shared.config import ServingBenchmarkConfig
 from max.benchmark.benchmark_shared.datasets import (
     DATASET_REGISTRY,
+    AgenticCodeBenchmarkDataset,
     ArtificialAnalysisBenchmarkDataset,
     ArxivSummarizationBenchmarkDataset,
     AxolotlBenchmarkDataset,
@@ -70,7 +76,11 @@ from max.benchmark.benchmark_shared.datasets.image_augmentation import (
 
 # Import the module under test
 from max.benchmark.benchmark_shared.datasets.multiturn_distribution_fit import (
+    _MAX_JUNCTION_GROWTH,
+    _cut_may_grow,
+    _text_scaled_to_token_length,
     build_fitted_chat_samples,
+    build_scaled_user_message,
     resolve_constant_delay_ms,
 )
 from max.benchmark.benchmark_shared.datasets.nemotron_opencode import (
@@ -80,59 +90,18 @@ from max.benchmark.benchmark_shared.datasets.nemotron_opencode import (
 )
 from max.benchmark.benchmark_shared.datasets.types import (
     ChatSamples,
-    OpenAIImage,
-    SessionMessage,
+    RequestSamples,
 )
 from PIL import Image
+from tests.benchmark.benchmark_fakes import FakeTokenizer, fake_loader
+from transformers import PreTrainedTokenizerFast
 from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 
 
-class _FakeTokenizer:
-    """Picklable stand-in for `PreTrainedTokenizerBase` used by unit tests.
-
-    `_fake_loader` constructs one per spawn worker; the parent uses an
-    instance of this class directly. Behavior is deterministic so tests
-    can assert on outputs (no Mock call-count plumbing).
-    """
-
-    name_or_path = "_fake_"
-    vocab_size = 1000
-    unk_token_id = None
-    all_special_ids: frozenset[int] = frozenset({0, 1, 2})
-
-    def __init__(self, model_max_length: int = 4096) -> None:
-        self.model_max_length = model_max_length
-
-    def encode(
-        self, text: str, add_special_tokens: bool = False, **_: object
-    ) -> list[int]:
-        # Length-aware so multiturn-fit tests that scale messages to a
-        # target token count round-trip through encode→decode→encode and
-        # see a meaningful encoded length.
-        return list(range(max(4, len(text))))
-
-    def decode(
-        self, ids: list[int], skip_special_tokens: bool = False, **_: object
-    ) -> str:
-        return "Z" * len(ids)
-
-    def convert_tokens_to_ids(self, token: str) -> int:
-        return 223
-
-
-def _fake_loader(
-    name_or_path: str,
-    model_max_length: int | None,
-    trust_remote_code: bool,
-    revision: str | None,
-) -> _FakeTokenizer:
-    return _FakeTokenizer(model_max_length=model_max_length or 4096)
-
-
-class _RoundTripTokenizer(_FakeTokenizer):
+class _RoundTripTokenizer(FakeTokenizer):
     """Fake tokenizer whose decode(encode(x)) == x.
 
-    `_FakeTokenizer.decode` returns filler, which hides which pool a body came
+    `FakeTokenizer.decode` returns filler, which hides which pool a body came
     from.
     """
 
@@ -161,7 +130,7 @@ def _raising_loader(
     model_max_length: int | None,
     trust_remote_code: bool,
     revision: str | None,
-) -> _FakeTokenizer:
+) -> FakeTokenizer:
     raise OSError("simulated Hub-offline tokenizer load failure")
 
 
@@ -200,11 +169,11 @@ def test_tokenizer_pool_progress_keeps_input_order(
 ) -> None:
     """Results stay in input order across many chunks, and the labelled
     progress bar goes to stderr unless `disable_tqdm` is set."""
-    tok = _FakeTokenizer()
+    tok = FakeTokenizer()
     texts = ["x" * (4 + i % 97) for i in range(1000)]
 
     with TokenizerPool(
-        tok, loader=_fake_loader, disable_tqdm=disable_tqdm
+        tok, loader=fake_loader, disable_tqdm=disable_tqdm
     ) as pool:
         lens = pool.encode_lens(texts, desc="test-progress")
 
@@ -359,12 +328,27 @@ def test_benchmark_dataset_from_flags_nonexistent_path(
     mock_exists.assert_called_once_with("/nonexistent/path.json")
 
 
-def test_benchmark_dataset_from_flags_unknown_dataset() -> None:
+def test_local_dataset_without_a_path_names_the_flag() -> None:
+    """A dataset that reads a local file asks for --dataset-path."""
+    with pytest.raises(ValueError, match=r"'local-image'.*--dataset-path"):
+        BenchmarkDataset.from_flags(dataset_name="local-image")
+
+
+@pytest.mark.parametrize(
+    "dataset_name",
+    [
+        pytest.param("unknown_dataset", id="unknown_dataset"),
+        pytest.param("vision-arena-unknown", id="registered_name_prefix"),
+    ],
+)
+def test_benchmark_dataset_from_flags_unknown_dataset(
+    dataset_name: str,
+) -> None:
     """Test that unknown dataset names raise ValueError."""
     with pytest.raises(ValueError) as exc_info:
-        BenchmarkDataset.from_flags(dataset_name="unknown_dataset")
+        BenchmarkDataset.from_flags(dataset_name=dataset_name)
 
-    assert "Unknown dataset: unknown_dataset" in str(exc_info.value)
+    assert f"Unknown dataset: {dataset_name}" in str(exc_info.value)
     assert "Available datasets:" in str(exc_info.value)
 
 
@@ -375,14 +359,6 @@ def test_benchmark_dataset_get_dataset_class() -> None:
 
     dataset_class = BenchmarkDataset._get_dataset_class("code_debug")
     assert dataset_class == CodeDebugBenchmarkDataset
-
-
-def test_benchmark_dataset_get_dataset_class_unknown() -> None:
-    """Test _get_dataset_class with unknown dataset name."""
-    with pytest.raises(ValueError) as exc_info:
-        BenchmarkDataset._get_dataset_class("unknown_dataset")
-
-    assert "Unknown dataset: unknown_dataset" in str(exc_info.value)
 
 
 @patch("os.path.exists")
@@ -425,58 +401,34 @@ def test_benchmark_dataset_repr(mock_exists: Mock) -> None:
     assert "has_multiturn_chat_support=True" in repr_str
 
 
-@patch("os.path.exists")
-@patch(
-    "max.benchmark.benchmark_shared.datasets.code_debug.hf_hub_download_with_retry"
+@pytest.mark.parametrize(
+    ("dataset_name", "repo_id", "filename"),
+    [
+        ("code_debug", "xinrongzhang2022/InfiniteBench", "code_debug.jsonl"),
+        (
+            "sharegpt",
+            "anon8231489123/ShareGPT_Vicuna_unfiltered",
+            "ShareGPT_V3_unfiltered_cleaned_split.json",
+        ),
+    ],
 )
-def test_code_debug_from_flags(mock_download: Mock, mock_exists: Mock) -> None:
-    """Test fetching code_debug dataset from HuggingFace Hub."""
-    mock_download.return_value = "/path/to/downloaded/file.jsonl"
-    mock_exists.return_value = True  # Mock downloaded file exists
+def test_huggingface_dataset_from_flags_downloads(
+    dataset_name: str, repo_id: str, filename: str
+) -> None:
+    """from_flags fetches a Hugging Face dataset's file from the Hub."""
+    with (
+        patch("os.path.exists", return_value=True),
+        patch(
+            "max.benchmark.benchmark_shared.datasets."
+            f"{dataset_name}.hf_hub_download_with_retry",
+            return_value="/path/to/downloaded/file",
+        ) as mock_download,
+    ):
+        dataset = BenchmarkDataset.from_flags(dataset_name=dataset_name)
 
-    dataset = BenchmarkDataset.from_flags(dataset_name="code_debug")
-
-    assert dataset.dataset_path == "/path/to/downloaded/file.jsonl"
+    assert dataset.dataset_path == "/path/to/downloaded/file"
     mock_download.assert_called_once_with(
-        repo_id="xinrongzhang2022/InfiniteBench",
-        filename="code_debug.jsonl",
-        repo_type="dataset",
-    )
-
-
-@patch(
-    "max.benchmark.benchmark_shared.datasets.code_debug.hf_hub_download_with_retry"
-)
-def test_code_debug_from_flags_unknown(mock_download: Mock) -> None:
-    """Test fetching unknown dataset raises ValueError."""
-    mock_download.return_value = "/tmp/fake_code_debug.jsonl"
-    dataset = BenchmarkDataset.from_flags(dataset_name="code_debug")
-    # CodeDebugBenchmarkDataset now inherits from HuggingFaceBenchmarkDataset
-    # and will fetch from HF by default, so we test the fetch method directly
-    with patch.object(CodeDebugBenchmarkDataset, "fetch") as mock_fetch:
-        mock_fetch.side_effect = ValueError(
-            "Unknown dataset for CodeDebugBenchmarkDataset: unknown_dataset"
-        )
-        with pytest.raises(ValueError, match="Unknown dataset"):
-            dataset.fetch()
-
-
-@patch("os.path.exists")
-@patch(
-    "max.benchmark.benchmark_shared.datasets.sharegpt.hf_hub_download_with_retry"
-)
-def test_sharegpt_from_flags(mock_download: Mock, mock_exists: Mock) -> None:
-    """Test fetching ShareGPT dataset from HuggingFace Hub."""
-    mock_download.return_value = "/path/to/downloaded/file.json"
-    mock_exists.return_value = True  # Mock downloaded file exists
-
-    dataset = BenchmarkDataset.from_flags(dataset_name="sharegpt")
-
-    assert dataset.dataset_path == "/path/to/downloaded/file.json"
-    mock_download.assert_called_once_with(
-        repo_id="anon8231489123/ShareGPT_Vicuna_unfiltered",
-        filename="ShareGPT_V3_unfiltered_cleaned_split.json",
-        repo_type="dataset",
+        repo_id=repo_id, filename=filename, repo_type="dataset"
     )
 
 
@@ -489,47 +441,169 @@ def test_random_from_flags() -> None:
     assert dataset.dataset_path is None
 
 
-def test_random_sample_requests() -> None:
-    """Test sampling random requests."""
-    tok = _FakeTokenizer(model_max_length=50)
+class _RandomSampleOptions(TypedDict, total=False):
+    """Random-dataset options a test sets explicitly."""
+
+    min_input_len: int
+    image_size: str
+    image_count: int
+
+
+def _sample_random_requests(
+    *,
+    model_max_length: int = 4096,
+    num_requests: int,
+    input_len: str,
+    output_len: str,
+    sys_prompt_ratio: float,
+    max_num_unique_sys_prompt: int = 1,
+    min_input_len: int | None = None,
+    image_size: str | None = None,
+    image_count: int | None = None,
+) -> RequestSamples:
+    """Samples from the random dataset with a fake tokenizer and its pool."""
+    # Options left as None are not passed, so the library defaults stay tested.
+    optional_options: _RandomSampleOptions = {}
+    if min_input_len is not None:
+        optional_options["min_input_len"] = min_input_len
+    if image_size is not None:
+        optional_options["image_size"] = image_size
+    if image_count is not None:
+        optional_options["image_count"] = image_count
+    tok = FakeTokenizer(model_max_length=model_max_length)
     dataset = BenchmarkDataset.from_flags(dataset_name="random")
     assert isinstance(dataset, RandomBenchmarkDataset)
-
-    with TokenizerPool(tok, loader=_fake_loader) as pool:
-        samples = dataset.sample_requests(
-            num_requests=2,
+    with TokenizerPool(tok, loader=fake_loader) as pool:
+        return dataset.sample_requests(
+            num_requests=num_requests,
             tokenizer=tok,
             pool=pool,
-            input_len="N(50, 5)",
-            output_len="N(20, 2)",
-            sys_prompt_ratio=0.1,
-            max_num_unique_sys_prompt=1,
+            input_len=input_len,
+            output_len=output_len,
+            sys_prompt_ratio=sys_prompt_ratio,
+            max_num_unique_sys_prompt=max_num_unique_sys_prompt,
+            **optional_options,
         )
+
+
+def test_random_sample_requests() -> None:
+    """Test sampling random requests."""
+    samples = _sample_random_requests(
+        model_max_length=50,
+        num_requests=2,
+        input_len="N(50, 5)",
+        output_len="N(20, 2)",
+        sys_prompt_ratio=0.1,
+    )
 
     assert len(samples.requests) == 2
     for request in samples.requests:
         assert isinstance(request, SampledRequest)
 
 
+@pytest.mark.parametrize("sys_prompt_ratio", [0.0, 0.9])
+def test_random_sample_requests_caps_prompts_with_one_warning(
+    caplog: pytest.LogCaptureFixture, sys_prompt_ratio: float
+) -> None:
+    """Over-length requests are shortened to fit, reported in one warning."""
+    # 0.95 * 100 = 95 usable tokens, so an 80-token prompt with 40 output
+    # tokens is shortened to 55, system prompt included.
+    num_requests = 3
+
+    module = "max.benchmark.benchmark_shared.datasets.random"
+    with caplog.at_level(logging.INFO, logger=module):
+        samples = _sample_random_requests(
+            model_max_length=100,
+            num_requests=num_requests,
+            input_len="80",
+            output_len="40",
+            sys_prompt_ratio=sys_prompt_ratio,
+        )
+
+    prompt_lens = [request.prompt_len for request in samples.requests]
+    output_lens = [request.output_len for request in samples.requests]
+    assert prompt_lens == [55] * num_requests
+    assert output_lens == [40] * num_requests
+    capping_logs = [
+        record
+        for record in caplog.records
+        if "Shortened the prompts" in record.getMessage()
+    ]
+    assert len(capping_logs) == 1
+    assert capping_logs[0].levelno == logging.WARNING
+    expected_count = f"{num_requests} of {num_requests} requests"
+    assert expected_count in capping_logs[0].getMessage()
+
+
+def test_random_sample_requests_rejects_output_that_fills_context() -> None:
+    """An output length that leaves no room for a prompt fails fast."""
+    with pytest.raises(
+        ValueError,
+        match=(
+            r"Output length 92 \(longest sampled from output_len='92'\)"
+            r" leaves no room for a prompt of at least 4"
+            r" tokens: 92 \+ 4 exceeds 95 tokens \(0\.95 x model max"
+            r" length 100\)\."
+        ),
+    ):
+        _sample_random_requests(
+            model_max_length=100,
+            num_requests=2,
+            input_len="80",
+            output_len="92",
+            sys_prompt_ratio=0.0,
+        )
+
+
+@pytest.mark.parametrize("sys_prompt_ratio", [-0.1, 1.5])
+def test_random_sample_requests_rejects_sys_prompt_ratio_out_of_range(
+    sys_prompt_ratio: float,
+) -> None:
+    """A system-prompt ratio outside [0, 1] fails fast."""
+    with pytest.raises(
+        ValueError,
+        match=(
+            rf"sys_prompt_ratio must be in \[0, 1\],"
+            rf" got {sys_prompt_ratio}"
+        ),
+    ):
+        _sample_random_requests(
+            model_max_length=100,
+            num_requests=2,
+            input_len="20",
+            output_len="10",
+            sys_prompt_ratio=sys_prompt_ratio,
+        )
+
+
+def test_random_sample_requests_accepts_output_that_leaves_min_input() -> None:
+    """An output length that leaves exactly min_input_len tokens is allowed."""
+    # min_input_len is above FakeTokenizer's 4-token encode floor, so an
+    # empty prompt cannot pass as a full-length one.
+    samples = _sample_random_requests(
+        model_max_length=100,
+        num_requests=2,
+        input_len="80",
+        output_len="89",
+        min_input_len=6,
+        sys_prompt_ratio=0.0,
+    )
+
+    assert [request.prompt_len for request in samples.requests] == [6, 6]
+
+
 def test_random_sample_requests_with_images() -> None:
     """--random-image-count/--random-image-size still work after the
     _generate_random_image extraction into image_augmentation.py."""
-    tok = _FakeTokenizer(model_max_length=200)
-    dataset = BenchmarkDataset.from_flags(dataset_name="random")
-    assert isinstance(dataset, RandomBenchmarkDataset)
-
-    with TokenizerPool(tok, loader=_fake_loader) as pool:
-        samples = dataset.sample_requests(
-            num_requests=3,
-            tokenizer=tok,
-            pool=pool,
-            input_len="50",
-            output_len="10",
-            sys_prompt_ratio=0.0,
-            max_num_unique_sys_prompt=1,
-            image_size="64,64",
-            image_count=2,
-        )
+    samples = _sample_random_requests(
+        model_max_length=200,
+        num_requests=3,
+        input_len="50",
+        output_len="10",
+        sys_prompt_ratio=0.0,
+        image_size="64,64",
+        image_count=2,
+    )
 
     assert len(samples.requests) == 3
     for request in samples.requests:
@@ -541,42 +615,102 @@ def test_random_sample_requests_with_images() -> None:
             )
 
 
-def test_shared_contexts_empty_when_no_sys_prompt() -> None:
-    """shared_contexts is empty when sys_prompt_ratio is 0."""
-    tok = _FakeTokenizer()
-    dataset = BenchmarkDataset.from_flags(dataset_name="random")
-    assert isinstance(dataset, RandomBenchmarkDataset)
+def test_random_sample_requests_counts_image_tokens_when_capping() -> None:
+    """Image tokens count toward the context budget when prompts are capped."""
+    # 0.95 * 1000 = 950 usable tokens. Two 512x512 images cost 2 * 256 = 512,
+    # so a 400-token prompt with 100 output tokens is cut to 338 text tokens.
+    samples = _sample_random_requests(
+        model_max_length=1000,
+        num_requests=2,
+        input_len="400",
+        output_len="100",
+        sys_prompt_ratio=0.0,
+        image_size="512,512",
+        image_count=2,
+    )
 
-    with TokenizerPool(tok, loader=_fake_loader) as pool:
-        samples = dataset.sample_requests(
-            num_requests=5,
-            tokenizer=tok,
-            pool=pool,
+    lengths = [
+        (request.prompt_len, request.output_len) for request in samples.requests
+    ]
+    assert lengths == [(338 + 512, 100)] * 2
+
+
+def test_random_sample_requests_prices_images_by_area() -> None:
+    """Each image's token cost scales with its pixel area."""
+    # A 256x128 image is 1/8 of the 512x512 reference area: 256 / 8 = 32
+    # tokens, so two of them add 64 tokens to each request's prompt length.
+    samples = _sample_random_requests(
+        model_max_length=1000,
+        num_requests=2,
+        input_len="50",
+        output_len="10",
+        sys_prompt_ratio=0.0,
+        image_size="256,128",
+        image_count=2,
+    )
+
+    assert [request.prompt_len for request in samples.requests] == [50 + 64] * 2
+
+
+def test_random_sample_requests_rejects_images_that_fill_context() -> None:
+    """Images that leave no room for a prompt fail fast."""
+    with pytest.raises(
+        ValueError,
+        match=(
+            r"Output length 10 \(longest sampled from output_len='10'\)"
+            r" plus 1024 image tokens \(4 x 256\) leaves no room for a"
+            r" prompt of at least 4 tokens: 10 \+ 1024 \+ 4 exceeds 950"
+            r" tokens \(0\.95 x model max length 1000\)\. Lower the"
+            r" output length or the image count, or use a model"
+        ),
+    ):
+        _sample_random_requests(
+            model_max_length=1000,
+            num_requests=2,
             input_len="50",
             output_len="10",
             sys_prompt_ratio=0.0,
-            max_num_unique_sys_prompt=1,
+            image_size="512,512",
+            image_count=4,
         )
+
+
+def test_random_sample_requests_rejects_negative_image_count() -> None:
+    """A negative image count fails fast instead of shrinking the budget."""
+    with pytest.raises(
+        ValueError, match=r"image_count must be non-negative, got -1"
+    ):
+        _sample_random_requests(
+            model_max_length=1000,
+            num_requests=2,
+            input_len="50",
+            output_len="10",
+            sys_prompt_ratio=0.0,
+            image_size="64,64",
+            image_count=-1,
+        )
+
+
+def test_shared_contexts_empty_when_no_sys_prompt() -> None:
+    """shared_contexts is empty when sys_prompt_ratio is 0."""
+    samples = _sample_random_requests(
+        num_requests=5,
+        input_len="50",
+        output_len="10",
+        sys_prompt_ratio=0.0,
+    )
 
     assert samples.shared_contexts == []
 
 
 def test_shared_contexts_one_entry_per_unique_idx() -> None:
     """shared_contexts has exactly one SharedContext per unique sys_prompt_idx."""
-    tok = _FakeTokenizer()
-    dataset = BenchmarkDataset.from_flags(dataset_name="random")
-    assert isinstance(dataset, RandomBenchmarkDataset)
-
-    with TokenizerPool(tok, loader=_fake_loader) as pool:
-        samples = dataset.sample_requests(
-            num_requests=10,
-            tokenizer=tok,
-            pool=pool,
-            input_len="50",
-            output_len="10",
-            sys_prompt_ratio=0.3,
-            max_num_unique_sys_prompt=1,
-        )
+    samples = _sample_random_requests(
+        num_requests=10,
+        input_len="50",
+        output_len="10",
+        sys_prompt_ratio=0.3,
+    )
 
     assert len(samples.shared_contexts) == 1
     assert isinstance(samples.shared_contexts[0], SharedContext)
@@ -584,21 +718,14 @@ def test_shared_contexts_one_entry_per_unique_idx() -> None:
 
 def test_shared_contexts_at_most_max_unique() -> None:
     """shared_contexts has at most max_num_unique_sys_prompt entries."""
-    tok = _FakeTokenizer()
-    dataset = BenchmarkDataset.from_flags(dataset_name="random")
-    assert isinstance(dataset, RandomBenchmarkDataset)
-
     max_unique = 3
-    with TokenizerPool(tok, loader=_fake_loader) as pool:
-        samples = dataset.sample_requests(
-            num_requests=30,
-            tokenizer=tok,
-            pool=pool,
-            input_len="50",
-            output_len="10",
-            sys_prompt_ratio=0.3,
-            max_num_unique_sys_prompt=max_unique,
-        )
+    samples = _sample_random_requests(
+        num_requests=30,
+        input_len="50",
+        output_len="10",
+        sys_prompt_ratio=0.3,
+        max_num_unique_sys_prompt=max_unique,
+    )
 
     assert len(samples.shared_contexts) <= max_unique
     for entry in samples.shared_contexts:
@@ -606,87 +733,52 @@ def test_shared_contexts_at_most_max_unique() -> None:
         assert entry.num_tokens > 0
 
 
-@patch("os.path.exists")
-def test_sonnet_from_flags_local_mode(mock_exists: Mock) -> None:
-    """Test that SonnetBenchmarkDataset works in local mode."""
-    mock_exists.return_value = True
-
-    dataset = BenchmarkDataset.from_flags(
-        dataset_name="sonnet", dataset_path="/path/to/sonnet.txt"
-    )
-
-    assert isinstance(dataset, SonnetBenchmarkDataset)
-    assert dataset.dataset_name == "sonnet"
-    assert dataset.dataset_path == "/path/to/sonnet.txt"
-    assert dataset.dataset_mode == "local"
-
-
-@patch("os.path.exists")
-def test_vision_arena_from_flags_local_mode(mock_exists: Mock) -> None:
-    """Test that VisionArenaBenchmarkDataset works in local mode."""
-    mock_exists.return_value = True
-
-    dataset = BenchmarkDataset.from_flags(
-        dataset_name="vision-arena", dataset_path="/path/to/vision_arena.json"
-    )
-
-    assert isinstance(dataset, VisionArenaBenchmarkDataset)
-    assert dataset.dataset_name == "vision-arena"
-    assert dataset.dataset_path == "/path/to/vision_arena.json"
-    assert dataset.dataset_mode == "local"
-
-
-@patch("os.path.exists")
-def test_axolotl_from_flags_local_mode(mock_exists: Mock) -> None:
-    """Test that AxolotlBenchmarkDataset works in local mode."""
-    mock_exists.return_value = True
-
-    dataset = BenchmarkDataset.from_flags(
-        dataset_name="axolotl", dataset_path="/path/to/axolotl.json"
-    )
-
-    assert isinstance(dataset, AxolotlBenchmarkDataset)
-    assert dataset.dataset_name == "axolotl"
-    assert dataset.dataset_path == "/path/to/axolotl.json"
-    assert dataset.dataset_mode == "local"
-
-
-@patch("os.path.exists")
-def test_arxiv_summarization_from_flags_local_mode(mock_exists: Mock) -> None:
-    """Test that ArxivSummarizationBenchmarkDataset works in local mode."""
-    mock_exists.return_value = True
-
-    dataset = BenchmarkDataset.from_flags(
-        dataset_name="arxiv-summarization", dataset_path="/path/to/arxiv.json"
-    )
-
-    assert isinstance(dataset, ArxivSummarizationBenchmarkDataset)
-    assert dataset.dataset_name == "arxiv-summarization"
-    assert dataset.dataset_path == "/path/to/arxiv.json"
-    assert dataset.dataset_mode == "local"
-
-
-def test_vision_arena_from_flags_unknown() -> None:
-    """Test fetching unknown dataset raises ValueError."""
-    with pytest.raises(ValueError, match="Unknown dataset"):
-        BenchmarkDataset.from_flags(dataset_name="vision-arena-unknown")
-
-
-@patch("os.path.exists")
-def test_obfuscated_conversations_from_flags_local_mode(
-    mock_exists: Mock,
+@pytest.mark.parametrize(
+    ("dataset_name", "dataset_path", "dataset_class"),
+    [
+        pytest.param(
+            "sonnet", "/path/to/sonnet.txt", SonnetBenchmarkDataset, id="sonnet"
+        ),
+        pytest.param(
+            "vision-arena",
+            "/path/to/vision_arena.json",
+            VisionArenaBenchmarkDataset,
+            id="vision_arena",
+        ),
+        pytest.param(
+            "axolotl",
+            "/path/to/axolotl.json",
+            AxolotlBenchmarkDataset,
+            id="axolotl",
+        ),
+        pytest.param(
+            "arxiv-summarization",
+            "/path/to/arxiv.json",
+            ArxivSummarizationBenchmarkDataset,
+            id="arxiv_summarization",
+        ),
+        pytest.param(
+            "obfuscated-conversations",
+            "/path/to/obfuscated.jsonl",
+            ObfuscatedConversationsBenchmarkDataset,
+            id="obfuscated_conversations",
+        ),
+    ],
+)
+def test_from_flags_with_dataset_path_is_local_mode(
+    dataset_name: str,
+    dataset_path: str,
+    dataset_class: type[LocalBenchmarkDataset],
 ) -> None:
-    """Test that ObfuscatedConversationsBenchmarkDataset works in local mode."""
-    mock_exists.return_value = True
+    """from_flags builds a local-mode dataset from an explicit path."""
+    with patch("os.path.exists", return_value=True):
+        dataset = BenchmarkDataset.from_flags(
+            dataset_name=dataset_name, dataset_path=dataset_path
+        )
 
-    dataset = BenchmarkDataset.from_flags(
-        dataset_name="obfuscated-conversations",
-        dataset_path="/path/to/obfuscated.jsonl",
-    )
-
-    assert isinstance(dataset, ObfuscatedConversationsBenchmarkDataset)
-    assert dataset.dataset_name == "obfuscated-conversations"
-    assert dataset.dataset_path == "/path/to/obfuscated.jsonl"
+    assert isinstance(dataset, dataset_class)
+    assert dataset.dataset_name == dataset_name
+    assert dataset.dataset_path == dataset_path
     assert dataset.dataset_mode == "local"
 
 
@@ -792,6 +884,44 @@ def test_huggingface_benchmark_dataset_base_class(mock_download: Mock) -> None:
     dataset.fetch()  # Should not raise
 
 
+def test_code_debug_pinned_output_lengths_survive_skipped_prompts(
+    tmp_path: Path,
+) -> None:
+    """A skipped prompt must not consume a pinned output length.
+
+    ``--output-lengths N`` builds a list exactly ``num_requests`` long, so
+    each accepted request takes the next entry, not the entry at its
+    position in the dataset.
+    """
+    pinned_output_lengths = [100, 200]
+    dataset_file = tmp_path / "code_debug.jsonl"
+    rows = [
+        {
+            "id": row_id,
+            "context": "x" * context_chars,
+            "input": "",
+            "answer": ["foo"],
+            "options": ["foo", "bar", "baz", "qux"],
+        }
+        for row_id, context_chars in enumerate([5000, 1, 1])
+    ]
+    dataset_file.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    dataset = CodeDebugBenchmarkDataset()
+    dataset.dataset_path = str(dataset_file)
+
+    samples = dataset.sample_requests(
+        num_requests=len(pinned_output_lengths),
+        tokenizer=FakeTokenizer(model_max_length=2000),
+        output_lengths=pinned_output_lengths,
+        shuffle=False,
+    )
+
+    assert [
+        request.output_len for request in samples.requests
+    ] == pinned_output_lengths
+    assert all(request.ignore_eos for request in samples.requests)
+
+
 def test_dataset_inheritance_hierarchy() -> None:
     """Test that datasets inherit from the correct base classes."""
     # Test local datasets
@@ -834,45 +964,6 @@ def test_local_datasets_require_dataset_path() -> None:
     sonnet_dataset.fetch()
     assert sonnet_dataset.dataset_path is not None
     assert "sonnet_4x.txt" in sonnet_dataset.dataset_path
-
-
-def test_huggingface_datasets_fetch_behavior() -> None:
-    """Test that HuggingFace datasets fetch from HF when used directly."""
-    # Test CodeDebugBenchmarkDataset
-    with patch(
-        "max.benchmark.benchmark_shared.datasets.code_debug.hf_hub_download_with_retry"
-    ) as mock_download:
-        mock_download.return_value = "/path/to/downloaded/file.jsonl"
-
-        code_debug_dataset = CodeDebugBenchmarkDataset()
-        code_debug_dataset.dataset_name = "code_debug"
-        code_debug_dataset.fetch()
-
-        assert (
-            code_debug_dataset.dataset_path == "/path/to/downloaded/file.jsonl"
-        )
-        mock_download.assert_called_once_with(
-            repo_id="xinrongzhang2022/InfiniteBench",
-            filename="code_debug.jsonl",
-            repo_type="dataset",
-        )
-
-    # Test ShareGPTBenchmarkDataset
-    with patch(
-        "max.benchmark.benchmark_shared.datasets.sharegpt.hf_hub_download_with_retry"
-    ) as mock_download:
-        mock_download.return_value = "/path/to/downloaded/file.json"
-
-        sharegpt_dataset = ShareGPTBenchmarkDataset()
-        sharegpt_dataset.dataset_name = "sharegpt"
-        sharegpt_dataset.fetch()
-
-        assert sharegpt_dataset.dataset_path == "/path/to/downloaded/file.json"
-        mock_download.assert_called_once_with(
-            repo_id="anon8231489123/ShareGPT_Vicuna_unfiltered",
-            filename="ShareGPT_V3_unfiltered_cleaned_split.json",
-            repo_type="dataset",
-        )
 
 
 def test_local_datasets_with_default_files() -> None:
@@ -1043,10 +1134,10 @@ def test_synthetic_pixel_dataset_sample_requests_for_image_to_video() -> None:
 def test_random_multiturn_emits_zero_prefix_turns() -> None:
     """gen_multiturn_random_requests always emits prefix_turns=0; the runner
     owns warmup prefix-turn assignment via _pick_warmup_population."""
-    tok = _FakeTokenizer()
+    tok = FakeTokenizer()
     dataset = BenchmarkDataset.from_flags(dataset_name="random")
     assert isinstance(dataset, RandomBenchmarkDataset)
-    with TokenizerPool(tok, loader=_fake_loader) as pool:
+    with TokenizerPool(tok, loader=fake_loader) as pool:
         samples = dataset.gen_multiturn_random_requests(
             input_len=32,
             output_len=16,
@@ -1059,6 +1150,61 @@ def test_random_multiturn_emits_zero_prefix_turns() -> None:
         )
 
     assert all(s.prefix_turns == 0 for s in samples.chat_sessions)
+
+
+def test_random_multiturn_truncation_logged_once_as_warning(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Sessions stopped early at the context limit are reported in one
+    warning with counts, plus one debug line per truncated session."""
+    # 0.95 * 200 = 190 usable tokens and each turn takes 32 + 16 = 48, so a
+    # session fits 3 turns. Sessions planned at 2 turns fit; sessions planned
+    # at 5 keep 3 and drop 2.
+    np.random.seed(42)
+    tok = FakeTokenizer(model_max_length=200)
+    dataset = BenchmarkDataset.from_flags(dataset_name="random")
+    assert isinstance(dataset, RandomBenchmarkDataset)
+    num_sessions = 20
+
+    module = "max.benchmark.benchmark_shared.datasets.random"
+    with caplog.at_level(logging.DEBUG, logger=module):
+        with TokenizerPool(tok, loader=fake_loader) as pool:
+            samples = dataset.gen_multiturn_random_requests(
+                input_len=32,
+                output_len=16,
+                num_chat_sessions=num_sessions,
+                num_turns="Cat(2:1,5:1)",
+                delay_between_chat_turns=None,
+                pool=pool,
+                sys_prompt_ratio=0.0,
+                max_num_unique_sys_prompt=1,
+            )
+
+    kept_turns = [len(s.messages) // 2 for s in samples.chat_sessions]
+    assert set(kept_turns) == {2, 3}
+    num_truncated = kept_turns.count(3)
+    num_planned_turns = 2 * (num_sessions - num_truncated) + 5 * num_truncated
+    truncation_logs = [
+        record
+        for record in caplog.records
+        if "chat sessions early" in record.getMessage()
+    ]
+    assert len(truncation_logs) == 1
+    assert truncation_logs[0].levelno == logging.WARNING
+    message = truncation_logs[0].getMessage()
+    assert f"Stopped {num_truncated} of {num_sessions} chat sessions" in message
+    assert (
+        f"dropped {2 * num_truncated} of {num_planned_turns} turns" in message
+    )
+    assert "truncated sessions kept 3 turns." in message
+    per_session_logs = [
+        record
+        for record in caplog.records
+        if record.levelno == logging.DEBUG
+        and "of 5 turns; turn 4 would bring the context to 192 tokens"
+        in record.getMessage()
+    ]
+    assert len(per_session_logs) == num_truncated
 
 
 def test_resolve_constant_delay_ms() -> None:
@@ -1077,11 +1223,11 @@ def test_instruct_coder_multiturn_fit_distributions(
     body = "hello world " * 80
     mock_load_pairs.return_value = [(body, "line\n" * 60)] * 400
 
-    tok = _FakeTokenizer(model_max_length=50_000)
+    tok = FakeTokenizer(model_max_length=50_000)
     dataset = InstructCoderBenchmarkDataset()
     dataset.dataset_path = "/tmp/instruct_coder_mock.json"
 
-    with TokenizerPool(tok, loader=_fake_loader) as pool:
+    with TokenizerPool(tok, loader=fake_loader) as pool:
         samples = dataset.gen_multiturn_sessions(
             num_sessions=4,
             tokenizer=tok,
@@ -1111,7 +1257,10 @@ def test_instruct_coder_multiturn_fit_distributions(
         ]
         for user in session.messages[0::2]:
             assert user.source == "user"
-            assert user.num_tokens == 80
+            # FakeTokenizer decodes to one unbroken run, so its truncation cut
+            # and its marker join both land inside a word and each take the
+            # per-junction allowance.
+            assert 80 <= user.num_tokens <= 80 + 2 * _MAX_JUNCTION_GROWTH
 
 
 @patch.object(InstructCoderBenchmarkDataset, "_load_pairs")
@@ -1124,11 +1273,11 @@ def test_instruct_coder_multiturn_compatible_with_image_augmentation(
     body = "hello world " * 80
     mock_load_pairs.return_value = [(body, "line\n" * 60)] * 400
 
-    tok = _FakeTokenizer(model_max_length=50_000)
+    tok = FakeTokenizer(model_max_length=50_000)
     dataset = InstructCoderBenchmarkDataset()
     dataset.dataset_path = "/tmp/instruct_coder_mock.json"
 
-    with TokenizerPool(tok, loader=_fake_loader) as pool:
+    with TokenizerPool(tok, loader=fake_loader) as pool:
         samples = dataset.gen_multiturn_sessions(
             num_sessions=4,
             tokenizer=tok,
@@ -1190,7 +1339,7 @@ def test_chat_judge_gen_chat_sessions_sets_per_turn_delay(
 
     samples = dataset.gen_chat_sessions(
         num_sessions=1,
-        tokenizer=_FakeTokenizer(),
+        tokenizer=FakeTokenizer(),
         shuffle=False,
         delay_between_turns_dist="100",
     )
@@ -1219,7 +1368,7 @@ def test_chat_judge_gen_chat_sessions_no_delay_by_default(
 
     samples = dataset.gen_chat_sessions(
         num_sessions=1,
-        tokenizer=_FakeTokenizer(),
+        tokenizer=FakeTokenizer(),
         shuffle=False,
     )
 
@@ -1229,12 +1378,12 @@ def test_chat_judge_gen_chat_sessions_no_delay_by_default(
 
 def test_every_user_body_is_marked_distinct() -> None:
     """Every body carries its own ``[N] `` marker, wrap or no wrap."""
-    tok = _FakeTokenizer(model_max_length=50_000)
+    tok = FakeTokenizer(model_max_length=50_000)
     pool_texts = ["alpha body text", "beta body text", "gamma body text"]
     num_sessions = 5
     turns_per_session = 2  # 10 total turns, pool only has 3 -> wraps
 
-    with TokenizerPool(tok, loader=_fake_loader) as pool:
+    with TokenizerPool(tok, loader=fake_loader) as pool:
         samples = build_fitted_chat_samples(
             pool=pool,
             user_text_pool=pool_texts,
@@ -1274,14 +1423,46 @@ def test_every_user_body_is_marked_distinct() -> None:
         assert abs(user.num_tokens - target_in) <= 4
 
 
+def test_a_session_does_not_depend_on_the_session_count() -> None:
+    """Session ``i`` is the same however many sessions follow it.
+
+    The warmup pool grows with concurrency, so the session count changes
+    across a sweep while the sessions must not.
+    """
+    tok = FakeTokenizer(model_max_length=50_000)
+
+    def sessions(num_sessions: int) -> list[list[tuple[str, int]]]:
+        np.random.seed(42)
+        with TokenizerPool(tok, loader=fake_loader) as pool:
+            samples = build_fitted_chat_samples(
+                pool=pool,
+                user_text_pool=["alpha body text", "beta body text"],
+                num_sessions=num_sessions,
+                num_turns="DU(1, 6)",
+                input_len="LN(4.0, 0.5)",
+                output_len="LN(3.0, 0.5)",
+                delay_between_turns_dist="U(0, 1000)",
+                sys_prompt_ratio=0.0,
+                max_num_unique_sys_prompt=1,
+                shuffle_pool=False,
+                log_prefix="test-invariant",
+            )
+        return [
+            [(m.content, m.num_tokens) for m in session.messages]
+            for session in samples.chat_sessions
+        ]
+
+    assert sessions(4) == sessions(12)[:4]
+
+
 def test_a_truncated_session_still_ends_without_a_delay() -> None:
     """A truncated session's last reply carries no delay.
 
     Truncation cuts the plan short, so the emitted last reply is not the
     planned last one.
     """
-    tok = _FakeTokenizer(model_max_length=200)
-    with TokenizerPool(tok, loader=_fake_loader) as pool:
+    tok = FakeTokenizer(model_max_length=200)
+    with TokenizerPool(tok, loader=fake_loader) as pool:
         samples = build_fitted_chat_samples(
             pool=pool,
             user_text_pool=["alpha body text", "beta body text"],
@@ -1308,7 +1489,7 @@ def test_truncated_sessions_logged_once_in_aggregate(
     per truncated session."""
     # model_max_length is small enough that a second turn always overflows the
     # 0.95 * max_context budget, so every session is truncated after turn 0.
-    tok = _FakeTokenizer(model_max_length=200)
+    tok = FakeTokenizer(model_max_length=200)
     pool_texts = ["alpha body text", "beta body text", "gamma body text"]
     num_sessions = 5
 
@@ -1316,7 +1497,7 @@ def test_truncated_sessions_logged_once_in_aggregate(
         "max.benchmark.benchmark_shared.datasets.multiturn_distribution_fit"
     )
     with caplog.at_level(logging.INFO, logger=module):
-        with TokenizerPool(tok, loader=_fake_loader) as pool:
+        with TokenizerPool(tok, loader=fake_loader) as pool:
             samples = build_fitted_chat_samples(
                 pool=pool,
                 user_text_pool=pool_texts,
@@ -1425,6 +1606,17 @@ def _mock_nemotron_jsonl_lines() -> list[bytes]:
     return [json.dumps(row).encode("utf-8") for row in _mock_nemotron_rows()]
 
 
+def _one_token_per_char_tokenizer() -> Mock:
+    """Builds a mock tokenizer that maps each character to one token id."""
+    tok = Mock(spec=PreTrainedTokenizerBase)
+    tok.encode = Mock(
+        side_effect=lambda text, add_special_tokens=False: (
+            [0] * max(len(text), 1)
+        )
+    )
+    return tok
+
+
 @patch(
     "max.benchmark.benchmark_shared.datasets.nemotron_opencode"
     ".NemotronOpenCodeBenchmarkDataset._stream_jsonl_lines"
@@ -1432,13 +1624,7 @@ def _mock_nemotron_jsonl_lines() -> list[bytes]:
 def test_nemotron_opencode_sample_requests(mock_stream: Mock) -> None:
     """``sample_requests`` collapses each row to (history, last_assistant)."""
     mock_stream.return_value = iter(_mock_nemotron_jsonl_lines())
-
-    tok = Mock(spec=PreTrainedTokenizerBase)
-    tok.encode = Mock(
-        side_effect=lambda text, add_special_tokens=False: (
-            [0] * max(len(text), 1)
-        )
-    )
+    tok = _one_token_per_char_tokenizer()
 
     dataset = NemotronOpenCodeBenchmarkDataset()
     samples = dataset.sample_requests(
@@ -1481,13 +1667,7 @@ def test_nemotron_opencode_sample_requests(mock_stream: Mock) -> None:
 def test_nemotron_opencode_disable_tool_calls(mock_stream: Mock) -> None:
     """``enable_tool_calls=False`` drops rows containing tool messages."""
     mock_stream.return_value = iter(_mock_nemotron_jsonl_lines())
-
-    tok = Mock(spec=PreTrainedTokenizerBase)
-    tok.encode = Mock(
-        side_effect=lambda text, add_special_tokens=False: (
-            [0] * max(len(text), 1)
-        )
-    )
+    tok = _one_token_per_char_tokenizer()
 
     dataset = NemotronOpenCodeBenchmarkDataset()
     samples = dataset.sample_requests(
@@ -1513,13 +1693,7 @@ def test_nemotron_opencode_disable_tool_calls(mock_stream: Mock) -> None:
 def test_nemotron_opencode_gen_multiturn(mock_stream: Mock) -> None:
     """Multi-turn conversion alternates user/assistant and drops tools."""
     mock_stream.return_value = iter(_mock_nemotron_jsonl_lines())
-
-    tok = Mock(spec=PreTrainedTokenizerBase)
-    tok.encode = Mock(
-        side_effect=lambda text, add_special_tokens=False: (
-            [0] * max(len(text), 1)
-        )
-    )
+    tok = _one_token_per_char_tokenizer()
 
     dataset = NemotronOpenCodeBenchmarkDataset()
     samples = dataset.gen_multiturn_sessions(
@@ -1734,7 +1908,7 @@ def test_aa_requires_input_len() -> None:
     """input_len is mandatory."""
     dataset = _make_aa_dataset(["word " * 100])
     with pytest.raises(ValueError, match="input_len is required"):
-        dataset.sample_requests(num_requests=1, tokenizer=_FakeTokenizer())
+        dataset.sample_requests(num_requests=1, tokenizer=FakeTokenizer())
 
 
 def test_aa_sizes_prompts_to_budget_and_rotates_tasks() -> None:
@@ -1748,7 +1922,7 @@ def test_aa_sizes_prompts_to_budget_and_rotates_tasks() -> None:
 
     samples = dataset.sample_requests(
         num_requests=4,
-        tokenizer=_FakeTokenizer(),
+        tokenizer=FakeTokenizer(),
         output_lengths=[1000, 1500, 2000, 1000],
         input_len=input_len,
     )
@@ -1776,7 +1950,7 @@ def test_aa_without_output_lengths_leaves_eos_enabled() -> None:
 
     samples = dataset.sample_requests(
         num_requests=2,
-        tokenizer=_FakeTokenizer(),
+        tokenizer=FakeTokenizer(),
         input_len=2000,
     )
 
@@ -1792,7 +1966,7 @@ def test_aa_sampled_output_len_caps_with_eos_enabled() -> None:
 
     samples = dataset.sample_requests(
         num_requests=2,
-        tokenizer=_FakeTokenizer(),
+        tokenizer=FakeTokenizer(),
         input_len=2000,
         output_len=50,  # constant distribution -> deterministic cap
     )
@@ -1837,9 +2011,9 @@ def _has_system_block(content: str) -> bool:
 
 def test_system_prefix_lands_on_the_first_turn_only() -> None:
     """A session resends its history, so a later system block is a duplicate."""
-    tok = _FakeTokenizer(model_max_length=50_000)
+    tok = FakeTokenizer(model_max_length=50_000)
 
-    with TokenizerPool(tok, loader=_fake_loader) as pool:
+    with TokenizerPool(tok, loader=fake_loader) as pool:
         samples = build_fitted_chat_samples(
             pool=pool,
             user_text_pool=[f"body-{i} " * 40 for i in range(20)],
@@ -1864,6 +2038,312 @@ def test_system_prefix_lands_on_the_first_turn_only() -> None:
 
     # The prefix must still reach warmup now that only turn 0 carries one.
     assert samples.shared_contexts
+
+
+class _WordStartTokenizer:
+    """Fake tokenizer whose ids carry the leading space of a word.
+
+    A byte-level BPE behaves this way: a word that a repeat glues onto the
+    previous one loses its spaced id and falls back to per-character ids, so
+    the splice costs more ids than the two copies did apart.
+    """
+
+    unk_token_id = None
+    all_special_ids: frozenset[int] = frozenset()
+    vocab_size = 1000
+
+    _SPACED = {" the": 10, " cat": 11}
+    _BARE = {"the": 20, "cat": 21}
+    _CHARS = {c: 30 + i for i, c in enumerate("abcdefghijklmnopqrstuvwxyz")}
+    _SPACE = 60
+
+    def __init__(self, model_max_length: int = 50_000) -> None:
+        self.model_max_length = model_max_length
+        self.encode_calls = 0
+
+    def _reverse(self) -> dict[int, str]:
+        table = {tid: piece for piece, tid in self._SPACED.items()}
+        table.update({tid: piece for piece, tid in self._BARE.items()})
+        table.update({tid: char for char, tid in self._CHARS.items()})
+        table[self._SPACE] = " "
+        return table
+
+    def decode(
+        self, ids: list[int], skip_special_tokens: bool = False, **_: object
+    ) -> str:
+        table = self._reverse()
+        return "".join(table[tid] for tid in ids)
+
+    def encode(
+        self, text: str, add_special_tokens: bool = False, **_: object
+    ) -> list[int]:
+        self.encode_calls += 1
+        ids: list[int] = []
+        i = 0
+        while i < len(text):
+            piece, tid = self._match(text, i)
+            ids.append(tid)
+            i += len(piece)
+        return ids
+
+    def convert_tokens_to_ids(self, token: str) -> int:
+        return self._SPACE
+
+    def _match(self, text: str, i: int) -> tuple[str, int]:
+        # A spaced id only matches at a space, and a bare id only where a word
+        # starts, so a glued word lands on the per-character fallback.
+        word_start = i == 0 or text[i - 1] == " "
+        tables = [self._SPACED]
+        if word_start:
+            tables.append(self._BARE)
+        for table in tables:
+            for piece, tid in table.items():
+                if text.startswith(piece, i):
+                    return piece, tid
+        if text[i] == " ":
+            return " ", self._SPACE
+        return text[i], self._CHARS[text[i]]
+
+
+def test_repeat_count_adds_the_measured_seam_growth() -> None:
+    """A repeat's drift is per seam, and one measured seam gives it exactly.
+
+    A seam that lengthens the re-encode and one that shortens it both come
+    out exact, from the base encode and three short probe encodes, with no
+    re-encode of the whole body.
+    """
+    tok = _WordStartTokenizer()
+
+    tok.encode_calls = 0
+    glued = "the cat"
+    glued_text, glued_tokens = _text_scaled_to_token_length(tok, glued, 8)
+    assert tok.encode_calls == 4
+    assert len(tok.encode(glued_text)) > 8  # the seam lengthens the re-encode
+    assert glued_tokens == len(tok.encode(glued_text))
+
+    tok.encode_calls = 0
+    separated = "the cat "
+    separated_text, separated_tokens = _text_scaled_to_token_length(
+        tok, separated, 9
+    )
+    assert tok.encode_calls == 4
+    assert len(tok.encode(separated_text)) < 9  # the seam merges
+    assert separated_tokens == len(tok.encode(separated_text))
+
+
+def test_repeat_with_no_split_near_the_seam_reencodes() -> None:
+    """A copy with no split cannot bound its seam, so the count is exact."""
+    tok = _WordStartTokenizer()
+
+    tok.encode_calls = 0
+    text, num_tokens = _text_scaled_to_token_length(tok, "cat", 7, min_len=1)
+    # The base and the re-encode, with no probe.
+    assert tok.encode_calls == 2
+    assert num_tokens == len(tok.encode(text))
+
+
+def test_empty_body_with_no_minimum_scales_to_nothing() -> None:
+    """A body with no ids and no minimum length gives an empty turn."""
+    msg = build_scaled_user_message(_WordStartTokenizer(), "", 0, 0.0, 0, 0)
+    assert msg.content == ""
+    assert msg.num_tokens == 0
+
+
+class _CrossMergeBpe:
+    """Fake BPE whose space before a word merges across the word's characters.
+
+    Here ``pqr`` and ``stu`` are one character each, as multibyte UTF-8
+    characters are under a byte-level BPE, and the word ``pqrstu`` encodes
+    to those two ids. After a space, the space takes ``p`` and ``q``, and
+    the leftover ``r`` merges with ``s`` across the two characters, so the
+    spaced word costs four ids where a space and the word cost three. A space
+    and ``pqr`` alone still merge into one id, so the seam of a repeat looks
+    like a merge to any probe that only reads the two ids at the seam. GLM
+    5.3 splits a space before Korean and Japanese words the same way.
+    """
+
+    unk_token_id = None
+    all_special_ids: frozenset[int] = frozenset()
+
+    _MERGES = [
+        (" ", "p"),
+        (" p", "q"),
+        ("p", "q"),
+        ("pq", "r"),
+        ("r", "s"),
+        ("s", "t"),
+        ("st", "u"),
+        (" pq", "r"),
+    ]
+
+    def __init__(self) -> None:
+        pieces = [" ", "p", "q", "r", "s", "t", "u"]
+        pieces += [left + right for left, right in self._MERGES]
+        self._ids = {piece: tid for tid, piece in enumerate(pieces)}
+        self._pieces = dict(enumerate(pieces))
+
+    def encode(
+        self, text: str, add_special_tokens: bool = False, **_: object
+    ) -> list[int]:
+        ids: list[int] = []
+        for word in re.findall(r"\s*\S+|\s+", text):
+            ids += [self._ids[piece] for piece in self._merge(list(word))]
+        return ids
+
+    def decode(
+        self, ids: list[int], skip_special_tokens: bool = False, **_: object
+    ) -> str:
+        return "".join(self._pieces[tid] for tid in ids)
+
+    def convert_tokens_to_ids(self, token: str) -> int:
+        return self._ids[" "]
+
+    def _merge(self, symbols: list[str]) -> list[str]:
+        while True:
+            ranked = [
+                (self._MERGES.index(pair), i)
+                for i, pair in enumerate(itertools.pairwise(symbols))
+                if pair in self._MERGES
+            ]
+            if not ranked:
+                return symbols
+            _, i = min(ranked)
+            symbols[i : i + 2] = [symbols[i] + symbols[i + 1]]
+
+
+def test_seam_that_regroups_a_whole_word_is_counted() -> None:
+    """A seam is measured out to the next split, not just at its two ids.
+
+    The copy ends in a space and opens with a word the space regroups, so
+    every seam costs one id more than the copies' counts, while the space
+    and the copy's first id alone merge into one.
+    """
+    tok = _CrossMergeBpe()
+    body = "pqrstu "
+    ids = tok.encode(body)
+    assert len(ids) == 3
+    # The premise: the two ids at the seam merge, but the whole word grows.
+    assert len(tok.encode(tok.decode(ids[-1:] + ids[:1]))) == 1
+    assert len(tok.encode(body * 2)) == 2 * len(ids) + 1
+
+    text, num_tokens = _text_scaled_to_token_length(tok, body, 30, min_len=1)
+    assert text == body * 10
+    assert num_tokens == len(tok.encode(text)) == 39
+
+
+def test_truncation_end_allows_for_a_word_cut_in_two() -> None:
+    """A cut between words keeps the id count exact; one inside a word is bound.
+
+    The truncated text's last word is the only place its re-encode can differ,
+    so only a cut inside a word takes the per-junction allowance.
+    """
+    tok = _WordStartTokenizer()
+
+    mid_word_text, mid_word_tokens = _text_scaled_to_token_length(
+        tok, "the cats", 2, min_len=1
+    )
+    assert mid_word_text == "the cat"
+    real = len(tok.encode(mid_word_text))
+    assert mid_word_tokens >= real
+    assert mid_word_tokens <= real + _MAX_JUNCTION_GROWTH
+
+    boundary_text, boundary_tokens = _text_scaled_to_token_length(
+        tok, "the cat the cat", 2, min_len=1
+    )
+    assert boundary_text == "the cat"
+    assert boundary_tokens == len(tok.encode(boundary_text))
+
+
+def test_part_join_allowance_bounds_a_glued_marker() -> None:
+    """A marker glued onto the body costs ids the parts' own counts miss.
+
+    The marker and the body are counted apart, so the join can re-encode
+    longer; the allowance keeps the recorded count at or above the real one.
+    """
+    tok = _WordStartTokenizer()
+
+    marked = build_scaled_user_message(
+        tok,
+        "the cat",
+        4,
+        0.0,
+        0,
+        1,
+        unique_marker="zz",
+    )
+    real = len(tok.encode(marked.content))
+    # The premise: without the allowance the two parts' counts fall short.
+    assert real > len(tok.encode("zz")) + len(tok.encode("the cat"))
+    assert marked.num_tokens >= real
+    assert marked.num_tokens <= real + _MAX_JUNCTION_GROWTH
+
+    unmarked = build_scaled_user_message(tok, "the cat", 4, 0.0, 0, 1)
+    assert unmarked.num_tokens == len(tok.encode(unmarked.content))
+
+
+@pytest.fixture(scope="module")
+def byte_level_bpe() -> PreTrainedTokenizerFast:
+    """The Llama 3 tokenizer checked into the repo, so these tests run offline."""
+    path = os.environ.get("BYTE_LEVEL_BPE_TOKENIZER_JSON")
+    if not path:
+        pytest.skip("BYTE_LEVEL_BPE_TOKENIZER_JSON is set only under bazel")
+    return PreTrainedTokenizerFast(tokenizer_file=path)
+
+
+@pytest.mark.parametrize("cut", range(1, 8))
+def test_cut_through_a_multibyte_character_takes_the_allowance(
+    byte_level_bpe: PreTrainedTokenizerFast, cut: int
+) -> None:
+    """A cut that splits a character's UTF-8 bytes is never counted exact.
+
+    The kept bytes decode to U+FFFD, which no word-character test sees as part
+    of a word. Cuts 1 and 5 keep one of four byte ids, so the next id does not
+    complete the character either and adds no text after the cut.
+    """
+    tok = byte_level_bpe
+    text = "𠮷𠮷"
+    ids = tok.encode(text, add_special_tokens=False)
+    assert len(ids) == 8  # four byte-level ids per character
+
+    scaled_text, num_tokens = _text_scaled_to_token_length(
+        tok, text, cut, min_len=1
+    )
+    assert num_tokens >= len(tok.encode(scaled_text, add_special_tokens=False))
+    assert _cut_may_grow(tok, ids[:cut], ids)
+    if cut % 4:
+        assert scaled_text.endswith("\N{REPLACEMENT CHARACTER}")
+    assert num_tokens == cut + 3  # pins _MAX_JUNCTION_GROWTH
+
+
+@pytest.mark.parametrize("sys_prompt_ratio", [0.0, 0.5])
+def test_marker_join_counts_a_multibyte_word_it_merges_with(
+    byte_level_bpe: PreTrainedTokenizerFast, sys_prompt_ratio: float
+) -> None:
+    """The marker's trailing space merges into a Hangul word and costs ids.
+
+    The marker and the body are counted apart, and the join re-encodes two
+    ids longer, so a rule that trusts any join next to whitespace understates
+    the turn. The join is measured, so the marker-only turn is exact.
+    """
+    tok = byte_level_bpe
+    marker, body = "[7] ", "스크립트"
+
+    def count(text: str) -> int:
+        return len(tok.encode(text, add_special_tokens=False))
+
+    assert count(marker + body) == count(marker) + count(body) + 2
+    target = count(marker) + count(body)
+    if sys_prompt_ratio:
+        target *= 2
+
+    msg = build_scaled_user_message(
+        tok, body, target, sys_prompt_ratio, 0, 1, unique_marker=marker
+    )
+    assert msg.content.endswith(marker + body)
+    real = count(msg.content)
+    assert msg.num_tokens >= real
+    if not sys_prompt_ratio:
+        assert msg.num_tokens == real
 
 
 # ---------------------------------------------------------------------------
@@ -2160,30 +2640,12 @@ def test_round_tool_mix_follows_the_weights() -> None:
     assert 0.70 < light / len(lens) < 0.80
 
 
-def test_session_message_images_defaults_to_empty() -> None:
-    """SessionMessage.images defaults to empty so existing multi-turn
-    workloads are unaffected until a later stage populates it."""
-    message = SessionMessage(source="user", content="hi", num_tokens=1)
-    assert message.images == []
-
-
-def test_session_message_images_can_be_populated() -> None:
-    image: OpenAIImage = {
-        "type": "image_url",
-        "image_url": {"url": "data:image/jpeg;base64,AAA"},
-    }
-    message = SessionMessage(
-        source="user", content="hi", num_tokens=1, images=[image]
-    )
-    assert message.images == [image]
-
-
 @pytest.mark.parametrize("max_output_len", [None, 64])
 def test_fitted_output_ceiling_precedes_context_budget(
     max_output_len: int | None,
 ) -> None:
-    tok = _FakeTokenizer(model_max_length=1000)
-    with TokenizerPool(tok, loader=_fake_loader) as pool:
+    tok = FakeTokenizer(model_max_length=1000)
+    with TokenizerPool(tok, loader=fake_loader) as pool:
         samples = build_fitted_chat_samples(
             pool=pool,
             user_text_pool=["body " * 40],
@@ -2206,3 +2668,62 @@ def test_fitted_output_ceiling_precedes_context_budget(
             if message.source == "assistant"
         ]
         assert outputs == [64, 64, 64]
+
+
+def _agentic_code_dataset(
+    tmp_path: Path, num_turns: int
+) -> AgenticCodeBenchmarkDataset:
+    """Writes a one-session agentic_code file with ``num_turns`` valid turns."""
+    turns = [
+        {
+            "messages": [{"role": "user", "content": f"turn {turn_index}"}],
+            "input_tokens": 10,
+            "output_tokens": 5,
+        }
+        for turn_index in range(num_turns)
+    ]
+    dataset_file = tmp_path / "agentic_code.json"
+    dataset_file.write_text(json.dumps({"sessions": [{"turns": turns}]}))
+    dataset = AgenticCodeBenchmarkDataset()
+    dataset.dataset_path = str(dataset_file)
+    return dataset
+
+
+def test_agentic_code_pinned_output_lengths_cover_only_sampled_requests(
+    tmp_path: Path,
+) -> None:
+    """Pinned output lengths need one entry per sampled request.
+
+    ``--output-lengths N`` builds a list exactly ``num_requests`` long, which
+    is shorter than the dataset's valid turns whenever a run samples a subset.
+    """
+    pinned_output_lengths = [100, 200]
+    dataset = _agentic_code_dataset(
+        tmp_path, num_turns=len(pinned_output_lengths) + 1
+    )
+
+    samples = dataset.sample_requests(
+        num_requests=len(pinned_output_lengths),
+        tokenizer=FakeTokenizer(),
+        output_lengths=pinned_output_lengths,
+        shuffle=False,
+    )
+
+    assert [
+        request.output_len for request in samples.requests
+    ] == pinned_output_lengths
+    assert all(request.ignore_eos for request in samples.requests)
+
+
+def test_agentic_code_rejects_too_few_pinned_output_lengths(
+    tmp_path: Path,
+) -> None:
+    dataset = _agentic_code_dataset(tmp_path, num_turns=3)
+
+    with pytest.raises(ValueError, match="2 requests will be sampled"):
+        dataset.sample_requests(
+            num_requests=2,
+            tokenizer=FakeTokenizer(),
+            output_lengths=[100],
+            shuffle=False,
+        )

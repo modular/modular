@@ -39,8 +39,9 @@ def test_int() raises:
     assert_equal(Int(py=PythonObject(-1)), -1)
 
     # Test error trying conversion from Python '"str"'
+    var py_obj = PythonObject("str")
     with assert_raises(contains="invalid literal for int()"):
-        _ = Int(py=PythonObject("str"))
+        _ = Int(py=py_obj)
 
     assert_equal_pyobj(Int(5), PythonObject(5))
     assert_equal_pyobj(Int(-1), PythonObject(-1))
@@ -90,14 +91,14 @@ def test_numpy_float() raises:
 def test_scalar_from_python_unsigned() raises:
     # Values in [2**63, 2**64) survived the Mojo -> Python leg (via the
     # unsigned `PyLong_FromSize_t`) and must survive the read-back too.
-    assert_equal(UInt64(py=PythonObject(UInt64.MAX)), UInt64.MAX)
+    assert_equal(UInt64(py=PythonObject(UInt64.max)), UInt64.max)
     var two_63 = UInt64(1) << 63
     assert_equal(UInt64(py=PythonObject(two_63)), two_63)
-    assert_equal(UInt32(py=PythonObject(UInt32.MAX)), UInt32.MAX)
+    assert_equal(UInt32(py=PythonObject(UInt32.max)), UInt32.max)
 
     # A negative Python int must raise for an unsigned scalar, matching
     # CPython's `PyLong_AsSize_t` (`OverflowError` for negatives), rather than
-    # wrapping to `UInt64.MAX`.
+    # wrapping to `UInt64.max`.
     with assert_raises():
         _ = UInt64(py=PythonObject(-1))
 

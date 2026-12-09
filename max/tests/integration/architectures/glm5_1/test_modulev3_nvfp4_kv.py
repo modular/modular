@@ -21,17 +21,12 @@ import pytest
 from max.dtype import DType
 from max.graph import DeviceRef
 from max.nn.kv_cache import MLAKVCacheParams, MultiKVCacheParams
-from max.pipelines.architectures.glm5_1.model_config import (
-    Glm5_1Config as Glm5_1GraphConfig,
-)
 from max.pipelines.architectures.glm5_1_modulev3.arch import (
     glm5_1_modulev3_arch,
+    glm5_1_mtp_draft_arch,
 )
 from max.pipelines.architectures.glm5_1_modulev3.model_config import (
     Glm5_1Config,
-)
-from max.pipelines.architectures.unified_mtp_glm5_2_modulev3.arch import (
-    unified_mtp_glm5_2_modulev3_arch,
 )
 from max.pipelines.lib import KVCacheConfig, SupportedArchitecture
 
@@ -54,12 +49,14 @@ def _huggingface_config() -> SimpleNamespace:
 def _pipeline_config() -> Mock:
     pipeline_config = Mock()
     pipeline_config.model.data_parallel_degree = 1
+    pipeline_config.model.decode_context_parallel_degree = 1
+    pipeline_config.model.pipeline_stage = None
     pipeline_config.speculative = None
     return pipeline_config
 
 
 def _mla_kv_params(
-    config: type[Glm5_1Config | Glm5_1GraphConfig], cache_dtype: DType
+    config: type[Glm5_1Config], cache_dtype: DType
 ) -> MLAKVCacheParams:
     kv_params = config.construct_kv_params(
         huggingface_config=_huggingface_config(),
@@ -74,9 +71,7 @@ def _mla_kv_params(
     return mla
 
 
-@pytest.mark.parametrize(
-    "arch", [glm5_1_modulev3_arch, unified_mtp_glm5_2_modulev3_arch]
-)
+@pytest.mark.parametrize("arch", [glm5_1_modulev3_arch, glm5_1_mtp_draft_arch])
 def test_modulev3_glm_archs_accept_an_nvfp4_kv_cache(
     arch: SupportedArchitecture,
 ) -> None:
@@ -92,13 +87,6 @@ def test_nvfp4_mla_cache_keeps_the_rope_dims_fp8() -> None:
     # The indexer's top-k carries each selection's scale row after its value
     # row.
     assert mla.sparse_indices_stride == 2 * _INDEX_TOPK
-
-
-def test_nvfp4_mla_cache_matches_the_graph_arch() -> None:
-    """Mach serves the ModuleV3 export against MAX's tested NVFP4 layout."""
-    assert _mla_kv_params(Glm5_1Config, DType.uint8) == _mla_kv_params(
-        Glm5_1GraphConfig, DType.uint8
-    )
 
 
 def test_fp8_mla_cache_stays_scale_free() -> None:

@@ -12,237 +12,440 @@
 # ===----------------------------------------------------------------------=== #
 from __future__ import annotations
 
-import asyncio
 import contextlib
-import dataclasses
-import functools
+import json
 import logging
 import re
-from collections.abc import Callable, Iterable
-from typing import TYPE_CHECKING, Any
+from collections import defaultdict
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
+from pathlib import Path
+from typing import Any
 
-import requests
 from max import tree
-from max.experimental.nn import Linear, Module
-from max.experimental.nn.common_layers.quant_linear import (
-    QuantizedLinear,
+from max.driver import CPU, Accelerator, accelerator_count
+from max.nn import Module
+from max.nn._weight_utils import (
+    _ExternalWeight,
+    name_weights,
+    shard_checkpoint,
 )
-from max.experimental.tensor import Tensor
-from max.nn.quant_config import QuantConfig, WeightSource
-from max.pipelines import (
-    PIPELINE_REGISTRY,
+from max.nn.common_layers.quant_tensor import (
+    MXFP4Quantizer,
+    MXFP8Quantizer,
+    NVFP4TensorQuantizer,
 )
-from max.pipelines.context import (
-    SamplingParams,
-)
+from max.pipelines import PIPELINE_REGISTRY
 from max.pipelines.lib import (
-    ModuleV3PipelineModelWithKVCache,
     PipelineArgs,
     PipelineConfig,
+    SupportedEncoding,
 )
-from max.pipelines.logging_utils import log_basic_config
-from max.pipelines.modeling.types import (
-    Pipeline,
+from max.pipelines.lib.pipeline_variants.text_generation import (
+    TextGenerationPipelineInterface,
 )
-from max.profiler import OneShotCapture, Tracer
+from max.pipelines.lib.quantization import (
+    SOURCE_FORMATS,
+    _check_expert_parallel_target,
+    _enable_error_prints,
+    _graphs_without_compile,
+    _retarget_dispatch,
+    insert_quantized_linears,
+    on_the_fly_config,
+    quant_formats,
+    quantizing_factory,
+)
+from max.pipelines.weights.checkpoint_files import (
+    ShardWriter,
+    _host_tensor,
+    _SavedTensor,
+    copy_auxiliary_files,
+    write_quantization_config,
+)
+from max.pipelines.weights.fp4_quantization import (
+    FP4Format,
+    nvfp4_quantization_config,
+)
+from max.tensor import Tensor, compilation
+from max.tensor.support import _session
 
-from .generate import stream_text_to_console
-from .metrics import TextGenerationMetrics
+from .quant_error_report import JSON_NAME, write_report
 
 logger = logging.getLogger("max._entrypoints")
 
-MODEL_NAME = "model"
+# Re-export for callers and tests that still import these from the CLI module.
+__all__ = [
+    "SOURCE_FORMATS",
+    "_check_expert_parallel_target",
+    "_enable_error_prints",
+    "_graphs_without_compile",
+    "_retarget_dispatch",
+    "checkpoint_quantization_config",
+    "export_quantized_checkpoint",
+    "insert_quantized_linears",
+    "on_the_fly_config",
+    "quant_formats",
+    "quantize_pipeline",
+    "quantizing_factory",
+    "warn_if_unservable",
+]
 
 
-def insert_quantized_linears(
-    module: Module[Any, Any],
-    targets: Iterable[str],
-    quant_config: QuantConfig,
-) -> None:
-    """Replaces every ``Linear`` matching ``targets`` with a quantized one.
-
-    The config is supplied rather than built here: it is the caller's
-    statement of intent.
-    """
-    count = 0
-    for key, value in tree.nodes(module, Linear).items():
-        if any(re.compile(pattern).search(key) for pattern in targets):
-            wrapped = QuantizedLinear(
-                int(value.in_dim),
-                int(value.out_dim),
-                bias=isinstance(value.bias, Tensor),
-                quant_config=quant_config,
-            )
-            tree.update(
-                module,
-                {key: wrapped},
-                leaf=lambda node, value=value: node is value,
-            )
-            count += 1
-    logger.info(f"Quantizing {count} weight tensors.")
-
-
-#: The config each ``--quantization-format`` value selects.
-#:
-#: ``source`` is set here rather than by the caller: the command exists to
-#: quantize a native-precision checkpoint, so CHECKPOINT would describe
-#: bytes that are not there.
-#:
-#: The layer tuples are empty because ``QuantConfig`` selects layers by
-#: index and this command selects them by name instead:
-#: ``insert_quantized_linears`` wraps whatever matches ``--targets``.
-#:
-#: A row here is necessary but not sufficient -- ``quant_ops`` must have a
-#: quantizer registered for the format too, or building the weight raises.
-_ON_THE_FLY: dict[str, QuantConfig] = {
-    "nvfp4": dataclasses.replace(
-        QuantConfig.nvfp4(mlp_quantized_layers=(), attn_quantized_layers=()),
-        source=WeightSource.QUANTIZE,
+# Leaves each on-the-fly quantizer writes, in checkpoint order. The name is
+# the safetensors suffix: ``weight`` becomes ``{path}.weight``.
+_QUANTIZER_LEAVES: tuple[tuple[type[Any], tuple[str, ...]], ...] = (
+    (
+        NVFP4TensorQuantizer,
+        ("weight", "weight_scale", "weight_scale_2", "input_scale"),
     ),
+    (MXFP8Quantizer, ("weight", "weight_scale")),
+    (MXFP4Quantizer, ("weight", "weight_scale")),
+)
+
+
+def quantized_host_tensors(
+    path: str, leaves: Mapping[str, Tensor]
+) -> list[tuple[str, _SavedTensor]]:
+    """The quantized weight and its scale tensors, under ``path``."""
+    return [
+        (f"{path}.{name}", _host_tensor(tensor))
+        for name, tensor in leaves.items()
+    ]
+
+
+def checkpoint_quantization_config(
+    fmt: str, ignored: Sequence[str]
+) -> dict[str, object]:
+    """The ``quantization_config`` block ``fmt``'s loader already reads.
+
+    MXFP8 is modelopt: encoding detection reads ``quantization.quant_algo``,
+    and the layer parser reads ``ignore`` from that same nested section.
+    MXFP4's parser keys only on ``quant_method`` and quantizes every MLP,
+    leaving attention in bf16.
+    """
+    if fmt == "nvfp4":
+        return nvfp4_quantization_config(FP4Format.NVFP4, ignored)
+    if fmt == "mxfp8":
+        patterns = list(ignored)
+        return {
+            "quant_method": "modelopt",
+            "quantization": {"quant_algo": "MXFP8", "ignore": patterns},
+        }
+    if fmt == "mxfp4":
+        return {"quant_method": "mxfp4"}
+    raise ValueError(
+        f"unknown quantization format {fmt!r}; this command can "
+        f"produce {', '.join(quant_formats())}"
+    )
+
+
+#: The encoding serving detects for a checkpoint written in each format.
+#: NVFP4 and MXFP4 both store packed FP4, which detection reports as
+#: ``float4_e2m1fnx2``; MXFP8 is ``float8_e4m3fn``.
+_SERVING_ENCODING: dict[str, SupportedEncoding] = {
+    "nvfp4": "float4_e2m1fnx2",
+    "mxfp4": "float4_e2m1fnx2",
+    "mxfp8": "float8_e4m3fn",
 }
 
 
-def quant_formats() -> tuple[str, ...]:
-    """The values ``--quantization-format`` accepts."""
-    return tuple(sorted(_ON_THE_FLY))
+def warn_if_unservable(
+    arch_name: str,
+    supported_encodings: Collection[SupportedEncoding],
+    quantization_format: str,
+) -> bool:
+    """Warns when an architecture cannot serve a checkpoint in this format.
 
+    Quantizing runs in the bf16 graph, so it succeeds for any architecture.
+    Serving the exported checkpoint instead needs the architecture to list
+    the checkpoint's encoding.
 
-def on_the_fly_config(name: str) -> QuantConfig:
-    """The config ``--quantization-format`` selects.
-
-    Raises:
-        ValueError: if ``name`` is not a format this command can produce.
+    Returns:
+        ``True`` if a warning was logged.
     """
+    encoding = _SERVING_ENCODING.get(quantization_format)
+    if encoding is None or encoding in supported_encodings:
+        return False
+    logger.warning(
+        "A %s checkpoint exported for %s will not be servable: serving it "
+        "needs the %r encoding, but the architecture supports only: %s.",
+        quantization_format,
+        arch_name,
+        encoding,
+        ", ".join(sorted(supported_encodings)),
+    )
+    return True
+
+
+def _ignore_pattern(name: str, quantized_stems: Iterable[str]) -> str | None:
+    """The ignore glob for one tensor that was copied unchanged.
+
+    A layer subtree that also holds a quantized weight keeps this tensor's
+    own module, so ``mlp.gate*`` does not unquantize the experts beside it.
+    A subtree with nothing quantized is ignored whole, as ``self_attn*``.
+    """
+    match = re.search(r"^(.*\.layers\.\d+\.)([^.]+)", name)
+    if match is None:
+        return None
+    top = f"{match.group(1)}{match.group(2)}"
+    if any(stem.startswith(f"{top}.") for stem in quantized_stems):
+        return f"{name.rsplit('.', 1)[0]}*"
+    return f"{top}*"
+
+
+def _state_key(path: str) -> str:
+    """The checkpoint key for a quantizer found at ``path``."""
+    return path if path.endswith(".weight") else f"{path}.weight"
+
+
+def _source_files(model: Any) -> dict[str, str]:
+    """Maps a checkpoint tensor name to the safetensors file holding it."""
+    src = Path(model.pipeline_config.model.resolved_weight_paths()[0]).parent
+    index_path = src / "model.safetensors.index.json"
+    if not index_path.is_file():
+        return {}
+    weight_map = json.loads(index_path.read_text()).get("weight_map", {})
+    return weight_map if isinstance(weight_map, dict) else {}
+
+
+def _release_cached_weight(model: Any, checkpoint_name: str) -> None:
+    """Drops one safetensors view from the loader cache."""
+    cache = getattr(getattr(model, "weights", None), "_st_weight_map", None)
+    if isinstance(cache, dict):
+        cache.pop(checkpoint_name, None)
+
+
+def _module_at_paths(quantizers: Mapping[str, Any]) -> Module[Any, Any]:
+    """A module whose parameters sit at the same paths as ``quantizers``."""
+    root: Module[Any, Any] = Module()
+    for path, quantizer in quantizers.items():
+        cursor = root
+        parts = path.split(".")
+        for part in parts[:-1]:
+            child = getattr(cursor, part, None)
+            if not isinstance(child, Module):
+                child = Module()
+                setattr(cursor, part, child)
+            cursor = child
+        setattr(cursor, parts[-1], quantizer)
+    return root
+
+
+@contextlib.contextmanager
+def _place_host_quantizers(module: Module[..., Any]) -> Iterator[None]:
+    """Moves host-only quantizers onto a GPU for the body of the block.
+
+    The block-scaled quantize kernel runs on a GPU. MiniMax keeps each
+    routed expert on the host until ``stacked()`` places it. With no
+    accelerator the weights stay where they are. The wrapped tensor is
+    moved back to the host when the block ends.
+    """
+    placed: list[Any] = []
+    gpu: Accelerator | None = None
+    if accelerator_count() == 0:
+        yield
+        return
+    for cls, _names in _QUANTIZER_LEAVES:
+        for quantizer in tree.nodes(module, cls).values():
+            tensor = getattr(quantizer, "_tensor", None)
+            if not isinstance(tensor, Tensor) or not all(
+                isinstance(device, CPU)
+                for device in tensor.mapping.mesh.devices
+            ):
+                continue
+            if gpu is None:
+                gpu = Accelerator(0)
+            placed.append(quantizer)
+            quantizer.to(gpu)
     try:
-        config = _ON_THE_FLY[name]
-    except KeyError:
-        raise ValueError(
-            f"unknown quantization format {name!r}; this command can "
-            f"produce {', '.join(quant_formats())}"
-        ) from None
-    # A copy, because QuantConfig is mutable and the table is shared.
-    return dataclasses.replace(config)
+        yield
+    finally:
+        for quantizer in placed:
+            quantizer.to(CPU())
 
 
-def _factory_with_layer_quantizers(
-    factory: Callable[[], Any],
-    targets: Iterable[str],
-    quant_config: QuantConfig,
-) -> Callable[[], Any]:
-    """Returns a factory that quantizes layers before the module is compiled.
+def _materialize_quantizers(
+    module: Module[..., Any],
+    state_dict: Mapping[str, Any],
+) -> dict[str, dict[str, Tensor]]:
+    """Runs the quantizers and returns packed weights and scales.
 
-    ``retrieve_factory`` binds the pipeline-model class into the factory.
-    The pipeline constructor instantiates that class, and ``load_model``
-    compiles whatever ``_instantiate_module`` returns, so the subclass has
-    to be substituted before the factory is called.
+    The generate trace's quant tensors are graph values with no host bytes,
+    so this graph produces the buffers that get written.
     """
-    if not isinstance(factory, functools.partial):
-        raise TypeError(
-            "pipeline factory must be a functools.partial so its "
-            "pipeline_model class can be replaced"
+    with _place_host_quantizers(module):
+        declared = tree.map(
+            _ExternalWeight.like, module, leaf=Tensor, shared=True
         )
-    keywords = dict(factory.keywords or {})
-    model_cls = keywords["pipeline_model"]
-    if not issubclass(model_cls, ModuleV3PipelineModelWithKVCache):
+        name_weights(declared)
+        registry = shard_checkpoint(declared, state_dict)
+
+        def export_quants() -> dict[str, dict[str, Tensor]]:
+            exported: dict[str, dict[str, Tensor]] = {}
+            for cls, names in _QUANTIZER_LEAVES:
+                for path, quantizer in tree.nodes(declared, cls).items():
+                    quantized = quantizer.quant_tensor
+                    exported[path] = {
+                        name: getattr(quantized, name) for name in names
+                    }
+            return exported
+
+        # ``compile`` returns a function of input types. This graph takes none.
+        # The session is the process-wide one: the weights carry their devices.
+        compiled = compilation.compile(export_quants, weights=registry)()
+        try:
+            return compiled()
+        finally:
+            del compiled
+
+
+def export_quantized_checkpoint(
+    model: Any,
+    dest: Path,
+    quantization_format: str,
+    error_report_dir: Path | None = None,
+) -> None:
+    """Writes a new sharded checkpoint from the quantizers on ``model``.
+
+    Quantizers are grouped by the safetensors file that holds their source
+    weight. Each file is quantized, written, and dropped from the loader
+    cache before the next file is read. Tensors left unquantized are copied
+    under their original names. Anything not on the decoder is copied from
+    the source shard unchanged.
+
+    With ``error_report_dir``, each quantizer's error dump is written there.
+    """
+    # Set once, before the first file compiles: clearing dumps per file would
+    # delete the earlier files' dumps.
+    _enable_error_prints(_session(), error_report_dir)
+    module = model.nn_module
+    if not isinstance(module, Module):
         raise TypeError(
-            f"{model_cls.__name__} is not a ModuleV3 pipeline model, so "
-            "layer quantizers cannot be inserted in _instantiate_module"
+            f"{type(module).__name__} is not a ModuleV3 module, so its "
+            "quantizers cannot be exported"
         )
+    state_dict = dict(model.final_state_dict)
+    # ``found`` is what ``ready`` will be, before this file is quantized.
+    found: list[tuple[str, Any, str]] = []
+    for cls, _names in _QUANTIZER_LEAVES:
+        for path, quantizer in tree.nodes(module, cls).items():
+            state_key = _state_key(path)
+            found.append((path, quantizer, state_dict[state_key].name))
+    if not found:
+        logger.info("No quantizers inserted, aborting export.")
+        return
 
-    # mypy only accepts a class as a base. The runtime base is the concrete
-    # pipeline model retrieved for this checkpoint.
-    if TYPE_CHECKING:
-        pipeline_model_base = ModuleV3PipelineModelWithKVCache[Any, Any]
-    else:
-        pipeline_model_base = model_cls
+    files = _source_files(model)
+    quantized_keys = {_state_key(path) for path, _, _ in found}
+    quantized_stems = [name.removesuffix(".weight") for _, _, name in found]
 
-    class QuantizingPipelineModel(pipeline_model_base):
-        def _instantiate_module(self, model_config: Any) -> Any:
-            nn_model = super()._instantiate_module(model_config)
-            insert_quantized_linears(nn_model, targets, quant_config)
-            return nn_model
+    def source_file(checkpoint_name: str) -> str:
+        return str(files.get(checkpoint_name, ""))
 
-    QuantizingPipelineModel.__name__ = f"Quantizing{model_cls.__name__}"
-    QuantizingPipelineModel.__qualname__ = QuantizingPipelineModel.__name__
-    keywords["pipeline_model"] = QuantizingPipelineModel
-    return functools.partial(factory.func, *factory.args, **keywords)
+    groups: dict[str, list[tuple[str, Any]]] = defaultdict(list)
+    for path, quantizer, checkpoint_name in found:
+        groups[source_file(checkpoint_name)].append((path, quantizer))
+    copied: dict[str, list[tuple[str, Any]]] = defaultdict(list)
+    for key, value in state_dict.items():
+        if key not in quantized_keys:
+            copied[source_file(value.name)].append((key, value))
+
+    src = Path(model.pipeline_config.model.resolved_weight_paths()[0]).parent
+    shards = set(files.values())
+    writer = ShardWriter(dest)
+    ignore: set[str] = set()
+    exported = 0
+    for filename in sorted(set(groups) | set(copied) | shards):
+        batch = groups.get(filename, [])
+        ready: dict[str, dict[str, Tensor]] = {}
+        if batch:
+            logger.info(
+                "Quantizing %s (%d weights).",
+                filename or "checkpoint",
+                len(batch),
+            )
+            ready = _materialize_quantizers(
+                _module_at_paths(dict(batch)), state_dict
+            )
+            exported += len(ready)
+        saved: dict[str, _SavedTensor] = {}
+        for path, leaves in ready.items():
+            source = state_dict[_state_key(path)]
+            checkpoint_path = source.name.removesuffix(".weight")
+            for name, tensor in quantized_host_tensors(checkpoint_path, leaves):
+                saved[name] = tensor
+            _release_cached_weight(model, source.name)
+        if filename in shards:
+            for name in writer.copy_except(src / filename, saved):
+                _release_cached_weight(model, name)
+        else:
+            for name, tensor in saved.items():
+                writer.add(name, tensor)
+        for key, value in copied.get(filename, []):
+            if value.name not in files:
+                writer.add(value.name, _host_tensor(value))
+            pattern = _ignore_pattern(value.name, quantized_stems)
+            if pattern is not None:
+                ignore.add(pattern)
+            _release_cached_weight(model, value.name)
+            del state_dict[key]
+        del ready
+    writer.close()
+
+    write_quantization_config(
+        src,
+        dest,
+        checkpoint_quantization_config(quantization_format, sorted(ignore)),
+    )
+    copy_auxiliary_files(src, dest)
+    logger.info("Exported %d quantized weights to %s", exported, dest)
 
 
 def quantize_pipeline(
     pipeline_args: PipelineArgs,
-    sampling_params: SamplingParams,
-    targets: Iterable[str],
-    prompt: str,
-    quantization_format: str,
-    image_urls: Iterable[str] = (),
-    num_warmups: int = 0,
-    profile: bool = False,
-    profile_top_n: int = 15,
+    *,
+    output: Path,
 ) -> None:
-    quant_config = on_the_fly_config(quantization_format)
+    """Quantizes the targeted layers and writes a quantized checkpoint.
+
+    On-the-fly settings come from ``pipeline_args.quantization_format``
+    (``nvfp4``, ``mxfp4``, or ``mxfp8``) and related fields, assembled into
+    ``PipelineConfig.quant_config``. The pipeline is built with
+    ``export_only`` so no generate graph is compiled. A warning is logged
+    up front if the architecture could not serve the checkpoint.
+    """
+    if pipeline_args.quantization_format is None:
+        raise ValueError("quantize needs quantization_format")
     pipeline_config = PipelineConfig.from_args(pipeline_args)
-    retrieved = PIPELINE_REGISTRY.retrieve_factory(pipeline_config)
-    tokenizer = retrieved.tokenizer
-    pipeline = _factory_with_layer_quantizers(
-        retrieved.factory, targets, quant_config
-    )()
-    assert isinstance(pipeline, Pipeline)
-    log_basic_config(pipeline_config, memory_plan=retrieved.memory_plan)
-    logger.info("max_batch_size: %d", pipeline.max_batch_size)
-
-    capture = OneShotCapture(top_n=profile_top_n) if profile else None
-    try:
-        # Run timed run & print results.
-        with TextGenerationMetrics(print_report=True) as metrics:
-            if image_urls:
-                logger.info("Downloading images")
-                images = [requests.get(url).content for url in image_urls]
-            else:
-                images = []
-
-            if num_warmups > 0:
-                logger.info("Running warmup")
-                warmup_params = dataclasses.replace(
-                    sampling_params, max_new_tokens=num_warmups
-                )
-                asyncio.run(
-                    stream_text_to_console(
-                        pipeline,
-                        tokenizer,
-                        prompt,
-                        images,
-                        sampling_params=warmup_params,
-                        metrics=None,
-                        print_tokens=False,
-                    )
-                )
-
-            # Run and print results.
-            logger.info("Beginning text generation")
-
-            with contextlib.ExitStack() as exit_stack:
-                if capture is not None:
-                    capture.start()
-                    # ``Tracer`` adds an NVTX "inference" label visible in
-                    # nsys-ui. It must be entered after ``capture.start``
-                    # so its NVTX range sits inside the cuda profiler
-                    # window.
-                    exit_stack.enter_context(
-                        Tracer("inference", color="modular_purple")
-                    )
-                asyncio.run(
-                    stream_text_to_console(
-                        pipeline,
-                        tokenizer,
-                        prompt,
-                        images,
-                        sampling_params=sampling_params,
-                        metrics=metrics,
-                        print_tokens=True,
-                    )
-                )
-        # ``TextGenerationMetrics.__exit__`` has printed the report here.
-        # End the capture *now*, so nsys's file-writing output follows.
-    finally:
-        if capture is not None:
-            capture.end_and_finalize()
+    if pipeline_config.quant_config is None:
+        raise ValueError("quantize needs a QuantConfig on the pipeline config")
+    arch = PIPELINE_REGISTRY.architecture_for_config(pipeline_config)
+    if arch is not None:
+        warn_if_unservable(
+            arch.name,
+            arch.supported_encodings,
+            pipeline_args.quantization_format,
+        )
+    pipeline_config = pipeline_config.model_copy(update={"export_only": True})
+    retrieved = PIPELINE_REGISTRY.retrieve_factory(
+        pipeline_config, plan_memory=False
+    )
+    # Export uses this same pipeline. Its constructor returns once the model
+    # exists, before the KV cache and the sampler.
+    pipeline = retrieved.factory()
+    if not isinstance(pipeline, TextGenerationPipelineInterface):
+        raise TypeError(
+            f"{type(pipeline).__name__} has no pipeline model to export"
+        )
+    logger.info(
+        "Exporting quantized weights to %s",
+        output,
+    )
+    export_quantized_checkpoint(
+        pipeline._pipeline_model,
+        output,
+        pipeline_args.quantization_format,
+        error_report_dir=pipeline_args.error_report_dir,
+    )
+    if pipeline_args.error_report_dir is not None:
+        write_report(pipeline_args.error_report_dir)
+        logger.info(f"Wrote {pipeline_args.error_report_dir / JSON_NAME}")

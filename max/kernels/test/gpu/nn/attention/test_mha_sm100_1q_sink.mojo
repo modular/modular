@@ -143,19 +143,7 @@ def execute_1q_sink_test[
         total_length += valid_lengths[i]
 
     print(
-        "  cell=",
-        cell_name,
-        " sink=",
-        use_sink,
-        " valid=",
-        valid_lengths[0],
-        " cache=",
-        cache_lengths[0],
-        " max_prompt_len=",
-        max_prompt_length,
-        " num_keys=",
-        max_full_context_length,
-        sep="",
+        t"  cell={cell_name} sink={use_sink} valid={valid_lengths[0]} cache={cache_lengths[0]} max_prompt_len={max_prompt_length} num_keys={max_full_context_length}"
     )
 
     comptime Collection = PagedKVCacheCollection[
@@ -163,8 +151,8 @@ def execute_1q_sink_test[
         kv_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
 
@@ -265,7 +253,7 @@ def execute_1q_sink_test[
     ctx.enqueue_copy(sinks_dev, sinks_host)
 
     # Device views. KV-cache collection requires `blocks` at MutAnyOrigin and
-    # `cache_lengths`/`lookup_table` at ImmutAnyOrigin; the ragged FA4 path
+    # `cache_lengths`/`lookup_table` at ImmAnyOrigin; the ragged FA4 path
     # wants `input_row_offsets` immutable. Bake the origins into the types.
     var input_row_offsets_tt = (
         TileTensor(

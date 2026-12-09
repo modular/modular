@@ -33,11 +33,10 @@ from max.gpu.compute.mma import mma as gpu_mma
 from max.gpu.intrinsics import ds_read_tr8_b64
 from std.math import exp2 as math_exp2
 from std.sys import size_of
-from std.utils import IndexList
 
 from layout import Coord, TensorLayout
 from layout.coord import crd2idx
-from layout.tile_layout import row_major
+from layout.layout import row_major
 
 from structured_kernels.amd_tile_io import (
     RegTile,
@@ -642,7 +641,7 @@ struct MhaMmaOp[T: DType, config: MhaConfigV2]:
                         swizzled_elts_odd if is_odd_col else swizzled_elts_even
                     )
                     var smem_at_lane = (
-                        subtile.ptr.unsafe_offset(swizzled_elts)
+                        subtile.unsafe_ptr().unsafe_offset(swizzled_elts)
                     ).unsafe_bitcast[BFloat16]()
                     var frag = _load_from_lds[width=Self.FRAG_ELTS](
                         smem_at_lane
@@ -674,8 +673,8 @@ struct MhaMmaOp[T: DType, config: MhaConfigV2]:
                 Self._swizzle_K_sub(row_offset, col_offset + _HALF)
                 // size_of[Self.T]()
             )
-            var smem_base_lo = src.ptr.unsafe_offset(swizzled_elts_lo)
-            var smem_base_hi = src.ptr.unsafe_offset(swizzled_elts_hi)
+            var smem_base_lo = src.unsafe_ptr().unsafe_offset(swizzled_elts_lo)
+            var smem_base_hi = src.unsafe_ptr().unsafe_offset(swizzled_elts_hi)
 
             comptime for register_row in range(height):
                 comptime for register_col in range(width):
@@ -759,7 +758,8 @@ struct MhaMmaOp[T: DType, config: MhaConfigV2]:
                         sub_id_hi, 0
                     )
                     var subtile_ptr = (
-                        subtile_hi.ptr if k_sub == 1 else subtile_lo.ptr
+                        subtile_hi.unsafe_ptr() if k_sub
+                        == 1 else subtile_lo.unsafe_ptr()
                     )
                     var smem_lo = subtile_ptr.unsafe_offset(swizzled_elts_lo)
                     var smem_hi = subtile_ptr.unsafe_offset(swizzled_elts_hi)
@@ -836,9 +836,7 @@ struct MhaMmaOp[T: DType, config: MhaConfigV2]:
 
         comptime if Self.T == .bfloat16:
             comptime subtiles_per_row = width
-            comptime mma_shape = IndexList[3](
-                Self.MMA_M, Self.MMA_N, Self.MMA_K
-            )
+            comptime mma_shape = (Self.MMA_M, Self.MMA_N, Self.MMA_K)
 
             comptime for i in range(height):
                 comptime for j in range(width):
@@ -950,7 +948,7 @@ struct MhaMmaOp[T: DType, config: MhaConfigV2]:
                 + R_row_in_sub * _V_SUB_COLS_
                 + depth_base
             )
-            var v_lane_base = src.ptr.unsafe_offset(v_lane_base_offset)
+            var v_lane_base = src.unsafe_ptr().unsafe_offset(v_lane_base_offset)
 
             comptime for i in range(height):
                 comptime for j in range(width):
@@ -963,6 +961,7 @@ struct MhaMmaOp[T: DType, config: MhaConfigV2]:
                     comptime _d_in_sub = _depth_offset % _V_SUB_COLS_
 
                     @inline(.always)
+                    @__allow_legacy_any_origin_fields
                     def _load_keys[key_base: Int]() {imm} -> SIMD[Self.T, 8]:
                         # Comptime per-cell offset, derived from
                         # B = _row_offset + key_base (multiple of 16):
@@ -1020,7 +1019,7 @@ struct MhaMmaOp[T: DType, config: MhaConfigV2]:
             var lane_row = lid % 16
             var lane_k_group = lid // 16
 
-            var v_base = src.ptr
+            var v_base = src.unsafe_ptr()
 
             comptime for i in range(height):
                 comptime for j in range(width):
@@ -1463,10 +1462,10 @@ struct MlaMmaOp[T: DType, config: MhaConfigV2]:
         )
         var lo = _load_from_lds[
             width=_HALF, typed_imm_offset_bytes=sub_offset_bytes
-        ](src.ptr.unsafe_offset(swizzled_elts_lo))
+        ](src.unsafe_ptr().unsafe_offset(swizzled_elts_lo))
         var hi = _load_from_lds[
             width=_HALF, typed_imm_offset_bytes=sub_offset_bytes
-        ](src.ptr.unsafe_offset(swizzled_elts_hi))
+        ](src.unsafe_ptr().unsafe_offset(swizzled_elts_hi))
         # `join` yields SIMD[T, 2*_HALF]; rebind to the FRAG_ELTS form
         # (`(MMA_M*MMA_K)//64`) the caller's tile element expects — same
         # in-memory width, syntactically distinct parameter expression.
@@ -1480,8 +1479,8 @@ struct MlaMmaOp[T: DType, config: MhaConfigV2]:
         v_full_v227: Bool = False,
         v227_layout: Bool = False,
     ](
-        v_slot_ptr: Pointer[Scalar[Self.T], origin, address_space=.SHARED],
-    ) -> Pointer[Scalar[Self.T], origin, address_space=.SHARED]:
+        v_slot_ptr: Pointer[Scalar[Self.T], origin, address_space=.shared],
+    ) -> Pointer[Scalar[Self.T], origin, address_space=.shared]:
         """Computes the per-lane V LDS base pointer for the FP8 32x32x64
         path ONCE per V SMEM slot (caller passes `v_smem_<stage>.ptr`).
         Hoisting this base out of the per-fragment readout collapses the
@@ -1620,7 +1619,7 @@ struct MlaMmaOp[T: DType, config: MhaConfigV2]:
         layout_dst: TensorLayout,
     ](
         mut dst: RegTile[Self.T, layout_dst, MutUntrackedOrigin],
-        v_lane_base: Pointer[Scalar[Self.T], _, address_space=.SHARED],
+        v_lane_base: Pointer[Scalar[Self.T], _, address_space=.shared],
     ):
         """FP8 32x32x64 V load consuming a pre-computed per-lane base
         pointer (hoisted by the caller). Each call site adds ONLY
@@ -1703,7 +1702,7 @@ struct MlaMmaOp[T: DType, config: MhaConfigV2]:
         j_depth: Int,
         v_full_v227: Bool = False,
     ](
-        v_lane_base: Pointer[Scalar[Self.T], _, address_space=.SHARED],
+        v_lane_base: Pointer[Scalar[Self.T], _, address_space=.shared],
     ) -> SIMD[
         Self.T, Self.FRAG_ELTS
     ]:

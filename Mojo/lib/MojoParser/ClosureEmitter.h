@@ -18,7 +18,6 @@
 #ifndef KGEN_MOJOPARSER_CLOSUREEMITTER_H
 #define KGEN_MOJOPARSER_CLOSUREEMITTER_H
 
-#include "ExprNodes.h"
 #include "Mojo/KGENDialect/KGENAttrs.h"
 #include "Mojo/KGENDialect/KGENTypes.h"
 #include "Mojo/LITDialect/LITOps.h"
@@ -26,9 +25,12 @@
 #include "StructEmitter.h"
 #include "Support/DebugInfoDialect/IR/DIBuilder.h"
 
+#include <cstdint>
+
 namespace M::KGEN::LIT {
 class OpASTDecl;
 class TraitASTDecl;
+enum class CaptureConvention : uint8_t;
 
 // Naming schemes used for emitting closure related-struct.
 inline constexpr llvm::StringLiteral kClosurePrefix = "closure$";
@@ -37,6 +39,14 @@ inline constexpr llvm::StringLiteral kClosureExtensionPrefix = "extension$";
 inline constexpr llvm::StringLiteral kClosureDeviceTypeSuffix =
     "::__device_type";
 
+/// The copy traits a `{var^}` closure conforms to, from the weakest of its
+/// captures.
+enum class ClosureCopyability : uint8_t {
+  NotCopyable,
+  Copyable,
+  ImplicitlyCopyable,
+};
+
 class ClosureEmitter : public FunctionEmitter {
 public:
   ClosureEmitter(SharedState &shared);
@@ -44,7 +54,7 @@ public:
   /// Return true if \p type provably conforms to \p traitDecl.
   static bool provenConformsToTrait(ASTType type, TraitASTDecl &traitDecl,
                                     SharedState &shared,
-                                    ArrayRef<ConstraintAttr> callerAssumptions);
+                                    TypedAttr callerAssumptions);
 
   struct PromotedClosureSelfArg {
     Type type;
@@ -73,7 +83,6 @@ public:
   promoteClosure(DefASTDecl &nestedFnDecl,
                  ArrayRef<ParamDeclAttr> prependedParams = {},
                  std::optional<PromotedClosureSelfArg> selfArg = std::nullopt,
-                 TriBool capturingOverride = TriBool::unknown(),
                  OpASTDecl *targetParent = nullptr);
 
   /// Adapter overload for callsites that currently hold ParamDeclRefAttr.
@@ -81,12 +90,12 @@ public:
   promoteClosure(DefASTDecl &nestedFnDecl,
                  ArrayRef<ParamDeclRefAttr> prependedParamRefs,
                  std::optional<PromotedClosureSelfArg> selfArg = std::nullopt,
-                 TriBool capturingOverride = TriBool::unknown(),
                  OpASTDecl *targetParent = nullptr);
 
   Value emitClosure(ModuleASTDecl &moduleDecl, DefASTDecl &nestedFnDecl,
                     ArrayRef<Capture> captures, Location location,
-                    bool isCopyable, ArrayRef<ParamDeclRefAttr> paramCaptures);
+                    ClosureCopyability copyability,
+                    ArrayRef<ParamDeclRefAttr> paramCaptures);
   static ASTDecl *addCaptureValue(SharedState &shared, DefASTDecl &closure,
                                   StringRef name, SMLoc location);
 
@@ -194,10 +203,10 @@ private:
                             StringAttr fnName, SpecialFunctionKind specialFnID,
                             InlineLevel inlineLevel);
   struct DevicePassablePopulators {
-    llvm::function_ref<FailureOr<SymbolConstantAttr>(FnOp)> isConvertible;
-    llvm::function_ref<FailureOr<SymbolConstantAttr>(FnOp)> isEncodable;
-    llvm::function_ref<FailureOr<SymbolConstantAttr>(FnOp)> toDeviceType;
-    llvm::function_ref<FailureOr<SymbolConstantAttr>(FnOp)> typeName;
+    llvm::function_ref<FailureOr<FuncSymbolGenerator>(FnOp)> isConvertible;
+    llvm::function_ref<FailureOr<FuncSymbolGenerator>(FnOp)> isEncodable;
+    llvm::function_ref<FailureOr<FuncSymbolGenerator>(FnOp)> toDeviceType;
+    llvm::function_ref<FailureOr<FuncSymbolGenerator>(FnOp)> typeName;
     llvm::function_ref<TypedAttr()> deviceType;
   };
   /// Add DevicePassable conformance using callbacks that populate each

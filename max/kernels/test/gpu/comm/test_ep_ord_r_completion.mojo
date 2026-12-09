@@ -15,7 +15,7 @@
 Rank-level completion lets a fused consumer acquire ONCE per source rank
 instead of checking each expert's word. That is only sound if the elected
 producer's single system-scope release carries every other producer's state --
-which the `ACQUIRE_RELEASE` election chain establishes. This test runs the
+which the `acquire_release` election chain establishes. This test runs the
 protocol across REAL peer-mapped memory on two GPUs, both directions:
 
   - producers on the SOURCE GPU write payload markers and per-expert count
@@ -25,7 +25,7 @@ protocol across REAL peer-mapped memory on two GPUs, both directions:
     frozen sentinel discipline (flag value == n_experts_per_device);
   - the consumer on the DESTINATION GPU spins with system-scope ACQUIRE on the
     rank flag only, then validates every count word and payload marker with no
-    further acquire, and restores the `MAX_FINITE` sentinel -- the
+    further acquire, and restores the `max_finite` sentinel -- the
     destination-restore rule of the frozen protocol;
   - repeated back-to-back generations reuse the counter without host resets
     between generations (the elected producer restores it).
@@ -43,7 +43,7 @@ from std.testing import assert_equal, assert_true
 comptime N_EXPERTS = 16  # producers per direction = destination local experts
 comptime PAYLOAD_PER_EXPERT = 32
 comptime RANK_FLAG_OFFSET = N_EXPERTS  # dedicated tail word past the grid
-comptime SENTINEL = UInt64.MAX_FINITE
+comptime SENTINEL = UInt64.max_finite
 comptime FLAG_VALUE = UInt64(N_EXPERTS)  # frozen: n_experts_per_device
 comptime N_GENERATIONS = 8
 
@@ -105,11 +105,11 @@ def consumer_kernel(
 
     # Spin exactly as the fused activation gate does: sentinel until the
     # elected producer's release lands from the peer GPU.
-    var flag = Atomic[UInt64].load[ordering=Ordering.ACQUIRE](
+    var flag = Atomic[UInt64].load[ordering=.acquire](
         recv_count.unsafe_offset(RANK_FLAG_OFFSET)
     )
     while flag == SENTINEL:
-        flag = Atomic[UInt64].load[ordering=Ordering.ACQUIRE](
+        flag = Atomic[UInt64].load[ordering=.acquire](
             recv_count.unsafe_offset(RANK_FLAG_OFFSET)
         )
 
@@ -132,7 +132,7 @@ def consumer_kernel(
     # Destination-restore rule (frozen protocol): the CONSUMER restores the
     # sentinel after consuming the dispatch, so a stale flag can never satisfy
     # the next generation's wait.
-    Atomic[UInt64].store[ordering=Ordering.RELEASE](
+    Atomic[UInt64].store[ordering=.release](
         recv_count.unsafe_offset(RANK_FLAG_OFFSET), SENTINEL
     )
 

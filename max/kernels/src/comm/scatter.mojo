@@ -26,7 +26,7 @@ Uses a pull-based approach: each GPU reads its chunk from root via P2P.
 """
 
 from layout import Coord, TensorEngine, TileTensor
-from layout.tile_layout import TensorLayout, row_major
+from layout.layout import TensorLayout, row_major
 from std.collections import Array
 from max.gpu.host import DeviceContext, get_gpu_target
 from max.gpu import (
@@ -69,7 +69,7 @@ def scatter_pull_kernel[
     simd_width: Int = simd_width_of[dtype, target=get_gpu_target()](),
 ](
     output: TileTensor[dtype, OutLayout, MutAnyOrigin, Engine=out_engine],
-    input_ptrs: Array[ImmPointer[Scalar[dtype], ImmutAnyOrigin], dp_size],
+    input_ptrs: Array[ImmPointer[Scalar[dtype], ImmAnyOrigin], dp_size],
     chunk_num_elems: Array[Int32, dp_size],
     rank_sigs: Array[MutPointer[Signal, MutAnyOrigin], ngpus],
     my_rank: Int32,
@@ -111,7 +111,9 @@ def scatter_pull_kernel[
                 data_ptr.unsafe_load(tail_idx),
             )
 
-        _multi_gpu_barrier[ngpus, is_start=False](rank_sigs, my_sig, _my_rank)
+        _multi_gpu_barrier[ngpus, is_start=False, sync_after_wait=True](
+            rank_sigs, my_sig, _my_rank
+        )
 
 
 # --- Wrapper functions ---
@@ -126,7 +128,8 @@ def scatter[
     in_layout: TensorLayout,
     in_origin: Origin,
     in_engine: TensorEngine,
-    pdl_level: PDLLevel = PDLLevel(),
+    # PDL is verified on 2 GPUs only; wider worlds stay OFF until measured.
+    pdl_level: PDLLevel = PDLLevel.ON if ngpus <= 2 else PDLLevel.OFF,
 ](
     input_buffers: Array[
         TileTensor[dtype, in_layout, in_origin, Engine=in_engine], dp_size
@@ -162,11 +165,11 @@ def scatter[
     if not is_p2p_enabled():
         raise Error("Scatter currently requires P2P access between GPUs")
 
-    comptime PtrType = ImmPointer[Scalar[dtype], ImmutAnyOrigin]
+    comptime PtrType = ImmPointer[Scalar[dtype], ImmAnyOrigin]
     var input_ptrs = Array[_, dp_size](
         fill_with=lambda (i: Int) -> PtrType: rebind[
-            ImmPointer[Scalar[dtype], ImmutAnyOrigin]
-        ](input_buffers[i].ptr)
+            ImmPointer[Scalar[dtype], ImmAnyOrigin]
+        ](input_buffers[i].unsafe_ptr())
     )
     var chunk_num_elems_int = Array[Int, dp_size](fill=0)
     var chunk_num_elems = Array[Int32, dp_size](fill=Int32(0))
@@ -204,7 +207,7 @@ def scatter[
         input_ptrs,
         chunk_num_elems,
         rank_sigs,
-        Int32(ctx.id()),
+        Int32(ctx.device().id),
         grid_dim=grid_size,
         block_dim=BLOCK_SIZE,
         attributes=pdl_launch_attributes(pdl_level),

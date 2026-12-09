@@ -12,21 +12,22 @@
 # ===----------------------------------------------------------------------=== #
 
 from std.math import exp, isclose
-from std.memory.alloc import unsafe_alloc
 from std.random import rand, seed
 
 from layout import (
-    Layout,
     TileTensor,
     Coord,
+    CoordLike,
+    ComptimeInt,
     row_major,
     UNKNOWN_VALUE,
 )
-from layout.tile_layout import RowMajorLayout
-from layout.int_tuple import _IntTupleToCoordLike
+from layout.layout import RowMajorLayout
 from layout.coord import coord_to_index_list
 from std.sys import align_of
+from std.builtin.variadics import TypeList
 from nn.attention.cpu.mha import flash_attention, flash_attention_split_kv
+from nn.attention.mha_mask import MASK_VALUE, CausalMask
 from std.testing import assert_equal
 
 from std.utils import IndexList
@@ -36,15 +37,15 @@ from std.utils.index import Index
 def reference_attention_bshd[
     dtype: DType
 ](
-    q_nd: TileTensor[dtype, address_space=.GENERIC, ...],
-    k_nd: TileTensor[dtype, address_space=.GENERIC, ...],
-    v_nd: TileTensor[dtype, address_space=.GENERIC, ...],
-    mask_nd: TileTensor[dtype, address_space=.GENERIC, ...],
-    output_nd: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
+    q_nd: TileTensor[dtype, address_space=.generic, ...],
+    k_nd: TileTensor[dtype, address_space=.generic, ...],
+    v_nd: TileTensor[dtype, address_space=.generic, ...],
+    mask_nd: TileTensor[dtype, address_space=.generic, ...],
+    output_nd: TileTensor[mut=True, dtype, address_space=.generic, ...],
     scale: Float32,
 ) raises:
     comptime assert dtype.is_floating_point(), "dtype must be floating point"
-    comptime Layout4D = RowMajorLayout[Int64, Int64, Int64, Int64]
+    comptime Layout4D = RowMajorLayout[Int, Int, Int, Int]
 
     def reshape_4d(
         buf: TileTensor[dtype, ...]
@@ -59,7 +60,7 @@ def reference_attention_bshd[
         comptime assert buf.rank == buf.flat_rank
         var shape = coord_to_index_list(buf.layout.shape_coord())
         var num_heads = shape[buf.rank - 2] if buf.rank == 4 else 1
-        var shape_4d = Index(shape[0], shape[1], num_heads, shape[buf.rank - 1])
+        var shape_4d = (shape[0], shape[1], num_heads, shape[buf.rank - 1])
         return buf.reshape(Coord(shape_4d))
 
     def reshape_mask_4d(
@@ -75,8 +76,11 @@ def reference_attention_bshd[
         comptime assert buf.rank == buf.flat_rank
         var shape = coord_to_index_list(buf.layout.shape_coord())
         var num_heads = shape[1] if buf.rank == 4 else 1
-        var shape_4d = Index(
-            shape[0], num_heads, shape[buf.rank - 2], shape[buf.rank - 1]
+        var shape_4d = (
+            shape[0],
+            num_heads,
+            shape[buf.rank - 2],
+            shape[buf.rank - 1],
         )
         return buf.reshape(Coord(shape_4d))
 
@@ -118,7 +122,7 @@ def reference_attention_bshd[
     var score_ptr = List(length=seq_len * kv_seq_len, fill=Scalar[dtype](0))
     var score_2d = TileTensor(
         Span(score_ptr), row_major(len(score_ptr))
-    ).reshape(Coord(Int64(seq_len), Int64(kv_seq_len)))
+    ).reshape(Coord(seq_len, kv_seq_len))
 
     for b in range(batch_count):
         for h in range(num_heads):
@@ -144,7 +148,7 @@ def reference_attention_bshd[
 
             # Compute: `score = softmax(score)`
             for m in range(seq_len):
-                var max_val = Scalar[dtype].MIN
+                var max_val = Scalar[dtype].min
                 for n in range(kv_seq_len):
                     max_val = max(max_val, score_2d[m, n][0])
 
@@ -183,7 +187,7 @@ def reference_attention_bshd_with_sinks[
     """Reference implementation of attention with sink weights."""
     comptime assert dtype.is_floating_point(), "dtype must be floating point"
 
-    comptime Layout4D = RowMajorLayout[Int64, Int64, Int64, Int64]
+    comptime Layout4D = RowMajorLayout[Int, Int, Int, Int]
 
     def reshape_4d(
         buf: TileTensor[dtype, ...]
@@ -198,7 +202,7 @@ def reference_attention_bshd_with_sinks[
         comptime assert buf.rank == buf.flat_rank
         var shape = coord_to_index_list(buf.layout.shape_coord())
         var num_heads = shape[buf.rank - 2] if buf.rank == 4 else 1
-        var shape_4d = Index(shape[0], shape[1], num_heads, shape[buf.rank - 1])
+        var shape_4d = (shape[0], shape[1], num_heads, shape[buf.rank - 1])
         return buf.reshape(Coord(shape_4d))
 
     def reshape_mask_4d(
@@ -214,8 +218,11 @@ def reference_attention_bshd_with_sinks[
         comptime assert buf.rank == buf.flat_rank
         var shape = coord_to_index_list(buf.layout.shape_coord())
         var num_heads = shape[1] if buf.rank == 4 else 1
-        var shape_4d = Index(
-            shape[0], num_heads, shape[buf.rank - 2], shape[buf.rank - 1]
+        var shape_4d = (
+            shape[0],
+            num_heads,
+            shape[buf.rank - 2],
+            shape[buf.rank - 1],
         )
         return buf.reshape(Coord(shape_4d))
 
@@ -241,7 +248,7 @@ def reference_attention_bshd_with_sinks[
     var score_ptr = List(length=seq_len * kv_seq_len, fill=Scalar[dtype](0))
     var score_2d = TileTensor(
         Span(score_ptr), row_major(len(score_ptr))
-    ).reshape(Coord(Int64(seq_len), Int64(kv_seq_len)))
+    ).reshape(Coord(seq_len, kv_seq_len))
 
     for b in range(batch_count):
         for h in range(num_heads):
@@ -267,7 +274,7 @@ def reference_attention_bshd_with_sinks[
             # Compute softmax with sink tokens (following PyTorch reference)
             for m in range(seq_len):
                 # Find max among attention logits
-                var logits_max = Scalar[dtype].MIN
+                var logits_max = Scalar[dtype].min
                 for n in range(kv_seq_len):
                     logits_max = max(logits_max, score_2d[m, n][0])
 
@@ -421,30 +428,45 @@ def verify_output[
     assert_equal(mismatches, 0, "Flash attention output differs from reference")
 
 
+comptime _ShapeMode[
+    rank: Int, static_shape: IndexList[rank], i: Int
+]: CoordLike = ComptimeInt[static_shape[i]] if static_shape[
+    i
+] != UNKNOWN_VALUE else Int
+"""Maps one entry of a static-shape list to a shape-element type.
+
+Known extents become `ComptimeInt`, `UNKNOWN_VALUE` entries become runtime
+`Int` extents.
+"""
+
+
+comptime _ShapeTypes[
+    rank: Int, static_shape: IndexList[rank]
+] = TypeList.Tabulate[rank, _ShapeMode[rank, static_shape, _]]()
+"""Shape-element types for a `build_ndbuffer` result layout."""
+
+
 def build_ndbuffer[
     dtype: DType,
     rank: Int,
     *,
     static_shape: IndexList[rank] = IndexList[rank](fill=UNKNOWN_VALUE),
-](shape: IndexList[rank]) raises -> TileTensor[
+](mut buffer: List[Scalar[dtype]], shape: IndexList[rank]) raises -> TileTensor[
     dtype,
-    RowMajorLayout[
-        *_IntTupleToCoordLike[.int64, Layout.row_major(static_shape).shape]
-    ],
-    MutUntrackedOrigin,
+    RowMajorLayout[*_ShapeTypes[rank, static_shape]],
+    origin_of(buffer),
 ]:
-    var ptr = unsafe_alloc[Scalar[dtype]](shape.flattened_length())
-    rand(ptr, shape.flattened_length())
-    comptime ShapeTypes = _IntTupleToCoordLike[
-        .int64, Layout.row_major(static_shape).shape
-    ]
+    """Fills `buffer` with random values and returns a `shape` view of it."""
+    buffer = List(length=shape.flattened_length(), fill=Scalar[dtype](0))
+    rand(buffer.unsafe_ptr(), shape.flattened_length())
+    comptime ShapeTypes = _ShapeTypes[rank, static_shape]
     var native_shape = Coord[*ShapeTypes]()
     comptime for i in range(rank):
         comptime if static_shape[i] == UNKNOWN_VALUE:
-            native_shape[i] = rebind[ShapeTypes[i]](Int64(shape[i]))
-    return TileTensor(ptr, row_major(shape.flattened_length())).reshape(
-        native_shape
-    )
+            native_shape[i] = rebind[ShapeTypes[i]](shape[i])
+    return TileTensor(
+        Span(buffer), row_major(shape.flattened_length())
+    ).reshape(native_shape)
 
 
 def test_case[
@@ -462,68 +484,59 @@ def test_case[
     var kv_shape = cfg.build_shape_bshd[is_kv=True](
         cfg.kv_seq_len, cfg.depth_dim
     )
-    var q = build_ndbuffer[dtype](q_shape)
-    var k = build_ndbuffer[dtype](kv_shape)
-    var v = build_ndbuffer[dtype](kv_shape)
+    var q_buf = List[Scalar[dtype]]()
+    var q = build_ndbuffer[dtype](q_buf, q_shape)
+    var k_buf = List[Scalar[dtype]]()
+    var k = build_ndbuffer[dtype](k_buf, kv_shape)
+    var v_buf = List[Scalar[dtype]]()
+    var v = build_ndbuffer[dtype](v_buf, kv_shape)
 
     # Allocate the attention mask.
+    var mask_buf = List[Scalar[dtype]]()
     var mask = build_ndbuffer[dtype](
-        cfg.build_shape(cfg.seq_len, cfg.kv_seq_len)
+        mask_buf, cfg.build_shape(cfg.seq_len, cfg.kv_seq_len)
     )
 
     # Allocate output and reference output buffers.
+    var output_buf = List[Scalar[dtype]]()
     var output = build_ndbuffer[dtype, static_shape=output_static_shape](
-        q_shape
+        output_buf, q_shape
     )
     comptime assert output.is_row_major
-    var ref_output = build_ndbuffer[dtype](q_shape)
+    var ref_output_buf = List[Scalar[dtype]]()
+    var ref_output = build_ndbuffer[dtype](ref_output_buf, q_shape)
 
     reference_attention_bshd(q, k, v, mask, ref_output, cfg.scale)
 
     @inline(.always)
     def input_k_fn[
-        simd_width: Int, _rank: Int
-    ](idx: IndexList[_rank]) {imm} -> SIMD[dtype, simd_width]:
-        return k.load[width=simd_width, alignment=align_of[dtype]()](
-            Coord(rebind[IndexList[k.rank]](idx))
-        )
+        simd_width: Int
+    ](idx: Coord) {imm} -> SIMD[dtype, simd_width]:
+        return k.load[width=simd_width, alignment=align_of[dtype]()](idx)
 
     @inline(.always)
     def input_v_fn[
-        simd_width: Int, _rank: Int
-    ](idx: IndexList[_rank]) {imm} -> SIMD[dtype, simd_width]:
-        return v.load[width=simd_width, alignment=align_of[dtype]()](
-            Coord(rebind[IndexList[v.rank]](idx))
-        )
+        simd_width: Int
+    ](idx: Coord) {imm} -> SIMD[dtype, simd_width]:
+        return v.load[width=simd_width, alignment=align_of[dtype]()](idx)
 
     @inline(.always)
-    def mask_fn[
-        simd_width: Int, _rank: Int
-    ](idx: IndexList[_rank]) {imm} -> SIMD[dtype, simd_width]:
-        return mask.load[width=simd_width, alignment=align_of[dtype]()](
-            Coord(rebind[IndexList[mask.rank]](idx))
-        )
+    def mask_fn[simd_width: Int](idx: Coord) {imm} -> SIMD[dtype, simd_width]:
+        return mask.load[width=simd_width, alignment=align_of[dtype]()](idx)
 
     flash_attention(
         input_k_fn,
         input_v_fn,
         mask_fn,
         q.as_imm(),
-        coord_to_index_list(k.layout.shape_coord()),
-        coord_to_index_list(v.layout.shape_coord()),
-        coord_to_index_list(mask.layout.shape_coord()),
-        output.reshape(Coord(coord_to_index_list(output.layout.shape_coord()))),
+        k.layout.shape_coord(),
+        v.layout.shape_coord(),
+        mask.layout.shape_coord(),
+        output.reshape(output.layout.shape_coord()),
         cfg.scale,
     )
 
     verify_output(output, ref_output, cfg)
-
-    q.ptr.unsafe_free()
-    k.ptr.unsafe_free()
-    v.ptr.unsafe_free()
-    mask.ptr.unsafe_free()
-    output.ptr.unsafe_free()
-    ref_output.ptr.unsafe_free()
 
 
 def test_flash_attention[dtype: DType]() raises:
@@ -570,7 +583,7 @@ def test_flash_attention[dtype: DType]() raises:
     test_case[
         dtype,
         batch_rank=1,
-        output_static_shape=IndexList[3](UNKNOWN_VALUE, UNKNOWN_VALUE, 128),
+        output_static_shape=(UNKNOWN_VALUE, UNKNOWN_VALUE, 128),
     ](
         TestCaseConfig(
             batch_dims=Index(1),
@@ -584,7 +597,7 @@ def test_flash_attention[dtype: DType]() raises:
     test_case[
         dtype,
         batch_rank=1,
-        output_static_shape=IndexList[3](UNKNOWN_VALUE, UNKNOWN_VALUE, 160),
+        output_static_shape=(UNKNOWN_VALUE, UNKNOWN_VALUE, 160),
     ](
         TestCaseConfig(
             batch_dims=Index(1),
@@ -598,7 +611,7 @@ def test_flash_attention[dtype: DType]() raises:
     test_case[
         dtype,
         batch_rank=1,
-        output_static_shape=IndexList[3](UNKNOWN_VALUE, UNKNOWN_VALUE, 300),
+        output_static_shape=(UNKNOWN_VALUE, UNKNOWN_VALUE, 300),
     ](
         TestCaseConfig(
             batch_dims=Index(1),
@@ -628,65 +641,82 @@ def test_case_split_kv[
     var kv_shape = cfg.build_shape_bshd[is_kv=True](
         cfg.kv_seq_len, cfg.depth_dim
     )
-    var q = build_ndbuffer[dtype](q_shape)
-    var k = build_ndbuffer[dtype](kv_shape)
-    var v = build_ndbuffer[dtype](kv_shape)
+    var q_buf = List[Scalar[dtype]]()
+    var q = build_ndbuffer[dtype](q_buf, q_shape)
+    var k_buf = List[Scalar[dtype]]()
+    var k = build_ndbuffer[dtype](k_buf, kv_shape)
+    var v_buf = List[Scalar[dtype]]()
+    var v = build_ndbuffer[dtype](v_buf, kv_shape)
 
     # Allocate the attention mask.
+    var mask_buf = List[Scalar[dtype]]()
     var mask = build_ndbuffer[dtype](
-        cfg.build_shape(cfg.seq_len, cfg.kv_seq_len)
+        mask_buf, cfg.build_shape(cfg.seq_len, cfg.kv_seq_len)
     )
 
     # Allocate output and reference output buffers.
+    var output_buf = List[Scalar[dtype]]()
     var output = build_ndbuffer[dtype, static_shape=output_static_shape](
-        q_shape
+        output_buf, q_shape
     )
     comptime assert output.is_row_major
-    var ref_output = build_ndbuffer[dtype](q_shape)
+    var ref_output_buf = List[Scalar[dtype]]()
+    var ref_output = build_ndbuffer[dtype](ref_output_buf, q_shape)
 
     # Compute reference outputs for comparison.
     reference_attention_bshd(q, k, v, mask, ref_output, cfg.scale)
 
+    # The k and v closures read through immutable views, so passing two
+    # closures over the same tensor does not alias a mutable origin.
+    var k_in = k.as_imm()
+    var v_in = v.as_imm()
+
     # Define input lambdas for split KV cache attn `flash_attention_split_kv`.
     @inline(.always)
     def input_k_fn[
-        simd_width: Int, _rank: Int
-    ](idx: IndexList[_rank]) {imm} -> SIMD[dtype, simd_width]:
-        return k.load[width=simd_width, alignment=align_of[dtype]()](
-            (idx[0], idx[1] + cfg.prev_seq_len(), idx[2], idx[3])
+        simd_width: Int
+    ](idx: Coord) {imm} -> SIMD[dtype, simd_width]:
+        return k_in.load[width=simd_width, alignment=align_of[dtype]()](
+            (
+                Int(idx[0]),
+                Int(idx[1]) + cfg.prev_seq_len(),
+                Int(idx[2]),
+                Int(idx[3]),
+            )
         )
 
     @inline(.always)
     def input_v_fn[
-        simd_width: Int, _rank: Int
-    ](idx: IndexList[_rank]) {imm} -> SIMD[dtype, simd_width]:
-        return v.load[width=simd_width, alignment=align_of[dtype]()](
-            (idx[0], idx[1] + cfg.prev_seq_len(), idx[2], idx[3])
+        simd_width: Int
+    ](idx: Coord) {imm} -> SIMD[dtype, simd_width]:
+        return v_in.load[width=simd_width, alignment=align_of[dtype]()](
+            (
+                Int(idx[0]),
+                Int(idx[1]) + cfg.prev_seq_len(),
+                Int(idx[2]),
+                Int(idx[3]),
+            )
         )
 
     @inline(.always)
     def input_k_cache_fn[
-        simd_width: Int, _rank: Int
-    ](idx: IndexList[_rank]) {imm} -> SIMD[dtype, simd_width]:
-        return k.load[width=simd_width, alignment=align_of[dtype]()](
+        simd_width: Int
+    ](idx: Coord) {imm} -> SIMD[dtype, simd_width]:
+        return k_in.load[width=simd_width, alignment=align_of[dtype]()](
             (idx[1], idx[3], idx[2], idx[4])
         )
 
     @inline(.always)
     def input_v_cache_fn[
-        simd_width: Int, _rank: Int
-    ](idx: IndexList[_rank]) {imm} -> SIMD[dtype, simd_width]:
-        return v.load[width=simd_width, alignment=align_of[dtype]()](
+        simd_width: Int
+    ](idx: Coord) {imm} -> SIMD[dtype, simd_width]:
+        return v_in.load[width=simd_width, alignment=align_of[dtype]()](
             (idx[1], idx[3], idx[2], idx[4])
         )
 
     @inline(.always)
-    def mask_fn[
-        simd_width: Int, _rank: Int
-    ](idx: IndexList[_rank]) {imm} -> SIMD[dtype, simd_width]:
-        return mask.load[width=simd_width, alignment=align_of[dtype]()](
-            Coord(rebind[IndexList[mask.rank]](idx))
-        )
+    def mask_fn[simd_width: Int](idx: Coord) {imm} -> SIMD[dtype, simd_width]:
+        return mask.load[width=simd_width, alignment=align_of[dtype]()](idx)
 
     var kv_present_shape = cfg.build_shape_bshd[is_kv=True](
         cfg.seq_len, cfg.depth_dim
@@ -695,30 +725,23 @@ def test_case_split_kv[
         shape_rank=cfg.kv_cache_rank, is_kv=True
     ](cfg.prev_seq_len(), cfg.depth_dim)
 
-    flash_attention_split_kv[dtype=dtype, rank=batch_rank + 2](
+    flash_attention_split_kv(
         input_k_fn,
         input_v_fn,
         input_k_cache_fn,
         input_v_cache_fn,
         mask_fn,
         q.as_imm(),
-        kv_present_shape,
-        kv_present_shape,
-        rebind[IndexList[cfg.rank + 1]](kv_past_shape),
-        rebind[IndexList[cfg.rank + 1]](kv_past_shape),
-        coord_to_index_list(mask.layout.shape_coord()),
-        output.reshape(Coord(coord_to_index_list(output.layout.shape_coord()))),
+        Coord(kv_present_shape),
+        Coord(kv_present_shape),
+        Coord(kv_past_shape),
+        Coord(kv_past_shape),
+        mask.layout.shape_coord(),
+        output.reshape(output.layout.shape_coord()),
         cfg.scale,
     )
 
     verify_output(output, ref_output, cfg)
-
-    q.ptr.unsafe_free()
-    k.ptr.unsafe_free()
-    v.ptr.unsafe_free()
-    mask.ptr.unsafe_free()
-    output.ptr.unsafe_free()
-    ref_output.ptr.unsafe_free()
 
 
 def test_flash_attention_split_kv[dtype: DType]() raises:
@@ -794,14 +817,21 @@ def test_flash_attention_with_sinks[dtype: DType]() raises:
     var kv_shape = Index(batch_size, kv_seq_len, num_heads, depth_dim)
     var mask_shape = Index(batch_size, num_heads, seq_len, kv_seq_len)
 
-    var q = build_ndbuffer[dtype](q_shape)
-    var k = build_ndbuffer[dtype](kv_shape)
-    var v = build_ndbuffer[dtype](kv_shape)
-    var mask = build_ndbuffer[dtype](mask_shape)
+    var q_buf = List[Scalar[dtype]]()
+    var q = build_ndbuffer[dtype](q_buf, q_shape)
+    var k_buf = List[Scalar[dtype]]()
+    var k = build_ndbuffer[dtype](k_buf, kv_shape)
+    var v_buf = List[Scalar[dtype]]()
+    var v = build_ndbuffer[dtype](v_buf, kv_shape)
+    var mask_buf = List[Scalar[dtype]]()
+    var mask = build_ndbuffer[dtype](mask_buf, mask_shape)
 
     # Create sink weights (one per head)
     var sink_weights_shape = Index(num_heads)
-    var sink_weights_owner = build_ndbuffer[dtype](sink_weights_shape)
+    var sink_weights_buf = List[Scalar[dtype]]()
+    var sink_weights_owner = build_ndbuffer[dtype](
+        sink_weights_buf, sink_weights_shape
+    )
     comptime assert sink_weights_owner.is_row_major
     var sink_weights = sink_weights_owner.reshape(Coord(Int64(num_heads)))
 
@@ -812,8 +842,12 @@ def test_flash_attention_with_sinks[dtype: DType]() raises:
         )  # 0.5, 1.0 for heads 0, 1
 
     # Test 1: Regular attention without sinks
-    var output_no_sinks = build_ndbuffer[dtype](q_shape)
-    var ref_output_no_sinks = build_ndbuffer[dtype](q_shape)
+    var output_no_sinks_buf = List[Scalar[dtype]]()
+    var output_no_sinks = build_ndbuffer[dtype](output_no_sinks_buf, q_shape)
+    var ref_output_no_sinks_buf = List[Scalar[dtype]]()
+    var ref_output_no_sinks = build_ndbuffer[dtype](
+        ref_output_no_sinks_buf, q_shape
+    )
 
     # Compute reference without sinks
     reference_attention_bshd(q, k, v, mask, ref_output_no_sinks, scale)
@@ -821,27 +855,19 @@ def test_flash_attention_with_sinks[dtype: DType]() raises:
     # Test flash attention without sinks
     @inline(.always)
     def input_k_fn[
-        simd_width: Int, _rank: Int
-    ](idx: IndexList[_rank]) {imm} -> SIMD[dtype, simd_width]:
-        return k.load[width=simd_width, alignment=align_of[dtype]()](
-            Coord(rebind[IndexList[k.rank]](idx))
-        )
+        simd_width: Int
+    ](idx: Coord) {imm} -> SIMD[dtype, simd_width]:
+        return k.load[width=simd_width, alignment=align_of[dtype]()](idx)
 
     @inline(.always)
     def input_v_fn[
-        simd_width: Int, _rank: Int
-    ](idx: IndexList[_rank]) {imm} -> SIMD[dtype, simd_width]:
-        return v.load[width=simd_width, alignment=align_of[dtype]()](
-            Coord(rebind[IndexList[v.rank]](idx))
-        )
+        simd_width: Int
+    ](idx: Coord) {imm} -> SIMD[dtype, simd_width]:
+        return v.load[width=simd_width, alignment=align_of[dtype]()](idx)
 
     @inline(.always)
-    def mask_fn[
-        simd_width: Int, _rank: Int
-    ](idx: IndexList[_rank]) {imm} -> SIMD[dtype, simd_width]:
-        return mask.load[width=simd_width, alignment=align_of[dtype]()](
-            Coord(rebind[IndexList[mask.rank]](idx))
-        )
+    def mask_fn[simd_width: Int](idx: Coord) {imm} -> SIMD[dtype, simd_width]:
+        return mask.load[width=simd_width, alignment=align_of[dtype]()](idx)
 
     # Call without sink weights
     flash_attention(
@@ -849,9 +875,9 @@ def test_flash_attention_with_sinks[dtype: DType]() raises:
         input_v_fn,
         mask_fn,
         q.as_imm(),
-        coord_to_index_list(k.layout.shape_coord()),
-        coord_to_index_list(v.layout.shape_coord()),
-        coord_to_index_list(mask.layout.shape_coord()),
+        k.layout.shape_coord(),
+        v.layout.shape_coord(),
+        mask.layout.shape_coord(),
         output_no_sinks,
         scale,
     )
@@ -868,12 +894,8 @@ def test_flash_attention_with_sinks[dtype: DType]() raises:
         ):
             if mismatches_no_sinks < 3:
                 print(
-                    "No-sinks mismatch at",
-                    i,
-                    ":",
-                    output_no_sinks[coord],
-                    "vs",
-                    ref_output_no_sinks[coord],
+                    t"No-sinks mismatch at {i} : {output_no_sinks[coord]} vs"
+                    t" {ref_output_no_sinks[coord]}"
                 )
             mismatches_no_sinks += 1
 
@@ -893,8 +915,14 @@ def test_flash_attention_with_sinks[dtype: DType]() raises:
     )
 
     # Test 2: Attention with sinks
-    var output_with_sinks = build_ndbuffer[dtype](q_shape)
-    var ref_output_with_sinks = build_ndbuffer[dtype](q_shape)
+    var output_with_sinks_buf = List[Scalar[dtype]]()
+    var output_with_sinks = build_ndbuffer[dtype](
+        output_with_sinks_buf, q_shape
+    )
+    var ref_output_with_sinks_buf = List[Scalar[dtype]]()
+    var ref_output_with_sinks = build_ndbuffer[dtype](
+        ref_output_with_sinks_buf, q_shape
+    )
 
     # Compute reference with sinks
     reference_attention_bshd_with_sinks(
@@ -912,9 +940,9 @@ def test_flash_attention_with_sinks[dtype: DType]() raises:
         input_v_fn,
         mask_fn,
         q.as_imm(),
-        coord_to_index_list(k.layout.shape_coord()),
-        coord_to_index_list(v.layout.shape_coord()),
-        coord_to_index_list(mask.layout.shape_coord()),
+        k.layout.shape_coord(),
+        v.layout.shape_coord(),
+        mask.layout.shape_coord(),
         output_with_sinks,
         scale,
         sink_weights=sink_weights.as_imm().as_unsafe_any_origin(),
@@ -932,12 +960,9 @@ def test_flash_attention_with_sinks[dtype: DType]() raises:
         ):
             if mismatches_with_sinks < 3:
                 print(
-                    "With-sinks mismatch at",
-                    i,
-                    ":",
-                    output_with_sinks[coord],
-                    "vs",
-                    ref_output_with_sinks[coord],
+                    t"With-sinks mismatch at {i} :"
+                    t" {output_with_sinks[coord]} vs"
+                    t" {ref_output_with_sinks[coord]}"
                 )
             mismatches_with_sinks += 1
 
@@ -956,19 +981,86 @@ def test_flash_attention_with_sinks[dtype: DType]() raises:
         "Flash attention with sinks differs from reference",
     )
 
-    # Free memory
-    q.ptr.unsafe_free()
-    k.ptr.unsafe_free()
-    v.ptr.unsafe_free()
-    mask.ptr.unsafe_free()
-    sink_weights.ptr.unsafe_free()
-    output_no_sinks.ptr.unsafe_free()
-    ref_output_no_sinks.ptr.unsafe_free()
-    output_with_sinks.ptr.unsafe_free()
-    ref_output_with_sinks.ptr.unsafe_free()
+    # The flash_attention call reads this list only through its address;
+    # keep it alive past the call.
+    _ = sink_weights_buf^
+
+
+def test_flash_attention_causal_mask[dtype: DType]() raises:
+    """Checks the `MHAMask` overload against an explicit causal mask, with KV
+    extents passed as a `Coord` that mixes static and dynamic dims."""
+    comptime kv_num_heads = 2
+    comptime depth_dim = 32
+    var cfg = TestCaseConfig(
+        batch_dims=Index(2, 4),
+        seq_len=5,
+        kv_num_heads=kv_num_heads,
+        kv_seq_len=12,
+        depth_dim=depth_dim,
+        scale=0.25,
+    )
+    seed(42)
+
+    var q_shape = cfg.build_shape_bshd(cfg.seq_len, cfg.depth_dim)
+    var kv_shape = cfg.build_shape_bshd[is_kv=True](
+        cfg.kv_seq_len, cfg.depth_dim
+    )
+    comptime kv_static_shape = (
+        UNKNOWN_VALUE,
+        UNKNOWN_VALUE,
+        kv_num_heads,
+        depth_dim,
+    )
+    var q_buf = List[Scalar[dtype]]()
+    var q = build_ndbuffer[dtype](q_buf, q_shape)
+    var k_buf = List[Scalar[dtype]]()
+    var k = build_ndbuffer[dtype, static_shape=kv_static_shape](k_buf, kv_shape)
+    var v_buf = List[Scalar[dtype]]()
+    var v = build_ndbuffer[dtype, static_shape=kv_static_shape](v_buf, kv_shape)
+    var mask_buf = List[Scalar[dtype]]()
+    var mask = build_ndbuffer[dtype](
+        mask_buf, cfg.build_shape(cfg.seq_len, cfg.kv_seq_len)
+    )
+    var output_buf = List[Scalar[dtype]]()
+    var output = build_ndbuffer[dtype](output_buf, q_shape)
+    var ref_output_buf = List[Scalar[dtype]]()
+    var ref_output = build_ndbuffer[dtype](ref_output_buf, q_shape)
+
+    for i in range(mask.num_elements()):
+        var crd = mask.layout.idx2crd(i)
+        var q_pos = Int(crd[2]) + cfg.prev_seq_len()
+        mask[crd] = 0 if q_pos >= Int(crd[3]) else MASK_VALUE
+
+    reference_attention_bshd(q, k, v, mask, ref_output, cfg.scale)
+
+    @inline(.always)
+    def input_k_fn[
+        simd_width: Int
+    ](idx: Coord) {imm} -> SIMD[dtype, simd_width]:
+        return k.load[width=simd_width, alignment=align_of[dtype]()](idx)
+
+    @inline(.always)
+    def input_v_fn[
+        simd_width: Int
+    ](idx: Coord) {imm} -> SIMD[dtype, simd_width]:
+        return v.load[width=simd_width, alignment=align_of[dtype]()](idx)
+
+    flash_attention(
+        input_k_fn,
+        input_v_fn,
+        q.as_imm(),
+        k.layout.shape_coord(),
+        v.layout.shape_coord(),
+        output,
+        CausalMask(),
+        cfg.scale,
+    )
+
+    verify_output(output, ref_output, cfg)
 
 
 def main() raises:
     test_flash_attention[.float32]()
     test_flash_attention_split_kv[.float32]()
     test_flash_attention_with_sinks[.float32]()
+    test_flash_attention_causal_mask[.float32]()

@@ -32,7 +32,6 @@ from std.random import Random
 
 from max.runtime.tracing import Trace, TraceLevel, trace_arg
 
-from std.utils.index import IndexList
 from std.utils.numerics import get_accum_type
 
 from nn.normalization import _rms_norm_gpu_block_subkernel, _sum_to_mean
@@ -71,7 +70,7 @@ def _rms_norm_fused_residual_cpu_2d[
     gamma: TileTensor[dtype, ...],
     epsilon: Float32,
     weight_offset: Scalar[dtype],
-    out_shape: IndexList[2],
+    out_shape: Coord[Int, Int],
     dropout_p: Scalar[dtype] = Scalar[dtype](0.0),
     seed: UInt64 = 0,
 ):
@@ -266,8 +265,8 @@ def rms_norm_fused_residual_cpu[
         simd_width: Int
     ](row: Int, col: Int) {var shape, var input_fn} -> SIMD[dtype, simd_width]:
         var indices = _get_start_indices_of_nth_subvolume_static(row, shape)
-        indices[rank - 1] = col
-        return input_fn[simd_width](Coord(indices))
+        indices.replace_dynamic[rank - 1](col)
+        return input_fn[simd_width](indices)
 
     @inline(.always)
     def residual_input_fn_2d[
@@ -276,8 +275,8 @@ def rms_norm_fused_residual_cpu[
         dtype, simd_width
     ]:
         var indices = _get_start_indices_of_nth_subvolume_static(row, shape)
-        indices[rank - 1] = col
-        return residual_input_fn[simd_width](Coord(indices))
+        indices.replace_dynamic[rank - 1](col)
+        return residual_input_fn[simd_width](indices)
 
     @inline(.always)
     def output_fn_2d[
@@ -286,8 +285,8 @@ def rms_norm_fused_residual_cpu[
         var shape, var output_fn
     } -> None:
         var indices = _get_start_indices_of_nth_subvolume_static(row, shape)
-        indices[rank - 1] = col
-        output_fn[simd_width, alignment](Coord(indices), val)
+        indices.replace_dynamic[rank - 1](col)
+        output_fn[simd_width, alignment](indices, val)
 
     @inline(.always)
     def output_residual_fn_2d[
@@ -296,16 +295,16 @@ def rms_norm_fused_residual_cpu[
         var shape, var output_residual_fn
     } -> None:
         var indices = _get_start_indices_of_nth_subvolume_static(row, shape)
-        indices[rank - 1] = col
-        output_residual_fn[simd_width, alignment](Coord(indices), val)
+        indices.replace_dynamic[rank - 1](col)
+        output_residual_fn[simd_width, alignment](indices, val)
 
     @inline(.always)
     def residual_read_fn_2d[
         sw: Int
     ](row: Int, col: Int) {var shape, var residual_read_fn} -> SIMD[dtype, sw]:
         var indices = _get_start_indices_of_nth_subvolume_static(row, shape)
-        indices[rank - 1] = col
-        return residual_read_fn[sw](Coord(indices))
+        indices.replace_dynamic[rank - 1](col)
+        return residual_read_fn[sw](indices)
 
     # Call the 2D core implementation
     _rms_norm_fused_residual_cpu_2d[multiply_before_cast=multiply_before_cast](
@@ -317,7 +316,7 @@ def rms_norm_fused_residual_cpu[
         gamma,
         epsilon,
         weight_offset,
-        out_shape=IndexList[2](prod_all_but_last_dim, last_dim),
+        out_shape=(prod_all_but_last_dim, last_dim),
         dropout_p=dropout_p,
         seed=seed,
     )
@@ -367,11 +366,10 @@ def _rms_norm_fused_residual_cpu_entry[
     # Note: we only support reduction along the last dimension
     if Int(gamma.dim[0]()) != Int(shape[rank - 1]):
         raise Error(
-            "Gamma size "
-            + String(gamma.dim[0]())
-            + " does not match dimension of reduction "
-            + String(shape[rank - 1].value())
-            + "."
+            String(
+                t"Gamma size {gamma.dim[0]()} does not match dimension of "
+                t"reduction {shape[rank - 1].value()}."
+            )
         )
 
     if Int(shape.product()) == 0:
@@ -507,7 +505,7 @@ struct _FusedResidualBlockKernel[
 
         var shared_mem = external_memory[
             Scalar[Self.dtype],
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=align_of[SIMD[Self.dtype, Self.simd_width]](),
             name="intermediate_shared_memory",
         ]()
@@ -627,7 +625,7 @@ def _enqueue_rms_norm_fused_residual_gpu_block[
     launch_block_dim: Int,
     shared_mem_size: Int,
 ) raises:
-    ctx.enqueue_function(
+    ctx.enqueue_closure(
         _FusedResidualBlockKernel[
             simd_width=simd_width,
             max_warps_per_block=max_warps_per_block,
@@ -735,8 +733,8 @@ def rms_norm_fused_residual_gpu[
         var shape, var output_fn
     } -> None:
         var indices = _get_start_indices_of_nth_subvolume_static(row, shape)
-        indices[rank - 1] = col
-        output_fn[simd_width, alignment](Coord(indices), val)
+        indices.replace_dynamic[rank - 1](col)
+        output_fn[simd_width, alignment](indices, val)
 
     @inline(.always)
     def output_residual_fn_2d[
@@ -745,16 +743,16 @@ def rms_norm_fused_residual_gpu[
         var shape, var output_residual_fn
     } -> None:
         var indices = _get_start_indices_of_nth_subvolume_static(row, shape)
-        indices[rank - 1] = col
-        output_residual_fn[simd_width, alignment](Coord(indices), val)
+        indices.replace_dynamic[rank - 1](col)
+        output_residual_fn[simd_width, alignment](indices, val)
 
     @inline(.always)
     def input_fn_2d[
         simd_width: Int
     ](row: Int, col: Int) {var shape, var input_fn} -> SIMD[dtype, simd_width]:
         var indices = _get_start_indices_of_nth_subvolume_static(row, shape)
-        indices[rank - 1] = col
-        return input_fn[simd_width](Coord(indices))
+        indices.replace_dynamic[rank - 1](col)
+        return input_fn[simd_width](indices)
 
     @inline(.always)
     def residual_input_fn_2d[
@@ -763,8 +761,8 @@ def rms_norm_fused_residual_gpu[
         dtype, simd_width
     ]:
         var indices = _get_start_indices_of_nth_subvolume_static(row, shape)
-        indices[rank - 1] = col
-        return residual_input_fn[simd_width](Coord(indices))
+        indices.replace_dynamic[rank - 1](col)
+        return residual_input_fn[simd_width](indices)
 
     comptime simd_width = simd_width_of[dtype, target=ctx.target]()
     comptime warp_size = ctx.default_device_info.warp_size
@@ -817,7 +815,6 @@ def _rms_norm_fused_residual_impl[
     & RegisterPassable
     & def[width: SIMDLength, alignment: Int](Coord, SIMD[dtype, width]) -> None,
     //,
-    target: StaticString = "cpu",
     multiply_before_cast: Bool = True,
 ](
     input_0_fn: Input0FnType,
@@ -833,7 +830,7 @@ def _rms_norm_fused_residual_impl[
     seed: UInt64 = 0,
 ) raises:
     comptime assert gamma.flat_rank == 1, "gamma must have rank 1"
-    comptime assert is_gpu[target](), (
+    comptime assert ctx.target.is_gpu(), (
         "`_rms_norm_fused_residual_impl` only handles the GPU path; the CPU"
         " path is dispatched directly from the op registration via"
         " `_rms_norm_fused_residual_cpu_entry`, where the runtime closures can"
@@ -844,11 +841,10 @@ def _rms_norm_fused_residual_impl[
     # Note: we only support reduction along the last dimension
     if Int(gamma.dim[0]()) != Int(shape[rank - 1]):
         raise Error(
-            "Gamma size "
-            + String(gamma.dim[0]())
-            + " does not match dimension of reduction "
-            + String(shape[rank - 1].value())
-            + "."
+            String(
+                t"Gamma size {gamma.dim[0]()} does not match dimension of "
+                t"reduction {shape[rank - 1].value()}."
+            )
         )
 
     if Int(shape.product()) == 0:
@@ -891,7 +887,6 @@ def rms_norm_fused_residual[
     & RegisterPassable
     & def[width: SIMDLength, alignment: Int](Coord, SIMD[dtype, width]) -> None,
     //,
-    target: StaticString = "cpu",
     multiply_before_cast: Bool = True,
 ](
     input_0_fn: Input0FnType,
@@ -923,7 +918,6 @@ def rms_norm_fused_residual[
         Output0FnType: Type of the `output_0_fn` lambda (inferred).
         OutputResidualFnType: Type of the `output_residual_fn` lambda
             (inferred).
-        target: Compilation target, e.g. `"cpu"` or `"gpu"`.
         multiply_before_cast: When `True`, multiplies by `gamma` before
             casting to the output dtype.
 
@@ -951,13 +945,12 @@ def rms_norm_fused_residual[
     def description_fn() {imm} -> String:
         return trace_arg("input", shape, dtype)
 
-    with Trace[TraceLevel.OP, target=target](
+    with Trace[TraceLevel.OP, target=ctx.target.device_kind_label()](
         "rms_norm_fused_residual",
         Trace[TraceLevel.OP]._get_detail_str(description_fn),
-        task_id=Int(ctx.id()),
+        task_id=Int(ctx.device().id),
     ):
         _rms_norm_fused_residual_impl[
-            target=target,
             multiply_before_cast=multiply_before_cast,
         ](
             input_0_fn,

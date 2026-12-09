@@ -18,6 +18,7 @@ batch_size=64
 max_length=32768
 
 extra_pipelines_args=(
+  --no-prefer-module-v3
   --device-memory-utilization=0.9
   --enable-prefix-caching
   --enable-structured-output
@@ -26,7 +27,6 @@ extra_pipelines_args=(
 # llm-fuzz knobs. Empty scenarios runs the tool's full default suite.
 model_profile=muse_glimmer
 scenarios=
-k2vv_mode=
 circuit_breaker=0
 
 # shellcheck source=/dev/null

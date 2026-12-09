@@ -96,6 +96,12 @@ HIP_OPT_FUNC(hipStreamUpdateCaptureDependencies, Result, hipStream_t,
              hipStreamUpdateCaptureDependenciesFlags)
 HIP_OPT_FUNC(hipGraphAddBatchMemOpNode, Result, hipGraphNode_t *, hipGraph_t,
              const hipGraphNode_t *, size_t, const hipBatchMemOpNodeParams *)
+HIP_OPT_FUNC(hipGraphNodeGetDependentNodes, Result, hipGraphNode_t,
+             hipGraphNode_t *, size_t *)
+HIP_OPT_FUNC(hipGraphRemoveDependencies, Result, hipGraph_t,
+             const hipGraphNode_t *, const hipGraphNode_t *, size_t)
+HIP_OPT_FUNC(hipGraphAddDependencies, Result, hipGraph_t,
+             const hipGraphNode_t *, const hipGraphNode_t *, size_t)
 
 HIP_FUNC(hipGraphInstantiate, Result, hipGraphExec_t *, hipGraph_t, hipGraphNode_t *,
           char *, size_t)
@@ -188,6 +194,8 @@ HIP_FUNC(hipEventElapsedTime, Result, float *, hipEvent_t, hipEvent_t)
 HIP_FUNC(hipMemGetInfo, Result, size_t *, size_t *)
 
 HIP_FUNC(hipPointerGetAttributes, Result, hipPointerAttribute_t *, const void *)
+HIP_FUNC(hipMemGetAddressRange, Result, hipDeviceptr_t *, size_t *,
+         hipDeviceptr_t)
 
 HIP_FUNC(hipModuleOccupancyMaxActiveBlocksPerMultiprocessor, Result, int *,
          hipFunction_t, int, size_t)
@@ -195,6 +203,10 @@ HIP_FUNC(hipModuleOccupancyMaxActiveBlocksPerMultiprocessor, Result, int *,
 HIP_OPT_FUNC(hipMemcpyBatchAsync, Result, void **, const void **, size_t *,
              size_t, hipMemcpyAttributes *, size_t *, size_t, size_t *,
              hipStream_t)
+
+// hipDeviceGetUuid is loaded optionally so a ROCm without it still
+// initializes and only the UUID query reports not supported.
+HIP_OPT_FUNC(hipDeviceGetUuid, Result, hipUUID *, hipDevice_t)
 
 #ifdef HIP_OPT_FUNC_DEFINED_LOCALLY
 #undef HIP_OPT_FUNC

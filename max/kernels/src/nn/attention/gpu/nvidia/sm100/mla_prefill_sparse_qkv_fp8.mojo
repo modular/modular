@@ -17,18 +17,17 @@ Two comptime-selected tiles share this file: head<=64 on a single CTA
 2-CTA cluster (cta_group=2) with CTA-split K + a separate full-V gather (the
 shared-KV simplification is impossible when CTA-split-K@base0 and full-V@base0
 collide).  The cg2 cluster scaffold (grid, cta_id/seq_idx split, tcgen05_alloc
-[cta_group], CTA_MASK multicast, cross-CTA arrive_cluster handshakes) mirrors the
-dequant `mla_prefill_sparse_kv_fp8.mojo`; the compute stays native f8f6f4.  Both
-tiles read V mn-major from a k-major SW64 buffer at BK=b_topk=64.
+[cta_group], CTA_MASK multicast, cross-CTA arrive_cluster handshakes) mirrors
+`mla_prefill_sparse.mojo`; the compute stays native f8f6f4.  Both tiles read V
+mn-major from a k-major SW64 buffer at BK=b_topk=64.
 
 All of Q, K, V, and P are FP8 e4m3; QK^T and P*V run natively on tensor cores
 via `tcgen05.mma.kind::f8f6f4` (KIND_F8F6F4) with NO in-SMEM FP8->BF16 dequant.
-This removes the `convert_k/v_fp8_to_bf16` stage (and its LOCAL register staging)
-of `mla_prefill_sparse_kv_fp8.mojo`, so the kernel spills zero registers by
-construction and holds K/V at 1 byte/element.
+With no convert stage and its local register staging, the kernel spills zero
+registers by construction and holds K/V at 1 byte/element.
 
 Structure (top-k gather, 4-warpgroup layout, launch) mirrors
-`mla_prefill_sparse_kv_fp8.mojo`.  Native-FP8 MMA machinery (single SS QK^T,
+`mla_prefill_sparse.mojo`.  Native-FP8 MMA machinery (single SS QK^T,
 2-atom P*V with V read mn-major from the same k-major KV buffer, FP8 P written to
 a separate SMEM region) mirrors the decode reference `mla_decode_qkv_fp8.mojo`
 (`DecodeSM100QKTSS_FP8` / `DecodeSM100PVSS_FP8`).  Both operand-layout
@@ -49,8 +48,7 @@ match the BF16-KV kernel's unit-scale formulas.  Tensorwise/blockwise scale-fold
 and head=128 (cta_group=2, 2-CTA f8f6f4) are follow-ups.
 """
 
-from std.sys import size_of
-from std.utils.index import Index
+from std.sys import get_defined_int, size_of
 from std.utils.static_tuple import StaticTuple
 from max.gpu import (
     MAX_THREADS_PER_BLOCK_METADATA,
@@ -78,8 +76,14 @@ from max.gpu.sync import (
     cp_async_bulk_wait_group,
 )
 from max.gpu.globals import WARPGROUP_SIZE
-from max.gpu.host import DeviceContext, FuncAttribute
+from max.gpu.host import DeviceContext
+from max.gpu.host.nvidia import GridBlockAttributeLaunchConfig
 from max.gpu.intrinsics import warpgroup_reg_alloc, warpgroup_reg_dealloc
+from max.gpu.primitives.grid_controls import (
+    PDL,
+    PDLLevel,
+    pdl_launch_attributes,
+)
 from max.gpu.compute.arch.tcgen05 import (
     tcgen05_alloc,
     tcgen05_dealloc,
@@ -103,6 +107,7 @@ from nn.attention.gpu.nvidia.sm100.attention_utils import (
     add_ftz,
     mul_ftz,
     st_shared_v4_b32,
+    opaque_u32,
 )
 from max.gpu.compute.arch.mma_nvidia_sm100 import (
     UMMAKind,
@@ -128,9 +133,13 @@ from layout.tma_async import (
 )
 from max.gpu.host.nvidia.tma import TensorMapSwizzle
 
+from nn.attention.gpu.nvidia.sm100.mla_sparse_attention import (
+    mla_sparse_attention_flat,
+)
 from nn.attention.gpu.nvidia.sm100.mla_prefill_sparse_utils import (
     MLAPrefillSparseCommon,
     MLASparseConfig,
+    sm100_sparse_mla_heads_ok,
 )
 from nn.attention.gpu.nvidia.sm100.mla_decode_utils import ld_shared_v4_u32
 from nn.attention.gpu.nvidia.sm100.nvfp4_kv_dequant import (
@@ -199,9 +208,7 @@ struct MLASparseSharedMemoryQKVFP8[
     # mla_decode_utils.mojo's `DecodeSProducerN`/`DecodeSConsumerN` for the
     # analogous decode-side ring this mirrors).  Slot stride follows the
     # SAME `MMA_N // 2` physical-column halving already used (unconditionally,
-    # for both cg1 and cg2) by `O_ATOM_PHYS_COLS` in this file and in the
-    # cg2-capable `mla_prefill_sparse_kv_fp8.mojo` sibling -- both proven
-    # correct by their passing test suites -- and matches
+    # for both cg1 and cg2) by `O_ATOM_PHYS_COLS` in this file, and matches
     # `mla_decode_utils.mojo`'s own `TMEM_S1 - TMEM_S0 == 32` at BN_QK=64.
     # O occupies TMEM cols [0, 256) (2 atoms x O_ATOM_PHYS_COLS=128).  TMEM
     # fits up to (sm100_tmem_cols - S_TMEM_BASE) // S_SLOT_STRIDE = 8 ring
@@ -325,6 +332,9 @@ struct MLAPrefillSparseQKVFP8[
     # NVFP4 index row (`indices_stride` entries) holds `indices_stride / 2` value
     # rows followed by that many scale-pool rows, resolved by the indexer.
     comptime is_nvfp4 = mla_kv_is_nvfp4[Self.KVLUTType]()
+    comptime role_local_k_blocks = (
+        Self.is_cg2 and Self.config.num_q_heads == 128
+    )
     comptime dual_k_producers = Self.is_nvfp4 and not Self.is_cg2
     comptime SMemType = MLASparseSharedMemoryQKVFP8[Self.config, Self.is_nvfp4]
     # One scale group is 16 elements = 8 packed bytes.
@@ -366,7 +376,7 @@ struct MLAPrefillSparseQKVFP8[
     comptime q_desc_shape = _default_desc_shape[
         FP8_TYPE, Self.q_tile_shape, SW64
     ]()
-    comptime Q_SWIZZLE_COLS = Self.q_desc_shape.element_types[2].static_value
+    comptime Q_SWIZZLE_COLS = Self.q_desc_shape.Ts[2].static_value
 
     # The gather descriptor reads the cache as int64 words when it is packed
     # NVFP4 (one full 320-byte row per box, no swizzle), else as k-major SW64
@@ -479,7 +489,7 @@ struct MLAPrefillSparseQKVFP8[
     def _write_p_fp8[
         n: Int
     ](
-        p_smem: MutPointer[Scalar[FP8_TYPE], address_space=.SHARED, ...],
+        p_smem: MutPointer[Scalar[FP8_TYPE], address_space=.shared, ...],
         nums: Array[Float32, n],
         query: UInt32,
         key_base: UInt32,
@@ -519,11 +529,11 @@ struct MLAPrefillSparseQKVFP8[
         kv_tma_op: TMATensorTile[
             Self.KV_TMA_DTYPE, Self.kv_tile_shape, Self.kv_desc_shape
         ],
-        indices: TileTensor[.uint32, address_space=.GENERIC, ...],
+        indices: TileTensor[.uint32, address_space=.generic, ...],
         kv_lut: Self.KVLUTType,
-        kv_smem_buf: MutPointer[Scalar[FP8_TYPE], address_space=.SHARED, ...],
-        d_indices_buf: MutPointer[Int32, address_space=.SHARED, ...],
-        kv_ready: MutPointer[SharedMemBarrier, address_space=.SHARED, ...],
+        kv_smem_buf: MutPointer[Scalar[FP8_TYPE], address_space=.shared, ...],
+        d_indices_buf: MutPointer[Int32, address_space=.shared, ...],
+        kv_ready: MutPointer[SharedMemBarrier, address_space=.shared, ...],
         k: UInt32,
         indices_base: UInt32,
         local_warp_idx: UInt32,
@@ -641,11 +651,11 @@ struct MLAPrefillSparseQKVFP8[
         kv_tma_op: TMATensorTile[
             Self.KV_TMA_DTYPE, Self.v_tile_shape, Self.v_desc_shape
         ],
-        indices: TileTensor[.uint32, address_space=.GENERIC, ...],
+        indices: TileTensor[.uint32, address_space=.generic, ...],
         kv_lut: Self.KVLUTType,
-        v_smem_buf: MutPointer[Scalar[FP8_TYPE], address_space=.SHARED, ...],
-        d_indices_buf: MutPointer[Int32, address_space=.SHARED, ...],
-        v_tma_done: MutPointer[SharedMemBarrier, address_space=.SHARED, ...],
+        v_smem_buf: MutPointer[Scalar[FP8_TYPE], address_space=.shared, ...],
+        d_indices_buf: MutPointer[Int32, address_space=.shared, ...],
+        v_tma_done: MutPointer[SharedMemBarrier, address_space=.shared, ...],
         k: UInt32,
         indices_base: UInt32,
         local_warp_idx: UInt32,
@@ -795,7 +805,7 @@ struct MLAPrefillSparseQKVFP8[
     @inline(.always)
     @staticmethod
     def _live_scale_row(
-        indices: TileTensor[.uint32, address_space=.GENERIC, ...],
+        indices: TileTensor[.uint32, address_space=.generic, ...],
         scale_rows_base: UInt32,
         slot: UInt32,
         top_k_length: UInt32,
@@ -808,30 +818,32 @@ struct MLAPrefillSparseQKVFP8[
         """
         if slot >= top_k_length:
             return -1
-        var row = indices.load[width=1](Coord(scale_rows_base + slot)).cast[
-            DType.int32
-        ]()
-        return Int(row[0])
+        # Unsigned: an NVFP4 scale pool's rows pass 2**31. All ones marks an
+        # unused slot; see `_remap_scale_one`.
+        var row = indices.load[width=1](Coord(scale_rows_base + slot))[0]
+        if row == UInt32(0xFFFFFFFF):
+            return -1
+        return Int(row)
 
     @inline(.always)
     @staticmethod
     def _k_scale_rows(
-        indices: TileTensor[.uint32, address_space=.GENERIC, ...],
+        indices: TileTensor[.uint32, address_space=.generic, ...],
         scale_rows_base: UInt32,
         slot0: UInt32,
         top_k_length: UInt32,
-    ) -> SIMD[DType.int32, 2]:
+    ) -> SIMD[DType.int64, 2]:
         """The scale-pool rows of the K rows this thread expands.
 
         A thread expands chunks of two rows (see `_dequant_k_nvfp4`).
         Needs only the indices, so a producer issues it ahead of the tile's
         wait and hides its latency.
         """
-        var tid = Int(thread_idx.x) % WARPGROUP_SIZE
+        var tid = thread_idx.x % WARPGROUP_SIZE
         var row0 = 16 * (tid // WARP_SIZE) + (tid % WARP_SIZE) // 4
-        var rows = SIMD[DType.int32, 2](-1)
+        var rows = SIMD[DType.int64, 2](-1)
         comptime for m in range(2):
-            rows[m] = Int32(
+            rows[m] = Int64(
                 Self._live_scale_row(
                     indices,
                     scale_rows_base,
@@ -844,7 +856,7 @@ struct MLAPrefillSparseQKVFP8[
     @inline(.always)
     @staticmethod
     def _load_k_scales(
-        live_rows: SIMD[DType.int32, 2],
+        live_rows: SIMD[DType.int64, 2],
         kv_lut: Self.KVLUTType,
     ) -> SIMD[DType.uint16, 8]:
         """Loads the scales of the chunks this thread expands.
@@ -853,7 +865,7 @@ struct MLAPrefillSparseQKVFP8[
         of chunk `qc` of the row item `i` expands, as `_dequant_k_nvfp4` maps
         its items.
         """
-        var qc0 = (Int(thread_idx.x) % WARPGROUP_SIZE) % 4
+        var qc0 = (thread_idx.x % WARPGROUP_SIZE) % 4
         var src = kv_lut.scales_raw_ptr().unsafe_bitcast[UInt16]()
         var sf = SIMD[DType.uint16, 8](0)
         comptime for m in range(2):
@@ -868,7 +880,7 @@ struct MLAPrefillSparseQKVFP8[
     @inline(.always)
     @staticmethod
     def _dequant_k_nvfp4(
-        kv_smem_buf: MutPointer[Scalar[FP8_TYPE], address_space=.SHARED, ...],
+        kv_smem_buf: MutPointer[Scalar[FP8_TYPE], address_space=.shared, ...],
         sf: SIMD[DType.uint16, 8],
         bar_slot: Int32 = 0,
     ):
@@ -888,7 +900,7 @@ struct MLAPrefillSparseQKVFP8[
         comptime P_SW = make_ldmatrix_swizzle[
             FP8_TYPE, row_size=64, log2_vector_width=4
         ]()
-        var tid = Int(thread_idx.x) % WARPGROUP_SIZE
+        var tid = thread_idx.x % WARPGROUP_SIZE
         var w = tid // WARP_SIZE
         var l = tid % WARP_SIZE
         var j = l % 8
@@ -957,13 +969,13 @@ struct MLAPrefillSparseQKVFP8[
     @inline(.always)
     @staticmethod
     def _v_scale_row(
-        indices: TileTensor[.uint32, address_space=.GENERIC, ...],
+        indices: TileTensor[.uint32, address_space=.generic, ...],
         scale_rows_base: UInt32,
         slot0: UInt32,
         top_k_length: UInt32,
     ) -> Int:
         """The scale-pool row of the V row this thread dequantizes."""
-        var tid = Int(thread_idx.x) % WARPGROUP_SIZE
+        var tid = thread_idx.x % WARPGROUP_SIZE
         return Self._live_scale_row(
             indices, scale_rows_base, slot0 + UInt32(tid), top_k_length
         )
@@ -997,7 +1009,7 @@ struct MLAPrefillSparseQKVFP8[
     @inline(.always)
     @staticmethod
     def _dequant_v_nvfp4(
-        v_smem_buf: MutPointer[Scalar[FP8_TYPE], address_space=.SHARED, ...],
+        v_smem_buf: MutPointer[Scalar[FP8_TYPE], address_space=.shared, ...],
         sf_words: SIMD[DType.uint32, Self.NVFP4_V_SF_WORDS],
     ):
         """Expands this CTA's packed V slice in place into the SW64 FP8 tile.
@@ -1012,7 +1024,7 @@ struct MLAPrefillSparseQKVFP8[
         comptime P_SW = make_ldmatrix_swizzle[
             FP8_TYPE, row_size=64, log2_vector_width=4
         ]()
-        var row = Int(thread_idx.x) % WARPGROUP_SIZE
+        var row = thread_idx.x % WARPGROUP_SIZE
         var src = v_smem_buf.unsafe_bitcast[UInt8]().unsafe_offset(
             Self.NVFP4_V_ZONE_OFF + row * Self.NVFP4_V_ATOM_BYTES
         )
@@ -1060,9 +1072,9 @@ struct MLAPrefillSparseQKVFP8[
     @inline(.always)
     @staticmethod
     def _load_q_fp8(
-        q_smem: MutPointer[Scalar[FP8_TYPE], address_space=.SHARED, ...],
+        q_smem: MutPointer[Scalar[FP8_TYPE], address_space=.shared, ...],
         q_tma_op: TMATensorTile[FP8_TYPE, Self.q_tile_shape, Self.q_desc_shape],
-        prologue_q: MutPointer[SharedMemBarrier, address_space=.SHARED, ...],
+        prologue_q: MutPointer[SharedMemBarrier, address_space=.shared, ...],
         seq_idx: UInt32,
         cta_id: UInt32,
     ):
@@ -1103,7 +1115,7 @@ struct MLAPrefillSparseQKVFP8[
                             NoneType
                         ](),
                         prologue_q[].unsafe_ptr(),
-                        Index(
+                        (
                             j * Self.Q_SWIZZLE_COLS,
                             Int(head_coord),
                             Int(seq_idx),
@@ -1164,7 +1176,7 @@ struct MLAPrefillSparseQKVFP8[
         ],
         kv_lut: Self.KVLUTType,
         scale: Float32,
-        attn_sink_ptr: Optional[ImmPointer[Float32, ImmutAnyOrigin]],
+        attn_sink_ptr: Optional[ImmPointer[Float32, ImmAnyOrigin]],
         indices_stride: Int32,
         v_tma_op: TMATensorTile[
             Self.KV_TMA_DTYPE, Self.v_tile_shape, Self.v_desc_shape
@@ -1175,385 +1187,444 @@ struct MLAPrefillSparseQKVFP8[
         var warp_idx = warp_id()
         var lane_idx = lane_id()
         var warpgroup_idx = warp.broadcast(thread_idx.x // WARPGROUP_SIZE)
-        var top_k_length = topk_lengths.load[width=1]((seq_idx,))
-        var num_k_blocks = max(
-            ceildiv(top_k_length, UInt32(Self.config.B_TOPK)), 1
-        )
-        var num_kv_rows = kv_lut.num_kv_rows()
-        var indices_base = seq_idx * UInt32(indices_stride)
-        # An NVFP4 index row is the value rows, then the scale rows.
-        var scale_rows_base = indices_base + UInt32(indices_stride) // 2
 
-        if thread_idx.x == 0:
-            q_tma_op.prefetch_descriptor()
-            kv_tma_op.prefetch_descriptor()
+        with PDL():
+            var top_k_length = topk_lengths.load[width=1]((seq_idx,))
+            # A common bound spills across the paired roles' register budgets.
+            var num_k_blocks = UInt32(0)
+            comptime if not Self.role_local_k_blocks:
+                num_k_blocks = max(
+                    ceildiv(top_k_length, UInt32(Self.config.B_TOPK)), 1
+                )
+            var num_kv_rows = kv_lut.num_kv_rows()
+            var indices_base = seq_idx * UInt32(indices_stride)
+            # An NVFP4 index row is the value rows, then the scale rows.
+            var scale_rows_base = indices_base + UInt32(indices_stride) // 2
 
-        ref smem = external_memory[
-            UInt8, address_space=.SHARED, alignment=128
-        ]().unsafe_bitcast[Self.SMemType]()[]
+            if thread_idx.x == 0:
+                q_tma_op.prefetch_descriptor()
+                kv_tma_op.prefetch_descriptor()
 
-        var q_ptr = smem.q.unsafe_ptr()
-        var kv_ptr: MutPointer[
-            Scalar[FP8_TYPE], origin_of(smem.kv), address_space=.SHARED
-        ] = smem.kv.unsafe_ptr()
-        var v_ptr: MutPointer[
-            Scalar[FP8_TYPE], origin_of(smem.v), address_space=.SHARED
-        ] = smem.v.unsafe_ptr()
-        var p_ptr: MutPointer[
-            Scalar[FP8_TYPE], origin_of(smem.p), address_space=.SHARED
-        ] = smem.p.unsafe_ptr()
-        var d_indices_ptr: MutPointer[
-            Int32, origin_of(smem.d_indices), address_space=.SHARED
-        ] = smem.d_indices.unsafe_ptr()
-        var d_indices_v_ptr: MutPointer[
-            Int32, origin_of(smem.d_indices_v), address_space=.SHARED
-        ] = smem.d_indices_v.unsafe_ptr()
-        var rowwise_max_ptr: MutPointer[
-            Float32, origin_of(smem.rowwise_max), address_space=.SHARED
-        ] = smem.rowwise_max.unsafe_ptr()
-        var rowwise_sum_ptr: MutPointer[
-            Float32, origin_of(smem.rowwise_sum), address_space=.SHARED
-        ] = smem.rowwise_sum.unsafe_ptr()
-        var is_k_valid_ptr: MutPointer[
-            UInt8, origin_of(smem.is_k_valid), address_space=.SHARED
-        ] = smem.is_k_valid.unsafe_ptr()
-        var tmem_addr_ptr = smem.tmem_addr.unsafe_ptr()
-        var prologue_q_ptr = smem.prologue_q.unsafe_ptr()
-        var qk_done_ptr: MutPointer[
-            SharedMemBarrier, origin_of(smem.qk_done), address_space=.SHARED
-        ] = smem.qk_done.unsafe_ptr()
-        var sv_done_ptr: MutPointer[
-            SharedMemBarrier, origin_of(smem.sv_done), address_space=.SHARED
-        ] = smem.sv_done.unsafe_ptr()
-        var kv_ready_ptr: MutPointer[
-            SharedMemBarrier, origin_of(smem.kv_ready), address_space=.SHARED
-        ] = smem.kv_ready.unsafe_ptr()
-        var p_free_ptr: MutPointer[
-            SharedMemBarrier, origin_of(smem.p_free), address_space=.SHARED
-        ] = smem.p_free.unsafe_ptr()
-        var so_ready_ptr: MutPointer[
-            SharedMemBarrier, origin_of(smem.so_ready), address_space=.SHARED
-        ] = smem.so_ready.unsafe_ptr()
-        var k_valid_ready_ptr: MutPointer[
-            SharedMemBarrier,
-            origin_of(smem.k_valid_ready),
-            address_space=.SHARED,
-        ] = smem.k_valid_ready.unsafe_ptr()
-        var k_valid_free_ptr: MutPointer[
-            SharedMemBarrier,
-            origin_of(smem.k_valid_free),
-            address_space=.SHARED,
-        ] = smem.k_valid_free.unsafe_ptr()
-        var k_ready_ptr: MutPointer[
-            SharedMemBarrier, origin_of(smem.k_ready), address_space=.SHARED
-        ] = smem.k_ready.unsafe_ptr()
-        var v_ready_ptr: MutPointer[
-            SharedMemBarrier, origin_of(smem.v_ready), address_space=.SHARED
-        ] = smem.v_ready.unsafe_ptr()
-        var v_tma_done_ptr: MutPointer[
-            SharedMemBarrier, origin_of(smem.v_tma_done), address_space=.SHARED
-        ] = smem.v_tma_done.unsafe_ptr()
+            ref smem = external_memory[
+                UInt8, address_space=.shared, alignment=128
+            ]().unsafe_bitcast[Self.SMemType]()[]
 
-        if warp_idx == 0:
-            if elect_one_sync():
-                prologue_q_ptr[].init(1)
-                comptime for i in range(Self.config.num_mbars):
-                    sv_done_ptr[i].init(1)
-                    # Local K TMA transaction barrier.
-                    kv_ready_ptr[i].init(1)
-                    so_ready_ptr[i].init(
-                        Int32(WARPGROUP_SIZE * Self.config.cta_group)
-                    )
-                    k_valid_ready_ptr[i].init(
-                        Int32(Self.SMemType.NUM_KV_VALID_LANES)
-                    )
-                    k_valid_free_ptr[i].init(Int32(WARPGROUP_SIZE))
-                # S-TMEM ring barriers: sized/indexed by NUM_S_SLOTS, not
-                # num_mbars (see the SMemType field comments).  p_free is
-                # consumed by the MMA leader from BOTH CTAs' WG0 at cg2 ->
-                # init WARPGROUP_SIZE*cta_group and arrive_cluster;
-                # single-CTA count at cg1.
-                comptime for i in range(Self.SMemType.NUM_S_SLOTS):
-                    qk_done_ptr[i].init(1)
-                    p_free_ptr[i].init(
-                        Int32(WARPGROUP_SIZE * Self.config.cta_group)
-                    )
-                comptime if Self.is_cg2 or Self.is_nvfp4:
-                    comptime for i in range(Self.SMemType.K_READY_MBARS):
-                        # cg2: each CTA's producer arrives once (the 2SM MMA
-                        # reads both CTAs' K/V), so init count = cta_group.
-                        # An NVFP4 cache also arrives it at cg1, once the
-                        # producer has expanded K (cta_group == 1).
-                        k_ready_ptr[i].init(Int32(Self.config.cta_group))
-                comptime if Self.is_cg2:
-                    comptime for i in range(Self.SMemType.CG2_MBARS):
-                        v_ready_ptr[i].init(Int32(Self.config.cta_group))
-                        # Local V TMA transaction barrier.
-                        v_tma_done_ptr[i].init(1)
-                fence_mbarrier_init()
+            var q_ptr = smem.q.unsafe_ptr()
+            var kv_ptr: MutPointer[
+                Scalar[FP8_TYPE], origin_of(smem.kv), address_space=.shared
+            ] = smem.kv.unsafe_ptr()
+            var v_ptr: MutPointer[
+                Scalar[FP8_TYPE], origin_of(smem.v), address_space=.shared
+            ] = smem.v.unsafe_ptr()
+            var p_ptr: MutPointer[
+                Scalar[FP8_TYPE], origin_of(smem.p), address_space=.shared
+            ] = smem.p.unsafe_ptr()
+            var d_indices_ptr: MutPointer[
+                Int32, origin_of(smem.d_indices), address_space=.shared
+            ] = smem.d_indices.unsafe_ptr()
+            var d_indices_v_ptr: MutPointer[
+                Int32, origin_of(smem.d_indices_v), address_space=.shared
+            ] = smem.d_indices_v.unsafe_ptr()
+            var rowwise_max_ptr: MutPointer[
+                Float32, origin_of(smem.rowwise_max), address_space=.shared
+            ] = smem.rowwise_max.unsafe_ptr()
+            var rowwise_sum_ptr: MutPointer[
+                Float32, origin_of(smem.rowwise_sum), address_space=.shared
+            ] = smem.rowwise_sum.unsafe_ptr()
+            var is_k_valid_ptr: MutPointer[
+                UInt8, origin_of(smem.is_k_valid), address_space=.shared
+            ] = smem.is_k_valid.unsafe_ptr()
+            var tmem_addr_ptr = smem.tmem_addr.unsafe_ptr()
+            var prologue_q_ptr = smem.prologue_q.unsafe_ptr()
+            var qk_done_ptr: MutPointer[
+                SharedMemBarrier, origin_of(smem.qk_done), address_space=.shared
+            ] = smem.qk_done.unsafe_ptr()
+            var sv_done_ptr: MutPointer[
+                SharedMemBarrier, origin_of(smem.sv_done), address_space=.shared
+            ] = smem.sv_done.unsafe_ptr()
+            var kv_ready_ptr: MutPointer[
+                SharedMemBarrier,
+                origin_of(smem.kv_ready),
+                address_space=.shared,
+            ] = smem.kv_ready.unsafe_ptr()
+            var p_free_ptr: MutPointer[
+                SharedMemBarrier, origin_of(smem.p_free), address_space=.shared
+            ] = smem.p_free.unsafe_ptr()
+            var so_ready_ptr: MutPointer[
+                SharedMemBarrier,
+                origin_of(smem.so_ready),
+                address_space=.shared,
+            ] = smem.so_ready.unsafe_ptr()
+            var k_valid_ready_ptr: MutPointer[
+                SharedMemBarrier,
+                origin_of(smem.k_valid_ready),
+                address_space=.shared,
+            ] = smem.k_valid_ready.unsafe_ptr()
+            var k_valid_free_ptr: MutPointer[
+                SharedMemBarrier,
+                origin_of(smem.k_valid_free),
+                address_space=.shared,
+            ] = smem.k_valid_free.unsafe_ptr()
+            var k_ready_ptr: MutPointer[
+                SharedMemBarrier, origin_of(smem.k_ready), address_space=.shared
+            ] = smem.k_ready.unsafe_ptr()
+            var v_ready_ptr: MutPointer[
+                SharedMemBarrier, origin_of(smem.v_ready), address_space=.shared
+            ] = smem.v_ready.unsafe_ptr()
+            var v_tma_done_ptr: MutPointer[
+                SharedMemBarrier,
+                origin_of(smem.v_tma_done),
+                address_space=.shared,
+            ] = smem.v_tma_done.unsafe_ptr()
 
-        # Zero the NoPE tail (Q and each KV buffer). `p` is its own buffer and V
-        # occupies only the leading v_depth columns, so nothing rewrites the tail
-        # afterwards. The fence publishes the stores to the async proxy for the
-        # tcgen05 read.
-        comptime if Self.config.input_qk_depth < Self.config.qk_depth:
-            comptime _q_kept = (
-                Self.SMemType.PADDED_HEADS_PER_CTA * Self.config.input_qk_depth
-            )
-            comptime _kv_kept = (
-                Self.SMemType.B_TOPK_PER_CTA * Self.config.input_qk_depth
-            )
-            var _tid = thread_idx.x
-            for i in range(
-                _q_kept + _tid,
-                Self.SMemType.Q_SIZE,
-                Self.config.num_threads,
-            ):
-                q_ptr[i] = Scalar[FP8_TYPE](0)
-            comptime for _st in range(Self.SMemType.num_mbars):
-                var _base = _st * Self.SMemType.KV_STAGE_SIZE
+            if warp_idx == 0:
+                if elect_one_sync():
+                    prologue_q_ptr[].init(1)
+                    comptime for i in range(Self.config.num_mbars):
+                        sv_done_ptr[i].init(1)
+                        # Local K TMA transaction barrier.
+                        kv_ready_ptr[i].init(1)
+                        so_ready_ptr[i].init(
+                            Int32(WARPGROUP_SIZE * Self.config.cta_group)
+                        )
+                        k_valid_ready_ptr[i].init(
+                            Int32(Self.SMemType.NUM_KV_VALID_LANES)
+                        )
+                        k_valid_free_ptr[i].init(Int32(WARPGROUP_SIZE))
+                    # S-TMEM ring barriers: sized/indexed by NUM_S_SLOTS, not
+                    # num_mbars (see the SMemType field comments).  p_free is
+                    # consumed by the MMA leader from BOTH CTAs' WG0 at cg2 ->
+                    # init WARPGROUP_SIZE*cta_group and arrive_cluster;
+                    # single-CTA count at cg1.
+                    comptime for i in range(Self.SMemType.NUM_S_SLOTS):
+                        qk_done_ptr[i].init(1)
+                        p_free_ptr[i].init(
+                            Int32(WARPGROUP_SIZE * Self.config.cta_group)
+                        )
+                    comptime if Self.is_cg2 or Self.is_nvfp4:
+                        comptime for i in range(Self.SMemType.K_READY_MBARS):
+                            # cg2: each CTA's producer arrives once (the 2SM MMA
+                            # reads both CTAs' K/V), so init count = cta_group.
+                            # An NVFP4 cache also arrives it at cg1, once the
+                            # producer has expanded K (cta_group == 1).
+                            k_ready_ptr[i].init(Int32(Self.config.cta_group))
+                    comptime if Self.is_cg2:
+                        comptime for i in range(Self.SMemType.CG2_MBARS):
+                            v_ready_ptr[i].init(Int32(Self.config.cta_group))
+                            # Local V TMA transaction barrier.
+                            v_tma_done_ptr[i].init(1)
+                    fence_mbarrier_init()
+
+            # Zero the NoPE tail (Q and each KV buffer). `p` is its own buffer and V
+            # occupies only the leading v_depth columns, so nothing rewrites the tail
+            # afterwards. The fence publishes the stores to the async proxy for the
+            # tcgen05 read.
+            comptime if Self.config.input_qk_depth < Self.config.qk_depth:
+                comptime _q_kept = (
+                    Self.SMemType.PADDED_HEADS_PER_CTA
+                    * Self.config.input_qk_depth
+                )
+                comptime _kv_kept = (
+                    Self.SMemType.B_TOPK_PER_CTA * Self.config.input_qk_depth
+                )
+                var _tid = thread_idx.x
                 for i in range(
-                    _kv_kept + _tid,
-                    Self.SMemType.KV_STAGE_SIZE,
+                    _q_kept + _tid,
+                    Self.SMemType.Q_SIZE,
                     Self.config.num_threads,
                 ):
-                    kv_ptr[_base + i] = Scalar[FP8_TYPE](0)
-            fence_async_view_proxy()
-        cluster_sync()
+                    q_ptr[i] = Scalar[FP8_TYPE](0)
+                comptime for _st in range(Self.SMemType.num_mbars):
+                    var _base = _st * Self.SMemType.KV_STAGE_SIZE
+                    for i in range(
+                        _kv_kept + _tid,
+                        Self.SMemType.KV_STAGE_SIZE,
+                        Self.config.num_threads,
+                    ):
+                        kv_ptr[_base + i] = Scalar[FP8_TYPE](0)
+                fence_async_view_proxy()
+            cluster_sync()
 
-        Self._load_q_fp8(q_ptr, q_tma_op, prologue_q_ptr, seq_idx, cta_id)
+            Self._load_q_fp8(q_ptr, q_tma_op, prologue_q_ptr, seq_idx, cta_id)
 
-        if warp_idx == 0:
-            tcgen05_alloc[Int32(Self.config.cta_group)](
-                tmem_addr_ptr, Self.config.sm100_tmem_cols
-            )
-            tcgen05_release_allocation_lock[Int32(Self.config.cta_group)]()
-        barrier()
-
-        if warpgroup_idx == 0:
-            comptime if Self.is_cg2:
-                warpgroup_reg_alloc[240]()
-            else:
-                warpgroup_reg_alloc[168]()
-            Self._softmax_epilogue(
-                p_ptr,
-                kv_ptr,
-                rowwise_max_ptr,
-                rowwise_sum_ptr,
-                is_k_valid_ptr,
-                sv_done_ptr,
-                qk_done_ptr,
-                p_free_ptr,
-                so_ready_ptr,
-                k_valid_ready_ptr,
-                k_valid_free_ptr,
-                tmem_addr_ptr,
-                o_tma_op,
-                scale,
-                attn_sink_ptr,
-                num_k_blocks,
-                seq_idx,
-                cta_id,
-            )
-        elif warpgroup_idx == 1 or (
-            Self.dual_k_producers and warpgroup_idx == 2
-        ):
-            # K producer.  cg2 frees WG2 to be the V producer; both cg2
-            # producers dealloc to 64 (fp8 gather is light -- no dequant
-            # staging) so WG0's softmax epilogue can absorb the freed regs,
-            # mirroring cg1's WG2/WG3 dealloc[88] idle/mma pattern.
-            # An NVFP4 cg1 cache has no V producer, so WG2 expands every other
-            # K block alongside WG1: one warp per scheduler cannot hide the
-            # expansion's latency.
-            comptime if Self.is_cg2:
-                # An NVFP4 producer holds a row-half of packed K in registers.
-                warpgroup_reg_dealloc[80 if Self.is_nvfp4 else 64]()
-            elif Self.dual_k_producers:
-                warpgroup_reg_dealloc[112]()
-            else:
-                warpgroup_reg_alloc[168]()
-            # Only the dual-producer path needs a per-producer barrier id; a
-            # runtime id on the single cg2 producer costs h128 about 6%.
-            var producer = UInt32(0)
-            comptime if Self.dual_k_producers:
-                producer = UInt32(warpgroup_idx - 1)
-            var bar_slot = Int32(producer)
-            var local_warp_idx = UInt32(warp_id() - 4) - producer * 4
-            comptime k_stride = UInt32(2 if Self.dual_k_producers else 1)
-            for k in range(
-                producer if Self.dual_k_producers else UInt32(0),
-                num_k_blocks,
-                k_stride,
-            ):
-                var buf = k % UInt32(Self.config.num_mbars)
-                var phase = (k / UInt32(Self.config.num_mbars)) & 1
-                # An NVFP4 scale row comes from the indices alone, so its
-                # load overlaps the buffer-free wait below.
-                var scale_rows = SIMD[DType.int32, 2](-1)
-                comptime if Self.is_nvfp4:
-                    scale_rows = Self._k_scale_rows(
-                        indices,
-                        scale_rows_base,
-                        k * UInt32(Self.config.B_TOPK)
-                        + cta_id * UInt32(Self.B_TOPK_PER_CTA),
-                        UInt32(top_k_length),
-                    )
-                # Free the previous occupant (block k-num_mbars): cg1's shared
-                # buffer frees after PV (sv_done); cg2's K-only buffer frees
-                # after QK consumes it (qk_done).  qk_done is indexed by
-                # NUM_S_SLOTS (the S-ring modulus), NOT num_mbars -- the K
-                # SMEM buffer-free gating condition (k >= num_mbars) and the
-                # specific block being freed (free_k) are unchanged, only the
-                # array we query for "has QK(free_k) fired" uses its own
-                # (decoupled) modulus.
-                if k >= UInt32(Self.config.num_mbars):
-                    var free_k = k - UInt32(Self.config.num_mbars)
-                    comptime if Self.is_cg2:
-                        var free_buf_s = free_k % UInt32(
-                            Self.SMemType.NUM_S_SLOTS
-                        )
-                        var free_phase_s = (
-                            free_k / UInt32(Self.SMemType.NUM_S_SLOTS)
-                        ) & 1
-                        qk_done_ptr[free_buf_s].wait(free_phase_s)
-                    else:
-                        var free_buf = free_k % UInt32(Self.config.num_mbars)
-                        var free_phase = (
-                            free_k / UInt32(Self.config.num_mbars)
-                        ) & 1
-                        sv_done_ptr[free_buf].wait(free_phase)
-                Self._load_kv_fp8(
-                    kv_tma_op,
-                    indices,
-                    kv_lut,
-                    kv_ptr.unsafe_offset(
-                        buf * UInt32(Self.SMemType.KV_STAGE_SIZE)
-                    ),
-                    d_indices_ptr.unsafe_offset(
-                        buf * UInt32(Self.config.B_TOPK)
-                    ),
-                    kv_ready_ptr.unsafe_offset(buf),
-                    k,
-                    indices_base,
-                    local_warp_idx,
-                    cta_id,
-                    bar_slot,
+            if warp_idx == 0:
+                tcgen05_alloc[Int32(Self.config.cta_group)](
+                    tmem_addr_ptr, Self.config.sm100_tmem_cols
                 )
-                comptime if Self.is_nvfp4:
-                    # Scales are fetched while the gather is in flight; once
-                    # it lands, expand K in place and hand it to the MMA.
-                    var sf = Self._load_k_scales(scale_rows, kv_lut)
-                    kv_ready_ptr[buf].wait(phase)
-                    Self._dequant_k_nvfp4(
+                tcgen05_release_allocation_lock[Int32(Self.config.cta_group)]()
+            barrier()
+
+            if warpgroup_idx == 0:
+                comptime if Self.is_cg2:
+                    warpgroup_reg_alloc[240]()
+                else:
+                    warpgroup_reg_alloc[168]()
+                comptime if Self.role_local_k_blocks:
+                    num_k_blocks = max(
+                        ceildiv(
+                            opaque_u32(top_k_length), UInt32(Self.config.B_TOPK)
+                        ),
+                        1,
+                    )
+                Self._softmax_epilogue(
+                    p_ptr,
+                    kv_ptr,
+                    rowwise_max_ptr,
+                    rowwise_sum_ptr,
+                    is_k_valid_ptr,
+                    sv_done_ptr,
+                    qk_done_ptr,
+                    p_free_ptr,
+                    so_ready_ptr,
+                    k_valid_ready_ptr,
+                    k_valid_free_ptr,
+                    tmem_addr_ptr,
+                    o_tma_op,
+                    scale,
+                    attn_sink_ptr,
+                    num_k_blocks,
+                    seq_idx,
+                    cta_id,
+                )
+            elif warpgroup_idx == 1 or (
+                Self.dual_k_producers and warpgroup_idx == 2
+            ):
+                # K producer.  cg2 frees WG2 to be the V producer; both cg2
+                # producers dealloc to 64 (fp8 gather is light -- no dequant
+                # staging) so WG0's softmax epilogue can absorb the freed regs,
+                # mirroring cg1's WG2/WG3 dealloc[88] idle/mma pattern.
+                # An NVFP4 cg1 cache has no V producer, so WG2 expands every other
+                # K block alongside WG1: one warp per scheduler cannot hide the
+                # expansion's latency.
+                comptime if Self.is_cg2:
+                    # An NVFP4 producer holds a row-half of packed K in registers.
+                    warpgroup_reg_dealloc[80 if Self.is_nvfp4 else 64]()
+                elif Self.dual_k_producers:
+                    warpgroup_reg_dealloc[112]()
+                else:
+                    warpgroup_reg_alloc[168]()
+                comptime if Self.role_local_k_blocks:
+                    num_k_blocks = max(
+                        ceildiv(
+                            opaque_u32(top_k_length), UInt32(Self.config.B_TOPK)
+                        ),
+                        1,
+                    )
+                # Only the dual-producer path needs a per-producer barrier id; a
+                # runtime id on the single cg2 producer costs h128 about 6%.
+                var producer = UInt32(0)
+                comptime if Self.dual_k_producers:
+                    producer = UInt32(warpgroup_idx - 1)
+                var bar_slot = Int32(producer)
+                var local_warp_idx = UInt32(warp_id() - 4) - producer * 4
+                comptime k_stride = UInt32(2 if Self.dual_k_producers else 1)
+                for k in range(
+                    producer if Self.dual_k_producers else UInt32(0),
+                    num_k_blocks,
+                    k_stride,
+                ):
+                    var buf = k % UInt32(Self.config.num_mbars)
+                    var phase = (k / UInt32(Self.config.num_mbars)) & 1
+                    # An NVFP4 scale row comes from the indices alone, so its
+                    # load overlaps the buffer-free wait below.
+                    var scale_rows = SIMD[DType.int64, 2](-1)
+                    comptime if Self.is_nvfp4:
+                        scale_rows = Self._k_scale_rows(
+                            indices,
+                            scale_rows_base,
+                            k * UInt32(Self.config.B_TOPK)
+                            + cta_id * UInt32(Self.B_TOPK_PER_CTA),
+                            UInt32(top_k_length),
+                        )
+                    # Free the previous occupant (block k-num_mbars): cg1's shared
+                    # buffer frees after PV (sv_done); cg2's K-only buffer frees
+                    # after QK consumes it (qk_done).  qk_done is indexed by
+                    # NUM_S_SLOTS (the S-ring modulus), NOT num_mbars -- the K
+                    # SMEM buffer-free gating condition (k >= num_mbars) and the
+                    # specific block being freed (free_k) are unchanged, only the
+                    # array we query for "has QK(free_k) fired" uses its own
+                    # (decoupled) modulus.
+                    if k >= UInt32(Self.config.num_mbars):
+                        var free_k = k - UInt32(Self.config.num_mbars)
+                        comptime if Self.is_cg2:
+                            var free_buf_s = free_k % UInt32(
+                                Self.SMemType.NUM_S_SLOTS
+                            )
+                            var free_phase_s = (
+                                free_k / UInt32(Self.SMemType.NUM_S_SLOTS)
+                            ) & 1
+                            qk_done_ptr[free_buf_s].wait(free_phase_s)
+                        else:
+                            var free_buf = free_k % UInt32(
+                                Self.config.num_mbars
+                            )
+                            var free_phase = (
+                                free_k / UInt32(Self.config.num_mbars)
+                            ) & 1
+                            sv_done_ptr[free_buf].wait(free_phase)
+                    Self._load_kv_fp8(
+                        kv_tma_op,
+                        indices,
+                        kv_lut,
                         kv_ptr.unsafe_offset(
                             buf * UInt32(Self.SMemType.KV_STAGE_SIZE)
                         ),
-                        sf,
-                        bar_slot,
-                    )
-                    if local_warp_idx == 0 and elect_one_sync():
-                        comptime if Self.is_cg2:
-                            k_ready_ptr[buf].arrive_cluster(UInt32(0))
-                        else:
-                            _ = k_ready_ptr[buf].arrive()
-                else:
-                    # cg2: wait the local K TMA, then arrive the leader's
-                    # cross-CTA k_ready (the 2SM MMA on CTA0 reads BOTH CTAs'
-                    # K).
-                    comptime if Self.is_cg2:
-                        kv_ready_ptr[buf].wait(phase)
-                        if local_warp_idx == 0 and elect_one_sync():
-                            k_ready_ptr[buf].arrive_cluster(UInt32(0))
-        elif warpgroup_idx == 2:
-            comptime if Self.is_cg2:
-                # V producer (cg2): gather all B_TOPK keys' per-CTA depth
-                # slice.  Dealloc to 64, same rationale as WG1 above -- this
-                # WG previously had no setmaxnreg call at all and fell
-                # through to the 128-reg launch default.
-                warpgroup_reg_dealloc[80 if Self.is_nvfp4 else 64]()
-                var local_warp_idx = UInt32(warp_id() - 8)
-                for k in range(num_k_blocks):
-                    var buf = k % UInt32(Self.config.num_mbars)
-                    var phase = (k / UInt32(Self.config.num_mbars)) & 1
-                    var scale_row = -1
-                    comptime if Self.is_nvfp4:
-                        scale_row = Self._v_scale_row(
-                            indices,
-                            scale_rows_base,
-                            k * UInt32(Self.config.B_TOPK),
-                            UInt32(top_k_length),
-                        )
-                    # Free the V buffer's previous occupant after PV consumed it.
-                    if k >= UInt32(Self.config.num_mbars):
-                        var free_k = k - UInt32(Self.config.num_mbars)
-                        var free_buf = free_k % UInt32(Self.config.num_mbars)
-                        var free_phase = (
-                            free_k / UInt32(Self.config.num_mbars)
-                        ) & 1
-                        sv_done_ptr[free_buf].wait(free_phase)
-                    Self._load_v_fp8(
-                        v_tma_op,
-                        indices,
-                        kv_lut,
-                        v_ptr.unsafe_offset(
-                            buf * UInt32(Self.SMemType.V_STAGE_SIZE)
-                        ),
-                        d_indices_v_ptr.unsafe_offset(
+                        d_indices_ptr.unsafe_offset(
                             buf * UInt32(Self.config.B_TOPK)
                         ),
-                        v_tma_done_ptr.unsafe_offset(buf),
+                        kv_ready_ptr.unsafe_offset(buf),
                         k,
                         indices_base,
                         local_warp_idx,
                         cta_id,
+                        bar_slot,
                     )
                     comptime if Self.is_nvfp4:
-                        var sf = Self._load_v_scales(scale_row, kv_lut, cta_id)
-                        v_tma_done_ptr[buf].wait(phase)
-                        Self._dequant_v_nvfp4(
+                        # Scales are fetched while the gather is in flight; once
+                        # it lands, expand K in place and hand it to the MMA.
+                        var sf = Self._load_k_scales(scale_rows, kv_lut)
+                        kv_ready_ptr[buf].wait(phase)
+                        Self._dequant_k_nvfp4(
+                            kv_ptr.unsafe_offset(
+                                buf * UInt32(Self.SMemType.KV_STAGE_SIZE)
+                            ),
+                            sf,
+                            bar_slot,
+                        )
+                        if local_warp_idx == 0 and elect_one_sync():
+                            comptime if Self.is_cg2:
+                                k_ready_ptr[buf].arrive_cluster(UInt32(0))
+                            else:
+                                _ = k_ready_ptr[buf].arrive()
+                    else:
+                        # cg2: wait the local K TMA, then arrive the leader's
+                        # cross-CTA k_ready (the 2SM MMA on CTA0 reads BOTH CTAs'
+                        # K).
+                        comptime if Self.is_cg2:
+                            kv_ready_ptr[buf].wait(phase)
+                            if local_warp_idx == 0 and elect_one_sync():
+                                k_ready_ptr[buf].arrive_cluster(UInt32(0))
+            elif warpgroup_idx == 2:
+                comptime if Self.is_cg2:
+                    # V producer (cg2): gather all B_TOPK keys' per-CTA depth
+                    # slice.  Dealloc to 64, same rationale as WG1 above -- this
+                    # WG previously had no setmaxnreg call at all and fell
+                    # through to the 128-reg launch default.
+                    warpgroup_reg_dealloc[80 if Self.is_nvfp4 else 64]()
+                    comptime if Self.role_local_k_blocks:
+                        num_k_blocks = max(
+                            ceildiv(
+                                opaque_u32(top_k_length),
+                                UInt32(Self.config.B_TOPK),
+                            ),
+                            1,
+                        )
+                    var local_warp_idx = UInt32(warp_id() - 8)
+                    for k in range(num_k_blocks):
+                        var buf = k % UInt32(Self.config.num_mbars)
+                        var phase = (k / UInt32(Self.config.num_mbars)) & 1
+                        var scale_row = -1
+                        comptime if Self.is_nvfp4:
+                            scale_row = Self._v_scale_row(
+                                indices,
+                                scale_rows_base,
+                                k * UInt32(Self.config.B_TOPK),
+                                UInt32(top_k_length),
+                            )
+                        # Free the V buffer's previous occupant after PV consumed it.
+                        if k >= UInt32(Self.config.num_mbars):
+                            var free_k = k - UInt32(Self.config.num_mbars)
+                            var free_buf = free_k % UInt32(
+                                Self.config.num_mbars
+                            )
+                            var free_phase = (
+                                free_k / UInt32(Self.config.num_mbars)
+                            ) & 1
+                            sv_done_ptr[free_buf].wait(free_phase)
+                        Self._load_v_fp8(
+                            v_tma_op,
+                            indices,
+                            kv_lut,
                             v_ptr.unsafe_offset(
                                 buf * UInt32(Self.SMemType.V_STAGE_SIZE)
                             ),
-                            sf,
+                            d_indices_v_ptr.unsafe_offset(
+                                buf * UInt32(Self.config.B_TOPK)
+                            ),
+                            v_tma_done_ptr.unsafe_offset(buf),
+                            k,
+                            indices_base,
+                            local_warp_idx,
+                            cta_id,
                         )
-                    else:
-                        v_tma_done_ptr[buf].wait(phase)
-                    if local_warp_idx == 0 and elect_one_sync():
-                        v_ready_ptr[buf].arrive_cluster(UInt32(0))
+                        comptime if Self.is_nvfp4:
+                            var sf = Self._load_v_scales(
+                                scale_row, kv_lut, cta_id
+                            )
+                            v_tma_done_ptr[buf].wait(phase)
+                            Self._dequant_v_nvfp4(
+                                v_ptr.unsafe_offset(
+                                    buf * UInt32(Self.SMemType.V_STAGE_SIZE)
+                                ),
+                                sf,
+                            )
+                        else:
+                            v_tma_done_ptr[buf].wait(phase)
+                        if local_warp_idx == 0 and elect_one_sync():
+                            v_ready_ptr[buf].arrive_cluster(UInt32(0))
+                else:
+                    # V shares the KV buffer -> no separate V producer. Idle.
+                    warpgroup_reg_dealloc[88]()
             else:
-                # V shares the KV buffer -> no separate V producer. Idle.
                 warpgroup_reg_dealloc[88]()
-        else:
-            warpgroup_reg_dealloc[88]()
-            # Only the leader CTA issues the 2SM MMA; it drives both CTAs' TMEM.
-            if cta_id == 0 and warp_idx == 12 and elect_one_sync():
-                Self._mma(
-                    q_ptr,
-                    kv_ptr,
-                    p_ptr,
-                    prologue_q_ptr,
-                    kv_ready_ptr,
-                    v_ptr,
-                    k_ready_ptr,
-                    v_ready_ptr,
-                    qk_done_ptr,
-                    sv_done_ptr,
-                    so_ready_ptr,
-                    p_free_ptr,
-                    num_k_blocks,
-                )
-            elif warp_idx == 13 and lane_idx < Self.SMemType.NUM_KV_VALID_LANES:
-                Self.Common.kv_valid_producer(
-                    indices,
-                    is_k_valid_ptr,
-                    k_valid_ready_ptr,
-                    k_valid_free_ptr,
-                    UInt32(lane_idx),
-                    indices_base,
-                    Int32(num_kv_rows),
-                    Int32(top_k_length),
-                    Int(num_k_blocks),
-                )
+                # Only the leader CTA issues the 2SM MMA; it drives both CTAs' TMEM.
+                if cta_id == 0 and warp_idx == 12 and elect_one_sync():
+                    comptime if Self.role_local_k_blocks:
+                        num_k_blocks = max(
+                            ceildiv(
+                                opaque_u32(top_k_length),
+                                UInt32(Self.config.B_TOPK),
+                            ),
+                            1,
+                        )
+                    Self._mma(
+                        q_ptr,
+                        kv_ptr,
+                        p_ptr,
+                        prologue_q_ptr,
+                        kv_ready_ptr,
+                        v_ptr,
+                        k_ready_ptr,
+                        v_ready_ptr,
+                        qk_done_ptr,
+                        sv_done_ptr,
+                        so_ready_ptr,
+                        p_free_ptr,
+                        num_k_blocks,
+                    )
+                elif (
+                    warp_idx == 13
+                    and lane_idx < Self.SMemType.NUM_KV_VALID_LANES
+                ):
+                    comptime if Self.role_local_k_blocks:
+                        num_k_blocks = max(
+                            ceildiv(
+                                opaque_u32(top_k_length),
+                                UInt32(Self.config.B_TOPK),
+                            ),
+                            1,
+                        )
+                    Self.Common.kv_valid_producer(
+                        indices,
+                        is_k_valid_ptr,
+                        k_valid_ready_ptr,
+                        k_valid_free_ptr,
+                        UInt32(lane_idx),
+                        indices_base,
+                        Int32(num_kv_rows),
+                        Int32(top_k_length),
+                        Int(num_k_blocks),
+                    )
 
     # ------------------------------------------------------------------
     # MMA warp (WG3 warp 12, single elected lane): QK^T(k) then PV(k-1).
@@ -1561,18 +1632,18 @@ struct MLAPrefillSparseQKVFP8[
     @inline(.always)
     @staticmethod
     def _mma(
-        q_ptr: MutPointer[Scalar[FP8_TYPE], address_space=.SHARED, ...],
-        kv_ptr: MutPointer[Scalar[FP8_TYPE], address_space=.SHARED, ...],
-        p_ptr: MutPointer[Scalar[FP8_TYPE], address_space=.SHARED, ...],
-        prologue_q: MutPointer[SharedMemBarrier, address_space=.SHARED, ...],
-        kv_ready: MutPointer[SharedMemBarrier, address_space=.SHARED, ...],
-        v_ptr: MutPointer[Scalar[FP8_TYPE], address_space=.SHARED, ...],
-        k_ready: MutPointer[SharedMemBarrier, address_space=.SHARED, ...],
-        v_ready: MutPointer[SharedMemBarrier, address_space=.SHARED, ...],
-        qk_done: MutPointer[SharedMemBarrier, address_space=.SHARED, ...],
-        sv_done: MutPointer[SharedMemBarrier, address_space=.SHARED, ...],
-        so_ready: MutPointer[SharedMemBarrier, address_space=.SHARED, ...],
-        p_free: MutPointer[SharedMemBarrier, address_space=.SHARED, ...],
+        q_ptr: MutPointer[Scalar[FP8_TYPE], address_space=.shared, ...],
+        kv_ptr: MutPointer[Scalar[FP8_TYPE], address_space=.shared, ...],
+        p_ptr: MutPointer[Scalar[FP8_TYPE], address_space=.shared, ...],
+        prologue_q: MutPointer[SharedMemBarrier, address_space=.shared, ...],
+        kv_ready: MutPointer[SharedMemBarrier, address_space=.shared, ...],
+        v_ptr: MutPointer[Scalar[FP8_TYPE], address_space=.shared, ...],
+        k_ready: MutPointer[SharedMemBarrier, address_space=.shared, ...],
+        v_ready: MutPointer[SharedMemBarrier, address_space=.shared, ...],
+        qk_done: MutPointer[SharedMemBarrier, address_space=.shared, ...],
+        sv_done: MutPointer[SharedMemBarrier, address_space=.shared, ...],
+        so_ready: MutPointer[SharedMemBarrier, address_space=.shared, ...],
+        p_free: MutPointer[SharedMemBarrier, address_space=.shared, ...],
         num_k_blocks: UInt32,
     ):
         var e = elect()
@@ -1712,27 +1783,27 @@ struct MLAPrefillSparseQKVFP8[
     @inline(.always)
     @staticmethod
     def _softmax_epilogue(
-        p_ptr: MutPointer[Scalar[FP8_TYPE], address_space=.SHARED, ...],
-        kv_ptr: MutPointer[Scalar[FP8_TYPE], address_space=.SHARED, ...],
-        rowwise_max_ptr: MutPointer[Float32, address_space=.SHARED, ...],
-        rowwise_sum_ptr: MutPointer[Float32, address_space=.SHARED, ...],
-        is_k_valid_ptr: MutPointer[UInt8, address_space=.SHARED, ...],
-        sv_done_ptr: MutPointer[SharedMemBarrier, address_space=.SHARED, ...],
-        qk_done_ptr: MutPointer[SharedMemBarrier, address_space=.SHARED, ...],
-        p_free_ptr: MutPointer[SharedMemBarrier, address_space=.SHARED, ...],
-        so_ready_ptr: MutPointer[SharedMemBarrier, address_space=.SHARED, ...],
+        p_ptr: MutPointer[Scalar[FP8_TYPE], address_space=.shared, ...],
+        kv_ptr: MutPointer[Scalar[FP8_TYPE], address_space=.shared, ...],
+        rowwise_max_ptr: MutPointer[Float32, address_space=.shared, ...],
+        rowwise_sum_ptr: MutPointer[Float32, address_space=.shared, ...],
+        is_k_valid_ptr: MutPointer[UInt8, address_space=.shared, ...],
+        sv_done_ptr: MutPointer[SharedMemBarrier, address_space=.shared, ...],
+        qk_done_ptr: MutPointer[SharedMemBarrier, address_space=.shared, ...],
+        p_free_ptr: MutPointer[SharedMemBarrier, address_space=.shared, ...],
+        so_ready_ptr: MutPointer[SharedMemBarrier, address_space=.shared, ...],
         k_valid_ready_ptr: MutPointer[
-            SharedMemBarrier, address_space=.SHARED, ...
+            SharedMemBarrier, address_space=.shared, ...
         ],
         k_valid_free_ptr: MutPointer[
-            SharedMemBarrier, address_space=.SHARED, ...
+            SharedMemBarrier, address_space=.shared, ...
         ],
-        tmem_addr_ptr: MutPointer[UInt32, address_space=.SHARED, ...],
+        tmem_addr_ptr: MutPointer[UInt32, address_space=.shared, ...],
         o_tma_op: TMATensorTile[
             Self.output_dtype, Self.o_tile_shape, Self.o_desc_shape
         ],
         scale: Float32,
-        attn_sink_ptr: Optional[ImmPointer[Float32, ImmutAnyOrigin]],
+        attn_sink_ptr: Optional[ImmPointer[Float32, ImmAnyOrigin]],
         num_k_blocks: UInt32,
         seq_idx: UInt32,
         cta_id: UInt32,
@@ -1948,22 +2019,24 @@ struct MLAPrefillSparseQKVFP8[
 
         var output_scale: Float32
         var sink_row = idx_in_wg % UInt32(64)
-        if attn_sink_ptr and sink_row < UInt32(Self.NUM_Q_HEADS_PER_CTA):
-            # At cg2 this CTA owns heads [cta_id*NUM_Q_HEADS_PER_CTA, ...).
-            var sink_head_idx = (
-                cta_id * UInt32(Self.NUM_Q_HEADS_PER_CTA) + sink_row
-            )
-            var attn_sink_val = attn_sink_ptr.unsafe_value()[
-                Int(sink_head_idx)
-            ] * Float32(log2e)
-            # `li` carries the +P_FP8_BIAS lift (see the P numerators); the sink
-            # term must carry the SAME bias so the exp2(P_FP8_BIAS) factor
-            # cancels in output_scale (MHA's fp8-bias path simply has no sink).
-            output_scale = 1.0 / (
-                li + exp2(attn_sink_val - mi + Self.P_FP8_BIAS)
-            )
-        else:
-            output_scale = 1.0 / li
+        match attn_sink_ptr:
+            case .some(sink_ptr) if sink_row < UInt32(Self.NUM_Q_HEADS_PER_CTA):
+                # At cg2 this CTA owns heads [cta_id*NUM_Q_HEADS_PER_CTA, ...).
+                var sink_head_idx = (
+                    cta_id * UInt32(Self.NUM_Q_HEADS_PER_CTA) + sink_row
+                )
+                var attn_sink_val = sink_ptr[Int(sink_head_idx)] * Float32(
+                    log2e
+                )
+                # `li` carries the +P_FP8_BIAS lift (see the P numerators); the
+                # sink term must carry the SAME bias so the exp2(P_FP8_BIAS)
+                # factor cancels in output_scale (MHA's fp8-bias path simply has
+                # no sink).
+                output_scale = 1.0 / (
+                    li + exp2(attn_sink_val - mi + Self.P_FP8_BIAS)
+                )
+            case _:
+                output_scale = 1.0 / li
 
         var have_valid_indices = warp.vote[.uint32](
             li != Float32(0.0)
@@ -2012,9 +2085,18 @@ struct MLAPrefillSparseQKVFP8[
                     var pad_row = Int(
                         head_local >= UInt32(Self.NUM_Q_HEADS_PER_CTA)
                     )
+                    # Each pad thread gets its own dump slot: the two depth-column
+                    # warps of a head row share head_local.
+                    var dump_slot = Int(
+                        depth_col_block
+                    ) * Self.PADDED_HEADS_PER_CTA + Int(head_local)
                     var store_off = (
                         smem_offset * (1 - pad_row)
-                        + (Self.SMemType.O_SIZE - 2) * pad_row
+                        + (
+                            Self.SMemType.O_SIZE
+                            - 2 * (2 * Self.PADDED_HEADS_PER_CTA - dump_slot)
+                        )
+                        * pad_row
                     )
                     (o_ptr.unsafe_offset(store_off)).unsafe_store[width=2](v)
 
@@ -2053,139 +2135,184 @@ def mla_prefill_sparse_qkv_fp8[
     q_depth: Int,
     scale_block_size: Int,
 ](
-    output: TileTensor[output_dtype, address_space=.GENERIC, ...],
-    q: TileTensor[q_type, address_space=.GENERIC, ...],
+    output: TileTensor[output_dtype, address_space=.generic, ...],
+    q: TileTensor[q_type, address_space=.generic, ...],
     kv_cache: cache_t,
-    indices: TileTensor[.uint32, address_space=.GENERIC, ...],
-    topk_lengths: TileTensor[.uint32, address_space=.GENERIC, ...],
-    attn_sink_ptr: Optional[ImmPointer[Float32, ImmutAnyOrigin]],
+    indices: TileTensor[.uint32, address_space=.generic, ...],
+    topk_lengths: TileTensor[.uint32, address_space=.generic, ...],
+    attn_sink_ptr: Optional[ImmPointer[Float32, ImmAnyOrigin]],
     scale: Float32,
     indices_stride: Int32,
     ctx: DeviceContext,
 ) raises:
-    comptime assert q_depth == config.input_qk_depth
-    comptime assert config.qk_depth == 576
-    comptime assert (
-        config.input_qk_depth == 576 or config.input_qk_depth == 512
-    ), "sparse MLA prefill supports a 576 (rotary) or 512 (NoPE) row"
-    # head=128 runs the 2-CTA (cta_group=2) f8f6f4 tile; head<=64 runs the
-    # single-CTA shared-KV tile.  The two paths are separate comptime branches
-    # keyed on config.cta_group throughout this file.
-    comptime assert (config.cta_group == 2 and config.num_q_heads == 128) or (
-        config.cta_group == 1
-        and 0 < config.num_q_heads
-        and config.num_q_heads <= 64
-        and config.num_q_heads % 8 == 0
-    ), (
-        "native-fp8 sparse MLA prefill: num_q_heads must be 128 (cta_group=2)"
-        " or a multiple of 8 in (0, 64] (cta_group=1)"
-    )
-    comptime assert config.num_kv_heads == 1
-    comptime assert (
-        not mla_kv_is_nvfp4[KVCacheMHAOperand[cache_t]]()
-        or config.input_qk_depth == config.v_depth + NVFP4_MLA_ROPE_DIM
-    ), "an NVFP4 row is the packed latent (V) followed by FP8 rope dims"
-    # Operands are native FP8; the output is `config.qkv_dtype` (bf16). Q is FP8
-    # (unlike the BF16-KV path where Q stays bf16), so `q_type == FP8_TYPE`.
-    comptime assert q_type == FP8_TYPE
-    comptime assert (
-        cache_t.dtype == FP8_TYPE
-        or mla_kv_is_nvfp4[KVCacheMHAOperand[cache_t]]()
-    ), "the cache must be unit-scale FP8 or packed NVFP4"
-    comptime assert output_dtype == config.qkv_dtype
-    # Unit-scale (scale_block_size == 0) is the DSv3.2 production path: FP8
-    # latents read at scale 1, so kv_scale == v_scale == 1 and the softmax /
-    # output scales match the BF16-KV kernel's unit-scale formulas. Tensorwise
-    # and blockwise scale-fold are a follow-up.
-    comptime assert scale_block_size == 0, (
-        "native-fp8 sparse MLA prefill currently supports scale_block_size == 0"
-        " (unit-scale, the DSv3.2 production path); tensorwise/blockwise"
-        " scale-fold is a follow-up"
-    )
-
-    var num_q_rows = q_num_matrix_view_rows(q)
-    var kv_operand = KVCacheMHAOperand(kv_cache)
-
-    var q_tma_op = create_tensor_tile[
-        coord[1, config.num_q_heads // config.cta_group, q_depth],
-        swizzle_mode=SW64,
-    ](ctx, q)
-
-    comptime Kernel = MLAPrefillSparseQKVFP8[
-        KVLUTType=type_of(kv_operand),
-        output_dtype=output_dtype,
-        config=config,
-    ]
-
-    # k-major SW64 FP8 gather (box_width 64, one col-group per 64 columns of the
-    # row as stored).  The K producer gathers this CTA's B_TOPK/cta_group rows.
-    # The cg2 V producer reuses this SAME descriptor to gather all B_TOPK keys'
-    # per-CTA depth slice.  A packed NVFP4 cache is gathered as whole rows of
-    # int64 words instead, and its cg2 V producer gets a narrower descriptor.
-    var kv_tma_op = kv_operand.create_gather4_tma_tile[
-        tile_width=Kernel.KV_GATHER_TILE_WIDTH,
-        tile_stride=Kernel.KV_GATHER_TILE_WIDTH,
-        swizzle_mode=Kernel.KV_GATHER_SWIZZLE,
-        tile_height=config.B_TOPK,
-        tma_dtype=Kernel.KV_TMA_DTYPE,
-    ](ctx)
-    # Only the cg2 NVFP4 V producer needs its own descriptor; every other
-    # configuration reuses K's (the two types are then identical, but the
-    # compiler sees them as unfolded expressions, hence the rebinds).
-    comptime VTMA = TMATensorTile[
-        Kernel.KV_TMA_DTYPE, Kernel.v_tile_shape, Kernel.v_desc_shape
-    ]
-    var v_tma_op: VTMA
-    comptime if Kernel.is_nvfp4 and Kernel.is_cg2:
-        v_tma_op = rebind[VTMA](
-            kv_operand.create_gather4_tma_tile[
-                tile_width=Kernel.V_GATHER_TILE_WIDTH,
-                tile_stride=Kernel.KV_GATHER_TILE_WIDTH,
-                swizzle_mode=Kernel.KV_GATHER_SWIZZLE,
-                tile_height=config.B_TOPK,
-                tma_dtype=Kernel.KV_TMA_DTYPE,
-            ](ctx)
+    # 1 runs the sparse decode kernel instead, for the `_decode_core` test
+    # twins; production picks the route in the graph.
+    comptime decode = get_defined_int["MLA_SPARSE_PREFILL_DECODE", 0]()
+    comptime assert decode == 0 or decode == 1
+    comptime if decode != 0:
+        comptime assert q_depth == config.input_qk_depth
+        comptime assert config.num_kv_heads == 1
+        comptime assert (
+            config.v_depth == 512
+        ), "the shared core writes 512 latent columns"
+        comptime assert sm100_sparse_mla_heads_ok[
+            config.num_q_heads
+        ](), "sparse MLA heads must be 128 or a multiple of 8 through 64"
+        comptime assert type_of(topk_lengths).flat_rank == 1
+        comptime assert type_of(indices).flat_rank == 1
+        comptime assert topk_lengths.element_size == 1
+        comptime assert indices.element_size == 1
+        comptime assert q_type == FP8_TYPE
+        comptime assert (
+            cache_t.dtype == FP8_TYPE
+            or mla_kv_is_nvfp4[KVCacheMHAOperand[cache_t]]()
+        ), "native FP8 prefill needs unit-scale FP8 or NVFP4 cache"
+        comptime assert output_dtype == config.qkv_dtype
+        comptime assert scale_block_size == 0
+        mla_sparse_attention_flat[
+            num_heads=config.num_q_heads,
+            depth=q_depth,
+            scale_block_size_override=0,
+        ](
+            output,
+            q,
+            kv_cache,
+            indices.unsafe_ptr()
+            .unsafe_mut_cast[True]()
+            .unsafe_bitcast[Int32]()
+            .as_unsafe_any_origin(),
+            Int(indices_stride),
+            topk_lengths,
+            attn_sink_ptr,
+            scale,
+            ctx,
         )
     else:
-        v_tma_op = rebind[VTMA](kv_tma_op)
+        comptime assert q_depth == config.input_qk_depth
+        comptime assert config.qk_depth == 576
+        comptime assert (
+            config.input_qk_depth == 576 or config.input_qk_depth == 512
+        ), "sparse MLA prefill supports a 576 (rotary) or 512 (NoPE) row"
+        # head=128 runs the 2-CTA (cta_group=2) f8f6f4 tile; head<=64 runs the
+        # single-CTA shared-KV tile.  The two paths are separate comptime branches
+        # keyed on config.cta_group throughout this file.
+        comptime assert (
+            config.cta_group == 2 and config.num_q_heads == 128
+        ) or (
+            config.cta_group == 1
+            and 0 < config.num_q_heads
+            and config.num_q_heads <= 64
+            and config.num_q_heads % 8 == 0
+        ), (
+            "native-fp8 sparse MLA prefill: num_q_heads must be 128"
+            " (cta_group=2) or a multiple of 8 in (0, 64] (cta_group=1)"
+        )
+        comptime assert config.num_kv_heads == 1
+        comptime assert (
+            not mla_kv_is_nvfp4[KVCacheMHAOperand[cache_t]]()
+            or config.input_qk_depth == config.v_depth + NVFP4_MLA_ROPE_DIM
+        ), "an NVFP4 row is the packed latent (V) followed by FP8 rope dims"
+        # Operands are native FP8; the output is `config.qkv_dtype` (bf16). Q is FP8
+        # (unlike the BF16-KV path where Q stays bf16), so `q_type == FP8_TYPE`.
+        comptime assert q_type == FP8_TYPE
+        comptime assert (
+            cache_t.dtype == FP8_TYPE
+            or mla_kv_is_nvfp4[KVCacheMHAOperand[cache_t]]()
+        ), "the cache must be unit-scale FP8 or packed NVFP4"
+        comptime assert output_dtype == config.qkv_dtype
+        # Unit-scale (scale_block_size == 0) is the DSv3.2 production path: FP8
+        # latents read at scale 1, so kv_scale == v_scale == 1 and the softmax /
+        # output scales match the BF16-KV kernel's unit-scale formulas. Tensorwise
+        # and blockwise scale-fold are a follow-up.
+        comptime assert scale_block_size == 0, (
+            "native-fp8 sparse MLA prefill currently supports scale_block_size"
+            " == 0 (unit-scale, the DSv3.2 production path);"
+            " tensorwise/blockwise scale-fold is a follow-up"
+        )
 
-    var output_2d = output.reshape(
-        row_major(num_q_rows * config.num_q_heads, config.v_depth)
-    )
-    var o_tma_op = create_tensor_tile[
-        coord[config.num_q_heads // config.cta_group, config.v_depth],
-        swizzle_mode=TensorMapSwizzle.SWIZZLE_128B,
-        __desc_shape=coord[config.num_q_heads // config.cta_group, 64],
-    ](ctx, output_2d)
+        var num_q_rows = q_num_matrix_view_rows(q)
+        var kv_operand = KVCacheMHAOperand(kv_cache)
 
-    comptime assert type_of(topk_lengths).flat_rank == 1
-    comptime assert type_of(indices).flat_rank == 1
-    comptime assert topk_lengths.element_size == 1
-    comptime assert indices.element_size == 1
-    comptime kernel = Kernel.kernel[
-        type_of(topk_lengths).LayoutType,
-        type_of(indices).LayoutType,
-        type_of(topk_lengths).Engine,
-        type_of(indices).Engine,
-    ]
+        var q_tma_op = create_tensor_tile[
+            coord[1, config.num_q_heads // config.cta_group, q_depth],
+            swizzle_mode=SW64,
+        ](ctx, q)
 
-    comptime smem_size = size_of[Kernel.SMemType]()
+        comptime Kernel = MLAPrefillSparseQKVFP8[
+            KVLUTType=type_of(kv_operand),
+            output_dtype=output_dtype,
+            config=config,
+        ]
 
-    ctx.enqueue_function[kernel](
-        q_tma_op,
-        kv_tma_op,
-        o_tma_op,
-        topk_lengths,
-        indices,
-        kv_operand,
-        scale,
-        attn_sink_ptr,
-        indices_stride,
-        v_tma_op,
-        grid_dim=(config.cta_group * num_q_rows, 1, 1),
-        block_dim=(config.num_threads, 1, 1),
-        shared_mem_bytes=smem_size,
-        func_attribute=FuncAttribute.MAX_DYNAMIC_SHARED_SIZE_BYTES(
-            UInt32(smem_size)
-        ),
-    )
+        # k-major SW64 FP8 gather (box_width 64, one col-group per 64 columns of the
+        # row as stored).  The K producer gathers this CTA's B_TOPK/cta_group rows.
+        # The cg2 V producer reuses this SAME descriptor to gather all B_TOPK keys'
+        # per-CTA depth slice.  A packed NVFP4 cache is gathered as whole rows of
+        # int64 words instead, and its cg2 V producer gets a narrower descriptor.
+        var kv_tma_op = kv_operand.create_gather4_tma_tile[
+            tile_width=Kernel.KV_GATHER_TILE_WIDTH,
+            tile_stride=Kernel.KV_GATHER_TILE_WIDTH,
+            swizzle_mode=Kernel.KV_GATHER_SWIZZLE,
+            tile_height=config.B_TOPK,
+            tma_dtype=Kernel.KV_TMA_DTYPE,
+        ](ctx)
+        # Only the cg2 NVFP4 V producer needs its own descriptor; every other
+        # configuration reuses K's (the two types are then identical, but the
+        # compiler sees them as unfolded expressions, hence the rebinds).
+        comptime VTMA = TMATensorTile[
+            Kernel.KV_TMA_DTYPE, Kernel.v_tile_shape, Kernel.v_desc_shape
+        ]
+        var v_tma_op: VTMA
+        comptime if Kernel.is_nvfp4 and Kernel.is_cg2:
+            v_tma_op = rebind[VTMA](
+                kv_operand.create_gather4_tma_tile[
+                    tile_width=Kernel.V_GATHER_TILE_WIDTH,
+                    tile_stride=Kernel.KV_GATHER_TILE_WIDTH,
+                    swizzle_mode=Kernel.KV_GATHER_SWIZZLE,
+                    tile_height=config.B_TOPK,
+                    tma_dtype=Kernel.KV_TMA_DTYPE,
+                ](ctx)
+            )
+        else:
+            v_tma_op = rebind[VTMA](kv_tma_op)
+
+        var output_2d = output.reshape(
+            row_major(num_q_rows * config.num_q_heads, config.v_depth)
+        )
+        var o_tma_op = create_tensor_tile[
+            coord[config.num_q_heads // config.cta_group, config.v_depth],
+            swizzle_mode=TensorMapSwizzle.SWIZZLE_128B,
+            __desc_shape=coord[config.num_q_heads // config.cta_group, 64],
+        ](ctx, output_2d)
+
+        comptime assert type_of(topk_lengths).flat_rank == 1
+        comptime assert type_of(indices).flat_rank == 1
+        comptime assert topk_lengths.element_size == 1
+        comptime assert indices.element_size == 1
+        comptime kernel = Kernel.kernel[
+            type_of(topk_lengths).LayoutType,
+            type_of(indices).LayoutType,
+            type_of(topk_lengths).Engine,
+            type_of(indices).Engine,
+        ]
+
+        comptime smem_size = size_of[Kernel.SMemType]()
+
+        ctx.enqueue_function[kernel](
+            q_tma_op,
+            kv_tma_op,
+            o_tma_op,
+            topk_lengths,
+            indices,
+            kv_operand,
+            scale,
+            attn_sink_ptr,
+            indices_stride,
+            v_tma_op,
+            execution_config=GridBlockAttributeLaunchConfig(
+                grid_dim=(config.cta_group * num_q_rows, 1, 1),
+                block_dim=(config.num_threads, 1, 1),
+                shared_mem_bytes=smem_size,
+                attributes=pdl_launch_attributes(PDLLevel.ON),
+            ),
+        )

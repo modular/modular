@@ -37,6 +37,7 @@ from max.driver import DLPackArray
 from max.dtype import DType
 
 from . import ops
+from ._api_boundary import register_api_boundaries as _register_api_boundaries
 from .dim import Dim, DimLike
 from .shape import Shape, ShapeLike
 from .type import (
@@ -46,7 +47,6 @@ from .type import (
     TensorType,
     Type,
     _ChainType,
-    _OpaqueType,
 )
 
 MlirType = TypeVar("MlirType", bound=_Type)
@@ -110,8 +110,6 @@ class Value(Generic[MlirType]):
             return TensorValue.from_mlir(cast(_Value[mo.TensorType], value))
         elif isinstance(value.type, mo.ChainType):
             return _ChainValue.from_mlir(cast(_Value[mo.ChainType], value))
-        elif isinstance(value.type, mo.OpaqueType):
-            return _OpaqueValue.from_mlir(cast(_Value[mo.OpaqueType], value))
         elif isinstance(value.type, mo.BufferType):
             return BufferValue.from_mlir(cast(_Value[mo.BufferType], value))
         raise TypeError(f"Invalid mlir value {value=}")
@@ -151,19 +149,6 @@ class Value(Generic[MlirType]):
         )
 
     @property
-    def opaque(self) -> _OpaqueValue:
-        """Returns the Value as an :class:`_OpaqueValue`.
-
-        Raises an exception if the Value is not a _OpaqueValue.
-        """
-        if isinstance(self, _OpaqueValue):
-            return self
-
-        raise TypeError(
-            f"Value is not an _OpaqueValue, was '{type(self).__name__}'"
-        )
-
-    @property
     def type(self) -> Type[MlirType]:
         """Returns the type of the :class:`Value` as a :class:`~max.graph.Type`."""
         raise NotImplementedError
@@ -199,31 +184,6 @@ class _ChainValue(Value[mo.ChainType]):
     def type(self) -> _ChainType:
         """Returns the type of the :class:`_ChainValue` as a :class:`~max.graph.type._ChainType`."""
         return _ChainType.from_mlir(self._mlir_value.type)
-
-
-class _OpaqueValue(Value[mo.OpaqueType]):
-    """Represents an opaque value within a ``Graph``."""
-
-    def __init__(self, value: Value[Any] | _Value[mo.OpaqueType]) -> None:
-        if isinstance(value, _Value):
-            assert isinstance(value.type, mo.OpaqueType)
-            self._mlir_value = value
-        elif isinstance(value, _OpaqueValue):
-            self._mlir_value = value._mlir_value
-        else:
-            raise TypeError(
-                "_OpaqueValue() argument must be an mlir.Value of opaque type "
-                f"or a graph._OpaqueValue, not {type(value).__name__!r}"
-            )
-
-    @classmethod
-    def from_mlir(cls, value: _Value[mo.OpaqueType]) -> _OpaqueValue:
-        return cls(value)
-
-    @property
-    def type(self) -> _OpaqueType:
-        """Returns the type of the :class:`_OpaqueValue` as a :class:`~max.graph.type._OpaqueType`."""
-        return _OpaqueType.from_mlir(self._mlir_value.type)
 
 
 class BufferValue(Value[mo.BufferType]):
@@ -794,11 +754,11 @@ class TensorValue(Value[mo.TensorType]):
         :func:`~max.graph.ops.transfer_to` and is typically used inside
         :meth:`forward` to route activation tensors between devices.
 
-        This is distinct from :meth:`~max.experimental.nn.Module.to`, which is a
+        This is distinct from :meth:`~max.nn.Module.to`, which is a
         **pre-compilation** host-side operation that moves stored weight
         tensors before the graph is built. If you want to place a module's
         weights and computation on a device, use ``Module.to(device)`` before
-        calling :meth:`~max.experimental.nn.Module.compile`.
+        calling :meth:`~max.nn.Module.compile`.
 
         The following example demonstrates how to move a tensor from one device to another:
 
@@ -1377,3 +1337,9 @@ def _is_strong_tensor_value_like(obj: Any) -> TypeGuard[StrongTensorValueLike]:
 
 def _is_tensor_value_like(obj: Any) -> TypeGuard[TensorValueLike]:
     return _is_strong_tensor_value_like(obj) or isinstance(obj, _numeric)
+
+
+# A value's operators and methods create ops (see `_api_boundary`).
+for _cls in (Value, BufferValue, TensorValue):
+    _register_api_boundaries(vars(_cls), "max.graph")
+del _cls

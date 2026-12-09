@@ -137,7 +137,6 @@ Example: Epilogue Warp (context manager)
 """
 
 from layout.tma_async import SharedMemBarrier
-from std.utils.index import IndexList
 from .config import OutputPipelineConfig
 from structured_kernels.pipeline import (
     ProducerConsumerPipeline,
@@ -168,8 +167,8 @@ comptime MbarPtr = SMemPtr[SharedMemBarrier]
 struct StandardTilePayload[
     a_type: DType,
     b_type: DType,
-    a_shape: IndexList[2],  # (BM, BK)
-    b_shape: IndexList[2],  # (BN, BK)
+    a_shape: Tuple[Int, Int],  # (BM, BK)
+    b_shape: Tuple[Int, Int],  # (BN, BK)
     # Pipeline stages
     num_pipeline_stages: Int,
 ](TilePayload):
@@ -264,10 +263,10 @@ struct BlockScaledTilePayload[
     b_type: DType,
     sfa_type: DType,
     sfb_type: DType,
-    a_shape: IndexList[2],  # (BM, BK)
-    b_shape: IndexList[2],  # (BN, BK)
-    sfa_shape: IndexList[2],  # Scale factor A dims
-    sfb_shape: IndexList[2],  # Scale factor B dims
+    a_shape: Tuple[Int, Int],  # (BM, BK)
+    b_shape: Tuple[Int, Int],  # (BN, BK)
+    sfa_shape: Tuple[Int, Int],  # Scale factor A dims
+    sfb_shape: Tuple[Int, Int],  # Scale factor B dims
     # Pipeline stages
     num_pipeline_stages: Int,
 ](TilePayload):
@@ -398,9 +397,9 @@ struct BlockwiseFP8TilePayload[
     a_type: DType,
     b_type: DType,
     a_scales_type: DType,
-    a_shape: IndexList[2],  # (BM, BK)
-    b_shape: IndexList[2],  # (BN, BK)
-    a_scales_shape: IndexList[2],  # (1, BM)
+    a_shape: Tuple[Int, Int],  # (BM, BK)
+    b_shape: Tuple[Int, Int],  # (BN, BK)
+    a_scales_shape: Tuple[Int, Int],  # (1, BM)
     # Pipeline stages
     num_pipeline_stages: Int,
 ](TilePayload, TrivialRegisterPassable):
@@ -2033,17 +2032,9 @@ struct PerKConsumerStage[
         # Signal the consumer barrier to tell MMA we're done with this stage.
         # This is critical for per-K synchronization - MMA waits on this
         # barrier before each K iteration.
-        from max.gpu.sync import mbarrier_arrive, umma_arrive_leader_cta
-
-        comptime if Self.cta_group == 1:
-            _ = mbarrier_arrive(
-                self.pipeline_ptr[].pipeline.consumer_mbar(self.stage.index)
-            )
-        else:
-            umma_arrive_leader_cta(
-                self.pipeline_ptr[].pipeline.consumer_mbar(self.stage.index)
-            )
-
+        self.pipeline_ptr[].pipeline.arrive_consumer[Self.cta_group](
+            self.stage.index
+        )
         self.pipeline_ptr[].release_from_epilogue()
 
 
@@ -2181,19 +2172,7 @@ struct EpilogueKContext[
         self.input_pipeline_ptr[].consumer_step()
 
         # Signal output pipeline consumer barrier (for MMA synchronization)
-        from max.gpu.sync import mbarrier_arrive, umma_arrive_leader_cta
-
-        comptime if Self.cta_group == 1:
-            _ = mbarrier_arrive(
-                self.output_pipeline_ptr[].pipeline.consumer_mbar(
-                    self.output_stage.index
-                )
-            )
-        else:
-            umma_arrive_leader_cta(
-                self.output_pipeline_ptr[].pipeline.consumer_mbar(
-                    self.output_stage.index
-                )
-            )
-
+        self.output_pipeline_ptr[].pipeline.arrive_consumer[Self.cta_group](
+            self.output_stage.index
+        )
         self.output_pipeline_ptr[].release_from_epilogue()

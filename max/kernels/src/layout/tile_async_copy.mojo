@@ -17,7 +17,7 @@ from std.sys import is_nvidia_gpu, size_of
 
 from .swizzle import Swizzle, make_ldmatrix_swizzle
 from .tile_io import copy_dram_to_sram, copy_dram_to_sram_async
-from .tile_layout import Layout
+from .layout import Layout
 from .tile_tensor import TileTensor
 
 
@@ -30,7 +30,7 @@ def copy_dram_to_sram_async_ldmatrix[
     masked: Bool = False,
     num_threads: Int = thread_layout.size(),
 ](
-    dst: TileTensor[mut=True, address_space=.SHARED, ...],
+    dst: TileTensor[mut=True, address_space=.shared, ...],
     src: TileTensor,
     num_valid_rows: Int = 0,
 ):
@@ -85,11 +85,11 @@ def copy_dram_to_sram_async_ldmatrix[
             num_threads=num_threads,
         ](
             dst.vectorize[1, simd_size](),
-            src.address_space_cast[.GENERIC]().vectorize[1, simd_size](),
+            src.address_space_cast[.generic]().vectorize[1, simd_size](),
             num_valid_rows,
         )
     else:
         copy_dram_to_sram[thread_layout=thread_layout](
             dst.vectorize[1, simd_size](),
-            src.address_space_cast[.GENERIC]().vectorize[1, simd_size](),
+            src.address_space_cast[.generic]().vectorize[1, simd_size](),
         )

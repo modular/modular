@@ -104,7 +104,7 @@ def test[
     ctx.enqueue_copy(b_device_buffer, b_host_ptr)
     ctx.enqueue_copy(c_device_buffer, c_host_ptr)
 
-    comptime if case .Some(cfg) = config:
+    comptime if case .some(cfg) = config:
         multistage_gemm[transpose_b=transpose_b, config=cfg](
             c_tensor,
             a_tensor.as_imm(),
@@ -348,8 +348,8 @@ def test_block_k(ctx: DeviceContext) raises:
         K: Int,
     ](m: Int, n: Int, k: Int) raises {imm}:
         comptime config = MatmulConfig[in_type, in_type, out_type, True](
-            block_tile_shape=Index(64, 64, block_k),
-            warp_tile_shape=Index(32, 32, block_k),
+            block_tile_shape=(Int(64), Int(64), Int(block_k)),
+            warp_tile_shape=(Int(32), Int(32), Int(block_k)),
         )
         test[config, N=N, K=K](ctx, m, n, k)
 
@@ -374,24 +374,24 @@ def test_warp_k_partitions(ctx: DeviceContext) raises:
         comptime configs: List[config_type] = [
             # TEST: num_warps=(1, 4, 1).
             config_type(
-                block_tile_shape=Index(16, 128, 128),
-                warp_tile_shape=Index(16, 32, 128),
+                block_tile_shape=(Int(16), Int(128), Int(128)),
+                warp_tile_shape=(Int(16), Int(32), Int(128)),
             ),
             # TEST: num_warps=(1, 1, 4).
             config_type(
-                block_tile_shape=Index(16, 16, 64),
-                warp_tile_shape=Index(16, 16, 64),
+                block_tile_shape=(Int(16), Int(16), Int(64)),
+                warp_tile_shape=(Int(16), Int(16), Int(64)),
                 num_warp_k_partitions=4,
             ),
             config_type(
-                block_tile_shape=Index(16, 16, 128),
-                warp_tile_shape=Index(16, 16, 128),
+                block_tile_shape=(Int(16), Int(16), Int(128)),
+                warp_tile_shape=(Int(16), Int(16), Int(128)),
                 num_warp_k_partitions=4,
             ),
             # TEST: num_warps=(1, 2, 2).
             config_type(
-                block_tile_shape=Index(16, 128, 64),
-                warp_tile_shape=Index(16, 64, 64),
+                block_tile_shape=(Int(16), Int(128), Int(64)),
+                warp_tile_shape=(Int(16), Int(64), Int(64)),
                 num_warp_k_partitions=2,
             ),
         ]
@@ -432,7 +432,7 @@ def test_k_tail(ctx: DeviceContext) raises:
     def test_block_shape[N: Int, K: Int, block: Int](m: Int) raises {imm}:
         comptime config = _amdgpu_matmul_config_from_block_shape[
             .float32, .bfloat16, .bfloat16, True, K
-        ](Index(block, block))
+        ]((block, block))
         test[config, N=N, K=K](ctx, m, N, K)
 
     test_block_shape[1152, 4304, 128](300)
@@ -477,11 +477,11 @@ def test_partial_tile[
     """
     comptime WM = 32
     comptime config = MatmulConfig[dtype, dtype, dtype, False](
-        block_tile_shape=Index(64, 64, 32),
-        warp_tile_shape=Index(WM, 32, 32),
+        block_tile_shape=(Int(64), Int(64), Int(32)),
+        warp_tile_shape=(Int(WM), Int(32), Int(32)),
     )
 
-    print("=== test_partial_tile", dtype, M, "x", N, "x", K)
+    print(t"=== test_partial_tile {dtype} {M} x {N} x {K}")
 
     # A straddling warp tile writes all WM of its rows, so it reaches at most
     # WM * N elements past C's start. The operands below are integers, so the
@@ -589,8 +589,8 @@ def _run_fp32_split_k[
     # Mirrors the fp32 split-K band's config; only num_k_partitions differs
     # (1 = single-pass, >1 = split-K).
     comptime config = MatmulConfig[.float32, .float32, .float32, True](
-        block_tile_shape=Index(16, 16, 64),
-        warp_tile_shape=Index(16, 16, 64),
+        block_tile_shape=(Int(16), Int(16), Int(64)),
+        warp_tile_shape=(Int(16), Int(16), Int(64)),
         mma_shape=_amdgpu_get_mma_shape[.float32, True](),
         num_pipeline_stages=1,
         num_k_partitions=num_k_partitions,
@@ -604,7 +604,7 @@ def test_fp32_split_k[
     N: Int, K: Int, P: Int
 ](ctx: DeviceContext, m: Int) raises:
     """Split-K (P) and single-pass (1) must both match an fp32 gold ref."""
-    print("  M=", m, " N=", N, " K=", K, " P=", P, sep="")
+    print(t"  M={m} N={N} K={K} P={P}", sep="")
 
     var a_dev = ctx.enqueue_create_buffer[.float32](m * K)
     var b_dev = ctx.enqueue_create_buffer[.float32](N * K)
@@ -647,7 +647,7 @@ def test_fp32_split_k_dispatch[
 ](ctx: DeviceContext, m: Int) raises:
     """The public dispatch must route the skinny-deep fp32 shape onto the
     split-K band and match an fp32 gold reference."""
-    print("  dispatch M=", m, " N=", N, " K=", K, sep="")
+    print(t"  dispatch M={m} N={N} K={K}", sep="")
 
     var a_dev = ctx.enqueue_create_buffer[.float32](m * K)
     var b_dev = ctx.enqueue_create_buffer[.float32](N * K)
@@ -702,7 +702,7 @@ def test_matmul_config_from_block_shape(ctx: DeviceContext) raises:
             ]() raises {imm}:
                 comptime config = _amdgpu_matmul_config_from_block_shape[
                     out_type, in_type, in_type, transpose_b, k
-                ](Index(block_m, block_n))
+                ]((block_m, block_n))
                 print(
                     block_m,
                     block_n,
@@ -758,5 +758,7 @@ def main() raises:
             test_fp32_split_k[128, 6144, 8](ctx, m)
             test_fp32_split_k[128, 6144, 16](ctx, m)
             test_fp32_split_k[128, 6144, 32](ctx, m)
-        for m in [16, 32]:
+        for m in [16, 32, 100, 256, 300, 600]:
             test_fp32_split_k_dispatch[128, 6144](ctx, m)
+        for m in [64, 300]:
+            test_fp32_split_k_dispatch[256, 7168](ctx, m)

@@ -24,11 +24,14 @@ reports contain means of the same samples, without remeasurement.
 
 from std.benchmark import Batch, Bench, BenchmarkInfo, Report
 from std.builtin.sort import sort
-from std.memory.alloc import unsafe_alloc
 from std.random import rand, seed
 from std.time import perf_counter_ns
 
 from internal_utils import arg_parse
+from state_space.mamba2_ssd_scan import (
+    ssd_scan_tile_channels,
+    ssd_scan_tile_split,
+)
 from max.gpu.host import DeviceContext
 from ssd_scan_test_utils.ssd_scan import (
     SSD_BASELINE,
@@ -37,6 +40,7 @@ from ssd_scan_test_utils.ssd_scan import (
     SSDRunObserver,
     run_ssd_gpu,
 )
+from state_space.mamba2_ssd_out_mi355 import ssd_out_mi355_supported
 from state_space.mamba2_ssd_chunked import (
     GROUPED_CB_AUTO,
     GROUPED_CB_ON,
@@ -69,18 +73,18 @@ struct SSDSampling(SSDRunObserver):
 
     @staticmethod
     def observe[
-        Operation: def(DeviceContext, Int) raises -> None,
+        Operation: def(DeviceContext[], Int) raises -> None,
         //,
         grouped_pair: Bool,
         paired: Bool,
         grouped_mode: Int,
-    ](ctx: DeviceContext, operation: Operation) raises:
+    ](ctx: DeviceContext[], operation: Operation) raises:
         var report = Bench()
 
-        def baseline(lctx: DeviceContext) raises {imm operation}:
+        def baseline(lctx: DeviceContext[]) raises {imm operation}:
             operation(lctx, SSD_BASELINE)
 
-        def candidate(lctx: DeviceContext) raises {imm operation}:
+        def candidate(lctx: DeviceContext[]) raises {imm operation}:
             operation(lctx, SSD_CANDIDATE)
 
         comptime if grouped_pair:
@@ -108,17 +112,13 @@ struct SSDSampling(SSDRunObserver):
                 baseline_event.append(baseline_ns)
                 candidate_event.append(candidate_ns)
             for i in range(30):
-                print(
+                var pair_label = (
                     "SSD_AUTO_EVENT_PAIR," if grouped_mode
-                    == GROUPED_CB_AUTO else "SSD_GROUPED_EVENT_PAIR,",
-                    i,
-                    ",",
-                    "AB" if i % 2 == 0 else "BA",
-                    ",",
-                    baseline_event[i],
-                    ",",
-                    candidate_event[i],
-                    sep="",
+                    == GROUPED_CB_AUTO else "SSD_GROUPED_EVENT_PAIR,"
+                )
+                var order = "AB" if i % 2 == 0 else "BA"
+                print(
+                    t"{pair_label}{i},{order},{baseline_event[i]},{candidate_event[i]}"
                 )
             _record_samples(report, "off_event_mean", baseline_event)
             _record_samples(
@@ -167,17 +167,13 @@ struct SSDSampling(SSDRunObserver):
                 baseline_wall.append(baseline_ns)
                 candidate_wall.append(candidate_ns)
             for i in range(30):
-                print(
+                var pair_label = (
                     "SSD_AUTO_WALL_PAIR," if grouped_mode
-                    == GROUPED_CB_AUTO else "SSD_GROUPED_WALL_PAIR,",
-                    i,
-                    ",",
-                    "AB" if i % 2 == 0 else "BA",
-                    ",",
-                    baseline_wall[i],
-                    ",",
-                    candidate_wall[i],
-                    sep="",
+                    == GROUPED_CB_AUTO else "SSD_GROUPED_WALL_PAIR,"
+                )
+                var order = "AB" if i % 2 == 0 else "BA"
+                print(
+                    t"{pair_label}{i},{order},{baseline_wall[i]},{candidate_wall[i]}"
                 )
             _record_samples(report, "off_wall_mean", baseline_wall)
             _record_samples(
@@ -223,24 +219,12 @@ struct SSDSampling(SSDRunObserver):
                     candidate_times.append(candidate_ns)
                 for i in range(30):
                     print(
-                        "SSD_PAIR_SAMPLE,",
-                        i,
-                        ",",
-                        "AB" if i % 2 == 0 else "BA",
-                        ",",
-                        serial_times[i],
-                        ",",
-                        candidate_times[i],
-                        sep="",
+                        t"SSD_PAIR_SAMPLE,{i},{"AB" if i % 2 == 0 else "BA"},{serial_times[i]},{candidate_times[i]}"
                     )
                 _record_samples(report, "serial_event_mean", serial_times)
                 _record_samples(report, "chunked_event_mean", candidate_times)
                 print(
-                    "SSD_PAIR_MEDIAN_NS,serial,",
-                    _median_ns(serial_times),
-                    ",chunked_candidate,",
-                    _median_ns(candidate_times),
-                    sep="",
+                    t"SSD_PAIR_MEDIAN_NS,serial,{_median_ns(serial_times)},chunked_candidate,{_median_ns(candidate_times)}"
                 )
             else:
                 for _ in range(5):
@@ -254,7 +238,7 @@ struct SSDSampling(SSDRunObserver):
                     operation(ctx, SSD_RESET)
                     times.append(ctx.execution_time(baseline, 1))
                 for i in range(len(times)):
-                    print("SSD_SAMPLE,", i, ",", times[i], sep="")
+                    print(t"SSD_SAMPLE,{i},{times[i]}")
                 _record_samples(report, "event_mean", times)
                 print("SSD_MEDIAN_NS,", _median_ns(times), sep="")
         report.dump_report()
@@ -273,7 +257,7 @@ def _bench_ssd[
     ngroups: Int,
     max_slots: Int,
     seq_lengths: List[Int],
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
 ) raises:
     comptime dtype = DType.bfloat16
     comptime DSTATE = 128
@@ -287,69 +271,45 @@ def _bench_ssd[
     var pool_size = max_slots * state_size
     var y_size = total_len * nheads * head_dim
 
-    var x_h = unsafe_alloc[Scalar[dtype]](total_len * x_row)
-    var dt_h = unsafe_alloc[Scalar[dtype]](total_len * nheads)
-    var A_h = unsafe_alloc[Scalar[dtype]](nheads)
-    var B_h = unsafe_alloc[Scalar[dtype]](total_len * bc_row)
-    var C_h = unsafe_alloc[Scalar[dtype]](total_len * bc_row)
-    var D_h = unsafe_alloc[Scalar[dtype]](nheads)
-    var dt_bias_h = unsafe_alloc[Scalar[dtype]](nheads)
-    var is_h = unsafe_alloc[Float32](batch * state_size)
-    var his_h = unsafe_alloc[Scalar[.bool]](batch)
-    var us_h = unsafe_alloc[Scalar[.bool]](batch)
-    var qsl_h = unsafe_alloc[Int32](batch + 1)
-    var slot_h = unsafe_alloc[UInt32](batch)
-    var pool_h = unsafe_alloc[Float32](pool_size)
-    var y_h = unsafe_alloc[Scalar[dtype]](y_size + 64)
+    var x_h = List(length=total_len * x_row, fill=Scalar[dtype](0))
+    var dt_h = List(length=total_len * nheads, fill=Scalar[dtype](0))
+    var A_h = List(length=nheads, fill=Scalar[dtype](0))
+    var B_h = List(length=total_len * bc_row, fill=Scalar[dtype](0))
+    var C_h = List(length=total_len * bc_row, fill=Scalar[dtype](0))
+    var D_h = List(length=nheads, fill=Scalar[dtype](0))
+    var dt_bias_h = List(length=nheads, fill=Scalar[dtype](0))
+    var is_h = List(length=batch * state_size, fill=Float32(0))
+    var his_h = List(length=batch, fill=Scalar[.bool](True))
+    var us_h = List(length=batch, fill=Scalar[.bool](True))
+    var qsl_h = List(length=batch + 1, fill=Int32(0))
+    var slot_h = List(
+        length=batch, fill_with=lambda (b: Int) -> UInt32: UInt32(b + 1)
+    )
+    var pool_h = List(length=pool_size, fill=Float32(0))
+    var y_h = List(length=y_size + 64, fill=Scalar[dtype](0))
 
     # Match the seeded inputs used for the original before/after measurements.
     seed(1234)
-    rand(x_h, total_len * x_row)
-    rand(dt_h, total_len * nheads)
-    rand(A_h, nheads)
-    rand(B_h, total_len * bc_row)
-    rand(C_h, total_len * bc_row)
-    rand(D_h, nheads)
-    rand(dt_bias_h, nheads)
-    rand(is_h, batch * state_size)
+    rand(x_h)
+    rand(dt_h)
+    rand(A_h)
+    rand(B_h)
+    rand(C_h)
+    rand(D_h)
+    rand(dt_bias_h)
+    rand(is_h)
     for i in range(nheads):
-        A_h.unsafe_store(i, Scalar[dtype](-Float32(A_h.unsafe_load(i)) - 0.1))
+        A_h[i] = Scalar[dtype](-Float32(A_h[i]) - 0.1)
     for i in range(total_len * nheads):
-        dt_h.unsafe_store(i, Scalar[dtype](Float32(dt_h.unsafe_load(i)) - 0.5))
-    for i in range(pool_size):
-        pool_h.unsafe_store(i, 0)
+        dt_h[i] = Scalar[dtype](Float32(dt_h[i]) - 0.5)
     var offset = 0
-    qsl_h.unsafe_store(0, 0)
     for b in range(batch):
-        his_h.unsafe_store(b, True)
-        us_h.unsafe_store(b, True)
-        slot_h.unsafe_store(b, UInt32(b + 1))
         offset += seq_lengths[b]
-        qsl_h.unsafe_store(b + 1, Int32(offset))
+        qsl_h[b + 1] = Int32(offset)
         for i in range(state_size):
-            pool_h.unsafe_store(
-                (b + 1) * state_size + i, is_h.unsafe_load(b * state_size + i)
-            )
+            pool_h[(b + 1) * state_size + i] = is_h[b * state_size + i]
     print(
-        "SSD_SHAPE,nheads=",
-        nheads,
-        ",head_dim=",
-        head_dim,
-        ",groups=",
-        ngroups,
-        ",batch=",
-        batch,
-        ",tokens=",
-        total_len,
-        ",split=",
-        DSTATE_SPLIT,
-        ",channels=",
-        CH_PER_THREAD,
-        ",prefill=",
-        prefill,
-        ",lengths=",
-        seq_lengths,
-        sep="",
+        t"SSD_SHAPE,nheads={nheads},head_dim={head_dim},groups={ngroups},batch={batch},tokens={total_len},split={DSTATE_SPLIT},channels={CH_PER_THREAD},prefill={prefill},lengths={seq_lengths}"
     )
     run_ssd_gpu[
         DSTATE,
@@ -375,60 +335,60 @@ def _bench_ssd[
         nheads,
         batch,
         0,
-        x_h,
-        dt_h,
-        A_h,
-        B_h,
-        C_h,
-        D_h,
-        dt_bias_h,
-        qsl_h,
-        his_h,
-        us_h,
-        slot_h,
-        y_h,
-        pool_h,
+        x_h.unsafe_ptr(),
+        dt_h.unsafe_ptr(),
+        A_h.unsafe_ptr(),
+        B_h.unsafe_ptr(),
+        C_h.unsafe_ptr(),
+        D_h.unsafe_ptr(),
+        dt_bias_h.unsafe_ptr(),
+        qsl_h.unsafe_ptr(),
+        his_h.unsafe_ptr(),
+        us_h.unsafe_ptr(),
+        slot_h.unsafe_ptr(),
+        y_h.unsafe_ptr(),
+        pool_h.unsafe_ptr(),
     )
-    x_h.unsafe_free()
-    dt_h.unsafe_free()
-    A_h.unsafe_free()
-    B_h.unsafe_free()
-    C_h.unsafe_free()
-    D_h.unsafe_free()
-    dt_bias_h.unsafe_free()
-    is_h.unsafe_free()
-    his_h.unsafe_free()
-    us_h.unsafe_free()
-    qsl_h.unsafe_free()
-    slot_h.unsafe_free()
-    pool_h.unsafe_free()
-    y_h.unsafe_free()
 
 
 def _benchmark_ssd_shape(
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     nheads: Int,
     head_dim: Int,
     ngroups: Int,
     seq_lengths: List[Int],
     var kernel: String,
 ) raises:
-    comptime WIDE = ctx.target.is_nvidia_gpu()
-    comptime SPLIT = 16 if WIDE else 8
-    comptime CHANNELS = 4 if WIDE else 1
+    # The production tile of each mode (dstate 128).
+    comptime NV = ctx.target.is_nvidia_gpu()
+    comptime AMD = ctx.target.is_amd_gpu()
+    comptime SPLIT = ssd_scan_tile_split(128, True, NV, AMD)
+    comptime CHANNELS = ssd_scan_tile_channels(128, True, NV, AMD)
+    comptime DEC_SPLIT = ssd_scan_tile_split(128, False, NV, AMD)
+    comptime DEC_CHANNELS = ssd_scan_tile_channels(128, False, NV, AMD)
     var total_len = 0
     for i in range(len(seq_lengths)):
         total_len += seq_lengths[i]
     var batch = len(seq_lengths)
     if kernel == "dispatch":
         kernel = "serial" if total_len > batch else "unstaged"
-        comptime if ctx.target._is_sm_8x_or_newer():
+        comptime if (
+            ctx.target._is_sm_8x_or_newer() or ctx.target.is_amd_gpu["gfx950"]()
+        ):
             if use_chunked_ssd(total_len, batch, head_dim, 512):
                 kernel = "chunked"
+            # MI355's chunk kernels take fewer shapes; the op keeps the rest
+            # on the serial scan.
+            comptime if ctx.target.is_amd_gpu():
+                if not ssd_out_mi355_supported(nheads, ngroups, head_dim, 128):
+                    kernel = "serial"
     match kernel:
         case "chunked" | "paired":
-            comptime if not (ctx.target._is_sm_8x_or_newer()):
-                raise Error("chunked SSD requires NVIDIA SM80 or newer")
+            comptime if not (
+                ctx.target._is_sm_8x_or_newer()
+                or ctx.target.is_amd_gpu["gfx950"]()
+            ):
+                raise Error("chunked SSD requires NVIDIA SM80+ or MI355")
             if head_dim % 64 != 0:
                 raise Error("chunked SSD requires head_dim divisible by 64")
             if kernel == "paired":
@@ -436,8 +396,8 @@ def _benchmark_ssd_shape(
                     comptime has_prefill = mode == 1
                     if has_prefill == (total_len > batch):
                         _bench_ssd[
-                            SPLIT,
-                            CH_PER_THREAD=CHANNELS,
+                            SPLIT if has_prefill else DEC_SPLIT,
+                            CH_PER_THREAD=CHANNELS if has_prefill else DEC_CHANNELS,
                             prefill=has_prefill,
                             paired=True,
                         ](
@@ -457,7 +417,7 @@ def _benchmark_ssd_shape(
                 raise Error("AUTO SSD requires NVIDIA SM80 or newer")
             if head_dim % 64 != 0:
                 raise Error("AUTO SSD requires head_dim divisible by 64")
-            print("SSD_AUTO_DEVICE_NAME,", ctx.name(), sep="")
+            print("SSD_AUTO_DEVICE_NAME,", ctx.device().get_name(), sep="")
             print(
                 "SSD_AUTO_SHAPE_ELIGIBLE,",
                 use_grouped_cb_ssd(total_len, batch, nheads, head_dim, ngroups),
@@ -469,7 +429,7 @@ def _benchmark_ssd_shape(
                     ctx.target.is_nvidia_gpu["sm_100"]()
                     or ctx.target.is_nvidia_gpu["sm_100a"]()
                 )
-                and ctx.name() == "NVIDIA B200",
+                and ctx.device().get_name() == "NVIDIA B200",
                 sep="",
             )
             _bench_ssd[
@@ -495,8 +455,8 @@ def _benchmark_ssd_shape(
             ](nheads, head_dim, ngroups, batch + 1, seq_lengths, ctx)
         case "unstaged":
             _bench_ssd[
-                SPLIT,
-                CH_PER_THREAD=CHANNELS,
+                DEC_SPLIT,
+                CH_PER_THREAD=DEC_CHANNELS,
                 prefill=False,
             ](nheads, head_dim, ngroups, batch + 1, seq_lengths, ctx)
         case _:

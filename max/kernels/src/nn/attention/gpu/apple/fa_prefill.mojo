@@ -50,14 +50,13 @@ from max.gpu.compute.arch.mma_apple import (
     _apple_frag_layout,
     _mma_apple_transposable,
 )
-from max.gpu.host import DeviceContext
+from max.gpu.host import DeviceContext, GridBlockLaunchConfig
 from max.gpu.primitives.warp import shuffle_xor
 from std.math import ceildiv, exp2
 from std.math.constants import log2e
 from std.os.env import getenv
 from std.sys.info import align_of, size_of
 from std.sys.intrinsics import llvm_intrinsic
-from std.utils.index import Index
 from std.utils.numerics import get_accum_type
 
 
@@ -67,7 +66,7 @@ from layout import (
     TileTensor,
 )
 from layout.coord import Coord
-from layout.tile_layout import Layout as TileLayout, TensorLayout, row_major
+from layout.layout import Layout, TensorLayout, row_major
 
 from linalg.arch.apple.mma import MmaOpApple
 
@@ -128,7 +127,6 @@ comptime FA_PREFILL_APPLE_MAX_HEAD_DIM = 256
 # (NUM_M_MMAS*((depth/16) + NUM_N_MMAS) fp32 fragments) binds occupancy: a narrow
 # 1x2 tile keeps them resident while a wider score tile collapses occupancy.
 # NUM_N_MMAS=2 measured fastest.
-comptime DEFAULT_NUM_M_MMAS = 1
 comptime DEFAULT_NUM_N_MMAS = 2
 comptime MMA_DIM = 16
 
@@ -318,15 +316,15 @@ def fa_prefill_apple_core[
     output: TileTensor[
         output_type, output_layout, MutAnyOrigin, Engine=output_engine
     ],
-    q: TileTensor[q_type, q_layout, ImmutAnyOrigin, Engine=q_engine],
+    q: TileTensor[q_type, q_layout, ImmAnyOrigin, Engine=q_engine],
     k: k_t,
     v: v_t,
     mask_functor: mask_t,
     valid_length: TileTensor[
-        .uint32, valid_length_layout, ImmutAnyOrigin, Engine=valid_length_engine
+        .uint32, valid_length_layout, ImmAnyOrigin, Engine=valid_length_engine
     ],
     sink_weights: OptionalReg[
-        TileTensor[q_type, sink_layout, ImmutAnyOrigin, Engine=sink_engine]
+        TileTensor[q_type, sink_layout, ImmAnyOrigin, Engine=sink_engine]
     ],
     scale: Float32,
     batch_size: Int32,
@@ -494,13 +492,13 @@ def fa_prefill_apple_core[
     # Build the layout value, then derive the TileTensor type via `type_of`
     # (the matmul idiom for a runtime-stride layout).
     var q_row_stride = _num_heads * _depth
-    var q_layout_val = TileLayout(
+    var q_layout_val = Layout(
         Coord(Idx[SQ], Idx[Depth]), Coord(q_row_stride, Idx[1])
     )
     # Offsetting through the engine keeps `q`'s engine on the view; the `ptr=`
     # constructor would pin this tile to `DefaultEngine`.
     var q_tile = q.OffsetViewType[
-        TypeList.of[Scalar[q.linear_idx_type]](), type_of(q_layout_val)
+        TypeList.Of[Scalar[q.linear_idx_type]](), type_of(q_layout_val)
     ](
         q._offset_storage(
             Scalar[q.linear_idx_type](q_offset + q_load_row0 * q_row_stride)
@@ -529,7 +527,7 @@ def fa_prefill_apple_core[
     var kv_row_stride = (Int(k_base1) - Int(k_base0)) // kv_elt_size
 
     # KV sub-tile layout (16 keys x Depth), reused for every K/V sub-tile.
-    var kv_layout_val = TileLayout(
+    var kv_layout_val = Layout(
         Coord(Idx[MMA_DIM], Idx[Depth]), Coord(kv_row_stride, Idx[1])
     )
 
@@ -605,10 +603,10 @@ def fa_prefill_apple_core[
         # m, l, and O all unchanged), so skipping it is equivalent to processing
         # it. Decided over the whole threadgroup row span so the skip/break is
         # identical across simdgroups (barrier lockstep).
-        var tg_tile_status = mask_functor.status[element_type=DType.uint32](
+        var tg_tile_status = mask_functor.status(
             UInt32(batch_id),
-            Index[dtype=DType.uint32](tg_score_row_base, kv0),
-            Index[dtype=DType.uint32](NumSimdgroups * SQ, SK),
+            (Int(tg_score_row_base), Int(kv0)),
+            (Int(NumSimdgroups * SQ), Int(SK)),
         )
         if tg_tile_status == TileMaskStatus.FULL_MASK:
             comptime if causal_monotonic:
@@ -617,10 +615,10 @@ def fa_prefill_apple_core[
                 continue
 
         # Per-simdgroup status drives this simdgroup's fast-path / mask decision.
-        var tile_status = mask_functor.status[element_type=DType.uint32](
+        var tile_status = mask_functor.status(
             UInt32(batch_id),
-            Index[dtype=DType.uint32](score_row_base, kv0),
-            Index[dtype=DType.uint32](SQ, SK),
+            (Int(score_row_base), Int(kv0)),
+            (Int(SQ), Int(SK)),
         )
 
         # Whole-tile KV validity: every key in [kv0, kv0+SK) is < cur_cache_len.
@@ -728,14 +726,20 @@ def fa_prefill_apple_core[
                     var s_lo = scores[ni].slice[4, offset=0]()
                     var s_hi = scores[ni].slice[4, offset=4]()
                     var m_lo = mask_functor.mask(
-                        Index(
-                            batch_id, head_id, score_row_base + lrow_lo, kbase
+                        (
+                            Int(batch_id),
+                            Int(head_id),
+                            Int(score_row_base + lrow_lo),
+                            Int(kbase),
                         ),
                         s_lo,
                     )
                     var m_hi = mask_functor.mask(
-                        Index(
-                            batch_id, head_id, score_row_base + lrow_hi, kbase
+                        (
+                            Int(batch_id),
+                            Int(head_id),
+                            Int(score_row_base + lrow_hi),
+                            Int(kbase),
                         ),
                         s_hi,
                     )
@@ -760,11 +764,11 @@ def fa_prefill_apple_core[
                         var qrow = q_row0 + lrow
                         if qrow < cur_query_len and key < cur_cache_len:
                             frag[el] = mask_functor.mask(
-                                Index(
-                                    batch_id,
-                                    head_id,
-                                    score_row_base + lrow,
-                                    key,
+                                (
+                                    Int(batch_id),
+                                    Int(head_id),
+                                    Int(score_row_base + lrow),
+                                    Int(key),
                                 ),
                                 frag[el],
                             )
@@ -835,11 +839,11 @@ def fa_prefill_apple_core[
     # cast to `output_type` on store, so the fp32-only `store_bounded` fast path
     # is unavailable; scatter each fragment via `out_mma`'s `rb`/`cb` lane map
     # with a per-element cast and a query-row bounds check.
-    var out_layout_val = TileLayout(
+    var out_layout_val = Layout(
         Coord(Idx[SQ], Idx[Depth]), Coord(q_row_stride, Idx[1])
     )
     var out_tile = output.OffsetViewType[
-        TypeList.of[Scalar[output.linear_idx_type]](), type_of(out_layout_val)
+        TypeList.Of[Scalar[output.linear_idx_type]](), type_of(out_layout_val)
     ](
         output._offset_storage(
             Scalar[output.linear_idx_type](out_offset + q_row0 * q_row_stride)
@@ -885,12 +889,12 @@ def fa_prefill_apple[
     _is_cache_length_accurate: Bool = False,
     num_simdgroups: Int = 4,
 ](
-    q: TileTensor[mut=False, address_space=.GENERIC, ...],
+    q: TileTensor[mut=False, address_space=.generic, ...],
     k: k_t,
     v: v_t,
     mask_functor: mask_t,
-    output: TileTensor[mut=True, output_type, address_space=.GENERIC, ...],
-    valid_length: TileTensor[mut=False, .uint32, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, output_type, address_space=.generic, ...],
+    valid_length: TileTensor[mut=False, .uint32, address_space=.generic, ...],
     scale: Float32,
     batch_size: Int,
     max_prompt_len: Int,
@@ -986,6 +990,7 @@ def fa_prefill_apple[
         comptime D = di * MMA_DIM
         if depth == D:
 
+            @__allow_legacy_any_origin_fields
             def _enqueue[sg: Int]() raises {var}:
                 comptime core_kernel = fa_prefill_apple_core[
                     q_type,
@@ -1026,8 +1031,10 @@ def fa_prefill_apple[
                     Int32(num_heads),
                     Int32(depth),
                     Int32(group),
-                    grid_dim=(num_q_tiles, num_heads, batch_size),
-                    block_dim=sg * WARP_SIZE,
+                    execution_config=GridBlockLaunchConfig(
+                        grid_dim=(num_q_tiles, num_heads, batch_size),
+                        block_dim=sg * WARP_SIZE,
+                    ),
                 )
 
             def _dispatch[sg: Int]() raises {var}:

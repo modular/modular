@@ -22,13 +22,12 @@ from .tile_scheduler import WorkInfo as B200WorkInfo
 from linalg.matmul.gpu.tile_scheduler import RasterOrder
 from layout import (
     Coord,
-    Idx,
-    Layout,
     TensorEngine,
     TensorLayout,
     TileTensor,
     row_major,
 )
+from layout.layout import row_major as tt_row_major
 from std.atomic import Atomic, Ordering
 from std.collections.string.string_span import _get_kgen_string
 from std.math import align_up, ceildiv
@@ -45,7 +44,7 @@ from max.gpu.globals import WARPGROUP_SIZE
 from max.gpu.compute.arch.tcgen05 import *
 from std.bit import prev_power_of_two
 from std.math.uutils import ufloordiv, umod
-from std.utils.index import Index, IndexList
+from std.utils.coord import Coord
 
 from linalg.structuring import SMemPtr
 from .tmem import TmemAddress, TmemTensor
@@ -147,8 +146,8 @@ struct WaitAndAdvanceContextSplitK[
 
 struct WorkIteratorSplitK[
     num_stages: Int,
-    reduction_tile_shape: IndexList[3],
-    cluster_shape: IndexList[3, element_type=.uint32],
+    reduction_tile_shape: Tuple[Int, Int, Int],
+    cluster_shape: Coord[Int, Int, Int],
     rasterize_order: RasterOrder,
     block_swizzle_size: Int,
     num_split_k: Int,
@@ -234,8 +233,8 @@ struct WorkIteratorSplitK[
 
 struct SchedulerWorkIteratorSplitK[
     num_stages: Int,
-    reduction_tile_shape: IndexList[3],
-    cluster_shape: IndexList[3, element_type=.uint32],
+    reduction_tile_shape: Tuple[Int, Int, Int],
+    cluster_shape: Coord[Int, Int, Int],
     rasterize_order: RasterOrder,
     block_swizzle_size: Int,
     num_split_k: Int,
@@ -342,10 +341,8 @@ struct SchedulerWorkIteratorSplitK[
 
 struct TileScheduler[
     num_stages: Int,
-    reduction_tile_shape: IndexList[3],
-    cluster_shape: IndexList[3, element_type=.uint32] = Index[
-        dtype=DType.uint32
-    ](1, 1, 1),
+    reduction_tile_shape: Tuple[Int, Int, Int],
+    cluster_shape: Coord[Int, Int, Int] = Coord[Int, Int, Int](1, 1, 1),
     rasterize_order: RasterOrder = RasterOrder.AlongM,
     block_swizzle_size: Int = 8,
     num_split_k: Int = 1,
@@ -612,7 +609,7 @@ struct TileScheduler[
         accum_type,
         Self.WorkspaceTileLayout,
         MutAnyOrigin,
-        Engine=workspace_engine.OffsetResultType[TypeList.of[Int]()],
+        Engine=workspace_engine.OffsetResultType[TypeList.Of[Int]()],
     ]:
         var offset = reduction_tile_idx * UInt32(Self.BM) * UInt32(Self.MMA_N)
         return {
@@ -670,7 +667,7 @@ struct TileScheduler[
             tile_layout.static_stride[0],
         ],
         MutAnyOrigin,
-        Engine=tile_engine.OffsetResultType[TypeList.of[Int]()],
+        Engine=tile_engine.OffsetResultType[TypeList.Of[Int]()],
     ]:
         def _get_current_width(widths: Array[Int, 4], curr_stage: Int) -> Int:
             var width = 0
@@ -719,8 +716,10 @@ struct TileScheduler[
         # TmemTensor for split-K reduction.
         # Use cta_group=2 to force is_lower_required=True - split-K always
         # needs both upper and lower fragments for the full reduction.
-        comptime accum_layout = Layout.row_major(Self.BM, Self.ROW_SIZE)
-        comptime AccumTmem = TmemTensor[accum_type, accum_layout, cta_group=2]
+        comptime accum_layout = tt_row_major[Self.BM, Self.ROW_SIZE]()
+        comptime AccumTmem = TmemTensor[
+            accum_type, type_of(accum_layout), accum_layout, cta_group=2
+        ]
 
         var local_warp_id = ufloordiv(epilogue_thread_idx, WARP_SIZE)
 
@@ -739,12 +738,8 @@ struct TileScheduler[
         var reduction_frag = workspace_tile.tile[REDUCTION_BM, REDUCTION_BN](
             Coord(warp_id_x, warp_id_y)
         )
-        var reduction_upper = reduction_frag.tile[16, REDUCTION_BN](
-            Coord(Idx[0], Idx[0])
-        )
-        var reduction_lower = reduction_frag.tile[16, REDUCTION_BN](
-            Coord(Idx[1], Idx[0])
-        )
+        var reduction_upper = reduction_frag[:16, :]
+        var reduction_lower = reduction_frag[16:32, :]
         var stage_addr = tmem  # Track address for iteration
 
         comptime for stage in range(num_widths):
@@ -925,16 +920,12 @@ struct TileScheduler[
         # Every thread's slot stores precede thread 0's release add.
         named_barrier[Int32(WARPGROUP_SIZE)](Int32(Self.PARALLEL_BARRIER_ID))
         if epilogue_thread_idx == 0:
-            _ = Atomic[UInt32, scope="device"].fetch_add[
-                ordering=Ordering.RELEASE
-            ](count, 1)
-        var seen = Atomic[UInt32, scope="device"].load[
-            ordering=Ordering.ACQUIRE
-        ](count)
+            _ = Atomic[UInt32, scope="device"].fetch_add[ordering=.release](
+                count, 1
+            )
+        var seen = Atomic[UInt32, scope="device"].load[ordering=.acquire](count)
         while (seen & 0xFFFF) < UInt32(S):
-            seen = Atomic[UInt32, scope="device"].load[
-                ordering=Ordering.ACQUIRE
-            ](count)
+            seen = Atomic[UInt32, scope="device"].load[ordering=.acquire](count)
 
         var lo = min(split * per, pieces)
         var hi = min(lo + per, pieces)
@@ -988,10 +979,10 @@ struct TileScheduler[
         named_barrier[Int32(WARPGROUP_SIZE)](Int32(Self.PARALLEL_BARRIER_ID))
         if epilogue_thread_idx == 0:
             var old = Atomic[UInt32, scope="device"].fetch_add[
-                ordering=Ordering.ACQUIRE_RELEASE
+                ordering=.acquire_release
             ](count, 0x10000)
             if (old >> 16) == UInt32(S - 1):
-                Atomic[UInt32, scope="device"].store[ordering=Ordering.RELAXED](
+                Atomic[UInt32, scope="device"].store[ordering=.relaxed](
                     count, 0
                 )
 
@@ -1126,7 +1117,7 @@ comptime SPLITK_SLOT_WORDS = SPLITK_TILE_COUNTERS * SPLITK_COUNTER_STRIDE
 """Words in one counter slot."""
 
 comptime SplitKTileCounters = MutPointer[
-    UInt32, MutUntrackedOrigin, address_space=AddressSpace.GLOBAL
+    UInt32, MutUntrackedOrigin, address_space=AddressSpace.global
 ]
 """Pointer to a kernel's tile counters (see `splitk_tile_counters`)."""
 
@@ -1151,7 +1142,7 @@ def splitk_tile_counters() -> SplitKTileCounters:
         _mlir_value = __mlir_op.`pop.global_alloc`[
             name=_get_kgen_string["splitk_tile_counters"](),
             count=(SPLITK_COUNTER_SLOTS * SPLITK_SLOT_WORDS).__mlir_index__(),
-            _type=SplitKTileCounters._mlir_type,
+            _type=SplitKTileCounters._mlir_kgen_pointer_type,
             alignment=Int(128).__mlir_index__(),
         ]()
     }
@@ -1180,10 +1171,10 @@ def splitk_k_tiles_per_split(
 
 @inline(.always)
 def get_num_tiles(
-    problem_shape: IndexList[3],
-    block_tile_shape: IndexList[3],
-    cluster_shape: IndexList[2],
-) -> IndexList[2]:
+    problem_shape: Tuple[Int, Int, Int],
+    block_tile_shape: Tuple[Int, Int, Int],
+    cluster_shape: Tuple[Int, Int],
+) -> Tuple[Int, Int]:
     """Computes the number of output tiles aligned up to the cluster shape.
 
     Args:
@@ -1200,16 +1191,16 @@ def get_num_tiles(
     var problem_blocks_m = align_up(num_block_m, cluster_shape[0])
     var problem_blocks_n = align_up(num_block_n, cluster_shape[1])
 
-    return Index(problem_blocks_m, problem_blocks_n)
+    return (problem_blocks_m, problem_blocks_n)
 
 
 @inline(.always)
 def get_required_locks_buffer_size_bytes[
     accum_type: DType
 ](
-    problem_shape: IndexList[3],
-    block_tile_shape: IndexList[3],
-    cluster_shape: IndexList[2],
+    problem_shape: Tuple[Int, Int, Int],
+    block_tile_shape: Tuple[Int, Int, Int],
+    cluster_shape: Tuple[Int, Int],
 ) -> Int:
     """Computes the byte size of the lock buffer needed for split-K reduction.
 

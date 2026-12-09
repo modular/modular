@@ -16,7 +16,12 @@ from std.builtin.globals import global_constant
 from std.collections import KeyElement, Span, check_slice_bounds
 from std.collections.string import CodepointsIter
 from std.collections.string._parsing_numbers.parsing_floats import _atof
-from std.collections.string._utf8 import UTF8Chunks, _is_valid_utf8
+from std.collections.string._utf8 import (
+    UTF8Chunks,
+    _is_valid_utf8,
+    _validate_utf8,
+)
+from std.collections.string.error import UTF8Error
 from std.collections.string.format import _FormatUtils
 from std.collections.string.string_span import (
     BytesIter,
@@ -29,7 +34,7 @@ from std.hash.hasher import Hasher
 from std.reflection import call_location
 from std.format.tstring import TString
 from std.format._utils import (
-    FLUSHING_WRITE_BUFFER_BYTES,
+    flushing_write_buffer_bytes,
     _TotalWritableBytes,
     _FlushingWriteBuffer,
 )
@@ -50,7 +55,7 @@ from std.memory import (
     unsafe_memcpy,
     unsafe_memset,
 )
-from std.python import ConvertibleFromPython, PythonObject
+from std.python import ConvertibleFromPython, ConvertibleToPython, PythonObject
 from std.utils._nicheable import NicheIndex, UnsafeNicheable
 
 # ===----------------------------------------------------------------------=== #
@@ -63,6 +68,7 @@ struct String(
     Boolable,
     Comparable,
     ConvertibleFromPython,
+    ConvertibleToPython,
     Defaultable,
     FloatableRaising,
     ImplicitlyCopyable,
@@ -185,8 +191,7 @@ struct String(
     if "World" in text:
         print("Found 'World' in text")
 
-    var pos = text.find("World")
-    if pos != -1:
+    if case .some(pos) = text.find("World"):
         print("'World' found at position:", pos)
 
     # String replacement
@@ -221,6 +226,10 @@ struct String(
       string literal. String literals are compile-time values.
     """
 
+    comptime _InteriorOrigin[origin: Origin] = origin._get_owned_interior[
+        "bytes"
+    ]
+
     # Fields: String has two forms - the declared form here, and the "inline"
     # form when '_capacity_or_data.is_inline()' is true. The inline form
     # clobbers these fields (except the top byte of the capacity field) with
@@ -233,29 +242,69 @@ struct String(
     """The capacity and bit flags for this String."""
 
     # Useful string aliases.
-    comptime ASCII_LOWERCASE = "abcdefghijklmnopqrstuvwxyz"
+    comptime ascii_lowercase = "abcdefghijklmnopqrstuvwxyz"
     """All lowercase ASCII letters."""
 
-    comptime ASCII_UPPERCASE = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    comptime ascii_uppercase = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
     """All uppercase ASCII letters."""
 
-    comptime ASCII_LETTERS = Self.ASCII_LOWERCASE + Self.ASCII_UPPERCASE
+    comptime ascii_letters = Self.ascii_lowercase + Self.ascii_uppercase
     """All ASCII letters (lowercase and uppercase)."""
 
-    comptime DIGITS = "0123456789"
+    comptime digits = "0123456789"
     """All decimal digit characters."""
 
-    comptime HEX_DIGITS = Self.DIGITS + "abcdef" + "ABCDEF"
+    comptime hex_digits = Self.digits + "abcdef" + "ABCDEF"
     """All hexadecimal digit characters."""
 
-    comptime OCT_DIGITS = "01234567"
+    comptime oct_digits = "01234567"
     """All octal digit characters."""
 
-    comptime PUNCTUATION = """!"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"""
+    comptime punctuation = """!"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"""
     """All ASCII punctuation characters."""
 
-    comptime PRINTABLE = Self.DIGITS + Self.ASCII_LETTERS + Self.PUNCTUATION + " \t\n\r\v\f"
+    comptime printable = Self.digits + Self.ascii_letters + Self.punctuation + " \t\n\r\v\f"
     """All printable ASCII characters."""
+
+    @doc_hidden
+    @deprecated(use=ascii_lowercase)
+    comptime ASCII_LOWERCASE = Self.ascii_lowercase
+    """Alias for `ascii_lowercase`."""
+
+    @doc_hidden
+    @deprecated(use=ascii_uppercase)
+    comptime ASCII_UPPERCASE = Self.ascii_uppercase
+    """Alias for `ascii_uppercase`."""
+
+    @doc_hidden
+    @deprecated(use=ascii_letters)
+    comptime ASCII_LETTERS = Self.ascii_letters
+    """Alias for `ascii_letters`."""
+
+    @doc_hidden
+    @deprecated(use=digits)
+    comptime DIGITS = Self.digits
+    """Alias for `digits`."""
+
+    @doc_hidden
+    @deprecated(use=hex_digits)
+    comptime HEX_DIGITS = Self.hex_digits
+    """Alias for `hex_digits`."""
+
+    @doc_hidden
+    @deprecated(use=oct_digits)
+    comptime OCT_DIGITS = Self.oct_digits
+    """Alias for `oct_digits`."""
+
+    @doc_hidden
+    @deprecated(use=punctuation)
+    comptime PUNCTUATION = Self.punctuation
+    """Alias for `punctuation`."""
+
+    @doc_hidden
+    @deprecated(use=printable)
+    comptime PRINTABLE = Self.printable
+    """Alias for `printable`."""
 
     # ===------------------------------------------------------------------=== #
     # String Implementation Details
@@ -263,35 +312,91 @@ struct String(
     # This is the number of bytes that can be stored inline in the string value.
     # 'String' is 3 words in size and we use the top byte of the capacity field
     # to store flags.
-    comptime INLINE_CAPACITY = bit_width_of[DType.int]() // 8 * 3 - 1
+    comptime _inline_capacity = bit_width_of[DType.int]() // 8 * 3 - 1
     """Maximum bytes for inline (SSO) string storage."""
 
-    # When FLAG_HAS_NUL_TERMINATOR is set, the byte past the end of the string
+    # When _flag_has_nul_terminator is set, the byte past the end of the string
     # is known to be an accessible 'nul' terminator.
-    comptime FLAG_HAS_NUL_TERMINATOR = 1 << (bit_width_of[DType.int]() - 3)
+    comptime _flag_has_nul_terminator = 1 << (bit_width_of[DType.int]() - 3)
     """Flag indicating string has accessible nul terminator."""
 
-    # When FLAG_IS_REF_COUNTED is set, the string is pointing to a mutable buffer
-    # that may have other references to it.
-    comptime FLAG_IS_REF_COUNTED = 1 << (bit_width_of[DType.int]() - 2)
+    # When _flag_is_ref_counted is set, the string is pointing to a mutable
+    # buffer that may have other references to it.
+    comptime _flag_is_ref_counted = 1 << (bit_width_of[DType.int]() - 2)
     """Flag indicating string uses reference-counted storage."""
 
-    # When FLAG_IS_INLINE is set, the string is inline or "Short String
+    # When _flag_is_inline is set, the string is inline or "Short String
     # Optimized" (SSO). The first 23 bytes of the fields are treated as UTF-8
     # data
-    comptime FLAG_IS_INLINE = 1 << (bit_width_of[DType.int]() - 1)
+    comptime _flag_is_inline = 1 << (bit_width_of[DType.int]() - 1)
     """Flag indicating string uses inline (SSO) storage."""
 
     # gives us 5 bits for the length.
-    comptime INLINE_LENGTH_START = bit_width_of[DType.int]() - 8
+    comptime _inline_length_start = bit_width_of[DType.int]() - 8
     """Bit position where inline length field starts."""
 
-    comptime INLINE_LENGTH_MASK = 0b1_1111 << Self.INLINE_LENGTH_START
+    comptime _inline_length_mask = 0b1_1111 << Self._inline_length_start
     """Bit mask for extracting inline string length."""
 
     # This is the size to offset the pointer by, to get access to the
     # atomic reference count prepended to the UTF-8 data.
-    comptime REF_COUNT_SIZE = size_of[Atomic[Int]]()
+    comptime _ref_count_size = size_of[Atomic[Int]]()
+    """Size of the reference count prefix for heap strings."""
+
+    @doc_hidden
+    @deprecated(
+        "`String.INLINE_CAPACITY` is an implementation detail and will be"
+        " removed."
+    )
+    comptime INLINE_CAPACITY = Self._inline_capacity
+    """Maximum bytes for inline (SSO) string storage."""
+
+    @doc_hidden
+    @deprecated(
+        "`String.FLAG_HAS_NUL_TERMINATOR` is an implementation detail and"
+        " will be removed."
+    )
+    comptime FLAG_HAS_NUL_TERMINATOR = Self._flag_has_nul_terminator
+    """Flag indicating string has accessible nul terminator."""
+
+    @doc_hidden
+    @deprecated(
+        "`String.FLAG_IS_REF_COUNTED` is an implementation detail and will be"
+        " removed."
+    )
+    comptime FLAG_IS_REF_COUNTED = Self._flag_is_ref_counted
+    """Flag indicating string uses reference-counted storage."""
+
+    @doc_hidden
+    @deprecated(
+        "`String.FLAG_IS_INLINE` is an implementation detail and will be"
+        " removed."
+    )
+    comptime FLAG_IS_INLINE = Self._flag_is_inline
+    """Flag indicating string uses inline (SSO) storage."""
+
+    @doc_hidden
+    @deprecated(
+        "`String.INLINE_LENGTH_START` is an implementation detail and will be"
+        " removed."
+    )
+    comptime INLINE_LENGTH_START = Self._inline_length_start
+    """Bit position where inline length field starts."""
+
+    @doc_hidden
+    @deprecated(
+        "`String.INLINE_LENGTH_MASK` is an implementation detail and will be"
+        " removed."
+    )
+    comptime INLINE_LENGTH_MASK = Self._inline_length_mask
+    """Bit mask for extracting inline string length."""
+
+    @doc_hidden
+    @deprecated(
+        "`String.REF_COUNT_SIZE` is an implementation detail and will be"
+        " removed."
+    )
+    comptime REF_COUNT_SIZE = Self._ref_count_size
     """Size of the reference count prefix for heap strings."""
 
     # ===------------------------------------------------------------------=== #
@@ -312,7 +417,7 @@ struct String(
         # an uninitialized pointer
         self._ptr_or_data = {unsafe_from_address = Int(0)}
         self._len_or_data = 0
-        self._capacity_or_data = Self.FLAG_IS_INLINE
+        self._capacity_or_data = Self._flag_is_inline
 
     @stable(since="1.1")
     @inline(.nodebug)
@@ -322,7 +427,7 @@ struct String(
         Args:
             capacity_bytes: The minimum capacity (in bytes) to allocate.
         """
-        if capacity_bytes <= Self.INLINE_CAPACITY:
+        if capacity_bytes <= Self._inline_capacity:
             self = Self()
         else:
             self._capacity_or_data = (capacity_bytes + 7) >> 3
@@ -361,14 +466,14 @@ struct String(
             data: The static constant string to refer to.
         """
         self._len_or_data = Int(
-            SIMDLength(mlir_value=__mlir_op.`pop.string.size`(data.value))
+            mlir_value=__mlir_op.`pop.string.size`(data.value)
         )
         self._ptr_or_data = Pointer[_, MutUntrackedOrigin](
             _mlir_value=__mlir_op.`pop.string.address`(data.value)
         ).unsafe_bitcast[Byte]()
         # Always use static constant representation initially, defer inlining
         # decision until mutation to avoid unnecessary unsafe_memcpy.
-        self._capacity_or_data = Self.FLAG_HAS_NUL_TERMINATOR
+        self._capacity_or_data = Self._flag_has_nul_terminator
 
     def __init__(out self, tstring: TString):
         """Construct a string from a TString (template string).
@@ -442,7 +547,7 @@ struct String(
             if len(chunk.invalid) > 0:
                 self += REPLACEMENT
 
-    def __init__(out self, *, from_utf8: Span[Byte, _]) raises:
+    def __init__(out self, *, from_utf8: Span[Byte, _]) raises UTF8Error:
         """Construct a string from a span of bytes, raising an error if the data
         is not valid UTF-8.
 
@@ -450,10 +555,9 @@ struct String(
             from_utf8: The bytes to convert to a string.
 
         Raises:
-            An error if the data is not valid UTF-8.
+            `UTF8Error` if the bytes are not valid UTF-8.
         """
-        if not _is_valid_utf8(from_utf8):
-            raise Error("Cannot construct a String from invalid UTF-8 data")
+        _validate_utf8(from_utf8)
         self = String(unsafe_from_utf8=from_utf8)
 
     # ===------------------------------------------------------------------=== #
@@ -500,12 +604,12 @@ struct String(
         var total_bytes = _TotalWritableBytes()
         args._write_to(total_bytes, end=end, sep=sep)
 
-        if total_bytes.size <= Self.INLINE_CAPACITY:
+        if total_bytes.size <= Self._inline_capacity:
             self = String()
             args._write_to(self, end=end, sep=sep)
         else:
             self = String(capacity_bytes=total_bytes.size)
-            var buffer = _FlushingWriteBuffer[FLUSHING_WRITE_BUFFER_BYTES](self)
+            var buffer = _FlushingWriteBuffer[flushing_write_buffer_bytes](self)
             args._write_to(buffer, end=end, sep=sep)
             buffer.flush()
 
@@ -524,11 +628,11 @@ struct String(
         total_bytes.size += self.byte_length()
         args._write_to(total_bytes, sep="")
 
-        if total_bytes.size <= Self.INLINE_CAPACITY:
+        if total_bytes.size <= Self._inline_capacity:
             args._write_to(self, sep="")
         else:
             self.reserve_bytes(total_bytes.size)
-            var buffer = _FlushingWriteBuffer[FLUSHING_WRITE_BUFFER_BYTES](self)
+            var buffer = _FlushingWriteBuffer[flushing_write_buffer_bytes](self)
             args._write_to(buffer, sep="")
             buffer.flush()
 
@@ -572,7 +676,7 @@ struct String(
         """
         # Copy the data.
         self = String(
-            StringSlice(
+            StringSpan(
                 unsafe_from_utf8=CStringSpan(
                     unsafe_from_ptr=unsafe_from_utf8_ptr
                 )
@@ -591,7 +695,7 @@ struct String(
         """
         # Copy the data.
         self = String(
-            StringSlice(
+            StringSpan(
                 unsafe_from_utf8=CStringSpan(
                     unsafe_from_ptr=unsafe_from_utf8_ptr.unsafe_bitcast[
                         c_char
@@ -624,11 +728,6 @@ struct String(
     # null terminator, inline, and indirect. If indirect the length is also
     # stored in the capacity field.
 
-    @deprecated(use=capacity_bytes)
-    @doc_hidden
-    def capacity(self) -> Int:
-        return self.capacity_bytes()
-
     @inline(.nodebug)
     def capacity_bytes(self) -> Int:
         """Get the current capacity of the `String`'s internal buffer.
@@ -638,49 +737,49 @@ struct String(
         """
         # Max inline capacity before reallocation.
         if self._is_inline():
-            return Self.INLINE_CAPACITY
+            return Self._inline_capacity
         if not self._is_ref_counted():
             return self._len_or_data
         return self._capacity_or_data << 3
 
     @inline(.nodebug)
     def _set_nul_terminated(mut self):
-        self._capacity_or_data |= Self.FLAG_HAS_NUL_TERMINATOR
+        self._capacity_or_data |= Self._flag_has_nul_terminator
 
     @inline(.nodebug)
     def _has_nul_terminator(self) -> Bool:
         return Bool(
             UInt64(self._capacity_or_data)
-            & UInt64(Self.FLAG_HAS_NUL_TERMINATOR)
+            & UInt64(Self._flag_has_nul_terminator)
         )
 
     @inline(.nodebug)
     def _clear_nul_terminator(mut self):
-        self._capacity_or_data &= ~Self.FLAG_HAS_NUL_TERMINATOR
+        self._capacity_or_data &= ~Self._flag_has_nul_terminator
 
     @inline(.nodebug)
     def _is_inline(self) -> Bool:
         return Bool(
-            UInt64(self._capacity_or_data) & UInt64(Self.FLAG_IS_INLINE)
+            UInt64(self._capacity_or_data) & UInt64(Self._flag_is_inline)
         )
 
     # Only out-of-line strings are ref counted: `String`'s niches rely on an
     # inline string never having this flag.
     @inline(.nodebug)
     def _set_ref_counted(mut self):
-        self._capacity_or_data |= Self.FLAG_IS_REF_COUNTED
+        self._capacity_or_data |= Self._flag_is_ref_counted
 
     @inline(.nodebug)
     def _is_ref_counted(self) -> Bool:
         return Bool(
-            UInt64(self._capacity_or_data) & UInt64(Self.FLAG_IS_REF_COUNTED)
+            UInt64(self._capacity_or_data) & UInt64(Self._flag_is_ref_counted)
         )
 
     # No live `String` is both inline and ref counted, so a niche sets both
     # flags and stores its index in the bits below them. Only the flag bits
     # are meaningful in every representation; the inline form clobbers the
     # pointer, the length, and the rest of this field with string data.
-    comptime _NICHE_FLAGS = Self.FLAG_IS_INLINE | Self.FLAG_IS_REF_COUNTED
+    comptime _niche_flags = Self._flag_is_inline | Self._flag_is_ref_counted
 
     @staticmethod
     @inline(.always)
@@ -698,22 +797,22 @@ struct String(
     @inline(.always)
     @doc_hidden
     def niche_count() -> Int:
-        return Self.FLAG_IS_REF_COUNTED
+        return Self._flag_is_ref_counted
 
     @staticmethod
     @inline(.always)
     @doc_hidden
     def write_niche[index: Int](memory: MutPointer[MaybeUninit[Self], _]):
-        Self._capacity_field(memory).unsafe_write(Self._NICHE_FLAGS | index)
+        Self._capacity_field(memory).unsafe_write(Self._niche_flags | index)
 
     @staticmethod
     @inline(.always)
     @doc_hidden
     def classify_niche(memory: ImmPointer[MaybeUninit[Self], _]) -> NicheIndex:
         var capacity = Self._capacity_field(memory)[]
-        if capacity & Self._NICHE_FLAGS != Self._NICHE_FLAGS:
-            return NicheIndex.NotANiche
-        return NicheIndex(capacity & ~Self._NICHE_FLAGS)
+        if capacity & Self._niche_flags != Self._niche_flags:
+            return .not_a_niche
+        return NicheIndex(capacity & ~Self._niche_flags)
 
     # ===------------------------------------------------------------------=== #
     # Pointer Field Helpers
@@ -726,14 +825,14 @@ struct String(
     def _refcount(self) -> ref[self._ptr_or_data.origin] Atomic[Int]:
         # The header is stored before the string data.
         return self._ptr_or_data.unsafe_offset(
-            -Self.REF_COUNT_SIZE
+            -Self._ref_count_size
         ).unsafe_bitcast[Atomic[Int]]()[]
 
     @inline(.nodebug)
     def _is_unique(mut self) -> Bool:
         """Return true if the refcount is 1."""
-        if UInt64(self._capacity_or_data) & UInt64(Self.FLAG_IS_REF_COUNTED):
-            return self._refcount().load[ordering=Ordering.RELAXED]() == 1
+        if UInt64(self._capacity_or_data) & UInt64(Self._flag_is_ref_counted):
+            return self._refcount().load[ordering=.relaxed]() == 1
         else:
             return False
 
@@ -744,10 +843,10 @@ struct String(
             # No-op where the refcount's atomics don't lower (64-bit on
             # Metal). See MSTDL-2907.
             return
-        if self._capacity_or_data & Self.FLAG_IS_REF_COUNTED:
+        if self._capacity_or_data & Self._flag_is_ref_counted:
             # See `ArcPointer`'s refcount implementation for more details on the
             # use of memory orderings.
-            _ = self._refcount().fetch_add[ordering=Ordering.RELAXED](1)
+            _ = self._refcount().fetch_add[ordering=.relaxed](1)
 
     @inline(.nodebug)
     def _drop_ref(mut self):
@@ -758,16 +857,16 @@ struct String(
             # Metal). See MSTDL-2907.
             return
         # If indirect or inline we don't need to do anything.
-        if self._capacity_or_data & Self.FLAG_IS_REF_COUNTED:
-            var ptr = self._ptr_or_data.unsafe_offset(-Self.REF_COUNT_SIZE)
+        if self._capacity_or_data & Self._flag_is_ref_counted:
+            var ptr = self._ptr_or_data.unsafe_offset(-Self._ref_count_size)
             var refcount = ptr.unsafe_bitcast[Atomic[Int]]()
-            if refcount[].fetch_sub(1) == 1:
-                fence[Ordering.ACQUIRE]()
+            if refcount[].fetch_sub[ordering=.release](1) == 1:
+                fence[ordering=.acquire]()
                 dealloc(
                     ThinAllocation(unsafe_owned_ptr=ptr).unsafe_with_layout(
                         Layout[Byte](
                             _unsafe_unchecked_length=self.capacity_bytes()
-                            + Self.REF_COUNT_SIZE
+                            + Self._ref_count_size
                         )
                     )
                 )
@@ -776,7 +875,7 @@ struct String(
     def _alloc(capacity: Int) -> Pointer[Byte, MutUntrackedOrigin]:
         """Allocate space for a new out-of-line string buffer."""
         var ptr = alloc(
-            Layout[Byte](length=capacity + Self.REF_COUNT_SIZE)
+            Layout[Byte](length=capacity + Self._ref_count_size)
         ).unsafe_leak()
 
         # Initialize the Atomic refcount into the header.
@@ -786,18 +885,18 @@ struct String(
 
         # Return a pointer to right after the header, which is where the string
         # data will be stored.
-        return ptr.unsafe_offset(Self.REF_COUNT_SIZE)
+        return ptr.unsafe_offset(Self._ref_count_size)
 
     # ===------------------------------------------------------------------=== #
     # Factory dunders
     # ===------------------------------------------------------------------=== #
 
-    def write_string(mut self, string: StringSlice):
+    def write_string(mut self, string: StringSpan):
         """
-        Write a `StringSlice` to this `String`.
+        Write a `StringSpan` to this `String`.
 
         Args:
-            string: The `StringSlice` to write to this String.
+            string: The `StringSpan` to write to this String.
         """
         self._iadd(string.as_bytes())
 
@@ -815,7 +914,7 @@ struct String(
     )
     def __getitem__(
         self, _index: Some[Indexer], /
-    ) -> StringSlice[origin_of(self)]:
+    ) -> StringSpan[origin_of(self)]:
         ...
 
     @doc_hidden
@@ -828,7 +927,7 @@ struct String(
     )
     def __getitem__(
         self, _slice: ContiguousSlice, /
-    ) -> StringSlice[origin_of(self)]:
+    ) -> StringSpan[origin_of(self)]:
         ...
 
     @doc_hidden
@@ -844,11 +943,10 @@ struct String(
     def __len__(self) -> Int:
         ...
 
-    @__unsafe_nested_origins_read_only
     @inline(.always)
     def __getitem__(
         self, *, byte: Int
-    ) -> StringSlice[origin_of(self)._get_owned_interior["bytes"]]:
+    ) -> StringSpan[Self._InteriorOrigin[origin_of(self)]]:
         """Gets a single byte at the specified byte index.
 
         This performs byte-level indexing, not character (codepoint) indexing.
@@ -860,20 +958,17 @@ struct String(
             byte: The byte index (0-based).
 
         Returns:
-            A StringSlice containing a single byte at the specified position.
+            A StringSpan containing a single byte at the specified position.
         """
         var string_slice = self._interior_slice()
         var idx = index(byte)
         string_slice._check_valid_index(idx)
         return string_slice._unchecked_get_byte(idx)
 
-    @__unsafe_nested_origins_read_only
     @inline(.always)
     def __getitem__[
         I: Indexer, //
-    ](self, *, byte: I) -> StringSlice[
-        origin_of(self)._get_owned_interior["bytes"]
-    ]:
+    ](self, *, byte: I) -> StringSpan[Self._InteriorOrigin[origin_of(self)]]:
         """Gets a single byte at the specified byte index.
 
         This performs byte-level indexing, not character (codepoint) indexing.
@@ -888,18 +983,17 @@ struct String(
             byte: The byte index (0-based).
 
         Returns:
-            A StringSlice containing a single byte at the specified position.
+            A StringSpan containing a single byte at the specified position.
         """
         var string_slice = self._interior_slice()
         var idx = index(byte)
         string_slice._check_valid_index(idx)
         return string_slice._unchecked_get_byte(idx)
 
-    @__unsafe_nested_origins_read_only
     @inline(.always)
     def __getitem__(
         self, *, byte: IntLiteral
-    ) -> StringSlice[origin_of(self)._get_owned_interior["bytes"]]:
+    ) -> StringSpan[Self._InteriorOrigin[origin_of(self)]]:
         """Gets a single byte at the specified byte index.
 
         This performs byte-level indexing, not character (codepoint) indexing.
@@ -911,7 +1005,7 @@ struct String(
             byte: The byte index (0-based).
 
         Returns:
-            A StringSlice containing a single byte at the specified position.
+            A StringSpan containing a single byte at the specified position.
         """
         comptime assert IntLiteral[byte.value]() >= 0, (
             "negative indexing is not supported, use e.g."
@@ -921,11 +1015,10 @@ struct String(
         string_slice._check_valid_index(byte)
         return string_slice._unchecked_get_byte(byte)
 
-    @__unsafe_nested_origins_read_only
     @inline(.always)
     def __getitem__(
         self, *, byte: ContiguousSlice
-    ) -> StringSlice[origin_of(self)._get_owned_interior["bytes"]]:
+    ) -> StringSpan[Self._InteriorOrigin[origin_of(self)]]:
         """Gets a substring at the specified byte positions.
 
         This performs byte-level slicing, not character (codepoint) slicing.
@@ -941,16 +1034,15 @@ struct String(
             byte: A slice that specifies byte positions of the new substring.
 
         Returns:
-            A StringSlice containing the bytes in the specified range.
+            A StringSpan containing the bytes in the specified range.
         """
         _ = check_slice_bounds(byte, self.byte_length(), call_location())
         return self._interior_slice()[byte=byte]
 
-    @__unsafe_nested_origins_read_only
     def __getitem__[
         I: Indexer, //
-    ](self, *, codepoint: I) -> StringSlice[
-        origin_of(self)._get_owned_interior["bytes"]
+    ](self, *, codepoint: I) -> StringSpan[
+        Self._InteriorOrigin[origin_of(self)]
     ]:
         """Gets the character at the specified position.
 
@@ -961,16 +1053,15 @@ struct String(
             codepoint: The codepoint index.
 
         Returns:
-            A `StringSlice` view containing the unicode codepoint at the
+            A `StringSpan` view containing the unicode codepoint at the
             specified position.
         """
         return self._interior_slice()[codepoint=codepoint]
 
-    @__unsafe_nested_origins_read_only
     @inline(.always)
     def __getitem__(
         self, *, codepoint: ContiguousSlice
-    ) -> StringSlice[origin_of(self)._get_owned_interior["bytes"]]:
+    ) -> StringSpan[Self._InteriorOrigin[origin_of(self)]]:
         """Gets a substring at the specified codepoint positions.
 
         Args:
@@ -978,22 +1069,21 @@ struct String(
                 substring.
 
         Returns:
-            A StringSlice containing the codepoints in the specified range.
+            A StringSpan containing the codepoints in the specified range.
         """
         return self._interior_slice()[codepoint=codepoint]
 
-    @__unsafe_nested_origins_read_only
     @inline(.always)
     def __getitem__(
         self, *, grapheme: Some[Indexer]
-    ) -> StringSlice[origin_of(self)._get_owned_interior["bytes"]]:
+    ) -> StringSpan[Self._InteriorOrigin[origin_of(self)]]:
         """Gets the character at the specified position.
 
         Args:
             grapheme: The grapheme index.
 
         Returns:
-            A `StringSlice` view containing the unicode grapheme at the
+            A `StringSpan` view containing the unicode grapheme at the
             specified position.
         """
         return self._interior_slice()[grapheme=grapheme]
@@ -1023,7 +1113,7 @@ struct String(
 
     @inline(.nodebug)
     @stable(since="1.0")
-    def __eq__(self, other: StringSlice) -> Bool:
+    def __eq__(self, other: StringSpan) -> Bool:
         """Compares two Strings if they have the same values.
 
         Args:
@@ -1032,11 +1122,11 @@ struct String(
         Returns:
             True if the Strings are equal and False otherwise.
         """
-        return StringSlice(self) == other
+        return StringSpan(self) == other
 
     @inline(.nodebug)
     @stable(since="1.0")
-    def __ne__(self, other: StringSlice) -> Bool:
+    def __ne__(self, other: StringSpan) -> Bool:
         """Compares two Strings if they have the same values.
 
         Args:
@@ -1045,7 +1135,7 @@ struct String(
         Returns:
             True if the Strings are equal and False otherwise.
         """
-        return StringSlice(self) != other
+        return StringSpan(self) != other
 
     @inline(.nodebug)
     def __lt__(self, rhs: String) -> Bool:
@@ -1058,7 +1148,7 @@ struct String(
             True if this String is strictly less than the RHS String and False
             otherwise.
         """
-        return StringSlice(self) < StringSlice(rhs)
+        return StringSpan(self) < StringSpan(rhs)
 
     @staticmethod
     def _add(lhs: Span[Byte, _], rhs: Span[Byte, _]) -> String:
@@ -1075,7 +1165,7 @@ struct String(
         )
         return result^
 
-    def __add__(self, other: StringSlice) -> String:
+    def __add__(self, other: StringSpan) -> String:
         """Creates a string by appending a string slice at the end.
 
         Args:
@@ -1108,13 +1198,12 @@ struct String(
         self._clear_nul_terminator()
         var length = self.byte_length()
         var new_length = length + codepoint.utf8_byte_length()
-        self.reserve_bytes(new_length)
         _ = codepoint.unsafe_write_utf8(
-            self.unsafe_ptr_mut().unsafe_offset(length)
+            self.unsafe_ptr_mut(new_length).unsafe_offset(length)
         )
         self._set_byte_length(new_length)
 
-    def __radd__(self, other: StringSlice[_]) -> String:
+    def __radd__(self, other: StringSpan[_]) -> String:
         """Creates a string by prepending another string slice to the start.
 
         Args:
@@ -1139,7 +1228,7 @@ struct String(
         self._set_byte_length(new_len)
         self._clear_nul_terminator()
 
-    def __iadd__(mut self, other: StringSlice[_]):
+    def __iadd__(mut self, other: StringSpan[_]):
         """Appends another string slice to this string.
 
         Args:
@@ -1147,7 +1236,9 @@ struct String(
         """
         self._iadd(other.as_bytes())
 
-    def __iter__(self) -> GraphemeSliceIter[origin_of(self)]:
+    def __iter__(
+        self,
+    ) -> GraphemeSliceIter[Self._InteriorOrigin[origin_of(self)]]:
         """Iterate over the grapheme clusters in the string.
 
         A grapheme cluster is what a user would typically think of as a
@@ -1158,11 +1249,13 @@ struct String(
         `codepoints()`/`codepoint_slices()` or `bytes()`.
 
         Returns:
-            An iterator yielding each grapheme cluster as a `StringSlice`.
+            An iterator yielding each grapheme cluster as a `StringSpan`.
         """
         return self.graphemes()
 
-    def __reversed__(self) -> GraphemeSliceIter[origin_of(self), False]:
+    def __reversed__(
+        self,
+    ) -> GraphemeSliceIter[Self._InteriorOrigin[origin_of(self)], False]:
         """Iterate backwards over the grapheme clusters in the string.
 
         A grapheme cluster is what a user would typically think of as a
@@ -1171,7 +1264,7 @@ struct String(
 
         Returns:
             A reverse iterator yielding each grapheme cluster as a
-            `StringSlice`.
+            `StringSpan`.
         """
         return self.graphemes_reversed()
 
@@ -1207,9 +1300,23 @@ struct String(
             An error if the conversion failed.
         """
         var str_obj = py.__str__()
-        self = String(StringSlice(unsafe_borrowed_obj=str_obj))
+        self = String(StringSpan(unsafe_borrowed_obj=str_obj))
         # keep python object alive so the copy can occur
         _ = str_obj
+
+    comptime ConversionToPythonErrorType = Error
+    """The error type raised if conversion to a PythonObject fails."""
+
+    def to_python_object(var self) raises -> PythonObject:
+        """Convert this value to a Python `str` object.
+
+        Returns:
+            A PythonObject representing this value.
+
+        Raises:
+            If the Python runtime is not initialized or conversion fails.
+        """
+        return StringSpan(self).to_python_object()
 
     # ===------------------------------------------------------------------=== #
     # Methods
@@ -1235,14 +1342,10 @@ struct String(
             of the repr. Any single quote inside a string should be escaped
             (`\\'`).
         """
-        StringSlice(self).write_repr_to(writer)
+        StringSpan(self).write_repr_to(writer)
 
     def join[T: Copyable & Writable](self, elems: Span[T, _]) -> String:
         """Joins string elements using the current string as a delimiter.
-        Defaults to writing to the stack if total bytes of `elems` is less than
-        `buffer_size`, otherwise will allocate once to the heap and write
-        directly into that. The `buffer_size` defaults to 4096 bytes to match
-        the default page size on arm64 and x86-64.
 
         Parameters:
             T: The type of the elements. Must implement the `Copyable`,
@@ -1257,14 +1360,10 @@ struct String(
         Notes:
             - Defaults to writing directly to the string if the bytes
             fit in an inline `String`, otherwise will process it by chunks.
-            - The `buffer_size` defaults to 4096 bytes to match the default
-            page size on arm64 and x86-64, but you can increase this if you're
-            joining a very large `List` of elements to write into the stack
-            instead of the heap.
         """
-        return StringSlice(self).join(elems)
+        return StringSpan(self).join(elems)
 
-    def bytes(self) -> BytesIter[origin_of(self)]:
+    def bytes(self) -> BytesIter[Self._InteriorOrigin[origin_of(self)]]:
         """Returns an iterator over the raw UTF-8 bytes of this string.
 
         Unlike `codepoints()` and `graphemes()`, this iterator operates at the
@@ -1287,8 +1386,8 @@ struct String(
         assert_equal(next(iter), Byte(ord("a")))
         assert_equal(next(iter), Byte(ord("b")))
         assert_equal(next(iter), Byte(ord("c")))
-        with assert_raises():
-            _ = next(iter) # raises StopIteration
+        with assert_raises[StopIteration]():
+            _ = next(iter)
         ```
 
         Multi-byte UTF-8 sequences are yielded as individual bytes:
@@ -1303,9 +1402,11 @@ struct String(
         assert_equal(next(iter), Byte(0xA9))
         ```
         """
-        return StringSlice(self).bytes()
+        return self._interior_slice().bytes()
 
-    def codepoints(self) -> CodepointsIter[origin_of(self)]:
+    def codepoints(
+        self,
+    ) -> CodepointsIter[Self._InteriorOrigin[origin_of(self)]]:
         """Returns an iterator over the `Codepoint`s encoded in this string slice.
 
         Returns:
@@ -1321,11 +1422,11 @@ struct String(
 
         var s = "abc"
         var iter = s.codepoints()
-        assert_equal(iter.__next__(), Codepoint.ord("a"))
-        assert_equal(iter.__next__(), Codepoint.ord("b"))
-        assert_equal(iter.__next__(), Codepoint.ord("c"))
-        with assert_raises():
-            _ = iter.__next__() # raises StopIteration
+        assert_equal(iter.__next__(), Codepoint("a"))
+        assert_equal(iter.__next__(), Codepoint("b"))
+        assert_equal(iter.__next__(), Codepoint("c"))
+        with assert_raises[StopIteration]():
+            _ = iter.__next__()
         ```
 
         `codepoints()` iterates over Unicode codepoints, and supports multibyte
@@ -1339,16 +1440,18 @@ struct String(
         assert_equal(s.byte_length(), 3)
 
         var iter = s.codepoints()
-        assert_equal(iter.__next__(), Codepoint.ord("a"))
+        assert_equal(iter.__next__(), Codepoint("a"))
          # U+0301 Combining Acute Accent
         assert_equal(iter.__next__().to_u32(), 0x0301)
-        with assert_raises():
-            _ = iter.__next__() # raises StopIteration
+        with assert_raises[StopIteration]():
+            _ = iter.__next__()
         ```
         """
-        return StringSlice(self).codepoints()
+        return self._interior_slice().codepoints()
 
-    def codepoint_slices(self) -> CodepointSliceIter[origin_of(self)]:
+    def codepoint_slices(
+        self,
+    ) -> CodepointSliceIter[Self._InteriorOrigin[origin_of(self)]]:
         """Returns an iterator over single-character slices of this string.
 
         Each returned slice points to a single Unicode codepoint encoded in the
@@ -1369,15 +1472,15 @@ struct String(
         assert_true(iter.__next__() == "a")
         assert_true(iter.__next__() == "b")
         assert_true(iter.__next__() == "c")
-        with assert_raises():
-            _ = iter.__next__() # raises StopIteration
+        with assert_raises[StopIteration]():
+            _ = iter.__next__()
         ```
         """
-        return StringSlice(self).codepoint_slices()
+        return self._interior_slice().codepoint_slices()
 
     def codepoint_slices_reversed(
         self,
-    ) -> CodepointSliceIter[origin_of(self), False]:
+    ) -> CodepointSliceIter[Self._InteriorOrigin[origin_of(self)], False]:
         """Iterates backwards over the string, returning single-character slices.
 
         Each returned slice points to a single Unicode codepoint encoded in the
@@ -1387,22 +1490,24 @@ struct String(
         Returns:
             A reversed iterator of references to the string elements.
         """
-        return CodepointSliceIter[origin_of(self), forward=False](self)
+        return self._interior_slice().codepoint_slices_reversed()
 
-    def graphemes(self) -> GraphemeSliceIter[origin_of(self)]:
+    def graphemes(
+        self,
+    ) -> GraphemeSliceIter[Self._InteriorOrigin[origin_of(self)]]:
         """Return an iterator over the grapheme clusters in this string.
 
         A grapheme cluster is what a user would typically think of as a
         single "character" on screen.
 
         Returns:
-            An iterator yielding each grapheme cluster as a `StringSlice`.
+            An iterator yielding each grapheme cluster as a `StringSpan`.
         """
-        return StringSlice(self).graphemes()
+        return self._interior_slice().graphemes()
 
     def graphemes_reversed(
         self,
-    ) -> GraphemeSliceIter[origin_of(self), False]:
+    ) -> GraphemeSliceIter[Self._InteriorOrigin[origin_of(self)], False]:
         """Return an iterator over the grapheme clusters in this string,
         yielding them in reverse order.
 
@@ -1410,27 +1515,29 @@ struct String(
 
         Returns:
             A reverse iterator yielding each grapheme cluster as a
-            `StringSlice`.
+            `StringSpan`.
         """
-        return StringSlice(self).graphemes_reversed()
+        return self._interior_slice().graphemes_reversed()
 
-    def grapheme_indices(self) -> GraphemeIndicesIter[origin_of(self)]:
+    def grapheme_indices(
+        self,
+    ) -> GraphemeIndicesIter[Self._InteriorOrigin[origin_of(self)]]:
         """Return an iterator over grapheme clusters paired with their byte
         offsets.
 
-        Each yielded element is a `Tuple[Int, StringSlice]` where the first
+        Each yielded element is a `Tuple[Int, StringSpan]` where the first
         element is the byte offset at which the grapheme begins.
 
         Returns:
             An iterator yielding `(byte_offset, grapheme)` pairs.
         """
-        return StringSlice(self).grapheme_indices()
+        return self._interior_slice().grapheme_indices()
 
     def split_at_grapheme(
         self, n: Int
     ) -> Tuple[
-        StringSlice[ImmOrigin(origin_of(self))],
-        StringSlice[ImmOrigin(origin_of(self))],
+        StringSpan[ImmOrigin(Self._InteriorOrigin[origin_of(self)])],
+        StringSpan[ImmOrigin(Self._InteriorOrigin[origin_of(self)])],
     ]:
         """Split this string at the `n`-th grapheme-cluster boundary.
 
@@ -1439,10 +1546,10 @@ struct String(
                 non-negative.
 
         Returns:
-            A tuple `(prefix, suffix)` of `StringSlice`s. The prefix covers
+            A tuple `(prefix, suffix)` of `StringSpan`s. The prefix covers
             grapheme clusters `[0, n)` and the suffix covers the rest.
         """
-        return StringSlice(self).split_at_grapheme(n)
+        return self._interior_slice().split_at_grapheme(n)
 
     def count_graphemes(self) -> Int:
         """Count the number of grapheme clusters in this string.
@@ -1452,18 +1559,12 @@ struct String(
         Returns:
             The number of grapheme clusters.
         """
-        return StringSlice(self).count_graphemes()
+        return StringSpan(self).count_graphemes()
 
     @inline(.nodebug)
-    def unsafe_ptr(
-        self,
-    ) -> Pointer[Byte, origin_of(self)]:
-        """Retrieves a pointer to the underlying memory.
-
-        Returns:
-            The pointer to the underlying memory.
-        """
-
+    def _unsafe_ptr(self) -> Pointer[Byte, origin_of(self)]:
+        # Carries the whole-string origin, for the public accessors that derive
+        # an interior origin from it and for code that reallocates the buffer.
         if self._is_inline():
             # The string itself holds the data.
             return Pointer(to=self).unsafe_bitcast[Byte]().as_imm()
@@ -1472,9 +1573,24 @@ struct String(
                 origin_of(self)
             ]()
 
+    @inline(.nodebug)
+    def unsafe_ptr(
+        self,
+    ) -> Pointer[Byte, Self._InteriorOrigin[origin_of(self)]]:
+        """Retrieves a pointer to the underlying memory.
+
+        Returns:
+            The pointer to the underlying memory.
+        """
+        return Pointer(
+            to=self._unsafe_ptr()._get_ref_with_unsafe_interior_origin[
+                "bytes", origin_of(self)
+            ]()
+        )
+
     def unsafe_ptr_mut(
         mut self, var capacity: Int = 0
-    ) -> Pointer[Byte, origin_of(self)]:
+    ) -> Pointer[Byte, Self._InteriorOrigin[origin_of(self)]]:
         """Retrieves a mutable pointer to the unique underlying memory. Passing
         a larger capacity will reallocate the string to the new capacity if
         larger than the existing capacity, allowing you to write more data.
@@ -1487,30 +1603,22 @@ struct String(
         """
         var new_cap = max(self.capacity_bytes(), capacity)
         # Decide on strategy for making the string mutable
-        if new_cap <= Self.INLINE_CAPACITY:
+        if new_cap <= Self._inline_capacity:
             if not self._is_inline():
                 self._inline_string()
         elif not self._is_unique() or new_cap > self.capacity_bytes():
             self._realloc_mutable(new_cap)
 
-        return self.unsafe_ptr().unsafe_mut_cast[True]()
-
-    @deprecated(use=as_c_string_span)
-    @inline(.always)
-    def as_c_string_slice(
-        mut self,
-    ) -> CStringSpan[ImmOrigin(origin_of(self))]:
-        """Return a `CStringSpan` to the underlying memory of the string.
-
-        Returns:
-            The `CStringSpan` of the string.
-        """
-        return self.as_c_string_span()
+        return Pointer(
+            to=self._unsafe_ptr()
+            .unsafe_mut_cast[True]()
+            ._get_ref_with_unsafe_interior_origin["bytes", origin_of(self)]()
+        )
 
     @inline(.always)
     def as_c_string_span(
         mut self,
-    ) -> CStringSpan[ImmOrigin(origin_of(self))]:
+    ) -> CStringSpan[ImmOrigin(Self._InteriorOrigin[origin_of(self)])]:
         """Return a `CStringSpan` to the underlying memory of the string.
 
         Returns:
@@ -1521,17 +1629,19 @@ struct String(
             var ptr = self.unsafe_ptr_mut(capacity=self.byte_length() + 1)
             var len = self.byte_length()
             ptr[unsafe_offset=len] = 0
-            self._capacity_or_data |= Self.FLAG_HAS_NUL_TERMINATOR
+            self._capacity_or_data |= Self._flag_has_nul_terminator
 
         # Safety: we ensure the string is null-terminated above.
         return CStringSpan(
-            unsafe_from_ptr=self.unsafe_ptr().unsafe_bitcast[c_char]()
+            unsafe_from_ptr=self.as_bytes()
+            .unsafe_ptr()
+            .unsafe_bitcast[c_char]()
+            .as_imm()
         )
 
-    @__unsafe_nested_origins_read_only
     def as_bytes(
         ref self,
-    ) -> Span[Byte, origin_of(self)._get_owned_interior["bytes"]]:
+    ) -> Span[Byte, Self._InteriorOrigin[origin_of(self)]]:
         """Returns a contiguous slice of the bytes owned by this string.
 
         Returns:
@@ -1543,28 +1653,28 @@ struct String(
             invalidates the span at compile time.
         """
 
+        # `unsafe_ptr()` reads `self`, so its pointer is always immutable. Build
+        # the pointer here to keep the mutability of `ref self`.
         return Span(
             unsafe_ptr=Pointer(
-                to=self.unsafe_ptr()._get_ref_with_unsafe_interior_origin[
+                to=self._unsafe_ptr()._get_ref_with_unsafe_interior_origin[
                     "bytes", origin_of(self)
                 ]()
             ),
             length=self.byte_length(),
         )
 
-    @__unsafe_nested_origins_read_only
     def _interior_slice(
         ref self,
-    ) -> StringSlice[origin_of(self)._get_owned_interior["bytes"]]:
+    ) -> StringSpan[Self._InteriorOrigin[origin_of(self)]]:
         # Canonical interior-origin string-slice view of the whole string. All
         # view-returning accessors derive from this so element/substring views
         # are invalidated when the string is mutated.
-        return StringSlice(unsafe_from_utf8=self.as_bytes())
+        return StringSpan(unsafe_from_utf8=self.as_bytes())
 
-    @__unsafe_nested_origins_read_only
     def unsafe_as_bytes_mut(
         mut self,
-    ) -> Span[Byte, origin_of(self)._get_owned_interior["bytes"]]:
+    ) -> Span[Byte, Self._InteriorOrigin[origin_of(self)]]:
         """Returns a mutable contiguous slice of the bytes owned by this string.
         This name has a _mut suffix so the as_bytes() method doesn't have to
         guarantee mutability.
@@ -1576,14 +1686,7 @@ struct String(
             - Any mutation of the byte slice must uphold UTF-8 validity of the
               overall string.
         """
-        return Span(
-            unsafe_ptr=Pointer(
-                to=self.unsafe_ptr_mut()._get_ref_with_unsafe_interior_origin[
-                    "bytes", origin_of(self)
-                ]()
-            ),
-            length=self.byte_length(),
-        )
+        return Span(unsafe_ptr=self.unsafe_ptr_mut(), length=self.byte_length())
 
     def byte_length(self) -> Int:
         """Get the string length in bytes.
@@ -1593,8 +1696,8 @@ struct String(
         """
         if self._is_inline():
             return Int(
-                UInt64(self._capacity_or_data & Self.INLINE_LENGTH_MASK)
-                >> UInt64(Self.INLINE_LENGTH_START)
+                UInt64(self._capacity_or_data & Self._inline_length_mask)
+                >> UInt64(Self._inline_length_start)
             )
         else:
             return self._len_or_data
@@ -1617,7 +1720,7 @@ struct String(
             ```mojo
             from std.testing import assert_equal
 
-            var s = StringSlice("ನಮಸ್ಕಾರ")
+            var s = StringSpan("ನಮಸ್ಕಾರ")
             assert_equal(s.count_codepoints(), 7)
             assert_equal(s.byte_length(), 21)
             ```
@@ -1628,7 +1731,7 @@ struct String(
             ```mojo
             from std.testing import assert_equal
 
-            var s = StringSlice("abc")
+            var s = StringSpan("abc")
             assert_equal(s.count_codepoints(), 3)
             assert_equal(s.byte_length(), 3)
             ```
@@ -1639,7 +1742,7 @@ struct String(
             ```mojo
             from std.testing import assert_equal
 
-            var s = StringSlice("á")
+            var s = StringSpan("á")
             assert_equal(s.count_codepoints(), 2)
             assert_equal(s.byte_length(), 3)
             ```
@@ -1648,7 +1751,7 @@ struct String(
             This method needs to traverse the whole string to count, so it has
             a performance hit compared to using the byte length.
         """
-        return StringSlice(self).count_codepoints()
+        return StringSpan(self).count_codepoints()
 
     def _set_byte_length(mut self, new_len: Int):
         """Set the byte length of the `String`.
@@ -1661,12 +1764,12 @@ struct String(
         """
         if self._is_inline():
             self._capacity_or_data = (
-                self._capacity_or_data & ~Self.INLINE_LENGTH_MASK
-            ) | (new_len << Self.INLINE_LENGTH_START)
+                self._capacity_or_data & ~Self._inline_length_mask
+            ) | (new_len << Self._inline_length_start)
         else:
             self._len_or_data = new_len
 
-    def count(self, substr: StringSlice) -> Int:
+    def count(self, substr: StringSpan) -> Int:
         """Return the number of non-overlapping occurrences of substring
         `substr` in the string.
 
@@ -1679,9 +1782,9 @@ struct String(
         Returns:
           The number of occurrences of `substr`.
         """
-        return StringSlice(self).count(substr)
+        return StringSpan(self).count(substr)
 
-    def __contains__(self, substr: StringSlice) -> Bool:
+    def __contains__(self, substr: StringSpan) -> Bool:
         """Returns True if the substring is contained within the current string.
 
         Args:
@@ -1690,37 +1793,63 @@ struct String(
         Returns:
           True if the string contains the substring.
         """
-        return substr in StringSlice(self)
+        return substr in StringSpan(self)
 
-    def find(self, substr: StringSlice, start: Int = 0) -> Int:
+    def find(self, substr: StringSpan, start: Int = 0) -> Optional[Int]:
         """Finds the offset in bytes of the first occurrence of `substr`
-        starting at `start`. If not found, returns `-1`.
+        starting at `start`.
 
         Args:
           substr: The substring to find.
-          start: The offset in bytes from which to find.
+          start: The offset in bytes from which to find. A negative value
+            counts back from the end of the string.
 
         Returns:
-          The offset in bytes of `substr` relative to the beginning of the
-          string.
+          An `Optional` holding the offset in bytes of `substr` relative to the
+          beginning of the string, or `None` if `substr` isn't found.
+
+        Examples:
+
+        ```mojo
+        var text = String("héllo, wörld")
+        print(text.find("l"))  # 3 (offsets are in bytes; "é" is 2 bytes)
+        print(text.find("l", start=4))  # 4
+        print(text.find("xyz"))  # None
+
+        if case .some(index) = text.find(","):
+            print(text[byte=:index])  # héllo
+        ```
         """
 
-        return StringSlice(self).find(substr, start)
+        return StringSpan(self).find(substr, start)
 
-    def rfind(self, substr: StringSlice, start: Int = 0) -> Int:
+    def rfind(self, substr: StringSpan, start: Int = 0) -> Optional[Int]:
         """Finds the offset in bytes of the last occurrence of `substr` starting
-        at `start`. If not found, returns `-1`.
+        at `start`.
 
         Args:
           substr: The substring to find.
-          start: The offset in bytes from which to find.
+          start: The offset in bytes from which to find. A negative value
+            counts back from the end of the string.
 
         Returns:
-          The offset in bytes of `substr` relative to the beginning of the
-          string.
+          An `Optional` holding the offset in bytes of `substr` relative to the
+          beginning of the string, or `None` if `substr` isn't found.
+
+        Examples:
+
+        ```mojo
+        var path = String("/home/user/notes.txt")
+        print(path.rfind("/"))  # 10
+        print(path.rfind("."))  # 16
+        print(path.rfind(":"))  # None
+
+        if case .some(index) = path.rfind("/"):
+            print(path[byte=index + 1 :])  # notes.txt
+        ```
         """
 
-        return StringSlice(self).rfind(substr, start=start)
+        return StringSpan(self).rfind(substr, start=start)
 
     def is_ascii_whitespace(self) -> Bool:
         """Determines whether every character in the given String is a
@@ -1733,17 +1862,12 @@ struct String(
             True if the whole String is made up of whitespace characters
                 listed above, otherwise False.
         """
-        return StringSlice(self).is_ascii_whitespace()
-
-    @doc_hidden
-    @deprecated(use=is_ascii_whitespace)
-    def isspace(self) -> Bool:
-        return self.is_ascii_whitespace()
+        return StringSpan(self).is_ascii_whitespace()
 
     @inline(.always)
     def split(
-        self, sep: StringSlice
-    ) -> List[StringSlice[origin_of(self)._get_owned_interior["bytes"]]]:
+        self, sep: StringSpan
+    ) -> List[StringSpan[Self._InteriorOrigin[origin_of(self)]]]:
         """Split the string by a separator.
 
         Args:
@@ -1756,21 +1880,21 @@ struct String(
 
         ```mojo
         # Splitting a space
-        _ = StringSlice("hello world").split(" ") # ["hello", "world"]
+        _ = StringSpan("hello world").split(" ") # ["hello", "world"]
         # Splitting adjacent separators
-        _ = StringSlice("hello,,world").split(",") # ["hello", "", "world"]
+        _ = StringSpan("hello,,world").split(",") # ["hello", "", "world"]
         # Splitting with starting or ending separators
-        _ = StringSlice(",1,2,3,").split(",") # ['', '1', '2', '3', '']
+        _ = StringSpan(",1,2,3,").split(",") # ['', '1', '2', '3', '']
         # Splitting with an empty separator
-        _ = StringSlice("123").split("") # ['', '1', '2', '3', '']
+        _ = StringSpan("123").split("") # ['', '1', '2', '3', '']
         ```
         """
         return self._interior_slice().split(sep)
 
     @inline(.always)
     def split(
-        self, sep: StringSlice, maxsplit: Int
-    ) -> List[StringSlice[origin_of(self)._get_owned_interior["bytes"]]]:
+        self, sep: StringSpan, maxsplit: Int
+    ) -> List[StringSpan[Self._InteriorOrigin[origin_of(self)]]]:
         """Split the string by a separator.
 
         Args:
@@ -1784,11 +1908,11 @@ struct String(
 
         ```mojo
         # Splitting with maxsplit
-        _ = StringSlice("1,2,3").split(",", maxsplit=1) # ['1', '2,3']
+        _ = StringSpan("1,2,3").split(",", maxsplit=1) # ['1', '2,3']
         # Splitting with starting or ending separators
-        _ = StringSlice(",1,2,3,").split(",", maxsplit=1) # ['', '1,2,3,']
+        _ = StringSpan(",1,2,3,").split(",", maxsplit=1) # ['', '1,2,3,']
         # Splitting with an empty separator
-        _ = StringSlice("123").split("", maxsplit=1) # ['', '123']
+        _ = StringSpan("123").split("", maxsplit=1) # ['', '123']
         ```
         """
         return self._interior_slice().split(sep, maxsplit=maxsplit)
@@ -1796,7 +1920,7 @@ struct String(
     @inline(.always)
     def split(
         self, sep: NoneType = None
-    ) -> List[StringSlice[origin_of(self)._get_owned_interior["bytes"]]]:
+    ) -> List[StringSpan[Self._InteriorOrigin[origin_of(self)]]]:
         """Split the string by every Whitespace separator.
 
         Args:
@@ -1809,13 +1933,13 @@ struct String(
 
         ```mojo
         # Splitting an empty string or filled with whitespaces
-        _ = StringSlice("      ").split() # []
-        _ = StringSlice("").split() # []
+        _ = StringSpan("      ").split() # []
+        _ = StringSpan("").split() # []
 
         # Splitting a string with leading, trailing, and middle whitespaces
-        _ = StringSlice("      hello    world     ").split() # ["hello", "world"]
+        _ = StringSpan("      hello    world     ").split() # ["hello", "world"]
         # Splitting adjacent universal newlines:
-        _ = StringSlice(
+        _ = StringSpan(
             "hello \\t\\n\\v\\f\\r\\x1c\\x1d\\x1e\\x85world"
         ).split()  # ["hello", "world"]
         ```
@@ -1825,7 +1949,7 @@ struct String(
     @inline(.always)
     def split(
         self, sep: NoneType = None, *, maxsplit: Int
-    ) -> List[StringSlice[origin_of(self)._get_owned_interior["bytes"]]]:
+    ) -> List[StringSpan[Self._InteriorOrigin[origin_of(self)]]]:
         """Split the string by every Whitespace separator.
 
         Args:
@@ -1838,18 +1962,18 @@ struct String(
         Examples:
         ```mojo
         # Splitting with maxsplit
-        _ = StringSlice("1     2  3").split(maxsplit=1) # ['1', '2  3']
+        _ = StringSpan("1     2  3").split(maxsplit=1) # ['1', '2  3']
         ```
         """
         return self._interior_slice().split(sep, maxsplit=maxsplit)
 
     def splitlines(
         self, keepends: Bool = False
-    ) -> List[StringSlice[origin_of(self)._get_owned_interior["bytes"]]]:
+    ) -> List[StringSpan[Self._InteriorOrigin[origin_of(self)]]]:
         """Split the string at line boundaries. This corresponds to Python's
         [universal newlines:](
         https://docs.python.org/3/library/stdtypes.html#str.splitlines)
-        `"\\r\\n"` and `"\\t\\n\\v\\f\\r\\x1c\\x1d\\x1e\\x85\\u2028\\u2029"`.
+        `"\\r\\n"` and `"\\n\\v\\f\\r\\x1c\\x1d\\x1e\\x85\\u2028\\u2029"`.
 
         Args:
             keepends: If True, line breaks are kept in the resulting strings.
@@ -1859,7 +1983,7 @@ struct String(
         """
         return self._interior_slice().splitlines(keepends)
 
-    def replace(self, old: StringSlice, new: StringSlice) -> String:
+    def replace(self, old: StringSpan, new: StringSpan) -> String:
         """Return a copy of the string with all occurrences of substring `old`
         if replaced by `new`.
 
@@ -1870,11 +1994,11 @@ struct String(
         Returns:
             The string where all occurrences of `old` are replaced with `new`.
         """
-        return StringSlice(self).replace(old, new)
+        return StringSpan(self).replace(old, new)
 
     def strip(
-        self, chars: StringSlice
-    ) -> StringSlice[origin_of(self)._get_owned_interior["bytes"]]:
+        self, chars: StringSpan
+    ) -> StringSpan[Self._InteriorOrigin[origin_of(self)]]:
         """Returns a view of the string with leading and trailing characters
         removed.
 
@@ -1882,7 +2006,7 @@ struct String(
             chars: A set of characters to be removed. Defaults to whitespace.
 
         Returns:
-            A `StringSlice` into this string with no leading or trailing
+            A `StringSpan` into this string with no leading or trailing
             characters.
         """
 
@@ -1890,69 +2014,70 @@ struct String(
 
     def strip(
         self,
-    ) -> StringSlice[origin_of(self)._get_owned_interior["bytes"]]:
+    ) -> StringSpan[Self._InteriorOrigin[origin_of(self)]]:
         """Returns a view of the string with leading and trailing whitespaces
         removed. This only takes ASCII whitespace into account:
         `" \\t\\n\\v\\f\\r\\x1c\\x1d\\x1e"`.
 
         Returns:
-            A `StringSlice` into this string with no leading or trailing
+            A `StringSpan` into this string with no leading or trailing
             whitespaces.
         """
         return self.lstrip().rstrip()
 
     def rstrip(
-        self, chars: StringSlice
-    ) -> StringSlice[origin_of(self)._get_owned_interior["bytes"]]:
+        self, chars: StringSpan
+    ) -> StringSpan[Self._InteriorOrigin[origin_of(self)]]:
         """Returns a view of the string with trailing characters removed.
 
         Args:
             chars: A set of characters to be removed. Defaults to whitespace.
 
         Returns:
-            A `StringSlice` into this string with no trailing characters.
+            A `StringSpan` into this string with no trailing characters.
         """
 
         return self._interior_slice().rstrip(chars)
 
     def rstrip(
         self,
-    ) -> StringSlice[origin_of(self)._get_owned_interior["bytes"]]:
+    ) -> StringSpan[Self._InteriorOrigin[origin_of(self)]]:
         """Returns a view of the string with trailing whitespaces removed. This
         only takes ASCII whitespace into account:
         `" \\t\\n\\v\\f\\r\\x1c\\x1d\\x1e"`.
 
         Returns:
-            A `StringSlice` into this string with no trailing whitespaces.
+            A `StringSpan` into this string with no trailing whitespaces.
         """
         return self._interior_slice().rstrip()
 
     def lstrip(
-        self, chars: StringSlice
-    ) -> StringSlice[origin_of(self)._get_owned_interior["bytes"]]:
+        self, chars: StringSpan
+    ) -> StringSpan[Self._InteriorOrigin[origin_of(self)]]:
         """Returns a view of the string with leading characters removed.
 
         Args:
             chars: A set of characters to be removed. Defaults to whitespace.
 
         Returns:
-            A `StringSlice` into this string with no leading characters.
+            A `StringSpan` into this string with no leading characters.
         """
 
         return self._interior_slice().lstrip(chars)
 
     def lstrip(
         self,
-    ) -> StringSlice[origin_of(self)._get_owned_interior["bytes"]]:
+    ) -> StringSpan[Self._InteriorOrigin[origin_of(self)]]:
         """Returns a view of the string with leading whitespaces removed. This
         only takes ASCII whitespace into account:
         `" \\t\\n\\v\\f\\r\\x1c\\x1d\\x1e"`.
 
         Returns:
-            A `StringSlice` into this string with no leading whitespaces.
+            A `StringSpan` into this string with no leading whitespaces.
         """
         return self._interior_slice().lstrip()
 
+    @stable(since="1.3")
     def __hash__[H: Hasher](self, mut hasher: H):
         """Updates hasher with the underlying bytes.
 
@@ -1962,7 +2087,7 @@ struct String(
         Args:
             hasher: The hasher instance.
         """
-        StringSlice(self).__hash__(hasher)
+        StringSpan(self).__hash__(hasher)
 
     def lower(self) -> String:
         """Returns a copy of the string with all cased characters
@@ -1972,7 +2097,7 @@ struct String(
             A new string where cased letters have been converted to lowercase.
         """
 
-        return StringSlice(self).lower()
+        return StringSpan(self).lower()
 
     def upper(self) -> String:
         """Returns a copy of the string with all cased characters
@@ -1982,10 +2107,10 @@ struct String(
             A new string where cased letters have been converted to uppercase.
         """
 
-        return StringSlice(self).upper()
+        return StringSpan(self).upper()
 
     def startswith(
-        self, prefix: StringSlice, start: Int = 0, end: Int = -1
+        self, prefix: StringSpan, start: Int = 0, end: Int = -1
     ) -> Bool:
         """Checks if the string starts with the specified prefix between start
         and end positions. Returns True if found and False otherwise.
@@ -2001,10 +2126,10 @@ struct String(
         Returns:
             True if the `self[byte=start:end]` is prefixed by the input prefix.
         """
-        return StringSlice(self).startswith(prefix, start, end)
+        return StringSpan(self).startswith(prefix, start, end)
 
     def endswith(
-        self, suffix: StringSlice, start: Int = 0, end: Int = -1
+        self, suffix: StringSpan, start: Int = 0, end: Int = -1
     ) -> Bool:
         """Checks if the string end with the specified suffix between start
         and end positions. Returns True if found and False otherwise.
@@ -2020,11 +2145,11 @@ struct String(
         Returns:
             True if the `self[byte=start:end]` is suffixed by the input suffix.
         """
-        return StringSlice(self).endswith(suffix, start, end)
+        return StringSpan(self).endswith(suffix, start, end)
 
     def removeprefix(
-        self, prefix: StringSlice, /
-    ) -> StringSlice[origin_of(self)._get_owned_interior["bytes"]]:
+        self, prefix: StringSpan, /
+    ) -> StringSpan[Self._InteriorOrigin[origin_of(self)]]:
         """Returns a view of the string with the prefix removed if it was
         present.
 
@@ -2032,7 +2157,7 @@ struct String(
             prefix: The prefix to remove from the string.
 
         Returns:
-            A `StringSlice` into this string:
+            A `StringSpan` into this string:
             `string[byte=prefix.byte_length():]` if the string starts with
             the prefix string, or the whole string otherwise.
 
@@ -2046,8 +2171,8 @@ struct String(
         return self._interior_slice().removeprefix(prefix)
 
     def removesuffix(
-        self, suffix: StringSlice, /
-    ) -> StringSlice[origin_of(self)._get_owned_interior["bytes"]]:
+        self, suffix: StringSpan, /
+    ) -> StringSpan[Self._InteriorOrigin[origin_of(self)]]:
         """Returns a view of the string with the suffix removed if it was
         present.
 
@@ -2055,7 +2180,7 @@ struct String(
             suffix: The suffix to remove from the string.
 
         Returns:
-            A `StringSlice` into this string:
+            A `StringSpan` into this string:
             `string[byte=:(self.byte_length()-suffix.byte_length())]` if the string ends with the suffix string,
             or the whole string otherwise.
 
@@ -2101,7 +2226,7 @@ struct String(
         Returns:
             The string concatenated `n` times.
         """
-        return StringSlice(self) * n
+        return StringSpan(self) * n
 
     def format[*Ts: Writable](self, *args: *Ts) raises -> String:
         """Produce a formatted string using the current string as a template.
@@ -2146,7 +2271,7 @@ struct String(
         Returns:
             True if all characters are digits and it's not empty else False.
         """
-        return StringSlice(self).is_ascii_digit()
+        return StringSpan(self).is_ascii_digit()
 
     def isupper(self) -> Bool:
         """Returns True if all cased characters in the string are uppercase and
@@ -2156,7 +2281,7 @@ struct String(
             True if all cased characters in the string are uppercase and there
             is at least one cased character, False otherwise.
         """
-        return StringSlice(self).isupper()
+        return StringSpan(self).isupper()
 
     def islower(self) -> Bool:
         """Returns True if all cased characters in the string are lowercase and
@@ -2166,7 +2291,7 @@ struct String(
             True if all cased characters in the string are lowercase and there
             is at least one cased character, False otherwise.
         """
-        return StringSlice(self).islower()
+        return StringSpan(self).islower()
 
     def is_ascii_printable(self) -> Bool:
         """Returns True if all characters in the string are ASCII printable.
@@ -2176,7 +2301,7 @@ struct String(
         Returns:
             True if all characters are printable else False.
         """
-        return StringSlice(self).is_ascii_printable()
+        return StringSpan(self).is_ascii_printable()
 
     def ascii_rjust(self, width: Int, fillchar: StaticString = " ") -> String:
         """Returns the string right justified in a string of specified width.
@@ -2206,7 +2331,7 @@ struct String(
         print(s.ascii_rjust(3))         # "hello" (no padding)
         ```
         """
-        return StringSlice(self).ascii_rjust(width, fillchar)
+        return StringSpan(self).ascii_rjust(width, fillchar)
 
     def ascii_ljust(self, width: Int, fillchar: StaticString = " ") -> String:
         """Returns the string left justified in a string of specified width.
@@ -2236,7 +2361,7 @@ struct String(
         print(s.ascii_ljust(3))         # "hello" (no padding)
         ```
         """
-        return StringSlice(self).ascii_ljust(width, fillchar)
+        return StringSpan(self).ascii_ljust(width, fillchar)
 
     def ascii_center(self, width: Int, fillchar: StaticString = " ") -> String:
         """Returns the string center justified in a string of specified width.
@@ -2267,7 +2392,7 @@ struct String(
         print(s.ascii_center(3))         # "hello" (no padding)
         ```
         """
-        return StringSlice(self).ascii_center(width, fillchar)
+        return StringSpan(self).ascii_center(width, fillchar)
 
     def resize(mut self, length: Int, fill_byte: UInt8 = 0):
         """Resize the string to a new length. Panics if new_len does not
@@ -2296,7 +2421,7 @@ struct String(
             )
         else:
             debug_assert[assert_mode="safe"](
-                StringSlice(self).is_codepoint_boundary(length),
+                StringSpan(self).is_codepoint_boundary(length),
                 "String shrunk to length ",
                 length,
                 " which does not lie on a codepoint boundary.",
@@ -2318,7 +2443,7 @@ struct String(
         self._clear_nul_terminator()
         debug_assert(
             unsafe_uninit_length >= self.byte_length()
-            or StringSlice(self).is_codepoint_boundary(unsafe_uninit_length),
+            or StringSpan(self).is_codepoint_boundary(unsafe_uninit_length),
             "String shrunk to length ",
             unsafe_uninit_length,
             " which does not lie on a codepoint boundary.",
@@ -2326,11 +2451,6 @@ struct String(
         if unsafe_uninit_length > self.capacity_bytes():
             self.reserve_bytes(unsafe_uninit_length)
         self._set_byte_length(unsafe_uninit_length)
-
-    @deprecated(use=reserve_bytes)
-    @doc_hidden
-    def reserve(mut self, new_capacity_bytes: Int, /):
-        self.reserve_bytes(new_capacity_bytes)
 
     @stable(since="1.1")
     def reserve_bytes(mut self, new_capacity_bytes: Int, /):
@@ -2358,14 +2478,19 @@ struct String(
             dst[unsafe_offset=i] = src[unsafe_offset=i]
         self = new_string^
 
-    # This is the out-of-line implementation of reserve called when we need
-    # to grow the capacity of the string. Make sure our capacity at least
-    # doubles to avoid O(n^2) behavior, and make use of extra space if it exists.
+    # Moves the bytes into a new buffer that only this string owns. Growth at
+    # least doubles the capacity to avoid O(n^2) appends. A call that only
+    # un-shares the buffer keeps the capacity: doubling there would double it
+    # again on every copy-then-append.
     def _realloc_mutable(mut self, capacity: Int):
         # Get these fields before we change _capacity_or_data
         var byte_len = self.byte_length()
-        var old_ptr = self.unsafe_ptr()
-        var new_capacity = (max(capacity, self.capacity_bytes() * 2) + 7) >> 3
+        var old_ptr = self._unsafe_ptr()
+        var old_capacity = self.capacity_bytes()
+        var target = old_capacity
+        if capacity > old_capacity:
+            target = max(capacity, old_capacity * 2)
+        var new_capacity = (target + 7) >> 3
         var new_ptr = self._alloc(new_capacity << 3)
         unsafe_memcpy(dest=new_ptr, src=old_ptr, count=byte_len)
         # If mutable buffer drop the ref count
@@ -2382,7 +2507,7 @@ struct String(
 # ===----------------------------------------------------------------------=== #
 
 
-def ord(s: StringSlice) -> Int:
+def ord(s: StringSpan) raises -> Int:
     """Returns an integer that represents the codepoint of a single-character
     string.
 
@@ -2390,22 +2515,68 @@ def ord(s: StringSlice) -> Int:
     representing the codepoint of that character. For example, `ord("a")`
     returns the integer `97`. This is the inverse of the `chr()` function.
 
+    This overload validates its input at run time. Passing a string literal
+    directly selects the non-raising overload, which validates at compile time.
+
     This function is in the prelude, so you don't need to import it.
 
     Args:
-        s: The input string, which must contain only a single- character.
+        s: The input string, which must contain exactly one codepoint.
 
     Returns:
         An integer representing the code point of the given character.
+
+    Raises:
+        Error: If `s` is empty or contains more than one codepoint.
+
+    Examples:
+
+    ```mojo
+    var text = String("🔥")
+    print(ord(text))  # 128293
+
+    try:
+        _ = ord(String("ab"))
+    except e:
+        print(e)  # ord() expected a single codepoint, but got a string of 2 codepoints: 'ab'
+    ```
     """
-    return Int(Codepoint.ord(s))
+    return Int(Codepoint(s))
+
+
+def ord(s: StringLiteral[_]) -> Int:
+    """Returns an integer that represents the codepoint of a single-character
+    string.
+
+    Given a string containing a single character `Codepoint`, return an integer
+    representing the codepoint of that character. For example, `ord("a")`
+    returns the integer `97`. This is the inverse of the `chr()` function.
+
+    Args:
+        s: The input string, which must contain exactly one codepoint.
+
+    Returns:
+        An integer representing the code point of the given character.
+
+    Constraints:
+        The literal must contain exactly one codepoint. `ord("")` and
+        `ord("ab")` fail to compile.
+
+    Examples:
+
+    ```mojo
+    print(ord("a"))  # 97
+    comptime fire = ord("🔥")  # 128293, usable at compile time
+    ```
+    """
+    return comptime (Int(Codepoint(type_of(s)())))
 
 
 # ===----------------------------------------------------------------------=== #
 # chr
 # ===----------------------------------------------------------------------=== #
 
-comptime _LARGEST_UNICODE_ASCII_BYTE = 127
+comptime _largest_unicode_ascii_byte = 127
 
 
 def chr(c: Int) -> String:
@@ -2425,16 +2596,13 @@ def chr(c: Int) -> String:
     print(chr(97), chr(8364)) # "a €"
     ```
     """
-    if c <= _LARGEST_UNICODE_ASCII_BYTE:
+    if c <= _largest_unicode_ascii_byte:
         return _unsafe_chr_ascii(UInt8(c))
 
-    var char_opt = Codepoint.from_u32(UInt32(c))
-    if not char_opt:
+    guard case .some(char) = Codepoint.from_u32(UInt32(c)) else:
         # TODO: Raise ValueError instead.
         abort(t"chr({c}) is not a valid Unicode codepoint")
-
-    # SAFETY: We just checked that `char` is present.
-    return String(char_opt.unsafe_value())
+    return String(char)
 
 
 # ===----------------------------------------------------------------------=== #
@@ -2455,7 +2623,7 @@ def _unsafe_chr_ascii(c: UInt8) -> String:
         The byte must be a valid single byte ASCII character (0-127).
     """
     assert (
-        c <= _LARGEST_UNICODE_ASCII_BYTE
+        c <= _largest_unicode_ascii_byte
     ), "Character is not single byte unicode"
 
     return String(unsafe_from_utf8=Span(unsafe_ptr=Pointer(to=c), length=1))
@@ -2493,7 +2661,7 @@ def _repr_ascii(c: UInt8) -> String:
             return hex(uc, prefix=r"\x")
 
 
-def ascii(value: StringSlice) -> String:
+def ascii(value: StringSpan) -> String:
     """Get the ASCII representation of the object.
 
     Args:
@@ -2523,7 +2691,7 @@ def ascii(value: StringSlice) -> String:
 # ===----------------------------------------------------------------------=== #
 
 
-def atol(str_slice: StringSlice, base: Int = 10) raises -> Int:
+def atol(str_slice: StringSpan, base: Int = 10) raises -> Int:
     """Parses and returns the given string as an integer in the given base.
 
     If base is set to 0, the string is parsed as an integer literal, with the
@@ -2605,7 +2773,7 @@ def atol(str_slice: StringSlice, base: Int = 10) raises -> Int:
         real_base = base
 
     if real_base <= 10:
-        ord_num_max = ord(String(real_base - 1))
+        ord_num_max = ord("0") + (real_base - 1)
     else:
         ord_num_max = ord("9")
         ord_letter_max = (
@@ -2618,8 +2786,8 @@ def atol(str_slice: StringSlice, base: Int = 10) raises -> Int:
     var has_space_after_number = False
 
     # The largest magnitude that fits in `Int`: one more for negative results,
-    # since |Int.MIN| == Int.MAX + 1.
-    var limit = UInt(Int.MAX) + UInt(1 if is_negative else 0)
+    # since |Int.min| == Int.max + 1.
+    var limit = UInt(Int.max) + UInt(1 if is_negative else 0)
     var mul_cutoff = limit // UInt(real_base)
     comptime too_large = (
         " String expresses an integer too large to store in Int."
@@ -2636,8 +2804,6 @@ def atol(str_slice: StringSlice, base: Int = 10) raises -> Int:
             else:
                 was_last_digit_underscore = True
                 continue
-        else:
-            was_last_digit_underscore = False
 
         var digit: UInt
         if ord_0 <= ord_current <= ord_num_max:
@@ -2653,6 +2819,9 @@ def atol(str_slice: StringSlice, base: Int = 10) raises -> Int:
         else:
             raise Error(_str_to_base_error(base, str_slice))
         found_valid_chars_after_start = True
+        # Reset only after a digit, so whitespace that ends the number
+        # leaves a trailing underscore for the check after the loop.
+        was_last_digit_underscore = False
 
         if result > limit - digit:
             raise Error(_str_to_base_error(base, str_slice), too_large)
@@ -2674,19 +2843,19 @@ def atol(str_slice: StringSlice, base: Int = 10) raises -> Int:
             if not Codepoint(buff[unsafe_offset=pos]).is_posix_space():
                 raise Error(_str_to_base_error(base, str_slice))
     if is_negative:
-        if result == UInt(Int.MAX) + 1:
-            return Int.MIN
+        if result == UInt(Int.max) + 1:
+            return Int.min
         return -Int(result)
     return Int(result)
 
 
 def _trim_and_handle_sign(
-    str_slice: StringSlice, str_len: Int
+    str_slice: StringSpan, str_len: Int
 ) -> Tuple[Int, Bool]:
     """Trims leading whitespace, handles the sign of the number in the string.
 
     Args:
-        str_slice: A StringSlice containing the number to parse.
+        str_slice: A StringSpan containing the number to parse.
         str_len: The length of the string.
 
     Returns:
@@ -2709,7 +2878,7 @@ def _trim_and_handle_sign(
 
 
 def _handle_base_prefix(
-    pos: Int, str_slice: StringSlice, str_len: Int, base: Int
+    pos: Int, str_slice: StringSpan, str_len: Int, base: Int
 ) -> Tuple[Int, Bool]:
     """Adjusts the starting position if a valid base prefix is present.
 
@@ -2718,7 +2887,7 @@ def _handle_base_prefix(
 
     Args:
         pos: Current position in the string.
-        str_slice: The input StringSlice.
+        str_slice: The input StringSpan.
         str_len: Length of the input string.
         base: The specified base.
 
@@ -2730,17 +2899,19 @@ def _handle_base_prefix(
     var start = pos
     var buff = str_slice.unsafe_ptr()
     if start + 1 < str_len:
-        var prefix_char = chr(Int(buff[unsafe_offset=start + 1]))
-        if buff[unsafe_offset=start] == UInt8(ord("0")) and (
-            (base == 2 and (prefix_char == "b" or prefix_char == "B"))
-            or (base == 8 and (prefix_char == "o" or prefix_char == "O"))
-            or (base == 16 and (prefix_char == "x" or prefix_char == "X"))
+        # `| 0x20` lower-cases ASCII letters, and no other byte lands on
+        # `b`, `o` or `x`.
+        var prefix = buff[unsafe_offset=start + 1] | 0x20
+        if buff[unsafe_offset=start] == Byte(ord("0")) and (
+            (base == 2 and prefix == Byte(ord("b")))
+            or (base == 8 and prefix == Byte(ord("o")))
+            or (base == 16 and prefix == Byte(ord("x")))
         ):
             start += 2
     return start, start != pos
 
 
-def _str_to_base_error(base: Int, str_slice: StringSlice) -> String:
+def _str_to_base_error(base: Int, str_slice: StringSpan) -> String:
     return String(
         "String is not convertible to integer with base ",
         base,
@@ -2750,33 +2921,39 @@ def _str_to_base_error(base: Int, str_slice: StringSlice) -> String:
     )
 
 
-def _identify_base(str_slice: StringSlice, start: Int) -> Tuple[Int, Int]:
+def _identify_base(str_slice: StringSpan, start: Int) -> Tuple[Int, Int]:
     var length = str_slice.byte_length()
     # just 1 digit, assume base 10
     if start == (length - 1):
         return 10, start
-    if str_slice[byte=start] == "0":
-        var second_digit = str_slice[byte=start + 1]
-        if second_digit == "b" or second_digit == "B":
+
+    # Work off raw bytes: `str_slice[byte=i]` builds a one-byte `StringSpan`
+    # and compares it with a `memcmp` call.
+    var buff = str_slice.unsafe_ptr()
+    var first = buff[unsafe_offset=start]
+    if first == Byte(ord("0")):
+        # `| 0x20` lower-cases ASCII letters, and no other byte lands on
+        # `b`, `o` or `x`.
+        var second = buff[unsafe_offset=start + 1] | 0x20
+        if second == Byte(ord("b")):
             return 2, start + 2
-        if second_digit == "o" or second_digit == "O":
+        if second == Byte(ord("o")):
             return 8, start + 2
-        if second_digit == "x" or second_digit == "X":
+        if second == Byte(ord("x")):
             return 16, start + 2
         # checking for special case of all "0", "_" are also allowed
         var was_last_character_underscore = False
         for i in range(start + 1, length):
-            if str_slice[byte=i] == "_":
+            var byte = buff[unsafe_offset=i]
+            if byte == Byte(ord("_")):
                 if was_last_character_underscore:
                     return -1, -1
-                else:
-                    was_last_character_underscore = True
-                    continue
-            else:
-                was_last_character_underscore = False
-            if str_slice[byte=i] != StringSlice("0"):
+                was_last_character_underscore = True
+                continue
+            was_last_character_underscore = False
+            if byte != Byte(ord("0")):
                 return -1, -1
-    elif ord("1") <= ord(str_slice[byte=start]) <= ord("9"):
+    elif Byte(ord("1")) <= first <= Byte(ord("9")):
         return 10, start
     else:
         return -1, -1
@@ -2784,18 +2961,7 @@ def _identify_base(str_slice: StringSlice, start: Int) -> Tuple[Int, Int]:
     return 10, start
 
 
-def _atof_error[reason: StaticString = ""](str_ref: StringSlice) -> Error:
-    comptime if reason:
-        return Error(
-            "String is not convertible to float: '",
-            str_ref,
-            "' because ",
-            reason,
-        )
-    return Error("String is not convertible to float: '", str_ref, "'")
-
-
-def atof(str_slice: StringSlice) raises -> Float64:
+def atof(str_slice: StringSpan) raises -> Float64:
     """Parses the given string as a floating point and returns that value.
 
     For example, `atof("2.25")` returns `2.25`.
@@ -2818,16 +2984,6 @@ def atof(str_slice: StringSlice) raises -> Float64:
 # ===----------------------------------------------------------------------=== #
 # Other utilities
 # ===----------------------------------------------------------------------=== #
-
-
-def _toggle_ascii_case(char: UInt8) -> UInt8:
-    """Assuming char is a cased ASCII character, this function will return the
-    opposite-cased letter.
-    """
-
-    # ASCII defines A-Z and a-z as differing only in their 6th bit,
-    # so converting is as easy as a bit flip.
-    return char ^ (1 << 5)
 
 
 def _calc_initial_buffer_size_int32(n0: Int) -> Int:
@@ -2909,17 +3065,3 @@ def _calc_initial_buffer_size[dtype: DType](n0: Scalar[dtype]) -> Int:
             return sign + _calc_initial_buffer_size_int64(n.cast[.uint64]()) + 1
 
     return 128 + 1  # Add 1 for the terminator
-
-
-def _calc_format_buffer_size[dtype: DType]() -> Int:
-    """Returns a buffer size in bytes that is large enough to store a formatted
-    number of the specified dtype.
-    """
-
-    # TODO:
-    #   Use a smaller size based on the `dtype`, e.g. we don't need as much
-    #   space to store a formatted int8 as a float64.
-    comptime if dtype.is_integral():
-        return 64 + 1
-    else:
-        return 128 + 1  # Add 1 for the terminator

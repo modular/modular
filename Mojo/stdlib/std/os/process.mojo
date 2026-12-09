@@ -36,6 +36,7 @@ from std.sys._libc import (
     WaitFlags,
 )
 from std.ffi import (
+    c_char,
     c_int,
     c_pid_t,
     get_errno,
@@ -166,14 +167,14 @@ struct Pipe:
     @inline(.always)
     def set_input_only(mut self):
         """Close the output descriptor/ channel for this side of the pipe."""
-        if case .Some(fd_out) = self.fd_out:
+        if case .some(fd_out) = self.fd_out:
             _ = close(fd_out._value)
             self.fd_out = None
 
     @inline(.always)
     def set_output_only(mut self):
         """Close the input descriptor/ channel for this side of the pipe."""
-        if case .Some(fd_in) = self.fd_in:
+        if case .some(fd_in) = self.fd_in:
             _ = close(fd_in._value)
             self.fd_in = None
 
@@ -187,7 +188,7 @@ struct Pipe:
         Raises:
             Error: If called on a read-only pipe.
         """
-        if case .Some(ref fd_out) = self.fd_out:
+        if case .some(ref fd_out) = self.fd_out:
             fd_out.write_bytes(bytes)
         else:
             raise Error("Can not write from read only side of pipe")
@@ -205,7 +206,7 @@ struct Pipe:
         Raises:
             Error: If the pipe is in write-only mode.
         """
-        if case .Some(ref fd_in) = self.fd_in:
+        if case .some(ref fd_in) = self.fd_in:
             return fd_in.read_bytes(buffer)
 
         raise Error("Can not read from write only side of pipe")
@@ -258,7 +259,7 @@ struct Process:
         # We need to check the "cached" status to avoid trying to
         # kill a process after already having waited upon its exit.
         # Such a process no longer exists and its pid could be reused
-        if case .Some(status) = self.status:
+        if case .some(status) = self.status:
             if status.has_exited():
                 return False
 
@@ -304,7 +305,7 @@ struct Process:
         else:
             # An error occurred.
             var err = get_errno()
-            raise Error("waitpid failed with errno " + String(err))
+            raise Error(String(t"waitpid failed with errno {err}"))
 
     def hangup(mut self) -> Bool:
         """Send the Hang up signal to the managed child process.
@@ -312,7 +313,7 @@ struct Process:
         Returns:
           Upon successful completion, True is returned else False.
         """
-        return self._kill(SignalCodes.HUP)
+        return self._kill(SignalCodes.hup)
 
     def interrupt(mut self) -> Bool:
         """Send the Interrupt signal to the managed child process.
@@ -320,7 +321,7 @@ struct Process:
         Returns:
           Upon successful completion, True is returned else False.
         """
-        return self._kill(SignalCodes.INT)
+        return self._kill(SignalCodes.int)
 
     def kill(mut self) -> Bool:
         """Send the Kill signal to the managed child process.
@@ -328,7 +329,7 @@ struct Process:
         Returns:
           Upon successful completion, True is returned else False.
         """
-        return self._kill(SignalCodes.KILL)
+        return self._kill(SignalCodes.kill)
 
     def poll(mut self) raises -> ProcessStatus:
         """Check if the child process has terminated in a non-blocking way.
@@ -342,7 +343,7 @@ struct Process:
         Raises:
             Error: If `waitpid` fails.
         """
-        if case .Some(cached) = self.status:
+        if case .some(cached) = self.status:
             return cached
 
         var status: c_int = 0
@@ -364,7 +365,7 @@ struct Process:
         Raises:
             Error: If `waitpid` fails or the process does not exit.
         """
-        if case .Some(cached) = self.status:
+        if case .some(cached) = self.status:
             return cached
 
         var status: c_int = 0
@@ -396,38 +397,42 @@ struct Process:
             CompilationTarget.is_linux() or CompilationTarget.is_macos()
         ), "Unknown platform process execution not implemented"
         var parts = path.split(sep)
-        var file_name = String(parts[len(parts) - 1])
 
-        var arg_count = len(argv)
-        var argv_array_ptr_cstr_ptr = List[
-            Optional[CStringSpan[ImmutAnyOrigin]]
-        ](
-            length=arg_count + 2,
-            fill={},
-        )
-        var offset = 0
-        # Arg 0 in `argv` ptr array should be the file name
-        argv_array_ptr_cstr_ptr[offset] = rebind[CStringSpan[ImmutAnyOrigin]](
-            file_name.as_c_string_span()
-        )
-        offset += 1
+        # The child's arguments are NUL-terminated copies owned here. The argv
+        # array carries the list's origin, which keeps them alive until
+        # `posix_spawnp` returns.
+        var args = List[String](capacity=len(argv) + 1)
+        # Arg 0 is the file name.
+        args.append(String(parts[len(parts) - 1], "\0"))
+        for arg in argv:
+            args.append(String(arg, "\0"))
 
-        for var arg in argv:
-            argv_array_ptr_cstr_ptr[offset] = rebind[
-                CStringSpan[ImmutAnyOrigin]
-            ](arg.as_c_string_span())
-            offset += 1
-
+        var argv_array = List[
+            Optional[CStringSpan[ImmOrigin(origin_of(args))]]
+        ](capacity=len(args) + 1)
+        for ref arg in args:
+            # Safety: each copy ends in the NUL appended above.
+            # TODO(https://github.com/modular/modular/issues/7605): a list
+            # whose element type names the interior origin of `args` is
+            # rejected once `args` is indexed after the list is created, so
+            # widen to the whole-list origin.
+            argv_array.append(
+                CStringSpan(
+                    unsafe_from_ptr=arg.unsafe_ptr()
+                    .unsafe_origin_cast[ImmOrigin(origin_of(args))]()
+                    .unsafe_bitcast[c_char]()
+                )
+            )
         # `argv` ptr array terminates with NULL PTR
-        argv_array_ptr_cstr_ptr[offset] = {}
+        argv_array.append(None)
 
         var pid: c_pid_t = 0
 
         var has_error_code = posix_spawnp(
             Pointer(to=pid),
             path.as_c_string_span(),
-            # Safety: `argv_array_ptr_cstr_ptr` has at least 2 elements so is non-null
-            argv_array_ptr_cstr_ptr.unsafe_ptr(),
+            # Safety: `argv_array` has at least 2 elements so is non-null
+            argv_array.unsafe_ptr(),
             _get_environ(),  # inherit parent's environment
         )
 

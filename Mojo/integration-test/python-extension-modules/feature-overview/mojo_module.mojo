@@ -24,7 +24,7 @@ from std.python.bindings import (
 
 
 @export
-def PyInit_mojo_module() abi("C") -> PythonObject:
+def PyInit_mojo_module() abi(.c) -> PythonObject:
     # ----------------------------------
     # Create a Python module
     # ----------------------------------
@@ -88,7 +88,7 @@ def case_raise_string_error() -> PythonObject:
 
     cpython.PyErr_SetString(
         error_type,
-        "sample value error".as_c_string_span().ptr().as_unsafe_any_origin(),
+        "sample value error".as_c_string_span().ptr(),
     )
 
     return PythonObject(from_owned=PyObjectPtr())

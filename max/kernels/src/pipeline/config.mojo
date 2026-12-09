@@ -101,14 +101,14 @@ struct SchedulingStrategy(EnumLike, Equatable, ImplicitlyCopyable, Movable):
     comptime GREEDY = Self(1)
     comptime CSP = Self(2)
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "IDENTITY".value,
         "GREEDY".value,
         "CSP".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
-        ParameterList[Self._enum_case_names].length, NoneType
+    comptime _enum_case_types = TypeList.Splat[
+        ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 
     @inline(.always)

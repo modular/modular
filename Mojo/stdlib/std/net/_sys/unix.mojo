@@ -17,16 +17,25 @@ platforms, Linux and macOS.
 from std.ffi import (
     c_int,
     c_long,
+    c_short,
     c_size_t,
     c_ssize_t,
     c_uint,
+    c_ulong,
     external_call,
 )
-from std.sys.info import platform_map, platform_type_map
+from std.io import FileDescriptor, IOError, RawFileDescriptor
+from std.io._syscall import check, retry_io_interrupted
+from std.net.addr import SocketAddr
+from std.sys import size_of
+from std.sys._libc import FcntlCommands, FcntlFDFlags, close, fcntl, time_t
+from std.sys.info import CompilationTarget, platform_map, platform_type_map
 
-from .inet import SockaddrIn, SockaddrIn6
+from .inet import SockaddrIn, SockaddrIn6, SockaddrStorage
 from .linux import (
     AF_INET6 as linux_AF_INET6,
+    SOCK_CLOEXEC as linux_SOCK_CLOEXEC,
+    accept4 as linux_accept4,
     sockaddr as linux_sockaddr,
     sockaddr_in as linux_sockaddr_in,
     sockaddr_in6 as linux_sockaddr_in6,
@@ -35,12 +44,14 @@ from .linux import (
 )
 from .macos import (
     AF_INET6 as macos_AF_INET6,
+    SO_NOSIGPIPE as macos_SO_NOSIGPIPE,
     sockaddr as macos_sockaddr,
     sockaddr_in as macos_sockaddr_in,
     sockaddr_in6 as macos_sockaddr_in6,
     sockaddr_storage as macos_sockaddr_storage,
     sockaddr_un as macos_sockaddr_un,
 )
+from .socket_addr import from_sockaddr_storage
 
 comptime socklen_t = c_uint
 """C `socklen_t`: the size of a socket address or option value, in bytes."""
@@ -223,17 +234,11 @@ comptime F_GETFL: c_int = 3
 """Get the file status flags."""
 comptime F_SETFL: c_int = 4
 """Set the file status flags."""
-comptime F_DUPFD_CLOEXEC: c_int = constant[
-    "F_DUPFD_CLOEXEC", linux=1030, macos=67
-]()
-"""Duplicate a descriptor with close-on-exec set on the copy."""
 
 # ===----------------------------------------------------------------------=== #
 # Socket option values
 # ===----------------------------------------------------------------------=== #
 
-comptime time_t = c_long
-"""C `time_t`: a time in whole seconds."""
 comptime suseconds_t = Scalar[
     platform_map[
         T=DType, "suseconds_t", linux=c_long.dtype, macos=DType.int32
@@ -291,7 +296,7 @@ comptime sockaddr_un = platform_type_map[
 """The compilation target's C `struct sockaddr_un`."""
 
 comptime sockaddr_storage = platform_type_map[
-    Trait=Copyable,
+    Trait=SockaddrStorage,
     linux=linux_sockaddr_storage,
     macos=macos_sockaddr_storage,
 ]
@@ -348,8 +353,8 @@ def listen(sockfd: c_int, backlog: c_int) -> c_int:
 
 def accept(
     sockfd: c_int,
-    addr: OptionalMutPointer[sockaddr, _],
-    addrlen: OptionalMutPointer[socklen_t, _],
+    addr: Optional[MutPointer[sockaddr, _]],
+    addrlen: Optional[MutPointer[socklen_t, _]],
 ) -> c_int:
     """C `accept(2)`: accepts a connection on a listening socket.
 
@@ -541,8 +546,8 @@ def recvfrom(
     buf: MutPointer[UInt8, _],
     len: c_size_t,
     flags: c_int,
-    src_addr: OptionalMutPointer[sockaddr, _],
-    addrlen: OptionalMutPointer[socklen_t, _],
+    src_addr: Optional[MutPointer[sockaddr, _]],
+    addrlen: Optional[MutPointer[socklen_t, _]],
 ) -> c_ssize_t:
     """C `recvfrom(2)`: receives bytes and the address they came from."""
     return external_call["recvfrom", c_ssize_t](
@@ -558,3 +563,147 @@ def socketpair(
 ) -> c_int:
     """C `socketpair(2)`: creates a pair of connected sockets."""
     return external_call["socketpair", c_int](domain, type, protocol, sv)
+
+
+# ===----------------------------------------------------------------------=== #
+# `poll` (`<poll.h>`)
+# ===----------------------------------------------------------------------=== #
+
+comptime POLLIN: c_short = 0x1
+"""Data other than high-priority data can be read."""
+comptime POLLPRI: c_short = 0x2
+"""High-priority data can be read."""
+comptime POLLOUT: c_short = 0x4
+"""Data can be written."""
+comptime POLLERR: c_short = 0x8
+"""An error occurred (reported in `revents` only)."""
+comptime POLLHUP: c_short = 0x10
+"""The peer hung up (reported in `revents` only)."""
+comptime POLLNVAL: c_short = 0x20
+"""The descriptor isn't open (reported in `revents` only)."""
+
+comptime nfds_t = Scalar[
+    platform_map[T=DType, "nfds_t", linux=c_ulong.dtype, macos=c_uint.dtype]()
+]
+"""C `nfds_t`: the number of entries in a `pollfd` array."""
+
+
+@fieldwise_init
+struct pollfd(TrivialRegisterPassable, Writable):
+    """C `struct pollfd`: a descriptor for `poll` to watch."""
+
+    var fd: c_int
+    var events: c_short
+    var revents: c_short
+
+
+def poll(fds: MutPointer[pollfd, _], nfds: nfds_t, timeout: c_int) -> c_int:
+    """C `poll(2)`: waits for one of a set of descriptors to become ready."""
+    return external_call["poll", c_int](fds, nfds, timeout)
+
+
+def open_socket(
+    domain: c_int, type: c_int, protocol: c_int
+) raises IOError -> FileDescriptor:
+    """Opens a socket that's close-on-exec.
+
+    If a setup step fails after the socket opens, the socket is closed before
+    that step's error is raised.
+    """
+    comptime if CompilationTarget.is_linux():
+        var fd = check(
+            socket(domain, type | linux_SOCK_CLOEXEC, protocol), "socket"
+        )
+        return FileDescriptor(unsafe_raw_fd=RawFileDescriptor(fd))
+    elif CompilationTarget.is_macos():
+        var fd = check(socket(domain, type, protocol), "socket")
+        return _set_up_macos_socket(
+            FileDescriptor(unsafe_raw_fd=RawFileDescriptor(fd))
+        )
+    else:
+        CompilationTarget.unsupported_target_error[operation="open_socket"]()
+
+
+def accept_socket(
+    sockfd: c_int,
+) raises IOError -> Tuple[FileDescriptor, SocketAddr]:
+    """Accepts a connection on a listening socket, sets up the new socket the
+    way `open_socket` does, and returns it with the peer's address."""
+    var storage = sockaddr_storage()
+
+    def attempt() raises IOError {mut storage, imm} -> c_int:
+        var len = socklen_t(size_of[sockaddr_storage]())
+        comptime if CompilationTarget.is_linux():
+            return check(
+                linux_accept4(
+                    sockfd,
+                    Pointer(to=storage).unsafe_bitcast[linux_sockaddr](),
+                    Pointer(to=len),
+                    linux_SOCK_CLOEXEC,
+                ),
+                "accept",
+            )
+        elif CompilationTarget.is_macos():
+            return check(
+                accept(
+                    sockfd,
+                    Pointer(to=storage).unsafe_bitcast[sockaddr](),
+                    Pointer(to=len),
+                ),
+                "accept",
+            )
+        else:
+            CompilationTarget.unsupported_target_error[
+                operation="accept_socket"
+            ]()
+
+    var fd = FileDescriptor(
+        unsafe_raw_fd=RawFileDescriptor(retry_io_interrupted(attempt))
+    )
+    comptime if CompilationTarget.is_macos():
+        fd = _set_up_macos_socket(fd^)
+    var addr: SocketAddr
+    try:
+        addr = from_sockaddr_storage(storage, "accept")
+    except e:
+        try:
+            fd^.close()
+        finally:
+            raise e
+    return (fd^, addr)
+
+
+# TODO: macOS has no `SOCK_CLOEXEC` or `accept4`, so a process spawned between
+# creating a socket and the `fcntl()` here inherits it. Spawning children with
+# `POSIX_SPAWN_CLOEXEC_DEFAULT` would close that gap.
+def _set_up_macos_socket(
+    var fd: FileDescriptor,
+) raises IOError -> FileDescriptor:
+    """Makes a new socket close-on-exec and stops writes to it raising
+    `SIGPIPE`, closing it if either fails."""
+    try:
+        _ = check(
+            fcntl(fd._raw(), FcntlCommands.F_SETFD, FcntlFDFlags.FD_CLOEXEC),
+            "fcntl",
+        )
+        # `Socket.send()` passes `MSG_NOSIGNAL`. This also covers writes that
+        # don't go through it.
+        var on: c_int = 1
+        _ = check(
+            setsockopt(
+                fd._raw(),
+                SOL_SOCKET,
+                macos_SO_NOSIGPIPE,
+                Pointer(to=on).unsafe_bitcast[NoneType](),
+                socklen_t(size_of[c_int]()),
+            ),
+            "setsockopt",
+        )
+    except e:
+        # ignore an error returned from close, and re-raise the op above
+        # that failed.
+        try:
+            fd^.close()
+        finally:
+            raise e
+    return fd^

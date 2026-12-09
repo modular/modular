@@ -38,6 +38,7 @@ from layout import (
 from layout._fillers import random
 from nn.kv_cache_ragged import _fused_qkv_matmul_kv_cache_ragged_impl
 from std.utils import IndexList
+from std.utils.index import Index
 
 
 def _get_run_name[
@@ -65,7 +66,7 @@ def _get_run_name[
 def execute_kv_cache_ragged_matmul[
     dtype: DType, head_dim: Int, num_q_heads: Int, num_kv_heads: Int
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut m: Bench,
     batch_size: Int,
     seq_len: Int,
@@ -145,7 +146,7 @@ def execute_kv_cache_ragged_matmul[
     )
 
     # KV block tensor layout and buffer
-    var kv_block_dynamic_shape = IndexList[6](
+    var kv_block_dynamic_shape = Index(
         num_blocks,
         2,
         num_layers,
@@ -160,8 +161,8 @@ def execute_kv_cache_ragged_matmul[
         dtype,
         KVCacheStaticParams(num_heads=num_kv_heads, head_size=head_dim),
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
     ]
     comptime BlocksLayout = Collection.blocks_tt_layout
     var blocks_shape = Coord[*BlocksLayout.shape_types]()
@@ -222,6 +223,7 @@ def execute_kv_cache_ragged_matmul[
     var v_cache_device = kv_collection_device.get_value_cache(layer_idx)
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def bench_func(
         mut b: Bencher,
     ) raises {
@@ -233,8 +235,8 @@ def execute_kv_cache_ragged_matmul[
         imm,
     }:
         @inline(.always)
-        def kernel_launch(ctx: DeviceContext) raises {imm}:
-            _fused_qkv_matmul_kv_cache_ragged_impl[target="gpu"](
+        def kernel_launch(ctx: DeviceContext[]) raises {imm}:
+            _fused_qkv_matmul_kv_cache_ragged_impl(
                 hidden_state_device.as_imm().as_unsafe_any_origin(),
                 prefix_sums_device_tensor.as_imm(),
                 weight_device.as_imm().as_unsafe_any_origin(),

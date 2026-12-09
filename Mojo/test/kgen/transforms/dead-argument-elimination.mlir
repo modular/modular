@@ -81,16 +81,16 @@ kgen.func @f_reference() {
 
 // -----
 
-// COM: Don't do anything for kgen.create_closure's callee.
-// CHECK-LABEL: kgen.func @closure_callee(%arg0: index, %arg1: index) capturing -> index
- kgen.func @closure_callee(%arg0: index, %arg1: index) capturing -> index {
+// COM: Don't do anything for kgen.create_func_ptr's callee.
+// CHECK-LABEL: kgen.func @closure_callee(%arg0: index, %arg1: index) -> index
+ kgen.func @closure_callee(%arg0: index, %arg1: index) -> index {
    hlcf.return %arg1: index
  }
 
  kgen.func @closure_caller() -> index {
    %idx0 = index.constant 0
-   %0 = kgen.create_closure[(index, index) capturing -> index: @closure_callee](%idx0)
-   %1 = kgen.call_indirect %0(%idx0) : (index) capturing -> index
+   %0 = kgen.create_func_ptr[(index, index) -> index: @closure_callee]()
+   %1 = kgen.call_indirect %0(%idx0, %idx0) : (index, index) -> index
    hlcf.return %1: index
  }
 
@@ -120,9 +120,9 @@ kgen.func @test_correctly_handle_pure_ops(%arg0: index, %arg1: !kgen.scalar<inde
 
 // COM: An argument passed to an external callee stays live: the callee has no
 // COM: call graph edge, so its argument liveness is unknowable.
-kgen.func @external_callee(%arg0: index) -> index attributes {external} {
+kgen.func @external_callee(%arg0: index) -> index {
   hlcf.unreachable
-}
+} <external>
 
 // CHECK-LABEL: kgen.func @calls_external(%arg0: index) -> index {
 kgen.func @calls_external(%dead_arg: index, %live_arg: index) -> index {
@@ -137,15 +137,13 @@ kgen.func @calls_external(%dead_arg: index, %live_arg: index) -> index {
 // COM: dead arguments bracket the live ones, so the survivors are entries 1
 // COM: and 3 and any off-by-one picks up a `{}`.
 // CHECK-LABEL: kgen.func @arg_metadata_follows_live_args(%arg0: index, %arg1: index) -> index
-// CHECK-SAME: fnArgAttrs = [{llvm.noalias}, {nvvm.grid_constant}]
+// CHECK-SAME: {{.*}}fnArgAttrs = [{llvm.noalias}, {nvvm.grid_constant}]
 kgen.func @arg_metadata_follows_live_args(
   %dead_first: !kgen.scalar<f32>,
   %live_first: index,
   %dead_last: !kgen.scalar<f32>,
   %live_last: index
-) -> index attributes {
-  fnArgAttrs = [{}, {llvm.noalias = unit}, {}, {nvvm.grid_constant = unit}]
-} {
+) -> index <fnArgAttrs = [{}, {llvm.noalias = unit}, {}, {nvvm.grid_constant = unit}]> {
   %0 = index.add %live_first, %live_last
   hlcf.return %0: index
 }
@@ -173,4 +171,41 @@ kgen.func export @calls_dead_end_pure_chain(%arg: index) -> index {
   // CHECK: kgen.call @dead_end_pure_chain() : () -> index
   %0 = kgen.call @dead_end_pure_chain(%arg) : (index) -> index
   hlcf.return %0: index
+}
+
+// -----
+
+// COM: %arg reaches both operands of the call to @two_args, through %1 and %2.
+// COM: Only the second argument of @two_args is used, so the pass keeps %arg.
+// COM: The call to @drops_arg leaves a use of %0 to check when `surveyUse`
+// COM: reaches the call to @two_args through %2. With no use left,
+// COM: `surveyUse` returns at a call before it checks its visited operations.
+// CHECK-LABEL: kgen.func @two_args(%arg0: index) -> index
+kgen.func @two_args(%dead: index, %live: index) -> index {
+  hlcf.return %live : index
+}
+
+// CHECK-LABEL: kgen.func @drops_arg()
+kgen.func @drops_arg(%dead: index) {
+  hlcf.return
+}
+
+// CHECK-LABEL: kgen.func @reaches_two_operands(%arg0: index)
+kgen.func @reaches_two_operands(%arg: index) {
+  %c1 = index.constant 1
+  // CHECK: [[V0:%.*]] = index.add %arg0
+  %0 = index.add %arg, %c1
+  %1 = index.add %0, %c1
+  // CHECK: [[V2:%.*]] = index.mul [[V0]]
+  %2 = index.mul %0, %c1
+  // CHECK: kgen.call @two_args([[V2]]) : (index) -> index
+  %3 = kgen.call @two_args(%1, %2) : (index, index) -> index
+  // CHECK: kgen.call @drops_arg() : () -> ()
+  kgen.call @drops_arg(%0) : (index) -> ()
+  hlcf.return
+}
+
+kgen.func export @calls_reaches_two_operands(%arg: index) {
+  kgen.call @reaches_two_operands(%arg) : (index) -> ()
+  hlcf.return
 }

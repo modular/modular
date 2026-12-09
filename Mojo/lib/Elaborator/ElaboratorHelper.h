@@ -15,7 +15,9 @@
 #define KGEN_ELABORATOR_ELABORATORHELPER_H
 
 #include "Mojo/KGENDialect/KGENOps.h"
+#include "Mojo/ToolCommon/ElaborationStats.h"
 #include "Support/Compiler/ErrorTree.h"
+#include "Support/MDialect/MAttrs.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/SymbolTable.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
@@ -48,11 +50,17 @@ mlir::StringAttr applyLinkageName(mlir::StringAttr resolved,
 ///     name (sanitized on GPU, verbatim on host), then remove the attribute.
 ///  2. On GPU targets, additionally sanitize every other name to
 ///     alphanumeric-only characters for PTX compatibility.
-///  3. Fix up all `SymbolConstantAttr` references in the module to reflect the
+///  3. Fix up all `FuncSymbolAttr` references in the module to reflect the
 ///     new names.
 ///
 /// Sets `failed = true` on errors (unresolved linkage name, duplicate symbols).
 void renameFunctions(mlir::ModuleOp theModule, bool isGPU, bool &failed);
+
+/// Whether symbol names for `target` are sanitized to identifiers, both when
+/// functions are renamed and in `get_linkage_name`. `isGPU()` covers the
+/// built-in GPU triples. A GPU target from a plugin is not in that list, so
+/// its registered traits decide.
+bool sanitizesSymbolNames(TargetInfoAttr target);
 
 /// Bundle a set of `compile_offload` ops in a deterministic order that does not
 /// depend on the order elaboration discovered them (which varies run to run,
@@ -78,6 +86,9 @@ ErrorTreeOrSuccess sortAndBundleOffloadOps(
 /// Bundling and plugging results back must agree on this, in both the
 /// concrete and the parametric elaborator, which is why it is one function.
 std::string makeOffloadGroupKey(CompileOffloadOp op);
+
+/// Count the operations in `region`, nested ones included.
+int64_t countOps(mlir::Region &region);
 
 } // namespace M::KGEN
 

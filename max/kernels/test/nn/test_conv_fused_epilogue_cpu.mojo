@@ -23,6 +23,7 @@ from std.math import isclose
 from std.random import rand
 
 from layout import Coord, TileTensor, row_major
+from max.gpu.host import DeviceContext
 from nn.conv.conv import ConvInfoStatic, conv_nhwc_direct
 from nn.conv.conv_transpose import conv_transposed_cpu
 from nn.conv.conv_utils import append_shape, extend_shape
@@ -46,7 +47,7 @@ def test_conv_nhwc_direct_fused() raises:
     var dilation = Index(1, 1)
 
     var output_dims = IndexList[rank](1)
-    comptime for i in range(rank):
+    for i in range(rank):
         output_dims[i] = input_dims[i] - filter_dims[i] + 1
 
     var input_size = N * input_dims[0] * input_dims[1] * C
@@ -62,21 +63,23 @@ def test_conv_nhwc_direct_fused() raises:
     var fused_ptr = List(length=output_size, fill=Scalar[dtype](0))
 
     var input_tt = TileTensor(
-        input_ptr, row_major(Coord(extend_shape(input_dims, N, C)))
+        input_ptr, row_major(extend_shape(Coord(input_dims), N, C))
     )
     var filter_tt = TileTensor(
-        filter_ptr, row_major(Coord(extend_shape(filter_dims, C, F)))
+        filter_ptr, row_major(extend_shape(Coord(filter_dims), C, F))
     )
     var plain_tt = TileTensor(
-        plain_ptr, row_major(Coord(extend_shape(output_dims, N, F)))
+        plain_ptr, row_major(extend_shape(Coord(output_dims), N, F))
     )
     var fused_tt = TileTensor(
-        fused_ptr, row_major(Coord(extend_shape(output_dims, N, F)))
+        fused_ptr, row_major(extend_shape(Coord(output_dims), N, F))
     )
 
     comptime conv_attr = ConvInfoStatic[rank]()
 
-    var out_ptr = fused_tt.ptr
+    # FIXME: The epilogue captures output while the convolution also takes it
+    # mutably; each row is read only after convolution writes it.
+    var out_ptr = fused_tt.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
     var col_stride = F
     var row_stride = output_dims[1] * F
     var plane_stride = output_dims[0] * row_stride
@@ -115,11 +118,11 @@ def test_conv_nhwc_direct_fused() raises:
         input_tt,
         filter_tt,
         plain_tt,
-        stride,
-        dilation,
-        Index(0, 0),
-        Index(0, 0),
-        Index(0, 0),
+        Coord(stride),
+        Coord(dilation),
+        Coord(0, 0),
+        Coord(0, 0),
+        Coord(0, 0),
         1,
         null_epilogue,
     )
@@ -135,11 +138,11 @@ def test_conv_nhwc_direct_fused() raises:
         input_tt,
         filter_tt,
         fused_tt,
-        stride,
-        dilation,
-        Index(0, 0),
-        Index(0, 0),
-        Index(0, 0),
+        Coord(stride),
+        Coord(dilation),
+        Coord(0, 0),
+        Coord(0, 0),
+        Coord(0, 0),
         1,
         scale_epilogue,
     )
@@ -148,6 +151,47 @@ def test_conv_nhwc_direct_fused() raises:
         if not isclose(fused_ptr[i], plain_ptr[i] * SCALE):
             print("FAIL at", i, fused_ptr[i], plain_ptr[i] * SCALE)
             raise Error("conv_nhwc_direct fused epilogue mismatch")
+
+    # The layout overload gets no output buffer, so the epilogue is the only
+    # writer of `layout_ptr`.
+    var layout_ptr = List(length=output_size, fill=Scalar[dtype](0))
+    var layout_out_ptr = TileTensor(layout_ptr, plain_tt.layout).unsafe_ptr()
+
+    @inline(.always)
+    def layout_epilogue[
+        _dtype: DType, _width: SIMDLength, _alignment: Int = 1
+    ](coords: Coord, val: SIMD[_dtype, _width]) {
+        var layout_out_ptr, var col_stride, var row_stride, var plane_stride
+    }:
+        comptime assert coords.rank == 4
+        var flat = (
+            Int(coords[0]) * plane_stride
+            + Int(coords[1]) * row_stride
+            + Int(coords[2]) * col_stride
+            + Int(coords[3])
+        )
+        (layout_out_ptr.unsafe_offset(flat)).unsafe_store(
+            val.cast[dtype]() * SCALE
+        )
+
+    conv_nhwc_direct[dtype, dtype, dtype, False, conv_attr](
+        input_tt,
+        filter_tt,
+        plain_tt.layout,
+        Coord(stride),
+        Coord(dilation),
+        Coord(0, 0),
+        Coord(0, 0),
+        Coord(0, 0),
+        1,
+        layout_epilogue,
+        DeviceContext.CPU(api="cpu"),
+    )
+
+    for i in range(output_size):
+        if not isclose(layout_ptr[i], plain_ptr[i] * SCALE):
+            print("FAIL at", i, layout_ptr[i], plain_ptr[i] * SCALE)
+            raise Error("conv_nhwc_direct layout epilogue mismatch")
     print("PASS")
 
 
@@ -164,7 +208,7 @@ def test_conv_transposed_cpu_fused() raises:
     var dilation = Index(1, 1)
 
     var output_dims = IndexList[rank](1)
-    comptime for i in range(rank):
+    for i in range(rank):
         output_dims[i] = (
             (input_dims[i] - 1) * stride[i]
             + dilation[i] * (filter_dims[i] - 1)
@@ -184,19 +228,21 @@ def test_conv_transposed_cpu_fused() raises:
     var fused_ptr = List(length=output_size, fill=Scalar[dtype](0))
 
     var input_tt = TileTensor(
-        input_ptr, row_major(Coord(extend_shape(input_dims, N, C)))
+        input_ptr, row_major(extend_shape(Coord(input_dims), N, C))
     )
     var filter_tt = TileTensor(
-        filter_ptr, row_major(Coord(append_shape(filter_dims, F, C)))
+        filter_ptr, row_major(append_shape(Coord(filter_dims), F, C))
     )
     var plain_tt = TileTensor(
-        plain_ptr, row_major(Coord(extend_shape(output_dims, N, F)))
+        plain_ptr, row_major(extend_shape(Coord(output_dims), N, F))
     )
     var fused_tt = TileTensor(
-        fused_ptr, row_major(Coord(extend_shape(output_dims, N, F)))
+        fused_ptr, row_major(extend_shape(Coord(output_dims), N, F))
     )
 
-    var out_ptr = fused_tt.ptr
+    # FIXME: The epilogue captures output while the convolution also takes it
+    # mutably; each row is read only after convolution writes it.
+    var out_ptr = fused_tt.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
     var col_stride = F
     var row_stride = output_dims[1] * F
     var plane_stride = output_dims[0] * row_stride
@@ -226,11 +272,11 @@ def test_conv_transposed_cpu_fused() raises:
         plain_tt,
         input_tt,
         filter_tt,
-        stride,
-        dilation,
-        Index(0, 0),
-        Index(0, 0),
-        Index(0, 0),
+        Coord(stride),
+        Coord(dilation),
+        Coord(0, 0),
+        Coord(0, 0),
+        Coord(0, 0),
         null_epilogue,
     )
 
@@ -238,11 +284,11 @@ def test_conv_transposed_cpu_fused() raises:
         fused_tt,
         input_tt,
         filter_tt,
-        stride,
-        dilation,
-        Index(0, 0),
-        Index(0, 0),
-        Index(0, 0),
+        Coord(stride),
+        Coord(dilation),
+        Coord(0, 0),
+        Coord(0, 0),
+        Coord(0, 0),
         scale_epilogue,
     )
 

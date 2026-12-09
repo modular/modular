@@ -21,8 +21,7 @@ from std.collections import Optional
 import std.benchmark
 from layout import Coord, Idx, TileTensor, row_major
 from layout.tensor_engine import DefaultEngine
-from std.memory import alloc
-from std.memory.alloc import unsafe_alloc
+from std.memory.alloc import Layout, alloc
 from linalg.bmm import batched_matmul
 from linalg.matmul import matmul
 from linalg.matmul.cpu import matmul as _matmul_cpu
@@ -35,7 +34,7 @@ from linalg.packing import (
 )
 from std.testing import assert_almost_equal, assert_true
 
-from std.utils.index import IndexList
+from std.utils.coord import DynamicCoord
 
 comptime alignment = 64
 comptime some_constant = 20
@@ -111,28 +110,28 @@ def test_matmul[
         mut=True,
         c_type,
         Engine=DefaultEngine[element_width=1],
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
     ],
     a: TileTensor[
         mut=False,
         a_type,
         Engine=DefaultEngine[element_width=1],
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
     ],
     b: TileTensor[
         mut=False,
         b_type,
         Engine=DefaultEngine[element_width=1],
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
     ],
     bp: TileTensor[
         mut=True,
         b_type,
         Engine=DefaultEngine[element_width=1],
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
     ],
     m: Int,
@@ -140,14 +139,14 @@ def test_matmul[
     k: Int,
     kernel_type_m: Int,
 ) raises -> Int:
-    var c1_ptr = unsafe_alloc[Scalar[c_type]](m * n, alignment=alignment)
+    # SAFETY: The elements are scalars, which need no destructor, and the list
+    # is non-empty, so it hands over real storage.
+    var c1_list = List(length=m * n, fill=Scalar[c_type](0))
+    var c1_buf = c1_list.unsafe_take_allocation().into_managed()
     var golden_shape = row_major(m, n)
     var golden = TileTensor[Engine=DefaultEngine[element_width=1]](
-        c1_ptr, golden_shape
+        c1_buf.unsafe_ptr(), golden_shape
     )
-    for i in range(m):
-        for j in range(n):
-            golden[i, j] = 0
 
     if b_packed:
         if not transpose_b:
@@ -237,7 +236,6 @@ def test_matmul[
                     ),
                 )
 
-    c1_ptr.unsafe_free()
     return errors
 
 
@@ -255,14 +253,18 @@ def test_matmul[
     var errors: Int
     var kernel_type_m = m if mixed_kernels else 0
 
-    var a_ptr = unsafe_alloc[Scalar[a_type]](m * k, alignment=alignment)
-    var b_ptr = unsafe_alloc[Scalar[b_type]](k * n, alignment=alignment)
+    # SAFETY: The elements are scalars, which need no destructor, and each list
+    # is non-empty, so it hands over real storage.
+    var a_list = List(length=m * k, fill=Scalar[a_type](0))
+    var a_buf = a_list.unsafe_take_allocation().into_managed()
+    var b_list = List(length=k * n, fill=Scalar[b_type](0))
+    var b_buf = b_list.unsafe_take_allocation().into_managed()
     var b = TileTensor(
-        b_ptr,
+        b_buf.unsafe_ptr(),
         row_major(n, k) if transpose_b else row_major(k, n),
     )
 
-    var padded_n_k: IndexList[2]
+    var padded_n_k: DynamicCoord[.int, 2]
     if kernel_type_m != 0:
         padded_n_k = _pack_matmul_b_shape_func_impl[
             a_type,
@@ -281,15 +283,28 @@ def test_matmul[
         padded_n_k[0] if b_packed or (not b_packed and transpose_b) else k
     )
 
-    var c0_ptr = unsafe_alloc[Scalar[c_type]](m * n, alignment=alignment)
+    # SAFETY: The elements are scalars, which need no destructor, and the list
+    # is non-empty, so it hands over real storage.
+    var c0_list = List(length=m * n, fill=Scalar[c_type](0))
+    var c0_buf = c0_list.unsafe_take_allocation().into_managed()
 
-    var bp_ptr = unsafe_alloc[Scalar[b_type]](
-        padded_k * padded_n, alignment=alignment
+    # Some inner kernels load packed B with SIMD alignment, which a `List`
+    # doesn't guarantee.
+    var bp_alloc = alloc(
+        Layout[Scalar[b_type], alignment=.of_bytes[alignment]()](
+            length=padded_k * padded_n
+        )
     )
+    # SAFETY: The storage is fresh from `alloc`, so no element holds a value to
+    # leak.
+    _ = bp_alloc.storage().unsafe_init_with(
+        lambda (_i: Int) -> Scalar[b_type]: 0
+    )
+    var bp_buf = bp_alloc^.into_managed()
 
-    var bp = TileTensor(bp_ptr, row_major(padded_k, padded_n))
-    var a = TileTensor(a_ptr, row_major(m, k))
-    var c = TileTensor(c0_ptr, row_major(m, n))
+    var bp = TileTensor(bp_buf.unsafe_ptr(), row_major(padded_k, padded_n))
+    var a = TileTensor(a_buf.unsafe_ptr(), row_major(m, k))
+    var c = TileTensor(c0_buf.unsafe_ptr(), row_major(m, n))
 
     for i in range(m):
         for p in range(k):
@@ -302,10 +317,6 @@ def test_matmul[
                 bp[j, p] = b[p, j]
             else:
                 bp[p, j] = b[p, j]
-
-    for i in range(m):
-        for j in range(n):
-            c[i, j] = 0
 
     errors = test_matmul[
         a_type,
@@ -327,11 +338,6 @@ def test_matmul[
     if errors > 0:
         return
     print("Success")
-
-    a_ptr.unsafe_free()
-    b_ptr.unsafe_free()
-    bp_ptr.unsafe_free()
-    c0_ptr.unsafe_free()
 
 
 def test_shapes[
@@ -449,19 +455,19 @@ def test_batched_matmul[
 ](
     c: TileTensor[
         mut=True,
-        address_space=.GENERIC,
+        address_space=.generic,
         Engine=DefaultEngine[element_width=1],
         ...,
     ],
     a: TileTensor[
         mut=True,
-        address_space=.GENERIC,
+        address_space=.generic,
         Engine=DefaultEngine[element_width=1],
         ...,
     ],
     b: TileTensor[
         mut=True,
-        address_space=.GENERIC,
+        address_space=.generic,
         Engine=DefaultEngine[element_width=1],
         ...,
     ],
@@ -473,11 +479,12 @@ def test_batched_matmul[
     comptime assert a.flat_rank == 3
     comptime assert b.flat_rank == 3
     comptime assert c.flat_rank == 3
-    var golden_ptr = unsafe_alloc[Scalar[c.dtype]](
-        batches * m * n, alignment=alignment
-    )
+    # SAFETY: The elements are scalars, which need no destructor, and the list
+    # is non-empty, so it hands over real storage.
+    var golden_list = List(length=batches * m * n, fill=Scalar[c.dtype](0))
+    var golden_buf = golden_list.unsafe_take_allocation().into_managed()
     var golden_shape = row_major(batches, m, n)
-    var golden = TileTensor(golden_ptr, golden_shape)
+    var golden = TileTensor(golden_buf.unsafe_ptr(), golden_shape)
 
     for batch in range(batches):
         for i in range(m):
@@ -572,31 +579,30 @@ def test_batched_matmul[
         ),
     )
 
-    golden_ptr.unsafe_free()
-
 
 def test_batched_matmul(batch: Int, m: Int, n: Int, k: Int) raises:
     comptime c_type = DType.float32
     comptime a_type = DType.float32
     comptime b_type = DType.float32
 
-    var c_ptr = unsafe_alloc[Scalar[c_type]](batch * m * n, alignment=alignment)
-    var a_ptr = unsafe_alloc[Scalar[a_type]](batch * m * k, alignment=alignment)
-    var b_ptr = unsafe_alloc[Scalar[b_type]](batch * k * n, alignment=alignment)
+    # SAFETY: The elements are scalars, which need no destructor, and each list
+    # is non-empty, so it hands over real storage.
+    var c_list = List(length=batch * m * n, fill=Scalar[c_type](0))
+    var c_buf = c_list.unsafe_take_allocation().into_managed()
+    var a_list = List(length=batch * m * k, fill=Scalar[a_type](0))
+    var a_buf = a_list.unsafe_take_allocation().into_managed()
+    var b_list = List(length=batch * k * n, fill=Scalar[b_type](0))
+    var b_buf = b_list.unsafe_take_allocation().into_managed()
 
     var c_shape = row_major(batch, m, n)
     var a_shape = row_major(batch, m, k)
     var b_shape = row_major(batch, k, n)
-    var c = TileTensor(c_ptr, c_shape)
-    var a = TileTensor(a_ptr, a_shape)
-    var b = TileTensor(b_ptr, b_shape)
+    var c = TileTensor(c_buf.unsafe_ptr(), c_shape)
+    var a = TileTensor(a_buf.unsafe_ptr(), a_shape)
+    var b = TileTensor(b_buf.unsafe_ptr(), b_shape)
 
     test_batched_matmul[False](c, a, b, batch, m, n, k)
     test_batched_matmul[True](c, a, b, batch, m, n, k)
-
-    c_ptr.unsafe_free()
-    b_ptr.unsafe_free()
-    a_ptr.unsafe_free()
 
 
 def test_batched_matmul() raises:

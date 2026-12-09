@@ -87,7 +87,8 @@ def _coro_resume_noop_callback(null: AnyCoroutine):
 # ===----------------------------------------------------------------------=== #
 
 
-struct Coroutine[type: Deinitable, origins: OriginSet](
+@__transparent_wrapper
+struct Coroutine[T: Deinitable, origins: OriginSet](
     not Deinitable,
     RegisterPassable,
 ):
@@ -99,7 +100,7 @@ struct Coroutine[type: Deinitable, origins: OriginSet](
     left off, with the saved state restored.
 
     Parameters:
-        type: Type of value returned upon completion of the coroutine.
+        T: Type of value returned upon completion of the coroutine.
         origins: The origin of the coroutine's captures.
     """
 
@@ -107,27 +108,27 @@ struct Coroutine[type: Deinitable, origins: OriginSet](
 
     @inline(.always)
     def _get_ctx[
-        ctx_type: AnyType
-    ](self) -> Pointer[ctx_type, MutUntrackedOrigin]:
+        CtxType: AnyType
+    ](self) -> Pointer[CtxType, MutUntrackedOrigin]:
         """Returns the pointer to the coroutine context.
 
         Parameters:
-            ctx_type: The type of the coroutine context.
+            CtxType: The type of the coroutine context.
 
         Returns:
             The coroutine context.
         """
         comptime assert (
-            size_of[_CoroutineContext]() == size_of[ctx_type]()
+            size_of[_CoroutineContext]() == size_of[CtxType]()
         ), "context size must be 16 bytes"
         return {
             _mlir_value = __mlir_op.`co.get_callback_ptr`[
-                _type=__mlir_type[`!kgen.pointer<`, ctx_type, `>`]
+                _type=__mlir_type[`!kgen.pointer<`, CtxType, `>`]
             ](self._handle)
         }
 
     @inline(.always)
-    def _set_result_slot(self, slot: MutPointer[Self.type, ...]):
+    def _set_result_slot(self, slot: MutPointer[Self.T, ...]):
         __mlir_op.`co.set_byref_error_result`(
             self._handle, slot._get_kgen_pointer()
         )
@@ -170,7 +171,7 @@ struct Coroutine[type: Deinitable, origins: OriginSet](
         return self._handle
 
     @inline(.always)
-    def __await__(deinit self, out result: Self.type):
+    def __await__(deinit self, out result: Self.T):
         """Suspends the current coroutine until the coroutine is complete.
 
         Returns:
@@ -194,7 +195,8 @@ struct Coroutine[type: Deinitable, origins: OriginSet](
 # ===----------------------------------------------------------------------=== #
 
 
-struct RaisingCoroutine[type: AnyType, origins: OriginSet](
+@__transparent_wrapper
+struct RaisingCoroutine[T: AnyType, origins: OriginSet](
     not Deinitable,
     RegisterPassable,
 ):
@@ -206,7 +208,7 @@ struct RaisingCoroutine[type: AnyType, origins: OriginSet](
     left off, with the saved state restored.
 
     Parameters:
-        type: Type of value returned upon completion of the coroutine.
+        T: Type of value returned upon completion of the coroutine.
         origins: The origin set of the coroutine's captures.
     """
 
@@ -214,29 +216,29 @@ struct RaisingCoroutine[type: AnyType, origins: OriginSet](
 
     @inline(.always)
     def _get_ctx[
-        ctx_type: AnyType
-    ](self) -> Pointer[ctx_type, MutUntrackedOrigin]:
+        CtxType: AnyType
+    ](self) -> Pointer[CtxType, MutUntrackedOrigin]:
         """Returns the pointer to the coroutine context.
 
         Parameters:
-            ctx_type: The type of the coroutine context.
+            CtxType: The type of the coroutine context.
 
         Returns:
             The coroutine context.
         """
         comptime assert (
-            size_of[_CoroutineContext]() == size_of[ctx_type]()
+            size_of[_CoroutineContext]() == size_of[CtxType]()
         ), "context size must be 16 bytes"
         return {
             _mlir_value = __mlir_op.`co.get_callback_ptr`[
-                _type=__mlir_type[`!kgen.pointer<`, ctx_type, `>`]
+                _type=__mlir_type[`!kgen.pointer<`, CtxType, `>`]
             ](self._handle)
         }
 
     @inline(.always)
     def _set_result_slot(
         self,
-        slot: MutPointer[Self.type, ...],
+        slot: MutPointer[Self.T, ...],
         err: ImmPointer[Error, ...],
     ):
         __mlir_op.`co.set_byref_error_result`(
@@ -270,7 +272,7 @@ struct RaisingCoroutine[type: AnyType, origins: OriginSet](
         __mlir_op.`co.destroy`(self._handle)
 
     @inline(.always)
-    def __await__(var self, out result: Self.type) raises:
+    def __await__(var self, out result: Self.T) raises:
         """Suspends the current coroutine until the coroutine is complete.
 
         Returns:
@@ -285,8 +287,7 @@ struct RaisingCoroutine[type: AnyType, origins: OriginSet](
         var handle = self^._take_handle()
         var error: Error
         if Bool(
-            # TODO: co.await should return scalar<bool>
-            __mlir_op.`co.await`[_type=__mlir_type.i1](
+            __mlir_op.`co.await`[_type=__mlir_type.`!kgen.scalar<bool>`](
                 handle,
                 __mlir_op.`lit.ref.to_pointer`(__get_mvalue_as_litref(result)),
                 __mlir_op.`lit.ref.to_pointer`(__get_mvalue_as_litref(error)),

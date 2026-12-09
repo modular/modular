@@ -94,6 +94,11 @@ and we remind everyone to abide by the
 > Approval by a member of the Modular team is required before any PR can be
 > merged into the codebase.
 
+### Draft PRs
+
+We don't review draft PRs, and we close them after 30 days. Mark your PR
+ready for review when you want feedback.
+
 ## Stage 5: Merge and release
 
 Once your PR is approved, a Modular team member comments `!sync` on it. Your

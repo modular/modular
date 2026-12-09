@@ -15,9 +15,9 @@ from std.math import abs, max
 from std.random import randn, random_float64, seed
 
 from layout import Coord, TileTensor, row_major
-from layout.tile_layout import Layout
-from max.gpu.host import DeviceAttribute, DeviceContext, default_accelerator
-from nn.mhc import mhc_post, mhc_post_non_temporal
+from layout.layout import Layout
+from max.gpu.host import DeviceContext, default_accelerator
+from nn.mhc import mhc_post, mhc_post_block_size, mhc_post_non_temporal
 from std.testing import assert_raises, assert_true
 from std.utils.numerics import FPUtils
 
@@ -85,7 +85,11 @@ def run_mhc_post[
     ctx.enqueue_copy(comb_d, comb_h)
 
     var streams_shape = row_major((num_rows, hc, hidden))
-    mhc_post[hc_mult=hc, hidden_size=hidden, target="gpu"](
+    mhc_post[
+        hc_mult=hc,
+        hidden_size=hidden,
+        block_size=mhc_post_block_size[dtype, hidden](),
+    ](
         TileTensor(out_d, streams_shape),
         TileTensor(streams_d, streams_shape).as_imm(),
         TileTensor(y_d, row_major((num_rows, hidden))).as_imm(),
@@ -127,16 +131,8 @@ def run_mhc_post[
                 if not (err <= tol):
                     bad += 1
     print(
-        "mhc_post ",
-        dtype,
-        " T=",
-        num_rows,
-        " max_abs_err=",
-        max_err,
-        " max_err/tol=",
-        max_err_over_tol,
-        " mismatches=",
-        bad,
+        t"mhc_post  {dtype}  T= {num_rows}  max_abs_err= {max_err} "
+        t" max_err/tol= {max_err_over_tol}  mismatches= {bad}"
     )
     assert_true(bad == 0, "mhc_post differs from the fp64 reference")
 
@@ -168,7 +164,7 @@ def test_mhc_post_rejects_bad_layouts(ctx: DeviceContext) raises:
         ),
     ).as_imm()
     with assert_raises(contains="unit inner strides"):
-        mhc_post[hc_mult=hc, hidden_size=hidden, target="gpu"](
+        mhc_post[hc_mult=hc, hidden_size=hidden](
             output, strided, y, post, comb, ctx
         )
 
@@ -177,7 +173,7 @@ def test_mhc_post_rejects_bad_layouts(ctx: DeviceContext) raises:
         streams_d.unsafe_ptr().unsafe_offset(1), streams_shape
     ).as_imm()
     with assert_raises(contains="unit inner strides"):
-        mhc_post[hc_mult=hc, hidden_size=hidden, target="gpu"](
+        mhc_post[hc_mult=hc, hidden_size=hidden](
             output, misaligned, y, post, comb, ctx
         )
 
@@ -192,7 +188,7 @@ def test_mhc_post_zero_rows(ctx: DeviceContext) raises:
     var comb_d = ctx.enqueue_create_buffer[.float32](hc * hc)
     var out_d = ctx.enqueue_create_buffer[.bfloat16](hc * hidden)
     var streams_shape = row_major((0, hc, hidden))
-    mhc_post[hc_mult=hc, hidden_size=hidden, target="gpu"](
+    mhc_post[hc_mult=hc, hidden_size=hidden](
         TileTensor(out_d, streams_shape),
         TileTensor(streams_d, streams_shape).as_imm(),
         TileTensor(y_d, row_major((0, hidden))).as_imm(),
@@ -205,7 +201,7 @@ def test_mhc_post_zero_rows(ctx: DeviceContext) raises:
 
 def test_mhc_post_non_temporal_threshold(ctx: DeviceContext) raises:
     # Both arms compute the same values, so only this pins the switch point.
-    var num_cus = ctx.get_attribute(DeviceAttribute.MULTIPROCESSOR_COUNT)
+    var num_cus = ctx.device().multiprocessor_count()
     var first_nt_row: Int
     comptime if default_accelerator().is_amd_gpu():
         first_nt_row = num_cus
@@ -225,6 +221,9 @@ def main() raises:
         # and past 8 per SM on NVIDIA.
         for num_rows in [1, 4, 17, 64, 255, 256, 1024, 4096, 16384]:
             run_mhc_post[hc=4, hidden=4096](ctx, num_rows)
+        # 256-thread blocks do not split 5120 bf16 columns; 128 do.
+        for num_rows in [1, 17, 1185, 8168]:
+            run_mhc_post[hc=4, hidden=5120](ctx, num_rows)
         # Other element sizes change the vector width, chunk and k_blocks.
         for num_rows in [1, 17, 256]:
             run_mhc_post[hc=4, hidden=4096, dtype=.float32](ctx, num_rows)

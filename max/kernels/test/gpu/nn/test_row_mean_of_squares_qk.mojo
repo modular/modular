@@ -32,12 +32,8 @@ def run_row_mean_of_squares_qk_gpu[
     atol: Float64 = 1e-3,
 ) raises:
     print(
-        "== run_row_mean_of_squares_qk_gpu rows=",
-        rows,
-        " q_cols=",
-        q_cols,
-        " k_cols=",
-        k_cols,
+        t"== run_row_mean_of_squares_qk_gpu rows= {rows}  q_cols= {q_cols} "
+        t" k_cols= {k_cols}"
     )
 
     comptime out_dtype = DType.float32
@@ -60,9 +56,7 @@ def run_row_mean_of_squares_qk_gpu[
     ctx.enqueue_copy(q_d, q_h)
     ctx.enqueue_copy(k_d, k_h)
 
-    row_mean_of_squares_qk[target="gpu"](
-        out_buf, q_buf, k_buf, rows, q_cols, k_cols, ctx
-    )
+    row_mean_of_squares_qk(out_buf, q_buf, k_buf, rows, q_cols, k_cols, ctx)
     ctx.enqueue_copy(out_h, out_d)
     ctx.synchronize()
 

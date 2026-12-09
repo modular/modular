@@ -12,7 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 from std.collections.string.string_span import get_static_string
 from max.gpu.host import DeviceContext
-from max.gpu.host._legacy._amdgpu_hip import hipStream_t, HIP
+from max.gpu.host import hipStream_t, HIP
 from std.os import abort, getenv
 from std.pathlib import Path
 from std.sys import size_of
@@ -33,17 +33,6 @@ from .shmem_api import SHMEMUniqueID
 # ===-----------------------------------------------------------------------===#
 # Library Load
 # ===-----------------------------------------------------------------------===#
-
-
-struct ROCSHEMIVersion(RegisterPassable):
-    var major: c_int
-    var minor: c_int
-    var patch: c_int
-
-    def __init__(out self):
-        self.major = 3
-        self.minor = 4
-        self.patch = 5
 
 
 comptime ROCSHMEM_LIBRARY = _Global["ROCSHMEM_LIBRARY", _init_rocshmem_dylib]
@@ -119,7 +108,7 @@ comptime ROCSHMEM_CMP_LE: c_int = 5
 comptime PROXY_GLOBAL_EXIT_INIT: c_int = 1
 comptime PROXY_GLOBAL_EXIT_REQUESTED: c_int = 2
 comptime PROXY_GLOBAL_EXIT_FINISHED: c_int = 3
-comptime PROXY_GLOBAL_EXIT_MAX_STATE: c_int = c_int.MAX
+comptime PROXY_GLOBAL_EXIT_MAX_STATE: c_int = c_int.max
 
 comptime PROXY_DMA_REQ_BYTES: c_int = 32
 comptime PROXY_AMO_REQ_BYTES: c_int = 40
@@ -130,7 +119,7 @@ comptime ROCSHMEM_STATUS_IS_BOOTSTRAPPED: c_int = 1
 comptime ROCSHMEM_STATUS_IS_INITIALIZED: c_int = 2
 comptime ROCSHMEM_STATUS_LIMITED_MPG: c_int = 4
 comptime ROCSHMEM_STATUS_FULL_MPG: c_int = 5
-comptime ROCSHMEM_STATUS_INVALID: c_int = c_int.MAX
+comptime ROCSHMEM_STATUS_INVALID: c_int = c_int.max
 
 comptime ROCSHMEM_SIGNAL_SET: c_int = 0
 comptime ROCSHMEM_SIGNAL_ADD: c_int = 1
@@ -149,7 +138,7 @@ comptime ROCSHMEM_TEAM_SAME_GPU_INDEX: rocshmem_team_id_t = 4
 comptime ROCSHMEMI_TEAM_GPU_LEADERS: rocshmem_team_id_t = 5
 comptime ROCSHMEM_TEAM_GPU_LEADERS_INDEX: rocshmem_team_id_t = 5
 comptime ROCSHMEM_TEAMS_MIN: rocshmem_team_id_t = 6
-comptime ROCSHMEM_TEAM_INDEX_MAX: rocshmem_team_id_t = rocshmem_team_id_t.MAX
+comptime ROCSHMEM_TEAM_INDEX_MAX: rocshmem_team_id_t = rocshmem_team_id_t.max
 
 
 # Structs
@@ -264,13 +253,6 @@ def _dtype_to_rocshmem_type[
 # ===-----------------------------------------------------------------------===#
 
 
-def _rocshmem_init() raises:
-    _get_rocshmem_function[
-        "rocshmem_init",
-        def() thin -> NoneType,
-    ]()()
-
-
 def rocshmem_init_thread_tcp(
     ctx: DeviceContext,
     uid: MutPointer[SHMEMUniqueID, MutAnyOrigin],
@@ -303,7 +285,7 @@ def rocshmem_init_thread_tcp(
     """
     ctx.set_as_current()
 
-    var global_rank = node_id * gpus_per_node + Int(ctx.id())
+    var global_rank = node_id * gpus_per_node + Int(ctx.device().id)
     var total_gpus = gpus_per_node * total_nodes
 
     var attr = ROCSHMEMInitAttr()
@@ -339,7 +321,7 @@ def rocshmem_create_uniqueid(
     _get_rocshmem_function[
         "rocshmem_create_uniqueid",
         def(
-            CStringSpan[origin_of(server_ip)],
+            type_of(server_ip.as_c_string_span()),
             c_int,
             MutPointer[SHMEMUniqueID, origin_of(uid)],
         ) thin -> None,
@@ -468,7 +450,7 @@ def rocshmem_malloc[
         "rocshmem_malloc",
         def(
             c_size_t,
-        ) thin -> OptionalPointer[Scalar[dtype], MutUntrackedOrigin],
+        ) thin -> Optional[Pointer[Scalar[dtype], MutUntrackedOrigin]],
     ]()(size)
 
     return _check_rocshmem_allocation(ptr, "rochsmem_malloc", size)
@@ -483,7 +465,7 @@ def rocshmem_calloc[
         "rocshmem_calloc",
         def(
             c_size_t, c_size_t
-        ) thin -> OptionalPointer[Scalar[dtype], MutUntrackedOrigin],
+        ) thin -> Optional[Pointer[Scalar[dtype], MutUntrackedOrigin]],
     ]()(count, size)
 
     return _check_rocshmem_allocation(ptr, "rochsmem_calloc", count * size)
@@ -492,23 +474,25 @@ def rocshmem_calloc[
 def _check_rocshmem_allocation[
     dtype: DType
 ](
-    ptr: OptionalPointer[Scalar[dtype], MutUntrackedOrigin],
+    ptr: Optional[Pointer[Scalar[dtype], MutUntrackedOrigin]],
     func_name: StaticString,
     requested_bytes: c_size_t,
 ) raises -> MutPointer[Scalar[dtype], MutUntrackedOrigin]:
-    if not ptr:
-        raise Error(
-            func_name,
-            " failed to allocate ",
-            requested_bytes,
-            " bytes of ",
-            dtype,
-            (
-                ". Increase allocatable bytes by setting the ROCSHMEM_HEAP_SIZE"
-                " env var"
-            ),
-        )
-    return ptr.unsafe_value()
+    match ptr:
+        case .some(allocated):
+            return allocated
+        case .none:
+            raise Error(
+                func_name,
+                " failed to allocate ",
+                requested_bytes,
+                " bytes of ",
+                dtype,
+                (
+                    ". Increase allocatable bytes by setting the"
+                    " ROCSHMEM_HEAP_SIZE env var"
+                ),
+            )
 
 
 def rocshmem_free[
@@ -583,19 +567,6 @@ def rocshmem_p[
                 c_int,
             ) thin -> NoneType,
         ]()(dest, value, pe)
-
-
-def rocshmem_get[
-    dtype: DType,
-    //,
-](
-    dest: MutPointer[Scalar[dtype], MutAnyOrigin],
-    source: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
-    nelems: c_size_t,
-    pe: c_int,
-):
-    comptime symbol = _dtype_to_rocshmem_type["rocshmem_", dtype, "_get"]()
-    external_call[symbol, NoneType](dest, source, nelems, pe)
 
 
 def rocshmem_get_nbi[
@@ -714,5 +685,5 @@ def rocshmem_signal_wait_until[
 
 
 @extern("rocshmem_fence")
-def rocshmem_fence() abi("C"):
+def rocshmem_fence() abi(.c):
     ...

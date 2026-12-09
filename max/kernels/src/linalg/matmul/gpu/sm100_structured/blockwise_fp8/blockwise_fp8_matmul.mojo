@@ -20,8 +20,9 @@ warp-specialized blockwise FP8 kernel with register-based accumulation.
 from std.math import align_up, ceildiv
 from std.sys import get_defined_bool, size_of
 
-from max.gpu.host import DeviceContext, FuncAttribute
-from max.gpu.host.info import B200
+from max.gpu.host import DeviceContext
+from max.gpu.host.nvidia import GridBlockAttributeLaunchConfig
+from max.gpu.primitives.grid_controls import PDLLevel, pdl_launch_attributes
 from layout import TileTensor, coord
 from structured_kernels.tile_types import create_tma_tile
 
@@ -29,7 +30,10 @@ from std.utils.static_tuple import StaticTuple
 
 from ..structured_kernels.config import MatmulConfig, GEMMKind
 from .blockwise_fp8_smem import BlockwiseFP8Smem
-from .blockwise_fp8_matmul_kernel import BlackwellBlockwiseFP8MatmulKernel
+from .blockwise_fp8_matmul_kernel import (
+    BlackwellBlockwiseFP8MatmulKernel,
+    SwapOutput,
+)
 
 # Legacy kernel for fallback via -D USE_LEGACY_BLOCKWISE_FP8=True
 from ...sm100.warp_specialized_blockwise_fp8 import (
@@ -49,6 +53,8 @@ def blockwise_fp8_matmul[
     *,
     config: MatmulConfig[_, _, _, transpose_b],
     n_scale_granularity: Int = 128,
+    pdl_level: PDLLevel = PDLLevel(),
+    swap_ab: Bool = False,
 ](
     c: TileTensor,
     a: TileTensor[mut=False, ...],
@@ -71,6 +77,12 @@ def blockwise_fp8_matmul[
         n_scale_granularity: B-scale block size along the N dimension in
             elements (defaults to 128). Set smaller when the matmul's N-tile
             spans multiple finer-grained scale blocks.
+        pdl_level: Programmatic dependent launch level for the structured
+            kernel (defaults to `PDLLevel.OVERLAP_AT_BEGINNING`). Ignored by the
+            legacy kernel selected with `USE_LEGACY_BLOCKWISE_FP8`.
+        swap_ab: Compute C^T tiles with the weight as the MMA's A operand
+            (`config.mma_shape` is then (weight rows, activation rows, K)),
+            for decode-sized M. Each output's K order is unchanged.
 
     Args:
         c: Output matrix (M x N).
@@ -132,7 +144,11 @@ def blockwise_fp8_matmul[
         a_type, b_type, c_type, transpose_b
     ](
         cta_group=config.cta_group,
-        mma_shape=config.mma_shape,
+        mma_shape=(
+            config.mma_shape[0],
+            config.mma_shape[1],
+            config.mma_shape[2],
+        ),
         cluster_shape=config.cluster_shape,
         AB_swapped=config.AB_swapped,
         num_accum_pipeline_stages=config.num_accum_pipeline_stages,
@@ -147,8 +163,9 @@ def blockwise_fp8_matmul[
     var M = Int(c.dim[0]())
     var N = Int(c.dim[1]())
     var K = Int(a.dim[1]())
+    if ceildiv(K, BK) % config.k_group_size != 0:
+        raise Error("K tiles must divide evenly into k_group_size groups")
 
-    comptime b200_smem = B200.shared_memory_per_multiprocessor - 1024
     comptime SmemType = BlockwiseFP8Smem[
         a_type,
         b_type,
@@ -169,36 +186,58 @@ def blockwise_fp8_matmul[
         type_of(b_scales).LayoutType,
         transpose_b=transpose_b,
         config=corrected_config,
-        cluster_shape=StaticTuple[Int32, 3](
-            Int32(corrected_config.cluster_shape[0]),
-            Int32(corrected_config.cluster_shape[1]),
-            Int32(corrected_config.cluster_shape[2]),
-        ),
+        cluster_shape=corrected_config.cluster_shape,
         n_scale_granularity=n_scale_granularity,
         b_scales_engine=type_of(b_scales).Engine,
+        pdl_level=pdl_level,
+        swap_ab=swap_ab,
     ]
 
-    # Create TMA descriptors using kernel's layout types
-    var a_tma_op = create_tma_tile[
-        Kernel.ATileLayout,
-        Kernel.ADescLayout,
-        coord[BM // config.cluster_shape[1], BK],
-        swizzle_mode=config.a_swizzle,
-    ](ctx, a)
-
-    var b_tma_op = create_tma_tile[
-        Kernel.BTileLayout,
-        Kernel.BDescLayout,
-        coord[
-            BN
-            // (
-                config.cluster_shape[0] // config.cta_group
-            ) if transpose_b else BK,
-            BK if transpose_b else BN
-            // (config.cluster_shape[0] // config.cta_group),
-        ],
-        swizzle_mode=config.b_swizzle,
-    ](ctx, b)
+    # Create TMA descriptors using kernel's layout types. With swap_ab the
+    # MMA's A operand is the weight and its B operand the activation.
+    var a_tma_op: Kernel.ATmaOp
+    var b_tma_op: Kernel.BTmaOp
+    comptime a_box = coord[BM // config.cluster_shape[1], BK]
+    comptime b_box = coord[
+        BN
+        // (config.cluster_shape[0] // config.cta_group) if transpose_b else BK,
+        BK if transpose_b else BN
+        // (config.cluster_shape[0] // config.cta_group),
+    ]
+    comptime if swap_ab:
+        a_tma_op = rebind[Kernel.ATmaOp](
+            create_tma_tile[
+                Kernel.ATileLayout,
+                Kernel.ADescLayout,
+                a_box,
+                swizzle_mode=config.a_swizzle,
+            ](ctx, b)
+        )
+        b_tma_op = rebind[Kernel.BTmaOp](
+            create_tma_tile[
+                Kernel.BTileLayout,
+                Kernel.BDescLayout,
+                b_box,
+                swizzle_mode=config.b_swizzle,
+            ](ctx, a)
+        )
+    else:
+        a_tma_op = rebind[Kernel.ATmaOp](
+            create_tma_tile[
+                Kernel.ATileLayout,
+                Kernel.ADescLayout,
+                a_box,
+                swizzle_mode=config.a_swizzle,
+            ](ctx, a)
+        )
+        b_tma_op = rebind[Kernel.BTmaOp](
+            create_tma_tile[
+                Kernel.BTileLayout,
+                Kernel.BDescLayout,
+                b_box,
+                swizzle_mode=config.b_swizzle,
+            ](ctx, b)
+        )
 
     var a_scales_tma_op = create_tma_tile[
         Kernel.AScalesLayout,
@@ -214,16 +253,9 @@ def blockwise_fp8_matmul[
     comptime bw_c_n = config.output_tile_shape[1]
     comptime c_tma_tile_shape = coord[bw_c_m, bw_c_n]
 
-    var c_tma_op = create_tma_tile[
-        Kernel.CTileLayout,
-        Kernel.CDescLayout,
-        c_tma_tile_shape,
-        swizzle_mode=config.c_swizzle,
-    ](ctx, c)
-
     var grid_dim = (
-        align_up(ceildiv(M, BM), config.cluster_shape[0]),
-        align_up(ceildiv(N, MMA_N), config.cluster_shape[1]),
+        align_up(ceildiv(N if swap_ab else M, BM), config.cluster_shape[0]),
+        align_up(ceildiv(M if swap_ab else N, MMA_N), config.cluster_shape[1]),
         1,
     )
 
@@ -235,20 +267,55 @@ def blockwise_fp8_matmul[
 
     var problem_shape = StaticTuple[Int32, 3](Int32(M), Int32(N), Int32(K))
 
-    ctx.enqueue_function[Kernel.run, dump_asm=False](
-        a_tma_op,
-        b_tma_op,
-        c_tma_op,
-        a_scales_tma_op,
-        cluster_dim,
-        Int32(ceildiv(K, BK)),
-        b_scales,
-        problem_shape,
-        grid_dim=grid_dim,
-        # 1 TMA, 1 MMA, 1 Scheduler, 4 EPILOGUE warps = 7 warps
-        block_dim=(32 * 7),
-        shared_mem_bytes=smem_size,
-        func_attribute=FuncAttribute.MAX_DYNAMIC_SHARED_SIZE_BYTES(
-            UInt32(b200_smem)
-        ),
-    )
+    # The swap-AB epilogue stores through C's base pointer; the TMA epilogue
+    # needs the C descriptor.
+    comptime if swap_ab:
+        var c_out = SwapOutput[c_type](
+            rebind[MutPointer[Scalar[c_type], MutUntrackedOrigin]](
+                c.unsafe_ptr()
+                .unsafe_bitcast[Scalar[c_type]]()
+                .unsafe_mut_cast[True]()
+                .unsafe_origin_cast[MutUntrackedOrigin]()
+            )
+        )
+        ctx.enqueue_function[Kernel.run_swap](
+            a_tma_op,
+            b_tma_op,
+            c_out,
+            a_scales_tma_op,
+            cluster_dim,
+            Int32(ceildiv(K, BK)),
+            b_scales,
+            problem_shape,
+            execution_config=GridBlockAttributeLaunchConfig(
+                grid_dim=grid_dim,
+                # 1 TMA, 1 MMA, 1 Scheduler, 4 EPILOGUE warps = 7 warps
+                block_dim=(32 * 7),
+                shared_mem_bytes=smem_size,
+                attributes=pdl_launch_attributes(pdl_level),
+            ),
+        )
+    else:
+        var c_tma_op = create_tma_tile[
+            Kernel.CTileLayout,
+            Kernel.CDescLayout,
+            c_tma_tile_shape,
+            swizzle_mode=config.c_swizzle,
+        ](ctx, c)
+        ctx.enqueue_function[Kernel.run](
+            a_tma_op,
+            b_tma_op,
+            c_tma_op,
+            a_scales_tma_op,
+            cluster_dim,
+            Int32(ceildiv(K, BK)),
+            b_scales,
+            problem_shape,
+            execution_config=GridBlockAttributeLaunchConfig(
+                grid_dim=grid_dim,
+                # 1 TMA, 1 MMA, 1 Scheduler, 4 EPILOGUE warps = 7 warps
+                block_dim=(32 * 7),
+                shared_mem_bytes=smem_size,
+                attributes=pdl_launch_attributes(pdl_level),
+            ),
+        )

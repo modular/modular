@@ -21,9 +21,10 @@
 #define MLRT_GRAPHRT_MEF_MEFTYPES_H
 
 #include "MLRT/GraphRT/MEF/MEFEncoding.h"
+#include "Support/SymbolExport.h"
 #include "mlir/IR/Builders.h"
 
-namespace M {
+namespace M::MLRT {
 
 /// This class represents an unknown type encoded into a MEF file, it can be
 /// dynamically casted to other types for processing.
@@ -37,7 +38,7 @@ public:
   MEFType(const MEFType &) = default;
   MEFType &operator=(const MEFType &) = default;
 
-  MEF::TypeKind getKind() const { return MEF::TypeKind(*pointer); }
+  MLRT::MEF::TypeKind getKind() const { return MLRT::MEF::TypeKind(*pointer); }
 
   /// All MEFType's are MEFType's!
   static bool classof(const MEFType *type) { return true; }
@@ -99,7 +100,7 @@ using MEFF64Type = MEFScalarType<double>;
 // MEFFunctionType
 //===----------------------------------------------------------------------===//
 
-class MEFFunctionType : public MEFType {
+class MODULAR_CXX_EXPORT MEFFunctionType : public MEFType {
 public:
   MEFFunctionType(const uint8_t *pointer, const uint8_t *attrEnd)
       : MEFType(pointer, attrEnd) {}
@@ -114,7 +115,7 @@ public:
 
   static bool classof(const MEFType *type) {
     assert(type != nullptr);
-    return type->getKind() == MEF::TypeKind::function;
+    return type->getKind() == MLRT::MEF::TypeKind::function;
   }
 };
 
@@ -122,15 +123,10 @@ public:
 // MEFTensorType
 //===----------------------------------------------------------------------===//
 
-class MEFTensorType : public MEFType {
+class MODULAR_CXX_EXPORT MEFTensorType : public MEFType {
 public:
   MEFTensorType(const uint8_t *pointer, const uint8_t *attrEnd)
       : MEFType(pointer, attrEnd) {}
-
-  /// Decode the rank and dimensions and return the element type for the tensor.
-  /// This will assert fail if the tensor is dynamically ranked or has an
-  /// unknown dimension.
-  MEFType decodeStatic(SmallVectorImpl<int64_t> &dims) const;
 
   /// Decode the rank and dimensions and return the element type for the tensor.
   /// If the tensor is dynamically ranked then hasRank will be false and dims
@@ -142,7 +138,7 @@ public:
 
   static bool classof(const MEFType *type) {
     assert(type != nullptr);
-    return type->getKind() == MEF::TypeKind::tensor;
+    return type->getKind() == MLRT::MEF::TypeKind::tensor;
   }
 };
 
@@ -150,7 +146,7 @@ public:
 // MEFQuantizedType
 //===----------------------------------------------------------------------===//
 
-class MEFQuantizedType : public MEFType {
+class MODULAR_CXX_EXPORT MEFQuantizedType : public MEFType {
 public:
   MEFQuantizedType(const uint8_t *pointer, const uint8_t *attrEnd)
       : MEFType(pointer, attrEnd) {}
@@ -164,7 +160,7 @@ public:
 
   static bool classof(const MEFType *type) {
     assert(type != nullptr);
-    return type->getKind() == MEF::TypeKind::quantized;
+    return type->getKind() == MLRT::MEF::TypeKind::quantized;
   }
 };
 
@@ -172,7 +168,7 @@ public:
 // MEFQuantizedPerAxisType
 //===----------------------------------------------------------------------===//
 
-class MEFQuantizedPerAxisType : public MEFType {
+class MODULAR_CXX_EXPORT MEFQuantizedPerAxisType : public MEFType {
 public:
   MEFQuantizedPerAxisType(const uint8_t *pointer, const uint8_t *attrEnd)
       : MEFType(pointer, attrEnd) {}
@@ -188,20 +184,20 @@ public:
 
   static bool classof(const MEFType *type) {
     assert(type != nullptr);
-    return type->getKind() == MEF::TypeKind::quantizedPerAxis;
+    return type->getKind() == MLRT::MEF::TypeKind::quantizedPerAxis;
   }
 };
 
-} // namespace M
+} // namespace M::MLRT
 
 namespace llvm {
 
 template <typename T>
-struct CastInfo<T, ::M::MEFType>
-    : public CastIsPossible<T, ::M::MEFType>,
-      public DefaultDoCastIfPossible<std::optional<T>, ::M::MEFType,
-                                     CastInfo<T, ::M::MEFType>> {
-  static std::optional<T> doCast(const ::M::MEFType &f) {
+struct CastInfo<T, ::M::MLRT::MEFType>
+    : public CastIsPossible<T, ::M::MLRT::MEFType>,
+      public DefaultDoCastIfPossible<std::optional<T>, ::M::MLRT::MEFType,
+                                     CastInfo<T, ::M::MLRT::MEFType>> {
+  static std::optional<T> doCast(const ::M::MLRT::MEFType &f) {
     return T(f.getPointer(), f.getAttrEnd());
   }
   static std::optional<T> castFailed() { return std::nullopt; }

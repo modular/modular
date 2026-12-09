@@ -15,7 +15,7 @@
 
 Mach looks the fused graph up by name and reads its inputs by layout, so a
 rename on this side breaks Mach serving with no Python test failing. Mach
-hard-codes these names in ``mach/crates/engine-core/src/model_registry.rs``
+hard-codes these names in ``max/mach/crates/engine-core/src/model_registry.rs``
 and the per-model contract files beside it; change both together.
 """
 
@@ -32,12 +32,19 @@ MACH_GRAPH_NAMES = {
     },
     "DeepseekV4ForCausalLM": {"dspark": "unified_dspark_deepseekV4"},
     "Gemma4ForConditionalGeneration": {"mtp": "gemma4_with_mtp_graph"},
+    "GlmMoeDsaForCausalLM": {"mtp": "UnifiedMTPGlm5_2"},
     "KimiK25ForConditionalGeneration": {
         "Eagle3DeepseekV3DraftModel": "eagle3_kimik25_graph",
         "Eagle3MHADeepseekV3DraftModel": "eagle3_mha_kimik25_graph",
         "dflash": "unified_dflash_kimi_k25_graph",
     },
+    "KimiK3ForConditionalGeneration_ModuleV3": {
+        "dspark": "unified_dspark_kimi_k3_modulev3",
+    },
     "MiMoV2ForCausalLM": {"dflash": "unified_dflash_mimo_v2"},
+    "MistralLarge4ForConditionalGeneration": {
+        "dspark": "UnifiedDSparkMistralLarge4Module"
+    },
     "Qwen3_5ForConditionalGeneration": {
         "dflash2": "qwen3_5_with_dflash2_graph",
         "mtp": "qwen3_5_with_mtp_graph",

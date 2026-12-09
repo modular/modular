@@ -11,24 +11,12 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Inkling architecture: a text-and-vision pipeline model with KV cache
-and SSM state support.
+"""The Inkling architecture on ModuleV3.
+
+A text-and-vision model with KV cache and short-convolution state.
 """
 
 from .arch import inkling_arch
-from .batch_processor import InklingInputs
-from .model import InklingModel
 from .model_config import InklingConfig
-from .reasoning import InklingReasoningParser
-from .tokenizer import InklingTokenizer
-from .tool_parser import InklingToolParser
 
-__all__ = [
-    "InklingConfig",
-    "InklingInputs",
-    "InklingModel",
-    "InklingReasoningParser",
-    "InklingTokenizer",
-    "InklingToolParser",
-    "inkling_arch",
-]
+__all__ = ["InklingConfig", "inkling_arch"]

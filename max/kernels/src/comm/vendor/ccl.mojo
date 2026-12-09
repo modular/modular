@@ -27,17 +27,17 @@ from std.ffi import _get_dylib_function as _ffi_get_dylib_function
 from std.ffi import OwnedDLHandle, _Global
 from std.collections.optional import Optional
 from layout import TensorLayout, TileTensor, row_major
-from std.memory.unsafe_pointer import unsafe_cast
+from std.memory.pointer import unsafe_cast
 from std.memory.alloc import Layout as AllocLayout
 from max.gpu.host import DeviceContext, DeviceBuffer, default_accelerator
-from max.gpu.host._legacy._amdgpu_hip import HIP
-from max.gpu.host._legacy._nvidia_cuda import CUDA
+from max.gpu.host import HIP
+from max.gpu.host import CUDA
 from comm import MAX_GPUS, Signal
 from comm.reducescatter import CollectiveEpilogueFn
 from max.gpu.primitives.grid_controls import PDLLevel
 from std.utils.coord import Coord
 
-comptime ncclComm_t = OptionalPointer[NoneType, MutUntrackedOrigin]
+comptime ncclComm_t = Optional[Pointer[NoneType, MutUntrackedOrigin]]
 
 
 @fieldwise_init
@@ -274,7 +274,7 @@ def _ccl_broadcast(
 @inline(.always)
 def _ccl_stream_ptr(
     ctx: DeviceContext,
-) raises -> OptionalPointer[NoneType, UntrackedOrigin[mut=True]]:
+) raises -> Optional[Pointer[NoneType, UntrackedOrigin[mut=True]]]:
     comptime if ctx.target.is_amd_gpu():
         return unsafe_cast[Type=NoneType](HIP(ctx.stream()))
     else:
@@ -323,7 +323,7 @@ def _check_ccl_ok(status: ncclResult_t) raises:
 def _get_global_comms(ngpus: Int) raises -> Communicators:
     var NAME = String(t"COMM_VENDOR_CCL_{ngpus}")
     var global_ptr = _get_global_or_null(NAME)
-    if case .Some(global_ptr) = global_ptr:
+    if case .some(global_ptr) = global_ptr:
         return global_ptr.unsafe_bitcast[Communicators]()[]
 
     if ngpus > MAX_GPUS:
@@ -343,7 +343,7 @@ def _get_global_comms(ngpus: Int) raises -> Communicators:
     var ptr = alloc(AllocLayout[Communicators].single()).unsafe_leak()
     ptr.unsafe_write(c)
     external_call["KGEN_CompilerRT_InsertGlobal", NoneType](
-        StringSlice(NAME), ptr.unsafe_bitcast[NoneType]()
+        StringSpan(NAME), ptr.unsafe_bitcast[NoneType]()
     )
     return ptr[]
 
@@ -402,7 +402,7 @@ def allreduce[
         not use_multimem
     ), "vendor_ccl allreduce does not support multimem path"
     # Determine this device's rank from its context id.
-    var device_rank = Int(ctx.id())
+    var device_rank = Int(ctx.device().id)
     var count = input_tensors[0].num_elements()
     var dtype_ccl = _dtype_to_ccl[dtype]()
     var op = ncclRedOp_t.ncclSum
@@ -459,7 +459,7 @@ def allreduce[
     comptime assert (
         not use_multimem
     ), "vendor_ccl allreduce does not support multimem path"
-    var device_rank = Int(ctx.id())
+    var device_rank = Int(ctx.device().id)
     var count = input_tensors[0].num_elements()
     var comms = _get_global_comms(ngpus)
 
@@ -493,7 +493,6 @@ def allreduce[
 
     elementwise[
         simd_size,
-        target="gpu",
         _trace_description="ccl_epilogue",
     ](epilogue_wrapper, Coord(count), ctx)
     # The free is stream-ordered; keep `scratch` until the epilogue is queued.
@@ -562,7 +561,7 @@ def allgather[
     outputs: Array[
         TileTensor[mut=True, dtype, out_layout, out_origin], ngpus * ngpus
     ],
-    list_of_ctx: List[DeviceContext],
+    list_of_ctx: List[DeviceContext[]],
 ) raises:
     """Performs an allgather across all GPUs via the vendor CCL library.
 
@@ -673,7 +672,7 @@ def broadcast[
         not use_multimem
     ), "vendor_ccl broadcast does not support multimem path"
     # Determine this device's rank from its context id.
-    var device_rank = Int(ctx.id())
+    var device_rank = Int(ctx.device().id)
     var count = output_tensor.num_elements()
     var dtype_ccl = _dtype_to_ccl[dtype]()
     var comms = _get_global_comms(ngpus)

@@ -26,7 +26,6 @@ from std.algorithm.functional import unswitch
 from max.gpu import block_idx, lane_id, thread_idx
 from std.memory import unsafe_stack_allocation
 from std.sys import align_of, simd_width_of
-from std.utils import IndexList
 from std.utils.numerics import get_accum_type, min_or_neg_inf
 
 from layout import (
@@ -36,7 +35,7 @@ from layout import (
     MixedLayout,
     TileTensor,
 )
-from layout.tile_layout import row_major
+from layout.layout import row_major
 from layout.tensor_core import TiledTensorCore
 
 from nn.attention.mha_mask import MHAMask, TileMaskStatus
@@ -56,7 +55,7 @@ from .config import (
     RDNA_MMA_K,
 )
 from .softmax import SoftmaxRDNA
-from .utils import get_warp_coords, pad
+from .utils import get_warp_coords, pad, wmma_acc_row
 
 # RDNA k_group_size is always 1 (full K per WMMA fragment).
 comptime RDNA_K_GROUP_SIZE = 1
@@ -67,7 +66,7 @@ def _mask_apply_rdna[
     masked: Bool,
     accum_type: DType,
     token_gen: Bool,
-    mma_shape: IndexList[3],
+    mma_shape: Tuple[Int, Int, Int],
     num_m_mmas: Int,
     num_n_mmas: Int,
     mask_t: MHAMask,
@@ -86,7 +85,7 @@ def _mask_apply_rdna[
     scale: Float32,
     mask: mask_t,
     p_reg_tile: TileTensor[
-        mut=True, accum_type, _, _, address_space=.LOCAL, linear_idx_type=_
+        mut=True, accum_type, _, _, address_space=.local, linear_idx_type=_
     ],
     not_last_iter: Bool,
     cache_start_pos: UInt32 = 0,
@@ -102,7 +101,7 @@ def _mask_apply_rdna[
         and not mask_t.apply_log2e_after_mask else Scalar[accum_type](1)
     )
 
-    # RDNA WMMA C/D: lane l, elem v -> D[row=v*2+l//16, col=l%16].
+    # RDNA WMMA C/D: lane l, elem v -> D[row=wmma_acc_row(v, l//16), col=l%16].
     var lane_seq_offset = umod(lane, 16)
     var lane_key_group = ufloordiv(lane, 16)
 
@@ -130,7 +129,7 @@ def _mask_apply_rdna[
             comptime if masked:
                 comptime for j in range(output_frag_size):
                     var score_key = mma_key_base + UInt32(
-                        j * 2 + lane_key_group
+                        wmma_acc_row(j, Int(lane_key_group))
                     )
                     var score_key_with_cache_start_pos = (
                         score_key + cache_start_pos
@@ -142,9 +141,9 @@ def _mask_apply_rdna[
                         + group_idx if token_gen else block_idx.x
                     )
                     p_reg_vectorized[mma_id, 0][j] = mask.mask(
-                        IndexList[4, element_type=.uint32](
+                        (
                             block_idx.z,
-                            q_head_idx,
+                            Int(q_head_idx),
                             Int(score_seq_with_start_pos),
                             Int(score_key_with_cache_start_pos),
                         ),
@@ -174,7 +173,7 @@ def _mask_apply_rdna[
 
                 comptime for j in range(output_frag_size):
                     var score_key = mma_key_base + UInt32(
-                        j * 2 + lane_key_group
+                        wmma_acc_row(j, Int(lane_key_group))
                     )
                     if score_key >= bound_key:
                         p_reg_vectorized[mma_id, 0][j] = min_or_neg_inf[
@@ -238,7 +237,11 @@ struct AttentionRDNA[
     comptime depth = Self.config.depth
     comptime accum_type = get_accum_type[Self.q_type]()
 
-    comptime mma_shape = IndexList[3](RDNA_MMA_M, RDNA_MMA_N, RDNA_MMA_K)
+    comptime mma_shape: Tuple[Int, Int, Int] = (
+        RDNA_MMA_M,
+        RDNA_MMA_N,
+        RDNA_MMA_K,
+    )
 
     # Per-lane C/D fragment: 1 row x 8 cols.
     comptime frag_num_rows = 1
@@ -309,8 +312,8 @@ struct AttentionRDNA[
         Self.num_heads * Self.q_depth if not Self.token_gen else Self.q_depth
     )
     comptime QTileLayout = MixedLayout[
-        Coord[Int64, ComptimeInt[Self.q_depth]].element_types,
-        Coord[ComptimeInt[Self._q_stride0], ComptimeInt[1]].element_types,
+        Coord[Int64, ComptimeInt[Self.q_depth]].Ts,
+        Coord[ComptimeInt[Self._q_stride0], ComptimeInt[1]].Ts,
     ]
 
     comptime _output_stride0 = (
@@ -318,14 +321,14 @@ struct AttentionRDNA[
         * Self.output_depth if not Self.token_gen else Self.output_depth
     )
     comptime OutputTileLayout = MixedLayout[
-        Coord[Int64, ComptimeInt[Self.output_depth]].element_types,
-        Coord[ComptimeInt[Self._output_stride0], ComptimeInt[1]].element_types,
+        Coord[Int64, ComptimeInt[Self.output_depth]].Ts,
+        Coord[ComptimeInt[Self._output_stride0], ComptimeInt[1]].Ts,
     ]
 
     comptime _kv_stride0 = Self.kv_num_heads * Self.depth
     comptime KvTileLayout = MixedLayout[
-        Coord[Int64, ComptimeInt[Self.depth]].element_types,
-        Coord[ComptimeInt[Self._kv_stride0], ComptimeInt[1]].element_types,
+        Coord[Int64, ComptimeInt[Self.depth]].Ts,
+        Coord[ComptimeInt[Self._kv_stride0], ComptimeInt[1]].Ts,
     ]
 
     comptime _smem_alignment = align_of[
@@ -348,10 +351,10 @@ struct AttentionRDNA[
     var softmax: Self.SoftmaxType
 
     var k_smem_ptr: MutPointer[
-        Scalar[Self.k_t.dtype], MutUntrackedOrigin, address_space=.SHARED
+        Scalar[Self.k_t.dtype], MutUntrackedOrigin, address_space=.shared
     ]
     var v_smem_ptr: MutPointer[
-        Scalar[Self.v_t.dtype], MutUntrackedOrigin, address_space=.SHARED
+        Scalar[Self.v_t.dtype], MutUntrackedOrigin, address_space=.shared
     ]
 
     var q_buffer: Self.QRegisterBufferType
@@ -446,7 +449,7 @@ struct AttentionRDNA[
     ) -> TileTensor[
         operand_t.dtype,
         Self.KvTileLayout,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=operand_t.Engine,
     ]:
         return operand.block_paged_tile[Self.BN](
@@ -473,20 +476,17 @@ struct AttentionRDNA[
         comptime if Self.token_gen:
             return self.mask.status(
                 UInt32(self.batch_idx),
-                IndexList[2, element_type=.uint32](
-                    Int(self.num_keys - 1),
-                    Int(kv_tile_start_row),
-                ),
-                IndexList[2, element_type=.uint32](1, Self.BN),
+                (Int(self.num_keys - 1), Int(kv_tile_start_row)),
+                (Int(1), Int(Self.BN)),
             )
         else:
             return self.mask.status(
                 UInt32(self.batch_idx),
-                IndexList[2, element_type=.uint32](
+                (
                     Int(self.mask_block_row + UInt32(self.start_pos)),
                     Int(kv_tile_start_row + UInt32(self.cache_start_pos)),
                 ),
-                IndexList[2, element_type=.uint32](Self.BM, Self.BN),
+                (Int(Self.BM), Int(Self.BN)),
             )
 
     @inline(.always)
@@ -559,12 +559,12 @@ struct AttentionRDNA[
     def __init__(
         out self,
         output_ptr: MutPointer[Scalar[Self.output_type], MutAnyOrigin],
-        q: ImmPointer[Scalar[Self.q_type], ImmutAnyOrigin],
+        q: ImmPointer[Scalar[Self.q_type], ImmAnyOrigin],
         k: Self.k_t,
         v: Self.v_t,
         mask: Self.mask_t,
         sink_weights: OptionalReg[
-            ImmPointer[Scalar[Self.q_type], ImmutAnyOrigin]
+            ImmPointer[Scalar[Self.q_type], ImmAnyOrigin]
         ],
         batch_idx: Int,
         scale: Float32,
@@ -582,33 +582,33 @@ struct AttentionRDNA[
         self.k_smem_ptr = unsafe_stack_allocation[
             Self._k_smem_size,
             Self.k_t.dtype,
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=Self._smem_alignment,
         ]()
         self.v_smem_ptr = unsafe_stack_allocation[
             Self._v_smem_size,
             Self.v_t.dtype,
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=Self._smem_alignment,
         ]()
 
         # P buffer: dedicated SMEM for prefill (BM*BK), borrows decode-mode
         # P SMEM region (BM*BN) otherwise.
         comptime if not Self.token_gen:
-            var p_ptr = unsafe_stack_allocation[
-                Self.BM * Self.BK,
-                Self.q_type,
-                address_space=.SHARED,
-            ]()
+            @__address_space(.shared)
+            var p_storage = Array[Scalar[Self.q_type], Self.BM * Self.BK](
+                uninitialized=True
+            )
+            var p_ptr = p_storage.unsafe_ptr()
             self.p_reg_buffer = Self.PRegisterBufferType(
                 p_ptr.as_unsafe_any_origin()
             )
         else:
-            var p_ptr = unsafe_stack_allocation[
-                Self._p_smem_size,
-                Self.q_type,
-                address_space=.SHARED,
-            ]()
+            @__address_space(.shared)
+            var p_storage = Array[Scalar[Self.q_type], Self._p_smem_size](
+                uninitialized=True
+            )
+            var p_ptr = p_storage.unsafe_ptr()
             self.p_reg_buffer = Self.PRegisterBufferType(
                 p_ptr.as_unsafe_any_origin()
             )
@@ -623,7 +623,7 @@ struct AttentionRDNA[
             Self.output_depth
         ]()
 
-        var q_tile = TileTensor[Self.q_type, Self.QTileLayout, ImmutAnyOrigin](
+        var q_tile = TileTensor[Self.q_type, Self.QTileLayout, ImmAnyOrigin](
             ptr=q.unsafe_offset(Int(q_offset)),
             layout=Self.QTileLayout(
                 Coord(
@@ -695,7 +695,7 @@ struct AttentionRDNA[
         var warp_scratch = TileTensor[
             Self.accum_type,
             type_of(Self._warp_scratch_layout),
-            address_space=.SHARED,
+            address_space=.shared,
         ](
             self.k_smem_ptr.unsafe_bitcast[Scalar[Self.accum_type]](),
             Self._warp_scratch_layout,
@@ -735,7 +735,12 @@ struct AttentionRDNA[
         # Decode rows = heads in GQA group (stride=output_depth).
         # Prefill rows = seq positions (stride=num_heads*output_depth).
         comptime row_stride = Self.output_depth if Self.token_gen else Self.num_heads * Self.output_depth
-        var row_bound = Self.group if Self.token_gen else self.seq_len
+        # `output_tile` is already offset to this Q tile, so `global_seq` is
+        # tile-local: bound it by the rows left in this tile, not the full
+        # sequence length, or a partial last tile writes past the output.
+        var row_bound = Self.group if Self.token_gen else min(
+            Self.BM, self.seq_len - Self.q_tile_idx() * Self.BM
+        )
 
         comptime for depth_tile in range(Self.num_n_mmas_output):
             comptime for seq_tile in range(Self.num_m_mmas):
@@ -743,7 +748,7 @@ struct AttentionRDNA[
 
                 comptime for elem in range(Self.output_frag_size):
                     var seq_in_mma = col_within_mma
-                    var depth_in_mma = elem * 2 + row_group
+                    var depth_in_mma = wmma_acc_row(elem, Int(row_group))
 
                     var global_seq = (
                         warp_row * Self.WM

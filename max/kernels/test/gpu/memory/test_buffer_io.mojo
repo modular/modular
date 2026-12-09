@@ -20,8 +20,6 @@ from max.gpu.host.compile import _compile_code
 from max.gpu.host.info import MI355X
 from max.gpu.intrinsics import AMDBufferResource
 from max.gpu.memory import CacheOperation
-from std.memory import unsafe_stack_allocation
-from std.memory.alloc import unsafe_alloc
 from std.testing import assert_equal, assert_true
 
 comptime size = 257
@@ -29,8 +27,8 @@ comptime size_clip = size - 5
 
 
 def kernel[
-    dtype: DType, width: Int
-](a: MutPointer[Scalar[dtype], MutAnyOrigin]):
+    dtype: DType, width: Int, a_origin: MutOrigin
+](a: MutPointer[Scalar[dtype], a_origin]):
     var aligned_size = align_down(size, width)
     var buffer = AMDBufferResource(a, size_clip)
     for i in range(0, aligned_size, width):
@@ -42,9 +40,11 @@ def kernel[
 
 
 def kernel_lds[
-    dtype: DType, width: Int
-](a: MutPointer[Scalar[dtype], MutAnyOrigin]):
-    var a_shared = unsafe_stack_allocation[size, dtype, address_space=.SHARED]()
+    dtype: DType, width: Int, a_origin: MutOrigin
+](a: MutPointer[Scalar[dtype], a_origin]):
+    @__address_space(.shared)
+    var a_shared_storage = Array[Scalar[dtype], size](uninitialized=True)
+    var a_shared = a_shared_storage.unsafe_ptr()
 
     var aligned_size = align_down(size, width)
     var buffer = AMDBufferResource(a, size_clip)
@@ -64,7 +64,7 @@ def kernel_lds[
 
 # Assembly test kernels for different cache policies
 def cache_policy_kernel_always():
-    var dummy_ptr = MutPointer[Float32, MutAnyOrigin].unsafe_dangling()
+    var dummy_ptr = MutPointer[Float32, MutUntrackedOrigin].unsafe_dangling()
     var buffer = AMDBufferResource(dummy_ptr, 1024)
     var offset = Int32(thread_idx.x)  # Use dynamic offset to force offen mode
     var v = buffer.load[.float32, 4, cache_policy=CacheOperation.ALWAYS](offset)
@@ -72,7 +72,7 @@ def cache_policy_kernel_always():
 
 
 def cache_policy_kernel_streaming():
-    var dummy_ptr = MutPointer[Float32, MutAnyOrigin].unsafe_dangling()
+    var dummy_ptr = MutPointer[Float32, MutUntrackedOrigin].unsafe_dangling()
     var buffer = AMDBufferResource(dummy_ptr, 1024)
     var offset = Int32(thread_idx.x)  # Use dynamic offset to force offen mode
     var v = buffer.load[
@@ -82,7 +82,7 @@ def cache_policy_kernel_streaming():
 
 
 def cache_policy_kernel_global():
-    var dummy_ptr = MutPointer[Float32, MutAnyOrigin].unsafe_dangling()
+    var dummy_ptr = MutPointer[Float32, MutUntrackedOrigin].unsafe_dangling()
     var buffer = AMDBufferResource(dummy_ptr, 1024)
     var offset = Int32(thread_idx.x)  # Use dynamic offset to force offen mode
     var v = buffer.load[.float32, 4, cache_policy=CacheOperation.GLOBAL](offset)
@@ -90,7 +90,7 @@ def cache_policy_kernel_global():
 
 
 def cache_policy_kernel_volatile():
-    var dummy_ptr = MutPointer[Float32, MutAnyOrigin].unsafe_dangling()
+    var dummy_ptr = MutPointer[Float32, MutUntrackedOrigin].unsafe_dangling()
     var buffer = AMDBufferResource(dummy_ptr, 1024)
     var offset = Int32(thread_idx.x)  # Use dynamic offset to force offen mode
     var v = buffer.load[.float32, 4, cache_policy=CacheOperation.VOLATILE](
@@ -100,7 +100,7 @@ def cache_policy_kernel_volatile():
 
 
 @inline(.always)
-def _verify_cache_bits_always(asm: StringSlice) raises -> None:
+def _verify_cache_bits_always(asm: StringSpan) raises -> None:
     # aux = 0x00 - no cache control bits set
     # Should generate: buffer_load_dwordx4 v[...], v..., s[...], 0 offen
     assert_true("buffer_load_dwordx4" in asm)
@@ -112,7 +112,7 @@ def _verify_cache_bits_always(asm: StringSlice) raises -> None:
 
 
 @inline(.always)
-def _verify_cache_bits_streaming(asm: StringSlice) raises -> None:
+def _verify_cache_bits_streaming(asm: StringSpan) raises -> None:
     # aux = 0x02 - only NT bit set
     # Should generate: buffer_load_dwordx4 v[...], v..., s[...], 0 offen nt
     assert_true("buffer_load_dwordx4" in asm)
@@ -124,7 +124,7 @@ def _verify_cache_bits_streaming(asm: StringSlice) raises -> None:
 
 
 @inline(.always)
-def _verify_cache_bits_global(asm: StringSlice) raises -> None:
+def _verify_cache_bits_global(asm: StringSpan) raises -> None:
     # aux = 0x10 - only SC1 bit set
     # Should generate: buffer_load_dwordx4 v[...], v..., s[...], 0 offen sc1
     assert_true("buffer_load_dwordx4" in asm)
@@ -136,7 +136,7 @@ def _verify_cache_bits_global(asm: StringSlice) raises -> None:
 
 
 @inline(.always)
-def _verify_cache_bits_volatile(asm: StringSlice) raises -> None:
+def _verify_cache_bits_volatile(asm: StringSpan) raises -> None:
     # aux = 0x11 - SC0 and SC1 bits set
     # Should generate: buffer_load_dwordx4 v[...], v..., s[...], 0 offen sc0 sc1
     assert_true("buffer_load_dwordx4" in asm)
@@ -176,15 +176,15 @@ def test_cache_policy_assembly_volatile() raises:
 
 
 def test_buffer[dtype: DType, width: Int](ctx: DeviceContext) raises:
-    var a_host_buf = unsafe_alloc[Scalar[dtype]](size)
+    var a_host_buf = List(
+        length=size,
+        fill_with=lambda (i: Int) -> Scalar[dtype]: Scalar[dtype](i + 1),
+    )
     var a_device_buf = ctx.enqueue_create_buffer[dtype](size)
-
-    for i in range(size):
-        a_host_buf[i] = Scalar[dtype](i + 1)
 
     ctx.enqueue_copy(a_device_buf, a_host_buf)
 
-    comptime kernel_func = kernel[dtype, width]
+    comptime kernel_func = kernel[dtype, width, origin_of(a_device_buf)]
     ctx.enqueue_function[kernel_func](a_device_buf, grid_dim=1, block_dim=1)
     ctx.enqueue_copy(a_host_buf, a_device_buf)
 
@@ -194,19 +194,17 @@ def test_buffer[dtype: DType, width: Int](ctx: DeviceContext) raises:
     for i in range(size_clip, size):
         assert_equal(a_host_buf[i], Scalar[dtype](i + 1))
 
-    a_host_buf.unsafe_free()
-
 
 def test_buffer_lds[dtype: DType, width: Int](ctx: DeviceContext) raises:
-    var a_host_buf = unsafe_alloc[Scalar[dtype]](size)
+    var a_host_buf = List(
+        length=size,
+        fill_with=lambda (i: Int) -> Scalar[dtype]: Scalar[dtype](i + 1),
+    )
     var a_device_buf = ctx.enqueue_create_buffer[dtype](size)
-
-    for i in range(size):
-        a_host_buf[i] = Scalar[dtype](i + 1)
 
     ctx.enqueue_copy(a_device_buf, a_host_buf)
 
-    comptime kernel_lds_func = kernel_lds[dtype, width]
+    comptime kernel_lds_func = kernel_lds[dtype, width, origin_of(a_device_buf)]
     ctx.enqueue_function[kernel_lds_func](a_device_buf, grid_dim=1, block_dim=1)
     ctx.enqueue_copy(a_host_buf, a_device_buf)
 

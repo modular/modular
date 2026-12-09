@@ -42,10 +42,14 @@ def fa4_correction[
     qkv_dtype: DType,
     rope_dtype_: Optional[DType],
     scale_dtype_: Optional[DType],
+    cross_p: Bool,
     MaskType: MHAMask,
     //,
     config: FA4Config[
-        qkv_dtype, rope_dtype_=rope_dtype_, scale_dtype_=scale_dtype_
+        qkv_dtype,
+        rope_dtype_=rope_dtype_,
+        scale_dtype_=scale_dtype_,
+        cross_p=cross_p,
     ],
     page_size: Int,
     # Workspace (traditional/unfused) split-K: window the KV by a RUNTIME
@@ -295,6 +299,7 @@ def fa4_correction[
     # once more after the main loop for any extra c0-only iter (1Q
     # odd-T case where WG0 has one more main-loop commit than WG1).
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def _correction_step[
         i: Int
     ]() {mut pipeline_c0, mut pipeline_c1, mut pipeline_o, imm}:

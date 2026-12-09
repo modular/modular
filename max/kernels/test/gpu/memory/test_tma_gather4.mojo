@@ -41,7 +41,7 @@ from std.math import ceildiv
 from std.sys.info import size_of
 
 from max.gpu import block_dim, thread_idx
-from max.gpu.host import DeviceBuffer, DeviceContext, FuncAttribute
+from max.gpu.host import DeviceBuffer, DeviceContext
 from max.gpu.host.nvidia.tma import (
     TensorMapSwizzle,
     TMADescriptor,
@@ -74,6 +74,7 @@ from layout import (
     TileTensor,
     row_major,
     stack_allocation,
+    Idx,
 )
 from layout._host_device_tile_tensor import HostDeviceTileTensor
 from layout.tma_async import (
@@ -93,10 +94,10 @@ from std.testing import assert_equal
 
 @__llvm_arg_metadata(descriptor, `nvvm.grid_constant`)
 def gather4_raw_smoke_kernel[
-    dtype: DType, row_width: Int
+    dtype: DType, row_width: Int, out_origin: MutOrigin
 ](
     descriptor: TMADescriptor,
-    d_out: MutPointer[Scalar[dtype], MutAnyOrigin],
+    d_out: MutPointer[Scalar[dtype], out_origin],
     row0: Int32,
     row1: Int32,
     row2: Int32,
@@ -105,11 +106,13 @@ def gather4_raw_smoke_kernel[
     """Minimal kernel: single gather4 via raw intrinsic, 4 rows."""
     var shmem = external_memory[
         Scalar[dtype],
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=128,
     ]()
 
-    var mbar = unsafe_stack_allocation[1, Int64, address_space=.SHARED]()
+    @__address_space(.shared)
+    var mbar_storage = Array[Int64, 1](uninitialized=True)
+    var mbar = mbar_storage.unsafe_ptr()
     var descriptor_ptr = Pointer(to=descriptor).unsafe_bitcast[NoneType]()
     mbarrier_init(mbar, 1)
 
@@ -192,26 +195,31 @@ def _typed_row_major[
     var stride = 1
 
     comptime for i in range(rank - 1, -1, -1):
-        comptime if not shape_c.element_types[i].is_static_value:
-            shape_c[i] = rebind[shape_c.element_types[i]](Int64(shape[i]))
+        comptime if not shape_c.Ts[i].is_static_value:
+            shape_c[i] = rebind[shape_c.Ts[i]](Int64(shape[i]))
 
-        comptime if not stride_c.element_types[i].is_static_value:
-            stride_c[i] = rebind[stride_c.element_types[i]](Int64(stride))
+        comptime if not stride_c.Ts[i].is_static_value:
+            stride_c[i] = rebind[stride_c.Ts[i]](Int64(stride))
         stride *= shape[i]
 
     return ConcLayout(shape_c, stride_c)
 
 
 comptime _PagedCollection[
-    dtype: DType, kv_params: KVCacheStaticParams, page_size: Int
+    dtype: DType,
+    kv_params: KVCacheStaticParams,
+    page_size: Int,
+    blocks_origin: MutOrigin,
+    cache_origin: Origin,
+    lookup_origin: Origin,
 ] = PagedKVCacheCollection[
     dtype,
     kv_params,
     page_size,
-    MutAnyOrigin,
-    ImmutAnyOrigin,
-    ImmutAnyOrigin,
-    MutAnyOrigin,
+    blocks_origin,
+    ImmOrigin(cache_origin),
+    ImmOrigin(lookup_origin),
+    MutUntrackedOrigin,
 ]
 
 
@@ -224,13 +232,27 @@ def _paged_collection[
     kv_params: KVCacheStaticParams,
     page_size: Int,
 ](
-    blocks: TileTensor[dtype, blocks_layout, _],
+    blocks: TileTensor[mut=True, dtype, blocks_layout, _],
     cache_lengths: TileTensor[.uint32, cache_layout, _],
     lookup_table: TileTensor[.uint32, lookup_layout, _],
     max_seq_length: UInt32,
     max_cache_length: UInt32,
-) -> _PagedCollection[dtype, kv_params, page_size]:
-    comptime C = _PagedCollection[dtype, kv_params, page_size]
+) -> _PagedCollection[
+    dtype,
+    kv_params,
+    page_size,
+    type_of(blocks).origin,
+    type_of(cache_lengths).origin,
+    type_of(lookup_table).origin,
+]:
+    comptime C = _PagedCollection[
+        dtype,
+        kv_params,
+        page_size,
+        type_of(blocks).origin,
+        type_of(cache_lengths).origin,
+        type_of(lookup_table).origin,
+    ]
     var blocks_shape = IndexList[6](
         Int(blocks.dim[0]()),
         Int(blocks.dim[1]()),
@@ -244,23 +266,17 @@ def _paged_collection[
     )
     return C(
         C.blocks_tt_type(
-            blocks.unsafe_ptr()
-            .unsafe_mut_cast[True]()
-            .unsafe_origin_cast[MutAnyOrigin](),
+            blocks.unsafe_ptr(),
             _typed_row_major[C.blocks_tt_layout](blocks_shape),
         ),
         C.CacheType.cache_lengths_tt_type(
-            ptr=cache_lengths.unsafe_ptr()
-            .as_imm()
-            .unsafe_origin_cast[ImmutAnyOrigin](),
+            ptr=cache_lengths.unsafe_ptr().as_imm(),
             layout=_typed_row_major[C.CacheType.cache_lengths_tt_layout](
                 IndexList[1](Int(cache_lengths.dim[0]()))
             ),
         ),
         C.CacheType.lookup_table_tt_type(
-            ptr=lookup_table.unsafe_ptr()
-            .as_imm()
-            .unsafe_origin_cast[ImmutAnyOrigin](),
+            ptr=lookup_table.unsafe_ptr().as_imm(),
             layout=_typed_row_major[C.CacheType.lookup_table_tt_layout](
                 lut_shape
             ),
@@ -271,9 +287,17 @@ def _paged_collection[
 
 
 comptime _ContinuousCollection[
-    dtype: DType, kv_params: KVCacheStaticParams
+    dtype: DType,
+    kv_params: KVCacheStaticParams,
+    blocks_origin: MutOrigin,
+    cache_origin: Origin,
+    lookup_origin: Origin,
 ] = ContinuousBatchingKVCacheCollection[
-    dtype, kv_params, MutAnyOrigin, ImmutAnyOrigin, ImmutAnyOrigin
+    dtype,
+    kv_params,
+    blocks_origin,
+    ImmOrigin(cache_origin),
+    ImmOrigin(lookup_origin),
 ]
 
 
@@ -285,13 +309,25 @@ def _continuous_collection[
     dtype: DType,
     kv_params: KVCacheStaticParams,
 ](
-    blocks: TileTensor[dtype, blocks_layout, _],
+    blocks: TileTensor[mut=True, dtype, blocks_layout, _],
     cache_lengths: TileTensor[.uint32, cache_layout, _],
     lookup_table: TileTensor[.uint32, lookup_layout, _],
     max_seq_length: UInt32,
     max_cache_length: UInt32,
-) -> _ContinuousCollection[dtype, kv_params]:
-    comptime C = _ContinuousCollection[dtype, kv_params]
+) -> _ContinuousCollection[
+    dtype,
+    kv_params,
+    type_of(blocks).origin,
+    type_of(cache_lengths).origin,
+    type_of(lookup_table).origin,
+]:
+    comptime C = _ContinuousCollection[
+        dtype,
+        kv_params,
+        type_of(blocks).origin,
+        type_of(cache_lengths).origin,
+        type_of(lookup_table).origin,
+    ]
     var blocks_shape = IndexList[6](
         Int(blocks.dim[0]()),
         Int(blocks.dim[1]()),
@@ -302,23 +338,17 @@ def _continuous_collection[
     )
     return C(
         C.blocks_tt_type(
-            ptr=blocks.unsafe_ptr()
-            .unsafe_mut_cast[True]()
-            .unsafe_origin_cast[MutAnyOrigin](),
+            ptr=blocks.unsafe_ptr(),
             layout=_typed_row_major[C.blocks_tt_layout](blocks_shape),
         ),
         C.CacheType.cache_lengths_tt_type(
-            ptr=cache_lengths.unsafe_ptr()
-            .as_imm()
-            .unsafe_origin_cast[ImmutAnyOrigin](),
+            ptr=cache_lengths.unsafe_ptr().as_imm(),
             layout=_typed_row_major[C.CacheType.cache_lengths_tt_layout](
                 IndexList[1](Int(cache_lengths.dim[0]()))
             ),
         ),
         C.CacheType.lookup_table_tt_type(
-            ptr=lookup_table.unsafe_ptr()
-            .as_imm()
-            .unsafe_origin_cast[ImmutAnyOrigin](),
+            ptr=lookup_table.unsafe_ptr().as_imm(),
             layout=_typed_row_major[C.CacheType.lookup_table_tt_layout](
                 IndexList[1](Int(lookup_table.dim[0]()))
             ),
@@ -333,13 +363,8 @@ def test_raw_smoke[
 ](ctx: DeviceContext) raises:
     """Single gather4 via raw intrinsic -- minimal smoke test."""
     print(
-        "== test_raw_smoke [",
-        dtype,
-        ", row_width=",
-        row_width,
-        ", num_tokens=",
-        num_tokens,
-        "]",
+        t"== test_raw_smoke [ {dtype} , row_width= {row_width} , num_tokens="
+        t" {num_tokens} ]"
     )
 
     var num_elems = num_tokens * row_width
@@ -349,11 +374,11 @@ def test_raw_smoke[
     var d_data = ctx.enqueue_create_buffer[dtype](num_elems)
     ctx.enqueue_copy(d_data, h_data)
 
-    var tma_desc = create_tma_descriptor[dtype, 2](
+    var tma_desc = create_tma_descriptor[dtype](
         d_data,
         (num_tokens, row_width),
-        (row_width, 1),
-        (1, row_width),
+        (row_width, Idx[1]),
+        (Idx[1], row_width),
     )
 
     var r0 = Int32(3)
@@ -368,7 +393,9 @@ def test_raw_smoke[
 
     var shared_mem_bytes = 4 * row_width * size_of[dtype]()
 
-    comptime kernel = gather4_raw_smoke_kernel[dtype, row_width]
+    comptime kernel = gather4_raw_smoke_kernel[
+        dtype, row_width, origin_of(d_out)
+    ]
     ctx.enqueue_function[kernel](
         tma_desc,
         d_out,
@@ -428,8 +455,13 @@ def _run_paged_gather4_test[
 
     # Build the 6D blocks tensor.
     # Shape: [num_blocks, kv_dim, num_layers, page_size, num_heads, head_size]
-    comptime shape_6d = IndexList[6](
-        num_blocks, kv_dim, num_layers, page_size, num_heads, head_size
+    comptime shape_6d = (
+        num_blocks,
+        kv_dim,
+        num_layers,
+        page_size,
+        num_heads,
+        head_size,
     )
     var blocks = HostDeviceTileTensor[dtype](row_major(Coord(shape_6d)), ctx)
     var blocks_host = blocks.host_tensor()
@@ -470,7 +502,7 @@ def _run_paged_gather4_test[
     var kv_cache = collection.get_key_cache(0)
 
     # Create the TMA tile -- either directly or through MHAOperand.
-    # The tile type encodes box_width in tile_shape.element_types[1].static_value; no need to
+    # The tile type encodes box_width in tile_shape.Ts[1].static_value; no need to
     # compute it separately.
     var kv_tile = kv_cache.create_gather4_tma_tile[
         tile_width=row_width, swizzle_mode=swizzle_mode
@@ -511,6 +543,8 @@ def _run_paged_gather4_test[
         type_of(kv_tile).tile_shape,
         type_of(kv_tile).desc_shape,
         swizzle_mode,
+        origin_of(d_out),
+        origin_of(d_indices),
     ]
     ctx.enqueue_function[kernel](
         kv_tile,
@@ -537,23 +571,13 @@ def _run_paged_gather4_test[
 
     comptime if use_mha_operand:
         print(
-            "  PASSED: all",
-            topk,
-            "rows from KVCacheMHAOperand (",
-            topk // 4,
-            "iterations, page_size=",
-            page_size,
-            ") match",
+            t"  PASSED: all {topk} rows from KVCacheMHAOperand ("
+            t" {topk // 4} iterations, page_size= {page_size} ) match"
         )
     else:
         print(
-            "  PASSED: all",
-            topk,
-            "rows from PagedKVCache (",
-            topk // 4,
-            "iterations, page_size=",
-            page_size,
-            ") match",
+            t"  PASSED: all {topk} rows from PagedKVCache ("
+            t" {topk // 4} iterations, page_size= {page_size} ) match"
         )
 
     _ = d_indices
@@ -614,8 +638,13 @@ def test_continuous_kv_cache[
 
     # Build the 6D blocks tensor.
     # Shape: [num_blocks, 2, num_layers, max_seq_len, num_heads, head_size]
-    comptime shape_6d = IndexList[6](
-        num_blocks, 2, num_layers, max_seq_len, num_heads, head_size
+    comptime shape_6d = (
+        num_blocks,
+        2,
+        num_layers,
+        max_seq_len,
+        num_heads,
+        head_size,
     )
     var blocks = HostDeviceTileTensor[dtype](row_major(Coord(shape_6d)), ctx)
     var blocks_host = blocks.host_tensor()
@@ -684,6 +713,8 @@ def test_continuous_kv_cache[
         type_of(kv_tile).tile_shape,
         type_of(kv_tile).desc_shape,
         swizzle_mode,
+        origin_of(d_out),
+        origin_of(d_indices),
     ]
     ctx.enqueue_function[kernel](
         kv_tile,
@@ -704,11 +735,8 @@ def test_continuous_kv_cache[
         topk,
     )
     print(
-        "  PASSED: all",
-        topk,
-        "rows from ContinuousBatchingKVCache (",
-        topk // 4,
-        "iterations) match",
+        t"  PASSED: all {topk} rows from ContinuousBatchingKVCache ("
+        t" {topk // 4} iterations) match"
     )
 
     _ = d_indices
@@ -725,15 +753,8 @@ def test_device_buffer_overload[
     comptime assert topk % 4 == 0, "topk must be divisible by 4"
 
     print(
-        "== test_device_buffer_overload [",
-        dtype,
-        ", row_width=",
-        row_width,
-        ", num_tokens=",
-        num_tokens,
-        ", topk=",
-        topk,
-        "]",
+        t"== test_device_buffer_overload [ {dtype} , row_width= {row_width} ,"
+        t" num_tokens= {num_tokens} , topk= {topk} ]"
     )
 
     var num_elems = num_tokens * row_width
@@ -770,6 +791,8 @@ def test_device_buffer_overload[
         type_of(kv_tile).tile_shape,
         type_of(kv_tile).desc_shape,
         TensorMapSwizzle.SWIZZLE_NONE,
+        origin_of(d_out),
+        origin_of(d_indices),
     ]
     ctx.enqueue_function[kernel](
         kv_tile,
@@ -830,10 +853,12 @@ def gather4_kernel[
     tile_shape_param: Coord,
     desc_shape_param: Coord,
     swizzle_mode: TensorMapSwizzle,
+    out_origin: MutOrigin,
+    indices_origin: MutOrigin,
 ](
     kv_tile: TMATensorTile[dtype, tile_shape_param, desc_shape_param],
-    d_out: MutPointer[Scalar[dtype], MutAnyOrigin],
-    d_indices: MutPointer[Int32, MutAnyOrigin],
+    d_out: MutPointer[Scalar[dtype], out_origin],
+    d_indices: MutPointer[Int32, indices_origin],
     num_tiles: Int32,
 ):
     """While-loop gather4 loader using the level 3 TMATensorTile API.
@@ -846,14 +871,14 @@ def gather4_kernel[
     comptime box_width = Int(tile_shape_param[1])
     comptime num_col_groups = ceildiv(tile_width, box_width)
     var smem_tile = stack_allocation[
-        dtype=dtype, address_space=.SHARED, alignment=128
+        dtype=dtype, address_space=.shared, alignment=128
     ](row_major[4, box_width]())
     var smem_flat = smem_tile.reshape[4 * box_width]()
 
     var mbar = unsafe_stack_allocation[
         1,
         SharedMemBarrier,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=8,
     ]()
 
@@ -923,15 +948,8 @@ def test_wide_gather4_device_buffer[
     comptime assert topk % 4 == 0, "topk must be divisible by 4"
 
     print(
-        "== test_wide_gather4_device_buffer [",
-        dtype,
-        ", tile_width=",
-        tile_width,
-        ", num_tokens=",
-        num_tokens,
-        ", topk=",
-        topk,
-        "]",
+        t"== test_wide_gather4_device_buffer [ {dtype} , tile_width="
+        t" {tile_width} , num_tokens= {num_tokens} , topk= {topk} ]"
     )
 
     var num_elems = num_tokens * tile_width
@@ -941,7 +959,7 @@ def test_wide_gather4_device_buffer[
     var d_data = ctx.enqueue_create_buffer[dtype](num_elems)
     ctx.enqueue_copy(d_data, h_data)
 
-    # Create the TMA tile -- box_width is encoded in tile_shape.element_types[1].static_value.
+    # Create the TMA tile -- box_width is encoded in tile_shape.Ts[1].static_value.
     var kv_tile = create_tma_tile_gather4[
         dtype, tile_width=tile_width, swizzle_mode=swizzle_mode
     ](ctx, d_data, num_tokens)
@@ -968,6 +986,8 @@ def test_wide_gather4_device_buffer[
         type_of(kv_tile).tile_shape,
         type_of(kv_tile).desc_shape,
         swizzle_mode,
+        origin_of(d_out),
+        origin_of(d_indices),
     ]
     ctx.enqueue_function[kernel](
         kv_tile,
@@ -1019,16 +1039,17 @@ def test_wide_gather4_paged_kv[
     comptime tile_width = num_heads * head_size
 
     print(
-        "== test_wide_gather4_paged_kv [",
-        dtype,
-        ", tile_width=",
-        tile_width,
-        "]",
+        t"== test_wide_gather4_paged_kv [ {dtype} , tile_width= {tile_width} ]"
     )
 
     # Build the 6D blocks tensor.
-    comptime shape_6d = IndexList[6](
-        num_blocks, kv_dim, num_layers, page_size, num_heads, head_size
+    comptime shape_6d = (
+        num_blocks,
+        kv_dim,
+        num_layers,
+        page_size,
+        num_heads,
+        head_size,
     )
     var blocks = HostDeviceTileTensor[dtype](row_major(Coord(shape_6d)), ctx)
     var blocks_host = blocks.host_tensor()
@@ -1100,6 +1121,8 @@ def test_wide_gather4_paged_kv[
         type_of(kv_tile).tile_shape,
         type_of(kv_tile).desc_shape,
         swizzle_mode,
+        origin_of(d_out),
+        origin_of(d_indices),
     ]
     ctx.enqueue_function[kernel](
         kv_tile,
@@ -1154,17 +1177,19 @@ def test_wide_gather4_continuous_kv[
     comptime tile_width = num_heads * head_size
 
     print(
-        "== test_wide_gather4_continuous_kv [",
-        dtype,
-        ", tile_width=",
-        tile_width,
-        "]",
+        t"== test_wide_gather4_continuous_kv [ {dtype} , tile_width="
+        t" {tile_width} ]"
     )
 
     # Build the 6D blocks tensor.
     # Shape: [num_blocks, 2, num_layers, max_seq_len, num_heads, head_size]
-    comptime shape_6d = IndexList[6](
-        num_blocks, 2, num_layers, max_seq_len, num_heads, head_size
+    comptime shape_6d = (
+        num_blocks,
+        2,
+        num_layers,
+        max_seq_len,
+        num_heads,
+        head_size,
     )
     var blocks = HostDeviceTileTensor[dtype](row_major(Coord(shape_6d)), ctx)
     var blocks_host = blocks.host_tensor()
@@ -1232,6 +1257,8 @@ def test_wide_gather4_continuous_kv[
         type_of(kv_tile).tile_shape,
         type_of(kv_tile).desc_shape,
         swizzle_mode,
+        origin_of(d_out),
+        origin_of(d_indices),
     ]
     ctx.enqueue_function[kernel](
         kv_tile,
@@ -1287,16 +1314,18 @@ def test_wide_gather4_mha_operand[
     comptime tile_width = num_heads * head_size
 
     print(
-        "== test_wide_gather4_mha_operand [",
-        dtype,
-        ", tile_width=",
-        tile_width,
-        "]",
+        t"== test_wide_gather4_mha_operand [ {dtype} , tile_width="
+        t" {tile_width} ]"
     )
 
     # Build the 6D blocks tensor.
-    comptime shape_6d = IndexList[6](
-        num_blocks, kv_dim, num_layers, page_size, num_heads, head_size
+    comptime shape_6d = (
+        num_blocks,
+        kv_dim,
+        num_layers,
+        page_size,
+        num_heads,
+        head_size,
     )
     var blocks = HostDeviceTileTensor[dtype](row_major(Coord(shape_6d)), ctx)
     var blocks_host = blocks.host_tensor()
@@ -1369,6 +1398,8 @@ def test_wide_gather4_mha_operand[
         type_of(kv_tile).tile_shape,
         type_of(kv_tile).desc_shape,
         swizzle_mode,
+        origin_of(d_out),
+        origin_of(d_indices),
     ]
     ctx.enqueue_function[kernel](
         kv_tile,
@@ -1429,28 +1460,15 @@ def test_non_divisible_width[
         dtype, tile_width=tile_width, swizzle_mode=swizzle_mode
     ](ctx, d_data, num_tokens)
 
-    comptime box_width = Int(
-        type_of(kv_tile).tile_shape.element_types[1].static_value
-    )
+    comptime box_width = Int(type_of(kv_tile).tile_shape.Ts[1].static_value)
     comptime num_col_groups = ceildiv(tile_width, box_width)
     comptime padded_row_width = num_col_groups * box_width
 
     print(
-        "== test_non_divisible_width [",
-        dtype,
-        ", tile_width=",
-        tile_width,
-        ", box_width=",
-        box_width,
-        ", num_col_groups=",
-        num_col_groups,
-        ", padded_row_width=",
-        padded_row_width,
-        ", num_tokens=",
-        num_tokens,
-        ", topk=",
-        topk,
-        "]",
+        t"== test_non_divisible_width [ {dtype} , tile_width= {tile_width} ,"
+        t" box_width= {box_width} , num_col_groups= {num_col_groups} ,"
+        t" padded_row_width= {padded_row_width} , num_tokens= {num_tokens} ,"
+        t" topk= {topk} ]"
     )
 
     # Build gather indices.
@@ -1478,6 +1496,8 @@ def test_non_divisible_width[
         type_of(kv_tile).tile_shape,
         type_of(kv_tile).desc_shape,
         swizzle_mode,
+        origin_of(d_out),
+        origin_of(d_indices),
     ]
     ctx.enqueue_function[kernel](
         kv_tile,
@@ -1527,13 +1547,8 @@ def test_non_divisible_width[
             )
 
     print(
-        "  PASSED: all",
-        topk,
-        "rows verified (",
-        num_col_groups,
-        "col groups, last group zero-fills",
-        padded_row_width - tile_width,
-        "elements)",
+        t"  PASSED: all {topk} rows verified ( {num_col_groups} col groups,"
+        t" last group zero-fills {padded_row_width - tile_width} elements)"
     )
 
     _ = d_data
@@ -1554,16 +1569,18 @@ def gather4_tile_api_kernel[
     num_threads: Int,
     tile_shape: Coord,
     desc_shape: Coord,
+    indices_origin: MutOrigin,
+    output_origin: MutOrigin,
 ](
     g4t_tma: TMATensorTile[dtype, tile_shape, desc_shape],
-    d_indices: MutPointer[Int32, MutAnyOrigin],
-    output: MutPointer[Scalar[dtype], MutAnyOrigin],
+    d_indices: MutPointer[Int32, indices_origin],
+    output: MutPointer[Scalar[dtype], output_origin],
 ):
     """Loads bn rows via async_copy_gather4_tile, then copies SMEM to
     global output for verification."""
     comptime smem_bytes = bn * cols * size_of[dtype]()
     var smem_base = external_memory[
-        UInt8, address_space=.SHARED, alignment=128
+        UInt8, address_space=.shared, alignment=128
     ]()
     var smem_ptr = smem_base.unsafe_bitcast[Scalar[dtype]]()
     var mbar = smem_base.unsafe_offset(smem_bytes).unsafe_bitcast[
@@ -1606,15 +1623,8 @@ def test_gather4_tile_api[
     comptime total_smem_bytes = smem_bytes + metadata_bytes
 
     print(
-        "== test_gather4_tile_api [",
-        dtype,
-        ", bn=",
-        bn,
-        ", cols=",
-        cols,
-        ", total_tokens=",
-        total_tokens,
-        "]",
+        t"== test_gather4_tile_api [ {dtype} , bn= {bn} , cols= {cols} ,"
+        t" total_tokens= {total_tokens} ]"
     )
 
     # ---- Allocate full K buffer [total_tokens, cols] ----
@@ -1657,6 +1667,8 @@ def test_gather4_tile_api[
         num_threads,
         type_of(g4t_tma).tile_shape,
         type_of(g4t_tma).desc_shape,
+        origin_of(d_indices),
+        origin_of(out_device),
     ]
     ctx.enqueue_function[kernel](
         g4t_tma,
@@ -1665,9 +1677,6 @@ def test_gather4_tile_api[
         grid_dim=(1, 1),
         block_dim=num_threads,
         shared_mem_bytes=total_smem_bytes,
-        func_attribute=FuncAttribute.MAX_DYNAMIC_SHARED_SIZE_BYTES(
-            UInt32(total_smem_bytes)
-        ),
     )
     ctx.synchronize()
 
@@ -1692,14 +1701,8 @@ def test_gather4_tile_api[
                     mismatches += 1
                     if mismatches <= 5:
                         print(
-                            "  MISMATCH r=",
-                            r,
-                            " c=",
-                            c,
-                            " got=",
-                            got,
-                            " expected=",
-                            expected,
+                            t"  MISMATCH r= {r}  c= {c}  got= {got}  expected="
+                            t" {expected}"
                         )
 
     if mismatches > 0:
@@ -1749,20 +1752,18 @@ def test_gather4_tile_api_paged[
     comptime paged_stride = kv_dim * num_layers * page_size
 
     print(
-        "== test_gather4_tile_api_paged [",
-        dtype,
-        ", row_width=",
-        row_width,
-        ", topk=",
-        topk,
-        ", page_size=",
-        page_size,
-        "]",
+        t"== test_gather4_tile_api_paged [ {dtype} , row_width= {row_width} ,"
+        t" topk= {topk} , page_size= {page_size} ]"
     )
 
     # ---- Build the 6D blocks tensor ----
-    comptime pg_shape_6d = IndexList[6](
-        num_blocks, kv_dim, num_layers, page_size, num_heads, head_size
+    comptime pg_shape_6d = (
+        num_blocks,
+        kv_dim,
+        num_layers,
+        page_size,
+        num_heads,
+        head_size,
     )
     var blocks = HostDeviceTileTensor[dtype](row_major(Coord(pg_shape_6d)), ctx)
     var blocks_host = blocks.host_tensor()
@@ -1843,6 +1844,8 @@ def test_gather4_tile_api_paged[
         num_threads,
         type_of(g4t_tma).tile_shape,
         type_of(g4t_tma).desc_shape,
+        origin_of(d_indices),
+        origin_of(out_device),
     ]
     ctx.enqueue_function[kernel](
         g4t_tma,
@@ -1851,9 +1854,6 @@ def test_gather4_tile_api_paged[
         grid_dim=(1, 1),
         block_dim=num_threads,
         shared_mem_bytes=total_smem_bytes,
-        func_attribute=FuncAttribute.MAX_DYNAMIC_SHARED_SIZE_BYTES(
-            UInt32(total_smem_bytes)
-        ),
     )
     ctx.synchronize()
 
@@ -1878,14 +1878,8 @@ def test_gather4_tile_api_paged[
                     mismatches += 1
                     if mismatches <= 5:
                         print(
-                            "  MISMATCH r=",
-                            r,
-                            " c=",
-                            c,
-                            " got=",
-                            got,
-                            " expected=",
-                            expected,
+                            t"  MISMATCH r= {r}  c= {c}  got= {got}  expected="
+                            t" {expected}"
                         )
 
     if mismatches > 0:

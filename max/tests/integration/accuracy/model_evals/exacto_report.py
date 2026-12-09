@@ -33,13 +33,15 @@ summary — so it unit-tests without a harness, a server or a network.
 from __future__ import annotations
 
 import argparse
+import collections
+import dataclasses
 import json
 import os
 import statistics
 from typing import Any
 
 #: Datasets this module can normalize.
-DATASETS = ("gpqa_diamond", "taubench_airline")
+DATASETS = ("gpqa_diamond", "taubench_airline", "vgi_bench")
 
 #: Share of questions that may share one correct-answer letter before the score
 #: stops measuring knowledge. Four options, so chance is 0.25; anything past
@@ -259,6 +261,16 @@ def parse_openbench_log(
         "harness": task_metadata.get("harness", "openbench"),
         "harness_commit": task_metadata.get("harness_commit"),
         "dataset_revision": task_metadata.get("dataset_revision"),
+        # Set by tasks that, like the harness, send media from a manifest: two
+        # runs saw the same videos only if they record the same hash.
+        "media_manifest_hash": task_metadata.get("media_manifest_hash"),
+        # The harness scores a request the server rejected (a 400 for an
+        # unfetchable video, say) as a wrong answer rather than an error, so
+        # these are in the accuracy but not in `errors`.
+        "model_errors_scored_wrong": sum(
+            str(row.get("explanation") or "").startswith("Model error:")
+            for row in rows
+        ),
         "harness_status": log.get("status"),
         "task": eval_meta.get("task"),
         "dataset_name": dataset.get("name"),
@@ -284,6 +296,148 @@ TAU2_ERROR_TERMINATIONS = frozenset(
 )
 
 
+def tau2_turns(
+    messages: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Splits a tau2 conversation into its opening and the agent's turns.
+
+    A turn is one agent model call, an assistant message carrying the model's
+    response in ``raw_data``, in the form the results uploader writes to
+    ``turns.parquet``: what the model returned, its token usage, and what
+    each of its tool calls returned. The messages before the first call,
+    tau2's canned greeting and the simulated user's request, are the opening;
+    each later user message is the reply of the turn before it. tau2 keeps
+    only prompt and completion token counts and never truncates a tool's
+    output. A tool output the user requested (telecom) is a reply too.
+
+    Args:
+        messages: A simulation's ``messages``.
+
+    Returns:
+        The opening's ``role``/``content`` messages, and the turns.
+    """
+    opening: list[dict[str, Any]] = []
+    turns: list[dict[str, Any]] = []
+    for message in messages:
+        role = message.get("role")
+        raw = message.get("raw_data") or {}
+        content = message.get("content")
+        if role == "assistant" and raw:
+            usage = message.get("usage") or {}
+            generated = raw.get("message") or {}
+            turns.append(
+                {
+                    "timestamp": message.get("timestamp"),
+                    "finish_reason": raw.get("finish_reason"),
+                    "prompt_tokens": usage.get("prompt_tokens"),
+                    "completion_tokens": usage.get("completion_tokens"),
+                    "reasoning": generated.get("reasoning_content")
+                    or generated.get("reasoning"),
+                    "response": content,
+                    "tool_calls": [
+                        {
+                            "id": call.get("id"),
+                            "name": call.get("name"),
+                            "arguments": _json_text(call.get("arguments")),
+                        }
+                        for call in message.get("tool_calls") or []
+                    ],
+                    "reply": None,
+                }
+            )
+        elif role == "tool" and message.get("requestor") != "user":
+            _add_tool_output(
+                opening,
+                turns,
+                message.get("id"),
+                {
+                    "output": content,
+                    "error": content if message.get("error") else None,
+                },
+            )
+        else:
+            _add_message(opening, turns, role, content)
+    return opening, turns
+
+
+def _json_text(value: object) -> object:
+    return (
+        value if value is None or isinstance(value, str) else json.dumps(value)
+    )
+
+
+def _add_tool_output(
+    opening: list[dict[str, Any]],
+    turns: list[dict[str, Any]],
+    call_id: object,
+    fields: dict[str, Any],
+) -> None:
+    if not turns:
+        opening.append({"role": "tool", "content": fields["output"]})
+        return
+    calls = turns[-1]["tool_calls"]
+    call = next((c for c in calls if c["id"] == call_id), None)
+    if call is None:
+        # The model saw this output, so it is kept even with no call to match.
+        call = {"id": call_id}
+        calls.append(call)
+    call.update(fields)
+
+
+def _add_message(
+    opening: list[dict[str, Any]],
+    turns: list[dict[str, Any]],
+    role: object,
+    content: object,
+) -> None:
+    if not turns:
+        opening.append({"role": role, "content": content})
+        return
+    previous = turns[-1]["reply"]
+    turns[-1]["reply"] = (
+        content if previous is None else f"{previous}\n{content or ''}"
+    )
+
+
+def _empty_user_turns(messages: list[dict[str, Any]]) -> list[str]:
+    """Returns the ``finish_reason`` of each empty simulator attempt.
+
+    The runner's tau2 patch records them on the turn that followed, whether a
+    retry recovered or the task ended as a ``user_error``.
+    """
+    reasons: list[str] = []
+    for message in messages:
+        if message.get("role") == "user":
+            raw = message.get("raw_data") or {}
+            reasons.extend(str(r) for r in raw.get("exacto_empty_turns") or [])
+    return reasons
+
+
+@dataclasses.dataclass(frozen=True)
+class AgentTurns:
+    """What the agent generated over one simulation.
+
+    ``output_tokens`` and ``max_turn_output_tokens`` are ``None`` when a turn
+    came back without usage, since a partial sum would undercount silently.
+    """
+
+    turns: int
+    output_tokens: int | None
+    max_turn_output_tokens: int | None
+    length_capped_turns: int
+
+
+def _agent_turns(turns: list[dict[str, Any]]) -> AgentTurns:
+    """Counts the agent's turns, from :func:`tau2_turns`, and their tokens."""
+    tokens = [turn["completion_tokens"] for turn in turns]
+    length_capped = sum(turn["finish_reason"] == "length" for turn in turns)
+    if not all(isinstance(n, int) for n in tokens):
+        return AgentTurns(len(turns), None, None, length_capped)
+    return AgentTurns(
+        len(turns), sum(tokens), max(tokens, default=0), length_capped
+    )
+
+
 def parse_tau2_log(
     log: dict[str, Any],
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
@@ -307,8 +461,19 @@ def parse_tau2_log(
     rows: list[dict[str, Any]] = []
     rewards: list[float] = []
     errors = 0
+    request_errors = 0
     hit_step_cap = 0
+    empty_user_finish: collections.Counter[str] = collections.Counter()
+    output_tokens: list[int] = []
+    length_capped_turns = 0
     for sim in simulations:
+        empty_user_turns = _empty_user_turns(sim.get("messages") or [])
+        opening, turns = tau2_turns(sim.get("messages") or [])
+        agent = _agent_turns(turns)
+        if agent.output_tokens is not None:
+            output_tokens.append(agent.output_tokens)
+        length_capped_turns += agent.length_capped_turns
+        empty_user_finish.update(empty_user_turns)
         reward_info = sim.get("reward_info") or {}
         reward = reward_info.get("reward")
         termination = sim.get("termination_reason")
@@ -316,6 +481,13 @@ def parse_tau2_log(
             rewards.append(float(reward))
         if termination in TAU2_ERROR_TERMINATIONS:
             errors += 1
+        # Set by the runner's patch when a request failed outright, such as
+        # an HTTP 400, instead of the run aborting.
+        request_error = (reward_info.get("info") or {}).get(
+            "exacto_request_error"
+        )
+        if request_error:
+            request_errors += 1
         if termination == "max_steps":
             hit_step_cap += 1
         db_check = reward_info.get("db_check") or {}
@@ -331,13 +503,24 @@ def parse_tau2_log(
                 "reward": reward,
                 "db_match": db_check.get("db_match"),
                 "termination_reason": termination,
-                "error": (
+                # A simulation ends on its termination reason, so that stands
+                # in for the finish reason a single-response eval records.
+                "finish_reason": termination,
+                "completion_tokens": agent.output_tokens,
+                "max_turn_completion_tokens": agent.max_turn_output_tokens,
+                "agent_turns": agent.turns,
+                "length_capped_turns": agent.length_capped_turns,
+                "error": request_error
+                or (
                     termination
                     if termination in TAU2_ERROR_TERMINATIONS
                     else None
                 ),
                 "duration": sim.get("duration"),
                 "agent_cost": sim.get("agent_cost"),
+                "empty_user_turns": len(empty_user_turns),
+                "opening": opening,
+                "turns": turns,
             }
         )
 
@@ -354,6 +537,8 @@ def parse_tau2_log(
     agent_info = info.get("agent_info") or {}
     user_info = info.get("user_info") or {}
     env_info = info.get("environment_info") or {}
+    agent_base = _server_url((agent_info.get("llm_args") or {}).get("api_base"))
+    user_base = _server_url((user_info.get("llm_args") or {}).get("api_base"))
 
     summary: dict[str, Any] = {
         "accuracy": accuracy,
@@ -365,11 +550,17 @@ def parse_tau2_log(
         "total": len(simulations),
         "completed": len(rewards),
         "errors": errors,
+        # The subset of errors where a request failed, such as an HTTP 400.
+        "request_errors": request_errors,
         "hit_step_cap": hit_step_cap,
-        # tau2 records per-simulation cost, not token counts, so the token
-        # metrics the other evals report are not available here.
-        "mean_output_tokens": 0.0,
-        "p50_output_tokens": 0.0,
+        # Per simulation: every agent turn's output tokens, summed.
+        "mean_output_tokens": (
+            statistics.fmean(output_tokens) if output_tokens else 0.0
+        ),
+        "p50_output_tokens": (
+            statistics.median(output_tokens) if output_tokens else 0.0
+        ),
+        "length_capped_turns": length_capped_turns,
         "stop_ratio": None,
         # Provenance: the knobs that make a score comparable to OpenRouter's.
         "harness": "tau2-bench-verified",
@@ -383,6 +574,18 @@ def parse_tau2_log(
         "agent_llm_args": agent_info.get("llm_args"),
         "user_llm": user_info.get("llm"),
         "user_llm_args": user_info.get("llm_args"),
+        # The simulator plays half of each conversation, so scores compare only
+        # across runs on the same one. None: a provider with its own endpoint.
+        "user_api_base": user_base,
+        # Empty simulator replies the runner retried, keyed by finish_reason so
+        # a token cap ("length") stands out from a real stop.
+        "empty_user_turns": sum(empty_user_finish.values()),
+        "empty_user_turn_finish_reasons": dict(empty_user_finish),
+        "self_simulated": bool(
+            agent_base
+            and user_base == agent_base
+            and user_info.get("llm") == agent_info.get("llm")
+        ),
         "harness_commit": info.get("git_commit"),
     }
     return rows, summary
@@ -465,11 +668,26 @@ def eval_config(
             "sample_size": _sample_size(rows, summary.get("dataset_samples")),
         }
     agent_args = summary.get("agent_llm_args") or {}
+    user_args = summary.get("user_llm_args") or {}
+    # A self-simulated run's simulator is the endpoint under test, already in
+    # base_url, so these stay unset and its config hash is unchanged.
+    own_simulator = not summary.get("self_simulated")
     return {
         "base_url": _server_url(agent_args.get("api_base")),
         "temperature": agent_args.get("temperature"),
         "reasoning_effort": agent_args.get("reasoning_effort"),
         "user_llm": summary.get("user_llm"),
+        "user_api_base": summary.get("user_api_base")
+        if own_simulator
+        else None,
+        "user_max_tokens": user_args.get("max_tokens")
+        if own_simulator
+        else None,
+        # Left unset when off, so runs from before the switch existed, which
+        # never sent reasoning back, keep their config hash.
+        "reasoning_passback": True
+        if summary.get("reasoning_passback")
+        else None,
         "sample_size": _sample_size(rows, summary.get("full_task_count")),
     }
 
@@ -582,25 +800,39 @@ def _enforce_error_budget(summary: dict[str, Any]) -> None:
     Mirrors :func:`eval_common.enforce_error_budget`, including the
     ``EVAL_MAX_ERROR_RATE`` override, so an endpoint that rejects most requests
     cannot report a passing-looking 0.0.
+
+    Requests the server rejected are held to the same budget. They score 0 in
+    the accuracy, as the harness scores them, so they never reach ``errors``;
+    without this check a server that refuses most videos reports a deflated
+    score and exits 0.
     """
     total = summary.get("total")
-    errors = summary.get("errors")
-    if not isinstance(total, int) or not isinstance(errors, int) or total <= 0:
+    if not isinstance(total, int) or total <= 0:
         return
     budget = float(
         os.environ.get("EVAL_MAX_ERROR_RATE") or DEFAULT_MAX_ERROR_RATE
     )
     if budget <= 0:
         return
-    rate = errors / total
-    if rate <= budget:
-        return
-    print(
-        f"::error::{errors}/{total} samples errored ({rate:.1%}), above the "
-        f"{budget:.0%} budget. Errors score as incorrect, so this run's score "
-        f"reflects infrastructure, not model quality."
-    )
-    raise SystemExit(1)
+    errors = summary.get("errors")
+    if isinstance(errors, int) and errors / total > budget:
+        print(
+            f"::error::{errors}/{total} samples errored "
+            f"({errors / total:.1%}), above the {budget:.0%} budget. Errors "
+            "score as incorrect, so this run's score reflects infrastructure, "
+            "not model quality."
+        )
+        raise SystemExit(1)
+    rejected = summary.get("model_errors_scored_wrong")
+    if isinstance(rejected, int) and rejected / total > budget:
+        print(
+            f"::error::the server rejected {rejected}/{total} requests "
+            f"({rejected / total:.1%}), above the {budget:.0%} budget. They "
+            "score 0 as the harness scores them, so this run's score reflects "
+            "the endpoint, not model quality. Check the explanations in "
+            "results.jsonl."
+        )
+        raise SystemExit(1)
 
 
 def parse_reference(
@@ -643,7 +875,7 @@ def merge_endpoint_meta(
 
     A score is only evidence if you can say what produced it. Quantization, KV
     cache dtype and speculative decoding all move accuracy (see the
-    max-serve-evaluator eval-pitfalls notes), and none of them are visible in
+    mach-evaluator eval-pitfalls notes), and none of them are visible in
     the harness log, so the runner probes the endpoint and passes what it found
     through here. Stored under ``endpoint`` rather than merged flat so a field
     the server volunteers can never shadow a harness field.
@@ -738,6 +970,15 @@ def main(argv: list[str] | None = None) -> None:
         "--endpoint-meta",
         help="JSON file describing what served the model, recorded verbatim.",
     )
+    parser.add_argument(
+        "--reasoning-passback",
+        choices=["on", "off"],
+        help=(
+            "tau2 only: whether the runner sent each earlier agent turn's "
+            "reasoning back. It changes the prompt a reasoning model sees, so "
+            "scores compare only across runs with the same setting."
+        ),
+    )
     args = parser.parse_args(argv)
 
     log = load_json(args.log)
@@ -755,6 +996,8 @@ def main(argv: list[str] | None = None) -> None:
         summary["reference_user_llm"] = args.reference_user_llm
     if args.full_task_count:
         summary["full_task_count"] = args.full_task_count
+    if args.reasoning_passback:
+        summary["reasoning_passback"] = args.reasoning_passback == "on"
     write_outputs(
         args.out_dir,
         args.dataset,

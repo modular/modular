@@ -13,7 +13,7 @@
 #
 # Fuzz target: MXFP8 dynamic block-scaled quantization
 # (`quantize_dynamic_scaled_fp4fp8[SF_VECTOR_SIZE=32]`, the
-# `mo.quantize.dynamic.block.scaled` op). This is the BF16 -> fp8_e4m3fn + E8M0
+# `quantization.quantize.dynamic.block.scaled` op). This is the BF16 -> fp8_e4m3fn + E8M0
 # block-scale step that narrows MiniMax-M3-MXFP8 activations at every matmul
 # input boundary: per 32-element K block, compute one `float8_e8m0fnu` scale and
 # cast the scaled values to `float8_e4m3fn`.
@@ -190,12 +190,8 @@ def _check_roundtrip(
         var rate = Float64(mismatch) / Float64(total)
         if rate > 0.005:
             print(
-                "FUZZ_NUMERIC_FAIL kind=roundtrip mismatch=",
-                mismatch,
-                "total=",
-                total,
-                "rate=",
-                rate,
+                t"FUZZ_NUMERIC_FAIL kind=roundtrip mismatch= {mismatch} total="
+                t" {total} rate= {rate}"
             )
             return False
     return True
@@ -236,9 +232,9 @@ def run_one_case(
 
         quantize_dynamic_scaled_fp4fp8[SF_VECTOR_SIZE=SF_VECTOR_SIZE](
             ctx,
-            output_tt.as_unsafe_any_origin(),
-            scales_tt.as_unsafe_any_origin(),
-            input_tt.as_unsafe_any_origin(),
+            output_tt,
+            scales_tt,
+            input_tt.as_imm(),
             num_cols=N,
             num_cols_padded=N,
         )
@@ -281,9 +277,9 @@ def run_one_case(
 
         quantize_mx_amd(
             ctx,
-            output_tt.as_unsafe_any_origin(),
-            scales_tt.as_unsafe_any_origin(),
-            input_tt.as_unsafe_any_origin(),
+            output_tt,
+            scales_tt,
+            input_tt.as_imm(),
         )
         ctx.synchronize()
 
@@ -330,33 +326,21 @@ def main() raises:
     if mode == "list-specs":
         var specs = gen_specs(the_budget)
         for i in range(len(specs)):
-            print(
-                "FUZZ_SPEC idx=",
-                i,
-                "m=",
-                specs[i].m,
-                "dist=",
-                specs[i].dist,
-            )
+            print(t"FUZZ_SPEC idx= {i} m= {specs[i].m} dist= {specs[i].dist}")
         return
 
     if mode == "single":
         var m = flag_int(args, "--m", 999)
         var dist = flag_int(args, "--dist", 3)
-        print("FUZZ_SINGLE m=", m, "N=", N, "dist=", dist)
+        print(t"FUZZ_SINGLE m= {m} N= {N} dist= {dist}")
         with DeviceContext() as ctx:
             run_one_case(ctx, CaseSpec(m, dist), check, contract)
         print("FUZZ_RESULT verdict=PASS")
         return
 
     print(
-        "=== fuzz_mxfp8_quantize seed=",
-        the_seed,
-        "budget=",
-        the_budget,
-        "N=",
-        N,
-        "===",
+        t"=== fuzz_mxfp8_quantize seed= {the_seed} budget= {the_budget} N="
+        t" {N} ==="
     )
     var specs = gen_specs(the_budget)
     with DeviceContext() as ctx:

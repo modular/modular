@@ -27,6 +27,7 @@
 #include "Mojo/KGENDialect/KGENOps.h"
 #include "Mojo/KGENDialect/KGENUtils.h"
 #include "Mojo/LITDialect/LITUtils.h"
+#include "Mojo/LITDialect/OriginTrackable.h"
 #include "Mojo/MojoParser/ASTDecl.h"
 #include "Mojo/MojoParser/DeclResolver.h"
 #include "Support/Compiler/OperationUtils.h"
@@ -38,15 +39,17 @@ using namespace M::KGEN;
 using namespace M::KGEN::LIT;
 
 /// Check if a parameterized field type conditionally conforms to a builtin
-/// trait based on the function's where-clause constraints.  Constructs a
-/// conforms_to proposition and delegates to isImplicationProven.
+/// trait under the `assumptions` set of the function's where-clause
+/// constraints. Constructs a conforms_to proposition and delegates to
+/// isImplicationProven.
 ///
 /// Returns the resolved TraitDeclOp on success (for reuse in code-gen),
 /// or a null TraitDeclOp if no conditional conformance was found.
-static TraitDeclOp
-fieldConditionallyConformsToBuiltin(ASTType fieldType, StringRef traitName,
-                                    SharedState &shared, ASTDecl &structDecl,
-                                    ArrayRef<ConstraintAttr> bodyConstraints) {
+static TraitDeclOp fieldConditionallyConformsToBuiltin(ASTType fieldType,
+                                                       StringRef traitName,
+                                                       SharedState &shared,
+                                                       ASTDecl &structDecl,
+                                                       TypedAttr assumptions) {
   auto paramType = dyn_cast<ParamType>(fieldType);
   if (!paramType)
     return {};
@@ -65,9 +68,8 @@ fieldConditionallyConformsToBuiltin(ASTType fieldType, StringRef traitName,
   auto conformsTo =
       TypeConformsToTraitAttr::get(fieldParam, traitType.getPValue());
 
-  for (ConstraintAttr constraint : bodyConstraints)
-    if (isImplicationProven(conformsTo, constraint.getProposition()))
-      return traitOp;
+  if (isImplicationProven(conformsTo, assumptions))
+    return traitOp;
   return {};
 }
 
@@ -75,14 +77,14 @@ fieldConditionallyConformsToBuiltin(ASTType fieldType, StringRef traitName,
 // FunctionEmitter
 //===----------------------------------------------------------------------===//
 
-static FnOp
-createFunction(ASTDecl &parent, StringRef name, ArrayRef<ParamDeclAttr> params,
-               PogListAttr paramListAttrs, ArrayRef<Type> argTypes,
-               ArrayRef<ArgConvention> argConventions, PogListAttr argListAttrs,
-               Type resultType, SpecialFunctionKind specialFnID, SMLoc loc,
-               ImplicitLocOpBuilder &builder, FnEffects fnEffects,
-               StringRef suffix, bool synthetic, InlineLevel inlineLevel,
-               bool isNestedOriginsReadOnly = false) {
+static FnOp createFunction(
+    ASTDecl &parent, StringRef name, ArrayRef<ParamDeclAttr> params,
+    PogListAttr paramListAttrs, ArrayRef<Type> argTypes,
+    ArrayRef<ArgConvention> argConventions, PogListAttr argListAttrs,
+    Type resultType, SpecialFunctionKind specialFnID, SMLoc loc,
+    ImplicitLocOpBuilder &builder, FnEffects fnEffects, StringRef suffix,
+    bool synthetic, InlineLevel inlineLevel,
+    NestedOriginAccess nestedOriginAccess = NestedOriginAccess::Unrestricted) {
   MLIRContext *ctx = parent.getContext();
   SharedState &shared = parent.getShared();
 
@@ -134,15 +136,18 @@ createFunction(ASTDecl &parent, StringRef name, ArrayRef<ParamDeclAttr> params,
     if (!foundExisting)
       indexReplacer.getNewOriginParamDecls().push_back(decl);
   }
+  Type adjustedResultType = indexReplacer.replace(resultType);
   size_t numImplicitOriginDecls = indexReplacer.getNewOriginParamDecls().size();
 
-  auto metadata = FnMetaOriginDataAttr::get(
+  auto metadata = FnOriginMetadataAttr::get(
       argListAttrs.getContext(), numImplicitOriginDecls,
       getOriginsAccessibleByParams(paramListAttrs, params, shared,
                                    /*captureOrigins=*/nullptr),
-      isNestedOriginsReadOnly, /*definesInteriorOrigins=*/false);
+      typeMentionsInteriorOrigins(adjustedResultType,
+                                  shared.cachedOriginFinder),
+      nestedOriginAccess);
   FunctionType functionType =
-      builder.getFunctionType(adjustedArgTypes, {resultType});
+      builder.getFunctionType(adjustedArgTypes, {adjustedResultType});
   Location location = shared.translateLocation(loc);
   FnTypeGeneratorType sigGen = FuncTypeGeneratorType::remapToFuncTypeGenerator(
       params, functionType, argConventions, fnEffects, metadata, paramListAttrs,
@@ -205,11 +210,12 @@ std::pair<FnOp, DefASTDecl *> FunctionEmitter::synthesizeFunction(
     ArrayRef<ArgConvention> argConventions, PogListAttr argListAttrs,
     Type resultType, SpecialFunctionKind specialFnID, SMLoc loc,
     ImplicitLocOpBuilder &builder, FnEffects fnEffects, StringRef suffix,
-    bool synthetic, InlineLevel inlineLevel, bool isNestedOriginsReadOnly) {
+    bool synthetic, InlineLevel inlineLevel,
+    NestedOriginAccess nestedOriginAccess) {
   FnOp funcOp = createFunction(parent, name, params, paramListAttrs, argTypes,
                                argConventions, argListAttrs, resultType,
                                specialFnID, loc, builder, fnEffects, suffix,
-                               synthetic, inlineLevel, isNestedOriginsReadOnly);
+                               synthetic, inlineLevel, nestedOriginAccess);
 
   // Return null if the function already exists with the same signature.
   if (!funcOp)
@@ -255,7 +261,8 @@ FnOp StructEmitter::synthesizeDefaultTraitMethodWrapper(
       wrapperSignature.getNumImplicitOriginDecls());
 
   SmallVector<ParamDeclAttr> mangledParams;
-  for (ParamDeclAttr param : params) {
+  for (auto [param, paramTy] :
+       llvm::zip_equal(params, wrapperSignature.getInputParamTypes())) {
     // Mangle the param name if a conflict exists -- this is needed for cases
     // where the struct we're creating the wrapper function in has a param with
     // the same name as one defined by the default trait method, for example:
@@ -264,10 +271,14 @@ FnOp StructEmitter::synthesizeDefaultTraitMethodWrapper(
     //   def foo[x: Int](): ...
     //
     // struct Bar[x: Int](Foo): ...
+    //
+    // We use the type from the wrapped signature (whose `_Self` has been
+    // substituted) but reusing the name from the original trait function.
     StringAttr mangledName =
         structDecl.mangleUserDefinedParamName(param.getName());
-    ParamDeclAttr newParamDecl =
-        ParamDeclAttr::get(mangledName, param.getType());
+    // Remap to name based rep.
+    ParamDeclAttr newParamDecl = ParamDeclAttr::get(
+        mangledName, replaceIndexRefsWithNamedRefs(paramTy, mangledParams));
     mangledParams.push_back(newParamDecl);
   }
 
@@ -391,7 +402,8 @@ StructEmitter::populateDefaultedTraitFunction(DefASTDecl &fnDecl) {
   auto &structDecl = cast<StructASTDecl>(*fnDecl.getParentDecl());
   ASTType structSelfType = structDecl.getSelfType();
 
-  IREmitter emitter(fnDecl, EC_Trait);
+  RaiseContext raiseContext(fn);
+  IREmitter emitter(fnDecl, EC_Trait, nullptr, &raiseContext);
   fn.getBody()->clear(); // Remove the lit.end_fn
 
   emitter.builder = OpBuilder::atBlockBegin(fn.getBody());
@@ -449,8 +461,8 @@ StructEmitter::populateDefaultedTraitFunction(DefASTDecl &fnDecl) {
   // create a specialized generator from the fnTypeGen
   FuncTypeGeneratorType specializedGenerator =
       fnTypeGen.getSpecializedGenerator(
-          callParamBindings, &fnDecl.getShared().getEvaluationContext(),
-          fn.getLoc());
+          ParamsBindingArrayAttr::get(fn.getContext(), callParamBindings),
+          &fnDecl.getShared().getEvaluationContext(), fn.getLoc());
 
   // Bail if specialization failed (already diagnosed)
   if (!specializedGenerator) {
@@ -458,10 +470,8 @@ StructEmitter::populateDefaultedTraitFunction(DefASTDecl &fnDecl) {
     return failure();
   }
 
-  SymbolRefAttr calleeSym =
-      LIT::getFullyResolvedSymbolRef(traitDefaultMethodOp);
-  TypedAttr typedSymbol = KGEN::SymbolConstantAttr::get(
-      calleeSym, specializedGenerator, callParamBindings);
+  TypedAttr typedSymbol = traitDefaultMethodOp.getBoundSymbolRef(
+      fnDecl.getShared().getEvaluationContext(), callParamBindings);
 
   SmallVector<Value> operands(fn.getArguments().begin(),
                               fn.getArguments().end());
@@ -475,9 +485,11 @@ StructEmitter::populateDefaultedTraitFunction(DefASTDecl &fnDecl) {
       implicitOrigins.push_back(cast<LIT::RefType>(val.getType()).getOrigin());
   }
 
-  ArrayRef<Type> resultTypes = specializedGenerator.getBody().getResults();
+  FuncType specializedFnType = cast<FuncType>(specializedGenerator.getBody());
+  ArrayRef<Type> resultTypes = specializedFnType.getResults();
   auto callOp = LIT::CallOp::create(builder, fn.getLoc(), resultTypes,
                                     typedSymbol, implicitOrigins, operands);
+  emitter.emitCallControlFlow(*callOp, specializedFnType, nullptr);
 
   emitter.emitNormalReturn(fn.getLoc(), callOp->getResult(0));
 
@@ -521,21 +533,6 @@ std::pair<FnOp, DefASTDecl *> StructEmitter::synthesizeMethodInStruct(
                             argConventions, argListAttrs, resultType,
                             specialFnID, structDecl.getLoc(), builder,
                             fnEffects, suffix, synthetic, inlineLevel);
-}
-
-/// Given a struct and a trait declaration, make the struct inherit from the
-/// trait if it does not already.
-static void addTraitParent(StructDeclOp structOp, TraitASTDecl &traitDecl) {
-  // Pull in the entire ancestor chain of the new symbol.
-  SmallVector<TraitSymbolAttr> newSymbols = {
-      TraitSymbolAttr::get(traitDecl.getSymbolRef())};
-  canonicalizeTraitCompositionSymbols(traitDecl.getShared(), newSymbols);
-  // Merge the new canonical symbols with the existing canonical trait symbols.
-  TraitType trait = structOp.getCanonicalTrait();
-  llvm::append_range(newSymbols, trait.getSymbols());
-  // No need to pull in any ancestors now. Just sort and deduplicate.
-  sortAndDeduplicateTraitSymbols(newSymbols);
-  structOp.setCanonicalTrait(TraitType::get(structOp.getContext(), newSymbols));
 }
 
 /// Add a attribute initializer method for this struct with a body.
@@ -665,7 +662,8 @@ FnOp StructEmitter::synthesizeFieldwiseInit(
     }
 
     // Project self to the right field and store the RValue.
-    auto fieldRef = RefStructGEROp::create(builder, selfValue, fieldOp);
+    auto fieldRef = RefStructGEROp::create(builder, selfValue, fieldOp,
+                                           &shared.getEvaluationContext());
     SyntheticNode node(structDecl.getLoc());
     emitter.emitStoreToLValue({argVal, &node}, MLValue(fieldRef),
                               EC_AttributeRefBase);
@@ -750,9 +748,10 @@ void StructEmitter::diagnoseNonDeinitableFields(
   // We do this after creating the function so we don't emit a redundant error
   // complaining that a missing __deinit__ means the struct doesn't conform to
   // Deinitable.
-  SmallVector<ConstraintAttr> assumptions;
-  structDecl.getKnownAssumptionsIncludingParents(assumptions);
-  assumptions.append(getDtorConstraints(conformanceConstraint));
+  TypedAttr assumptions = conjoinAssumptions(
+      structDecl.getScopeAssumptions(),
+      buildAssumptions(getDtorConstraints(conformanceConstraint),
+                       structDecl.getContext()));
   for (StructFieldOp fieldOp : structDeclOp.getFieldDecls()) {
     ASTType fieldType = fieldOp.getType();
     TriBool confResult =
@@ -887,8 +886,9 @@ LogicalResult StructEmitter::populateMoveCopy(DefASTDecl &fnDecl, bool isMove) {
   bool isImplicitlyCopyableStruct =
       structDecl.getSelfType().isImplicitlyCopyable(structDecl.getLoc(), shared,
                                                     fnDecl);
-  ArrayRef<ConstraintAttr> bodyConstraints =
-      fn.getFuncTypeGenerator().getParamListAttrs().getBodyConstraints();
+  TypedAttr bodyAssumptions = buildAssumptions(
+      fn.getFuncTypeGenerator().getParamListAttrs().getBodyConstraints(),
+      fn.getContext());
 
   for (StructFieldOp fieldOp : structDeclOp.getFieldDecls()) {
     ASTType fieldType = fieldOp.getType();
@@ -901,8 +901,9 @@ LogicalResult StructEmitter::populateMoveCopy(DefASTDecl &fnDecl, bool isMove) {
                                                   fieldASTDecl.getLoc())))
       return failure();
 
-    auto targetFieldOp = RefStructGEROp::create(b, selfArg, fieldOp);
-    Value srcFieldOp = RefStructGEROp::create(b, existingArg, fieldOp);
+    auto *evalCtx = &shared.getEvaluationContext();
+    auto targetFieldOp = RefStructGEROp::create(b, selfArg, fieldOp, evalCtx);
+    Value srcFieldOp = RefStructGEROp::create(b, existingArg, fieldOp, evalCtx);
 
     // Set to the resolved trait when the field requires a conditional
     // conformance (i.e. a where-clause constraint proves the field's type
@@ -916,7 +917,7 @@ LogicalResult StructEmitter::populateMoveCopy(DefASTDecl &fnDecl, bool isMove) {
           !fieldType.isImplicitlyCopyable(fieldASTDecl.getLoc(), shared,
                                           fnDecl)) {
         conditionalTraitOp = fieldConditionallyConformsToBuiltin(
-            fieldType, "Movable", shared, structDecl, bodyConstraints);
+            fieldType, "Movable", shared, structDecl, bodyAssumptions);
         if (!conditionalTraitOp)
           return emitError(fieldASTDecl.getLoc())
                  << "cannot synthesize move constructor because field '"
@@ -937,7 +938,7 @@ LogicalResult StructEmitter::populateMoveCopy(DefASTDecl &fnDecl, bool isMove) {
         conditionalTraitOp = fieldConditionallyConformsToBuiltin(
             fieldType,
             isImplicitlyCopyableStruct ? "ImplicitlyCopyable" : "Copyable",
-            shared, structDecl, bodyConstraints);
+            shared, structDecl, bodyAssumptions);
         if (!conditionalTraitOp) {
           return emitError(fieldASTDecl.getLoc())
                  << "cannot synthesize "
@@ -1002,7 +1003,7 @@ LogicalResult StructEmitter::populateMoveCopy(DefASTDecl &fnDecl, bool isMove) {
                               EC_SynthesizedMethod);
   }
 
-  SymbolConstantAttr ref = fn.getBoundSymbolRef(shared.getEvaluationContext());
+  GeneratorAttr ref = fn.getBoundSymbolRef(shared.getEvaluationContext());
   if (isMove)
     structDeclOp.setMoveInitAttr(ref);
   else
@@ -1038,32 +1039,6 @@ std::optional<ValueInfo> ValueInfo::lookupExisting(ASTDecl &structDecl) {
   return result;
 }
 
-std::optional<ValueInfo> StructEmitter::addMissingValueMemberStubsToStruct(
-    bool forceGenerateDestructor) {
-  std::optional<ValueInfo> valueInfo = ValueInfo::lookupExisting(structDecl);
-  if (!valueInfo)
-    return {};
-
-  if (!valueInfo->del && forceGenerateDestructor)
-    valueInfo->del = synthesizeEmptyDtor();
-
-  auto addCopyOrMoveBuiltinTrait = [&](StringRef traitName) {
-    TraitASTDecl *traitDecl =
-        shared.lookupBuiltinTrait(traitName, structDecl.getLoc());
-    if (traitDecl) // Don't crash if the builtin trait is not found.
-      addTraitParent(structDeclOp, *traitDecl);
-  };
-
-  if (!valueInfo->copyctor && !structDeclOp.isRegisterPassableTrivial())
-    valueInfo->copyctor = synthesizeEmptyMoveOrCopyInit(/*isMove=*/false);
-  addCopyOrMoveBuiltinTrait("ImplicitlyCopyable");
-
-  if (!valueInfo->movector && !structDeclOp.isRegisterPassable())
-    valueInfo->movector = synthesizeEmptyMoveOrCopyInit(/*isMove=*/true);
-  addCopyOrMoveBuiltinTrait("Movable");
-  return valueInfo;
-}
-
 /// Synthesize an unresolved alias into the struct with the specified name .
 AliasASTDecl *StructEmitter::synthesizeUnresolvedAlias(StringRef name) {
   auto paramDecl =
@@ -1082,19 +1057,15 @@ AliasASTDecl *StructEmitter::synthesizeUnresolvedAlias(StringRef name) {
 }
 
 TypedAttr StructEmitter::populateSpecialFnIsTrivial(SpecialFunctionKind kind) {
-  StringRef baseName;
   StringRef traitName;
   switch (kind) {
   case SpecialFunctionKind::kDeinit:
-    baseName = "__del__";
     traitName = "Deinitable";
     break;
   case SpecialFunctionKind::kCopyCtor:
-    baseName = "__copy_ctor_";
     traitName = "Copyable";
     break;
   case SpecialFunctionKind::kMoveCtor:
-    baseName = "__move_ctor_";
     traitName = "Movable";
     break;
   default:
@@ -1137,8 +1108,8 @@ TypedAttr StructEmitter::populateSpecialFnIsTrivial(SpecialFunctionKind kind) {
 
   TraitASTDecl *traitDecl =
       shared.lookupBuiltinTrait(traitName, structDecl.getLoc());
-  auto witnessName =
-      StringAttr::get(getContext(), Twine(baseName) + "is_trivial");
+  auto witnessName = StringAttr::get(
+      getContext(), SpecialFunctionInfo::getIsTrivialFlagName(kind));
   auto traitSymbol = TraitSymbolAttr::get(traitDecl->getSymbolRef());
 
   ASTType boolType =
@@ -1168,78 +1139,56 @@ TypedAttr StructEmitter::populateSpecialFnIsTrivial(SpecialFunctionKind kind) {
 }
 
 //===----------------------------------------------------------------------===//
-// Enum Synthesis
+// Union synthesis
 //===----------------------------------------------------------------------===//
 //
-// The compiler declares an `__enum`'s members; the actual implementations of
-// their bodies are Mojo code in `std.builtin._enum`. The compiler finds that
-// module's declarations by path (`lookupEnumSupportDecl`) and the enum's
-// inherited `__Enum` members in the enum's own scope, whose names
-// `checkEnumMemberNames` keeps free, so user code cannot shadow either. For
+// The compiler declares a union's metadata, storage and case constructors.
+// Their implementations live in `std.builtin._enum`, found by module path.
 //
-//     __enum Token(Copyable):
-//         case eof
+//     __union Token(Copyable):
+//         case eof()
 //         case ident(String)
 //         case span(Int, Int)
 //
-// the generated members are, written as Mojo:
+// generates these members, with `Token` conforming to `__Union`:
 //
 //     comptime _enum_case_names = ["eof", "ident", "span"]
-//     comptime _enum_case_types = [NoneType, String, Tuple[Int, Int]]
-//     var __enum_storage: __EnumStorage[NoneType, String, Tuple[Int, Int]]
-//
-//     comptime eof: Token = Token.__enum_init[0, NoneType]()
-//
+//     comptime _enum_case_types = [Tuple[], Tuple[String], Tuple[Int, Int]]
+//     var __union_storage: __UnionStorage[
+//         Tuple[], Tuple[String], Tuple[Int, Int]
+//     ]
 //     @staticmethod
-//     def ident(var payload: String) -> Token:
-//         return Token.__enum_init[1, String](payload^)
-//
+//     def eof() -> Token:
+//         return Token.__enum_init[0]()
+//     @staticmethod
+//     def ident(var payload0: String) -> Token:
+//         return Token.__enum_init[1](payload0^)
 //     @staticmethod
 //     def span(var payload0: Int, var payload1: Int) -> Token:
-//         return Token.__enum_init[2, Tuple[Int, Int]](payload0^, payload1^)
+//         return Token.__enum_init[2](payload0^, payload1^)
 //
-// and `Token` conforms to `__Enum`, which supplies `__get_enum_storage`,
-// `__enum_init`, `_get_enum_discriminant` and `_unsafe_get_enum_payload`.
-// The parts:
+// `__UnionStorage` holds the tuple payloads in a `!kgen.untagged_union`
+// and the active case's index in a separate `tag` field. Its lifecycle
+// methods operate on the active payload. Ordinary struct synthesis handles
+// the union's lifecycle through that single storage field.
 //
-// - Storage. `__enum_storage` is the enum's only field. `__EnumStorage` is a
-//   `!kgen.variant` over the case types, addressed by case index, so it holds
-//   the active case's payload and that case's index
-//   (`__enum_discriminant_dtype` sizes the index to the case count). `NoneType`
-//   stands for no payload, the marker `EnumLike` imposes (MOCO-5080).
-//   `__EnumStorage` copies, moves and destroys the
-//   active payload and carries the conditional conformances (`Copyable` where
-//   every case type is, and so on). The enum's own copy, move and destructor
-//   are nothing enum-specific: the struct machinery synthesizes them
-//   field-wise from the enum's declared conformances, and there is one field.
+// `__Union` supplies initialization and access defaults. Matching and derived
+// traits read the metadata through EnumLike. `checkEnumMemberNames` and
+// `checkEnumCaseName` reserve those names.
 //
-// - Construction. `__enum_init[id, Case, *Ts](*payload)`, a static method of
-//   `__Enum` with `id` the case index, `Case` its payload type and `Ts` the
-//   payload's element types, builds the value of that case, writing each
-//   element straight into the storage; it is one ordinary function, and whether
-//   a call of it runs in the comptime interpreter or at run time depends only
-//   on where the call is written. A case without a payload gets a `comptime`
-//   member initialized by a call with no arguments, as `eof` above. A case with
-//   a payload gets a static method that takes the payload's elements as
-//   positional arguments and tail-calls it with them.
-//
-// - Access. `__get_enum_storage` returns the storage field. The enum's
-//   `EnumLike` methods are the other two defaults of `__Enum`, a trait
-//   refining `EnumLike` that every enum conforms to; they read the index and
-//   the active payload from that field.
-//
-// - Case lists. `_enum_case_names` and `_enum_case_types` are `comptime`
-//   members the compiler computes from the `lit.enum.case` ops. Everything
-//   above, and `match`, reads them through `EnumLike`.
+// An `__enum` conforms to `__Enum` and stores only its scalar tag in
+// `__enum_storage`. Each case is a `comptime` value initialized by
+// `__enum_init[index]()`, and its metadata lists `Tuple[]` as its payload.
 
 static constexpr StringLiteral kEnumStorageFieldName = "__enum_storage";
+static constexpr StringLiteral kUnionStorageFieldName = "__union_storage";
 static constexpr StringLiteral kEnumCaseNamesName = "_enum_case_names";
 static constexpr StringLiteral kEnumCaseTypesName = "_enum_case_types";
 static constexpr StringLiteral kEnumDiscriminantName = "_get_enum_discriminant";
 static constexpr StringLiteral kEnumPayloadName = "_unsafe_get_enum_payload";
-static constexpr StringLiteral kEnumEltTypeName = "_enum_elt_type_for_case";
 static constexpr StringLiteral kEnumInitName = "__enum_init";
 static constexpr StringLiteral kEnumStorageGetterName = "__get_enum_storage";
+static constexpr StringLiteral kEnumIsExhaustiveName = "_enum_is_exhaustive";
 
 ASTDecl *LIT::lookupEnumSupportDecl(SharedState &shared, StringRef name,
                                     SMLoc loc) {
@@ -1280,7 +1229,7 @@ lookupEnumCase(StructDeclOp structOp, StringRef name) {
 
 /// Return the types listed in the declaration of `caseOp`: `[Int, Int]` for
 /// `case span(Int, Int)`, where `_enum_case_types` has `Tuple[Int, Int]`.
-static SmallVector<Type> getEnumCasePayload(EnumCaseOp caseOp) {
+static SmallVector<Type> getCasePayloadTypes(EnumCaseOp caseOp) {
   assert(caseOp.getPayloadTypesAttr() &&
          "an enum is synthesized only once every case has resolved");
   auto types = caseOp.getPayloadTypesAttr().getAsValueRange<TypeAttr>();
@@ -1298,9 +1247,7 @@ LogicalResult StructEmitter::synthesizeEnumCaseConstructor(
   SmallVector<StringAttr> argNames;
   SmallVector<PassingKind> argPassingKinds;
   for (auto [eltIndex, eltType] : llvm::enumerate(payload)) {
-    std::string argName = payload.size() == 1
-                              ? std::string("payload")
-                              : ("payload" + Twine(eltIndex)).str();
+    std::string argName = ("payload" + Twine(eltIndex)).str();
     argTypes.push_back(
         ASTType(eltType).getRefForArgument(argName, /*isMut=*/true));
     argConventions.push_back(ArgConvention::OwnedMem);
@@ -1336,84 +1283,144 @@ LogicalResult StructEmitter::synthesizeEnumCaseConstructor(
   return success();
 }
 
-/// Report every clash between the members an `__enum` gets and the members
-/// written in it; failure if there was one.
-static LogicalResult checkEnumMemberNames(ASTDecl &enumDecl,
-                                          ArrayRef<EnumCaseOp> cases,
-                                          ArrayRef<SMLoc> caseLocs,
-                                          ASTDecl &enumLikeDecl) {
+/// Collect the names of the members `traitDecl` and the traits it refines
+/// declare. Names only: resolving a member here could start a resolution cycle
+/// while an enum body is being checked.
+static LogicalResult
+collectTraitMemberNames(TraitASTDecl &traitDecl, SMLoc loc,
+                        SmallVectorImpl<StringRef> &names) {
+  SharedState &shared = traitDecl.getShared();
+  // The canonical trait lists the trait and every trait it refines.
+  for (TraitSymbolAttr symbol :
+       traitDecl.getOp().getCanonicalTrait().getSymbols()) {
+    auto *refined = dyn_cast_if_present<TraitASTDecl>(
+        shared.resolveAndGetTypeDecl(symbol.getSymbol(), loc));
+    if (!refined || failed(shared.getDeclResolver().resolveBody(*refined, loc)))
+      return failure();
+    for (const auto &[name, decls] : refined->getDeclsInScope())
+      if (llvm::any_of(decls,
+                       [](ASTDecl *decl) {
+                         return isa<DefASTDecl, AliasASTDecl>(decl);
+                       }) &&
+          !llvm::is_contained(names, name.getValue()))
+        names.push_back(name.getValue());
+  }
+  return success();
+}
+
+/// Collect the names reserved for the members synthesized for every enum or
+/// union: those the support trait and the traits it refines declare, and the
+/// storage field, which body resolution adds. The names come from the
+/// support trait, so a member added there is reserved here too.
+/// `_enum_is_exhaustive` is left out: it may be declared to open the enum.
+static LogicalResult
+collectEnumOrUnionReservedNames(StructASTDecl &enumDecl, SMLoc loc,
+                                SmallVectorImpl<StringRef> &names) {
   SharedState &shared = enumDecl.getShared();
-  // Every synthesized or `__Enum`-provided name must be free: the members a
-  // user writes live in the same scope. `_enum_elt_type_for_case` is derived
-  // from the case types; `_enum_is_exhaustive` may be declared to open the
-  // enum.
-  constexpr StringLiteral synthesizedNames[] = {
-      kEnumStorageFieldName, kEnumCaseNamesName, kEnumCaseTypesName,
-      kEnumDiscriminantName, kEnumPayloadName,   kEnumInitName,
-      kEnumStorageGetterName};
-  constexpr StringLiteral undeclarableNames[] = {
-      kEnumStorageFieldName, kEnumCaseNamesName,    kEnumCaseTypesName,
-      kEnumDiscriminantName, kEnumPayloadName,      kEnumEltTypeName,
-      kEnumInitName,         kEnumStorageGetterName};
+  StringRef supportTraitName = enumDecl.getOp().isEnum() ? "__Enum" : "__Union";
+  ASTDecl *supportDecl = lookupEnumSupportDecl(shared, supportTraitName, loc);
+  if (!supportDecl)
+    return failure();
+  auto *supportTrait = dyn_cast_if_present<TraitASTDecl>(supportDecl);
+  if (!supportTrait) {
+    shared.emitError(loc) << "internal error: '" << supportTraitName
+                          << "' in 'std.builtin._enum' must be a trait";
+    return failure();
+  }
+  if (failed(collectTraitMemberNames(*supportTrait, loc, names)))
+    return failure();
+  names.push_back(enumDecl.getOp().isEnum() ? kEnumStorageFieldName
+                                            : kUnionStorageFieldName);
+  if (auto it = llvm::find(names, kEnumIsExhaustiveName); it != names.end())
+    names.erase(it);
+  return success();
+}
+
+LogicalResult LIT::checkEnumCaseName(StructASTDecl &enumDecl,
+                                     StringRef caseName, SMLoc caseLoc) {
+  SharedState &shared = enumDecl.getShared();
+  // The member a case generates must not collide with a synthesized,
+  // `__Enum`-provided or `EnumLike` member.
+  const StringRef synthesizedNames[] = {enumDecl.getOp().isEnum()
+                                            ? kEnumStorageFieldName
+                                            : kUnionStorageFieldName,
+                                        kEnumCaseNamesName,
+                                        kEnumCaseTypesName,
+                                        kEnumDiscriminantName,
+                                        kEnumPayloadName,
+                                        kEnumInitName,
+                                        kEnumStorageGetterName};
+  ASTDecl *enumLikeDecl = lookupEnumLikeTrait(shared, caseLoc);
+  if (!enumLikeDecl ||
+      failed(shared.getDeclResolver().resolveBody(*enumLikeDecl, caseLoc)))
+    return failure();
+  if (llvm::is_contained(synthesizedNames, caseName) ||
+      !enumLikeDecl->lookupInCurrentScope(caseName).empty()) {
+    shared.emitError(caseLoc) << "invalid redefinition of '" << caseName << "'";
+    return failure();
+  }
+  // Nor with a member the support trait reserves. A case generates a member
+  // of its own name, and one that collides with the trait fails conformance
+  // checking with an error that does not name the case.
+  SmallVector<StringRef> reservedNames;
+  if (failed(collectEnumOrUnionReservedNames(enumDecl, caseLoc, reservedNames)))
+    return failure();
+  if (llvm::is_contained(reservedNames, caseName)) {
+    shared.emitError(caseLoc)
+        << "'" << caseName << "' is synthesized for "
+        << getEnumOrUnionNoun(enumDecl.getOp()) << "s and cannot be declared";
+    return failure();
+  }
+  // Nor with a member written in the enum.
+  ArrayRef<ASTDecl *> existing = enumDecl.lookupInCurrentScope(caseName);
+  if (existing.empty())
+    return success();
+  auto diag = shared.emitError(caseLoc)
+              << getEnumOrUnionNoun(enumDecl.getOp()) << " case '" << caseName
+              << "' conflicts with a member of the same name";
+  diag.attachNote(existing.front()->getLoc()) << "member declared here";
+  return failure();
+}
+
+/// Report every member written in `enumDecl` whose name is that of a member
+/// synthesized for every enum or union; failure if there was one.
+static LogicalResult checkEnumMemberNames(StructASTDecl &enumDecl) {
+  SharedState &shared = enumDecl.getShared();
+  StringRef noun = getEnumOrUnionNoun(enumDecl.getOp());
+  SMLoc loc = enumDecl.getLoc();
+  // Every reserved name must be free: the members a user writes live in the
+  // same scope.
+  SmallVector<StringRef> undeclarableNames;
+  if (failed(collectEnumOrUnionReservedNames(enumDecl, loc, undeclarableNames)))
+    return failure();
   bool hasConflict = false;
   for (StringRef name : undeclarableNames) {
     for (ASTDecl *existing : enumDecl.lookupInCurrentScope(name)) {
       shared.emitError(existing->getLoc())
-          << "'" << name << "' is synthesized for enums and cannot be declared";
+          << "'" << name << "' is synthesized for " << noun
+          << "s and cannot be declared";
       hasConflict = true;
     }
-  }
-  for (auto [constCaseOp, caseLoc] : llvm::zip_equal(cases, caseLocs)) {
-    EnumCaseOp caseOp = constCaseOp; // op accessors are not const
-    StringRef caseName = caseOp.getName();
-    // The member a case generates must not collide with a synthesized or
-    // `EnumLike` member either.
-    if (llvm::is_contained(synthesizedNames, caseName) ||
-        !enumLikeDecl.lookupInCurrentScope(caseName).empty()) {
-      shared.emitError(caseLoc)
-          << "invalid redefinition of '" << caseName << "'";
-      hasConflict = true;
-      continue;
-    }
-    ArrayRef<ASTDecl *> existing = enumDecl.lookupInCurrentScope(caseName);
-    if (existing.empty())
-      continue;
-    auto diag = shared.emitError(caseLoc)
-                << "enum case '" << caseName
-                << "' conflicts with a member of the same name";
-    diag.attachNote(existing.front()->getLoc()) << "member declared here";
-    hasConflict = true;
   }
   return failure(hasConflict);
 }
 
 /// Compute the values of `enumDecl`'s `_enum_case_names` and
-/// `_enum_case_types`, in that order, from its case ops: `noneType` for a case
-/// without a payload, a `Tuple` for a case with several payload types.
+/// `_enum_case_types`, in that order, from its case ops. Every payload is a
+/// `Tuple`, including `Tuple[]` for a case without a payload.
 static FailureOr<std::pair<ParamListAttr, ParamListAttr>>
 computeEnumCaseNamesAndTypes(ASTDecl &enumDecl, ArrayRef<EnumCaseOp> cases,
-                             TraitType anyTypeTrait, ASTType noneType) {
+                             TraitType anyTypeTrait) {
   MLIRContext *ctx = enumDecl.getShared().getContext();
   SMLoc loc = enumDecl.getLoc();
-  // `EnumLike` lists each case's name and payload type: `NoneType` for a case
-  // without a payload, a `Tuple` for a case with several.
-  // TODO(MOCO-5080): `NoneType` is the marker `EnumLike` imposes; it cannot
-  // tell such a case from a payload of type `NoneType`. Every payload becomes
-  // a `Tuple`, `Tuple[]` for none.
   IREmitter emitter(enumDecl, EC_Type);
   SyntheticNode node(loc);
   SmallVector<TypedAttr> nameValues, typeValues;
   for (EnumCaseOp caseOp : cases) {
     nameValues.push_back(
         StringAttr::get(caseOp.getName(), StringType::get(ctx)));
-    SmallVector<Type> payload = getEnumCasePayload(caseOp);
-    ASTType payloadType;
-    if (payload.empty())
-      payloadType = noneType;
-    else if (payload.size() == 1)
-      payloadType = payload.front();
-    else
-      payloadType = emitter.getBuiltinTupleInstantiation(loc, payload);
+    SmallVector<Type> payload = getCasePayloadTypes(caseOp);
+    ASTType payloadType = emitter.getBuiltinTupleInstantiation(loc, payload);
     if (!payloadType)
       return failure();
     PValue asAnyType = emitter.emitMetaTypeToTraitConversion(
@@ -1427,10 +1434,39 @@ computeEnumCaseNamesAndTypes(ASTDecl &enumDecl, ArrayRef<EnumCaseOp> cases,
       ParamListAttr::get(typeValues, ParamListType::get(anyTypeTrait)));
 }
 
-void StructEmitter::synthesizeEnumCaseListsAndStorage(
-    StructDeclOp enumStorageDeclOp, ParamListAttr caseNames,
-    ParamListAttr caseTypes) {
+LogicalResult StructEmitter::synthesizeEnumOrUnionCaseListsAndStorage(
+    ParamListAttr caseNames, ParamListAttr caseTypes) {
   SMLoc loc = structDecl.getLoc();
+  ASTType storageType;
+  if (structDeclOp.isEnum()) {
+    // An enum stores only its discriminant, of type `__EnumTag[<case count>]`.
+    ASTType tagType = shared.getBuiltinEnumType(loc, "__EnumTag");
+    if (!tagType)
+      return failure();
+    IREmitter emitter(structDecl, EC_AliasValue);
+    CValue numCases =
+        emitter.emitInt(caseNames.getValues().size(), loc, EC_AliasValue);
+    PValue count = numCases ? numCases.getIfPValue() : PValue();
+    if (!count)
+      return failure();
+    SyntheticNode tag(loc, PValue(tagType));
+    SyntheticNode countNode(loc, count);
+    Operand parameter(&countNode, loc, ArgUnpackStyle::kPositional);
+    SubscriptNode storage(&tag, loc, parameter, loc);
+    storageType = emitter.emitExprType(&storage, TypeStrictness::kConcrete);
+    if (!storageType)
+      return failure();
+  } else {
+    ASTDecl *storageDecl = lookupEnumSupportDecl(shared, "__UnionStorage", loc);
+    if (!storageDecl)
+      return failure();
+    auto *storageStruct = dyn_cast<StructASTDecl>(storageDecl);
+    if (!storageStruct)
+      return emitError(loc) << "internal error: '__UnionStorage' in "
+                               "'std.builtin._enum' is not a struct";
+    storageType = storageStruct->getOp().bindAllReferences(
+        &shared.getEvaluationContext(), {caseTypes});
+  }
   ImplicitLocOpBuilder builder = ImplicitLocOpBuilder::atBlockEnd(
       structDeclOp.getLoc(), &structDeclOp.getFields().front());
   auto addAlias = [&](StringRef name, TypedAttr value) {
@@ -1445,22 +1481,23 @@ void StructEmitter::synthesizeEnumCaseListsAndStorage(
   addAlias(kEnumCaseNamesName, caseNames);
   addAlias(kEnumCaseTypesName, caseTypes);
 
-  // The storage is the only field: `std.builtin._enum` reads it as field 0.
-  StructType storageType = enumStorageDeclOp.bindReference({caseTypes});
+  StringRef storageName =
+      structDeclOp.isEnum() ? kEnumStorageFieldName : kUnionStorageFieldName;
   auto storageField =
-      StructFieldOp::create(builder, kEnumStorageFieldName, storageType);
+      StructFieldOp::create(builder, storageName, storageType.mlirType);
   storageField.setIsDocHidden(true);
   getDeclResolver().addFullyResolvedDecl(
       storageField.getOperation(),
-      StringAttr::get(structDecl.getContext(), kEnumStorageFieldName), loc,
-      &structDecl);
+      StringAttr::get(structDecl.getContext(), storageName), loc, &structDecl);
+  return success();
 }
 
 LogicalResult StructEmitter::synthesizeEnumMembers() {
   SMLoc loc = structDecl.getLoc();
   SmallVector<EnumCaseOp> cases = llvm::to_vector(getEnumCases(structDeclOp));
-  // An enum with errors gets no members: a case that failed to resolve has no
-  // payload types, and the members would only add follow-on errors.
+  // An enum or union with errors gets no members: a case that failed to
+  // resolve has no payload types, and the members would only add follow-on
+  // errors.
   if (structDecl.isErroneous() || llvm::any_of(cases, [](EnumCaseOp caseOp) {
         return !caseOp.getPayloadTypesAttr();
       }))
@@ -1470,44 +1507,25 @@ LogicalResult StructEmitter::synthesizeEnumMembers() {
     return shared.diags.convertLocToSMLoc(op.getLoc());
   });
 
-  ASTDecl *enumLikeDecl = lookupEnumLikeTrait(shared, loc);
-  if (!enumLikeDecl ||
-      failed(getDeclResolver().resolveBody(*enumLikeDecl, loc)))
-    return failure();
-  if (failed(checkEnumMemberNames(structDecl, cases, caseLocs, *enumLikeDecl)))
+  if (failed(checkEnumMemberNames(structDecl)))
     return failure();
 
-  ASTDecl *enumStorageDecl =
-      lookupEnumSupportDecl(shared, "__EnumStorage", loc);
   TraitType anyTypeTrait = shared.lookupBuiltinTraitType("AnyType", loc);
-  // TODO(MOCO-5080): `NoneType` is the "no payload" marker; it becomes
-  // `Tuple[]`.
-  ASTType noneType = shared.lookupBuiltinType("NoneType", structDecl, loc);
-  if (!enumStorageDecl || !anyTypeTrait || noneType.isTypeCheckErrorType())
+  if (!anyTypeTrait)
     return failure();
-  auto *enumStorageStruct = dyn_cast<StructASTDecl>(enumStorageDecl);
-  if (!enumStorageStruct) {
-    emitError(loc) << "internal error: '__EnumStorage' in "
-                      "'std.builtin._enum' is not a struct";
-    return failure();
-  }
-  StructDeclOp enumStorageDeclOp = enumStorageStruct->getOp();
 
   FailureOr<std::pair<ParamListAttr, ParamListAttr>> lists =
-      computeEnumCaseNamesAndTypes(structDecl, cases, anyTypeTrait, noneType);
+      computeEnumCaseNamesAndTypes(structDecl, cases, anyTypeTrait);
   if (failed(lists))
     return failure();
   auto [caseNames, caseTypes] = *lists;
-  synthesizeEnumCaseListsAndStorage(enumStorageDeclOp, caseNames, caseTypes);
+  if (failed(synthesizeEnumOrUnionCaseListsAndStorage(caseNames, caseTypes)))
+    return failure();
   // The case op is unlisted, so its doc string reaches doc validation and doc
   // generation only through the member synthesized for it.
   for (auto [caseOp, caseLoc] : llvm::zip_equal(cases, caseLocs)) {
     StringRef caseName = caseOp.getName();
-    SmallVector<Type> payload = getEnumCasePayload(caseOp);
-    if (payload.empty()) {
-      // TODO: the member is a `comptime` value, and one whose type is not
-      // `ImplicitlyCopyable` does not materialize at run time, although a case
-      // without a payload owns nothing.
+    if (structDeclOp.isEnum()) {
       AliasASTDecl *aliasDecl = synthesizeUnresolvedAlias(caseName);
       aliasDecl->setLoc(caseLoc);
       AliasDeclOp aliasOp = aliasDecl->getOp();
@@ -1515,6 +1533,7 @@ LogicalResult StructEmitter::synthesizeEnumMembers() {
       aliasOp.setDocStringAttr(caseOp.getDocStringAttr());
       continue;
     }
+    SmallVector<Type> payload = getCasePayloadTypes(caseOp);
     if (failed(synthesizeEnumCaseConstructor(caseName, payload, caseLoc,
                                              caseOp.getDocStringAttr())))
       return failure();
@@ -1535,25 +1554,10 @@ static TypedAttr getEnumCaseIndexValue(IREmitter &emitter, size_t caseIndex,
   return index.getIfPValue().get();
 }
 
-/// Return the payload type of case `caseIndex` as the `AnyType` value the
-/// enum's `_enum_case_types` member lists for it.
-static TypedAttr getEnumCaseTypeValue(ASTDecl &enumDecl, size_t caseIndex) {
-  ArrayRef<ASTDecl *> decls = enumDecl.lookupInCurrentScope(kEnumCaseTypesName);
-  auto *aliasDecl =
-      decls.size() == 1 ? dyn_cast<AliasASTDecl>(decls.front()) : nullptr;
-  AliasDeclOp aliasOp = aliasDecl ? aliasDecl->getOp() : AliasDeclOp();
-  auto types = aliasOp ? dyn_cast_or_null<ParamListAttr>(aliasOp.getValueAttr())
-                       : ParamListAttr();
-  if (!types || caseIndex >= types.getValues().size())
-    return {};
-  return types.getValues()[caseIndex];
-}
-
-/// Emit the call `Self.__enum_init[caseIndex, Case](operands...)`, the
-/// constructor of case `caseIndex` taking the payload's elements, with `Case`
-/// the case's payload type. As for the same call written in Mojo, the enum's
-/// own parameters come from `selfType`, and the element types and the pack's
-/// origins are inferred from the operands.
+/// Emit the call `Self.__enum_init[caseIndex](operands...)`, the constructor of
+/// case `caseIndex` taking the payload's elements. As for the same call written
+/// in Mojo, the enum's own parameters come from `selfType`, and the element
+/// types and the pack's origins are inferred from the operands.
 static CValue emitEnumInitCall(IREmitter &emitter, ASTDecl &enumDecl,
                                ASTType selfType, size_t caseIndex,
                                CallOperands &&operands, const ExprNode *node) {
@@ -1562,12 +1566,11 @@ static CValue emitEnumInitCall(IREmitter &emitter, ASTDecl &enumDecl,
     return {};
   };
   TypedAttr indexValue = getEnumCaseIndexValue(emitter, caseIndex, node);
-  TypedAttr caseType = getEnumCaseTypeValue(enumDecl, caseIndex);
-  if (!indexValue || !caseType)
+  if (!indexValue)
     return fail();
-  OverloadSet overloads = OverloadSet::lookup(
-      enumDecl, selfType, kEnumInitName, node, CallSyntax::kMethodCallSynthetic,
-      /*contextualType=*/selfType);
+  OverloadSet overloads =
+      OverloadSet::lookup(enumDecl, selfType, kEnumInitName, node,
+                          CallSyntax::kMethodCallSynthetic);
   if (!overloads) {
     emitter.shared.emitError(node->getLoc())
         << "internal error: enum has no '" << kEnumInitName
@@ -1575,31 +1578,25 @@ static CValue emitEnumInitCall(IREmitter &emitter, ASTDecl &enumDecl,
     return fail();
   }
   overloads.explicitParamBindings.add(node, PValue(indexValue));
-  overloads.explicitParamBindings.add(node, PValue(caseType));
-  auto callee = overloads.filterOverloadSet(
-      operands, /*emitDiagnosticOnFailure=*/true, emitter);
-  if (!callee.isYes())
-    return fail();
-  return emitter.emitIndirectCall(callee.getYes(), std::move(operands));
+  return overloads.emitCall(std::move(operands), emitter);
 }
 
 /// Whether a written `_enum_is_exhaustive` of `enumDecl` fails conformance
 /// to `EnumLike` (e.g. it is not a `Bool`); it is the only member of that
 /// conformance a user can write. The conformance reports the error.
-static bool enumExhaustiveDeclFailedConformance(ASTDecl &enumDecl, SMLoc loc) {
+static bool enumExhaustiveDeclFailedConformance(StructASTDecl &enumDecl,
+                                                SMLoc loc) {
   SharedState &shared = enumDecl.getShared();
   ASTDecl *enumLikeDecl = lookupEnumLikeTrait(shared, loc);
   if (!enumLikeDecl)
     return false;
-  ArrayRef<ASTDecl *> conformanceDecls = enumDecl.lookupInCurrentScope(
-      TraitSymbolAttr::get(enumLikeDecl->getSymbolRef()).getFlattenedName());
-  if (conformanceDecls.empty())
+  ConformanceASTDecl *conformanceDecl = enumDecl.lookupConformance(
+      TraitSymbolAttr::get(enumLikeDecl->getSymbolRef()));
+  if (!conformanceDecl)
     return false;
-  // The enum's body resolution has checked the conformance by now, so this
-  // reads the result.
-  ASTDecl &conformanceDecl = *conformanceDecls.front();
-  return failed(shared.getDeclResolver().resolveBody(conformanceDecl, loc)) ||
-         conformanceDecl.isErroneous();
+  return failed(resolveConformanceMember(
+      *conformanceDecl,
+      StringAttr::get(shared.getContext(), kEnumIsExhaustiveName)));
 }
 
 LogicalResult StructEmitter::populateEnumCaseConstructor(DefASTDecl &fnDecl) {
@@ -1627,7 +1624,7 @@ LogicalResult StructEmitter::populateEnumCaseConstructor(DefASTDecl &fnDecl) {
 
   // The arguments are the payload's elements, then the result slot when the
   // enum is not register passable; the elements are passed on to
-  // `Self.__enum_init[case, Case]`.
+  // `Self.__enum_init[case]`.
   auto argConventions = fn.getFuncTypeGenerator().getArgConventions();
   bool hasResultSlot = !argConventions.empty() &&
                        argConventions.back() == ArgConvention::ByRefResult;
@@ -1658,7 +1655,7 @@ LogicalResult StructEmitter::resolveEnumCaseAlias(AliasASTDecl &aliasDecl) {
   AliasDeclOp aliasOp = aliasDecl.getOp();
   StringRef name = aliasOp.getDeclName();
   auto enumCase = lookupEnumCase(structDeclOp, name);
-  if (!enumCase || !getEnumCasePayload(enumCase->second).empty())
+  if (!enumCase || !getCasePayloadTypes(enumCase->second).empty())
     return emitError(aliasDecl.getLoc())
            << "internal error: '" << name
            << "' is not an enum case without a payload";
@@ -1670,7 +1667,7 @@ LogicalResult StructEmitter::resolveEnumCaseAlias(AliasASTDecl &aliasDecl) {
     return success();
   }
 
-  // The value is `Self.__enum_init[case, NoneType]()`, evaluated at compile
+  // The value is `Self.__enum_init[case]()`, evaluated at compile
   // time.
   ASTType selfType = structDecl.getSelfType();
   IREmitter emitter(structDecl, EC_AliasValue);

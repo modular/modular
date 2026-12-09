@@ -109,7 +109,7 @@ def execute_kv_cache_ragged_flash_attention[
     cross_attention: Bool = False,
     sink: Bool = False,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut m: Bench,
     batch_size: Int,
     seq_len: Int,
@@ -128,8 +128,8 @@ def execute_kv_cache_ragged_flash_attention[
         KVCacheStaticParams(num_heads=num_kv_heads, head_size=head_dim),
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
 
@@ -373,6 +373,7 @@ def execute_kv_cache_ragged_flash_attention[
     if run_benchmark:
 
         @inline(.always)
+        @__allow_legacy_any_origin_fields
         def bench_func(
             mut b: Bencher,
         ) raises {
@@ -386,7 +387,7 @@ def execute_kv_cache_ragged_flash_attention[
             imm,
         }:
             @inline(.always)
-            def kernel_launch(ctx: DeviceContext) raises {imm}:
+            def kernel_launch(ctx: DeviceContext[]) raises {imm}:
                 comptime if local_window_size > 0:
                     comptime assert (
                         not sink
@@ -559,19 +560,8 @@ def execute_kv_cache_ragged_flash_attention[
         # denominator, so a partially poisoned output cannot pass the ratio
         # bar by shrinking its own reference.
         print(
-            "[digest] n=",
-            output_size,
-            " nan=",
-            nan_count,
-            " inf=",
-            inf_count,
-            " rms=",
-            sqrt(sum_sq / Float64(output_size)),
-            " maxabs=",
-            max_abs,
-            " meanabs=",
-            sum_abs / Float64(output_size),
-            sep="",
+            t"[digest]"
+            t" n={output_size} nan={nan_count} inf={inf_count} rms={sqrt(sum_sq / Float64(output_size))} maxabs={max_abs} meanabs={sum_abs / Float64(output_size)}"
         )
 
         # Eight fixed, shape-derived indices. Both arms compute the same

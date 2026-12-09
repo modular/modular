@@ -19,7 +19,7 @@ from max.gpu import (
     warp_id,
 )
 from max.gpu.compute.arch.mma_apple import _mma_apple_8x8
-from max.gpu.host import DeviceAttribute, DeviceContext
+from max.gpu.host import DeviceContext, GridBlockLaunchConfig
 from layout import Idx, TensorLayout, TensorEngine, TileTensor
 from layout.coord import Coord
 from std.math import ceildiv
@@ -274,8 +274,8 @@ def _simdgroup8x8_matmul_kernel[
     NUM_SIMDGROUPS: Int,
 ](
     c: TileTensor[c_type, c_layout, MutAnyOrigin, Engine=_],
-    a: TileTensor[a_type, a_layout, ImmutAnyOrigin, Engine=_],
-    b: TileTensor[b_type, b_layout, ImmutAnyOrigin, Engine=_],
+    a: TileTensor[a_type, a_layout, ImmAnyOrigin, Engine=_],
+    b: TileTensor[b_type, b_layout, ImmAnyOrigin, Engine=_],
     m: Int,
     n: Int,
     k: Int,
@@ -376,8 +376,8 @@ def gemm_kernel_apple_8x8[
     NUM_SIMDGROUPS: Int = 4,
 ](
     c: TileTensor[c_type, c_layout, MutAnyOrigin, Engine=c_engine],
-    a: TileTensor[a_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-    b: TileTensor[b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+    a: TileTensor[a_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+    b: TileTensor[b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
     m: Int32,
     n: Int32,
     k: Int32,
@@ -456,7 +456,7 @@ def enqueue_apple_matmul_8x8[
     it in place of `c`."""
     var cores: Int
     try:
-        cores = ctx.get_attribute(DeviceAttribute.MULTIPROCESSOR_COUNT)
+        cores = ctx.device().multiprocessor_count()
     except:
         cores = _BLOCK_CALIBRATION_CORES
     var choice = _apple_8x8_block_choice(m, n, cores)
@@ -491,7 +491,9 @@ def enqueue_apple_matmul_8x8[
                 Int32(m),
                 Int32(n),
                 Int32(k),
+                execution_config=GridBlockLaunchConfig(
+                    grid_dim=(ceildiv(n, BN), ceildiv(m, BM)),
+                    block_dim=(4 * WARP_SIZE,),
+                ),
                 host_args=(epilogue_fn, compute_fn),
-                grid_dim=(ceildiv(n, BN), ceildiv(m, BM)),
-                block_dim=(4 * WARP_SIZE,),
             )

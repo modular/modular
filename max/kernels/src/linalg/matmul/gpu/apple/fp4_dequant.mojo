@@ -34,10 +34,10 @@ not here -- this routine produces the per-element dequantized weight only.
 
 from max.gpu import global_idx
 from std.math import ceildiv
-from max.gpu.host import DeviceContext
+from max.gpu.host import DeviceContext, GridBlockLaunchConfig
 
 from layout import TensorEngine, TileTensor
-from layout.tile_layout import TensorLayout
+from layout.layout import TensorLayout
 
 from linalg.fp4_utils import E2M1_TO_FLOAT32, NVFP4_SF_VECTOR_SIZE
 
@@ -81,10 +81,8 @@ def fp4_materialize_kernel[
     out_engine: TensorEngine,
 ](
     out_w: TileTensor[out_type, out_layout, MutAnyOrigin, Engine=out_engine],
-    packed: TileTensor[.uint8, w_layout, ImmutAnyOrigin, Engine=w_engine],
-    scales: TileTensor[
-        .float8_e4m3fn, s_layout, ImmutAnyOrigin, Engine=s_engine
-    ],
+    packed: TileTensor[.uint8, w_layout, ImmAnyOrigin, Engine=w_engine],
+    scales: TileTensor[.float8_e4m3fn, s_layout, ImmAnyOrigin, Engine=s_engine],
 ):
     """Materializes the packed-FP4 weight into a dense `[N, K]` `out_type` buffer.
 
@@ -177,6 +175,8 @@ def enqueue_fp4_materialize[
         out_w,
         packed.as_imm(),
         scales.as_imm(),
-        grid_dim=(ceildiv(K, BLK), ceildiv(N, BLK)),
-        block_dim=(BLK, BLK),
+        execution_config=GridBlockLaunchConfig(
+            grid_dim=(ceildiv(K, BLK), ceildiv(N, BLK)),
+            block_dim=(BLK, BLK),
+        ),
     )

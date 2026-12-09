@@ -397,7 +397,7 @@ def test_configure_tracing_installs_the_grpc_exporter(
 @pytest.mark.parametrize(
     ("env", "level"),
     [
-        pytest.param({}, logging.INFO, id="default"),
+        pytest.param({}, logging.DEBUG, id="default"),
         pytest.param(
             {GENERIC: "http://agent:4318"}, logging.WARNING, id="generic"
         ),
@@ -414,7 +414,7 @@ def test_tracing_off_warns_only_when_the_generic_endpoint_is_set(
     monkeypatch.setattr(_tracing, "set_tracer_provider", lambda _: None)
     for name, value in env.items():
         monkeypatch.setenv(name, value)
-    with caplog.at_level(logging.INFO):
+    with caplog.at_level(logging.DEBUG):
         _tracing.configure_tracing(Settings(disable_telemetry=False))
     assert [r.levelno for r in caplog.records] == [level]
 

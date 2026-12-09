@@ -41,13 +41,12 @@ from layout import (
     TileTensor,
     row_major,
 )
-from layout.coord import _Flattened
 from layout.tma_async import (
     TMATensorTile,
     TMATensorTileIm2col,
     create_tensor_tile,
 )
-from layout.tile_layout import Layout
+from layout.layout import Layout
 from std.memory import unsafe_stack_allocation
 
 # Core matrix constant from tensor_core_async.mojo
@@ -66,32 +65,6 @@ trait TilePayload(TrivialRegisterPassable):
 
 
 # ============================================================================
-# Swizzle Mode Conversion
-# ============================================================================
-
-
-comptime swizzle_mode_to_bytes[
-    swizzle_mode: TensorMapSwizzle
-] = 128 if swizzle_mode == TensorMapSwizzle.SWIZZLE_128B else (
-    64 if swizzle_mode
-    == TensorMapSwizzle.SWIZZLE_64B else (
-        32 if swizzle_mode == TensorMapSwizzle.SWIZZLE_32B else 16
-    )
-)
-"""Convert TensorMapSwizzle enum to swizzle size in bytes.
-
-SWIZZLE_NONE returns 16, matching ``TensorMapSwizzle.bytes()``
-(formula: ``(2**value) * 16``, value=0 gives 16).
-
-Parameters:
-    swizzle_mode: The TensorMapSwizzle enum value.
-
-Returns:
-    The swizzle size in bytes (16, 32, 64, or 128).
-"""
-
-
-# ============================================================================
 # Internal Swizzled Layout Aliases
 # ============================================================================
 # These create internal Layout types that match the swizzled structures from
@@ -100,7 +73,7 @@ Returns:
 #
 # The key insight: new Layout (from _layout.mojo) has compile-time type
 # parameters (shape_types, stride_types) that are preserved through struct
-# chains, unlike LegacyLayout (from layout.mojo) which uses runtime IntTuple.
+# chains.
 
 # Internal swizzled layout for K-major access with configurable swizzle.
 # This layout is coalesce-equivalent to tile_layout_k_major_typed for the
@@ -127,26 +100,6 @@ comptime internal_k_major[
         Coord(Idx[1], Idx[0]),
     ),
 )
-
-# Convenience aliases for common swizzle sizes
-comptime internal_k_major_128B[
-    dtype: DType, BM: Int, BK: Int
-] = internal_k_major[dtype, BM, BK, 128]
-
-comptime internal_k_major_64B[
-    dtype: DType, BM: Int, BK: Int
-] = internal_k_major[dtype, BM, BK, 64]
-
-comptime internal_k_major_32B[
-    dtype: DType, BM: Int, BK: Int
-] = internal_k_major[dtype, BM, BK, 32]
-
-# Internal row-major layout (no swizzle) - just delegates to row_major
-comptime internal_k_major_none[
-    dtype: DType,
-    BM: Int,
-    BK: Int,
-] = row_major[BM, BK]()
 
 
 # ============================================================================
@@ -240,7 +193,7 @@ comptime SMemTile[
     ],
     MutAnyOrigin,
     Engine=Engine,
-    address_space=.SHARED,
+    address_space=.shared,
 ]
 """Shared memory tile using TileTensor with a Layout.
 
@@ -260,8 +213,8 @@ Parameters:
 # ============================================================================
 
 comptime GMEMLayout1D = Layout[
-    Coord[Int64].element_types,
-    Coord[ComptimeInt[1]].element_types,
+    Coord[Int64].Ts,
+    Coord[ComptimeInt[1]].Ts,
 ]
 """1D layout for flat global memory arrays.
 
@@ -275,18 +228,17 @@ Rank is provably 1 at compile time.
 # ============================================================================
 
 comptime static_row_major[dim0: Int, dim1: Int] = Layout[
-    Coord[ComptimeInt[dim0], ComptimeInt[dim1]].element_types,
-    Coord[ComptimeInt[dim1], ComptimeInt[1]].element_types,
+    Coord[ComptimeInt[dim0], ComptimeInt[dim1]].Ts,
+    Coord[ComptimeInt[dim1], ComptimeInt[1]].Ts,
 ]
 """2D row-major layout with fully static dimensions.
 
-Equivalent to `LegacyLayout.row_major(dim0, dim1)` but using new Layout
-types with rank=2 provable at compile time.
+Equivalent to `row_major[dim0, dim1]()`, with rank=2 provable at compile time.
 """
 
 comptime _StridedLayout[dim0: Int, dim1: Int, stride0: Int] = Layout[
-    Coord[ComptimeInt[dim0], ComptimeInt[dim1]].element_types,
-    Coord[ComptimeInt[stride0], ComptimeInt[1]].element_types,
+    Coord[ComptimeInt[dim0], ComptimeInt[dim1]].Ts,
+    Coord[ComptimeInt[stride0], ComptimeInt[1]].Ts,
 ]
 """2D layout with explicit stride for dim0.
 
@@ -315,7 +267,7 @@ def _to_coord[L: TensorLayout](out res: Coord[*L._shape_types]):
     Works for any rank. TMA layouts are always fully static, so this is a
     zero-runtime conversion.
     """
-    res = Coord[*res.element_types]()
+    res = Coord[*res.Ts]()
 
 
 def _to_coord[
@@ -328,7 +280,7 @@ def _to_coord[
     the expected rank.
     """
     comptime assert L.rank == rank, "TensorLayout rank must match explicit rank"
-    res = Coord[*res.element_types]()
+    res = Coord[*res.Ts]()
 
 
 # ============================================================================
@@ -338,18 +290,6 @@ def _to_coord[
 # TMA descriptor layouts have the same shape as tile layouts except the
 # last dimension is replaced with swizzle_bytes // element_size. All
 # strides are 1 (flat layout for the TMA descriptor).
-comptime tma_desc_layout_2d[
-    dtype: DType,
-    tile_dim0: Int,
-    swizzle: TensorMapSwizzle,
-] = Layout[
-    Coord[
-        ComptimeInt[tile_dim0], ComptimeInt[swizzle.bytes() // size_of[dtype]()]
-    ].element_types,
-    Coord[ComptimeInt[1], ComptimeInt[1]].element_types,
-]
-"""2D TMA descriptor layout: [dim0, swizzle_elems], strides [1, 1]."""
-
 comptime tma_desc_layout_3d[
     dtype: DType,
     tile_dim0: Int,
@@ -360,8 +300,8 @@ comptime tma_desc_layout_3d[
         ComptimeInt[tile_dim0],
         ComptimeInt[tile_dim1],
         ComptimeInt[swizzle.bytes() // size_of[dtype]()],
-    ].element_types,
-    Coord[ComptimeInt[1], ComptimeInt[1], ComptimeInt[1]].element_types,
+    ].Ts,
+    Coord[ComptimeInt[1], ComptimeInt[1], ComptimeInt[1]].Ts,
 ]
 """3D TMA descriptor layout: [dim0, dim1, swizzle_elems], strides [1,1,1]."""
 
@@ -382,29 +322,10 @@ comptime tma_desc_layout_3d_explicit_inner[
         ComptimeInt[tile_dim0],
         ComptimeInt[tile_dim1],
         ComptimeInt[inner_elems],
-    ].element_types,
-    Coord[ComptimeInt[1], ComptimeInt[1], ComptimeInt[1]].element_types,
+    ].Ts,
+    Coord[ComptimeInt[1], ComptimeInt[1], ComptimeInt[1]].Ts,
 ]
 """3D TMA descriptor layout with explicit innermost dim (in elements)."""
-
-comptime tma_desc_layout_4d[
-    dtype: DType,
-    tile_dim0: Int,
-    tile_dim1: Int,
-    tile_dim2: Int,
-    swizzle: TensorMapSwizzle,
-] = Layout[
-    Coord[
-        ComptimeInt[tile_dim0],
-        ComptimeInt[tile_dim1],
-        ComptimeInt[tile_dim2],
-        ComptimeInt[swizzle.bytes() // size_of[dtype]()],
-    ].element_types,
-    Coord[
-        ComptimeInt[1], ComptimeInt[1], ComptimeInt[1], ComptimeInt[1]
-    ].element_types,
-]
-"""4D TMA descriptor layout: [d0,d1,d2,swizzle_elems], strides all 1."""
 
 comptime tma_desc_layout_5d[
     dtype: DType,
@@ -420,14 +341,14 @@ comptime tma_desc_layout_5d[
         ComptimeInt[tile_dim2],
         ComptimeInt[tile_dim3],
         ComptimeInt[swizzle.bytes() // size_of[dtype]()],
-    ].element_types,
+    ].Ts,
     Coord[
         ComptimeInt[1],
         ComptimeInt[1],
         ComptimeInt[1],
         ComptimeInt[1],
         ComptimeInt[1],
-    ].element_types,
+    ].Ts,
 ]
 """5D TMA descriptor layout: [d0,d1,d2,d3,swizzle_elems], strides all 1."""
 
@@ -508,57 +429,6 @@ def create_tma_tile[
     ](ctx, tensor)
 
 
-# ============================================================================
-# GMEMTile -- TileTensor type for global memory kernel parameters
-# ============================================================================
-
-comptime GMEMTile[
-    dtype: DType,
-    tt_layout: TensorLayout,
-    Engine: TensorEngine = DefaultEngine[element_width=1],
-] = TileTensor[dtype, tt_layout, MutAnyOrigin, Engine=Engine]
-"""Global memory TileTensor for global memory kernel parameters.
-
-Used for kernel parameter types.
-"""
-
-
-# ============================================================================
-# Compile-time Accessors for SMemTile
-# ============================================================================
-# These comptimes allow accessing shape and stride values at compile time.
-# Usage:
-#   comptime shape0 = SMemTileShape[0, type_of(tile)]
-#   comptime stride1 = SMemTileStride[1, type_of(tile)]
-
-comptime SMemTileShape[
-    idx: Int,
-    Tile: TileTensor,
-] = Tile.static_shape[idx]
-"""Get compile-time shape value at index from a TileTensor type.
-
-Parameters:
-    idx: The dimension index.
-    Tile: The TileTensor type (use type_of(tile)).
-
-Returns:
-    The static shape value, or -1 if runtime-determined.
-"""
-
-comptime SMemTileStride[
-    idx: Int,
-    Tile: TileTensor,
-] = Tile.static_stride[idx]
-"""Get compile-time stride value at index from a TileTensor type.
-
-Parameters:
-    idx: The dimension index.
-    Tile: The TileTensor type (use type_of(tile)).
-
-Returns:
-    The static stride value, or -1 if runtime-determined.
-"""
-
 # Backward-compatible alias: SMemTile2D[dtype, dim0, dim1] -> SMemTile[dtype, row_major[dim0, dim1]()]
 comptime SMemTile2D[
     dtype: DType,
@@ -582,18 +452,21 @@ struct SMemTileArrayWithLayout[
     tile_layout: Layout,
     num_tiles: Int,
     alignment: Int = 128,
+    tile_size: Int = tile_layout.product(),
 ](TrivialRegisterPassable):
     """Array of TileTensor tiles with explicit Layout (preserves swizzle info).
 
-    Unlike SMemTileArray2D which uses row_major internally, this type preserves
-    the full layout information from TMA swizzling, so tiles taken from it
-    carry the correct swizzle.
+    This type preserves the full layout information from TMA swizzling, so
+    tiles taken from it carry the correct swizzle. `SMemTileArray`,
+    `SMemTileArray2D` and `SMemTileArray2DRowMajor` delegate to it.
 
     Parameters:
         dtype: Tile element data type.
         tile_layout: The full layout including swizzle information.
         num_tiles: Number of tiles in the array.
         alignment: Memory alignment (default 128 for shared memory).
+        tile_size: Elements between consecutive tiles (default: the number
+            of elements in `tile_layout`).
 
     Example:
         comptime swizzled_layout = tile_layout_k_major[dtype, BM, BK, ...]()
@@ -609,8 +482,6 @@ struct SMemTileArrayWithLayout[
         Self.dtype, Self.tile_layout, Engine=DefaultEngine[element_width=1]
     ]
 
-    # Size calculations - use layout.product() for element count
-    comptime tile_size: Int = Self.tile_layout.product()
     comptime num_elements: Int = Self.tile_size * Self.num_tiles
     comptime storage_size: Int = Self.num_elements * size_of[Self.dtype]()
 
@@ -619,10 +490,10 @@ struct SMemTileArrayWithLayout[
 
     # Pointer to the array data
     var ptr: MutPointer[
-        Scalar[Self.dtype], MutUntrackedOrigin, address_space=.SHARED
+        Scalar[Self.dtype], MutUntrackedOrigin, address_space=.shared
     ]
 
-    def __init__(ref[AddressSpace.SHARED] storage: Self.Storage) -> Self:
+    def __init__(ref[AddressSpace.shared] storage: Self.Storage) -> Self:
         """Initialize from inline storage.
 
         Args:
@@ -636,7 +507,7 @@ struct SMemTileArrayWithLayout[
     def __init__(
         out self,
         # TODO: this should correctly propagate mutability.
-        unsafe_ptr: Pointer[Scalar[Self.dtype], _, address_space=.SHARED],
+        unsafe_ptr: Pointer[Scalar[Self.dtype], _, address_space=.shared],
     ):
         """Initialize with a shared memory pointer.
 
@@ -667,7 +538,11 @@ struct SMemTileArrayWithLayout[
         self,
         start: Int,
         out result: SMemTileArrayWithLayout[
-            Self.dtype, Self.tile_layout, length, Self.alignment
+            Self.dtype,
+            Self.tile_layout,
+            length,
+            Self.alignment,
+            Self.tile_size,
         ],
     ):
         """Get a slice of the array.
@@ -695,7 +570,7 @@ struct SMemTileArrayWithLayout[
             Self.storage_size,
             Self.dtype,
             alignment=Self.alignment,
-            address_space=.SHARED,
+            address_space=.shared,
         ]()
         return Self(ptr)
 
@@ -717,7 +592,8 @@ struct SMemTileArray[
 
     By taking shape_types and stride_types directly as variadic type
     parameters, this preserves full compile-time type information including
-    swizzle patterns.
+    swizzle patterns, and lets signatures leave them unbound with `_`.
+    Storage and indexing delegate to `SMemTileArrayWithLayout`.
 
     Parameters:
         dtype: Tile element data type.
@@ -739,51 +615,37 @@ struct SMemTileArray[
         var tile = array[0]  # Returns TileTensor with correct swizzled layout
     """
 
-    # The TileTensor-based tile type with correct shape/stride types
-    comptime Tile = TileTensor[
-        Self.dtype,
-        Layout[shape_types=Self.shape_types, stride_types=Self.stride_types],
-        MutAnyOrigin,
-        address_space=.SHARED,
+    comptime tile_layout = Layout[
+        shape_types=Self.shape_types, stride_types=Self.stride_types
+    ](Coord[*Self.shape_types](), Coord[*Self.stride_types]())
+    comptime _Array = SMemTileArrayWithLayout[
+        Self.dtype, Self.tile_layout, Self.num_tiles, Self.alignment
     ]
+    comptime Tile = Self._Array.Tile
+    comptime tile_size: Int = Self._Array.tile_size
+    comptime num_elements: Int = Self._Array.num_elements
+    comptime storage_size: Int = Self._Array.storage_size
+    comptime Storage = Self._Array.Storage
 
-    # Layout type for constructing tiles
-    comptime TileLayout = Layout[
-        shape_types=Self.shape_types,
-        stride_types=Self.stride_types,
-    ]
-
-    # Flattened shape types (leaf scalars only, handles nested Coords).
-    comptime _flat_shape_types = _Flattened[*Self.shape_types]
-
-    # Size calculations using static shape product.
-    comptime tile_size: Int = Coord[*Self._flat_shape_types].static_product
-    comptime num_elements: Int = Self.tile_size * Self.num_tiles
-    comptime storage_size: Int = Self.num_elements * size_of[Self.dtype]()
-
-    # Storage type for stack allocation
-    comptime Storage = Array[Scalar[Self.dtype], Self.num_elements]
-
-    # Pointer to the array data
     var ptr: MutPointer[
-        Scalar[Self.dtype], MutUntrackedOrigin, address_space=.SHARED
+        Scalar[Self.dtype], MutUntrackedOrigin, address_space=.shared
     ]
 
-    def __init__(ref[AddressSpace.SHARED] storage: Self.Storage) -> Self:
+    def __init__(ref[AddressSpace.shared] storage: Self.Storage) -> Self:
         """Initialize from inline storage.
 
         Args:
             storage: The inline storage array.
 
         Returns:
-            A new SMemTileArray pointing to the storage.
+            A new array pointing to the storage.
         """
         return Self(storage.unsafe_ptr())
 
     def __init__(
         out self,
         # TODO: This should correctly propagate mutability
-        unsafe_ptr: Pointer[Scalar[Self.dtype], _, address_space=.SHARED],
+        unsafe_ptr: Pointer[Scalar[Self.dtype], _, address_space=.shared],
     ):
         """Initialize with a shared memory pointer.
 
@@ -803,15 +665,9 @@ struct SMemTileArray[
             index: The tile index.
 
         Returns:
-            A TileTensor with correct swizzled layout at the given index.
+            The tile at the given index.
         """
-        var tile_ptr = self.ptr.unsafe_offset(Self.tile_size * Int(index))
-        # Construct layout from shape/stride types (all compile-time known)
-        var layout = Self.TileLayout(
-            Coord[*Self.shape_types](),
-            Coord[*Self.stride_types](),
-        )
-        return Self.Tile(tile_ptr.as_unsafe_any_origin(), layout)
+        return Self._Array(self.ptr)[index]
 
     def slice[
         length: Int
@@ -835,9 +691,9 @@ struct SMemTileArray[
             start: The starting index.
 
         Returns:
-            A new SMemTileArray representing the slice.
+            A new array of `length` tiles starting at index `start`.
         """
-        return type_of(result)(self.ptr.unsafe_offset(Self.tile_size * start))
+        return type_of(result)(Self._Array(self.ptr).slice[length](start).ptr)
 
     @inline(.always)
     @staticmethod
@@ -845,15 +701,9 @@ struct SMemTileArray[
         """Allocate the array on the stack (in shared memory).
 
         Returns:
-            A new SMemTileArray backed by stack-allocated shared memory.
+            A new array backed by stack-allocated shared memory.
         """
-        var ptr = unsafe_stack_allocation[
-            Self.storage_size,
-            Self.dtype,
-            alignment=Self.alignment,
-            address_space=.SHARED,
-        ]()
-        return Self(ptr)
+        return Self(Self._Array.stack_allocation().ptr)
 
 
 # ============================================================================
@@ -875,7 +725,7 @@ struct SMemTileArray[
 
 
 # ============================================================================
-# SMemTileArray - Array of tiles in shared memory (TileTensor-based)
+# SMemTileArray2D - Array of tiles with swizzled K-major layout
 # ============================================================================
 
 
@@ -892,7 +742,9 @@ struct SMemTileArray2D[
 
     The tiles use `internal_k_major` layout with configurable swizzle, matching
     the SM100 TMA swizzle pattern. This preserves swizzle information in the
-    TileTensor type while using simple dimension-based parameters.
+    TileTensor type while using simple dimension-based parameters, which
+    signatures can infer. Storage and indexing delegate to
+    `SMemTileArrayWithLayout`.
 
     Parameters:
         dtype: Tile element data type.
@@ -903,7 +755,7 @@ struct SMemTileArray2D[
         alignment: Memory alignment (default 128 for shared memory).
 
     Note:
-        For tiles without swizzle, use SMemTileArrayWithLayout with row_major.
+        For tiles without swizzle, use SMemTileArray2DRowMajor.
 
     Example:
         comptime MyArray = SMemTileArray2D[.float16, 64, 32, 4, 128, 128]
@@ -912,44 +764,43 @@ struct SMemTileArray2D[
         var tile = array[0]  # Returns TileTensor with swizzled layout
     """
 
-    # The TileTensor-based tile type with swizzled layout for SM100
-    # swizzle_bytes must be > 0; for row_major, use SMemTileArrayWithLayout
-    comptime Tile = SMemTile[
+    comptime tile_layout = internal_k_major[
+        Self.dtype, Self.dim0, Self.dim1, Self.swizzle_bytes
+    ]
+    # Tiles are `dim0 * dim1` elements apart even when `internal_k_major`
+    # rounds a dimension down, so the stride is explicit.
+    comptime _Array = SMemTileArrayWithLayout[
         Self.dtype,
-        internal_k_major[Self.dtype, Self.dim0, Self.dim1, Self.swizzle_bytes],
-        alignment=Self.alignment,
-        # Shared memory is raw-pointer addressed so use DefaultEngine.
-        Engine=DefaultEngine[element_width=1],
+        Self.tile_layout,
+        Self.num_tiles,
+        Self.alignment,
+        Self.dim0 * Self.dim1,
     ]
+    comptime Tile = Self._Array.Tile
+    comptime tile_size: Int = Self._Array.tile_size
+    comptime num_elements: Int = Self._Array.num_elements
+    comptime storage_size: Int = Self._Array.storage_size
+    comptime Storage = Self._Array.Storage
 
-    # Size calculations
-    comptime tile_size: Int = Self.dim0 * Self.dim1
-    comptime num_elements: Int = Self.tile_size * Self.num_tiles
-    comptime storage_size: Int = Self.num_elements * size_of[Self.dtype]()
-
-    # Storage type for stack allocation
-    comptime Storage = Array[Scalar[Self.dtype], Self.num_elements]
-
-    # Pointer to the array data
     var ptr: MutPointer[
-        Scalar[Self.dtype], MutUntrackedOrigin, address_space=.SHARED
+        Scalar[Self.dtype], MutUntrackedOrigin, address_space=.shared
     ]
 
-    def __init__(ref[AddressSpace.SHARED] storage: Self.Storage) -> Self:
+    def __init__(ref[AddressSpace.shared] storage: Self.Storage) -> Self:
         """Initialize from inline storage.
 
         Args:
             storage: The inline storage array.
 
         Returns:
-            A new SMemTileArray2D pointing to the storage.
+            A new array pointing to the storage.
         """
         return Self(storage.unsafe_ptr())
 
     def __init__(
         out self,
         # TODO: This should correctly propagate mutability
-        unsafe_ptr: Pointer[Scalar[Self.dtype], _, address_space=.SHARED],
+        unsafe_ptr: Pointer[Scalar[Self.dtype], _, address_space=.shared],
     ):
         """Initialize with a shared memory pointer.
 
@@ -957,11 +808,6 @@ struct SMemTileArray2D[
             unsafe_ptr: Pointer to shared memory storage.
         """
         self.ptr = rebind[type_of(self.ptr)](unsafe_ptr)
-
-    # The internal layout matching the Tile type
-    comptime tile_layout = internal_k_major[
-        Self.dtype, Self.dim0, Self.dim1, Self.swizzle_bytes
-    ]
 
     @inline(.always)
     def __getitem__[T: Intable](self, index: T) -> Self.Tile:
@@ -974,44 +820,9 @@ struct SMemTileArray2D[
             index: The tile index.
 
         Returns:
-            A TileTensor-based tile at the given index with swizzled layout.
+            The tile at the given index.
         """
-        var tile_ptr = self.ptr.unsafe_offset(Self.tile_size * Int(index))
-        return Self.Tile(
-            tile_ptr.as_unsafe_any_origin(),
-            Self.tile_layout,
-        )
-
-    @inline(.always)
-    def get_with_layout[
-        tile_layout: Layout, T: Intable
-    ](self, index: T) -> SMemTile[
-        Self.dtype,
-        tile_layout,
-        alignment=Self.alignment,
-        # Returned view aliases this array's shared memory so use DefaultEngine.
-        Engine=DefaultEngine[element_width=1],
-    ]:
-        """Get tile at the given index with a specified layout.
-
-        This method allows getting tiles with a swizzled layout for MMA
-        operations, where the layout information is needed for correct
-        K-iteration offsets.
-
-        Parameters:
-            tile_layout: The layout to use (e.g., swizzled layout for MMA).
-            T: Index type (must be Intable).
-
-        Args:
-            index: The tile index.
-
-        Returns:
-            A TileTensor with the specified layout at the given index.
-        """
-        var tile_ptr = self.ptr.unsafe_offset(Self.tile_size * Int(index))
-        return SMemTile[Self.dtype, tile_layout, alignment=Self.alignment](
-            tile_ptr.as_unsafe_any_origin(), tile_layout
-        )
+        return Self._Array(self.ptr)[index]
 
     def slice[
         length: Int
@@ -1019,7 +830,12 @@ struct SMemTileArray2D[
         self,
         start: Int,
         out result: SMemTileArray2D[
-            Self.dtype, Self.dim0, Self.dim1, length, Self.alignment
+            Self.dtype,
+            Self.dim0,
+            Self.dim1,
+            length,
+            Self.swizzle_bytes,
+            Self.alignment,
         ],
     ):
         """Get a slice of the array.
@@ -1031,9 +847,9 @@ struct SMemTileArray2D[
             start: The starting index.
 
         Returns:
-            A new SMemTileArray2D representing the slice.
+            A new array of `length` tiles starting at index `start`.
         """
-        return type_of(result)(self.ptr.unsafe_offset(Self.tile_size * start))
+        return type_of(result)(Self._Array(self.ptr).slice[length](start).ptr)
 
     @inline(.always)
     @staticmethod
@@ -1041,15 +857,9 @@ struct SMemTileArray2D[
         """Allocate the array on the stack (in shared memory).
 
         Returns:
-            A new SMemTileArray2D backed by stack-allocated shared memory.
+            A new array backed by stack-allocated shared memory.
         """
-        var ptr = unsafe_stack_allocation[
-            Self.storage_size,
-            Self.dtype,
-            alignment=Self.alignment,
-            address_space=.SHARED,
-        ]()
-        return Self(ptr)
+        return Self(Self._Array.stack_allocation().ptr)
 
 
 # ============================================================================
@@ -1069,7 +879,8 @@ struct SMemTileArray2DRowMajor[
 
     Unlike SMemTileArray2D which uses swizzled internal_k_major layout, this
     type uses simple row_major layout. Suitable for 1D vectors (like A-scales)
-    or output tiles where swizzling is not needed.
+    or output tiles where swizzling is not needed. Storage and indexing
+    delegate to `SMemTileArrayWithLayout`.
 
     Parameters:
         dtype: Tile element data type.
@@ -1085,46 +896,35 @@ struct SMemTileArray2DRowMajor[
         var tile = array[0]  # Returns TileTensor with row_major layout
     """
 
-    # The TileTensor-based tile type with simple row_major layout
-    comptime Tile = SMemTile[
-        Self.dtype,
-        row_major[Self.dim0, Self.dim1](),
-        alignment=Self.alignment,
-        # Returned view aliases this array's shared memory so use DefaultEngine.
-        Engine=DefaultEngine[element_width=1],
-    ]
-
-    # The internal layout matching the Tile type
     comptime tile_layout = row_major[Self.dim0, Self.dim1]()
+    comptime _Array = SMemTileArrayWithLayout[
+        Self.dtype, Self.tile_layout, Self.num_tiles, Self.alignment
+    ]
+    comptime Tile = Self._Array.Tile
+    comptime tile_size: Int = Self._Array.tile_size
+    comptime num_elements: Int = Self._Array.num_elements
+    comptime storage_size: Int = Self._Array.storage_size
+    comptime Storage = Self._Array.Storage
 
-    # Size calculations
-    comptime tile_size: Int = Self.dim0 * Self.dim1
-    comptime num_elements: Int = Self.tile_size * Self.num_tiles
-    comptime storage_size: Int = Self.num_elements * size_of[Self.dtype]()
-
-    # Storage type for stack allocation
-    comptime Storage = Array[Scalar[Self.dtype], Self.num_elements]
-
-    # Pointer to the array data
     var ptr: MutPointer[
-        Scalar[Self.dtype], MutUntrackedOrigin, address_space=.SHARED
+        Scalar[Self.dtype], MutUntrackedOrigin, address_space=.shared
     ]
 
-    def __init__(ref[AddressSpace.SHARED] storage: Self.Storage) -> Self:
+    def __init__(ref[AddressSpace.shared] storage: Self.Storage) -> Self:
         """Initialize from inline storage.
 
         Args:
             storage: The inline storage array.
 
         Returns:
-            A new SMemTileArray2DRowMajor pointing to the storage.
+            A new array pointing to the storage.
         """
         return Self(storage.unsafe_ptr())
 
     def __init__(
         out self,
         # TODO: This should correctly propagate mutability
-        unsafe_ptr: Pointer[Scalar[Self.dtype], _, address_space=.SHARED],
+        unsafe_ptr: Pointer[Scalar[Self.dtype], _, address_space=.shared],
     ):
         """Initialize with a shared memory pointer.
 
@@ -1144,13 +944,9 @@ struct SMemTileArray2DRowMajor[
             index: The tile index.
 
         Returns:
-            A TileTensor-based tile at the given index with row_major layout.
+            The tile at the given index.
         """
-        var tile_ptr = self.ptr.unsafe_offset(Self.tile_size * Int(index))
-        return Self.Tile(
-            tile_ptr.as_unsafe_any_origin(),
-            Self.tile_layout,
-        )
+        return Self._Array(self.ptr)[index]
 
     def slice[
         length: Int
@@ -1170,9 +966,9 @@ struct SMemTileArray2DRowMajor[
             start: The starting index.
 
         Returns:
-            A new SMemTileArray2DRowMajor representing the slice.
+            A new array of `length` tiles starting at index `start`.
         """
-        return type_of(result)(self.ptr.unsafe_offset(Self.tile_size * start))
+        return type_of(result)(Self._Array(self.ptr).slice[length](start).ptr)
 
     @inline(.always)
     @staticmethod
@@ -1180,12 +976,6 @@ struct SMemTileArray2DRowMajor[
         """Allocate the array on the stack (in shared memory).
 
         Returns:
-            A new SMemTileArray2DRowMajor backed by stack-allocated shared memory.
+            A new array backed by stack-allocated shared memory.
         """
-        var ptr = unsafe_stack_allocation[
-            Self.storage_size,
-            Self.dtype,
-            alignment=Self.alignment,
-            address_space=.SHARED,
-        ]()
-        return Self(ptr)
+        return Self(Self._Array.stack_allocation().ptr)

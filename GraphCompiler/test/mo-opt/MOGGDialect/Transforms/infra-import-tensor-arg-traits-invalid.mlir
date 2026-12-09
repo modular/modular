@@ -54,15 +54,15 @@
 // diagnostic in the same run).
 // CHECK-DAG: error: store access is not valid on a read-only Input argument
 
-// `Input & Fused & _LegacyComputeOutput` (kernel `trait_transform_on_input`)
-// -- transform access on a read-only Input.
-// CHECK-DAG: error: transform access requires an Output argument
+// `Input & Fused & _LegacyComputeOutput` (kernel `trait_legacy_compute_on_input`)
+// -- legacy_compute access on a read-only Input.
+// CHECK-DAG: error: legacy_compute access requires an Output argument
 
 // `MutableInput & Fused & _LegacyComputeOutput`
-// (kernel `trait_transform_on_mutable_input`) -- transform access on a mutable
-// input; transform requires an Output (a second "transform access requires an
-// Output argument" diagnostic in the same run).
-// CHECK-DAG: error: transform access requires an Output argument
+// (kernel `trait_legacy_compute_on_mutable_input`) -- legacy_compute access on a
+// mutable input; legacy_compute requires an Output (a second "legacy_compute
+// access requires an Output argument" diagnostic in the same run).
+// CHECK-DAG: error: legacy_compute access requires an Output argument
 
 // `Output & Fused & _LegacyComputable` (kernel `trait_computable_on_signature`)
 // -- the compute capability on a signature. The graph compiler may deliver a
@@ -75,11 +75,25 @@
 // signature, which the store-fusion form can't satisfy.
 // CHECK-DAG: error: a _LegacyComputeOutput argument cannot require TileTensorable on the kernel signature
 
+// === Private parent ======================================================= //
+
+// `Input & _Typed` (kernel `trait_private_parent_only`) -- the private parent
+// with no public trait that refines it.
+// CHECK-DAG: error: _Typed is a private parent trait and can't bound a kernel tensor argument on its own
+
+// `_Typed` (shape fn `trait_shape_fn_private_parent_only`) -- the private parent
+// on a shape-fn arg.
+// CHECK-DAG: error: _Typed is a private parent trait and can't bound a shape-function tensor argument on its own
+
 // === Foreign trait ======================================================== //
 
 // `Output & TileTensorable & Copyable` (kernel `trait_foreign`) -- a foreign
 // (stdlib) trait in the bound.
 // CHECK-DAG: references 'Copyable', which is not a tensor-argument trait
+
+// `Workspace & TileTensorable` (kernel `trait_workspace_tensor`). A workspace
+// is not a tensor argument, so it composes with no tensor-argument trait.
+// CHECK-DAG: references 'Workspace', which is not a tensor-argument trait
 
 // `TensorTuple[*Ts]` with `Ts: TypeList[Trait=Input & TileTensorable & Movable, ...]`
 // (kernel `trait_tensor_tuple_movable`). The tuple puts no bound on its
@@ -109,13 +123,17 @@
 
 // `Loadable & TileTensorable` (shape fn `trait_shape_fn_loadable`) -- a fusion
 // access capability on a shape-fn arg.
-// CHECK-DAG: error: LoadAccess, Loadable, StoreAccess, Storable, _LegacyComputeOutput, and _LegacyComputable are fusion machinery
+// CHECK-DAG: error: LoadAccess, Loadable, StoreAccess, Storable, _LegacyComputeOutput, _LegacyComputable, and the legacy tile traits are fusion machinery
 
 module {}
 
 // === Stable storage marker ================================================ //
 
 // `Output & TileTensorable & Stable` (kernel `trait_stable_output`).
+// CHECK-DAG: error: Stable is not valid on an Output argument
+
+// `Output & Tensor & Stable` on `build_graph` (kernel
+// `trait_stable_output_on_build_graph`).
 // CHECK-DAG: error: Stable is not valid on an Output argument
 
 // `Input & Fused & Loadable & Stable` (kernel `trait_stable_fused`).
@@ -132,5 +150,11 @@ module {}
 // CHECK-DAG: error: shape-function tensor arguments must use tensor traits instead of 'VariadicTensors'
 // CHECK-DAG: error: shape-function tensor arguments must use tensor traits instead of '_FusedInputVariadicTensors'
 // CHECK-DAG: error: shape-function tensor arguments must use tensor traits instead of '_FusedOutputVariadicTensors'
-// CHECK-DAG: error: shape-function tensor arguments must use tensor traits instead of 'StableTensor'
-// CHECK-DAG: error: shape-function tensor arguments must use tensor traits instead of 'StableVariadicTensors'
+
+// === Shape-function result ================================================ //
+
+// Shape functions that return a type other than `Coord`
+// (`indexlist_shape_fn`, `int_shape_fn`, `raising_indexlist_shape_fn`).
+// CHECK-DAG: error: shape function for 'indexlist_shape_fn' must return the output shape as a `Coord`
+// CHECK-DAG: error: shape function for 'int_shape_fn' must return the output shape as a `Coord`
+// CHECK-DAG: error: shape function for 'raising_indexlist_shape_fn' must return the output shape as a `Coord`

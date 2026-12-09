@@ -36,6 +36,11 @@ struct MemExample(ImplicitlyCopyable, Copyable):
 
 def consume(var a: MemExample): pass
 
+def no_access(a: MemExample) __accesses(none a): pass
+
+@__unsafe_nested_origins_read_none
+def no_nested_access[origin: Origin](ptr: Pointer[MemExample, origin]): pass
+
 struct MemPair(Movable where False):
   var a: MemExample
   var b: MemExample
@@ -69,6 +74,29 @@ struct RegExample(ImplicitlyCopyable, RegisterPassable):
     pass
 
 def consume(var a: RegExample): pass
+
+# CHECK-LABEL: lit.fn @"no_access_is_not_a_lifetime_use
+def no_access_is_not_a_lifetime_use():
+  # expected-warning @+1 {{assignment to 'value' was never used}}
+  var value = MemExample()
+  # CHECK: %value = lit.var.decl
+  # CHECK: lit.call {{.*}}MemExample::@"__init__{{.*}}(%value)
+  # CHECK-NEXT: lit.call {{.*}}MemExample::@"__deinit__{{.*}}(%value)
+  # CHECK-NEXT: lit.var.lifetime.end %value
+  # CHECK-NEXT: [[IMM:%.*]] = lit.ref.immut %value
+  # CHECK-NEXT: lit.call {{.*}}no_access{{.*}}([[IMM]])
+  no_access(value)
+
+# CHECK-LABEL: lit.fn @"nested_no_access_is_not_a_lifetime_use
+def nested_no_access_is_not_a_lifetime_use():
+  var value = MemExample()
+  # CHECK: %value = lit.var.decl
+  # CHECK: lit.call {{.*}}MemExample::@"__init__{{.*}}(%value)
+  var ptr = Pointer(to=value)
+  # CHECK: lit.call {{.*}}MemExample::@"__deinit__{{.*}}(%value)
+  # CHECK-NEXT: lit.var.lifetime.end %value
+  # CHECK: lit.call {{.*}}no_nested_access{{.*}}({{.*}})
+  no_nested_access(ptr)
 
 # CHECK-LABEL: lit.fn @"destructors
 # CHECK-SAME: (%arg0: !lit.ref<!MemExample, mut {{.*}}> owned_in_mem)
@@ -181,17 +209,17 @@ struct Complicated(Movable where False):
 # pointer magically from memory.
 # CHECK-LABEL: lit.fn @"testTakePointeeAsOwned1
 def testTakePointeeAsOwned1(ptr: __mlir_type[`!kgen.pointer<`, MemExample, `>`]):
-  # This should run the destructor.
-  # CHECK-NEXT: [[REF1:%.*]] = lit.ref.from_pointer %ptr end_uninit :
+  # Each conversion introduces a separate lifetime, even for the same raw
+  # pointer. This is a compile-only test; executing it would destroy twice.
+  # CHECK-NEXT: [[REF1:%.*]] = lit.ref.from_pointer %ptr "(reference value)" end_uninit : {{.*}}"pointee`
   # CHECK-NEXT: lit.ownership.use [[REF1]]
+  # CHECK-NEXT: lit.call {{.*}}__deinit__{{.*}}([[REF1]])
   _ = __get_address_as_owned_value(ptr)
 
-  # This should run the destructor and not get omitted.
-  # CHECK-NEXT: [[REF2:%.*]] = lit.ref.from_pointer %ptr end_uninit :
+  # CHECK-NEXT: [[REF2:%.*]] = lit.ref.from_pointer %ptr "(reference value)" end_uninit : {{.*}}"pointee`
   # CHECK-NEXT: lit.ownership.use [[REF2]]
-  _ = __get_address_as_owned_value(ptr)
   # CHECK-NEXT: lit.call {{.*}}__deinit__{{.*}}([[REF2]])
-  # CHECK-NEXT: lit.call {{.*}}__deinit__{{.*}}([[REF1]])
+  _ = __get_address_as_owned_value(ptr)
 
 
 # CHECK-LABEL: lit.fn @"testTakePointeeAsOwned2
@@ -199,12 +227,12 @@ def testTakePointeeAsOwned2(ptr: __mlir_type[`!kgen.pointer<`, MemExample, `>`],
                           i1ptr: __mlir_type.`!kgen.pointer<i1>`):
 
   # The RValue can be consumed directly.
-  # CHECK-NEXT: [[REF:%.*]] = lit.ref.from_pointer %ptr end_uninit :
+  # CHECK-NEXT: [[REF:%.*]] = lit.ref.from_pointer %ptr "(reference value)" end_uninit :
   # CHECK-NEXT: lit.call {{.*}}consume{{.*}}([[REF]])
   consume(__get_address_as_owned_value(ptr))
 
   # i1 doesn't have ownership but should still work for generality.
-  # CHECK-NEXT: [[REF:%.*]] = lit.ref.from_pointer %i1ptr end_uninit :
+  # CHECK-NEXT: [[REF:%.*]] = lit.ref.from_pointer %i1ptr "(reference value)" end_uninit :
   # CHECK-NEXT: %ownedI1 = lit.var.decl
   # CHECK-NEXT: [[I1VAL:%.*]] = lit.load.consume [[REF]]
   # CHECK-NEXT: lifetime.start %ownedI1
@@ -220,7 +248,7 @@ def testTakePointeeAsOwned2(ptr: __mlir_type[`!kgen.pointer<`, MemExample, `>`],
 def testGetAsUninitializedObject(ptr: __mlir_type[`!kgen.pointer<`, MemExample, `>`]):
    # Overwriting the value in a __get_address_as_uninit_lvalue does not destroy
   # the memory, because it is uninit.
-  # CHECK-NEXT: [[REF:%.*]] = lit.ref.from_pointer %ptr start_uninit :
+  # CHECK-NEXT: [[REF:%.*]] = lit.ref.from_pointer %ptr "(reference value)" start_uninit : {{.*}}"pointee`
   # CHECK-NEXT: lit.call {{.*}}__init__{{.*}}([[REF]])
   __get_address_as_uninit_lvalue(ptr) = MemExample()
 
@@ -235,7 +263,7 @@ def testCondGetAsUninitializedObject(exit_early: __mlir_type.`!kgen.scalar<bool>
   if exit_early:
       return
 
-  # CHECK: [[REF:%.*]] = lit.ref.from_pointer %ptr start_uninit :
+  # CHECK: [[REF:%.*]] = lit.ref.from_pointer %ptr "(reference value)" start_uninit :
   # CHECK-NEXT: lit.call {{.*}}__init__{{.*}}([[REF]])
   # CHECK-NEXT: %none = kgen.param.constant: none
   # CHECK-NEXT: hlcf.return %none
@@ -1116,14 +1144,14 @@ def test_ref_field(var mem: MemPair):
   # Pointer comparison doesn't access the pointee so the value is already deleted.
 
   # CHECK: lit.ref.load %r
-  # CHECK: lit.ref.load %r
-  # CHECK: lit.call {{.*}}__eq__
-  _ = r == r
+  # CHECK-NEXT: lit.ref.load %r
   # CHECK-NEXT: lit.call {{.*}}MemPair::@"__deinit__
+  _ = r == r
+  # CHECK: lit.call {{.*}}__eq__
 
-def get_inner_ptr(s: String) -> UnsafePointer[UInt8, AnyOrigin[mut=True]]:
+def get_inner_ptr(s: String) -> Pointer[UInt8, AnyOrigin[mut=True]]:
   return {}
-def use_inner_pointer[origin: Origin[mut=True]](ptr: UnsafePointer[UInt8, origin]): pass
+def use_inner_pointer[origin: Origin[mut=True]](ptr: Pointer[UInt8, origin]): pass
 
 # CHECK-LABEL: lit.fn @"handleAnyLifetime1
 def handleAnyLifetime1():
@@ -1141,7 +1169,7 @@ def handleAnyLifetime2():
   # Make sure this keeps 'ui8' alive until after the call even though
   # the element is trivial.
   # CHECK: lit.call {{.*}}use_inner_pointer
-  use_inner_pointer(UnsafePointer(to=ui8))
+  use_inner_pointer(Pointer(to=ui8))
   # CHECK-NEXT: lit.var.lifetime.end %ui8
 
 # CHECK-LABEL: lit.fn @"handleAnyLifetime3
@@ -1152,7 +1180,7 @@ def handleAnyLifetime3():
     # CHECK-NEXT: lit.ref.store
     # CHECK-NEXT: lit.var.lifetime.end %a_packed_ptr
     # expected-warning @+1 {{assignment to 'a_packed_ptr' was never used}}
-    var a_packed_ptr = UnsafePointer[Int, AnyOrigin[mut=True]].unsafe_dangling()
+    var a_packed_ptr = Pointer[Int, AnyOrigin[mut=True]].unsafe_dangling()
 
     # CHECK-NEXT: lit.call {{.*}}unsafe_dangling
     # CHECK-NEXT: lit.var.lifetime.start %a_packed_ptr
@@ -1161,7 +1189,7 @@ def handleAnyLifetime3():
 
     # This shouldn't be treated as a use of `a_packed_ptr`
     # expected-warning @+1 {{assignment to 'a_packed_ptr' was never used}}
-    a_packed_ptr = UnsafePointer[Int, AnyOrigin[mut=True]].unsafe_dangling()
+    a_packed_ptr = Pointer[Int, AnyOrigin[mut=True]].unsafe_dangling()
 
 
 def take_pack[*Ts: AnyType](*values: *Ts): pass
@@ -1171,7 +1199,7 @@ def take_pack[*Ts: AnyType](*values: *Ts): pass
 # https://github.com/modular/mojo/issues/3559
 def handleAnyLifetime4():
   var str = String()
-  var ptr = UnsafePointer(to=str)
+  var ptr = Pointer(to=str)
 
   # Should extend the lifetime of 'str'.
   take_pack(ptr)
@@ -1182,9 +1210,9 @@ def handleAnyLifetime4():
 
 
 struct A[origin: MutOrigin](Movable where False):
-    var data: UnsafePointer[Int, Self.origin]
+    var data: Pointer[Int, Self.origin]
     def __init__(out self):
-        self.data = UnsafePointer[Int, Self.origin].unsafe_dangling()
+        self.data = Pointer[Int, Self.origin].unsafe_dangling()
     def __deinit__(deinit self): pass
 
 def use_int(a: Int): pass
@@ -1382,7 +1410,7 @@ def use_parameterized_field():
   var s = MyParameterizedField[Dim](Dim(8), Dim(3))
   var litref = __get_mvalue_as_litref(s.b)
   var rebind = __mlir_op.`kgen.rebind`
-    [_type=Pointer[Int, origin_of(s.b)]._mlir_lit_ref](litref)
+    [_type=Pointer[Int, origin_of(s.b)]._mlir_type](litref)
   # expected-warning @+1 {{assignment to 'mvalue' was never used}}
   var mvalue = __get_litref_as_mvalue(rebind)
 
@@ -1505,7 +1533,7 @@ struct OccasionallyTrivial[a: Int](Movable where False):
     def __deinit__(deinit self):
         pass
 
-    comptime __del__is_trivial: Bool = Self.a == 0
+    comptime __unsafe_is_trivially_deinitable: Bool = Self.a == 0
 
     def use(ref self): pass
 

@@ -157,6 +157,7 @@ class DeepseekV3_2Config(DeepseekV3Config):
         kv_cache_config: KVCacheConfig,
         cache_dtype: DType,
     ) -> KVCacheParamInterface:
+        """Builds the KV cache parameters from the cache config."""
         mla_kv_params = DeepseekV3Config.construct_kv_params(
             huggingface_config=huggingface_config,
             pipeline_config=pipeline_config,
@@ -170,6 +171,7 @@ class DeepseekV3_2Config(DeepseekV3Config):
             sparse_indices_stride=sparse_selection_width(
                 mla_kv_params, huggingface_config.index_topk
             ),
+            sparse_physical_indices=True,
         )
 
         # Always store the indexer's K cache in float8_e4m3fn.
@@ -217,12 +219,9 @@ class DeepseekV3_2Config(DeepseekV3Config):
             speculative_method=speculative_method,
             num_draft_tokens=num_draft_tokens,
         )
-        # No kernel reads the indexer leaf's dispatch metadata, but it is part
-        # of the composite capture key, so it must not move with the context.
         assert isinstance(indexer_kv_params, MLAKVCacheParams)
-        indexer_kv_params = replace(
-            indexer_kv_params,
-            sparse_indices_stride=mla_kv_params.sparse_indices_stride,
+        indexer_kv_params = indexer_kv_params.joining_sparse_dispatch_of(
+            mla_kv_params
         )
         return MultiKVCacheParams.from_params(
             {"mla": mla_kv_params, "indexer": indexer_kv_params}
@@ -246,6 +245,9 @@ class DeepseekV3_2Config(DeepseekV3Config):
 
         Args:
             pipeline_config: The MAX Engine pipeline configuration.
+            model_config: The model config entry this config is built from,
+                or ``None`` with the entry taken from ``pipeline_config``.
+            max_seq_len: The sequence length the graph is traced for.
 
         Returns:
             An initialized DeepseekV3_2Config instance.

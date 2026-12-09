@@ -49,7 +49,7 @@ def kernel2[x: Int, y: Int, z: Int]():
 
 
 @export
-def top() abi("Mojo"):
+def top() abi(.mojo):
     kernel[8, 8, 16]()
     kernel1[8, 8, 16]()
     kernel2[8, 8, 16]()

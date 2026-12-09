@@ -14,7 +14,7 @@ from std.pathlib import Path
 from std.sys import size_of
 
 from layout import Coord, TileTensor, TensorLayout, TensorEngine, coord
-from layout.tile_layout import Layout as TileLayout
+from layout.layout import Layout
 from layout.swizzle import Swizzle
 
 
@@ -27,7 +27,7 @@ def print_svg[
     //,
     swizzle: Optional[Swizzle] = None,
     memory_bank: Optional[Tuple[Int, Int]] = None,
-    element_layout: TileLayout = TileLayout(coord[1, 1], coord[0, 0]),
+    element_layout: Layout = Layout(coord[1, 1], coord[0, 0]),
 ](
     tensor_base: TileTensor[mut=False, ...],
     tensors: List[
@@ -46,7 +46,7 @@ def print_svg[
     _print_svg_impl[swizzle, memory_bank, element_layout](
         tensor_base, tensors, s, color_map
     )
-    if case .Some(file_path) = file_path:
+    if case .some(file_path) = file_path:
         file_path.write_text(s)
     else:
         print(s)
@@ -62,7 +62,7 @@ def _print_svg_impl[
     //,
     swizzle: Optional[Swizzle] = None,
     memory_bank: Optional[Tuple[Int, Int]] = None,
-    element_layout: TileLayout = TileLayout(coord[1, 1], coord[0, 0]),
+    element_layout: Layout = Layout(coord[1, 1], coord[0, 0]),
 ](
     tensor_base: TileTensor[mut=False, ...],
     tensors: List[
@@ -149,7 +149,7 @@ def _print_svg_impl[
             var idx = Int(tensor_base.layout(Coord(i, j)))
             var non_swizzled_idx = idx
 
-            comptime if case .Some(swizzle_fn) = swizzle:
+            comptime if case .some(swizzle_fn) = swizzle:
                 idx = swizzle_fn(idx)
 
             map[idx] = (i, j)
@@ -166,10 +166,11 @@ def _print_svg_impl[
                 cell_size,
                 '" fill="',
             )
-            if color_map and swizzle:
-                writer.write(color_map.value()(idx, 0))
-            else:
-                writer.write(colors[0])
+            match color_map:
+                case .some(color_fn) if swizzle:
+                    writer.write(color_fn(idx, 0))
+                case _:
+                    writer.write(colors[0])
             writer.write(
                 '" opacity="0.6" stroke="#E1E8ED" stroke-width="1"'
                 ' filter="url(#cellShadow)"/>\n'
@@ -190,7 +191,7 @@ def _print_svg_impl[
                 idx,
             )
 
-            comptime if case .Some(bank) = memory_bank:
+            comptime if case .some(bank) = memory_bank:
                 writer.write(
                     " b=",
                     ((idx * size_of[tensor_base.dtype]()) // bank[0]) % bank[1],

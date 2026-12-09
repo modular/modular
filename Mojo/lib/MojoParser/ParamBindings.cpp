@@ -103,81 +103,115 @@ static bool isReferenceFromOwnFnBody(ASTDecl &fnDecl, ASTDecl &useScope) {
   return false;
 }
 
+/// Emits an error and returns true if `fnDecl` is a nested function referenced
+/// from its own body.
+static bool diagnoseReferenceFromOwnFnBody(ASTDecl &fnDecl, SharedState &shared,
+                                           ASTDecl &useScope, SMLoc useLoc) {
+  if (!isReferenceFromOwnFnBody(fnDecl, useScope))
+    return false;
+  StringRef name = cast<DefASTDecl>(fnDecl).getOp().getDeclName().getValue();
+  auto diag =
+      shared.emitError(useLoc, "recursive references to nested functions are "
+                               "not supported; define '")
+      << name << "' at file scope";
+  diag.attachNote(fnDecl) << "nested function declared here";
+  return true;
+}
+
+TypedAttr LIT::getCtxBoundConstAttrForFn(ASTDecl &fnDecl, SharedState &shared,
+                                         StructTypeGenerator ctxGen,
+                                         VerifiedParamBindings &verified,
+                                         ASTDecl &useScope, SMLoc useLoc) {
+  if (diagnoseReferenceFromOwnFnBody(fnDecl, shared, useScope, useLoc))
+    return {};
+
+  ParameterEvaluationContext &evalContext = shared.getEvaluationContext();
+  FnOp funcOp = cast<DefASTDecl>(fnDecl).getOp();
+  auto unboundFn =
+      cast<GeneratorAttr>(funcOp.getFuncLiteralGenerator(evalContext));
+
+  // Rewrite the function literal from the struct's parameter space into the
+  // generator's: the struct's parameters become the generator body's values,
+  // which reference the generator's inputs, and the function's own parameters
+  // follow those inputs.
+  ArrayRef<TypedAttr> structValues = ctxGen.getStructType().getParamValues();
+  size_t numGenParams = ctxGen.getInputParamTypes().size();
+  ParameterEvaluator evaluator(structValues);
+  for (auto [idx, type] : llvm::enumerate(
+           unboundFn.getInputParamTypes().drop_front(structValues.size()))) {
+    evaluator.appendIndexBinding(ParamIndexRefAttr::get(
+        /*depth=*/0, numGenParams + idx, evaluator.getReboundType(type)));
+  }
+  TypedAttr body = evaluator.getReboundAttribute(unboundFn.getBody());
+
+  // Inference ran against this signature, so `verified`'s values and its
+  // discharged-constraint mask index its parameters and body constraints.
+  FnTypeGeneratorType signature =
+      fnDecl.getDeclFullSignature(ASTType(TypedAttr(ctxGen)));
+  auto ctxBoundFn = GeneratorAttr::get(signature.getInputParamTypes(), body,
+                                       signature.getParamListAttrs());
+
+  FailureOr<ParamsBindingArrayAttr> bindings = verified.materializeBinding();
+  if (failed(bindings))
+    return {};
+  DenseBoolArrayAttr discharged = KGEN::getDenseBoolArrayAttr(
+      ctxBoundFn.getContext(), verified.getDischargedBodyConstraints());
+  return BindParamsAttr::get(ctxBoundFn.getContext(), ctxBoundFn, *bindings,
+                             discharged, /*resultType=*/{}, &evalContext);
+}
+
 /// Utility function to perform substitutions of the bindings into the symbol
 /// for the given function declaration. It returns the resultant
-/// SymbolConstantAttr or produces an error message and returns null.
+/// function reference or produces an error message and returns null.
 TypedAttr LIT::getBoundConstAttrForFn(ASTDecl &fnDecl, SharedState &shared,
-                                      const VerifiedParamBindings &verified,
+                                      VerifiedParamBindings &verified,
                                       ASTDecl &useScope, SMLoc useLoc) {
   if (auto *defDecl = dyn_cast<DefASTDecl>(&fnDecl); defDecl) {
     FnOp funcOp = defDecl->getOp();
-    if (isReferenceFromOwnFnBody(fnDecl, useScope)) {
-      StringRef name = funcOp.getDeclName().getValue();
-      auto diag = shared.emitError(
-                      useLoc, "recursive references to nested functions are "
-                              "not supported; define '")
-                  << name << "' at file scope";
-      diag.attachNote(fnDecl) << "nested function declared here";
+    if (diagnoseReferenceFromOwnFnBody(fnDecl, shared, useScope, useLoc))
       return {};
-    }
 
     assert(!isa<TraitDeclOp>(funcOp->getParentOp()) &&
            "trait witness should always retrieved from a witness entry");
+    FailureOr<ParamsBindingArrayAttr> bindings = verified.materializeBinding();
+    if (failed(bindings))
+      return {};
     return funcOp.getFuncLiteralGenerator(
-        shared.getEvaluationContext(), verified.asAttr(),
+        shared.getEvaluationContext(), *bindings,
         verified.getDischargedBodyConstraints());
   }
 
   auto *witnessEntry = dyn_cast<WitnessASTDecl>(&fnDecl);
   assert(witnessEntry);
 
-  ArrayRef<TypedAttr> verifiedValues = verified.getValues();
-  // Must at least have one `_Self` parameter.
-  assert(!verifiedValues.empty());
+  SmallVector<TypedAttr> verifiedValues = verified.getDenseBindingArray();
+  // Must at least have one `_Self` parameter, and it must be bound.
+  assert(!verifiedValues.empty() && verifiedValues[0]);
 
   TypedAttr selfExpr = verifiedValues[0];
   auto signature =
       cast<FnTypeGeneratorType>(witnessEntry->getWitnessEntry().witnessType);
 
-  SmallVector<TypedAttr> paramValues;
-  paramValues.push_back(selfExpr);
-  for (Type t : signature.getInputParamTypes().drop_front())
-    paramValues.push_back(UnboundAttr::get(t));
-
   TraitSymbolAttr witnessFor = witnessEntry->traitSymbol;
 
   // Get the signature with only `_Self` bound.
-  signature = signature.getSpecializedGenerator(paramValues,
-                                                &shared.getEvaluationContext());
+  signature = signature.getSpecializedGenerator(
+      ParamsBindingArrayAttr::get(selfExpr.getContext(),
+                                  signature.getInputParamTypes().size(),
+                                  {selfExpr}),
+      &shared.getEvaluationContext());
 
   TypedAttr fnRef = shared.getEvaluationContext().getAndFold<GetWitnessAttr>(
       selfExpr, witnessFor, witnessEntry->getWitnessEntry().witnessName,
       signature);
 
-  ArrayRef<TypedAttr> remainingParamValues = verifiedValues.drop_front();
+  ArrayRef<TypedAttr> remainingParamValues =
+      ArrayRef(verifiedValues).drop_front();
   const llvm::BitVector &discharged = verified.getDischargedBodyConstraints();
   DenseBoolArrayAttr dischargedAttr =
       KGEN::getDenseBoolArrayAttr(fnRef.getContext(), discharged);
   return BindParamsAttr::get(fnRef.getContext(), fnRef, remainingParamValues,
                              dischargedAttr, &shared.getEvaluationContext());
-}
-
-TypedAttr LIT::getBoundConstAttrForFn(ASTDecl &fnDecl,
-                                      const ParamBindings &unverified) {
-  VerifiedParamBindings verifiedBindings;
-  if (!unverified.empty()) {
-    FnTypeGeneratorType signature = fnDecl.getDeclFullSignature();
-    // Check that the signature can be rebound with our set of bindings.
-    ParamInf inference(unverified, signature.getInputParamTypes(),
-                       signature.getParamListAttrs(),
-                       /*allowImplicitConversions=*/true, &fnDecl,
-                       /*discardError=*/false);
-    verifiedBindings = inference.inferForStruct();
-    if (!verifiedBindings)
-      return {};
-  }
-  return getBoundConstAttrForFn(fnDecl, unverified.shared, verifiedBindings,
-                                unverified.declScope, unverified.getExprLoc());
 }
 
 void ParamBindings::dump() const { llvm::errs() << parameters << "\n"; }

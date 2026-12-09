@@ -12,7 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 """Common text-generation pipeline backed by real MAX workers.
 
-Chains a :class:`MAXTokenizer`, a :class:`MAXModelWorker`, and a
+Chains a :class:`MAXTokenizer`, a :class:`ModelWorker`, and a
 :class:`ChatParserWorker` so a single :class:`PipelineConfig` drives
 tokenization, decoding, and response parsing through the cascade runtime.
 Because the config already names the model's tool and reasoning parsers, the
@@ -23,6 +23,8 @@ model is loaded.
 from __future__ import annotations
 
 from collections.abc import AsyncIterable
+from pathlib import Path
+from typing import TYPE_CHECKING
 
 from max.experimental.cascade.interfaces.gen_ai import (
     GenAIChunk,
@@ -34,13 +36,22 @@ from max.experimental.cascade.pipelines.chat_parser import (
     ChatParserConfig,
     ChatParserWorker,
 )
-from max.experimental.cascade.workers.max_model_worker import MAXModelWorker
+from max.experimental.cascade.workers.max_model_worker import (
+    make_model_worker,
+)
 from max.experimental.cascade.workers.max_tokenizer import (
+    HFTokenizerOptions,
     make_tokenizer_worker,
 )
+from max.experimental.cascade.workers.model_worker import ModelWorker
+from max.experimental.cascade.workers.tokenizer_worker import TokenizerWorker
 from max.pipelines.lib.config import PipelineConfig
 from max.pipelines.lib.pipeline_runtime_config import DISABLE_PARSER_SENTINEL
 from max.pipelines.lib.reasoning import get_parser_cls as reasoning_parser_cls
+from max.pipelines.lib.registry import _retrieve_chat_template
+
+if TYPE_CHECKING:
+    from max.serve.config import Settings
 
 
 def chat_parser_config(config: PipelineConfig) -> ChatParserConfig:
@@ -84,6 +95,7 @@ def chat_parser_config(config: PipelineConfig) -> ChatParserConfig:
         reasoning_start=reasoning_start,
         reasoning_end=reasoning_end,
         tool_parser=config.runtime.tool_parser,
+        tool_call_policy=config.sampling.tool_call_policy,
     )
 
 
@@ -93,22 +105,46 @@ class CommonTextGenPipeline(GenAIPipeline):
     def __init__(
         self,
         config: PipelineConfig,
-        tokenizer_impl: str | None = None,
+        tokenizer_impl: str | type[TokenizerWorker] | None = None,
+        model_worker_impl: str | type[ModelWorker] | None = None,
+        settings: Settings | None = None,
+        mach_artifact: Path | None = None,
     ) -> None:
-        """Build the pipeline for *config*.
+        """Builds the pipeline for *config*.
 
         Args:
             config: Fully-specified ``PipelineConfig``. Its ``model_path``
                 seeds the tokenizer worker and the whole config drives the
                 model worker.
-            tokenizer_impl: Import path (``"module.path:ClassName"``) of the
-                ``TokenizerWorker`` subclass to construct, or ``None`` to use
-                the HuggingFace tokenizer.
+            tokenizer_impl: The ``TokenizerWorker`` subclass to construct,
+                as the class or as a ``"module.path:ClassName"`` import path,
+                or ``None`` to pick per model (see
+                :func:`make_tokenizer_worker`).
+            model_worker_impl: The ``ModelWorker`` subclass to construct, as
+                the class or as a ``"module.path:ClassName"`` import path, or
+                ``None`` to use the MAX Serve model worker.
+            settings: The server settings the model worker reads for queue
+                caps, heartbeat, and telemetry. ``None`` builds them from the
+                environment.
+            mach_artifact: The pipeline artifact the Mach model worker boots,
+                when *model_worker_impl* is the Mach model worker.
         """
         self.tokenizer = make_tokenizer_worker(
-            config.model.model_path, tokenizer_impl
+            config.model.model_path,
+            tokenizer_impl,
+            config.sampling.tool_call_policy,
+            mach_artifact,
+            HFTokenizerOptions(
+                revision=config.model.huggingface_model_revision,
+                trust_remote_code=config.model.trust_remote_code,
+                chat_template=_retrieve_chat_template(
+                    config.model.chat_template
+                ),
+            ),
         )
-        self.model = MAXModelWorker(config)
+        self.model = make_model_worker(
+            config, model_worker_impl, settings, mach_artifact
+        )
         self.parser = ChatParserWorker(chat_parser_config(config))
 
     def supported_input_modalities(self) -> set[Modality]:
@@ -130,9 +166,19 @@ class CommonTextGenPipeline(GenAIPipeline):
         upstream worker) and the orchestrator never sits in the middle of every
         token doing per-chunk RPCs.
         """
-        tokens = await self.tokenizer.encode(req.messages)
-        gen_tokens = await self.model.decode(req.text, tokens)
+        encode_with_tools = (
+            getattr(self.tokenizer, "encode_with_tools", None)
+            if req.tools_enabled
+            else None
+        )
+        if encode_with_tools is not None:
+            tokens = await encode_with_tools(req.messages, req.tools)
+        else:
+            tokens = await self.tokenizer.encode(req.messages)
+        gen_tokens = await self.model.decode(
+            req.text.model_copy(update={"stop": None}), tokens
+        )
         text = await self.tokenizer.decode_stream(gen_tokens, True)
         return await self.parser.parse_stream(
-            text, req.tools_enabled, req.tool_schemas()
+            text, req.tools_enabled, req.tool_schemas(), req.text.stop
         )

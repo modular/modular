@@ -1,9 +1,9 @@
 // RUN: mo-opt --mlir-print-local-scope %s --mogg-import-packages --mo-to-map --map-fuse-views | FileCheck %s
 
 // ViewFuser is generic over IndexTransformOpInterface: it does not special-case
-// slice/broadcast/transpose, and it does not require its producer and consumer
-// to share a shape/index space the way ElementwiseFuser does -- that's what
-// lets a view fuse into a consumer of a different shape.
+// slice/broadcast/transpose, and it does not restrict how its consumer reads
+// the producer the way ElementwiseFuser does -- that's what lets a view fuse
+// into a consumer of a different shape.
 
 // A slice feeding a transpose of a different shape: the transpose's own
 // index-transform result (not the raw shared index) becomes the slice's loop
@@ -12,7 +12,7 @@
 // CHECK-LABEL: mo.graph @sliceIntoTranspose
 // CHECK:       %{{.*}} = map.iter.elementwise<[32, 3]>
 // CHECK:       index   (%[[IDX:.*]]: !map.index<2>) -> !mo.tensor<[32, 3], f32> {
-// CHECK-NEXT:  %[[TIDX:.*]] = map.index.transpose<{{.*}}> (%[[IDX]], %{{.*}})
+// CHECK-NEXT:  %[[TIDX:.*]] = map.index.transpose<{{.*}}> (%[[IDX]])
 // CHECK-NEXT:  %[[SIDX:.*]] = map.index.slice<{{.*}}> (%[[TIDX]], %{{.*}})
 // CHECK-NEXT:  %[[VAL:.*]] = map.load %{{.*}}[%[[SIDX]]]
 // CHECK-NEXT:  map.store %{{.*}}[%[[IDX]]] = %[[VAL]]
@@ -63,7 +63,7 @@ mo.graph @sliceIntoElementwise(%input: !mo.tensor<[10, 64], f32>, %other: !mo.te
 // CHECK:       %{{.*}} = map.iter.elementwise<[1, 32, 3]>
 // CHECK:       index   (%[[IDX3:.*]]: !map.index<3>) -> !mo.tensor<[1, 32, 3], f32> {
 // CHECK-NEXT:  %[[BIDX:.*]] = map.index.broadcast<{{.*}}> (%[[IDX3]])
-// CHECK-NEXT:  %[[TIDX2:.*]] = map.index.transpose<{{.*}}> (%[[BIDX]], %{{.*}})
+// CHECK-NEXT:  %[[TIDX2:.*]] = map.index.transpose<{{.*}}> (%[[BIDX]])
 // CHECK-NEXT:  %[[SIDX3:.*]] = map.index.slice<{{.*}}> (%[[TIDX2]], %{{.*}})
 // CHECK-NEXT:  %[[VAL3:.*]] = map.load %{{.*}}[%[[SIDX3]]]
 // CHECK-NEXT:  map.store %{{.*}}[%[[IDX3]]] = %[[VAL3]]

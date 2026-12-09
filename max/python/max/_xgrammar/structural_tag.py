@@ -54,8 +54,10 @@ class JSONSchemaFormat(BaseModel):
         "minimax_xml",
         "deepseek_xml",
         "deepseek_v41_xml",
+        "deepseek_v4_xml",
         "glm_xml",
         "minimax_m3_xml",
+        "hy_v4_xml",
     ] = "json"
     """How to parse the content. Valid values:
 
@@ -69,10 +71,15 @@ class JSONSchemaFormat(BaseModel):
       ``<{dsml_token}parameter name="key" string="true|false">value</{dsml_token}parameter>``.
     - ``"deepseek_v41_xml"`` — DeepSeek-V4.1 XML:
       ``<{dsml_token} parameter name="key" string="true|false">value</{dsml_token} parameter>``.
+    - ``"deepseek_v4_xml"`` — DeepSeek-V4-Flash-0731 XML: ``"deepseek_v41_xml"`` with
+      unspaced tags, ``<{dsml_token}parameter name="key" ...>``.
     - ``"glm_xml"`` — GLM 5 / 5.1 / 5.2 XML:
       ``<arg_key>key</arg_key><arg_value>value</arg_value>``.
     - ``"minimax_m3_xml"`` — MiniMax M3 tag-prefixed XML:
       ``prefix<key>value prefix</key>``.
+    - ``"hy_v4_xml"`` — Hy4 XML, GLM's pairs with ``:opensource`` tags and no
+      framing whitespace:
+      ``<arg_key:opensource>key</arg_key:opensource><arg_value:opensource>value</arg_value:opensource>``.
     """
     any_order: bool = False
     """Allow object properties to appear in any order."""
@@ -101,6 +108,13 @@ class JSONSchemaFormat(BaseModel):
     """Prefix emitted before every XML open and close tag."""
     xml_require_paired_tags: bool = False
     """Require declared, paired XML member tags instead of variable keys."""
+    xml_python_literals: bool = False
+    """Let a top-level ``qwen_xml`` value also spell ``None``, ``True`` and
+    ``False`` where its schema admits the value and no string arm takes the
+    word, for templates that render values with ``| string``."""
+    xml_nullable_members_optional: bool = False
+    """Let an object omit a required member whose schema admits ``null``,
+    for templates that leave ``null`` arguments out of the call."""
     any_whitespace: bool = True
     """Allow any whitespace between JSON elements."""
     indent: Optional[int] = None

@@ -10,8 +10,8 @@ description: >
 
 {/* VERIFIED: TokenKinds.def, Lexer.cpp, Signatures.h, Signatures.cpp,
      ExprNode.h, ParserExprs.cpp, ParserStmts.cpp, ParserBase.h
-     Compiler verified: 2026-10-02, Mojo 1.2.0.dev2026100205 (7791487a)
-     Last updated: 2026-10-15 (adds match, case, and reserved but unused keywords) */}
+     Compiler verified: 2026-11-30, Mojo 1.3.0.dev2026113005 (a86bb859)
+     Last updated: 2026-11-30 (adds guard; async and await lex as reserved words) */}
 
 {/* In TokenKinds.def, `_` is declared with TOK_KEYWORD rather than
      TOK_PUNCTUATION. This is an internal classification used by the
@@ -90,6 +90,7 @@ These keywords control which code runs and in what order.
 | `if`       | Conditional execution                   |
 | `elif`     | Additional condition in an `if` chain   |
 | `else`     | Default branch in conditionals or loops |
+| `guard`    | Early exit unless a condition holds     |
 | `for`      | Iteration loop                          |
 | `while`    | Conditional loop                        |
 | `break`    | Exits the innermost loop                |
@@ -171,11 +172,13 @@ These keywords are also literals. They produce a value directly.
 
 ### Reserved but unused
 
-These words are keywords with no current use. Like other keywords, they
-can't be used as names unless escaped.
+These words are keywords with no current stable use. Like other keywords,
+they can't be used as names unless escaped.
 
 | Keyword    | Notes                    |
 |------------|--------------------------|
+| `async`    | Experimental; warns      |
+| `await`    | Experimental; warns      |
 | `class`    | Use `struct`             |
 | `del`      |                          |
 | `fn`       | Removed; use `def`       |
@@ -205,20 +208,21 @@ They control ownership and mutability:
 
 {/* markdownlint-disable MD013 */}
 
-| Convention | Role                 | Meaning                                                     |
-|------------|----------------------|-------------------------------------------------------------|
-| (`imm`)    | Argument             | Immutable reference to an existing value (default behavior) |
-| `mut`      | Argument             | Mutable reference to an existing value                      |
-| `out`      | Argument             | Returns a value without a return arrow                      |
-| `deinit`   | Argument             | Destructive transfer; end of a value's lifecycle            |
-| `var`      | Argument or variable | Independent mutable owned copy of the value                 |
-| `ref`      | Argument or variable | Reference that doesn't own the value                        |
+| Convention | Role                 | Meaning                                               |
+|------------|----------------------|-------------------------------------------------------|
+| (`imm`)    | Argument             | Non-owning immutable reference (default behavior)     |
+| `mut`      | Argument             | Non-owning mutable reference                          |
+| `out`      | Argument             | Returns a value without a return arrow                |
+| `deinit`   | Argument             | Destructive transfer; end of a value's lifecycle      |
+| `var`      | Argument or variable | Independent mutable owned copy of the value           |
+| `ref`      | Argument or variable | Non-owning reference that can be mutable or immutable |
 
 {/* markdownlint-enable MD013 */}
 
-`var` and `ref` also appear in **variable declarations**, where `var`
-creates a scoped mutable variable and `ref` creates a scoped reference
-binding:
+`var` and `ref` also appear in **variable declarations**. A `var` declaration
+creates a scoped mutable variable. A `ref` declaration creates a non-owning
+alias to existing storage; its origin and mutability are inferred from the
+initializer:
 
 ```mojo
 struct CountingTool:
@@ -235,6 +239,12 @@ def main():
     var data: List[Int] = [1, 2, 3]
     ref view = data        # ref binds a reference, no copying
 ```
+
+As an argument convention, `ref` similarly binds a non-owning reference to the
+caller's value. The function can only read through the argument. A plain `ref`
+argument infers its origin, including the origin's mutability, from the value
+passed in. The `ref[origin]` form explicitly names or constrains the origin so a
+function can relate the argument to another argument or return value.
 
 A `self` argument without a convention is an immutable reference. Modifying
 it requires `mut`:

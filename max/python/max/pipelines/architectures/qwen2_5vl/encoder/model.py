@@ -23,8 +23,8 @@ from max.dtype import DType
 from max.engine import InferenceSession, Model
 from max.graph import DeviceRef, Graph, TensorType
 from max.graph.weights import Weights
-from max.nn.embedding import Embedding
-from max.nn.layer import Module
+from max.nn.legacy.embedding import Embedding
+from max.nn.legacy.layer import Module
 from max.pipelines.architectures.llama3.weight_adapters import (
     LLAMA_SAFETENSOR_MAPPING as QWEN_SAFETENSOR_MAP,
 )
@@ -79,6 +79,7 @@ class Qwen25VLEncoderModel(ComponentModel):
         self.load_model()
 
     def load_model(self) -> Callable[..., Any]:
+        """Loads the encoder's weights, one shard per device."""
         embed_state: dict[str, Any] = {}
         transform_state: dict[str, Any] = {}
 
@@ -167,7 +168,7 @@ class Qwen25VLEncoderModel(ComponentModel):
     def __call__(self, token_input: Any) -> tuple[Any]:
         """Run text encoder: embed_tokens → transformer → normed output.
 
-        Accepts both Buffer (v2) and experimental Tensor (v3 compat).
+        Accepts a :class:`~max.driver.Buffer` or a :class:`~max.tensor.Tensor`.
         Returns a tuple wrapping the result in the same type as input.
         """
         # Extract Buffer from _Tensor if needed
@@ -179,7 +180,7 @@ class Qwen25VLEncoderModel(ComponentModel):
         result_buf = transform_result[0]
 
         if is_tensor:
-            from max.experimental.tensor import Tensor as _Tensor
+            from max.tensor import Tensor as _Tensor
 
             return (_Tensor(storage=result_buf),)
 

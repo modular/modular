@@ -31,11 +31,11 @@ repository:
   ```
 
 - Run `max` to generate text with a model (requires a
-  [compatible GPU](https://max.modular.com/packages#gpu-compatibility)):
+  [compatible GPU](https://max.modular.com/system-requirements/#gpu-compatibility)):
 
   ```bash
   ./bazelw run //max/python/max/_entrypoints:pipelines -- generate \
-    --model Qwen/Qwen3.5-0.8B --max-batch-size 1 --max-length 10000 \
+    --model Qwen/Qwen3.5-0.8B --max-batch-size 1 --max-length 8000 \
     --prompt "The sky is blue because"
   ```
 

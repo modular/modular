@@ -11,66 +11,49 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-comptime _kStartTensorMarker = "["
-comptime _kEndTensorMarker = "]"
-comptime _kTensorFiller = "..., "
-comptime _kCompactMaxElemsToPrint = 7
-comptime _kCompactElemPerSide = _kCompactMaxElemsToPrint // 2
+comptime _start_tensor_marker = "["
+comptime _end_tensor_marker = "]"
+comptime _tensor_filler = "..., "
+comptime _compact_max_elems_to_print = 7
+comptime _compact_elem_per_side = _compact_max_elems_to_print // 2
 
 
 def _serialize_elements_compact[
     dtype: DType,
     SerializeFnType: def[T: Writable](elem: T) -> None,
     //,
-](
-    ptr: OptionalPointer[Scalar[dtype], ImmutAnyOrigin],
-    len: Int,
-    serialize_fn: SerializeFnType,
-):
-    serialize_fn(_kStartTensorMarker)
-    if len < _kCompactMaxElemsToPrint:
+](ptr: Pointer[Scalar[dtype], _], len: Int, serialize_fn: SerializeFnType):
+    serialize_fn(_start_tensor_marker)
+    if len < _compact_max_elems_to_print:
         _serialize_elements_complete(ptr, len, serialize_fn)
-        serialize_fn(_kEndTensorMarker)
+        serialize_fn(_end_tensor_marker)
         return
 
-    _serialize_elements_complete(ptr, _kCompactElemPerSide, serialize_fn)
+    _serialize_elements_complete(ptr, _compact_elem_per_side, serialize_fn)
     serialize_fn(", ")
-    serialize_fn(_kTensorFiller)
-    var tail_ptr: OptionalPointer[
-        Scalar[dtype], ImmutAnyOrigin
-    ] = ptr.unsafe_value().unsafe_offset(len - _kCompactElemPerSide)
-    _serialize_elements_complete(tail_ptr, _kCompactElemPerSide, serialize_fn)
-    serialize_fn(_kEndTensorMarker)
+    serialize_fn(_tensor_filler)
+    var tail_ptr = ptr.unsafe_offset(len - _compact_elem_per_side)
+    _serialize_elements_complete(tail_ptr, _compact_elem_per_side, serialize_fn)
+    serialize_fn(_end_tensor_marker)
 
 
 def _serialize_elements_complete[
-    dtype: DType,
     SerializeFnType: def[T: Writable](elem: T) -> None,
     //,
-](
-    ptr: OptionalPointer[Scalar[dtype], ImmutAnyOrigin],
-    len: Int,
-    serialize_fn: SerializeFnType,
-):
+](ptr: Pointer[Scalar[_], _], len: Int, serialize_fn: SerializeFnType):
     if len == 0:
         return
-    var p = ptr.unsafe_value()
-    serialize_fn(p.unsafe_load())
+    serialize_fn(ptr.unsafe_load())
     for i in range(1, len):
         serialize_fn(", ")
-        serialize_fn(p.unsafe_load(i))
+        serialize_fn(ptr.unsafe_load(i))
 
 
 def _serialize_elements[
-    dtype: DType,
     SerializeFnType: def[T: Writable](elem: T) -> None,
     //,
     compact: Bool = False,
-](
-    ptr: OptionalPointer[Scalar[dtype], ImmutAnyOrigin],
-    len: Int,
-    serialize_fn: SerializeFnType,
-):
+](ptr: Pointer[Scalar[_], _], len: Int, serialize_fn: SerializeFnType):
     comptime if compact:
         _serialize_elements_compact(ptr, len, serialize_fn)
     else:
@@ -85,7 +68,7 @@ def _serialize[
     serialize_shape: Bool = True,
     serialize_end_line: Bool = True,
 ](
-    ptr: OptionalPointer[Scalar[dtype], ImmutAnyOrigin],
+    ptr: Pointer[Scalar[dtype], _],
     shape: List[Int],
     serialize_fn: SerializeFnType,
 ):
@@ -112,7 +95,7 @@ def _serialize[
     # Open parens for every other dimension other than row_elem_count &
     # column_elem_count
     for _ in range(2, rank):
-        serialize_fn(_kStartTensorMarker)
+        serialize_fn(_start_tensor_marker)
 
     # We are basically printing a bunch of 2D tensors in succession
     # So if a tensor is of num_matrices * row_elem_count * column_elem_count
@@ -128,7 +111,7 @@ def _serialize[
     while matrix_idx < num_matrices:
         if matrix_idx > 0:
             serialize_fn(",\n")
-        serialize_fn(_kStartTensorMarker)
+        serialize_fn(_start_tensor_marker)
 
         # Print row.
         var row_idx = 0
@@ -136,9 +119,7 @@ def _serialize[
             if row_idx > 0:
                 serialize_fn("\n")
 
-            var row_ptr: OptionalPointer[
-                Scalar[dtype], ImmutAnyOrigin
-            ] = ptr.unsafe_value().unsafe_offset(
+            var row_ptr = ptr.unsafe_offset(
                 matrix_idx * matrix_elem_count + row_idx * column_elem_count
             )
             _serialize_elements[compact=True](
@@ -154,28 +135,28 @@ def _serialize[
             # Intermediate rows are filled with "..." and row_idx is advanced to third
             # from last.
             if (
-                row_elem_count >= _kCompactMaxElemsToPrint
-                and row_idx == _kCompactElemPerSide
+                row_elem_count >= _compact_max_elems_to_print
+                and row_idx == _compact_elem_per_side
             ):
                 serialize_fn("\n")
-                serialize_fn(_kTensorFiller)
-                row_idx = row_elem_count - _kCompactElemPerSide
+                serialize_fn(_tensor_filler)
+                row_idx = row_elem_count - _compact_elem_per_side
 
-        serialize_fn(_kEndTensorMarker)
+        serialize_fn(_end_tensor_marker)
         matrix_idx += 1
 
         # Again intermediate matrices are skipped for compactness.
         if (
-            num_matrices >= _kCompactMaxElemsToPrint
-            and matrix_idx == _kCompactElemPerSide
+            num_matrices >= _compact_max_elems_to_print
+            and matrix_idx == _compact_elem_per_side
         ):
             serialize_fn("\n")
-            serialize_fn(_kTensorFiller)
-            matrix_idx = num_matrices - _kCompactElemPerSide
+            serialize_fn(_tensor_filler)
+            matrix_idx = num_matrices - _compact_elem_per_side
 
     # Now every element is printed. We just have to close all open parens.
     for _ in range(2, rank):
-        serialize_fn(_kEndTensorMarker)
+        serialize_fn(_end_tensor_marker)
 
     if serialize_dtype:
         serialize_fn(", dtype=")

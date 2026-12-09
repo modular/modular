@@ -66,10 +66,6 @@ struct _ZeroStartingRange[dtype: DType = .int](
         return curr
 
     @inline(.always)
-    def __has_next__(self) -> Bool:
-        return self.__len__() > 0
-
-    @inline(.always)
     def __len__(self) -> Int:
         return _len_as_int(self.end - self.curr)
 
@@ -356,7 +352,7 @@ struct _StridedRange[dtype: DType = .int, forward: Bool = True](
         # count exceeds the dtype's range don't overflow.
         #
         # TODO(MSTDL-3087): `int64` and `int` have nothing wider to widen to,
-        # so a span past `Int.MAX` wraps here and the count comes out wrong
+        # so a span past `Int.max` wraps here and the count comes out wrong
         # instead of asserting the way the unsigned side does.
         comptime assert Self.dtype.is_signed(), "dtype must be signed"
 
@@ -386,7 +382,7 @@ struct _StridedRange[dtype: DType = .int, forward: Bool = True](
     @inline(.always)
     def __len__(self) -> Int:
         comptime if Self.dtype.is_unsigned():
-            # `bounds()` clamps an unsigned count > `Int.MAX` for the size
+            # `bounds()` clamps an unsigned count > `Int.max` for the size
             # hint; `len()` must not hide that, so assert the exact count fits.
             return _len_as_int(self._unsigned_count())
         else:
@@ -452,7 +448,7 @@ struct _StridedRange[dtype: DType = .int, forward: Bool = True](
         comptime assert Self.dtype.is_integral(), "dtype must be integral"
 
         comptime if Self.dtype.is_unsigned():
-            # An unsigned range's element count can exceed `Int.MAX`;
+            # An unsigned range's element count can exceed `Int.max`;
             # `_scalar_range_bounds` clamps the lower bound and reports an
             # unknown (`None`) upper bound in that case.
             return _scalar_range_bounds(self._unsigned_count())
@@ -591,13 +587,13 @@ def _len_as_int[dtype: DType](n: Scalar[dtype]) -> Int:
     """Converts a non-negative range length to `Int`.
 
     `len()` returns `Int`, but an unsigned range's element count can exceed
-    `Int.MAX`. Silently clamping there would hide the true length and let
+    `Int.max`. Silently clamping there would hide the true length and let
     indexed access read the wrong element, so asking for `len()` in that case
     is a bug: assert instead. Use `bounds()`, whose upper bound is `None`, for
     the size hint of such a range.
     """
     comptime if size_of[Scalar[dtype]]() >= size_of[Int]():
-        assert UInt(n) <= UInt(Int.MAX), "range length exceeds Int.MAX"
+        assert UInt(n) <= UInt(Int.max), "range length exceeds Int.max"
 
     return Int(n)
 
@@ -606,8 +602,8 @@ def _scalar_range_bounds[
     dtype: DType
 ](len: Scalar[dtype]) -> Tuple[Int, Optional[Int]]:
     comptime if size_of[Scalar[dtype]]() >= size_of[Int]():
-        if unlikely(UInt(len) > UInt(Int.MAX)):
-            return (Int.MAX, None)
+        if unlikely(UInt(len) > UInt(Int.max)):
+            return (Int.max, None)
 
     return (Int(len), {Int(len)})
 

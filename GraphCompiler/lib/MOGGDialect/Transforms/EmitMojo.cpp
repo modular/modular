@@ -17,11 +17,13 @@
 #include "GraphCompiler/MOGGDialect/MOGGInterfaces.h" // IWYU: needed for type declarations used via MOGG::
 #include "GraphCompiler/MOGGDialect/MOGGOps.h"
 #include "GraphCompiler/MOGGDialect/MOGGPasses.h"
+#include "GraphCompiler/MOGGDialect/Support/MojoStubCompiler.h"
 #include "GraphCompiler/MOSHDialect/MOSHAttrs.h"
 #include "Support/CommonCLOptions.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/Support/ToolOutputFile.h"
 
+#include "mlir/Analysis/SymbolTableAnalysis.h"
 #include "mlir/Dialect/Index/IR/IndexOps.h"
 
 #include <filesystem>
@@ -150,28 +152,44 @@ struct EmitMojo : public impl::EmitMojoBase<EmitMojo> {
     auto loc = moduleOp->getLoc();
     OpBuilder builder(ctx);
     MojoRegistry registry(moduleOp);
-    MOGG::EmitMojoState state(registry, enableOpTraceComments,
-                              enableComputeLambdas,
-                              moggDebugDumpFusedTensorSpecs);
-    state.moduleOp = moduleOp;
+    MOGG::EmitMojoState state(
+        registry,
+        getAnalysis<mlir::SymbolTableAnalysis>().getTopLevelSymbolTable(),
+        enableOpTraceComments, enableComputeLambdas,
+        moggDebugDumpFusedTensorSpecs);
 
     // Import mojo stdlib packages and compiler directives.
     for (auto [package, as] : MOGG::kPackagesToImport) {
       if (as.empty())
-        state.builder.import(package);
+        state.file->import(package);
       else
-        state.builder.importAs(package, as);
+        state.file->importAs(package, as);
     }
-    // A plain `import` brings in no `__extension`s; importing a name does. A
-    // declarative launch calls device context methods that a target can add
-    // as extensions.
-    state.builder.importFrom("max.gpu.host._legacy.device_context",
-                             "DeviceContext as _DeviceContextExtensions");
+
+    // The built-in kernel packages the registry was built from, under their own
+    // names so a kernel's fully-qualified path resolves. `mogg-import-packages`
+    // recorded them: `builtin_kernels` is a namespace, so importing it alone
+    // reaches nothing inside it, and the packages under it are whatever that
+    // pass found rather than a list this file carries. A name the loop above
+    // already imported is skipped, because a second import redefines it.
+    if (auto packages = moduleOp->getAttrOfType<mlir::ArrayAttr>(
+            MOGG::kBuiltInKernelPackagesAttrName)) {
+      for (mlir::Attribute attr : packages) {
+        llvm::StringRef package = llvm::cast<mlir::StringAttr>(attr).getValue();
+        bool alreadyImported = false;
+        for (const auto &entry : MOGG::kPackagesToImport)
+          alreadyImported |= entry.first == package;
+        // Plain, not aliased: the name a dotted import binds is its first
+        // component, which several of these share.
+        if (!alreadyImported)
+          state.file->import(package);
+      }
+    }
 
     // Import mojo packages for the custom kernel libraries.
     for (const auto &kernelLibraryPath : kernelLibraryPaths) {
       auto moduleName = std::filesystem::path(kernelLibraryPath).stem();
-      state.builder.import(moduleName.string());
+      state.file->import(moduleName.string());
     }
 
     // Library imports bind only the top-level package, so under
@@ -185,10 +203,33 @@ struct EmitMojo : public impl::EmitMojoBase<EmitMojo> {
       if (structName.empty())
         continue;
       if (importedKernelModules.insert(moduleName).second)
-        state.builder.import(moduleName.str());
+        state.file->import(moduleName.str());
     }
 
-    state.builder.newline();
+    // The Mojo function that each device's driver plugin names as its target,
+    // which `AsyncUnpackOp` emits a call to. Resolve it once per device here,
+    // and import the function's module.
+    if (auto deviceInfos = moduleOp->getAttrOfType<mlir::DictionaryAttr>(
+            MO::DeviceInfoMapping::kAttrName)) {
+      for (auto entry : deviceInfos) {
+        auto info = llvm::dyn_cast<DeviceInfoAttr>(entry.getValue());
+        if (!info)
+          continue;
+        std::string target = MOGG::getMojoTargetForApi(info.getApi());
+        if (target.empty())
+          continue;
+        // For a Mojo target function located at:
+        //     my_plugin.target.default_foo_accelerator()
+        // add `my_plugin.target` to the imported modules list.
+        auto [moduleName, functionName] = llvm::StringRef(target).rsplit('.');
+        if (!functionName.empty() &&
+            importedKernelModules.insert(moduleName).second)
+          state.file->import(moduleName.str());
+        state.deviceMojoTargets[entry.getName().getValue()] = std::move(target);
+      }
+    }
+
+    state.file->newline();
 
     for (auto &&kernelStub : llvm::make_early_inc_range(
              moduleOp.getBodyRegion().getOps<MOGG::FuncOp>())) {
@@ -201,7 +242,7 @@ struct EmitMojo : public impl::EmitMojoBase<EmitMojo> {
     // Append any deferred struct definitions (fusion structs emitted by
     // BindLambdaOp). Mojo processes all module-scope declarations before
     // compiling function bodies, so ordering doesn't matter.
-    auto mojoText = state.builder.str() + state.structDefsBuilder.str();
+    auto mojoText = state.file.str();
 
     // Compute a base file name for the dump from the names of non-subgraph
     // ModelOps (user-visible model names) joined by "+", or "graph" when there

@@ -77,9 +77,9 @@ def _launch_norm_full[
 ](
     in_ptr: MutPointer[Scalar[in_dtype], MutAnyOrigin],
     out_ptr: MutPointer[Scalar[in_dtype], MutAnyOrigin],
-    gamma_ptr: ImmPointer[Scalar[in_dtype], ImmutAnyOrigin],
+    gamma_ptr: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
     rows: Int,
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
 ) raises:
     """Standalone RMSNorm over the full `[rows, num_cols]` tensor (M3
     input_layernorm is replicate -> norms all `rows` on every GPU). Fixed
@@ -89,12 +89,14 @@ def _launch_norm_full[
     var out_buf = TileTensor(out_ptr, row_major(Coord(rows, num_cols)))
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def input_fn[
         width: Int
     ](coords: Coord) {var in_buf} -> SIMD[in_dtype, width]:
         return in_buf.load[width=width](coords)
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def output_fn[
         width: SIMDLength, alignment: Int
     ](coords: Coord, val: SIMD[in_dtype, width]) {var out_buf} -> None:
@@ -114,7 +116,7 @@ def _verify_results[
     num_cols: Int,
 ](
     num_rows: Int,
-    list_of_ctx: List[DeviceContext],
+    list_of_ctx: List[DeviceContext[]],
     signal_buffers: List[DeviceBuffer[.uint8]],
     cb_shards: List[CacheBustingBuffer[in_dtype]],
     rank_sigs: Array[MutPointer[Signal, MutAnyOrigin], ngpus],
@@ -131,7 +133,7 @@ def _verify_results[
 
     # Shard views (non-rotated, offset 0) and full output views.
     comptime ShardType = TileTensor[
-        in_dtype, type_of(row_major(Coord(0, num_cols))), ImmutAnyOrigin
+        in_dtype, type_of(row_major(Coord(0, num_cols))), ImmAnyOrigin
     ]
     comptime FullType = TileTensor[
         mut=True,
@@ -140,18 +142,18 @@ def _verify_results[
         MutAnyOrigin,
     ]
     comptime GammaType = TileTensor[
-        in_dtype, type_of(row_major(Coord(0))), ImmutAnyOrigin
+        in_dtype, type_of(row_major(Coord(0))), ImmAnyOrigin
     ]
     var in_shards = Array[ShardType, ngpus](
         fill_with=lambda (i: Int) -> ShardType: ShardType(
-            rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+            rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                 cb_shards[i].offset_ptr(0)
             ),
             row_major(Coord(config.rank_units(i), num_cols)),
         )
     )
     var gamma_view = GammaType(
-        rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+        rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
             gamma_dev.unsafe_ptr()
         ),
         row_major(Coord(num_cols)),
@@ -254,12 +256,9 @@ def _verify_results[
 
     var frac_gt1 = Float32(gt1_ulp) / Float32(full_n)
     print(
-        "NORM(fused vs host ref): frac>1ULP =",
-        frac_gt1 * 100.0,
-        "%, max_ulp =",
-        max_ulp,
-        "| residual (sum_out vs standalone AG) mismatches =",
-        sum_mismatch,
+        t"NORM(fused vs host ref): frac>1ULP = {frac_gt1 * 100.0} %, max_ulp ="
+        t" {max_ulp} | residual (sum_out vs standalone AG) mismatches ="
+        t" {sum_mismatch}"
     )
     if frac_gt1 > 0.01 or max_ulp > 4:
         raise Error(
@@ -297,7 +296,7 @@ def bench_allgather_rmsnorm[
     quantize: Bool = False,
     cache_busting: Bool = True,
     verify: Bool = True,
-](num_rows: Int, mut b: Bench, list_of_ctx: List[DeviceContext]) raises:
+](num_rows: Int, mut b: Bench, list_of_ctx: List[DeviceContext[]]) raises:
     comptime assert (
         not quantize
     ), "all-gather+RMSNorm baseline is bf16-only (quantize=False)"
@@ -386,7 +385,7 @@ def bench_allgather_rmsnorm[
         list_of_ctx[i].synchronize()
 
     comptime ShardType = TileTensor[
-        in_dtype, type_of(row_major(Coord(0, num_cols))), ImmutAnyOrigin
+        in_dtype, type_of(row_major(Coord(0, num_cols))), ImmAnyOrigin
     ]
     comptime FullType = TileTensor[
         mut=True,
@@ -395,11 +394,11 @@ def bench_allgather_rmsnorm[
         MutAnyOrigin,
     ]
     comptime GammaType = TileTensor[
-        in_dtype, type_of(row_major(Coord(0))), ImmutAnyOrigin
+        in_dtype, type_of(row_major(Coord(0))), ImmAnyOrigin
     ]
     var in_shards = Array[ShardType, ngpus](
         fill_with=lambda (i: Int) -> ShardType: ShardType(
-            rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+            rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                 cb_shards[i].unsafe_ptr()
             ),
             row_major(Coord(config.rank_units(i), num_cols)),
@@ -422,7 +421,7 @@ def bench_allgather_rmsnorm[
         )
     )
     var gamma_shard = GammaType(
-        rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+        rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
             gamma_dev.unsafe_ptr()
         ),
         row_major(Coord(num_cols)),
@@ -448,7 +447,7 @@ def bench_allgather_rmsnorm[
         .unsafe_ptr()
         .as_unsafe_any_origin()
     )
-    var gamma_ptr = rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+    var gamma_ptr = rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
         gamma_dev.unsafe_ptr().as_unsafe_any_origin()
     )
     for i in range(ngpus):
@@ -473,7 +472,7 @@ def bench_allgather_rmsnorm[
     ) {imm}:
         comptime for _j in range(ngpus):
             in_shards[_j] = ShardType(
-                rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+                rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                     cb_shards[_j].offset_ptr(cache_iter)
                 ),
                 row_major(Coord(rank_counts[_j], num_cols)),
@@ -481,12 +480,13 @@ def bench_allgather_rmsnorm[
 
     # ===== Variant 1: all-gather only -> t_AG =====
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def bench_ag_iter(
-        mut bench: Bencher, ctx: DeviceContext, ctx_idx: Int
+        mut bench: Bencher, ctx: DeviceContext[], ctx_idx: Int
     ) raises {mut in_shards, imm}:
         @inline(.always)
         def call_fn(
-            ctx_inner: DeviceContext, cache_iter: Int
+            ctx_inner: DeviceContext[], cache_iter: Int
         ) raises {mut in_shards, imm}:
             _rebuild_shards(cache_iter, in_shards)
             # Rebuild per-rank all-gather output views (into ag_full) for the timed AG.
@@ -520,11 +520,12 @@ def bench_allgather_rmsnorm[
 
     # ===== Variant 2: standalone RMSNorm on a cold full tensor -> t_norm =====
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def bench_norm_cold_iter(
-        mut bench: Bencher, ctx: DeviceContext, ctx_idx: Int
+        mut bench: Bencher, ctx: DeviceContext[], ctx_idx: Int
     ) raises {imm}:
         @inline(.always)
-        def call_fn(ctx_inner: DeviceContext, cache_iter: Int) raises {imm}:
+        def call_fn(ctx_inner: DeviceContext[], cache_iter: Int) raises {imm}:
             if num_rows > 0:
                 _launch_norm_full[
                     in_dtype, num_cols, epsilon, weight_offset_f32
@@ -548,12 +549,13 @@ def bench_allgather_rmsnorm[
 
     # ===== Variant 3: AG then RMSNorm on the live gathered output -> t_chained =
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def bench_chained_iter(
-        mut bench: Bencher, ctx: DeviceContext, ctx_idx: Int
+        mut bench: Bencher, ctx: DeviceContext[], ctx_idx: Int
     ) raises {mut in_shards, imm}:
         @inline(.always)
         def call_fn(
-            ctx_inner: DeviceContext, cache_iter: Int
+            ctx_inner: DeviceContext[], cache_iter: Int
         ) raises {mut in_shards, imm}:
             _rebuild_shards(cache_iter, in_shards)
             # Rebuild per-rank all-gather output views (into ag_full) for the timed AG.
@@ -597,12 +599,13 @@ def bench_allgather_rmsnorm[
 
     # ===== Variant 4: fused all-gather + RMSNorm kernel -> t_fused =====
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def bench_fused_iter(
-        mut bench: Bencher, ctx: DeviceContext, ctx_idx: Int
+        mut bench: Bencher, ctx: DeviceContext[], ctx_idx: Int
     ) raises {mut in_shards, imm}:
         @inline(.always)
         def call_fn(
-            ctx_inner: DeviceContext, cache_iter: Int
+            ctx_inner: DeviceContext[], cache_iter: Int
         ) raises {mut in_shards, imm}:
             _rebuild_shards(cache_iter, in_shards)
             allgather_rmsnorm(
@@ -628,11 +631,12 @@ def bench_allgather_rmsnorm[
 
     # ===== Variant 5: shape-gated dispatch =====
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def bench_dispatch_iter(
-        mut bench: Bencher, ctx: DeviceContext, ctx_idx: Int
+        mut bench: Bencher, ctx: DeviceContext[], ctx_idx: Int
     ) raises {imm}:
         @inline(.always)
-        def call_fn(ctx_inner: DeviceContext, cache_iter: Int) raises {imm}:
+        def call_fn(ctx_inner: DeviceContext[], cache_iter: Int) raises {imm}:
             var in_shards = Array[ShardType, ngpus](uninitialized=True)
             _rebuild_shards(cache_iter, in_shards)
 
@@ -729,9 +733,7 @@ def main() raises:
 
     var num_devices = DeviceContext.number_of_devices()
     if num_devices < num_gpus:
-        print(
-            "Need", num_gpus, "GPUs but only found", num_devices, "- skipping."
-        )
+        print(t"Need {num_gpus} GPUs but only found {num_devices} - skipping.")
         return
 
     _ = enable_p2p()
@@ -739,19 +741,13 @@ def main() raises:
         print("P2P not enabled, skipping benchmark.")
         return
 
-    var list_of_ctx = List[DeviceContext]()
+    var list_of_ctx = List[DeviceContext[]]()
     for i in range(num_gpus):
         list_of_ctx.append(DeviceContext(device_id=i))
 
     print(
-        "Benchmarking all-gather + RMSNorm (no quant):",
-        num_gpus,
-        "GPUs,",
-        in_dtype,
-        ",",
-        num_rows,
-        "x",
-        num_cols,
+        t"Benchmarking all-gather + RMSNorm (no quant): {num_gpus} GPUs,"
+        t" {in_dtype} , {num_rows} x {num_cols}"
     )
 
     var m = Bench(BenchConfig(num_repetitions=1))

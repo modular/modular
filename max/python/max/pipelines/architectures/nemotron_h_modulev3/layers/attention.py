@@ -20,25 +20,23 @@ from __future__ import annotations
 
 import math
 
+from max import functional as F
 from max.driver import CPU
 from max.dtype import DType
-from max.experimental import functional as F
-from max.experimental.nn import Module
-from max.experimental.nn.common_layers.functional_kernels import (
-    flash_attention_ragged,
-)
-from max.experimental.nn.common_layers.kv_cache import PagedCacheValues
-from max.experimental.nn.common_layers.linear import (
+from max.nn import Module
+from max.nn._graph_ops import fused_qkv_ragged_matmul
+from max.nn.attention_mask import MHAMaskVariant
+from max.nn.common_layers.kv_cache import PagedCacheValues
+from max.nn.common_layers.linear import (
     QKVLinear,
     RowParallelLinear,
     col_parallel,
 )
-from max.experimental.nn.common_layers.mesh_axis import TP
-from max.experimental.sharding import DeviceMesh, NamedMapping
-from max.experimental.tensor import Tensor
-from max.nn.attention import MHAMaskVariant
-from max.nn.kernels import fused_qkv_ragged_matmul
+from max.nn.common_layers.mesh_axis import TP
+from max.nn.kernels import flash_attention_ragged
 from max.nn.kv_cache import KVCacheParams
+from max.tensor import Tensor
+from max.tensor.sharding import DeviceMesh, NamedMapping
 
 from ..model_config import NemotronHConfig
 
@@ -110,6 +108,7 @@ class NemotronHAttention(Module[[Tensor, PagedCacheValues, Tensor], Tensor]):
         kv_collection: PagedCacheValues,
         input_row_offsets: Tensor,
     ) -> Tensor:
+        """Runs the attention over ``x``, reading and updating the KV cache."""
         layer_idx = F.constant(self.layer_idx, DType.uint32, device=CPU())
         n_devices = kv_collection.n_devices
         q = F.functional(fused_qkv_ragged_matmul)(

@@ -1,6 +1,7 @@
 """Public API accessors to reduce the number of load statements needed in BUILD.bazel files."""
 
 load("@rules_pkg//pkg:mappings.bzl", _pkg_filegroup = "pkg_filegroup", _pkg_files = "pkg_files", _strip_prefix = "strip_prefix")
+load("//bazel/internal:cc_transition.bzl", _tsan_variant = "tsan_variant")  # buildifier: disable=bzl-visibility
 load("//bazel/internal:copy_files.bzl", _copy_files = "copy_files")  # buildifier: disable=bzl-visibility
 load("//bazel/internal:dialect_checksum.bzl", _dialect_checksum = "dialect_checksum")  # buildifier: disable=bzl-visibility
 load("//bazel/internal:kgen.bzl", _kgen_kernel = "kgen_kernel")  # buildifier: disable=bzl-visibility
@@ -26,15 +27,17 @@ load("//bazel/internal:modular_versioned_expand_template.bzl", _modular_versione
 load("//bazel/internal:mojo_binary.bzl", _mojo_binary = "mojo_binary")  # buildifier: disable=bzl-visibility
 load("//bazel/internal:mojo_filecheck_test.bzl", _mojo_filecheck_test = "mojo_filecheck_test")  # buildifier: disable=bzl-visibility
 load("//bazel/internal:mojo_library.bzl", _mojo_library = "mojo_library")  # buildifier: disable=bzl-visibility
-load("//bazel/internal:mojo_merged_precompile.bzl", _mojo_merged_precompile = "mojo_merged_precompile")  # buildifier: disable=bzl-visibility
+load("//bazel/internal:mojo_package_group.bzl", _mojo_package_group = "mojo_package_group")  # buildifier: disable=bzl-visibility
 load("//bazel/internal:mojo_shared_library.bzl", _mojo_shared_library = "mojo_shared_library")  # buildifier: disable=bzl-visibility
 load("//bazel/internal:mojo_test.bzl", _mojo_test = "mojo_test")  # buildifier: disable=bzl-visibility
 load("//bazel/internal:mojo_test_environment.bzl", _mojo_test_environment = "mojo_test_environment")  # buildifier: disable=bzl-visibility
+load("//bazel/internal:mojo_toolchain.bzl", _MojoBuildEnvInfo = "MojoBuildEnvInfo", _mojo_toolchain = "mojo_toolchain")  # buildifier: disable=bzl-visibility
 load("//bazel/internal:overlay_layer.bzl", _overlay_layer = "overlay_layer")  # buildifier: disable=bzl-visibility
 load("//bazel/internal:overlay_srcs.bzl", _overlay_srcs = "overlay_srcs")  # buildifier: disable=bzl-visibility
 load("//bazel/internal:py_repl.bzl", _py_repl = "py_repl")  # buildifier: disable=bzl-visibility
 load("//bazel/pip:pip_requirement.bzl", _requirement = "pip_requirement")
 
+MojoBuildEnvInfo = _MojoBuildEnvInfo
 dialect_checksum = _dialect_checksum
 kgen_kernel = _kgen_kernel
 lit_tests = _lit_tests
@@ -46,9 +49,9 @@ modular_run_binary_test = _modular_run_binary_test
 modular_sphinx_docs = _modular_sphinx_docs
 modular_versioned_expand_template = _modular_versioned_expand_template
 mojo_filecheck_test = _mojo_filecheck_test
-mojo_merged_precompile = _mojo_merged_precompile
 mojo_test = _mojo_test
 mojo_test_environment = _mojo_test_environment
+mojo_toolchain = _mojo_toolchain
 overlay_layer = _overlay_layer
 overlay_srcs = _overlay_srcs
 pkg_filegroup = _pkg_filegroup
@@ -56,6 +59,7 @@ pkg_files = _pkg_files
 py_repl = _py_repl
 requirement = _requirement
 strip_prefix = _strip_prefix
+tsan_variant = _tsan_variant
 
 def modular_py_test(tags = [], **kwargs):
     if "external-exclusive" in tags:
@@ -84,11 +88,16 @@ def modular_cc_library(name, **kwargs):
     # TODO(SDLC-4549): the profiler (Tracy) is still stubbed in OSS; source-build
     # it in a follow-up (needs the tracy deps wired in OSS).
     if name == "Profiling":
-        # Headers only, with every Tracy backend compiled out (no @tracy dep).
+        # Headers only, with every Tracy backend and M_PROFILE_RANGE compiled
+        # out (no @tracy dep).
         _modular_cc_library(
             name = name,
             hdrs = kwargs.get("hdrs", []),
-            defines = ["TRACY_CUDA_ENABLE=0", "TRACY_ROCM_ENABLE=0"],
+            defines = [
+                "TRACY_CUDA_ENABLE=0",
+                "TRACY_ROCM_ENABLE=0",
+                "MODULAR_PROFILE_RANGES=0",
+            ],
             deps = ["//Support:TimeProfiler", "@llvm-project//llvm:Support"],
         )
         return
@@ -103,13 +112,14 @@ def modular_shared_library(name = None, **kwargs):
     # TODO(SDLC-4549): profiler plugin still stubbed in OSS; see modular_cc_library.
     if name in ["MAXProfilerPlugin"]:
         # Provide TimeProfiler for now since that may be what they're actually after
-        _modular_cc_library(name = name, deps = ["//Support:TimeProfiler"])
+        _modular_shared_library(name = name, deps = ["//Support:TimeProfiler"])
         return
 
     _modular_shared_library(name = name, **kwargs)
 
 mojo_binary = _mojo_binary
 mojo_library = _mojo_library
+mojo_package_group = _mojo_package_group
 mojo_shared_library = _mojo_shared_library
 modular_py_binary = _modular_py_binary
 mef = _mef

@@ -180,7 +180,7 @@ def ConstantFold : Pass<"mo-constant-fold", "ModuleOp"> {
     "M::MAP::MAPDialect",
     "M::MOGG::MOGGDialect",
     "M::MGP::MGPDialect",
-    "M::GRT::GRTDialect",
+    "M::MLRT::GRT::GRTDialect",
     "M::KGEN::KGENDialect",
     "M::KGEN::LIT::LITDialect",
     "M::KGEN::POP::POPDialect",
@@ -237,10 +237,12 @@ def SupportConversionsTest : Pass<"mo-support-conversions-test", "ModuleOp"> {
 }
 
 def ValidateDevicesPass : Pass<"mo-validate-devices", "GraphOp"> {
-  let summary = "Validates that each data type used in tensors in the graph "
-                "can be implemented on the target device.";
+  let summary = "Validates that each data type an op computes on can be "
+                "implemented on the target device.";
   let description = [{
-    Checks the graph's inputs and outputs.
+    Checks the tensor operands and results of every op that is not exempt. An
+    op is exempt when it implements `MO_PreservedDuringKernelLowering` and
+    reports that any data type may pass through it.
   }];
 
   let options = [
@@ -402,6 +404,21 @@ def HoistConstantSubgraphsIntoParent : Pass<"mo-hoist-constant-subgraphs-into-pa
   }];
 }
 
+def HoistConstantsOutOfIf : Pass<"mo-hoist-constants-out-of-if", "GraphOp"> {
+  let summary = "Hoist constant-derived ops out of mo.if branches.";
+  let description = [{
+    Moves each side-effect-free op in an mo.if that is computed only from
+    constants and weights in front of the mo.if. Equal ops from different
+    branches each move, and are not merged. An op whose result is larger
+    than its operands, such as a broadcast, stays in the branch with the
+    users it fuses into, unless it reaches them only through a copy to
+    another device. ExecInvariantCodeMotion doesn't lift ops out of control
+    flow, so this lets it move them to the init block. An mo.if inside a
+    loop is left as it is, because ops moved in front of it would still run
+    on every iteration.
+  }];
+}
+
 def RemoveUnusedOps : Pass<"remove-unused-ops", "GraphOp"> {
   let summary = "Remove unused (dead) MO operations from the graph";
   let description = [{
@@ -448,6 +465,22 @@ def MergeAdjacentParallels :
   }];
 }
 
+def DecomposeComposites
+    : Pass<"mo-decompose-composites", "GraphOp"> {
+  let summary = "Replace each composite no kernel implements with its parts.";
+  let description = [{
+    Runs right before `mo-to-map`, after the patterns that fuse composites
+    with their neighbors. A composite that has no kernel registered for its
+    device becomes the ops it is made of, so the graph compiler fuses them and
+    generates its kernel. A composite a target implements, as plugins do for
+    rms_norm, keeps running that kernel.
+  }];
+
+  let dependentDialects = [
+    "M::MOSH::MOSHDialect",
+  ];
+}
+
 def MarkStableTensorsPass : Pass<"mo-mark-stable-tensors", "GraphOp"> {
   let summary = "Route operands that a kernel's build_graph declares stable "
                 "through mo.stable.create.";
@@ -455,9 +488,12 @@ def MarkStableTensorsPass : Pass<"mo-mark-stable-tensors", "GraphOp"> {
     In a `mo.graph` carrying the `isDeviceGraph` attribute, resolves every
     kernel-backed op to its `mogg.kernel.decl` and maps the op's operands onto
     the kernel's `build_graph` signature. Each operand that lands on a
-    `StableTensor` / `StableVariadicTensors` argument is rewritten to go
-    through `mo.stable.create`, so the operand type carries the `stable` bit
+    `Stable` tensor trait argument is rewritten to go through
+    `mo.stable.create`, so the operand type carries the `stable` bit
     that kernel-stub setup and emission key off.
+
+    Beforehand, every distributed collective with a per-device form is
+    expanded into one bundled op per participating device
 
     Graphs without the `isDeviceGraph` attribute are no-ops.
   }];

@@ -23,6 +23,7 @@
 #include "MLRT/Driver/DeviceContext/DeviceContext.h"
 #include "Support/ErrorOr.h"
 #include "Support/RCRef.h"
+#include "Support/SymbolExport.h"
 
 #include <chrono>
 #include <cstdint>
@@ -44,11 +45,12 @@ using CpuDeviceEventRef = RCRef<CpuDeviceEvent>;
 using CpuDeviceStreamRef = RCRef<CpuDeviceStream>;
 using CpuDeviceTimerRef = RCRef<CpuDeviceTimer>;
 
-class CpuDevice : public Device {
+class MODULAR_CXX_EXPORT CpuDevice : public Device {
 public:
   static constexpr API api = Device::cpuAPI;
 
-  CpuDevice(Device::MemInfo memInfo = Device::MemInfo());
+  CpuDevice(Device::MemInfo memInfo = Device::MemInfo(),
+            bool useMemoryManager = true);
   ~CpuDevice() override;
 
   ErrorOr<int> getApiVersion() const override;
@@ -154,10 +156,10 @@ public:
                                   size_t valSize) override;
 
   // DeviceFunction loading and execution.
-  ErrorOr<DeviceFunctionRef>
-  loadFunction(StringRef moduleName, StringRef functionName, StringRef code,
-               int32_t maxDynamicSharedBytes, StringRef debugLevel,
-               int32_t optimizationLevel) override;
+  ErrorOr<DeviceFunctionRef> loadFunction(StringRef moduleName,
+                                          StringRef functionName,
+                                          StringRef code, StringRef debugLevel,
+                                          int32_t optimizationLevel) override;
   ErrorOrSuccess enqueueFunctionExecDirect(
       const DeviceFunction &func, uint32_t gridX, uint32_t gridY,
       uint32_t gridZ, uint32_t blockX, uint32_t blockY, uint32_t blockZ,

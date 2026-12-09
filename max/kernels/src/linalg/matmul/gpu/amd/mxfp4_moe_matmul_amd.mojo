@@ -38,7 +38,7 @@ from max.gpu import (
     warp_id,
 )
 from max.gpu.sync import barrier
-from max.gpu.host import DeviceContext
+from max.gpu.host import DeviceContext, GridBlockLaunchConfig
 from std.math import align_up, ceildiv
 from std.sys import align_of, simd_width_of
 from std.utils import StaticTuple
@@ -51,7 +51,7 @@ from layout import (
 )
 from layout._utils import make_amd_buffer_resource
 from layout.tile_tensor import stack_allocation
-from layout.tile_layout import col_major, row_major
+from layout.layout import col_major, row_major
 
 from linalg.arch.amd.block_scaled_mma import (
     CDNA4F8F6F4MatrixFormat,
@@ -283,7 +283,7 @@ struct MXFP4MoERoutedMatmul[
         var a_bc = make_amd_buffer_resource(a_tt)
 
         # ---- SMEM for A ----
-        var a_smem = stack_allocation[DType.uint8, address_space=.SHARED](
+        var a_smem = stack_allocation[DType.uint8, address_space=.shared](
             row_major[Self.BM, Self.BK_BYTES]()
         )
 
@@ -502,14 +502,14 @@ def _mxfp4_moe_matmul_routed_kernel[
     EIEngine: TensorEngine,
 ](
     c: TileTensor[mut=True, out_dtype, CLayout, MutAnyOrigin, Engine=CEngine],
-    a: TileTensor[.uint8, ALayout, ImmutAnyOrigin, Engine=AEngine],
-    b_pre: TileTensor[.uint8, BLayout, ImmutAnyOrigin, Engine=BEngine],
-    sfa_pre: TileTensor[.uint8, SFALayout, ImmutAnyOrigin, Engine=SFAEngine],
-    sfb_pre: TileTensor[.uint8, SFBLayout, ImmutAnyOrigin, Engine=SFBEngine],
+    a: TileTensor[.uint8, ALayout, ImmAnyOrigin, Engine=AEngine],
+    b_pre: TileTensor[.uint8, BLayout, ImmAnyOrigin, Engine=BEngine],
+    sfa_pre: TileTensor[.uint8, SFALayout, ImmAnyOrigin, Engine=SFAEngine],
+    sfb_pre: TileTensor[.uint8, SFBLayout, ImmAnyOrigin, Engine=SFBEngine],
     sorted_token_ids: TileTensor[
-        .uint32, STILayout, ImmutAnyOrigin, Engine=STIEngine
+        .uint32, STILayout, ImmAnyOrigin, Engine=STIEngine
     ],
-    expert_ids: TileTensor[.int32, EILayout, ImmutAnyOrigin, Engine=EIEngine],
+    expert_ids: TileTensor[.int32, EILayout, ImmAnyOrigin, Engine=EIEngine],
     num_tokens: Int32,
     size_expert_ids: Int32,
 ):
@@ -647,8 +647,10 @@ def mxfp4_moe_matmul_amd_routed[
         expert_ids,
         Int32(num_tokens),
         Int32(size_expert_ids),
-        grid_dim=(ceildiv(N, Kernel.BN), size_expert_ids),
-        block_dim=Kernel.num_threads,
+        execution_config=GridBlockLaunchConfig(
+            grid_dim=(ceildiv(N, Kernel.BN), size_expert_ids),
+            block_dim=Kernel.num_threads,
+        ),
     )
 
 

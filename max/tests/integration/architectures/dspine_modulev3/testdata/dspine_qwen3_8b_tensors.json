@@ -1,0 +1,469 @@
+{
+"repo": "tencent/Qwen3-8B-DSpine-b16",
+"tensors": {
+"draft_block_causal_version": [
+"I64",
+[]
+],
+"fc.weight": [
+"BF16",
+[
+4096,
+20480
+]
+],
+"hidden_norm.weight": [
+"BF16",
+[
+4096
+]
+],
+"last_write_refine_version": [
+"I64",
+[]
+],
+"layers.0.input_layernorm.weight": [
+"BF16",
+[
+4096
+]
+],
+"layers.0.mlp.down_proj.weight": [
+"BF16",
+[
+4096,
+12288
+]
+],
+"layers.0.mlp.gate_proj.weight": [
+"BF16",
+[
+12288,
+4096
+]
+],
+"layers.0.mlp.up_proj.weight": [
+"BF16",
+[
+12288,
+4096
+]
+],
+"layers.0.post_attention_layernorm.weight": [
+"BF16",
+[
+4096
+]
+],
+"layers.0.self_attn.k_norm.weight": [
+"BF16",
+[
+128
+]
+],
+"layers.0.self_attn.k_proj.weight": [
+"BF16",
+[
+1024,
+4096
+]
+],
+"layers.0.self_attn.o_proj.weight": [
+"BF16",
+[
+4096,
+4096
+]
+],
+"layers.0.self_attn.q_norm.weight": [
+"BF16",
+[
+128
+]
+],
+"layers.0.self_attn.q_proj.weight": [
+"BF16",
+[
+4096,
+4096
+]
+],
+"layers.0.self_attn.v_proj.weight": [
+"BF16",
+[
+1024,
+4096
+]
+],
+"layers.1.input_layernorm.weight": [
+"BF16",
+[
+4096
+]
+],
+"layers.1.mlp.down_proj.weight": [
+"BF16",
+[
+4096,
+12288
+]
+],
+"layers.1.mlp.gate_proj.weight": [
+"BF16",
+[
+12288,
+4096
+]
+],
+"layers.1.mlp.up_proj.weight": [
+"BF16",
+[
+12288,
+4096
+]
+],
+"layers.1.post_attention_layernorm.weight": [
+"BF16",
+[
+4096
+]
+],
+"layers.1.self_attn.k_norm.weight": [
+"BF16",
+[
+128
+]
+],
+"layers.1.self_attn.k_proj.weight": [
+"BF16",
+[
+1024,
+4096
+]
+],
+"layers.1.self_attn.o_proj.weight": [
+"BF16",
+[
+4096,
+4096
+]
+],
+"layers.1.self_attn.q_norm.weight": [
+"BF16",
+[
+128
+]
+],
+"layers.1.self_attn.q_proj.weight": [
+"BF16",
+[
+4096,
+4096
+]
+],
+"layers.1.self_attn.v_proj.weight": [
+"BF16",
+[
+1024,
+4096
+]
+],
+"layers.2.input_layernorm.weight": [
+"BF16",
+[
+4096
+]
+],
+"layers.2.mlp.down_proj.weight": [
+"BF16",
+[
+4096,
+12288
+]
+],
+"layers.2.mlp.gate_proj.weight": [
+"BF16",
+[
+12288,
+4096
+]
+],
+"layers.2.mlp.up_proj.weight": [
+"BF16",
+[
+12288,
+4096
+]
+],
+"layers.2.post_attention_layernorm.weight": [
+"BF16",
+[
+4096
+]
+],
+"layers.2.self_attn.k_norm.weight": [
+"BF16",
+[
+128
+]
+],
+"layers.2.self_attn.k_proj.weight": [
+"BF16",
+[
+1024,
+4096
+]
+],
+"layers.2.self_attn.o_proj.weight": [
+"BF16",
+[
+4096,
+4096
+]
+],
+"layers.2.self_attn.q_norm.weight": [
+"BF16",
+[
+128
+]
+],
+"layers.2.self_attn.q_proj.weight": [
+"BF16",
+[
+4096,
+4096
+]
+],
+"layers.2.self_attn.v_proj.weight": [
+"BF16",
+[
+1024,
+4096
+]
+],
+"layers.3.input_layernorm.weight": [
+"BF16",
+[
+4096
+]
+],
+"layers.3.mlp.down_proj.weight": [
+"BF16",
+[
+4096,
+12288
+]
+],
+"layers.3.mlp.gate_proj.weight": [
+"BF16",
+[
+12288,
+4096
+]
+],
+"layers.3.mlp.up_proj.weight": [
+"BF16",
+[
+12288,
+4096
+]
+],
+"layers.3.post_attention_layernorm.weight": [
+"BF16",
+[
+4096
+]
+],
+"layers.3.self_attn.k_norm.weight": [
+"BF16",
+[
+128
+]
+],
+"layers.3.self_attn.k_proj.weight": [
+"BF16",
+[
+1024,
+4096
+]
+],
+"layers.3.self_attn.o_proj.weight": [
+"BF16",
+[
+4096,
+4096
+]
+],
+"layers.3.self_attn.q_norm.weight": [
+"BF16",
+[
+128
+]
+],
+"layers.3.self_attn.q_proj.weight": [
+"BF16",
+[
+4096,
+4096
+]
+],
+"layers.3.self_attn.v_proj.weight": [
+"BF16",
+[
+1024,
+4096
+]
+],
+"layers.4.input_layernorm.weight": [
+"BF16",
+[
+4096
+]
+],
+"layers.4.mlp.down_proj.weight": [
+"BF16",
+[
+4096,
+12288
+]
+],
+"layers.4.mlp.gate_proj.weight": [
+"BF16",
+[
+12288,
+4096
+]
+],
+"layers.4.mlp.up_proj.weight": [
+"BF16",
+[
+12288,
+4096
+]
+],
+"layers.4.post_attention_layernorm.weight": [
+"BF16",
+[
+4096
+]
+],
+"layers.4.self_attn.k_norm.weight": [
+"BF16",
+[
+128
+]
+],
+"layers.4.self_attn.k_proj.weight": [
+"BF16",
+[
+1024,
+4096
+]
+],
+"layers.4.self_attn.o_proj.weight": [
+"BF16",
+[
+4096,
+4096
+]
+],
+"layers.4.self_attn.q_norm.weight": [
+"BF16",
+[
+128
+]
+],
+"layers.4.self_attn.q_proj.weight": [
+"BF16",
+[
+4096,
+4096
+]
+],
+"layers.4.self_attn.v_proj.weight": [
+"BF16",
+[
+1024,
+4096
+]
+],
+"norm.weight": [
+"BF16",
+[
+4096
+]
+],
+"selected_prefix_bridge.codebook": [
+"BF16",
+[
+151936,
+1024
+]
+],
+"selected_prefix_bridge.early_read_weights": [
+"BF16",
+[
+4,
+1024,
+4096
+]
+],
+"selected_prefix_bridge.feature_write_weights": [
+"BF16",
+[
+5,
+4096,
+512
+]
+],
+"selected_prefix_bridge.gate.bias": [
+"BF16",
+[
+512
+]
+],
+"selected_prefix_bridge.gate.weight": [
+"BF16",
+[
+512,
+1024
+]
+],
+"selected_prefix_bridge.independent_write_version": [
+"I64",
+[]
+],
+"selected_prefix_bridge.out.weight": [
+"BF16",
+[
+1024,
+512
+]
+],
+"selected_prefix_bridge.predecessor_gate.weight": [
+"BF16",
+[
+512,
+1024
+]
+],
+"selected_prefix_bridge.prev.weight": [
+"BF16",
+[
+512,
+1024
+]
+],
+"selected_prefix_bridge.read_weight": [
+"BF16",
+[
+1024,
+4096
+]
+],
+"selected_prefix_bridge.terminal_disabled_version": [
+"I64",
+[]
+]
+}
+}

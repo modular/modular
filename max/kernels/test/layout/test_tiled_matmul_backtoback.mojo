@@ -22,44 +22,32 @@ from layout import (
     Coord,
     CoordLike,
     ComptimeInt,
-    IntTuple,
-    Layout,
     TileTensor,
     TensorLayout,
+    coord,
+    row_major,
 )
-from layout.tile_layout import Layout as NativeLayout
-from layout.int_tuple import _IntTupleToCoordLike, coord_to_int_tuple
+from layout.layout import Layout as NativeLayout
 from layout.tensor_engine import DefaultEngine
-from layout.int_tuple import size
-from layout.layout import expand_modes_alike, flatten
 from std.memory import unsafe_stack_allocation
-from std.memory.alloc import unsafe_alloc
+from std.memory.alloc import Layout as AllocLayout, ManagedAllocation, alloc
 from std.testing import assert_false
 
 from std.utils import StaticTuple
 
 
-# Preserve every packed mode; flattening the modes changes the copy traversal.
-comptime _Mode[mode: IntTuple]: CoordLike = ComptimeInt[
-    Int(mode)
-] if mode.is_value() else Coord[*_IntTupleToCoordLike[.int64, mode]]
-comptime _ModeAt[modes: IntTuple, i: Int]: CoordLike = _Mode[modes[i]]
-comptime _Native[layout: Layout] = NativeLayout[
-    shape_types=TypeList.tabulate[
-        len(layout.shape), _ModeAt[layout.shape, _]
-    ](),
-    stride_types=TypeList.tabulate[
-        len(layout.stride), _ModeAt[layout.stride, _]
-    ](),
-]
+def _typed_metadata[
+    L: TensorLayout
+]() -> NativeLayout[shape_types=L._shape_types, stride_types=L._stride_types]:
+    """Rebuilds the typed layout value from a layout type.
 
-
-def _legacy_metadata[L: TensorLayout]() -> Layout:
+    Every dimension is known at compile time, so the value follows from the
+    type alone.
+    """
     comptime assert L.all_dims_known
-    return Layout(
-        coord_to_int_tuple[*L._shape_types](),
-        coord_to_int_tuple[*L._stride_types](),
-    )
+    return NativeLayout[
+        shape_types=L._shape_types, stride_types=L._stride_types
+    ]()
 
 
 def matmul_naive[
@@ -73,7 +61,7 @@ def matmul_naive[
         elt,
         layoutC_type,
         Engine=DefaultEngine[element_width=1],
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
     ],
     A: TileTensor[
@@ -81,7 +69,7 @@ def matmul_naive[
         elt,
         layoutA_type,
         Engine=DefaultEngine[element_width=1],
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
     ],
     B: TileTensor[
@@ -89,13 +77,10 @@ def matmul_naive[
         elt,
         layoutB_type,
         Engine=DefaultEngine[element_width=1],
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
     ],
 ):
-    comptime layoutC = _legacy_metadata[layoutC_type]()
-    comptime layoutA = _legacy_metadata[layoutA_type]()
-    comptime layoutB = _legacy_metadata[layoutB_type]()
     comptime assert (
         C.rank
         == C.flat_rank
@@ -105,15 +90,12 @@ def matmul_naive[
         == B.flat_rank
         == 2
     )
-    comptime assert len(layoutC) == 2
-    comptime assert len(layoutA) == 2
-    comptime assert len(layoutB) == 2
-    comptime M: Int = size(layoutC.shape[0])
-    comptime N: Int = size(layoutC.shape[1])
-    comptime K: Int = size(layoutA.shape[1])
-    comptime assert M == size(layoutA.shape[0])
-    comptime assert N == size(layoutB.shape[1])
-    comptime assert K == size(layoutB.shape[0])
+    comptime M: Int = C.static_shape[0]
+    comptime N: Int = C.static_shape[1]
+    comptime K: Int = A.static_shape[1]
+    comptime assert M == A.static_shape[0]
+    comptime assert N == B.static_shape[1]
+    comptime assert K == B.static_shape[0]
     for m in range(M):
         for n in range(N):
             C[m, n] = Scalar[elt]()
@@ -139,14 +121,6 @@ def stride[elt: DType](nrw: Int) -> Int:
         return cacheline_size // size_of[elt]()
     else:
         return nrw
-
-
-@inline(.always)
-def getKr[mode: IntTuple]() -> Int:
-    if mode.is_value() or len(mode) == 1:
-        return 1
-    else:
-        return mode[0].value()
 
 
 # Assumes that we have packed `A` and `B`, `C` also uses a packed layout.
@@ -261,7 +235,7 @@ def matmul[
         elt,
         layoutC_type,
         Engine=DefaultEngine[element_width=1],
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
     ],
     A: TileTensor[
@@ -269,7 +243,7 @@ def matmul[
         elt,
         layoutA_type,
         Engine=DefaultEngine[element_width=1],
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
     ],
     B: TileTensor[
@@ -277,92 +251,23 @@ def matmul[
         elt,
         layoutB_type,
         Engine=DefaultEngine[element_width=1],
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
     ],
 ):
-    comptime layoutC = _legacy_metadata[layoutC_type]()
-    comptime layoutA = _legacy_metadata[layoutA_type]()
-    comptime layoutB = _legacy_metadata[layoutB_type]()
+    comptime assert C.rank == A.rank == B.rank == 2
     comptime WNr = W * Nr
     comptime Stride = stride[elt](WNr)
 
-    comptime assert len(layoutC) == 2
-    comptime assert len(layoutA) == 2
-    comptime assert len(layoutB) == 2
-    # I am assuming that the `shape` and `stride` are congruent (i.e., equal length)
-    # so that I don't need to check both here.
-    comptime assert len(layoutC.shape[0]) == 3
-    comptime assert len(layoutC.shape[1]) == 4
-    comptime assert len(layoutA.shape[0]) == 3
-    comptime assert len(layoutA.shape[1]) == 4
-    comptime assert len(layoutB.shape[0]) == 3
-    comptime assert len(layoutB.shape[1]) == 3
-
-    # Matrix C
-    comptime assert size(layoutC.shape[0].tuple()[0]) == Mr
-    comptime assert size(layoutC.shape[0].tuple()[1]) * Mr == Mc
-    comptime assert size(layoutC.shape[0].tuple()[2]) * Mc == M
-
-    comptime assert size(layoutC.shape[1].tuple()[0]) == Stride
-    comptime assert size(layoutC.shape[1].tuple()[1]) * Stride == WNr
-    comptime assert size(layoutC.shape[1].tuple()[2]) * WNr == Nc
-    comptime assert size(layoutC.shape[1].tuple()[3]) * Nc == N
-
-    comptime assert size(layoutC.stride[0].tuple()[0]) == Stride
-    comptime assert size(layoutC.stride[0].tuple()[1]) == Mr * Nc
-    comptime assert size(layoutC.stride[0].tuple()[2]) == Mc * N
-
-    comptime assert size(layoutC.stride[1].tuple()[0]) == 1
-    comptime assert size(layoutC.stride[1].tuple()[1]) == Mr * Stride
-    comptime assert size(layoutC.stride[1].tuple()[2]) == Mr * WNr
-    comptime assert size(layoutC.stride[1].tuple()[3]) == Mc * Nc
-
-    # Matrix A
-    comptime assert size(layoutA.shape[0].tuple()[0]) == Mr
-    comptime assert size(layoutA.shape[0].tuple()[1]) * Mr == Mc
-    comptime assert size(layoutA.shape[0].tuple()[2]) * Mc == M
-
-    comptime assert size(layoutA.shape[1].tuple()[0]) == Stride
-    comptime assert size(layoutA.shape[1].tuple()[1]) * Stride == WNr
-    comptime assert size(layoutA.shape[1].tuple()[2]) * WNr == Kc
-    comptime assert size(layoutA.shape[1].tuple()[3]) * Kc == K
-
-    comptime assert size(layoutA.stride[0].tuple()[0]) == Stride
-    comptime assert size(layoutA.stride[0].tuple()[1]) == Mr * Kc
-    comptime assert size(layoutA.stride[0].tuple()[2]) == Mc * K
-
-    comptime assert size(layoutA.stride[1].tuple()[0]) == 1
-    comptime assert size(layoutA.stride[1].tuple()[1]) == Mr * Stride
-    comptime assert size(layoutA.stride[1].tuple()[2]) == Mr * WNr
-    comptime assert size(layoutA.stride[1].tuple()[3]) == Mc * Kc
-
-    # Matrix B
-    comptime assert size(layoutB.shape[0].tuple()[0]) == Stride
-    comptime assert size(layoutB.shape[0].tuple()[1]) * Stride == Kc
-    comptime assert size(layoutB.shape[0].tuple()[2]) * Kc == K
-
-    comptime assert size(layoutB.shape[1].tuple()[0]) == WNr
-    comptime assert size(layoutB.shape[1].tuple()[1]) * WNr == Nc
-    comptime assert size(layoutB.shape[1].tuple()[2]) * Nc == N
-
-    comptime assert size(layoutB.stride[0].tuple()[0]) * Stride == WNr * Kc
-    comptime assert size(layoutB.stride[0].tuple()[1]) == WNr
-    comptime assert size(layoutB.stride[0].tuple()[2]) == Nc * Kc
-
-    comptime assert size(layoutB.stride[1].tuple()[0]) == 1
-    comptime assert size(layoutB.stride[1].tuple()[1]) == WNr * Kc
-    comptime assert size(layoutB.stride[1].tuple()[2]) == Nc * K
-
-    var pc = C.ptr
-    var pa = A.ptr
+    var pc = C.unsafe_ptr()
+    var pa = A.unsafe_ptr()
     # TODO: nontemporal prefetches on the microkernel slices of `B`
     #       as the slice does not get reused at the L2 or L3 level.
     # TODO: prefetches on `A`, to hide latency, as we stream it through
     #       the L1, suffering L2->register latency for each load.
     # NOTE: Read comments within the loop from the inside out.
     for _ in range(M // Mc):
-        var pb = B.ptr
+        var pb = B.unsafe_ptr()
         var pak = pa
         for _ in range(N // Nc):
             var pck = pc
@@ -384,25 +289,22 @@ def matmul[
         pa = pak
 
 
-def alloc_tensor[
-    elt: DType, layout: Layout
-]() -> TileTensor[elt, _Native[layout], MutUntrackedOrigin]:
-    return TileTensor[elt, _Native[layout], MutUntrackedOrigin](
-        unsafe_alloc[Scalar[elt]](comptime (layout.size()), alignment=64),
-        _Native[layout](
-            Coord[*_Native[layout].shape_types](),
-            Coord[*_Native[layout].stride_types](),
-        ),
-    )
-
-
-def alloc_tensor[
+def alloc_storage[
     elt: DType, layout: TensorLayout
-](rtlayout: layout) -> TileTensor[mut=True, elt, layout, MutUntrackedOrigin]:
-    return TileTensor[mut=True, elt, layout, MutUntrackedOrigin](
-        unsafe_alloc[Scalar[elt]](Int(rtlayout.product()), alignment=64),
-        rtlayout,
+](rtlayout: layout) -> ManagedAllocation[
+    Scalar[elt], alignment=.of_bytes[64]()
+]:
+    var allocation = alloc(
+        AllocLayout[Scalar[elt], alignment=.of_bytes[64]()](
+            length=Int(rtlayout.product())
+        )
     )
+    # SAFETY: The storage is fresh from `alloc`, so no element holds a value to
+    # leak.
+    _ = allocation.storage().unsafe_init_with(
+        lambda (_i: Int) -> Scalar[elt]: 0
+    )
+    return allocation^.into_managed()
 
 
 def max_min_idx_positive(x: List[Int], y: List[Int]) -> Int:
@@ -509,12 +411,131 @@ def vectorize_flat[
             ](a.unsafe_offset(i * a_stride), b.unsafe_offset(i * b_stride), f)
 
 
-def tolist(x: IntTuple) -> List[Int]:
-    var list = List[Int]()
-    var flat = flatten(x)
-    for y in flat:
-        list.append(y.value())
-    return list^
+struct _ExpandedModes(Copyable, Movable):
+    """Flat shape and per-operand strides of two mode-aligned layouts."""
+
+    var shape: List[Int]
+    """Common shape leaves, in depth-first order."""
+
+    var stride_a: List[Int]
+    """Stride leaves of the first layout, aligned with `shape`."""
+
+    var stride_b: List[Int]
+    """Stride leaves of the second layout, aligned with `shape`."""
+
+    def __init__(out self):
+        self.shape = List[Int]()
+        self.stride_a = List[Int]()
+        self.stride_b = List[Int]()
+
+
+@always_inline
+def _emit_flat[
+    s: CoordLike, t: CoordLike
+](shape: s, stride: t, mut out_shape: List[Int], mut out_stride: List[Int],):
+    """Appends the leaves of one shape/stride mode in depth-first order."""
+    comptime if s.is_tuple:
+        var shape_t = shape.tuple()
+        var stride_t = stride.tuple()
+        comptime for i in range(s.__len__()):
+            _emit_flat(shape_t[i], stride_t[i], out_shape, out_stride)
+    else:
+        out_shape.append(Int(shape))
+        out_stride.append(Int(stride))
+
+
+@always_inline
+def _emit_expanded_strides[
+    s: CoordLike
+](shape: s, mut stride_value: Int, mut out: List[Int]):
+    """Expands one scalar stride over the leaves of `shape`.
+
+    The first leaf keeps `stride_value` and every later leaf steps by the
+    product of the leaves preceding it, so a scalar mode of extent `n`
+    contributes `n` consecutive strides. This is the typed form of
+    `expand_strides`.
+    """
+    comptime if s.is_tuple:
+        var shape_t = shape.tuple()
+        comptime for i in range(s.__len__()):
+            _emit_expanded_strides(shape_t[i], stride_value, out)
+    else:
+        out.append(stride_value)
+        stride_value *= Int(shape)
+
+
+@always_inline
+def _expand_modes_alike[
+    sa: CoordLike, ta: CoordLike, sb: CoordLike, tb: CoordLike
+](
+    shape_a: sa,
+    stride_a: ta,
+    shape_b: sb,
+    stride_b: tb,
+    mut expanded: _ExpandedModes,
+):
+    """Aligns two layouts' mode nesting and appends their flat leaves.
+
+    Mirrors `layout.layout.expand_modes_alike`: a scalar mode facing a nested
+    one is expanded leaf by leaf with `_emit_expanded_strides`, so both
+    operands end up with one stride per common shape leaf.
+    """
+    comptime assert sa.__len__() == sb.__len__(), (
+        "expand_modes_alike requires the same mode count, got "
+        + String(sa.__len__())
+        + " and "
+        + String(sb.__len__())
+    )
+    var shape_a_t = shape_a.tuple()
+    var stride_a_t = stride_a.tuple()
+    var shape_b_t = shape_b.tuple()
+    var stride_b_t = stride_b.tuple()
+    comptime for i in range(sa.__len__()):
+        comptime a_is_tuple = sa.ParamListType[i].is_tuple
+        comptime b_is_tuple = sb.ParamListType[i].is_tuple
+        comptime if a_is_tuple and b_is_tuple:
+            _expand_modes_alike(
+                shape_a_t[i],
+                stride_a_t[i],
+                shape_b_t[i],
+                stride_b_t[i],
+                expanded,
+            )
+        elif a_is_tuple:
+            _emit_flat(
+                shape_a_t[i], stride_a_t[i], expanded.shape, expanded.stride_a
+            )
+            var b_stride = Int(stride_b_t[i])
+            _emit_expanded_strides(shape_a_t[i], b_stride, expanded.stride_b)
+        elif b_is_tuple:
+            var a_stride = Int(stride_a_t[i])
+            _emit_expanded_strides(shape_b_t[i], a_stride, expanded.stride_a)
+            _emit_flat(
+                shape_b_t[i], stride_b_t[i], expanded.shape, expanded.stride_b
+            )
+        else:
+            # Both modes are scalars; `expand_modes_alike` keeps the second
+            # shape here.
+            expanded.shape.append(Int(shape_b_t[i]))
+            expanded.stride_a.append(Int(stride_a_t[i]))
+            expanded.stride_b.append(Int(stride_b_t[i]))
+
+
+def _flat_modes[
+    layout_a_type: TensorLayout, layout_b_type: TensorLayout
+]() -> _ExpandedModes:
+    """Returns the flat, mode-aligned shape/strides of two layouts."""
+    comptime layout_a = _typed_metadata[layout_a_type]()
+    comptime layout_b = _typed_metadata[layout_b_type]()
+    var expanded = _ExpandedModes()
+    _expand_modes_alike(
+        layout_a.shape_coord(),
+        layout_a.stride_coord(),
+        layout_b.shape_coord(),
+        layout_b.stride_coord(),
+        expanded,
+    )
+    return expanded^
 
 
 def vectorize_tile_tensor[
@@ -531,7 +552,7 @@ def vectorize_tile_tensor[
         elt_a,
         layout_a_type,
         Engine=DefaultEngine[element_width=1],
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
     ],
     b: TileTensor[
@@ -539,7 +560,7 @@ def vectorize_tile_tensor[
         elt_b,
         layout_b_type,
         Engine=DefaultEngine[element_width=1],
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
     ],
     f: Some[
@@ -552,17 +573,14 @@ def vectorize_tile_tensor[
         ) -> None
     ],
 ):
-    comptime layout_a = _legacy_metadata[layout_a_type]()
-    comptime layout_b = _legacy_metadata[layout_b_type]()
-    comptime expanded = expand_modes_alike(
-        layout_a.shape, layout_a.stride, layout_b.shape, layout_b.stride
-    )
-    comptime shape = tolist(expanded[0])
-    comptime stride_a = tolist(expanded[1])
-    comptime stride_b = tolist(expanded[2])
-    vectorize_flat[simd_width, unroll_factor, shape, stride_a, stride_b](
-        a.ptr, b.ptr, f
-    )
+    comptime expanded = _flat_modes[layout_a_type, layout_b_type]()
+    vectorize_flat[
+        simd_width,
+        unroll_factor,
+        expanded.shape,
+        expanded.stride_a,
+        expanded.stride_b,
+    ](a.unsafe_ptr(), b.unsafe_ptr(), f)
 
 
 def copy_to[
@@ -579,7 +597,7 @@ def copy_to[
         elt_dst,
         layout_dst_type,
         Engine=DefaultEngine[element_width=1],
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
     ],
     src: TileTensor[
@@ -587,12 +605,12 @@ def copy_to[
         elt_src,
         layout_src_type,
         Engine=DefaultEngine[element_width=1],
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
     ],
 ):
-    comptime layout_dst = _legacy_metadata[layout_dst_type]()
-    comptime layout_src = _legacy_metadata[layout_src_type]()
+    comptime layout_dst = _typed_metadata[layout_dst_type]()
+    comptime layout_src = _typed_metadata[layout_src_type]()
 
     @inline(.always)
     def copy[
@@ -627,7 +645,7 @@ def check_approx_equal[
         elt_dst,
         layout_dst_type,
         Engine=DefaultEngine[element_width=1],
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
     ],
     src: TileTensor[
@@ -635,12 +653,12 @@ def check_approx_equal[
         elt_src,
         layout_src_type,
         Engine=DefaultEngine[element_width=1],
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
     ],
 ) raises:
-    comptime layout_dst = _legacy_metadata[layout_dst_type]()
-    comptime layout_src = _legacy_metadata[layout_src_type]()
+    comptime layout_dst = _typed_metadata[layout_dst_type]()
+    comptime layout_src = _typed_metadata[layout_src_type]()
     var fail: Bool = False
 
     @inline(.always)
@@ -683,7 +701,7 @@ def matmulb2b[
         elt,
         layoutD_type,
         Engine=DefaultEngine[element_width=1],
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
     ],
     A: TileTensor[
@@ -691,7 +709,7 @@ def matmulb2b[
         elt,
         layoutA_type,
         Engine=DefaultEngine[element_width=1],
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
     ],
     B: TileTensor[
@@ -699,7 +717,7 @@ def matmulb2b[
         elt,
         layoutB_type,
         Engine=DefaultEngine[element_width=1],
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
     ],
     C: TileTensor[
@@ -707,106 +725,17 @@ def matmulb2b[
         elt,
         layoutC_type,
         Engine=DefaultEngine[element_width=1],
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
     ],
 ):
-    comptime layoutD = _legacy_metadata[layoutD_type]()
-    comptime layoutA = _legacy_metadata[layoutA_type]()
-    comptime layoutB = _legacy_metadata[layoutB_type]()
-    comptime layoutC = _legacy_metadata[layoutC_type]()
+    comptime assert D.rank == A.rank == B.rank == C.rank == 2
     comptime WNr = W * Nr
     comptime Stride = stride[elt](WNr)
     comptime Kc = Nc
 
-    comptime assert len(layoutD) == 2
-    comptime assert len(layoutA) == 2
-    comptime assert len(layoutB) == 2
-    comptime assert len(layoutC) == 2
-
-    comptime assert len(layoutD.shape[0]) == 3
-    comptime assert len(layoutD.shape[1]) == 4
-    comptime assert len(layoutA.shape[0]) == 3
-    comptime assert len(layoutA.shape[1]) == 4
-    comptime assert len(layoutB.shape[0]) == 3
-    comptime assert len(layoutB.shape[1]) == 3
-    comptime assert len(layoutC.shape[0]) == 3
-    comptime assert len(layoutC.shape[1]) == 3
-
-    # Matrix D
-    comptime assert size(layoutD.shape[0].tuple()[0]) == Mr
-    comptime assert size(layoutD.shape[0].tuple()[1]) * Mr == Mc
-    comptime assert size(layoutD.shape[0].tuple()[2]) * Mc == M
-
-    comptime assert size(layoutD.shape[1].tuple()[0]) == Stride
-    comptime assert size(layoutD.shape[1].tuple()[1]) * Stride == WNr
-    comptime assert size(layoutD.shape[1].tuple()[2]) * WNr == Nc
-    comptime assert size(layoutD.shape[1].tuple()[3]) * Nc == N
-
-    comptime assert size(layoutD.stride[0].tuple()[0]) == Stride
-    comptime assert size(layoutD.stride[0].tuple()[1]) == Mr * Nc
-    comptime assert size(layoutD.stride[0].tuple()[2]) == Mc * N
-
-    comptime assert size(layoutD.stride[1].tuple()[0]) == 1
-    comptime assert size(layoutD.stride[1].tuple()[1]) == Mr * Stride
-    comptime assert size(layoutD.stride[1].tuple()[2]) == Mr * WNr
-    comptime assert size(layoutD.stride[1].tuple()[3]) == Mc * Nc
-
-    # Matrix A
-    comptime assert size(layoutA.shape[0].tuple()[0]) == Mr
-    comptime assert size(layoutA.shape[0].tuple()[1]) * Mr == Mc
-    comptime assert size(layoutA.shape[0].tuple()[2]) * Mc == M
-
-    comptime assert size(layoutA.shape[1].tuple()[0]) == Stride
-    comptime assert size(layoutA.shape[1].tuple()[1]) * Stride == WNr
-    comptime assert size(layoutA.shape[1].tuple()[2]) * WNr == Kc
-    comptime assert size(layoutA.shape[1].tuple()[3]) * Kc == K
-
-    comptime assert size(layoutA.stride[0].tuple()[0]) == Stride
-    comptime assert size(layoutA.stride[0].tuple()[1]) == Mr * Kc
-    comptime assert size(layoutA.stride[0].tuple()[2]) == Mc * K
-
-    comptime assert size(layoutA.stride[1].tuple()[0]) == 1
-    comptime assert size(layoutA.stride[1].tuple()[1]) == Mr * Stride
-    comptime assert size(layoutA.stride[1].tuple()[2]) == Mr * WNr
-    comptime assert size(layoutA.stride[1].tuple()[3]) == Mc * Kc
-
-    # Matrix B
-    comptime assert size(layoutB.shape[0].tuple()[0]) == Stride
-    comptime assert size(layoutB.shape[0].tuple()[1]) * Stride == Kc
-    comptime assert size(layoutB.shape[0].tuple()[2]) * Kc == K
-
-    comptime assert size(layoutB.shape[1].tuple()[0]) == WNr
-    comptime assert size(layoutB.shape[1].tuple()[1]) * WNr == Nc
-    comptime assert size(layoutB.shape[1].tuple()[2]) * Nc == L
-
-    comptime assert size(layoutB.stride[0].tuple()[0]) * Stride == WNr * Nc
-    comptime assert size(layoutB.stride[0].tuple()[1]) == WNr
-    comptime assert size(layoutB.stride[0].tuple()[2]) == Nc * Kc
-
-    comptime assert size(layoutB.stride[1].tuple()[0]) == 1
-    comptime assert size(layoutB.stride[1].tuple()[1]) == WNr * Kc
-    comptime assert size(layoutB.stride[1].tuple()[2]) == Nc * K
-
-    # Matrix C
-    comptime assert size(layoutC.shape[0].tuple()[0]) == Stride
-    comptime assert size(layoutC.shape[0].tuple()[1]) * Stride == Kc
-    comptime assert size(layoutC.shape[0].tuple()[2]) * Kc == L
-
-    comptime assert size(layoutC.shape[1].tuple()[0]) == WNr
-    comptime assert size(layoutC.shape[1].tuple()[1]) * WNr == Nc
-    comptime assert size(layoutC.shape[1].tuple()[2]) * Nc == N
-
-    comptime assert size(layoutC.stride[0].tuple()[0]) * Stride == WNr * Kc
-    comptime assert size(layoutC.stride[0].tuple()[1]) == WNr
-    comptime assert size(layoutC.stride[0].tuple()[2]) == N * Kc
-
-    comptime assert size(layoutC.stride[1].tuple()[0]) == 1
-    comptime assert size(layoutC.stride[1].tuple()[1]) == WNr * Kc
-    comptime assert size(layoutC.stride[1].tuple()[2]) == Nc * Kc
-
-    var pa = A.ptr
-    var pd = D.ptr
+    var pa = A.unsafe_ptr()
+    var pd = D.unsafe_ptr()
     # Should we support heap-allocating and passing it in?
     var AB = unsafe_stack_allocation[Mc * Nc, elt, alignment=64]()
     # TODO: prefetches, as described in nest
@@ -814,8 +743,8 @@ def matmulb2b[
     #       I.e., read following a post-order depth first traversal of the
     #       loop tree.
     for _ in range(M // Mc):  # mc
-        var pb = B.ptr
-        var pc = C.ptr
+        var pb = B.unsafe_ptr()
+        var pc = C.unsafe_ptr()
         var pak = pa
         var pdk = pd
         for lc in range(L // Nc):  # lc, reduction for (AB)*C
@@ -972,98 +901,259 @@ def bench_b2b[
     comptime assert L % Nc == 0
     comptime assert N % Nc == 0
 
-    comptime layout_D: Layout = Layout(
-        IntTuple(
-            IntTuple(Mr, Mc // Mr, M // Mc),
-            IntTuple(Stride, WNr // Stride, Nc // WNr, N // Nc),
+    comptime layout_D = NativeLayout(
+        Coord(
+            coord[Mr, Mc // Mr, M // Mc],
+            coord[Stride, WNr // Stride, Nc // WNr, N // Nc],
         ),
-        IntTuple(
-            IntTuple(Stride, Mr * Nc, Mc * N),
-            IntTuple(1, Mr * Stride, Mr * WNr, Mc * Nc),
-        ),
-    )
-    comptime layout_AB: Layout = Layout(
-        IntTuple(
-            IntTuple(Mr, Mc // Mr, M // Mc),
-            IntTuple(Stride, WNr // Stride, Kc // WNr, L // Kc),
-        ),
-        IntTuple(
-            IntTuple(Stride, Mr * Nc, Mc * L),
-            IntTuple(1, Mr * Stride, Mr * WNr, Mc * Nc),
+        Coord(
+            coord[Stride, Mr * Nc, Mc * N],
+            coord[1, Mr * Stride, Mr * WNr, Mc * Nc],
         ),
     )
-    comptime layout_A: Layout = Layout(
-        IntTuple(
-            IntTuple(Mr, Mc // Mr, M // Mc),
-            IntTuple(Stride, WNr // Stride, Kc // WNr, K // Kc),
+    comptime layout_AB = NativeLayout(
+        Coord(
+            coord[Mr, Mc // Mr, M // Mc],
+            coord[Stride, WNr // Stride, Kc // WNr, L // Kc],
         ),
-        IntTuple(
-            IntTuple(Stride, Mr * Kc, Mc * K),
-            IntTuple(
-                1,
-                Mr * Stride,
-                Mr * WNr,
-                Mc * Kc,
-            ),
+        Coord(
+            coord[Stride, Mr * Nc, Mc * L],
+            coord[1, Mr * Stride, Mr * WNr, Mc * Nc],
         ),
     )
-    comptime layout_B: Layout = Layout(
-        IntTuple(
-            IntTuple(Stride, Kc // Stride, K // Kc),
-            IntTuple(WNr, Nc // WNr, L // Kc),
+    comptime layout_A = NativeLayout(
+        Coord(
+            coord[Mr, Mc // Mr, M // Mc],
+            coord[Stride, WNr // Stride, Kc // WNr, K // Kc],
         ),
-        IntTuple(
-            IntTuple((WNr * Kc) // Stride, WNr, Nc * Kc),
-            IntTuple(
-                1,
-                WNr * Kc,
-                Nc * K,
-            ),
+        Coord(
+            coord[Stride, Mr * Kc, Mc * K],
+            coord[1, Mr * Stride, Mr * WNr, Mc * Kc],
         ),
     )
-    comptime layout_CL_b2b: Layout = Layout(
-        IntTuple(
-            IntTuple(Stride, Kc // Stride, L // Kc),
-            IntTuple(WNr, Nc // WNr, N // Nc),
+    comptime layout_B = NativeLayout(
+        Coord(
+            coord[Stride, Kc // Stride, K // Kc],
+            coord[WNr, Nc // WNr, L // Kc],
         ),
-        IntTuple(
-            IntTuple((WNr * Kc) // Stride, WNr, N * Kc),
-            IntTuple(
-                1,
-                WNr * Kc,
-                Nc * Kc,
-            ),
+        Coord(
+            coord[(WNr * Kc) // Stride, WNr, Nc * Kc],
+            coord[1, WNr * Kc, Nc * K],
         ),
     )
-    comptime layout_C: Layout = Layout(
-        IntTuple(
-            IntTuple(Stride, Kc // Stride, L // Kc),
-            IntTuple(WNr, Nc // WNr, N // Nc),
+    comptime layout_CL_b2b = NativeLayout(
+        Coord(
+            coord[Stride, Kc // Stride, L // Kc],
+            coord[WNr, Nc // WNr, N // Nc],
         ),
-        IntTuple(
-            IntTuple((WNr * Kc) // Stride, WNr, Nc * Kc),
-            IntTuple(1, WNr * Kc, Nc * L),
+        Coord(
+            coord[(WNr * Kc) // Stride, WNr, N * Kc],
+            coord[1, WNr * Kc, Nc * Kc],
+        ),
+    )
+    comptime layout_C = NativeLayout(
+        Coord(
+            coord[Stride, Kc // Stride, L // Kc],
+            coord[WNr, Nc // WNr, N // Nc],
+        ),
+        Coord(
+            coord[(WNr * Kc) // Stride, WNr, Nc * Kc],
+            coord[1, WNr * Kc, Nc * L],
         ),
     )
 
-    var Dtile = alloc_tensor[elt, layout_D]()
-    var Atile = alloc_tensor[elt, layout_A]()
-    var Btile = alloc_tensor[elt, layout_B]()
-    var Ctileb2b = alloc_tensor[elt, layout_CL_b2b]()
-    var Ctile = alloc_tensor[elt, layout_C]()
-    var ABtile = alloc_tensor[elt, layout_AB]()
+    # The plan functions below are generic over the tensor layouts, so the
+    # fixtures are validated here, where they are concrete values.
+    #
+    # `matmul`'s view: D/AB share the C layout, A and B their own.
+    comptime assert layout_AB.rank == 2
+    comptime assert layout_A.rank == 2
+    comptime assert layout_B.rank == 2
+    # I am assuming that the `shape` and `stride` are congruent (i.e., equal length)
+    # so that I don't need to check both here.
+    comptime assert layout_AB.shape_coord()[0].__len__() == 3
+    comptime assert layout_AB.shape_coord()[1].__len__() == 4
+    comptime assert layout_A.shape_coord()[0].__len__() == 3
+    comptime assert layout_A.shape_coord()[1].__len__() == 4
+    comptime assert layout_B.shape_coord()[0].__len__() == 3
+    comptime assert layout_B.shape_coord()[1].__len__() == 3
 
-    var Drm64 = alloc_tensor[.float64, Layout.row_major(M, N)]()
-    var Arm64 = alloc_tensor[.float64, Layout.row_major(M, K)]()
-    var Brm64 = alloc_tensor[.float64, Layout.row_major(K, L)]()
-    var Crm64 = alloc_tensor[.float64, Layout.row_major(L, N)]()
-    var ABrm64 = alloc_tensor[.float64, Layout.row_major(M, L)]()
+    # Matrix C
+    comptime assert Int(layout_AB.shape_coord()[0][0]) == Mr
+    comptime assert Int(layout_AB.shape_coord()[0][1]) * Mr == Mc
+    comptime assert Int(layout_AB.shape_coord()[0][2]) * Mc == M
+
+    comptime assert Int(layout_AB.shape_coord()[1][0]) == Stride
+    comptime assert Int(layout_AB.shape_coord()[1][1]) * Stride == WNr
+    comptime assert Int(layout_AB.shape_coord()[1][2]) * WNr == Nc
+    comptime assert Int(layout_AB.shape_coord()[1][3]) * Nc == L
+
+    comptime assert Int(layout_AB.stride_coord()[0][0]) == Stride
+    comptime assert Int(layout_AB.stride_coord()[0][1]) == Mr * Nc
+    comptime assert Int(layout_AB.stride_coord()[0][2]) == Mc * L
+
+    comptime assert Int(layout_AB.stride_coord()[1][0]) == 1
+    comptime assert Int(layout_AB.stride_coord()[1][1]) == Mr * Stride
+    comptime assert Int(layout_AB.stride_coord()[1][2]) == Mr * WNr
+    comptime assert Int(layout_AB.stride_coord()[1][3]) == Mc * Nc
+
+    # Matrix A
+    comptime assert Int(layout_A.shape_coord()[0][0]) == Mr
+    comptime assert Int(layout_A.shape_coord()[0][1]) * Mr == Mc
+    comptime assert Int(layout_A.shape_coord()[0][2]) * Mc == M
+
+    comptime assert Int(layout_A.shape_coord()[1][0]) == Stride
+    comptime assert Int(layout_A.shape_coord()[1][1]) * Stride == WNr
+    comptime assert Int(layout_A.shape_coord()[1][2]) * WNr == Kc
+    comptime assert Int(layout_A.shape_coord()[1][3]) * Kc == K
+
+    comptime assert Int(layout_A.stride_coord()[0][0]) == Stride
+    comptime assert Int(layout_A.stride_coord()[0][1]) == Mr * Kc
+    comptime assert Int(layout_A.stride_coord()[0][2]) == Mc * K
+
+    comptime assert Int(layout_A.stride_coord()[1][0]) == 1
+    comptime assert Int(layout_A.stride_coord()[1][1]) == Mr * Stride
+    comptime assert Int(layout_A.stride_coord()[1][2]) == Mr * WNr
+    comptime assert Int(layout_A.stride_coord()[1][3]) == Mc * Kc
+
+    # Matrix B
+    comptime assert Int(layout_B.shape_coord()[0][0]) == Stride
+    comptime assert Int(layout_B.shape_coord()[0][1]) * Stride == Kc
+    comptime assert Int(layout_B.shape_coord()[0][2]) * Kc == K
+
+    comptime assert Int(layout_B.shape_coord()[1][0]) == WNr
+    comptime assert Int(layout_B.shape_coord()[1][1]) * WNr == Nc
+    comptime assert Int(layout_B.shape_coord()[1][2]) * Nc == L
+
+    comptime assert Int(layout_B.stride_coord()[0][0]) * Stride == WNr * Kc
+    comptime assert Int(layout_B.stride_coord()[0][1]) == WNr
+    comptime assert Int(layout_B.stride_coord()[0][2]) == Nc * Kc
+
+    comptime assert Int(layout_B.stride_coord()[1][0]) == 1
+    comptime assert Int(layout_B.stride_coord()[1][1]) == WNr * Kc
+    comptime assert Int(layout_B.stride_coord()[1][2]) == Nc * K
+
+    # `matmulb2b`'s view, which also covers the fused-back-to-back C tile.
+    comptime assert layout_D.rank == 2
+    comptime assert layout_A.rank == 2
+    comptime assert layout_B.rank == 2
+    comptime assert layout_CL_b2b.rank == 2
+
+    comptime assert layout_D.shape_coord()[0].__len__() == 3
+    comptime assert layout_D.shape_coord()[1].__len__() == 4
+    comptime assert layout_A.shape_coord()[0].__len__() == 3
+    comptime assert layout_A.shape_coord()[1].__len__() == 4
+    comptime assert layout_B.shape_coord()[0].__len__() == 3
+    comptime assert layout_B.shape_coord()[1].__len__() == 3
+    comptime assert layout_CL_b2b.shape_coord()[0].__len__() == 3
+    comptime assert layout_CL_b2b.shape_coord()[1].__len__() == 3
+
+    # Matrix D
+    comptime assert Int(layout_D.shape_coord()[0][0]) == Mr
+    comptime assert Int(layout_D.shape_coord()[0][1]) * Mr == Mc
+    comptime assert Int(layout_D.shape_coord()[0][2]) * Mc == M
+
+    comptime assert Int(layout_D.shape_coord()[1][0]) == Stride
+    comptime assert Int(layout_D.shape_coord()[1][1]) * Stride == WNr
+    comptime assert Int(layout_D.shape_coord()[1][2]) * WNr == Nc
+    comptime assert Int(layout_D.shape_coord()[1][3]) * Nc == N
+
+    comptime assert Int(layout_D.stride_coord()[0][0]) == Stride
+    comptime assert Int(layout_D.stride_coord()[0][1]) == Mr * Nc
+    comptime assert Int(layout_D.stride_coord()[0][2]) == Mc * N
+
+    comptime assert Int(layout_D.stride_coord()[1][0]) == 1
+    comptime assert Int(layout_D.stride_coord()[1][1]) == Mr * Stride
+    comptime assert Int(layout_D.stride_coord()[1][2]) == Mr * WNr
+    comptime assert Int(layout_D.stride_coord()[1][3]) == Mc * Nc
+
+    # Matrix A
+    comptime assert Int(layout_A.shape_coord()[0][0]) == Mr
+    comptime assert Int(layout_A.shape_coord()[0][1]) * Mr == Mc
+    comptime assert Int(layout_A.shape_coord()[0][2]) * Mc == M
+
+    comptime assert Int(layout_A.shape_coord()[1][0]) == Stride
+    comptime assert Int(layout_A.shape_coord()[1][1]) * Stride == WNr
+    comptime assert Int(layout_A.shape_coord()[1][2]) * WNr == Kc
+    comptime assert Int(layout_A.shape_coord()[1][3]) * Kc == K
+
+    comptime assert Int(layout_A.stride_coord()[0][0]) == Stride
+    comptime assert Int(layout_A.stride_coord()[0][1]) == Mr * Kc
+    comptime assert Int(layout_A.stride_coord()[0][2]) == Mc * K
+
+    comptime assert Int(layout_A.stride_coord()[1][0]) == 1
+    comptime assert Int(layout_A.stride_coord()[1][1]) == Mr * Stride
+    comptime assert Int(layout_A.stride_coord()[1][2]) == Mr * WNr
+    comptime assert Int(layout_A.stride_coord()[1][3]) == Mc * Kc
+
+    # Matrix B
+    comptime assert Int(layout_B.shape_coord()[0][0]) == Stride
+    comptime assert Int(layout_B.shape_coord()[0][1]) * Stride == Kc
+    comptime assert Int(layout_B.shape_coord()[0][2]) * Kc == K
+
+    comptime assert Int(layout_B.shape_coord()[1][0]) == WNr
+    comptime assert Int(layout_B.shape_coord()[1][1]) * WNr == Nc
+    comptime assert Int(layout_B.shape_coord()[1][2]) * Nc == L
+
+    comptime assert Int(layout_B.stride_coord()[0][0]) * Stride == WNr * Nc
+    comptime assert Int(layout_B.stride_coord()[0][1]) == WNr
+    comptime assert Int(layout_B.stride_coord()[0][2]) == Nc * Kc
+
+    comptime assert Int(layout_B.stride_coord()[1][0]) == 1
+    comptime assert Int(layout_B.stride_coord()[1][1]) == WNr * Kc
+    comptime assert Int(layout_B.stride_coord()[1][2]) == Nc * K
+
+    # Matrix C
+    comptime assert Int(layout_CL_b2b.shape_coord()[0][0]) == Stride
+    comptime assert Int(layout_CL_b2b.shape_coord()[0][1]) * Stride == Kc
+    comptime assert Int(layout_CL_b2b.shape_coord()[0][2]) * Kc == L
+
+    comptime assert Int(layout_CL_b2b.shape_coord()[1][0]) == WNr
+    comptime assert Int(layout_CL_b2b.shape_coord()[1][1]) * WNr == Nc
+    comptime assert Int(layout_CL_b2b.shape_coord()[1][2]) * Nc == N
+
+    comptime assert Int(layout_CL_b2b.stride_coord()[0][0]) * Stride == WNr * Kc
+    comptime assert Int(layout_CL_b2b.stride_coord()[0][1]) == WNr
+    comptime assert Int(layout_CL_b2b.stride_coord()[0][2]) == N * Kc
+
+    comptime assert Int(layout_CL_b2b.stride_coord()[1][0]) == 1
+    comptime assert Int(layout_CL_b2b.stride_coord()[1][1]) == WNr * Kc
+    comptime assert Int(layout_CL_b2b.stride_coord()[1][2]) == Nc * Kc
+
+    var Dtile_storage = alloc_storage[elt](layout_D)
+    var Dtile = TileTensor(Dtile_storage.unsafe_ptr(), layout_D)
+    var Atile_storage = alloc_storage[elt](layout_A)
+    var Atile = TileTensor(Atile_storage.unsafe_ptr(), layout_A)
+    var Btile_storage = alloc_storage[elt](layout_B)
+    var Btile = TileTensor(Btile_storage.unsafe_ptr(), layout_B)
+    var Ctileb2b_storage = alloc_storage[elt](layout_CL_b2b)
+    var Ctileb2b = TileTensor(Ctileb2b_storage.unsafe_ptr(), layout_CL_b2b)
+    var Ctile_storage = alloc_storage[elt](layout_C)
+    var Ctile = TileTensor(Ctile_storage.unsafe_ptr(), layout_C)
+    var ABtile_storage = alloc_storage[elt](layout_AB)
+    var ABtile = TileTensor(ABtile_storage.unsafe_ptr(), layout_AB)
+
+    var Drm64_layout = row_major[M, N]()
+    var Drm64_storage = alloc_storage[.float64](Drm64_layout)
+    var Drm64 = TileTensor(Drm64_storage.unsafe_ptr(), Drm64_layout)
+    var Arm64_layout = row_major[M, K]()
+    var Arm64_storage = alloc_storage[.float64](Arm64_layout)
+    var Arm64 = TileTensor(Arm64_storage.unsafe_ptr(), Arm64_layout)
+    var Brm64_layout = row_major[K, L]()
+    var Brm64_storage = alloc_storage[.float64](Brm64_layout)
+    var Brm64 = TileTensor(Brm64_storage.unsafe_ptr(), Brm64_layout)
+    var Crm64_layout = row_major[L, N]()
+    var Crm64_storage = alloc_storage[.float64](Crm64_layout)
+    var Crm64 = TileTensor(Crm64_storage.unsafe_ptr(), Crm64_layout)
+    var ABrm64_layout = row_major[M, L]()
+    var ABrm64_storage = alloc_storage[.float64](ABrm64_layout)
+    var ABrm64 = TileTensor(ABrm64_storage.unsafe_ptr(), ABrm64_layout)
     comptime layout_A_size: Int = layout_A.size()
     comptime layout_B_size: Int = layout_B.size()
     comptime layout_C_size: Int = layout_C.size()
-    rand(Atile.ptr, layout_A_size)
-    rand(Btile.ptr, layout_B_size)
-    rand(Ctile.ptr, layout_C_size)
+    rand(Atile.unsafe_ptr(), layout_A_size)
+    rand(Btile.unsafe_ptr(), layout_B_size)
+    rand(Ctile.unsafe_ptr(), layout_C_size)
     copy_to(Ctileb2b, Ctile)
     copy_to(Arm64, Atile)
     copy_to(Brm64, Btile)
@@ -1103,18 +1193,6 @@ def bench_b2b[
 
     check_approx_equal[.float32](Dtile, Drm64)
 
-    Atile.ptr.unsafe_free()
-    Btile.ptr.unsafe_free()
-    Ctile.ptr.unsafe_free()
-    Ctileb2b.ptr.unsafe_free()
-    Dtile.ptr.unsafe_free()
-    ABtile.ptr.unsafe_free()
-    Arm64.ptr.unsafe_free()
-    Brm64.ptr.unsafe_free()
-    Crm64.ptr.unsafe_free()
-    Drm64.ptr.unsafe_free()
-    ABrm64.ptr.unsafe_free()
-
 
 def getMr() -> Int:
     if CompilationTarget.is_x86():
@@ -1148,7 +1226,7 @@ def main() raises -> None:
     comptime N = 6 * Nc
     comptime K = 2 * Kc
     comptime L = 5 * Kc
-    print("Multiplying M =", M, "; N =", N, "; K =", K, "; L =", L, "\n")
+    print(t"Multiplying M = {M} ; N = {N} ; K = {K} ; L = {L} \n")
     comptime assert Kc == Nc, "b2b requires Kc == Nc"
     var do_benchmark: Bool = False
     var args = argv()

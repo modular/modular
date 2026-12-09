@@ -33,15 +33,15 @@ from max.gpu.globals import WARPGROUP_SIZE
 from max.gpu.host.nvidia.tma import TensorMapSwizzle
 from layout import (
     Coord,
-    IntTuple,
     TensorLayout,
     TileTensor,
+    coord,
     row_major,
 )
 from layout.tensor_engine import DefaultEngine
 from layout.tile_io import copy_local_to_shared
 from layout.swizzle import Swizzle
-from layout.tensor_core_async import tile_layout_k_major
+from layout.tensor_core_async import tile_layout_k_major_typed
 from layout.tma_async import (
     PipelineState,
     SharedMemBarrier,
@@ -68,7 +68,6 @@ from nn.attention.mha_utils import (
     get_start_and_end_for_partitions,
 )
 
-from std.utils.index import IndexList
 from std.utils.static_tuple import StaticTuple
 from std.utils import StaticTuple
 
@@ -264,7 +263,7 @@ def _apply_mask[
         accum_type,
         PLayoutType,
         MutAnyOrigin,
-        address_space=.LOCAL,
+        address_space=.local,
         Engine=DefaultEngine[element_width=p_element_size],
     ],
 ):
@@ -296,6 +295,7 @@ def _apply_mask[
     var mask_warp_col: UInt32 = kv_tile_start_row + fragment_col
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def _apply_mask_capture[masked: Bool]() {imm}:
         comptime for m_mma in range(num_m_mmas):
             comptime for n_mma in range(num_n_mmas):
@@ -333,7 +333,7 @@ def _apply_mask[
 
                         comptime if masked:
                             p = mask.mask(
-                                IndexList[4, element_type=.uint32](
+                                (
                                     Int(position.prompt_idx),
                                     Int(q_head_idx),
                                     Int(score_row_with_start_pos),
@@ -347,29 +347,25 @@ def _apply_mask[
                         comptime if mask_t.apply_log2e_after_mask:
                             p *= log2e
 
-                        var bound: IndexList[2, element_type=.uint32]
+                        var bound: Coord[Int, Int]
 
                         comptime if decoding:
-                            bound = IndexList[2, element_type=.uint32](
+                            bound = (
                                 Int(position.num_keys),
                                 Int(position.num_keys),
                             )
                             p = _kernel_mask(
-                                IndexList[2, element_type=.uint32](
-                                    Int(score_row), Int(score_col)
-                                ),
+                                (Int(score_row), Int(score_col)),
                                 bound,
                                 p,
                             )
                         elif masked:
-                            bound = IndexList[2, element_type=.uint32](
+                            bound = (
                                 Int(position.seq_len),
                                 Int(position.num_keys),
                             )
                             p = _kernel_mask(
-                                IndexList[2, element_type=.uint32](
-                                    Int(score_row), Int(score_col)
-                                ),
+                                (Int(score_row), Int(score_col)),
                                 bound,
                                 p,
                             )
@@ -431,15 +427,15 @@ def produce[
         BN=kv_sub_tile_rows(BN, KVLUTType.page_size),
         BK=padded_depth,
     ],
-    q_smem: MutPointer[Scalar[qkv_type], _, address_space=.SHARED],
-    kv_smem: MutPointer[Scalar[qkv_type], _, address_space=.SHARED],
-    produced_mbar_kv: MutPointer[SharedMemBarrier, _, address_space=.SHARED],
-    consumed_mbar_kv: MutPointer[SharedMemBarrier, _, address_space=.SHARED],
+    q_smem: MutPointer[Scalar[qkv_type], _, address_space=.shared],
+    kv_smem: MutPointer[Scalar[qkv_type], _, address_space=.shared],
+    produced_mbar_kv: MutPointer[SharedMemBarrier, _, address_space=.shared],
+    consumed_mbar_kv: MutPointer[SharedMemBarrier, _, address_space=.shared],
     produced_mbar_q: Optional[
-        MutPointer[SharedMemBarrier, MutAnyOrigin, address_space=.SHARED]
+        MutPointer[SharedMemBarrier, MutAnyOrigin, address_space=.shared]
     ],
     consumed_mbar_q: Optional[
-        MutPointer[SharedMemBarrier, MutAnyOrigin, address_space=.SHARED]
+        MutPointer[SharedMemBarrier, MutAnyOrigin, address_space=.shared]
     ],
     kv_lut: KVLUTType,
     initial_position: MHAPosition[
@@ -550,9 +546,9 @@ def produce[
     ]
     comptime persistent = SchedulerType.may_advance
 
-    comptime q_smem_layout_consumer = tile_layout_k_major[
-        qkv_type, BM, padded_depth, swizzle_mode=swizzle_mode
-    ]()
+    comptime q_smem_layout_consumer = tile_layout_k_major_typed[
+        qkv_type, BM, padded_depth, swizzle_mode
+    ]
 
     comptime q_size = q_smem_layout_consumer.size()
     comptime q_smem_size = (2 * q_size if persistent else q_size)
@@ -570,7 +566,7 @@ def produce[
         qkv_type,
         type_of(row_major(q_tile_shape)),
         type_of(q_smem).origin,
-        address_space=.SHARED,
+        address_space=.shared,
         linear_idx_type=.int32,
     ]:
         # The allocation and unchanged stage/swizzle offsets preserve TMA's
@@ -579,7 +575,7 @@ def produce[
             qkv_type,
             type_of(row_major(q_tile_shape)),
             type_of(q_smem).origin,
-            address_space=.SHARED,
+            address_space=.shared,
             linear_idx_type=.int32,
         ](
             q_smem.unsafe_offset(UInt32(q_size) * q_idx).unsafe_offset(offset),
@@ -764,7 +760,7 @@ def produce[
 
         comptime for d_idx in range(ceildiv(depth, swizzle_granularity)):
             comptime d: Int = d_idx * swizzle_granularity
-            comptime smem_offset = q_smem_layout_consumer(IntTuple(0, d))
+            comptime smem_offset = Int(q_smem_layout_consumer(coord[0, d]))
 
             q_tma_op.async_copy_4d(
                 q_producer(q_idx, UInt32(smem_offset)),
@@ -870,10 +866,11 @@ def produce[
                 ](tile_summary, tile_state, q_idx_old)
                 # FIXME: persistent kernel that uses a counter
                 # must signal somehow
-                if not docontinue:
+                if case .some(seq_info) = docontinue:
+                    position = get_position(seq_info)
+                else:
                     break
                 ref pq_mbar = produced_mbar_q.unsafe_value()[q_idx_old]
-                position = get_position(docontinue.value())
                 pq_mbar.expect_bytes(
                     Int32(q_copy_rows * padded_depth * size_of[qkv_type]())
                 )
@@ -1026,10 +1023,10 @@ def output_reg_to_smem[
     local_warp_group_idx: UInt32,
     warp_y: UInt32,
     q_smem: MutPointer[
-        Scalar[output_type], MutAnyOrigin, address_space=.SHARED
+        Scalar[output_type], MutAnyOrigin, address_space=.shared
     ],
     output_reg_tile: TileTensor[
-        mut=True, dtype=accum_type, address_space=.LOCAL, ...
+        mut=True, dtype=accum_type, address_space=.local, ...
     ],
 ) -> _SharedMemTT[
     output_type,
@@ -1084,7 +1081,7 @@ def output_reg_to_smem[
             warp_group_thread_idx,
             local_warp_group_idx,
             _LocalTT[accum_type, reg_layout](
-                output_reg_tile.ptr.unsafe_origin_cast[MutAnyOrigin](),
+                output_reg_tile.unsafe_ptr().unsafe_origin_cast[MutAnyOrigin](),
                 reg_layout,
             ),
             accum_smem_tile,

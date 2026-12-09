@@ -16,30 +16,30 @@ initialized.
 
 from std.memory import unsafe_memset_zero
 from std.traits import (
-    IsTriviallyCopyable,
-    IsTriviallyDeinitable,
-    IsTriviallyMovable,
+    is_trivially_copyable,
+    is_trivially_deinitable,
+    is_trivially_movable,
 )
 
 
 struct MaybeUninit[T: AnyType](
     Defaultable,
-    Deinitable where IsTriviallyDeinitable[T] else (
+    Deinitable where is_trivially_deinitable[T] else (
         "T must be trivially deinitable, since MaybeUninit never runs T's"
         " __deinit__"
     ),
     ImplicitlyCopyable where (
-        IsTriviallyCopyable[T] and IsTriviallyMovable[T]
+        is_trivially_copyable[T] and is_trivially_movable[T]
     ) else (
         "T must be trivially copyable and movable, since copying"
         " MaybeUninit only copies the underlying bits"
     ),
-    Movable where IsTriviallyMovable[T] else (
+    Movable where is_trivially_movable[T] else (
         "T must be trivially movable, since moving MaybeUninit only moves"
         " the underlying bits"
     ),
     RegisterPassable where (
-        conforms_to(T, RegisterPassable) and IsTriviallyMovable[T]
+        conforms_to(T, RegisterPassable) and is_trivially_movable[T]
     ),
 ):
     """Holds memory that may or may not contain an initialized `T`.
@@ -222,9 +222,9 @@ struct MaybeUninit[T: AnyType](
     - `align_of[MaybeUninit[T]]() == align_of[T]()`
     """
 
-    comptime __del__is_trivial = True
-    comptime __move_ctor_is_trivial = IsTriviallyMovable[Self.T]
-    comptime __copy_ctor_is_trivial = IsTriviallyCopyable[Self.T]
+    comptime __unsafe_is_trivially_deinitable = True
+    comptime __unsafe_is_trivially_movable = is_trivially_movable[Self.T]
+    comptime __unsafe_is_trivially_copyable = is_trivially_copyable[Self.T]
 
     comptime _mlir_type = __mlir_type[`!pop.array<1, `, Self.T, `>`]
 
@@ -268,7 +268,7 @@ struct MaybeUninit[T: AnyType](
         mut self,
         var value: Self.T,
         /,
-    ) where conforms_to(Self.T, Movable) and IsTriviallyDeinitable[Self.T]:
+    ) where conforms_to(Self.T, Movable) and is_trivially_deinitable[Self.T]:
         """Initialize this memory with the given `value`.
 
         This overwrites any previous value in the memory. Unlike

@@ -35,8 +35,10 @@ from std.memory import bitcast
 from std.random import seed
 from std.testing import assert_equal, assert_true
 
+from algorithm.bisect import bisect_left
 from nn.attention.gpu.nvidia.topk_cluster import (
     _choose_topk_cluster_size,
+    _ctopk_max_rows,
     _topk_cluster_kernel,
     topk_cluster_split,
 )
@@ -131,7 +133,7 @@ def _run_and_check(
 
     persistent_topk_block(
         ctx,
-        rebind[ImmPointer[Float32, ImmutAnyOrigin]](scores_dev.unsafe_ptr()),
+        rebind[ImmPointer[Float32, ImmAnyOrigin]](scores_dev.unsafe_ptr()),
         rebind[MutPointer[Int32, MutAnyOrigin]](idxs_dev.unsafe_ptr()),
         N,
         K,
@@ -363,7 +365,7 @@ def test_multi_batch(ctx: DeviceContext) raises:
 
     persistent_topk_block(
         ctx,
-        rebind[ImmPointer[Float32, ImmutAnyOrigin]](scores_dev.unsafe_ptr()),
+        rebind[ImmPointer[Float32, ImmAnyOrigin]](scores_dev.unsafe_ptr()),
         rebind[MutPointer[Int32, MutAnyOrigin]](idxs_dev.unsafe_ptr()),
         N,
         K,
@@ -539,7 +541,7 @@ def _check_topk_row(
     any valid tie-break at the K-th boundary.
     """
     var seen = Set[Int]()
-    var min_sel = Float32.MAX
+    var min_sel = Float32.max
     for k in range(K):
         var idx = idxs[k]
         assert_true(
@@ -604,7 +606,7 @@ def _run_and_check_split(
 
     persistent_topk_block_split[ordered=True, deterministic=True](
         ctx,
-        rebind[ImmPointer[Float32, ImmutAnyOrigin]](scores_dev.unsafe_ptr()),
+        rebind[ImmPointer[Float32, ImmAnyOrigin]](scores_dev.unsafe_ptr()),
         rebind[MutPointer[Int32, MutAnyOrigin]](idxs_dev.unsafe_ptr()),
         N,
         K,
@@ -775,7 +777,7 @@ def _run_and_check_block_multirow[
 
     persistent_topk_block(
         ctx,
-        rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+        rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
             scores_dev.unsafe_ptr()
         ),
         rebind[MutPointer[Int32, MutAnyOrigin]](idxs_dev.unsafe_ptr()),
@@ -855,19 +857,15 @@ def _expected_topk_set(scores_row: List[Float32], K: Int) -> Set[Int]:
         keys.append(_phi(scores_row[i]))
 
     # Largest threshold `t` whose at-or-above count still reaches `K`.
-    var lo = UInt32(0)
-    var hi = UInt32(0xFFFFFFFF)
-    while lo < hi:
-        var mid = lo + (hi - lo) // 2 + 1
+    @inline(.always)
+    def count_reaches_k(threshold: Int) {imm keys, imm N, imm K} -> Bool:
         var cnt = 0
         for i in range(N):
-            if keys[i] >= mid:
+            if Int(keys[i]) >= threshold:
                 cnt += 1
-        if cnt >= K:
-            lo = mid
-        else:
-            hi = mid - 1
-    var t = lo
+        return cnt >= K
+
+    var t = UInt32(max(bisect_left(0x1_0000_0000, count_reaches_k) - 1, 0))
 
     var res = Set[Int]()
     var n_gt = 0
@@ -974,7 +972,7 @@ def _check_score_valid_row(
 
     # The K-th largest score, taken from the oracle's own set.
     var want = _expected_topk_set(scores_row, K)
-    var thresh = Float32.MAX
+    var thresh = Float32.max
     for c in want:
         if scores_row[c] < thresh:
             thresh = scores_row[c]
@@ -1051,7 +1049,7 @@ def _run_split[
 
     persistent_topk_block_split[ordered=ordered, deterministic=deterministic](
         ctx,
-        rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+        rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
             scores_dev.unsafe_ptr()
         ),
         rebind[MutPointer[Int32, MutAnyOrigin]](idxs_dev.unsafe_ptr()),
@@ -1703,7 +1701,7 @@ struct _MirrorBound(RowBound):
 
     def __init__(
         out self,
-        bounds: ImmPointer[Int32, ImmutAnyOrigin],
+        bounds: ImmPointer[Int32, ImmAnyOrigin],
         mirror: MutPointer[Int32, MutAnyOrigin],
     ):
         self.bounds = bounds.unsafe_origin_cast[ImmUntrackedOrigin]()
@@ -1719,10 +1717,6 @@ struct _MirrorBound(RowBound):
         self, mut encoder: Some[DeviceTypeEncoder], target: MutOpaquePointer[_]
     ):
         encoder.encode(self, target)
-
-    @staticmethod
-    def get_type_name() -> String:
-        return "_MirrorBound"
 
 
 def _run_and_check_bounded[
@@ -1768,7 +1762,7 @@ def _run_and_check_bounded[
 
     persistent_topk_block_split[ordered=ordered, deterministic=deterministic](
         ctx,
-        rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+        rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
             scores_dev.unsafe_ptr()
         ),
         rebind[MutPointer[Int32, MutAnyOrigin]](idxs_dev.unsafe_ptr()),
@@ -1777,9 +1771,7 @@ def _run_and_check_bounded[
         total_seq_len=B,
         row_bounds=Optional(
             RowBoundsPtr(
-                rebind[ImmPointer[Int32, ImmutAnyOrigin]](
-                    bounds_dev.unsafe_ptr()
-                )
+                rebind[ImmPointer[Int32, ImmAnyOrigin]](bounds_dev.unsafe_ptr())
             )
         ),
     )
@@ -1835,7 +1827,7 @@ def _run_and_check_bounded[
         ordered=ordered, deterministic=deterministic, RB=_MirrorBound
     ](
         ctx,
-        rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+        rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
             scores_dev.unsafe_ptr()
         ),
         rebind[MutPointer[Int32, MutAnyOrigin]](idxs_dev.unsafe_ptr()),
@@ -1844,7 +1836,7 @@ def _run_and_check_bounded[
         total_seq_len=B,
         row_bounds=Optional(
             _MirrorBound(
-                rebind[ImmPointer[Int32, ImmutAnyOrigin]](
+                rebind[ImmPointer[Int32, ImmAnyOrigin]](
                     bounds_dev.unsafe_ptr()
                 ),
                 rebind[MutPointer[Int32, MutAnyOrigin]](
@@ -2029,6 +2021,56 @@ def test_bounded_histsel_select_all_tail(ctx: DeviceContext) raises:
 # because it is the only contract whose scan GROUP WIDTH follows the payload and
 # the only one the fp8 indexer launches. It is held to the score-valid predicate
 # rather than to the exact oracle, which is all that contract promises.
+
+
+def test_bounded_unordered_deterministic(ctx: DeviceContext) raises:
+    """The FP8 indexer's opt-in contract, `ordered=False, deterministic=True`.
+
+    Its two streaming arms, each against the reference set with poisoned
+    bounds: fewer rows than SMs over a capture-frozen stride (the ranked
+    streaming kernel a captured decode runs, with live counts on both sides
+    of `K`), and more rows than SMs (prefill).
+    """
+    comptime K = 2048
+    comptime N_DECODE = 65537
+    var decode_bounds: List[Int] = [
+        N_DECODE,
+        30000,
+        8192,
+        2049,
+        2048,
+        2047,
+        100,
+        0,
+    ]
+    var B = len(decode_bounds)
+    comptime N_PREFILL = 8193
+    comptime B_PREFILL = 192
+    var prefill_bounds = List[Int](capacity=B_PREFILL)
+    for b in range(B_PREFILL):
+        prefill_bounds.append([N_PREFILL, 4096, 2049, 1500][b % 4])
+    comptime for dt in [DType.bfloat16, DType.float32]:
+        _run_and_check_bounded[dt, ordered=False, deterministic=True](
+            ctx,
+            _poisoned_bounded_scores(B, N_DECODE, decode_bounds, 0xDE7E0001),
+            N_DECODE,
+            K,
+            B,
+            decode_bounds,
+            String("unord_det_decode_", dt),
+        )
+        _run_and_check_bounded[dt, ordered=False, deterministic=True](
+            ctx,
+            _poisoned_bounded_scores(
+                B_PREFILL, N_PREFILL, prefill_bounds, 0xDE7E0002
+            ),
+            N_PREFILL,
+            K,
+            B_PREFILL,
+            prefill_bounds,
+            String("unord_det_prefill_", dt),
+        )
+    print("PASS test_bounded_unordered_deterministic")
 
 
 def _check_split_bf16[
@@ -2440,7 +2482,7 @@ def _run_short_row_overrun[
 
     persistent_topk_block_split[ordered=ordered, deterministic=deterministic](
         ctx,
-        rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+        rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
             scores_dev.unsafe_ptr()
         ),
         rebind[MutPointer[Int32, MutAnyOrigin]](idxs_dev.unsafe_ptr()),
@@ -2449,9 +2491,7 @@ def _run_short_row_overrun[
         total_seq_len=B,
         row_bounds=Optional(
             RowBoundsPtr(
-                rebind[ImmPointer[Int32, ImmutAnyOrigin]](
-                    bounds_dev.unsafe_ptr()
-                )
+                rebind[ImmPointer[Int32, ImmAnyOrigin]](bounds_dev.unsafe_ptr())
             )
         ),
     )
@@ -2477,7 +2517,7 @@ def _run_short_row_overrun[
             trespass,
             " of ",
             slack,
-            " guard slots clobbered, first at flat slot ",
+            " guard_value slots clobbered, first at flat slot ",
             first_bad,
             " (buffer holds B*K = ",
             B * K,
@@ -2646,7 +2686,7 @@ def _run_and_check_cluster[
         if via_dispatch:
             persistent_topk_block_split[ordered=False, deterministic=False](
                 ctx,
-                rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+                rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                     scores_dev.unsafe_ptr()
                 ),
                 rebind[MutPointer[Int32, MutAnyOrigin]](idxs_dev.unsafe_ptr()),
@@ -2655,7 +2695,7 @@ def _run_and_check_cluster[
                 total_seq_len=B,
                 row_bounds=Optional(
                     RowBoundsPtr(
-                        rebind[ImmPointer[Int32, ImmutAnyOrigin]](
+                        rebind[ImmPointer[Int32, ImmAnyOrigin]](
                             bounds_dev.unsafe_ptr()
                         )
                     )
@@ -2664,7 +2704,7 @@ def _run_and_check_cluster[
         else:
             topk_cluster_split[RB=RowBoundsPtr](
                 ctx,
-                rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+                rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                     scores_dev.unsafe_ptr()
                 ),
                 rebind[MutPointer[Int32, MutAnyOrigin]](idxs_dev.unsafe_ptr()),
@@ -2673,7 +2713,7 @@ def _run_and_check_cluster[
                 total_seq_len=B,
                 row_bounds=Optional(
                     RowBoundsPtr(
-                        rebind[ImmPointer[Int32, ImmutAnyOrigin]](
+                        rebind[ImmPointer[Int32, ImmAnyOrigin]](
                             bounds_dev.unsafe_ptr()
                         )
                     )
@@ -2685,7 +2725,7 @@ def _run_and_check_cluster[
         if via_dispatch:
             persistent_topk_block_split[ordered=False, deterministic=False](
                 ctx,
-                rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+                rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                     scores_dev.unsafe_ptr()
                 ),
                 rebind[MutPointer[Int32, MutAnyOrigin]](idxs_dev.unsafe_ptr()),
@@ -2696,7 +2736,7 @@ def _run_and_check_cluster[
         else:
             topk_cluster_split(
                 ctx,
-                rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+                rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                     scores_dev.unsafe_ptr()
                 ),
                 rebind[MutPointer[Int32, MutAnyOrigin]](idxs_dev.unsafe_ptr()),
@@ -3207,18 +3247,16 @@ def test_topk_cluster_nan_pad(ctx: DeviceContext) raises:
 def test_topk_cluster_stress(ctx: DeviceContext) raises:
     """Many rows, every cluster size, both dtypes, repeated launches.
 
-    The cluster protocol runs one cluster barrier in round 0, whose arrive
-    releases only shared::cta writes, then gathers round 0's own histogram
-    from every peer; the candidate path's counts travel by `st.async` on
-    each rank's mbarrier and the peers' candidate pairs by `st.async` on
-    rank 0's, with no closing cluster barrier, and peers exit as soon as
-    their columns are out. A race there shows up as a miscounted bin or a
-    missing candidate on some row of some launch, not on every one. So each
-    single-pass arm is 64 rows with varied bounds (every 16th row a trivial
-    `count <= K` row beside full ones), launched three times: twice over
-    distinct LCG scores and once over 17 coarse levels, whose plateaus put
-    the split on a heavily tied bin cut first-come. A streaming arm repeats
-    the two stimuli at CS 2 and 8 over both load paths.
+    The cluster protocol publishes round 0's histogram, gathers it from
+    every peer, then synchronizes before any rank can reuse its shared
+    memory or exit. The candidate path exchanges counts and pairs through
+    mbarriers. A race can miscount a bin or lose a candidate on some row
+    of some launch, not on every one. Each single-pass arm has 64 rows with
+    varied bounds: every 16th row has `count <= K`, beside full rows. Each
+    arm launches three times: twice over distinct LCG scores and once over 17
+    coarse levels, whose plateaus put the split on a heavily tied bin cut
+    first-come. A streaming arm repeats the two stimuli at CS 2 and 8 over
+    both load paths.
     """
     comptime K = 2048
     comptime N = 49139
@@ -3511,21 +3549,21 @@ def test_topk_cluster_solo(ctx: DeviceContext) raises:
             )
         # `K = 0` selects nothing: the launcher returns before any launch, so
         # the output is never touched.
-        var guard = ctx.enqueue_create_buffer[.int32](4)
-        guard.enqueue_fill(Int32(-2))
+        var guard_value = ctx.enqueue_create_buffer[.int32](4)
+        guard_value.enqueue_fill(Int32(-2))
         var zs = ctx.enqueue_create_buffer[dt](4 * 16384)
         zs.enqueue_fill(Scalar[dt](1))
         topk_cluster_split(
             ctx,
-            rebind[ImmPointer[Scalar[dt], ImmutAnyOrigin]](zs.unsafe_ptr()),
-            rebind[MutPointer[Int32, MutAnyOrigin]](guard.unsafe_ptr()),
+            rebind[ImmPointer[Scalar[dt], ImmAnyOrigin]](zs.unsafe_ptr()),
+            rebind[MutPointer[Int32, MutAnyOrigin]](guard_value.unsafe_ptr()),
             16384,
             0,
             total_seq_len=4,
             row_bounds=None,
             cluster_size=4,
         )
-        with guard.map_to_host() as g:
+        with guard_value.map_to_host() as g:
             for i in range(4):
                 assert_true(
                     g[i] == -2, String("K=0 wrote slot ", i, " = ", g[i])
@@ -3558,14 +3596,18 @@ def test_topk_cluster_dispatch(ctx: DeviceContext) raises:
     refuse.
 
     24 rows at `N=107232, bf16` is the GLM decode shape; 8 rows at `f32` the
-    small batch; 64 rows is the gate's edge; 65 must fall through to the
-    histogram selects, which serve the same contract and so validate the same
-    way -- the point of that arm is that the gate moves nothing else. The
-    other shapes reach CS 16, 10, 8, 6, 5 and 3 through the dispatch.
+    small batch; 74 rows is the gate's edge on B200; 75 must fall through to
+    the histogram selects, which serve the same contract and so validate the
+    same way -- the point of that arm is that the gate moves nothing else.
+    The other shapes reach CS 16, 10, 8, 6, 5 and 3 through the dispatch.
 
-    The cluster-size table is pinned first, on B200's 148 SMs and on other
-    SM counts, so a retune shows up here as a deliberate edit.
+    The row cap and the cluster-size table are pinned first, on B200's 148
+    SMs and on other SM counts, so a retune shows up here as a deliberate
+    edit.
     """
+    assert_equal(_ctopk_max_rows[148](), 74, "row cap at sms=148")
+    assert_equal(_ctopk_max_rows[160](), 80, "row cap at sms=160")
+    assert_equal(_ctopk_max_rows[132](), 66, "row cap at sms=132")
     # (rows, N, expected cluster size), per SM count.
     var b200: List[Tuple[Int, Int, Int]] = [
         (1, 107232, 16),
@@ -3591,6 +3633,7 @@ def test_topk_cluster_dispatch(ctx: DeviceContext) raises:
         (45, 107232, 3),
         (46, 107232, 2),
         (64, 107232, 2),
+        (74, 107232, 2),
     ]
     for t in b200:
         assert_equal(
@@ -3634,8 +3677,9 @@ def test_topk_cluster_dispatch(ctx: DeviceContext) raises:
             (16, 107232),
             (40, 65536),
             (8, 32769),
-            (64, 12288),
-            (65, 12288),
+            (74, 12288),
+            (75, 12288),
+            (71, 32771),
         ]:
             var B = shape[0]
             var N = shape[1]
@@ -3685,7 +3729,7 @@ def test_topk_cluster_graph_capture(ctx: DeviceContext) raises:
     # its stride unpadded, the TMA arm's padded one reaches the pipeline --
     # and each must survive capture, so both variants' launch (attributes,
     # mbarriers' shared-memory request and all) are held to replay.
-    comptime for N in [32769, 900000]:
+    for N in [32769, 900000]:
         var bounds = _cluster_bounds(N, K)
         var scores = _poisoned_bounded_scores(
             B, N, bounds, UInt32(0x6AFC0000 + N)
@@ -3704,7 +3748,7 @@ def test_topk_cluster_graph_capture(ctx: DeviceContext) raises:
         def build(mut builder: DeviceGraphBuilder) raises {imm}:
             topk_cluster_split[RB=RowBoundsPtr](
                 builder.recording_context(),
-                rebind[ImmPointer[BFloat16, ImmutAnyOrigin]](
+                rebind[ImmPointer[BFloat16, ImmAnyOrigin]](
                     scores_dev.unsafe_ptr()
                 ),
                 rebind[MutPointer[Int32, MutAnyOrigin]](idxs_dev.unsafe_ptr()),
@@ -3713,7 +3757,7 @@ def test_topk_cluster_graph_capture(ctx: DeviceContext) raises:
                 total_seq_len=B,
                 row_bounds=Optional(
                     RowBoundsPtr(
-                        rebind[ImmPointer[Int32, ImmutAnyOrigin]](
+                        rebind[ImmPointer[Int32, ImmAnyOrigin]](
                             bounds_dev.unsafe_ptr()
                         )
                     )
@@ -3766,6 +3810,10 @@ def test_topk_cluster_graph_capture(ctx: DeviceContext) raises:
                     b,
                 )
             _ = idxs_host
+        # The graph captured raw pointers, so keep its inputs alive past the
+        # replays.
+        _ = scores_dev^
+        _ = bounds_dev^
     print("PASS test_topk_cluster_graph_capture")
 
 
@@ -3822,6 +3870,7 @@ def main() raises:
         test_bounded_histsel_prefetch(ctx)
         test_bounded_histsel_fills_gpu(ctx)
         test_bounded_histsel_select_all_tail(ctx)
+        test_bounded_unordered_deterministic(ctx)
         test_bf16_block_multirow(ctx)
         test_bf16_resident(ctx)
         test_bf16_histsel(ctx)

@@ -162,14 +162,20 @@ TEST_F(HALVirtualDeviceTest, NoPeerAccess) {
 
   ASSIGN_NO_ERR(bool, canAccess, device0->canAccess(*device1));
   EXPECT_FALSE(canAccess);
+
+  // Named, not refused generically: a record run reads the message to tell
+  // "needs hardware" apart from a failure.
+  EXPECT_ERR_MSG(device0->enablePeerAccess(*device1),
+                 "VirtualDevice does not support peer access");
+  EXPECT_ERR_MSG(Device::enableAllPeerAccess(),
+                 "VirtualDevice does not support peer access");
 }
 
 // The api knob takes a `--target-accelerator` vendor name as a synonym for the
 // device API it belongs to, so a caller holding one does not have to rewrite
 // it (GEX-4019). Asserted on the resolved device rather than the knob: the
-// synonym is resolved in `CompilationDevice::create`, and `api()` reporting
-// the canonical name is what keeps every `api() == cudaAPI` comparison
-// downstream correct.
+// synonym is resolved in `Device::create`, and `api()` reporting the canonical
+// name is what keeps every `api() == cudaAPI` comparison downstream correct.
 TEST_F(HALVirtualDeviceTest, VendorNameIsASynonymForTheApi) {
   AsyncRT::setVirtualDeviceAPI("nvidia");
   DeviceRef device = virtualDevice();
@@ -179,6 +185,22 @@ TEST_F(HALVirtualDeviceTest, VendorNameIsASynonymForTheApi) {
   ASSIGN_NO_ERR(const char *, arch, device->getArchName());
   EXPECT_STREQ(arch, kVirtualArch);
 }
+
+#if MODULAR_HAL_DEVICE_CONTEXT
+// HAL-only: a plugin API has no compilation device under HAL, so the device
+// comes from the knobs alone. The api keeps its own name because kernel
+// registrations select on it.
+TEST_F(HALVirtualDeviceTest, PluginApiNeedsNoCompilationDevice) {
+  AsyncRT::setVirtualDeviceAPI("wombat42");
+  AsyncRT::setVirtualDeviceTargetArch("wombat_v1");
+  DeviceRef device = virtualDevice();
+  ASSERT_NE(device.getPointer(), nullptr);
+  EXPECT_EQ(device->api(), "wombat42");
+
+  ASSIGN_NO_ERR(const char *, arch, device->getArchName());
+  EXPECT_STREQ(arch, "wombat_v1");
+}
+#endif
 
 TEST_F(HALVirtualDeviceTest, AmdVendorNamesAreSynonymsForHip) {
   // Only the compilation device is built here: `Device::create` would need the
@@ -280,6 +302,28 @@ TEST_F(HALVirtualDeviceTest, StreamsAreVirtual) {
   ASSERT_NE(side.getPointer(), nullptr);
   EXPECT_NO_ERR(side->synchronize());
   EXPECT_EQ(side->ptr(), nullptr);
+}
+
+// Moving a buffer skips the copy when the two contexts compare equal, so a
+// virtual context that equalled the CPU's would hand back the host buffer
+// instead of refusing to allocate on the virtual device.
+TEST_F(HALVirtualDeviceTest, ContextsCompareEqualOnlyOnTheSameDevice) {
+  DeviceRef device0 = virtualDevice(0);
+  DeviceRef device1 = virtualDevice(1);
+  ASSERT_NE(device0.getPointer(), nullptr);
+  ASSERT_NE(device1.getPointer(), nullptr);
+  ASSIGN_NO_ERR(DeviceContextRef, ctx0, device0->createContext());
+  ASSIGN_NO_ERR(DeviceContextRef, ctx1, device1->createContext());
+
+  EXPECT_TRUE(*ctx0 == *ctx0);
+  EXPECT_FALSE(*ctx0 == *ctx1);
+
+  ErrorOr<DeviceRef> cpu = Device::create(Device::cpuAPI, 0);
+  if (cpu.isError())
+    GTEST_SKIP() << "no CPU device available: " << cpu.getError();
+  ASSIGN_NO_ERR(DeviceContextRef, cpuCtx, (*cpu)->createContext());
+  EXPECT_FALSE(*ctx0 == *cpuCtx);
+  EXPECT_FALSE(*cpuCtx == *ctx0);
 }
 
 TEST_F(HALVirtualDeviceTest, SelectStreamResolvesStreamZeroOnly) {

@@ -16,34 +16,58 @@ A pipeline describes each graph it runs as a :class:`GraphSpec` under a role
 key, such as ``"decoder"`` or ``"sampler"``. The keys are whatever the
 pipeline's task defines; :class:`GraphRole` holds MAX's built-in ones.
 :func:`compile_and_init_graphs` compiles and initializes the graphs,
-returning one :class:`~max.experimental.compilation.CompiledCallable` per
+returning one :class:`~max.tensor.compilation.CompiledCallable` per
 role.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from enum import Enum
 from functools import cached_property
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from max import tree
 from max._artifact.value_types import ArtifactError, treedef_to_json
-from max.driver import DLPackArray
+from max.driver import Buffer, DLPackArray
 from max.engine import CompiledModel, InferenceSession, Model
-from max.experimental.compilation import CompiledCallable, StagedGraph
-from max.experimental.nn import Module as ModuleV3
-from max.experimental.sharding import TensorLayout
-from max.experimental.sharding.types import as_layout
-from max.experimental.tensor import Tensor
 from max.graph import Graph, Type
 from max.graph import Module as GraphModule
-from max.nn import Module
-from max.nn.graph_groups import HiddenStates, Logits
+from max.nn import Module as ModuleV3
+from max.nn.legacy.graph_groups import HiddenStates, Logits, TPSignals
+from max.nn.module import InputType
+from max.pipelines.modeling.eager_validation import eager_validator
+from max.tensor import Tensor
+from max.tensor.compilation import CompiledCallable, StagedGraph
+from max.tensor.sharding import BufferLayout, TensorLayout
+from max.tensor.sharding.types import as_layout
+
+
+class _GraphTracer(Protocol):
+    """Traces a graph that is not a module's.
+
+    :class:`~max.nn.ep.init.EPInitGraph` is one, and so is a
+    :class:`~max.nn.legacy.Module`.
+    """
+
+    def trace(
+        self,
+        *input_types: Type[Any],
+        name: str | None = None,
+        module: GraphModule | None = None,
+        custom_extensions: Iterable[Path] = (),
+        is_device_graph: bool = False,
+    ) -> Graph:
+        """Traces the graph over ``input_types``."""
+        ...
+
+    def state_dict(self) -> Mapping[str, DLPackArray]:
+        """Returns the graph's weights, keyed by name."""
+        ...
 
 
 class GraphRole(str, Enum):
@@ -51,6 +75,9 @@ class GraphRole(str, Enum):
 
     DECODER = "decoder"
     """The forward pass: tokens and KV cache to logits."""
+
+    DRAFT = "draft"
+    """A speculative proposal model, composed with a target decoder."""
 
     SAMPLER = "sampler"
     """Samples the next token from the decoder's logits."""
@@ -61,9 +88,32 @@ class GraphRole(str, Enum):
     VISION = "vision"
     """The vision encoder: image patches to soft-token embeddings."""
 
+    VISION_PREPROCESS = "vision_preprocess"
+    """One image's preprocessing, on the CPU: decoded pixels and the size to
+    resize them to, to the vision encoder's inputs for that image. Only
+    ``max export`` builds it, for a serving engine; MAX serve preprocesses in
+    its tokenizers."""
+
+    VISION_PREPROCESS_VIDEO = "vision_preprocess_video"
+    """One encoder attention segment of a video clip's preprocessing, on the
+    CPU: the segment's decoded frames and the sizes to resize them to, to the
+    vision encoder's inputs for that segment. Only ``max export`` builds it,
+    for a model whose segment is not a one-frame image."""
+
     ENCODER = "encoder"
     """The single forward pass of a model without a KV cache, such as an
     embedding model: inputs to embeddings or hidden states."""
+
+    BLOCK_DIFFUSION = "block_diffusion"
+    """One block-diffusion denoise step: canvas tokens and the paged KV
+    cache to the processed self-conditioning logits and the step's sampling
+    statistics.
+
+    A registration that adds it serves through
+    :class:`~max.pipelines.lib.pipeline_variants.block_diffusion_text_generation.BlockDiffusionTextGenerationPipeline`."""
+
+    STATIC_INIT = "static_init"
+    """Initializes immutable deployment buffers once before any decoder step."""
 
     EP_INIT = "ep_init"
     """The one-time expert-parallel setup graph run at engine startup."""
@@ -78,20 +128,21 @@ class GraphRole(str, Enum):
 class GraphSpec:
     """A graph a pipeline compiles, as the module that traces it.
 
-    A :class:`~max.experimental.nn.Module` (ModuleV3) graph traces its
-    ``forward`` through :meth:`~max.experimental.nn.Module.stage` and
+    A :class:`~max.nn.Module` (ModuleV3) graph traces its
+    ``forward`` through :meth:`~max.nn.Module.stage` and
     compiles on its own.
 
     Args:
         module: The module whose ``__call__`` (``forward`` for a ModuleV3
-            module) the graph traces.
+            module) the graph traces, or an object with a ``trace`` method,
+            such as :class:`~max.nn.ep.init.EPInitGraph`.
         name: The graph's name. Graphs in one group need distinct names.
         input_types: The graph's input types: a sequence, or a named tree
             such as a module's ``input_tree`` whose leaves are the inputs in
-            order. A ModuleV3 graph takes a sequence, one type per argument
-            of its ``forward``.
+            order. A ModuleV3 graph takes a sequence, one type or tree of
+            types per argument of its ``forward``.
         weights: The weight values, keyed by name. Defaults to the module's
-            :meth:`~max.nn.Module.state_dict` once traced, or a ModuleV3
+            :meth:`~max.nn.legacy.Module.state_dict` once traced, or a ModuleV3
             module's own parameters.
         group: Roles with the same group compile into one model, which
             holds each role's graph as a named submodel. ``None`` compiles
@@ -100,16 +151,21 @@ class GraphSpec:
         is_device_graph: Whether to build a device graph.
         auto_cast: Whether a ModuleV3 graph casts a ``float32`` or
             ``bfloat16`` weight to the dtype its parameter declares.
+        signal_buffer_index: Where a ModuleV3 graph takes its signal
+            buffers among its inputs, to match an existing graph's calling
+            convention. ``None`` puts them after the last input, and only on
+            a graph that runs on several devices.
     """
 
-    module: Module | ModuleV3[..., Any]
+    module: _GraphTracer | ModuleV3[..., Any]
     name: str
-    input_types: Sequence[Type[Any]] | Mapping[str, object]
+    input_types: Sequence[tree.Tree[InputType]] | Mapping[str, object]
     weights: Mapping[str, DLPackArray] | None = None
     group: str | None = None
     custom_extensions: Sequence[Path] = ()
     is_device_graph: bool = False
     auto_cast: bool = False
+    signal_buffer_index: int | None = None
 
     def trace(self, module: GraphModule | None = None) -> Graph:
         """Traces the graph, into ``module`` if given.
@@ -153,6 +209,7 @@ class GraphSpec:
             custom_extensions=self.custom_extensions,
             auto_cast=self.auto_cast,
             is_device_graph=self.is_device_graph,
+            signal_buffer_index=self.signal_buffer_index,
         )
 
 
@@ -180,8 +237,23 @@ def compile_roles_separately() -> Iterator[None]:
         _compile_roles_separately.reset(token)
 
 
+def roles_compile_separately() -> bool:
+    """Whether groups are being ignored, so every role compiles on its own.
+
+    A caller that names a group needs this to know whether the group will
+    actually form, since a name only has to be unique inside one that does.
+
+    Returns:
+        True while :func:`compile_roles_separately` is active.
+    """
+    return _compile_roles_separately.get()
+
+
 def compile_and_init_graphs(
-    session: InferenceSession, specs: Mapping[str, GraphSpec]
+    session: InferenceSession,
+    specs: Mapping[str, GraphSpec],
+    *,
+    tile_based_fusion: bool = False,
 ) -> dict[str, CompiledCallable[..., Any]]:
     """Compiles and initializes each role's graph.
 
@@ -199,11 +271,15 @@ def compile_and_init_graphs(
     so the host weights can be released after initialization. A ModuleV3
     role's callable instead takes and returns what the module's ``forward``
     does, adds the signal buffers a multi-device graph takes, and keeps its
-    weight registry.
+    weight registry. Its exported signature names the signal buffers as a
+    :class:`~max.nn.legacy.graph_groups.TPSignals` group.
 
     Args:
         session: The session that compiles and initializes the graphs.
         specs: The graphs to compile, keyed by role.
+        tile_based_fusion: Whether to compile under the tile-based
+            programming model, for backends whose elementwise kernels lower
+            only under it. Defaults to ``False``.
 
     Returns:
         Each role's compiled, initialized graph.
@@ -240,18 +316,25 @@ def compile_and_init_graphs(
             traced_graph = GraphModule()
             graphs = {role: specs[role].trace(traced_graph) for role in members}
             # A graph carries its own extensions; a module of graphs does not.
-            extensions = [
-                path
-                for role in members
-                for path in specs[role].custom_extensions
-            ]
+            # Deduplicated because members commonly share one: the compile and
+            # the digest taken for it both read this list, and neither drops a
+            # repeat.
+            extensions = list(
+                dict.fromkeys(
+                    path
+                    for role in members
+                    for path in specs[role].custom_extensions
+                )
+            )
         output_trees = {
             role: graph.output_tree for role, graph in graphs.items()
         }
         # Not session.load_all, which drops the compiled model a callable
         # keeps to export its MEF.
         compiled = session.compile_reusing_mefs(
-            traced_graph, custom_extensions=extensions
+            traced_graph,
+            custom_extensions=extensions,
+            tile_based_fusion=tile_based_fusion,
         )
 
         weights: dict[str, DLPackArray] = {}
@@ -276,10 +359,10 @@ def compile_and_init_graphs(
                 # returns what ``forward`` does and adds any signal buffers.
                 staged, registry = spec._staged
                 callables[role] = CompiledCallable.from_engine_model(
-                    staged, compiled, model, registry
+                    staged, compiled, model, registry, signals_group=tp_signals
                 )
             else:
-                callables[role] = _callable(
+                callables[role] = graph_callable(
                     compiled, model, spec.input_types, output_trees[role]
                 )
                 _check_inputs(role, callables[role].in_tree)
@@ -287,20 +370,99 @@ def compile_and_init_graphs(
     return callables
 
 
-def _check_inputs(role: str, in_tree: tree.TreeDef) -> None:
-    """Fails a load whose decoder names inputs a serving engine can't place.
+def tp_signals(
+    signals: tuple[BufferLayout, ...],
+) -> TPSignals[tuple[BufferLayout, ...]]:
+    """Returns the signal buffers as a ``TPSignals`` group.
 
-    A decoder that names its inputs, rather than passing them positionally,
+    Pass it as a :class:`~max.tensor.compilation.CompiledCallable`'s
+    ``signals_group``.
+
+    Args:
+        signals: The signal buffers' layouts, one per device.
+    """
+    return TPSignals(signal=signals)
+
+
+class _EagerCallable:
+    """Runs a ModuleV3 role's module op by op instead of a compiled graph.
+
+    It takes the buffers the role's compiled graph would, in graph order, and
+    returns what the module's ``forward`` does, with real tensors. So a
+    debugger stopped inside ``forward`` sees real values. Like a
+    :class:`~max.tensor.compilation.CompiledCallable`, it also runs on flat
+    buffers with :meth:`execute_raw`.
+
+    Args:
+        spec: The role's graph. Its weights are loaded into the module's
+            parameters.
+
+    Raises:
+        TypeError: If the spec's module is not a ModuleV3 module.
+    """
+
+    #: The structure and layouts of the last :meth:`execute_raw` call's
+    #: outputs, as a compiled callable describes its graph's outputs.
+    out_tree: tree.TreeDef
+    out_layouts: list[TensorLayout]
+
+    def __init__(self, spec: GraphSpec) -> None:
+        if not isinstance(spec.module, ModuleV3):
+            raise TypeError(
+                f"eager runs ModuleV3 decoders, and the {spec.name} graph is"
+                " built with the graph API. The checkpoint may use an encoding"
+                " the architecture's ModuleV3 version doesn't support."
+            )
+        if spec.weights is not None:
+            with eager_validator.allow_eager(reason="eager weight loading"):
+                # Not strict, as the compiled graph ignores checkpoint
+                # weights the module doesn't declare.
+                spec.module.load_state_dict(
+                    spec.weights, strict=False, auto_cast=spec.auto_cast
+                )
+        self.module = spec.module
+        _, self.in_tree = _input_signature(spec.input_types)
+
+    def __call__(self, *buffers: Buffer) -> Any:
+        """Runs the module on one buffer per graph input, in graph order."""
+        args, kwargs = tree.unflatten(
+            self.in_tree, [Tensor(storage=buffer) for buffer in buffers]
+        )
+        with (
+            eager_validator.allow_eager(reason="an eager role"),
+            eager_validator.allow_device_transfer(
+                reason="inspecting an eager role's values"
+            ),
+        ):
+            return self.module(*args, **kwargs)
+
+    def execute_raw(self, *buffers: Buffer) -> list[Buffer]:
+        """Runs the module on buffers and returns its outputs' buffers.
+
+        Args:
+            buffers: The graph's input buffers, in graph order.
+
+        Returns:
+            One buffer per output shard, in output order. :attr:`out_tree`
+            and :attr:`out_layouts` describe them.
+        """
+        outputs, self.out_tree = tree.flatten(self(*buffers), leaf=Tensor)
+        self.out_layouts = [output.layout for output in outputs]
+        return [buffer for output in outputs for buffer in output.buffers]
+
+
+def _check_inputs(role: str, in_tree: tree.TreeDef) -> None:
+    """Fails a load whose graph names inputs a serving engine can't place.
+
+    A graph that names its inputs, rather than passing them positionally,
     has a serving engine find each one by its group's kind, so every input
     must sit inside a kinded group.
 
     Raises:
-        ValueError: If a named decoder input is outside every kinded group.
+        ValueError: If a named input is outside every kinded group.
     """
     args = in_tree.children[0]
-    if role != GraphRole.DECODER or all(
-        arg.kind == "leaf" for arg in args.children
-    ):
+    if all(arg.kind == "leaf" for arg in args.children):
         return
     unkinded = [
         path
@@ -311,10 +473,10 @@ def _check_inputs(role: str, in_tree: tree.TreeDef) -> None:
     ]
     if unkinded:
         raise ValueError(
-            "the decoder graph's inputs "
+            f"the {role} graph's inputs "
             + ", ".join(unkinded)
             + " are in no kinded group: build them with a"
-            " max.nn.graph_groups group or a kinded KV cache input"
+            " max.nn.legacy.graph_groups group or a kinded KV cache input"
         )
 
 
@@ -350,7 +512,7 @@ def _check_outputs(role: str, out_tree: tree.TreeDef) -> None:
     ):
         raise ValueError(
             "the decoder graph's outputs have no logits group: return"
-            " max.nn.transformer.logits_outputs(...) or a DecoderOutputs"
+            " max.nn.legacy.transformer.logits_outputs(...) or a DecoderOutputs"
             " with a Logits group"
         )
 
@@ -362,7 +524,7 @@ def _has_kind(treedef: tree.TreeDef, cls: type) -> bool:
 
 
 def _input_signature(
-    input_types: Sequence[Type[Any]] | Mapping[str, object],
+    input_types: Sequence[tree.Tree[InputType]] | Mapping[str, object],
 ) -> tuple[list[TensorLayout], tree.TreeDef]:
     """Returns the input layouts and call structure of a role's callable.
 
@@ -386,12 +548,29 @@ def _input_signature(
     return tree.flatten((tree.map(as_layout, args), {}), leaf=TensorLayout)
 
 
-def _callable(
+def graph_callable(
     compiled: CompiledModel,
     model: Model,
-    input_types: Sequence[Type[Any]] | Mapping[str, object],
+    input_types: Sequence[tree.Tree[InputType]] | Mapping[str, object],
     output_types: tree.Tree[Type[Any]],
 ) -> CompiledCallable[..., Any]:
+    """Wraps a graph compiled and initialized elsewhere as a callable.
+
+    A sequence of input types is called positionally, and a named input tree
+    is the callable's one argument. The callable returns the outputs in the
+    tree ``output_types`` holds them in.
+
+    Args:
+        compiled: The compiled graph, which the callable exports.
+        model: The model initialized from ``compiled``.
+        input_types: The graph's input types, in order, or its named input
+            tree.
+        output_types: The graph's output types, as its
+            :attr:`~max.graph.Graph.output_tree` nests them.
+
+    Returns:
+        The callable that runs ``model``.
+    """
     in_layouts, in_tree = _input_signature(input_types)
     out_layouts, out_tree = tree.flatten(
         tree.map(as_layout, output_types), leaf=TensorLayout

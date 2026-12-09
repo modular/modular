@@ -1,4 +1,10 @@
 {
+  "installSidebar": [
+    "install",
+    "packages",
+    "system-requirements",
+    "coding-assistants"
+  ],
   "servingDevSidebar": [
     {
       "label": "Get started",
@@ -7,7 +13,6 @@
       "collapsed": false,
       "items": [
         "get-started",
-        "packages",
         "container",
         {
           "label": "Cookbook",
@@ -46,21 +51,16 @@
       "items": [
         {
           "type": "doc",
-          "id": "serve/local-to-cloud",
-          "className": "tutorial-link"
-        },
-        {
-          "type": "doc",
           "id": "serve/benchmark",
           "className": "tutorial-link"
         },
+        "serve/local-to-cloud",
         "serve/prefix-caching",
         "serve/prefill-decode-disaggregation",
         "serve/lora-adapters",
         "serve/speculative-decoding",
         "serve/parallelism",
-        "serve/recipes",
-        "serve/metrics"
+        "serve/recipes"
       ]
     },
     {
@@ -76,7 +76,7 @@
       ]
     },
     {
-      "label": "Tools",
+      "label": "Reference",
       "className": "sidebar-heading",
       "type": "category",
       "collapsed": false,
@@ -93,13 +93,7 @@
           ]
         },
         "environment-variables",
-        "coding-assistants",
-        {
-          "label": "kbench",
-          "type": "link",
-          "href": "https://modul.ar/kbench",
-          "className": "external-link"
-        }
+        "serve/metrics"
       ]
     }
   ],
@@ -115,8 +109,25 @@
           "id": "develop/index",
           "label": "Overview"
         },
+        "develop/generate-tokens-offline",
         "develop/model-bringup-skills",
+        {
+          "label": "Fundamentals",
+          "type": "category",
+          "collapsed": true,
+          "items": [
+            "develop/eager-execution",
+            "develop/tensors",
+            "develop/dtypes",
+            "develop/basic-ops",
+            "develop/broadcasting",
+            "develop/indexing",
+            "develop/tensor-realization"
+          ]
+        },
         "develop/serve-custom-model-architectures",
+        "develop/contrib-models",
+        "develop/max-pipeline-bring-your-own-model",
         {
           "label": "Graphs",
           "type": "category",
@@ -136,7 +147,20 @@
             "develop/read-model-config",
             "develop/weight-adapters",
             "develop/pipelines",
+            "develop/supported-layers",
             "develop/quantize"
+          ]
+        },
+        {
+          "label": "Parallelism",
+          "type": "category",
+          "collapsed": true,
+          "items": [
+            "develop/distributed/index",
+            "develop/distributed/tensors",
+            "develop/distributed/shard-a-model",
+            "develop/distributed/resharding",
+            "develop/distributed/dispatch-internals"
           ]
         },
         {
@@ -181,20 +205,6 @@
               "id": "develop/custom-kernels-pytorch",
               "className": "tutorial-link"
             }
-          ]
-        },
-        {
-          "label": "Eager fundamentals",
-          "type": "category",
-          "collapsed": true,
-          "items": [
-            "develop/eager-execution",
-            "develop/tensors",
-            "develop/dtypes",
-            "develop/basic-ops",
-            "develop/broadcasting",
-            "develop/indexing",
-            "develop/tensor-realization"
           ]
         },
         "gpu-system-profiling"
@@ -251,139 +261,6 @@
           "items": [
             {
               "type": "category",
-              "label": "compilation",
-              "link": {
-                "type": "doc",
-                "id": "api/python/experimental.compilation"
-              },
-              "items": [
-                "__AUTOGEN:max.experimental.compilation__"
-              ]
-            },
-            {
-              "type": "category",
-              "label": "custom",
-              "link": {
-                "type": "doc",
-                "id": "api/python/experimental.custom"
-              },
-              "items": [
-                "__AUTOGEN:max.experimental.custom__"
-              ]
-            },
-            {
-              "type": "category",
-              "label": "executor",
-              "link": {
-                "type": "doc",
-                "id": "api/python/experimental.executor"
-              },
-              "items": [
-                "__AUTOGEN:max.experimental.executor__"
-              ]
-            },
-            "api/python/experimental.functional",
-            {
-              "type": "category",
-              "label": "nn",
-              "link": {
-                "type": "doc",
-                "id": "api/python/experimental.nn"
-              },
-              "items": [
-                "__AUTOGEN:max.experimental.nn__"
-              ]
-            },
-            {
-              "type": "category",
-              "label": "nn.norm",
-              "link": {
-                "type": "doc",
-                "id": "api/python/experimental.nn.norm"
-              },
-              "items": [
-                "__AUTOGEN:max.experimental.nn.norm__"
-              ]
-            },
-            {
-              "type": "category",
-              "label": "nn.rope",
-              "link": {
-                "type": "doc",
-                "id": "api/python/experimental.nn.rope"
-              },
-              "items": [
-                "__AUTOGEN:max.experimental.nn.rope__"
-              ]
-            },
-            {
-              "type": "category",
-              "label": "random",
-              "link": {
-                "type": "doc",
-                "id": "api/python/experimental.random"
-              },
-              "items": [
-                "__AUTOGEN:max.experimental.random__"
-              ]
-            },
-            {
-              "type": "category",
-              "label": "realization_context",
-              "link": {
-                "type": "doc",
-                "id": "api/python/experimental.realization_context"
-              },
-              "items": [
-                "__AUTOGEN:max.experimental.realization_context__"
-              ]
-            },
-            {
-              "type": "category",
-              "label": "sharding",
-              "link": {
-                "type": "doc",
-                "id": "api/python/experimental.sharding"
-              },
-              "items": [
-                "__AUTOGEN:max.experimental.sharding__"
-              ]
-            },
-            {
-              "type": "category",
-              "label": "sharding.per_shard_dim",
-              "link": {
-                "type": "doc",
-                "id": "api/python/experimental.sharding.per_shard_dim"
-              },
-              "items": [
-                "__AUTOGEN:max.experimental.sharding.per_shard_dim__"
-              ]
-            },
-            {
-              "type": "category",
-              "label": "tensor",
-              "link": {
-                "type": "doc",
-                "id": "api/python/experimental.tensor"
-              },
-              "items": [
-                "__AUTOGEN:max.experimental.tensor__"
-              ]
-            },
-            {
-              "type": "category",
-              "label": "testing",
-              "link": {
-                "type": "doc",
-                "id": "api/python/experimental.testing"
-              },
-              "items": [
-                "__AUTOGEN:max.experimental.testing__"
-              ]
-            },
-            {
-              "type": "category",
               "label": "torch",
               "link": {
                 "type": "doc",
@@ -392,19 +269,39 @@
               "items": [
                 "__AUTOGEN:max.experimental.torch__"
               ]
+            }
+          ]
+        },
+        {
+          "type": "category",
+          "label": "max.functional",
+          "link": {
+            "type": "doc",
+            "id": "api/python/functional"
+          },
+          "items": [
+            {
+              "type": "category",
+              "label": "custom_op",
+              "link": {
+                "type": "doc",
+                "id": "api/python/functional.custom_op"
+              },
+              "items": [
+                "__AUTOGEN:max.functional.custom_op__"
+              ]
             },
             {
               "type": "category",
-              "label": "validation",
+              "label": "random",
               "link": {
                 "type": "doc",
-                "id": "api/python/experimental.validation"
+                "id": "api/python/functional.random"
               },
               "items": [
-                "__AUTOGEN:max.experimental.validation__"
+                "__AUTOGEN:max.functional.random__"
               ]
-            },
-            "__AUTOGEN:max.experimental__"
+            }
           ]
         },
         {
@@ -462,36 +359,90 @@
           "items": [
             {
               "type": "category",
-              "label": "attention",
+              "label": "legacy",
               "link": {
                 "type": "doc",
-                "id": "api/python/nn.attention"
+                "id": "api/python/nn.legacy"
               },
               "items": [
-                "__AUTOGEN:max.nn.attention__"
+                {
+                  "type": "category",
+                  "label": "attention",
+                  "link": {
+                    "type": "doc",
+                    "id": "api/python/nn.legacy.attention"
+                  },
+                  "items": [
+                    "__AUTOGEN:max.nn.legacy.attention__"
+                  ]
+                },
+                {
+                  "type": "category",
+                  "label": "comm",
+                  "link": {
+                    "type": "doc",
+                    "id": "api/python/nn.legacy.comm"
+                  },
+                  "items": [
+                    "__AUTOGEN:max.nn.legacy.comm__"
+                  ]
+                },
+                {
+                  "type": "category",
+                  "label": "graph_groups",
+                  "link": {
+                    "type": "doc",
+                    "id": "api/python/nn.legacy.graph_groups"
+                  },
+                  "items": [
+                    "__AUTOGEN:max.nn.legacy.graph_groups__"
+                  ]
+                },
+                {
+                  "type": "category",
+                  "label": "moe",
+                  "link": {
+                    "type": "doc",
+                    "id": "api/python/nn.legacy.moe"
+                  },
+                  "items": [
+                    "__AUTOGEN:max.nn.legacy.moe__"
+                  ]
+                },
+                {
+                  "type": "category",
+                  "label": "sampling",
+                  "link": {
+                    "type": "doc",
+                    "id": "api/python/nn.legacy.sampling"
+                  },
+                  "items": [
+                    "__AUTOGEN:max.nn.legacy.sampling__"
+                  ]
+                },
+                "__AUTOGEN:max.nn.legacy__"
               ]
             },
             {
               "type": "category",
-              "label": "comm",
+              "label": "ep",
               "link": {
                 "type": "doc",
-                "id": "api/python/nn.comm"
+                "id": "api/python/nn.ep"
               },
               "items": [
-                "__AUTOGEN:max.nn.comm__"
+                "__AUTOGEN:max.nn.ep__"
               ]
             },
-            "api/python/nn.kernels",
             {
               "type": "category",
-              "label": "graph_groups",
+              "label": "kernels",
               "link": {
                 "type": "doc",
-                "id": "api/python/nn.graph_groups"
+                "id": "api/python/nn.kernels"
               },
               "items": [
-                "__AUTOGEN:max.nn.graph_groups__"
+                "__AUTOGEN:max.nn.kernels__"
               ]
             },
             {
@@ -507,46 +458,24 @@
             },
             {
               "type": "category",
-              "label": "moe",
+              "label": "norm",
               "link": {
                 "type": "doc",
-                "id": "api/python/nn.moe"
+                "id": "api/python/nn.norm"
               },
               "items": [
-                "__AUTOGEN:max.nn.moe__"
+                "__AUTOGEN:max.nn.norm__"
               ]
             },
             {
               "type": "category",
-              "label": "sampling",
+              "label": "rope",
               "link": {
                 "type": "doc",
-                "id": "api/python/nn.sampling"
+                "id": "api/python/nn.rope"
               },
               "items": [
-                "__AUTOGEN:max.nn.sampling__"
-              ]
-            },
-            {
-              "type": "category",
-              "label": "state_space",
-              "link": {
-                "type": "doc",
-                "id": "api/python/nn.state_space"
-              },
-              "items": [
-                {
-                  "type": "category",
-                  "label": "kimi_delta",
-                  "link": {
-                    "type": "doc",
-                    "id": "api/python/nn.state_space.kimi_delta"
-                  },
-                  "items": [
-                    "__AUTOGEN:max.nn.state_space.kimi_delta__"
-                  ]
-                },
-                "__AUTOGEN:max.nn.state_space__"
+                "__AUTOGEN:max.nn.rope__"
               ]
             },
             "__AUTOGEN:max.nn__"
@@ -569,6 +498,7 @@
               },
               "items": [
                 "api/python/pipelines.architectures.bert",
+                "api/python/pipelines.architectures.d1",
                 "api/python/pipelines.architectures.deepseekV2",
                 "api/python/pipelines.architectures.deepseekV3",
                 "api/python/pipelines.architectures.deepseekV3_2",
@@ -578,19 +508,20 @@
                 "api/python/pipelines.architectures.dflash2_qwen3_5",
                 "api/python/pipelines.architectures.dflash_kimi_k25",
                 "api/python/pipelines.architectures.dflash_llama3",
-                "api/python/pipelines.architectures.dflash_mimo_v2",
                 "api/python/pipelines.architectures.diffusion_gemma",
                 "api/python/pipelines.architectures.dspark_deepseekV4",
+                "api/python/pipelines.architectures.dspark_deepseekV41",
                 "api/python/pipelines.architectures.dspark_draft",
                 "api/python/pipelines.architectures.dspark_gemma4",
+                "api/python/pipelines.architectures.dspark_muse_spark",
+                "api/python/pipelines.architectures.dspark_qwen3",
                 "api/python/pipelines.architectures.eagle3_deepseekV3",
                 "api/python/pipelines.architectures.eagle_llama3",
+                "api/python/pipelines.architectures.flint",
                 "api/python/pipelines.architectures.flux2",
-                "api/python/pipelines.architectures.gemma3",
                 "api/python/pipelines.architectures.gemma3multimodal",
                 "api/python/pipelines.architectures.gemma4",
                 "api/python/pipelines.architectures.gemma4_assistant",
-                "api/python/pipelines.architectures.glm5_1",
                 "api/python/pipelines.architectures.glm5_next",
                 "api/python/pipelines.architectures.gpt_oss",
                 "api/python/pipelines.architectures.granite",
@@ -598,20 +529,26 @@
                 "api/python/pipelines.architectures.idefics3",
                 "api/python/pipelines.architectures.ideogram4",
                 "api/python/pipelines.architectures.inkling",
+                "api/python/pipelines.architectures.inkling2",
                 "api/python/pipelines.architectures.internvl",
                 "api/python/pipelines.architectures.kimik2_5",
                 "api/python/pipelines.architectures.laguna",
                 "api/python/pipelines.architectures.lfm2",
+                "api/python/pipelines.architectures.lfm2_vl",
+                "api/python/pipelines.architectures.lfm3",
+                "api/python/pipelines.architectures.lfm3_audio",
+                "api/python/pipelines.architectures.lfm3_omni",
+                "api/python/pipelines.architectures.lfm3_vl",
                 "api/python/pipelines.architectures.llama3",
                 "api/python/pipelines.architectures.llama4",
                 "api/python/pipelines.architectures.mamba",
-                "api/python/pipelines.architectures.mimo_v2",
                 "api/python/pipelines.architectures.minimax_m2",
                 "api/python/pipelines.architectures.minimax_music3",
                 "api/python/pipelines.architectures.mistral",
                 "api/python/pipelines.architectures.mistral3",
                 "api/python/pipelines.architectures.mpnet",
                 "api/python/pipelines.architectures.mtp_deepseekV3",
+                "api/python/pipelines.architectures.mtp_glm5_next",
                 "api/python/pipelines.architectures.mtp_inkling",
                 "api/python/pipelines.architectures.mtp_qwen3_5",
                 "api/python/pipelines.architectures.muse_glimmer",
@@ -623,16 +560,13 @@
                 "api/python/pipelines.architectures.pixtral",
                 "api/python/pipelines.architectures.qwen2",
                 "api/python/pipelines.architectures.qwen2_5vl",
-                "api/python/pipelines.architectures.qwen3",
                 "api/python/pipelines.architectures.qwen3_5",
                 "api/python/pipelines.architectures.qwen3_embedding",
                 "api/python/pipelines.architectures.qwen3vl_moe",
                 "api/python/pipelines.architectures.qwen_image",
                 "api/python/pipelines.architectures.qwen_image_edit",
+                "api/python/pipelines.architectures.ricursiveforcausallm",
                 "api/python/pipelines.architectures.step3p5",
-                "api/python/pipelines.architectures.unified_dspark_deepseekV41",
-                "api/python/pipelines.architectures.unified_dspark_nemotron_h",
-                "api/python/pipelines.architectures.unified_mtp_glm5_2",
                 "api/python/pipelines.architectures.wan"
               ]
             },
@@ -701,6 +635,17 @@
               "items": [
                 {
                   "type": "category",
+                  "label": "checkpoint",
+                  "link": {
+                    "type": "doc",
+                    "id": "api/python/pipelines.kv_cache.checkpoint"
+                  },
+                  "items": [
+                    "__AUTOGEN:max.pipelines.kv_cache.checkpoint__"
+                  ]
+                },
+                {
+                  "type": "category",
                   "label": "paged_kv_cache",
                   "link": {
                     "type": "doc",
@@ -756,6 +701,17 @@
                 },
                 {
                   "type": "category",
+                  "label": "decoder_scratch",
+                  "link": {
+                    "type": "doc",
+                    "id": "api/python/pipelines.lib.decoder_scratch"
+                  },
+                  "items": [
+                    "__AUTOGEN:max.pipelines.lib.decoder_scratch__"
+                  ]
+                },
+                {
+                  "type": "category",
                   "label": "auto_processor",
                   "link": {
                     "type": "doc",
@@ -774,6 +730,28 @@
                   },
                   "items": [
                     "__AUTOGEN:max.pipelines.lib.generate__"
+                  ]
+                },
+                {
+                  "type": "category",
+                  "label": "generate_images",
+                  "link": {
+                    "type": "doc",
+                    "id": "api/python/pipelines.lib.generate_images"
+                  },
+                  "items": [
+                    "__AUTOGEN:max.pipelines.lib.generate_images__"
+                  ]
+                },
+                {
+                  "type": "category",
+                  "label": "graph_specs",
+                  "link": {
+                    "type": "doc",
+                    "id": "api/python/pipelines.lib.graph_specs"
+                  },
+                  "items": [
+                    "__AUTOGEN:max.pipelines.lib.graph_specs__"
                   ]
                 },
                 {
@@ -800,6 +778,17 @@
                 },
                 {
                   "type": "category",
+                  "label": "module_registration",
+                  "link": {
+                    "type": "doc",
+                    "id": "api/python/pipelines.lib.module_registration"
+                  },
+                  "items": [
+                    "__AUTOGEN:max.pipelines.lib.module_registration__"
+                  ]
+                },
+                {
+                  "type": "category",
                   "label": "registry",
                   "link": {
                     "type": "doc",
@@ -818,6 +807,72 @@
                   },
                   "items": [
                     "__AUTOGEN:max.pipelines.lib.pipeline_parallel__"
+                  ]
+                },
+                {
+                  "type": "category",
+                  "label": "registration_draft",
+                  "link": {
+                    "type": "doc",
+                    "id": "api/python/pipelines.lib.registration_draft"
+                  },
+                  "items": [
+                    "__AUTOGEN:max.pipelines.lib.registration_draft__"
+                  ]
+                },
+                {
+                  "type": "category",
+                  "label": "registration_encoder",
+                  "link": {
+                    "type": "doc",
+                    "id": "api/python/pipelines.lib.registration_encoder"
+                  },
+                  "items": [
+                    "__AUTOGEN:max.pipelines.lib.registration_encoder__"
+                  ]
+                },
+                {
+                  "type": "category",
+                  "label": "registration_graph_api",
+                  "link": {
+                    "type": "doc",
+                    "id": "api/python/pipelines.lib.registration_graph_api"
+                  },
+                  "items": [
+                    "__AUTOGEN:max.pipelines.lib.registration_graph_api__"
+                  ]
+                },
+                {
+                  "type": "category",
+                  "label": "registration_runtime",
+                  "link": {
+                    "type": "doc",
+                    "id": "api/python/pipelines.lib.registration_runtime"
+                  },
+                  "items": [
+                    "__AUTOGEN:max.pipelines.lib.registration_runtime__"
+                  ]
+                },
+                {
+                  "type": "category",
+                  "label": "request_state",
+                  "link": {
+                    "type": "doc",
+                    "id": "api/python/pipelines.lib.request_state"
+                  },
+                  "items": [
+                    "__AUTOGEN:max.pipelines.lib.request_state__"
+                  ]
+                },
+                {
+                  "type": "category",
+                  "label": "role_contracts",
+                  "link": {
+                    "type": "doc",
+                    "id": "api/python/pipelines.lib.role_contracts"
+                  },
+                  "items": [
+                    "__AUTOGEN:max.pipelines.lib.role_contracts__"
                   ]
                 },
                 "__AUTOGEN:max.pipelines.lib__"
@@ -914,6 +969,83 @@
                 "id": "api/python/pipelines.speculative"
               },
               "items": [
+                {
+                  "type": "category",
+                  "label": "cross_attention",
+                  "link": {
+                    "type": "doc",
+                    "id": "api/python/pipelines.speculative.cross_attention"
+                  },
+                  "items": [
+                    "__AUTOGEN:max.pipelines.speculative.cross_attention__"
+                  ]
+                },
+                {
+                  "type": "category",
+                  "label": "draft_contracts",
+                  "link": {
+                    "type": "doc",
+                    "id": "api/python/pipelines.speculative.draft_contracts"
+                  },
+                  "items": [
+                    "__AUTOGEN:max.pipelines.speculative.draft_contracts__"
+                  ]
+                },
+                {
+                  "type": "category",
+                  "label": "driver",
+                  "link": {
+                    "type": "doc",
+                    "id": "api/python/pipelines.speculative.driver"
+                  },
+                  "items": [
+                    "__AUTOGEN:max.pipelines.speculative.driver__"
+                  ]
+                },
+                {
+                  "type": "category",
+                  "label": "eagle",
+                  "link": {
+                    "type": "doc",
+                    "id": "api/python/pipelines.speculative.eagle"
+                  },
+                  "items": [
+                    "__AUTOGEN:max.pipelines.speculative.eagle__"
+                  ]
+                },
+                {
+                  "type": "category",
+                  "label": "gated_delta_rollback",
+                  "link": {
+                    "type": "doc",
+                    "id": "api/python/pipelines.speculative.gated_delta_rollback"
+                  },
+                  "items": [
+                    "__AUTOGEN:max.pipelines.speculative.gated_delta_rollback__"
+                  ]
+                },
+                {
+                  "type": "category",
+                  "label": "spec_adapters",
+                  "link": {
+                    "type": "doc",
+                    "id": "api/python/pipelines.speculative.spec_adapters"
+                  },
+                  "items": [
+                    "__AUTOGEN:max.pipelines.speculative.spec_adapters__"
+                  ]
+                },
+                {
+                  "type": "category",
+                  "label": "spec_width_policy",
+                  "link": {
+                    "type": "doc",
+                    "id": "api/python/pipelines.speculative.spec_width_policy"
+                  },
+                  "items": [
+                    "__AUTOGEN:max.pipelines.speculative.spec_width_policy__"
+                  ]
+                },
                 "__AUTOGEN:max.pipelines.speculative__"
               ]
             },
@@ -955,17 +1087,6 @@
         },
         {
           "type": "category",
-          "label": "max.serve.media",
-          "link": {
-            "type": "doc",
-            "id": "api/python/serve.media"
-          },
-          "items": [
-            "__AUTOGEN:max.serve.media__"
-          ]
-        },
-        {
-          "type": "category",
           "label": "max.support",
           "link": {
             "type": "doc",
@@ -984,6 +1105,73 @@
               ]
             },
             "__AUTOGEN:max.support__"
+          ]
+        },
+        {
+          "type": "category",
+          "label": "max.tensor",
+          "link": {
+            "type": "doc",
+            "id": "api/python/tensor"
+          },
+          "items": [
+            {
+              "type": "category",
+              "label": "compilation",
+              "link": {
+                "type": "doc",
+                "id": "api/python/tensor.compilation"
+              },
+              "items": [
+                "__AUTOGEN:max.tensor.compilation__"
+              ]
+            },
+            {
+              "type": "category",
+              "label": "realization_context",
+              "link": {
+                "type": "doc",
+                "id": "api/python/tensor.realization_context"
+              },
+              "items": [
+                "__AUTOGEN:max.tensor.realization_context__"
+              ]
+            },
+            {
+              "type": "category",
+              "label": "sharding",
+              "link": {
+                "type": "doc",
+                "id": "api/python/tensor.sharding"
+              },
+              "items": [
+                "__AUTOGEN:max.tensor.sharding__"
+              ]
+            },
+            {
+              "type": "category",
+              "label": "sharding.per_shard_dim",
+              "link": {
+                "type": "doc",
+                "id": "api/python/tensor.sharding.per_shard_dim"
+              },
+              "items": [
+                "__AUTOGEN:max.tensor.sharding.per_shard_dim__"
+              ]
+            },
+            {
+              "type": "category",
+              "label": "testing",
+              "link": {
+                "type": "doc",
+                "id": "api/python/tensor.testing"
+              },
+              "items": [
+                "__AUTOGEN:max.tensor.testing__"
+              ]
+            },
+            "api/python/tensor.validation",
+            "__AUTOGEN:max.tensor__"
           ]
         },
         {
@@ -1011,7 +1199,10 @@
         "gpu/hardware-compatibility",
         "gpu/architecture",
         "gpu/fundamentals",
+        "gpu/memory",
+        "gpu/memory-management",
         "gpu/block-and-warp",
+        "gpu/tensor-cores",
         "gpu/debugging",
         {
           "label": "TileTensor",
@@ -1028,15 +1219,10 @@
           ]
         },
         {
-          "label": "IntTuple-based layouts",
-          "type": "category",
-          "collapsed": true,
-          "items": [
-            {
-              "type": "autogenerated",
-              "dirName": "layout"
-            }
-          ]
+          "label": "kbench",
+          "type": "link",
+          "href": "https://modul.ar/kbench",
+          "className": "external-link"
         }
       ]
     },

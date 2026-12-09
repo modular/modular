@@ -23,16 +23,13 @@ def MOGGToMGP : Pass<"mogg-to-mgp", "ModuleOp"> {
     `mef` primitives.
   }];
   let options = [
-    Option<"compiledFrameworkLabel", "compiled-framework-label", "std::string",
-      /*default=*/"\"mof\"",
-      "The label for resulting MGP graph. Default is mof.">,
     Option<"minimumCpuAlignment", "min-cpu-alignment", "size_t",
       /*default=*/"kPreferredMemoryAlignment",
      "Minimum alignment for all CPU buffers (both constants and allocated)">
   ];
-  let dependentDialects = ["GRT::GRTDialect",
+  let dependentDialects = ["MLRT::GRT::GRTDialect",
                            "KGEN::POP::POPDialect",
-                           "MEF::MEFDialect",
+                           "MLRT::MEF::MEFDialect",
                            "MGP::MGPDialect",
                            "MOGG::MOGGDialect",
                            "mlir::index::IndexDialect"];
@@ -58,9 +55,9 @@ def LowerPrimitives: Pass<"mgp-lower-primitives", "MGP::ModelOp"> {
      "Minimum alignment for all CPU buffers (both constants and allocated)">
   ];
 
-  let dependentDialects = ["MEF::MEFDialect",
+  let dependentDialects = ["MLRT::MEF::MEFDialect",
                           "MGP::MGPDialect",
-                          "GRT::GRTDialect",
+                          "MLRT::GRT::GRTDialect",
                           "MOGG::MOGGDialect",
                           "M::KGEN::KGENDialect",
                           "M::KGEN::LIT::LITDialect",

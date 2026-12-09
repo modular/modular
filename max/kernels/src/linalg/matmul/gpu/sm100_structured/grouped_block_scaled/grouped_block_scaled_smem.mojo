@@ -19,12 +19,12 @@ Additional SMEM allocations:
 - 5 TMA descriptors (A, B, SFA, SFB, C) at 128 bytes each = 640 bytes total
 - Aligned to 128 bytes for TMA descriptor requirements
 
-Tile storage is shared via BlockScaledTileCore from block_scaled_smem.mojo.
+Tile storage is shared via BlockScaledTileCore from block_scaled_tile_core.mojo.
 """
 
 from max.gpu.host.nvidia.tma import TMADescriptor
 
-from ..block_scaled.block_scaled_smem import BlockScaledTileCore
+from ..structured_kernels.block_scaled_tile_core import BlockScaledTileCore
 from ..structured_kernels.config import BlockScaledMatmulConfig
 from structured_kernels.pipeline_storage import SmemPipelineBundle
 
@@ -101,27 +101,27 @@ struct GroupedBlockScaledSmem[
 
     # ========== Tile Accessors (forwarding) ==========
     @inline(.always)
-    def a_tiles(ref[AddressSpace.SHARED] self) -> Self.Core.ATileArray:
+    def a_tiles(ref[AddressSpace.shared] self) -> Self.Core.ATileArray:
         """Get A tile array accessor."""
         return self.core.a_tiles()
 
     @inline(.always)
-    def b_tiles(ref[AddressSpace.SHARED] self) -> Self.Core.BTileArray:
+    def b_tiles(ref[AddressSpace.shared] self) -> Self.Core.BTileArray:
         """Get B tile array accessor."""
         return self.core.b_tiles()
 
     @inline(.always)
-    def c_tiles(ref[AddressSpace.SHARED] self) -> Self.Core.CTileArray:
+    def c_tiles(ref[AddressSpace.shared] self) -> Self.Core.CTileArray:
         """Get C tile array accessor."""
         return self.core.c_tiles()
 
     @inline(.always)
-    def sfa_tiles(ref[AddressSpace.SHARED] self) -> Self.Core.SFATileArray:
+    def sfa_tiles(ref[AddressSpace.shared] self) -> Self.Core.SFATileArray:
         """Get SFA tile array accessor."""
         return self.core.sfa_tiles()
 
     @inline(.always)
-    def sfb_tiles(ref[AddressSpace.SHARED] self) -> Self.Core.SFBTileArray:
+    def sfb_tiles(ref[AddressSpace.shared] self) -> Self.Core.SFBTileArray:
         """Get SFB tile array accessor."""
         return self.core.sfb_tiles()
 

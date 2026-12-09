@@ -21,7 +21,7 @@ from std.sys import align_of, size_of
 from max.gpu import WARP_SIZE
 from max.gpu.sync import barrier
 from max.gpu.primitives.cluster import block_rank_in_cluster, elect_one_sync
-from max.gpu.host import DeviceContext, FuncAttribute
+from max.gpu.host import DeviceContext, GridBlockLaunchConfig
 from max.gpu.host.nvidia.tma import TensorMapSwizzle
 from max.gpu import block_idx, lane_id, warp_id as get_warp_id
 from max.gpu.memory import external_memory
@@ -36,11 +36,10 @@ from structured_kernels.kernel_common import _to_batched_3d
 from structured_kernels.tile_types import (
     SMemTileArray2D,
     SMemTileArray2DRowMajor,
-    swizzle_mode_to_bytes,
 )
 from layout.tma_async import SharedMemBarrier, TMATensorTile, create_tensor_tile
 from std.logger import Logger
-from std.utils.index import IndexList
+from std.utils.coord import Coord
 from std.utils.numerics import get_accum_type
 from std.utils.static_tuple import StaticTuple
 
@@ -81,10 +80,10 @@ def matmul_sm100_blockwise_scaled_fp8_1d2d_kernel[
     b_desc_shape: Coord,
     a_scales_tile_shape: Coord,
     a_scales_desc_shape: Coord,
-    block_tile_shape: IndexList[3],
-    mma_shape: IndexList[3],
+    block_tile_shape: Tuple[Int, Int, Int],
+    mma_shape: Tuple[Int, Int, Int],
     transpose_b: Bool = True,
-    cluster_shape: StaticTuple[Int32, 3] = StaticTuple[Int32, 3](1, 1, 1),
+    cluster_shape: Coord[Int, Int, Int] = Coord[Int, Int, Int](1, 1, 1),
     a_swizzle: TensorMapSwizzle = TensorMapSwizzle.SWIZZLE_128B,
     b_swizzle: TensorMapSwizzle = TensorMapSwizzle.SWIZZLE_128B,
     num_threads: Int = 128,
@@ -103,7 +102,7 @@ def matmul_sm100_blockwise_scaled_fp8_1d2d_kernel[
         a_scales_type, a_scales_tile_shape, a_scales_desc_shape
     ],
     b_scales: TileTensor[
-        b_scales_type, b_scales_layout, ImmutAnyOrigin, Engine=b_scales_engine
+        b_scales_type, b_scales_layout, ImmAnyOrigin, Engine=b_scales_engine
     ],
     num_iters: Int32,
     epilogue_fn: EpilogueFnType,
@@ -153,7 +152,7 @@ def matmul_sm100_blockwise_scaled_fp8_1d2d_kernel[
 
     var a_smem = external_memory[
         Scalar[a_type],
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=128,
         name="tmem_test_dynamic_shared_memory",
     ]().as_unsafe_any_origin()
@@ -192,14 +191,14 @@ def matmul_sm100_blockwise_scaled_fp8_1d2d_kernel[
         BM,
         BK,
         1,
-        swizzle_mode_to_bytes[a_swizzle],
+        a_swizzle.bytes(),
     ]
     comptime BSMemTiles = SMemTileArray2D[
         b_type,
         BN,
         BK,
         1,
-        swizzle_mode_to_bytes[b_swizzle],
+        b_swizzle.bytes(),
     ]
     comptime assert ASMemTiles.tile_size == a_size, "A SMEM tile size mismatch"
     comptime assert BSMemTiles.tile_size == b_size, "B SMEM tile size mismatch"
@@ -422,8 +421,11 @@ def matmul_sm100_blockwise_scaled_fp8_1d2d_kernel[
                     Coord(4 * m_mma + warp_id, n_mma)
                 )
             )
-            var c_gmem_warp_tile_coords = ctile_coords + rebind[c_coord_type](
-                _c_gmem_warp_tile_coords
+            # `Coord` has no element-wise arithmetic, so add the two
+            # coordinate pairs element by element.
+            var c_gmem_warp_tile_coords = (
+                Int(ctile_coords[0]) + Int(_c_gmem_warp_tile_coords[0]),
+                Int(ctile_coords[1]) + Int(_c_gmem_warp_tile_coords[1]),
             )
 
             var c_gmem_frag, _c_gmem_frag_coords, _ = (
@@ -436,7 +438,10 @@ def matmul_sm100_blockwise_scaled_fp8_1d2d_kernel[
             )
             new_c_gmem_frag_coords[1] *= 2
             var c_gmem_frag_coords = (
-                c_gmem_warp_tile_coords + new_c_gmem_frag_coords
+                Int(c_gmem_warp_tile_coords[0])
+                + Int(new_c_gmem_frag_coords[0]),
+                Int(c_gmem_warp_tile_coords[1])
+                + Int(new_c_gmem_frag_coords[1]),
             )
 
             comptime num_vecs_m = type_of(c_gmem_frag).static_shape[0]
@@ -480,7 +485,13 @@ def matmul_sm100_blockwise_scaled_fp8_1d2d_kernel[
                             c_gmem_frag[m_vec, n_vec] = c_mn
 
 
-@__llvm_metadata(`nvvm.cluster_dim`=cluster_shape)
+@__llvm_metadata(
+    `nvvm.cluster_dim`=StaticTuple[Int32, 3](
+        Int32(cluster_shape[0]),
+        Int32(cluster_shape[1]),
+        Int32(cluster_shape[2]),
+    )
+)
 @__llvm_arg_metadata(a_tma_op, `nvvm.grid_constant`)
 @__llvm_arg_metadata(b_tma_op, `nvvm.grid_constant`)
 @__llvm_arg_metadata(a_scales_tma_op, `nvvm.grid_constant`)
@@ -505,10 +516,10 @@ def matmul_sm100_blockwise_scaled_fp8_1d2d_wrapper[
     b_desc_shape: Coord,
     a_scales_tile_shape: Coord,
     a_scales_desc_shape: Coord,
-    block_tile_shape: IndexList[3],
-    mma_shape: IndexList[3],
+    block_tile_shape: Tuple[Int, Int, Int],
+    mma_shape: Tuple[Int, Int, Int],
     transpose_b: Bool = True,
-    cluster_shape: StaticTuple[Int32, 3] = StaticTuple[Int32, 3](1, 1, 1),
+    cluster_shape: Coord[Int, Int, Int] = Coord[Int, Int, Int](1, 1, 1),
     a_swizzle: TensorMapSwizzle = TensorMapSwizzle.SWIZZLE_128B,
     b_swizzle: TensorMapSwizzle = TensorMapSwizzle.SWIZZLE_128B,
     num_threads: Int = 128,
@@ -526,7 +537,7 @@ def matmul_sm100_blockwise_scaled_fp8_1d2d_wrapper[
         a_scales_type, a_scales_tile_shape, a_scales_desc_shape
     ],
     b_scales: TileTensor[
-        b_scales_type, b_scales_layout, ImmutAnyOrigin, Engine=b_scales_engine
+        b_scales_type, b_scales_layout, ImmAnyOrigin, Engine=b_scales_engine
     ],
     num_iters: Int32,
     epilogue_fn: EpilogueFnType,
@@ -581,8 +592,8 @@ def matmul_sm100_blockwise_scaled_fp8_1d2d_wrapper[
 def matmul_sm100_blockwise_scaled_fp8[
     *,
     transpose_b: Bool,
-    umma_shape: IndexList[3],
-    block_tile_shape: IndexList[3],
+    umma_shape: Tuple[Int, Int, Int],
+    block_tile_shape: Tuple[Int, Int, Int],
     a_swizzle: TensorMapSwizzle = TensorMapSwizzle.SWIZZLE_128B,
     b_swizzle: TensorMapSwizzle = TensorMapSwizzle.SWIZZLE_128B,
 ](
@@ -641,8 +652,8 @@ def matmul_sm100_blockwise_scaled_fp8[
     //,
     *,
     transpose_b: Bool,
-    umma_shape: IndexList[3],
-    block_tile_shape: IndexList[3],
+    umma_shape: Tuple[Int, Int, Int],
+    block_tile_shape: Tuple[Int, Int, Int],
     a_swizzle: TensorMapSwizzle = TensorMapSwizzle.SWIZZLE_128B,
     b_swizzle: TensorMapSwizzle = TensorMapSwizzle.SWIZZLE_128B,
 ](
@@ -691,8 +702,8 @@ def matmul_sm100_blockwise_scaled_fp8[
     //,
     *,
     transpose_b: Bool,
-    umma_shape: IndexList[3],
-    block_tile_shape: IndexList[3],
+    umma_shape: Tuple[Int, Int, Int],
+    block_tile_shape: Tuple[Int, Int, Int],
     a_swizzle: TensorMapSwizzle = TensorMapSwizzle.SWIZZLE_128B,
     b_swizzle: TensorMapSwizzle = TensorMapSwizzle.SWIZZLE_128B,
 ](
@@ -741,8 +752,8 @@ def _matmul_sm100_blockwise_scaled_fp8_impl[
     //,
     *,
     transpose_b: Bool,
-    umma_shape: IndexList[3],
-    block_tile_shape: IndexList[3],
+    umma_shape: Tuple[Int, Int, Int],
+    block_tile_shape: Tuple[Int, Int, Int],
     a_swizzle: TensorMapSwizzle = TensorMapSwizzle.SWIZZLE_128B,
     b_swizzle: TensorMapSwizzle = TensorMapSwizzle.SWIZZLE_128B,
     has_epilogue_fn: Bool,
@@ -899,7 +910,7 @@ def _matmul_sm100_blockwise_scaled_fp8_impl[
         type_of(a_scales_tma_op).tile_shape,
         type_of(a_scales_tma_op).desc_shape,
         block_tile_shape,
-        umma_shape,
+        (umma_shape[0], umma_shape[1], umma_shape[2]),
         transpose_b=True,
         a_swizzle=a_swizzle,
         b_swizzle=b_swizzle,
@@ -917,11 +928,10 @@ def _matmul_sm100_blockwise_scaled_fp8_impl[
         a_scales_tma_op,
         b_scales_kernel,
         Int32(ceildiv(Int(K), BK)),
-        host_args=(epilogue_fn, compute_fn),
-        grid_dim=(ceildiv(Int(N), BN), ceildiv(Int(M), BM)),
-        block_dim=(block_dim),
-        shared_mem_bytes=smem_use,
-        func_attribute=FuncAttribute.MAX_DYNAMIC_SHARED_SIZE_BYTES(
-            UInt32(smem_use)
+        execution_config=GridBlockLaunchConfig(
+            grid_dim=(ceildiv(Int(N), BN), ceildiv(Int(M), BM)),
+            block_dim=(block_dim),
+            shared_mem_bytes=smem_use,
         ),
+        host_args=(epilogue_fn, compute_fn),
     )

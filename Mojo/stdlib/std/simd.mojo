@@ -64,14 +64,16 @@ from std.sys import (
 )
 from std.sys.info import is_32bit
 
-from std.bit import bit_width, byte_swap, pop_count
+from std.bit import bit_width, byte_swap, log2_floor, pop_count
 from std.builtin._format_float import _write_float
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
 from std.builtin.format_int import _write_int
 from std.builtin.simd_length import SIMDLength
 from std.builtin.int import _FromInt
-from std.math import DivModable, Powable
+from std.ffi import c_double, c_long, c_size_t, c_ssize_t
+from std.math import DivModable
 from std.memory import bitcast, unsafe_memcpy, pack_bits
+from std.os import abort
 from std.python import (
     ConvertibleToPython,
     ConvertibleFromPython,
@@ -79,7 +81,6 @@ from std.python import (
     PythonObject,
 )
 
-from std.utils import IndexList, StaticTuple
 from std.utils._visualizers import lldb_formatter_wrapping_type
 from std.utils.coord import CoordLike, Coord
 from std.utils.numerics import FPUtils
@@ -283,11 +284,6 @@ def _simd_construction_checks[dtype: DType, size: SIMDLength]():
 
 
 @inline(.nodebug)
-def _has_native_bf16_support() -> Bool:
-    return is_gpu()
-
-
-@inline(.nodebug)
 def _has_native_f8_support() -> Bool:
     return CurrentPlugin.has_native_float8
 
@@ -297,29 +293,29 @@ def _has_native_f8_support() -> Bool:
 
 
 @inline(.nodebug)
-def _rotate_mask[size: Int, shift: Int]() -> IndexList[size]:
+def _rotate_mask[size: Int, shift: Int]() -> Array[SIMDLength, size]:
     """Mask for `SIMD.rotate_left[shift]()`; any sign of `shift`."""
-    var res = IndexList[size]()
-    comptime for i in range(size):
+    var res = Array[SIMDLength, size](fill=0)
+    for i in range(size):
         res[i] = (i + shift + size) % size
-    return res
+    return res^
 
 
 @inline(.nodebug)
-def _shift_mask[size: Int, shift: Int]() -> IndexList[size]:
+def _shift_mask[size: Int, shift: Int]() -> Array[SIMDLength, size]:
     """Mask for `SIMD.shift_{left,right}[shift]()`.
 
     Sign of `shift` selects direction (positive=left, negative=right);
     out-of-range lanes index `other`, which callers pass as zero.
     """
-    var res = IndexList[size]()
-    comptime for i in range(size):
+    var res = Array[SIMDLength, size](fill=0)
+    for i in range(size):
         var src = i + shift
         if 0 <= src < size:
             res[i] = src
         else:
             res[i] = size
-    return res
+    return res^
 
 
 # ===----------------------------------------------------------------------=== #
@@ -328,22 +324,24 @@ def _shift_mask[size: Int, shift: Int]() -> IndexList[size]:
 
 
 @fieldwise_init
-struct FastMathFlag(EnumLike, Equatable, ImplicitlyCopyable, RegisterPassable):
+struct FastMathFlag(
+    EnumLike, Equatable, ImplicitlyCopyable, RegisterPassable, Writable
+):
     """Flags for controlling fast-math optimizations in floating-point operations.
 
     FastMathFlag provides compile-time controls for various floating-point math
     optimization modes that trade strict IEEE 754 compliance for performance.
 
     Available flags:
-    - `NONE`: No fast-math optimizations.
-    - `NNAN`: Assume operands and results are not NaN.
-    - `NINF`: Assume operands and results are not +/- infinity.
-    - `NSZ`: Treat the sign of a zero as insignificant.
-    - `ARCP`: Allow reciprocal of values.
-    - `CONTRACT`: Allow floating-point contraction (e.g., fused multiply-add).
-    - `AFN`: Allow algebraic function approximations.
-    - `REASSOC`: Allow reassociation of floating-point operations.
-    - `FAST`: Enable all fast-math optimizations.
+    - `none`: No fast-math optimizations.
+    - `nnan`: Assume operands and results are not NaN.
+    - `ninf`: Assume operands and results are not +/- infinity.
+    - `nsz`: Treat the sign of a zero as insignificant.
+    - `arcp`: Allow reciprocal of values.
+    - `contract`: Allow floating-point contraction (e.g., fused multiply-add).
+    - `afn`: Allow algebraic function approximations.
+    - `reassoc`: Allow reassociation of floating-point operations.
+    - `fast`: Enable all fast-math optimizations.
 
     Examples:
         ```mojo
@@ -353,56 +351,92 @@ struct FastMathFlag(EnumLike, Equatable, ImplicitlyCopyable, RegisterPassable):
         var accumulator = Float32(1.0)
 
         # Use contract flag for fused multiply-add
-        var result = value.fma[FastMathFlag.CONTRACT](multiplier, accumulator)
+        var result = value.fma[FastMathFlag.contract](multiplier, accumulator)
 
         # Use fast flag for maximum optimization
-        var fast_result = value.fma[FastMathFlag.FAST](multiplier, accumulator)
+        var fast_result = value.fma[FastMathFlag.fast](multiplier, accumulator)
         ```
     """
 
     var _value: UInt8
 
-    comptime NONE = Self(0)
+    comptime none = Self(0)
     """No fast-math optimizations enabled."""
 
-    comptime NNAN = Self(1)
+    comptime nnan = Self(1)
     """Assume no NaN values."""
 
-    comptime NINF = Self(2)
+    comptime ninf = Self(2)
     """Assume no infinite values."""
 
-    comptime NSZ = Self(3)
+    comptime nsz = Self(3)
     """Treat the sign of zero as insignificant."""
 
-    comptime ARCP = Self(4)
+    comptime arcp = Self(4)
     """Allow reciprocal approximations."""
 
-    comptime CONTRACT = Self(5)
+    comptime contract = Self(5)
     """Allow floating-point contraction."""
 
-    comptime AFN = Self(6)
+    comptime afn = Self(6)
     """Allow approximate function implementations."""
 
-    comptime REASSOC = Self(7)
+    comptime reassoc = Self(7)
     """Allow reassociation of operations."""
 
-    comptime FAST = Self(8)
+    comptime fast = Self(8)
     """Enable all fast-math optimizations."""
 
-    comptime _enum_case_names = ParameterList.of[
-        "NONE".value,
-        "NNAN".value,
-        "NINF".value,
-        "NSZ".value,
-        "ARCP".value,
-        "CONTRACT".value,
-        "AFN".value,
-        "REASSOC".value,
-        "FAST".value,
+    @deprecated(use=none)
+    comptime NONE = Self.none
+    """Deprecated: The former name of `none`."""
+
+    @deprecated(use=nnan)
+    comptime NNAN = Self.nnan
+    """Deprecated: The former name of `nnan`."""
+
+    @deprecated(use=ninf)
+    comptime NINF = Self.ninf
+    """Deprecated: The former name of `ninf`."""
+
+    @deprecated(use=nsz)
+    comptime NSZ = Self.nsz
+    """Deprecated: The former name of `nsz`."""
+
+    @deprecated(use=arcp)
+    comptime ARCP = Self.arcp
+    """Deprecated: The former name of `arcp`."""
+
+    @deprecated(use=contract)
+    comptime CONTRACT = Self.contract
+    """Deprecated: The former name of `contract`."""
+
+    @deprecated(use=afn)
+    comptime AFN = Self.afn
+    """Deprecated: The former name of `afn`."""
+
+    @deprecated(use=reassoc)
+    comptime REASSOC = Self.reassoc
+    """Deprecated: The former name of `reassoc`."""
+
+    @deprecated(use=fast)
+    comptime FAST = Self.fast
+    """Deprecated: The former name of `fast`."""
+
+    comptime _enum_case_names = ParameterList.Of[
+        "none".value,
+        "nnan".value,
+        "ninf".value,
+        "nsz".value,
+        "arcp".value,
+        "contract".value,
+        "afn".value,
+        "reassoc".value,
+        "fast".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
-        ParameterList[Self._enum_case_names].length, NoneType
+    comptime _enum_case_types = TypeList.Splat[
+        ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 
     @inline(.always)
@@ -428,27 +462,80 @@ struct FastMathFlag(EnumLike, Equatable, ImplicitlyCopyable, RegisterPassable):
         """
         return self._value == other._value
 
+    def write_to(self, mut writer: Some[Writer]):
+        """Writes a string representation of the `FastMathFlag` to the provided writer.
+
+        Args:
+            writer: The object to write to.
+        """
+        if self == .none:
+            writer.write_string("none")
+        elif self == .nnan:
+            writer.write_string("nnan")
+        elif self == .ninf:
+            writer.write_string("ninf")
+        elif self == .nsz:
+            writer.write_string("nsz")
+        elif self == .arcp:
+            writer.write_string("arcp")
+        elif self == .contract:
+            writer.write_string("contract")
+        elif self == .afn:
+            writer.write_string("afn")
+        elif self == .reassoc:
+            writer.write_string("reassoc")
+        elif self == .fast:
+            writer.write_string("fast")
+        else:
+            writer.write_string("<<unknown>>")
+
+    def write_repr_to(self, mut writer: Some[Writer]):
+        """Writes a repr string of the `FastMathFlag` to the provided writer.
+
+        Args:
+            writer: The object to write to.
+        """
+        writer.write("FastMathFlag.", self)
+
     def _mlir_attr(self) -> __mlir_type.`!kgen.deferred`:
-        if self == FastMathFlag.NONE:
+        if self == .none:
             return __mlir_attr.`#pop.fmf<none>`
-        if self == FastMathFlag.NNAN:
+        if self == .nnan:
             return __mlir_attr.`#pop.fmf<nnan>`
-        if self == FastMathFlag.NINF:
+        if self == .ninf:
             return __mlir_attr.`#pop.fmf<ninf>`
-        if self == FastMathFlag.NSZ:
+        if self == .nsz:
             return __mlir_attr.`#pop.fmf<nsz>`
-        if self == FastMathFlag.ARCP:
+        if self == .arcp:
             return __mlir_attr.`#pop.fmf<arcp>`
-        if self == FastMathFlag.CONTRACT:
+        if self == .contract:
             return __mlir_attr.`#pop.fmf<contract>`
-        if self == FastMathFlag.AFN:
+        if self == .afn:
             return __mlir_attr.`#pop.fmf<afn>`
-        if self == FastMathFlag.REASSOC:
+        if self == .reassoc:
             return __mlir_attr.`#pop.fmf<reassoc>`
-        if self == FastMathFlag.FAST:
+        if self == .fast:
             return __mlir_attr.`#pop.fmf<fast>`
 
         return __mlir_attr.`#pop.fmf<none>`
+
+
+# ===----------------------------------------------------------------------=== #
+# TryCastSIMDError
+# ===----------------------------------------------------------------------=== #
+
+
+@fieldwise_init
+struct TryCastSIMDError(TrivialRegisterPassable, Writable):
+    """Signals that a value is out of range for a checked integer conversion."""
+
+    def write_to(self, mut writer: Some[Writer]):
+        """Writes a description of the error.
+
+        Args:
+            writer: The writer to write to.
+        """
+        writer.write_string("out of range integral type conversion attempted")
 
 
 # ===----------------------------------------------------------------------=== #
@@ -458,6 +545,7 @@ struct FastMathFlag(EnumLike, Equatable, ImplicitlyCopyable, RegisterPassable):
 
 @stable(since="1.1")
 @lldb_formatter_wrapping_type
+@__transparent_wrapper
 struct SIMD[dtype: DType, length: SIMDLength](
     Absable,
     Boolable,
@@ -465,6 +553,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
     Ceilable,
     Comparable,
     ConvertibleFromPython,
+    ConvertibleToPython,
     CoordLike,
     Defaultable,
     DevicePassable,
@@ -475,7 +564,6 @@ struct SIMD[dtype: DType, length: SIMDLength](
     Indexer,
     Intable,
     IntervalElement,
-    Powable,
     Roundable,
     Sized,
     TrivialRegisterPassable,
@@ -617,6 +705,23 @@ struct SIMD[dtype: DType, length: SIMDLength](
         `>`,
     ]
 
+    comptime _storage_bit_width = size_of[Self.dtype]() * 8
+    """The number of bits used to store each element."""
+
+    comptime _to_int_vector = (
+        __mlir_deferred_type[
+            `i`, +Self._storage_bit_width.__mlir_index__()
+        ] if Self.length
+        == 1 else __mlir_deferred_type[
+            `vector<`,
+            +Self.length._mlir_value,
+            `xi`,
+            +Self._storage_bit_width.__mlir_index__(),
+            `>`,
+        ]
+    )
+    """The builtin integer MLIR type that represents this SIMD's storage."""
+
     var _mlir_value: Self._mlir_type
     """The underlying storage for the vector."""
 
@@ -624,17 +729,33 @@ struct SIMD[dtype: DType, length: SIMDLength](
     # Aliases
     # ===-------------------------------------------------------------------===#
 
-    comptime MAX = Self(_max_or_inf[Self.dtype]())
+    comptime max = Self(_max_or_inf[Self.dtype]())
     """Gets the maximum value for the SIMD value, potentially +inf."""
 
-    comptime MIN = Self(_min_or_neg_inf[Self.dtype]())
+    comptime min = Self(_min_or_neg_inf[Self.dtype]())
     """Gets the minimum value for the SIMD value, potentially -inf."""
 
-    comptime MAX_FINITE = Self(_max_finite[Self.dtype]())
+    comptime max_finite = Self(_max_finite[Self.dtype]())
     """Returns the maximum finite value of SIMD value."""
 
-    comptime MIN_FINITE = Self(_min_finite[Self.dtype]())
+    comptime min_finite = Self(_min_finite[Self.dtype]())
     """Returns the minimum (lowest) finite value of SIMD value."""
+
+    @deprecated(use=max)
+    comptime MAX = Self.max
+    """Alias for `max`."""
+
+    @deprecated(use=min)
+    comptime MIN = Self.min
+    """Alias for `min`."""
+
+    @deprecated(use=max_finite)
+    comptime MAX_FINITE = Self.max_finite
+    """Alias for `max_finite`."""
+
+    @deprecated(use=min_finite)
+    comptime MIN_FINITE = Self.min_finite
+    """Alias for `min_finite`."""
 
     comptime _Mask = SIMD[.bool, Self.length]
 
@@ -774,7 +895,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
         # Numbers equal after truncation of float literal and cast truncation
         Float32(Float64(123456789.123456789)) == Float32(123456789.123456789)
 
-        # Float to int/uint floors
+        # Float to int/uint truncates toward zero
         Int64(Float64(42.2)) == Int64(42)
         ```
         """
@@ -926,10 +1047,12 @@ struct SIMD[dtype: DType, length: SIMDLength](
             value._mlir_value
         )
 
+    # TODO(https://github.com/modular/modular/issues/7512):
+    # We need ensure the `len(elems) == Self.length` at compile
+    # time, however there is not yet a way to get the comptime size
+    # of a VariadicList.
     @inline(.nodebug)
-    def __init__(
-        out self, *elems: Scalar[Self.dtype], __list_literal__: NoneType = None
-    ):
+    def __init__(out self, *elems: Scalar[Self.dtype]):
         """Constructs a SIMD vector via a variadic list of elements.
 
         The input values are assigned to the corresponding elements of the SIMD
@@ -941,7 +1064,6 @@ struct SIMD[dtype: DType, length: SIMDLength](
         Args:
             elems: The variadic list of elements from which the SIMD vector is
                    constructed.
-            __list_literal__: Tell Mojo to use this method for list literals.
         """
         _simd_construction_checks[Self.dtype, Self.length]()
 
@@ -949,6 +1071,44 @@ struct SIMD[dtype: DType, length: SIMDLength](
         assert Self.length == len(
             elems
         ), "mismatch in the number of elements in the SIMD variadic constructor"
+
+        __mlir_op.`lit.ownership.mark_initialized`(__get_mvalue_as_litref(self))
+
+        comptime for i in range(Self.length):
+            self[i] = elems[i]
+
+    @inline(.nodebug)
+    def __init__[
+        *, __literal_size__: Int
+    ](out self, *elems: Scalar[Self.dtype], __list_literal__: NoneType):
+        """Constructs a SIMD vector from a list literal.
+
+        The literal must have exactly one element per lane.
+
+        Parameters:
+            __literal_size__: Infer the literal size from the list-literal.
+
+        Constraints:
+            The number of literal elements equals the SIMD vector's length.
+
+        Args:
+            elems: The elements of the list literal.
+            __list_literal__: Tell Mojo to use this method for list literals.
+
+        Examples:
+
+        ```mojo
+        var v: SIMD[DType.float32, 4] = [1.0, 2.0, 3.0, 4.0]
+        ```
+        """
+        _simd_construction_checks[Self.dtype, Self.length]()
+        # A `where` clause would reject this at parse time, but it cannot prove
+        # the sizes match in generic code guarded by `comptime if`, and it
+        # forms a declaration cycle through `SIMDLength.__eq__` and `Bool`.
+        comptime assert __literal_size__ == Int(Self.length), String(
+            t"expected {Int(Self.length)} elements in the SIMD list literal,"
+            t" found {__literal_size__}"
+        )
 
         __mlir_op.`lit.ownership.mark_initialized`(__get_mvalue_as_litref(self))
 
@@ -1055,7 +1215,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
         """
         return Scalar[Self.dtype](
             mlir_value=__mlir_op.`pop.simd.extractelement`(
-                self._mlir_value, idx.__mlir_index__()
+                self._mlir_value, idx._mlir_value
             )
         )
 
@@ -1068,7 +1228,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
             val: The value to set.
         """
         self._mlir_value = __mlir_op.`pop.simd.insertelement`(
-            self._mlir_value, val._mlir_value, idx.__mlir_index__()
+            self._mlir_value, val._mlir_value, idx._mlir_value
         )
 
     def __contains__(self, value: Scalar[Self.dtype]) -> Bool:
@@ -1220,7 +1380,9 @@ struct SIMD[dtype: DType, length: SIMDLength](
             The quotient and remainder as a
             `Tuple(self // denominator, self % denominator)`.
         """
-        var is_zero_mask = denominator.eq(0)
+        var is_zero_mask = Self._Mask(
+            fill=Self.dtype.is_integral()
+        ) and denominator.eq(0)
         var safe_denominator = is_zero_mask.select(Self(1), denominator)
 
         comptime if Self.dtype.is_unsigned():
@@ -1247,6 +1409,12 @@ struct SIMD[dtype: DType, length: SIMDLength](
     @inline(.nodebug)
     def __pow__(self, exp: SIMD[_, _]) -> Self:
         """Computes the vector raised to the power of the input integer value.
+
+        For an integral vector, a negative exponent aborts.
+
+        Constraints:
+            The SIMD dtype must be numeric. An integral vector requires an
+            integral exponent.
 
         Args:
             exp: The exponent value.
@@ -1296,6 +1464,11 @@ struct SIMD[dtype: DType, length: SIMDLength](
     @inline(.nodebug)
     def __pow__(self, exp: Self) -> Self:
         """Computes the vector raised elementwise to the right hand side power.
+
+        For an integral vector, a negative exponent aborts.
+
+        Constraints:
+            The SIMD dtype must be numeric.
 
         Args:
             exp: The exponent value.
@@ -2001,6 +2174,31 @@ struct SIMD[dtype: DType, length: SIMDLength](
         comptime assert Self.dtype.is_integral(), "must be an integral type"
         return value >> self
 
+    def to_python_object(var self) -> PythonObject:
+        """Converts this value to a `PythonObject`. If the scalar
+        value type is bool, it is converted to a boolean. Otherwise, it is
+        converted to the appropriate integer or floating point type.
+
+        Returns:
+            A Python object representing this SIMD vector.
+        """
+        comptime assert Self.length == 1, "only work with scalar values"
+        var scalar = self._refine[new_size=1]()
+        ref cpy = Python().cpython()
+
+        comptime if Self.dtype == DType.bool:
+            var val = c_long(Int(scalar))
+            return PythonObject(from_owned=cpy.PyBool_FromLong(val))
+        elif Self.dtype.is_unsigned():
+            var val = c_size_t(scalar.cast[DType.uint]())
+            return PythonObject(from_owned=cpy.PyLong_FromSize_t(val))
+        elif Self.dtype.is_integral():
+            var val = c_ssize_t(scalar.cast[DType.int]())
+            return PythonObject(from_owned=cpy.PyLong_FromSsize_t(val))
+        else:
+            var val = c_double(scalar.cast[DType.float64]())
+            return PythonObject(from_owned=cpy.PyFloat_FromDouble(val))
+
     # ===------------------------------------------------------------------=== #
     # Trait implementations
     # ===------------------------------------------------------------------=== #
@@ -2126,7 +2324,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
         """
         return Self(mlir_value=__mlir_op.`pop.abs`(self._mlir_value))
 
-    @always_inline("builtin")
+    @inline(.nodebug)
     def __round__(self) -> Self:
         """Performs elementwise rounding on the elements of a SIMD vector.
 
@@ -2138,6 +2336,12 @@ struct SIMD[dtype: DType, length: SIMDLength](
         Returns:
             The elementwise rounded value of this SIMD vector.
         """
+        if not __is_run_in_comptime_interpreter:
+            comptime if case .some(f) = CurrentPlugin.unary_math_fn[
+                .round, Self.dtype, Self.length
+            ]:
+                return f(self)
+
         return Self(mlir_value=__mlir_op.`pop.round`(self._mlir_value))
 
     @inline(.nodebug)
@@ -2167,6 +2371,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
         var exp = Self(10) ** ndigits
         return (self * exp).__round__() / exp
 
+    @stable(since="1.3")
     def __hash__[H: Hasher](self, mut hasher: H):
         """Updates hasher with this SIMD value.
 
@@ -2310,7 +2515,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
         # Numbers equal after truncation of float literal and cast truncation
         Float32(Float64(123456789.123456789)) == Float32(123456789.123456789)
 
-        # Float to int/uint floors
+        # Float to int/uint truncates toward zero
         Int64(Float64(42.2)) == Int64(42)
         ```
         """
@@ -2319,7 +2524,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
             return self._refine[target]()
 
         if not __is_run_in_comptime_interpreter:
-            comptime if case .Some(f) = CurrentPlugin.cast_fn[
+            comptime if case .some(f) = CurrentPlugin.cast_fn[
                 Self.dtype, target
             ]:
                 return f(self)
@@ -2330,8 +2535,17 @@ struct SIMD[dtype: DType, length: SIMDLength](
             DType.float8_e5m2,
             DType.float8_e5m2fnuz,
         ):
-            # TODO(KERN-1488): use gpu (H100) instruction to convert from fp16 to fp8
-            return _convert_f32_to_float8[target](self.cast[DType.float32]())
+            # Only `f32 -> fp8` has a `pop.cast` lowering, so widen first.
+            comptime if Self.dtype != DType.float32:
+                return self.cast[DType.float32]().cast[target]()
+
+            # Unflagged, unlike the generic cast below: letting the optimizer
+            # contract around an fp8 conversion moves results past what the
+            # kernels' tolerances allow.
+            var narrowed = __mlir_op.`pop.cast`[
+                _type=SIMD[target, Self.length]._mlir_type
+            ](self._mlir_value)
+            return SIMD(mlir_value=narrowed)
 
         comptime if target == DType.float8_e8m0fnu:
             return _convert_f32_to_float8_ue8m0[target](
@@ -2359,9 +2573,11 @@ struct SIMD[dtype: DType, length: SIMDLength](
                 target,
             )
 
-            comptime if target == DType.float16:
-                return _convert_float8_to_f16(self).cast[target]()
-            return _convert_float8_to_f32(self).cast[target]()
+            # Unflagged for the same reason as the narrowing cast above.
+            var widened = __mlir_op.`pop.cast`[
+                _type=SIMD[target, Self.length]._mlir_type
+            ](self._mlir_value)
+            return SIMD(mlir_value=widened)
 
         comptime if Self.dtype == DType.float8_e8m0fnu:
             return _convert_float8_ue8m0_to_f32[DType.float32](self).cast[
@@ -2387,8 +2603,70 @@ struct SIMD[dtype: DType, length: SIMDLength](
         ](self._mlir_value)
         return SIMD(mlir_value=res)
 
+    # TODO: Raise `Never` when the conversion is lossless, as from `Int8` to
+    # `Int16`. A raises type that depends on the dtypes works at concrete call
+    # sites, but a generic caller then can't print the error or convert it to
+    # `Error`.
+    @inline(.always)
+    def try_cast[
+        target: DType, /
+    ](self) raises TryCastSIMDError -> SIMD[target, Self.length] where (
+        Self.dtype.is_integral() and target.is_integral()
+    ):
+        """Casts to the target dtype, raising if any element is out of range.
+
+        This is the checked counterpart of `cast()`. Where
+        `UInt8(200).cast[.int8]()` wraps to `-56`,
+        `UInt8(200).try_cast[.int8]()` raises.
+
+        Parameters:
+            target: The integral dtype to convert to.
+
+        Returns:
+            The cast SIMD value.
+
+        Raises:
+            TryCastSIMDError: If any element is outside the range of `target`.
+
+        Constraints:
+            The source and target dtypes must be integral.
+
+        Examples:
+
+        ```mojo
+        var count = Int64(300)
+        var low = count.try_cast[.uint16]()  # 300
+
+        try:
+            _ = SIMD[.int32, 4](1, 2, 3, 256).try_cast[.uint8]()
+        except e:
+            print(e)  # out of range integral type conversion attempted
+        ```
+        """
+        # TODO: Accept sub-byte dtypes once `cast` to them truncates. Until
+        # then the round trip can't detect an out-of-range value.
+        comptime sub_byte = (DType._uint1, DType._uint2, DType._uint4)
+        comptime assert (
+            Self.dtype not in sub_byte and target not in sub_byte
+        ), "`try_cast` doesn't support sub-byte dtypes"
+
+        var result = self.cast[target]()
+        var in_range = result.cast[Self.dtype]().eq(self)
+        # A signedness change can round-trip yet flip the sign, as in
+        # `Int8(-1)` -> `UInt16(65535)` -> `Int8(-1)`. Only the signed side
+        # can be negative, so it must not be.
+        comptime if Self.dtype.is_signed() and not target.is_signed():
+            in_range &= self.ge(0)
+        elif target.is_signed() and not Self.dtype.is_signed():
+            in_range &= result.ge(0)
+        if not in_range.reduce_and():
+            raise TryCastSIMDError()
+        return result
+
     @always_inline("builtin")
-    def is_power_of_two(self) -> SIMD[.bool, Self.length]:
+    def is_power_of_two(
+        self,
+    ) -> SIMD[.bool, Self.length] where Self.dtype.is_integral():
         """Checks if the input value is a power of 2 for each element of a SIMD vector.
 
         Constraints:
@@ -2398,7 +2676,6 @@ struct SIMD[dtype: DType, length: SIMDLength](
             A SIMD value where the element at position `i` is True if the integer at
             position `i` of the input value is a power of 2, False otherwise.
         """
-        comptime assert Self.dtype.is_integral(), "must be integral"
 
         return self.gt(0) & (self & (self - 1)).eq(0)
 
@@ -2670,7 +2947,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
     # TODO: Move to global function.
     @inline(.nodebug)
     def fma[
-        flag: FastMathFlag = FastMathFlag.CONTRACT
+        flag: FastMathFlag = .contract
     ](self, multiplier: Self, accumulator: Self) -> Self:
         """Performs a fused multiply-add operation, i.e.
         `self*multiplier + accumulator`.
@@ -2720,13 +2997,14 @@ struct SIMD[dtype: DType, length: SIMDLength](
             output_size == mask.length
         ), "size of the mask must match the output SIMD size"
 
-        # FIXME: Support parameters on initializers better, removing __init__.
-        comptime tup = StaticTuple[SIMDLength, output_size].__init__[*mask]()
-        return self._shuffle_list[output_size, tup](other)
+        comptime array = Array[SIMDLength, output_size](
+            fill_with_unrolled=lambda [i: Int]() -> SIMDLength: mask[i]
+        )
+        return self._shuffle_list[output_size, array](other)
 
     @inline(.nodebug)
     def _shuffle_list[
-        output_size: SIMDLength, mask: StaticTuple[SIMDLength, output_size]
+        output_size: SIMDLength, mask: Array[SIMDLength, output_size]
     ](self, other: Self) -> SIMD[Self.dtype, output_size]:
         """Shuffles (also called blend) the values of the current vector with
         the `other` value using the specified mask (permutation). The mask
@@ -2750,7 +3028,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
             ), "invalid index in the shuffle operation"
 
         var res = __mlir_op.`pop.simd.shuffle`[
-            mask=mask._mlir_value,
+            mask=mask._array,
             _type=SIMD[Self.dtype, output_size]._mlir_type,
         ](self._mlir_value, other._mlir_value)
         return SIMD[Self.dtype, output_size](mlir_value=res)
@@ -2789,7 +3067,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
         return self._shuffle_variadic[*mask](other)
 
     @inline(.nodebug)
-    def shuffle[mask: IndexList[Self.length, element_type=_]](self) -> Self:
+    def shuffle[mask: Array[SIMDLength, Self.length]](self) -> Self:
         """Shuffles (also called blend) the values of the current vector with
         the `other` value using the specified mask (permutation). The mask
         values must be within `2 * len(self)`.
@@ -2801,11 +3079,11 @@ struct SIMD[dtype: DType, length: SIMDLength](
             A new vector with the same length as the mask where the value at
             position `i` is `(self)[permutation[i]]`.
         """
-        return self._shuffle_list[Self.length, mask.as_index_tuple()](self)
+        return self._shuffle_list[Self.length, mask](self)
 
     @inline(.nodebug)
     def shuffle[
-        mask: IndexList[Self.length, element_type=_]
+        mask: Array[SIMDLength, Self.length]
     ](self, other: Self) -> Self:
         """Shuffles (also called blend) the values of the current vector with
         the `other` value using the specified mask (permutation). The mask
@@ -2821,7 +3099,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
             A new vector with the same length as the mask where the value at
             position `i` is `(self + other)[permutation[i]]`.
         """
-        return self._shuffle_list[Self.length, mask.as_index_tuple()](other)
+        return self._shuffle_list[Self.length, mask](other)
 
     # Not an overload of shuffle because there is ambiguity
     # with def shuffle[*mask: Int](self, other: Self) -> Self:
@@ -3003,13 +3281,10 @@ struct SIMD[dtype: DType, length: SIMDLength](
             A new vector `self_0, self_1, ..., self_n, other_0, ..., other_n`.
         """
 
-        def indices() -> StaticTuple[SIMDLength, 2 * Int(Self.length)]:
-            var res = StaticTuple[SIMDLength, 2 * Int(Self.length)](0)
-            for i in range(len(res)):
-                res[i] = i
-            return res
-
-        return self._shuffle_list[2 * Self.length, indices()](other)
+        comptime indices = Array[SIMDLength, 2 * Int(Self.length)](
+            fill_with=lambda (i: Int) -> SIMDLength: i
+        )
+        return self._shuffle_list[2 * Self.length, indices](other)
 
     @inline(.nodebug)
     def interleave(self, other: Self) -> SIMD[Self.dtype, Int(Self.length) * 2]:
@@ -3159,6 +3434,22 @@ struct SIMD[dtype: DType, length: SIMDLength](
         comptime if Self.length == size_out:
             return self._refine[new_size=size_out]()
         else:
+            # Rotate the whole vector because some backends scalarize a
+            # half-register vector. Each step still pairs lane `i` with lane
+            # `i + half`, so the low lanes match a split exactly. The comptime
+            # interpreter cannot fold `llvm.vector.splice`, and `rotate_left`
+            # without subvector intrinsics recurses into `reduce`, so both
+            # keep the split.
+            comptime if CurrentPlugin.lowers_subvector_intrinsics:
+                if not __is_run_in_comptime_interpreter:
+                    var reduced = self
+                    comptime for i in range(
+                        log2_floor(Int(Self.length) // size_out)
+                    ):
+                        comptime half = Int(Self.length) >> (i + 1)
+                        reduced = func(reduced, reduced.rotate_left[half]())
+                    return reduced.slice[size_out]()
+
             var lhs, rhs = self.split()
             return func(lhs, rhs).reduce[size_out](func)
 
@@ -3594,11 +3885,11 @@ struct SIMD[dtype: DType, length: SIMDLength](
         ```
         """
 
-        def indices() -> IndexList[Self.length]:
-            var res = IndexList[Self.length]()
+        def indices() -> Array[SIMDLength, Self.length]:
+            var res = Array[SIMDLength, Self.length](fill=0)
             for i in range(Self.length):
                 res[i] = Self.length - i - 1
-            return res
+            return res^
 
         return self.shuffle[mask=indices()]()
 
@@ -3606,7 +3897,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
     # CoordLike
     # ===-------------------------------------------------------------------===#
 
-    comptime ParamListType = Coord[Self].element_types
+    comptime ParamListType = Coord[Self].Ts
     """The element types (Self for scalar types)."""
 
     comptime _ParamListType = Self.ParamListType.values
@@ -3757,7 +4048,12 @@ def _pow[
         result = {}
 
         comptime for i in range(width):
-            result[i] = _powi(base[i], exp[i].cast[DType.int32]())
+            result[i] = _powi(base[i], exp[i])
+    elif base.dtype.is_integral() and exp.dtype.is_floating_point():
+        comptime assert False, (
+            "an integer cannot be raised to a floating point power; use a"
+            " floating point base, e.g. 'Float64(x) ** n'"
+        )
     else:
         comptime assert False, "unsupported type combination"
 
@@ -3808,20 +4104,25 @@ def _powf[
 
 
 @inline(.always)
-def _powi(base: Scalar, exp: Int32) -> type_of(base):
-    if base.dtype.is_integral() and exp < 0:
-        if base == 1:
-            return 1
-        if base == -1:
-            # (-1) ** n is 1 for even n, -1 for odd n.
-            return Scalar[base.dtype](1 if (-exp) & 1 == 0 else -1)
-        # For |base| > 1, this is the integer truncation of
-        # 1 / base^|exp|. Note: 0 ** negative is mathematically
-        # undefined, but we return 0 here for now.
-        return 0
+def _powi(
+    base: Scalar, exp: Scalar
+) -> type_of(base) where (
+    exp.dtype.is_integral()
+) else "exponent must be integral":
+    comptime if base.dtype.is_integral():
+        if exp < 0:
+            # Trap rather than return a truncated result, the way NumPy rejects
+            # integers to negative powers.
+            abort(
+                "an integer cannot be raised to a negative power; use a"
+                " floating point base, e.g. 'Float64(x) ** n'"
+            )
 
     var a = base
-    var b = abs(exp) if base.dtype.is_floating_point() else exp
+    # Negating in the unsigned type gives `min` a magnitude too.
+    var b = exp.cast[_unsigned_integral_type_of[exp.dtype]()]()
+    if exp < 0:
+        b = 0 - b
     var res: Scalar[base.dtype] = 1
     while b > 0:
         if b & 1:
@@ -3847,264 +4148,6 @@ comptime _CastPluginHookFnType[target: DType] = def[
 
 
 @inline(.always)
-def _convert_float8_to_f32_scalar[
-    dtype: DType,
-    //,
-    result_dtype: DType,
-](x: Scalar[dtype]) -> Scalar[result_dtype]:
-    comptime FP8_EXPONENT_BIAS = FPUtils[dtype].exponent_bias()
-    comptime FP8_NUM_MANTISSA_BITS = FPUtils[dtype].mantissa_width()
-    comptime FP32_EXPONENT_BIAS = FPUtils[result_dtype].exponent_bias()
-    comptime FP32_NUM_MANTISSA_BITS = FPUtils[result_dtype].mantissa_width()
-
-    var exp = FPUtils.get_exponent_biased(x)
-    var mantissa = FPUtils.get_mantissa(x)
-
-    if exp == 0 and mantissa != 0:
-        var subnormal_shift = FP8_NUM_MANTISSA_BITS - bit_width(mantissa)
-        exp -= subnormal_shift
-        mantissa <<= subnormal_shift + 1
-        mantissa &= FPUtils[dtype].mantissa_mask()
-
-    # TODO: To generalize this routine for float16, logic needs to be added
-    # to convert float8 numbers that are in the normal exponent range to
-    # float16 numbers that are in the subnormal exponent range. This is not
-    # a problem for float32/bfloat16 as the exponent range is wider than any
-    # currently supported float8 types.
-    comptime assert result_dtype != DType.float16
-
-    exp += FP32_EXPONENT_BIAS - FP8_EXPONENT_BIAS
-    mantissa <<= FP32_NUM_MANTISSA_BITS - FP8_NUM_MANTISSA_BITS
-
-    var result = Scalar[result_dtype](0)
-    result = FPUtils.set_exponent(result, exp)
-    result = FPUtils.set_mantissa(result, mantissa)
-
-    var x_bits = FPUtils.bitcast_to_uint(x)
-    var exp_mantissa = x_bits & type_of(x_bits)(
-        FPUtils[dtype].exponent_mantissa_mask()
-    )
-
-    if exp_mantissa == 0x00:
-        result = Scalar[result_dtype](0)
-
-    comptime if dtype in (DType.float8_e4m3fn, DType.float8_e5m2):
-        comptime if dtype == DType.float8_e4m3fn:
-            if exp_mantissa == 0x7F:
-                result = _nan[result_dtype]()
-        else:
-            if exp_mantissa == 0x7C:
-                result = _inf[result_dtype]()
-            elif exp_mantissa > 0x7C:
-                result = _nan[result_dtype]()
-
-    result = FPUtils.set_sign(result, FPUtils.get_sign(x))
-
-    comptime if dtype in (DType.float8_e4m3fnuz, DType.float8_e5m2fnuz):
-        if x_bits == 0x80:
-            result = _nan[result_dtype]()
-
-    return result
-
-
-@inline(.always)
-def _convert_float8_to_f32[
-    dtype: DType,
-    size: SIMDLength,
-](val: SIMD[dtype, size]) -> SIMD[.float32, size]:
-    comptime if CurrentPlugin.native_float8_cast[dtype, DType.float32]:
-        var res = __mlir_op.`pop.cast`[_type=SIMD[.float32, size]._mlir_type](
-            val._mlir_value
-        )
-        return SIMD[.float32, size](mlir_value=res)
-
-    elif CurrentPlugin.native_float8_cast[dtype, DType.float16]:
-        return _convert_float8_to_f16(val).cast[DType.float32]()
-
-    else:
-
-        @inline(.always)
-        def wrapper_fn[
-            input_dtype: DType, result_dtype: DType
-        ](val: Scalar[input_dtype]) -> Scalar[result_dtype]:
-            return _convert_float8_to_f32_scalar[result_dtype](val)
-
-        return _simd_apply[wrapper_fn, result_dtype=DType.float32](val)
-
-
-@inline(.always)
-def _convert_float8_to_f16[
-    dtype: DType,
-    size: SIMDLength,
-](val: SIMD[dtype, size]) -> SIMD[.float16, size]:
-    comptime if CurrentPlugin.native_float8_cast[dtype, DType.float16]:
-        # do not call `SIMD.cast` here; the inliner will diverge
-        var res = __mlir_op.`pop.cast`[_type=SIMD[.float16, size]._mlir_type](
-            val._mlir_value
-        )
-        return SIMD[.float16, size](mlir_value=res)
-    else:
-        return _convert_float8_to_f32(val).cast[DType.float16]()
-
-
-@inline(.always)
-def _convert_f32_to_float8[
-    dtype: DType,
-    size: SIMDLength,
-    //,
-    target: DType,
-](val: SIMD[dtype, size]) -> SIMD[target, size]:
-    comptime if CurrentPlugin.native_float8_cast[dtype, target]:
-        # do not call `SIMD.cast` here; the inliner will diverge
-        var res = __mlir_op.`pop.cast`[_type=SIMD[target, size]._mlir_type](
-            val._mlir_value
-        )
-        return SIMD(mlir_value=res)
-    else:
-
-        @inline(.always)
-        def wrapper_fn[
-            input_dtype: DType, result_dtype: DType
-        ](val: Scalar[input_dtype]) -> Scalar[result_dtype]:
-            return _convert_f32_to_float8_scalar[result_dtype](val)
-
-        return _simd_apply[wrapper_fn, result_dtype=target](val)
-
-
-@inline(.always)
-def _convert_f32_to_float8_scalar[
-    dtype: DType,
-    //,
-    target: DType,
-](x: Scalar[dtype]) -> Scalar[target]:
-    # software implementation rounds toward nearest even
-
-    def max_finite_byte() -> UInt8:
-        comptime if target == DType.float8_e4m3fn:
-            return UInt8(0x7E)
-        elif target in (DType.float8_e4m3fnuz, DType.float8_e5m2fnuz):
-            return UInt8(0x7F)
-        else:
-            comptime assert target == DType.float8_e5m2
-            return UInt8(0x7B)
-
-    comptime FP8_NUM_MANTISSA_BITS = FPUtils[target].mantissa_width()
-    comptime FP8_NUM_EXPONENT_BITS = FPUtils[target].exponent_width()
-    comptime FP32_NUM_BITS = bit_width_of[dtype]()
-    comptime FP8_EXPONENT_MASK: UInt8 = UInt8((1 << FP8_NUM_EXPONENT_BITS) - 1)
-    comptime FP8_MANTISSA_MASK: UInt8 = UInt8((1 << FP8_NUM_MANTISSA_BITS) - 1)
-    comptime FP8_EXPONENT_BIAS = FPUtils[target].exponent_bias()
-    comptime FP8_MIN_EXPONENT = 1 - FP8_EXPONENT_BIAS
-    comptime FP32_EXPONENT_BIAS = FPUtils[dtype].exponent_bias()
-    comptime FP32_NUM_MANTISSA_BITS = FPUtils[dtype].mantissa_width()
-    comptime FP8_MAX_FLT = max_finite_byte()
-
-    # Extract the bits in the FP32 type
-    var sign: UInt8 = UInt8(0x80) if FPUtils[dtype].get_sign(x) else UInt8(0x00)
-    var exp = Int32(FPUtils[dtype].get_exponent_biased(x)) - Int32(
-        FP32_EXPONENT_BIAS
-    )
-    var mantissa = Int32(FPUtils[dtype].get_mantissa(x))
-
-    # NaN => NaN
-    if _isnan(x):
-        comptime if target in (DType.float8_e4m3fn, DType.float8_e5m2):
-            return bitcast[target](UInt8(0x7F))
-        else:
-            comptime assert target in (
-                DType.float8_e4m3fnuz,
-                DType.float8_e5m2fnuz,
-            )
-            return bitcast[target](UInt8(0x80))
-
-    # Inf => MAX_FLT (satfinite)
-    if _isinf(x):
-        return bitcast[target](sign | FP8_MAX_FLT)
-
-    var sticky_bit: Int32 = 0
-
-    var u: UInt8
-    if abs(x) >= Scalar[dtype](_max_finite[target]()):
-        # satfinite
-        return bitcast[target](sign | FP8_MAX_FLT)
-    elif exp >= Int32(FP8_MIN_EXPONENT):
-        # normal fp32 to normal fp8
-        exp += Int32(FP8_EXPONENT_BIAS)
-        u = (
-            (exp.cast[DType.uint32]() & FP8_EXPONENT_MASK.cast[DType.uint32]())
-            << UInt32(FP8_NUM_MANTISSA_BITS)
-        ).cast[DType.uint8]()
-        u = (
-            u
-            | (
-                mantissa
-                >> Int32(FP32_NUM_MANTISSA_BITS - FP8_NUM_MANTISSA_BITS)
-            ).cast[DType.uint8]()
-        )
-    else:
-        # normal single-precision to subnormal float8-precision representation
-        var rshift: Int32 = Int32(FP8_MIN_EXPONENT) - exp
-        if rshift < Int32(FP32_NUM_BITS):
-            mantissa |= Int32(1 << Int32(FP32_NUM_MANTISSA_BITS))
-            sticky_bit = (
-                (mantissa & ((1 << rshift) - 1)).ne(0).cast[DType.int32]()
-            )
-            mantissa = mantissa >> rshift
-            u = (
-                mantissa
-                >> Int32(FP32_NUM_MANTISSA_BITS - FP8_NUM_MANTISSA_BITS)
-            ).cast[DType.uint8]() & FP8_MANTISSA_MASK
-        else:
-            mantissa = 0
-            u = 0
-
-    # round to nearest even
-    var NUM_BITS_SHIFT: Int32 = Int32(FP32_NUM_MANTISSA_BITS) - Int32(
-        FP8_NUM_MANTISSA_BITS + 1
-    )
-    var round_bit: Int32 = (mantissa >> NUM_BITS_SHIFT) & 1
-    sticky_bit |= (
-        (mantissa & ((1 << NUM_BITS_SHIFT) - 1)).ne(0).cast[DType.int32]()
-    )
-
-    if (round_bit and sticky_bit) or (round_bit and (u & 1)):
-        u = (u + 1).cast[DType.uint8]()
-
-    # Special case for dtypes that lack a representation for signed zero.
-    comptime if target in (DType.float8_e4m3fnuz, DType.float8_e5m2fnuz):
-        if u == 0:
-            return bitcast[target](UInt8(0))
-
-    return bitcast[target](sign | u)
-
-
-@inline(.always)
-def _convert_f32_to_float8_ue8m0_scalar[
-    dtype: DType,
-    //,
-    target: DType,
-](x: Scalar[dtype]) -> Scalar[target]:
-    """Convert float32 to float8_e8m0fnu (UE8M0).
-
-    This follows CUTLASS and rounds toward +infinity when mapping float32 to a
-    biased exponent byte.
-    """
-    if _isnan(x) or _isinf(x):
-        return bitcast[target, 1](UInt8(0xFF))
-
-    var x_uint32: UInt32 = bitcast[DType.uint32, 1](x)
-    var exp: UInt8 = UInt8(
-        (x_uint32 >> 23) & 0xFF
-    )  # Extract the 8 bit exponent
-    var mant: UInt32 = x_uint32 & 0x7FFFFF  # Extract the 23 bit mantissa
-
-    if (mant > 0) and (exp != 0xFE) and (not (exp == 0 and mant <= 0x00400000)):
-        exp = exp + 1
-
-    return bitcast[target, 1](exp)
-
-
-@inline(.always)
 def _convert_f32_to_float8_ue8m0[
     dtype: DType,
     size: SIMDLength,
@@ -4122,16 +4165,15 @@ def _convert_f32_to_float8_ue8m0[
 
     # Kernels call this directly rather than through `SIMD.cast`.
     if not __is_run_in_comptime_interpreter:
-        comptime if case .Some(f) = CurrentPlugin.cast_fn[dtype, target]:
+        comptime if case .some(f) = CurrentPlugin.cast_fn[dtype, target]:
             return f(val)
 
-    @inline(.always)
-    def wrapper_fn[
-        input_dtype: DType, result_dtype: DType
-    ](val: Scalar[input_dtype]) -> Scalar[result_dtype]:
-        return _convert_f32_to_float8_ue8m0_scalar[result_dtype](val)
-
-    return _simd_apply[wrapper_fn, result_dtype=target](val)
+    # The precompiled snippet rounds toward +infinity, as this conversion
+    # specifies.
+    var res = __mlir_op.`pop.cast`[_type=SIMD[target, size]._mlir_type](
+        val._mlir_value
+    )
+    return SIMD(mlir_value=res)
 
 
 @inline(.always)
@@ -4156,7 +4198,7 @@ def _convert_float8_ue8m0_to_f32[
 
     # `SIMD.cast` converts to other dtypes through this helper.
     if not __is_run_in_comptime_interpreter:
-        comptime if case .Some(f) = CurrentPlugin.cast_fn[dtype, target]:
+        comptime if case .some(f) = CurrentPlugin.cast_fn[dtype, target]:
             return f(val)
 
     var exp = val.to_bits[DType.uint8]()

@@ -17,34 +17,36 @@ The DeepSeek V3.2 indexer without the Hadamard rotation, plus a ``k_norm``
 bias and Hy4's IndexCache: a ``shared`` layer has no indexer of its own and
 reuses the top-k of the most recent ``full`` layer.
 
-The weight adapter moves the 64 rope dims of every ``wq_b`` head, ``wk`` and
-``k_norm`` to the front of the head, so the rotation covers the leading dims.
+The checkpoint stores each head's 64 rope dims last, and the rotation
+covers the trailing dims. As in vLLM, one BF16 matmul gives the key and the
+scoring weights: the graph dequantizes ``wk`` and stacks ``weights_proj``'s
+rows after it.
 """
 
 from __future__ import annotations
 
+from max import functional as F
 from max.dtype import DType
-from max.experimental import functional as F
-from max.experimental.nn import Linear, Module
-from max.experimental.nn.common_layers.kv_cache import PagedCacheValues
-from max.experimental.nn.common_layers.quant_linear import QuantizedLinear
-from max.experimental.nn.common_layers.quant_ops import (
-    quantize_dynamic_scaled_float8,
-)
-from max.experimental.nn.norm import LayerNorm
-from max.experimental.tensor import Tensor
-from max.nn.attention import MHAMaskVariant
+from max.nn import Linear, Module
+from max.nn.attention_mask import MHAMaskVariant
+from max.nn.common_layers.kv_cache import PagedCacheValues
+from max.nn.common_layers.quant_linear import QuantizedLinear
+from max.nn.common_layers.quant_tensor import MXFP8Tensor
+from max.nn.kernels import quantize_dynamic_scaled_float8
+from max.nn.norm import LayerNorm
 from max.nn.quant_config import (
     InputScaleSpec,
     ScaleGranularity,
     ScaleOrigin,
     WeightScaleSpec,
 )
+from max.tensor import Tensor
 
 from ..model_config import HYV4Config
+from . import mxfp8
 from .functional_kernels import (
-    mla_fp8_index_top_k,
-    rope_ragged,
+    mla_fp8_index_top_k_physical,
+    rope_rows,
     store_k_cache_ragged,
     store_k_scale_cache_ragged,
 )
@@ -85,15 +87,16 @@ class HYV4Indexer(Module[..., Tensor]):
     """The indexer of decoder layer ``layer_idx``.
 
     A ``full`` layer scores every cached key with ``relu(q . k)`` summed over
-    heads by ``weights_proj(x)`` and returns the ``index_topk`` best token
-    positions per query row (``-1`` past the end of a short row). Its keys go
-    to the FP8 indexer K cache at the slot the caller passes.
+    heads by ``weights_proj(x)`` and returns the MLA cache rows of the
+    ``index_topk`` best token positions per query row (``-1`` past the end of
+    a short row). Its keys go to the FP8 indexer K cache at the slot the
+    caller passes.
     A ``shared`` layer (``skip_topk``) declares no weights and returns the
     ``prev_topk_indices`` it is given.
 
     Args:
-        config: The model config; ``config.quant_config`` decides whether
-            ``wq_b`` and ``wk`` are quantized.
+        config: The model config; ``config.projection_quant_config`` decides
+            whether ``wq_b`` is quantized.
         layer_idx: The decoder layer this indexer belongs to.
     """
 
@@ -111,18 +114,18 @@ class HYV4Indexer(Module[..., Tensor]):
             config.q_lora_rank,
             q_dim,
             bias=False,
-            quant_config=config.quant_config,
+            quant_config=config.projection_quant_config,
         )
         self.wk = QuantizedLinear(
             config.hidden_size,
             self.head_dim,
             bias=False,
-            quant_config=config.quant_config,
+            quant_config=config.projection_quant_config,
         )
+        self.weights_proj = Linear(config.hidden_size, self.n_heads, bias=False)
         self.k_norm = LayerNorm(
             self.head_dim, eps=config.rms_norm_eps, keep_dtype=False
         )
-        self.weights_proj = Linear(config.hidden_size, self.n_heads, bias=False)
 
     def forward(
         self,
@@ -132,9 +135,15 @@ class HYV4Indexer(Module[..., Tensor]):
         input_row_offsets: Tensor,
         k_cache: PagedCacheValues,
         cache_layer: Tensor,
+        mla_cache: PagedCacheValues,
         prev_topk_indices: Tensor | None = None,
+        token_rope: Tensor | None = None,
     ) -> Tensor:
-        """Returns ``[tokens, index_topk]`` int32 token positions.
+        """Returns ``[tokens, index_topk]`` int32 physical MLA cache rows.
+
+        The rows are ``block_id * page_size + offset`` in ``mla_cache``, the
+        same at every layer, so a ``shared`` layer reuses them as they are and
+        the sparse MLA kernels read them without a remap.
 
         Args:
             x: ``[tokens, hidden_size]`` normalized hidden states.
@@ -145,8 +154,11 @@ class HYV4Indexer(Module[..., Tensor]):
             k_cache: The FP8 indexer K cache.
             cache_layer: ``[]`` uint32 on the host, the layer's slot in
                 ``k_cache``.
+            mla_cache: The MLA latent cache the returned rows index.
             prev_topk_indices: The previous ``full`` layer's result; read
                 only by a ``shared`` layer.
+            token_rope: ``[tokens, qk_rope_head_dim]`` rows of each token
+                (M-RoPE), read in place of ``freqs_cis`` at cache positions.
         """
         if self.skip_topk:
             if prev_topk_indices is None:
@@ -156,21 +168,29 @@ class HYV4Indexer(Module[..., Tensor]):
                 )
             return prev_topk_indices
 
-        # The kernels run per device; under tensor parallelism every device
-        # computes the same replicated result.
-        def rope(t: Tensor) -> Tensor:
-            return rope_ragged(
-                t,
-                input_row_offsets,
-                k_cache.cache_lengths,
-                freqs_cis,
-                interleaved=True,
-                rope_first=True,
-            ).rebind_mapping(t.mapping)
+        # Under tensor parallelism every device computes the same replicated
+        # result. A per-token table holds one row per token of the batch.
+        if token_rope is None:
+            table, start_pos = freqs_cis, k_cache.cache_lengths
+        else:
+            table, start_pos = token_rope, input_row_offsets[:-1]
 
-        q = self.wq_b(qr).reshape([-1, self.n_heads, self.head_dim])
+        def rope(t: Tensor) -> Tensor:
+            return rope_rows(t, input_row_offsets, start_pos, table)
+
+        q = mxfp8.matmul(qr, self.wq_b.weight).reshape(
+            [-1, self.n_heads, self.head_dim]
+        )
         q_fp8, q_scale = _quantize_rows(rope(q))
-        k = rope(self.k_norm(self.wk(x)).unsqueeze(1))
+        wk = self.wk.weight
+        if isinstance(wk, MXFP8Tensor):
+            wk = mxfp8.dequantize(wk)
+        assert isinstance(wk, Tensor)
+        wk_weights_proj = F.concat([wk, self.weights_proj.weight])
+        k, scoring = F.split(
+            x @ wk_weights_proj.T, [self.head_dim, self.n_heads], axis=-1
+        )
+        k = rope(self.k_norm(k).unsqueeze(1))
         k_fp8, k_scale = _quantize_rows(k)
 
         store_k_cache_ragged(k_cache, k_fp8, input_row_offsets, cache_layer)
@@ -182,19 +202,18 @@ class HYV4Indexer(Module[..., Tensor]):
             quantization_granularity=self.head_dim,
         )
 
-        # The scoring weights are projected in float32.
-        proj = F.cast(self.weights_proj.weight, DType.float32)
         weights = (
-            (F.cast(x, DType.float32) @ proj.T)
+            F.cast(scoring, DType.float32)
             * self.n_heads**-0.5
             * q_scale
             * self.head_dim**-0.5
         )
-        return mla_fp8_index_top_k(
+        return mla_fp8_index_top_k_physical(
             q_fp8,
             weights,
             input_row_offsets,
             k_cache,
+            mla_cache,
             cache_layer,
             self.index_topk,
             self.head_dim,

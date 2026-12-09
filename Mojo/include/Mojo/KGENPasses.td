@@ -172,8 +172,7 @@ def LowerClosures : Pass<"lower-closures", "ModuleOp"> {
   let description = [{
     The `lower-closures` pass transforms `async` functions into normal
     `kgen.func` by adding the required POP-level coroutine machinery, and it
-    lowers inline closure operations like `co.execute` and
-    `kgen.stage_closure` by lifting their regions into top-level functions.
+    lowers `co.execute` by lifting its region into a top-level function.
   }];
 
   let dependentDialects = ["POPDialect"];
@@ -192,13 +191,6 @@ def LowerAsyncFunctions : Pass<"lower-async-functions", "ModuleOp"> {
 
      All CO ops except for suspension points are lowered in this pass.
   }];
-
-  let options = [
-    Option<"useLivenessFrameEvaluation", "use-liveness-frame-evaluation",
-           "bool", "false",
-           "If true, compute the coroutine frame from liveness at suspension "
-           "points instead of from state numbering.">,
-  ];
 
   let dependentDialects = [
     "POPDialect",
@@ -342,6 +334,14 @@ def LowerPOPToLLVM : Pass<"lower-pop-to-llvm"> {
   }];
 
   let dependentDialects = ["::mlir::LLVM::LLVMDialect"];
+
+  let options = [
+    Option<"inlinePrecompiledMLIR", "inline-precompiled-mlir", "bool",
+           /*default=*/"true",
+           "Mark the precompiled conversion snippets (e.g. fp8 -> f32) "
+           "`always_inline`, so LLVM folds them into the caller instead of "
+           "leaving an out-of-line call.">,
+  ];
 }
 
 //===----------------------------------------------------------------------===//
@@ -368,6 +368,39 @@ def UpdateMaterialization : Pass<"update-materialization"> {
   }];
 
   let dependentDialects = ["POP::POPDialect", "mlir::index::IndexDialect"];
+}
+
+//===----------------------------------------------------------------------===//
+// LowerVarAllocs
+//===----------------------------------------------------------------------===//
+
+def LowerVarAllocs : Pass<"lower-var-allocs"> {
+  let summary = "Give variables outside the default address space storage.";
+  let description = [{
+    Rewrites each `pop.var_alloc` op into storage for its address space.
+
+    A variable whose parametric address space resolves to the default address
+    space gets a default stack slot on every target.
+
+    A target with shared memory gives a variable in its stack address space a
+    default stack slot cast to that address space, and a variable in its shared
+    memory address space a shared-memory global variable. It diagnoses any
+    other address space.
+
+    A target without shared memory, such as the host, gives every variable a
+    stack slot in its address space.
+  }];
+
+  let options = [
+    Option<"sharedAddressSpace", "shared-address-space", "int64_t", "-1",
+           "The target's shared memory address space, or -1 if it has no "
+           "shared memory.">,
+    Option<"stackAddressSpace", "stack-address-space", "int64_t", "-1",
+           "The address space the target requires for stack slots, or -1 if "
+           "it does not constrain it.">,
+  ];
+
+  let dependentDialects = ["POP::POPDialect"];
 }
 
 //===----------------------------------------------------------------------===//
@@ -416,6 +449,14 @@ def LowerGlobalPOPToLLVM : Pass<"lower-global-pop-to-llvm", "ModuleOp"> {
   }];
 
   let dependentDialects = ["::mlir::LLVM::LLVMDialect"];
+
+  let options = [
+    Option<"inlinePrecompiledMLIR", "inline-precompiled-mlir", "bool",
+           /*default=*/"true",
+           "Mark the precompiled conversion snippets `always_inline`, so "
+           "LLVM folds them into the caller instead of leaving an "
+           "out-of-line call.">,
+  ];
 }
 
 //===----------------------------------------------------------------------===//
@@ -514,7 +555,12 @@ def ElaborateGenerators : Pass<"elaborate-generators", "ModuleOp"> {
     Option<"loopUnrollingWarnThreshold", "loop-unrolling-warn-threshold",
            "unsigned", "65536",
            "Threshold to warn if a loop is unrolled for too many times, "
-           "default value is 65536, set to 0 to disable the warning.">
+           "default value is 65536, set to 0 to disable the warning.">,
+    Option<"printStats", "print-stats", "bool", "false",
+           "Print to stderr what elaboration produced: each `comptime for` "
+           "loop with its iteration count and the operations its unrolled "
+           "iterations hold, and the interpreter calls for comptime values "
+           "with their cache hits and the CPU time to interpret the rest.">
   ];
 }
 
@@ -970,32 +1016,6 @@ def StripParserMetadata : Pass<"strip-parser-metadata"> {
 }
 
 //===----------------------------------------------------------------------===//
-// LowerRuntimeClosures
-//===----------------------------------------------------------------------===//
-
-def LowerRuntimeClosures : Pass<"lower-runtime-closures", "ModuleOp"> {
-  let summary = "Lowers closure types into struct of two pointers";
-
-  let description = [{
-    In the runtime-closures pass, we lifted nested functions into top level
-     functions and replaced references to them with kgen closure operations.
-     In this pass, the closure operations are lowered to llvm dialect.
-
-    1) The op that represents a closure creation should lower to
-        (a) a top level function that knows how to unpack the state
-            and call the lifted function
-        (b) an allocation of memory and storage of captured state
-        (c) creation of a struct that contains a pointer to (a) and a pointer to (b)
-    2) The op that represents a closure inmvocation should be lowered to
-        (a) extraction of function pointer from struct
-        (b) extraction of data pointer from struct
-        (c) invoke function with (b) + dynamic arguments
-  }];
-
-  let dependentDialects = ["KGENDialect", "POP::POPDialect"];
-}
-
-//===----------------------------------------------------------------------===//
 // SynthesizeDebugInfo
 //===----------------------------------------------------------------------===//
 
@@ -1019,6 +1039,61 @@ def SynthesizeDebugInfo : Pass<"synth-debuginfo", "ModuleOp"> {
            "llvm::cl::values(clEnumValN(llvm::dwarf::DW_LANG_C, \"C\", \"C language.\"),"
            "clEnumValN(llvm::dwarf::DW_LANG_Mojo, \"Mojo\", \"Mojo language\"))">,
   ];
+}
+
+//===----------------------------------------------------------------------===//
+// RotateLoops
+//===----------------------------------------------------------------------===//
+
+def RotateLoops: Pass<"rotate-loops", "KGEN::FuncOp"> {
+  let summary = "move a loop's exiting test to the top of its body.";
+  let description = [{
+    Rotating a loop means moving its exiting test to the top of the body, so
+    that the test decides whether to run an iteration before any of that
+    iteration runs, instead of part way through it.
+
+    This is a canonicalization rather than an optimization: every op runs
+    exactly as many times as it did before. What it buys is one shape for
+    every loop, which `raise-for-loops` needs. An `hlcf.for` evaluates its
+    bound before the body, so raising a loop whose test follows part of its
+    body gives one iteration too few; without rotation, each shape an
+    `hlcf.loop` can take would need its own check that raising it is correct.
+
+    The ops that were ahead of the test are duplicated: one copy runs before
+    the loop, ahead of the first test, and one at the end of the body, ahead
+    of the next. What the copies define is carried from one iteration to the
+    next.
+
+    ```mlir
+    // Before: the store runs for %i = %n down to 0, one more time than the
+    // ops behind the test.
+    hlcf.loop (%i = %n : index) {
+      pop.store %i, %p : !kgen.pointer<index>
+      %c = index.cmp eq(%i, %idx0)
+      hlcf.if %c { hlcf.break } else { hlcf.yield }
+      %next = index.sub %i, %idx1
+      hlcf.continue %next : index
+    }
+
+    // After: the test leads, and the store still runs that many times.
+    pop.store %n, %p : !kgen.pointer<index>
+    hlcf.loop (%i = %n : index) {
+      %c = index.cmp eq(%i, %idx0)
+      hlcf.if %c { hlcf.break } else { hlcf.yield }
+      %next = index.sub %i, %idx1
+      pop.store %next, %p : !kgen.pointer<index>
+      hlcf.continue %next : index
+    }
+    ```
+
+    A loop does not rotate when the ops ahead of its test must not be
+    duplicated: a convergent function, an op carrying a region, a stack
+    allocation, or more ops than `kgen-rotate-loops-max-ops` allows it to
+    copy. Nor does it when the test itself reads memory, since the test stays
+    where it is while the rest of the body moves past it.
+  }];
+
+  let dependentDialects = ["HLCF::HLCFDialect"];
 }
 
 //===----------------------------------------------------------------------===//
@@ -1073,8 +1148,8 @@ def LowerHLCFToSCF : Pass<"lower-hlcf-to-scf", "ModuleOp"> {
     }
     ```
 
-    An exit one region deeper does not lower, including the `hlcf.if` exit
-    test that a Mojo `while ...: ... break` produces. Reaching the loop's
+    An exit one region deeper does not lower, such as the `break` of an
+    `if ...: break` in the loop body. Reaching the loop's
     yield from there means threading the loop state out through the
     `scf.if` results, which this pass does not do at this moment:
 
@@ -1091,8 +1166,30 @@ def LowerHLCFToSCF : Pass<"lower-hlcf-to-scf", "ModuleOp"> {
     }
     ```
 
-    A `continue`/`break` inside a *nested* loop belongs to that loop and is
-    lowered with it.
+    The exception is the exit check of a `while cond:` loop. The loop splits
+    there into the two regions of an `scf.while`. In pseudo-IR, for
+    `while 8 * j < n: use(8 * j); j += 1`:
+
+    ```
+    hlcf.loop (%j = %init) {       scf.while (%j = %init) {
+      %k = %j * 8                    %k = %j * 8
+      %c = %k < %n                   %c = %k < %n
+      hlcf.if %c {                   scf.condition(%c) %j
+        hlcf.yield                 } do {
+      } else {                     ^bb0(%j2):
+        hlcf.break                   %k2 = %j2 * 8
+      }                              use(%k2)
+      use(%k)                        scf.yield %j2 + 1
+      hlcf.continue %j + 1         }
+    }
+    ```
+
+    A pure op such as `%k` is recomputed after the check instead of passed
+    through `scf.condition`.
+
+    A `continue`/`break` inside a nested loop is lowered with that loop,
+    unless its label names an outer loop. It then exits the outer loop from
+    a nested region, which is rejected.
 
     Rejected the same way: a loop whose bound is inclusive (`sle`/`sge`),
     which `scf.for` would run one iteration short; a `for` whose yielded
@@ -1167,6 +1264,19 @@ def LowerLoops: Pass<"lower-loops", "KGEN::FuncOp"> {
 
   let dependentDialects = ["HLCF::HLCFDialect", "mlir::index::IndexDialect",
                            "POP::POPDialect"];
+}
+
+//===----------------------------------------------------------------------===//
+// ForceAlwaysInline
+//===----------------------------------------------------------------------===//
+
+def ForceAlwaysInline : Pass<"force-always-inline", "KGEN::FuncOp"> {
+  let summary = "Mark every non-external function `always_inline`.";
+  let description = [{
+    Sets `InlineLevel::Always` on every `kgen.func` that has a body. External
+    functions are left alone, since they have nothing to inline. This pass does
+    not check for inline cycles; the inliner does that.
+  }];
 }
 
 //===----------------------------------------------------------------------===//

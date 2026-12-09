@@ -18,7 +18,6 @@
 #include "Mojo/MojoParser/CallOperands.h"
 
 namespace M::KGEN {
-class ParameterExprArrayAttr;
 class PogListAttr;
 } // namespace M::KGEN
 
@@ -88,13 +87,20 @@ public:
   // Provide access to the parameter list this represents.
   const CallOperands &getParameters() const { return parameters; }
 
-  /// Add a bound value for a positional parameter binding.
+  /// Add a bound value for a positional parameter binding. A null `value`
+  /// leaves the parameter explicitly unbound, as `_` does in source.
   void add(const ExprNode *expr, AnyValue value) {
     add(expr, value, StringAttr());
   }
   /// Add a bound value for a keyword parameter binding. The caller is
   /// responsible for ensuring the keyword is not already present.
   void add(const ExprNode *expr, AnyValue value, StringAttr name);
+
+  /// Add a binding that leaves the parameter explicitly unbound, as `_` does
+  /// in source. Pass `name` to bind by keyword.
+  void addUnprovided(const ExprNode *expr, StringAttr name = StringAttr()) {
+    add(expr, AnyValue(), name);
+  }
 
   /// Append the bindings in `other` after ours and adopt its binding kind.
   void append(const ParamBindings &other);
@@ -137,7 +143,6 @@ private:
 
   friend class ParamInf;
   friend class CallParamInf;
-  friend TypedAttr getBoundConstAttrForFn(ASTDecl &, const ParamBindings &);
 };
 
 /// Emit diagnostics for unprovable constraints from a Fitness result.
@@ -147,12 +152,22 @@ void emitUnprovableConstraintsFromFitness(
 
 /// Utility function to perform substitutions of the bindings into the symbol
 /// for the given function declaration. It returns the resultant
-/// SymbolConstantAttr or produces an error message and returns null.
-TypedAttr getBoundConstAttrForFn(ASTDecl &fnDecl,
-                                 const ParamBindings &unverifiedBindings);
+/// function reference or produces an error message and returns null.
 TypedAttr getBoundConstAttrForFn(ASTDecl &fnDecl, SharedState &shared,
-                                 const VerifiedParamBindings &verifiedBindings,
+                                 VerifiedParamBindings &verifiedBindings,
                                  ASTDecl &useScope, SMLoc useLoc);
+
+/// Like `getBoundConstAttrForFn`, for a struct method looked up through a
+/// struct type generator such as `S` in `S(...)` or a parametric alias of `S`.
+/// `verifiedBindings` were inferred against
+/// the contextual signature of `ctxGen`, which is parameterized by
+/// the generator's inputs rather than the struct's parameters, so the callee
+/// is first partially bound to `ctxGen` and the bindings are applied
+/// to that.
+TypedAttr getCtxBoundConstAttrForFn(ASTDecl &fnDecl, SharedState &shared,
+                                    StructTypeGenerator ctxGen,
+                                    VerifiedParamBindings &verifiedBindings,
+                                    ASTDecl &useScope, SMLoc useLoc);
 
 } // namespace M::KGEN::LIT
 

@@ -149,7 +149,7 @@ def edge_masked_load[
         `SHARED`. Apple M5 and newer.
     """
     comptime assert (
-        src_space == AddressSpace.GLOBAL or src_space == AddressSpace.SHARED
+        src_space == AddressSpace.global or src_space == AddressSpace.shared
     ), (
         "edge_masked_load requires a GLOBAL or SHARED pointer; use"
         " gmem_edge_masked_load / smem_edge_masked_load to reinterpret a"
@@ -157,7 +157,7 @@ def edge_masked_load[
     )
     comptime name_space = StaticString(
         "global"
-    ) if src_space == AddressSpace.GLOBAL else StaticString("local")
+    ) if src_space == AddressSpace.global else StaticString("local")
     return _emask_load[width, name_space, src_space](ptr, mask)
 
 
@@ -193,7 +193,7 @@ def gmem_edge_masked_load[
     Constraints:
         `width` in {1, 2, 4}, `dtype` 8/16/32/64-bit. Apple M5 and newer.
     """
-    return _emask_load[width, "global", AddressSpace.GLOBAL](ptr, mask)
+    return _emask_load[width, "global", AddressSpace.global](ptr, mask)
 
 
 @inline(.always)
@@ -228,4 +228,4 @@ def smem_edge_masked_load[
     Constraints:
         `width` in {1, 2, 4}, `dtype` 8/16/32/64-bit. Apple M5 and newer.
     """
-    return _emask_load[width, "local", AddressSpace.SHARED](ptr, mask)
+    return _emask_load[width, "local", AddressSpace.shared](ptr, mask)

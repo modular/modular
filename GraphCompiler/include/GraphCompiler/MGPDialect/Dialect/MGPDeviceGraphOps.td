@@ -150,6 +150,50 @@ def DeviceGraphAllocOp : MGP_DeviceGraphOp<"alloc", [
 }
 
 //===----------------------------------------------------------------------===//
+// DeviceGraphAddInputOp
+//===----------------------------------------------------------------------===//
+
+def DeviceGraphAddInputOp : MGP_DeviceGraphOp<"add_input", [
+  DeclareOpInterfaceMethods<EmitsMojoInterface, ["isThrows"]>,
+  InferTypeOpAdaptor,
+]> {
+  let summary = "Gives a graph input a stable location to record against.";
+  let description = [{
+    Records one of the device graph's inputs, in graph-signature order, and
+    returns the graph-owned value the body records against: a recorded graph
+    bakes in the addresses it was built with, so replay cannot read the
+    caller's storage.
+
+    `shapeOnly` marks an input whose storage the graph never reads, only its
+    shape -- a peer device's tensor whose dimensions size this device's work,
+    for example. Such an input is recorded in place instead of copied, and the
+    result carries the marker on its type.
+
+    Example:
+    ```mlir
+      %stable = mgp.device_graph.add_input %builder, %in
+          : !mgp.tensor<4x16xf32, <"gpu", 0>>
+      %shape = mgp.device_graph.add_input %builder, %peer shapeOnly
+          : !mgp.tensor<?xf32, <"gpu", 1>>
+    ```
+  }];
+
+  let arguments = (ins
+    MGP_DeviceGraphBuilderType:$graphBuilder,
+    AnyTypeOf<[MGP_DeviceTensorType, MGP_DeviceBufferType]>:$input,
+    UnitAttr:$shapeOnly
+  );
+  let results = (outs
+    AnyTypeOf<[MGP_DeviceTensorType, MGP_DeviceBufferType]>:$result);
+
+  let assemblyFormat = [{
+    $graphBuilder `,` $input (`shapeOnly` $shapeOnly^)? attr-dict
+    `:` type($input)
+  }];
+  let hasVerifier = 1;
+}
+
+//===----------------------------------------------------------------------===//
 // DeviceGraphRecordingContextOp
 //===----------------------------------------------------------------------===//
 
@@ -215,6 +259,8 @@ def DeviceGraphDeviceContextOp : MGP_DeviceGraphOp<"device_context", [
 
   let assemblyFormat =
     "$graphBuilder attr-dict `:` qualified(type($deviceContext))";
+
+  let hasCanonicalizer = 1;
 }
 
 //===----------------------------------------------------------------------===//
@@ -537,8 +583,7 @@ def DeviceGraphStableGetOp : MGP_DeviceGraphOp<"stable.get", [
     collective's slot table. `$index` names an entry of the collective's
     `stableTypes`, and the result type must equal that entry. The op is
     verified against the nearest enclosing `mgp.device_graph.collective` or,
-    after finalization, `mgp.device_graph.collective.create`; lowering may
-    wrap it in intermediate regions on the way there.
+    after finalization, `mgp.device_graph.collective.create`.
 
     The result is the slot itself, not a tensor. The slot holds a data pointer
     that `mgp.device_graph.stable.place` rewrites before every replay, so a
@@ -546,21 +591,22 @@ def DeviceGraphStableGetOp : MGP_DeviceGraphOp<"stable.get", [
     graph. `mgp.device_graph.stable.tensor` turns the slot back into the
     `!mgp.tensor<..., stable>` consumers were lowered against, whose data
     pointer is the slot address; the kernel then reads through it via a
-    `stable`-marked `!mo.tensor` built by `mogg.tensor.__init__`.
+    `Stable` tensor trait argument.
 
     The result is a `stable` `!mgp.device_tensor` whose shape/device come from
     the slot's element type `T`, since the slot provides its backing address.
 
     Example:
     ```mlir
-      %a1 = mgp.device_graph.stable.get %b[1]
+      %c1 = index.constant 1
+      %a1 = mgp.device_graph.stable.get %b[%c1]
           : !mgp.stable_addr<<4xf32, <"gpu", 1>>>
     ```
   }];
 
   let arguments = (ins
     MGP_DeviceGraphBuilderType:$graphBuilder,
-    I64Attr:$index
+    Index:$index
   );
   let results = (outs MGP_StableAddressType:$result);
   let assemblyFormat = [{
@@ -599,7 +645,8 @@ def DeviceGraphStablePlaceOp : MGP_DeviceGraphOp<"stable.place", [
 
     Example:
     ```mlir
-      %p0 = mgp.device_graph.stable.place %b[0], %t
+      %c0 = index.constant 0
+      %p0 = mgp.device_graph.stable.place %b[%c0], %t
           : !mgp.tensor<4xf32, <"gpu", 0>>
     ```
   }];
@@ -607,7 +654,7 @@ def DeviceGraphStablePlaceOp : MGP_DeviceGraphOp<"stable.place", [
   let arguments = (ins
     MGP_DeviceGraphBuilderType:$graphBuilder,
     MGP_DeviceTensorType:$tensor,
-    I64Attr:$index
+    Index:$index
   );
   let results = (outs MGP_StableAddressType:$placedAddr);
   let assemblyFormat = [{
@@ -636,9 +683,9 @@ def DeviceGraphStableTensorOp : MGP_DeviceGraphOp<"stable.tensor", [
     type with its `stable` flag set, shaped by `$spec`. The tensor's data
     pointer is the slot's address rather than the pointer the slot holds, so a
     kernel recorded against it extracts the buffer as for any other tensor and
-    dereferences the slot when it runs, through a `stable`-marked `!mo.tensor`
-    built by `mogg.tensor.__init__`, instead of baking in whatever the slot
-    pointed at during recording.
+    dereferences the slot when it runs, through a `Stable` tensor trait
+    argument, instead of baking in whatever the slot pointed at during
+    recording.
 
     `mgp-partition-device-graph-collective` uses this to reproduce a
     `mgp.device_graph.stable.create` result inside each collective region:
@@ -649,7 +696,8 @@ def DeviceGraphStableTensorOp : MGP_DeviceGraphOp<"stable.tensor", [
 
     Example:
     ```mlir
-      %a0 = mgp.device_graph.stable.get %b[0]
+      %c0 = index.constant 0
+      %a0 = mgp.device_graph.stable.get %b[%c0]
           : !mgp.stable_addr<<4xf32, <"gpu", 0>>>
       %spec = mgp.tensor_spec.create : !mgp.tensor_spec<4xf32>
       %t = mgp.device_graph.stable.tensor %a0, %spec
@@ -731,10 +779,12 @@ def DeviceGraphCollectiveOp : MGP_DeviceGraphOp<"collective", [
       !mgp.stable_addr<<4xf32, <"gpu", 0>>>,
       !mgp.stable_addr<<4xf32, <"gpu", 1>>>
     ) <"gpu", 0> {
-      %p0 = mgp.device_graph.stable.place %b[0], %val : !mgp.tensor<4xf32, <"gpu", 0>>
+      %c0 = index.constant 0
+      %p0 = mgp.device_graph.stable.place %b[%c0], %val : !mgp.tensor<4xf32, <"gpu", 0>>
       mgp.device_graph.collective.yield %val : !mgp.tensor<4xf32>
     }, <"gpu", 1> {
-      %a0 = mgp.device_graph.stable.get %b[0] : !mgp.stable_addr<<4xf32, <"gpu", 0>>>
+      %c0_0 = index.constant 0
+      %a0 = mgp.device_graph.stable.get %b[%c0_0] : !mgp.stable_addr<<4xf32, <"gpu", 0>>>
       mgp.device_graph.collective.yield %val : !mgp.tensor<4xf32>
     } : !mgp.tensor<4xf32>, !mgp.tensor<4xf32>
     ```
@@ -868,11 +918,7 @@ def DeviceGraphCollectiveCreateOp : MGP_DeviceGraphOp<"collective.create", [
     // The stable address slots the regions index into, copied from the
     // `mgp.device_graph.collective` this op was finalized from. Emission
     // allocates one slot per entry on the device its type names.
-    OptionalAttr<MGP_StableAddressArrayAttr>:$stableTypes,
-    // Positions in `$inputs` of tensors a region reads only for their shape,
-    // such as a peer device's tensor whose dimensions size this device's
-    // work.
-    OptionalAttr<DenseI64ArrayAttr>:$shapeOnlyInputs
+    OptionalAttr<MGP_StableAddressArrayAttr>:$stableTypes
   );
 
   let results = (outs Variadic<MGP_DeviceGraphType>:$outGraphs);
@@ -890,11 +936,6 @@ def DeviceGraphCollectiveCreateOp : MGP_DeviceGraphOp<"collective.create", [
       "llvm::ArrayRef<unsigned>":$inputCounts,
       CArg<"llvm::function_ref<void(::mlir::OpBuilder &, ::mlir::Location, unsigned, ::mlir::Value, ::mlir::Value, ::mlir::ValueRange)>", "nullptr">:$bodyBuilder)>
   ];
-
-  let extraClassDeclaration = [{
-    // Queryable accessor for the shape only operands to the device graph.
-    llvm::SmallBitVector shapeOnlyInputs();
-  }];
 }
 
 //===----------------------------------------------------------------------===//

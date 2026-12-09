@@ -11,6 +11,8 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
+"""Base class for benchmark datasets loaded from local files."""
+
 from __future__ import annotations
 
 import os
@@ -29,9 +31,12 @@ class LocalBenchmarkDataset(BenchmarkDataset):
     dataset_mode: DatasetMode = "local"
 
     def fetch(self) -> None:
-        # For local mode, dataset_path should already be set and validated
+        """Checks that the configured local dataset path exists."""
         if self.dataset_path is None:
-            raise ValueError("For LOCAL mode, dataset_path must be provided")
+            raise ValueError(
+                f"Dataset {self.dataset_name!r} reads a local file;"
+                " pass --dataset-path"
+            )
         if not os.path.exists(self.dataset_path):
             raise ValueError(
                 f"Local dataset path {self.dataset_path} does not exist"

@@ -14,18 +14,27 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
+import random
 import sys
 from unittest.mock import MagicMock, patch
 
+import numpy as np
 import pytest
+import uvloop
 from max.benchmark.benchmark_serving import (
     BenchmarkSession,
     EndCondition,
+    _benchmark_request_total,
+    _benchmark_with_client,
     _make_gpu_recorder,
     _run_benchmark_sweep,
+    _run_dry_run_sweep,
     _sample_for_seed,
     parse_args,
 )
+from max.benchmark.benchmark_shared.config import ServingBenchmarkConfig
 from max.benchmark.benchmark_shared.datasets.types import (
     ChatSamples,
     ChatSession,
@@ -37,9 +46,10 @@ from max.benchmark.benchmark_shared.datasets.types import (
 from max.benchmark.benchmark_shared.iteration import (
     resolve_skip_counts,
     retain_result,
-    seed_for_concurrency,
 )
 from max.benchmark.benchmark_shared.metrics import BenchmarkResult
+from max.benchmark.benchmark_shared.workload_stats import WorkloadStats
+from tests.benchmark.benchmark_fakes import make_sampled_request
 
 
 @patch("max.profiler.gpu.BackgroundRecorder")
@@ -124,7 +134,7 @@ def test_resolve_skip_counts() -> None:
         request_rate: float = float("inf"),
         max_concurrency: int | None = None,
         ignore_first_turn_stats: bool = False,
-        warmup_to_steady_state: bool = False,
+        warmup_multiturn: bool = False,
     ) -> tuple[int, int]:
         return resolve_skip_counts(
             orig_skip_first=orig_skip_first,
@@ -132,7 +142,7 @@ def test_resolve_skip_counts() -> None:
             request_rate=request_rate,
             max_concurrency=max_concurrency,
             ignore_first_turn_stats=ignore_first_turn_stats,
-            warmup_to_steady_state=warmup_to_steady_state,
+            warmup_multiturn=warmup_multiturn,
         )
 
     # finite rate: auto-None → 0; explicit values are preserved
@@ -152,28 +162,17 @@ def test_resolve_skip_counts() -> None:
     # infinite rate, max_concurrency=None: unbounded → 0
     assert rsc(max_concurrency=None) == (0, 0)
 
-    # ignore_first_turn_stats resets skip_first unless warmup_to_steady_state
+    # ignore_first_turn_stats resets skip_first unless warmup_multiturn
     assert rsc(max_concurrency=4, ignore_first_turn_stats=True) == (0, 4)
     assert rsc(
         max_concurrency=4,
         ignore_first_turn_stats=True,
-        warmup_to_steady_state=True,
+        warmup_multiturn=True,
     ) == (4, 4)
     assert rsc(max_concurrency=4, ignore_first_turn_stats=False) == (4, 4)
 
     # ignore_first_turn_stats with skip_first=0 (falsy): no override
     assert rsc(request_rate=2.0, ignore_first_turn_stats=True) == (0, 0)
-
-
-def test_seed_for_concurrency_is_deterministic() -> None:
-    """Same (seed, max_concurrency) always derives the same sub-seed."""
-    assert seed_for_concurrency(24301, 4) == seed_for_concurrency(24301, 4)
-
-
-def test_seed_for_concurrency_differs_across_concurrency_levels() -> None:
-    """Different concurrency levels get distinct sub-seeds from one base seed."""
-    seeds = {seed_for_concurrency(24301, mc) for mc in [1, 4, 6, 8, 16]}
-    assert len(seeds) == 5
 
 
 @pytest.mark.parametrize(
@@ -212,6 +211,13 @@ def test_parse_args_pre_parses_concurrency_and_request_rate_sweeps() -> None:
     assert cfg.request_rate[1] == pytest.approx(2.5)
 
 
+def test_parse_args_steady_state_filtering_defaults_on() -> None:
+    """--no-steady-state-filtering turns off the default steady-state window."""
+    assert parse_args(["--model", "myorg/model"]).steady_state_filtering
+    cfg = parse_args(["--model", "myorg/model", "--no-steady-state-filtering"])
+    assert cfg.steady_state_filtering is False
+
+
 def test_benchmark_serving_help(capsys: pytest.CaptureFixture[str]) -> None:
     """Test the benchmark serving help function."""
     # Mock sys.argv to simulate running with --help flag
@@ -229,13 +235,7 @@ def test_benchmark_serving_help(capsys: pytest.CaptureFixture[str]) -> None:
 
 
 def _one_request_sample() -> tuple[SampledRequest, RequestSamples]:
-    request = SampledRequest(
-        prompt_formatted="hi",
-        prompt_len=1,
-        output_len=64,
-        encoded_images=[],
-        ignore_eos=True,
-    )
+    request = make_sampled_request()
     return request, RequestSamples(requests=[request], shared_contexts=[])
 
 
@@ -257,7 +257,7 @@ def test_response_format_injection_clears_ignore_eos() -> None:
     with patch(
         "max.benchmark.benchmark_serving.sample_requests", return_value=samples
     ):
-        _sample_for_seed(args, "text-generation", None, False, 0)
+        _sample_for_seed(args, MagicMock(), "text-generation", None, False, 0)
 
     assert request.response_format is not None
     assert not request.ignore_eos
@@ -271,7 +271,7 @@ def test_ignore_eos_survives_without_a_response_format() -> None:
     with patch(
         "max.benchmark.benchmark_serving.sample_requests", return_value=samples
     ):
-        _sample_for_seed(args, "text-generation", None, False, 0)
+        _sample_for_seed(args, MagicMock(), "text-generation", None, False, 0)
 
     assert request.response_format is None
     assert request.ignore_eos
@@ -307,7 +307,7 @@ def test_response_format_injection_marks_every_user_turn() -> None:
     with patch(
         "max.benchmark.benchmark_serving.sample_requests", return_value=samples
     ):
-        _sample_for_seed(args, "text-generation", None, True, 0)
+        _sample_for_seed(args, MagicMock(), "text-generation", None, True, 0)
 
     by_source: dict[str, list[ResponseFormat | None]] = {
         "user": [],
@@ -341,7 +341,7 @@ def test_response_format_lands_on_the_last_turn_left_after_a_cut() -> None:
     with patch(
         "max.benchmark.benchmark_serving.sample_requests", return_value=samples
     ):
-        _sample_for_seed(args, "text-generation", None, True, 0)
+        _sample_for_seed(args, MagicMock(), "text-generation", None, True, 0)
 
     user_turns = [m for m in session.messages if m.source == "user"]
     assert len(user_turns) == 1
@@ -356,7 +356,7 @@ def test_chat_turns_unmarked_without_a_response_format() -> None:
     with patch(
         "max.benchmark.benchmark_serving.sample_requests", return_value=samples
     ):
-        _sample_for_seed(args, "text-generation", None, True, 0)
+        _sample_for_seed(args, MagicMock(), "text-generation", None, True, 0)
 
     assert all(m.response_format is None for m in session.messages)
 
@@ -391,19 +391,18 @@ def test_run_benchmark_sweep_yields_labeled_failure_without_result() -> None:
         orig_skip_last=None,
     )
 
+    loops: list[asyncio.AbstractEventLoop] = []
+
     async def failed_benchmark(
         *args: object, **kwargs: object
     ) -> tuple[BenchmarkResult, bool]:
+        loops.append(asyncio.get_running_loop())
         return BenchmarkResult(task_type="text", max_concurrency=4), False
 
     with (
         patch(
             "max.benchmark.benchmark_serving.benchmark",
             side_effect=failed_benchmark,
-        ),
-        patch(
-            "max.benchmark.benchmark_serving._sample_for_seed",
-            return_value=RequestSamples(requests=[]),
         ),
     ):
         end_condition = EndCondition(
@@ -420,3 +419,240 @@ def test_run_benchmark_sweep_yields_labeled_failure_without_result() -> None:
     assert run.labels is not None
     assert run.labels.tokenizer_id == "myorg/session-tokenizer"
     assert run.labels.model_id == "myorg/model"
+    assert isinstance(loops[-1], uvloop.Loop)
+
+
+def test_run_benchmark_sweep_sends_every_level_the_one_sample() -> None:
+    """Levels share the session's sample and draw arrivals from one seed."""
+    args = parse_args(
+        [
+            "--model",
+            "myorg/model",
+            "--tokenizer",
+            "myorg/tokenizer",
+            "--max-concurrency",
+            "4,8",
+            "--num-prompts-multiplier",
+            "2",
+        ]
+    )
+    args.flush_prefix_cache = False
+    samples = RequestSamples(requests=[])
+    session = BenchmarkSession(
+        benchmark_task="text-generation",
+        endpoint="/v1/completions",
+        api_url="http://localhost:8000/v1/completions",
+        base_url="http://localhost:8000",
+        model_id="myorg/model",
+        tokenizer_id="myorg/tokenizer",
+        tokenizer=None,
+        samples=samples,
+        lora_manager=None,
+        trace_path=None,
+        orig_skip_first=None,
+        orig_skip_last=None,
+    )
+    sent: list[tuple[object, int | None, float, float]] = []
+
+    async def passing_benchmark(
+        args: ServingBenchmarkConfig, session: BenchmarkSession, *rest: object
+    ) -> tuple[BenchmarkResult, bool]:
+        sent.append(
+            (
+                session.samples,
+                args.num_prompts,
+                random.random(),
+                np.random.random(),
+            )
+        )
+        # Advances the RNGs as a run's arrivals would.
+        np.random.random(100)
+        return BenchmarkResult(task_type="text", max_concurrency=4), True
+
+    with (
+        patch(
+            "max.benchmark.benchmark_serving.benchmark",
+            side_effect=passing_benchmark,
+        ),
+        patch("max.benchmark.benchmark_serving._sample_for_seed") as sample,
+    ):
+        end_condition = EndCondition(
+            num_prompts=None, num_prompts_multiplier=2, max_duration_s=None
+        )
+        list(_run_benchmark_sweep(args, session, end_condition))
+
+    sample.assert_not_called()
+    (first, second) = sent
+    assert first[0] is samples and second[0] is samples
+    assert (first[1], second[1]) == (8, 16)
+    assert first[2:] == second[2:]
+
+
+class _Sent(Exception):
+    """Stops a run once its requests reach the driver."""
+
+
+def test_single_turn_run_sends_the_first_num_prompts_requests() -> None:
+    """A level sends the first num_prompts requests of the one sample."""
+    args = parse_args(
+        [
+            "--model",
+            "myorg/model",
+            "--tokenizer",
+            "myorg/tokenizer",
+            "--num-prompts",
+            "8",
+            "--skip-test-prompt",
+        ]
+    )
+    requests = [make_sampled_request(f"p{i}") for i in range(16)]
+    session = BenchmarkSession(
+        benchmark_task="text-generation",
+        endpoint="/v1/completions",
+        api_url="http://localhost:8000/v1/completions",
+        base_url="http://localhost:8000",
+        model_id="myorg/model",
+        tokenizer_id="myorg/tokenizer",
+        tokenizer=None,
+        samples=RequestSamples(requests=requests),
+        lora_manager=None,
+        trace_path=None,
+        orig_skip_first=None,
+        orig_skip_last=None,
+    )
+
+    with (
+        patch(
+            "max.benchmark.benchmark_serving.fetch_spec_decode_metrics",
+            return_value=None,
+        ),
+        patch(
+            "max.benchmark.benchmark_serving.run_single_turn_benchmark",
+            side_effect=_Sent,
+        ) as run,
+        pytest.raises(_Sent),
+    ):
+        asyncio.run(
+            _benchmark_with_client(args, session, None, 1.0, MagicMock())
+        )
+
+    assert list(run.call_args.kwargs["input_requests"]) == requests[:8]
+
+
+def test_single_turn_request_total_is_capped_by_the_level() -> None:
+    """The progress bar counts only the requests a level sends."""
+    samples = RequestSamples(
+        requests=[make_sampled_request(f"p{i}") for i in range(16)]
+    )
+
+    assert _benchmark_request_total(samples, 8) == 8
+    assert _benchmark_request_total(samples, 32) == 16
+
+
+def _thinking_samples(count: int) -> ChatSamples:
+    """``count`` sessions of 3 turns that think 60 s: 120 s of interest each."""
+    sessions = []
+    for sid in range(count):
+        messages: list[SessionMessage] = []
+        for turn in range(3):
+            messages.append(
+                SessionMessage(source="user", content=f"u{turn}", num_tokens=5)
+            )
+            messages.append(
+                SessionMessage(
+                    source="assistant",
+                    content="a",
+                    num_tokens=5,
+                    delay_until_next_message=(60_000.0 if turn < 2 else None),
+                )
+            )
+        sessions.append(ChatSession(id=sid, messages=messages))
+    return ChatSamples(chat_sessions=sessions, shared_contexts=[])
+
+
+def _preview(samples: ChatSamples, argv: list[str], rate: float) -> int:
+    """Run one dry-run preview point and return the runs it reported."""
+    args = parse_args(["--model", "myorg/model", *argv])
+    args.print_workload_stats = True
+    return len(
+        list(
+            _run_dry_run_sweep(
+                args,
+                BenchmarkSession(
+                    benchmark_task="text-generation",
+                    endpoint="/v1/chat/completions",
+                    api_url="http://localhost:8000/v1/chat/completions",
+                    base_url="http://localhost:8000",
+                    model_id="myorg/model",
+                    tokenizer_id="myorg/session-tokenizer",
+                    tokenizer=None,
+                    samples=samples,
+                    lora_manager=None,
+                    trace_path=None,
+                    orig_skip_first=None,
+                    orig_skip_last=None,
+                ),
+                EndCondition(
+                    num_prompts=10,
+                    num_prompts_multiplier=None,
+                    max_duration_s=None,
+                ),
+                [None],
+                [rate],
+                WorkloadStats(
+                    requests=0,
+                    context_limit=None,
+                    turns_dropped_at_context_limit=0,
+                    input_len=None,
+                    input_len_first_turn=None,
+                    input_len_later_turn=None,
+                    output_len=None,
+                    tool_request_fraction=None,
+                    tools_per_request=None,
+                    image_request_fraction=None,
+                    constrained_request_fraction=None,
+                ),
+            )
+        )
+    )
+
+
+def test_dry_run_preview_reports_the_plan_the_run_will_use(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The preview samples the population and pool split the run itself uses.
+
+    A preview that measured the chain from a different ``main_pool_target``
+    reported a different candidate count and factor than the run, which is the
+    one thing a preview exists to get right.
+    """
+    # Five sessions of 120 s think time hold ceil(0.01 x 120) = 2 open, and the
+    # measured pool keeps the rest because the dataset has nothing to spare.
+    with caplog.at_level(logging.INFO, logger="max.benchmark"):
+        assert (
+            _preview(
+                _thinking_samples(5),
+                ["--request-rate", "0.01", "--num-chat-sessions", "5"],
+                0.01,
+            )
+            == 1
+        )
+    assert "M=2" in caplog.text
+    assert "main_pool=3" in caplog.text
+    assert "factor=1" in caplog.text
+
+    # A workload with no think time derives a zero population, so the preview
+    # says the run warms nothing instead of sampling every session as a warm-up.
+    caplog.clear()
+    with caplog.at_level(
+        logging.INFO, logger="max.benchmark.benchmark_serving"
+    ):
+        assert (
+            _preview(
+                _one_chat_sample()[1],
+                ["--request-rate", "1.0", "--num-chat-sessions", "1"],
+                1.0,
+            )
+            == 1
+        )
+    assert "will not pre-warm any sessions" in caplog.text

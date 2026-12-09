@@ -52,17 +52,17 @@ SmallVector<IndexTransformOpInterface> collectIndexTransformChain(Value index) {
   return chain;
 }
 
-// Whether `op`'s result reaches a `map.store` index, directly or through
-// further index transforms. Such an op maps an INDEX, not a tensor, so it
-// cannot become a `.stride` view and stays in the closure. A load-side view
-// composed on a store-index transform still hoists (e.g. a broadcast on a
-// reshaped store index hoists; the reshape stays). The walk stays in index
-// space, so a store consuming a loaded VALUE does not count.
-bool transitivelyFeedsStore(IndexTransformOpInterface op) {
+// Whether `op`'s result reaches a `map.store` index or a concat select's
+// index, directly or through further index transforms. Such an op maps an
+// INDEX, not a tensor, so it cannot become a `.stride` view and stays in the
+// closure. A load-side view composed on such a transform still hoists (e.g. a
+// broadcast on a reshaped store index hoists; the reshape stays). The walk
+// stays in index space, so a store consuming a loaded VALUE does not count.
+bool transitivelyFeedsIndex(IndexTransformOpInterface op) {
   return walkDataflowGraph<WalkDirection::Consumers>(
              op.getOperation(),
              [](Operation *user) -> WalkResult {
-               if (isa<StoreOp>(user))
+               if (isa<StoreOp, ConcatSelectOp>(user))
                  return WalkResult::interrupt();
                if (isa<IndexTransformOpInterface>(user))
                  return WalkResult::advance();
@@ -71,12 +71,43 @@ bool transitivelyFeedsStore(IndexTransformOpInterface op) {
       .wasInterrupted();
 }
 
-// Length of the leading run of `chain` that does not feed a store. Feeding a
-// store is monotonic toward the loop index, so the hoistable ops are a prefix.
+// Whether `op` lowers to MOGG inside the closure, so it can stay there.
+bool lowersInClosure(IndexTransformOpInterface op) {
+  return isa<LowerableToMOGGInterface>(*op);
+}
+
+// Whether `op`'s strided view would read a source that isn't contiguous: it
+// needs one, and a view hoisted before it (`hoisted`) isn't.
+bool readsNonContiguousSource(IndexTransformOpInterface op,
+                              ArrayRef<IndexTransformOpInterface> hoisted) {
+  return op.requiresContiguousSource() &&
+         !llvm::all_of(hoisted, [](IndexTransformOpInterface view) {
+           return view.requiresContiguousSource();
+         });
+}
+
+// Length of the leading run of `chain` that hoists into views. Feeding an
+// index is monotonic toward the loop index, so the run stops at the first op
+// that does. It also stops at an op whose view needs a contiguous source over
+// a view that isn't one, such as a reshape over a broadcast. That op and the
+// ops below it, toward the loop index, stay in the closure, which works when
+// they all lower there:
+//
+//   load %t[broadcast(reshape(%i))]  =>  %v = broadcast.stride(%t)
+//                                        load %v[reshape(%i)]
+//
+// TODO(GEX-3346): when an op below it can't lower in the closure (a slice under
+// the reshape), the reshape still hoists over the non-contiguous view and
+// reads the wrong elements. Fix it when such a chain shows up: materialize the
+// view, or lower the other index ops in the closure.
 size_t hoistablePrefixLen(ArrayRef<IndexTransformOpInterface> chain) {
   size_t n = 0;
-  while (n < chain.size() && !transitivelyFeedsStore(chain[n]))
+  while (n < chain.size() && !transitivelyFeedsIndex(chain[n])) {
+    if (readsNonContiguousSource(chain[n], chain.take_front(n)) &&
+        llvm::all_of(chain.drop_front(n), lowersInClosure))
+      break;
     ++n;
+  }
   return n;
 }
 
@@ -101,18 +132,29 @@ void hoistChain(LoadOp loadOp, ArrayRef<IndexTransformOpInterface> chain,
 }
 
 // A fused elementwise producer shares its consumer's transformed index like a
-// fused load; rewire it the same way, with nothing to hoist.
-void rewireElementwiseIndices(Region &body) {
+// fused load; rewire it the same way, with nothing to hoist. Rewiring changes
+// the index the kernel sees, which is wrong for an index reader. Input fusion
+// does not fuse an index reader under a view, so this fails only on a fusion
+// bug.
+LogicalResult rewireElementwiseIndices(Region &body) {
   // Only operands change, so rewiring in-walk is safe.
-  body.walk([&](CallElementwiseOp call) {
+  WalkResult result = body.walk([&](CallElementwiseOp call) {
     SmallVector<IndexTransformOpInterface> chain =
         collectIndexTransformChain(call.getIndex());
     size_t prefix = hoistablePrefixLen(chain);
     if (prefix == 0)
-      return;
-    // The loop index, or the result of the first store-index transform.
+      return WalkResult::advance();
+    if (call.readsIndex()) {
+      call.emitError() << "kernel '" << call.getCallee()
+                       << "' reads its element index but is fused under a "
+                          "view; input fusion should prevent this";
+      return WalkResult::interrupt();
+    }
+    // The loop index, or the result of the first index-feeding transform.
     call.getIndexMutable().assign(chain[prefix - 1].getIndex());
+    return WalkResult::advance();
   });
+  return failure(result.wasInterrupted());
 }
 
 LogicalResult loopInvariantViewMotionInClosure(CapturingFusionClosure closure) {
@@ -139,7 +181,8 @@ LogicalResult loopInvariantViewMotionInClosure(CapturingFusionClosure closure) {
     hoistChain(loadOp, chain, builder, closure, outerValues);
   }
 
-  rewireElementwiseIndices(body);
+  if (failed(rewireElementwiseIndices(body)))
+    return failure();
 
   // Erase closest-to-load first so each outer hop is unused when reached.
   SmallVector<IndexTransformOpInterface> transforms;
@@ -168,9 +211,10 @@ struct LoopInvariantViewMotionPass
     if (liftResult.wasInterrupted())
       return signalPassFailure();
 
-    // Invariant: only store-feeding index-transform ops remain.
+    // Invariant: only index-transform ops that feed an index or lower inside
+    // the closure remain.
     WalkResult invariant = graphOp.walk([&](IndexTransformOpInterface op) {
-      if (transitivelyFeedsStore(op))
+      if (transitivelyFeedsIndex(op) || lowersInClosure(op))
         return WalkResult::advance();
       op.emitError(
           "LoopInvariantViewMotion: an index-transform op survived hoisting "

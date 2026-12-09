@@ -248,7 +248,7 @@ def test_cbrt_subnormal() raises:
 
 
 def test_check() raises:
-    # These bit patterns overflow a signed ULP distance to Int.MIN.
+    # These bit patterns overflow a signed ULP distance to Int.min.
     comptime want = Float64(from_bits=UInt64(0xAAA428A2F98D728A))
     comptime bad = Float64(from_bits=UInt64(0x555BD75D06728D76))
     with assert_raises(contains="wrong sign"):
@@ -265,11 +265,11 @@ def test_check() raises:
             _check_cbrt(Scalar[dtype](-4.0), Scalar[dtype](1.0), "wrong sign")
         with assert_raises(contains="expected finite"):
             _check_cbrt(
-                inf[dtype](), Scalar[dtype].MAX_FINITE, "infinite result"
+                inf[dtype](), Scalar[dtype].max_finite, "infinite result"
             )
         with assert_raises(contains="expected finite"):
             _check_cbrt(
-                Scalar[dtype].MAX_FINITE, inf[dtype](), "infinite reference"
+                Scalar[dtype].max_finite, inf[dtype](), "infinite reference"
             )
         with assert_raises(contains="expected finite"):
             _check_cbrt(nan[dtype](), Scalar[dtype](1.0), "NaN result")

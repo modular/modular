@@ -33,13 +33,12 @@ M::ErrorOr<std::string> M::getFileContentIdentity(const BufferRef &file,
   case FileFormat::kMGPDialect:
     return "input is a Modular model";
   case FileFormat::kMEFFile: {
-    ErrorOr<RCRef<MEFFile>> mefFileOr = MEFFile::open(file->getBuffer());
+    ErrorOr<RCRef<MLRT::MEFFile>> mefFileOr = MLRT::MEFFile::open(file.copy());
     if (failed(mefFileOr))
       return Error(mefFileOr.getError());
 
-    auto mefContents = mefFileOr.get()->sniffFileContents();
     return std::string("input is a MEF file containing a ") +
-           mefContents.getAsString();
+           mefFileOr.get()->sniffFileContents();
   }
   }
 }

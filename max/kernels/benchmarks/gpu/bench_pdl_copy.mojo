@@ -31,7 +31,7 @@ from max.gpu.host import DeviceContext
 
 
 def copy1(
-    a: ImmPointer[Float32, ImmutAnyOrigin],
+    a: ImmPointer[Float32, ImmAnyOrigin],
     b: MutPointer[Float32, MutAnyOrigin],
     n: Int32,
 ):
@@ -54,9 +54,9 @@ def copy1(
 
 
 def copy2(
-    b: ImmPointer[Float32, ImmutAnyOrigin],
+    b: ImmPointer[Float32, ImmAnyOrigin],
     c: MutPointer[Float32, MutAnyOrigin],
-    d: ImmPointer[Float32, ImmutAnyOrigin],
+    d: ImmPointer[Float32, ImmAnyOrigin],
     n: Int32,
 ):
     var result = Float32()
@@ -78,7 +78,7 @@ def copy2(
 
 
 def copy1_n(
-    a: ImmPointer[Float32, ImmutAnyOrigin],
+    a: ImmPointer[Float32, ImmAnyOrigin],
     b: MutPointer[Float32, MutAnyOrigin],
     n: Int32,
 ):
@@ -99,9 +99,9 @@ def copy1_n(
 
 
 def copy2_n(
-    b: ImmPointer[Float32, ImmutAnyOrigin],
+    b: ImmPointer[Float32, ImmAnyOrigin],
     c: MutPointer[Float32, MutAnyOrigin],
-    d: ImmPointer[Float32, ImmutAnyOrigin],
+    d: ImmPointer[Float32, ImmAnyOrigin],
     n: Int32,
 ):
     var result = Float32()
@@ -121,7 +121,9 @@ def copy2_n(
 
 
 @inline(.never)
-def bench_pdl_copy(mut b: Bench, *, length: Int, context: DeviceContext) raises:
+def bench_pdl_copy(
+    mut b: Bench, *, length: Int, context: DeviceContext[]
+) raises:
     comptime dtype = DType.float32
     var a_host = List(length=length, fill=Scalar[dtype](0))
     var b_host = List(length=length, fill=Scalar[dtype](0))
@@ -148,7 +150,7 @@ def bench_pdl_copy(mut b: Bench, *, length: Int, context: DeviceContext) raises:
 
     @inline(.always)
     def kernel_launch(
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
     ) raises {mut b_device, mut c_device, imm}:
         for _ in range(10):
             context.enqueue_function[copy1](
@@ -188,7 +190,7 @@ def bench_pdl_copy(mut b: Bench, *, length: Int, context: DeviceContext) raises:
 
 
 @inline(.never)
-def bench_copy(mut b: Bench, *, length: Int, context: DeviceContext) raises:
+def bench_copy(mut b: Bench, *, length: Int, context: DeviceContext[]) raises:
     comptime dtype = DType.float32
     var a_host = List(length=length, fill=Scalar[dtype](0))
     var b_host = List(length=length, fill=Scalar[dtype](0))
@@ -215,7 +217,7 @@ def bench_copy(mut b: Bench, *, length: Int, context: DeviceContext) raises:
 
     @inline(.always)
     def kernel_launch(
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
     ) raises {mut b_device, mut c_device, imm}:
         for _ in range(10):
             context.enqueue_function[copy1_n](

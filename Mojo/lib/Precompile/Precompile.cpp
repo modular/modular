@@ -14,6 +14,8 @@
 #include "Mojo/Precompile/Precompile.h"
 
 #include "Mojo/LITDialect/LITAttrs.h"
+#include "Mojo/LITDialect/LITTypes.h"
+#include "Mojo/LITDialect/LITUtils.h"
 #include "Support/Compiler/MLIRDenseAttr.h"
 #include "Support/DebugInfoDialect/IR/DebugInfoAttrs.h"
 
@@ -80,7 +82,7 @@ buildPackageModule(ModuleOp theModule, LIT::PackageOp parsedPackageOp) {
     pushOpsOntoWorklist(MutableArrayRef(*func));
   }
   for (auto trait : theModule.getOps<LIT::TraitDeclOp>()) {
-    if (trait.getSymName() == "##__mojo_closure__##")
+    if (LIT::isClosureTraitName(trait.getSymName()))
       pushOpsOntoWorklist(MutableArrayRef(*trait));
   }
   for (auto structOp : theModule.getOps<LIT::StructDeclOp>())
@@ -143,23 +145,49 @@ writeLLVMBitcodeToDenseAttr(MLIRContext *ctx, StringRef bitcodeFile) {
                             resourceName);
 }
 
+/// Collects the link dependencies of \p parsedPackageOp among the packages in
+/// \p scope, whose import path is \p scopePath. Every package at an import root
+/// or within a namespace, other than the one being compiled, is an imported
+/// precompiled dependency (in the precompile flow, dependencies are always
+/// provided as `.mojoc` files), so each is recorded by its import path. A
+/// namespace only groups packages, so it is never a dependency itself.
+static void
+collectLinkDependencies(Region &scope, ArrayRef<StringAttr> scopePath,
+                        LIT::PackageOp parsedPackageOp, StringRef sourceName,
+                        ArrayRef<StringRef> importPath,
+                        SmallVectorImpl<SymbolRefAttr> &dependencies) {
+  for (LIT::PackageOp package : scope.getOps<LIT::PackageOp>()) {
+    SmallVector<StringAttr> path(scopePath);
+    path.push_back(package.getSymNameAttr());
+    if (package.getIsNamespace()) {
+      collectLinkDependencies(package.getBodyRegion(), path, parsedPackageOp,
+                              sourceName, importPath, dependencies);
+      continue;
+    }
+    // A package is never its own link dependency, under either its parse-time
+    // (source directory) name or its import path: a recorded self-dependency
+    // dangles once the package is renamed for output.
+    if (package == parsedPackageOp ||
+        (path.size() == 1 && package.getSymName() == sourceName) ||
+        llvm::equal(path, importPath, [](StringAttr a, StringRef b) {
+          return a.getValue() == b;
+        }))
+      continue;
+    SmallVector<FlatSymbolRefAttr> nested;
+    for (StringAttr component : ArrayRef(path).drop_front())
+      nested.push_back(FlatSymbolRefAttr::get(component));
+    dependencies.push_back(SymbolRefAttr::get(path.front(), nested));
+  }
+}
+
 ErrorOr<OwningOpRef<ModuleOp>> M::KGEN::buildPrecompiledPackage(
     ModuleOp theModule, LIT::PackageOp parsedPackageOp, StringRef sourceName,
-    StringRef outputName, ArrayRef<std::string> bitcodeLibs) {
-  // Add the dependencies of the package to the package itself. Every top-level
-  // package other than the one being compiled is an imported precompiled
-  // dependency (in the precompile flow, dependencies are always provided as
-  // `.mojoc` files), so record each as a link dependency.
-  SmallVector<FlatSymbolRefAttr> dependencies;
-  for (LIT::PackageOp package : theModule.getOps<LIT::PackageOp>()) {
-    // A package is never its own link dependency, under either its parse-time
-    // (source directory) name or its output name: a recorded self-dependency
-    // dangles once the package is renamed for output.
-    if (package == parsedPackageOp || package.getSymName() == sourceName ||
-        package.getSymName() == outputName)
-      continue;
-    dependencies.push_back(FlatSymbolRefAttr::get(package.getSymNameAttr()));
-  }
+    ArrayRef<StringRef> importPath, ArrayRef<std::string> bitcodeLibs) {
+  assert(!importPath.empty() && "expected the package's output name");
+  SmallVector<SymbolRefAttr> dependencies;
+  collectLinkDependencies(theModule.getBodyRegion(), /*scopePath=*/{},
+                          parsedPackageOp, sourceName, importPath,
+                          dependencies);
   if (!dependencies.empty()) {
     parsedPackageOp.setDependenciesAttr(
         LinkDependencyArrayAttr::get(theModule.getContext(), dependencies));
@@ -169,15 +197,19 @@ ErrorOr<OwningOpRef<ModuleOp>> M::KGEN::buildPrecompiledPackage(
       buildPackageModule(theModule, parsedPackageOp);
 
   // The package parses under its source directory's name so that absolute
-  // self-imports resolve to the package under compilation; the output name
-  // applies from here on: to symbol references and the recorded import paths
-  // that name the package (both re-resolved when the package is imported,
-  // under the output file's name), and to the debug-info source names that
-  // snapshot the package lineage.
-  if (outputName != sourceName) {
+  // self-imports resolve to the package under compilation; its import path
+  // (the output name, under any output namespace) applies from here on: to
+  // symbol references and the recorded import paths that name the package
+  // (both re-resolved when the package is imported, under that path), and to
+  // the debug-info source names that snapshot the package lineage.
+  if (importPath != ArrayRef<StringRef>(sourceName)) {
     MLIRContext *ctx = theModule.getContext();
-    auto newName = StringAttr::get(ctx, outputName);
     auto sourceNameAttr = StringAttr::get(ctx, sourceName);
+    SmallVector<StringAttr> importPathAttrs;
+    for (StringRef component : importPath)
+      importPathAttrs.push_back(StringAttr::get(ctx, component));
+    StringAttr newName = importPathAttrs.back();
+    ArrayRef<StringAttr> namespacePath = ArrayRef(importPathAttrs).drop_back();
     // Qualified references rooted at the package resolve through the
     // parser's scoping rather than MLIR symbol tables, so rewrite them
     // directly rather than through SymbolTable::replaceAllSymbolUses.
@@ -191,7 +223,32 @@ ErrorOr<OwningOpRef<ModuleOp>> M::KGEN::buildPrecompiledPackage(
         [&](SymbolRefAttr ref) -> std::pair<Attribute, WalkResult> {
           if (ref.getRootReference() != sourceNameAttr)
             return {ref, WalkResult::skip()};
-          return {SymbolRefAttr::get(newName, ref.getNestedReferences()),
+          SmallVector<FlatSymbolRefAttr> nested;
+          for (StringAttr component : ArrayRef(importPathAttrs).drop_front())
+            nested.push_back(FlatSymbolRefAttr::get(component));
+          llvm::append_range(nested, ref.getNestedReferences());
+          return {SymbolRefAttr::get(importPathAttrs.front(), nested),
+                  WalkResult::skip()};
+        });
+    // A trait composition sorts its symbols by name, and the new renamed root
+    // can disrupt the pre-established order. Sort the rewritten symbols again,
+    // so that the artifact keeps the canonical order.
+    replacer.addReplacement(
+        [&](LIT::TraitType trait) -> std::pair<Type, WalkResult> {
+          SmallVector<TraitSymbolAttr> symbols;
+          DenseMap<TraitSymbolAttr, ConstraintAttr> constraintMap;
+          for (auto [index, symbol] : llvm::enumerate(trait.getSymbols())) {
+            auto newSymbol = cast<TraitSymbolAttr>(replacer.replace(symbol));
+            symbols.push_back(newSymbol);
+            if (trait.hasConstraints()) {
+              constraintMap[newSymbol] = cast<ConstraintAttr>(
+                  replacer.replace(trait.getConstraints()[index]));
+            }
+          }
+          LIT::sortAndDeduplicateTraitSymbols(symbols);
+          return {LIT::TraitType::get(ctx, symbols,
+                                      LIT::getTraitConstraintsInSymbolOrder(
+                                          ctx, symbols, constraintMap)),
                   WalkResult::skip()};
         });
     // Debug-info source names snapshot the symbol lineage as plain strings at
@@ -204,7 +261,9 @@ ErrorOr<OwningOpRef<ModuleOp>> M::KGEN::buildPrecompiledPackage(
     // it roots a reference. Preceded by `::` it is instead a nested component
     // of a reference rooted elsewhere, and names a module, not the package.
     std::string sourceToken = ("@" + sourceName + "::").str();
-    std::string newToken = ("@" + outputName + "::").str();
+    std::string newToken;
+    for (StringRef component : importPath)
+      newToken += ("@" + component + "::").str();
     auto rewriteNameText = [&](StringAttr str) -> StringAttr {
       StringRef text = str.getValue();
       if (!text.contains(sourceToken))
@@ -220,13 +279,28 @@ ErrorOr<OwningOpRef<ModuleOp>> M::KGEN::buildPrecompiledPackage(
       rewritten += text;
       return StringAttr::get(ctx, rewritten);
     };
+    // Under an output namespace the package root gains a parent package per
+    // namespace component, as a source parse under the namespace would give.
+    DebugInfo::SourceNameAttr namespaceParent;
+    for (StringAttr component : namespacePath) {
+      namespaceParent = DebugInfo::SourceNameAttr::get(
+          component, /*paramTypes=*/{}, /*argTypes=*/{}, /*paramValues=*/{},
+          namespaceParent, DebugInfo::SourceNameKind::Package,
+          /*decorators=*/{});
+    }
     replacer.addReplacement([&](DebugInfo::SourceNameAttr attr)
                                 -> std::pair<Attribute, WalkResult> {
-      bool isPackageRoot =
-          attr.getKind() == DebugInfo::SourceNameKind::Package &&
-          !attr.getParent() && attr.getName() == sourceNameAttr;
-      StringAttr name =
-          isPackageRoot ? newName : rewriteNameText(attr.getName());
+      // Skip the rebuilt root: its namespace ancestors are parentless packages
+      // as well, and one may share the source directory's name.
+      if (attr.getKind() == DebugInfo::SourceNameKind::Package &&
+          !attr.getParent() && attr.getName() == sourceNameAttr) {
+        return {DebugInfo::SourceNameAttr::get(
+                    newName, attr.getParamTypes(), attr.getArgTypes(),
+                    attr.getParamValues(), namespaceParent, attr.getKind(),
+                    attr.getDecorators()),
+                WalkResult::skip()};
+      }
+      StringAttr name = rewriteNameText(attr.getName());
       SmallVector<StringAttr> paramValues;
       for (StringAttr value : attr.getParamValues())
         paramValues.push_back(rewriteNameText(value));
@@ -241,15 +315,15 @@ ErrorOr<OwningOpRef<ModuleOp>> M::KGEN::buildPrecompiledPackage(
     // Recorded import paths are raw name components, and any import op form
     // may carry one rooted at the package (a resolved import kept inside a
     // file module, an unresolved import, a wildcard import). All re-resolve
-    // under the output file's name when the package is imported.
+    // under the package's import path when the package is imported.
     replacer.addReplacement(
         [&](LIT::ImportPathAttr path) -> std::pair<Attribute, WalkResult> {
           auto components = path.getComponents();
           if (path.getRelativeLevel() != 0 || components.empty() ||
               components.front() != sourceNameAttr)
             return {path, WalkResult::advance()};
-          SmallVector<StringAttr> newComponents(components);
-          newComponents.front() = newName;
+          SmallVector<StringAttr> newComponents(importPathAttrs);
+          llvm::append_range(newComponents, components.drop_front());
           return {
               LIT::ImportPathAttr::get(ctx, /*relativeLevel=*/0, newComponents),
               WalkResult::advance()};
@@ -259,6 +333,19 @@ ErrorOr<OwningOpRef<ModuleOp>> M::KGEN::buildPrecompiledPackage(
                                           /*replaceLocs=*/true,
                                           /*replaceTypes=*/true);
     mlir::SymbolTable::setSymbolName(thePackage, newName);
+
+    // Nest the package in one namespace per component, the shape the
+    // namespace's directories give it once imported, so the rewritten
+    // references resolve within the artifact too. The importer checks this
+    // chain against the mount path and splices in only the innermost package.
+    Operation *outermost = thePackage;
+    for (StringAttr component : llvm::reverse(namespacePath)) {
+      OpBuilder b(outermost);
+      auto wrapper = LIT::PackageOp::create(b, thePackage->getLoc(), component);
+      wrapper.setIsNamespace(true);
+      outermost->moveBefore(wrapper.getBody(), wrapper.getBody()->end());
+      outermost = wrapper;
+    }
   }
 
   // Process bitcode libraries if any were specified

@@ -17,6 +17,8 @@
 
 #include "Target/DriverPlugin.h"
 
+#include "MLRT/Driver/DeviceContext/DriverPluginSpec.h"
+#include "Target/DriverCreate.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Process.h"
@@ -116,44 +118,18 @@ void DriverImpl::reset_() {
   driverHandle_ = nullptr;
 }
 
-#define ASSIGN_OR_ERROR(type, var, expr)                                       \
-  type var;                                                                    \
-  {                                                                            \
-    auto exprOr = (expr);                                                      \
-    if (exprOr.isError()) {                                                    \
-      return Error(std::string("Driver plugin: ") + exprOr.getError());        \
-    }                                                                          \
-    var = exprOr.takeValue();                                                  \
-  }                                                                            \
-  while (false)                                                                \
-    ;
-
-#define RETURN_IF_ERROR2(expr, message)                                        \
-  do {                                                                         \
-    auto exprOr = (expr);                                                      \
-    if (exprOr.isError()) {                                                    \
-      return Error(std::string("Driver plugin: ") + message + ": " +           \
-                   exprOr.getError())                                          \
-    }                                                                          \
-  } while (false);
-
 #define RETURN_IF_BAD_STATUS(activity, obj, api, ...)                          \
   do {                                                                         \
     M_driver_status_t status = obj->api(__VA_ARGS__);                          \
     if (status != M_DRIVER_STATUS_SUCCESS) {                                   \
-      char message[1024];                                                      \
-      (void)obj->status_message(driverHandle_, status, message,                \
-                                sizeof(message));                              \
+      char message[1024] = {};                                                 \
+      if (obj->status_message(driverHandle_, status, message,                  \
+                              sizeof(message)) != M_DRIVER_STATUS_SUCCESS)     \
+        message[0] = '\0';                                                     \
       return Error(std::string("Failed ") + activity +                         \
                    ": Driver plugin failed " + std::string(#api) + "() on " +  \
-                   obj->soPath_);                                              \
-    }                                                                          \
-  } while (false);
-
-#define RETURN_IF_FAILED(condition, message)                                   \
-  do {                                                                         \
-    if (!(condition)) {                                                        \
-      return Error(message + std::string(" for driver plugin ") + soPath_);    \
+                   obj->soPath_ + " (status " + std::to_string(status) + ")" + \
+                   (message[0] ? std::string(": ") + message : ""));           \
     }                                                                          \
   } while (false);
 
@@ -218,40 +194,13 @@ ErrorOr<int64_t> Driver::Create(std::string const &soPath) {
 #include "setup_driver_functions.inc"
 #undef SETUP_FUNC
 
-  // Create the driver. Tolerate M_DRIVER_STATUS_NO_DEVICES - the plugin
-  // is still valid for compilation device creation even without hardware.
-  {
-    M_driver_version version = {.major = M_DRIVER_INTERFACE_VERSION_MAJOR,
-                                .minor = M_DRIVER_INTERFACE_VERSION_MINOR,
-                                .patch = M_DRIVER_INTERFACE_VERSION_PATCH};
-    M_driver_status_t status = impl->create(&version, &impl->driverHandle_);
-    if (status != M_DRIVER_STATUS_SUCCESS &&
-        status != M_DRIVER_STATUS_NO_DEVICES) {
-      // On init failure a plugin may hand back a degraded driver handle whose
-      // sole purpose is to carry the error message; recover it here.
-      char message[1024] = {0};
-      M_driver_status_t msgStatus = impl->status_message(
-          impl->driverHandle_, status, message, sizeof(message));
-      std::string detail =
-          msgStatus == M_DRIVER_STATUS_SUCCESS ? message : "no message";
-      // Destroy the degraded handle (reset_ only clears the pointer) before
-      // tearing down, so we do not leak it.
-      if (impl->destroy && impl->driverHandle_)
-        impl->destroy(impl->driverHandle_);
-      impl->reset_();
-      return Error(std::string("Failed initialization: Driver plugin failed "
-                               "create() on ") +
-                   soPath + ": " + detail);
-    }
-    if (version.major != M_DRIVER_INTERFACE_VERSION_MAJOR ||
-        version.minor != M_DRIVER_INTERFACE_VERSION_MINOR) {
-      impl->destroy(impl->driverHandle_);
-      impl->reset_();
-      return Error(std::string("Failed initialization: Driver plugin returned "
-                               "incompatible version: ") +
-                   soPath);
-    }
+  ErrorOr<M_driver_driver_t> driverOr =
+      createDriver(soPath, impl->create, impl->destroy, impl->status_message);
+  if (driverOr.isError()) {
+    impl->reset_();
+    return Error(std::string("Failed initialization: ") + driverOr.getError());
   }
+  impl->driverHandle_ = driverOr.get();
 
   // Query the plugin's API name via property("api").
   const char *apiName = nullptr;
@@ -287,24 +236,23 @@ MODULAR_CXX_EXPORT ErrorOr<int> loadPlugins() {
   if (!envOr)
     return 0;
 
-  std::string pluginsStr = *envOr;
-  if (pluginsStr.empty())
-    return 0;
-
   int loaded = 0;
-  // Split on ':' (colon-separated list of .so paths)
-  size_t start = 0;
-  while (start < pluginsStr.size()) {
-    size_t end = pluginsStr.find(':', start);
-    if (end == std::string::npos)
-      end = pluginsStr.size();
-    std::string path = pluginsStr.substr(start, end - start);
-    start = end + 1;
+  // An entry's name is unused; a plugin reports its api.
+  for (const DriverPluginEntry &entry : parseDriverPluginSpec(*envOr)) {
+    std::string path = entry.path.str();
 
-    if (path.empty())
+    // A plugin without this loader's entry point is for the HAL
+    // `DeviceContext`, so it's skipped, not reported. Holding the probe open
+    // across `Driver::Create` means a kept plugin initializes once; one that
+    // can't be opened is left to `Driver::Create` to report.
+    void *probe = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (probe && !dlsym(probe, "M_driver_device_get_native")) {
+      dlclose(probe);
       continue;
-
+    }
     auto driverIdOr = Driver::Create(path);
+    if (probe)
+      dlclose(probe);
     if (driverIdOr.isError()) {
       // Reported, not silent: a plugin named here was asked for explicitly, so
       // its absence later surfaces as `Unsupported device api` from whichever
@@ -368,6 +316,9 @@ getArchFromPlugins() {
 
 MODULAR_CXX_EXPORT ErrorOr<std::unique_ptr<CompilationDevice>>
 getCompilationDevice(StringRef api, StringRef arch) {
+  // Virtual-device mode reaches here without having created a real device, so
+  // nothing else has loaded the plugins yet and the API map would be empty.
+  ensurePluginsLoaded();
   DriverImpl *impl = findDriverForApi(api);
   if (!impl)
     return Error("No plugin registered for API: " + api.str());

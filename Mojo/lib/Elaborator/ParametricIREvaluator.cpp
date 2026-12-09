@@ -87,7 +87,7 @@ ErrorTreeOr<TypedAttr> ParametricIREvaluator::interpretGeneratorWithResultSlot(
 
   ParametricIREvaluator nestedEvaluator(*this);
   nestedEvaluator.setErrorLoc(loc);
-  auto callee = extractSymbolConstantAttr(cast<TypedAttr>(calleeAttr));
+  auto callee = extractFuncSymbolGenerator(cast<TypedAttr>(calleeAttr));
   ErrorOr<std::pair<Region *, Operation *>> bodyOr =
       nestedEvaluator.lookupParametricFunctionBody(callee.getSymbol());
 
@@ -135,7 +135,7 @@ ErrorTreeOr<TypedAttr> ParametricIREvaluator::interpretGenerator(
   ParametricIREvaluator nestedEvaluator(*this);
   nestedEvaluator.setErrorLoc(loc);
 
-  auto callee = extractSymbolConstantAttr(cast<TypedAttr>(calleeAttr));
+  auto callee = extractFuncSymbolGenerator(cast<TypedAttr>(calleeAttr));
   auto bodyOr =
       nestedEvaluator.lookupParametricFunctionBody(callee.getSymbol());
   if (bodyOr.isError())
@@ -463,6 +463,12 @@ bool ParametricIREvaluator::getElabErrorIncludePrelude() {
 
 FailureOr<TypedAttr> ParametricIREvaluator::evaluateContextSpecific(
     ContextuallyEvaluatedAttrInterface attr) {
+  // A tabulate with a constant count expands by binding only its own index, so
+  // references that escape its generator stay symbolic in the elements.
+  if (auto tabulate = dyn_cast<ParamListTabulateAttr>(attr))
+    if (!EscapingReferenceFinder::check(tabulate.getCount()))
+      return tabulate.evaluateWithContext(*this);
+
   // Don't try to evaluate a parameter operator that still contains parametric
   // things in it, since it may be transitory.
   if (EscapingReferenceFinder::check(attr))
@@ -654,9 +660,11 @@ FailureOr<TypedAttr>
 ParametricIREvaluator::evaluateApplyLike(ParamOperatorAttr op,
                                          bool withResultSlot) {
   auto symbol =
-      extractSymbolConstantAttr(getReboundAttribute(op.getOperands().front()));
-  if (hasUnresolvedParamValue(symbol))
+      extractFuncSymbolGenerator(getReboundAttribute(op.getOperands().front()));
+  if (!symbol)
     return failure();
+  assert(!hasUnresolvedParamValue(symbol) &&
+         "the symbol must be fully bound for calls");
   StringAttr name = cast<FlatSymbolRefAttr>(symbol.getSymbol()).getAttr();
   auto gen = elaborator->oldSymTab.lookup<GeneratorOp>(name);
 
@@ -792,8 +800,14 @@ void ParametricIREvaluator::withEvaluator(
   callback(nestedEvaluator.getCurrentParamEvalFrame().evaluator);
 }
 
-void ParametricIREvaluator::emitMaterializationError(const Twine &message) {
-  IREvaluatorContext::emitError({*errorLoc, message.str()});
+void ParametricIREvaluator::emitMaterializationError(
+    const Twine &message, MaterializationErrorKind kind) {
+  ErrorTree error(*errorLoc, message.str());
+  std::optional<ErrorTree> *pending = pendingUnfoldedError();
+  if (kind == MaterializationErrorKind::Illegal || !pending)
+    return IREvaluatorContext::emitError(std::move(error));
+  if (!*pending)
+    *pending = std::move(error);
 }
 
 TargetInfoAttr ParametricIREvaluator::getTargetInfo() const {
@@ -812,7 +826,7 @@ GeneratorOp ParametricIREvaluator::getGenerator(SymbolRefAttr symbol) {
 
 ErrorOr<CrossDeviceFunction>
 ParametricIREvaluator::compileAsm(MLIRContext *ctx, GeneratorOp func,
-                                  SymbolConstantAttr symbol, StringAttr name,
+                                  FuncSymbolAttr symbol, StringAttr name,
                                   TargetInfoAttr target, EmitAs emissionKind,
                                   EmissionOptions emissionOptions) {
   SymbolTable symtabCopy = elaborator->oldSymTab;
@@ -867,54 +881,16 @@ ParametricIREvaluator::concretizeParameterExpr(PImplNode *parent, Location loc,
   errorLoc = loc;
   std::optional<ErrorTree> error;
   emitError = [&](ErrorTree err) { error = std::move(err); };
+  std::optional<ErrorTree> pending;
+  auto *outerPending = std::exchange(pendingUnfoldedError(), &pending);
+  auto restorePending = llvm::scope_exit(
+      [outerPending] { pendingUnfoldedError() = outerPending; });
 
   Attribute result = getReboundAttribute(expr);
   if (error)
     return std::move(*error);
-
-  if (!result)
-    return Attribute();
-
-  // If we can fold this to a simple constant result, do.
-  if (ParameterAttr::isSimpleConstant(result))
-    return result;
-
-  // Otherwise we had an error folding the expression tree or we just have a
-  // some foreign attribute that doesn't participate in the parameter system.
-  // Walk the attribute tree postorder - if we see any attribute that has
-  // all-simple-constant leaves, then we check to see if it is erroneous so we
-  // can report the error.  We do this in postorder because you could have:
-  //    add(4, div(8000000000, 4))
-  // and the problem is that div isn't target invariant.  The problem isn't the
-  // add outside it.
-  result.walk<mlir::WalkOrder::PostOrder>(
-      [&](Attribute attr) -> mlir::WalkResult {
-        bool allSimple = true;
-        attr.walkImmediateSubElements(
-            [&](Attribute sub) {
-              if (allSimple)
-                allSimple = ParameterAttr::isSimpleConstant(sub);
-            },
-            [&](Type T) {});
-
-        // If this is an attribute with simple operands that refused to fold,
-        // see if we're able to get a custom error message from it to explain
-        // what is going on.
-        if (allSimple) {
-          if (auto itf = ::dyn_cast<ParameterAttr>(attr)) {
-            auto errorMessage = itf.validateForElaborator();
-            if (errorMessage.isError()) {
-              emitError(ErrorTree(loc, errorMessage.takeError()));
-              return WalkResult::interrupt();
-            }
-          }
-        }
-        return WalkResult::advance();
-      });
-
-  if (error)
-    return std::move(*error);
-
+  if (pending && result && !ParameterAttr::isSimpleConstant(result))
+    return std::move(*pending);
   return result;
 }
 
@@ -926,9 +902,15 @@ ParametricIREvaluator::concretizeParameterExpr(PImplNode *parent, Location loc,
   errorLoc = loc;
   std::optional<ErrorTree> error;
   emitError = [&](ErrorTree err) { error = std::move(err); };
+  std::optional<ErrorTree> pending;
+  auto *outerPending = std::exchange(pendingUnfoldedError(), &pending);
+  auto restorePending = llvm::scope_exit(
+      [outerPending] { pendingUnfoldedError() = outerPending; });
 
   Type result = getReboundType(expr);
   if (error)
     return std::move(*error);
+  if (pending && result && isParameterizedType(result))
+    return std::move(*pending);
   return result;
 }

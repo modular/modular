@@ -19,10 +19,7 @@ from std._plugin import CurrentPlugin
 from std.format._utils import _FixedWriteBuffer
 from std.io.io import _printf
 from std.os import abort
-from std.sys import (
-    is_apple_gpu,
-    is_gpu,
-)
+from std.sys import is_gpu
 from std.sys._build import is_debug_build
 from std.sys.intrinsics import assume
 from std.sys.defines import get_defined_string
@@ -32,7 +29,7 @@ from std.reflection import call_location, SourceLocation
 comptime ASSERT_MODE = get_defined_string["ASSERT", "safe"]()
 """The compile-time assertion mode from the ASSERT environment variable."""
 
-comptime _NO_MESSAGE = "assertion failed"
+comptime _no_message = "assertion failed"
 """Must remain a string literal: the no-message path passes `byte_length() + 1`
 and relies on the trailing nul in static memory."""
 
@@ -72,10 +69,9 @@ def _assert_enabled[assert_mode: StaticString, cpu_only: Bool]() -> Bool:
         " but must be one of: none, safe",
     ]()
 
-    # FIXME: Enable assertions on Apple GPU after MOCO-2405 is fixed
     comptime if ASSERT_MODE == "none" or (
         is_gpu() and cpu_only
-    ) or is_apple_gpu():
+    ) or not CurrentPlugin.supports_assertions:
         return False
     elif ASSERT_MODE == "all" or ASSERT_MODE == "warn" or is_debug_build():
         return True
@@ -105,7 +101,7 @@ def _debug_assert_fail[*Ts: Writable](*messages: *Ts, location: SourceLocation):
 
     comptime if messages.__len__() == 0:
         _debug_assert_msg(
-            _NO_MESSAGE.ptr(), _NO_MESSAGE.byte_length() + 1, location
+            _no_message.ptr(), _no_message.byte_length() + 1, location
         )
     else:
         _debug_assert_fail_format(location, *messages)

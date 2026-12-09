@@ -11,6 +11,8 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
+"""OpenAI-compatible chat, completion, and embeddings routes."""
+
 from __future__ import annotations
 
 import asyncio
@@ -369,6 +371,7 @@ def _merge_tool_call_deltas(
 
 
 def record_request_start() -> None:
+    """Records the start of an in-flight request."""
     METRICS.reqs_running(1)
 
 
@@ -398,7 +401,8 @@ def record_request_end(
     turn: ConversationTurn | None = None,
     cached_tokens: int | None = None,
 ) -> None:
-    # The HTTP status code is labeled onto ``maxserve.request_count`` by the
+    """Records a finished request's latency, tokens, and prefix coverage."""
+    # The HTTP status code is labeled onto ``max.request_count`` by the
     # ``register_request`` middleware, which knows the code actually returned to
     # the client (see ``max/python/max/serve/request.py``).
     METRICS.reqs_running(-1)
@@ -409,6 +413,12 @@ def record_request_end(
     if input_tokens is not None:
         METRICS.input_tokens(input_tokens)
         METRICS.input_tokens_per_request(input_tokens, turn)
+        if cached_tokens is not None:
+            # A reported zero is a measurement: the server looked and reused
+            # nothing. Only an unreported count skips the pair.
+            cached = min(cached_tokens, input_tokens)
+            METRICS.request_cached_input_tokens(cached, turn)
+            METRICS.request_uncached_input_tokens(input_tokens - cached, turn)
         if cached_tokens is not None and input_tokens > 0:
             METRICS.prefix_coverage_per_request(
                 cached_tokens / input_tokens * 100, turn
@@ -457,6 +467,7 @@ def get_finish_reason_from_status(
     *,
     has_tool_calls: bool = False,
 ) -> Literal["stop", "length", "tool_calls"] | None:
+    """Maps a generation status to an OpenAI finish reason."""
     if status == GenerationStatus.END_OF_SEQUENCE:
         return "tool_calls" if has_tool_calls else "stop"
     elif status == GenerationStatus.MAXIMUM_LENGTH:
@@ -471,6 +482,8 @@ def get_finish_reason_from_status(
 
 
 class OpenAIResponseGenerator(ABC, Generic[_T]):
+    """Base class for the generators that turn pipeline output into responses."""
+
     def __init__(self, pipeline: TokenGeneratorPipeline) -> None:
         self.logger = logging.getLogger(
             "max.serve.router.OpenAIResponseGenerator"
@@ -493,10 +506,11 @@ class OpenAIResponseGenerator(ABC, Generic[_T]):
 
     @abstractmethod
     async def complete(self, requests: list[TextGenerationRequest]) -> _T:
-        pass
+        """Produces the response for a finished generation."""
 
 
 def get_pipeline(request: Request, model_name: str) -> TokenGeneratorPipeline:
+    """Returns the pipeline serving the named model."""
     app_state: State = request.app.state
     pipeline: TokenGeneratorPipeline = app_state.pipeline
 
@@ -579,6 +593,8 @@ def _content_before_tool_call_marker(parser: ToolParser, response: str) -> str:
 class OpenAIChatResponseGenerator(
     OpenAIResponseGenerator[CreateChatCompletionResponse]
 ):
+    """Turns chat pipeline output into chat completion responses."""
+
     def __init__(
         self,
         pipeline: TokenGeneratorPipeline,
@@ -676,7 +692,8 @@ class OpenAIChatResponseGenerator(
 
         Observability-only: never mutates the response and never raises into
         the request path. Only the failing validator keywords and JSON paths
-        are logged, never content values."""
+        are logged, never content values.
+        """
         assert self._response_format_json_schema is not None
         result = check_response_format_conformance(
             content, self._response_format_json_schema
@@ -700,7 +717,7 @@ class OpenAIChatResponseGenerator(
     def _fold_reasoning_delta(
         self, reasoning_text: str | None, content_text: str | None
     ) -> str | None:
-        """Folds a streaming delta's reasoning + content into one content string.
+        r"""Folds a streaming delta's reasoning + content into one content string.
 
         Injects ``<think>\\n`` before the first reasoning text and
         ``\\n</think>\\n\\n`` before the first content text, so the full stream
@@ -732,6 +749,7 @@ class OpenAIChatResponseGenerator(
     async def stream(
         self, request: TextGenerationRequest
     ) -> AsyncGenerator[str | JSONResponse, None]:
+        """Streams chat completions for the requests."""
         request_span = _tracer.start_span(
             "max.request",
             context=request_trace_ctx.get(),
@@ -848,8 +866,21 @@ class OpenAIChatResponseGenerator(
                 # Handle streaming tool calls if enabled
                 merged_stream_content: str | None = None
                 tool_call_chunks: list[ChoiceDeltaToolCall] = []
-                if self.parse_tool_calls and chunk.decoded_tokens:
-                    tool_deltas = self.parser.parse_delta(chunk.decoded_tokens)
+                if self.parse_tool_calls and (
+                    chunk.decoded_tokens or chunk.status.is_done
+                ):
+                    tool_deltas = (
+                        self.parser.parse_delta(chunk.decoded_tokens)
+                        if chunk.decoded_tokens
+                        else None
+                    )
+                    # Generation can stop inside a tool call without decoding
+                    # the call's close, so a parser that tracks open calls
+                    # closes them once the stream is done.
+                    finish = getattr(self.parser, "finish", None)
+                    if chunk.status.is_done and finish is not None:
+                        if closing := finish():
+                            tool_deltas = (tool_deltas or []) + closing
                     if tool_deltas is not None:
                         # parse_delta returns [] (not None) once inside the
                         # tool-calls section, even if no deltas are ready yet.
@@ -1214,6 +1245,7 @@ class OpenAIChatResponseGenerator(
     async def complete(
         self, requests: list[TextGenerationRequest]
     ) -> CreateChatCompletionResponse:
+        """Returns a chat completion for the requests."""
         if len(requests) != 1:
             raise NotImplementedError(
                 "chat completions does not support multiple prompts"
@@ -1469,7 +1501,6 @@ class OpenAIChatResponseGenerator(
 
     def _parse_resp_to_json(self, text: str) -> list[Any] | None:
         """Parse the response message to valid tool call JSON objects."""
-
         json_objects = parse_json_from_text(text)
 
         if not json_objects:
@@ -1555,12 +1586,15 @@ class OpenAIChatResponseGenerator(
 
 
 class OpenAIEmbeddingsResponseGenerator:
+    """Turns embeddings pipeline output into an embeddings response."""
+
     def __init__(self, pipeline: TokenGeneratorPipeline) -> None:
         self.pipeline = pipeline
 
     async def encode(
         self, requests: list[TextGenerationRequest]
     ) -> CreateEmbeddingResponse:
+        """Encodes the requests and returns their embeddings."""
         if len(requests) == 0:
             raise ValueError("No requests provided.")
 
@@ -1799,10 +1833,10 @@ async def openai_parse_chat_completion_request(
     preprocessed_image_mask: PreprocessedImageMask | None = None,
 ) -> _ParsedChatRequest:
     """Parse the OpenAI ChatCompletionRequest to build TextGenerationRequestMessages.
-    These will be used as inputs to the chat template to build the prompt.
-    Also extract the list of image/video references while we are here so they
-    can be downloaded and bundled alongside the request for preprocessing by
-    pipelines.
+
+    These will be used as inputs to the chat template to build the prompt. Also extract
+    the list of image/video references while we are here so they can be downloaded and
+    bundled alongside the request for preprocessing by pipelines.
 
     ``max_images_per_request``/``max_videos_per_request`` are model-specific
     per-request count limits supplied by the caller (read off the tokenizer);
@@ -1835,6 +1869,8 @@ async def openai_parse_chat_completion_request(
     messages: list[TextGenerationRequestMessage] = []
     image_refs: list[MediaRef] = []
     video_refs: list[MediaRef] = []
+    # Media up to the last assistant message is history the client resent.
+    resent_images = resent_videos = 0
     for m in completion_request.messages:
         # ``CreateChatCompletionRequest.messages`` carries OpenAI's
         # ``ChatCompletionMessageParam`` TypedDicts (plus a MAX-specific
@@ -1954,18 +1990,26 @@ async def openai_parse_chat_completion_request(
                     reasoning_content=reasoning_content,
                 )
             )
+        if messages[-1].role == "assistant":
+            resent_images, resent_videos = len(image_refs), len(video_refs)
 
     # Counted before the count limits on purpose, and before the first byte
     # is fetched: an over-cap request is exactly the one the distribution
     # exists to size the cap against, and dropping it would hide the right
-    # tail that says the cap is set wrong. Mach counts at the same point
-    # (engine-server/src/service.rs), so one panel reads both engines. A
-    # request carrying none of a kind is not sampled, which is what keeps a
-    # text-only request silent across the whole family.
-    if image_refs:
-        METRICS.media_items_per_request(len(image_refs), "image")
-    if video_refs:
-        METRICS.media_items_per_request(len(video_refs), "video")
+    # tail that says the cap is set wrong. Mach counts the total at the same
+    # point (engine-server/src/service.rs), so one panel reads both engines;
+    # for Mach, the orchestrator records the turn split. A request carrying
+    # none of a kind is not sampled, which is what keeps a text-only request
+    # silent across the whole family.
+    turn = _conversation_turn(messages)
+    for kind, refs, resent in (
+        ("image", image_refs, resent_images),
+        ("video", video_refs, resent_videos),
+    ):
+        if refs:
+            METRICS.media_items_per_request(len(refs), kind, turn)
+        if len(refs) > resent:
+            METRICS.media_new_items_per_request(len(refs) - resent, kind, turn)
 
     # Reject over-limit requests before downloading any media.
     if (
@@ -2306,6 +2350,7 @@ def _resolve_grammar_constraints(
 async def openai_create_chat_completion(
     request: Request,
 ) -> CreateChatCompletionResponse | EventSourceResponse | Response:
+    """Serves a chat completion request."""
     request_id = request.state.request_id
     try:
         completion_request = await _parse_openai_request_body(
@@ -2345,6 +2390,9 @@ async def openai_create_chat_completion(
             allowed_roles=_STANDARD_CHAT_ROLES
             | getattr(tokenizer, "extra_chat_roles", frozenset()),
             preprocessed_image_mask=preprocessed_image_probe(tokenizer),
+        )
+        accepts_token_prompt_media = bool(
+            getattr(tokenizer, "accepts_token_prompt_media", False)
         )
 
         pipeline_config = get_app_pipeline_config(request.app)
@@ -2570,6 +2618,14 @@ async def openai_create_chat_completion(
         # exclusive on TextGenerationRequest, so omit ``messages`` in that
         # case. If both are sent on the wire, ``prompt_tokens`` wins.
         prompt_token_ids = completion_request.prompt_tokens
+        token_prompt_media = bool(prompt_token_ids) and bool(
+            request_images or request_videos
+        )
+        if token_prompt_media and not accepts_token_prompt_media:
+            raise InputError(
+                "prompt_tokens cannot carry images or videos for this model; "
+                "send them in messages"
+            )
         chat_template_options = completion_request.resolved_chat_template_kwargs
         token_request = TextGenerationRequest(
             request_id=RequestID(request_id),
@@ -2579,6 +2635,10 @@ async def openai_create_chat_completion(
             images=request_images,
             decoded_images=request_decoded_images,
             videos=request_videos,
+            token_prompt_media_validated=token_prompt_media,
+            token_prompt_messages=request_messages
+            if token_prompt_media
+            else [],
             max_decoded_bytes=request_max_decoded_bytes,
             tools=tools,
             timestamp_ns=request.state.request_timer.start_ns,
@@ -2815,6 +2875,7 @@ def _create_response_format(
 async def openai_create_embeddings(
     request: Request,
 ) -> CreateEmbeddingResponse | Response:
+    """Serves an embeddings request."""
     request_id = request.state.request_id
 
     # First try-catch: request parsing (client fault → 400)
@@ -3086,6 +3147,8 @@ async def openai_create_speech(request: Request) -> Response:
 
 
 class CompletionResponseStreamChoice(TokenIdsMixin):
+    """One choice in a streamed completion response."""
+
     index: int
     text: str
     logprobs: CompletionLogprobs | None = None
@@ -3093,6 +3156,8 @@ class CompletionResponseStreamChoice(TokenIdsMixin):
 
 
 class CompletionStreamResponse(BaseModel):
+    """A streamed completion chunk."""
+
     id: str
     created: int
     model: str
@@ -3181,6 +3246,7 @@ def _process_chat_log_probabilities(
 
 
 def get_app_pipeline_config(app: FastAPI) -> PipelineConfig:
+    """Returns the pipeline config the app was built with."""
     pipeline_config = app.state.pipeline_config
     assert isinstance(pipeline_config, PipelineConfig)
     return pipeline_config
@@ -3244,6 +3310,8 @@ def get_tool_parser(app: FastAPI) -> ToolParser | None:
 class OpenAICompletionResponseGenerator(
     OpenAIResponseGenerator[CreateCompletionResponse]
 ):
+    """Turns completion pipeline output into completion responses."""
+
     def __init__(
         self,
         pipeline: TokenGeneratorPipeline,
@@ -3259,6 +3327,7 @@ class OpenAICompletionResponseGenerator(
     async def stream(
         self, request: TextGenerationRequest
     ) -> AsyncGenerator[str | JSONResponse, None]:
+        """Streams completions for the requests."""
         request_span = _tracer.start_span(
             "max.request",
             context=request_trace_ctx.get(),
@@ -3490,6 +3559,7 @@ class OpenAICompletionResponseGenerator(
     async def complete(
         self, requests: list[TextGenerationRequest]
     ) -> CreateCompletionResponse:
+        """Returns a completion for the requests."""
         # we assume that all entries in `requests` came from the same http
         # request and timestamp, request id, path should all be the same.
         record_request_start()
@@ -3632,7 +3702,7 @@ def _is_seq_of_seq_of_int(
 def get_prompts_from_openai_request(
     prompt: str | list[str] | list[int] | list[list[int]],
 ) -> Sequence[StringPrompt] | Sequence[IntPrompt]:
-    """Extract the prompts from a CreateCompletionRequest
+    """Extract the prompts from a CreateCompletionRequest.
 
     Prompts can encoded as str or list-of-int. Within a given requests, there
     can be only one encoding.
@@ -3654,9 +3724,10 @@ def get_prompts_from_openai_request(
 async def openai_create_completion(
     request: Request,
 ) -> CreateCompletionResponse | EventSourceResponse | Response:
-    """
-    Legacy OpenAI /completion endpoint.
+    """Legacy OpenAI /completion endpoint.
+
     https://platform.openai.com/docs/api-reference/completions
+
     Public benchmarking such as vLLM use this endpoint.
     """
     http_req_id = request.state.request_id
@@ -3878,6 +3949,7 @@ def _resolve_max_model_len(request: Request) -> int | None:
 
 @router.get("/models", response_model=None)
 async def openai_get_models(request: Request) -> ListModelsResponse:
+    """Lists the models this server serves."""
     pipeline: TokenGeneratorPipeline = request.app.state.pipeline
     created = int(datetime.now().timestamp())
     max_model_len = _resolve_max_model_len(request)
@@ -3908,6 +3980,7 @@ async def openai_get_models(request: Request) -> ListModelsResponse:
 
 @router.get("/models/{model_id}", response_model=None)
 async def openai_get_model(model_id: str, request: Request) -> Model:
+    """Describes one served model."""
     pipeline: TokenGeneratorPipeline = request.app.state.pipeline
     pipeline_model = MaxModel(
         id=pipeline.model_name,

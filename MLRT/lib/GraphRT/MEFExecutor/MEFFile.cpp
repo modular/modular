@@ -31,6 +31,7 @@
 #define DEBUG_TYPE "mef"
 
 using namespace M;
+using namespace M::MLRT;
 
 //===----------------------------------------------------------------------===//
 // MEFFileReader
@@ -149,43 +150,43 @@ bool MEFFileReader::readNextSection() {
   // Remember the sections we care about either in MEFFileInfo (if they get
   // decoded lazily by the invokable executor) or in MEFFileReader (if they're
   // decoded eagerly at file load time).  Ignore sections we don't care about.
-  switch (static_cast<MEF::SectionID>(sectionID)) {
+  switch (static_cast<MLRT::MEF::SectionID>(sectionID)) {
   default: // Ignore unknown section.
     return false;
 
-  case MEF::SectionID::kLocationFilenames:
+  case MLRT::MEF::SectionID::kLocationFilenames:
     mefFile.locationFilenames = sectionContents;
     return false;
 
   // We just remember the locations of the kLocationPositions section - it is
   // directly indexed with a byte offset.
-  case MEF::SectionID::kLocationPositions:
+  case MLRT::MEF::SectionID::kLocationPositions:
     mefFile.locationPositions = sectionContents;
     return false;
 
   // We just remember the locations of the kStrings section - it is directly
   // indexed with a byte offset.
-  case MEF::SectionID::kStrings:
+  case MLRT::MEF::SectionID::kStrings:
     mefFile.strings = sectionContents;
     return false;
 
   // We just remember the locations of the kAttributes section - it is directly
   // indexed with a byte offset.
-  case MEF::SectionID::kAttributes:
+  case MLRT::MEF::SectionID::kAttributes:
     mefFile.attributes = sectionContents;
     return false;
 
-  case MEF::SectionID::kPrimitiveNames:
+  case MLRT::MEF::SectionID::kPrimitiveNames:
     mefFile.primitiveNames = sectionContents;
     return false;
 
   // We just remember the locations of the kInvokablesBodies section - it is
   // directly indexed with a byte offset from the kInvokablesIndex section.
-  case MEF::SectionID::kTopLevelOpBodies:
+  case MLRT::MEF::SectionID::kTopLevelOpBodies:
     mefFile.invokableBodies = sectionContents;
     return false;
 
-  case MEF::SectionID::kTopLevelOpIndex:
+  case MLRT::MEF::SectionID::kTopLevelOpIndex:
     invokableIndex = sectionContents;
     return false;
   }
@@ -255,31 +256,10 @@ MEFInvokable *MEFFileImpl::getInvokableByID(size_t number) const {
 // MEFFile implementation
 //===----------------------------------------------------------------------===//
 
-namespace {
-/// A fake 'model' used by MEFInvokable::walkPrimitives to determine the value
-/// of the mgp.model's frameworkName attribute.
-class MGPModel final {
-public:
-  explicit MGPModel(std::string frameworkName)
-      : frameworkName(std::move(frameworkName)) {}
-
-  static StringLiteral getEntityName() { return "mgp.model"; }
-
-  static ErrorOr<std::unique_ptr<MGPModel>>
-  getFromDescriptor(const PrimitiveDescriptor &descriptor) {
-    StringRef frameworkName = *descriptor.getAttr<StringRef>(1);
-    return std::make_unique<MGPModel>(frameworkName.str());
-  }
-
-  std::string frameworkName;
-};
-
-} // namespace
-
 /// Return true if the specified file contents look like it is a MEF file, by
 /// checking the magic number.
-bool M::isMEFFile(llvm::StringRef contents) {
-  return MEF::hasMEFMagicNumber(contents);
+bool M::MLRT::isMEFFile(llvm::StringRef contents) {
+  return MLRT::MEF::hasMEFMagicNumber(contents);
 }
 
 /// Home the vtable in a .cpp file.
@@ -287,47 +267,23 @@ MEFFile::~MEFFile() = default;
 
 /// This method inspects the contents of the MEF file to make an educated
 /// guess of what it contains, allowing for better QoI and usability of tools.
-CompiledFrameworkLabel MEFFile::sniffFileContents() const {
-  bool isMopModel = false;
-  CompiledFrameworkLabel result{CompiledFrameworkLabel::kUnknown};
+const char *MEFFile::sniffFileContents() const {
+  bool hasModel = false;
 
-  // Method 1: Look for a distinguished model constructor op name.
   (void)((MEFFileImpl *)const_cast<MEFFile *>(this))
       ->enumeratePrimitiveNames([&](StringRef primitiveName) -> ErrorOrSuccess {
-        if (primitiveName == "mgp.model") {
-          // We'll need to use method 2 below.
-          isMopModel = true;
-        } else if (CompiledFrameworkLabel::isValidOpName(primitiveName)) {
-          result = CompiledFrameworkLabel::getLabelForOpName(primitiveName);
-        } else {
-          // Keep looking.
+        if (primitiveName != "mgp.model")
           return success();
-        }
+        hasModel = true;
         // Stop iteration early (we'll ignore the outer error).
         return Error("done");
       });
 
-  if (isMopModel) {
-    // Method 2: Look at the name of the mgp.model's frameworkName attribute.
-    SmallVector<std::unique_ptr<MGPModel>> models;
-    ErrorOrSuccess err = getTopLevelInvokable()->walkPrimitives<MGPModel>(
-        [&models](std::unique_ptr<MGPModel> &&model) {
-          models.emplace_back(std::move(model));
-          return success();
-        });
-    if (!err.isError() && !models.empty())
-      result = CompiledFrameworkLabel::getLabelForOpName(
-          "mgp.model", models.front()->frameworkName);
-  }
-
-  return result;
+  return hasModel ? "compiled Modular model" : "unknown";
 }
 
-/// Open and read a MEF file, setting up our internal state and returning a
-/// pointer to our initialized object on success.  On failure, an error
-/// message is emitted to the errorHandler and a null RCRef is returned.
-///
-ErrorOr<RCRef<MEFFile>> MEFFile::open(StringRef file) {
+ErrorOr<RCRef<MEFFile>> MEFFile::open(BufferRef buffer) {
+  StringRef file = buffer->getBuffer();
   if (auto maxAttrAlign = maxAttributeAlignment();
       !isAddrAligned(maxAttrAlign, file.data()))
     return Error(Twine("MEF file (0x") +
@@ -335,11 +291,12 @@ ErrorOr<RCRef<MEFFile>> MEFFile::open(StringRef file) {
                  Twine(") must be aligned to: 0x") +
                  Twine::utohexstr(maxAttrAlign.value()));
 
-  if (!MEF::hasMEFMagicNumber(file))
+  if (!MLRT::MEF::hasMEFMagicNumber(file))
     return Error("not a MEF file");
   file = file.drop_front(2); // Drop the magic number.
 
   auto mefFilePtr = RCRef<MEFFileImpl>::create();
+  mefFilePtr->buffer = std::move(buffer);
 
   ArrayRef<uint8_t> fileData((const uint8_t *)file.data(), file.size());
   MEFFileReader reader(fileData, *mefFilePtr);
@@ -371,25 +328,12 @@ ErrorOrSuccess MEFFile::installPrimitives(const PrimitiveRegistry &registry) {
       });
 }
 
-/// Open and read a MEF file, setting up our internal state and returning a
-/// pointer to our initialized object on success.  On an initial parse
-/// failure, an error message is returned in the `ErrorOr`.  MEF file format
-/// errors discovered lazily when running invokables, so they are returned
-/// through the invokable's result AsyncValue's.
-///
-/// Note that this doesn't set up the primitive table, it requires an explicit
-/// call to `installPrimitives` to do so.
-///
-/// TODO: This should (optionally) manage ownership of the underlying data
-/// passed in.  For example, we could take a closure to run when the lifetime
-/// of the MEFFile is done, or have a reference counted abstraction for
-/// holding memory buffers.
-ErrorOr<RCRef<MEFFile>> MEFFile::open(StringRef file,
+ErrorOr<RCRef<MEFFile>> MEFFile::open(BufferRef buffer,
                                       const PrimitiveRegistry &registry) {
-  auto resultOr = open(file);
+  auto resultOr = open(std::move(buffer));
   if (resultOr.isError())
     return resultOr.takeError();
-  auto result = std::move(*resultOr);
+  auto result = resultOr.takeValue();
   if (auto err = result->installPrimitives(registry))
     return err.takeError();
   return result;

@@ -24,21 +24,20 @@ from max.driver import Buffer
 from max.dtype import DType
 from max.engine import InferenceSession
 from max.graph import DeviceRef, Dim, Graph, TensorType, TensorValueLike, ops
-from max.nn import (
-    DynamicRotaryEmbedding,
-    Llama3RopeScalingParams,
-    Llama3RotaryEmbedding,
-    LongRoPERotaryEmbedding,
-    LongRoPEScalingParams,
-    RotaryEmbedding,
-)
-from max.nn.kernels import (
+from max.nn._graph_ops import (
     fused_qk_ragged_rope,
     rope_ragged,
     rope_ragged_with_position_ids,
     rope_split_store_ragged,
 )
 from max.nn.kv_cache import MHAKVCacheParams
+from max.nn.legacy import (
+    DynamicRotaryEmbedding,
+    Llama3RotaryEmbedding,
+    LongRoPERotaryEmbedding,
+    RotaryEmbedding,
+)
+from max.nn.rope_scaling import Llama3RopeScalingParams, LongRoPEScalingParams
 from test_common.modular_graph_test import (
     are_all_tensor_values,
     modular_graph_test,
@@ -884,7 +883,6 @@ def torch_longrope_freqs_cis(
     return freqs_cis
 
 
-@pytest.mark.skip(reason="SERVSYS-1192")
 @pytest.mark.parametrize(
     "params",
     [RopeParams(dim=3072, n_heads=32, theta=10000.0)],

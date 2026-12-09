@@ -92,6 +92,7 @@ from internal_utils._utils import InitializationType, arg_parse
 from std.math import align_up, ceildiv
 from std.sys import size_of
 from std.utils import IndexList
+from std.utils.index import Index
 
 comptime OPERAND_DTYPE = DType.float8_e4m3fn
 comptime OUT_DTYPE = DType.bfloat16
@@ -124,8 +125,8 @@ comptime MainCollection = PagedKVCacheCollection[
     main_kv_params,
     page_size,
     MutAnyOrigin,
-    ImmutAnyOrigin,
-    ImmutAnyOrigin,
+    ImmAnyOrigin,
+    ImmAnyOrigin,
     MutAnyOrigin,
 ]
 comptime IndexCollection = PagedKVCacheCollection[
@@ -133,8 +134,8 @@ comptime IndexCollection = PagedKVCacheCollection[
     index_kv_params,
     page_size,
     MutAnyOrigin,
-    ImmutAnyOrigin,
-    ImmutAnyOrigin,
+    ImmAnyOrigin,
+    ImmAnyOrigin,
     MutAnyOrigin,
 ]
 
@@ -161,7 +162,7 @@ comptime ik_off = iq_off + iq_dim
 def bench_shape[
     HAS_INDEXER: Bool
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut m: Bench,
     prompt_lens: List[Int],
     regime: String,
@@ -245,8 +246,13 @@ def bench_shape[
     var kv_out_ptr = kv_out_dev.unsafe_ptr()
 
     # ---- KV cache blocks (main: K+V; index: MLA K-only) ----
-    var main_block_shape = IndexList[6](
-        num_pages, 2, num_layers, page_size, MAIN_KV_HEADS, HEAD_SIZE
+    var main_block_shape = Index(
+        num_pages,
+        2,
+        num_layers,
+        page_size,
+        MAIN_KV_HEADS,
+        HEAD_SIZE,
     )
     var main_blocks_dev = ctx.enqueue_create_buffer[OUT_DTYPE](
         main_block_shape.flattened_length()
@@ -269,7 +275,7 @@ def bench_shape[
     var main_blocks = TileTensor(
         main_blocks_dev, main_layout(main_shape, main_strides)
     )
-    var index_block_shape = IndexList[6](
+    var index_block_shape = Index(
         num_pages, 2, num_layers, page_size, 1, HEAD_SIZE
     )
     var index_blocks_dev = ctx.enqueue_create_buffer[OUT_DTYPE](
@@ -327,8 +333,9 @@ def bench_shape[
 
     # ============ FUSED: one GEMM, scatter from the epilogue ============
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def fused_launch(
-        ctx: DeviceContext, iteration: Int
+        ctx: DeviceContext[], iteration: Int
     ) raises {
         mut cb_hs,
         mut cb_w,
@@ -376,7 +383,7 @@ def bench_shape[
         )
         comptime if HAS_INDEXER:
             generic_fused_qkv_index_matmul_kv_cache_paged_ragged_scale_float4[
-                SF_VECTOR_SIZE=SF_VECTOR_SIZE, target="gpu"
+                SF_VECTOR_SIZE=SF_VECTOR_SIZE,
             ](
                 hs,
                 iro_tt,
@@ -394,7 +401,7 @@ def bench_shape[
             )
         else:
             generic_fused_qkv_matmul_kv_cache_paged_ragged_scale_float4[
-                SF_VECTOR_SIZE=SF_VECTOR_SIZE, target="gpu"
+                SF_VECTOR_SIZE=SF_VECTOR_SIZE,
             ](
                 hs,
                 iro_tt,
@@ -430,8 +437,9 @@ def bench_shape[
 
     # ============ UNFUSED: one dense GEMM per output band ============
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def unfused_launch(
-        ctx: DeviceContext, iteration: Int
+        ctx: DeviceContext[], iteration: Int
     ) raises {
         mut cb_hs,
         mut cb_w,
@@ -537,14 +545,14 @@ def bench_shape[
                 .unsafe_offset(Int(idx[2]))
             ).unsafe_load[width=width]()
 
-        kv_cache_store_ragged[target="gpu"](
+        kv_cache_store_ragged(
             main_collection.get_key_cache(layer_idx),
             (total_seq, MAIN_KV_HEADS, HEAD_SIZE),
             iro_tt,
             k_in,
             ctx,
         )
-        kv_cache_store_ragged[target="gpu"](
+        kv_cache_store_ragged(
             main_collection.get_value_cache(layer_idx),
             (total_seq, MAIN_KV_HEADS, HEAD_SIZE),
             iro_tt,
@@ -552,7 +560,7 @@ def bench_shape[
             ctx,
         )
         comptime if HAS_INDEXER:
-            kv_cache_store_ragged[target="gpu"](
+            kv_cache_store_ragged(
                 index_collection.get_key_cache(layer_idx),
                 (total_seq, 1, HEAD_SIZE),
                 iro_tt,

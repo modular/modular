@@ -55,29 +55,76 @@ bool isAMDGPU(TargetInfoAttr target,
   return llvm::is_contained(allowedGPUs, target.getArch());
 }
 
+/// gfx942 implements the `fnuz` fp8 pair, CDNA4 and newer the OCP pair. Both
+/// reach them through the same `cvt.pk.fp8` mnemonic, so lowering a cast on
+/// the architecture that implements the other encoding is off by a binade: the
+/// two differ in exponent bias. These report the same window as the stdlib's
+/// `_amdgcn_native_float8_cast`.
+bool hasNativeFNUZFloat8(TargetInfoAttr target) {
+  return isAMDGPU(target, {"gfx942"});
+}
+
+bool hasNativeOCPFloat8(TargetInfoAttr target) {
+  return isAMDGPU(target, {"gfx950", "gfx1250"});
+}
+
+LLVM::InlineAsmOp createInlineAsm(POPLoweringBuilder &builder, Location loc,
+                                  StringRef asmStr, StringRef asmConstraints,
+                                  Type resultType,
+                                  SmallVector<Value> operands) {
+  auto asmDialect =
+      LLVM::AsmDialectAttr::get(builder.getContext(), LLVM::AsmDialect::AD_ATT);
+  return LLVM::InlineAsmOp::create(
+      builder, loc, resultType, operands, asmStr, asmConstraints,
+      /*has_side_effects=*/false,
+      /*is_align_stack=*/false, LLVM::TailCallKind::None,
+      /*convergent=*/false, asmDialect,
+      /*operand_attrs=*/mlir::ArrayAttr());
+}
+
+template <typename IntType>
+Value createConstant(POPLoweringBuilder &builder, Location loc,
+                     uint64_t value) {
+  return LLVM::ConstantOp::create(
+      builder, loc, builder.getIntegerType(sizeof(IntType) * 8), value);
+}
+
+Value createConstant(POPLoweringBuilder &builder, Location loc,
+                     llvm::APFloat value) {
+  return LLVM::ConstantOp::create(builder, loc, builder.getF32Type(), value);
+}
+
+Value extractElement(POPLoweringBuilder &builder, Location loc, Type resultType,
+                     Value value, unsigned index) {
+  return LLVM::ExtractElementOp::create(
+      builder, loc, resultType, value,
+      createConstant<uint32_t>(builder, loc, index));
+}
+
 //===----------------------------------------------------------------------===//
 // AMDGPUCastToLLVM
 //===----------------------------------------------------------------------===//
 
 /// Lowers `pop.cast`s that have a faster AMDGPU-specific instruction sequence
-/// (f32->bf16 and f32<->f8 conversions). Registered with a higher benefit than
-/// the generic `ConvertPOPCast`, so it runs first; when the cast isn't one it
-/// handles, it fails and the generic pattern takes over.
-struct AMDGPUCastToLLVM : public ConvertPOPToLLVMPattern<POP::CastOp> {
-  using ConvertPOPToLLVMPattern::ConvertPOPToLLVMPattern;
+/// (f32->bf16 and f32<->f8 conversions). Failure selects the generic
+/// `pop.cast` lowering.
+class AMDGPUCastToLLVM {
+public:
+  explicit AMDGPUCastToLLVM(POPToLLVMTypeConverter &converter)
+      : converter(converter) {}
 
-  LogicalResult matchAndRewrite(POP::CastOp op, POP::CastOpAdaptor adaptor,
-                                DirectRewriter &rewriter) const override {
-    TargetInfoAttr target = getTypeConverter()->getTarget();
+  LogicalResult lower(POP::CastOp op, Value input,
+                      POPLoweringBuilder &builder) const {
+    TargetInfoAttr target = converter.getTarget();
     if (!target || !target.getTriple().isAMDGPU())
       return failure();
 
-    return convertToTargetSpecificCast(rewriter, op, adaptor.getInput());
+    return convertToTargetSpecificCast(builder, op, input);
   }
 
 private:
   Type getConvertedScalarType(SIMDType simd) const {
-    return convertType(
+    return converter.convertType(
         SIMDType::get(simd.getContext(), /*size=*/1, *simd.getResolvedDType()));
   }
 
@@ -93,10 +140,10 @@ private:
   ///   - reduce compile time as stdlib's code won't be parsed and will simply
   ///   be represented by `pop.cast`
   LogicalResult
-  convertF32ToBF16OnAMDGPU(DirectRewriter &rewriter, POP::CastOp op,
+  convertF32ToBF16OnAMDGPU(POPLoweringBuilder &rewriter, POP::CastOp op,
                            Value value, APFloat::Semantics fromFloatSemantics,
                            APFloat::Semantics toFloatSemantics) const {
-    assert(getTypeConverter()->getTarget().getTriple().isAMDGPU() &&
+    assert(converter.getTarget().getTriple().isAMDGPU() &&
            "fast lowering of f32 to bf16 is only supported on AMDGPU");
     assert(POP::FastmathFlagsInterface(op).isFast() &&
            "fast lowering of f32 to bf16 requires `fast` on the cast");
@@ -123,7 +170,7 @@ private:
                           vecI64, {value})
               .getResult(0);
 
-      Type vecI32 = convertType(
+      Type vecI32 = converter.convertType(
           SIMDType::get(rewriter.getContext(), /*size=*/1, KGENDType::ui32));
       Value lsb = createInlineAsm(rewriter, loc, "v_bfe_u32 $0, $1, 16, 1",
                                   "=v,v", vecI32, {value})
@@ -177,7 +224,7 @@ private:
     return success();
   }
 
-  Value getClampedFloatValue(DirectRewriter &rewriter, Location loc,
+  Value getClampedFloatValue(POPLoweringBuilder &rewriter, Location loc,
                              Value value, APFloat::Semantics floatSemantics,
                              size_t size, Type outType) const {
     APFloat m = APFloat::getLargest(APFloat::EnumToSemantics(floatSemantics));
@@ -207,13 +254,13 @@ private:
     return clamped;
   }
 
-  Value getIsNaN(DirectRewriter &rewriter, Location loc, Value value,
+  Value getIsNaN(POPLoweringBuilder &rewriter, Location loc, Value value,
                  APFloat::Semantics floatSemantics, size_t size) const {
     // Using FCmp with predicate of FCMP_UNO to check nan
     // FCMP_UNO 	True if unordered: isnan(X) | isnan(Y)
     // https://llvm.org/doxygen/classllvm_1_1CmpInst.html#a2be3583dac92a031fa1458d4d992c78b
-    Type type = convertType(SIMDType::get(rewriter.getContext(), size,
-                                          KGENDType(DType(DType::ui1))));
+    Type type = converter.convertType(SIMDType::get(
+        rewriter.getContext(), size, KGENDType(DType(DType::ui1))));
     Value result = LLVM::FCmpOp::create(
         rewriter, loc, type, mlir::LLVM::FCmpPredicate::uno, value, value);
     return result;
@@ -222,11 +269,11 @@ private:
   /// Helper function to convert scalar of F32 to F8 (F8E4M3FNUZ or F8E5M2FNUZ)
   /// on AMDGPU without replacing the operation
   Value
-  convertF32ToF8OnAMDGPUHelper(DirectRewriter &rewriter, POP::CastOp op,
+  convertF32ToF8OnAMDGPUHelper(POPLoweringBuilder &rewriter, POP::CastOp op,
                                Value value, Type outType,
                                APFloat::Semantics fromFloatSemantics,
                                APFloat::Semantics toFloatSemantics) const {
-    assert(getTypeConverter()->getTarget().getTriple().isAMDGPU() &&
+    assert(converter.getTarget().getTriple().isAMDGPU() &&
            "fast lowering of f32 to f8 is only supported on AMDGPU");
 
     Location loc = op.getLoc();
@@ -331,11 +378,11 @@ private:
   }
 
   LogicalResult
-  convertF32ToF8OnAMDGPU(DirectRewriter &rewriter, POP::CastOp op, Value value,
-                         APFloat::Semantics fromFloatSemantics,
+  convertF32ToF8OnAMDGPU(POPLoweringBuilder &rewriter, POP::CastOp op,
+                         Value value, APFloat::Semantics fromFloatSemantics,
                          APFloat::Semantics toFloatSemantics) const {
     SmallVector<Type> types;
-    if (failed(getTypeConverter()->convertTypes(op->getResultTypes(), types)))
+    if (failed(converter.convertTypes(op->getResultTypes(), types)))
       return failure();
 
     Value converted =
@@ -347,11 +394,11 @@ private:
   }
 
   Value
-  convertF8ToF32OnAMDGPUHelper(DirectRewriter &rewriter, POP::CastOp op,
+  convertF8ToF32OnAMDGPUHelper(POPLoweringBuilder &rewriter, POP::CastOp op,
                                Value value, Type outType,
                                APFloat::Semantics fromFloatSemantics,
                                APFloat::Semantics toFloatSemantics) const {
-    assert(getTypeConverter()->getTarget().getTriple().isAMDGPU() &&
+    assert(converter.getTarget().getTriple().isAMDGPU() &&
            "fast lowering of f32 to f8 is only supported on AMDGPU");
 
     Location loc = op.getLoc();
@@ -460,13 +507,13 @@ private:
   }
 
   LogicalResult
-  convertF8ToF32OnAMDGPU(DirectRewriter &rewriter, POP::CastOp op, Value value,
-                         APFloat::Semantics fromFloatSemantics,
+  convertF8ToF32OnAMDGPU(POPLoweringBuilder &rewriter, POP::CastOp op,
+                         Value value, APFloat::Semantics fromFloatSemantics,
                          APFloat::Semantics toFloatSemantics) const {
 
     Value converted = convertF8ToF32OnAMDGPUHelper(
-        rewriter, op, value, convertType(op.getType()), fromFloatSemantics,
-        toFloatSemantics);
+        rewriter, op, value, converter.convertType(op.getType()),
+        fromFloatSemantics, toFloatSemantics);
 
     rewriter.replaceOp(op, converted);
     return success();
@@ -475,10 +522,10 @@ private:
   /// Convert a `pop.cast` into optimized sequence of asm instructions that
   /// are known to be more efficient for a target than general LLVM's
   /// conversion.
-  LogicalResult convertToTargetSpecificCast(DirectRewriter &rewriter,
+  LogicalResult convertToTargetSpecificCast(POPLoweringBuilder &rewriter,
                                             POP::CastOp cast,
                                             Value value) const {
-    TargetInfoAttr target = getTypeConverter()->getTarget();
+    TargetInfoAttr target = converter.getTarget();
     if (!target)
       return failure();
 
@@ -517,11 +564,9 @@ private:
       // what stdlib does for now. Might be better to use approach similar to
       // NVPTX backend of getting SM version and expecting targeted GPU has at
       // least that version.
-      if (simd) {
-        if (target.getTriple().isAMDGPU()) {
-          return convertF32ToF8OnAMDGPU(rewriter, cast, value,
-                                        fromFloatSemantics, toFloatSemantics);
-        }
+      if (simd && hasNativeOCPFloat8(target)) {
+        return convertF32ToF8OnAMDGPU(rewriter, cast, value, fromFloatSemantics,
+                                      toFloatSemantics);
       }
       return failure();
     }
@@ -530,7 +575,7 @@ private:
     if (fromFloatSemantics == llvm::APFloat::Semantics::S_IEEEsingle &&
         (toFloatSemantics == llvm::APFloat::Semantics::S_Float8E4M3FNUZ ||
          toFloatSemantics == llvm::APFloat::Semantics::S_Float8E5M2FNUZ)) {
-      if (simd && target.getTriple().isAMDGPU()) {
+      if (simd && hasNativeFNUZFloat8(target)) {
         return convertF32ToF8OnAMDGPU(rewriter, cast, value, fromFloatSemantics,
                                       toFloatSemantics);
       }
@@ -545,12 +590,9 @@ private:
       // what stdlib does for now. Might be better to use approach similar to
       // NVPTX backend of getting SM version and expecting targeted GPU has at
       // least that version.
-      if (simd) {
-        if (target.getTriple().isAMDGPU()) {
-          // Convert F8 (either e4m3fn or e5m2) to F32 on amd mi355x and newer.
-          return convertF8ToF32OnAMDGPU(rewriter, cast, value,
-                                        fromFloatSemantics, toFloatSemantics);
-        }
+      if (simd && hasNativeOCPFloat8(target)) {
+        return convertF8ToF32OnAMDGPU(rewriter, cast, value, fromFloatSemantics,
+                                      toFloatSemantics);
       }
       return failure();
     }
@@ -560,7 +602,7 @@ private:
          fromFloatSemantics == llvm::APFloat::Semantics::S_Float8E5M2FNUZ) &&
         toFloatSemantics == llvm::APFloat::Semantics::S_IEEEsingle) {
 
-      if (simd && target.getTriple().isAMDGPU()) {
+      if (simd && hasNativeFNUZFloat8(target)) {
         return convertF8ToF32OnAMDGPU(rewriter, cast, value, fromFloatSemantics,
                                       toFloatSemantics);
       }
@@ -569,6 +611,8 @@ private:
     }
     return failure();
   }
+
+  POPToLLVMTypeConverter &converter;
 };
 
 class AMDGPULowering final : public TargetLowering {
@@ -585,10 +629,16 @@ public:
     return verifyNoGPUHeapAllocation(op);
   }
 
-  void populateLowerPOPToLLVMPatterns(mlir::RewritePatternSet &patterns,
-                                      mlir::LLVMTypeConverter &converter,
-                                      TargetInfoAttr target) const override {
-    patterns.add<AMDGPUCastToLLVM>(converter, mlir::PatternBenefit(2));
+  LogicalResult
+  lowerFunctionLocalPOPToLLVM(Operation *op, ValueRange operands,
+                              mlir::LLVMTypeConverter &converter,
+                              POPLoweringBuilder &builder) const override {
+    auto cast = dyn_cast<POP::CastOp>(op);
+    if (!cast)
+      return failure();
+    auto &popConverter = static_cast<POPToLLVMTypeConverter &>(converter);
+    return AMDGPUCastToLLVM(popConverter)
+        .lower(cast, operands.front(), builder);
   }
 
   void markExportedKernel(mlir::Operation *func) const override {
@@ -699,14 +749,24 @@ public:
       TargetInfoAttr target,
       llvm::function_ref<void(KGENDType from, KGENDType to)> addConversion)
       const override {
-    addConversion(KGENDType::f8e5m2, KGENDType::f32);
-    addConversion(KGENDType::f8e5m2fnuz, KGENDType::f32);
-    addConversion(KGENDType::f8e4m3fn, KGENDType::f32);
-    addConversion(KGENDType::f8e4m3fnuz, KGENDType::f32);
-    addConversion(KGENDType::f32, KGENDType::f8e5m2);
-    addConversion(KGENDType::f32, KGENDType::f8e5m2fnuz);
-    addConversion(KGENDType::f32, KGENDType::f8e4m3fn);
-    addConversion(KGENDType::f32, KGENDType::f8e4m3fnuz);
+    // Which fp8 types convert natively depends on the architecture: gfx942
+    // implements the `fnuz` pair, and CDNA4 and newer implement the OCP pair.
+    // The two use a different exponent bias, so declaring one where the
+    // hardware has the other lowers to an instruction that is off by a
+    // binade. This window is what the stdlib's `_amdgcn_native_float8_cast`
+    // reports.
+    if (hasNativeFNUZFloat8(target)) {
+      addConversion(KGENDType::f8e5m2fnuz, KGENDType::f32);
+      addConversion(KGENDType::f8e4m3fnuz, KGENDType::f32);
+      addConversion(KGENDType::f32, KGENDType::f8e5m2fnuz);
+      addConversion(KGENDType::f32, KGENDType::f8e4m3fnuz);
+    }
+    if (hasNativeOCPFloat8(target)) {
+      addConversion(KGENDType::f8e5m2, KGENDType::f32);
+      addConversion(KGENDType::f8e4m3fn, KGENDType::f32);
+      addConversion(KGENDType::f32, KGENDType::f8e5m2);
+      addConversion(KGENDType::f32, KGENDType::f8e4m3fn);
+    }
   }
 
   // This is max only target

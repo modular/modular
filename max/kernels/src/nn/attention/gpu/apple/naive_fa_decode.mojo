@@ -47,14 +47,13 @@ Partial-buffer layout (partition-last / contiguous):
 
 from std.collections import OptionalReg
 from max.gpu import WARP_SIZE, block_idx, lane_id, thread_idx
-from max.gpu.host import DeviceContext
+from max.gpu.host import DeviceContext, GridBlockLaunchConfig
 from std.math import ceildiv, exp
 from std.sys import llvm_intrinsic
-from std.utils.index import Index
 from std.utils.numerics import get_accum_type
 
 from layout import TensorEngine, TileTensor
-from layout.tile_layout import (
+from layout.layout import (
     TensorLayout,
     row_major,
 )
@@ -166,15 +165,15 @@ def naive_fa_decode_apple_core[
     l_partial: TileTensor[
         p_type, p_layout, MutAnyOrigin, Engine=LPartialEngine
     ],
-    q: TileTensor[q_type, q_layout, ImmutAnyOrigin, Engine=QEngine],
+    q: TileTensor[q_type, q_layout, ImmAnyOrigin, Engine=QEngine],
     k: k_t,
     v: v_t,
     mask_functor: mask_t,
     valid_length: TileTensor[
-        .uint32, valid_length_layout, ImmutAnyOrigin, Engine=VLEngine
+        .uint32, valid_length_layout, ImmAnyOrigin, Engine=VLEngine
     ],
     sink_weights: OptionalReg[
-        TileTensor[q_type, sink_layout, ImmutAnyOrigin, Engine=SinkEngine]
+        TileTensor[q_type, sink_layout, ImmAnyOrigin, Engine=SinkEngine]
     ],
     scale: Float32,
     batch_size: Int32,
@@ -390,7 +389,7 @@ def naive_fa_decode_apple_core[
             if j < end:
                 var s = _apple_simd_sum(partials[kk]) * scale
                 scores[kk] = mask_functor.mask(
-                    Index(batch_id, head_id, score_row, j), s
+                    (Int(batch_id), Int(head_id), Int(score_row), Int(j)), s
                 )
 
         var m_tile = scores.reduce_max()
@@ -464,17 +463,17 @@ def naive_fa_decode_apple_stitch[
         output_type, output_layout, MutAnyOrigin, Engine=OutEngine
     ],
     o_partial: TileTensor[
-        p_type, p_layout, ImmutAnyOrigin, Engine=OPartialEngine
+        p_type, p_layout, ImmAnyOrigin, Engine=OPartialEngine
     ],
     m_partial: TileTensor[
-        p_type, p_layout, ImmutAnyOrigin, Engine=MPartialEngine
+        p_type, p_layout, ImmAnyOrigin, Engine=MPartialEngine
     ],
     l_partial: TileTensor[
-        p_type, p_layout, ImmutAnyOrigin, Engine=LPartialEngine
+        p_type, p_layout, ImmAnyOrigin, Engine=LPartialEngine
     ],
     k: k_t,
     valid_length: TileTensor[
-        .uint32, valid_length_layout, ImmutAnyOrigin, Engine=VLEngine
+        .uint32, valid_length_layout, ImmAnyOrigin, Engine=VLEngine
     ],
     max_prompt_len: Int32,
     # Full key count for the dense decode path; mirrors the producer so the
@@ -576,11 +575,11 @@ def naive_fa_decode_apple[
     _use_valid_length: Bool = False,
     _is_cache_length_accurate: Bool = False,
 ](
-    q: TileTensor[mut=False, address_space=.GENERIC, ...],
+    q: TileTensor[mut=False, address_space=.generic, ...],
     k: k_t,
     v: v_t,
     mask_functor: mask_t,
-    output: TileTensor[mut=True, output_type, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, output_type, address_space=.generic, ...],
     valid_length: ImmutTileTensor1D[.uint32],
     scale: Float32,
     batch_size: Int,
@@ -747,8 +746,10 @@ def naive_fa_decode_apple[
                     Int32(depth),
                     Int32(group),
                     Int32(num_partitions),
-                    grid_dim=(num_partitions, batch_size, num_heads),
-                    block_dim=WARP_SIZE,
+                    execution_config=GridBlockLaunchConfig(
+                        grid_dim=(num_partitions, batch_size, num_heads),
+                        block_dim=WARP_SIZE,
+                    ),
                 )
 
     comptime stitch_kernel = naive_fa_decode_apple_stitch[
@@ -783,8 +784,10 @@ def naive_fa_decode_apple[
         Int32(num_heads),
         Int32(depth),
         Int32(num_partitions),
-        grid_dim=(num_heads, batch_size),
-        block_dim=depth,
+        execution_config=GridBlockLaunchConfig(
+            grid_dim=(num_heads, batch_size),
+            block_dim=depth,
+        ),
     )
 
     # Keep the partial buffers alive until both kernels have been enqueued.

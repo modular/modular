@@ -22,13 +22,20 @@ llvm_source.configure(
         # be bridged, so wholesale AGPR reclassification would be illegal.
         # Tracking: MOCO-4155.
         "//bazel/public-patches:llvm-mfma-allow-non-mai-users.patch",
-        # MLIR timers are keyed by the pass instance pointer, so a pass at a
-        # recycled address inherits the previous pass's timer and reports its
-        # time under that pass's name. Under --mlir-timing, mojo runs several
-        # pass managers into one root scope, and LowerKGENToLLVM intermittently
-        # vanishes from the report. The MLIR counterpart of the --llvm-timing
-        # fix in llvm/llvm-project#218492.
-        "//bazel/public-patches:llvm-mlir-timing-recycled-key.patch",
+        # Don't merge stores into HVX vectors without auto-HVX:
+        # https://github.com/llvm/llvm-project/pull/242323
+        "//bazel/public-patches:llvm-hexagon-store-merge-no-autohvx.patch",
+        # Don't fold to a floating-point vector constant of illegal scalars
+        # once types are legal:
+        # https://github.com/llvm/llvm-project/pull/247214
+        "//bazel/public-patches:llvm-hexagon-fp-const-illegal-scalar.patch",
+        # Adds optional_targets (below): backends whose libraries exist but
+        # stay out of the default aggregates, libLLVM and Targets.def.
+        "//bazel/public-patches:llvm-optional-targets.patch",
+        # Restores llc-driver for the OpenCL hardware plugin's spirv-llc.
+        # Temporary: upstream removed it in
+        # https://github.com/llvm/llvm-project/pull/244971
+        "//bazel/public-patches:llvm-llc-driver.patch",
     ],
 )
 
@@ -41,5 +48,11 @@ llvm_configure.configure(
         "AMDGPU",
         "Hexagon",
         "NVPTX",
+    ],
+    optional_targets = [
+        # Linked only by its explicit users (the OpenCL hardware plugin),
+        # never into libLLVM. Temporary: remove it once a plugin can build
+        # against its own LLVM target set.
+        "SPIRV",
     ],
 )

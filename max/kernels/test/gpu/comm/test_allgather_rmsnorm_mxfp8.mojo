@@ -77,7 +77,7 @@ def _gathered_value[dtype: DType](row: Int, col: Int) -> Scalar[dtype]:
 
 def _run_case[
     in_dtype: DType, ngpus: Int, num_cols: Int, route_two_launch: Bool = False
-](num_rows: Int, list_of_ctx: List[DeviceContext]) raises:
+](num_rows: Int, list_of_ctx: List[DeviceContext[]]) raises:
     """Byte-compare the fused epilogue against gather+norm followed by quantize.
 
     Arm B always enters through `_dispatch_ag_norm_quant`; `route_two_launch`
@@ -179,7 +179,7 @@ def _run_case[
         list_of_ctx[i].synchronize()
 
     comptime ShardType = TileTensor[
-        in_dtype, type_of(row_major(Coord(Index(0, num_cols)))), ImmutAnyOrigin
+        in_dtype, type_of(row_major(Coord(Index(0, num_cols)))), ImmAnyOrigin
     ]
     comptime FullType = TileTensor[
         mut=True,
@@ -200,12 +200,12 @@ def _run_case[
         MutAnyOrigin,
     ]
     comptime GammaType = TileTensor[
-        in_dtype, type_of(row_major(Coord(Index(0)))), ImmutAnyOrigin
+        in_dtype, type_of(row_major(Coord(Index(0)))), ImmAnyOrigin
     ]
 
     var in_shards = Array[_, ngpus](
         fill_with=lambda (i: Int) -> ShardType: ShardType(
-            rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+            rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                 shard_dev[i].unsafe_ptr()
             ),
             row_major(Coord(Index(config.rank_units(i), num_cols))),
@@ -226,7 +226,7 @@ def _run_case[
                 row_major(Coord(Index(num_rows, num_cols))),
             ),
             GammaType(
-                rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+                rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                     gamma_dev[i].unsafe_ptr()
                 ),
                 row_major(Coord(Index(num_cols))),
@@ -288,7 +288,7 @@ def _run_case[
             row_major(Coord(Index(num_rows, num_cols))),
         )
         var gamma_view = GammaType(
-            rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+            rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                 gamma_dev[i].unsafe_ptr()
             ),
             row_major(Coord(Index(num_cols))),
@@ -299,6 +299,7 @@ def _run_case[
         # locals reach the device as host-stack pointers and the stores land
         # out of bounds.
         @inline(.always)
+        @__allow_legacy_any_origin_fields
         def mx_epilogue[
             width: Int
         ](row: Int, col: Int, val: SIMD[in_dtype, width]) {
@@ -334,6 +335,7 @@ def _run_case[
         # This branch owes the SAME outputs as the fused one; dropping the
         # `quantize_mx_amd` leaves them stale and arm A catches it (verified).
         @inline(.always)
+        @__allow_legacy_any_origin_fields
         def two_launch_with_quant() raises {imm}:
             comptime if not route_two_launch:
                 # Poison: `threshold = full_bytes` forces the fused branch, so
@@ -421,18 +423,10 @@ def _run_case[
                 distinct_scales.append(b)
 
     print(
-        "  M=",
-        num_rows,
-        " quant_mismatch=",
-        total_quant_mismatch,
-        " scale_mismatch=",
-        total_scale_mismatch,
-        " normed_mismatch=",
-        total_normed_mismatch,
-        " nonzero=",
-        nonzero_quant,
-        " distinct_scales=",
-        len(distinct_scales),
+        t"  M= {num_rows}  quant_mismatch= {total_quant_mismatch} "
+        t" scale_mismatch= {total_scale_mismatch}  normed_mismatch="
+        t" {total_normed_mismatch}  nonzero= {nonzero_quant}  distinct_scales="
+        t" {len(distinct_scales)}"
     )
 
     assert_equal(
@@ -472,7 +466,7 @@ def main() raises:
         print("SKIPPED: the MXFP8 quantize path is CDNA4-only")
         return
 
-    var list_of_ctx = List[DeviceContext]()
+    var list_of_ctx = List[DeviceContext[]]()
     for i in range(num_devices):
         list_of_ctx.append(DeviceContext(device_id=i))
     assert_true(enable_p2p(), "failed to enable P2P access between GPUs")

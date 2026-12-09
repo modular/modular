@@ -38,7 +38,7 @@ comptime layout = row_major[GRID_HEIGHT, GRID_WIDTH]()
 
 # An interface for this Mojo module must be exported to Python.
 @export
-def PyInit_mandelbrot_mojo() abi("C") -> PythonObject:
+def PyInit_mandelbrot_mojo() abi(.c) -> PythonObject:
     try:
         # A Python module is constructed, matching the name of this Mojo module.
         var module = PythonModuleBuilder("mandelbrot_mojo")
@@ -119,7 +119,7 @@ def draw_mandelbrot(
     tensor: TileTensor[int_dtype, type_of(layout), ...], iterations: Int32
 ) raises -> String:
     """Visualizes the Mandelbrot set as ASCII art."""
-    comptime sr = StringSlice("....,c8M@jawrpogOQEPGJ")
+    comptime sr = StringSpan("....,c8M@jawrpogOQEPGJ")
     var buffer = String()
     for row in range(GRID_HEIGHT):
         for col in range(GRID_WIDTH):

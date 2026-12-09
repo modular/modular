@@ -10,6 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
+"""The Qwen2.5-VL pipeline model."""
 
 from __future__ import annotations
 
@@ -30,8 +31,8 @@ from max.graph.weights import (
     WeightsAdapter,
 )
 from max.nn.kv_cache import KVCacheInputs
-from max.nn.layer import Module
-from max.nn.transformer import ReturnLogits
+from max.nn.legacy.layer import Module
+from max.nn.outputs import ReturnLogits
 from max.pipelines.context import TextAndVisionContext
 from max.pipelines.lib import (
     AlwaysSignalBuffersMixin,
@@ -42,7 +43,7 @@ from max.pipelines.lib import (
     PipelineModelWithKVCache,
 )
 from max.pipelines.lib.graph_specs import GraphRole, GraphSpec
-from max.pipelines.lib.memory_estimation import MemoryPlan
+from max.pipelines.lib.memory_plan import MemoryPlan
 
 from .batch_processor import Qwen2_5VLBatchProcessor
 from .model_config import Qwen2_5VLConfig
@@ -60,7 +61,8 @@ class Qwen2_5VLInputs(ModelInputs):
 
     This class encapsulates the input tensors required for the Qwen2.5VL model execution,
     including both text and vision inputs. Vision inputs are optional and can be None
-    for text-only processing."""
+    for text-only processing.
+    """
 
     tokens: Buffer
     """Tensor containing the input token IDs."""

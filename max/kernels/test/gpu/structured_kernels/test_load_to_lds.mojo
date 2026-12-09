@@ -10,7 +10,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Tests alias-scoped raw-buffer DMA into LDS."""
+"""Tests alias-scoped raw-buffer DMA into LDS, and the LDS reads back out of
+it: a fragment a lane wide (BF16 8, float8 16) and the dword (float8 4) the
+staged E8M0 scale rows are read with."""
 
 from max.gpu import lane_id, WARP_SIZE
 from max.gpu.host import DeviceContext
@@ -26,16 +28,18 @@ from structured_kernels.amd_tile_io import _load_from_lds, _load_to_lds
 def _copy_through_lds[
     dtype: DType,
     width: Int,
+    src_origin: MutOrigin,
+    dst_origin: MutOrigin,
 ](
-    src: MutPointer[Scalar[dtype], MutAnyOrigin],
-    dst: MutPointer[Scalar[dtype], MutAnyOrigin],
+    src: MutPointer[Scalar[dtype], src_origin],
+    dst: MutPointer[Scalar[dtype], dst_origin],
     valid_elements: Int32,
 ):
     var smem = unsafe_stack_allocation[
         WARP_SIZE * width,
         Scalar[dtype],
         alignment=16,
-        address_space=.SHARED,
+        address_space=.shared,
     ]()
     var lane = Int(lane_id())
     var offset = lane * width
@@ -67,7 +71,9 @@ def _run_case[dtype: DType, width: Int](ctx: DeviceContext) raises:
     var dev_out = ctx.enqueue_create_buffer[dtype](count)
     ctx.enqueue_copy(dev_in, host_in)
 
-    ctx.enqueue_function[_copy_through_lds[dtype, width]](
+    ctx.enqueue_function[
+        _copy_through_lds[dtype, width, origin_of(dev_in), origin_of(dev_out)]
+    ](
         dev_in,
         dev_out,
         Int32(count),
@@ -84,7 +90,9 @@ def _run_case[dtype: DType, width: Int](ctx: DeviceContext) raises:
 
     comptime valid_elements = count // 2
     dev_out.enqueue_fill(Scalar[dtype](7))
-    ctx.enqueue_function[_copy_through_lds[dtype, width]](
+    ctx.enqueue_function[
+        _copy_through_lds[dtype, width, origin_of(dev_in), origin_of(dev_out)]
+    ](
         dev_in,
         dev_out,
         Int32(valid_elements),
@@ -109,4 +117,5 @@ def _run_case[dtype: DType, width: Int](ctx: DeviceContext) raises:
 def main() raises:
     with DeviceContext() as ctx:
         _run_case[.bfloat16, 8](ctx)
+        _run_case[.float8_e4m3fn, 4](ctx)
         _run_case[.float8_e4m3fn, 16](ctx)

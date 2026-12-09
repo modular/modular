@@ -2026,60 +2026,11 @@ def MO_TanhOp : MO_ElementWiseUnaryFloatMonoTypeOp<"tanh", [MO_ExpensiveElementw
 }
 
 //===----------------------------------------------------------------------===//
-// Softmax-like ops
-//===----------------------------------------------------------------------===//
-
-class MO_SoftmaxLikeOp<string name, list<Trait> traits = []> :
-  MO_TensorOp<name, traits # [
-    AllDTypesMatch<["input", "result"]>,
-    AllShapeAttrsMatch<["input", "result"]>,
-    MO_ParamDeclaration,
-    MO_SingleDevice,
-    Pure,
-  ]> {
-  let arguments = (ins MO_Tensor:$input, IndexAttr:$axis);
-  let results = (outs MO_Tensor:$result);
-  let assemblyFormat = [{
-    `(` $input `)` `[` `axis` `=` $axis `]` attr-dict `:`
-    functional-type($input, results)
-  }];
-}
-
-def MO_LogSoftmaxOp : MO_SoftmaxLikeOp<"reduce.logsoftmax"> {
-  let summary = "Logarithmic softmax operation";
-  let description = [{
-    Returns `log(softmax(x, axis))`.
-
-    Example:
-
-    ```mlir
-      %arg: !mo.tensor<[2, 3], f32>
-      %axis: !mo.tensor<[], si64>
-      %res = mo.logsoftmax(%arg, %axis) : !mo.tensor<[2, 3], f32>
-    ```
-  }];
-}
-
-def MO_SoftmaxOp : MO_SoftmaxLikeOp<"reduce.softmax"> {
-  let summary = "Softmax operation";
-  let description = [{
-    Returns `exp(x) / sum(exp(x))`, summing along `axis`.
-
-    Example:
-
-    ```mlir
-      %arg: !mo.tensor<[2, 3], f32>
-      %axis: !mo.tensor<[], si64>
-      %res = mo.softmax(%arg, %axis) : (!mo.tensor<[2, 3], f32>, !mo.tensor<[], si64>) -> !mo.tensor<[2, 3], f32>
-    ```
-  }];
-}
-
-//===----------------------------------------------------------------------===//
 // Reduction ops
 //===----------------------------------------------------------------------===//
 
-class MO_ReductionOp<string name, list<Trait> traits = []> :
+class MO_ReductionOp<string name, list<Trait> traits = [],
+                     code extraDeclarations = ""> :
   MO_TensorOp<name, traits # [
     MO_ReductionTraits,
     MO_SingleDevice,
@@ -2116,7 +2067,7 @@ class MO_ReductionOp<string name, list<Trait> traits = []> :
       setAxisAttr(::mlir::IntegerAttr::get(
           ::mlir::IndexType::get(getContext()), axis));
     }
-  }];
+  }] # extraDeclarations;
 }
 
 // Reduction operations where the input and result type match
@@ -2160,19 +2111,19 @@ class MO_ImplicitAxisReductionOp<string name, list<Trait> traits = []> :
   }];
 }
 
-def MO_ReduceMulOp : MO_MonotypeReductionOp<"reduce.mul", [
+def MO_ReduceMulOp : MO_ImplicitAxisReductionOp<"reduce.mul", [
   DeclareOpInterfaceMethods<MO_Staticization>,
 ]> {
   let summary = "Product reduction operation";
   let description = [{
-    Reduces `input` across `axis` (numpy semantics) to its product,
-    keeping that axis as size 1.
+    Reduces `input` to its product along the one dimension that is a static
+    1 in the result.
 
     Example:
 
     ```mlir
       %arg: !mo.tensor<[2, 3], f32>
-      %res = mo.reduce.mul(%arg) [axis = 1] : (
+      %res = mo.reduce.mul(%arg) : (
         !mo.tensor<[2, 3], f32>) -> !mo.tensor<[2, 1], f32>
     ```
   }];
@@ -2226,59 +2177,45 @@ def MO_ReduceMaxOp : MO_ImplicitAxisReductionOp<"reduce.max"> {
   }];
 }
 
-//===----------------------------------------------------------------------===//
-// Normalization ops
-//===----------------------------------------------------------------------===//
-
-def MO_ReduceRMSNormOp : MO_TensorOp<"reduce.rms_norm", [
-  AllDTypesMatch<["input", "result"]>,
-  AllShapeAttrsMatch<["input", "result"]>,
-  MO_ParamDeclaration,
+def MO_ReduceMeanVarOp : MO_TensorOp<"reduce.mean_var", [
+  AllDTypesMatch<["input", "count", "mean", "m2"]>,
+  AllShapeAttrsMatch<["count", "mean", "m2"]>,
   MO_SingleDevice,
   Pure,
 ]> {
-  let summary = "RMS normalization operation";
+  let summary = "Running mean and variance reduction operation";
   let description = [{
-    Computes `input / sqrt(mean(input^2) + epsilon) * (weight + weight_offset)`.
-
-    `epsilon` and `weight_offset` are compile-time constants: targets that
-    need scalar constants as attributes cannot take them as operands.
-
-    `multiply_before_cast` false (Llama-style) casts to the output dtype
-    before multiplying by the weight; true (Gemma-style) multiplies first.
+    Reduces `input` along the one dimension that is a static 1 in the
+    results, to Welford's running statistics: the element `count`, the
+    `mean`, and `m2`, the sum of squared deviations from the mean. The
+    variance is `m2 / count`.
 
     Example:
 
     ```mlir
-      %res = mo.reduce.rms_norm(%input, %weight)
-        {epsilon = #M.dense_array<9.99999997E-7> : tensor<f32>,
-         weight_offset = #M.dense_array<0.0> : tensor<f32>,
-         multiply_before_cast = false} :
-        (!mo.tensor<[2, 3], bf16, gpu:0>, !mo.tensor<[3], bf16, gpu:0>)
-        -> !mo.tensor<[2, 3], bf16, gpu:0>
+      %arg: !mo.tensor<[2, 3], f32>
+      %count, %mean, %m2 = mo.reduce.mean_var(%arg) : (
+        !mo.tensor<[2, 3], f32>) -> (!mo.tensor<[2, 1], f32>,
+        !mo.tensor<[2, 1], f32>, !mo.tensor<[2, 1], f32>)
     ```
   }];
 
-  let arguments = (ins
-    MO_Tensor:$input,
-    MO_Tensor:$weight,
-    MO_F32ScalarAttr:$epsilon,
-    MO_F32ScalarAttr:$weight_offset,
-    BoolAttr:$multiply_before_cast,
-    MO_ParamDecls:$outputParamDecls
-  );
-  let results = (outs MO_Tensor:$result);
+  let arguments = (ins MO_Tensor:$input);
+  let results = (outs MO_Tensor:$count, MO_Tensor:$mean, MO_Tensor:$m2);
+
   let assemblyFormat = [{
-    `` custom<ParamDecls>($outputParamDecls) `(` operands `)`
-    `{` `epsilon` `=` $epsilon `,` `weight_offset` `=` $weight_offset `,`
-    `multiply_before_cast` `=` $multiply_before_cast `}` attr-dict `:`
-    functional-type(operands, results)
+    `(` operands `)` attr-dict `:` functional-type(operands, results)
   }];
+
+  let hasVerifier = 1;
 }
+
+//===----------------------------------------------------------------------===//
+// Normalization ops
+//===----------------------------------------------------------------------===//
 
 def MO_ReduceGroupNormOp : MO_TensorOp<"reduce.group_norm", [
   AllShapeAttrsMatch<["input", "result"]>,
-  MO_ParamDeclaration,
   MO_SingleDeviceWithHostOperands<["epsilon", "numGroups"]>,
   Pure,
 ]> {
@@ -2301,44 +2238,12 @@ def MO_ReduceGroupNormOp : MO_TensorOp<"reduce.group_norm", [
     MO_Tensor:$gamma,
     MO_Tensor:$beta,
     MO_Tensor:$epsilon,
-    MO_Tensor:$numGroups,
-    MO_ParamDecls:$outputParamDecls
+    MO_Tensor:$numGroups
   );
   let results = (outs MO_Tensor:$result);
   let assemblyFormat = [{
-    `` custom<ParamDecls>($outputParamDecls) `(` operands `)` attr-dict `:`
+    `(` operands `)` attr-dict `:`
     functional-type(operands, results)
-  }];
-}
-
-def MO_ReduceMinAndMaxOp : MO_TensorOp<"reduce.reduce_min_and_max", [
-  MO_ParamDeclaration,
-  MO_SingleDevice,
-  Pure,
-]> {
-  let summary = "Combined minimum and maximum reduction operation";
-  let description = [{
-    Reduces along `axis` to [min, max]: the reduced axis becomes a dimension
-    of size 2.
-
-    Example:
-
-    ```mlir
-      %res = mo.reduce.reduce_min_and_max(%input) [axis = 1] :
-        (!mo.tensor<[2, 10], f32>) -> !mo.tensor<[2, 2], f32>
-    ```
-  }];
-
-  let arguments = (ins
-    MO_Tensor:$input,
-    IndexAttr:$axis,
-    MO_ParamDecls:$outputParamDecls
-  );
-  let results = (outs MO_Tensor:$result);
-  let assemblyFormat = [{
-    `` custom<ParamDecls>($outputParamDecls) `(` $input `)`
-    `[` `axis` `=` $axis `]` attr-dict `:`
-    functional-type($input, results)
   }];
 }
 
@@ -3879,7 +3784,13 @@ def MO_ArgNonzeroOp : MO_TensorOp<"arg_nonzero", [
 //===----------------------------------------------------------------------===//
 
 class MO_ArgMinMaxOp<string mnemonic, list<Trait> traits = []> :
-  MO_ReductionOp<mnemonic, traits> {
+  MO_ReductionOp<mnemonic, traits, [{
+    /// The fold keeps the extremum next to its index, to compare candidates.
+    ::llvm::SmallVector<::mlir::Type> getFoldTypes() {
+      return {getInput().getType().getElementType(),
+              getResult().getType().getElementType()};
+    }
+  }]> {
   let arguments = (ins
     MO_Tensor:$input,
     IndexAttr:$axis,
@@ -4142,14 +4053,19 @@ def MO_ResizeBicubicOp : MO_TensorOp<"resize.bicubic", [
 ]> {
   let summary = "Bicubic resize operation";
   let description = [{
-    Resizes a tensor with bicubic interpolation (Keys' cubic convolution,
-    a = -0.5, over a 4x4 neighborhood).
+    Resizes the height and width of an NCHW tensor with bicubic
+    interpolation. By default the filter is Keys' cubic convolution with
+    a = -0.75 over a 4x4 neighborhood, as torch's bicubic `interpolate`.
+    `antialias` instead uses the a = -0.5 cubic stretched by the downscale
+    factor, with its weights normalized, as torch's `antialias=True` and
+    Pillow's BICUBIC; it runs on the CPU, on a float32 or uint8 input, in
+    float32. A uint8 output rounds half to even and clamps once, on store.
 
     Example:
     ```mlir
       %input : !mo.tensor<[1, 3, 224, 224], f32>
       %size = mo.constant <#M.dense_array<1, 3, 448, 448> : tensor<4xsi64>> : !mo.tensor<[4], si64>
-      %res = mo.resize.bicubic(%input, %size) :
+      %res = mo.resize.bicubic(%input, %size) [antialias = false] :
         (!mo.tensor<[1, 3, 224, 224], f32>, !mo.tensor<[4], si64>) ->
           !mo.tensor<[1, 3, 448, 448], f32>
     ```
@@ -4157,13 +4073,16 @@ def MO_ResizeBicubicOp : MO_TensorOp<"resize.bicubic", [
   let arguments = (ins
     MO_Tensor:$input,
     MO_IndicesTensor:$size,
+    BoolAttr:$antialias,
     MO_ParamDecls:$outputParamDecls
   );
 
   let results = (outs MO_Tensor:$result);
 
   let assemblyFormat = [{
-    `` custom<ParamDecls>($outputParamDecls) `(` operands `)` attr-dict `:` functional-type(operands, results)
+    `` custom<ParamDecls>($outputParamDecls) `(` operands `)`
+    `[` `antialias` `=` $antialias `]` attr-dict `:`
+    functional-type(operands, results)
   }];
 }
 
@@ -4408,7 +4327,7 @@ def MO_InvokeShapeFuncOp : MO_TensorOp<"invoke_shape_func", [
   }];
 
   let arguments = (ins
-    Variadic<AnyTypeOf<[MO_Tensor, MO_List, MO_Opaque]>>:$inputs,
+    Variadic<MO_Tensor>:$inputs,
     StrAttr:$shapeFuncName,
     MO_ParamDecls:$outputParamDecls,
     OptionalAttr<DictionaryAttr>:$kgenParams,
@@ -4453,36 +4372,6 @@ def MO_LayoutTransformOp : MO_TensorOp<"layout.transform", [MO_HostOnly]> {
 
 
 //===----------------------------------------------------------------------===//
-// Temp layer norm ops
-//===----------------------------------------------------------------------===//
-
-def MO_LayerNormOp : MO_TensorOp<"reduce.layer_norm", [
-  MO_ParamDeclaration,
-  MO_SingleDeviceWithHostOperands<["epsilon"]>,
-]> {
-  let summary = "Layer normalization operation";
-  let description = [{
-    Normalizes over the last dimension of `input`; `gamma` and `beta` have
-    shape [channels], the size of that dimension:
-
-      result = (input - mean(input)) / sqrt(var(input) + epsilon) * gamma + beta
-  }];
-
-  let arguments = (ins
-    MO_Tensor:$input,
-    MO_Tensor:$gamma,
-    MO_Tensor:$beta,
-    MO_Tensor:$epsilon,
-    MO_ParamDecls:$outputParamDecls
-  );
-  let results = (outs MO_Tensor:$result);
-  let assemblyFormat = [{
-    `` custom<ParamDecls>($outputParamDecls) `(` operands `)` attr-dict `:`
-    functional-type(operands, results)
-  }];
-}
-
-//===----------------------------------------------------------------------===//
 // DebugPrintOp
 //===----------------------------------------------------------------------===//
 
@@ -4520,7 +4409,8 @@ def MO_DebugPrintOp : MO_TensorOp<"debug.print", [
 //===----------------------------------------------------------------------===//
 
 def MO_DebugTensorPrintOp : MO_TensorOp<"debug.tensor.print", [
-  MO_PreservedDuringKernelLowering,
+  DeclareOpInterfaceMethods<MO_PreservedDuringKernelLowering,
+    ["isDataTypeAgnostic"]>,
   MO_SingleDeviceWithHostOperands<[], ["input"]>,
   MemoryEffects<[MemWrite]>,
 ]> {
@@ -4857,7 +4747,6 @@ def MO_BufferTransferOp : MO_DeviceAgnosticMutableOp<"buffer.transfer", [
 // mo.buffer.
 def MO_BufferCreateOp : MO_Op<"buffer.create", [
   MO_PreservedDuringKernelLowering,
-  Pure,
 ]> {
   let summary = "Creates a buffer on a specific device, optionally initialized.";
   let description = [{
@@ -4880,7 +4769,8 @@ def MO_BufferCreateOp : MO_Op<"buffer.create", [
     // Single-element elements attr of the buffer's dtype (verified).
     OptionalAttr<AnyAttr>:$initValue
   );
-  let results = (outs MO_Buffer:$result);
+
+  let results = (outs Res<MO_Buffer, "result buffer", [MemAlloc]>:$result);
 
   let assemblyFormat = [{
     (` ` `[` `initValue` `=` $initValue^ `]`)? attr-dict `:`
@@ -4948,6 +4838,7 @@ def MO_MutableStoreOp : MO_MutableOp<"mutable.store", [
 }
 
 def MO_MutableStoreSliceOp : MO_MutableOp<"mutable.store.slice", [
+  AllDTypesMatch<["inBuffer", "slice"]>,
   MO_SingleDeviceWithHostOperands<
     /*hostOperands*/["start", "stop", "step"],
     /*deviceOperands*/["inBuffer", "slice"]>,
@@ -5012,6 +4903,7 @@ class MO_DistributedOp<string name, list<Trait> traits = []> :
 def MO_AllReduceSumOp : MO_DistributedOp<"distributed.allreduce.sum", [
   AllTypesMatch<["inputs", "outputs"]>,
   MO_MultiDevice,
+  MO_DistributedExpansion,
 ]> {
   let summary = "Allreduce sum across N devices.";
   let description = [{
@@ -5081,9 +4973,17 @@ def MO_BundledAllReduceSumOp : MO_TensorOp<"bundled.allreduce.sum", [
 ]> {
   let summary = "Per-device allreduce sum, for use inside mo.parallel.";
   let description = [{
-    Per-device allreduce sum inside `mo.parallel`. Takes N peer tensors (from
-    `mo.bundled.expand`), N signal buffers captured from graph scope (chain
-    guarded by the parent's `buffers(...)` clause), and a chain.
+    Per-device allreduce sum inside `mo.parallel`, or in a device graph.
+    Takes the tensors of all N devices in the world (from `mo.bundled.expand`,
+    or through stable slots in a device graph), their N signal buffers
+    (captured from graph scope, chain guarded by the parent's `buffers(...)`
+    clause), and a chain.
+
+    A nonzero `group_size` splits the world into contiguous independent
+    groups, as on `mo.distributed.allreduce.sum`; this device reduces only
+    with the peers in its own group, and shapes need only match within a
+    group. `peer_rank` is this device's index in the world, so in `inputs`
+    and `signalBuffers`.
 
     Example:
     ```mlir
@@ -5102,18 +5002,22 @@ def MO_BundledAllReduceSumOp : MO_TensorOp<"bundled.allreduce.sum", [
     }
     ```
   }];
+  let hasVerifier = 1;
   let hasFolder = 1;
   let arguments = (ins
     Variadic<MO_Tensor>:$inputs,
     Variadic<MO_Buffer>:$signalBuffers,
-    MO_Chain:$inChain
+    MO_Chain:$inChain,
+    DefaultValuedAttr<I64Attr, "0">:$group_size,
+    OptionalAttr<I64Attr>:$peer_rank
   );
   let results = (outs
     MO_Tensor:$output,
     MO_Chain:$outChain
   );
   let assemblyFormat = [{
-    `(` operands `)` attr-dict `:` functional-type(operands, results)
+    `(` operands `)` prop-dict attr-dict `:`
+    functional-type(operands, results)
   }];
 }
 
@@ -5134,7 +5038,9 @@ def MO_BundledBroadcastOp : MO_TensorOp<"bundled.broadcast", [
     this device's output. Every copy, the root's included, reads `input`,
     which the device-graph lowering routes through a stable address slot.
     `root` is the root's index in the signal buffer list, which holds one
-    buffer per device.
+    buffer per device. `peer_rank` is this device's index in that list;
+    without it the kernel takes the rank from the physical device id, which
+    is right only when the devices are 0..N-1 in order.
   }];
   let hasVerifier = 1;
   let hasFolder = 1;
@@ -5142,14 +5048,15 @@ def MO_BundledBroadcastOp : MO_TensorOp<"bundled.broadcast", [
     MO_Tensor:$input,
     Variadic<MO_Buffer>:$signalBuffers,
     MO_Chain:$inChain,
-    DefaultValuedAttr<I64Attr, "0">:$root
+    DefaultValuedAttr<I64Attr, "0">:$root,
+    OptionalAttr<I64Attr>:$peer_rank
   );
   let results = (outs
     MO_Tensor:$output,
     MO_Chain:$outChain
   );
   let assemblyFormat = [{
-    `(` operands `)` (` ` `[` `root` `=` $root^ `]`)? attr-dict `:`
+    `(` operands `)` prop-dict attr-dict `:`
     functional-type(operands, results)
   }];
 }
@@ -5174,21 +5081,26 @@ def MO_BundledAllGatherOp : MO_TensorOp<"bundled.allgather", [
     device, and produces this device's gathered pieces, one per peer in peer
     order, each with the peer's shape on this device. A grouped allgather
     routes part of a shard through a paired group's buffers, which a device
-    graph cannot express, so `group_size` has no per-device form.
+    graph cannot express, so `group_size` has no per-device form. `peer_rank`
+    is this device's index in `inputs` and `signalBuffers`; without it the
+    kernel takes the rank from the physical device id, which is right only
+    when the devices are 0..N-1 in order.
   }];
   let hasVerifier = 1;
   let hasFolder = 1;
   let arguments = (ins
     Variadic<MO_Tensor>:$inputs,
     Variadic<MO_Buffer>:$signalBuffers,
-    MO_Chain:$inChain
+    MO_Chain:$inChain,
+    OptionalAttr<I64Attr>:$peer_rank
   );
   let results = (outs
     Variadic<MO_Tensor>:$outputs,
     MO_Chain:$outChain
   );
   let assemblyFormat = [{
-    `(` operands `)` attr-dict `:` functional-type(operands, results)
+    `(` operands `)` prop-dict attr-dict `:`
+    functional-type(operands, results)
   }];
 }
 
@@ -5220,6 +5132,41 @@ def MO_ReduceScatterSumOp : MO_DistributedOp<"distributed.reducescatter.sum", [
 }
 
 
+def MO_AllToAllOp : MO_DistributedOp<"distributed.all_to_all", [
+  MO_MultiDevice,
+]> {
+  let summary = "All-to-all across N devices.";
+  let description = [{
+    Each device splits its input into `group_size` equal chunks along
+    `split_axis` and sends chunk `j` to rank `j` of its group; each device's
+    output concatenates the chunks it receives, in source rank order, along
+    `concat_axis`. An output has its input's shape with `split_axis` divided
+    by `group_size` and `concat_axis` multiplied by it.
+
+    `group_size` splits the devices into contiguous independent groups (e.g.
+    the TP groups of DP replicas); inputs must have the same shape within a
+    group.
+  }];
+  let hasVerifier = 1;
+  let arguments = (ins
+    Variadic<MO_Tensor>:$inputs,
+    Variadic<MO_Buffer>:$signalBuffers,
+    MO_Chain:$inChain,
+    I64Attr:$split_axis,
+    I64Attr:$concat_axis,
+    I64Attr:$group_size
+  );
+  let results = (outs
+    Variadic<MO_Tensor>:$outputs,
+    MO_Chain:$outChain
+  );
+  let assemblyFormat = [{
+    `(` operands `)` `{` `split_axis` `=` $split_axis `,` `concat_axis` `=`
+    $concat_axis `,` `group_size` `=` $group_size `}` attr-dict `:`
+    functional-type(operands, results)
+  }];
+}
+
 def MO_DistributedScatterOp : MO_DistributedOp<"distributed.scatter", [
   MO_MultiDevice,
 ]> {
@@ -5249,11 +5196,19 @@ def MO_DistributedScatterOp : MO_DistributedOp<"distributed.scatter", [
 def MO_AllGatherOp : MO_DistributedOp<"distributed.allgather", [
   MO_HasDeviceInterface,
   MO_MultiDevice,
+  MO_DistributedExpansion,
 ]> {
   let summary = "AllGather across N devices (variadic).";
   let description = [{
     Concatenates inputs, one per device, along dimension 0 and replicates the
     result on every device.
+
+    With `slice_rows`, device `d` receives only rows
+    `[d * R / N, (d + 1) * R / N)` of each gathered piece, where `R` is the
+    row count of every input and `N` the device count, instead of the whole
+    piece. It needs one full-world group (`group_size` equal to the input
+    count), and its results have `R / N` rows. This moves `N` times fewer
+    bytes than the plain form followed by a row slice, with the same values.
   }];
   let hasVerifier = 1;
   // Folds the single-input case.
@@ -5262,6 +5217,43 @@ def MO_AllGatherOp : MO_DistributedOp<"distributed.allgather", [
     Variadic<MO_Tensor>:$inputs,
     Variadic<MO_Buffer>:$signalBuffers,
     MO_Chain:$inChain,
+    DefaultValuedAttr<I64Attr, "0">:$group_size,
+    DefaultValuedAttr<BoolAttr, "false">:$slice_rows
+  );
+  let results = (outs
+    Variadic<MO_Tensor>:$outputs,
+    MO_Chain:$outChain
+  );
+
+  let assemblyFormat = [{
+    `(` operands `)` `` custom<AllGatherAttrs>($group_size, $slice_rows)
+    attr-dict `:` functional-type(operands, results)
+  }];
+}
+
+def MO_AllGatherConcatOp : MO_DistributedOp<"distributed.allgather.concat", [
+  MO_HasDeviceInterface,
+  MO_MultiDevice,
+]> {
+  let summary = "AllGather across N devices into one tensor per device.";
+  let description = [{
+    Concatenates inputs, one per device, along `axis` and replicates the
+    result on every device. `axis` may be negative. A `group_size` smaller
+    than the input count splits devices into contiguous groups, each of which
+    gathers only its own inputs.
+
+    Unlike `mo.distributed.allgather`, which returns each gathered piece
+    separately, each device receives one tensor, so a target whose collective
+    writes the concatenated tensor directly needs no per-piece copies.
+  }];
+  let hasVerifier = 1;
+  // Folds the single-input case.
+  let hasFolder = 1;
+  let arguments = (ins
+    Variadic<MO_Tensor>:$inputs,
+    Variadic<MO_Buffer>:$signalBuffers,
+    MO_Chain:$inChain,
+    DefaultValuedAttr<I64Attr, "-1">:$axis,
     DefaultValuedAttr<I64Attr, "0">:$group_size
   );
   let results = (outs
@@ -5270,8 +5262,8 @@ def MO_AllGatherOp : MO_DistributedOp<"distributed.allgather", [
   );
 
   let assemblyFormat = [{
-    `(` operands `)` (` ` `[` `group_size` `=` $group_size^ `]`)? attr-dict `:`
-    functional-type(operands, results)
+    `(` operands `)` `` custom<AllGatherConcatAttrs>($axis, $group_size)
+    attr-dict `:` functional-type(operands, results)
   }];
 }
 
@@ -5562,6 +5554,7 @@ def MO_DistributedBroadcastOp : MO_Op<"distributed.broadcast", [
   MO_HasDeviceInterface,
   MO_MultiDeviceFrom<"outputs">,
   MO_TensorOpInterface,
+  MO_DistributedExpansion,
 ]> {
   let summary = "Broadcast from root device to all participating devices.";
   let description = [{

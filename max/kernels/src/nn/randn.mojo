@@ -28,4 +28,4 @@ def random_normal[
     Args:
         output: The output buffer.
     """
-    randn(output.ptr, output.num_elements(), mean, variance)
+    randn(output.unsafe_ptr(), output.num_elements(), mean, variance)

@@ -36,6 +36,7 @@ fails the full-output NaN scan, whatever the sampled comparison covers.
 
 from std.math import ceildiv
 from std.random import random_float64, random_ui64, seed
+from std.utils.coord import Coord
 from std.utils.numerics import isnan, nan
 
 from max.gpu.host import DeviceContext, HostBuffer
@@ -109,7 +110,7 @@ def run_w4a8_block_scaled_matmul[
     *,
     mma_n: Int,
     cta_group: Int,
-    cluster_shape: IndexList[3],
+    cluster_shape: Coord[Int, Int, Int],
     swapAB: Bool = False,
     k_group_size: Int = 1,
     block_swizzle_size: Int = 0,
@@ -213,8 +214,8 @@ def run_w4a8_block_scaled_matmul[
         a_type, b_type, C_DTYPE, SF_DTYPE, SF_DTYPE, True
     ](
         scaling_kind=UMMAKind.KIND_MXF8F6F4,
-        cluster_shape=cluster_shape,
-        mma_shape=(cta_group * 128, mma_n, MMA_K),
+        cluster_shape=(cluster_shape[0], cluster_shape[1], cluster_shape[2]),
+        mma_shape=(Int(cta_group * 128), Int(mma_n), Int(MMA_K)),
         block_swizzle_size=block_swizzle_size,
         cta_group=cta_group,
         AB_swapped=swapAB,
@@ -371,7 +372,7 @@ def fill_w4a8_operands[
             a_host[i] = A_VALUES[Int(random_ui64(0, 7))].cast[W4A8_A_DTYPE]()
     # `K // 2` is a multiple of 64, so whole 8-byte words tile the buffer.
     for word in range(batch * N * (K // 2) // 8):
-        var bits = random_ui64(0, UInt64.MAX)
+        var bits = random_ui64(0, UInt64.max)
         for byte in range(8):
             b_host[word * 8 + byte] = UInt8((bits >> UInt64(8 * byte)) & 0xFF)
 

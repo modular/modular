@@ -10,14 +10,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""The MTP depths an Inkling checkpoint ships beside its trunk."""
+"""Inkling's MTP depths for the ModuleV3 target."""
 
 from .arch import mtp_inkling_draft_arch
-from .model import MTPInklingDraftArchConfig
-from .weight_adapters import convert_inkling_mtp_state_dict
+from .draft import InklingMTPDraft, mtp_draft_registration
 
 __all__ = [
-    "MTPInklingDraftArchConfig",
-    "convert_inkling_mtp_state_dict",
+    "InklingMTPDraft",
+    "mtp_draft_registration",
     "mtp_inkling_draft_arch",
 ]

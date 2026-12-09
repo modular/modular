@@ -16,7 +16,6 @@ from std.sys.info import simd_width_of
 
 from std.algorithm import vectorize
 from std.complex import ComplexSIMD
-from std.memory.alloc import unsafe_alloc
 from max.gpu import global_idx
 from max.gpu.host import DeviceContext, default_accelerator
 from std.testing import assert_equal
@@ -57,7 +56,9 @@ def mandelbrot_kernel[
     return iters
 
 
-def mandelbrot(out_ptr: MutPointer[Scalar[int_type], MutAnyOrigin]):
+def mandelbrot[
+    out_origin: MutOrigin
+](out_ptr: MutPointer[Scalar[int_type], out_origin]):
     # Each task gets a row.
     var row = global_idx.x
     if row >= height:
@@ -90,13 +91,13 @@ def mandelbrot(out_ptr: MutPointer[Scalar[int_type], MutAnyOrigin]):
 
 
 def run_mandelbrot(ctx: DeviceContext) raises:
-    var out_host = unsafe_alloc[Scalar[int_type]](width * height)
+    var out_host = List(length=width * height, fill=Scalar[int_type](0))
 
     var out_device = ctx.enqueue_create_buffer[int_type](width * height)
 
     @inline(.always)
-    def run_mandelbrot(ctx: DeviceContext) raises {imm}:
-        ctx.enqueue_function[mandelbrot](
+    def run_mandelbrot(ctx: DeviceContext[ctx.target]) raises {mut out_device}:
+        ctx.enqueue_function[mandelbrot[origin_of(out_device)]](
             out_device,
             grid_dim=(ceildiv(height, BLOCK_SIZE),),
             block_dim=(BLOCK_SIZE,),

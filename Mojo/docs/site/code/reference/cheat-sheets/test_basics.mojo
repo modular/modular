@@ -10,6 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
+# DOC: Mojo/docs/site/reference/cheat-sheets/basics.mdx
 """Tests for the Mojo "Basics" cheat-sheet card.
 
 The module docstring itself exercises the Comments & docstrings panel.
@@ -20,6 +21,8 @@ The module docstring itself exercises the Comments & docstrings panel.
 #   - no implicit numeric conversion: `var f: Float64 = i` (i: Int) must error
 #   - a bare bracket literal is an `Array`, so `[1, 2, 3].append(4)` must error
 #   - `SIMD` width must be a power of two: `SIMD[DType.float32, 3]` must error
+#   - a `guard` statement's `else` clause must leave the enclosing scope; one
+#     that can fall through must error
 #
 # Not tested (outside a runtime test's reach):
 #   - `mojo build hello.mojo` creates a `hello` executable
@@ -55,6 +58,26 @@ def describe(x: Int) -> String:
             return "power of two"
         case _:
             return "not power of two"
+
+
+def early_exit(maybe_value: Optional[Int], count: Int) -> Int:
+    guard case .some(value) = maybe_value else:
+        return -1
+    guard count > 0 else:
+        return -1
+    # Only compiles if the guard's binding stays in scope after the statement.
+    return value
+
+
+def sum_until_stop(entries: List[Optional[Int]]) -> Int:
+    var total = 0
+    for entry in entries:
+        guard case .some(value) = entry else:
+            continue
+        guard value > 0 else:
+            break
+        total += value
+    return total
 
 
 @fieldwise_init
@@ -106,7 +129,7 @@ def test_conversions() raises:
 
 def test_operators() raises:
     assert_equal(2**10, 1024)
-    assert_equal(pow(2, 10), 1024)
+    # assert_equal(pow(2, 10), 1024) # Removed from sheet. SIMD only. 3 Nov 26
     assert_equal(7 // 2, 3)
     assert_equal(7 % 2, 1)
     var a = 1
@@ -144,6 +167,13 @@ def test_control_flow() raises:
     var x = 3
     var kind = "even" if x % 2 == 0 else "odd"
     assert_equal(kind, "odd")
+
+    assert_equal(early_exit(5, 1), 5)
+    assert_equal(early_exit(None, 1), -1)
+    assert_equal(early_exit(5, 0), -1)
+    var entries: List[Optional[Int]] = [3, None, 4, 0, 10]
+    # `continue` skips the `None`, and `break` stops at 0 before adding 10.
+    assert_equal(sum_until_stop(entries), 7)
 
 
 def test_loops() raises:

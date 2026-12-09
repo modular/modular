@@ -11,7 +11,6 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from std.memory.alloc import unsafe_alloc
 from std.testing import assert_equal
 
 from max.gpu.host import DeviceContext
@@ -31,10 +30,13 @@ def naive_matmul[
     layout_rhs: TensorLayout,
     BM: Int,
     BN: Int,
+    dst_origin: MutOrigin,
+    lhs_origin: ImmOrigin,
+    rhs_origin: ImmOrigin,
 ](
-    dst: TileTensor[.float32, layout_dst, MutAnyOrigin],
-    lhs: TileTensor[.float32, layout_lhs, ImmutAnyOrigin],
-    rhs: TileTensor[.float32, layout_rhs, ImmutAnyOrigin],
+    dst: TileTensor[.float32, layout_dst, dst_origin],
+    lhs: TileTensor[.float32, layout_lhs, lhs_origin],
+    rhs: TileTensor[.float32, layout_rhs, rhs_origin],
 ):
     var dst_tile = dst.tile[BM, BN](block_idx.y, block_idx.x)
     dst_tile[thread_idx.y, thread_idx.x] = 0
@@ -69,13 +71,20 @@ def test_naive_matmul_kernel[
     mat_c.to_device()
 
     comptime naive_matmul_kernel = naive_matmul[
-        type_of(layout_c), type_of(layout_a), type_of(layout_b), BM, BN
+        type_of(layout_c),
+        type_of(layout_a),
+        type_of(layout_b),
+        BM,
+        BN,
+        dst_origin=origin_of(mat_c),
+        lhs_origin=origin_of(mat_a),
+        rhs_origin=origin_of(mat_b),
     ]
 
     ctx.enqueue_function[naive_matmul_kernel](
-        mat_c.device_tensor().as_unsafe_any_origin(),
-        mat_a.device_tensor().as_imm().as_unsafe_any_origin(),
-        mat_b.device_tensor().as_imm().as_unsafe_any_origin(),
+        mat_c.device_tensor(),
+        mat_a.device_tensor().as_imm(),
+        mat_b.device_tensor().as_imm(),
         grid_dim=(N // BN, M // BM),
         block_dim=(BN, BM),
     )
@@ -102,10 +111,13 @@ def sram_blocked_matmul[
     BM: Int,
     BN: Int,
     BK: Int,
+    dst_origin: MutOrigin,
+    lhs_origin: ImmOrigin,
+    rhs_origin: ImmOrigin,
 ](
-    dst: TileTensor[.float32, layout_dst, MutAnyOrigin],
-    lhs: TileTensor[.float32, layout_lhs, ImmutAnyOrigin],
-    rhs: TileTensor[.float32, layout_rhs, ImmutAnyOrigin],
+    dst: TileTensor[.float32, layout_dst, dst_origin],
+    lhs: TileTensor[.float32, layout_lhs, lhs_origin],
+    rhs: TileTensor[.float32, layout_rhs, rhs_origin],
 ):
     comptime assert dst.flat_rank == 2
     comptime assert lhs.flat_rank == 2
@@ -115,13 +127,13 @@ def sram_blocked_matmul[
     var thread_m, thread_n = divmod(thread_idx.x, thread_n_size)
 
     # Preserve the original shape-only Layout's column-major SRAM strides.
-    var lhs_sram_tile = stack_allocation[.float32, address_space=.SHARED](
+    var lhs_sram_tile = stack_allocation[.float32, address_space=.shared](
         col_major[BM, BK]()
     )
 
     # Allocate an SRAM tile of (BK, BN) size with column-major layout for
     # the r.h.s.
-    var rhs_sram_tile = stack_allocation[.float32, address_space=.SHARED](
+    var rhs_sram_tile = stack_allocation[.float32, address_space=.shared](
         col_major[BK, BN]()
     )
 
@@ -144,7 +156,7 @@ def sram_blocked_matmul[
     var dst_local_tile = dst_tile.distribute[thread_layout](thread_idx.x)
     comptime assert dst_local_tile.flat_rank == 2
 
-    var dst_register_tile = stack_allocation[.float32, address_space=.LOCAL](
+    var dst_register_tile = stack_allocation[.float32, address_space=.local](
         row_major[BM // thread_m_size, BN // thread_n_size]()
     ).fill(0)
 
@@ -225,12 +237,15 @@ def test_sram_blocked_matmul(ctx: DeviceContext) raises:
         BM,
         BN,
         BK,
+        dst_origin=origin_of(mat_c),
+        lhs_origin=origin_of(mat_a),
+        rhs_origin=origin_of(mat_b),
     ]
 
     ctx.enqueue_function[sram_blocked_matmul_kernel](
-        mat_c.device_tensor().as_unsafe_any_origin(),
-        mat_a.device_tensor().as_imm().as_unsafe_any_origin(),
-        mat_b.device_tensor().as_imm().as_unsafe_any_origin(),
+        mat_c.device_tensor(),
+        mat_a.device_tensor().as_imm(),
+        mat_b.device_tensor().as_imm(),
         grid_dim=(N // BN, M // BM),
         block_dim=(comptime (thread_layout.size())),
     )
@@ -249,10 +264,13 @@ def single_warp_mma_sync_m16n8k8[
     layout_c: TensorLayout,
     layout_a: TensorLayout,
     layout_b: TensorLayout,
+    mat_c_origin: MutOrigin,
+    mat_a_origin: ImmOrigin,
+    mat_b_origin: ImmOrigin,
 ](
-    mat_c: TileTensor[.float32, layout_c, MutAnyOrigin],
-    mat_a: TileTensor[.float32, layout_a, ImmutAnyOrigin],
-    mat_b: TileTensor[.float32, layout_b, ImmutAnyOrigin],
+    mat_c: TileTensor[.float32, layout_c, mat_c_origin],
+    mat_a: TileTensor[.float32, layout_a, mat_a_origin],
+    mat_b: TileTensor[.float32, layout_b, mat_b_origin],
 ):
     comptime assert (
         layout_a.flat_rank == 2
@@ -349,13 +367,18 @@ def test_single_warp_tf32_m16n8k8_matmul(ctx: DeviceContext) raises:
     mat_c.to_device()
 
     comptime single_warp_mma_sync_m16n8k8_kernel = single_warp_mma_sync_m16n8k8[
-        type_of(layout_c), type_of(layout_a), type_of(layout_b)
+        type_of(layout_c),
+        type_of(layout_a),
+        type_of(layout_b),
+        mat_c_origin=origin_of(mat_c),
+        mat_a_origin=origin_of(mat_a),
+        mat_b_origin=origin_of(mat_b),
     ]
 
     ctx.enqueue_function[single_warp_mma_sync_m16n8k8_kernel](
-        mat_c.device_tensor().as_unsafe_any_origin(),
-        mat_a.device_tensor().as_imm().as_unsafe_any_origin(),
-        mat_b.device_tensor().as_imm().as_unsafe_any_origin(),
+        mat_c.device_tensor(),
+        mat_a.device_tensor().as_imm(),
+        mat_b.device_tensor().as_imm(),
         grid_dim=(1, 1),
         block_dim=(32),
     )
@@ -379,15 +402,18 @@ def sram_blocked_matmul_dynamic_nd_buffer[
     DstEngine: TensorEngine,
     LhsEngine: TensorEngine,
     RhsEngine: TensorEngine,
+    dst_origin: MutOrigin,
+    lhs_origin: ImmOrigin,
+    rhs_origin: ImmOrigin,
 ](
-    dst: TileTensor[.float32, DstLayoutType, MutAnyOrigin, Engine=DstEngine],
-    lhs: TileTensor[.float32, LhsLayoutType, ImmutAnyOrigin, Engine=LhsEngine],
-    rhs: TileTensor[.float32, RhsLayoutType, ImmutAnyOrigin, Engine=RhsEngine],
+    dst: TileTensor[.float32, DstLayoutType, dst_origin, Engine=DstEngine],
+    lhs: TileTensor[.float32, LhsLayoutType, lhs_origin, Engine=LhsEngine],
+    rhs: TileTensor[.float32, RhsLayoutType, rhs_origin, Engine=RhsEngine],
 ):
-    var lhs_sram_tile = stack_allocation[.float32, address_space=.SHARED](
+    var lhs_sram_tile = stack_allocation[.float32, address_space=.shared](
         col_major[BM, BK]()
     )
-    var rhs_sram_tile = stack_allocation[.float32, address_space=.SHARED](
+    var rhs_sram_tile = stack_allocation[.float32, address_space=.shared](
         col_major[BK, BN]()
     )
 
@@ -408,7 +434,7 @@ def sram_blocked_matmul_dynamic_nd_buffer[
     # |      .        .      ...   |     .         ...   .     |    .
     # |      .        .      ...   |     .         ...   .     |    .
 
-    var dst_register_tile = stack_allocation[.float32, address_space=.LOCAL](
+    var dst_register_tile = stack_allocation[.float32, address_space=.local](
         row_major[2, 2]()
     ).fill(0)
 
@@ -467,16 +493,13 @@ def test_sram_blocked_matmul_dynamic_nd_buffer(ctx: DeviceContext) raises:
 
     comptime thread_layout = row_major[TH_M, TH_N]()
 
-    var mat_c_ptr = unsafe_alloc[Float32](M * N)
-    var mat_a_ptr = unsafe_alloc[Float32](M * K)
-    var mat_b_ptr = unsafe_alloc[Float32](K * N)
-
-    for i in range(M * K):
-        mat_a_ptr[i] = Float32(i)
-    for i in range(K * N):
-        mat_b_ptr[i] = Float32(i)
-    for i in range(M * N):
-        mat_c_ptr[i] = 0
+    var mat_c_ptr = List(length=M * N, fill=Float32(0))
+    var mat_a_ptr = List(
+        length=M * K, fill_with=lambda (i: Int) -> Float32: Float32(i)
+    )
+    var mat_b_ptr = List(
+        length=K * N, fill_with=lambda (i: Int) -> Float32: Float32(i)
+    )
 
     var mat_c_dev = ctx.enqueue_create_buffer[.float32](M * N)
     var mat_a_dev = ctx.enqueue_create_buffer[.float32](M * K)
@@ -501,18 +524,24 @@ def test_sram_blocked_matmul_dynamic_nd_buffer(ctx: DeviceContext) raises:
         type_of(mat_c).Engine,
         type_of(mat_a).Engine,
         type_of(mat_b).Engine,
+        dst_origin=mat_c.origin,
+        lhs_origin=mat_a.origin,
+        rhs_origin=mat_b.origin,
     ]
 
     ctx.enqueue_function[sram_blocked_matmul_dynamic_nd_buffer_kernel](
-        mat_c.as_unsafe_any_origin(),
-        mat_a.as_imm().as_unsafe_any_origin(),
-        mat_b.as_imm().as_unsafe_any_origin(),
+        mat_c,
+        mat_a.as_imm(),
+        mat_b.as_imm(),
         grid_dim=(N // BN, M // BM),
         block_dim=(comptime (thread_layout.size())),
     )
 
     ctx.enqueue_copy(mat_c_ptr, mat_c_dev)
     ctx.synchronize()
+    # Keep these host lists alive until their async copies complete.
+    _ = mat_a_ptr^
+    _ = mat_b_ptr^
 
     for m in range(M):
         for n in range(N):

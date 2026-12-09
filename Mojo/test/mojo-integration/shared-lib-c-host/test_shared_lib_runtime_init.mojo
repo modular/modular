@@ -31,7 +31,7 @@ from std.runtime import initialize_runtime
 
 
 @export("mojo_parallel_sum")
-def mojo_parallel_sum(n: Int64) abi("C") -> Int64:
+def mojo_parallel_sum(n: Int64) abi(.c) -> Int64:
     initialize_runtime()
 
     var count = Int(n)

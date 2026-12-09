@@ -10,7 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Tests for :func:`max.experimental.sharding.auto_reshard` and the picker."""
+"""Tests for :func:`max.tensor.sharding.auto_reshard` and the picker."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ from typing import Any, NamedTuple
 import pytest
 from max.driver import CPU
 from max.dtype import DType
-from max.experimental.sharding import (
+from max.tensor.sharding import (
     ALL_TRANSITIONS,
     DEFAULT_TRANSITIONS,
     AxisAssignment,
@@ -36,11 +36,11 @@ from max.experimental.sharding import (
     Transition,
     auto_reshard,
 )
-from max.experimental.sharding._auto_reshard import (
+from max.tensor.sharding._auto_reshard import (
     _AUTO_RESHARD_POLICY,
     pick_reshard_action,
 )
-from max.experimental.sharding.action import Action
+from max.tensor.sharding.action import Action
 
 
 def policy() -> tuple[frozenset[Transition], str]:
@@ -154,7 +154,9 @@ class TestRaiseMode:
         cheaper, chosen = [l for l in text.splitlines() if "x{P->" in l]
         assert "x{P->S0}" in cheaper and cheaper.endswith("not allowed")
         assert "x{P->R}" in chosen and chosen.endswith("chosen, reshards x")
-        assert "  x = transfer_to(x, DeviceMapping(mesh, (R,)))" in text
+        assert (
+            "  x = transfer_to(x, DeviceMapping(mesh, (Replicated(),)))" in text
+        )
         assert '  with auto_reshard(mode="silent"):' in text
         assert 'with auto_reshard(ALL_TRANSITIONS, mode="silent")' in text
 
@@ -250,6 +252,76 @@ class TestAllowedTransitions:
             pytest.raises(ShardingError, match=r"arg0\{P->R\}"),
         ):
             pick(partial_input)
+
+
+@pytest.fixture
+def partial_on_both_axes() -> RuleCall:
+    """Builds rows that allreduce or reduce-scatter a Partial on "dp" and "tp"."""
+    lay = layout(mesh_2d(), (1024,), P, P)
+    return rule_call(
+        lay, AxisAssignment((R,), (R,)), AxisAssignment((S0,), (S0,))
+    )
+
+
+class TestPerAxisTransitions:
+    def test_a_named_axis_takes_its_own_set(
+        self, partial_on_both_axes: RuleCall
+    ) -> None:
+        with auto_reshard(
+            ALL_TRANSITIONS, axes={"dp": {(Partial, Replicated)}}, mode="silent"
+        ):
+            assert inputs(pick(partial_on_both_axes)) == (R, S0)
+
+    def test_an_axis_the_mesh_lacks_is_ignored(
+        self, partial_input: RuleCall
+    ) -> None:
+        with auto_reshard(
+            ALL_TRANSITIONS, axes={"cp": {(Partial, Replicated)}}, mode="silent"
+        ):
+            assert inputs(pick(partial_input)) == (S0,)
+
+    def test_an_inner_default_keeps_a_named_axis(
+        self, partial_on_both_axes: RuleCall
+    ) -> None:
+        with auto_reshard(axes={"dp": {(Partial, Replicated)}}, mode="silent"):
+            with auto_reshard(ALL_TRANSITIONS):
+                assert inputs(pick(partial_on_both_axes)) == (R, S0)
+
+    def test_an_inner_block_naming_the_axis_replaces_it(
+        self, partial_on_both_axes: RuleCall
+    ) -> None:
+        with auto_reshard(
+            ALL_TRANSITIONS, axes={"dp": {(Partial, Replicated)}}, mode="silent"
+        ):
+            with auto_reshard(axes={"dp": ALL_TRANSITIONS}):
+                assert inputs(pick(partial_on_both_axes)) == (S0, S0)
+            assert inputs(pick(partial_on_both_axes)) == (R, S0)
+
+    def test_no_allowed_row_on_a_named_axis_raises(
+        self, partial_on_both_axes: RuleCall
+    ) -> None:
+        with (
+            auto_reshard(
+                ALL_TRANSITIONS,
+                axes={"dp": {(Sharded, Replicated)}},
+                mode="silent",
+            ),
+            pytest.raises(ShardingError) as info,
+        ):
+            pick(partial_on_both_axes)
+        text = str(info.value)
+        assert "no resharding on mesh axis 'dp'" in text
+        assert 'axes={"dp": {(Sharded, Replicated)}}, mode="silent")' in text
+        assert (
+            'axes={"dp": {(Partial, Replicated), (Sharded, Replicated)}}'
+            in text
+        ), "the recommendation widens the named axis"
+
+    def test_a_bare_pair_in_axes_is_rejected(self) -> None:
+        bare: Any = (Partial, Replicated)
+        with pytest.raises(TypeError, match="pairs of placement types"):
+            with auto_reshard(axes={"dp": bare}):
+                pass
 
 
 class TestScoping:

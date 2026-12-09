@@ -27,7 +27,11 @@ from max.gpu import (
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
 from max.gpu.host.info import is_cpu
-from std.memory import unsafe_stack_allocation
+from max.gpu.primitives.grid_controls import (
+    PDL,
+    PDLLevel,
+    pdl_launch_attributes,
+)
 from layout import (
     DefaultEngine,
     TensorLayout,
@@ -48,7 +52,7 @@ def _argsort_cpu[
     InputEngine: TensorEngine = DefaultEngine[element_width=1],
 ](
     indices: TileTensor[
-        mut=True, address_space=.GENERIC, Engine=IndicesEngine, ...
+        mut=True, address_space=.generic, Engine=IndicesEngine, ...
     ],
     input: TileTensor[mut=False, Engine=InputEngine, ...],
 ) raises:
@@ -74,10 +78,10 @@ def _argsort_cpu[
             ),
         )
 
-    elementwise[simd_width_of[indices.dtype](), target="cpu"](
+    elementwise[simd_width_of[indices.dtype]()](
         fill_indices_iota,
         Coord(indices.num_elements()),
-        DeviceContext(api="cpu"),
+        DeviceContext.cpu(),
     )
 
     def cmp_fn(
@@ -103,13 +107,13 @@ def _sentinel_val[dtype: DType, ascending: Bool]() -> Scalar[dtype]:
         ascending: Sort direction.
 
     Returns:
-        MAX_FINITE for ascending sort, MIN_FINITE for descending sort.
+        max_finite for ascending sort, min_finite for descending sort.
     """
 
     comptime if ascending:
-        return Scalar[dtype].MAX_FINITE
+        return Scalar[dtype].max_finite
     else:
-        return Scalar[dtype].MIN_FINITE
+        return Scalar[dtype].min_finite
 
 
 @__llvm_metadata(MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](256))
@@ -148,57 +152,60 @@ def _bitonic_local_sort_kernel[
     comptime BLOCK_SIZE = 256
     var tid = thread_idx.x
     var gid: Int = block_idx.x * BLOCK_SIZE + tid
-    var shared_vals = unsafe_stack_allocation[
-        BLOCK_SIZE,
-        Scalar[input_dtype],
-        address_space=.SHARED,
-    ]()
-    var shared_idxs = unsafe_stack_allocation[
-        BLOCK_SIZE,
-        Scalar[indices_dtype],
-        address_space=.SHARED,
-    ]()
+    @__address_space(.shared)
+    var shared_vals_storage = Array[Scalar[input_dtype], BLOCK_SIZE](
+        uninitialized=True
+    )
+    var shared_vals = shared_vals_storage.unsafe_ptr()
+    @__address_space(.shared)
+    var shared_idxs_storage = Array[Scalar[indices_dtype], BLOCK_SIZE](
+        uninitialized=True
+    )
+    var shared_idxs = shared_idxs_storage.unsafe_ptr()
 
-    if gid < _n_arg:
-        shared_vals.unsafe_store(tid, input_arg.load[width=1]((gid,)))
-        shared_idxs.unsafe_store(tid, indices_arg.load[width=1]((gid,)))
-    else:
-        shared_vals.unsafe_store(tid, _sentinel_val[input_dtype, ascending]())
-        shared_idxs.unsafe_store(tid, Scalar[indices_dtype](-1))
+    with PDL():
+        if gid < _n_arg:
+            shared_vals.unsafe_store(tid, input_arg.load[width=1]((gid,)))
+            shared_idxs.unsafe_store(tid, indices_arg.load[width=1]((gid,)))
+        else:
+            shared_vals.unsafe_store(
+                tid, _sentinel_val[input_dtype, ascending]()
+            )
+            shared_idxs.unsafe_store(tid, Scalar[indices_dtype](-1))
 
-    var k = 2
-    while k <= BLOCK_SIZE:
-        var j = k >> 1
-        while j > 0:
-            barrier()
-            var partner = tid ^ j
-            if partner > tid:
-                var vi = shared_vals.unsafe_load(tid)
-                var vp = shared_vals.unsafe_load(partner)
+        var k = 2
+        while k <= BLOCK_SIZE:
+            var j = k >> 1
+            while j > 0:
+                barrier()
+                var partner = tid ^ j
+                if partner > tid:
+                    var vi = shared_vals.unsafe_load(tid)
+                    var vp = shared_vals.unsafe_load(partner)
 
-                var cmp_val: Bool
-                comptime if ascending:
-                    cmp_val = vi > vp
-                else:
-                    cmp_val = vi < vp
+                    var cmp_val: Bool
+                    comptime if ascending:
+                        cmp_val = vi > vp
+                    else:
+                        cmp_val = vi < vp
 
-                # Global merges require adjacent blocks to form bitonic runs.
-                var direction = (gid & k) == 0
-                if cmp_val == direction:
-                    shared_vals.unsafe_store(tid, vp)
-                    shared_vals.unsafe_store(partner, vi)
-                    var ii = shared_idxs.unsafe_load(tid)
-                    shared_idxs.unsafe_store(
-                        tid, shared_idxs.unsafe_load(partner)
-                    )
-                    shared_idxs.unsafe_store(partner, ii)
-            j >>= 1
-        k <<= 1
+                    # Global merges require adjacent blocks to form bitonic runs.
+                    var direction = (gid & k) == 0
+                    if cmp_val == direction:
+                        shared_vals.unsafe_store(tid, vp)
+                        shared_vals.unsafe_store(partner, vi)
+                        var ii = shared_idxs.unsafe_load(tid)
+                        shared_idxs.unsafe_store(
+                            tid, shared_idxs.unsafe_load(partner)
+                        )
+                        shared_idxs.unsafe_store(partner, ii)
+                j >>= 1
+            k <<= 1
 
-    barrier()
-    if gid < _n_arg:
-        input_arg.store((gid,), shared_vals.unsafe_load(tid))
-        indices_arg.store((gid,), shared_idxs.unsafe_load(tid))
+        barrier()
+        if gid < _n_arg:
+            input_arg.store((gid,), shared_vals.unsafe_load(tid))
+            indices_arg.store((gid,), shared_idxs.unsafe_load(tid))
 
 
 @__llvm_metadata(MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](256))
@@ -241,46 +248,49 @@ def _bitonic_merge_local_kernel[
     comptime BLOCK_SIZE = 256
     var tid = thread_idx.x
     var gid: Int = block_idx.x * BLOCK_SIZE + tid
-    var shared_vals = unsafe_stack_allocation[
-        BLOCK_SIZE,
-        Scalar[input_dtype],
-        address_space=.SHARED,
-    ]()
-    var shared_idxs = unsafe_stack_allocation[
-        BLOCK_SIZE,
-        Scalar[indices_dtype],
-        address_space=.SHARED,
-    ]()
+    @__address_space(.shared)
+    var shared_vals_storage = Array[Scalar[input_dtype], BLOCK_SIZE](
+        uninitialized=True
+    )
+    var shared_vals = shared_vals_storage.unsafe_ptr()
+    @__address_space(.shared)
+    var shared_idxs_storage = Array[Scalar[indices_dtype], BLOCK_SIZE](
+        uninitialized=True
+    )
+    var shared_idxs = shared_idxs_storage.unsafe_ptr()
 
-    shared_vals.unsafe_store(tid, input_arg.load[width=1]((gid,)))
-    shared_idxs.unsafe_store(tid, indices_arg.load[width=1]((gid,)))
+    with PDL():
+        shared_vals.unsafe_store(tid, input_arg.load[width=1]((gid,)))
+        shared_idxs.unsafe_store(tid, indices_arg.load[width=1]((gid,)))
 
-    var j = BLOCK_SIZE >> 1
-    while j > 0:
+        var j = BLOCK_SIZE >> 1
+        while j > 0:
+            barrier()
+            var partner = tid ^ j
+            if partner > tid:
+                var vi = shared_vals.unsafe_load(tid)
+                var vp = shared_vals.unsafe_load(partner)
+
+                var cmp_val: Bool
+                comptime if ascending:
+                    cmp_val = vi > vp
+                else:
+                    cmp_val = vi < vp
+
+                var direction = (gid & _stage) == 0
+                if cmp_val == direction:
+                    shared_vals.unsafe_store(tid, vp)
+                    shared_vals.unsafe_store(partner, vi)
+                    var ii = shared_idxs.unsafe_load(tid)
+                    shared_idxs.unsafe_store(
+                        tid, shared_idxs.unsafe_load(partner)
+                    )
+                    shared_idxs.unsafe_store(partner, ii)
+            j >>= 1
+
         barrier()
-        var partner = tid ^ j
-        if partner > tid:
-            var vi = shared_vals.unsafe_load(tid)
-            var vp = shared_vals.unsafe_load(partner)
-
-            var cmp_val: Bool
-            comptime if ascending:
-                cmp_val = vi > vp
-            else:
-                cmp_val = vi < vp
-
-            var direction = (gid & _stage) == 0
-            if cmp_val == direction:
-                shared_vals.unsafe_store(tid, vp)
-                shared_vals.unsafe_store(partner, vi)
-                var ii = shared_idxs.unsafe_load(tid)
-                shared_idxs.unsafe_store(tid, shared_idxs.unsafe_load(partner))
-                shared_idxs.unsafe_store(partner, ii)
-        j >>= 1
-
-    barrier()
-    input_arg.store((gid,), shared_vals.unsafe_load(tid))
-    indices_arg.store((gid,), shared_idxs.unsafe_load(tid))
+        input_arg.store((gid,), shared_vals.unsafe_load(tid))
+        indices_arg.store((gid,), shared_idxs.unsafe_load(tid))
 
 
 def _argsort_gpu_impl[
@@ -353,17 +363,18 @@ def _argsort_gpu_impl[
             return
 
         var partner = i ^ _step
-        if partner > i and partner < _n_arg:
-            var cmp_val: Bool
-            comptime if ascending:
-                cmp_val = input_arg[i] > input_arg[partner]
-            else:
-                cmp_val = input_arg[i] < input_arg[partner]
+        with PDL():
+            if partner > i and partner < _n_arg:
+                var cmp_val: Bool
+                comptime if ascending:
+                    cmp_val = input_arg[i] > input_arg[partner]
+                else:
+                    cmp_val = input_arg[i] < input_arg[partner]
 
-            var bitonic_merge_direction = (i & _stage) == 0
-            if cmp_val == bitonic_merge_direction:
-                swap(input_arg[i], input_arg[partner])
-                swap(indices_arg[i], indices_arg[partner])
+                var bitonic_merge_direction = (i & _stage) == 0
+                if cmp_val == bitonic_merge_direction:
+                    swap(input_arg[i], input_arg[partner])
+                    swap(indices_arg[i], indices_arg[partner])
 
     # ---- Main orchestration ----
 
@@ -384,6 +395,7 @@ def _argsort_gpu_impl[
         Int32(n),
         block_dim=BLOCK_SIZE,
         grid_dim=ceildiv(n, BLOCK_SIZE),
+        attributes=pdl_launch_attributes(PDLLevel.ON),
     )
 
     # Phase 2: Global merge stages (for stages beyond BLOCK_SIZE).
@@ -401,6 +413,7 @@ def _argsort_gpu_impl[
                 Int32(k),
                 block_dim=BLOCK_SIZE,
                 grid_dim=ceildiv(n, BLOCK_SIZE),
+                attributes=pdl_launch_attributes(PDLLevel.ON),
             )
             j //= 2
 
@@ -421,6 +434,7 @@ def _argsort_gpu_impl[
             Int32(k),
             block_dim=BLOCK_SIZE,
             grid_dim=ceildiv(n, BLOCK_SIZE),
+            attributes=pdl_launch_attributes(PDLLevel.ON),
         )
         k *= 2
 
@@ -481,7 +495,6 @@ def _argsort_gpu[
                 simd_width_of[indices.dtype, target=ctx.target](),
                 simd_width_of[input.dtype, target=ctx.target](),
             ),
-            target="gpu",
             _trace_description="argsort_fill_indices",
         ](fill_indices_iota_no_padding, Coord(n), ctx)
 
@@ -538,7 +551,6 @@ def _argsort_gpu[
     # power of 2, so we set the simdwidth to be 1.
     elementwise[
         simd_width=1,
-        target="gpu",
         _trace_description="argsort_fill_indices_padded",
     ](fill_indices_iota, Coord(pow_2_length), ctx)
 
@@ -552,7 +564,6 @@ def _argsort_gpu[
     # Extract the unpadded indices from the padded indices.
     elementwise[
         simd_width=simd_width_of[indices.dtype, target=ctx.target](),
-        target="gpu",
         _trace_description="argsort_extract_indices",
     ](extract_indices, Coord(n), ctx)
 
@@ -586,12 +597,11 @@ def _validate_argsort[
 def argsort[
     *,
     ascending: Bool = True,
-    target: StaticString = "cpu",
     IndicesEngine: TensorEngine = DefaultEngine[element_width=1],
     InputEngine: TensorEngine = DefaultEngine[element_width=1],
 ](
     output: TileTensor[
-        mut=True, address_space=.GENERIC, Engine=IndicesEngine, ...
+        mut=True, address_space=.generic, Engine=IndicesEngine, ...
     ],
     input: TileTensor[mut=False, Engine=InputEngine, ...],
     ctx: DeviceContext,
@@ -601,7 +611,6 @@ def argsort[
 
     Parameters:
         ascending: Sort direction (True for ascending, False for descending).
-        target: Target device ("cpu" or "gpu").
         IndicesEngine: Engine of the output (indices) tile.
         InputEngine: Engine of the input tile.
 
@@ -612,13 +621,13 @@ def argsort[
     """
     comptime assert input.flat_rank == 1
     comptime assert output.flat_rank == 1
-    with Trace[TraceLevel.OP, target=target](
+    with Trace[TraceLevel.OP, target=ctx.target.device_kind_label()](
         "argsort",
         task_id=get_safe_task_id(ctx),
     ):
         _validate_argsort[IndicesEngine, InputEngine](input, output)
 
-        comptime if is_cpu[target]():
+        comptime if ctx.target.is_cpu():
             return _argsort_cpu[ascending=ascending](output, input)
         else:
             return _argsort_gpu[ascending=ascending](output, input, ctx)
@@ -630,7 +639,7 @@ def argsort[
     InputEngine: TensorEngine = DefaultEngine[element_width=1],
 ](
     output: TileTensor[
-        mut=True, address_space=.GENERIC, Engine=IndicesEngine, ...
+        mut=True, address_space=.generic, Engine=IndicesEngine, ...
     ],
     input: TileTensor[mut=False, Engine=InputEngine, ...],
 ) raises:

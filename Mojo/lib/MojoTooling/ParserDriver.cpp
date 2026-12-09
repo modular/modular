@@ -16,7 +16,6 @@
 //===----------------------------------------------------------------------===//
 
 #include "Mojo/MojoTooling/ParserDriver.h"
-#include "Mojo/KGENDialect/ParameterEvaluator.h"
 #include "Mojo/LITDialect/LITOps.h"
 #include "Mojo/MojoParser/ASTDecl.h"
 #include "Mojo/MojoParser/DeclResolver.h"
@@ -25,24 +24,16 @@
 #include "Mojo/MojoParser/Lexer.h"
 #include "Mojo/MojoParser/ModuleLoader.h"
 #include "Mojo/MojoParser/SharedState.h"
-#include "Mojo/MojoTooling/PublicASTDecl.h"
-#include "Mojo/POPDialect/POPDialect.h"
 #include "Mojo/Support/CompilerProfiling.h"
 #include "Mojo/ToolCommon/CompilationOptions.h"
 
-#include "ParserDriverImpl.h"
-#include "Support/DebugInfoDialect/IR/DIBuilder.h"
+#include "MojoToolingInternals.h"
 #include "Support/Filesystem/Paths.h"
-#include "Support/Telemetry/Telemetry.h"
-#include "mlir/Bytecode/Encoding.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/OwningOpRef.h"
-#include "mlir/IR/Verifier.h"
-#include "mlir/Support/Timing.h"
-#include "llvm/ADT/ScopeExit.h"
-#include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/SourceMgr.h"
 
+#include <deque>
 #include <filesystem>
 
 using namespace M;
@@ -55,8 +46,10 @@ using llvm::SourceMgr;
 // MojoParserContext::Impl
 //===----------------------------------------------------------------------===//
 
-MojoParserContext::Impl::Impl(llvm::SourceMgr &sourceMgr, ParserConfig &config)
-    : sharedState(sourceMgr, config), replLocMapper(sourceMgr) {
+MojoParserContext::Impl::Impl(llvm::SourceMgr &sourceMgr, MLIRContext *context,
+                              const KGEN::CompilationOptions &options,
+                              const FrontendOptions &frontendOptions)
+    : sharedState(sourceMgr, context, options, frontendOptions) {
   // Create the top-level outer decl, which will contain all things we parse.
   module = ModuleOp::create(UnknownLoc::get(sharedState.getContext()));
   topLevelDecl = &cast<TopLevelModuleASTDecl>(sharedState.declResolver->addDecl(
@@ -70,8 +63,11 @@ MojoParserContext::Impl::Impl(llvm::SourceMgr &sourceMgr, ParserConfig &config)
 // MojoParserContext
 //===----------------------------------------------------------------------===//
 
-MojoParserContext::MojoParserContext(SourceMgr &sourceMgr, ParserConfig &config)
-    : impl(std::make_unique<Impl>(sourceMgr, config)) {}
+MojoParserContext::MojoParserContext(SourceMgr &sourceMgr, MLIRContext *context,
+                                     const KGEN::CompilationOptions &options,
+                                     const FrontendOptions &frontendOptions)
+    : impl(std::make_unique<Impl>(sourceMgr, context, options,
+                                  frontendOptions)) {}
 
 MojoParserContext::~MojoParserContext() {
   // Finalize any imported bytecode now that we've resolved everything. This
@@ -87,36 +83,8 @@ llvm::SourceMgr &MojoParserContext::getSourceMgr() {
 
 SharedState &MojoParserContext::getSharedState() { return impl->sharedState; }
 
-std::vector<std::string>
-MojoParserContext::getModuleSearchDirectories(unsigned fileId) {
-  std::vector<std::string> searchDirs;
-  impl->sharedState.getModuleLoader().traverseImportDirectories(
-      fileId, [&](StringRef dir) {
-        searchDirs.push_back(dir.str());
-        return WalkResult::advance();
-      });
-  return searchDirs;
-}
-
 const KGEN::CompilationOptions &MojoParserContext::getCompilationOptions() {
   return impl->sharedState.options;
-}
-
-ASTDecl *MojoParserContext::getTraitDecl(KGEN::TraitSymbolAttr traitSymbol) {
-  return &impl->sharedState.declResolver->getDeclForTypeSymbol(
-      traitSymbol.getSymbol());
-}
-
-ASTType MojoParserContext::concretizeType(ASTType base,
-                                          ArrayRef<TypedAttr> params,
-                                          ASTType type) {
-  KGEN::ParameterEvaluator evaluator(
-      cast<StructASTDecl>(base.getDecl(getSharedState()))
-          ->getOp()
-          .getInputParams(),
-      params);
-
-  return ASTType(evaluator.replace(evaluator.getReboundType(type.mlirType)));
 }
 
 //===----------------------------------------------------------------------===//
@@ -187,7 +155,8 @@ static ASTDecl *buildModuleDecl(const std::filesystem::path &filepath,
 
 /// Create an ASTDecl for the given package.
 static ASTDecl *buildPackageDecl(const std::filesystem::path &filepath,
-                                 SharedState &sharedState) {
+                                 SharedState &sharedState,
+                                 ArrayRef<std::string> outputNamespace) {
   // If the file is a binary package, just import it.
   if (Filesystem::isMojoBinaryPackagePath(filepath)) {
     return &sharedState.createBinaryPackage(filepath.string(),
@@ -204,13 +173,25 @@ static ASTDecl *buildPackageDecl(const std::filesystem::path &filepath,
     return buildNestedModuleDecl(filepath, sharedState);
 
   // Otherwise, create a new package.
-  return &sharedState.createPackage(filepath.string(),
-                                    getNameForSourcePackage(filepath));
+  std::string name = getNameForSourcePackage(filepath);
+  PackageASTDecl &package = sharedState.createPackage(filepath.string(), name);
+  if (!outputNamespace.empty()) {
+    SmallVector<StringRef> importPath(outputNamespace.begin(),
+                                      outputNamespace.end());
+    importPath.push_back(name);
+    ModuleLoader &loader = sharedState.getModuleLoader();
+    // A failure to bind is reported, which fails the parse.
+    (void)loader.bindPrecompiledPackage(*loader.lookupState(&package),
+                                        importPath);
+  }
+  return &package;
 }
 
 /// Create an ASTDecl for the given module or package.
-static ASTDecl *buildModuleOrPackageDecl(const std::filesystem::path &path,
-                                         SharedState &sharedState) {
+static ASTDecl *
+buildModuleOrPackageDecl(const std::filesystem::path &path,
+                         SharedState &sharedState,
+                         ArrayRef<std::string> outputNamespace = {}) {
   // Handle the case of a file.
   if (path.extension() == ".mojo") {
     SourceMgr &sourceMgr = sharedState.getSourceMgr();
@@ -221,7 +202,7 @@ static ASTDecl *buildModuleOrPackageDecl(const std::filesystem::path &path,
     return buildModuleDecl(path, sourceMgr.getMemoryBuffer(fileId),
                            sharedState);
   }
-  return buildPackageDecl(path, sharedState);
+  return buildPackageDecl(path, sharedState, outputNamespace);
 }
 
 ASTDecl *MojoParserContext::parseFile(unsigned fileId,
@@ -347,8 +328,10 @@ ASTDecl *MojoParserContext::parsePackage(const std::filesystem::path &path) {
 }
 
 ASTDecl *
-MojoParserContext::parseFileOrPackage(const std::filesystem::path &path) {
-  ASTDecl *moduleDecl = buildModuleOrPackageDecl(path, impl->sharedState);
+MojoParserContext::parseFileOrPackage(const std::filesystem::path &path,
+                                      ArrayRef<std::string> outputNamespace) {
+  ASTDecl *moduleDecl =
+      buildModuleOrPackageDecl(path, impl->sharedState, outputNamespace);
   if (!moduleDecl)
     return nullptr;
   impl->sharedState.declResolver->resolveAllReferencedFrom(*moduleDecl);
@@ -365,44 +348,6 @@ ASTDecl *MojoParserContext::parseFileOrPackageNonRecursive(
 
   // Resolve just the top-level decl.
   (void)impl->sharedState.declResolver->resolveBody(*moduleDecl, SMLoc());
-  return moduleDecl;
-}
-
-ASTDecl *MojoParserContext::parseIsolatedFileOrPackage(
-    const std::filesystem::path &path) {
-  ASTDecl *moduleDecl = buildModuleOrPackageDecl(path, impl->sharedState);
-  if (!moduleDecl) {
-    return nullptr;
-  }
-
-  bool isPackage = isa<PackageASTDecl>(moduleDecl);
-
-  std::deque<ASTDecl *> worklist({moduleDecl});
-  while (!worklist.empty()) {
-    auto decl = worklist.back();
-    worklist.pop_back();
-
-    if (isPackage) {
-      if (auto parent = decl->getNearestDeclOfType<PackageASTDecl>();
-          parent != moduleDecl)
-        continue;
-    } else {
-      if (auto parent = decl->getNearestDeclOfType<FileModuleASTDecl>();
-          parent != moduleDecl) {
-        continue;
-      }
-    }
-
-    (void)impl->sharedState.declResolver->resolveBody(*decl, SMLoc());
-    for (auto &[_, decls] : decl->getDeclsInScope()) {
-      for (ASTDecl *childDecl : decls) {
-        if (childDecl->getParentDecl() == decl) {
-          worklist.push_front(childDecl);
-        }
-      }
-    }
-  }
-
   return moduleDecl;
 }
 

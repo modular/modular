@@ -67,8 +67,8 @@ from linalg.matmul.gpu.sm100_structured.default.dispatch_fused_bias_residual imp
 def _verify_buffers_gpu[
     c_type: DType, BLOCK_SIZE: Int
 ](
-    output: ImmPointer[Scalar[c_type], ImmutAnyOrigin],
-    reference: ImmPointer[Scalar[c_type], ImmutAnyOrigin],
+    output: ImmPointer[Scalar[c_type], ImmAnyOrigin],
+    reference: ImmPointer[Scalar[c_type], ImmAnyOrigin],
     length: Int32,
     atol: Float32,
     rtol: Float32,
@@ -85,7 +85,7 @@ def _verify_buffers_gpu[
     """
     var abs_diff_sum: Float32 = 0
     var abs_ref_sum: Float32 = 0
-    var max_violation = Float32.MIN_FINITE
+    var max_violation = Float32.min_finite
     var out_nz: Float32 = 0
     var ref_nz: Float32 = 0
 
@@ -123,7 +123,7 @@ def _check_verification_result[
     BLOCK_SIZE: Int,
     NUM_BLOCKS: Int,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     c_device: DeviceBuffer[c_type],
     c_device_ref: DeviceBuffer[c_type],
     c_size: Int,
@@ -159,7 +159,7 @@ def _check_verification_result[
 
     var total_abs_diff: Float32 = 0
     var total_abs_ref: Float32 = 0
-    var worst_violation = Float32.MIN_FINITE
+    var worst_violation = Float32.min_finite
     var any_out_nz: Float32 = 0
     var any_ref_nz: Float32 = 0
 
@@ -208,7 +208,7 @@ def bench_matmul_tma_epilogue[
     *,
     variant: StringLiteral,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut b: Bench,
     shape_c: Coord,
     shape_a: Coord,
@@ -250,7 +250,7 @@ def bench_matmul_tma_epilogue[
 
     @inline(.always)
     def kernel_launch(
-        ctx: DeviceContext, iteration: Int
+        ctx: DeviceContext[], iteration: Int
     ) raises {var cb_a, var cb_b, var cb_c, var cb_epilogue, imm}:
         var tensor_a = TileTensor(
             cb_a.offset_ptr(iteration), row_major(shape_a)
@@ -480,7 +480,7 @@ def create_tma_epilogue_benches[
     *,
     transpose_b: Bool = True,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut b: Bench,
     m: MType,
     n: NType,

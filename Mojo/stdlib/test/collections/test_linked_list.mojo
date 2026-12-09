@@ -605,15 +605,15 @@ def test_iter() raises:
     assert_equal(it.__next__(), 1)
     assert_equal(it.__next__(), 2)
     assert_equal(it.__next__(), 3)
-    with assert_raises():
-        _ = it.__next__()  # raises StopIteration
+    with assert_raises[StopIteration]():
+        _ = it.__next__()
 
     var riter = l.__reversed__()
     assert_equal(riter.__next__(), 3)
     assert_equal(riter.__next__(), 2)
     assert_equal(riter.__next__(), 1)
-    with assert_raises():
-        _ = riter.__next__()  # raises StopIteration
+    with assert_raises[StopIteration]():
+        _ = riter.__next__()
 
     var i = 0
     for el in l:
@@ -626,9 +626,9 @@ def test_iter() raises:
         i -= 1
 
     var ll = LinkedList[Int]()
-    with assert_raises():
+    with assert_raises[StopIteration]():
         var it = iter(ll)
-        _ = it.__next__()  # raises StopIteration
+        _ = it.__next__()
 
 
 def test_repr_wrap() raises:
@@ -938,6 +938,16 @@ def test_linked_list_prepend_explicit_destroy() raises:
     assert_equal(len(order), 2)
     assert_equal(order[0], 1)
     assert_equal(order[1], 2)
+
+
+def test_insert_pointer_with_mutable_origin() raises:
+    var o = 1
+    var l = LinkedList[Pointer[Int, origin_of(o)]]()
+    l.append(Pointer(to=o))
+    l.prepend(Pointer(to=o))
+    l.insert(1, Pointer(to=o))
+    assert_equal(len(l), 3)
+    assert_equal(l.pop()[], 1)
 
 
 def main() raises:

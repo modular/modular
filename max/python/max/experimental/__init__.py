@@ -10,47 +10,29 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
+"""Reports where the removed ``max.experimental`` API moved in MAX 26.8.
 
-"""Experimental APIs for building, sharding, and running ML workloads.
-
-Built on top of :mod:`max.graph` and :mod:`max.driver`, in three layers that
-each consume the one below:
-
-- :mod:`~max.experimental.nn` -- the ``Module`` base class plus
-  ahead-of-time compilation to a ``CompiledCallable``.
-- :mod:`~max.experimental.functional` -- a one-function-per-op distributed
-  dispatcher (``F.matmul``, ``F.add``, ...).
-- :mod:`~max.experimental.sharding` -- placements, the device mesh, the
-  action data model, a cost model, and the ``auto_reshard`` policy.
-
-The distributed :class:`~max.experimental.tensor.Tensor` ties them together.
-The following example calls ``Tensor.ones()`` to build a 4x8 tensor and
-passes it to ``F.matmul`` along with its transpose:
-
-.. code-block:: python
-
-    from max.experimental import Tensor
-    from max.experimental import functional as F
-
-    x = Tensor.ones((4, 8))
-    y = F.matmul(x, x.T)
-
-.. caution::
-
-    Experimental. The public API is not stable; names and module structure
-    may change.
+``max.experimental`` holds only the ``torch`` and ``cascade`` integrations.
+The experimental eager API it used to provide now lives in the top-level
+``max`` modules, so importing a removed name raises ``ModuleNotFoundError``
+that names the replacement instead of a bare import error. The stub modules
+next to this one apply the same error to ``import max.experimental.nn`` and its
+siblings.
 """
 
-from . import custom, functional, random, tensor, validation
-from .custom import CustomOp
-from .tensor import Tensor
+from __future__ import annotations
 
-__all__ = [
-    "CustomOp",
-    "Tensor",
-    "custom",
-    "functional",
-    "random",
-    "tensor",
-    "validation",
-]
+from typing import NoReturn
+
+from . import _removed
+
+__all__: list[str] = []
+
+
+def __getattr__(name: str) -> NoReturn:
+    """Raises the error for an experimental symbol removed in MAX 26.8."""
+    if name in _removed.REPLACEMENTS or name in _removed.NO_REPLACEMENT:
+        _removed.raise_removed(name)
+    # Probe-only lookups (hasattr, the import system) must still see a plain
+    # missing attribute.
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

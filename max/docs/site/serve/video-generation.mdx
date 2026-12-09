@@ -150,16 +150,17 @@ for text-to-video generation.
 
 :::caution GPU required
 
-To run Wan2.2-T2V-A14B-Diffusers, your system must have a [compatible
-GPU](/packages#gpu-compatibility) with sufficient GPU RAM. Video generation
-is GPU-intensive and typically takes several minutes per clip on a single GPU.
+To run Wan2.2-T2V-A14B-Diffusers, your system must have a
+[compatible GPU](/system-requirements/#gpu-compatibility) with sufficient GPU
+RAM. Video generation is GPU-intensive and typically takes several minutes per
+clip on a single GPU.
 
 :::
 
 System requirements:
 
 <Requirements requirementsData={requirementsWithGPU}
-url="/packages#system-requirements" />
+url="/system-requirements/" />
 
 ### Set up your environment
 
@@ -315,13 +316,12 @@ For the full list of supported video generation models, see
 
 ## Next steps
 
-Now that you can generate videos, explore other inference capabilities and
-deployment options.
+Now that you can generate videos, explore these related features:
 
 - [Image generation](/serve/image-generation): Generate images from
   text prompts or transform existing images using the MAX v1/responses endpoint.
 - [Image and video to text](/serve/image-to-text): Use the MAX chat
   completions endpoint with image or video input to generate descriptions and
   answer questions about visual content.
-- [Deploy MAX on GPU with self-hosted endpoints](/serve/local-to-cloud):
-  Learn how to deploy MAX pipelines to cloud.
+- [Audio generation](/serve/audio-generation): Generate music from a style
+  caption and lyrics using the MAX v1/audio/speech endpoint.

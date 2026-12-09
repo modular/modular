@@ -21,6 +21,7 @@
 #ifndef MLRT_DRIVER_DEVICECONTEXT_LAUNCHTRACEENTRY_H
 #define MLRT_DRIVER_DEVICECONTEXT_LAUNCHTRACEENTRY_H
 
+#include "Support/SymbolExport.h"
 #include "llvm/ADT/StringRef.h"
 
 #include <cstddef>
@@ -34,7 +35,7 @@ class Value;
 namespace M::Driver {
 
 /// Metadata for a trace entry (kernel launch, memcpy, or memset).
-struct KernelLaunchMetadata {
+struct MODULAR_CXX_EXPORT KernelLaunchMetadata {
   /// Type of operation that produced this trace entry
   enum class OperationKind : uint8_t {
     KernelLaunch,
@@ -69,6 +70,14 @@ struct KernelLaunchMetadata {
   size_t memsetByteSize = 0;
   uint64_t memsetValue = 0;
   size_t memsetValueSize = 0;
+
+  // ===== Capture labels (set while a device graph is being captured) =====
+  // The innermost op span open on the enqueuing thread and its thread group
+  // (see Support/Profiling/CaptureLabels.h); the graph's capture keeps the
+  // op's label. Not part of the semantic hash or of the comparisons below:
+  // replay verification must not depend on labels.
+  uint64_t opSeq = 0;
+  uint64_t opThread = 0;
 
   /// Default constructor
   KernelLaunchMetadata() = default;

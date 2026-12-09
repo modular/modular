@@ -31,14 +31,24 @@
 
 namespace M::MAP {
 
-/// Whether `op`'s body contains any `IndexTransformOpInterface` op. A pure
-/// elementwise kernel has none.
+/// Whether `op`'s body contains any `IndexTransformOpInterface` op or
+/// `map.index.concat.select`. A pure elementwise kernel has none.
 bool isViewForeach(IterElementwiseOp op);
 
-/// Whether `store`'s value flows from a transformed load, i.e. its kernel is a
-/// view producer. Follows the store's dataflow, not mere presence of a
-/// transform.
+/// Whether `store`'s value flows from a transformed load or a concat select,
+/// i.e. its kernel is a view producer. Follows the store's dataflow, not mere
+/// presence of a transform.
 bool producesThroughView(StoreOp store);
+
+/// Whether `store`'s value flows from a `map.index.concat.select`.
+bool producesThroughConcatSelect(StoreOp store);
+
+/// Whether `load` sits in a foreach and every load of its tensor there,
+/// through any input slot passing it, reads at a block argument (a loop index
+/// or a select's argument), never at a transformed index. Only there may a
+/// concat select be spliced in: the select must index along the vector the loop
+/// runs.
+bool readsAtIndexArgsOnly(LoadOp load);
 
 /// Whether `op` is a view and nothing else: it has an index transform but no
 /// elementwise compute. Once a view fuses into an elementwise kernel the result
@@ -50,14 +60,15 @@ bool isPureViewForeach(IterElementwiseOp op);
 /// every extra copy re-reads all of them (JSC-30 / MSTDL-2759).
 bool isCheapToDuplicate(IterElementwiseOp op);
 
-/// Whether `load`'s index runs through a `map.index.reshape`. A reshape changes
-/// rank, so `LoopInvariantViewMotion` can't hoist a view fused above it;
-/// nothing may fuse into such a load.
-bool loadIndexCrossesReshape(LoadOp load);
-
-/// Whether a load of `tensor`, a kernel body's block argument, already crosses
-/// a reshape (`loadIndexCrossesReshape`), so no view may fuse into it.
-bool anyLoadCrossesReshape(mlir::Value tensor);
+/// Whether a fusion barrier keeps `src` out of the loads of `tensor`, a kernel
+/// body's block argument that carries `src`'s result. Nothing fuses into a load
+/// past a `map.index.reshape`: a reshape changes rank, so
+/// `LoopInvariantViewMotion` cannot hoist a view above it. An index reader, a
+/// kernel that reads its element index, does not fuse under a view, that is,
+/// into a consumer that loads its result through a slice or transpose:
+/// `LoopInvariantViewMotion` would give it the consumer's index. An index
+/// reader can still read from a view.
+bool crossesFusionBarrier(IterElementwiseOp src, mlir::Value tensor);
 
 /// Clones `src`'s body into `dst` at each load of `src`'s result, at the
 /// load's own index, and replaces that input with `src`'s inputs. Loads of

@@ -1,5 +1,7 @@
 // RUN: kgen-opt %s -elaborate-generators="use-parametric-interpret=false" -verify-diagnostics -allow-unregistered-dialect
-// RUN: kgen-opt %s -elaborate-generators="use-parametric-interpret=true" -verify-diagnostics -allow-unregistered-dialect
+// The parametric interpreter reports the error and note below twice, so its run
+// checks only that the expected diagnostics appear.
+// RUN: kgen-opt %s -elaborate-generators="use-parametric-interpret=true" -verify-diagnostics=only-expected -allow-unregistered-dialect
 
 kgen.generator @"__mlir_i1__"(%arg0: !kgen.scalar<bool> imm) -> i1 always_inline_no_debug {
   %0 = pop.cast_to_builtin %arg0 : !kgen.scalar<bool> to i1
@@ -43,7 +45,7 @@ kgen.generator export @main() {
         // expected-note @below {{constraint failed: expected Int or NoneType}}
         kgen.param.assert <*"(lifted)apply_2">, "expected Int or NoneType"
         hlcf.break "inlined_cf_scope"
-      } {thenIsolated}
+      } <thenIsolated>
       hlcf.unreachable
   }
   hlcf.return

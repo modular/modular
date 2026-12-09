@@ -22,12 +22,14 @@
 #include "MLRT/Driver/DeviceContext/KernelLoadGate.h"
 
 #include "MLRT/Driver/DeviceContext/LaunchTraceRegistry.h"
+#include "MLRT/lib/Driver/DeviceContext/AcceleratorArch.h"
 #include "MLRT/lib/Driver/DeviceContext/HostMemoryInfo.h"
-#include "MLRT/lib/Driver/DeviceContext/MemoryManager.h"
+#include "MLRT/lib/Driver/DeviceContext/PinnedCompletionFlag.h"
+#include "MLRT/lib/Driver/MemoryManager/MemoryManager.h"
 #include "NVML.h"
 #include "Support/HashUtils.h"
 #include "Support/Profiling/Ranges.h"
-#include "Support/max_license/Tracy/Tracy.h"
+#include "Support/max_license/Profiling/ProfileRange.h"
 #include "Support/max_license/Tracy/TracyCuda.h"
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/ScopeExit.h"
@@ -35,6 +37,8 @@
 #include "llvm/Support/FormatVariadic.h"
 #include "llvm/Support/Process.h"
 #include "llvm/Support/Threading.h"
+#include <algorithm>
+#include <cstring>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -43,6 +47,29 @@
 
 using namespace M;
 using namespace M::Driver;
+
+// The id of the capture `stream` is recording into, or 0 when it is not
+// capturing.
+static uint64_t captureIdOf(const CUDADriver &driver, CUstream stream) {
+  CUstreamCaptureStatus status =
+      CUstreamCaptureStatus::CU_STREAM_CAPTURE_STATUS_NONE;
+  unsigned long long captureId = 0;
+  if (driver.cuStreamGetCaptureInfo_v2(stream, &status, &captureId, nullptr,
+                                       nullptr, nullptr) != CUDADriver::SUCCESS)
+    return 0;
+  return status == CUstreamCaptureStatus::CU_STREAM_CAPTURE_STATUS_ACTIVE
+             ? captureId
+             : 0;
+}
+
+// The stream whose launch trace an operation enqueued on `stream` belongs to,
+// or nullptr when it is not traced: `stream` itself, or the capturing stream
+// of the capture `stream` was forked into.
+static void *traceOwner(const CUDADriver &driver, CUstream stream) {
+  return launchTraceRegistry().resolveTraceStream(
+      static_cast<void *>(stream),
+      [&](void *s) { return captureIdOf(driver, static_cast<CUstream>(s)); });
+}
 
 static bool isStreamCapturing(const CUDADriver &driver, CUstream stream) {
   CUstreamCaptureStatus status =
@@ -230,19 +257,6 @@ static Error formatCUDAError(const char *file, int line, const char *func,
 
 static int cudaCCMonolithic(int major, int minor) { return major * 10 + minor; }
 
-static std::string cudaCCToSM(int major, int minor) {
-  std::string sm = "sm_";
-  int cc = cudaCCMonolithic(major, minor);
-  sm += std::to_string(cc);
-
-  // For architectures above 90 we use the "a" variants to enable hardware
-  // specific features at the cost of backward and forward compatibility.
-  if (cc >= 90)
-    sm += "a";
-
-  return sm;
-}
-
 // Finds the NVML handle describing `cuDevice` by matching PCI location.
 //
 // The two libraries index devices independently: NVML enumerates physical
@@ -290,7 +304,8 @@ CUDADevice::CUDADevice(const CUDADriver &driver, int id,
                        CUcontext context, std::string name,
                        int computeCapabilityMajor, int computeCapabilityMinor,
                        Device::MemInfo memInfo, size_t allocAlignment)
-    : Device(api, std::move(name), id, memInfo, allocAlignment),
+    : Device(api, std::move(name), id, memInfo, allocAlignment,
+             /*useMemoryManager=*/true),
       driver_(driver), cudaDevice_(cudaDevice), nvmlDevice_(nvmlDevice),
       context_(context), computeCapability_(cudaCCMonolithic(
                              computeCapabilityMajor, computeCapabilityMinor)),
@@ -313,8 +328,6 @@ CUDADevice::~CUDADevice() {
 const CUDADriver &CUDADevice::cudaDriver() const { return driver_; }
 
 CUdevice CUDADevice::cudaDevice() const { return cudaDevice_; }
-
-nvmlDevice_t *CUDADevice::getNvmlDevice() { return &nvmlDevice_; }
 
 ErrorOr<CUcontext> CUDADevice::cudaContext() const { return context_; }
 
@@ -482,6 +495,18 @@ ErrorOr<std::string> CUDADevice::getPciBusId() const {
   return std::string(pciInfo.busId);
 }
 
+ErrorOr<std::optional<std::array<uint8_t, 16>>> CUDADevice::getUuid() const {
+  if (!cudaDriver().hasCuDeviceGetUuidV2())
+    return std::optional<std::array<uint8_t, 16>>();
+
+  CUuuid uuid{};
+  CUDA_CHECK_ERR(cudaDriver().cuDeviceGetUuid_v2(&uuid, cudaDevice()));
+
+  std::array<uint8_t, 16> bytes;
+  std::memcpy(bytes.data(), uuid.bytes, bytes.size());
+  return std::optional<std::array<uint8_t, 16>>(bytes);
+}
+
 ErrorOr<bool> CUDADevice::supportsMulticast() const {
   // Check if multicast memory is supported.
   int multicastSupported = 0;
@@ -612,12 +637,45 @@ int CUDADevice::deviceCount() const {
   return *errOrCount;
 }
 
+// cuMemAllocHost's 4 KiB pages make GPU random access slow on GB10.
+// Write-combined memory avoids that and stays CPU-cached there, but is
+// CPU-uncached elsewhere, including Jetson Orin, which lacks host page tables.
+bool CUDADevice::useWriteCombinedHostAlloc() const {
+  std::call_once(writeCombinedHostAllocOnce_, [&]() {
+    auto hasAttribute = [&](CUdevice_attribute attr) {
+      int value = 0;
+      return driver_.cuDeviceGetAttribute(&value, attr, cudaDevice_) ==
+                 CUDADriver::SUCCESS &&
+             value != 0;
+    };
+    bool isIntegrated = hasAttribute(CUdevice_attribute::INTEGRATED);
+    bool readsHostPageTables = hasAttribute(
+        CUdevice_attribute::PAGEABLE_MEMORY_ACCESS_USES_HOST_PAGE_TABLES);
+    writeCombinedHostAllocCached_ = isIntegrated && readsHostPageTables;
+  });
+  return writeCombinedHostAllocCached_;
+}
+
+ErrorOrSuccess CUDADevice::hostAlloc(void **ptr, size_t byteSize) const {
+  if (useWriteCombinedHostAlloc()) {
+    constexpr unsigned int kPortable = 0x1;
+    constexpr unsigned int kDeviceMap = 0x2;
+    constexpr unsigned int kWriteCombined = 0x4;
+    // PORTABLE and DEVICEMAP match cuMemAllocHost's semantics.
+    CUDA_CHECK_ERR(driver_.cuMemHostAlloc(
+        ptr, byteSize, kPortable | kDeviceMap | kWriteCombined));
+  } else {
+    CUDA_CHECK_ERR(driver_.cuMemAllocHost_v2(ptr, byteSize));
+  }
+  return success();
+}
+
 ErrorOrSuccess CUDADevice::chunkAlloc(void **ptr, size_t byteSize,
                                       bool isHost) {
   assert(byteSize != 0);
   CUDA_WITH_DEV_ERR(*this);
   if (isHost) {
-    CUDA_CHECK_ERR(driver_.cuMemAllocHost_v2(ptr, byteSize));
+    RETURN_IF_ERROR(hostAlloc(ptr, byteSize));
   } else {
     CUDA_CHECK_ERR(driver_.cuMemAlloc_v2(ptr, byteSize));
   }
@@ -775,8 +833,33 @@ ErrorOrSuccess CUDADevice::vmmMapAndSetAccess(void *va, size_t byteSize,
   // multi-GPU (expert-parallel) kernels and collectives can read VMM-backed
   // buffers. VMM access does not inherit from cuCtxEnablePeerAccess.
   const std::vector<CUmemAccessDesc> &descs = vmmAccessDescs();
+  CUDADriver::Result result =
+      driver_.cuMemSetAccess(ptr, byteSize, descs.data(), descs.size());
+  if (result != CUDADriver::SUCCESS) {
+    // A failed call leaves nothing mapped, so the caller can reuse the handle.
+    std::string rollback;
+    if (driver_.cuMemUnmap(ptr, byteSize) != CUDADriver::SUCCESS)
+      rollback = "cuMemUnmap after the refused access grant also failed, so "
+                 "the range is still mapped";
+    return formatCUDAError(__FILE__, __LINE__, __FUNCTION__, result,
+                           std::move(rollback));
+  }
+  return success();
+}
+
+ErrorOrSuccess CUDADevice::vmmMap(void *va, size_t byteSize, uint64_t handle) {
+  CUDA_WITH_DEV_ERR(*this);
   CUDA_CHECK_ERR(
-      driver_.cuMemSetAccess(ptr, byteSize, descs.data(), descs.size()));
+      driver_.cuMemMap(reinterpret_cast<CUdeviceptr>(va), byteSize, 0,
+                       static_cast<CUmemGenericAllocationHandle>(handle), 0));
+  return success();
+}
+
+ErrorOrSuccess CUDADevice::vmmSetAccess(void *va, size_t byteSize) {
+  CUDA_WITH_DEV_ERR(*this);
+  const std::vector<CUmemAccessDesc> &descs = vmmAccessDescs();
+  CUDA_CHECK_ERR(driver_.cuMemSetAccess(reinterpret_cast<CUdeviceptr>(va),
+                                        byteSize, descs.data(), descs.size()));
   return success();
 }
 
@@ -789,8 +872,10 @@ ErrorOrSuccess CUDADevice::vmmUnmap(void *va, size_t byteSize) {
 
 ErrorOr<Device::MemInfo> CUDADevice::getMemoryInfo() const {
   Device::MemInfo memInfo;
+  size_t freeBytes = 0;
   CUDA_WITH_DEV_ERR(*this);
-  CUDA_CHECK_ERR(driver_.cuMemGetInfo_v2(&memInfo.free, &memInfo.total));
+  CUDA_CHECK_ERR(driver_.cuMemGetInfo_v2(&freeBytes, &memInfo.total));
+  memInfo.free = freeBytes;
 #if MODULAR_LINUX
   DEFINE_OR_RETURN_ERROR(bool, unified, isHostUnified());
   if (unified)
@@ -921,12 +1006,14 @@ ErrorOr<CUDADevice &> CUDADevice::get(int id) {
     if (memInfoFromCUDA) {
       CUDAContextScope ctxScope(cuContext, driver);
       CUDA_CHECK_ERR(ctxScope.status());
+      size_t freeBytes = 0;
       CUDA_CHECK_ERR_MSG(
-          driver.cuMemGetInfo_v2(&memInfo.free, &memInfo.total),
+          driver.cuMemGetInfo_v2(&freeBytes, &memInfo.total),
           std::string("fallback after NVML rejected the memory query for "
                       "device ") +
               std::to_string(id) + " with error " +
               nvml.nvmlErrorString(nvmlMemResult));
+      memInfo.free = freeBytes;
     }
 
 #if MODULAR_LINUX
@@ -1402,19 +1489,19 @@ ErrorOrSuccess CUDADeviceStream::enqueueHostFunc(void (*fn)(void *),
   return success();
 }
 
-ErrorOrSuccess
-CUDADeviceStream::enqueueWaitOnHostValue(const CompletionFlag &flag,
-                                         uint64_t value) const {
+ErrorOrSuccess CUDADeviceStream::enqueueWaitOnFlag(const CompletionFlag &flag,
+                                                   uint64_t value) const {
   const auto &cudaDevice = CUDADevice::cast(this->device());
   CUDA_WITH_DEV_ERR(cudaDevice);
-  // Wait until *flag.devicePtr() == value. CU_STREAM_WAIT_VALUE_FLUSH is
-  // intentionally omitted: it's gated by CAN_FLUSH_REMOTE_WRITES, which
-  // is 0 on most current devices, and writes from a normal host thread
-  // are visible via the device-mapped pinned alias without it.
+  // No CU_STREAM_WAIT_VALUE_FLUSH: most devices lack CAN_FLUSH_REMOTE_WRITES,
+  // and host writes reach the device through the pinned alias anyway.
   CUDA_CHECK_ERR(cudaDevice.cudaDriver().cuStreamWaitValue64_v2(
-      stream_, reinterpret_cast<CUdeviceptr>(flag.devicePtr()), value,
+      stream_,
+      reinterpret_cast<CUdeviceptr>(
+          PinnedCompletionFlag::cast(flag).devicePtr()),
+      value,
       static_cast<unsigned int>(
-          CUstreamWaitValue_flags::CU_STREAM_WAIT_VALUE_EQ)));
+          CUstreamWaitValue_flags::CU_STREAM_WAIT_VALUE_GEQ)));
   return success();
 }
 
@@ -1478,11 +1565,20 @@ ErrorOr<DeviceGraphRef> CUDADeviceStream::endCapture() {
   CUstreamCaptureStatus status = getCaptureStatus();
   if (status == CUstreamCaptureStatus::CU_STREAM_CAPTURE_STATUS_NONE)
     RETURN_ERROR("stream is not capturing");
-  if (status == CUstreamCaptureStatus::CU_STREAM_CAPTURE_STATUS_INVALIDATED)
-    RETURN_ERROR("stream capture was invalidated");
 
   CUDADevice &cudaDevice = CUDADevice::cast(this->device());
   CUDA_WITH_DEV_ERR(cudaDevice);
+
+  if (status == CUstreamCaptureStatus::CU_STREAM_CAPTURE_STATUS_INVALIDATED) {
+    // End the capture anyway: until cuStreamEndCapture runs, the stream and
+    // every stream joined to its capture reject all eager work. Best effort,
+    // like ~CUDADeviceGraphBuilder: the call reports the invalidation again.
+    CUgraph orphan = nullptr;
+    cudaDevice.cudaDriver().cuStreamEndCapture(stream_, &orphan);
+    if (orphan)
+      cudaDevice.cudaDriver().cuGraphDestroy(orphan);
+    RETURN_ERROR("stream capture was invalidated");
+  }
 
   CUgraph graph = nullptr;
   CUDA_CHECK_ERR(cudaDevice.cudaDriver().cuStreamEndCapture(stream_, &graph));
@@ -1514,7 +1610,9 @@ ErrorOr<DeviceGraphRef> CUDADeviceStream::endCapture() {
 
 void CUDADeviceStream::beginLaunchTrace() const {
   auto &registry = launchTraceRegistry();
-  registry.beginTraceForStream(static_cast<void *>(stream_));
+  const auto &cudaDevice = CUDADevice::cast(this->device());
+  registry.beginTraceForStream(static_cast<void *>(stream_),
+                               captureIdOf(cudaDevice.cudaDriver(), stream_));
 }
 
 std::vector<KernelLaunchMetadata> CUDADeviceStream::takeLaunchTrace() const {
@@ -1587,9 +1685,10 @@ ErrorOrSuccess CUDADeviceFunction::cudaCallKernelDirect(
   config.attrs = attrs;
   config.numAttrs = numAttrs;
 
-  // Record launch trace if enabled
+  // Record launch trace if enabled, including launches on streams forked
+  // into a traced capture.
   auto &registry = launchTraceRegistry();
-  if (registry.isLaunchTraceEnabled(stream)) {
+  if (void *owner = traceOwner(moduleFunction_->cudaDriver(), stream)) {
     // Convert CUDA-specific types to generic interface
     ArrayRef<uint8_t> attrsArray;
     if (attrs && numAttrs > 0) {
@@ -1604,7 +1703,7 @@ ErrorOrSuccess CUDADeviceFunction::cudaCallKernelDirect(
         moduleFunction_->name(),
         reinterpret_cast<uintptr_t>(moduleFunction_->cudaFunction()),
         moduleFunction_->paramSizes(), gridX, gridY, gridZ, blockX, blockY,
-        blockZ, sharedMemBytes, attrsArray, numAttrs, argsArray, stream);
+        blockZ, sharedMemBytes, attrsArray, numAttrs, argsArray, stream, owner);
   }
 
   CUDA_CHECK_ERR(moduleFunction_->cudaDriver().cuLaunchKernelEx(
@@ -1620,8 +1719,8 @@ const std::string &CUDADeviceFunction::name() const {
 ErrorOrSuccess CUDADeviceFunction::copyToNamedConstant(const char *name,
                                                        const void *data,
                                                        size_t byteSize) {
-  TRACY_ZONE_SCOPED_NC("CUDADeviceFunction::copyToNamedConstant",
-                       TRACY_COLOR_PURPLE);
+  M_PROFILE_SPAN("CUDADeviceFunction::copyToNamedConstant",
+                 M_PROFILE_COLOR_PURPLE);
   CUdeviceptr devicePtr;
   size_t deviceSize;
   const auto &cudaContext = CUDADeviceContext::cast(context());
@@ -1760,7 +1859,7 @@ CUDADeviceContext::CUDADeviceContext(CUDADevice &device, CUcontext context,
 
 ErrorOrSuccess CUDADeviceContext::memAlloc(void **ptr, size_t byteSize,
                                            Device::AllocMode mode) {
-  TRACY_ZONE_SCOPED_NC("CUDADeviceContext::memAlloc", TRACY_COLOR_PURPLE);
+  M_PROFILE_SPAN("CUDADeviceContext::memAlloc", M_PROFILE_COLOR_PURPLE);
 
   assert(byteSize != 0);
   CUDA_WITH_CTX_ERR(*this);
@@ -1775,9 +1874,9 @@ ErrorOrSuccess CUDADeviceContext::memAlloc(void **ptr, size_t byteSize,
     break;
   }
   case Device::AllocMode::HOST: {
-    // We must poll here since cuMemAllocHost_v2 is synchronous.
+    // We must poll here since host allocation is synchronous.
     POLL_PENDING_EVENTS(*this);
-    CUDA_CHECK_ERR(driver_.cuMemAllocHost_v2(ptr, byteSize));
+    RETURN_IF_ERROR(CUDADevice::cast(device()).hostAlloc(ptr, byteSize));
     break;
   }
   case Device::AllocMode::SYNC: {
@@ -1791,7 +1890,7 @@ ErrorOrSuccess CUDADeviceContext::memAlloc(void **ptr, size_t byteSize,
 
 ErrorOrSuccess CUDADeviceContext::memWrap(void **devPtr, void *hostPtr,
                                           size_t byteSize) {
-  TRACY_ZONE_SCOPED_NC("CUDADeviceContext::memWrap", TRACY_COLOR_PURPLE);
+  M_PROFILE_SPAN("CUDADeviceContext::memWrap", M_PROFILE_COLOR_PURPLE);
   CUDA_WITH_CTX_ERR(*this);
   // CU_MEMHOSTREGISTER_PORTABLE (0x1): the registration is visible from every
   // context in the process
@@ -1802,8 +1901,40 @@ ErrorOrSuccess CUDADeviceContext::memWrap(void **devPtr, void *hostPtr,
   return success();
 }
 
+ErrorOr<std::optional<int>>
+CUDADeviceContext::exportDmaBuf(const DeviceBuffer &buffer) {
+  M_PROFILE_SPAN("CUDADeviceContext::exportDmaBuf", M_PROFILE_COLOR_PURPLE);
+  CUDA_WITH_CTX_ERR(*this);
+  int supported = 0;
+  if (driver_.cuDeviceGetAttribute(
+          &supported, CUdevice_attribute::DMA_BUF_SUPPORTED,
+          CUDADevice::cast(device()).cudaDevice()) != CUDADriver::SUCCESS ||
+      !supported)
+    return std::nullopt;
+  // The export covers exactly this range, so no other buffer reaches the
+  // importer.
+  const uintptr_t page = llvm::sys::Process::getPageSizeEstimate();
+  const auto begin = reinterpret_cast<uintptr_t>(buffer.ptr());
+  if (buffer.isHost() || buffer.byteSize() == 0 || begin % page ||
+      buffer.byteSize() % page)
+    RETURN_ERROR("exportDmaBuf: the buffer must be device memory that starts "
+                 "and ends on page boundaries");
+  int fd = -1;
+  // CU_MEM_RANGE_FLAG_DMA_BUF_MAPPING_TYPE_PCIE (0x1): importers such as NICs
+  // reach the pages over PCIe even where the GPU also has a C2C link. Drivers
+  // that predate the flag reject it, so retry without it.
+  auto base = reinterpret_cast<CUdeviceptr>(begin);
+  CUDADriver::Result result = driver_.cuMemGetHandleForAddressRange(
+      &fd, base, buffer.byteSize(), CUmemRangeHandleType::DMA_BUF_FD, 0x1);
+  if (result != CUDADriver::SUCCESS)
+    result = driver_.cuMemGetHandleForAddressRange(
+        &fd, base, buffer.byteSize(), CUmemRangeHandleType::DMA_BUF_FD, 0);
+  CUDA_CHECK_ERR(result);
+  return fd;
+}
+
 ErrorOrSuccess CUDADeviceContext::memFree(void *ptr, Device::FreeKind kind) {
-  TRACY_ZONE_SCOPED_NC("CUDADeviceContext::memFree", TRACY_COLOR_PURPLE);
+  M_PROFILE_SPAN("CUDADeviceContext::memFree", M_PROFILE_COLOR_PURPLE);
 
   CUDA_WITH_CTX_ERR(*this);
   if (kind == Device::FreeKind::WRAPPED) {
@@ -1840,8 +1971,8 @@ ErrorOrSuccess CUDADeviceContext::memFree(void *ptr, Device::FreeKind kind) {
 }
 
 ErrorOr<CompletionFlagRef> CUDADeviceContext::allocateCompletionFlag() {
-  TRACY_ZONE_SCOPED_NC("CUDADeviceContext::allocateCompletionFlag",
-                       TRACY_COLOR_PURPLE);
+  M_PROFILE_SPAN("CUDADeviceContext::allocateCompletionFlag",
+                 M_PROFILE_COLOR_PURPLE);
   CUDA_WITH_CTX_ERR(*this);
   POLL_PENDING_EVENTS(*this);
   void *hostPtr = nullptr;
@@ -1865,13 +1996,13 @@ ErrorOr<CompletionFlagRef> CUDADeviceContext::allocateCompletionFlag() {
   }
   // Initialize the flag to zero so the first wait observes a clean state.
   *static_cast<uint64_t *>(hostPtr) = 0;
-  return CompletionFlagRef::take(
-      new CompletionFlag(*this, hostPtr, reinterpret_cast<uint64_t>(devPtr)));
+  return CompletionFlagRef::take(new PinnedCompletionFlag(
+      *this, hostPtr, reinterpret_cast<uint64_t>(devPtr)));
 }
 
 ErrorOrSuccess CUDADeviceContext::freeCompletionFlag(void *hostPtr) {
-  TRACY_ZONE_SCOPED_NC("CUDADeviceContext::freeCompletionFlag",
-                       TRACY_COLOR_PURPLE);
+  M_PROFILE_SPAN("CUDADeviceContext::freeCompletionFlag",
+                 M_PROFILE_COLOR_PURPLE);
   CUDA_WITH_CTX_ERR(*this);
   POLL_PENDING_EVENTS(*this);
   CUDA_CHECK_ERR(driver_.cuMemFreeHost(hostPtr));
@@ -1907,17 +2038,18 @@ void *CUDADeviceContext::driverContext() const { return cudaContext(); }
 ErrorOrSuccess CUDADeviceContext::enqueueCopyToDevice(void *dst,
                                                       const void *src,
                                                       size_t byteSize) {
-  TRACY_ZONE_SCOPED_NC("CUDADeviceContext::enqueueCopyToDevice",
-                       TRACY_COLOR_PURPLE);
+  M_PROFILE_SPAN("CUDADeviceContext::enqueueCopyToDevice",
+                 M_PROFILE_COLOR_PURPLE);
   CUDA_WITH_CTX_ERR(*this);
 
   CUDA_CHECK_ERR(driver_.cuMemcpyHtoDAsync_v2(dst, src, byteSize, stream_));
   auto &registry = launchTraceRegistry();
-  if (registry.isLaunchTraceEnabled(static_cast<void *>(stream_))) {
+  if (void *owner = traceOwner(driver_, stream_)) {
     KernelLaunchMetadata metadata(
         "cuMemcpyHtoD", hashMemcpyTrace(LaunchTraceKind::kMemcpyHtoD, byteSize),
         KernelLaunchMetadata::MemcpyKind::HtoD, byteSize);
-    registry.appendLaunchTraceEntry(static_cast<void *>(stream_), metadata);
+    registry.appendLaunchTraceEntry(owner, static_cast<void *>(stream_),
+                                    metadata);
   }
   MAYBE_SYNC(*this);
   return success();
@@ -1926,18 +2058,19 @@ ErrorOrSuccess CUDADeviceContext::enqueueCopyToDevice(void *dst,
 ErrorOrSuccess CUDADeviceContext::enqueueCopyFromDevice(void *dst,
                                                         const void *src,
                                                         size_t byteSize) {
-  TRACY_ZONE_SCOPED_NC("CUDADeviceContext::enqueueCopyFromDevice",
-                       TRACY_COLOR_PURPLE);
+  M_PROFILE_SPAN("CUDADeviceContext::enqueueCopyFromDevice",
+                 M_PROFILE_COLOR_PURPLE);
   CUDA_WITH_CTX_ERR(*this);
 
   CUDA_CHECK_ERR(driver_.cuMemcpyDtoHAsync_v2(dst, const_cast<void *>(src),
                                               byteSize, stream_));
   auto &registry = launchTraceRegistry();
-  if (registry.isLaunchTraceEnabled(static_cast<void *>(stream_))) {
+  if (void *owner = traceOwner(driver_, stream_)) {
     KernelLaunchMetadata metadata(
         "cuMemcpyDtoH", hashMemcpyTrace(LaunchTraceKind::kMemcpyDtoH, byteSize),
         KernelLaunchMetadata::MemcpyKind::DtoH, byteSize);
-    registry.appendLaunchTraceEntry(static_cast<void *>(stream_), metadata);
+    registry.appendLaunchTraceEntry(owner, static_cast<void *>(stream_),
+                                    metadata);
   }
   MAYBE_SYNC(*this);
   return success();
@@ -1948,7 +2081,7 @@ ErrorOrSuccess CUDADeviceContext::memCopyDtoD(DeviceBuffer &dst,
                                               size_t srcByteOffset,
                                               size_t srcByteSize,
                                               bool crossStreamSync) {
-  TRACY_ZONE_SCOPED_NC("CUDADeviceContext::memCopyDtoD", TRACY_COLOR_PURPLE);
+  M_PROFILE_SPAN("CUDADeviceContext::memCopyDtoD", M_PROFILE_COLOR_PURPLE);
 
   CHECK_IS_CUDA_ERR(src.context().device());
   CHECK_IS_CUDA_ERR(dst.context().device());
@@ -2000,12 +2133,13 @@ ErrorOrSuccess CUDADeviceContext::memCopyDtoD(DeviceBuffer &dst,
     RETURN_IF_ERROR(srcCtx.enqueueWaitForEvent(*dstEvent));
   }
   auto &registry = launchTraceRegistry();
-  if (registry.isLaunchTraceEnabled(static_cast<void *>(stream_))) {
+  if (void *owner = traceOwner(driver_, stream_)) {
     KernelLaunchMetadata metadata(
         "cuMemcpyDtoD",
         hashMemcpyTrace(LaunchTraceKind::kMemcpyDtoD, dstByteSize),
         KernelLaunchMetadata::MemcpyKind::DtoD, dstByteSize);
-    registry.appendLaunchTraceEntry(static_cast<void *>(stream_), metadata);
+    registry.appendLaunchTraceEntry(owner, static_cast<void *>(stream_),
+                                    metadata);
   }
 
   MAYBE_SYNC(*this);
@@ -2015,7 +2149,7 @@ ErrorOrSuccess CUDADeviceContext::memCopyDtoD(DeviceBuffer &dst,
 ErrorOrSuccess
 CUDADeviceContext::memBatchCopy(llvm::ArrayRef<DeviceBuffer *> dsts,
                                 llvm::ArrayRef<DeviceBuffer *> srcs) {
-  TRACY_ZONE_SCOPED_NC("CUDADeviceContext::memBatchCopy", TRACY_COLOR_PURPLE);
+  M_PROFILE_SPAN("CUDADeviceContext::memBatchCopy", M_PROFILE_COLOR_PURPLE);
   const size_t count = dsts.size();
 
   // No cuMemcpyBatchAsync (pre-CUDA 12.8): use the scalar loop.
@@ -2090,12 +2224,13 @@ CUDADeviceContext::memBatchCopy(llvm::ArrayRef<DeviceBuffer *> dsts,
   }
 
   auto &registry = launchTraceRegistry();
-  if (registry.isLaunchTraceEnabled(static_cast<void *>(stream_))) {
+  if (void *owner = traceOwner(driver_, stream_)) {
     KernelLaunchMetadata metadata(
         "cuMemcpyBatch",
         hashMemcpyTrace(LaunchTraceKind::kMemcpyDtoD, totalBytes),
         KernelLaunchMetadata::MemcpyKind::DtoD, totalBytes);
-    registry.appendLaunchTraceEntry(static_cast<void *>(stream_), metadata);
+    registry.appendLaunchTraceEntry(owner, static_cast<void *>(stream_),
+                                    metadata);
   }
 
   MAYBE_SYNC(*this);
@@ -2105,8 +2240,7 @@ CUDADeviceContext::memBatchCopy(llvm::ArrayRef<DeviceBuffer *> dsts,
 ErrorOrSuccess CUDADeviceContext::enqueueSetMemory(void *dst, size_t byteSize,
                                                    uint64_t val,
                                                    size_t valSize) {
-  TRACY_ZONE_SCOPED_NC("CUDADeviceContext::enqueueSetMemory",
-                       TRACY_COLOR_PURPLE);
+  M_PROFILE_SPAN("CUDADeviceContext::enqueueSetMemory", M_PROFILE_COLOR_PURPLE);
 
   CUDA_WITH_CTX_ERR(*this);
   if (valSize == 1) {
@@ -2149,11 +2283,12 @@ ErrorOrSuccess CUDADeviceContext::enqueueSetMemory(void *dst, size_t byteSize,
     }
   }
   auto &registry = launchTraceRegistry();
-  if (registry.isLaunchTraceEnabled(static_cast<void *>(stream_))) {
+  if (void *owner = traceOwner(driver_, stream_)) {
     KernelLaunchMetadata metadata("cuMemset",
                                   hashMemsetTrace(byteSize, val, valSize),
                                   byteSize, val, valSize);
-    registry.appendLaunchTraceEntry(static_cast<void *>(stream_), metadata);
+    registry.appendLaunchTraceEntry(owner, static_cast<void *>(stream_),
+                                    metadata);
   }
 
   MAYBE_SYNC(*this);
@@ -2210,15 +2345,13 @@ setupCompilationOptions(StringRef debugLevel, int32_t optimizationLevel) {
 
 ErrorOr<DeviceFunctionRef>
 CUDADeviceContext::loadFunction(StringRef moduleName, StringRef functionName,
-                                StringRef code, int32_t maxDynamicSharedBytes,
-                                StringRef debugLevel,
+                                StringRef code, StringRef debugLevel,
                                 int32_t optimizationLevel) {
-  TRACY_ZONE_SCOPED_NC("CUDADeviceContext::loadFunction", TRACY_COLOR_PURPLE);
+  M_PROFILE_SPAN("CUDADeviceContext::loadFunction", M_PROFILE_COLOR_PURPLE);
   Device::FunctionCacheKey key{
       /*name=*/Device::FunctionCacheKey::moduleCacheName(moduleName, code),
       /*functionName=*/functionName.str(),
       /*debugLevel=*/debugLevel.str(),
-      /*maxDynamicSharedBytes=*/maxDynamicSharedBytes,
       /*optimizationLevel=*/optimizationLevel};
   DeviceFunctionCacheEntryRef entry = device().findInFunctionCache(key);
   if (entry.getPointer() != nullptr && !bypassFunctionCache_) {
@@ -2273,12 +2406,20 @@ CUDADeviceContext::loadFunction(StringRef moduleName, StringRef functionName,
       CUfunction_attribute::FUNC_ATTRIBUTE_NON_PORTABLE_CLUSTER_SIZE_ALLOWED,
       1));
 
-  if (maxDynamicSharedBytes >= 0) {
-    CUDA_CHECK_ERR(driver_.cuFuncSetAttribute(
-        function,
-        CUfunction_attribute::FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES,
-        maxDynamicSharedBytes));
-  }
+  // CUDA caps dynamic shared memory at 48 KB by default. The cap only limits
+  // what a launch may ask for, so raise it to the device max once at load.
+  int optinBytes = 0;
+  CUDA_CHECK_ERR(driver_.cuDeviceGetAttribute(
+      &optinBytes, CUdevice_attribute::MAX_SHARED_MEMORY_PER_BLOCK_OPTIN,
+      CUDADevice::cast(device()).cudaDevice()));
+  int staticBytes = 0;
+  CUDA_CHECK_ERR(driver_.cuFuncGetAttribute(
+      &staticBytes, CUfunction_attribute::FUNC_ATTRIBUTE_SHARED_SIZE_BYTES,
+      function));
+  CUDA_CHECK_ERR(driver_.cuFuncSetAttribute(
+      function,
+      CUfunction_attribute::FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES,
+      std::max(optinBytes - staticBytes, 0)));
 
   // Allocate func outside of the lock region to reduce the time spent under
   // lock. If this functionName has been registered concurrently, then we will
@@ -2298,8 +2439,8 @@ ErrorOrSuccess CUDADeviceContext::enqueueFunctionExecDirect(
     uint32_t blockX, uint32_t blockY, uint32_t blockZ, uint32_t sharedMemBytes,
     void *attrs, uint32_t numAttrs, void **args, uint32_t argCount,
     const size_t *argSizes) {
-  TRACY_ZONE_SCOPED_NC("CUDADeviceContext::enqueueFunctionExecDirect",
-                       TRACY_COLOR_PURPLE);
+  M_PROFILE_SPAN("CUDADeviceContext::enqueueFunctionExecDirect",
+                 M_PROFILE_COLOR_PURPLE);
 
   const auto &cudaFunc = CUDADeviceFunction::cast(func);
 
@@ -2371,11 +2512,50 @@ ErrorOr<DeviceContextRef> CUDADeviceContext::selectStream(unsigned streamId) {
   if (streamPool_->get(streamId) == stream_)
     return DeviceContextRef::copy(this);
 
-  // Return a retain-all view: a new context co-owning the same stream pool and
-  // CUcontext (and therefore the same device memory pool), differing only in
-  // which pooled stream is active.
-  return DeviceContextRef::take(new CUDADeviceContext(
-      CUDADevice::cast(device()), context_, streamPool_, streamId));
+  // A retain-all view: a context co-owning the same stream pool and CUcontext
+  // (and therefore the same device memory pool), differing only in which
+  // pooled stream is active. One view per stream id, kept for this context's
+  // lifetime (see `streamViews_`).
+  std::lock_guard<std::mutex> lock(streamViewsMu_);
+  if (streamViews_.size() <= streamId)
+    streamViews_.resize(streamId + 1);
+  DeviceContextRef &view = streamViews_[streamId];
+  if (!view)
+    view = DeviceContextRef::take(new CUDADeviceContext(
+        CUDADevice::cast(device()), context_, streamPool_, streamId));
+  return view.copy();
+}
+
+bool CUDADeviceContext::flushIdleStreamViews() {
+  // Held throughout: `selectStream` is the only way to a new reference, so a
+  // view only the cache holds stays unheld until the lock is released.
+  std::lock_guard<std::mutex> lock(streamViewsMu_);
+  if (streamViews_.empty())
+    return false;
+  // Views share this context's CUcontext.
+  CUDAContextScope scope(context_, driver_);
+  if (scope.status() != CUDADriver::SUCCESS)
+    return false;
+  bool flushed = false;
+  for (DeviceContextRef &view : streamViews_) {
+    if (!view || !view->isUnique())
+      continue;
+    auto &cudaView = static_cast<CUDADeviceContext &>(*view);
+    if (cudaView.isGraphCapturing())
+      continue;
+    // Only the ordinary free list: `graphFreeList` backs captured graphs that
+    // may still replay.
+    if (!cudaView.freeList().deferCachedToParent())
+      continue;
+    flushed = true;
+    // Sync after the defer, so the event it records on the view's stream has
+    // fired by the time a drain runs. The record also waits on a base-stream
+    // event, so the blocks move only once stream 0 has caught up. A raw stream
+    // sync, not `synchronize()`: that also runs the view's event handlers,
+    // which could allocate and re-enter this lock.
+    (void)driver_.cuStreamSynchronize(cudaView.stream_);
+  }
+  return flushed;
 }
 
 ErrorOr<DeviceStreamRef>
@@ -2385,7 +2565,7 @@ CUDADeviceContext::createExternalStream(void *externalStream) {
 }
 
 ErrorOrSuccess CUDADeviceContext::synchronize() {
-  TRACY_ZONE_SCOPED_NC("CUDADeviceContext::synchronize", TRACY_COLOR_PURPLE);
+  M_PROFILE_SPAN("CUDADeviceContext::synchronize", M_PROFILE_COLOR_PURPLE);
 
   CUDA_WITH_CTX_ERR(*this);
   CUDA_CHECK_ERR(driver_.cuStreamSynchronize(stream_));
@@ -2396,7 +2576,7 @@ ErrorOrSuccess CUDADeviceContext::synchronize() {
 }
 
 ErrorOr<DeviceEventRef> CUDADeviceContext::enqueueEvent() {
-  TRACY_ZONE_SCOPED_NC("CUDADeviceContext::enqueueEvent", TRACY_COLOR_PURPLE);
+  M_PROFILE_SPAN("CUDADeviceContext::enqueueEvent", M_PROFILE_COLOR_PURPLE);
 
   CUDA_WITH_CTX_ERR(*this);
   const bool recordedDuringCapture = isStreamCapturing(driver_, stream_);
@@ -2409,8 +2589,26 @@ ErrorOr<DeviceEventRef> CUDADeviceContext::enqueueEvent() {
                                     recordedDuringCapture);
 }
 
+ErrorOr<DeviceEventRef> CUDADeviceContext::enqueueBaseStreamEvent() {
+  CUstream base = streamPool_->get(0);
+  if (base == stream_)
+    return DeviceEventRef();
+  CUDA_WITH_CTX_ERR(*this);
+  const bool recordedDuringCapture = isStreamCapturing(driver_, base);
+  DEFINE_OR_RETURN_ERROR(CUevent, event,
+                         CUDADevice::cast(device()).eventCachePop(
+                             /*useCache=*/!recordedDuringCapture));
+  CUDA_CHECK_ERR(driver_.cuEventRecord(event, base));
+  return CUDADeviceEventRef::create(CUDADevice::cast(this->device()), event,
+                                    recordedDuringCapture);
+}
+
+bool CUDADeviceContext::isBaseStreamCapturing() const {
+  return isStreamCapturing(driver_, streamPool_->get(0));
+}
+
 ErrorOrSuccess CUDADeviceContext::enqueueEvent(const DeviceEvent &event) {
-  TRACY_ZONE_SCOPED_NC("CUDADeviceContext::enqueueEvent", TRACY_COLOR_PURPLE);
+  M_PROFILE_SPAN("CUDADeviceContext::enqueueEvent", M_PROFILE_COLOR_PURPLE);
 
   CUDA_WITH_CTX_ERR(*this);
   CUDA_CHECK_ERR(
@@ -2419,7 +2617,7 @@ ErrorOrSuccess CUDADeviceContext::enqueueEvent(const DeviceEvent &event) {
 }
 
 ErrorOr<DeviceEventRef> CUDADeviceContext::eventCreate(bool enableTiming) {
-  TRACY_ZONE_SCOPED_NC("CUDADeviceContext::eventCreate", TRACY_COLOR_PURPLE);
+  M_PROFILE_SPAN("CUDADeviceContext::eventCreate", M_PROFILE_COLOR_PURPLE);
 
   const bool recordedDuringCapture = isStreamCapturing(driver_, stream_);
 
@@ -2446,7 +2644,7 @@ ErrorOr<DeviceEventRef> CUDADeviceContext::eventCreate(bool enableTiming) {
 }
 
 ErrorOrSuccess CUDADeviceContext::enqueueWaitFor(DeviceEvent &event) {
-  TRACY_ZONE_SCOPED_NC("CUDADeviceContext::enqueueWaitFor", TRACY_COLOR_PURPLE);
+  M_PROFILE_SPAN("CUDADeviceContext::enqueueWaitFor", M_PROFILE_COLOR_PURPLE);
 
   const auto &cudaEvent = CUDADeviceEvent::cast(event);
   CUDA_WITH_CTX_ERR(*this);
@@ -2456,7 +2654,7 @@ ErrorOrSuccess CUDADeviceContext::enqueueWaitFor(DeviceEvent &event) {
 }
 
 ErrorOrSuccess CUDADeviceContext::enqueueWaitFor(DeviceContext &ctx) {
-  TRACY_ZONE_SCOPED_NC("CUDADeviceContext::enqueueWaitFor", TRACY_COLOR_PURPLE);
+  M_PROFILE_SPAN("CUDADeviceContext::enqueueWaitFor", M_PROFILE_COLOR_PURPLE);
 
   DEFINE_OR_RETURN_ERROR(DeviceEventRef, event, ctx.enqueueEvent());
   RETURN_IF_ERROR(enqueueWaitFor(*event));
@@ -2570,19 +2768,4 @@ CUDADeviceContext &CUDADeviceContext::cast(DeviceContext &ctx) {
 const CUDADeviceContext *
 CUDADeviceContext::verified_cast(const DeviceContext *ctx) {
   return DeviceContext::cast<CUDADeviceContext>(ctx);
-}
-
-ErrorOr<std::string> CUDADevice::getFirstArchName() {
-  DEFINE_OR_RETURN_ERROR(const NVML &, nvml, NVML::get());
-
-  nvmlDevice_t device;
-  if (nvml.nvmlDeviceGetHandleByIndex(0, &device) != NVML::SUCCESS)
-    RETURN_ERROR("NVML: Unable to get device index");
-
-  int major, minor;
-  if (nvml.nvmlDeviceGetCudaComputeCapability(device, &major, &minor) !=
-      NVML::SUCCESS)
-    RETURN_ERROR("NVML: Unable to get compute capability");
-
-  return cudaCCToSM(major, minor);
 }

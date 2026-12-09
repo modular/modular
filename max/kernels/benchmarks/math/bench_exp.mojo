@@ -34,7 +34,6 @@ from std.memory import (
     Layout as AllocLayout,
     bitcast,
     dealloc,
-    unsafe_stack_allocation,
 )
 
 
@@ -81,11 +80,18 @@ def bench_unary[
     var input_ptr_alloc = alloc(
         AllocLayout[Scalar[dtype], alignment=alignment](length=size)
     ).into_managed()
-    var input_ptr = input_ptr_alloc.unsafe_ptr()
+    # TODO(https://github.com/modular/modular/issues/7552): Drop the origin
+    # casts once a closure can pass a captured interior-origin pointer to a
+    # generic function.
+    var input_ptr = input_ptr_alloc.unsafe_ptr().unsafe_origin_cast[
+        origin_of(input_ptr_alloc)
+    ]()
     var output_ptr_alloc = alloc(
         AllocLayout[Scalar[dtype], alignment=alignment](length=size)
     ).into_managed()
-    var output_ptr = output_ptr_alloc.unsafe_ptr()
+    var output_ptr = output_ptr_alloc.unsafe_ptr().unsafe_origin_cast[
+        origin_of(output_ptr_alloc)
+    ]()
 
     var linspace = range(0x3000_0000, 0x42B0_0000, 1)
     for i in range(size):
@@ -236,8 +242,8 @@ def exp_sleef[
 def _exp_taylor0[
     dtype: DType, simd_width: SIMDLength
 ](x: SIMD[dtype, simd_width]) -> SIMD[dtype, simd_width]:
-    comptime coefficients: List[Scalar[dtype]] = [
-        1.0,
+    comptime coefficients = [
+        Scalar[dtype](1.0),
         1.0,
         0.5,
         0.16666666666666666667,
@@ -306,8 +312,8 @@ def exp_mojo_opt2[
 def _exp_taylor3[
     dtype: DType, simd_width: SIMDLength
 ](x: SIMD[dtype, simd_width]) -> SIMD[dtype, simd_width]:
-    comptime coefficients: List[Scalar[dtype]] = [
-        0.5,
+    comptime coefficients = [
+        Scalar[dtype](0.5),
         0.16666666666666666667,
         0.041666666666666666667,
         0.0083333333333333333333,
@@ -414,7 +420,8 @@ def accuracy_test() raises:
     comptime delta_max = 15
     comptime delta_range = delta_max - delta_min + 1
 
-    var deltas_ptr = unsafe_stack_allocation[delta_range, DType.int32]()
+    var deltas_storage = Array[Int32, delta_range](uninitialized=True)
+    var deltas_ptr = deltas_storage.unsafe_ptr()
     var deltas = TileTensor(deltas_ptr, row_major[delta_range]())
     _ = deltas.fill(Int32(0))
 

@@ -332,6 +332,18 @@ def test_impl_appendleft_with_maxlen() raises:
     _ = q^
 
 
+def test_extend_empty_list() raises:
+    var q: Deque[Int] = [1, 2, 3]
+    q.extend(List[Int]())
+    q.extendleft(List[Int]())
+    assert_equal(len(q), 3)
+    assert_equal(q[0], 1)
+    assert_equal(q[2], 3)
+
+    var empty = Deque[Int](elements=List[Int]())
+    assert_equal(len(empty), 0)
+
+
 def test_impl_extend() raises:
     var q = Deque[Int](maxlen=4)
     var lst: List = [0, 1, 2]
@@ -1132,6 +1144,39 @@ def test_deque_literal() raises:
     assert_equal(0, len(q3))
 
 
+def test_deque_literal_power_of_two_length() raises:
+    # A ring buffer keeps one slot free, so 64 values need more than 64 slots.
+    # fmt: off
+    var q: Deque[Int] = [
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+        16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
+        32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
+        48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63,
+    ]
+    # fmt: on
+    assert_equal(len(q), 64)
+    assert_equal(q[0], 0)
+    assert_equal(q[63], 63)
+
+    q.append(64)
+    assert_equal(len(q), 65)
+    assert_equal(q[64], 64)
+    assert_equal(q.popleft(), 0)
+    assert_equal(len(q), 64)
+
+    # The variadic constructor goes through the same code.
+    # fmt: off
+    var q2 = Deque(
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+        16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
+        32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
+        48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63,
+    )
+    # fmt: on
+    assert_equal(len(q2), 64)
+    assert_true(Bool(q2))
+
+
 def test_repr_wrap() raises:
     var s = Deque[String]("a", "b", "c")
     assert_equal(
@@ -1421,6 +1466,16 @@ def test_deque_move_only() raises:
 # ===-------------------------------------------------------------------===#
 # main
 # ===-------------------------------------------------------------------===#
+
+
+def test_insert_pointer_with_mutable_origin() raises:
+    var o = 1
+    var q = Deque[Pointer[Int, origin_of(o)]]()
+    q.append(Pointer(to=o))
+    q.appendleft(Pointer(to=o))
+    q.insert(1, Pointer(to=o))
+    assert_equal(len(q), 3)
+    assert_equal(q[1][], 1)
 
 
 def main() raises:

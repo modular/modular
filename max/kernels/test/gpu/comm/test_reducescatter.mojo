@@ -58,6 +58,7 @@ comptime test_2d_shapes = (
 )
 
 
+@__allow_legacy_any_origin_fields
 def reducescatter_test[
     dtype: DType,
     ngpus: Int,
@@ -65,7 +66,7 @@ def reducescatter_test[
     axis: Int,
     use_custom_epilogue: Bool = False,
     use_multimem: Bool = False,
-](list_of_ctx: List[DeviceContext], shape: Coord) raises where (
+](list_of_ctx: List[DeviceContext[]], shape: Coord) raises where (
     shape.flat_rank == rank and shape.rank == rank
 ):
     """Test reduce-scatter operation (1D and 2D)."""
@@ -81,34 +82,11 @@ def reducescatter_test[
     var epilogue_tag = "-custom_epilogue" if use_custom_epilogue else ""
     comptime if rank == 1:
         print(
-            String(
-                "====reducescatter-flat-",
-                dtype,
-                "-",
-                ngpus,
-                "gpus-",
-                num_elements,
-                multimem_tag,
-                epilogue_tag,
-            )
+            t"====reducescatter-flat-{dtype}-{ngpus}gpus-{num_elements}{multimem_tag}{epilogue_tag}"
         )
     else:
         print(
-            String(
-                "====reducescatter-axis",
-                axis,
-                "-",
-                dtype,
-                "-",
-                ngpus,
-                "gpus-(",
-                shape[0].value(),
-                "x",
-                shape[1].value(),
-                ")",
-                multimem_tag,
-                epilogue_tag,
-            )
+            t"====reducescatter-axis{axis}-{dtype}-{ngpus}gpus-({shape[0].value()}x{shape[1].value()}){multimem_tag}{epilogue_tag}"
         )
 
     # Compute partitioning config.
@@ -165,7 +143,7 @@ def reducescatter_test[
         ]: Signal.unsafe_ptr_from(signal_buffers[i])
     )
 
-    comptime for i in range(ngpus):
+    for i in range(ngpus):
         list_of_ctx[i].synchronize()
 
     # Create input buffers.
@@ -188,7 +166,7 @@ def reducescatter_test[
         var multicast_buf = DeviceMulticastBuffer[dtype](
             list_of_ctx.copy(), num_elements
         )
-        comptime for i in range(ngpus):
+        for i in range(ngpus):
             var unicast_buf = multicast_buf.unicast_buffer_for(list_of_ctx[i])
             list_of_ctx[i].enqueue_copy(unicast_buf, host_in[i])
         in_bufs[0] = InputTileType(
@@ -198,7 +176,7 @@ def reducescatter_test[
             row_major(shape),
         )
     else:
-        comptime for i in range(ngpus):
+        for i in range(ngpus):
             in_bufs[i] = InputTileType(
                 in_bufs_list[i].unsafe_ptr().as_unsafe_any_origin(),
                 row_major(shape),
@@ -217,24 +195,24 @@ def reducescatter_test[
     comptime for i in range(ngpus):
         var runtime_shape = shape_type()
         comptime if rank == 1:
-            runtime_shape[0] = _coerce_dynamic[runtime_shape.element_types[0]](
+            runtime_shape[0] = _coerce_dynamic[runtime_shape.Ts[0]](
                 config.rank_num_elements(i)
             )
         elif rank == 2:
             comptime if axis == 0:
-                runtime_shape[0] = _coerce_dynamic[
-                    runtime_shape.element_types[0]
-                ](config.rank_units(i))
-                runtime_shape[1] = _coerce_dynamic[
-                    runtime_shape.element_types[1]
-                ](Int(shape[1]))
+                runtime_shape[0] = _coerce_dynamic[runtime_shape.Ts[0]](
+                    config.rank_units(i)
+                )
+                runtime_shape[1] = _coerce_dynamic[runtime_shape.Ts[1]](
+                    Int(shape[1])
+                )
             else:
-                runtime_shape[0] = _coerce_dynamic[
-                    runtime_shape.element_types[0]
-                ](Int(shape[0]))
-                runtime_shape[1] = _coerce_dynamic[
-                    runtime_shape.element_types[1]
-                ](config.rank_units(i) * simd_width)
+                runtime_shape[0] = _coerce_dynamic[runtime_shape.Ts[0]](
+                    Int(shape[0])
+                )
+                runtime_shape[1] = _coerce_dynamic[runtime_shape.Ts[1]](
+                    config.rank_units(i) * simd_width
+                )
 
         out_bufs[i] = OutputTileType(
             out_bufs_list[i].unsafe_ptr().as_unsafe_any_origin(),
@@ -285,7 +263,7 @@ def reducescatter_test[
                 my_rank=Optional[Int](i),
             )
 
-    comptime for i in range(ngpus):
+    for i in range(ngpus):
         list_of_ctx[i].synchronize()
 
     # Create TileTensors, run reduce-scatter, and verify results.
@@ -308,7 +286,7 @@ def reducescatter_test[
                 comptime accum_t = get_accum_type[dtype]()
                 var accum = Scalar[accum_t](0)
                 var global_idx = config.rank_start(gpu_idx) + j
-                comptime for k in range(ngpus):
+                for k in range(ngpus):
                     accum += Scalar[accum_t](
                         test_value_for_gpu_element[dtype](k, global_idx)
                     )
@@ -351,7 +329,7 @@ def reducescatter_test[
                         var global_flat = (row_start + r) * Int(shape[1]) + c
                         comptime accum_t = get_accum_type[dtype]()
                         var accum = Scalar[accum_t](0)
-                        comptime for k in range(ngpus):
+                        for k in range(ngpus):
                             accum += Scalar[accum_t](
                                 test_value_for_gpu_element[dtype](
                                     k, global_flat
@@ -382,7 +360,7 @@ def reducescatter_test[
                         var global_flat = r * Int(shape[1]) + (col_start + c)
                         comptime accum_t = get_accum_type[dtype]()
                         var accum = Scalar[accum_t](0)
-                        comptime for k in range(ngpus):
+                        for k in range(ngpus):
                             accum += Scalar[accum_t](
                                 test_value_for_gpu_element[dtype](
                                     k, global_flat
@@ -421,6 +399,7 @@ def _residual_value[
     return Scalar[dtype]((flat_idx % 7) + 1 + 8 * group_id)
 
 
+@__allow_legacy_any_origin_fields
 def grouped_reducescatter_test[
     ngpus: Int = 4,
     group_size: Int = 2,
@@ -429,7 +408,7 @@ def grouped_reducescatter_test[
     rows_second: Int = 3,
     D: Int = 128,
     with_residual: Bool = False,
-](list_of_ctx: List[DeviceContext]) raises:
+](list_of_ctx: List[DeviceContext[]]) raises:
     """Test grouped reduce-scatter with group-local ranks and shapes.
 
     With exactly two groups this also exercises the relay-assisted path, which
@@ -443,17 +422,7 @@ def grouped_reducescatter_test[
     comptime rank = 2
 
     print(
-        "====grouped-reducescatter-axis",
-        axis,
-        "-float32-",
-        ngpus,
-        "gpus-group",
-        group_size,
-        "-rows",
-        rows_first,
-        "/",
-        rows_second,
-        sep="",
+        t"====grouped-reducescatter-axis{axis}-float32-{ngpus}gpus-group{group_size}-rows{rows_first}/{rows_second}"
     )
 
     var in_bufs_list = List[DeviceBuffer[dtype]](capacity=ngpus)
@@ -512,7 +481,7 @@ def grouped_reducescatter_test[
         ]: Signal.unsafe_ptr_from(signal_buffers[i])
     )
 
-    comptime for i in range(ngpus):
+    for i in range(ngpus):
         list_of_ctx[i].synchronize()
 
     comptime shape_type = DynamicCoord[.int, rank]
@@ -537,20 +506,18 @@ def grouped_reducescatter_test[
         var config = ReduceScatterConfig[dtype, group_size](group_rows, D, 0)
 
         var input_shape = shape_type()
-        input_shape[0] = _coerce_dynamic[input_shape.element_types[0]](
-            group_rows
-        )
-        input_shape[1] = _coerce_dynamic[input_shape.element_types[1]](D)
+        input_shape[0] = _coerce_dynamic[input_shape.Ts[0]](group_rows)
+        input_shape[1] = _coerce_dynamic[input_shape.Ts[1]](D)
         in_bufs._unsafe_ref(gpu_idx) = InputTileType(
             in_bufs_list[gpu_idx].unsafe_ptr().as_unsafe_any_origin(),
             row_major(input_shape),
         )
 
         var output_shape = shape_type()
-        output_shape[0] = _coerce_dynamic[output_shape.element_types[0]](
+        output_shape[0] = _coerce_dynamic[output_shape.Ts[0]](
             config.rank_units(local_rank)
         )
-        output_shape[1] = _coerce_dynamic[output_shape.element_types[1]](D)
+        output_shape[1] = _coerce_dynamic[output_shape.Ts[1]](D)
         out_bufs[gpu_idx] = OutputTileType(
             out_bufs_list[gpu_idx].unsafe_ptr().as_unsafe_any_origin(),
             row_major(output_shape),
@@ -563,7 +530,7 @@ def grouped_reducescatter_test[
         fill_with=lambda (i: Int) -> InputTileType: in_bufs[i]
     )
 
-    comptime ResPtrType = ImmPointer[Scalar[dtype], ImmutAnyOrigin]
+    comptime ResPtrType = ImmPointer[Scalar[dtype], ImmAnyOrigin]
     var world_res_ptrs = Array[ResPtrType, ngpus](uninitialized=True)
     comptime if with_residual:
         for i in range(ngpus):
@@ -599,7 +566,7 @@ def grouped_reducescatter_test[
                 my_rank=Optional[Int](gpu_idx),
             )
 
-    comptime for i in range(ngpus):
+    for i in range(ngpus):
         list_of_ctx[i].synchronize()
 
     for gpu_idx in range(ngpus):
@@ -621,7 +588,7 @@ def grouped_reducescatter_test[
                 var global_flat = (row_start + r) * D + c
                 comptime accum_t = get_accum_type[dtype]()
                 var accum = Scalar[accum_t](0)
-                comptime for local_input_idx in range(group_size):
+                for local_input_idx in range(group_size):
                     accum += Scalar[accum_t](
                         test_value_for_gpu_element[dtype](
                             group_start + local_input_idx, global_flat
@@ -658,7 +625,7 @@ def grouped_reducescatter_test[
 
 def run_reducescatter_sweep[use_multimem: Bool]() raises:
     """Run reduce-scatter tests across 1D and 2D configurations."""
-    var list_of_ctx = List[DeviceContext](capacity=MAX_GPUS)
+    var list_of_ctx = List[DeviceContext[]](capacity=MAX_GPUS)
     for i in range(DeviceContext.number_of_devices()):
         list_of_ctx.append(DeviceContext(i))
 
@@ -746,7 +713,7 @@ def main() raises:
     # Standard (non-multimem) sweep
     run_reducescatter_sweep[use_multimem=False]()
     if DeviceContext.number_of_devices() >= 4:
-        var list_of_ctx = List[DeviceContext](capacity=MAX_GPUS)
+        var list_of_ctx = List[DeviceContext[]](capacity=MAX_GPUS)
         for i in range(DeviceContext.number_of_devices()):
             list_of_ctx.append(DeviceContext(i))
         # Two groups of two: ragged between the groups (5 vs 3 rows) and
@@ -785,7 +752,7 @@ def main() raises:
         ](list_of_ctx)
 
     if DeviceContext.number_of_devices() == 8:
-        var list_of_ctx = List[DeviceContext](capacity=MAX_GPUS)
+        var list_of_ctx = List[DeviceContext[]](capacity=MAX_GPUS)
         for i in range(8):
             list_of_ctx.append(DeviceContext(i))
         # Two groups of four: the shape the relay recipe targets, and the one

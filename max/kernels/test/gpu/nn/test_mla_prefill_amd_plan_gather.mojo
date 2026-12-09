@@ -74,7 +74,6 @@ rather than assuming the over-read is harmless.
 
 from std.math import align_up, ceildiv
 from std.memory import alloc
-from std.memory.alloc import unsafe_alloc
 from std.random import randn, seed
 from std.sys import get_defined_int
 from std.testing import assert_almost_equal
@@ -122,13 +121,8 @@ def test_plan_gather_decompress(ctx: DeviceContext, cache_length: Int) raises:
     var num_keys = cache_length + seq_len  # not page-aligned
 
     print(
-        "=== E2E plan+gather+decompress: cache_length=",
-        cache_length,
-        " seq_len=",
-        seq_len,
-        " num_keys=",
-        num_keys,
-        " ===",
+        t"=== E2E plan+gather+decompress: cache_length= {cache_length} "
+        t" seq_len= {seq_len}  num_keys= {num_keys}  ==="
     )
     seed(0)
 
@@ -144,16 +138,19 @@ def test_plan_gather_decompress(ctx: DeviceContext, cache_length: Int) raises:
     var lut_size = batch_size * max_pages_per_batch
     var block_elems = paged_block_elems(total_pages, PAGE_SIZE, CACHE_DEPTH)
 
-    var blocks_host = unsafe_alloc[Scalar[.bfloat16]](block_elems)
-    var cache_lengths_host = unsafe_alloc[UInt32](batch_size)
-    var lookup_table_host = unsafe_alloc[UInt32](lut_size)
+    var blocks_host = List(length=block_elems, fill=Scalar[.bfloat16](0))
+    var cache_lengths_host = List(length=batch_size, fill=UInt32(cache_length))
+    var lookup_table_host = List(length=lut_size, fill=UInt32(0))
 
     fill_paged_blocks_uniform[.bfloat16](
-        blocks_host, batch_size, num_keys, PAGE_SIZE
+        blocks_host.unsafe_ptr(), batch_size, num_keys, PAGE_SIZE
     )
-    cache_lengths_host[0] = UInt32(cache_length)
     fill_uniform_lookup_table(
-        lookup_table_host, batch_size, num_keys, PAGE_SIZE, max_pages_per_batch
+        lookup_table_host.unsafe_ptr(),
+        batch_size,
+        num_keys,
+        PAGE_SIZE,
+        max_pages_per_batch,
     )
 
     var blocks_device = ctx.enqueue_create_buffer[.bfloat16](block_elems)
@@ -167,7 +164,7 @@ def test_plan_gather_decompress(ctx: DeviceContext, cache_length: Int) raises:
     comptime kv_params = KVCacheStaticParams(
         num_heads=KV_NUM_HEADS, head_size=CACHE_DEPTH, is_mla=True
     )
-    var block_shape = IndexList[6](
+    var block_shape = (
         total_pages,
         1,
         NUM_LAYERS,
@@ -198,8 +195,8 @@ def test_plan_gather_decompress(ctx: DeviceContext, cache_length: Int) raises:
         kv_params,
         PAGE_SIZE,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     var kv_collection = Collection(
@@ -215,9 +212,7 @@ def test_plan_gather_decompress(ctx: DeviceContext, cache_length: Int) raises:
     # size sized to the page-aligned total so nothing spills to a second
     # chunk).
     # ------------------------------------------------------------------
-    var input_row_offsets_host = unsafe_alloc[UInt32](batch_size + 1)
-    input_row_offsets_host[0] = UInt32(0)
-    input_row_offsets_host[1] = UInt32(seq_len)
+    var input_row_offsets_host: List[UInt32] = [UInt32(0), UInt32(seq_len)]
     var input_row_offsets_device = ctx.enqueue_create_buffer[.uint32](
         batch_size + 1
     )
@@ -250,7 +245,7 @@ def test_plan_gather_decompress(ctx: DeviceContext, cache_length: Int) raises:
         buffer_lengths_device, row_major(Idx[MAX_CHUNKS])
     )
 
-    generic_flare_mla_prefill_ragged_paged_plan[target="gpu"](
+    generic_flare_mla_prefill_ragged_paged_plan(
         input_row_offsets_tt,
         kv_collection,
         UInt32(0),  # layer_idx
@@ -264,11 +259,13 @@ def test_plan_gather_decompress(ctx: DeviceContext, cache_length: Int) raises:
 
     # Read the plan's own outputs back -- also a direct correctness check
     # on stage 1 itself, not just plumbing to feed stage 2.
-    var buffer_row_offsets_host = unsafe_alloc[UInt32](
-        MAX_CHUNKS * (batch_size + 1)
+    var buffer_row_offsets_host = List(
+        length=MAX_CHUNKS * (batch_size + 1), fill=UInt32(0)
     )
-    var cache_offsets_host = unsafe_alloc[UInt32](MAX_CHUNKS * batch_size)
-    var buffer_lengths_host = unsafe_alloc[Int32](MAX_CHUNKS)
+    var cache_offsets_host = List(
+        length=MAX_CHUNKS * batch_size, fill=UInt32(0)
+    )
+    var buffer_lengths_host = List(length=MAX_CHUNKS, fill=Int32(0))
     ctx.enqueue_copy(buffer_row_offsets_host, buffer_row_offsets_device)
     ctx.enqueue_copy(cache_offsets_host, cache_offsets_device)
     ctx.enqueue_copy(buffer_lengths_host, buffer_lengths_device)
@@ -276,17 +273,11 @@ def test_plan_gather_decompress(ctx: DeviceContext, cache_length: Int) raises:
 
     var expect_buffer_length = align_up(num_keys, PAGE_SIZE)
     print(
-        "  plan: buffer_row_offsets=[",
-        buffer_row_offsets_host[0],
-        ",",
-        buffer_row_offsets_host[1],
-        "] cache_offsets=[",
-        cache_offsets_host[0],
-        "] buffer_lengths=[",
-        buffer_lengths_host[0],
-        "] (expect buffer_length=",
-        expect_buffer_length,
-        ")",
+        t"  plan: buffer_row_offsets=[ {buffer_row_offsets_host[0]} ,"
+        t" {buffer_row_offsets_host[1]} ] cache_offsets=["
+        t" {cache_offsets_host[0]} ] buffer_lengths=["
+        t" {buffer_lengths_host[0]} ] (expect buffer_length="
+        t" {expect_buffer_length} )"
     )
     if Int(buffer_row_offsets_host[0]) != 0:
         raise Error(
@@ -320,8 +311,10 @@ def test_plan_gather_decompress(ctx: DeviceContext, cache_length: Int) raises:
     var buffer_row_offsets_1d_tt = buffer_row_offsets_tt[0, :]
     var cache_offsets_1d_tt = cache_offsets_tt[0, :]
 
-    var weight_host = unsafe_alloc[Scalar[.bfloat16]](OUT_DIM * LATENT_DIM)
-    randn[.bfloat16](weight_host, OUT_DIM * LATENT_DIM)
+    var weight_host = List(
+        length=OUT_DIM * LATENT_DIM, fill=Scalar[.bfloat16](0)
+    )
+    randn(weight_host)
     var weight_device = ctx.enqueue_create_buffer[.bfloat16](
         OUT_DIM * LATENT_DIM
     )
@@ -345,9 +338,7 @@ def test_plan_gather_decompress(ctx: DeviceContext, cache_length: Int) raises:
         k_buffer_device, row_major(Int64(buffer_length), Idx[OUT_DIM])
     )
 
-    generic_flare_mla_decompress_k_cache_ragged_paged[
-        target="gpu", dtype=DType.bfloat16
-    ](
+    generic_flare_mla_decompress_k_cache_ragged_paged[dtype=DType.bfloat16,](
         buffer_row_offsets_1d_tt,
         cache_offsets_1d_tt,
         Int32(buffer_length),
@@ -360,7 +351,9 @@ def test_plan_gather_decompress(ctx: DeviceContext, cache_length: Int) raises:
     )
     ctx.synchronize()
 
-    var k_buffer_host = unsafe_alloc[Scalar[.bfloat16]](buffer_length * OUT_DIM)
+    var k_buffer_host = List(
+        length=buffer_length * OUT_DIM, fill=Scalar[.bfloat16](0)
+    )
     ctx.enqueue_copy(k_buffer_host, k_buffer_device)
     ctx.synchronize()
 
@@ -379,9 +372,7 @@ def test_plan_gather_decompress(ctx: DeviceContext, cache_length: Int) raises:
     var n_mismatch = 0
 
     for r in range(buffer_length):
-        var expect_row = unsafe_alloc[Float64](OUT_DIM)
-        for o in range(OUT_DIM):
-            expect_row[o] = 0.0
+        var expect_row = List(length=OUT_DIM, fill=Float64(0))
 
         if r < num_keys:
             var page_idx = r // PAGE_SIZE
@@ -410,27 +401,14 @@ def test_plan_gather_decompress(ctx: DeviceContext, cache_length: Int) raises:
                 n_mismatch += 1
                 if n_mismatch <= 8:
                     print(
-                        "    mismatch r=",
-                        r,
-                        " o=",
-                        o,
-                        " actual=",
-                        actual,
-                        " expect=",
-                        expect,
+                        t"    mismatch r= {r}  o= {o}  actual= {actual} "
+                        t" expect= {expect}"
                     )
-        expect_row.unsafe_free()
 
     print(
-        "  max_abs_err:",
-        max_abs_err,
-        " n_mismatch(>atol):",
-        n_mismatch,
-        " (",
-        num_keys,
-        " valid rows, ",
-        buffer_length - num_keys,
-        " zero-padding rows)",
+        t"  max_abs_err: {max_abs_err}  n_mismatch(>atol): {n_mismatch}  ("
+        t" {num_keys}  valid rows,  {buffer_length - num_keys}  zero-padding"
+        t" rows)"
     )
 
     for r in range(buffer_length):
@@ -453,15 +431,10 @@ def test_plan_gather_decompress(ctx: DeviceContext, cache_length: Int) raises:
 
     print("  RESULT: PASS")
 
-    blocks_host.unsafe_free()
-    cache_lengths_host.unsafe_free()
-    lookup_table_host.unsafe_free()
-    input_row_offsets_host.unsafe_free()
-    buffer_row_offsets_host.unsafe_free()
-    cache_offsets_host.unsafe_free()
-    buffer_lengths_host.unsafe_free()
-    weight_host.unsafe_free()
-    k_buffer_host.unsafe_free()
+    # Keep these host lists alive until their async copies complete.
+    _ = cache_lengths_host^
+    _ = lookup_table_host^
+    _ = input_row_offsets_host^
 
     _ = blocks_device
     _ = cache_lengths_device

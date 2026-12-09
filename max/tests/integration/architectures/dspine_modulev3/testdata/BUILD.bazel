@@ -1,0 +1,32 @@
+package(default_visibility = [
+    "//:__pkg__",
+    "//max/tests:__subpackages__",
+    "//oss/modular/max/tests:__subpackages__",
+])
+
+exports_files(
+    ["dspine_qwen3_8_27b_config.json"],
+    visibility = ["//max/mach/tools/gen-mef:__pkg__"],
+)
+
+# The KV layout golden the DSpine export test regenerates; the engine's Rust
+# layout test reads the same copy, so it is visible to the engine crate and to
+# this package's parent, where the export test's target lives.
+exports_files(
+    ["dspine_tiny_tp1_kv_layout.json"],
+    visibility = [
+        "//max/mach:__subpackages__",
+        "//max/tests:__subpackages__",
+        "//oss/modular/max/tests:__subpackages__",
+    ],
+)
+
+filegroup(
+    name = "testdata",
+    testonly = True,
+    srcs = glob(
+        [
+            "*.json",
+        ],
+    ),
+)

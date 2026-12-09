@@ -34,22 +34,23 @@ from std.collections.dict import (
     _DictValueIter,
 )
 import std.format._utils as fmt
-from std.hash import Hasher, default_hasher
+from std.hash import Hasher, DefaultHasher, HasherBuilder, DefaultHashBuilder
 
 from std.utils import Variant
 
 
-@fieldwise_init
 struct Counter[
     V: KeyElement & Copyable & Deinitable,
-    H: Hasher & Defaultable & Deinitable = default_hasher,
+    S: HasherBuilder = DefaultHashBuilder[DefaultHasher],
 ](
     Boolable,
-    Copyable,
-    Defaultable,
+    Copyable where conforms_to(S, Copyable),
+    Defaultable where conforms_to(S, Defaultable),
+    Deinitable where conforms_to(S, Deinitable),
     Equatable,
     Iterable,
-    IterableOwned,
+    IterableOwned where conforms_to(S, HasherBuilder & Movable & Deinitable),
+    Movable where conforms_to(S, Movable),
     Sized,
     Writable where conforms_to(V, Writable),
 ):
@@ -79,12 +80,12 @@ struct Counter[
 
     Parameters:
         V: The value type to be counted. Must be `KeyElement` and `Copyable`.
-        H: The type of the hasher in the underlying dictionary.
+        S: The type of the hasher state in the underlying dictionary.
     """
 
     comptime IteratorType[
         iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]
-    ]: Iterator = _DictKeyIter[Self.V, Int, Self.H, iterable_origin]
+    ]: Iterator = _DictKeyIter[Self.V, Int, Self.S, iterable_origin]
     """The iterator type for this counter.
 
     Parameters:
@@ -92,23 +93,35 @@ struct Counter[
         iterable_origin: The origin of the iterable.
     """
 
-    comptime IteratorOwnedType: Iterator = _DictKeyIterOwned[
-        Self.V, Int, Self.H
-    ]
+    comptime IteratorOwnedType: Iterator where conforms_to(
+        Self.S, HasherBuilder & Movable & Deinitable
+    ) = _DictKeyIterOwned[Self.V, Int, Self.S]
     """The owned iterator type for this counter."""
 
     # Fields
-    var _data: Dict[Self.V, Int, Self.H]
+    var _data: Dict[Self.V, Int, Self.S]
 
     # ===------------------------------------------------------------------=== #
     # Life cycle methods
     # ===------------------------------------------------------------------=== #
 
-    def __init__(out self):
+    def __init__(out self) where conforms_to(Self.S, Defaultable):
         """Create a new, empty `Counter` object."""
-        self._data = Dict[Self.V, Int, Self.H]()
+        self._data = Dict[Self.V, Int, Self.S]()
 
-    def __init__(out self, var *values: Self.V):
+    def __init__(
+        out self, *, var state: Self.S
+    ) where conforms_to(Self.S, Movable):
+        """Create a new, empty `Counter` object.
+
+        Args:
+            state: The hasher initial state.
+        """
+        self._data = Dict[Self.V, Int, Self.S](state=state^)
+
+    def __init__(
+        out self, var *values: Self.V
+    ) where conforms_to(Self.S, Defaultable):
         """Create a new `Counter` from a list of values.
 
         Args:
@@ -129,9 +142,9 @@ struct Counter[
         You may add new keys as needed or remove them with clear or one
         of the `pop` calls.
         """
-        self._data = Dict[Self.V, Int, Self.H]()
+        self._data = Dict[Self.V, Int, Self.S]()
         for item in values:
-            self._data.setdefault(item.copy(), 0) += 1
+            self._data.get_or_insert(item.copy(), 0) += 1
 
     def __init__[
         IterableType: Iterable,
@@ -140,7 +153,7 @@ struct Counter[
         ref iterable: IterableType,
     ) where (
         IterableType.IteratorType[origin_of(iterable)].Element == Self.V
-    ):
+    ) where conforms_to(Self.S, Defaultable):
         """Create a `Counter` from an iterable of values.
 
         Each value produced by the iterable is tallied, so the resulting
@@ -170,10 +183,12 @@ struct Counter[
         for var value in iterable:
             # TODO(MOCO-4355): Drop `rebind_var` once the `where` clause's
             # `Element == Self.V` equality is applied when checking the body.
-            self._data.setdefault(rebind_var[Self.V](value^), 0) += 1
+            self._data.get_or_insert(rebind_var[Self.V](value^), 0) += 1
 
     @staticmethod
-    def fromkeys(keys: List[Self.V], value: Int) -> Self:
+    def fromkeys(
+        keys: List[Self.V], value: Int, out result: Self
+    ) where conforms_to(Self.S, Defaultable):
         """Create a new `Counter` from a list of keys and a default value.
 
         Args:
@@ -193,10 +208,9 @@ struct Counter[
             A new `Counter` with the count of each passed key set to `value`.
         """
         assert value >= 0, "value must be non-negative"
-        var result = Counter[Self.V, Self.H]()
+        result = Counter[Self.V, Self.S]()
         for key in keys:
             result[key] = value
-        return result^
 
     # ===------------------------------------------------------------------=== #
     # Operator dunders
@@ -222,7 +236,11 @@ struct Counter[
         """
         self._data[value.copy()] = count
 
-    def __iter__(deinit self) -> Self.IteratorOwnedType:
+    def __iter__(
+        deinit self,
+    ) -> Self.IteratorOwnedType where conforms_to(
+        Self.S, HasherBuilder & Deinitable & Movable
+    ):
         """Consume the counter and iterate over its keys.
 
         Returns:
@@ -489,7 +507,9 @@ struct Counter[
     # Binary operators
     # ===------------------------------------------------------------------=== #
 
-    def __add__(self, other: Self) -> Self:
+    def __add__(
+        self, other: Self
+    ) -> Self where conforms_to(Self.S, Defaultable & Copyable & Deinitable):
         """Add counts from two `Counter`s.
 
         Args:
@@ -498,7 +518,7 @@ struct Counter[
         Returns:
             A new `Counter` with the counts from both `Counter`s added together.
         """
-        var result = Counter[Self.V, Self.H]()
+        var result = Counter[Self.V, Self.S]()
 
         result.update(self)
         result.update(other)
@@ -514,7 +534,9 @@ struct Counter[
         self.update(other)
         self._keep_positive()
 
-    def __sub__(self, other: Self) -> Self:
+    def __sub__(
+        self, other: Self
+    ) -> Self where conforms_to(Self.S, Deinitable & Copyable):
         """Subtract counts, but keep only results with positive counts.
 
         Args:
@@ -540,7 +562,9 @@ struct Counter[
         self.subtract(other)
         self._keep_positive()
 
-    def __and__(self, other: Self) -> Self:
+    def __and__(
+        self, other: Self, out result: Self
+    ) where conforms_to(Self.S, Defaultable):
         """Intersection: keep common elements with the minimum count.
 
         Args:
@@ -550,13 +574,11 @@ struct Counter[
             A new `Counter` with the common elements and the minimum count of
             the two `Counter`s.
         """
-        var result = Counter[Self.V, Self.H]()
+        result = Counter[Self.V, Self.S]()
 
         for key in self.keys():
             if key in other:
                 result[key] = min(self.get(key, 0), other.get(key, 0))
-
-        return result^
 
     def __iand__(mut self, other: Self):
         """Intersection: keep common elements with the minimum count.
@@ -575,7 +597,9 @@ struct Counter[
                 var key_copy = key.copy()  # Copy due to incorrect origins.
                 self[key_copy] = min(self.get(key, 0), other.get(key, 0))
 
-    def __or__(self, other: Self) -> Self:
+    def __or__(
+        self, other: Self, out result: Self
+    ) where conforms_to(Self.S, Defaultable):
         """Union: keep all elements with the maximum count.
 
         Args:
@@ -585,7 +609,7 @@ struct Counter[
             A new `Counter` with all elements and the maximum count of the two
             `Counter`s.
         """
-        var result = Counter[Self.V, Self.H]()
+        result = Counter[Self.V, Self.S]()
 
         for key in self.keys():
             var newcount = max(self.get(key, 0), other.get(key, 0))
@@ -595,8 +619,6 @@ struct Counter[
         for key in other.keys():
             if key not in self and other.get(key, 0) > 0:
                 result[key] = other.get(key, 0)
-
-        return result^
 
     def __ior__(mut self, other: Self):
         """Union: keep all elements with the maximum count.
@@ -623,27 +645,27 @@ struct Counter[
     # Unary operators
     # ===------------------------------------------------------------------=== #
 
-    def __pos__(self) -> Self:
+    def __pos__(self) -> Self where conforms_to(Self.S, Copyable):
         """Return a shallow copy of the `Counter`, stripping non-positive
         counts.
 
         Returns:
             A shallow copy of the `Counter`.
         """
-        var result = Counter[Self.V, Self.H]()
+        var result = Counter[Self.V, Self.S](state=self._data.hasher().copy())
         for item in self.items():
             if item.value > 0:
                 result[item.key] = item.value
         return result^
 
-    def __neg__(self) -> Self:
+    def __neg__(self) -> Self where conforms_to(Self.S, Copyable):
         """Subtract from an empty `Counter`. Strips positive and zero counts,
         and flips the sign on negative counts.
 
         Returns:
             A new `Counter` with stripped counts and negative counts.
         """
-        var result = Counter[Self.V, Self.H]()
+        var result = Counter[Self.V, Self.S](state=self._data.hasher().copy())
         for item in self.items():
             if item.value < 0:
                 result[item.key] = -item.value
@@ -755,7 +777,7 @@ struct Counter[
 
     def keys(
         ref self,
-    ) -> _DictKeyIter[Self.V, Int, Self.H, origin_of(self._data)]:
+    ) -> _DictKeyIter[Self.V, Int, Self.S, origin_of(self._data)]:
         """Iterate over the `Counter`'s keys as immutable references.
 
         Returns:
@@ -784,7 +806,7 @@ struct Counter[
 
     def values(
         ref self,
-    ) -> _DictValueIter[Self.V, Int, Self.H, origin_of(self._data)]:
+    ) -> _DictValueIter[Self.V, Int, Self.S, origin_of(self._data)]:
         """Iterate over the `Counter`'s values as references.
 
         Returns:
@@ -799,7 +821,7 @@ struct Counter[
         var counter = Counter[Int]([1, 2, 3, 1, 2, 1, 1, 1, 2, 5, 2, 9])
 
         # Find most populous key
-        var max_count: Int = Int.MIN
+        var max_count: Int = Int.min
         for count in counter.values():
             if count > max_count:
                 max_count = count
@@ -818,7 +840,7 @@ struct Counter[
 
     def items(
         ref self,
-    ) -> _DictEntryIter[Self.V, Int, Self.H, origin_of(self._data)]:
+    ) -> _DictEntryIter[Self.V, Int, Self.S, origin_of(self._data)]:
         """Iterate over the `Counter`'s entries as immutable references.
 
         Returns:
@@ -989,7 +1011,7 @@ struct Counter[
         ```
         """
         for item in other.items():
-            self._data.setdefault(item.key.copy(), 0) += item.value
+            self._data.get_or_insert(item.key.copy(), 0) += item.value
 
     def subtract(mut self, other: Self):
         """Subtract counts. Both inputs and outputs may be zero or negative.
@@ -1010,7 +1032,7 @@ struct Counter[
         ```
         """
         for item in other.items():
-            self._data.setdefault(item.key.copy(), 0) -= item.value
+            self._data.get_or_insert(item.key.copy(), 0) -= item.value
 
 
 struct CountTuple[V: KeyElement & Copyable & Deinitable](Comparable, Copyable):

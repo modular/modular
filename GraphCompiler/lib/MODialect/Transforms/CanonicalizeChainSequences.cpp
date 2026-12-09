@@ -84,25 +84,8 @@ static bool canSafelyReorderMutableOps(MOMutableOpInterface mutOp1,
   auto writeEffectOperands1 = collectWriteEffectOperands(mutOp1);
   auto writeEffectOperands2 = collectWriteEffectOperands(mutOp2);
 
-  if (llvm::set_intersects(mutableOperands1, writeEffectOperands2) ||
-      llvm::set_intersects(mutableOperands2, writeEffectOperands1))
-    return false;
-
-  // A kernel may return a ref to an input opaque value. Lacking alias
-  // analysis, reject ops whose opaque operands name the same type.
-  llvm::SmallDenseSet<StringAttr> symbolSet;
-  for (Value v : r1) {
-    if (auto opaqueType = dyn_cast<MO::OpaqueType>(v.getType()))
-      symbolSet.insert(opaqueType.getSymbol());
-  }
-
-  bool hasSameOpaqueType = llvm::any_of(r2, [&](Value v) {
-    if (auto opaqueType = dyn_cast<MO::OpaqueType>(v.getType()))
-      return symbolSet.contains(opaqueType.getSymbol());
-    return false;
-  });
-
-  return !hasSameOpaqueType;
+  return !llvm::set_intersects(mutableOperands1, writeEffectOperands2) &&
+         !llvm::set_intersects(mutableOperands2, writeEffectOperands1);
 }
 
 namespace {

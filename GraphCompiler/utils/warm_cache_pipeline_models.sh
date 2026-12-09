@@ -155,23 +155,18 @@ run_warm_cache() {
 declare -a PIPELINES=(
   # ========== Robust Pipelines ==========
   # Model paths from create_pipelines.py PIPELINE_ORACLES
-  "meta-llama/Meta-Llama-3-8B-Instruct|cpu,gpu|big|Llama 3 8B float32"
   "meta-llama/Llama-3.1-8B-Instruct|cpu,gpu|big|Llama 3.1 8B float32"
   "sentence-transformers/all-mpnet-base-v2|cpu,gpu||MPNet embeddings"
   "unsloth/gpt-oss-20b-BF16|gpu||GPT-OSS 20B bfloat16"
-  "allenai/OLMo-1B-hf|cpu,gpu||OLMo 1B float32"
 
   # ========== Brittle Pipelines ==========
   # Llama family
-  "meta-llama/Meta-Llama-3-8B-Instruct|gpu||Llama 3 8B bfloat16"
   "meta-llama/Llama-3.1-8B-Instruct|gpu||Llama 3.1 8B bfloat16"
   # data-parallel uses same model_path as base Llama 3.1
   "meta-llama/Llama-3.1-8B-Instruct|gpu|nvidia-multi,no-h100|Llama 3.1 8B data-parallel bfloat16"
   # FP8 static uses RedHatAI/Meta-Llama-3.1-8B-Instruct-FP8 (not the -float8-static suffix)
   "RedHatAI/Meta-Llama-3.1-8B-Instruct-FP8|gpu|float8-support|Llama 3.1 8B FP8 static"
   "RedHatAI/Meta-Llama-3.1-8B-Instruct-FP8-dynamic|gpu|float8-support|Llama 3.1 8B FP8 dynamic"
-  "meta-llama/Llama-3.2-1B|gpu|nvidia-only|Llama 3.2 1B bfloat16"
-  "meta-llama/Llama-3.3-70B-Instruct|gpu|nvidia-multi|Llama 3.3 70B bfloat16"
 
   # Mistral family
   "mistralai/Mistral-Nemo-Instruct-2407|gpu|big|Mistral Nemo bfloat16"
@@ -190,13 +185,13 @@ declare -a PIPELINES=(
   "Qwen/Qwen2.5-VL-3B-Instruct|gpu||Qwen2.5 VL 3B bfloat16"
   "Qwen/Qwen2.5-VL-7B-Instruct|gpu|nvidia-multi|Qwen2.5 VL 7B bfloat16"
   "Qwen/Qwen2.5-VL-32B-Instruct|gpu|nvidia-multi|Qwen2.5 VL 32B bfloat16"
-  "Qwen/Qwen3-8B|gpu|big,nvidia-only|Qwen3 8B bfloat16"
+  # Qwen3 text generation lives in max[contrib], which this binary does not
+  # depend on, so `max warm-cache` refuses it by design.
 
   # Other models
   "allenai/olmOCR-2-7B-1025-FP8|gpu|nvidia-only|OLMoOCR 7B FP8"
   "allenai/OLMo-2-1124-7B|cpu,gpu|big|OLMo 2 7B float32"
   "HuggingFaceM4/Idefics3-8B-Llama3|gpu|big,nvidia-only|Idefics3 8B bfloat16"
-  "LGAI-EXAONE/EXAONE-3.0-7.8B-Instruct|cpu,gpu|big|EXAONE 7.8B float32"
   "microsoft/Phi-3.5-mini-instruct|gpu||Phi 3.5 mini bfloat16"
   "microsoft/phi-4|gpu|big|Phi 4 bfloat16"
   "hugging-quants/Meta-Llama-3.1-8B-Instruct-GPTQ-INT4|gpu|nvidia-only|Llama 3.1 8B GPTQ"

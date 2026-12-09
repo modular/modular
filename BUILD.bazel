@@ -2,8 +2,8 @@ load("@bazel_skylib//lib:selects.bzl", "selects")
 load("@bazel_skylib//rules:common_settings.bzl", "bool_flag", "string_flag")
 load("@mojo//:mojo.bzl", "ALL_MOJOPKGS")
 load("@mojo_gpu_toolchains//:gpus.bzl", "SUPPORTED_GPUS")
-load("//bazel:api.bzl", "modular_cc_library", "mojo_binary", "requirement")
-load("//bazel:config.bzl", "ALLOW_UNUSED_TAG", "DEFAULT_GPU_MEMORY", "MODULAR_CONFIGS", "TOP_LEVEL_TAG")
+load("//bazel:api.bzl", "mojo_binary", "requirement")
+load("//bazel:config.bzl", "ALLOW_UNUSED_TAG", "ASYNCRT_PROFILING_OPTIONS", "DEFAULT_GPU_MEMORY", "MODULAR_CONFIGS", "TOP_LEVEL_TAG")
 
 # gazelle:default_visibility :see_docs_and_update_this_for_your_package
 
@@ -145,6 +145,12 @@ config_setting(
     tags = [ALLOW_UNUSED_TAG],
 )
 
+string_flag(
+    name = "profiling",
+    build_setting_default = "off",
+    values = ASYNCRT_PROFILING_OPTIONS,
+)
+
 config_setting(
     name = "linux_x86_64",
     constraint_values = [
@@ -158,6 +164,41 @@ config_setting(
     constraint_values = [
         "@platforms//cpu:aarch64",
         "@platforms//os:linux",
+    ],
+)
+
+config_setting(
+    name = "macos_arm64",
+    constraint_values = [
+        "@platforms//cpu:aarch64",
+        "@platforms//os:macos",
+    ],
+)
+
+# Platforms and Python versions aiperf has wheels for; the aiperf pip
+# target is incompatible elsewhere.
+selects.config_setting_group(
+    name = "aiperf_supported_platform",
+    match_any = [
+        ":linux_x86_64",
+        ":macos_arm64",
+    ],
+)
+
+selects.config_setting_group(
+    name = "aiperf_supported_python",
+    match_any = [
+        "@rules_python//python/config_settings:is_python_3.11",
+        "@rules_python//python/config_settings:is_python_3.12",
+        "@rules_python//python/config_settings:is_python_3.13",
+    ],
+)
+
+selects.config_setting_group(
+    name = "aiperf_supported",
+    match_all = [
+        ":aiperf_supported_platform",
+        ":aiperf_supported_python",
     ],
 )
 
@@ -271,6 +312,26 @@ string_flag(
     )
     for config in MODULAR_CONFIGS
 ]
+
+# CI passes `--run-parameter-verifier=false` to precompiles outside `Mojo/`.
+# The nightly parameter verifier job sets this to false to check everything.
+bool_flag(
+    name = "skip_parameter_verifier_in_ci",
+    build_setting_default = True,
+)
+
+config_setting(
+    name = "skip_parameter_verifier_in_ci_set",
+    flag_values = {"//:skip_parameter_verifier_in_ci": "true"},
+)
+
+selects.config_setting_group(
+    name = "ci_skips_parameter_verifier",
+    match_all = [
+        ":modular_config_ci_build",
+        ":skip_parameter_verifier_in_ci_set",
+    ],
+)
 
 alias(
     name = "asan",
@@ -392,24 +453,15 @@ filegroup(
     tags = [TOP_LEVEL_TAG],
 )
 
-# Opt-in accelerator backend support. Gates an accelerator's dialect
-# registration and its third-party dependency edges, so a default build
-# neither fetches nor links them.
-bool_flag(
+# Opt-in accelerator backend support.
+# The value names which backend, so at most one is selected.
+# Selects its compiler plugin and its third-party dependency edges,
+# so a default build neither fetches nor builds them.
+# Each backend matches the value from its own plugin,
+# so no shared build file spells out the set.
+string_flag(
     name = "accel_backend",
-    build_setting_default = False,
-    tags = [ALLOW_UNUSED_TAG],
-)
-
-# The gated accelerator backend lives outside this tree; nothing to link here.
-modular_cc_library(
-    name = "accel_registration",
-    tags = [ALLOW_UNUSED_TAG],
-)
-
-config_setting(
-    name = "accel_backend_setting",
-    flag_values = {"//:accel_backend": "true"},
+    build_setting_default = "",
     tags = [ALLOW_UNUSED_TAG],
 )
 
@@ -421,6 +473,16 @@ bool_flag(
 config_setting(
     name = "use_sglang_setting",
     flag_values = {"//:use_sglang": "true"},
+)
+
+bool_flag(
+    name = "use_bench",
+    build_setting_default = False,
+)
+
+config_setting(
+    name = "use_bench_setting",
+    flag_values = {"//:use_bench": "true"},
 )
 
 bool_flag(
@@ -504,6 +566,20 @@ config_setting(
     tags = [ALLOW_UNUSED_TAG],
 )
 
+# Compiles out the M_PROFILE_RANGE host ranges
+# (Support/max_license/Profiling/ProfileRange.h) when false.
+bool_flag(
+    name = "profile_ranges",
+    build_setting_default = True,
+    tags = [ALLOW_UNUSED_TAG],
+)
+
+config_setting(
+    name = "profile_ranges_disabled",
+    flag_values = {"//:profile_ranges": "false"},
+    tags = [ALLOW_UNUSED_TAG],
+)
+
 selects.config_setting_group(
     name = "tracy_cuda_enabled",
     match_all = [
@@ -525,6 +601,41 @@ selects.config_setting_group(
     match_all = [
         ":linux_x86_64",
         ":tracy_disabled",
+    ],
+)
+
+selects.config_setting_group(
+    name = "linux_aarch64_no_tracy",
+    match_all = [
+        ":linux_aarch64",
+        ":tracy_disabled",
+    ],
+)
+
+selects.config_setting_group(
+    name = "linux_no_tracy",
+    match_any = [
+        ":linux_x86_64_no_tracy",
+        ":linux_aarch64_no_tracy",
+    ],
+)
+
+# macOS has no CUPTI, so the Tracy exclusion there is only about the host
+# glue, which compiles its plugin loader out of Tracy builds.
+config_setting(
+    name = "macos_no_tracy",
+    constraint_values = ["@platforms//os:macos"],
+    flag_values = {"//:tracy_profiling": "false"},
+    tags = [ALLOW_UNUSED_TAG],
+)
+
+# Where the profiler plugin builds: Linux with a GPU libkineto flavor, and
+# macOS with the CPU-only one.
+selects.config_setting_group(
+    name = "profiler_plugin_supported",
+    match_any = [
+        ":linux_no_tracy",
+        ":macos_no_tracy",
     ],
 )
 

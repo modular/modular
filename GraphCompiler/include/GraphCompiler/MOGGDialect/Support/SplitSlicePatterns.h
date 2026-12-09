@@ -20,7 +20,11 @@
 #define GENERICML_GRAPHCOMPILER_MOGGSUPPORT_SPLITSLICEPATTERNS_H
 
 #include "GraphCompiler/MODialect/MODevices.h"
+#include "GraphCompiler/MODialect/ShapeFunctions.h"
+#include "GraphCompiler/MOSHDialect/MOSHAttrs.h"
+#include "GraphCompiler/MOSHDialect/MOSHOps.h"
 #include "GraphCompiler/Support/Dims.h"
+#include "Mojo/KGENDialect/KGENAttrs.h"
 
 #include <limits>
 
@@ -39,7 +43,8 @@ struct SliceToSplitPattern
     SmallVector<SliceOp> sliceOps;
     Value input = op.getInput();
     for (auto user : input.getUsers()) {
-      if (auto sliceOp = dyn_cast<SliceOp>(user))
+      auto sliceOp = dyn_cast<SliceOp>(user);
+      if (sliceOp && sliceOp->getBlock() == op->getBlock())
         sliceOps.push_back(sliceOp);
     }
 
@@ -183,8 +188,17 @@ struct SliceToSplitPattern
   }
 };
 
-/// Replaces a split op with one slice op per result. `SkipAxisZero` avoids
-/// clashing with MGP optimizations on axis 0.
+/// Replaces a split op with one slice op per result. Each result starts where
+/// the one before it ends, so the extents along the axis give the bounds, and
+/// they may be symbolic:
+///
+///   %r:2 = mo.split(%x, %sizes) [axis = 0]
+///       : ([D0, 8], [2]) -> ([D1, 8], [D2, 8])
+///   =>
+///   %r0 = mo.slice(%x, [0, 0],  [D1, max],      [1, 1])
+///   %r1 = mo.slice(%x, [D1, 0], [D1 + D2, max], [1, 1])
+///
+/// `SkipAxisZero` avoids clashing with MGP optimizations on axis 0.
 template <bool SkipAxisZero = false>
 struct SplitToSlicePattern
     : public DeviceAwareRewritePattern<OpRewritePattern, SplitOp> {
@@ -205,14 +219,6 @@ struct SplitToSlicePattern
       return rewriter.notifyMatchFailure(op, "Pattern needs known input shape");
     size_t rank = inTy.getRank();
 
-    // Output users won't be fused in.
-    for (Value out : op.getResults()) {
-      for (Operation *user : out.getUsers()) {
-        if (isa<OutputOp>(user))
-          return rewriter.notifyMatchFailure(op, "Split used in output.");
-      }
-    }
-
     if (llvm::any_of(op.getResultTypes(), [&](Type type) {
           auto tensor = cast<TensorType>(type);
           return !tensor.hasRank() || tensor.getRank() != rank;
@@ -229,42 +235,145 @@ struct SplitToSlicePattern
 
     axis = M::normalizeAxis(axis, rank);
 
-    std::optional<SmallVector<int64_t>> maybeSplits =
-        tryGetConstantIntVector(op.getSplitSizes());
-    if (!maybeSplits.has_value())
-      return rewriter.notifyMatchFailure(op, "Splits are not constant");
-    SmallVector<int64_t> splitSizes = *maybeSplits;
+    // An output can't fuse a slice in, so a split that an output reads stays
+    // one kernel, unless its slices are contiguous and need no copy.
+    bool contiguous = llvm::all_of(llvm::seq<int64_t>(0, axis), [&](int64_t i) {
+      return inTy.getIntDim(i) == 1;
+    });
+    if (!contiguous && llvm::any_of(op->getUsers(), llvm::IsaPred<OutputOp>))
+      return rewriter.notifyMatchFailure(op, "Split used in output.");
 
+    MLIRContext *ctx = op.getContext();
+    std::optional<SmallVector<int64_t>> constantSizes =
+        tryGetConstantIntVector(op.getSplitSizes());
+    SmallVector<TypedAttr> start(rank, rewriter.getDimAttr(0));
+    SmallVector<TypedAttr> stop(
+        rank, rewriter.getDimAttr(std::numeric_limits<int64_t>::max()));
     SmallVector<int64_t> step(rank, 1);
     DeviceRefAttr host = getHostDevice(op);
     Value stepVal = rewriter.create<ConstantOp>(loc, step, host);
 
-    int64_t startVal = 0, splitIndex = 0;
+    // Constant bounds stay constants; symbolic ones are read at runtime.
+    auto createBounds = [&](ArrayRef<TypedAttr> dims) -> Value {
+      auto shape = MOSH::ShapeAttr::get(dims, MOSH::ShapeType::get(ctx));
+      if (std::optional<SmallVector<int64_t>> values =
+              tryGetConstantIntVector(shape))
+        return rewriter.create<ConstantOp>(loc, *values, host);
+      Value bounds = rewriter.create<MOSH::ParamToValueOp>(loc, shape);
+      return rewriter.create<Shape::ToTensorOp>(
+          loc, TensorType::getVectorSI64Type(ctx, rank, host), bounds);
+    };
 
-    for (Value result : op.getResults()) {
-      SmallVector<int64_t> start, stop;
+    TypedAttr offset = rewriter.getDimAttr(0);
+    for (auto [index, result] : llvm::enumerate(op.getResults())) {
+      TypedAttr extent =
+          constantSizes ? rewriter.getDimAttr((*constantSizes)[index])
+                        : cast<TensorType>(result.getType()).getShape()[axis];
+      start[axis] = offset;
+      offset = KGEN::ParamOperatorAttr::get(KGEN::POC::Add, offset, extent);
+      stop[axis] = offset;
 
-      for (int64_t i = 0; i < static_cast<int64_t>(rank); ++i) {
-        if (axis == i) {
-          start.push_back(startVal);
-          stop.push_back(startVal + splitSizes[splitIndex]);
-          startVal += splitSizes[splitIndex];
-          ++splitIndex;
-        } else {
-          start.push_back(0);
-          stop.push_back(std::numeric_limits<int64_t>::max());
-        }
-      }
-      Value startTensor = rewriter.create<ConstantOp>(loc, start, host);
-      Value stopTensor = rewriter.create<ConstantOp>(loc, stop, host);
-
-      Value split = rewriter.create<SliceOp>(loc, result.getType(), in,
-                                             startTensor, stopTensor, stepVal);
-      rewriter.replaceAllUsesWith(result, split);
+      Value slice = rewriter.create<SliceOp>(loc, result.getType(), in,
+                                             createBounds(start),
+                                             createBounds(stop), stepVal);
+      rewriter.replaceAllUsesWith(result, slice);
     }
 
     rewriter.eraseOp(op);
     return mlir::success();
+  }
+};
+
+/// Replaces a concat of a consecutive run of one split's results with the
+/// split's input, or with one slice over the run when the run is a subset:
+///
+///   %r:3 = mo.split(%x, [2, 3, 1]) [axis = 1]
+///   mo.concat[1](%r#0, %r#1)         =>  mo.slice(%x, 0, 5, 1)   [.., 5, ..]
+///   mo.concat[1](%r#0, %r#1, %r#2)   =>  %x
+///
+/// Must run where splits are still live: after `SplitToSlicePattern` the
+/// inputs are slices and there is nothing to match.
+struct ConcatOfSplitResultsPattern
+    : public DeviceAwareRewritePattern<OpRewritePattern, ConcatOp> {
+  ConcatOfSplitResultsPattern(MLIRContext *ctx)
+      : DeviceAwareRewritePattern(ctx, 2) {}
+
+  LogicalResult
+  deviceAwareMatchAndRewrite(ConcatOp op,
+                             DeviceAwareRewriter &rewriter) const override {
+    if (op.getInputs().size() < 2)
+      return rewriter.notifyMatchFailure(op, "No run of split results");
+
+    auto split = op.getInputs().front().getDefiningOp<SplitOp>();
+    if (!split)
+      return rewriter.notifyMatchFailure(op, "Input is not a split result");
+    rewriter.pushOp(split);
+
+    std::optional<size_t> first = resultIndex(split, op.getInputs().front());
+    if (!first)
+      return rewriter.notifyMatchFailure(op, "Input is not a split result");
+    for (auto [offset, input] : llvm::enumerate(op.getInputs())) {
+      std::optional<size_t> index = resultIndex(split, input);
+      if (!index || *index != *first + offset)
+        return rewriter.notifyMatchFailure(
+            op, "Inputs are not a run of split results");
+    }
+
+    auto splitType = cast<TensorType>(split.getInput().getType());
+    int64_t rank = splitType.getRank();
+    int64_t splitAxis = split.getAxisAttr().getInt();
+    int64_t concatAxis = op.getAxisAttr().getInt();
+    if (splitAxis < 0)
+      splitAxis += rank;
+    if (concatAxis < 0)
+      concatAxis += rank;
+    if (splitAxis != concatAxis)
+      return rewriter.notifyMatchFailure(op, "Split and concat axes differ");
+
+    std::optional<SmallVector<int64_t>> sizes =
+        tryGetConstantIntVector(split.getSplitSizes());
+    if (!sizes)
+      return rewriter.notifyMatchFailure(op, "Split sizes are not constant");
+
+    if (!rewriter.addOps())
+      return rewriter.notifyMatchFailure(
+          op, "matched ops have inconsistent devices");
+
+    // The run is every result, in order: the concat is the split's input.
+    if (*first == 0 && op.getInputs().size() == sizes->size()) {
+      rewriter.replaceOp(op, split.getInput());
+      return mlir::success();
+    }
+
+    int64_t start = 0;
+    for (size_t i = 0; i < *first; ++i)
+      start += (*sizes)[i];
+    int64_t stop = start;
+    for (size_t i = 0; i < op.getInputs().size(); ++i)
+      stop += (*sizes)[*first + i];
+
+    SmallVector<int64_t> sliceStart(rank, 0);
+    SmallVector<int64_t> sliceStop(rank, std::numeric_limits<int64_t>::max());
+    SmallVector<int64_t> step(rank, 1);
+    sliceStart[splitAxis] = start;
+    sliceStop[splitAxis] = stop;
+
+    Location loc = op.getLoc();
+    DeviceRefAttr host = getHostDevice(op);
+    Value stepValue = rewriter.create<ConstantOp>(loc, step, host);
+    Value startValue = rewriter.create<ConstantOp>(loc, sliceStart, host);
+    Value stopValue = rewriter.create<ConstantOp>(loc, sliceStop, host);
+    rewriter.replaceOpWithNewOp<SliceOp>(op, op.getType(), split.getInput(),
+                                         startValue, stopValue, stepValue);
+    return mlir::success();
+  }
+
+  /// The index of `value` among `split`'s results, or null for any other value.
+  static std::optional<size_t> resultIndex(SplitOp split, Value value) {
+    for (auto [index, result] : llvm::enumerate(split.getResults()))
+      if (result == value)
+        return index;
+    return std::nullopt;
   }
 };
 

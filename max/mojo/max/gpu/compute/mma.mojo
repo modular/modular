@@ -28,7 +28,7 @@ from std.sys.info import (
 from std.memory import bitcast
 
 from std.utils import StaticTuple
-from std.utils.index import Index
+from std.utils.coord import coord
 
 from max.gpu._utils import (
     _get_llvm_struct_fields,
@@ -367,7 +367,7 @@ def ld_matrix[
 def st_matrix[
     dtype: DType, //, simd_width: Int, *, transpose: Bool = False
 ](
-    ptr: Pointer[mut=True, Scalar[dtype], _, address_space=.SHARED],
+    ptr: Pointer[mut=True, Scalar[dtype], _, address_space=.shared],
     d: SIMD[.float32, simd_width],
 ):
     """Performs warp-synchronized copy from registers to shared memory.
@@ -519,7 +519,7 @@ struct WGMMADescriptor[dtype: DType](
         leading_byte_offset: Int,
         swizzle_mode: TensorMapSwizzle = TensorMapSwizzle.SWIZZLE_NONE,
     ](
-        smem_ptr: Pointer[Scalar[Self.dtype], address_space=.SHARED, ...],
+        smem_ptr: Pointer[Scalar[Self.dtype], address_space=.shared, ...],
     ) -> Self:
         """Create a descriptor for shared memory operand.
 
@@ -690,7 +690,7 @@ def wgmma_async[
         "Number of output registers ",
         String(width),
         " don't match the instruction shape ",
-        String(Index(m, n, k)),
+        String(coord[m, n, k]),
     )
 
     comptime assert scale_d == 1 or scale_d == 0, (
@@ -812,7 +812,7 @@ def wgmma_async[
         "Number of output registers ",
         String(Int(width)),
         " don't match the instruction shape ",
-        String(Index(m, n, k)),
+        String(coord[m, n, k]),
     )
 
     comptime assert scale_d == 1 or scale_d == 0, (
@@ -935,7 +935,7 @@ def wgmma_async[
         "Number of output registers ",
         String(Int(frag_c_width)),
         " don't match the instruction shape ",
-        String(Index(m, n, k)),
+        String(coord[m, n, k]),
     )
 
     comptime assert (m * k // 128) * size_of[
@@ -944,7 +944,7 @@ def wgmma_async[
         "Number of input a registers ",
         String(Int(frag_a_width)),
         " don't match the instruction shape ",
-        String(Index(m, n, k)),
+        String(coord[m, n, k]),
     )
     # for now, limited support
     comptime assert m == 64
@@ -1280,5 +1280,5 @@ def _str_iota_impl[
     for i in range(count):
         s += prefix + String(i)
         if i < count - 1:
-            s += StringSlice(sep)
+            s += StringSpan(sep)
     return s

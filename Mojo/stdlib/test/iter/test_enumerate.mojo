@@ -26,8 +26,8 @@ def test_enumerate() raises:
     elem = next(it)
     assert_equal(elem[0], 2)
     assert_equal(elem[1], "hello")
-    with assert_raises():
-        _ = next(it)  # raises StopIteration
+    with assert_raises[StopIteration]():
+        _ = next(it)
 
 
 def test_enumerate_with_start() raises:
@@ -42,8 +42,8 @@ def test_enumerate_with_start() raises:
     elem = next(it)
     assert_equal(elem[0], 3)
     assert_equal(elem[1], "hello")
-    with assert_raises():
-        _ = next(it)  # raises StopIteration
+    with assert_raises[StopIteration]():
+        _ = next(it)
 
     # Check negative start
     it = enumerate(l, start=-1)
@@ -69,7 +69,7 @@ def test_enumerate_bounds() raises:
     var e = enumerate(list)
 
     assert_equal(iter(list).bounds()[0], e.bounds()[0])
-    assert_equal(iter(list).bounds()[1].value(), e.bounds()[1].value())
+    assert_equal(iter(list).bounds()[1], e.bounds()[1])
 
 
 def test_enumerate_owned() raises:
@@ -84,7 +84,7 @@ def test_enumerate_owned() raises:
     elem = next(it)
     assert_equal(elem[0], 2)
     assert_equal(elem[1], 30)
-    with assert_raises():
+    with assert_raises[StopIteration]():
         _ = next(it)
 
 

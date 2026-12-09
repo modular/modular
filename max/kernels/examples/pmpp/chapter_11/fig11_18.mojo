@@ -14,8 +14,6 @@
 from max.gpu import thread_idx, WARP_SIZE
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
-from std.memory import unsafe_stack_allocation
-from std.memory.alloc import unsafe_alloc
 from max.gpu.primitives.id import lane_id, warp_id
 from max.gpu.primitives.warp import shuffle_up
 
@@ -65,11 +63,9 @@ def block_scan(val: Float32) -> Float32:
     var result = warp_scan(val)
 
     # Allocate shared memory for warp sums
-    var warp_sums_s = unsafe_stack_allocation[
-        NUM_WARPS,
-        Float32,
-        address_space=.SHARED,
-    ]()
+    @__address_space(.shared)
+    var warp_sums_s_storage = Array[Float32, NUM_WARPS](uninitialized=True)
+    var warp_sums_s = warp_sums_s_storage.unsafe_ptr()
 
     # Step 2: Collect warp sums
     if lane_id() == WARP_SIZE - 1:
@@ -98,8 +94,8 @@ def block_scan(val: Float32) -> Float32:
 def inter_block_scan(
     val: Float32,
     bid: UInt32,
-    partial_sums: MutPointer[Float32, MutAnyOrigin],
-    flags: MutPointer[UInt32, MutAnyOrigin],
+    partial_sums: MutPointer[Float32, _],
+    flags: MutPointer[UInt32, _],
 ) -> Float32:
     """Inter-block scan using atomic operations for synchronization.
 
@@ -113,11 +109,9 @@ def inter_block_scan(
         Sum from all previous blocks.
     """
     # Allocate shared memory for previous block's partial sum
-    var prev_block_partial_sum_s = unsafe_stack_allocation[
-        1,
-        Float32,
-        address_space=.SHARED,
-    ]()
+    @__address_space(.shared)
+    var prev_block_partial_sum_s_storage = Array[Float32, 1](uninitialized=True)
+    var prev_block_partial_sum_s = prev_block_partial_sum_s_storage.unsafe_ptr()
 
     if thread_idx.x == BLOCK_DIM - 1:
         if bid == 0:
@@ -142,11 +136,11 @@ def inter_block_scan(
 
 # ========================== KERNEL CODE ==========================
 def scan_kernel(
-    input: MutPointer[Float32, MutAnyOrigin],
-    output: MutPointer[Float32, MutAnyOrigin],
-    block_counter: MutPointer[UInt32, MutAnyOrigin],
-    partial_sums: MutPointer[Float32, MutAnyOrigin],
-    flags: MutPointer[UInt32, MutAnyOrigin],
+    input: ImmPointer[Float32, ImmUntrackedOrigin],
+    output: MutPointer[Float32, MutUntrackedOrigin],
+    block_counter: MutPointer[UInt32, MutUntrackedOrigin],
+    partial_sums: MutPointer[Float32, MutUntrackedOrigin],
+    flags: MutPointer[UInt32, MutUntrackedOrigin],
     N: UInt32,
 ):
     """Full scan kernel with coarsening, register tiling, and dynamic block assignment.
@@ -160,11 +154,9 @@ def scan_kernel(
         N: Number of elements.
     """
     # Assign block index dynamically
-    var bid_s = unsafe_stack_allocation[
-        1,
-        UInt32,
-        address_space=.SHARED,
-    ]()
+    @__address_space(.shared)
+    var bid_s_storage = Array[UInt32, 1](uninitialized=True)
+    var bid_s = bid_s_storage.unsafe_ptr()
 
     if thread_idx.x == 0:
         bid_s[0] = Atomic.fetch_add(block_counter, UInt32(1))
@@ -174,11 +166,11 @@ def scan_kernel(
     var block_segment = Int(bid) * COARSE_FACTOR * BLOCK_DIM
 
     # Allocate shared memory for buffer
-    var buffer_s = unsafe_stack_allocation[
-        COARSE_FACTOR * BLOCK_DIM,
-        Float32,
-        address_space=.SHARED,
-    ]()
+    @__address_space(.shared)
+    var buffer_s_storage = Array[Float32, COARSE_FACTOR * BLOCK_DIM](
+        uninitialized=True
+    )
+    var buffer_s = buffer_s_storage.unsafe_ptr()
 
     # Load data to shared memory
     for c in range(COARSE_FACTOR):
@@ -201,11 +193,9 @@ def scan_kernel(
     thread_sum = block_scan(thread_sum)
 
     # Collect thread partial sums
-    var thread_sums = unsafe_stack_allocation[
-        BLOCK_DIM,
-        Float32,
-        address_space=.SHARED,
-    ]()
+    @__address_space(.shared)
+    var thread_sums_storage = Array[Float32, BLOCK_DIM](uninitialized=True)
+    var thread_sums = thread_sums_storage.unsafe_ptr()
     thread_sums[thread_idx.x] = thread_sum
 
     barrier()
@@ -263,13 +253,9 @@ def main() raises:
     comptime dtype = DType.float32
 
     # Allocate host memory
-    var h_input = unsafe_alloc[Float32](N)
-    var h_output = unsafe_alloc[Float32](N)
-    var h_ref = unsafe_alloc[Float32](N)
-
-    # Initialize input
-    for i in range(N):
-        h_input[i] = 1.0
+    var h_input = List(length=N, fill=Float32(1.0))
+    var h_output = List(length=N, fill=Float32(0))
+    var h_ref = List(length=N, fill=Float32(0))
 
     print(
         "Launching full scan kernel (Fig 11.18) with",
@@ -293,15 +279,10 @@ def main() raises:
         ctx.enqueue_copy(d_input, h_input)
 
         # Initialize block counter and flags to 0
-        var h_counter = unsafe_alloc[UInt32](1)
-        var h_flags = unsafe_alloc[UInt32](num_blocks)
-        h_counter[0] = 0
-        for i in range(num_blocks):
-            h_flags[i] = 0
+        var h_counter = List(length=1, fill=UInt32(0))
+        var h_flags = List(length=num_blocks, fill=UInt32(0))
         ctx.enqueue_copy(d_block_counter, h_counter)
         ctx.enqueue_copy(d_flags, h_flags)
-        h_counter.unsafe_free()
-        h_flags.unsafe_free()
 
         # Launch kernel
         ctx.enqueue_function[scan_kernel](
@@ -318,9 +299,12 @@ def main() raises:
         # Copy result back to host
         ctx.enqueue_copy(h_output, d_output)
         ctx.synchronize()
+        # Keep these host lists alive until their async copies complete.
+        _ = h_counter^
+        _ = h_flags^
 
     # Run CPU reference
-    cpu_scan(h_input, h_ref, N)
+    cpu_scan(h_input.unsafe_ptr(), h_ref.unsafe_ptr(), N)
 
     # Verify results
     var errors = 0
@@ -336,11 +320,6 @@ def main() raises:
                     h_output[i],
                 )
             errors += 1
-
-    # Cleanup
-    h_input.unsafe_free()
-    h_output.unsafe_free()
-    h_ref.unsafe_free()
 
     if errors == 0:
         print("SUCCESS: All values match!")

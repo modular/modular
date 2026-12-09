@@ -1,4 +1,4 @@
-load("//bazel:api.bzl", "modular_cc_library", "modular_cc_test")
+load("//bazel:api.bzl", "modular_cc_library", "modular_cc_test", "modular_py_test", "mojo_test")
 
 # gazelle:default_visibility //visibility:private
 
@@ -62,7 +62,7 @@ modular_cc_library(
     visibility = [
         "//GraphCompiler:__subpackages__",
         "//MLRT/unittests/Driver/NIXL:__subpackages__",
-        "//plugins/internal-trainium/runtime/test:__pkg__",
+        "//plugins:__subpackages__",
     ],
     deps = [
         "@llvm-project//third-party/unittest:gmock",
@@ -93,6 +93,7 @@ modular_cc_test(
     deps = [
         ":TestUtils",
         "//MLRT:Driver/DeviceContextImpl",
+        "//MLRT:Driver/MemoryManager",
         "//Support:Base",
         "@llvm-project//llvm:Support",
     ],
@@ -120,12 +121,13 @@ modular_cc_test(
     # NVIDIA-only for now. VMM is opt-in rather than refused on AMD as of
     # GEX-4056, so this could run there too, but it has not been validated on
     # AMD and HIP caps total VMM-mapped memory per process (see
-    # MemoryManager::onDevice) -- enabling it needs a budget clamp first.
+    # createDeviceMemoryManager) -- enabling it needs a budget clamp first.
     gpu_constraints = ["//:nvidia_gpu"],
     tags = ["gpu"],
     deps = [
         ":TestUtils",
         "//MLRT:Driver/DeviceContextImpl",
+        "//MLRT:Driver/MemoryManager",
         "//Support:Base",
         "@llvm-project//llvm:Support",
     ],
@@ -154,6 +156,7 @@ modular_cc_test(
     deps = [
         ":TestUtils",
         "//MLRT:Driver/DeviceContextImpl",
+        "//MLRT:Driver/MemoryManager",
         "//Support:Base",
         "@llvm-project//llvm:Support",
     ],
@@ -182,6 +185,7 @@ modular_cc_test(
     deps = [
         ":TestUtils",
         "//MLRT:Driver/DeviceContextImpl",
+        "//MLRT:Driver/MemoryManager",
         "//Support:Base",
         "@llvm-project//llvm:Support",
     ],
@@ -210,6 +214,7 @@ modular_cc_test(
     deps = [
         ":TestUtils",
         "//MLRT:Driver/DeviceContextImpl",
+        "//MLRT:Driver/MemoryManager",
         "//Support:Base",
         "@llvm-project//llvm:Support",
     ],
@@ -248,6 +253,7 @@ _MEMORY_MANAGER_OOM_ENV = {
         deps = [
             ":TestUtils",
             "//MLRT:Driver/DeviceContextImpl",
+            "//MLRT:Driver/MemoryManager",
             "//Support:Base",
             "@llvm-project//llvm:Support",
         ],
@@ -282,6 +288,7 @@ modular_cc_test(
     deps = [
         ":TestUtils",
         "//MLRT:Driver/DeviceContextImpl",
+        "//MLRT:Driver/MemoryManager",
         "//Support:Base",
         "@llvm-project//llvm:Support",
     ],
@@ -310,6 +317,7 @@ modular_cc_test(
     deps = [
         ":TestUtils",
         "//MLRT:Driver/DeviceContextImpl",
+        "//MLRT:Driver/MemoryManager",
         "//Support:Base",
         "@llvm-project//llvm:Support",
     ],
@@ -322,11 +330,25 @@ modular_cc_test(
     srcs = [
         "MemoryManagerOomClassifyTest.cpp",
     ],
+    tags = ["ci-mojo-hal"],
     deps = [
         ":TestUtils",
-        "//MLRT:Driver/DeviceContextImpl",
+        "//MLRT:Driver/MemoryManager",
         "//Support:Base",
         "@llvm-project//llvm:Support",
+    ],
+)
+
+# The VMM granule the arena uses when `memory_manager_vmm_page_mb` is unset:
+# pure arithmetic over a budget and a granularity, so no device and no gpu tag.
+modular_cc_test(
+    name = "VmmPageSizeTest",
+    size = "small",
+    srcs = [
+        "VmmPageSizeTest.cpp",
+    ],
+    deps = [
+        "//MLRT:Driver/MemoryManager",
     ],
 )
 
@@ -357,6 +379,7 @@ modular_cc_test(
     deps = [
         ":TestUtils",
         "//MLRT:Driver/DeviceContextImpl",
+        "//MLRT:Driver/MemoryManager",
         "//Support:Base",
         "@llvm-project//llvm:Support",
     ],
@@ -392,6 +415,7 @@ modular_cc_test(
     deps = [
         ":TestUtils",
         "//MLRT:Driver/DeviceContextImpl",
+        "//MLRT:Driver/MemoryManager",
         "//Support:Base",
         "@llvm-project//llvm:Support",
     ],
@@ -431,46 +455,68 @@ modular_cc_test(
     deps = [
         ":TestUtils",
         "//MLRT:Driver/DeviceContextImpl",
+        "//MLRT:Driver/MemoryManager",
         "//Support:Base",
         "@llvm-project//llvm:Support",
     ],
 )
 
-modular_cc_test(
-    name = "MemoryManagerOomSideChannelTest",
-    size = "large",
-    srcs = [
-        "MemoryManagerOomSideChannelTest.cpp",
-    ],
-    env = {
-        # No budget cap: the MM budget defaults to ~90% of device free, so it
-        # keeps headroom while an untracked chunkAlloc exhausts the device.
-        "MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_VMM": "True",
-        "MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_VMM_PAGE_MB": "2",
-        "MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_ONLY": "True",
-        "MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_SELF_CHECK": "True",
-        "MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_LOG": "False",
-    },
-    exec_properties = {
-        # Consumes essentially all device memory (the untracked side-channel
-        # allocation), so reserve a whole GPU to keep it off shared devices.
-        "test.resources:gpu-memory": "180",
-    },
-    # As above: reserving GPU memory has to be paired with requiring a GPU, or
-    # a CPU lane schedules it and fails before the test runs.
-    gpu_constraints = ["//:has_gpu"],
-    tags = ["gpu"],
-    target_compatible_with = select({
-        "@platforms//os:macos": ["@platforms//:incompatible"],
-        "//conditions:default": [],
-    }),
-    deps = [
-        ":TestUtils",
-        "//MLRT:Driver/DeviceContextImpl",
-        "//Support:Base",
-        "@llvm-project//llvm:Support",
-    ],
-)
+[
+    modular_cc_test(
+        name = "MemoryManagerOomSideChannel{}Test".format(suffix),
+        size = "large",
+        srcs = [
+            "MemoryManagerOomSideChannelTest.cpp",
+        ],
+        env = {
+            # No budget cap: the MM budget defaults to ~90% of device free, so it
+            # keeps headroom while an untracked chunkAlloc exhausts the device.
+            "MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_VMM": "True",
+            "MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_VMM_PAGE_MB": "2",
+            "MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_ONLY": "True",
+            "MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_SELF_CHECK": "True",
+            "MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_LOG": "False",
+        },
+        exec_properties = {
+            # Consumes essentially all device memory (the untracked side-channel
+            # allocation), so reserve a whole GPU to keep it off shared devices.
+            "test.resources:gpu-memory": gpu_memory,
+        },
+        # As above: reserving GPU memory has to be paired with requiring a GPU, or
+        # a CPU lane schedules it and fails before the test runs.
+        gpu_constraints = ["//:has_gpu"],
+        tags = ["gpu"],
+        target_compatible_with = select({
+            "@platforms//os:macos": ["@platforms//:incompatible"],
+            "//conditions:default": [],
+        }) + compatible_with,
+        deps = [
+            ":TestUtils",
+            "//MLRT:Driver/DeviceContextImpl",
+            "//MLRT:Driver/MemoryManager",
+            "//Support:Base",
+            "@llvm-project//llvm:Support",
+        ],
+    )
+    # A whole GPU is the gpu-memory each executor pool advertises: 180 on B200,
+    # 288 on MI355. Any less leaves room for other tests on the GPU this fills.
+    # The macro reads gpu-memory as a plain string, so it can't be a select().
+    for suffix, gpu_memory, compatible_with in [
+        (
+            "",
+            "180",
+            select({
+                "//:mi355_gpu": ["@platforms//:incompatible"],
+                "//conditions:default": [],
+            }),
+        ),
+        (
+            "Mi355",
+            "288",
+            ["//:mi355_gpu"],
+        ),
+    ]
+]
 
 modular_cc_test(
     name = "GPUMemoryManagerFallthroughTest",
@@ -501,6 +547,7 @@ modular_cc_test(
     deps = [
         ":TestUtils",
         "//MLRT:Driver/DeviceContextImpl",
+        "//MLRT:Driver/MemoryManager",
         "//Support:Base",
         "@llvm-project//llvm:Support",
     ],
@@ -531,6 +578,7 @@ modular_cc_test(
     deps = [
         ":TestUtils",
         "//MLRT:Driver/DeviceContextImpl",
+        "//MLRT:Driver/MemoryManager",
         "//Support:Base",
         "@llvm-project//llvm:Support",
     ],
@@ -586,11 +634,17 @@ modular_cc_test(
         "DeviceContextTest.cpp",
         "ScopedEnvVar.h",
     ],
+    dynamic_deps = [
+        "//AsyncRT:RuntimeGlobals",
+        "//Support:Globals",
+    ],
     deps = [
         ":TestUtils",
-        "//AsyncRT:RuntimeGlobals",
+        "//AsyncRT:RuntimeGlobals.static",
         "//MLRT:Driver/DeviceContextImpl",
+        "//MLRT:Driver/MemoryManager",
         "//Support:Base",
+        "//Target:Support",
         "@llvm-project//llvm:Support",
     ],
 )
@@ -602,17 +656,48 @@ modular_cc_test(
     # The HAL backend creates even the CPU context through a driver plugin;
     # the legacy backend ignores the variable.
     data = ["//Target:CPUPlugin.so"],
+    dynamic_deps = [
+        "//AsyncRT:RuntimeGlobals",
+        "//MLRT:Driver/DeviceContext",
+        "//MLRT:Driver/Runtime",
+        "//Mojo:CompilerRT",
+    ],
     env = {
         "MODULAR_DRIVER_PLUGINS": "CPU@$(rootpath //Target:CPUPlugin.so)",
     },
     deps = [
         ":TestUtils",
-        "//AsyncRT:RuntimeGlobals",
+        "//AsyncRT:RuntimeGlobals.static",
         # Carries AsyncRT_AsyncValue_createFromDeviceBuffer for both backends.
-        "//MLRT:Driver/DeviceContext",
+        "//MLRT:Driver/DeviceContext.static",
         "//AsyncRT:Runtime",
         "//Support:Base",
         "//Support:TypeID",
+    ],
+)
+
+modular_cc_test(
+    name = "EmptyDeviceBufferTest",
+    size = "small",
+    srcs = ["EmptyDeviceBufferTest.cpp"],
+    # The HAL backend creates even the CPU context through a driver plugin;
+    # the legacy backend ignores the variable.
+    data = ["//Target:CPUPlugin.so"],
+    dynamic_deps = [
+        "//AsyncRT:RuntimeGlobals",
+        "//MLRT:Driver/DeviceContext",
+        "//MLRT:Driver/Runtime",
+        "//Mojo:CompilerRT",
+    ],
+    env = {
+        "MODULAR_DRIVER_PLUGINS": "CPU@$(rootpath //Target:CPUPlugin.so)",
+    },
+    tags = ["ci-mojo-hal"],
+    deps = [
+        ":TestUtils",
+        "//AsyncRT:RuntimeGlobals.static",
+        "//MLRT:Driver/DeviceContext.static",
+        "//Support:Base",
     ],
 )
 
@@ -654,16 +739,21 @@ modular_cc_test(
     name = "HALVirtualDeviceTest",
     size = "small",
     srcs = ["HALVirtualDeviceTest.cpp"],
+    dynamic_deps = [
+        "//AsyncRT:RuntimeGlobals",
+        "//Support:Globals",
+    ],
     # Virtual mode needs a CompilationDevice for the configured api, and CUDA's
     # is the only one that exists (Metal hard-errors -- FIXME: MOCO-2411); its
     # NVPTX compilation driver is Linux-only.
+    tags = ["ci-mojo-hal"],
     target_compatible_with = select({
         "@platforms//os:macos": ["@platforms//:incompatible"],
         "//conditions:default": [],
     }),
     deps = [
         ":TestUtils",
-        "//AsyncRT:RuntimeGlobals",
+        "//AsyncRT:RuntimeGlobals.static",
         "//MLRT:Driver/CompilationDeviceImpl",
         "//MLRT:Driver/DeviceContextAPI",
         "//MLRT:Driver/DeviceContextImpl",
@@ -672,14 +762,338 @@ modular_cc_test(
     ],
 )
 
+# The architecture-name parser. Needs no GPU.
+modular_cc_test(
+    name = "ArchitectureVersionTest",
+    size = "small",
+    srcs = ["ArchitectureVersionTest.cpp"],
+    dynamic_deps = [
+        "//AsyncRT:RuntimeGlobals",
+        "//Support:Globals",
+    ],
+    deps = [
+        "//AsyncRT:RuntimeGlobals.static",
+        "//MLRT:Driver/ArchitectureVersion",
+        "//MLRT:Driver/DeviceContextAPI",
+        "//MLRT:Driver/DeviceContextImpl",
+        "//Support:Base",
+        "@llvm-project//llvm:Support",
+    ],
+)
+
+# The driver C API on a virtual HIP device. Needs no GPU and no driver plugin,
+# so the mojo-hal presubmit job also runs it under the HAL device context.
+modular_cc_test(
+    name = "CAPIVirtualDeviceTest",
+    size = "small",
+    srcs = ["CAPIVirtualDeviceTest.cpp"],
+    dynamic_deps = [
+        "//AsyncRT:RuntimeGlobals",
+        "//Support:Globals",
+    ],
+    tags = ["ci-mojo-hal"],
+    deps = [
+        "//AsyncRT:RuntimeGlobals.static",
+        "//MLRT:Driver/CAPI",
+        "//MLRT:Driver/CompilationDeviceImpl",
+        "//MLRT:Driver/DeviceContextAPI",
+        "//MLRT:Driver/DeviceContextImpl",
+        "//Support:Base",
+    ],
+)
+
+# The compiler family's local-arch query, the same in both configurations. On a
+# GPU it runs twice: through the accelerator's HAL plugin, as a HAL process
+# asks, and through the vendor libraries, as a legacy one does. Both must give
+# the same vendor.
+[
+    modular_cc_test(
+        name = name,
+        size = "small",
+        srcs = ["AcceleratorArchTest.cpp"],
+        data = ["//Target:CPUPlugin.so"] + select({
+            "//:nvidia_gpu": ["//Target:CUDAPlugin.so"],
+            "//:amd_gpu": ["//Target:HIPPlugin.so"],
+            "//:apple_gpu": ["//Target:MetalPlugin.so"],
+            "//conditions:default": [],
+        }),
+        dynamic_deps = [
+            "@llvm-project//llvm:LLVM",
+            "//AsyncRT:RuntimeGlobals",
+            "//Support:Globals",
+            "//bazel/internal:MLIR",
+        ],
+        env = select({
+            "//:nvidia_gpu": {
+                "EXPECTED_ARCH_PREFIX": "nvidia:sm_",
+            } | ({
+                "MODULAR_DRIVER_PLUGINS": "$(rootpath //Target:CPUPlugin.so);CUDA@$(rootpath //Target:CUDAPlugin.so)",
+            } if plugins else {}),
+            "//:amd_gpu": {
+                "EXPECTED_ARCH_PREFIX": "amdgpu:gfx",
+            } | ({
+                "MODULAR_DRIVER_PLUGINS": "$(rootpath //Target:CPUPlugin.so);HIP@$(rootpath //Target:HIPPlugin.so)",
+            } if plugins else {}),
+            "//:apple_gpu": {
+                "EXPECTED_ARCH_PREFIX": "metal:",
+            } | ({
+                "MODULAR_DRIVER_PLUGINS": "$(rootpath //Target:CPUPlugin.so);Metal@$(rootpath //Target:MetalPlugin.so)",
+            } if plugins else {}),
+            "//conditions:default": {},
+        }),
+        gpu_constraints = ["//:has_gpu"],
+        tags = ["gpu"],
+        deps = [
+            "//AsyncRT:RuntimeGlobals.static",
+            "//MLRT:Driver/AcceleratorArch",
+            "//MLRT:Driver/DeviceContextHeaders",
+            "@llvm-project//llvm:Support",
+        ],
+    )
+    for name, plugins in [
+        ("AcceleratorArchPluginTest", True),
+        ("AcceleratorArchVendorTest", False),
+    ]
+]
+
+# A plugin backend with no Mojo vendor: a named entry reports its arch under
+# that name, as the HAL runtime does, and a bare path reports none, so the
+# compiler falls back to an explicit target instead of a guessed one.
+[
+    modular_cc_test(
+        name = name,
+        size = "small",
+        srcs = ["AcceleratorArchTest.cpp"],
+        data = [
+            "//MLRT/test/Driver/HAL:MockPlugin.so",
+            "//Target:CPUPlugin.so",
+        ],
+        dynamic_deps = [
+            "@llvm-project//llvm:LLVM",
+            "//AsyncRT:RuntimeGlobals",
+            "//Support:Globals",
+            "//bazel/internal:MLIR",
+        ],
+        env = {
+            "MOCK_DEVICE_ARCH": "mock1",
+            "MODULAR_DRIVER_PLUGINS": "CPU@$(rootpath //Target:CPUPlugin.so);" + mock_entry,
+        } | expected,
+        deps = [
+            "//AsyncRT:RuntimeGlobals.static",
+            "//MLRT:Driver/AcceleratorArch",
+            "//MLRT:Driver/DeviceContextHeaders",
+            "@llvm-project//llvm:Support",
+        ],
+    )
+    for name, mock_entry, expected in [
+        (
+            "AcceleratorArchMockTest",
+            "Mock@$(rootpath //MLRT/test/Driver/HAL:MockPlugin.so)",
+            {"EXPECTED_ARCH": "mock:mock1"},
+        ),
+        (
+            "AcceleratorArchBareMockTest",
+            "$(rootpath //MLRT/test/Driver/HAL:MockPlugin.so)",
+            {"UNEXPECTED_ARCH_PREFIX": "mock:"},
+        ),
+    ]
+]
+
+# A HAL device reports its plugin's own api; the mock plugin's has no HAL
+# constant. HAL-only: the legacy driver has no plugin to load.
+modular_cc_test(
+    name = "HALPluginAPITest",
+    size = "small",
+    srcs = ["HALPluginAPITest.cpp"],
+    data = ["//MLRT/test/Driver/HAL:MockPlugin.so"],
+    env = {
+        "MODULAR_DRIVER_PLUGINS": "Mock@$(rootpath //MLRT/test/Driver/HAL:MockPlugin.so)",
+    },
+    tags = ["ci-mojo-hal"],
+    target_compatible_with = select({
+        "//:hal_device_context_enabled": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        "//MLRT:Driver/DeviceContextAPI",
+        "//MLRT:Driver/DeviceContextImpl",
+        "//Support:Base",
+    ],
+)
+
+# A driver plugin's refusals surface as errors through the HAL DeviceContext.
+# HAL-only: the mock plugin refuses on demand, and the legacy driver has no
+# plugin to load.
+modular_cc_test(
+    name = "HALBridgeErrorTest",
+    size = "small",
+    srcs = [
+        "HALBridgeErrorTest.cpp",
+        "ScopedEnvVar.h",
+    ],
+    data = ["//MLRT/test/Driver/HAL:MockPlugin.so"],
+    env = {
+        "MODULAR_DRIVER_PLUGINS": "Mock@$(rootpath //MLRT/test/Driver/HAL:MockPlugin.so)",
+    },
+    tags = ["ci-mojo-hal"],
+    target_compatible_with = select({
+        "//:hal_device_context_enabled": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        "//MLRT:Driver/DeviceContextAPI",
+        "//MLRT:Driver/DeviceContextImpl",
+        "//Support:Base",
+        "@llvm-project//llvm:Support",
+    ],
+)
+
+# Device-to-device copies reach the plugin's inter- or intra-device copy.
+# HAL-only, like HALBridgeErrorTest.
+modular_cc_test(
+    name = "HALPeerCopyTest",
+    size = "small",
+    srcs = [
+        "HALPeerCopyTest.cpp",
+        "ScopedEnvVar.h",
+    ],
+    data = ["//MLRT/test/Driver/HAL:MockPlugin.so"],
+    env = {
+        "MODULAR_DRIVER_PLUGINS": "Mock@$(rootpath //MLRT/test/Driver/HAL:MockPlugin.so)",
+    },
+    tags = ["ci-mojo-hal"],
+    target_compatible_with = select({
+        "//:hal_device_context_enabled": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        "//MLRT:Driver/DeviceContextAPI",
+        "//MLRT:Driver/DeviceContextImpl",
+        "//Support:Base",
+        "@llvm-project//llvm:Support",
+    ],
+)
+
+# A device-to-device batch through the C API from a device the stream's
+# device cannot access reaches the plugin's inter-device copy. HAL-only, like
+# HALPeerCopyTest.
+modular_cc_test(
+    name = "HALCAPIPeerBatchTest",
+    size = "small",
+    srcs = [
+        "CAPITestHelpers.h",
+        "HALCAPIPeerBatchTest.cpp",
+    ],
+    data = ["//MLRT/test/Driver/HAL:MockPlugin.so"],
+    env = {
+        "MODULAR_DRIVER_PLUGINS": "Mock@$(rootpath //MLRT/test/Driver/HAL:MockPlugin.so)",
+    },
+    tags = ["ci-mojo-hal"],
+    target_compatible_with = select({
+        "//:hal_device_context_enabled": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        "//MLRT:Driver/CAPI",
+        "//MLRT:Driver/DeviceContextAPI",
+        "//MLRT:Driver/DeviceContextImpl",
+        "//Support:Base",
+        "@llvm-project//llvm:Support",
+    ],
+)
+
+modular_cc_test(
+    name = "HALContextEqualityTest",
+    size = "small",
+    srcs = [
+        "HALContextEqualityTest.cpp",
+        "ScopedEnvVar.h",
+    ],
+    data = ["//MLRT/test/Driver/HAL:MockPlugin.so"],
+    env = {
+        "MODULAR_DRIVER_PLUGINS": "Mock@$(rootpath //MLRT/test/Driver/HAL:MockPlugin.so)",
+    },
+    tags = ["ci-mojo-hal"],
+    target_compatible_with = select({
+        "//:hal_device_context_enabled": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        "//MLRT:Driver/DeviceContextAPI",
+        "//MLRT:Driver/DeviceContextImpl",
+        "//Support:Base",
+        "@llvm-project//llvm:Support",
+    ],
+)
+
+# A driver plugin's refusals surface as statuses through the driver C API.
+# HAL-only, like HALBridgeErrorTest.
+modular_cc_test(
+    name = "HALCAPIBridgeErrorTest",
+    size = "small",
+    srcs = [
+        "CAPITestHelpers.h",
+        "HALCAPIBridgeErrorTest.cpp",
+        "ScopedEnvVar.h",
+    ],
+    data = ["//MLRT/test/Driver/HAL:MockPlugin.so"],
+    env = {
+        "MODULAR_DRIVER_PLUGINS": "Mock@$(rootpath //MLRT/test/Driver/HAL:MockPlugin.so)",
+    },
+    tags = ["ci-mojo-hal"],
+    target_compatible_with = select({
+        "//:hal_device_context_enabled": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        "//MLRT:Driver/CAPI",
+        "//MLRT:Driver/DeviceContextAPI",
+        "//MLRT:Driver/DeviceContextImpl",
+        "//Support:Base",
+        "@llvm-project//llvm:Support",
+    ],
+)
+
+# Source-only, so it runs in every configuration.
+modular_py_test(
+    name = "test_mojohal_exports_abi",
+    size = "small",
+    srcs = ["test_mojohal_exports_abi.py"],
+    data = [
+        "//MLRT:lib/Driver/DeviceContext/HAL/MojoHALExports.h",
+        "//MLRT:lib/Driver/DeviceContext/HAL/hal_device_context_exports.mojo",
+    ],
+    env = {
+        "MOJOHAL_EXPORTS_H": "$(rootpath //MLRT:lib/Driver/DeviceContext/HAL/MojoHALExports.h)",
+        "MOJOHAL_EXPORTS_MOJO": "$(rootpath //MLRT:lib/Driver/DeviceContext/HAL/hal_device_context_exports.mojo)",
+    },
+)
+
+modular_cc_test(
+    name = "LaunchTraceLabelsTest",
+    size = "small",
+    srcs = ["LaunchTraceLabelsTest.cpp"],
+    deps = [
+        "//MLRT:Driver/DeviceContextAPI",
+        "//MLRT:Driver/LaunchTraceRegistry",
+        "//Support:ProfilingRanges",
+    ],
+)
+
 modular_cc_test(
     name = "TraceMetadataTest",
     size = "small",
     srcs = ["TraceMetadataTest.cpp"],
+    dynamic_deps = [
+        "//AsyncRT:RuntimeGlobals",
+        "//MLRT:Driver/DeviceContext",
+        "//MLRT:Driver/Runtime",
+        "//Mojo:CompilerRT",
+    ],
     local_defines = ["MODULAR_TESTING"],
     deps = [
         ":TestUtils",
-        "//MLRT:Driver/DeviceContext",
+        "//MLRT:Driver/DeviceContext.static",
         "//MLRT:Driver/DeviceContextAPI",
         "//MLRT:Driver/DeviceContextImpl",
         "@llvm-project//llvm:Support",
@@ -707,6 +1121,22 @@ modular_cc_test(
     deps = [
         ":TestUtils",
         "//MLRT:Driver/DeviceContextImpl",
+        "//MLRT:Driver/MemoryManager",
+        "//Support:Base",
+    ],
+)
+
+modular_cc_test(
+    name = "RedzoneDirectFreeTest",
+    size = "small",
+    srcs = ["RedzoneDirectFreeTest.cpp"],
+    env = {
+        "MODULAR_DEBUG_DEVICE_ALLOCATOR": "out-of-bounds",
+    },
+    deps = [
+        ":TestUtils",
+        "//MLRT:Driver/DeviceContextImpl",
+        "//MLRT:Driver/MemoryManager",
         "//Support:Base",
     ],
 )
@@ -742,6 +1172,7 @@ modular_cc_test(
     deps = [
         ":TestUtils",
         "//MLRT:Driver/DeviceContextImpl",
+        "//MLRT:Driver/MemoryManager",
         "//Support:Base",
     ],
 )
@@ -949,6 +1380,8 @@ modular_cc_test(
         "GraphCaptureTest.cpp",
         "ScopedEnvVar.h",
     ],
+    # The MultiGpu* cases run in GraphCaptureMultiGPUTest.
+    args = ["--gtest_filter=-GraphCaptureTest.MultiGpu*"],
     data = GRAPH_CAPTURE_HSACO_DATA,
     exec_properties = {
         # Measured peak GPU memory: ~628 MB, set to 2x for safety margin.
@@ -964,6 +1397,33 @@ modular_cc_test(
         ":TestUtils",
         "//AsyncRT:Runtime",
         "//MLRT:Driver/DeviceContextImpl",
+        "//MLRT:Driver/MemoryManager",
+        "//Support:Base",
+        "@bazel_tools//tools/cpp/runfiles",
+        "@llvm-project//llvm:Support",
+    ],
+)
+
+modular_cc_test(
+    name = "GraphCaptureMultiGPUTest",
+    size = "medium",
+    srcs = [
+        "GraphCaptureTest.cpp",
+        "ScopedEnvVar.h",
+    ],
+    args = ["--gtest_filter=GraphCaptureTest.MultiGpu*"],
+    data = GRAPH_CAPTURE_HSACO_DATA,
+    exec_properties = {
+        "test.resources:gpu-memory": "1.3",
+    },
+    gpu_constraints = ["//:has_multi_gpu"],
+    tags = ["gpu"],
+    deps = [
+        ":DeviceGraphTestUtils",
+        ":TestUtils",
+        "//AsyncRT:Runtime",
+        "//MLRT:Driver/DeviceContextImpl",
+        "//MLRT:Driver/MemoryManager",
         "//Support:Base",
         "@bazel_tools//tools/cpp/runfiles",
         "@llvm-project//llvm:Support",
@@ -990,7 +1450,7 @@ modular_cc_test(
 
 modular_cc_test(
     name = "GraphCaptureMultiDeviceTest",
-    size = "small",
+    size = "medium",
     srcs = ["GraphCaptureMultiDeviceTest.cpp"],
     exec_properties = {
         # Measured peak GPU memory: ~628 MB, set to 2x for safety margin.
@@ -1071,6 +1531,7 @@ modular_cc_test(
     tags = ["gpu"],
     deps = [
         ":TestUtils",
+        "//MLRT:Driver/DeviceContextAPI",
         "//MLRT:Driver/DeviceContextImpl",
         "//Support:Buffer",
         "@llvm-project//llvm:Support",
@@ -1094,6 +1555,7 @@ modular_cc_test(
     deps = [
         ":TestUtils",
         "//MLRT:Driver/DeviceContextImpl",
+        "//MLRT:Driver/MemoryManager",
         "//Support:Base",
         "@llvm-project//llvm:Support",
     ],
@@ -1115,7 +1577,297 @@ modular_cc_test(
     deps = [
         ":TestUtils",
         "//MLRT:Driver/DeviceContextImpl",
+        "//MLRT:Driver/MemoryManager",
         "//Support:Base",
         "@llvm-project//llvm:Support",
+    ],
+)
+
+# The memory manager over fake backing and fake streams, so its driver calls
+# and its rollback after a driver refusal are tested on the CPU. The options
+# come from the test, not the config, so there is no env.
+modular_cc_test(
+    name = "MemoryManagerFakeBackingTest",
+    size = "small",
+    srcs = [
+        "MemoryManagerFakeBackingTest.cpp",
+        "MemoryManagerFakes.h",
+    ],
+    tags = ["ci-mojo-hal"],
+    deps = [
+        ":TestUtils",
+        "//MLRT:Driver/MemoryManager",
+        "//Support:Base",
+        "@llvm-project//llvm:Support",
+    ],
+)
+
+# Under --config=hal-device-context every context, the CPU one included, comes
+# from a driver plugin, so the C API tests carry the plugins for the host's
+# accelerator. Gated on HAL so the legacy GPU lanes do not rerun these tests
+# whenever plugin code changes.
+config_setting(
+    name = "capi_test_hal_nvidia",
+    constraint_values = ["//:nvidia_gpu"],
+    flag_values = {"//:hal_device_context": "true"},
+)
+
+config_setting(
+    name = "capi_test_hal_amd",
+    constraint_values = ["//:amd_gpu"],
+    flag_values = {"//:hal_device_context": "true"},
+)
+
+config_setting(
+    name = "capi_test_hal_apple",
+    constraint_values = ["//:apple_gpu"],
+    flag_values = {"//:hal_device_context": "true"},
+)
+
+_CAPI_TEST_PLUGINS = select({
+    ":capi_test_hal_nvidia": [
+        "//Target:CPUPlugin.so",
+        "//Target:CUDAPlugin.so",
+    ],
+    ":capi_test_hal_amd": [
+        "//Target:CPUPlugin.so",
+        "//Target:HIPPlugin.so",
+    ],
+    ":capi_test_hal_apple": [
+        "//Target:CPUPlugin.so",
+        "//Target:MetalPlugin.so",
+    ],
+    "//:hal_device_context_enabled": ["//Target:CPUPlugin.so"],
+    "//conditions:default": [],
+})
+
+_CAPI_TEST_PLUGIN_ENV = select({
+    ":capi_test_hal_nvidia": {
+        "MODULAR_DRIVER_PLUGINS": "CPU@$(rootpath //Target:CPUPlugin.so);CUDA@$(rootpath //Target:CUDAPlugin.so)",
+    },
+    ":capi_test_hal_amd": {
+        "MODULAR_DRIVER_PLUGINS": "CPU@$(rootpath //Target:CPUPlugin.so);HIP@$(rootpath //Target:HIPPlugin.so)",
+    },
+    ":capi_test_hal_apple": {
+        "MODULAR_DRIVER_PLUGINS": "CPU@$(rootpath //Target:CPUPlugin.so);Metal@$(rootpath //Target:MetalPlugin.so)",
+    },
+    "//:hal_device_context_enabled": {
+        "MODULAR_DRIVER_PLUGINS": "CPU@$(rootpath //Target:CPUPlugin.so)",
+    },
+    "//conditions:default": {},
+})
+
+# Exercises the driver C API (MLRT/Driver/CAPI/DriverCAPI.h) on one device.
+# The CPU cases run everywhere, but the GPU lanes run only tagged tests, and
+# the CUDA, HIP and Metal paths this covers are what matters, so it asks for a
+# GPU like the other accelerator tests here.
+modular_cc_test(
+    name = "CAPITest",
+    size = "small",
+    srcs = [
+        "CAPITest.cpp",
+        "CAPITestHelpers.h",
+        # Compiled as C on purpose: it is the only check that the header is
+        # consumable without a C++ compiler.
+        "DriverCAPIHeaderCheck.c",
+    ],
+    data = _CAPI_TEST_PLUGINS,
+    env = _CAPI_TEST_PLUGIN_ENV,
+    gpu_constraints = ["//:has_gpu"],
+    tags = ["gpu"],
+    deps = [
+        ":TestUtils",
+        "//MLRT:Driver/CAPI",
+        "//MLRT:Driver/DeviceContextAPI",
+        "//MLRT:Driver/DeviceContextImpl",
+        "//MLRT:Driver/MemoryManager",
+        "//Support:Base",
+    ],
+)
+
+# The chunked pinned host regions of the driver C API. Separate from CAPITest
+# because driver-allocated chunks on HIP need HSA_USERPTR_FOR_PAGED_MEM=0 at
+# process start, which changes every other pinned allocation HIP serves.
+modular_cc_test(
+    name = "CAPIHostRegionTest",
+    size = "small",
+    srcs = [
+        "CAPIHostRegionTest.cpp",
+        "CAPITestHelpers.h",
+    ],
+    data = _CAPI_TEST_PLUGINS,
+    env = _CAPI_TEST_PLUGIN_ENV | select({
+        "//:amd_gpu": {"HSA_USERPTR_FOR_PAGED_MEM": "0"},
+        "//conditions:default": {},
+    }),
+    gpu_constraints = ["//:has_gpu"],
+    tags = ["gpu"],
+    deps = [
+        ":TestUtils",
+        "//MLRT:Driver/CAPI",
+        "//MLRT:Driver/DeviceContextAPI",
+        "//MLRT:Driver/DeviceContextImpl",
+        "//Support:Base",
+    ],
+)
+
+# A virtual device configured for the real accelerator's target must report
+# that accelerator's identity. Runs on the NVIDIA and AMD GPU lanes in the
+# default config; under --config=hal-device-context, run it through
+# CAPIHALTests. Metal has no virtual device (MOCO-2411).
+modular_cc_test(
+    name = "VirtualDeviceParityTest",
+    size = "small",
+    srcs = ["VirtualDeviceParityTest.cpp"],
+    data = _CAPI_TEST_PLUGINS,
+    dynamic_deps = [
+        "@llvm-project//llvm:LLVM",
+        "//AsyncRT:RuntimeGlobals",
+        "//Support:Globals",
+        "//bazel/internal:MLIR",
+    ],
+    env = _CAPI_TEST_PLUGIN_ENV,
+    gpu_constraints = ["//:has_gpu"],
+    tags = ["gpu"],
+    target_compatible_with = select({
+        "//:apple_gpu": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    deps = [
+        "//AsyncRT:RuntimeGlobals.static",
+        "//MLRT:Driver/ArchitectureVersion",
+        "//MLRT:Driver/CompilationDeviceImpl",
+        "//MLRT:Driver/DeviceContextAPI",
+        "//MLRT:Driver/DeviceContextImpl",
+        "//Support:Base",
+        "@llvm-project//llvm:Support",
+    ],
+)
+
+# The cases that need two accelerators, which are peer access and peer copies.
+modular_cc_test(
+    name = "CAPIPeerTest",
+    size = "small",
+    srcs = [
+        "CAPIPeerTest.cpp",
+        "CAPITestHelpers.h",
+    ],
+    data = _CAPI_TEST_PLUGINS,
+    env = _CAPI_TEST_PLUGIN_ENV,
+    gpu_constraints = ["//:has_multi_gpu"],
+    tags = ["gpu"],
+    deps = [
+        ":TestUtils",
+        "//MLRT:Driver/CAPI",
+        "//MLRT:Driver/DeviceContextAPI",
+        "//MLRT:Driver/DeviceContextImpl",
+        "//Support:Base",
+    ],
+)
+
+# Metal gets its own target because //:has_gpu does not include Metal yet.
+[
+    modular_cc_test(
+        name = name,
+        size = "small",
+        srcs = ["CompletionFlagTest.cpp"],
+        data = _CAPI_TEST_PLUGINS,
+        env = _CAPI_TEST_PLUGIN_ENV,
+        gpu_constraints = [gpu],
+        tags = ["gpu"],
+        target_compatible_with = select({
+            incompatible: ["@platforms//:incompatible"],
+            "//conditions:default": [],
+        }),
+        deps = [
+            ":TestUtils",
+            "//MLRT:Driver/DeviceContextAPI",
+            "//MLRT:Driver/DeviceContextImpl",
+            "//Support:Base",
+        ],
+    )
+    for name, gpu, incompatible in [
+        ("CompletionFlagTest", "//:has_gpu", "@platforms//os:macos"),
+        ("MetalCompletionFlagTest", "//:apple_gpu", "//:asan"),
+    ]
+]
+
+# Meant for --config=hal-device-context; also passes under the legacy driver.
+mojo_test(
+    name = "test_completion_flag_graph_handle.mojo.test",
+    srcs = ["test_completion_flag_graph_handle.mojo"],
+    data = _CAPI_TEST_PLUGINS,
+    env = _CAPI_TEST_PLUGIN_ENV,
+    tags = ["gpu"],
+    target_compatible_with = select({
+        "//:nvidia_gpu": [],
+        "//:apple_gpu": [],
+        "//:amd_gpu": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        "//MLRT:Driver/CAPI",
+        "//MLRT:Driver/DeviceContextImpl",
+        "//max:max_mojo",
+        "@mojo//:std",
+    ],
+)
+
+# The C API and virtual device parity tests under --config=hal-device-context,
+# which no CI lane runs on a GPU. Run with that config plus a remote GPU
+# config, for example `--config=hal-device-context --config=remote-b200`.
+test_suite(
+    name = "CAPIHALTests",
+    tags = ["manual"],
+    tests = [
+        ":CAPIConcurrencyTest",
+        ":CAPIHostRegionTest",
+        ":CAPIPeerTest",
+        ":CAPITest",
+        ":VirtualDeviceParityTest",
+    ],
+)
+
+# Loads the shim as a consumer outside bazel would and resolves every entry
+# point the C header check names, so a library that exports nothing fails
+# here rather than in that consumer. No GPU, because nothing it calls needs
+# one.
+modular_cc_test(
+    name = "CAPIShimExportsTest",
+    size = "small",
+    srcs = ["CAPIShimExportsTest.cpp"],
+    data = [
+        "DriverCAPIHeaderCheck.c",
+        "//MLRT:Driver/CAPIShim",
+    ] + select({
+        # The shim's HAL implementation needs this library at load time, and
+        # dlopen finds it only next to the test's runfiles.
+        "//:hal_device_context_enabled": ["//MLRT:Driver/MojoRuntimeBindings"],
+        "//conditions:default": [],
+    }),
+    env = {
+        "M_DRIVER_CAPI_HEADER_CHECK": "$(rootpath DriverCAPIHeaderCheck.c)",
+        "M_DRIVER_CAPI_SHIM": "$(rootpath //MLRT:Driver/CAPIShim)",
+    },
+    tags = ["ci-mojo-hal"],
+    deps = ["//Support:Base"],
+)
+
+# Its own binary on purpose: it races the driver's lazy device initialization,
+# which a preceding test in the same process would have already completed.
+modular_cc_test(
+    name = "CAPIConcurrencyTest",
+    size = "small",
+    srcs = ["CAPIConcurrencyTest.cpp"],
+    data = _CAPI_TEST_PLUGINS,
+    env = _CAPI_TEST_PLUGIN_ENV,
+    gpu_constraints = ["//:has_gpu"],
+    tags = ["gpu"],
+    deps = [
+        ":TestUtils",
+        "//MLRT:Driver/CAPI",
+        "//MLRT:Driver/DeviceContextAPI",
+        "//MLRT:Driver/DeviceContextImpl",
+        "//Support:Base",
     ],
 )

@@ -18,21 +18,24 @@ from __future__ import annotations
 import re
 from unittest.mock import MagicMock
 
+from max import functional as F
 from max.dtype import DType
-from max.experimental import functional as F
-from max.experimental.nn.common_layers.quant_linear import (
+from max.graph import Graph
+from max.nn import Linear
+from max.nn.common_layers.quant_linear import (
     QuantizedLinear,
     QuantizedMLP,
+    QuantizedQKVLinear,
 )
-from max.experimental.nn.common_layers.quant_tensor import (
+from max.nn.common_layers.quant_tensor import (
     FP8BlockTensor,
+    MXFP8Quantizer,
     MXFP8Tensor,
     NVFP4Tensor,
     NVFP4TensorQuantizer,
 )
-from max.experimental.tensor import Tensor, default_dtype
-from max.graph import Graph
 from max.nn.quant_config import QuantConfig
+from max.tensor import Tensor, default_dtype
 
 # Dimensions are multiples of the 128x128 weight block so the FP8 scale grid
 # divides evenly and stays easy to reason about.
@@ -277,7 +280,7 @@ def test_linear_nvfp4_fake_quant_parameters(
 
         assert isinstance(layer.weight, NVFP4TensorQuantizer)
         assert list(layer.weight.shape) == [_FFN_DIM, _HIDDEN_DIM]
-        assert layer.weight._tensor.dtype == DType.bfloat16
+        assert layer.weight._weight.dtype == DType.bfloat16
         assert {name for name, _ in layer.parameters} == {"weight", "bias"}
 
 
@@ -338,7 +341,7 @@ def test_linear_nvfp4_fake_quant_forward_uses_packed_weight(
 
     bf16_weight = f"!mo.tensor<[{_FFN_DIM}, {_HIDDEN_DIM}], bf16"
     packed_weight = f"!mo.tensor<[{_FFN_DIM}, {_HIDDEN_DIM // 2}], ui8"
-    matmuls = _custom_signatures(ir, "mo.matmul.dynamic.block.scaled")
+    matmuls = _custom_signatures(ir, "matmul.dynamic.block.scaled")
     assert len(matmuls) == 2
     matmul_operands, _ = matmuls[0]
     assert packed_weight in matmul_operands
@@ -348,7 +351,7 @@ def test_linear_nvfp4_fake_quant_forward_uses_packed_weight(
     weight_quant = [
         (inputs, outputs)
         for inputs, outputs in _custom_signatures(
-            ir, "mo.quantize.dynamic.block.scaled"
+            ir, "quantization.quantize.dynamic.block.scaled"
         )
         if bf16_weight in inputs
     ]
@@ -466,4 +469,104 @@ def test_mlp_mxfp8_forward(
         out = layer(x)
 
     assert list(out.shape) == [_SEQ_LEN, _HIDDEN_DIM]
+    assert out.dtype == DType.bfloat16
+
+
+def test_linear_mxfp8_fake_quant_forward(
+    mock_accelerator: MagicMock,
+    mxfp8_fake_quant_config: QuantConfig,
+    sm100_arch: None,
+) -> None:
+    """On-the-fly MXFP8 keeps a bf16 parameter and runs the MXFP8 matmul."""
+    device = mock_accelerator()
+    with F.lazy(), default_dtype(DType.bfloat16):
+        layer = QuantizedLinear(
+            _HIDDEN_DIM, _FFN_DIM, quant_config=mxfp8_fake_quant_config
+        ).to(device)
+        assert isinstance(layer.weight, MXFP8Quantizer)
+        assert {name for name, _ in layer.parameters} == {"weight", "bias"}
+        x = Tensor.zeros(
+            [_SEQ_LEN, _HIDDEN_DIM], dtype=DType.bfloat16, device=device
+        )
+        out = layer(x)
+
+        packed = layer.weight.quant_tensor
+        assert isinstance(packed, MXFP8Tensor)
+        assert packed.weight.dtype == DType.float8_e4m3fn
+        # Normalized to the checkpoint's rank-2 layout whatever the kernel
+        # returned.
+        assert list(packed.weight_scale.shape) == [
+            _FFN_DIM,
+            _HIDDEN_DIM // 32,
+        ]
+
+    assert list(out.shape) == [_SEQ_LEN, _FFN_DIM]
+    assert out.dtype == DType.bfloat16
+
+
+def test_bf16_mlp_fuses_fake_quant_gate_and_up(
+    mock_accelerator: MagicMock, sm100_arch: None
+) -> None:
+    """Gate and up fake-quant, then one matmul under a shared global amax."""
+    del sm100_arch
+    device = mock_accelerator()
+    with F.lazy(), default_dtype(DType.bfloat16):
+        layer = QuantizedMLP(_HIDDEN_DIM, _FFN_DIM, bias=True).to(device)
+        gate_weight = layer.gate_proj.weight
+        up_weight = layer.up_proj.weight
+        assert isinstance(gate_weight, Tensor)
+        assert isinstance(up_weight, Tensor)
+        layer.gate_proj.weight = NVFP4TensorQuantizer(gate_weight)
+        layer.up_proj.weight = NVFP4TensorQuantizer(up_weight)
+        x = Tensor.zeros(
+            [_SEQ_LEN, _HIDDEN_DIM], dtype=DType.bfloat16, device=device
+        )
+        out = layer(x)
+        gate_weight = layer.gate_proj.weight
+        up_weight = layer.up_proj.weight
+
+    assert isinstance(gate_weight, NVFP4TensorQuantizer)
+    assert isinstance(up_weight, NVFP4TensorQuantizer)
+    assert gate_weight._pinned_amax is up_weight._pinned_amax
+    assert list(out.shape) == [_SEQ_LEN, _HIDDEN_DIM]
+    assert out.dtype == DType.bfloat16
+
+
+def test_qkv_fuses_fake_quant_projections(
+    mock_accelerator: MagicMock, sm100_arch: None
+) -> None:
+    """Q, K, and V fake-quant, then one matmul under a shared global amax."""
+    del sm100_arch
+    device = mock_accelerator()
+    with F.lazy(), default_dtype(DType.bfloat16):
+        proj = QuantizedQKVLinear(_HIDDEN_DIM, _HIDDEN_DIM, _HIDDEN_DIM).to(
+            device
+        )
+        for name in ("q_proj", "k_proj", "v_proj"):
+            linear = getattr(proj, name)
+            assert isinstance(linear, Linear)
+            weight = linear.weight
+            assert isinstance(weight, Tensor)
+            wrapped = QuantizedLinear(
+                int(linear.in_dim),
+                int(linear.out_dim),
+                bias=isinstance(linear.bias, Tensor),
+            )
+            wrapped.weight = NVFP4TensorQuantizer(weight)
+            setattr(proj, name, wrapped)
+        x = Tensor.zeros(
+            [_SEQ_LEN, _HIDDEN_DIM], dtype=DType.bfloat16, device=device
+        )
+        out = proj(x)
+        q_weight = proj.q_proj.weight
+        k_weight = proj.k_proj.weight
+        v_weight = proj.v_proj.weight
+
+    assert isinstance(q_weight, NVFP4TensorQuantizer)
+    assert isinstance(k_weight, NVFP4TensorQuantizer)
+    assert isinstance(v_weight, NVFP4TensorQuantizer)
+    assert (
+        q_weight._pinned_amax is k_weight._pinned_amax is v_weight._pinned_amax
+    )
+    assert list(out.shape) == [_SEQ_LEN, 3 * _HIDDEN_DIM]
     assert out.dtype == DType.bfloat16

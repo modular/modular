@@ -5,6 +5,8 @@ package(default_visibility = ["//max:consumers"])
 
 # TODO(GEX-3342): Metal GPU execution not supported for state_space kernels
 _EXTRA_CONSTRAINTS = {
+    # The sm100 SSD kernels (tcgen05, TMA) run on B200 only.
+    "test_mamba2_ssd_sm100.mojo": ["//:b200_gpu"],
     "test_causal_conv1d.mojo": select({
         "//:apple_gpu": ["@platforms//:incompatible"],
         "//conditions:default": [],
@@ -22,10 +24,6 @@ _EXTRA_CONSTRAINTS = {
         "//conditions:default": [],
     }),
     "test_selective_scan.mojo": select({
-        "//:apple_gpu": ["@platforms//:incompatible"],
-        "//conditions:default": [],
-    }),
-    "test_varlen_selective_scan.mojo": select({
         "//:apple_gpu": ["@platforms//:incompatible"],
         "//conditions:default": [],
     }),
@@ -53,6 +51,16 @@ _EXTRA_CONSTRAINTS = {
         "//:apple_gpu": ["@platforms//:incompatible"],
         "//conditions:default": [],
     }),
+    # The v2 arms diverge on AMD by design; the goldens are B200 bits.
+    "test_gated_delta_spec_ring_v2.mojo": ["//:b200_gpu"],
+    # The tiling bits are pinned to the measured B200 target (L15).
+    "test_gated_delta_fold_tiling.mojo": ["//:b200_gpu"],
+    "test_mamba2_pdl_chain.mojo": select({
+        "//:apple_gpu": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    # PDL (griddepcontrol) + llvm.nvvm.nanosleep: NVIDIA SM90+ only.
+    "test_gated_delta_pdl.mojo": ["//:nvidia_gpu"],
 }
 
 _EXTRA_DEPS = {
@@ -66,6 +74,8 @@ _GPU_MEMORY = {
     "test_gated_delta_conv1d.mojo": "6",
     "test_gated_delta_spec_ring.mojo": "6",
     "test_varlen_causal_conv1d.mojo": "6",
+    # The served-geometry case holds two fp32 pools of ~9.7 GB each.
+    "test_gated_delta_fold_tiling.mojo": "32",
 }
 
 [

@@ -58,7 +58,7 @@ public:
       ImplicitLocOpBuilder &builder, FnEffects fnEffects = FnEffects(),
       StringRef suffix = "", bool synthetic = true,
       InlineLevel inlineLevel = InlineLevel::Automatic,
-      bool isNestedOriginsReadOnly = false);
+      NestedOriginAccess nestedOriginAccess = NestedOriginAccess::Unrestricted);
 };
 
 class StructEmitter : public FunctionEmitter {
@@ -68,17 +68,6 @@ public:
   StructDeclOp structDeclOp;
 
   StructEmitter(StructASTDecl &structDecl);
-
-  /// Generate empty stubs for the destructor, copy constructor, and move
-  /// constructor on the declOp if they are eligible and do not already exist.
-  ///
-  /// A struct is eligible for a destructor if one of its fields has a
-  /// destructor. It is possible that none of the fields of a struct have a
-  /// destructor but that struct has an init that allocates heap memory. In this
-  /// case set the forceGenerateDestructor flag to true to force destructor
-  /// generation.
-  std::optional<ValueInfo>
-  addMissingValueMemberStubsToStruct(bool forceGenerateDestructor = false);
 
   /// Given a struct that has no explicitly defined `__del__` member, define a
   /// new one with an empty body. This allows the CheckLifetimes pass to insert
@@ -145,19 +134,17 @@ public:
   /// Synthesize an unresolved alias into the struct with the specified name .
   AliasASTDecl *synthesizeUnresolvedAlias(StringRef name);
 
-  /// Synthesize the members of an `__enum` from the `lit.enum.case` ops in its
-  /// body: the `EnumLike` case lists, the storage field, a `comptime` member
-  /// per payloadless case, and a static method for each case with a payload.
+  /// Synthesize case metadata, the storage field, static constructors for
+  /// union cases and `comptime` values for enum cases.
   LogicalResult synthesizeEnumMembers();
-  /// Synthesize the `EnumLike` aliases `_enum_case_names` and
-  /// `_enum_case_types` with the given values, and the enum's only field,
-  /// `__enum_storage`, of type `__EnumStorage[caseTypes]`. All three are
-  /// registered as resolved declarations and hidden from the docs.
-  void synthesizeEnumCaseListsAndStorage(StructDeclOp enumStorageDeclOp,
-                                         ParamListAttr caseNames,
-                                         ParamListAttr caseTypes);
-  /// Synthesize the static method that constructs case `caseName` of an
-  /// `__enum` from its `payload` types, documented by the case's `docString`.
+  /// Synthesize `_enum_case_names`, `_enum_case_types` and the only field:
+  /// a scalar tag for an enum, or `__UnionStorage[caseTypes]` for a union.
+  LogicalResult
+  synthesizeEnumOrUnionCaseListsAndStorage(ParamListAttr caseNames,
+                                           ParamListAttr caseTypes);
+  /// Synthesize the static method that constructs case `caseName` of a
+  /// `__union` from its `payload` types, documented by the case's
+  /// `docString`.
   LogicalResult synthesizeEnumCaseConstructor(StringRef caseName,
                                               ArrayRef<Type> payload,
                                               SMLoc caseLoc,
@@ -187,6 +174,12 @@ public:
 /// Look up `name` in the standard library module that implements enums,
 /// emitting an error if it is missing.
 ASTDecl *lookupEnumSupportDecl(SharedState &shared, StringRef name, SMLoc loc);
+
+/// Report a clash between the member that the case `caseName` of `enumDecl`
+/// generates and a member that every enum or union gets or one written in
+/// `enumDecl`; failure if there is one.
+LogicalResult checkEnumCaseName(StructASTDecl &enumDecl, StringRef caseName,
+                                SMLoc caseLoc);
 
 } // namespace M::KGEN::LIT
 

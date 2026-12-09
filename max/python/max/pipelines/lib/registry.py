@@ -52,22 +52,30 @@ if TYPE_CHECKING:
 from max.pipelines.audio.pipeline import AudioGenerationPipeline
 from max.pipelines.diffusion.pipeline import PixelGenerationPipeline
 from max.pipelines.lib._hf_config import load_huggingface_config
-from max.pipelines.lib.memory_estimation import MemoryEstimator, MemoryPlan
+from max.pipelines.lib.memory_plan import (
+    MemoryPlan,
+)
+from max.pipelines.lib.memory_plan import (
+    plan_memory as _plan_memory,
+)
 from max.pipelines.weights.hf_utils import HuggingFaceRepo
 
 from .arch_lookup import (
     ARCH_LOOKUP,
     ArchLookup,
     SupportedArchitecture,
-    select_speculator,
 )
 
 # The public arch_lookup names reach `max.pipelines.lib` through here rather
 # than directly
 from .arch_lookup import PipelineModelType as PipelineModelType
-from .arch_lookup import Speculator as Speculator
+from .arch_lookup import ServeEngine as ServeEngine
 from .embeddings_pipeline import EmbeddingsPipeline
+from .graph_specs import GraphRole
 from .interfaces import PipelineModel
+from .pipeline_variants.block_diffusion_text_generation import (
+    BlockDiffusionTextGenerationPipeline,
+)
 from .pipeline_variants.overlap_text_generation import (
     OverlapTextGenerationPipeline,
 )
@@ -154,6 +162,17 @@ def get_pipeline_for_task(
         return AudioGenerationPipeline
     else:
         raise ValueError(f"Unsupported pipeline task: {task}")
+
+
+def architecture_pipeline(arch: SupportedArchitecture) -> type | None:
+    """Returns the pipeline class an architecture needs in place of its task's.
+
+    A registered role that needs its own generation loop selects it;
+    otherwise the architecture's ``pipeline_cls`` does.
+    """
+    if GraphRole.BLOCK_DIFFUSION in arch.modules:
+        return BlockDiffusionTextGenerationPipeline
+    return arch.pipeline_cls
 
 
 class _ValidatedNewContext:
@@ -248,7 +267,7 @@ class _ThinkingRegionNewContext:
             self._parser is not None
             and self._end_token_id is not None
             and has_constrained_decoding
-            and self._parser.will_reason_after_prompt(
+            and self._parser.may_reason_after_prompt(
                 context.tokens.prompt,
             )
         ):
@@ -400,7 +419,7 @@ class PipelineRegistry:
 
     def register(
         self,
-        architecture: SupportedArchitecture | Speculator,
+        architecture: SupportedArchitecture,
         *,
         allow_override: bool = False,
     ) -> None:
@@ -408,7 +427,6 @@ class PipelineRegistry:
 
         If multiple architectures share the same name but have different tasks,
         they are registered in a secondary lookup table keyed by (name, task).
-        A :class:`Speculator` registers the architecture it derives.
         """
         self._arch_lookup.register(architecture, allow_override=allow_override)
 
@@ -419,7 +437,6 @@ class PipelineRegistry:
         symbol: str,
         *,
         package: str | None = None,
-        speculates_on: str | None = None,
     ) -> None:
         """Records *how* to import an architecture without importing it yet.
 
@@ -435,19 +452,10 @@ class PipelineRegistry:
             module: Dotted module path to import the architecture from. May be
                 ``.``-relative, resolved against ``package``.
             symbol: The attribute on ``module`` holding the
-                :class:`SupportedArchitecture`, or the :class:`Speculator`
-                that derives it.
+                :class:`SupportedArchitecture`.
             package: Anchor package used to resolve a relative ``module`` path.
-            speculates_on: For a :class:`Speculator`, the name of the target
-                architecture it speculates on.
         """
-        self._arch_lookup.register_lazy(
-            name,
-            module,
-            symbol,
-            package=package,
-            speculates_on=speculates_on,
-        )
+        self._arch_lookup.register_lazy(name, module, symbol, package=package)
 
     def _materialize_lazy(self, name: str) -> None:
         """Imports and registers any architectures deferred under ``name``.
@@ -473,6 +481,8 @@ class PipelineRegistry:
         architecture_name: str | None,
         prefer_module_v3: bool = False,
         task: PipelineTask | None = None,
+        *,
+        tolerate_other_task: bool = False,
     ) -> SupportedArchitecture | None:
         """Retrieve a registered architecture by name.
 
@@ -485,12 +495,22 @@ class PipelineRegistry:
                 ModuleV3 architecture.
             task: Optional task to disambiguate when multiple architectures
                 share the same name.
+            tolerate_other_task: Return ``None`` instead of raising when only
+                another task's registration exists. For a caller that probes
+                whether a model serves a task before requesting it.
 
         Returns:
             The matching SupportedArchitecture or None if no match found.
+
+        Raises:
+            ArchitectureTaskMismatch: If the architecture is registered, but
+                only for another task, unless ``tolerate_other_task`` is set.
         """
         return self._arch_lookup.find(
-            architecture_name, prefer_module_v3=prefer_module_v3, task=task
+            architecture_name,
+            prefer_module_v3=prefer_module_v3,
+            task=task,
+            tolerate_other_task=tolerate_other_task,
         )
 
     def architecture_for_config(
@@ -513,24 +533,35 @@ class PipelineRegistry:
             if draft is not None
             else None
         )
-        method = pipeline_config.speculative.speculative_method
-        draft_arch = draft_archs[0] if draft_archs else None
-        prefer_v3 = pipeline_config.runtime.prefer_module_v3
-        # A target's speculators keep only the methods they declare; the
-        # prefer flag keeps the speculator in lockstep with the
-        # architecture variant the same flag selects.
-        if any(
-            speculator.method == method
-            for speculator in ARCH_LOOKUP.speculators_for(
-                name, prefer_module_v3=prefer_v3
+        return (
+            spec_decode_architecture(
+                name,
+                pipeline_config.speculative.speculative_method,
+                draft_archs[0] if draft_archs else None,
+                prefer_module_v3=pipeline_config.runtime.prefer_module_v3,
             )
-        ):
-            speculator = select_speculator(
-                name, method, draft_arch, prefer_module_v3=prefer_v3
+            or arch
+        )
+
+    def refuse_mach_only(self, pipeline_config: PipelineConfig) -> None:
+        """Raises if only Mach serves the config's architecture.
+
+        The legacy server calls this; it serves the Python engine only.
+
+        Args:
+            pipeline_config: The config to serve.
+
+        Raises:
+            ValueError: If the architecture's
+                :attr:`~max.pipelines.lib.arch_lookup.SupportedArchitecture.engine`
+                is ``MACH_ONLY``.
+        """
+        arch = self.architecture_for_config(pipeline_config)
+        if arch is not None and arch.engine is ServeEngine.MACH_ONLY:
+            raise ValueError(
+                f"{arch.name} runs only on Mach, which max serve runs through"
+                " cascade. Drop --no-cascade (and --headless) to serve it."
             )
-            assert speculator is not None
-            return speculator.derive()
-        return spec_decode_architecture(name, method, draft_arch) or arch
 
     def get_active_huggingface_config(
         self,
@@ -592,24 +623,6 @@ class PipelineRegistry:
 
         return self._cached_huggingface_tokenizers[huggingface_repo]
 
-    def _resolve_architecture(
-        self, name: str, task: PipelineTask | None = None
-    ) -> SupportedArchitecture | None:
-        """Look up an architecture by name, optionally disambiguating by task.
-
-        When multiple architectures share the same name, the task parameter
-        allows selecting the correct one.
-
-        Args:
-            name: The architecture name to look up.
-            task: Optional task to disambiguate when multiple architectures
-                share the same name.
-
-        Returns:
-            The matching SupportedArchitecture, or None if not found.
-        """
-        return self._arch_lookup.resolve(name, task)
-
     def retrieve_tokenizer(
         self,
         pipeline_config: PipelineConfig,
@@ -632,7 +645,7 @@ class PipelineRegistry:
         """
         # MAX pipeline
         if override_architecture:
-            arch = self._resolve_architecture(override_architecture, task)
+            arch = self._arch_lookup.resolve(override_architecture, task)
         else:
             arch = self.architecture_for_config(pipeline_config, task=task)
 
@@ -666,15 +679,20 @@ class PipelineRegistry:
             )
 
         tokenizer: PipelineTokenizer[Any, Any, Any]
+        # A weights-only release loads its tokenizer files from the sibling repo
+        # its architecture pins; every other checkpoint from its own repo.
+        tokenizer_repo, tokenizer_revision = arch.tokenizer_source(
+            pipeline_config.model
+        )
         if (
             arch.pipeline_model.__name__ in ("MistralModel", "Phi3Model")
             and arch.tokenizer is TextTokenizer
         ):
             text_tokenizer = cast(type[TextTokenizer], arch.tokenizer)
             tokenizer = text_tokenizer(
-                pipeline_config.model.model_path,
+                tokenizer_repo,
                 pipeline_config=pipeline_config,
-                revision=pipeline_config.model.huggingface_model_revision,
+                revision=tokenizer_revision,
                 max_length=max_length,
                 trust_remote_code=pipeline_config.model.trust_remote_code,
                 enable_llama_whitespace_fix=True,
@@ -684,9 +702,9 @@ class PipelineRegistry:
             )
         else:
             tokenizer = arch.tokenizer(
-                model_path=pipeline_config.model.model_path,
+                model_path=tokenizer_repo,
                 pipeline_config=pipeline_config,
-                revision=pipeline_config.model.huggingface_model_revision,
+                revision=tokenizer_revision,
                 max_length=max_length,
                 trust_remote_code=pipeline_config.model.trust_remote_code,
                 chat_template=_retrieve_chat_template(
@@ -713,8 +731,15 @@ class PipelineRegistry:
         pipeline_config: PipelineConfig,
         task: PipelineTask = PipelineTask.TEXT_GENERATION,
         override_architecture: str | None = None,
+        *,
+        plan_memory: bool = True,
     ) -> RetrievedPipeline:
-        """Retrieves the tokenizer, pipeline factory, and memory plan for the config."""
+        """Retrieves the tokenizer, pipeline factory, and memory plan.
+
+        ``plan_memory=False`` keeps the config's own batch and length. An
+        export that never allocates a KV cache uses it so a checkpoint larger
+        than the devices is not rejected before it is built.
+        """
         tokenizer: PipelineTokenizer[Any, Any, Any]
         pipeline_factory: Callable[[], PipelineTypes]
 
@@ -728,7 +753,7 @@ class PipelineRegistry:
 
         # MAX pipeline
         if override_architecture:
-            arch = self._resolve_architecture(override_architecture, task)
+            arch = self._arch_lookup.resolve(override_architecture, task)
         else:
             arch = self.architecture_for_config(pipeline_config, task=task)
 
@@ -780,8 +805,9 @@ class PipelineRegistry:
         # anything else (a raw Module, an executor) gets a pass-through plan
         # carrying the config's own values. Multi-component pipelines have no
         # "main" model and are handled inside ``for_pipeline``.
-        if "main" in pipeline_config.models and not issubclass(
-            arch.pipeline_model, PipelineModel
+        if not plan_memory or (
+            "main" in pipeline_config.models
+            and not issubclass(arch.pipeline_model, PipelineModel)
         ):
             memory_plan = MemoryPlan(
                 planned_max_batch_size=pipeline_config.runtime.max_batch_size
@@ -792,17 +818,15 @@ class PipelineRegistry:
                 planned_max_batch_total_tokens=pipeline_config.runtime.max_batch_total_tokens,
             )
         else:
-            memory_plan = MemoryEstimator.plan(
-                pipeline_config, arch, draft_arch=draft_arch
+            memory_plan = _plan_memory(
+                pipeline_config,
+                arch,
+                draft_arch=draft_arch,
             )
 
         pipeline_class = get_pipeline_for_task(task, pipeline_config)
 
-        # An architecture may declare a custom pipeline class that overrides
-        # the task-based default (e.g. block-diffusion text generation).
-        # ``arch`` is already finalized above, so its choice wins.
-        if arch.pipeline_cls is not None:
-            pipeline_class = arch.pipeline_cls
+        pipeline_class = architecture_pipeline(arch) or pipeline_class
 
         # The tokenizer bound is the memory plan's planned_max_length; pixel
         # generation resolves its own per-arch bounds below.
@@ -877,6 +901,9 @@ class PipelineRegistry:
                 Callable[[], PipelineTypes],
                 functools.partial(pipeline_class, **pixel_factory_kwargs),
             )
+            pipeline_factory = self._maybe_quantizing_factory(
+                pipeline_config, pipeline_factory
+            )
 
             # Cast tokenizer for return (pixel generation tokenizer doesn't have eos)
             typed_tokenizer = cast(
@@ -911,6 +938,9 @@ class PipelineRegistry:
                 Callable[[], PipelineTypes],
                 functools.partial(pipeline_class, **audio_factory_kwargs),
             )
+            audio_pipeline_factory = self._maybe_quantizing_factory(
+                pipeline_config, audio_pipeline_factory
+            )
             return RetrievedPipeline(
                 tokenizer=cast(
                     PipelineTokenizer[Any, Any, Any], audio_tokenizer
@@ -929,6 +959,12 @@ class PipelineRegistry:
                 "Please ensure the model repository contains a valid config.json file."
             )
 
+        # A weights-only release loads its tokenizer files from the sibling repo
+        # its architecture pins; every other checkpoint from its own repo.
+        tokenizer_repo, tokenizer_revision = arch.tokenizer_source(
+            pipeline_config.model
+        )
+
         # Old Mistral model like Mistral-7B-Instruct-v0.3 uses LlamaTokenizer
         # and suffers from the whitespace decoding bug. So, we enable the fix
         # for only MistralModel in order to avoid any issues with performance
@@ -943,9 +979,9 @@ class PipelineRegistry:
         ):
             text_tokenizer = cast(type[TextTokenizer], arch.tokenizer)
             tokenizer = text_tokenizer(
-                pipeline_config.model.model_path,
+                tokenizer_repo,
                 pipeline_config=pipeline_config,
-                revision=pipeline_config.model.huggingface_model_revision,
+                revision=tokenizer_revision,
                 max_length=max_length,
                 trust_remote_code=pipeline_config.model.trust_remote_code,
                 enable_llama_whitespace_fix=True,
@@ -955,9 +991,9 @@ class PipelineRegistry:
             )
         else:
             tokenizer = arch.tokenizer(
-                model_path=pipeline_config.model.model_path,
+                model_path=tokenizer_repo,
                 pipeline_config=pipeline_config,
-                revision=pipeline_config.model.huggingface_model_revision,
+                revision=tokenizer_revision,
                 max_length=max_length,
                 trust_remote_code=pipeline_config.model.trust_remote_code,
                 chat_template=_retrieve_chat_template(
@@ -984,7 +1020,10 @@ class PipelineRegistry:
         factory_kwargs: dict[str, Any] = {
             "pipeline_config": pipeline_config,
             "pipeline_model": arch.pipeline_model,
-            "weight_adapters": arch.weight_adapters,
+            "weight_adapters": arch.checkpoint_adapters(
+                huggingface_config,
+                artifact_export=pipeline_config.artifact_export,
+            ),
             "tokenizer": typed_tokenizer,
             "memory_plan": memory_plan,
         }
@@ -992,6 +1031,9 @@ class PipelineRegistry:
         pipeline_factory = cast(
             Callable[[], PipelineTypes],
             functools.partial(pipeline_class, **factory_kwargs),
+        )
+        pipeline_factory = self._maybe_quantizing_factory(
+            pipeline_config, pipeline_factory
         )
 
         if not tokenizer.eos_token_ids:
@@ -1003,6 +1045,26 @@ class PipelineRegistry:
             tokenizer=tokenizer,
             factory=pipeline_factory,
             memory_plan=memory_plan,
+        )
+
+    def _maybe_quantizing_factory(
+        self,
+        pipeline_config: PipelineConfig,
+        factory: Callable[[], PipelineTypes],
+    ) -> Callable[[], PipelineTypes]:
+        """Wraps ``factory`` with on-the-fly quantizers when configured.
+
+        Selected from ``pipeline_config.quant_config`` when that config
+        quantizes on load (``source=QUANTIZE``).
+        """
+        quant_config = pipeline_config.quant_config
+        if quant_config is None or not quant_config.quantizes_on_load:
+            return factory
+        from max.pipelines.lib.quantization import quantizing_factory
+
+        return cast(
+            Callable[[], PipelineTypes],
+            quantizing_factory(factory, quant_config),
         )
 
     def retrieve_context_type(
@@ -1033,7 +1095,7 @@ class PipelineRegistry:
                 or override architecture name.
         """
         if override_architecture:
-            arch = self._resolve_architecture(override_architecture, task)
+            arch = self._arch_lookup.resolve(override_architecture, task)
         else:
             arch = self.architecture_for_config(pipeline_config, task=task)
 
@@ -1058,6 +1120,9 @@ class PipelineRegistry:
         Raises:
             ValueError: If the architecture supports multiple pipeline tasks
                 and the user must specify --task explicitly.
+            ArchitectureTaskMismatch: If the architecture's text-generation
+                implementation needs an extra that is not installed, and only
+                another task's declaration is registered.
             ValueError: If the architecture is not found in the registry.
         """
         if architecture_name is None:
@@ -1065,15 +1130,17 @@ class PipelineRegistry:
                 "Cannot determine pipeline task: architecture name is unknown. "
                 "Please specify --task explicitly."
             )
-        # Import any architecture deferred under this name so its task(s) are
-        # discoverable below.
-        if architecture_name in self._lazy_architectures:
-            self._materialize_lazy(architecture_name)
-        matching_tasks = [
-            arch_task
-            for (arch_name, arch_task) in self._architectures_by_task
-            if arch_name == architecture_name
-        ]
+        # Imports any architecture deferred under this name, and reads its
+        # other variant when the name registers no task.
+        matching_tasks = self._arch_lookup.tasks_for(
+            architecture_name, other_variant=True
+        )
+        # A name whose text model needs an extra must not fall back to another
+        # task's declaration, such as an embeddings pipeline, just because that
+        # declaration is the only one installed.
+        self._arch_lookup.check_community_text_task(
+            architecture_name, matching_tasks
+        )
         if len(matching_tasks) > 1:
             if PipelineTask.TEXT_GENERATION in matching_tasks:
                 other_tasks = [
@@ -1098,11 +1165,6 @@ class PipelineRegistry:
             )
         if len(matching_tasks) == 1:
             return matching_tasks[0]
-        # The lookup may fall back to another variant, e.g. `<name>_ModuleV3`.
-        if arch := self.retrieve_architecture(architecture_name):
-            if arch.name != architecture_name:
-                return self.retrieve_pipeline_task(arch.name)
-            return arch.task
         raise ValueError(
             f"Architecture '{architecture_name}' not found in registry"
         )
@@ -1117,11 +1179,32 @@ class PipelineRegistry:
         retrieved = self.retrieve_factory(
             pipeline_config, task, override_architecture
         )
-        return retrieved.tokenizer, retrieved.factory()
+        pipeline = retrieved.factory()
+        clamp_tokenizer_to_pipeline(retrieved.tokenizer, pipeline)
+        return retrieved.tokenizer, pipeline
 
     def reset(self) -> None:
         """Clears all registered architectures (mainly for tests)."""
         self._arch_lookup.reset()
+
+
+def clamp_tokenizer_to_pipeline(tokenizer: Any, pipeline: Any) -> None:
+    """Lowers ``tokenizer.max_length`` to the length ``pipeline`` serves.
+
+    A pipeline sizes its KV cache once loaded and may lower the planned max
+    length; a caller that builds the pipeline in its own process
+    (``retrieve``, offline generation) calls this so the tokenizer refuses
+    prompts past it.
+    """
+    plan = getattr(pipeline, "memory_plan", None)
+    tokenizer_length = getattr(tokenizer, "max_length", None)
+    if (
+        plan is not None
+        and plan.planned_max_length is not None
+        and isinstance(tokenizer_length, int)
+        and plan.planned_max_length < tokenizer_length
+    ):
+        tokenizer.max_length = plan.planned_max_length
 
 
 PIPELINE_REGISTRY = PipelineRegistry([], arch_lookup=ARCH_LOOKUP)

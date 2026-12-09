@@ -25,7 +25,8 @@ The traits fall into three groups:
 - The `Stable` marker declares that the argument's storage is a stable address
   slot, read through `StableAddrEngine` (device only).
 - Metadata and access traits describe what the kernel can read off the argument
-  (`Tensor`) and how it touches individual elements.
+  (`Tensor`) and how it touches individual elements. The access markers carry
+  no metadata; bind `Tensor` alongside them to read the dtype, rank, or shape.
 
 Element access is split into marker / capability pairs. A graph-visible marker
 (`LoadAccess`, `StoreAccess`) records the access form in the distilled contract
@@ -38,9 +39,10 @@ device.
 `_LegacyComputeOutput` is the exception: it doesn't guarantee its capability
 `_LegacyComputable`, and the graph compiler may deliver `Storable` instead. It
 is legacy machinery; read its docstring before using it.
+
+The interim tile epilogue traits live in `legacy_tile_traits`.
 """
 
-from std.memory import AddressSpace
 from std.reflection import reflect
 
 from layout import (
@@ -95,14 +97,15 @@ trait UnsafeFusedView(Fused, TrivialRegisterPassable):
     it exists to keep that one host-built-closure construction compiling
     while kernels migrate. Prefer the supported pattern in new accelerator
     kernels: pass the fused trait arg straight through `enqueue_function`
-    to a device kernel parameterized by `XHost: DevicePassable`, where the
-    capability is reached via `downcast[XHost.device_type, ...]`. The
-    canonical exemplars in `GraphCompiler/test/kernels/testing_kernels.mojo`
-    follow that shape:
+    to a device kernel parameterized by `XHost: DevicePassable`. The kernel
+    takes the argument as `XHost.device_type` and starts its body with
+    `comptime assert conforms_to(XHost.device_type, ...)`, which checks the
+    capability and makes its methods available. The canonical exemplars in
+    `GraphCompiler/test/kernels/testing_kernels.mojo` follow that shape:
 
     - `TraitFusedLoadNegate` (`_gpu_fused_load_negate_kernel`).
     - `TraitFusedStoreDouble` (`_gpu_fused_store_double_kernel`).
-    - `TraitFusedTransformBias` (`_gpu_fused_transform_bias_kernel`).
+    - `TraitFusedLegacyComputeBias` (`_gpu_fused_legacy_compute_bias_kernel`).
 
     `FusedViewType` is the trait's contract field -- the access-enabled
     view the rebind returns. It is `Self.device_type` on every conformer
@@ -165,11 +168,23 @@ trait Stable:
 # ===----------------------------------------------------------------------=== #
 
 
-trait Tensor:
-    """Metadata trait exposing a tensor's element type, known rank, and shape.
+# TODO(MOCO-4931): Inline `dtype` into each trait that refines `_Typed` and
+# delete `_Typed` once same-named associated comptimes unify across a trait
+# composition.
+trait _Typed:
+    """Private parent that declares `dtype` once for the tensor-argument traits.
+
+    A kernel signature binds a public trait that refines `_Typed`, never
+    `_Typed` on its own; the graph compiler rejects that bound.
     """
 
     comptime dtype: DType
+
+
+trait Tensor(_Typed):
+    """Metadata trait exposing a tensor's element type, known rank, and shape.
+    """
+
     comptime rank: Int
 
     # The shape is a `Coord` over these element types, not an opaque
@@ -193,7 +208,7 @@ trait Tensor:
 # ===----------------------------------------------------------------------=== #
 
 
-trait LoadAccess(Tensor):
+trait LoadAccess:
     """Marker trait: this tensor supports SIMD loads.
 
     The marker only advertises the capability; it carries no method, so a
@@ -205,7 +220,7 @@ trait LoadAccess(Tensor):
     pass
 
 
-trait Loadable(LoadAccess):
+trait Loadable(LoadAccess, _Typed):
     """`LoadAccess` refined with the callable `load` method."""
 
     def load[
@@ -227,7 +242,7 @@ trait Loadable(LoadAccess):
         ...
 
 
-trait StoreAccess(Tensor):
+trait StoreAccess:
     """Marker trait: this tensor supports SIMD stores.
 
     The marker only advertises the capability; it carries no method, so a
@@ -239,7 +254,7 @@ trait StoreAccess(Tensor):
     pass
 
 
-trait Storable(StoreAccess):
+trait Storable(StoreAccess, _Typed):
     """`StoreAccess` refined with the callable `store` method."""
 
     def store[
@@ -259,7 +274,7 @@ trait Storable(StoreAccess):
         ...
 
 
-trait _LegacyComputeOutput(Tensor):
+trait _LegacyComputeOutput:
     """Opt-in: this output can take its fused epilogue as a compute lambda.
 
     Unlike `LoadAccess` and `StoreAccess`, this opt-in doesn't guarantee a
@@ -307,7 +322,7 @@ trait _LegacyComputeOutput(Tensor):
     pass
 
 
-trait _LegacyComputable(_LegacyComputeOutput):
+trait _LegacyComputable(_LegacyComputeOutput, _Typed):
     """`_LegacyComputeOutput` refined with the callable `compute` method.
 
     Only refine to it in the kernel body, after checking `conforms_to`; the
@@ -350,7 +365,7 @@ trait TileTensorable(Tensor):
     Adds the layout type, preferred alignment, and engine on top of `Tensor`.
     Lets the kernel work on a non-fused argument directly as a `TileTensor`
     (via `to_tile_tensor`) instead of going through the fused
-    load/store/transform access. Bind it in the signature when the kernel
+    load/store/compute access. Bind it in the signature when the kernel
     projects the argument on every target it supports, or refine to it in the
     body with `conforms_to` when that varies by target.
 
@@ -362,7 +377,7 @@ trait TileTensorable(Tensor):
 
     comptime LayoutType: TensorLayout
     comptime alignment: Int
-    comptime Engine: TensorEngine = CurrentTensorEngine[AddressSpace.GENERIC]
+    comptime Engine: TensorEngine = CurrentTensorEngine[Self.LayoutType]
     """How the argument's backing memory is referenced.
 
     Per-target instantiation metadata like `alignment`, not part of the

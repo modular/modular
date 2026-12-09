@@ -19,7 +19,8 @@ pipeline model's
 configured speculative method picks the proposer the draft runs through, and
 a driver fuses the three into one graph. Neither pipeline model is
 constructed, so nothing about how either compiles or executes reaches the
-fused graph.
+fused graph. A target and draft that build ModuleV3 modules fuse into one
+ModuleV3 module, which compiles with ``Module.compile``.
 
 ``_UnifiedSpecDecodeModelMixin`` is what the per-pairing unified packages
 share, until each moves onto :class:`SpecDecodePipelineModel`.
@@ -29,25 +30,36 @@ from __future__ import annotations
 
 import logging
 from collections import OrderedDict
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
-from functools import cached_property
+from functools import cached_property, partial
 from typing import TYPE_CHECKING, Any, ClassVar
 
 import numpy as np
 from max import tree
+from max._artifact.vision import VisionMetadata
 from max.driver import Buffer, Device, is_virtual_device_mode
 from max.dtype import DType
-from max.engine import InferenceSession, Model
-from max.graph import BufferType, DeviceRef, Graph, TensorType
+from max.engine import CompiledModel, InferenceSession, Model
+from max.graph import (
+    BufferType,
+    BufferValue,
+    DeviceRef,
+    Graph,
+    TensorType,
+    TensorValue,
+)
+from max.graph import Module as GraphModule
 from max.graph.weights import (
     Weights,
     WeightsAdapter,
     load_weights,
     weights_format,
 )
-from max.nn.comm import Signals
-from max.nn.comm.ep import EPCommInitializer, EPConfig
+from max.nn import Module as ModuleV3
+from max.nn._graph_ops.sampling import LogitPenalties
+from max.nn.ep_config import EPConfig
 from max.nn.kv_cache import (
     CacheLeafParamInterface,
     KVCacheInputs,
@@ -57,27 +69,54 @@ from max.nn.kv_cache import (
     MultiKVCacheParams,
     RecurrentStateInputsPerDevice,
 )
-from max.nn.sampling.penalties import LogitPenalties
-from max.nn.transformer import ReturnHiddenStates, ReturnLogits
+from max.nn.legacy.comm import Signals
+from max.nn.legacy.comm.ep import EPCommInitializer
+from max.nn.legacy.graph_groups import DecoderGraphInputs, SpecDecodeOutputs
+from max.nn.outputs import ReturnHiddenStates, ReturnLogits
 from max.pipelines.context import (
     ImageMetadata,
     TextAndVisionContext,
     TextContext,
 )
-from max.pipelines.kv_cache.memory_planner import MemoryPlanner
+from max.pipelines.context.context_validators import validate_no_images
 from max.pipelines.modeling.types import InputModality, RequestID
 from max.pipelines.speculative import proposers, spec_adapters
+from max.pipelines.speculative._tensor_compat import (
+    as_graph_values,
+    as_tensors,
+)
 from max.pipelines.speculative.block_driver import BlockDriver
 from max.pipelines.speculative.config import (
     SpeculativeConfig,
     SpeculativeMethod,
 )
 from max.pipelines.speculative.driver import SequentialDriver
-from max.pipelines.speculative.spec_input_types import SpecDecodeInputTypeSpec
+from max.pipelines.speculative.spec_adapters import (
+    HISPARSE_INPUTS,
+    STAGE_BOUNDARY,
+)
+from max.pipelines.speculative.spec_adapters.target_adapter import (
+    ReplayBatching,
+)
+from max.pipelines.speculative.spec_input_types import (
+    SpecDecodeInputTypeSpec,
+    spec_decode_outputs,
+)
 from max.profiler import traced
+from max.tensor import Tensor
+from max.tensor.compilation import CompiledCallable
+from max.tensor.realization_context import current_realization_context
+from max.tensor.sharding import DeviceMesh
 from transformers import AutoConfig
 
 from ..arch_lookup import ARCH_LOOKUP, SupportedArchitecture
+from ..graph_specs import (
+    GraphRole,
+    GraphSpec,
+    compile_and_init_graphs,
+    graph_callable,
+    tp_signals,
+)
 from ..interfaces.arch_config import ArchConfigWithVisionCache
 from ..interfaces.batch_processor import (
     BatchProcessorRuntime,
@@ -87,14 +126,43 @@ from ..interfaces.pipeline_model import (
     AlwaysSignalBuffersMixin,
     ModelInputs,
     ModelLoadContext,
+    ModuleV3MultiGraphPipelineModelWithKVCache,
+    ModuleV3PipelineModelWithKVCache,
     PipelineModel,
     PipelineModelWithKVCache,
     UnifiedEagleOutputs,
     UnifiedSpecDecodeInputs,
+    WeightLoad,
+    _cast_to_parameter_dtypes,
+    compile_ep_init,
+    init_ep_comm,
 )
-from ..memory_estimation import MemoryPlan
-from ..utils import CompilationTimer
+from ..memory_plan import MemoryPlan
+from ..module_registration import (
+    ModuleV3DecoderPipelineModel,
+    RegisteredDecoderBuilder,
+)
+from ..pipeline_parallel import PipelinedModel
+from ..pipeline_stage import PipelineStage
+from ..registration_draft import (
+    DraftRegistration,
+    RegisteredDraftBuilder,
+    default_target_hidden_states,
+)
+from ..registration_runtime import (
+    BatchContextLengths,
+    ConstantInputs,
+    ExpertParallelExchange,
+    ExpertParallelInputs,
+    initialize_static_inputs,
+)
+from ..utils import CompilationTimer, start_checkpoint_prefetch
 from ..vision_encoder_cache import SupportsVisionEncoding, VisionEncodeResult
+from ..weight_transform import (
+    CheckpointRole,
+    WeightEntry,
+    apply_weight_entries,
+)
 
 if TYPE_CHECKING:
     from ..config import KVCacheConfig, MAXModelConfig, PipelineConfig
@@ -105,10 +173,30 @@ __all__ = [
     "SpecGraph",
     "_UnifiedSpecDecodeModelMixin",
     "build_spec_graph",
+    "extra_output_count",
+    "legacy_spec_pair",
+    "pairing_draft_architecture_name",
+    "route_per_row_verify_layout_error",
+    "route_verifies_per_row",
+    "route_wires_head_score",
     "spec_decode_architecture",
 ]
 
 logger = logging.getLogger("max.pipelines")
+
+
+def extra_output_count(pipeline_config: PipelineConfig) -> int:
+    """Counts the outputs the graph emits before the distributions.
+
+    A per-row verify adds ``next_draft_scores`` and ``verify_lengths``
+    (``spec_decode_outputs`` names both); skipping them keeps the
+    distribution probe from reading the scores' trailing ``K`` as a
+    vocabulary.
+    """
+    speculative = pipeline_config.speculative
+    if speculative is None:
+        return 0
+    return 2 * int(speculative.per_row_verify)
 
 
 class _UnifiedSpecDecodeModelMixin:
@@ -117,6 +205,7 @@ class _UnifiedSpecDecodeModelMixin:
     # Provided by the concrete PipelineModel this mixin is combined with.
     model: Model
     devices: list[Device]
+    pipeline_config: PipelineConfig
 
     # Dflash-style block drafters derive the draft width from the draft
     # checkpoint at model construction and expose it here instead of
@@ -133,36 +222,42 @@ class _UnifiedSpecDecodeModelMixin:
     def sampled_draft_vocab_size(self) -> int | None:
         """The vocabulary the draft's proposal distributions span.
 
-        ``None`` when the compiled graph drafts by argmax. Read off the
-        compiled graph's ``next_draft_probs_full`` output rather than the
-        config, so the pipeline binds ``draft_probs_full`` exactly when the
-        graph declares it.
+        ``None`` when the compiled graph drafts by argmax. The vocabulary
+        is read off the graph's ``next_draft_probs_full`` output, past the
+        per-row verify's outputs, so the pipeline binds
+        ``draft_probs_full`` exactly when the graph declares it.
         """
         outputs = self._spec_decode_model.output_metadata
-        if len(outputs) != 4:
+        skip = extra_output_count(self.pipeline_config)
+        # One distribution, or one per replica under
+        # draft_probs_layout="replica".
+        if len(outputs) < 4 + skip:
             return None
-        shape = outputs[3].shape
+        shape = outputs[3 + skip].shape
         assert shape is not None and isinstance(shape[-1], int), (
             f"next_draft_probs_full needs a static vocab dim, got {shape}"
         )
         return shape[-1]
 
+    @property
+    def num_draft_distributions(self) -> int:
+        """Distribution outputs: 0 (argmax), 1, or one per replica."""
+        return max(
+            0,
+            len(self._spec_decode_model.output_metadata)
+            - 3
+            - extra_output_count(self.pipeline_config),
+        )
+
+    @property
+    def next_draft_tokens_dtype(self) -> DType:
+        """The dtype the compiled graph emits ``next_draft_tokens`` at."""
+        return self._spec_decode_model.output_metadata[2].dtype
+
     def execute(self, model_inputs: ModelInputs) -> UnifiedEagleOutputs:
         model_outputs = self._spec_decode_model.execute(*model_inputs.buffers)
-        if len(model_outputs) not in (3, 4):
-            raise RuntimeError(
-                f"{type(self).__name__} graph returned {len(model_outputs)} "
-                "outputs; expected 3 (num_accepted_draft_tokens, next_tokens, "
-                "next_draft_tokens) or 4 (+ next_draft_probs_full, under "
-                "draft_proposal='sampled')."
-            )
-        return UnifiedEagleOutputs(
-            num_accepted_draft_tokens=model_outputs[0],
-            next_tokens=model_outputs[1],
-            next_draft_tokens=model_outputs[2],
-            next_draft_probs_full=model_outputs[3]
-            if len(model_outputs) == 4
-            else None,
+        return UnifiedEagleOutputs.from_buffers(
+            model_outputs, skip=extra_output_count(self.pipeline_config)
         )
 
     def _next_seed(self) -> Buffer:
@@ -172,35 +267,173 @@ class _UnifiedSpecDecodeModelMixin:
         ).to(self.devices[0])
 
 
-def _builds_module(arch: SupportedArchitecture) -> bool:
-    """Returns whether ``arch`` implements build_module itself.
+def _registered_decoder(arch: SupportedArchitecture) -> bool:
+    """Returns whether ``arch`` registers a ModuleV3 ``DECODER``."""
+    model = arch.pipeline_model
+    return model is not None and issubclass(model, ModuleV3DecoderPipelineModel)
 
-    Its own pipeline model does, or for a draft with none, its config class.
+
+def _builds_module(
+    arch: SupportedArchitecture, role: GraphRole = GraphRole.DECODER
+) -> bool:
+    """Returns whether ``arch`` supplies a module for the requested role.
+
+    A registered draft declares its factory. A registered ModuleV3 decoder
+    is built by the framework, wherever spec decoding holds a call under its
+    architecture's own name. Legacy components implement ``build_module`` on
+    their pipeline model or draft config class.
 
     This is what tells a pairing that runs through the unified model from
     one that still runs its own spec-decode package. An inherited
     ``build_module`` doesn't count: a subclass may build a different module,
-    and a legacy spec-decode model can subclass its target's pipeline model,
-    as GLM-5.2's ``UnifiedMTPGlm5_2Model`` does ``Glm5_1Model``.
+    and a legacy spec-decode model can subclass its target's pipeline model.
     """
-    builder = _module_builder(arch)
+    if role == GraphRole.DRAFT and arch.draft is not None:
+        return True
+    if role == GraphRole.DECODER and _registered_decoder(arch):
+        return spec_adapters.has_adapter(_adapter_arch(arch.name, arch))
+    builder = _module_builder(arch, role)
     return (
         arch.pipeline_model is None or issubclass(builder, PipelineModel)
     ) and ("build_module" in vars(builder))
 
 
-def _takes_images(
-    target: SupportedArchitecture, draft: SupportedArchitecture
+def _k3_variant_mismatches_draft(
+    arch_name: str, draft_arch: str | None
 ) -> bool:
-    """Returns whether a pairing takes images.
+    """Returns whether a Kimi K3 variant cannot pair with ``draft_arch``.
 
-    It does when its target's own pipeline model builds a vision graph and
-    its draft takes images too.
+    The ModuleV3 K3 target pairs with the ``K3DSparkModel`` drafter alone.
     """
-    return (
-        "build_vision_graph" in vars(target.pipeline_model)
-        and InputModality.IMAGE in draft.input_modalities
+    if draft_arch is None:
+        return False
+    if arch_name == "KimiK3ForConditionalGeneration_ModuleV3":
+        return draft_arch != "K3DSparkModel"
+    return False
+
+
+def _target_architecture(
+    name: str, prefer_module_v3: bool = False, draft_arch: str | None = None
+) -> SupportedArchitecture | None:
+    """Returns the variant of the named target that builds its module.
+
+    That is the one a lookup with ``prefer_module_v3`` finds, or else its
+    other variant, as a lookup falls back to the only variant registered:
+    Nemotron-H builds its module only as ModuleV3.
+    """
+    for prefer in (prefer_module_v3, not prefer_module_v3):
+        arch = ARCH_LOOKUP.find(name, prefer_module_v3=prefer)
+        if arch is not None and arch.pipeline_model is not None:
+            if _k3_variant_mismatches_draft(arch.name, draft_arch):
+                continue
+            if _builds_module(arch):
+                return arch
+    return None
+
+
+def _builds_modulev3(arch: SupportedArchitecture) -> bool:
+    """Returns whether ``arch``'s pipeline model builds a ModuleV3 module."""
+    return issubclass(
+        _pipeline_model(arch),
+        (
+            ModuleV3PipelineModelWithKVCache,
+            ModuleV3MultiGraphPipelineModelWithKVCache,
+        ),
     )
+
+
+_EPStarted = tuple[
+    EPConfig,
+    ExpertParallelExchange | None,
+    dict[str, CompiledCallable[..., Any]],
+]
+
+
+def _start_graph_api_ep(
+    session: InferenceSession, ep_config: EPConfig, mesh: DeviceMesh
+) -> _EPStarted:
+    """Starts a graph-API target's exchange.
+
+    It sets ``ep_config``'s node ID in place.
+    """
+    del mesh
+    if is_virtual_device_mode():
+        # An export still records the init graph, which nothing can run.
+        _, modules = compile_ep_init(session, ep_config, EPCommInitializer)
+        return ep_config, None, modules
+    initializer, modules = init_ep_comm(session, ep_config, EPCommInitializer)
+    return initializer.config, initializer, modules
+
+
+_EP_STARTS: dict[
+    bool, Callable[[InferenceSession, EPConfig, DeviceMesh], _EPStarted]
+] = {
+    True: ExpertParallelInputs().initialize,
+    False: _start_graph_api_ep,
+}
+"""Starts the exchange, keyed by whether the target builds a ModuleV3
+module (:func:`_builds_modulev3`)."""
+
+
+def pairing_draft_architecture_name(
+    target: SupportedArchitecture, method: str, draft_arch: str | None
+) -> str | None:
+    """Selects the draft architecture name for a target and method.
+
+    Args:
+        target: The selected target variant.
+        method: The speculative decoding method.
+        draft_arch: The architecture named by a separate draft checkpoint, if any.
+
+    Returns:
+        The explicit name, the target's default for the method, or ``None``
+        if neither is available.
+    """
+    return draft_arch or target.checkpoint_drafts.get(method)
+
+
+def _draft_architecture(
+    target: SupportedArchitecture, method: str, draft_arch: str
+) -> SupportedArchitecture | None:
+    """Returns the registered architecture of a target's draft.
+
+    A ModuleV3 target takes its draft's ModuleV3 variant, where it has one.
+    """
+    return ARCH_LOOKUP.find(
+        target.draft_architecture(method, draft_arch),
+        prefer_module_v3=_builds_modulev3(target),
+    )
+
+
+def _takes_images(target: SupportedArchitecture) -> bool:
+    """Returns whether a pairing of ``target`` takes images.
+
+    It does when the target takes images and can encode them for the
+    pairing: it builds its vision graph, as its registration's ``VISION``
+    module or through its own pipeline model's vision hooks, and its
+    batching binds the compiled graph. A hook the pipeline model inherits
+    doesn't count, as for :func:`_builds_module`. A ModuleV3 target encodes
+    only through the vision cache. The draft has no say: the fused graph
+    passes the image rows to the target alone.
+    """
+    model = target.pipeline_model
+    if model is None:
+        return False
+    if issubclass(model, ModuleV3DecoderPipelineModel):
+        builds_vision = model.vision_cls is not None
+    else:
+        hooks = vars(model)
+        builds_vision = "build_vision_spec" in hooks or (
+            "build_vision_graph" in hooks
+        )
+    if not builds_vision or InputModality.IMAGE not in target.input_modalities:
+        return False
+    batching = _batching(target)
+    if _builds_modulev3(target) and not issubclass(
+        batching, SupportsVisionEncoding
+    ):
+        return False
+    return hasattr(batching, "bind_vision_encoder")
 
 
 def _batching(arch: SupportedArchitecture) -> type[Any]:
@@ -210,17 +443,41 @@ def _batching(arch: SupportedArchitecture) -> type[Any]:
     return batching
 
 
-def _encodes_in_batching(
-    target: SupportedArchitecture, draft: SupportedArchitecture
-) -> bool:
+def _encodes_in_batching(target: SupportedArchitecture) -> bool:
     """Returns whether a pairing's target encodes images in its batching.
 
     It does so in its own batch processor rather than through the pipeline's
     vision cache, and that batch processor then prepares each batch of the
     pairing.
     """
-    return _takes_images(target, draft) and not issubclass(
+    return _takes_images(target) and not issubclass(
         _batching(target), SupportsVisionEncoding
+    )
+
+
+def _missing_draft_error(method: SpeculativeMethod, target: str) -> ValueError:
+    # The flag that names the draft differs per surface, so the message
+    # names the checkpoint, not the flag.
+    return ValueError(
+        f"Speculative method {method!r} requires a draft model checkpoint"
+        f" for target {target}."
+    )
+
+
+def _draft_method_mismatch_error(
+    draft_name: str, registered: SpeculativeMethod, requested: SpeculativeMethod
+) -> ValueError:
+    return ValueError(
+        f"Draft {draft_name} is registered for {registered!r},"
+        f" but you requested {requested!r}."
+    )
+
+
+def _unsupported_target_error(
+    method: SpeculativeMethod, target: str
+) -> ValueError:
+    return ValueError(
+        f"Target {target} does not build a fused module for {method!r}."
     )
 
 
@@ -228,52 +485,142 @@ def spec_decode_architecture(
     target: str,
     method: SpeculativeMethod | None,
     draft_arch: str | None,
+    prefer_module_v3: bool = False,
 ) -> SupportedArchitecture | None:
     """Returns the fused architecture for a target and draft, if they pair.
 
-    A target pairs with a draft when a proposer runs the method and both
-    architectures' pipeline models build their modules. Without a draft
-    checkpoint, the draft is the one the target's checkpoint ships for the
-    method, if any. ``None`` otherwise, which leaves the pairing to the
-    legacy override chain.
+    Pairing requires a proposer for the method, compatible module builders
+    and a target the draft registration accepts. With no explicit draft, the
+    target checkpoint's draft for the method is used, if present.
+    Methods in
+    :data:`~max.pipelines.speculative.proposers.REGISTERED_DRAFT_METHODS`
+    require a serving target that can pair and a checkpoint that builds a
+    draft module. Such a checkpoint pairs only under its registered method.
+    Other methods without a draft return ``None`` to the legacy override chain.
 
     The fused architecture is the target's own, changed only where the
-    unified graph differs: it takes text only unless the target builds a
-    vision graph and the draft takes images, sizes one KV tree for the target
-    and the draft and counts the draft's weights beside the target's, and
-    drafts at the width the draft checkpoint was trained for. It runs on
-    more than one device only where both architectures do, and is captured
-    as a device graph only where the draft's graph allows it. A target that
+    unified graph differs: it takes images only where its target encodes
+    them for a pairing, and refuses them otherwise, sizes one KV tree for the
+    target and the draft, and uses the draft's width resolver when supplied.
+    It counts both architectures' weights and runs on multiple devices only
+    when both architectures support them. The draft determines whether the
+    fused graph supports device graph capture. A target that
     checkpoints a recurrent state serves with prefix caching off: the state
     checkpoints only at a page boundary, which a step's accepted drafts move
-    past.
+    past. A target that builds a ModuleV3 module pairs with a ModuleV3 draft
+    in one compiled module, which ``prefer_module_v3`` prefers where the
+    target builds both, and takes images only through the vision cache. A
+    batch's resident context is capped where either architecture requires
+    it.
+
+    Raises:
+        ValueError: If a required draft or fused target is unavailable, the
+            draft and target are incompatible, or the requested and registered
+            methods differ while either requires a registered draft.
     """
     if (
         method is None
         or method not in proposers.SEQUENTIAL_METHODS | proposers.BLOCK_METHODS
     ):
         return None
-    # The target first, so a target that can't pair never imports its
-    # draft's architecture.
-    base = ARCH_LOOKUP.find(target)
-    # A draft-only architecture has no pipeline model to serve as the target.
-    if base is None or base.pipeline_model is None or not _builds_module(base):
+    requires_registered_draft = method in proposers.REGISTERED_DRAFT_METHODS
+    base = _target_architecture(target, prefer_module_v3, draft_arch)
+    can_build_pair = base is not None
+    if base is None:
+        # A missing verify adapter must not hide an incompatible draft.
+        selected = ARCH_LOOKUP.find(target, prefer_module_v3=prefer_module_v3)
+        if selected is not None and _registered_decoder(selected):
+            base = selected
+    # A registered decoder pairs only as the variant serving selects: its
+    # graph-API twin keeps its own speculative architectures until it pairs
+    # too.
+    elif _registered_decoder(base) and base is not ARCH_LOOKUP.find(
+        target, prefer_module_v3=prefer_module_v3
+    ):
+        base = None
+    if base is None:
+        if requires_registered_draft:
+            if draft_arch is None:
+                raise _missing_draft_error(method, target)
+            raise _unsupported_target_error(method, target)
+        if draft_arch is not None:
+            draft = ARCH_LOOKUP.find(draft_arch)
+            if (
+                draft is not None
+                and draft.draft is not None
+                and draft.draft.method in proposers.REGISTERED_DRAFT_METHODS
+            ):
+                raise _draft_method_mismatch_error(
+                    draft.name, draft.draft.method, method
+                )
         return None
-    draft_arch = draft_arch or base.checkpoint_drafts.get(method)
+    draft_arch = pairing_draft_architecture_name(base, method, draft_arch)
     if draft_arch is None:
+        if requires_registered_draft:
+            raise _missing_draft_error(method, base.name)
         return None
-    draft = ARCH_LOOKUP.find(base.draft_architecture(method, draft_arch))
-    if draft is None or not _builds_module(draft):
+    draft = _draft_architecture(base, method, draft_arch)
+    if draft is None or not _builds_module(draft, GraphRole.DRAFT):
+        if requires_registered_draft:
+            raise ValueError(
+                f"Draft {draft_arch!r} is not a draft model for method"
+                f" {method!r}."
+            )
         return None
-    vision = _takes_images(base, draft)
+    if requires_registered_draft and draft.draft is None:
+        raise ValueError(
+            f"Draft {draft.name} is not registered for method {method!r}."
+        )
+    if draft.draft is not None and draft.draft.method != method:
+        if (
+            requires_registered_draft
+            or draft.draft.method in proposers.REGISTERED_DRAFT_METHODS
+        ):
+            raise _draft_method_mismatch_error(
+                draft.name, draft.draft.method, method
+            )
+        return None
+    modulev3 = _builds_modulev3(base)
+    if isinstance(draft.draft, DraftRegistration):
+        draft_modulev3 = issubclass(draft.modules[GraphRole.DRAFT], ModuleV3)
+        if draft_modulev3 != modulev3:
+            if not can_build_pair:
+                if requires_registered_draft:
+                    raise _unsupported_target_error(method, target)
+                return None
+            if draft.draft.pairs_with is None:
+                # A registration that names its targets reports the
+                # mismatch; the rest fall back to the legacy chain.
+                return None
+            api = "ModuleV3" if draft_modulev3 else "graph-API"
+            raise ValueError(
+                f"Draft {draft.name} cannot pair with target variant"
+                f" {base.name}. Select a {api} target."
+            )
+        if draft.draft.pairs_with is not None and not draft.draft.pairs_with(
+            base
+        ):
+            raise ValueError(
+                f"Draft {draft.name} does not pair with target {base.name}. "
+                "Select a target the draft registration accepts."
+            )
+    if not can_build_pair:
+        if requires_registered_draft:
+            raise _unsupported_target_error(method, target)
+        return None
+    vision = _takes_images(base)
     # A target that encodes its images in its own batching reserves no
     # vision cache.
-    vision_cache = vision and not _encodes_in_batching(base, draft)
+    vision_cache = vision and not _encodes_in_batching(base)
     return replace(
         base,
         name=f"{base.name}+{method}",
         pipeline_model=(
-            _SpecDecodeVisionCachePipelineModel
+            _SpecDecodeModuleV3VisionCachePipelineModel
+            if modulev3 and vision_cache
+            else _SpecDecodeModuleV3PipelineModel
+            if modulev3
+            else _SpecDecodeVisionCachePipelineModel
             if vision_cache
             else _SpecDecodeVisionPipelineModel
             if vision
@@ -282,9 +629,14 @@ def spec_decode_architecture(
         batching=_BatchProcessor,
         cascade_pipeline_factory=None,
         supports_device_graph_capture=draft.supports_device_graph_capture,
+        # Recurrent ModuleV3 targets keep prefix caching on, as their fused
+        # pairings did, unless they opt out.
+        # TODO(MXSERV-698): Check that their checkpoints land at the accepted
+        # depth, or turn it off here too.
         required_arguments=(
             {**base.required_arguments, "enable_prefix_caching": False}
             if base.checkpoints_recurrent_state
+            and (not modulev3 or not base.prefix_caching_under_spec)
             else base.required_arguments
         ),
         config=(
@@ -292,10 +644,22 @@ def spec_decode_architecture(
             if vision_cache
             else SpecDecodeArchConfig
         ),
-        memory_planner=_MemoryPlanner,
+        requires_max_batch_context_length=(
+            base.requires_max_batch_context_length
+            or draft.requires_max_batch_context_length
+        ),
         context_type=base.context_type if vision else TextContext,
         input_modalities=(
             base.input_modalities if vision else {InputModality.TEXT}
+        ),
+        # A text-only pairing of an image-taking target keeps its vision
+        # tokenizer, so an image request would reach the fused graph with no
+        # image rows. Refusing the images at admission fails that request
+        # alone.
+        context_validators=(
+            [*base.context_validators, validate_no_images]
+            if not vision and InputModality.IMAGE in base.input_modalities
+            else base.context_validators
         ),
         multi_gpu_supported=(
             base.multi_gpu_supported and draft.multi_gpu_supported
@@ -326,19 +690,164 @@ class _Pairing:
         assert speculative is not None
         method = speculative.speculative_method
         assert method is not None
-        target = ARCH_LOOKUP.find(target_arch)
-        assert target is not None
         draft_arch = (
-            target.draft_architecture(
-                method, draft_model.huggingface_config.architectures[0]
-            )
+            draft_model.huggingface_config.architectures[0]
             if draft_model is not None
-            else target.checkpoint_drafts.get(method)
+            else None
         )
+        target = _target_architecture(
+            target_arch, pipeline_config.runtime.prefer_module_v3, draft_arch
+        )
+        assert target is not None
+        draft_arch = pairing_draft_architecture_name(target, method, draft_arch)
         assert draft_arch is not None
-        draft = ARCH_LOOKUP.find(draft_arch)
+        draft = _draft_architecture(target, method, draft_arch)
         assert draft is not None
         return cls(target_arch, target, draft)
+
+    @property
+    def host_token_domain(self) -> bool:
+        """Whether the fused graph takes its tokens on the host.
+
+        The target's adapter declares it. Sampling parameters go with them.
+        """
+        return spec_adapters.host_token_domain(self.adapter_arch)
+
+    @property
+    def adapter_arch(self) -> str:
+        """The name spec decoding finds the target's call under."""
+        return _adapter_arch(self.target_arch, self.target)
+
+
+def _adapter_arch(target_arch: str, target: SupportedArchitecture) -> str:
+    """Returns the name spec decoding finds the target's call under.
+
+    A ModuleV3 target's is its variant's name, since its module calls
+    unlike its graph twin's. A registered decoder whose class has a call of
+    its own is found by the class's name: architectures of one name can
+    register different decoders.
+    """
+    if not _builds_modulev3(target):
+        return target_arch
+    decoder = target.modules.get(GraphRole.DECODER)
+    if decoder is not None and spec_adapters.has_adapter(decoder.__name__):
+        return decoder.__name__
+    return target.name
+
+
+_LEGACY_DRAFT_PAIRS: Mapping[
+    tuple[str, str], tuple[str, SpeculativeMethod | None]
+] = {
+    ("MiniMaxM3SparseForConditionalGeneration", "DSparkMiniMaxDraftModel"): (
+        "UnifiedDSparkMiniMaxM3SparseForConditionalGeneration",
+        "dspark",
+    ),
+    ("MiniMaxM3SparseForConditionalGeneration", "LlamaForCausalLMEagle3"): (
+        "Eagle3MHAMiniMaxM3SparseForConditionalGeneration",
+        None,
+    ),
+}
+_LEGACY_SELF_DRAFT_PAIRS: Mapping[tuple[str, str], str] = {
+    ("MiniMaxM3SparseForConditionalGeneration", "mtp"): (
+        "UnifiedMTPMiniMaxM3SparseForConditionalGeneration"
+    ),
+}
+
+
+def legacy_spec_pair(
+    target_arch: str, method: str | None, draft_arch: str | None
+) -> tuple[str | None, SpeculativeMethod | None]:
+    """Returns the legacy pair's runtime architecture and required method."""
+    if draft_arch is not None:
+        return _LEGACY_DRAFT_PAIRS.get((target_arch, draft_arch), (None, None))
+    if method is None:
+        return None, None
+    return _LEGACY_SELF_DRAFT_PAIRS.get((target_arch, method)), None
+
+
+def _route_adapter_arch(
+    target_arch: str,
+    method: str,
+    draft_arch: str | None,
+    *,
+    prefer_module_v3: bool,
+) -> str:
+    """Resolves the adapter name before the export builds the pipeline."""
+    pair_arch, required_method = legacy_spec_pair(
+        target_arch, method, draft_arch
+    )
+    if pair_arch is not None and required_method in (None, method):
+        return pair_arch
+    target = _target_architecture(target_arch, prefer_module_v3, draft_arch)
+    return target_arch if target is None else _adapter_arch(target_arch, target)
+
+
+def route_verifies_per_row(
+    target_arch: str,
+    method: str,
+    *,
+    prefer_module_v3: bool,
+    draft_arch: str | None = None,
+    data_parallel_degree: int = 1,
+    hisparse: bool = False,
+    decode_context_parallel_degree: int = 1,
+) -> bool:
+    """Returns whether the route an export resolves verifies per row.
+
+    It answers before the pipeline is built, from the target variant the
+    build would pick; a target with no buildable variant wires none. The
+    layout arguments are the export's, and an adapter with no layout rule
+    serves every layout its method does.
+    """
+    return spec_adapters.verifies_per_row(
+        _route_adapter_arch(
+            target_arch, method, draft_arch, prefer_module_v3=prefer_module_v3
+        ),
+        method,
+        data_parallel_degree=data_parallel_degree,
+        hisparse=hisparse,
+        decode_context_parallel_degree=decode_context_parallel_degree,
+    )
+
+
+def route_per_row_verify_layout_error(
+    target_arch: str,
+    method: str,
+    *,
+    prefer_module_v3: bool,
+    draft_arch: str | None = None,
+    data_parallel_degree: int,
+    hisparse: bool,
+    decode_context_parallel_degree: int,
+) -> str | None:
+    """Returns why the route's layout cannot serve a per-row verify.
+
+    It answers before the pipeline is built, from the target variant the
+    build would pick; a route with no adapter, or whose adapter declares
+    no layout rule, serves every layout.
+    """
+    return spec_adapters.per_row_verify_layout_error(
+        _route_adapter_arch(
+            target_arch, method, draft_arch, prefer_module_v3=prefer_module_v3
+        ),
+        data_parallel_degree=data_parallel_degree,
+        hisparse=hisparse,
+        decode_context_parallel_degree=decode_context_parallel_degree,
+    )
+
+
+def route_wires_head_score(
+    target_arch: str, method: str, *, prefer_module_v3: bool
+) -> bool:
+    """Returns whether the route an export resolves wires a confidence head.
+
+    It answers before the pipeline is built, from the target variant the
+    build would pick; a target with no buildable variant wires none.
+    """
+    target = _target_architecture(target_arch, prefer_module_v3)
+    return target is not None and spec_adapters.wires_head_score(
+        _adapter_arch(target_arch, target), method
+    )
 
 
 def _takes_distributed_inputs(*parts: object) -> bool:
@@ -372,13 +881,35 @@ def _pipeline_model(
     return model
 
 
-def _module_builder(arch: SupportedArchitecture) -> Any:
-    """Returns what builds ``arch``'s module.
+def _module_builder(
+    arch: SupportedArchitecture, role: GraphRole = GraphRole.DECODER
+) -> Any:
+    """Returns what builds ``arch``'s requested module role.
 
-    That is its pipeline model, or its config class for a draft that has
-    none.
+    Registered drafts and ModuleV3 decoders use the shared builders. Legacy
+    components use their pipeline model, or their config class for a draft
+    that has none.
     """
+    if role == GraphRole.DRAFT and arch.draft is not None:
+        return RegisteredDraftBuilder(arch)
+    if role == GraphRole.DECODER and _registered_decoder(arch):
+        model = arch.pipeline_model
+        assert model is not None and issubclass(
+            model, ModuleV3DecoderPipelineModel
+        )
+        return RegisteredDecoderBuilder(model)
     return arch.pipeline_model or arch.config
+
+
+def _weight_entries(
+    builder: Any, context: ModelLoadContext, config: Any
+) -> list[WeightEntry]:
+    """Returns the entries that name ``builder``'s module's weights.
+
+    Empty for a builder whose naming isn't rules yet.
+    """
+    weight_entries = getattr(builder, "weight_entries", None)
+    return [] if weight_entries is None else weight_entries(context, config)
 
 
 def _config_cls(arch: SupportedArchitecture) -> type[Any]:
@@ -462,7 +993,10 @@ def _kv_tree(
 
 
 def _check_pairing(
-    speculative: SpeculativeConfig, draft_config: Any, target_config: Any
+    speculative: SpeculativeConfig,
+    draft_config: Any,
+    target_config: Any,
+    layers: Sequence[int] | None = None,
 ) -> None:
     """Raises if the draft can't run beside the target.
 
@@ -477,10 +1011,13 @@ def _check_pairing(
         speculative: The speculative config.
         draft_config: The config the draft's pipeline model built it from.
         target_config: The target's HuggingFace text config.
+        layers: The target layers the draft reads, which default to those
+            its config names.
     """
     method = speculative.speculative_method
     num_layers = target_config.num_hidden_layers
-    layers = proposers.capture_layers(speculative, draft_config)
+    if layers is None:
+        layers = proposers.capture_layers(speculative, draft_config)
     if any(not 0 <= i < num_layers for i in layers):
         raise ValueError(
             f"The {method} draft's target_layer_ids must index the target's"
@@ -517,21 +1054,76 @@ def _check_pairing(
         )
 
 
+def _pairing_stage_error(pipeline_config: PipelineConfig) -> str | None:
+    """Returns why the configured pairing can't speculate on a pipeline stage.
+
+    Returns ``None`` if it can. Its target must build stages, and its target
+    adapter must verify from a previous stage's hidden states with a draft
+    that reads only what the last stage holds.
+    """
+    pairing = _Pairing.from_pipeline_config(pipeline_config)
+    speculative = pipeline_config.speculative
+    assert speculative is not None
+    method = speculative.speculative_method
+    assert method is not None
+    if issubclass(
+        _pipeline_model(pairing.target), PipelinedModel
+    ) and spec_adapters.speculates_on_last_stage(pairing.adapter_arch, method):
+        return None
+    return (
+        f"A {pairing.target_arch} target does not speculate with {method} on"
+        " a pipeline stage"
+    )
+
+
+def _stage_error(pipeline_config: PipelineConfig) -> str | None:
+    """Returns why the fused graph can't build its config's pipeline stage.
+
+    Returns ``None`` if it can, or if the config builds the whole model. The
+    draft reads what only the last stage holds, and the previous stage
+    hands on the merged window's hidden states, so only the last of two or
+    more stages speculates.
+    """
+    stage = pipeline_config.model.pipeline_stage
+    if stage is None:
+        return None
+    if stage.is_first or not stage.is_last:
+        return (
+            "A fused speculative graph builds only the last of two or more"
+            f" pipeline stages, not stage {stage.index} of {stage.num_stages}"
+        )
+    return _pairing_stage_error(pipeline_config)
+
+
+def _stage_boundary_input_types(
+    stage: PipelineStage | None,
+) -> list[TensorType]:
+    """Returns a later pipeline stage's boundary inputs.
+
+    They are the hidden states the previous stage returns, which cover the
+    merged verify window: earlier stages compute a row's drafts as tokens. The
+    previous stage traced them over its own tokens' dim, so they take the dim
+    the merge gives the window here.
+    """
+    if stage is None or stage.boundary_types is None:
+        return []
+    return [
+        TensorType(leaf.dtype, ["merged_seq_len", *leaf.shape[1:]], leaf.device)
+        for leaf in tree.leaves(stage.boundary_types)
+    ]
+
+
 @dataclass(kw_only=True)
 class SpecDecodeArchConfig:
     """The target config and the KV tree the target and draft share.
 
-    This is the arch config the memory planner and batch processor read, so
-    the KV params it reports cover the draft as well as the target.
+    This is the arch config the KV cache and batch processor read, so the KV
+    params it reports cover the draft as well as the target.
     """
 
     target: Any
-    target_arch: str
-    """The target checkpoint's architecture name."""
     draft_architecture: SupportedArchitecture
     kv_params: MultiKVCacheParams
-    target_memory_planner: type[MemoryPlanner] | None = None
-    """The target architecture's memory planner."""
     input_spec: SpecDecodeInputTypeSpec | None = None
     """The graph's signature, set once the graph is built."""
 
@@ -551,12 +1143,10 @@ class SpecDecodeArchConfig:
         )
         return cls(
             target=target,
-            target_arch=pairing.target_arch,
             draft_architecture=pairing.draft,
             kv_params=_kv_tree(
                 pipeline_config, pairing, target.get_kv_params()
             ),
-            target_memory_planner=pairing.target.memory_planner,
         )
 
     @classmethod
@@ -638,54 +1228,9 @@ class _SpecDecodeVisionArchConfig(SpecDecodeArchConfig):
 
 def _target_config_cls(huggingface_config: Any) -> type[Any]:
     """Returns the arch config class of the named target."""
-    target = ARCH_LOOKUP.find(huggingface_config.architectures[0])
+    target = _target_architecture(huggingface_config.architectures[0])
     assert target is not None
     return _config_cls(target)
-
-
-class _MemoryPlanner(MemoryPlanner):
-    """Plans with the target's planner, counting the draft's weights too.
-
-    A draft from a checkpoint of its own loads beside the target, so the
-    cache gets what both leave.
-    """
-
-    def __init__(self, config: Any) -> None:
-        super().__init__(config)
-        assert isinstance(config, SpecDecodeArchConfig)
-        planner = config.target_memory_planner or MemoryPlanner
-        self._target = planner(config.target)
-
-    def estimate_weights_size(self, pipeline_config: Any) -> int:
-        """Returns the target's weights plus the draft checkpoint's."""
-        size = self._target.estimate_weights_size(pipeline_config)
-        if pipeline_config.draft_model is not None:
-            size += pipeline_config.draft_model.weights_size()
-        return size
-
-    def estimate_activation_memory(
-        self, pipeline_config: Any, huggingface_config: Any
-    ) -> int:
-        """Returns the target planner's activation estimate."""
-        return self._target.estimate_activation_memory(
-            pipeline_config, huggingface_config
-        )
-
-    def infer_max_batch_size(
-        self, pipeline_config: Any, devices: list[Device], weights_size: int
-    ) -> int | None:
-        """Returns the target planner's default batch size, if it has one."""
-        return self._target.infer_max_batch_size(
-            pipeline_config, devices, weights_size
-        )
-
-    def estimate_signal_buffer_memory(
-        self, pipeline_config: Any, arch_config: Any | None = None
-    ) -> int:
-        """Returns the target planner's signal-buffer estimate."""
-        return self._target.estimate_signal_buffer_memory(
-            pipeline_config, arch_config
-        )
 
 
 @dataclass
@@ -703,57 +1248,45 @@ class _Inputs(UnifiedSpecDecodeInputs):
     batch_context_lengths: list[Buffer] = field(default_factory=list)
     """Each device's context length, under a distributed signature."""
     ep_inputs: tuple[Buffer, ...] = ()
-    """Expert parallelism's buffers, under a distributed signature."""
+    """Expert parallelism's buffers: beside the distributed inputs, or past
+    the tail of a signature that isn't distributed."""
     trailing: list[Buffer] = field(default_factory=list)
     """Host inputs the target's call takes past the canonical tail."""
-    spec: SpecDecodeInputTypeSpec | None = None
+    replay_trailing: list[Buffer] = field(default_factory=list)
+    """The inputs only the replay graph takes, last of all. A batch that
+    carries none runs the full graph."""
+    target_inputs: Any = None
+    """The target's own prepared inputs, kept only where its batching takes
+    part in replay; ``None`` otherwise."""
 
     @property
     def buffers(self) -> tuple[Buffer, ...]:
-        """Returns the buffers in the order the graph's signature declares."""
+        """Returns the buffers in the order the graph's signature declares.
+
+        A graph traced by ``Module.compile`` declares no signal buffers and
+        takes them after every declared input, or where its spec places them.
+        """
         spec = self.spec
         assert spec is not None
-        kv = tree.leaves(self.kv_cache_inputs) if self.kv_cache_inputs else ()
-        # The pipeline sets the images' embeddings and merge positions on
-        # every batch of a target that encodes images.
-        vision = (
-            (*self.vision_embeddings, *self.vision_scatter_indices)
-            if spec.enable_vision
-            else ()
+        buffers = self._spec_decode_buffers(
+            tokens=self.tokens,
+            input_row_offsets=self.input_row_offsets,
+            return_n_logits=self.return_n_logits,
+            host_input_row_offsets=self.host_input_row_offsets,
+            data_parallel_splits=self.data_parallel_splits,
+            signal_buffers=self.signal_buffers,
+            batch_context_lengths=self.batch_context_lengths,
+            ep_inputs=self.ep_inputs,
+            trailing=(*self.trailing, *self.replay_trailing),
         )
-        prefix: tuple[Buffer, ...]
-        if spec.distributed:
-            assert self.host_input_row_offsets is not None
-            assert self.data_parallel_splits is not None
-            prefix = (
-                self.tokens,
-                *vision,
-                self.input_row_offsets,
-                self.host_input_row_offsets,
-                self.return_n_logits,
-                self.data_parallel_splits,
-                *self.signal_buffers,
-                *kv,
-                *self.batch_context_lengths,
-                *self.ep_inputs,
-            )
-        else:
-            signals = self.signal_buffers if spec.include_signal_buffers else []
-            prefix = (
-                self.tokens,
-                *vision,
-                self.input_row_offsets,
-                self.return_n_logits,
-                *signals,
-                *kv,
-            )
-        return (
-            *prefix,
-            *self._spec_decode_tail_buffers(
-                include_in_thinking_phase=spec.include_in_thinking_phase,
-            ),
-            *self.trailing,
+        if not spec.trace_owns_signal_buffers:
+            return buffers
+        at = (
+            len(buffers)
+            if spec.signal_buffer_index is None
+            else spec.signal_buffer_index
         )
+        return (*buffers[:at], *self.signal_buffers, *buffers[at:])
 
 
 class _BatchProcessor(UnifiedSpecDecodeBatchProcessor[_Inputs]):
@@ -762,9 +1295,9 @@ class _BatchProcessor(UnifiedSpecDecodeBatchProcessor[_Inputs]):
     Under a distributed signature the target batches the inputs ahead of the
     spec-decode tail itself, since its row offsets on the host,
     data-parallel splits, context lengths and expert-parallel buffers are
-    its own to compute. A target that encodes its images in its own batching
-    prepares the whole batch, the inputs its call takes past the tail
-    included.
+    its own to compute. A target that encodes its images in its own batching,
+    or whose adapter asks for it, prepares the whole batch, the inputs its
+    call takes past the tail included.
     """
 
     def __init__(
@@ -776,50 +1309,102 @@ class _BatchProcessor(UnifiedSpecDecodeBatchProcessor[_Inputs]):
         assert speculative is not None
         assert speculative.speculative_method is not None
         self._method = speculative.speculative_method
-        target = ARCH_LOOKUP.find(config.target_arch)
-        assert target is not None
-        draft = config.draft_architecture
-        self._takes_images = _takes_images(target, draft)
-        self._encodes_in_batching = _encodes_in_batching(target, draft)
+        self._pairing = _Pairing.from_pipeline_config(runtime.pipeline_config)
+        target = self._pairing.target
+        self._takes_images = _takes_images(
+            target
+        ) and spec_adapters.takes_vision_inputs(
+            self._pairing.adapter_arch, self._method, config.target
+        )
+        self._prepares_batches = _encodes_in_batching(
+            target
+        ) or spec_adapters.prepares_every_batch(self._pairing.adapter_arch)
+        self._ep_comm_initializer: ExpertParallelExchange | None = None
+        self._constant_inputs: ConstantInputs | None = None
+
+    def max_dims(
+        self, dims: Iterable[str], kv_params: KVCacheParamInterface
+    ) -> dict[str, int]:
+        """Combines canonical speculative bounds with the target's own bounds."""
+        bounds: dict[str, int] = {}
+        for dim in dims:
+            try:
+                bounds.update(super().max_dims([dim], kv_params))
+            except ValueError:
+                target = self._target_batching
+                if target is None:
+                    raise
+                bounds.update(target.max_dims([dim], kv_params))
+        return bounds
+
+    @property
+    def _target_prepares_inputs(self) -> bool:
+        """Whether the target's batching prepares the batches' inputs."""
+        spec = self.spec_config.input_spec
+        assert spec is not None, "the graph has not been built"
+        # An EP target at one attention replica takes the collective buffers
+        # its own batching allocates, so it needs that batching however few
+        # replicas it runs.
+        return spec.distributed or spec.ep_tail or self._prepares_batches
 
     @cached_property
     def _target_batching(self) -> Any:
-        """The target's batching for distributed or image-encoding targets."""
+        """The target's batching, where it prepares or encodes any batches."""
         config = self.spec_config
-        assert config.input_spec is not None, "the graph has not been built"
-        if not (config.input_spec.distributed or self._encodes_in_batching):
+        if (
+            self._constant_inputs is not None
+            and not self._target_prepares_inputs
+        ):
+            raise ValueError(
+                "the target takes constant inputs, which only its own batching "
+                "passes, but its batching does not prepare the batches"
+            )
+        if not (self._target_prepares_inputs or self._takes_images):
             return None
-        target = ARCH_LOOKUP.find(config.target_arch)
-        assert target is not None
-        return _batching(target)(config.target, self.runtime)
+        batching = _batching(self._pairing.target)(config.target, self.runtime)
+        if isinstance(batching, ReplayBatching):
+            batching.bind_kv_params(config.kv_params)
+        if self._constant_inputs is not None:
+            batching.constant_inputs = self._constant_inputs
+        return batching
+
+    def bind_constant_inputs(self, constants: ConstantInputs) -> None:
+        """Hands the target's constant inputs to the target's batching.
+
+        The pipeline model built and initialized them; the target's batching
+        passes those same buffers every step, as standalone serving does.
+        """
+        self._constant_inputs = constants
 
     def bind_ep_comm_initializer(
-        self, initializer: EPCommInitializer | None
+        self, initializer: ExpertParallelExchange | None
     ) -> None:
         """Hands expert parallelism's buffers to the target's batching.
 
         Only a target whose batching takes them, as the pipeline model's own
-        wiring does.
+        wiring does. A signature that isn't distributed takes them from here.
         """
+        self._ep_comm_initializer = initializer
         bind = getattr(self._target_batching, "bind_ep_comm_initializer", None)
         if bind is not None:
             bind(initializer)
 
     def bind_vision_encoder(
-        self, vision_model: Model, session: InferenceSession
+        self,
+        vision_model: Model | CompiledCallable[Any, Any],
+        session: InferenceSession,
     ) -> None:
         """Hands the compiled vision graph to the target's batching.
 
-        A batching that encodes with the target's whole config, as Kimi
-        K2.5's does, gets it too: the pairing keeps only the finalized
-        language config, which has no vision half.
+        A registered target's batching takes the compiled callable, as it
+        does serving alone. A batching that encodes with the target's whole
+        config, as Kimi K2.5's does, gets it too: the pairing keeps only the
+        finalized language config, which has no vision half.
         """
         bind_config = getattr(self._target_batching, "bind_model_config", None)
         if bind_config is not None:
-            target = ARCH_LOOKUP.find(self.spec_config.target_arch)
-            assert target is not None
             bind_config(
-                _config_cls(target).initialize(
+                _config_cls(self._pairing.target).initialize(
                     self.runtime.pipeline_config,
                     max_seq_len=self.runtime.max_seq_len,
                 )
@@ -846,7 +1431,7 @@ class _BatchProcessor(UnifiedSpecDecodeBatchProcessor[_Inputs]):
             ValueError: If a text-only pairing's batch carries images.
         """
         config = self.spec_config
-        arch, target = config.target_arch, config.target
+        arch, target = self._pairing.adapter_arch, config.target
         assert config.input_spec is not None
         # Any image in context, not only one still to encode: a later
         # prefill chunk of an image prompt encodes nothing.
@@ -863,11 +1448,13 @@ class _BatchProcessor(UnifiedSpecDecodeBatchProcessor[_Inputs]):
                 " encodes no images. Drop --speculative-method to serve"
                 " images."
             )
-        if self._target_batching is None:
+        if not self._target_prepares_inputs:
             inputs = super().prepare_initial_token_inputs(
                 replica_batches, kv_cache_inputs, return_n_logits
             )
-        elif self._encodes_in_batching:
+        elif (
+            self._prepares_batches or config.input_spec.ep_tail
+        ) and not config.input_spec.distributed:
             inputs = self._target_inputs(
                 replica_batches, kv_cache_inputs, return_n_logits
             )
@@ -875,15 +1462,6 @@ class _BatchProcessor(UnifiedSpecDecodeBatchProcessor[_Inputs]):
             inputs = self._distributed_inputs(
                 replica_batches, kv_cache_inputs, return_n_logits
             )
-        # Split off after the target's batching, which may read the tail
-        # child's leaves into the inputs it prepares.
-        tail_key = spec_adapters.tail_kv(arch)
-        if tail_key is not None:
-            assert inputs.kv_cache_inputs is not None
-            inputs.kv_cache_inputs, tail = _split_tail(
-                inputs.kv_cache_inputs, tail_key
-            )
-            inputs.trailing[:0] = spec_adapters.tail_buffers(arch, tail)
         inputs.trailing += spec_adapters.trailing_buffers(
             arch,
             self._method,
@@ -891,26 +1469,10 @@ class _BatchProcessor(UnifiedSpecDecodeBatchProcessor[_Inputs]):
             [ctx for batch in replica_batches for ctx in batch],
             self.runtime.devices,
         )
-        if config.input_spec.enable_vision and not self._takes_images:
-            embeddings, indices = self._no_images
-            inputs.vision_embeddings = embeddings
-            inputs.vision_scatter_indices = indices
+        initializer = self._ep_comm_initializer
+        if initializer is not None and not config.input_spec.distributed:
+            inputs.ep_inputs = tuple(initializer.model_inputs())
         return inputs
-
-    @cached_property
-    def _no_images(self) -> tuple[list[Buffer], list[Buffer]]:
-        """Returns zero-row vision inputs, for an encoder MAX doesn't run."""
-        spec = self.spec_config.input_spec
-        assert spec is not None and spec.vision_hidden_size is not None
-        embeddings = Buffer.zeros(
-            shape=[0, spec.vision_hidden_size], dtype=DType.bfloat16
-        )
-        indices = Buffer.zeros(shape=[0], dtype=DType.int32)
-        devices = self.runtime.devices
-        return (
-            [embeddings.to(device) for device in devices],
-            [indices.to(device) for device in devices],
-        )
 
     def _target_inputs(
         self,
@@ -924,20 +1486,54 @@ class _BatchProcessor(UnifiedSpecDecodeBatchProcessor[_Inputs]):
         target = self._target_batching.prepare_initial_token_inputs(
             replica_batches, kv_cache_inputs, return_n_logits
         )
+        # An EP target at one attention replica takes its collective buffers on
+        # this signature too; they are the same buffers the target's own
+        # batching prepared for the base graph. A batch that stages more or
+        # fewer of them than the graph declares shifts every later slot: the
+        # counters and pointer tables land on each other, and the sampling run
+        # after them reads collective state as its own scalars. The width is
+        # the one the graph recorded when it was declared -- the built module
+        # is not in hand here, and no adapter can be asked to count it again --
+        # so the failure names the batch.
+        ep_inputs: tuple[Buffer, ...] = ()
+        if spec.ep_tail:
+            _, prepared = spec_adapters.batch_distributed_buffers(
+                self._pairing.adapter_arch, target
+            )
+            ep_inputs = tuple(prepared)
+            if len(ep_inputs) != spec.ep_tail_arity:
+                raise ValueError(
+                    f"this batch staged {len(ep_inputs)} expert-parallel"
+                    f" buffers, but the fused graph declares"
+                    f" {spec.ep_tail_arity}: the target's batching did not bind"
+                    " its EP initializer"
+                )
+        # A ModuleV3 target's batching holds no signal buffers, which its
+        # module's trace appends itself; a target that declares none at all
+        # takes the pairing's.
+        signals = getattr(target, "signal_buffers", ()) or (
+            self.runtime.signal_buffers
+        )
         return _Inputs(
             tokens=target.tokens,
             input_row_offsets=target.input_row_offsets,
             return_n_logits=target.return_n_logits,
-            signal_buffers=list(target.signal_buffers),
+            signal_buffers=list(signals),
             kv_cache_inputs=target.kv_cache_inputs,
+            ep_inputs=ep_inputs,
             seed=self._next_seed(self.runtime.devices[0]),
-            structured_output=spec.enable_structured_output,
             spec=spec,
             trailing=spec_adapters.batch_trailing_buffers(
-                config.target_arch,
+                self._pairing.adapter_arch,
                 self._method,
                 target,
             ),
+            replay_trailing=spec_adapters.batch_replay_buffers(
+                self._pairing.adapter_arch,
+                self._method,
+                target,
+            ),
+            target_inputs=target if self._replay_hooks is not None else None,
         )
 
     def _distributed_inputs(
@@ -952,7 +1548,7 @@ class _BatchProcessor(UnifiedSpecDecodeBatchProcessor[_Inputs]):
             replica_batches, kv_cache_inputs, return_n_logits
         )
         context_lengths, ep_inputs = spec_adapters.batch_distributed_buffers(
-            self.spec_config.target_arch, target
+            self._pairing.adapter_arch, target
         )
         # Under one replica a target's batch processor may take none of the
         # distributed inputs, as Gemma 4's doesn't, or only some.
@@ -970,29 +1566,98 @@ class _BatchProcessor(UnifiedSpecDecodeBatchProcessor[_Inputs]):
                 np.array([0, len(lengths)], dtype=np.int64)
             )
         if context_lengths is None:
-            context_lengths = [
-                Buffer.zeros(shape=[1], dtype=DType.int32)
-                for _ in self.runtime.devices
-            ]
+            # Under tensor parallelism every device takes the one replica's.
+            devices = len(self.runtime.devices)
+            context_lengths = self._context_lengths.update(
+                list(replica_batches) * (devices // len(replica_batches))
+            )
         return _Inputs(
             tokens=target.tokens,
             input_row_offsets=target.input_row_offsets,
             return_n_logits=target.return_n_logits,
-            signal_buffers=list(target.signal_buffers),
+            signal_buffers=list(self.runtime.signal_buffers),
             host_input_row_offsets=host_offsets,
             data_parallel_splits=splits,
             batch_context_lengths=list(context_lengths),
             ep_inputs=tuple(ep_inputs),
             kv_cache_inputs=target.kv_cache_inputs,
             seed=self._next_seed(self.runtime.devices[0]),
-            structured_output=spec.enable_structured_output,
             spec=spec,
             trailing=spec_adapters.batch_trailing_buffers(
-                self.spec_config.target_arch,
+                self._pairing.adapter_arch,
                 self._method,
                 target,
             ),
+            replay_trailing=spec_adapters.batch_replay_buffers(
+                self._pairing.adapter_arch,
+                self._method,
+                target,
+            ),
+            target_inputs=target if self._replay_hooks is not None else None,
         )
+
+    @cached_property
+    def _context_lengths(self) -> BatchContextLengths:
+        """Each device's context length, for a target's batching without them.
+
+        A registered decoder's batching keeps one per replica, and only for
+        the graph it serves alone.
+        """
+        return BatchContextLengths(
+            len(self.runtime.devices),
+            self.runtime.pipeline_config.model.kv_cache.kv_cache_page_size,
+        )
+
+    @cached_property
+    def _replay_hooks(self) -> ReplayBatching | None:
+        """The target's batching, if it takes part in replay."""
+        target = self._target_batching
+        return target if isinstance(target, ReplayBatching) else None
+
+    def settle_replay(self, inputs: _Inputs) -> bool:
+        """Returns whether the replay graph runs ``inputs``.
+
+        The target's batching decides, since the replay inputs and the KV
+        write coverage they come with are its own. A batch it declines runs
+        the full graph, which takes none of the replay inputs.
+        """
+        hooks = self._replay_hooks
+        replay = False
+        if hooks is not None and inputs.target_inputs is not None:
+            draft = inputs.draft_tokens
+            replay = hooks.settle_replay(
+                inputs.target_inputs, None if draft is None else draft.shape[1]
+            )
+        if not replay:
+            inputs.replay_trailing = []
+        return replay
+
+    def record_submission(self, inputs: _Inputs) -> None:
+        """Records the KV writes of the graph that just returned."""
+        hooks = self._replay_hooks
+        if hooks is not None and inputs.target_inputs is not None:
+            hooks.record_submission(inputs.target_inputs)
+
+    def begin_captured_submission(self, inputs: _Inputs) -> None:
+        """Resets the target's write record before a captured submission."""
+        hooks = self._replay_hooks
+        if hooks is not None and inputs.target_inputs is not None:
+            hooks.begin_captured_submission(inputs.target_inputs)
+
+    def on_captured_submission_success(self, inputs: _Inputs) -> None:
+        """Records the KV writes of a captured submission that returned."""
+        hooks = self._replay_hooks
+        if hooks is not None and inputs.target_inputs is not None:
+            draft = inputs.draft_tokens
+            hooks.on_captured_submission_success(
+                inputs.target_inputs, None if draft is None else draft.shape[1]
+            )
+
+    def finalize_kv_cache_writes(self, contexts: Sequence[TextContext]) -> None:
+        """Publishes the KV writes the target's batching saw submitted."""
+        hooks = self._replay_hooks
+        if hooks is not None:
+            hooks.finalize_kv_cache_writes(contexts)
 
     def release(self, request_id: RequestID) -> None:
         """Frees what the target's batching holds for a finished request."""
@@ -1025,19 +1690,24 @@ class _BatchProcessor(UnifiedSpecDecodeBatchProcessor[_Inputs]):
             signal_buffers=list(self.runtime.signal_buffers),
             kv_cache_inputs=kv_cache_inputs,
             seed=seed,
-            structured_output=spec.enable_structured_output,
             spec=spec,
         )
 
 
-class SpecDecodePipelineModel(PipelineModelWithKVCache[TextContext]):
-    """Serves one fused speculative graph for any paired target and draft."""
+class SpecDecodePipelineModel(
+    PipelinedModel[TextContext], PipelineModelWithKVCache[TextContext]
+):
+    """Serves one fused speculative graph for any paired target and draft.
+
+    A pairing whose target adapter speculates on a pipeline stage also
+    builds as the last of several stages.
+    """
 
     model_config_cls: ClassVar[type[Any]] = SpecDecodeArchConfig
     batch_processor_cls: ClassVar[type[Any]] = _BatchProcessor
 
     model: Model
-    ep_comm_initializer: EPCommInitializer | None = None
+    ep_comm_initializer: ExpertParallelExchange | None = None
     """Expert parallelism's runtime, which the target and the draft share."""
     drafter_export: object | None = None
     """What the graph bakes in of a draft that records it, which an export's
@@ -1045,9 +1715,14 @@ class SpecDecodePipelineModel(PipelineModelWithKVCache[TextContext]):
     export_input_types: Sequence[TensorType | BufferType] = ()
     """The fused graph's declared inputs. The compiled graph drops their
     devices and symbolic dimensions, which an export's sidecar keeps."""
-    export_contract: Mapping[str, object] | None = None
-    """What the target's engine checks the export's inputs against, if it
-    keeps a record of its own."""
+    export_acceptance_mode: str | None = None
+    """The rule the fused graph verifies with; an export's sidecar must
+    record the same."""
+    replay_model: Model | None = None
+    """The replay graph, compiled beside :attr:`model` and sharing its
+    weights, when the target's adapter enables one."""
+    _weight_loads: list[WeightLoad]
+    """The weight loads the modules deferred to the compile."""
 
     def __init__(
         self,
@@ -1080,51 +1755,98 @@ class SpecDecodePipelineModel(PipelineModelWithKVCache[TextContext]):
         self.kv_params = self.arch_config_as(SpecDecodeArchConfig).kv_params
         self.model = self.load_model(session)
 
+    @classmethod
+    def stage_speculation_error(
+        cls, pipeline_config: PipelineConfig
+    ) -> str | None:
+        """Returns why the configured pairing can't speculate on a stage.
+
+        Returns ``None`` if it can.
+        """
+        return _pairing_stage_error(pipeline_config)
+
     @property
     def sampled_draft_vocab_size(self) -> int | None:
         """The vocabulary the draft's proposal distributions span.
 
-        ``None`` when the compiled graph drafts by argmax. Read off the
-        compiled graph's ``next_draft_probs_full`` output rather than the
-        config, so the pipeline binds ``draft_probs_full`` exactly when the
-        graph declares it.
+        ``None`` when the compiled graph drafts by argmax. The vocabulary
+        is read off the graph's ``next_draft_probs_full`` output, past the
+        per-row verify's outputs, so the pipeline binds
+        ``draft_probs_full`` exactly when the graph declares it.
         """
         outputs = self.model.output_metadata
-        if len(outputs) != 4:
+        skip = extra_output_count(self.pipeline_config)
+        # One distribution, or one per replica under
+        # draft_probs_layout="replica".
+        if len(outputs) < 4 + skip:
             return None
-        shape = outputs[3].shape
+        shape = outputs[3 + skip].shape
         assert shape is not None and isinstance(shape[-1], int), (
             f"next_draft_probs_full needs a static vocab dim, got {shape}"
         )
         return shape[-1]
 
-    def execute(self, model_inputs: ModelInputs) -> UnifiedEagleOutputs:
-        """Runs the fused graph and names its outputs."""
-        model_outputs = self.model.execute(*model_inputs.buffers)
-        if len(model_outputs) not in (3, 4):
-            raise RuntimeError(
-                f"{type(self).__name__} graph returned {len(model_outputs)} "
-                "outputs; expected 3 (num_accepted_draft_tokens, next_tokens, "
-                "next_draft_tokens) or 4 (+ next_draft_probs_full, under "
-                "draft_proposal='sampled')."
-            )
-        return UnifiedEagleOutputs(
-            num_accepted_draft_tokens=model_outputs[0],
-            next_tokens=model_outputs[1],
-            next_draft_tokens=model_outputs[2],
-            next_draft_probs_full=model_outputs[3]
-            if len(model_outputs) == 4
-            else None,
+    @property
+    def num_draft_distributions(self) -> int:
+        """Distribution outputs: 0 (argmax), 1, or one per replica."""
+        return max(
+            0,
+            len(self.model.output_metadata)
+            - 3
+            - extra_output_count(self.pipeline_config),
         )
 
     @property
-    def routed_expert_row_bound(self) -> int | None:
-        """The target's compiled routed-expert row grid, if it sizes one.
+    def next_draft_tokens_dtype(self) -> DType:
+        """The dtype the compiled graph emits ``next_draft_tokens`` at."""
+        return self.model.output_metadata[2].dtype
 
-        It an export's sidecar records.
+    def execute(self, model_inputs: ModelInputs) -> UnifiedEagleOutputs:
+        """Runs the fused graph and names its outputs.
+
+        A batch the target's batching sends to the replay graph runs it
+        instead of the full one.
         """
+        model = self.model
+        if (
+            self.replay_model is None
+            and isinstance(model_inputs, _Inputs)
+            and model_inputs.replay_trailing
+        ):
+            raise RuntimeError(
+                "The batch carries replay inputs but no replay graph was "
+                "compiled: the target's batching and its adapter disagree on "
+                "whether replay is enabled"
+            )
+        replay = (
+            self.replay_model is not None
+            and isinstance(model_inputs, _Inputs)
+            and self._batching.settle_replay(model_inputs)
+        )
+        if replay:
+            assert self.replay_model is not None
+            model = self.replay_model
+        model_outputs = model.execute(*model_inputs.buffers)
+        outputs = UnifiedEagleOutputs.from_buffers(
+            model_outputs, skip=extra_output_count(self.pipeline_config)
+        )
+        if self.replay_model is not None and isinstance(model_inputs, _Inputs):
+            self._batching.record_submission(model_inputs)
+        return outputs
+
+    @property
+    def routed_expert_row_bound(self) -> int | None:
+        """Returns the target's compiled routed-expert row grid, if any."""
+        compiled = getattr(self, "_compiled_routed_expert_row_bound", None)
+        if compiled is not None:
+            return compiled
         config = self.arch_config_as(SpecDecodeArchConfig)
-        return getattr(config.target, "routed_expert_row_bound", None)
+        bound = getattr(config.target, "routed_expert_row_bound", None)
+        return (
+            bound
+            if isinstance(bound, int) and not isinstance(bound, bool)
+            else None
+        )
 
     def release(self, request_id: RequestID) -> None:
         """Frees what the target's batching holds for a finished request."""
@@ -1133,6 +1855,20 @@ class SpecDecodePipelineModel(PipelineModelWithKVCache[TextContext]):
     def release_warmup_state(self, request_ids: list[RequestID]) -> None:
         """Frees what the target's batching claimed for a capture probe."""
         self._batching.release_warmup_state(request_ids)
+
+    def begin_captured_submission(self, model_inputs: ModelInputs) -> None:
+        """Lets the target's batching reset before a captured submission."""
+        if isinstance(model_inputs, _Inputs):
+            self._batching.begin_captured_submission(model_inputs)
+
+    def on_captured_submission_success(self, model_inputs: ModelInputs) -> None:
+        """Lets the target's batching record a captured submission."""
+        if isinstance(model_inputs, _Inputs):
+            self._batching.on_captured_submission_success(model_inputs)
+
+    def finalize_kv_cache_writes(self, contexts: Sequence[TextContext]) -> None:
+        """Lets the target's batching publish its submitted KV writes."""
+        self._batching.finalize_kv_cache_writes(contexts)
 
     @property
     def _batching(self) -> _BatchProcessor:
@@ -1144,113 +1880,431 @@ class SpecDecodePipelineModel(PipelineModelWithKVCache[TextContext]):
         """Returns the target and draft architectures this config pairs."""
         return _Pairing.from_pipeline_config(self.pipeline_config)
 
+    @property
+    def verify_commits_long_rows(self) -> bool:
+        """Whether the verify commits a long row in every recurrent leaf.
+
+        A long row is longer than the verify window. An export's sidecar carries
+        this (Mach's ``gen_mef`` reads it).
+        """
+        speculative = self.pipeline_config.speculative
+        assert speculative is not None
+        assert speculative.speculative_method is not None
+        return spec_adapters.verify_commits_long_rows(
+            self.pairing.adapter_arch, speculative.speculative_method
+        )
+
+    @property
+    def verify_takes_prefill_rows(self) -> bool:
+        """Whether the verify commits a prefill row riding a verify step.
+
+        An export's ``engine_config`` carries this, so an engine may mix a
+        prompt row into the step.
+        """
+        speculative = self.pipeline_config.speculative
+        assert speculative is not None
+        assert speculative.speculative_method is not None
+        return spec_adapters.verify_takes_prefill_rows(
+            self.pairing.adapter_arch,
+            speculative.speculative_method,
+            self.arch_config_as(SpecDecodeArchConfig).target,
+        )
+
+    @property
+    def successor_replay(self) -> bool:
+        """Whether an engine replays a cached prompt row's boundary token.
+
+        The draft head reads the successor; an export's ``engine_config``
+        carries this.
+        """
+        speculative = self.pipeline_config.speculative
+        assert speculative is not None
+        assert speculative.speculative_method is not None
+        return spec_adapters.successor_replay(
+            self.pairing.adapter_arch, speculative.speculative_method
+        )
+
+    @cached_property
+    def takes_signal_buffers(self) -> bool:
+        """Returns whether the graph takes signal buffers.
+
+        The graph's signature depends on this, not on :attr:`signal_buffers`,
+        which is empty under virtual devices.
+        """
+        model = self.pairing.target.pipeline_model
+        always = (
+            model is not None and issubclass(model, AlwaysSignalBuffersMixin)
+        ) or spec_adapters.signal_buffer_index(
+            self.pairing.adapter_arch
+        ) is not None
+        return len(self.devices) > 1 or always
+
     @cached_property
     def signal_buffers(self) -> list[Buffer]:
         """Returns the signal buffers the target's collectives need."""
-        model = self.pairing.target.pipeline_model
-        always = model is not None and issubclass(
-            model, AlwaysSignalBuffersMixin
-        )
-        if len(self.devices) <= 1 and not always:
+        if not self.takes_signal_buffers:
             return []
         return Signals.allocate(self.devices)
 
     @traced
     def load_model(self, session: InferenceSession) -> Model:
         """Builds the draft and the target, then compiles the fused graph."""
+        if error := _stage_error(self.pipeline_config):
+            raise ValueError(error)
+        start_checkpoint_prefetch(
+            self.pipeline_config.model, self.pipeline_config.draft_model
+        )
         config = self.arch_config_as(SpecDecodeArchConfig)
-        speculative = self.pipeline_config.speculative
-        assert speculative is not None
-        method = speculative.speculative_method
-        assert method is not None
-        pairing = self.pairing
-
-        ep = _EPRuntime(session)
-        context = replace(
-            ModelLoadContext.from_pipeline_model(self), ep_runtime=ep.start
+        modules = self._build_modules(session)
+        target, draft = modules.target, modules.draft
+        self._compiled_routed_expert_row_bound = next(
+            (
+                layer.ffn.max_tokens_per_expert
+                for layer in getattr(target, "layers", ())
+                if getattr(getattr(layer, "ffn", None), "amd_tp_w4a8", False)
+            ),
+            None,
         )
-        draft_paths = _draft_checkpoint(
-            self.pipeline_config
-        ).resolved_weight_paths()
-        draft, draft_config = _module_builder(pairing.draft).build_module(
-            replace(
-                context,
-                weights=load_weights(draft_paths),
-                adapter=pairing.draft.weight_adapters.get(
-                    weights_format(draft_paths)
-                ),
-                # A draft without a leaf of its own runs on the target's.
-                kv_params=config.kv_params.children.get(
-                    "draft", config.kv_params.children["target"]
-                ),
-            )
-        )
-        _check_pairing(
-            speculative, draft_config, self.huggingface_config.get_text_config()
-        )
-        self.drafter_export = getattr(draft_config, "drafter_export", None)
         # A draft without its own embedding or head reads the target's, so
         # those weights load once. Drafts declare it as vLLM's do.
-        shared = tuple(
-            slot
-            for slot in ("embed_tokens", "lm_head")
-            if not getattr(draft, f"has_own_{slot}", False)
+        registration = self.pairing.draft.draft
+        if registration is not None:
+            registration.bind_shared_modules(target, draft)
+        shared = (
+            registration.shared_modules
+            if registration is not None
+            else tuple(
+                slot
+                for slot in ("embed_tokens", "lm_head")
+                if not getattr(draft, f"has_own_{slot}", False)
+            )
         )
         draft_weights = {
             name: value
             for name, value in draft.state_dict().items()
             if not name.startswith(tuple(f"{slot}." for slot in shared))
         }
-        # The target verifies every row the driver scores, and returns the
-        # hidden states the draft reads.
-        hidden_states = proposers.target_hidden_states(
-            speculative, draft_config
-        )
-        target, target_config = _pipeline_model(pairing.target).build_module(
-            replace(
-                context,
-                return_logits=ReturnLogits.VARIABLE,
-                return_hidden_states=hidden_states,
-                target_layer_ids=proposers.capture_layers(
-                    speculative, draft_config
-                ),
-                kv_params=config.kv_params.children["target"],
-                encodes_images=_takes_images(pairing.target, pairing.draft),
-            )
-        )
-        # The planner sized the cache from this config before finalizing.
-        config.target = target_config
-        self.ep_comm_initializer = ep.initializer
         # A target that names its embedding and head otherwise hands them to
         # its draft's proposer instead.
         for slot in shared:
-            if hasattr(target, slot):
+            if registration is None and hasattr(target, slot):
                 setattr(draft, slot, getattr(target, slot))
 
+        # Only a pairing whose target asks for it traces a second graph, and
+        # then both compile as one module so they share one set of weights.
+        speculative = self.pipeline_config.speculative
+        assert speculative is not None
+        assert speculative.speculative_method is not None
+        replay = spec_adapters.replay_enabled(
+            self.pairing.adapter_arch,
+            speculative.speculative_method,
+            self.pipeline_config,
+            modules.target_config,
+        )
+        build = partial(
+            build_spec_graph,
+            self.pipeline_config,
+            config.kv_params,
+            self.device_refs,
+            include_signal_buffers=self.takes_signal_buffers,
+            target=target,
+            target_config=modules.target_config,
+            draft=draft,
+            draft_config=modules.draft_config,
+            hidden_states=modules.hidden_states,
+            draft_weights=draft_weights,
+            module=GraphModule() if replay else None,
+        )
         with CompilationTimer("model") as timer:
-            spec = build_spec_graph(
-                self.pipeline_config,
-                config.kv_params,
-                self.device_refs,
-                include_signal_buffers=bool(self.signal_buffers),
-                target=target,
-                target_config=target_config,
-                draft=draft,
-                draft_config=draft_config,
-                hidden_states=hidden_states,
-                draft_weights=draft_weights,
-            )
+            spec = build()
+            replay_spec = None
+            if replay:
+                logger.info("Tracing the replay graph beside the full graph")
+                _forget_traced_weights(target, draft)
+                replay_spec = build(replay=True)
             timer.mark_build_complete()
-            model = session.load(
-                spec.graph, weights_registry=spec.weights_registry
-            )
+            compiled = None
+            if replay_spec is None:
+                model, compiled = self._compile_and_init(
+                    session, spec.graph, spec.weights_registry
+                )
+            else:
+                model, self.replay_model = self._compile_with_replay(
+                    session,
+                    spec.graph,
+                    replay_spec.graph,
+                    spec.weights_registry,
+                )
+        # A replay pairing's MEF holds two graphs, which no artifact role takes.
+        if compiled is not None:
+            self.compiled_modules = {
+                **self.compiled_modules,
+                GraphRole.SPEC_DECODER: _graph_callable(
+                    spec.graph, compiled, model, spec.input_tree
+                ),
+            }
+        if spec.input_tree is not None:
+            self._batching.bind_input_tree(spec.input_tree)
         config.input_spec = spec.input_spec
         self.export_input_types = spec.input_types
-        self.export_contract = spec.export_contract
+        self.export_acceptance_mode = spec.acceptance_mode
 
-        self._maybe_release_host_weights(model)
+        self._maybe_release_host_weights(
+            *(m for m in (model, self.replay_model) if m is not None)
+        )
         self._wire_batch_processor(model, config)
         return model
+
+    def _compile_and_init(
+        self,
+        session: InferenceSession,
+        graph: Graph,
+        weights_registry: dict[str, Any],
+    ) -> tuple[Model, CompiledModel]:
+        """Compiles the graph while the modules' deferred weight loads run.
+
+        The compile waits for the loads that can't overlap it, and the graph
+        initializes once every load has filled the registry. Returns the model
+        and the compiled graph it was initialized from.
+        """
+        loads, self._weight_loads = self._weight_loads, []
+        compiled = (
+            self._compile_with_loads(session, graph, loads, weights_registry)
+            if loads
+            else session.compile_reusing_mefs(graph)
+        )
+        model = session.init(compiled, weights_registry=weights_registry)
+        return model, compiled
+
+    def _compile_with_replay(
+        self,
+        session: InferenceSession,
+        graph: Graph,
+        replay_graph: Graph,
+        weights_registry: dict[str, Any],
+    ) -> tuple[Model, Model]:
+        """Compiles the full and the replay graph as one module.
+
+        Like :meth:`_compile_and_init`, the compile overlaps the deferred
+        weight loads; both graphs then initialize from the same weights.
+        """
+        loads, self._weight_loads = self._weight_loads, []
+        compiled = self._compile_with_loads(
+            session, graph.module, loads, weights_registry
+        )
+        models = session.init_all(compiled, weights_registry=weights_registry)
+        return models[graph.name], models[replay_graph.name]
+
+    def _compile_with_loads(
+        self,
+        session: InferenceSession,
+        graph: Graph | GraphModule,
+        loads: Sequence[WeightLoad],
+        weights_registry: dict[str, Any],
+    ) -> CompiledModel:
+        """Compiles ``graph`` while ``loads`` fill the weights registry."""
+        if not loads:
+            return session.compile(graph)
+        with ThreadPoolExecutor(len(loads)) as pool:
+            running = [
+                (pool.submit(load.load, weights_registry), load)
+                for load in loads
+            ]
+            for future, load in running:
+                if not load.overlaps_compile:
+                    future.result()
+            compiled = session.compile(graph)
+            for future, _ in running:
+                future.result()
+        return compiled
+
+    def _build_modules(self, session: InferenceSession) -> _Modules:
+        """Builds the draft, then the target, each as its own architecture."""
+        config = self.arch_config_as(SpecDecodeArchConfig)
+        speculative = self.pipeline_config.speculative
+        assert speculative is not None
+        pairing = self.pairing
+
+        ep = _EPRuntime(
+            session,
+            lambda: DeviceMesh(
+                tuple(self.devices), (len(self.devices),), ("ep",)
+            ),
+            _EP_STARTS[_builds_modulev3(pairing.target)],
+        )
+        self._weight_loads = []
+        context = replace(
+            ModelLoadContext.from_pipeline_model(self),
+            ep_runtime=ep.start,
+            # A ModuleV3 pairing compiles with its weights, so it defers none.
+            weight_loads=(
+                None if _builds_modulev3(pairing.target) else self._weight_loads
+            ),
+        )
+        draft_checkpoint = _draft_checkpoint(self.pipeline_config)
+        draft_paths = draft_checkpoint.resolved_weight_paths()
+        draft_context = replace(
+            context,
+            weights=load_weights(draft_paths),
+            adapter=pairing.draft.checkpoint_adapters(
+                draft_checkpoint.huggingface_config,
+                artifact_export=self.pipeline_config.artifact_export,
+            ).get(weights_format(draft_paths)),
+            # A draft without a leaf of its own runs on the target's.
+            kv_params=config.kv_params.children.get(
+                "draft", config.kv_params.children["target"]
+            ),
+        )
+        draft_builder = _module_builder(pairing.draft, GraphRole.DRAFT)
+        draft, draft_config = draft_builder.build_module(draft_context)
+        registration = pairing.draft.draft
+        reads = (
+            registration.target_hidden_states(speculative, draft_config)
+            if registration is not None
+            else default_target_hidden_states(speculative, draft_config)
+        )
+        _check_pairing(
+            speculative,
+            draft_config,
+            self.huggingface_config.get_text_config(),
+            reads.layer_ids,
+        )
+        if registration is None:
+            self.drafter_export = getattr(draft_config, "drafter_export", None)
+        elif registration.drafter_export is not None:
+            self.drafter_export = registration.drafter_export(
+                draft_context, draft_config
+            )
+        # The target verifies every row the driver scores, and returns the
+        # hidden states the draft reads.
+        hidden_states = reads.mode
+        target_context = replace(
+            context,
+            return_logits=ReturnLogits.VARIABLE,
+            return_hidden_states=hidden_states,
+            target_layer_ids=reads.layer_ids,
+            kv_params=config.kv_params.children["target"],
+            encodes_images=_takes_images(pairing.target),
+        )
+        target_builder = _module_builder(pairing.target)
+        target, target_config = target_builder.build_module(target_context)
+        # A draft without a registration shows its module API only once
+        # built.
+        if isinstance(draft, ModuleV3) != isinstance(target, ModuleV3):
+            raise ValueError(
+                f"The {pairing.draft.name} draft and the"
+                f" {pairing.target.name} target build modules of different"
+                " APIs, which one fused graph can't hold."
+            )
+        # The planner sized the cache from this config before finalizing.
+        config.target = target_config
+        constant_provider = getattr(type(target), "constant_inputs", None)
+        constants = (
+            constant_provider(target_config, devices=self.devices)
+            if constant_provider is not None
+            else None
+        )
+        static_modules = initialize_static_inputs(session, constants)
+        if constants is not None:
+            assert isinstance(constants, ConstantInputs)
+            # Serving reads the buffers the initializer just filled.
+            self._batching.bind_constant_inputs(constants)
+        self.ep_comm_initializer = ep.exchange
+        self.compiled_modules = {
+            **self.compiled_modules,
+            **ep.modules,
+            **static_modules,
+        }
+        # Each module's entries go under its name in the fused graph. A module
+        # whose naming isn't rules yet compiles with its checkpoint_weights,
+        # and leaves the graph unnamed.
+        entries: list[WeightEntry] = []
+        weights: dict[str, Any] = {}
+        named = True
+        for name, builder, ctx, module_config in (
+            ("target", target_builder, target_context, target_config),
+            ("draft", draft_builder, draft_context, draft_config),
+        ):
+            module_entries = _weight_entries(builder, ctx, module_config)
+            entries += (
+                entry.with_prefix(f"{name}.") for entry in module_entries
+            )
+            named = named and bool(module_entries)
+            if isinstance(target, ModuleV3) and not module_entries:
+                checkpoint = builder.checkpoint_weights(ctx, module_config)
+                weights.update(
+                    (f"{name}.{key}", value)
+                    for key, value in checkpoint.items()
+                )
+        if isinstance(target, ModuleV3) and entries:
+            checkpoints = {
+                CheckpointRole.TARGET: dict(target_context.weights.items()),
+                CheckpointRole.DRAFT: dict(draft_context.weights.items()),
+            }
+            weights.update(apply_weight_entries(entries, checkpoints))
+        self.weight_naming = (
+            {GraphRole.SPEC_DECODER: tuple(entries)} if named else {}
+        )
+        if (
+            isinstance(constants, ConstantInputs)
+            and constants.initializer is not None
+        ):
+            self.weight_naming = {
+                **self.weight_naming,
+                GraphRole.STATIC_INIT: tuple(
+                    _weight_entries(
+                        target_builder, target_context, target_config
+                    )
+                ),
+            }
+        return _Modules(
+            target, target_config, draft, draft_config, hidden_states, weights
+        )
+
+
+@dataclass(frozen=True)
+class _Modules:
+    """A pairing's built target and draft, and what the target returns."""
+
+    target: Any
+    target_config: Any
+    draft: Any
+    draft_config: Any
+    hidden_states: ReturnHiddenStates
+    weights: dict[str, Any]
+    """What ModuleV3 modules compile with, under ``target.`` and ``draft.``.
+    Empty for graph modules, which hold their weights."""
+
+
+def _forget_traced_weights(*modules: Any) -> None:
+    """Drops each weight's value in the graph that was just traced.
+
+    A weight caches its graph value, so a second trace over the same modules
+    would use values defined in the first graph, which the verifier rejects.
+    """
+    for module in modules:
+        for weight in module.raw_state_dict().values():
+            weight.__dict__.pop("_mlir_value", None)
+
+
+def _graph_callable(
+    graph: Graph,
+    compiled: CompiledModel,
+    model: Model,
+    input_tree: Mapping[str, object] | None = None,
+) -> CompiledCallable[..., Any]:
+    """Wraps the compiled ``graph`` as the callable an artifact exports.
+
+    The callable takes ``input_tree``, the graph's inputs named by group,
+    when there is one, and the graph's inputs in order otherwise.
+    """
+    input_types = [value.type for value in graph.inputs]
+    return graph_callable(
+        compiled,
+        model,
+        input_types if input_tree is None else input_tree,
+        graph.output_tree,
+    )
 
 
 @dataclass(frozen=True)
@@ -1264,9 +2318,12 @@ class SpecGraph:
     input_types: Sequence[TensorType | BufferType]
     """The declared inputs. The compiled graph drops their devices and
     symbolic dimensions."""
-    export_contract: Mapping[str, object] | None
-    """What the target's engine checks the export's inputs against, if it
-    keeps a record of its own."""
+    acceptance_mode: str
+    """The acceptance the built driver verifies with, for the export's
+    sidecar cross-check."""
+    input_tree: DecoderGraphInputs | None
+    """The graph's inputs named by group, or ``None`` for a signature with
+    inputs no group names."""
 
 
 def build_spec_graph(
@@ -1281,6 +2338,8 @@ def build_spec_graph(
     draft_config: Any,
     hidden_states: ReturnHiddenStates,
     draft_weights: Mapping[str, Any] | None,
+    replay: bool = False,
+    module: GraphModule | None = None,
 ) -> SpecGraph:
     """Fuses the target, the draft and a driver into one graph.
 
@@ -1297,116 +2356,28 @@ def build_spec_graph(
         draft_weights: The draft's weights, which load beside the target's.
             ``None`` names every weight without loading any, for a graph
             whose weights stay unbound.
+        replay: Builds the replay graph, which takes the target's replay
+            inputs after every input of the full graph.
+        module: The graph module to add the graph to, for a replay graph that
+            compiles with the full one and shares its weights.
     """
     pairing = _Pairing.from_pipeline_config(pipeline_config)
-    target_arch = pairing.target_arch
     speculative = pipeline_config.speculative
     assert speculative is not None
-    method = speculative.speculative_method
-    assert method is not None
-    structured_output = pipeline_config.needs_bitmask_constraints
-    if structured_output and speculative.synthetic_acceptance_rate is not None:
-        raise ValueError(
-            "synthetic_acceptance_rate is incompatible with structured"
-            " output: the synthetic acceptance path ignores token"
-            " bitmasks. Pass --tool-parser none and leave"
-            " --enable-structured-output off to benchmark it."
-        )
-    spec_adapters.check(target_arch, speculative, structured_output)
-    # A reasoning model's drafts may be accepted under the relaxed
-    # in-thinking rule.
-    thinking = pipeline_config.runtime.reasoning_parser is not None
-    # A target that encodes its images in its own batching passes them
-    # past the tail, so only one that encodes through the vision cache
-    # takes the pipeline's vision inputs. A graph may also take an encoder's
-    # output that MAX doesn't compute, for an engine that runs the encoder
-    # itself.
-    vision = (
-        _takes_images(pairing.target, pairing.draft)
-        and not _encodes_in_batching(pairing.target, pairing.draft)
-    ) or spec_adapters.takes_vision_outputs(target_arch, method, target_config)
-    huggingface_config = pipeline_config.model.huggingface_config
-    verify = spec_adapters.verify_for(
-        target_arch, target, target_config, hidden_states, draft_config
-    )
-    proposer: Any
-    if speculative.is_block_draft():
-        proposer = spec_adapters.block_proposer(
-            target_arch, verify, draft, draft_config, speculative
-        ) or proposers.block_proposer(
-            speculative,
-            draft,
-            draft_config,
-            huggingface_config,
-            distributed=_takes_distributed_inputs(verify),
-        )
-    else:
-        proposer = spec_adapters.sequential_proposer(
-            target_arch, verify, draft, draft_config, speculative
-        ) or proposers.sequential_proposer(
-            speculative,
-            draft,
-            draft_config,
-            huggingface_config,
-            distributed=_takes_distributed_inputs(verify),
-        )
-    distributed = _takes_distributed_inputs(verify, proposer)
-    input_spec = SpecDecodeInputTypeSpec(
-        devices=list(devices),
-        distributed=distributed,
-        data_parallel_degree=(
-            pipeline_config.model.data_parallel_degree if distributed else 1
-        ),
+    assert speculative.speculative_method is not None
+    call = _driver_call(
+        pipeline_config,
+        kv_params,
+        devices,
         include_signal_buffers=include_signal_buffers,
-        include_in_thinking_phase=thinking,
-        enable_vision=vision,
-        vision_hidden_size=(
-            huggingface_config.get_text_config().hidden_size if vision else None
-        ),
+        target=target,
+        target_config=target_config,
+        draft=draft,
+        draft_config=draft_config,
+        hidden_states=hidden_states,
+        replay=replay,
     )
-    # Last of all, so an export without them keeps every slot above.
-    penalties = (
-        LogitPenalties.input_types(devices[0])
-        if speculative.logit_penalties
-        else []
-    )
-    if penalties and speculative.is_block_draft():
-        raise ValueError(
-            "Logit penalties apply only to the verify of a draft that"
-            f" proposes one token a step, and {method} drafts a block."
-        )
-    driver_kwargs: dict[str, Any] = dict(
-        target_model=target,
-        draft_model=draft,
-        input_spec=input_spec,
-        speculative_config=speculative,
-        enable_structured_output=structured_output,
-        use_greedy_acceptance=speculative.use_greedy_acceptance,
-        # Sizes the draft distributions under draft_proposal="sampled".
-        vocab_size=huggingface_config.get_text_config().vocab_size,
-        ep_input_types=spec_adapters.ep_input_types(target_arch, target),
-        trailing_input_types=[
-            *spec_adapters.trailing_input_types(
-                target_arch, method, target_config
-            ),
-            *penalties,
-        ],
-    )
-    nn_model: SequentialDriver[Any] | BlockDriver[Any, Any]
-    if speculative.is_block_draft():
-        nn_model = BlockDriver(
-            verify,
-            proposer,
-            relaxed_acceptance=thinking,
-            # A block may hold more proposals than a step verifies.
-            num_speculative_tokens=speculative.draft_width,
-            ctx_at_draft_cache_length=getattr(
-                proposer, "ctx_at_draft_cache_length", False
-            ),
-            **driver_kwargs,
-        )
-    else:
-        nn_model = SequentialDriver(verify, proposer, **driver_kwargs)
+    nn_model = call.driver
 
     weights_registry: dict[str, Any] = {}
     if draft_weights is None:
@@ -1430,27 +2401,138 @@ def build_spec_graph(
             weight.name = f"target.{name}"
         weights_registry = {**target_registry, **draft_registry}
 
-    kv_params = _without_tail(kv_params, spec_adapters.tail_kv(target_arch))
-    primary = spec_adapters.primary_kv(target_arch, method)
-    input_types = nn_model.input_types(kv_params)
-    export_contract = spec_adapters.export_contract(
-        target_arch,
-        speculative,
-        draft_config,
-        target_config,
-        kv_params,
-        input_types,
-        structured_output,
-    )
+    name = _graph_name(pairing, speculative.speculative_method)
     with Graph(
-        _graph_name(pairing, method),
-        input_types=input_types,
+        f"{name}_replay" if replay else name,
+        input_types=call.input_types,
+        module=module,
     ) as graph:
-        graph_inputs = nn_model.decode_inputs(graph.inputs, kv_params)
+        graph.output(
+            call.named_outputs(
+                call(nn_model.decode_inputs(graph.inputs, call.kv_params))
+            )
+        )
+
+    return SpecGraph(
+        graph=graph,
+        weights_registry=weights_registry,
+        input_spec=nn_model.input_spec,
+        input_types=call.input_types,
+        acceptance_mode=call.acceptance_mode,
+        input_tree=call.input_tree,
+    )
+
+
+@dataclass(frozen=True)
+class _DriverCall:
+    """A pairing's driver, the inputs its graph declares, and its call."""
+
+    driver: SequentialDriver[Any] | BlockDriver[Any, Any]
+    target_arch: str
+    method: str
+    target_config: Any
+    kv_params: MultiKVCacheParams
+    """The KV tree the graph declares among its KV inputs."""
+    primary: str
+    """The target's KV leaf the driver dispatches over."""
+    penalties: Sequence[TensorType | BufferType]
+    """The logit-penalty inputs, which end the graph's inputs."""
+    input_types: Sequence[TensorType | BufferType]
+    boundary_count: int
+    """How many of the trailing inputs are a later pipeline stage's
+    boundary, which end the graph's inputs."""
+    acceptance_mode: str = ""
+    """The acceptance the built driver verifies with, ``"greedy"`` or
+    ``"stochastic"``: what the export's sidecar records, read off the
+    driver's own sampler so a builder that pins a mode the flag disagrees
+    with fails the export's cross-check."""
+    replay_count: int = 0
+    """How many of the trailing inputs are the replay graph's own, which come
+    after everything else."""
+    ep_tree: object | None = None
+    """The group that names the target's expert-parallel inputs, if one
+    does."""
+
+    @cached_property
+    def input_tree(self) -> DecoderGraphInputs | None:
+        """The graph's inputs named by group.
+
+        Its leaves are :attr:`input_types`. It is ``None`` for a signature
+        with inputs no group names: penalties, a later stage's boundary, the
+        replay graph's own inputs, HiSparse inputs and expert-parallel inputs
+        without :attr:`ep_tree` among them.
+        """
+        if self.penalties or self.boundary_count or self.replay_count:
+            return None
+        return self.driver.input_tree(
+            self.kv_params,
+            ep=self.ep_tree,
+            trailing=spec_adapters.trailing_input_tree(
+                self.target_arch, self.method, self.target_config
+            ),
+        )
+
+    @property
+    def arguments(self) -> tuple[Any, ...]:
+        """What the fused module's ``forward`` takes.
+
+        That is the named inputs as one argument, so an export records their
+        names, or else each input.
+        """
+        if self.input_tree is None:
+            return tuple(self.input_types)
+        return (self.input_tree,)
+
+    def named_outputs(
+        self, outputs: Sequence[TensorValue]
+    ) -> OrderedDict[str, SpecDecodeOutputs[TensorValue]]:
+        """Names the driver's outputs in one ``spec`` group.
+
+        A per-row verify's driver emits the drafts' scores and each row's
+        verify length after the drafts.
+        """
+        per_row = self.driver.input_spec.include_per_row_verify
+        return spec_decode_outputs(
+            outputs, scores=per_row, verify_lengths=per_row
+        )
+
+    def __call__(
+        self,
+        graph_inputs: Any,
+        signal_buffers: Sequence[BufferValue] | None = None,
+    ) -> Sequence[TensorValue]:
+        """Runs the driver on the graph's decoded inputs.
+
+        ``signal_buffers`` stands in for the declared ones, for a graph whose
+        trace appends its own.
+        """
+        trailing = list(graph_inputs.trailing)
+        split = len(trailing) - self.replay_count
+        replay, trailing = trailing[split:], trailing[:split]
+        split = len(trailing) - self.boundary_count
+        boundary, trailing = trailing[split:], trailing[:split]
+        extra = spec_adapters.extra(
+            self.target_arch, self.method, self.target_config, trailing
+        )
+        # The HiSparse inputs sit inside the canonical signature, so they
+        # reach the target's call through the batch's ``extra`` like the
+        # trailing ones do.
+        if graph_inputs.hisparse:
+            extra[HISPARSE_INPUTS] = [
+                value.tensor for value in graph_inputs.hisparse
+            ]
+        if replay:
+            extra.update(
+                spec_adapters.replay_extra(
+                    self.target_arch, self.method, self.target_config, replay
+                )
+            )
+        if boundary:
+            extra[STAGE_BOUNDARY] = [value.tensor for value in boundary]
         kv_tree = graph_inputs.kv_tree
         assert isinstance(kv_tree, Mapping)
         passthrough = _named_leaves(kv_tree["target"])
-        primary_leaf = passthrough.pop(primary)
+        primary_leaf = passthrough.pop(self.primary)
         # A draft without a leaf of its own reads the target's. A draft
         # with several drives the one the target's primary is named for,
         # or its first, and reads the rest under ``draft_``.
@@ -1458,7 +2540,9 @@ def build_spec_graph(
         if "draft" in kv_tree:
             draft_leaves = _named_leaves(kv_tree["draft"])
             draft_leaf = draft_leaves.pop(
-                primary if primary in draft_leaves else next(iter(draft_leaves))
+                self.primary
+                if self.primary in draft_leaves
+                else next(iter(draft_leaves))
             )
             passthrough.update(
                 (f"draft_{name}", leaves)
@@ -1472,7 +2556,11 @@ def build_spec_graph(
             draft_kv_collections=draft_leaf,
             passthrough_kv=passthrough,
             return_n_logits=graph_inputs.return_n_logits,
-            signal_buffers=graph_inputs.signal_buffers,
+            signal_buffers=(
+                graph_inputs.signal_buffers
+                if signal_buffers is None
+                else list(signal_buffers)
+            ),
             host_input_row_offsets=graph_inputs.host_input_row_offsets,
             data_parallel_splits=graph_inputs.data_parallel_splits,
             batch_context_lengths=graph_inputs.batch_context_lengths,
@@ -1489,24 +2577,343 @@ def build_spec_graph(
             device_bitmask_scratch=graph_inputs.device_bitmask_scratch,
             vision_embeddings=graph_inputs.vision_embeddings,
             vision_scatter_indices=graph_inputs.vision_scatter_indices,
-            extra=spec_adapters.extra(
-                target_arch, method, target_config, graph_inputs.trailing
-            ),
+            extra=extra,
         )
         if graph_inputs.draft_probs_full is not None:
             call_kwargs["draft_probs_full"] = graph_inputs.draft_probs_full
-        if penalties:
-            call_kwargs["penalties"] = LogitPenalties.from_inputs(
-                [v.tensor for v in graph_inputs.trailing[-len(penalties) :]]
+        if graph_inputs.draft_probs_replicas is not None:
+            call_kwargs["draft_probs_replicas"] = (
+                graph_inputs.draft_probs_replicas
             )
-        graph.output(*nn_model(**call_kwargs))
+        if self.penalties:
+            call_kwargs["penalties"] = LogitPenalties.from_inputs(
+                [v.tensor for v in trailing[-len(self.penalties) :]]
+            )
+        return self.driver(**call_kwargs)
 
-    return SpecGraph(
-        graph=graph,
-        weights_registry=weights_registry,
-        input_spec=nn_model.input_spec,
+
+def _proposer(
+    target_arch: str,
+    draft_arch: SupportedArchitecture,
+    verify: Any,
+    draft: Any,
+    draft_config: Any,
+    speculative: SpeculativeConfig,
+    huggingface_config: AutoConfig,
+) -> Any:
+    """Returns what drives the draft, one token a step or a block at a time.
+
+    A target adapter's proposer runs the draft on the target's own state, so
+    it outranks a registered draft's proposer factory
+    (``create_proposer`` or ``create_config_aware_proposer``), which is only a
+    fallback for a target without one. The method's own proposer runs when
+    neither does.
+    """
+    distributed = _takes_distributed_inputs(verify)
+    proposer: Any
+    if speculative.is_block_draft():
+        proposer = spec_adapters.block_proposer(
+            target_arch, verify, draft, draft_config, speculative
+        )
+    else:
+        proposer = spec_adapters.sequential_proposer(
+            target_arch, verify, draft, draft_config, speculative
+        )
+    # TODO(kathywu): Separate binding a draft to its target from selecting
+    # its proposer, so a target adapter can't silently replace a registered
+    # draft's.
+    registration = draft_arch.draft
+    if proposer is None and registration is not None:
+        if registration.create_config_aware_proposer is not None:
+            proposer = registration.create_config_aware_proposer(
+                draft,
+                draft_config,
+                speculative=speculative,
+                takes_distributed_inputs=distributed,
+                target_text_config=huggingface_config.get_text_config(),
+                huggingface_config=huggingface_config,
+            )
+        elif registration.create_proposer is not None:
+            proposer = registration.create_proposer(
+                draft,
+                draft_config,
+                speculative=speculative,
+                takes_distributed_inputs=distributed,
+                target_text_config=huggingface_config.get_text_config(),
+            )
+    if proposer is not None:
+        return proposer
+    if speculative.is_block_draft():
+        return proposers.block_proposer(
+            speculative,
+            draft,
+            draft_config,
+            huggingface_config,
+            distributed=distributed,
+        )
+    return proposers.sequential_proposer(
+        speculative,
+        draft,
+        draft_config,
+        huggingface_config,
+        distributed=distributed,
+    )
+
+
+def _input_type_spec(
+    pipeline_config: PipelineConfig,
+    devices: Sequence[DeviceRef],
+    target_arch: str,
+    target: Any,
+    *,
+    distributed: bool,
+    include_signal_buffers: bool,
+    trace_owns_signal_buffers: bool,
+    signal_buffer_index: int | None,
+    thinking: bool,
+    vision: bool,
+    ep_tail_arity: int = 0,
+) -> SpecDecodeInputTypeSpec:
+    """Returns a fused graph's signature variation points.
+
+    Two of them are the target *adapter's* to declare rather than the
+    caller's: where its trace places the signal buffers, and whether it
+    declares the expert-parallel collectives on an undistributed signature
+    (an EP target at one attention replica). A spec built anywhere else has
+    to go through this, or it can silently disagree with the graph the driver
+    declares.
+
+    Args:
+        pipeline_config: The pipeline's config, for the data-parallel degree and
+            the vision cache's width.
+        devices: The graph's devices, in signature order.
+        target_arch: The target's adapter architecture name.
+        target: The built target module, which the adapter reads.
+        distributed: Whether the signature is a data-parallel one.
+        include_signal_buffers: Whether the graph takes the mesh's signals.
+        trace_owns_signal_buffers: Whether a ``Module.compile`` trace appends
+            them itself.
+        signal_buffer_index: Where that trace inserts them, if not last.
+        thinking: Whether the acceptance relaxes into a reasoning phase.
+        vision: Whether the graph takes the vision cache's inputs.
+        ep_tail_arity: How many inputs the target's collective tail declares,
+            which the caller counts off the module it built. Recorded only for
+            a tail that is actually declared.
+
+    Returns:
+        The spec the signature is declared from.
+    """
+    if signal_buffer_index is not None:
+        # An adapter names the slot in an undistributed, text-only signature.
+        # A distributed one declares the host offsets and the batch splits
+        # ahead of it, and one that takes images each device's image rows.
+        if distributed:
+            signal_buffer_index += 2
+        if vision:
+            signal_buffer_index += 2 * len(devices)
+    # The target's own collective tail, for an expert-parallel target at one
+    # attention replica: it declares the buffers its forward reads without any
+    # of the data-parallel scaffolding.
+    ep_tail = not distributed and spec_adapters.ep_tail(target_arch, target)
+    return SpecDecodeInputTypeSpec(
+        devices=list(devices),
+        distributed=distributed,
+        data_parallel_degree=(
+            pipeline_config.model.data_parallel_degree if distributed else 1
+        ),
+        include_signal_buffers=include_signal_buffers,
+        trace_owns_signal_buffers=trace_owns_signal_buffers,
+        signal_buffer_index=signal_buffer_index,
+        include_in_thinking_phase=thinking,
+        host_token_domain=spec_adapters.host_token_domain(target_arch),
+        enable_vision=vision,
+        vision_hidden_size=(
+            pipeline_config.model.huggingface_config.get_text_config().hidden_size
+            if vision
+            else None
+        ),
+        ep_tail=ep_tail,
+        ep_tail_arity=ep_tail_arity if ep_tail else 0,
+    )
+
+
+def _driver_call(
+    pipeline_config: PipelineConfig,
+    kv_params: MultiKVCacheParams,
+    devices: Sequence[DeviceRef],
+    *,
+    include_signal_buffers: bool,
+    target: Any,
+    target_config: Any,
+    draft: Any,
+    draft_config: Any,
+    hidden_states: ReturnHiddenStates,
+    trace_owns_signal_buffers: bool = False,
+    signal_buffer_index: int | None = None,
+    replay: bool = False,
+) -> _DriverCall:
+    """Builds the driver over the target and the draft, and its call.
+
+    The arguments are :func:`build_spec_graph`'s. With
+    ``trace_owns_signal_buffers`` the graph declares no signal buffers, for
+    a module whose trace inserts its own, at ``signal_buffer_index`` or
+    after every input. With ``replay`` the graph also takes the target's
+    replay inputs, last of all.
+    """
+    pairing = _Pairing.from_pipeline_config(pipeline_config)
+    target_arch = pairing.adapter_arch
+    speculative = pipeline_config.speculative
+    assert speculative is not None
+    method = speculative.speculative_method
+    assert method is not None
+    structured_output = pipeline_config.needs_bitmask_constraints
+    if structured_output and speculative.synthetic_acceptance_rate is not None:
+        raise ValueError(
+            "synthetic_acceptance_rate is incompatible with structured"
+            " output: the synthetic acceptance path ignores token"
+            " bitmasks. Pass --tool-parser none and leave"
+            " --enable-structured-output off to benchmark it."
+        )
+    spec_adapters.check(target_arch, speculative, structured_output)
+    if error := _stage_error(pipeline_config):
+        raise ValueError(error)
+    boundary_types = _stage_boundary_input_types(
+        pipeline_config.model.pipeline_stage
+    )
+    # A reasoning model's drafts may be accepted under the relaxed
+    # in-thinking rule.
+    thinking = pipeline_config.runtime.reasoning_parser is not None and (
+        spec_adapters.relaxed_thinking_acceptance(target_arch)
+    )
+    # A target that encodes its images in its own batching passes them
+    # past the tail, so only one that encodes through the vision cache
+    # takes the pipeline's vision inputs.
+    vision = (
+        _takes_images(pairing.target)
+        and not _encodes_in_batching(pairing.target)
+        and spec_adapters.takes_vision_inputs(
+            target_arch, method, target_config
+        )
+    )
+    huggingface_config = pipeline_config.model.huggingface_config
+    verify = spec_adapters.verify_for(
+        target_arch, target, target_config, hidden_states, draft_config
+    )
+    proposer = _proposer(
+        target_arch,
+        pairing.draft,
+        verify,
+        draft,
+        draft_config,
+        speculative,
+        huggingface_config,
+    )
+    distributed = _takes_distributed_inputs(verify, proposer)
+    # The target's collectives, whose width the spec records: this is the one
+    # place the built module is in hand, and the signature's EP tail is
+    # exactly these inputs.
+    ep_input_types = spec_adapters.ep_input_types(target_arch, target)
+    ep_tree = spec_adapters.ep_input_tree(target_arch, target)
+    input_spec = _input_type_spec(
+        pipeline_config,
+        devices,
+        target_arch,
+        target,
+        distributed=distributed,
+        include_signal_buffers=include_signal_buffers,
+        trace_owns_signal_buffers=trace_owns_signal_buffers,
+        signal_buffer_index=signal_buffer_index,
+        thinking=thinking,
+        vision=vision,
+        ep_tail_arity=len(ep_input_types),
+    )
+    # Last of all, so an export without them keeps every slot above.
+    penalties = (
+        LogitPenalties.input_types(devices[0])
+        if speculative.logit_penalties
+        else []
+    )
+    if penalties and speculative.is_block_draft():
+        raise ValueError(
+            "Logit penalties apply only to the verify of a draft that"
+            f" proposes one token a step, and {method} drafts a block."
+        )
+    replay_types = (
+        spec_adapters.replay_input_types(target_arch, method, target_config)
+        if replay
+        else []
+    )
+    driver_kwargs: dict[str, Any] = dict(
+        target_model=target,
+        draft_model=draft,
+        input_spec=input_spec,
+        speculative_config=speculative,
+        enable_structured_output=structured_output,
+        use_greedy_acceptance=speculative.use_greedy_acceptance,
+        # Sizes the draft distributions under draft_proposal="sampled".
+        vocab_size=huggingface_config.get_text_config().vocab_size,
+        # The target's adapter opts its accept path into the folded index
+        # glue; every target without the opt-in keeps the op chains.
+        fold_index_glue=spec_adapters.fold_index_glue(target_arch),
+        ep_input_types=ep_input_types,
+        # The target's HiSparse tables follow the EP inputs, so an export
+        # without them keeps every slot above and below.
+        hisparse_input_types=spec_adapters.hisparse_input_types(
+            target_arch, method, target_config
+        ),
+        # A later pipeline stage's boundary comes after the whole signature
+        # the model takes unstaged.
+        trailing_input_types=[
+            *spec_adapters.trailing_input_types(
+                target_arch, method, target_config
+            ),
+            *penalties,
+            *boundary_types,
+            *replay_types,
+        ],
+    )
+    nn_model: SequentialDriver[Any] | BlockDriver[Any, Any]
+    if speculative.is_block_draft():
+        nn_model = BlockDriver(
+            verify,
+            proposer,
+            relaxed_acceptance=thinking,
+            # A block may hold more proposals than a step verifies.
+            num_speculative_tokens=speculative.draft_width,
+            ctx_at_draft_cache_length=getattr(
+                proposer, "ctx_at_draft_cache_length", False
+            ),
+            # The target's adapter opts its per-row block verify into the
+            # merged-rows host marker; the driver declares it only then.
+            merged_rows_marker=spec_adapters.merged_rows_marker(
+                target_arch, method
+            ),
+            **driver_kwargs,
+        )
+    else:
+        nn_model = SequentialDriver(verify, proposer, **driver_kwargs)
+
+    input_types = nn_model.input_types(kv_params)
+    return _DriverCall(
+        driver=nn_model,
+        target_arch=target_arch,
+        method=method,
+        target_config=target_config,
+        kv_params=kv_params,
+        primary=spec_adapters.primary_kv(target_arch, method),
+        penalties=penalties,
         input_types=input_types,
-        export_contract=export_contract,
+        boundary_count=len(boundary_types),
+        # Read off the driver's own sampler, not the flag: a builder that
+        # pins an acceptance mode the flag disagrees with fails the export's
+        # cross-check rather than writing a sidecar that misrecords it.
+        acceptance_mode=(
+            "stochastic"
+            if nn_model.acceptance_sampler.use_stochastic
+            else "greedy"
+        ),
+        replay_count=len(replay_types),
+        ep_tree=ep_tree,
     )
 
 
@@ -1520,20 +2927,118 @@ class _SpecDecodeVisionPipelineModel(SpecDecodePipelineModel):
 
     vision_model: Model
 
+    def vision_metadata(self) -> VisionMetadata | None:
+        """Returns the target's vision metadata.
+
+        The fused graph takes the target's images. The target's hooks read
+        the config it was built with, so they answer once the model loads.
+        """
+        target = _pipeline_model(self.pairing.target)
+        config = self.arch_config_as(SpecDecodeArchConfig)
+        return target.vision_metadata_for(self.pipeline_config, config.target)
+
+    def vision_preprocess_spec(self) -> GraphSpec | None:
+        """Returns the target's image preprocessing graph."""
+        target = _pipeline_model(self.pairing.target)
+        config = self.arch_config_as(SpecDecodeArchConfig)
+        return target.vision_preprocess_spec_for(
+            self.pipeline_config, config.target
+        )
+
+    def vision_preprocess_video_spec(self) -> GraphSpec | None:
+        """Returns the target's video preprocessing graph."""
+        target = _pipeline_model(self.pairing.target)
+        config = self.arch_config_as(SpecDecodeArchConfig)
+        return target.vision_preprocess_video_spec_for(
+            self.pipeline_config, config.target
+        )
+
     @traced
     def load_model(self, session: InferenceSession) -> Model:
-        """Compiles the fused graph, then the target's vision graph."""
+        """Compiles the fused graph, then the target's vision graph.
+
+        A pipeline stage serves text only, since the first stage merges the
+        images into the hidden states it hands on, so it compiles no vision
+        graph.
+        """
         model = super().load_model(session)
+        if self.pipeline_config.model.pipeline_stage is not None:
+            return model
+        context = ModelLoadContext.from_pipeline_model(self)
+        builder = _module_builder(self.pairing.target)
+        if isinstance(builder, RegisteredDecoderBuilder):
+            self._load_registered_vision(builder, context, session)
+            return model
+        target = _pipeline_model(self.pairing.target)
         with CompilationTimer("vision model") as timer:
-            graph, weights_registry = _pipeline_model(
-                self.pairing.target
-            ).build_vision_graph(ModelLoadContext.from_pipeline_model(self))
+            # A target that names its vision graph's inputs exports them
+            # named, so a serving engine binds them by group.
+            spec = target.build_vision_spec(context)
+            input_tree: Mapping[str, object] | None = None
+            if spec is None:
+                graph, weights_registry = target.build_vision_graph(context)
+            else:
+                graph = spec.trace()
+                weights_registry = dict(spec.weights_registry())
+                assert isinstance(spec.input_types, Mapping)
+                input_tree = spec.input_types
             timer.mark_build_complete()
-            self.vision_model = session.load(
-                graph, weights_registry=weights_registry
+            compiled = session.compile_reusing_mefs(graph)
+            self.vision_model = session.init(
+                compiled, weights_registry=weights_registry
             )
+        self.compiled_modules = {
+            **self.compiled_modules,
+            GraphRole.VISION: _graph_callable(
+                graph, compiled, self.vision_model, input_tree
+            ),
+        }
+        # The target's rules name its whole checkpoint, vision tower included.
+        vision_entries = _weight_entries(
+            target, context, self.arch_config_as(SpecDecodeArchConfig).target
+        )
+        if vision_entries:
+            self.weight_naming = {
+                **self.weight_naming,
+                GraphRole.VISION: tuple(vision_entries),
+            }
         self._batching.bind_vision_encoder(self.vision_model, session)
         return model
+
+    def _load_registered_vision(
+        self,
+        builder: RegisteredDecoderBuilder,
+        context: ModelLoadContext,
+        session: InferenceSession,
+    ) -> None:
+        """Compiles a registered target's ``VISION`` module.
+
+        It compiles as it does when the target serves alone, and its
+        callable binds to the target's batching. A target whose ``VISION``
+        module is turned off encodes no images, and its batching refuses
+        them. A checkpoint that loads through rules names its weights.
+        """
+        with CompilationTimer("vision model"):
+            spec = builder.build_vision(
+                context,
+                self.arch_config_as(SpecDecodeArchConfig).target,
+                self.devices[0],
+            )
+            if spec is None:
+                return
+            roles = compile_and_init_graphs(session, {GraphRole.VISION: spec})
+        vision = roles[GraphRole.VISION]
+        self.vision_model = vision.engine_model
+        self.compiled_modules = {
+            **self.compiled_modules,
+            GraphRole.VISION: vision,
+        }
+        if vision_entries := builder.vision_weight_entries(context):
+            self.weight_naming = {
+                **self.weight_naming,
+                GraphRole.VISION: tuple(vision_entries),
+            }
+        self._batching.bind_vision_encoder(vision, session)
 
 
 class _SpecDecodeVisionCachePipelineModel(_SpecDecodeVisionPipelineModel):
@@ -1543,6 +3048,11 @@ class _SpecDecodeVisionCachePipelineModel(_SpecDecodeVisionPipelineModel):
     """
 
     model_config_cls: ClassVar[type[Any]] = _SpecDecodeVisionArchConfig
+
+    @property
+    def vision_encoding(self) -> SupportsVisionEncoding[Any] | None:
+        """Returns the encoder when this speculative deployment takes images."""
+        return self if self._batching._takes_images else None
 
     def pack_vision_inputs(
         self,
@@ -1566,72 +3076,210 @@ class _SpecDecodeVisionCachePipelineModel(_SpecDecodeVisionPipelineModel):
         return self._batching.vision.empty_vision_embeddings(devices)
 
 
+class _SpecDecodeModuleV3PipelineModel(SpecDecodePipelineModel):
+    """Serves the fused module of a target and draft that are ModuleV3.
+
+    Both build their modules without weights, and one module that holds the
+    two and runs the driver compiles with ``Module.compile`` and their
+    checkpoints.
+    """
+
+    module_impl: ClassVar[str] = "modulev3"
+    """What an exporter records as having built the graph. The pairing
+    exists only when the target builds a ModuleV3 module, so the fused
+    model is ModuleV3 by construction."""
+
+    @traced
+    def load_model(self, session: InferenceSession) -> Model:
+        """Builds the draft and the target, then compiles the fused module."""
+        start_checkpoint_prefetch(
+            self.pipeline_config.model, self.pipeline_config.draft_model
+        )
+        config = self.arch_config_as(SpecDecodeArchConfig)
+        modules = self._build_modules(session)
+        _share_target_slots(modules)
+        index = spec_adapters.signal_buffer_index(self.pairing.adapter_arch)
+        # A one-device trace takes no signal buffers, so a graph that takes
+        # them on every device count declares its own.
+        declared = index is not None and len(self.devices) == 1
+        module = _SpecDecodeModule(
+            modules.target,
+            modules.draft,
+            partial(
+                _driver_call,
+                self.pipeline_config,
+                config.kv_params,
+                self.device_refs,
+                include_signal_buffers=self.takes_signal_buffers,
+                target_config=modules.target_config,
+                draft_config=modules.draft_config,
+                hidden_states=modules.hidden_states,
+                trace_owns_signal_buffers=not declared,
+                signal_buffer_index=None if declared else index,
+            ),
+        )
+        call = module.driver_call()
+        # Weights that weight entries name come from the checkpoints uncast.
+        compiled = module.compile(
+            *call.arguments,
+            weights=_cast_to_parameter_dtypes(module, modules.weights),
+            name=_graph_name(self.pairing, call.method),
+            signal_buffer_index=call.driver.input_spec.signal_buffer_index,
+            signals_group=tp_signals,
+            # The modules' own kernel packages, as a registered decoder's
+            # graph loads them.
+            custom_extensions=[
+                *getattr(modules.target, "custom_extensions", ()),
+                *getattr(modules.draft, "custom_extensions", ()),
+            ],
+        )
+        if call.input_tree is not None:
+            self._batching.bind_input_tree(call.input_tree)
+        config.input_spec = call.driver.input_spec
+        self.export_input_types = call.input_types
+        self.export_acceptance_mode = call.acceptance_mode
+        self.compiled_modules = {
+            **self.compiled_modules,
+            GraphRole.SPEC_DECODER: compiled,
+        }
+        model = compiled.engine_model
+        self._wire_batch_processor(model, config)
+        return model
+
+
+class _SpecDecodeModuleV3VisionCachePipelineModel(
+    _SpecDecodeVisionCachePipelineModel, _SpecDecodeModuleV3PipelineModel
+):
+    """Serves the fused module of a ModuleV3 pairing that takes images.
+
+    The fused module compiles as any ModuleV3 pairing's does, and the
+    target's vision graph beside it, whose images go through the vision
+    cache.
+    """
+
+
+def _share_target_slots(modules: _Modules) -> None:
+    """Shares the target's embedding and head onto a draft that reads them.
+
+    A ModuleV3 draft that declares a slot without its own weights for it
+    takes the target's module, which the fused module's state then yields
+    under both names, so the draft's name binds the target's weight too.
+    """
+    target, draft = modules.target, modules.draft
+    for slot in ("embed_tokens", "lm_head"):
+        if getattr(draft, f"has_own_{slot}", False):
+            continue
+        if getattr(draft, slot, None) is None:
+            continue
+        found = _target_slot(target, slot)
+        if found is None:
+            continue
+        path, module = found
+        setattr(draft, slot, module)
+        prefix = f"target.{path}."
+        modules.weights.update(
+            (f"draft.{slot}.{name.removeprefix(prefix)}", value)
+            for name, value in list(modules.weights.items())
+            if name.startswith(prefix)
+        )
+
+
+def _target_slot(target: Any, slot: str) -> tuple[str, Any] | None:
+    """Returns the target's module for ``slot``, and its path.
+
+    That is the target's own attribute, or else its one descendant of that
+    name, as a registered decoder that wraps its language model holds it.
+    """
+    # TODO(kathywu): Replace the descendant search with a shared-slot
+    # contract the registered decoder declares.
+    if hasattr(target, slot):
+        module = getattr(target, slot)
+        return None if module is None else (slot, module)
+    found = [
+        (path, module)
+        for path, module in target.descendants
+        if path.rpartition(".")[2] == slot
+    ]
+    return found[0] if len(found) == 1 else None
+
+
+class _SpecDecodeModule(ModuleV3[..., Mapping[str, Any]]):
+    """The target, the draft and the driver, as the one module that compiles.
+
+    Its weights are ``target.*`` and ``draft.*``. It takes the inputs its
+    driver declares, as :attr:`_DriverCall.arguments` passes them; the
+    traced graph appends the signal buffers of its mesh, which the
+    realization context holds. It returns the driver's outputs in one
+    ``spec`` group, as the graph API's fused graph does.
+    """
+
+    def __init__(
+        self,
+        target: ModuleV3[..., Any],
+        draft: ModuleV3[..., Any],
+        driver_call: Callable[..., _DriverCall],
+    ) -> None:
+        super().__init__()
+        self.target = target
+        self.draft = draft
+        self._driver_call = driver_call
+
+    def driver_call(self) -> _DriverCall:
+        """Builds the driver over this module's target and draft.
+
+        Built per trace rather than held, because compiling traces a copy of
+        this module whose parameters are the graph's weights, and the driver
+        must call that copy's layers.
+        """
+        return self._driver_call(target=self.target, draft=self.draft)
+
+    def forward(self, *inputs: tree.Tree[Tensor]) -> Mapping[str, Any]:
+        call = self.driver_call()
+        graph_inputs = call.driver.decode_inputs(
+            as_graph_values(tree.leaves(inputs, leaf=Tensor)), call.kv_params
+        )
+        signals = getattr(
+            current_realization_context(None), "signal_buffers", None
+        )
+        outputs = call(
+            graph_inputs, signal_buffers=list(signals) if signals else None
+        )
+        result: Mapping[str, Any] = as_tensors(call.named_outputs(outputs))
+        return result
+
+
 @dataclass
 class _EPRuntime:
     """Expert parallelism's runtime, which the target and the draft share.
 
     The first module to start it sizes its buffers. The draft builds first,
     and one that dispatches its own experts through them dispatches at
-    least as wide as a quantized target. Never started in virtual device
-    mode, where NVSHMEM can't link.
+    least as wide as a quantized target. In virtual device mode, where
+    NVSHMEM can't link, it only compiles the init graph.
     """
 
     session: InferenceSession
-    initializer: EPCommInitializer | None = None
+    mesh: Callable[[], DeviceMesh]
+    """Returns the mesh of the pipeline's devices."""
+    start_exchange: Callable[
+        [InferenceSession, EPConfig, DeviceMesh], _EPStarted
+    ]
+    """Starts the exchange of the target's module API."""
+    config: EPConfig | None = None
+    """The config the exchange started with."""
+    exchange: ExpertParallelExchange | None = None
+    modules: dict[str, CompiledCallable[..., Any]] = field(default_factory=dict)
+    """The init graph, by role, for ``compiled_modules``."""
 
-    def start(self, ep_config: EPConfig) -> None:
+    def start(self, ep_config: EPConfig) -> EPConfig:
         """Starts the runtime once, and gives ``ep_config`` its node ID."""
-        if is_virtual_device_mode():
-            return
-        if self.initializer is None:
-            self.initializer = EPCommInitializer(ep_config)
-            self.initializer.ep_init(self.session)
-        ep_config.node_id = self.initializer.config.node_id
-        if ep_config.node_id == -1:
-            raise ValueError(
-                "EP node ID is not set. Please check if the EP initialization"
-                " is successful."
+        if self.config is None:
+            self.config, self.exchange, self.modules = self.start_exchange(
+                self.session, ep_config, self.mesh()
             )
-
-
-def _without_tail(
-    kv_params: MultiKVCacheParams, tail: str | None
-) -> MultiKVCacheParams:
-    """Returns the KV tree the graph declares among its KV inputs.
-
-    All of it but the target's child it declares in its tail.
-    """
-    if tail is None:
-        return kv_params
-    target = kv_params.children["target"]
-    assert isinstance(target, MultiKVCacheParams)
-    return MultiKVCacheParams.from_params(
-        {
-            **kv_params.children,
-            "target": MultiKVCacheParams.from_params(
-                {k: v for k, v in target.children.items() if k != tail}
-            ),
-        }
-    )
-
-
-def _split_tail(
-    kv_inputs: KVCacheInputs[Buffer, Buffer], tail: str
-) -> tuple[KVCacheInputs[Buffer, Buffer], Any]:
-    """Splits the target's ``tail`` child off a batch's KV inputs.
-
-    The rest stays an ``OrderedDict``, which flattens in declaration order.
-    """
-    assert isinstance(kv_inputs, Mapping)
-    target = kv_inputs["target"]
-    assert isinstance(target, Mapping)
-    rest = OrderedDict((k, v) for k, v in target.items() if k != tail)
-    return (
-        OrderedDict(
-            (k, rest if k == "target" else v) for k, v in kv_inputs.items()
-        ),
-        target[tail],
-    )
+            return self.config
+        ep_config.node_id = self.config.node_id
+        return ep_config
 
 
 def _named_leaves(node: Any) -> dict[str, list[Any]]:

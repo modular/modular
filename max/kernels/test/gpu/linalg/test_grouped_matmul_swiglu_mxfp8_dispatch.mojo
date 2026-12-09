@@ -39,14 +39,15 @@ dispatch's `(mma_bn=8, cta_group=1)` regime and, by default, the
 in-place register epilogue; prefill cases take the cooperative
 `(mma_bn=64 or 128, cta_group=2)` regimes. One case pins
 `use_inplace=False` to cover the cooperative epilogue on the decode
-config as well.
+config as well. The 32x4096x6144 cases are the exception: their decode
+row is a 32-token tile with the cooperative epilogue.
 """
 from std.math import align_up, ceildiv
 from max.gpu.host import DeviceBuffer, DeviceContext
 from std.memory import alloc
 from std.memory.unsafe import bitcast
-from std.memory.alloc import unsafe_alloc
 from std.random import seed, rand
+from std.testing import assert_equal, assert_true
 
 from layout import Idx, TileTensor, row_major
 from linalg.matmul.gpu.sm100_structured.grouped_block_scaled_1d1d import (
@@ -69,6 +70,12 @@ from linalg.fp4_utils import (
     set_scale_factor,
 )
 from shmem.ep_comm import fused_silu_mxfp8_interleaved_kernel
+
+
+comptime E4M3_FINITE_MASK = UInt8(0xBF)
+"""Clears the top exponent bit of an E4M3 byte: no NaN, magnitude below 2.
+Raw random bytes include NaN, and one NaN in a K-long dot product makes the
+whole output row NaN on both paths."""
 
 
 @inline(.always)
@@ -142,8 +149,8 @@ def _build_shared_b[
 
     var b_size = num_experts * N * packed_K
 
-    var b_host_ptr = unsafe_alloc[Scalar[b_type]](b_size)
-    var b_perm_host_ptr = unsafe_alloc[Scalar[b_type]](b_size)
+    var b_host_ptr = List(length=b_size, fill=Scalar[b_type](0))
+    var b_perm_host_ptr = List(length=b_size, fill=Scalar[b_type](0))
 
     var b_scales_shape = row_major(
         Idx[num_experts],
@@ -154,28 +161,28 @@ def _build_shared_b[
         Idx[SF_ATOM_K],
     )
     var b_scales_total = b_scales_shape.product()
-    var b_scales_host_ptr = unsafe_alloc[Scalar[scales_dtype]](b_scales_total)
-    var b_scales_perm_host_ptr = unsafe_alloc[Scalar[scales_dtype]](
-        b_scales_total
-    )
-    var b_scales_host = TileTensor(b_scales_host_ptr, b_scales_shape)
-    var b_scales_perm_host = TileTensor(b_scales_perm_host_ptr, b_scales_shape)
-
-    var expert_scales_host_ptr = unsafe_alloc[Float32](num_experts)
-    for i in range(num_experts):
-        expert_scales_host_ptr[i] = 1.0 + Float32(i + 1) / Float32(num_experts)
-
-    # Deterministic fill on the raw byte stream; the kernel interprets
-    # bytes per the E4M3 (or two E2M1) / E8M0 encodings respectively.
-    rand(b_host_ptr.unsafe_bitcast[UInt8](), b_size, min=0, max=255)
     # Small power-of-2 scale (2^-7) keeps matmul outputs inside the
     # +-448 E4M3 representable range so we don't saturate to NaN.
     var sf_small = e8m0(Float32(0.0078125))
     var sf_zero = e8m0(Float32(0.0))
-    for i in range(b_scales_total):
-        b_scales_host_ptr[i] = sf_small
-    for i in range(b_scales_perm_host.num_elements()):
-        b_scales_perm_host._storage[i] = sf_zero
+    var b_scales_host_ptr = List(length=b_scales_total, fill=sf_small)
+    var b_scales_perm_host_ptr = List(length=b_scales_total, fill=sf_zero)
+    var b_scales_host = TileTensor(b_scales_host_ptr, b_scales_shape)
+
+    var expert_scales_host_ptr = List(
+        length=num_experts,
+        fill_with=lambda (i: Int) -> Float32: (
+            1.0 + Float32(i + 1) / Float32(num_experts)
+        ),
+    )
+
+    # Deterministic fill on the raw byte stream; the kernel interprets
+    # bytes per the E4M3 (or two E2M1) / E8M0 encodings respectively.
+    var b_bytes = b_host_ptr.unsafe_ptr().unsafe_bitcast[UInt8]()
+    rand(b_bytes, b_size, min=0, max=255)
+    comptime if b_type == DType.float8_e4m3fn:
+        for i in range(b_size):
+            b_bytes[i] &= E4M3_FINITE_MASK
 
     # sigma-permute W on the N axis: W_perm[e, 2i, :] = W[e, i, :],
     # W_perm[e, 2i+1, :] = W[e, H + i, :].
@@ -198,7 +205,7 @@ def _build_shared_b[
     )
     for e in range(num_experts):
         var src_view = TileTensor(
-            b_scales_host_ptr.unsafe_offset(e * b_expert_sf_size),
+            b_scales_host_ptr.unsafe_ptr().unsafe_offset(e * b_expert_sf_size),
             row_major(
                 Idx[n_groups_b],
                 Idx[k_groups],
@@ -208,7 +215,9 @@ def _build_shared_b[
             ),
         )
         var dst_view = TileTensor(
-            b_scales_perm_host_ptr.unsafe_offset(e * b_expert_sf_size),
+            b_scales_perm_host_ptr.unsafe_ptr().unsafe_offset(
+                e * b_expert_sf_size
+            ),
             row_major(
                 Idx[n_groups_b],
                 Idx[k_groups],
@@ -245,11 +254,9 @@ def _build_shared_b[
     ctx.enqueue_copy(expert_scales_device, expert_scales_host_ptr)
     ctx.synchronize()
 
-    b_host_ptr.unsafe_free()
-    b_perm_host_ptr.unsafe_free()
-    b_scales_host_ptr.unsafe_free()
-    b_scales_perm_host_ptr.unsafe_free()
-    expert_scales_host_ptr.unsafe_free()
+    _ = b_perm_host_ptr^
+    _ = b_scales_perm_host_ptr^
+    _ = expert_scales_host_ptr^
 
     return _SharedB[b_type](
         b_perm=b_perm_device^,
@@ -322,28 +329,9 @@ def _test_swiglu_mxfp8_dispatch[
     # exercise the floored-estimate EP-decode path (S*top_k//n_gpus == 0).
     var est_m = est_m_override if est_m_override >= 0 else M
     print(
-        "  N=",
-        N,
-        " K=",
-        K,
-        " H=",
-        H,
-        " M=",
-        M,
-        " est_m=",
-        est_m,
-        " active=",
-        num_active_experts,
-        "/",
-        num_experts,
-        " match_bf16=",
-        match_bf16,
-        " clamp=",
-        clamp_activation,
-        " inplace=",
-        use_inplace,
-        " b=",
-        b_type,
+        (
+            t"  N={N} K={K} H={H} M={M} est_m={est_m} active={num_active_experts}/{num_experts} match_bf16={match_bf16} clamp={clamp_activation} inplace={use_inplace} b={b_type}"
+        ),
         sep="",
     )
 
@@ -355,7 +343,7 @@ def _test_swiglu_mxfp8_dispatch[
     var a_size = M * packed_K
     var c_size = M * N
 
-    var a_host_ptr = unsafe_alloc[Scalar[a_type]](a_size)
+    var a_host_ptr = List(length=a_size, fill=Scalar[a_type](0))
     var a_device = ctx.enqueue_create_buffer[a_type](a_size)
     var a_tensor = TileTensor(a_device, a_shape)
 
@@ -369,9 +357,9 @@ def _test_swiglu_mxfp8_dispatch[
     # ---- Per-expert offsets / IDs sized at comptime upper bound
     # `num_experts`. Tail slots [num_active_experts, num_experts) are
     # padded (0 tokens, -1 id); the kernel skips expert_id < 0.
-    var a_offsets_host_ptr = unsafe_alloc[UInt32](num_experts + 1)
-    var a_scale_offsets_ptr = unsafe_alloc[UInt32](num_experts)
-    var expert_ids_host_ptr = unsafe_alloc[Int32](num_experts)
+    var a_offsets_host_ptr = List(length=num_experts + 1, fill=UInt32(0))
+    var a_scale_offsets_ptr = List(length=num_experts, fill=UInt32(0))
+    var expert_ids_host_ptr = List(length=num_experts, fill=Int32(0))
 
     var a_offsets_device = ctx.enqueue_create_buffer[.uint32](num_experts + 1)
     var a_offsets_tensor = TileTensor(
@@ -384,9 +372,6 @@ def _test_swiglu_mxfp8_dispatch[
     var expert_ids_device = ctx.enqueue_create_buffer[.int32](num_experts)
     var expert_ids_tensor = TileTensor(
         expert_ids_device, row_major(Idx[num_experts])
-    )
-    var expert_scales_tensor = TileTensor(
-        shared.expert_scales, row_major(Idx[num_experts])
     )
 
     var a_scale_dim0 = 0
@@ -418,7 +403,7 @@ def _test_swiglu_mxfp8_dispatch[
         Idx[SF_ATOM_K],
     )
     var a_scales_total = a_scales_shape.product()
-    var a_scales_host_ptr = unsafe_alloc[Scalar[scales_dtype]](a_scales_total)
+    var a_scales_host_ptr = List(length=a_scales_total, fill=e8m0(Float32(0.0)))
     var a_scales_device = ctx.enqueue_create_buffer[scales_dtype](
         a_scales_total
     )
@@ -440,23 +425,23 @@ def _test_swiglu_mxfp8_dispatch[
     var O_test_device = ctx.enqueue_create_buffer[fp8_dtype](O_size)
     var S_ref_device = ctx.enqueue_create_buffer[scales_dtype](S_size)
     var S_test_device = ctx.enqueue_create_buffer[scales_dtype](S_size)
-    var O_ref_host_ptr = unsafe_alloc[Scalar[fp8_dtype]](O_size)
-    var O_test_host_ptr = unsafe_alloc[Scalar[fp8_dtype]](O_size)
-    var S_ref_host_ptr = unsafe_alloc[Scalar[scales_dtype]](S_size)
-    var S_test_host_ptr = unsafe_alloc[Scalar[scales_dtype]](S_size)
+    var O_ref_host_ptr = List(length=O_size, fill=Scalar[fp8_dtype](0))
+    var O_test_host_ptr = List(length=O_size, fill=Scalar[fp8_dtype](0))
+    var S_ref_host_ptr = List(length=S_size, fill=Scalar[scales_dtype](0.0))
+    var S_test_host_ptr = List(length=S_size, fill=Scalar[scales_dtype](0.0))
     var O_ref_tensor = TileTensor(O_ref_device, O_shape)
     var O_test_tensor = TileTensor(O_test_device, O_shape)
     var S_ref_tensor = TileTensor(S_ref_device, swiglu_scales_shape)
     var S_test_tensor = TileTensor(S_test_device, swiglu_scales_shape)
 
     # ---- Init A + A-scales ----
-    rand(a_host_ptr.unsafe_bitcast[UInt8](), a_size, min=0, max=255)
+    var a_bytes = a_host_ptr.unsafe_ptr().unsafe_bitcast[UInt8]()
+    rand(a_bytes, a_size, min=0, max=255)
+    for i in range(a_size):
+        a_bytes[i] &= E4M3_FINITE_MASK
 
     var a_scales_host = TileTensor(a_scales_host_ptr, a_scales_shape)
-    var sf_zero = e8m0(Float32(0.0))
     var sf_small = e8m0(Float32(0.0078125))
-    for i in range(a_scales_total):
-        a_scales_host_ptr[i] = sf_zero
 
     # Set A scales (per-block) for the live token rows.
     for i in range(num_active_experts):
@@ -480,9 +465,7 @@ def _test_swiglu_mxfp8_dispatch[
     ctx.enqueue_copy(expert_ids_device, expert_ids_host_ptr)
     ctx.enqueue_copy(a_scales_device, a_scales_host_ptr)
 
-    var a_scales_tt = TileTensor(
-        a_scales_device, a_scales_shape
-    ).as_unsafe_any_origin()
+    var a_scales_tt = TileTensor(a_scales_device, a_scales_shape)
     var b_scales_perm_shape = row_major(
         Idx[num_experts],
         Idx[ceildiv(N, SF_MN_GROUP_SIZE)],
@@ -491,12 +474,10 @@ def _test_swiglu_mxfp8_dispatch[
         Idx[SF_ATOM_M[1]],
         Idx[SF_ATOM_K],
     )
-    var b_scales_perm_tt = TileTensor(
-        shared.b_scales_perm, b_scales_perm_shape
-    ).as_unsafe_any_origin()
+    var b_scales_perm_tt = TileTensor(shared.b_scales_perm, b_scales_perm_shape)
     var expert_scales_tt = TileTensor(
         shared.expert_scales, row_major(Int64(num_experts))
-    ).as_unsafe_any_origin()
+    )
 
     # ---- Path REF: non-fused matmul -> BF16 -> standalone SwiGLU. ----
     grouped_matmul_mxfp8_dispatch[transpose_b=transpose_b](
@@ -600,8 +581,13 @@ def _test_swiglu_mxfp8_dispatch[
 
     var O_mismatch = 0
     var first_bad_O = -1
+    var ref_bytes = O_ref_host_ptr.unsafe_ptr().unsafe_bitcast[UInt8]()
+    var ref_nan = 0
+    var ref_varies = False
     for i in range(O_size):
         var ref_b = bitcast[.uint8, 1](SIMD[fp8_dtype, 1](O_ref_host_ptr[i]))[0]
+        ref_nan += Int((ref_b & 0x7F) == 0x7F)
+        ref_varies = ref_varies or ref_b != ref_bytes[0]
         var test_b = bitcast[.uint8, 1](SIMD[fp8_dtype, 1](O_test_host_ptr[i]))[
             0
         ]
@@ -624,30 +610,20 @@ def _test_swiglu_mxfp8_dispatch[
                 first_bad_S = i
             S_mismatch += 1
 
-    a_host_ptr.unsafe_free()
-    a_offsets_host_ptr.unsafe_free()
-    a_scale_offsets_ptr.unsafe_free()
-    expert_ids_host_ptr.unsafe_free()
-    a_scales_host_ptr.unsafe_free()
-    O_ref_host_ptr.unsafe_free()
-    O_test_host_ptr.unsafe_free()
-    S_ref_host_ptr.unsafe_free()
-    S_test_host_ptr.unsafe_free()
+    _ = a_host_ptr^
+    _ = a_offsets_host_ptr^
+    _ = a_scale_offsets_ptr^
+    _ = expert_ids_host_ptr^
+    _ = a_scales_host_ptr^
 
+    # A reference of NaNs or one clamped value would match any expert choice.
+    assert_equal(ref_nan, 0, "reference output holds NaN")
+    assert_true(O_size == 0 or ref_varies, "reference output is constant")
     if O_mismatch != 0 or S_mismatch != 0:
         print(
-            "    OUT mismatch =",
-            O_mismatch,
-            "/",
-            O_size,
-            " first @ idx=",
-            first_bad_O,
-            "  SF mismatch =",
-            S_mismatch,
-            "/",
-            S_size,
-            " first @ idx=",
-            first_bad_S,
+            t"    OUT mismatch = {O_mismatch} / {O_size}  first @ idx="
+            t" {first_bad_O}   SF mismatch = {S_mismatch} / {S_size}  first @"
+            t" idx= {first_bad_S}"
         )
         raise Error(
             "MXFP8 fused dispatch disagrees with non-fused reference chain"
@@ -954,3 +930,47 @@ def main() raises:
         print("\nALL W4A8 SWIGLU DISPATCH TESTS PASSED!")
 
         _ = w4a8^
+
+        # One EP8 rank of a 256-expert MoE with hidden 6144 and moe_dim 2048:
+        # its decode row takes 32-token tiles (cooperative epilogue), the chain's
+        # matmul 8-token ones.
+        comptime H_E = 32
+        comptime H_N = 4096
+        comptime H_K = 6144
+        var hy = _build_shared_b[H_E, H_N, H_K](ctx)
+
+        print("=== 32x4096x6144 grouped_matmul_swiglu_mxfp8_dispatch ===")
+        print("  decode: 1 active, [1], silu limit 10")
+        _test_swiglu_mxfp8_dispatch[H_E, H_N, H_K, activation=silu10](
+            [1], [5], hy, ctx
+        )
+        print("  decode ragged: [1, 2, 3, 5, 7, 9, 8]")
+        _test_swiglu_mxfp8_dispatch[H_E, H_N, H_K, activation=silu10](
+            [1, 2, 3, 5, 7, 9, 8], [0, 3, 7, 12, 20, 31, 16], hy, ctx
+        )
+        # Zero-row slots keep the decode estimate (8 rows a slot) while one
+        # expert takes most rows: one full token tile, then two.
+        print("  decode piled: [30, 1, 0, 0], ids [4, 9, -1, -1]")
+        _test_swiglu_mxfp8_dispatch[H_E, H_N, H_K, activation=silu10](
+            [30, 1, 0, 0], [4, 9, -1, -1], hy, ctx
+        )
+        print("  decode piled: [33, 0, 0, 0, 0], ids [2, -1, -1, -1, -1]")
+        _test_swiglu_mxfp8_dispatch[H_E, H_N, H_K, activation=silu10](
+            [33, 0, 0, 0, 0], [2, -1, -1, -1, -1], hy, ctx
+        )
+        print("  decode masked: [4, 0, 1], ids [0, -1, 1]")
+        _test_swiglu_mxfp8_dispatch[H_E, H_N, H_K, activation=silu10](
+            [4, 0, 1], [0, -1, 1], hy, ctx
+        )
+        print("  decode: 32 active, [2] x 32 via selector")
+        _test_swiglu_mxfp8_dispatch[
+            H_E, H_N, H_K, via_selector=True, activation=silu10
+        ](_make_uniform(2, 32), _make_range(32), hy, ctx)
+        print("  decode: 1 active, [3], estimated_total_m=0")
+        _test_swiglu_mxfp8_dispatch[H_E, H_N, H_K, activation=silu10](
+            [3], [31], hy, ctx, est_m_override=0
+        )
+
+        print("\nALL 32x4096x6144 SWIGLU DISPATCH TESTS PASSED!")
+
+        _ = hy^

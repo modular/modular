@@ -32,7 +32,6 @@ from max.gpu.host import DeviceBuffer, DeviceContext
 from max.gpu.host.info import A100
 from layout.tensor_core import get_mma_shape
 
-from std.utils.index import Index, IndexList
 from std.utils.numerics import get_accum_type
 
 # ===------------------------------------------------------------------===#
@@ -40,13 +39,19 @@ from std.utils.numerics import get_accum_type
 # ===------------------------------------------------------------------===#
 
 
-def block_swizzle(
-    block_idx: IndexList[2, ...], grid_dim: type_of(block_idx)
+def block_swizzle[
+    dtype: DType, //
+](
+    block_idx: Tuple[Scalar[dtype], Scalar[dtype]],
+    grid_dim: type_of(block_idx),
 ) -> type_of(block_idx):
     """Remaps a linear block index into a swizzled two-dimensional block coordinate.
 
     Applies CUTLASS-style block swizzling along the N dimension to improve L2
     cache locality for tall-and-narrow matmul grids.
+
+    Parameters:
+        dtype: The integer type of the block coordinates.
 
     Args:
         block_idx: The original two-dimensional block coordinate.
@@ -60,10 +65,11 @@ def block_swizzle(
 
 @inline(.always)
 def _block_swizzle_by_scale[
-    scale0: Int
-](block_idx: IndexList[2, ...], grid_dim: type_of(block_idx)) -> type_of(
-    block_idx
-):
+    dtype: DType, //, scale0: Int
+](
+    block_idx: Tuple[Scalar[dtype], Scalar[dtype]],
+    grid_dim: type_of(block_idx),
+) -> type_of(block_idx):
     """
     Block swizzling based on https://github.com/NVIDIA/cutlass/blob/main/include/cutlass/gemm/threadblock/threadblock_swizzle.h
 
@@ -77,33 +83,29 @@ def _block_swizzle_by_scale[
 
     This helps when N is very large e.g. 1024 x 32768 x 3072 in Replit 3B.
     """
-    var scale = Scalar[block_idx.element_type](scale0)
+    var scale = Scalar[dtype](scale0)
     # basically num_partitions = 2^3 = 8
     var num_partitions = 1 << Int(scale)
     # while griddim_x not divisible by num_partitions, reduce scale till scale is 0
-    while (
-        grid_dim.data[0] & Scalar[block_idx.element_type](num_partitions - 1)
-    ) and scale > 0:
+    while (grid_dim[0] & Scalar[dtype](num_partitions - 1)) and scale > 0:
         scale -= 1
         num_partitions = 1 << Int(scale)
 
     # bx is the x coordinate of the block
     # by is the y coordinate of the block
-    # bx = block_idx.data[0] >> scale
-    var bx = block_idx.data[0] >> scale
-    var by = (block_idx.data[1] << scale) + (
-        (block_idx.data[0])
-        & Scalar[block_idx.element_type]((1 << Int(scale)) - 1)
+    var bx = block_idx[0] >> scale
+    var by = (block_idx[1] << scale) + (
+        block_idx[0] & Scalar[dtype]((1 << Int(scale)) - 1)
     )
 
     # for the number of rows of overflow, we want to move to next stripe
     # So if one overflow occurs and a stripe is six blocks wide, we slide bx six places to the right.
     # where a stripe is determined by remaining blocks of x
     # bx is now 5 + 1 * rows in a stripe or width of stripe
-    bx = bx + by // grid_dim.data[1] * (grid_dim.data[0] >> scale)
-    by = by % grid_dim.data[1]
+    bx = bx + by // grid_dim[1] * (grid_dim[0] >> scale)
+    by = by % grid_dim[1]
 
-    return {Int(bx), Int(by)}
+    return (bx, by)
 
 
 # ===------------------------------------------------------------------===#
@@ -116,7 +118,7 @@ struct MatmulConfig[
     b_type: DType,
     c_type: DType,
     transpose_b: Bool = False,
-](TrivialRegisterPassable, Writable):
+](ImplicitlyCopyable, RegisterPassable, Writable):
     """Static configuration of GPU matmul.
 
     Parameters:
@@ -127,11 +129,11 @@ struct MatmulConfig[
             `False`).
     """
 
-    var block_tile_shape: IndexList[3]
+    var block_tile_shape: Tuple[Int, Int, Int]
 
-    var warp_tile_shape: IndexList[3]
+    var warp_tile_shape: Tuple[Int, Int, Int]
 
-    var mma_shape: IndexList[3]
+    var mma_shape: Tuple[Int, Int, Int]
 
     var num_pipeline_stages: Int
 
@@ -141,7 +143,7 @@ struct MatmulConfig[
 
     var num_warp_k_partitions: Int
 
-    var cluster_shape: IndexList[3]
+    var cluster_shape: Tuple[Int, Int, Int]
 
     var num_consumer: Int
 
@@ -163,18 +165,18 @@ struct MatmulConfig[
 
     comptime OUTPUT_PRECISION = 2
 
-    comptime ACCUM_PRECISION = 1
-
     # TODO: output precision will break the integration test.
     comptime split_k_reduction_type = Self.c_type if Self.OUTPUT_PRECISION == Self.split_k_reduction_scheme else Self.accum_type
 
     def __init__(
         out self,
         *,
-        block_tile_shape: IndexList[3] = Index(128, 128, 32),
-        warp_tile_shape: IndexList[3] = Index(64, 64, 32),
-        mma_shape: IndexList[3] = get_mma_shape[Self.a_type, Self.accum_type](),
-        cluster_shape: IndexList[3] = Index(1, 1, 1),
+        block_tile_shape: Tuple[Int, Int, Int] = (128, 128, 32),
+        warp_tile_shape: Tuple[Int, Int, Int] = (64, 64, 32),
+        mma_shape: Tuple[Int, Int, Int] = get_mma_shape[
+            Self.a_type, Self.accum_type
+        ](),
+        cluster_shape: Tuple[Int, Int, Int] = (1, 1, 1),
         num_pipeline_stages: Int = 4,
         num_k_partitions: Int = 1,
         k_group_size: Int = 1,
@@ -238,15 +240,15 @@ struct MatmulConfig[
             self.num_warp_k_partitions,
         )
 
-    def grid_dim(self, m: Int, n: Int) -> IndexList[3]:
-        return Index(
+    def grid_dim(self, m: Int, n: Int) -> Tuple[Int, Int, Int]:
+        return (
             uceildiv(n, self.block_tile_shape[1]),
             uceildiv(m, self.block_tile_shape[0]),
             self.num_k_partitions,
         )
 
-    def block_dim(self) -> IndexList[3]:
-        return Index(self.num_threads(), 1, 1)
+    def block_dim(self) -> Tuple[Int, Int, Int]:
+        return (self.num_threads(), 1, 1)
 
     def work_space_size(self, M: Int, N: Int) -> Int:
         return M * N * (self.num_k_partitions - 1)
@@ -299,9 +301,10 @@ struct MatmulConfig[
         Self.b_type.__hash__(hasher)
         Self.c_type.__hash__(hasher)
         Self.transpose_b.__hash__(hasher)
-        self.block_tile_shape.__hash__(hasher)
-        self.warp_tile_shape.__hash__(hasher)
-        self.cluster_shape.__hash__(hasher)
+        comptime for i in range(3):
+            self.block_tile_shape[i].__hash__(hasher)
+            self.warp_tile_shape[i].__hash__(hasher)
+            self.cluster_shape[i].__hash__(hasher)
         self.num_pipeline_stages.__hash__(hasher)
         self.num_k_partitions.__hash__(hasher)
         self.num_warp_k_partitions.__hash__(hasher)
@@ -331,7 +334,9 @@ def _bk_base[type: DType, amd_kernel: Bool = False]() -> Int:
 @inline(.always)
 def _shared_memory_usage[
     a_type: DType, b_type: DType, c_type: DType
-](block_mnk: IndexList[3], num_pipeline_stages: Int, slice_k: Int = 1) -> Int:
+](
+    block_mnk: Tuple[Int, Int, Int], num_pipeline_stages: Int, slice_k: Int = 1
+) -> Int:
     # fmt: off
     var a_usage = slice_k * block_mnk[0] * block_mnk[2] * num_pipeline_stages * size_of[a_type]()
     var b_usage = slice_k * block_mnk[1] * block_mnk[2] * num_pipeline_stages * size_of[b_type]()
@@ -360,47 +365,39 @@ struct MatmulKernels[
             `False`).
     """
 
-    comptime hopper_128x128_4 = MatmulConfig[
-        Self.a_type, Self.b_type, Self.c_type, Self.transpose_b
-    ](
-        block_tile_shape=Index(128, 128, _bk_base[Self.a_type]()),
-        warp_tile_shape=Index(64, 64, _bk_base[Self.a_type]()),
-        num_pipeline_stages=4,
-    )
-
     comptime ampere_128x128_4 = MatmulConfig[
         Self.a_type, Self.b_type, Self.c_type, Self.transpose_b
     ](
-        block_tile_shape=Index(128, 128, _bk_base[Self.a_type]()),
-        warp_tile_shape=Index(64, 64, _bk_base[Self.a_type]()),
+        block_tile_shape=(128, 128, _bk_base[Self.a_type]()),
+        warp_tile_shape=(64, 64, _bk_base[Self.a_type]()),
         num_pipeline_stages=4,
     )
 
     comptime ampere_256x64_4 = MatmulConfig[
         Self.a_type, Self.b_type, Self.c_type, Self.transpose_b
     ](
-        block_tile_shape=Index(64, 256, _bk_base[Self.a_type]()),
-        warp_tile_shape=Index(64, 64, _bk_base[Self.a_type]()),
+        block_tile_shape=(64, 256, _bk_base[Self.a_type]()),
+        warp_tile_shape=(64, 64, _bk_base[Self.a_type]()),
         num_pipeline_stages=4,
     )
 
     comptime ampere_256x128_3 = MatmulConfig[
         Self.a_type, Self.b_type, Self.c_type, Self.transpose_b
     ](
-        block_tile_shape=Index(128, 256, 2 * _bk_base[Self.a_type]()),
-        warp_tile_shape=Index(64, 64, 2 * _bk_base[Self.a_type]()),
+        block_tile_shape=(128, 256, 2 * _bk_base[Self.a_type]()),
+        warp_tile_shape=(64, 64, 2 * _bk_base[Self.a_type]()),
         num_pipeline_stages=3,
     )
 
     comptime tuning_config = MatmulConfig[
         Self.a_type, Self.b_type, Self.c_type, Self.transpose_b
     ](
-        block_tile_shape=Index(
+        block_tile_shape=(
             get_defined_int["TUNE_BM", 128](),
             get_defined_int["TUNE_BN", 128](),
             get_defined_int["TUNE_BK", 32](),
         ),
-        warp_tile_shape=Index(
+        warp_tile_shape=(
             get_defined_int["TUNE_WM", 64](),
             get_defined_int["TUNE_WN", 64](),
             get_defined_int["TUNE_BK", 32](),
@@ -460,21 +457,24 @@ def select_config[
     comptime min_k_partition = 1024
 
     # Initial values overwritten in loop
-    var best_bmnk = Index(128, 128, _bk_base[a_type]())
+    var best_bmnk = (128, 128, _bk_base[a_type]())
     var best_num_k_partitions = 1
     var best_num_stages = 4
-    var min_num_waves = Int.MAX
-    var min_work_per_SM = Int.MAX
+    var min_num_waves = Int.max
+    var min_work_per_SM = Int.max
 
-    comptime _128x128_4 = Index(128, 128, _bk_base[a_type](), 4)
-    comptime _256x64_4 = Index(64, 256, _bk_base[a_type](), 4)
+    comptime _128x128_4 = (128, 128, _bk_base[a_type](), 4)
+    comptime _256x64_4 = (64, 256, _bk_base[a_type](), 4)
     # Only enable this when the target is exactly A100. We use A100 properties
     # for target="gpu" (default) on A10, L4. This avoids breaking tests there.
     # The tile is skipped in the loop for exceeding shared memory capacity when
     # sm_80 is present in target.
-    comptime _256x128_3 = Index(
-        128, 256, 2 * _bk_base[a_type](), 3
-    ) if gpu_info == A100 else Index(1024, 1024, 1024, 1024)
+    comptime _256x128_3 = (
+        128,
+        256,
+        2 * _bk_base[a_type](),
+        3,
+    ) if gpu_info == A100 else (1024, 1024, 1024, 1024)
 
     comptime opt_list = [_128x128_4, _256x64_4, _256x128_3]
 
@@ -489,7 +489,7 @@ def select_config[
         # Skip if it requires more shared memory than the GPU supports.
         if (
             _shared_memory_usage[a_type, b_type, c_type](
-                Index(bm, bn, bk), num_stages
+                (bm, bn, bk), num_stages
             )
             > gpu_info.shared_memory_per_multiprocessor
         ):
@@ -539,7 +539,7 @@ def select_config[
 
     return MatmulConfig[a_type, b_type, c_type, transpose_b](
         block_tile_shape=best_bmnk,
-        warp_tile_shape=Index(64, 64, best_bmnk[2]),
+        warp_tile_shape=(64, 64, best_bmnk[2]),
         num_pipeline_stages=best_num_stages,
         num_k_partitions=best_num_k_partitions,
     )
@@ -651,7 +651,7 @@ def get_hilbert_lut_with_cache(
     # use runtime lookup since key is computed at runtime
     var cached_ptr = _get_global_or_null(key_str)
 
-    if case .Some(cached_ptr) = cached_ptr:
+    if case .some(cached_ptr) = cached_ptr:
         var device_ptr = cached_ptr.unsafe_bitcast[UInt32]()
         var num_blocks = grid_x * grid_y
         # the cached buffer stays alive as long as the program runs
@@ -664,7 +664,7 @@ def get_hilbert_lut_with_cache(
 
     # store the device pointer directly in global cache
     external_call["KGEN_CompilerRT_InsertGlobal", NoneType](
-        StringSlice(key_str),
+        StringSpan(key_str),
         device_ptr.unsafe_bitcast[NoneType](),
     )
 

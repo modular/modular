@@ -16,10 +16,10 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from max.experimental.nn import Module
-from max.experimental.nn.common_layers.kv_cache import PagedCacheValues
-from max.experimental.nn.norm import RMSNorm
-from max.experimental.tensor import Tensor
+from max.nn import Module
+from max.nn.common_layers.kv_cache import PagedCacheValues
+from max.nn.norm import RMSNorm
+from max.tensor import Tensor
 
 from ..model_config import HYV4Config
 from .attention import HYV4Attention
@@ -52,18 +52,20 @@ class HYV4DecoderLayer(Module[..., tuple[Tensor, Tensor]]):
     ) -> None:
         super().__init__()
         self.ihc = ihc
-        self.input_layernorm = RMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.input_layernorm = RMSNorm(
+            config.hidden_size, config.rms_norm_eps, multiply_before_cast=True
+        )
         self.post_attention_layernorm = RMSNorm(
-            config.hidden_size, config.rms_norm_eps
+            config.hidden_size, config.rms_norm_eps, multiply_before_cast=True
         )
         self.self_attn = HYV4Attention(config, layer_idx)
-        self.mlp: Module[[Tensor], Tensor] = (
+        self.mlp: HYV4MoE | HYV4MLP = (
             HYV4MoE(config)
             if config.mlp_layer_types[layer_idx] == "sparse"
             else HYV4MLP(
                 config.hidden_size,
                 config.intermediate_size,
-                config.quant_config,
+                config.projection_quant_config,
             )
         )
         if ihc:
@@ -71,11 +73,14 @@ class HYV4DecoderLayer(Module[..., tuple[Tensor, Tensor]]):
             self.hc_mlp = HYV4HyperConnection(config)
 
     def shard(self) -> None:
-        """Splits attention by heads and the routed experts by expert over the
-        mesh the layer was built on; the rest stays replicated."""
+        """Splits attention, the routed experts and the MLP widths over the mesh.
+
+        Attention splits by heads, the routed experts by expert, and the
+        dense MLP or shared expert by width, over the mesh the layer was
+        built on; the rest stays replicated.
+        """
         self.self_attn.shard_heads()
-        if isinstance(self.mlp, HYV4MoE):
-            self.mlp.shard_experts()
+        self.mlp.shard()
 
     def forward(
         self,
@@ -88,11 +93,13 @@ class HYV4DecoderLayer(Module[..., tuple[Tensor, Tensor]]):
         input_row_offsets: Tensor,
         prev_topk_indices: Tensor | None,
         buffer_length: Tensor,
+        token_rope: Tensor | None = None,
     ) -> tuple[Tensor, Tensor]:
         """Returns the updated residual and the attention's top-k positions.
 
         ``layer_idx`` and ``indexer_layer`` are the layer's host-side cache
-        slots, as :meth:`HYV4Attention.forward` takes them.
+        slots, and ``token_rope`` the per-token rope rows, as
+        :meth:`HYV4Attention.forward` takes them.
         """
         topk: Tensor | None = None
 
@@ -108,6 +115,7 @@ class HYV4DecoderLayer(Module[..., tuple[Tensor, Tensor]]):
                 input_row_offsets,
                 prev_topk_indices,
                 buffer_length,
+                token_rope,
             )
             return y
 
@@ -132,5 +140,5 @@ class HYV4DecoderLayer(Module[..., tuple[Tensor, Tensor]]):
     ) -> Tensor:
         if hc is None:
             return h + sublayer(norm(h))
-        post, x = hc(h)
-        return hc.write_back(h, sublayer(norm(x)), post)
+        post, x = hc(h, norm)
+        return hc.write_back(h, sublayer(x), post)

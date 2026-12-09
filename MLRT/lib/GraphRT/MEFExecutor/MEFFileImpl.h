@@ -23,7 +23,7 @@
 #include "MLRT/GraphRT/MEFExecutor/PrimitiveRegistry.h"
 #include "llvm/ADT/ArrayRef.h"
 
-namespace M {
+namespace M::MLRT {
 class MEFInvokableImpl;
 
 /// This class is the implementation details behind the MEFFile::Open method,
@@ -45,13 +45,8 @@ public:
   // Everything in this class is public because the entire class is private to
   // the MEFExecutor library implementation.
 public:
-  // This struct describes one invokable in the InvokableIndex section.
-  struct InvokableIndex {
-    uint32_t offsetInInvokableBodiesSection;
-    uint32_t offsetOfNameInStringSection;
-    uint32_t offsetOfLocation;
-    uint16_t numArgs, numResults;
-  };
+  /// Backing storage for the sections below.
+  BufferRef buffer;
 
   // These are sections that we expect to be in the MEF file.  They are lazily
   // decoded when executing invokables.
@@ -114,6 +109,6 @@ public:
   MEFFileImpl *const owner;
 };
 
-} // namespace M
+} // namespace M::MLRT
 
 #endif // MLRT_GRAPHRT_MEFEXECUTOR_MEFFILEIMPL_H

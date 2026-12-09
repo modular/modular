@@ -16,7 +16,6 @@
 from max.gpu import block_idx, thread_idx
 from max.gpu.host import DeviceContext
 from std.math import ceildiv, min, max
-from std.memory.alloc import unsafe_alloc
 
 
 def co_rank(
@@ -67,7 +66,7 @@ def local_subset_merge(
     m_local: Int,
     B: Pointer[Int32, _],
     n_local: Int,
-    C: MutPointer[Int32, MutAnyOrigin],
+    C: MutPointer[Int32, _],
 ):
     """Sequential merge of two sorted subarrays.
 
@@ -83,7 +82,7 @@ def local_subset_merge(
     var k = 0
     var total = m_local + n_local
 
-    for idx in range(total):
+    for _ in range(total):
         if i < m_local and (j >= n_local or A[i] <= B[j]):
             C[k] = A[i]
             k += 1
@@ -95,11 +94,11 @@ def local_subset_merge(
 
 
 def merge_basic_kernel(
-    A: ImmPointer[Int32, ImmutAnyOrigin],
+    A: ImmPointer[Int32, ImmUntrackedOrigin],
     m_dev: Int32,
-    B: ImmPointer[Int32, ImmutAnyOrigin],
+    B: ImmPointer[Int32, ImmUntrackedOrigin],
     n_dev: Int32,
-    C: MutPointer[Int32, MutAnyOrigin],
+    C: MutPointer[Int32, MutUntrackedOrigin],
     block_dim_x_dev: Int32,
     grid_dim_x_dev: Int32,
 ):
@@ -190,17 +189,16 @@ def main() raises:
     var total = m + n
 
     # Allocate host memory
-    var h_A = unsafe_alloc[Int32](m)
-    var h_B = unsafe_alloc[Int32](n)
-    var h_C = unsafe_alloc[Int32](total)
-    var h_ref = unsafe_alloc[Int32](total)
+    var h_C = List(length=total, fill=Int32(0))
+    var h_ref = List(length=total, fill=Int32(0))
 
     # Initialize sorted arrays
-    for i in range(m):
-        h_A[i] = Int32(i * 2)  # Even numbers: 0, 2, 4, 6, ...
-
-    for i in range(n):
-        h_B[i] = Int32(i * 2 + 1)  # Odd numbers: 1, 3, 5, 7, ...
+    # Even numbers: 0, 2, 4, 6, ...
+    var h_A = List(length=m, fill_with=lambda (i: Int) -> Int32: Int32(i * 2))
+    # Odd numbers: 1, 3, 5, 7, ...
+    var h_B = List(
+        length=n, fill_with=lambda (i: Int) -> Int32: Int32(i * 2 + 1)
+    )
 
     # Create device context
     var ctx = DeviceContext()
@@ -250,7 +248,7 @@ def main() raises:
     ctx.synchronize()
 
     # Run CPU reference
-    cpu_merge(h_A, m, h_B, n, h_ref)
+    cpu_merge(h_A.unsafe_ptr(), m, h_B.unsafe_ptr(), n, h_ref.unsafe_ptr())
 
     # Print sample to verify
     print("\nFirst 20 merged: ", end="")
@@ -267,12 +265,6 @@ def main() raises:
                     "Error at index ", i, ": CPU=", h_ref[i], ", GPU=", h_C[i]
                 )
             errors += 1
-
-    # Free memory
-    h_A.unsafe_free()
-    h_B.unsafe_free()
-    h_C.unsafe_free()
-    h_ref.unsafe_free()
 
     if errors == 0:
         print("SUCCESS: All values match!")

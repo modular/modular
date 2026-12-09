@@ -29,15 +29,16 @@ from max.graph import (
     TensorValue,
     ops,
 )
-from max.nn import Signals
-from max.nn.comm.ep import EPBatchManager, EPCommInitializer, EPConfig
-from max.nn.moe import (
-    GatedActivation,
+from max.nn.activation import GatedActivation
+from max.nn.ep_config import EPConfig
+from max.nn.legacy import Signals
+from max.nn.legacy.comm.ep import EPBatchManager, EPCommInitializer
+from max.nn.legacy.moe import (
     MoE,
     MoEGate,
     make_concatenated_gated_activation_fn,
 )
-from max.nn.moe.expert_parallel import forward_moe_sharded_layers
+from max.nn.legacy.moe.expert_parallel import forward_moe_sharded_layers
 
 """
 Fixtures for EP tests, including dummy weights.

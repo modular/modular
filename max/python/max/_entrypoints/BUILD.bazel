@@ -4,6 +4,15 @@ load("//max/python/max/pipelines/architectures:all_arches.bzl", "ALL_ARCHITECTUR
 
 package(default_visibility = ["//max:consumers"])
 
+# The Mach workers and runtime, in builds that carry Mach. They are imported by
+# name at run time, so pydeps sees no import of them.
+_MACH = select({
+    "//max/python/max/experimental/cascade:with_mach_enabled": [
+        "//max/python/max/experimental/cascade/mach",
+    ],
+    "//conditions:default": [],
+})
+
 modular_py_library(
     name = "_entrypoints",
     srcs = glob(
@@ -15,17 +24,10 @@ modular_py_library(
             "replay_recording.py",
         ],
     ),
-    ignore_extra_deps = [
-        # Leaving these two alone for now, occasionally they are silently used by things.
-        # TODO: Likely these should be pushed closer to where they specifically are used.
-        requirement("gguf"),  # Needed for loading gguf files
-        requirement("sentencepiece"),  # Very few select models use this
-    ],
     deps = [
+        "//max/python/max:tensor",
         "//max/python/max:tree",
         "//max/python/max/driver",
-        "//max/python/max/experimental",
-        "//max/python/max/experimental/nn",
         "//max/python/max/nn",
         "//max/python/max/pipelines",
         "//max/python/max/pipelines:logging_utils",
@@ -33,6 +35,8 @@ modular_py_library(
         "//max/python/max/pipelines/diffusion",
         "//max/python/max/pipelines/lib",
         "//max/python/max/pipelines/modeling",
+        "//max/python/max/pipelines/speculative",
+        "//max/python/max/pipelines/weights",
         "//max/python/max/profiler",
         "//max/python/max/serve",
         "//max/python/max/serve:config",
@@ -42,15 +46,14 @@ modular_py_library(
         "//max/python/max/serve/worker_interface",
         "//max/python/max/support",
         requirement("click"),
-        requirement("gguf"),
+        requirement("fastapi"),
+        requirement("pillow"),
         requirement("psutil"),
         requirement("pydantic"),
         requirement("pydantic-core"),
         requirement("requests"),
-        requirement("sentencepiece"),
         requirement("sse-starlette"),
         requirement("typing-extensions"),
-        requirement("tqdm"),
         requirement("pyyaml"),
         requirement("uvicorn"),
         requirement("uvloop"),
@@ -62,11 +65,13 @@ modular_py_library(
     srcs = [
         "pipelines.py",
     ],
-    deps = [
+    ignore_extra_deps = _MACH,
+    deps = _MACH + [
         ":allocator",
         "//max/python/max/_entrypoints",
         "//max/python/max/_artifact",
         "//max/python/max/_artifact:export",
+        "//max/python/max/_artifact:model_artifact",
         "//max/python/max:_core",
         "//max/python/max:_eager_policy",
         "//max/python/max/engine",
@@ -114,15 +119,16 @@ modular_py_binary(
     ignore_extra_deps = ALL_ARCHITECTURES + [
         "//max/python/max/_interpreter_ops",
         requirement("exceptiongroup"),  # only for python < 3.11
-    ],
+    ] + _MACH,
     mojo_deps = PROD_MOJOPKGS,
-    deps = ALL_ARCHITECTURES + [
+    deps = ALL_ARCHITECTURES + _MACH + [
         ":_entrypoints",
         ":allocator",
         "//max/python/max:_core",
         "//max/python/max:_eager_policy",
         "//max/python/max/_artifact",
         "//max/python/max/_artifact:export",
+        "//max/python/max/_artifact:model_artifact",
         "//max/python/max/_interpreter_ops",
         "//max/python/max/benchmark:benchmark_serving_lib",
         "//max/python/max/engine",

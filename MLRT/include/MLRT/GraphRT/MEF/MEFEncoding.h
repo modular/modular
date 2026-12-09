@@ -21,12 +21,11 @@
 
 #include "Support/LLVMForwardDecls.h"
 #include "Support/ML/DType.h"
+#include "Support/SymbolExport.h"
 #include "llvm/ADT/BitmaskEnum.h"
 #include "llvm/ADT/StringRef.h"
 
-namespace M {
-
-namespace MEF {
+namespace M::MLRT::MEF {
 
 //===----------------------------------------------------------------------===//
 // General MEF constants
@@ -41,9 +40,6 @@ enum {
   // This is an arbitrary value used to fill out alignment padding.
   kAlignmentByte = 0xCB,
 
-  // This indicates whether a section has an explicit alignment.
-  kSectionAlignmentFlag = 0x01,
-
   // Primitives in MEF are 8-byte aligned.
   kPrimitiveEntryAlignment = 8,
 };
@@ -53,7 +49,7 @@ enum {
 // (Attribute offsets are 64-bit, so we actually need to align to 8 bytes, but
 // even if that changes again, then this restriction is still required as long
 // as MEFInvokable.cpp still addresses it as a uint32_t array.)
-static_assert(MEF::kPrimitiveEntryAlignment % sizeof(uint32_t) == 0,
+static_assert(MLRT::MEF::kPrimitiveEntryAlignment % sizeof(uint32_t) == 0,
               "size of uint32_t must evenly divide kPrimitiveEntryAlignment");
 
 /// Return true if the magic number makes this look like a MEF file.
@@ -165,7 +161,7 @@ static inline unsigned getWidthInBits(AttributeKind kind) {
 }
 
 /// Print the AttributeKind as a string.
-std::string getAsString(AttributeKind kind);
+MODULAR_CXX_EXPORT std::string getAsString(AttributeKind kind);
 
 /// Given an AttributeKind for an element, return the AttributeKind for an array
 /// of that element.
@@ -228,7 +224,6 @@ struct AttrKindForCXXType<TypeKind> {
   static constexpr AttributeKind kind = AttributeKind::kType;
 };
 
-} // namespace MEF
-} // namespace M
+} // namespace M::MLRT::MEF
 
 #endif // MLRT_GRAPHRT_MEF_MEFENCODING_H

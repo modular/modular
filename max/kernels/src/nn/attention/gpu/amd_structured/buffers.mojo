@@ -24,14 +24,13 @@ from max.gpu.intrinsics import cvt_pk_fp8_f32_raw
 from layout import TensorEngine, TensorLayout, TileTensor
 from layout.coord import Coord, ComptimeInt, Idx
 from layout.swizzle import Swizzle
-from layout.tile_layout import (
-    Layout as TileLayout,
+from layout.layout import (
+    Layout,
     col_major,
     row_major,
 )
 from layout.tensor_core import num_matrix_reg
 from layout.tile_tensor import stack_allocation
-from std.utils import IndexList
 
 from structured_kernels.amd_tile_io import RegTileLoader
 
@@ -74,7 +73,7 @@ def _cast_f32_to_fp8_raw[
 
 struct QRegisterBuffer[
     dtype: DType,
-    mma_shape: IndexList[3],
+    mma_shape: Tuple[Int, Int, Int],
     WM: Int,
     WN: Int,
     BN: Int,
@@ -150,7 +149,7 @@ struct QRegisterBuffer[
         Self.dtype,
         type_of(Self.reg_layout),
         MutUntrackedOrigin,
-        address_space=.LOCAL,
+        address_space=.local,
     ]
     var reg_tile: Self.RegType
 
@@ -166,7 +165,7 @@ struct QRegisterBuffer[
     ](
         out self,
         q_tile: TileTensor[
-            Self.dtype, q_tile_layout, ImmutAnyOrigin, Engine=q_tile_engine
+            Self.dtype, q_tile_layout, ImmAnyOrigin, Engine=q_tile_engine
         ],
     ):
         """Load Q tile from DRAM into registers via buffer_load intrinsics.
@@ -183,7 +182,7 @@ struct QRegisterBuffer[
         Args:
             q_tile: The full Q tile as a DRAM TileTensor.
         """
-        self.reg_tile = stack_allocation[Self.dtype, address_space=.LOCAL](
+        self.reg_tile = stack_allocation[Self.dtype, address_space=.local](
             Self.reg_layout
         )
         # Zero before DMA: the partial-tile case (depth % BK != 0) loads OOB
@@ -222,28 +221,40 @@ struct QRegisterBuffer[
                 dst,
                 src.vectorize[1, load_width](),
             )
-        # RegTileLoader stores each lane's lower and upper BK halves
-        # contiguously. Zero only the trailing per-lane elements; zeroing whole
-        # lanes would also erase valid lower-half data. Keep this in sync with
-        # KVBuffer.zero_partial_tile_pad.
-        comptime if (Self.zero_partial_tile_pad and Self.depth % Self.BK != 0):
+        # The load clamps out-of-bounds reads, so the pad columns of the
+        # partial strip contain data from other rows. Set them to zero.
+        comptime if Self.zero_partial_tile_pad and Self.depth % Self.BK != 0:
             comptime partial_tile_idx = Self.depth // Self.BK
             comptime valid_cols = Self.depth - partial_tile_idx * Self.BK
-            comptime assert valid_cols <= Self.BK // 2, (
-                "Q partial-tile zero assumes valid cols fit in the"
-                " lower-K half of the per-lane fragment"
-            )
-            comptime valid_per_lane = (
-                Self.input_frag_size * valid_cols // Self.BK
-            )
-            comptime zero_per_lane = Self.input_frag_size - valid_per_lane
-            _ = (
-                self.reg_tile.tile[Self._rows_per_tile, Self.input_frag_size](
-                    partial_tile_idx, 0
+            comptime if Self.input_frag_size != load_width:
+                # Each lane holds a two-pack fragment (lo.join(hi)). The
+                # pad columns are the upper elements of each fragment.
+                comptime assert valid_cols <= Self.BK // 2, (
+                    "Q partial-tile zero assumes valid cols fit in the"
+                    " lower-K half of the per-lane fragment"
                 )
-                .tile[Self._rows_per_tile, zero_per_lane](0, 1)
-                .fill(0)
-            )
+                comptime valid_per_lane = (
+                    Self.input_frag_size * valid_cols // Self.BK
+                )
+                comptime zero_per_lane = Self.input_frag_size - valid_per_lane
+                _ = (
+                    self.reg_tile.tile[
+                        Self._rows_per_tile, Self.input_frag_size
+                    ](partial_tile_idx, 0)
+                    .tile[Self._rows_per_tile, zero_per_lane](0, 1)
+                    .fill(0)
+                )
+            else:
+                # Lane l holds one contiguous K-run for each MMA:
+                # [k*MMA_K + (l // MMA_M) * frag, +frag). Thus the pad
+                # columns are whole fragments.
+                comptime assert (
+                    valid_cols % Self.input_frag_size == 0
+                ), "Q partial-tile tail must cover whole lane fragments"
+                var lane_k = lane_id() // Self.MMA_M * Self.input_frag_size
+                comptime for k in range(Self.num_k_tiles):
+                    if k * Self.MMA_K + lane_k >= valid_cols:
+                        _ = self.mma_tile[partial_tile_idx, k]().fill(0)
 
     @inline(.always)
     def mma_tile[
@@ -252,7 +263,7 @@ struct QRegisterBuffer[
         Self.dtype,
         type_of(row_major[Self.num_mmas, Self.input_frag_size]()),
         MutUntrackedOrigin,
-        address_space=.LOCAL,
+        address_space=.local,
     ]:
         """Return MMA-sized sub-tile for the given tile and k indices.
 
@@ -266,7 +277,7 @@ struct QRegisterBuffer[
                 Self.dtype,
                 type_of(row_major[Self.num_mmas, Self.input_frag_size]()),
                 MutUntrackedOrigin,
-                address_space=.LOCAL,
+                address_space=.local,
             ]
         ](
             self.reg_tile.tile[Self._rows_per_tile, Self.input_frag_size](
@@ -341,13 +352,13 @@ struct OutputRegisterBuffer[
         Self.dtype,
         type_of(Self.reg_layout),
         MutUntrackedOrigin,
-        address_space=.LOCAL,
+        address_space=.local,
     ]
     var reg_tile: Self.RegType
 
     @inline(.always)
     def __init__(out self):
-        self.reg_tile = stack_allocation[Self.dtype, address_space=.LOCAL](
+        self.reg_tile = stack_allocation[Self.dtype, address_space=.local](
             Self.reg_layout
         )
 
@@ -386,7 +397,7 @@ struct PRegisterBuffer[
     num_n_mmas: Int,
     output_frag_size: Int,
     shared_memory_backed: Bool,
-    mma_shape: IndexList[3],
+    mma_shape: Tuple[Int, Int, Int],
     tr_load_enabled: Bool = False,
     num_stages: Int = 1,
     p_swizzle: Optional[Swizzle] = None,
@@ -395,6 +406,10 @@ struct PRegisterBuffer[
     # bounded and finite (e.g. softmax output in (0, 1]). Saves ~200
     # VALU ops per iteration in the FP8 MLA prefill hot path.
     raw_fp8_cast: Bool = False,
+    # Leaves P unscaled here: the caller folds `2^p_scale_log2` into the softmax
+    # `exp2` argument (see `SoftmaxRegisterState.exp_pkfma`), and
+    # `OutputRegisterBuffer.apply_softmax_denominator` still divides it out.
+    p_scale_in_exp: Bool = False,
 ]:
     """Holds the P attention-score tile across register and shared memory.
 
@@ -445,6 +460,9 @@ struct PRegisterBuffer[
             casts; only safe when P is a softmax output in (0, 1]. With a
             float8_e4m3fn operand it also scales P by 2^`p_scale_log2`
             before the cast (defaults to False).
+        p_scale_in_exp: When True, `_scale_p` leaves P unscaled because the
+            caller folds the `2^p_scale_log2` pre-scale into the softmax
+            `exp2` argument (defaults to False).
     """
 
     comptime reg_dtype = Self.accum_type_
@@ -466,7 +484,7 @@ struct PRegisterBuffer[
     def _scale_p[
         width: Int
     ](p: SIMD[Self.accum_type_, width]) -> SIMD[Self.accum_type_, width]:
-        comptime if Self.p_scale_log2 != 0:
+        comptime if Self.p_scale_log2 != 0 and not Self.p_scale_in_exp:
             return p * Scalar[Self.accum_type_](1 << Self.p_scale_log2)
         return p
 
@@ -480,7 +498,7 @@ struct PRegisterBuffer[
         Self.accum_type_,
         type_of(Self.reg_layout),
         MutUntrackedOrigin,
-        address_space=.LOCAL,
+        address_space=.local,
     ]
     var reg_tile: Self.RegType
 
@@ -492,7 +510,7 @@ struct PRegisterBuffer[
         Self.accum_type_,
         type_of(Self.stage_layout),
         MutUntrackedOrigin,
-        address_space=.LOCAL,
+        address_space=.local,
     ]
 
     # TiledMmaOp for SMEM→register A-matrix loads.
@@ -517,7 +535,7 @@ struct PRegisterBuffer[
         Self.dtype,
         type_of(Self._smem_layout),
         MutAnyOrigin,
-        address_space=.SHARED,
+        address_space=.shared,
     ]
 
     @__allow_legacy_any_origin_fields
@@ -531,7 +549,7 @@ struct PRegisterBuffer[
         Self.dtype,
         type_of(Self._block_smem_layout),
         MutAnyOrigin,
-        address_space=.SHARED,
+        address_space=.shared,
     ]
 
     @inline(.always)
@@ -540,7 +558,7 @@ struct PRegisterBuffer[
             Self.dtype == .bfloat16 or Self.dtype == .float8_e4m3fn
         ), "attention P operand supports bf16 or float8_e4m3fn"
         self.reg_tile = stack_allocation[
-            Self.accum_type_, address_space=.LOCAL
+            Self.accum_type_, address_space=.local
         ](Self.reg_layout)
         self.smem_tile = smem_tile
 
@@ -553,7 +571,7 @@ struct PRegisterBuffer[
     def get_mma_tile_shared[
         tile_idx: Int, k_idx: Int
     ](self) -> Self.MmaTileType:
-        var result = stack_allocation[Self.mma_dtype, address_space=.LOCAL](
+        var result = stack_allocation[Self.mma_dtype, address_space=.local](
             Self._mma_layout
         )
         var warp_row = get_warp_coords[Self.BN, Self.WN]()[0]
@@ -597,7 +615,7 @@ struct PRegisterBuffer[
                 lane_bytes == 16
             ), "FP8 MLA lane MMA-tile size must be 16B for ds_read_b128."
             var lid = lane_id()
-            var block_base = smem_block.ptr
+            var block_base = smem_block.unsafe_ptr()
             var result_vec = result.vectorize[1, Self.input_frag_size]()
             comptime for m_mma in range(Self.num_m_mmas):
                 var m_off = m_mma * m_mma_stride
@@ -632,7 +650,7 @@ struct PRegisterBuffer[
             comptime warp_n = WARP_SIZE // warp_m
 
             var result_vec = result.vectorize[1, Self.input_frag_size]()
-            var smem_base = smem_block.ptr
+            var smem_base = smem_block.unsafe_ptr()
 
             comptime for m in range(Self.num_m_mmas):
                 var lo_tile = warp_tile.tile[mma_M, mma_N](m, 2 * k_idx)
@@ -647,7 +665,7 @@ struct PRegisterBuffer[
 
                 # Interleaved P read: single 16-byte load (ds_read_b128).
                 # Each 8-element group = [lo_frag(4), hi_frag(4)].
-                comptime if case .Some(swizzle) = Self.p_swizzle:
+                comptime if case .some(swizzle) = Self.p_swizzle:
                     comptime simd_w = simd_width_of[Self.dtype]()
                     var r = umod(lane_id(), warp_m)
                     var c = ufloordiv(lane_id(), warp_m)
@@ -693,7 +711,7 @@ struct PRegisterBuffer[
         Self.mma_dtype,
         type_of(Self._mma_layout),
         MutUntrackedOrigin,
-        address_space=.LOCAL,
+        address_space=.local,
     ]
 
     @inline(.always)
@@ -715,7 +733,7 @@ struct PRegisterBuffer[
         comptime if Self.shared_memory_backed:
             return self.get_mma_tile_shared[tile_idx, k_idx]()
 
-        var result = stack_allocation[Self.mma_dtype, address_space=.LOCAL](
+        var result = stack_allocation[Self.mma_dtype, address_space=.local](
             Self._mma_layout
         )
         var result_vec = result.vectorize[1, Self.input_frag_size]()
@@ -854,7 +872,7 @@ struct PRegisterBuffer[
     ](
         self,
         smem_base: MutPointer[
-            Scalar[Self.dtype], MutAnyOrigin, address_space=.SHARED
+            Scalar[Self.dtype], MutAnyOrigin, address_space=.shared
         ],
         byte_offset: Int,
         m_mma: Int,
@@ -877,7 +895,7 @@ struct PRegisterBuffer[
             Self.dtype,
             type_of(row_major[Self.WM, Self.BK]()),
             MutAnyOrigin,
-            address_space=.SHARED,
+            address_space=.shared,
         ](smem_base.unsafe_offset(byte_offset), row_major[Self.WM, Self.BK]())
 
         var mma_tile_res = smem_warp_tile.tile_with_offset[
@@ -893,7 +911,7 @@ struct PRegisterBuffer[
         comptime mma_N = Self.mma_shape[1]
         comptime S0 = type_of(mma_tile).LayoutType._stride_types[0].static_value
         comptime layout_3d = type_of(
-            TileLayout(
+            Layout(
                 Coord(
                     ComptimeInt[mma_M](),
                     ComptimeInt[mma_N // frag_w](),
@@ -925,7 +943,7 @@ struct PRegisterBuffer[
         # Apply swizzle to spread rows across different LDS banks.
         # Use block base (smem_base + byte_offset) so the swizzle
         # offset matches the read path in get_mma_tile_shared.
-        comptime if case .Some(swizzle) = Self.p_swizzle:
+        comptime if case .some(swizzle) = Self.p_swizzle:
             var block_base = smem_base.unsafe_offset(byte_offset)
             var elem_off = mma_tile_off + lane_off_in_mma
             var swizzled = swizzle(elem_off // frag_w) * frag_w
@@ -1000,14 +1018,16 @@ struct PRegisterBuffer[
             )
             var block_base = self.smem_tile.tile[Self.BM, Self.BK](
                 block_idx, 0
-            ).ptr
+            ).unsafe_ptr()
             var lid = lane_id()
 
             comptime for m_mma in range(Self.num_m_mmas):
                 comptime for n_mma in range(Self.num_n_mmas):
                     # Reg layout is m_mma INNER (matches `mma`'s c_idx).
                     comptime reg_idx = n_mma * Self.num_m_mmas + m_mma
-                    var p_reg_ptr = p_reg_vec.tile[1, 1](reg_idx, 0).ptr
+                    var p_reg_ptr = p_reg_vec.tile[1, 1](
+                        reg_idx, 0
+                    ).unsafe_ptr()
                     var loaded = p_reg_ptr.unsafe_load[
                         width=Self.output_frag_size
                     ]()
@@ -1041,7 +1061,7 @@ struct PRegisterBuffer[
             var smem_offset = block_idx * Self.BM * Self.BK
             var warp_offset = smem_offset + warp_row * Self.WM * Self.BK
 
-            comptime if case .Some(swizzle) = Self.p_swizzle:
+            comptime if case .some(swizzle) = Self.p_swizzle:
                 # Match the reader's load_a granularity:
                 # `simd_w = num_matrix_reg(mma_m, mma_k)` elements per lane.
                 # Per row, 4 (= BK / simd_w) 32-element vecs. Each vec is
@@ -1057,7 +1077,7 @@ struct PRegisterBuffer[
                 var c = ufloordiv(lane_id(), warp_m)
                 var block_base = self.smem_tile.tile[Self.BM, Self.BK](
                     block_idx, 0
-                ).ptr
+                ).unsafe_ptr()
 
                 var group_idx = r * (Self.BK // simd_w) + n_mma_in_block
                 var swizzled_group = swizzle(group_idx)
@@ -1085,7 +1105,7 @@ struct PRegisterBuffer[
                     comptime for n_mma in range(Self.num_n_mmas):
                         comptime reg_idx = n_mma * Self.num_m_mmas + m_mma
                         self._store_mma_tile[reg_idx](
-                            self.smem_tile.ptr,
+                            self.smem_tile.unsafe_ptr(),
                             warp_offset,
                             m_mma,
                             n_mma + n_mma_in_block * Self.num_n_mmas,
@@ -1107,7 +1127,7 @@ struct PRegisterBuffer[
                     var block_idx_ = Int(i) + warp_col * (Self.WN // Self.BK)
                     var block_base = self.smem_tile.tile[Self.BM, Self.BK](
                         block_idx_, 0
-                    ).ptr
+                    ).unsafe_ptr()
 
                     comptime for m_mma in range(Self.num_m_mmas):
                         comptime lo_idx = (
@@ -1148,7 +1168,7 @@ struct PRegisterBuffer[
                             n_mma + i * num_n_mmas_per_bk
                         ) * Self.num_m_mmas + m_mma
                         self._store_mma_tile[reg_idx](
-                            self.smem_tile.ptr,
+                            self.smem_tile.unsafe_ptr(),
                             warp_offset,
                             m_mma,
                             n_mma,

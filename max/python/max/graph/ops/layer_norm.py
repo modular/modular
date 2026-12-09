@@ -12,7 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 """Op implementation for layer_norm."""
 
-from max._core.dialects import kgen, mo
+from max._core.dialects import mo
 from max.dtype import DType
 
 from .. import dtype_promotion
@@ -21,6 +21,7 @@ from ..graph import Graph
 from ..type import DeviceRef
 from ..value import TensorValue, TensorValueLike
 from .constant import constant
+from .validation import assert_same_device
 
 
 def layer_norm(
@@ -35,9 +36,8 @@ def layer_norm(
     where ``mean`` and ``var`` are reduced over the last axis of ``input``
     and broadcast back across the leading axes.
 
-    Reduction is performed in the dtype of ``input``. For numerically stable
-    normalization on float16 or bfloat16 inputs, cast to float32 before
-    calling this op and cast the result back.
+    For float16 and bfloat16 inputs, the statistics and the normalization
+    are computed in float32 and the result is cast back to the input dtype.
 
     .. code-block:: python
 
@@ -75,8 +75,9 @@ def layer_norm(
         A ``TensorValue`` with the same shape and dtype as ``input``.
 
     Raises:
-        ValueError: If ``gamma`` or ``beta`` does not match the last
-            dimension of ``input``, or if ``epsilon`` is not positive.
+        ValueError: If ``gamma`` or ``beta`` is not 1-D or does not match
+            the last dimension of ``input``, or if ``epsilon`` is not
+            positive.
     """
     if isinstance(gamma, TensorValue) and isinstance(
         input.shape[-1], StaticDim
@@ -106,12 +107,25 @@ def layer_norm(
 
     input, gamma = dtype_promotion._promote_weak_dtypes(input, gamma)
     input, beta = dtype_promotion._promote_weak_dtypes(input, beta)
+    assert_same_device(input=input, gamma=gamma, beta=beta)
+    if gamma.rank != 1 or beta.rank != 1:
+        raise ValueError("gamma and beta must be 1-D")
+    # A symbolic width is checked when the graph runs.
+    if gamma.shape != input.shape[-1:]:
+        gamma = gamma.rebind(
+            input.shape[-1:],
+            "Gamma size does not match dimension of reduction.",
+        )
+    if beta.shape != input.shape[-1:]:
+        beta = beta.rebind(
+            input.shape[-1:],
+            "Beta size does not match dimension of reduction.",
+        )
     return Graph.current._add_op_generated(
-        mo.ReduceLayerNormOp,
+        mo.CompositeReduceLayerNormOp,
         input._mlir_value.type,
         input,
         gamma,
         beta,
         constant(epsilon, DType.float32, DeviceRef.CPU()),
-        kgen.ParamDeclArrayAttr([]),
     )[0].tensor

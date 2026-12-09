@@ -54,10 +54,12 @@ comptime fuzz_seed = get_defined_int["fuzz_seed", 12345]()
 comptime budget = get_defined_int["budget", 16]()
 
 
-def naive_matmul_ref_kernel(
-    c: MutPointer[Scalar[dtype], MutAnyOrigin],
-    a: MutPointer[Scalar[dtype], MutAnyOrigin],
-    b: MutPointer[Scalar[dtype], MutAnyOrigin],
+def naive_matmul_ref_kernel[
+    c_origin: MutOrigin, a_origin: ImmOrigin, b_origin: ImmOrigin
+](
+    c: MutPointer[Scalar[dtype], c_origin],
+    a: ImmPointer[Scalar[dtype], a_origin],
+    b: ImmPointer[Scalar[dtype], b_origin],
     m_dev: Int32,
     n_dev: Int32,
     k_dev: Int32,
@@ -149,7 +151,13 @@ def run_one_case(
         var c_ref_dev = ctx.enqueue_create_buffer[dtype](c_size)
         comptime BX = 16
         comptime BY = 16
-        ctx.enqueue_function[naive_matmul_ref_kernel](
+        ctx.enqueue_function[
+            naive_matmul_ref_kernel[
+                origin_of(c_ref_dev),
+                ImmOrigin(origin_of(a_dev)),
+                ImmOrigin(origin_of(b_dev)),
+            ]
+        ](
             c_ref_dev,
             a_dev,
             b_dev,
@@ -330,31 +338,18 @@ def run_batch_variance_case(
             _ = alone^
 
     print(
-        "BATCH_VARIANCE base_m=",
-        spec.m,
-        "N=",
-        N,
-        "K=",
-        K,
-        "rows_diverged=",
-        n_rows_diverged,
-        "/",
-        N_PROBES,
-        "n_diff_total=",
-        n_diff_total,
-        "max_abs=",
-        max_abs,
+        t"BATCH_VARIANCE base_m= {spec.m} N= {N} K= {K} rows_diverged="
+        t" {n_rows_diverged} / {N_PROBES} n_diff_total= {n_diff_total} max_abs="
+        t" {max_abs}"
     )
 
     if n_rows_diverged == 0:
         # Negative control lost its teeth: every row bit-matched across the
         # M=1 / M>1 breakpoint.
         print(
-            "FUZZ_CONTRACT_FAIL batch-variance negative control: all",
-            N_PROBES,
-            "rows bit-identical across the M=1 / M=",
-            N_PROBES,
-            "dispatch breakpoint (expected divergence)",
+            t"FUZZ_CONTRACT_FAIL batch-variance negative control: all"
+            t" {N_PROBES} rows bit-identical across the M=1 / M="
+            t" {N_PROBES} dispatch breakpoint (expected divergence)"
         )
         raise Error("batch-variance negative control observed no divergence")
 
@@ -382,7 +377,7 @@ def main() raises:
 
     if mode == "single":
         var m = flag_int(args, "--m", 128)
-        print("FUZZ_SINGLE m=", m, "N=", N, "K=", K)
+        print(t"FUZZ_SINGLE m= {m} N= {N} K= {K}")
         with DeviceContext() as ctx:
             if batch_variance:
                 run_batch_variance_case(
@@ -396,15 +391,8 @@ def main() raises:
         return
 
     print(
-        "=== fuzz_matmul seed=",
-        the_seed,
-        "budget=",
-        the_budget,
-        "N=",
-        N,
-        "K=",
-        K,
-        "===",
+        t"=== fuzz_matmul seed= {the_seed} budget= {the_budget} N= {N} K="
+        t" {K} ==="
     )
     var specs = gen_specs(the_budget)
     with DeviceContext() as ctx:

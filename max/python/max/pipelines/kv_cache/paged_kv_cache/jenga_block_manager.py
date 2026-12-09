@@ -22,32 +22,49 @@ different caches. This allows the memory to be fungible between the caches.
 
 from __future__ import annotations
 
+import hashlib
 import logging
+import os
 import time
 from bisect import bisect_left
-from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from itertools import chain
 
+from max._core.driver import _batch_copy_rows
 from max._kv_core import longest_joint_prefix_hit
-from max.driver import Buffer, batch_inplace_copy
+from max.driver import Buffer
 from max.nn.kv_cache import KVCacheGroupId, KVLeafRegion
 from max.nn.kv_cache.cache_params import KVCacheMemory
-from max.nn.kv_cache.metrics import KVCacheMetrics
+from max.nn.kv_cache.metrics import (
+    ConnectorLookupAnswer,
+    ConnectorLookupDrop,
+    KVCacheMetrics,
+)
 from max.pipelines.context import TextContext
 from max.pipelines.kv_cache.kv_connector import (
     BlockCount,
+    CompletedLookup,
     CompletedTransfer,
     KVConnector,
+    KVLoadAbandoned,
     KVLoadFailed,
     KVLoadRefused,
     KVLookup,
+    KVProbe,
     KVTransfer,
+    writeback_blocks_of,
 )
 from max.pipelines.modeling.types import RequestID
 from max.profiler import traced
 from max.support.math import ceildiv
 
+from ..checkpoint import (
+    Checkpointer,
+    CheckpointerFactory,
+    CheckpointEvent,
+    CheckpointEventKind,
+)
 from ._common import (
     PrefixCacheHits,
     _compute_seq_len,
@@ -56,7 +73,12 @@ from ._common import (
     compute_block_hashes,
 )
 from .block_utils import InsufficientBlocksError, KVHashAlgo, LittleKVCacheBlock
-from .jenga_block_pool import JengaBlockPool, _pristine_pool_can_satisfy
+from .jenga_block_pool import (
+    _TOP_BLOCK_FRACTION,
+    JengaBlockPool,
+    _pristine_pool_can_satisfy,
+    min_huge_bid_for_top_fraction,
+)
 from .kv_group_coordinator import (
     FullKVGroupCoordinator,
     KVGroupCoordinatorInterface,
@@ -75,6 +97,17 @@ logger = logging.getLogger("max.pipelines")
 # the dKV client's 10 s plan TTL, so an answer still leaves time to load it.
 # Each re-ask gets its own deadline.
 _CONNECTOR_LOOKUP_TIMEOUT_S = 5.0
+
+# How long a peer write-back that has not landed holds back the offloads that
+# follow it in their chains. Past that they settle unordered, which costs only
+# the brief hole the hold exists to close, while holding them for good would
+# pin their pages for good. Kept below dKV's TRANSFER_DEADLINE (5 s,
+# dkv-connector-pyo3/src/transfer.rs), past which a poll force-settles a
+# transfer inline on the scheduler thread: a run whose write-back went out in
+# the same `offload` call is released a second before its own deadline, and a
+# run posted a forward later is released earlier still, so the poll that
+# registers it normally finds its copy landed.
+_PEER_WRITEBACK_HOLD_TIMEOUT_S = 4.0
 
 # How often one request's connector lookup is asked again because the device
 # hit it was asked past shrank before the answer was read. Past that a shrink
@@ -100,6 +133,99 @@ _MAX_CONNECTOR_LOOKUP_HAND_BACKS = 2
 # reaches Python, so this has to follow them by hand.
 _LOOKUP_HAND_BACK_AGE_S = 7.0
 
+# A pricing probe still unanswered this long after its start is read as
+# unanswered for good, so a connector that never answers holds no pricing up.
+# Set to the lookup hold, which bounds how long the request's turn in its
+# queue keeps the prompts behind it waiting.
+_PRESENCE_PROBE_AGE_S = 5.0
+
+# A probed miss older than this no longer skips a lease. Two requests
+# sharing a prefix that both probe a miss at once are the DP balancer's
+# common case, and the first to run offloads that prefix while the second
+# waits its turn, so a miss is trusted only for about as long as a prefill
+# chunk and its offload take to land in the store. Past that the lease
+# decides, as it did without the probe.
+_PROBED_MISS_AGE_S = 1.0
+
+# A probed co-located run older than this no longer moves where a lease
+# starts its overlapped peer read. A run goes stale only through eviction,
+# and a run that shrank costs the lease one serial peer read from where the
+# co-located run really ends, so it is trusted longer than a miss. Set to
+# Mach's bound for the same run, engine-kv's PREFETCH_FRESH.
+_PROBED_RUN_AGE_S = 5.0
+
+ASYNC_PRESENCE_ENV_VAR = "MAX_SERVE_CONNECTOR_ASYNC_PRESENCE"
+"""Whether DP balance pricing starts the connector's presence probe.
+
+1 by default. 0 asks the blocking probe on the scheduler thread, as before
+the started form existed, and with no started probe no miss spares a lease.
+"""
+
+PROBED_MISS_SKIP_ENV_VAR = "MAX_SERVE_CONNECTOR_PROBED_MISS_SKIP"
+"""Whether a fresh miss from the started probe spares the first lease.
+
+1 by default. 0 keeps pricing on the started probe but leaves every lease to
+run, so a request whose prefix a sibling is still offloading loads it rather
+than computing it again. It also stops a connector whose probe is its lookup,
+such as the tiered one, from loading from the probe's answer, so its first
+allocation looks up again.
+"""
+
+# TODO(sgarcia): Make this the default or remove it once a dKV workload
+# shows what it does to the shrink_reask drops, connector_lookup_shrink_depths
+# and connector_lookup_shrink_cap_blocks.
+REFRESH_LOOKUP_DEVICE_HIT_ENV_VAR = (
+    "MAX_SERVE_CONNECTOR_LOOKUP_REFRESH_DEVICE_HIT"
+)
+"""Whether a deferred lookup refreshes the device hit it was asked past.
+
+0 by default, which only counts the hit, so eviction can shrink it while the
+connector answers and the answer is then asked again or dropped. 1 moves
+this replica's pages of the hit to the recently used end of the LRU as each
+lookup starts and holds none of them, so eviction reaches the hit after
+every older commit. The hit can still shrink under enough pressure, and the
+re-ask path still covers that.
+"""
+
+
+def _env_flag(name: str, default: bool = True) -> bool:
+    value = os.getenv(name, "1" if default else "0")
+    if value not in ("0", "1"):
+        raise ValueError(f"{name} must be 0 or 1, got {value!r}")
+    return value == "1"
+
+
+def _placement_key(request_id: RequestID) -> int:
+    """Returns the connector placement key every offload of a request shares.
+
+    A stable digest rather than ``hash``, which Python salts per process.
+    """
+    digest = hashlib.blake2b(request_id.value.encode(), digest_size=8)
+    return int.from_bytes(digest.digest(), "big")
+
+
+@dataclass(frozen=True)
+class _QueuedOffload:
+    """One entry the next ``offload`` sends, and what orders it.
+
+    ``placement_key`` is the connector placement key of the request the entry
+    came from, which every save of its pages carries. ``parent_hash`` is the
+    hash of the block before the entry in its request's chain, the same on
+    every leaf, or ``None`` for an entry that starts the chain or does not
+    stream, as a checkpoint does. ``writeback`` marks peer-filled hashes
+    written back to the connector's own tier, which ``offload`` counts in the
+    write-back metrics as it walks them. ``orphaned`` marks a write-back whose
+    request let its pages go, by a rollback or a release before the copy
+    landed: a hash missing by the offload is then a block nobody wrote back,
+    counted as dropped rather than evicted.
+    """
+
+    hashes: Mapping[str, Sequence[bytes]]
+    placement_key: int
+    parent_hash: bytes | None = None
+    writeback: bool = False
+    orphaned: bool = False
+
 
 @dataclass
 class _PendingTransfer:
@@ -108,12 +234,22 @@ class _PendingTransfer:
     ``blocks`` are pinned per leaf until the copy lands, so nothing evicts or
     reuses them mid-copy. ``commit_hashes`` is set only for onloads, whose
     prefix-cache publish is deferred until the H2D has actually landed.
+    ``parent_hash`` is the hash before an offloaded run, or before an
+    onload's first block, in its chain, and ``publishes`` what a peer
+    write-back, or an offload held behind one, publishes once it settles. An
+    offload whose ``parent_hash`` is unpublished settles behind it, until a
+    write-back's ``hold_deadline`` passes.
     """
 
     event: KVTransfer
     blocks: dict[str, list[LittleKVCacheBlock]]
     commit_hashes: list[bytes] | None = None
     splice: _OnloadSplice | None = None
+    parent_hash: bytes | None = None
+    publishes: frozenset[bytes] = frozenset()
+    hold_deadline: float | None = None
+    hold_expired: bool = False
+    held_since: float | None = None
 
     def pinned_blocks(self) -> Iterator[LittleKVCacheBlock]:
         """Every block this transfer pins, across all its leaves."""
@@ -133,6 +269,10 @@ class _PendingLookup:
     last two hand the handle back at once and read as a miss, so a request
     is never held out of the batch for good and an idle engine does not
     keep polling a lookup that will never answer.
+
+    ``on_drop`` counts the drop when the handle goes back, including a
+    give-up inside a poll. ``hint`` is the cache hint the lookup was asked
+    with, kept to label that count.
     """
 
     def __init__(
@@ -141,14 +281,34 @@ class _PendingLookup:
         handle: KVLookup,
         first_block: int,
         started_at: float,
+        hint: bytes | None,
+        on_drop: Callable[
+            [_PendingLookup, ConnectorLookupDrop, int | None], None
+        ],
     ) -> None:
         self.handle = handle
         self.first_block = first_block
+        self.hint = hint
         self.missed = False
+        # The run the answer offered, once a drop count has read it.
+        self.answer_run: int | None = None
         self._connector = connector
+        self._on_drop = on_drop
         self._started_at = started_at
         self._answered = False
         self._returned = False
+        self._masks: Mapping[str, Sequence[bool]] | None = None
+
+    def masks(self) -> Mapping[str, Sequence[bool]]:
+        """Returns the connector's answer, reading the handle only once.
+
+        A handle is read once by contract, but the answer is read both by
+        :meth:`JengaBlockManager.active_length_after_alloc` and by the
+        ``alloc`` that loads from it.
+        """
+        if self._masks is None:
+            self._masks = self.handle.masks()
+        return self._masks
 
     def is_answered(self) -> bool:
         """Returns whether the lookup can be consumed.
@@ -166,7 +326,7 @@ class _PendingLookup:
                 "cache miss",
                 self._connector.name,
             )
-            self._give_up()
+            self._give_up("poll_failed")
             return True
 
         if complete:
@@ -178,7 +338,7 @@ class _PendingLookup:
                 self._connector.name,
                 _CONNECTOR_LOOKUP_TIMEOUT_S,
             )
-            self._give_up()
+            self._give_up("timeout")
         return self._answered
 
     def age_s(self) -> float:
@@ -196,18 +356,140 @@ class _PendingLookup:
             and self.age_s() >= _LOOKUP_HAND_BACK_AGE_S
         )
 
-    def abandon(self) -> None:
-        """Hands the handle back, once however often this is called."""
+    def known_masks(self) -> Mapping[str, Sequence[bool]] | None:
+        """Returns the answer if it is in hand, or ``None``.
+
+        Never polls the handle, so counting a drop cannot change when an
+        answer is seen. ``None`` for a lookup given up on and for one not
+        yet seen to answer.
+        """
+        if self.missed:
+            return None
+        if (
+            self._masks is None
+            and not self._answered
+            and not isinstance(self.handle, CompletedLookup)
+        ):
+            return None
+        return self.masks()
+
+    def abandon(
+        self, reason: ConnectorLookupDrop, blocks: int | None = None
+    ) -> None:
+        """Hands the handle back, once however often this is called.
+
+        Only the call that hands it back counts the drop, under ``reason``,
+        costing ``blocks`` when the caller measured them.
+        """
         if self._returned:
             return
         self._returned = True
-        self._connector.abandon_lookup(self.handle)
+        try:
+            self._on_drop(self, reason, blocks)
+        finally:
+            self._connector.abandon_lookup(self.handle)
 
-    def _give_up(self) -> None:
+    def _give_up(self, reason: ConnectorLookupDrop) -> None:
         """Hands the handle back and reads as a miss from now on."""
         self.missed = True
         self._answered = True
-        self.abandon()
+        self.abandon(reason)
+
+
+class _PendingProbe:
+    """A connector probe started when a request was priced, read later.
+
+    Asked over ``hashes``, the request's whole chain, so the answer covers
+    wherever the request's device hit ends when it is read. Pricing reads
+    it again while the request waits in its pool, and the request's first
+    allocation reads it to skip the lease a miss would have found nothing
+    with, and hands the lease the co-located run it found. It is never
+    waited on: a handle that has not answered, that raised when polled, or
+    that answered nothing reads as no answer, and the lease decides what
+    the connector holds as it did without a probe.
+    """
+
+    _logged_failure = False
+
+    def __init__(
+        self,
+        connector: KVConnector,
+        handle: KVProbe,
+        hashes: list[bytes],
+        started_at: float,
+    ) -> None:
+        self.hashes = hashes
+        self._connector = connector
+        self._handle = handle
+        self._started_at = started_at
+        self._answers: Sequence[Mapping[str, Sequence[bool]]] | None = None
+        self._runs: Sequence[Mapping[str, int]] | None = None
+        self._answered = False
+
+    def age_s(self) -> float:
+        """Returns how long ago the probe started, in seconds."""
+        return time.monotonic() - self._started_at
+
+    def is_answered(self) -> bool:
+        """Returns whether the probe is done answering. Never blocks or raises.
+
+        Sticky: a probe read as done is never polled again, so one that
+        answers after its age ran out stays unanswered.
+        """
+        if self._answered:
+            return True
+        try:
+            if self._handle.is_complete():
+                self._answers = self._handle.masks()
+                self._answered = True
+                self._runs = self._read_runs()
+        except Exception:
+            # Once per process, since a connector that fails one read fails
+            # every request's, and the scheduler thread logs each.
+            log = (
+                logger.debug
+                if _PendingProbe._logged_failure
+                else logger.exception
+            )
+            _PendingProbe._logged_failure = True
+            log(
+                "reading a %s presence answer failed, so its request is "
+                "priced from the device tier alone",
+                self._connector.name,
+                exc_info=True,
+            )
+            self._answered = True
+        if not self._answered and self.age_s() >= _PRESENCE_PROBE_AGE_S:
+            self._answered = True
+        return self._answered
+
+    def answers(self) -> Sequence[Mapping[str, Sequence[bool]]] | None:
+        """Returns the probe's answer per replica, or ``None`` without one."""
+        if not self.is_answered():
+            return None
+        return self._answers
+
+    def colocated_runs(self) -> Sequence[Mapping[str, int]] | None:
+        """Returns the co-located run per replica and leaf, or ``None``."""
+        if not self.is_answered():
+            return None
+        return self._runs
+
+    def _read_runs(self) -> Sequence[Mapping[str, int]] | None:
+        """Reads the answered handle's co-located runs, ``None`` if it raises.
+
+        The runs only move where a lease starts its peer read, so a handle
+        that fails here keeps its masks.
+        """
+        try:
+            return self._handle.colocated_runs()
+        except Exception:
+            logger.debug(
+                "reading a %s presence answer's co-located runs failed",
+                self._connector.name,
+                exc_info=True,
+            )
+            return None
 
 
 class _PendingLookupTransfer:
@@ -242,6 +524,18 @@ class _PendingLookupTransfer:
         return
 
 
+def _answer_past(
+    pending: _PendingLookup, num_device_blocks: int
+) -> dict[str, Sequence[bool]]:
+    """Returns the part of an answer past a device hit of that many blocks.
+
+    The lookup was asked from its ``first_block``, so a device hit that grew
+    while it was out has already served the start of the answer.
+    """
+    offset = num_device_blocks - pending.first_block
+    return {leaf_id: mask[offset:] for leaf_id, mask in pending.masks().items()}
+
+
 @dataclass(frozen=True)
 class _PageCopy:
     """One leaf's page, fetched from another replica's device memory.
@@ -263,8 +557,21 @@ def create_pools(
 ) -> list[JengaBlockPool]:
     """Returns one pool per replica, each tiling the same huge blocks."""
     ratios = {leaf_id: leaf.ratio for leaf_id, leaf in leaf_infos.items()}
+    min_huge_bid = min_huge_bid_for_top_fraction(
+        num_huge_blocks, _TOP_BLOCK_FRACTION
+    )
+    if min_huge_bid:
+        logger.warning(
+            "MODULAR_KV_JENGA_DEBUG_TOP_BLOCK_FRACTION=%s: allocating only"
+            " huge blocks %d..%d, so KV capacity is cut to that share. For"
+            " tests only.",
+            _TOP_BLOCK_FRACTION,
+            min_huge_bid,
+            num_huge_blocks - 1,
+        )
     return [
-        JengaBlockPool(num_huge_blocks, ratios) for _ in range(num_replicas)
+        JengaBlockPool(num_huge_blocks, ratios, min_huge_bid=min_huge_bid)
+        for _ in range(num_replicas)
     ]
 
 
@@ -285,7 +592,7 @@ def _max_seq_len_fitting_in_geometry(
     Args:
         leaves: The leaves the pool serves.
         block_size: Tokens per page.
-        allocatable_huge_blocks: Huge blocks excluding the null block.
+        allocatable_huge_blocks: Huge blocks allocation may hand out.
         cache_ratios: Little pages of each leaf per huge block.
         enable_prefix_caching: Whether states hold a checkpoint block.
     """
@@ -390,11 +697,27 @@ def create_kv_group_coordinator(
     raise ValueError(f"no coordinator holds a {group_id} group")
 
 
+@dataclass(frozen=True)
+class _RequestResumableState:
+    """Where a request can resume."""
+
+    boundaries: tuple[int, ...] = ()
+    """Page boundaries, counted in blocks, lowest first. Each cache keeps the
+    blocks needed to resume at any of them."""
+
+    committed_idx: int = -1
+    """The request's committed index when ``boundaries`` was computed. If it
+    has not changed, nothing new was committed, so ``boundaries`` is reused."""
+
+
 @dataclass
 class RequestCacheState:
     """Everything the manager tracks for one live request."""
 
     replica_idx: int
+
+    placement_key: int
+    """The connector placement key every offload of the request carries."""
 
     hashes: list[bytes] = field(default_factory=list)
     """The chained key of each full block of the request's tokens."""
@@ -423,6 +746,20 @@ class RequestCacheState:
     connector_lookup_hand_backs: int = 0
     """How often the scheduler handed back an answered lookup, which
     ``_MAX_CONNECTOR_LOOKUP_HAND_BACKS`` bounds."""
+
+    resumable: _RequestResumableState = _RequestResumableState()
+    """Where the request can currently resume."""
+
+    peer_loaded_hashes: dict[str, list[bytes]] = field(default_factory=dict)
+    """The hashes, per streamed leaf, a landed onload read from a remote peer
+    rather than the connector's own tier, which are written back to that tier
+    once queued for offload. An onload that landed inside an ``alloc`` waits
+    here until that alloc ends or rolls it back, either of which queues it."""
+
+    peer_onload: _OnloadSplice | None = None
+    """The in-flight onload whose transfer reports peer-filled blocks. Its
+    landing records them only while it is still this one, so an onload rolled
+    back before it landed records nothing."""
 
     def lookup_is_stale(self) -> bool:
         """Returns whether the answer is too old to load and is asked again.
@@ -492,6 +829,16 @@ class _PoolOccupancy:
 class JengaBlockManager:
     """Assigns blocks to requests and manages prefix cache hits."""
 
+    def allocate_block(
+        self, replica_idx: int, leaf_id: str
+    ) -> LittleKVCacheBlock:
+        """Allocates bookkeeping-only blocks when there is no slab owner.
+
+        The device cache manager overrides this to initialize its memory.
+        All request mutations and allocations run on the scheduler thread.
+        """
+        return self.pools[replica_idx].alloc_block(leaf_id)
+
     def __init__(
         self,
         pools: Sequence[JengaBlockPool],
@@ -558,17 +905,46 @@ class JengaBlockManager:
         }
         self._cacheable_leaf_ids = list(self._cacheable_groups)
         self._requests: dict[RequestID, RequestCacheState] = {}
+        # Pricing probes by request, claimed or not: a request is priced
+        # before it is claimed, and its probe is read at its first alloc.
+        self._pending_probes: dict[RequestID, _PendingProbe] = {}
+        # Pricing's hash chain by request, until a claim takes it over. An
+        # unrun request's tokens do not change, so neither does its chain.
+        self._priced_hashes: dict[RequestID, list[bytes]] = {}
+        self._async_presence = _env_flag(ASYNC_PRESENCE_ENV_VAR)
+        self._probed_miss_skip = _env_flag(PROBED_MISS_SKIP_ENV_VAR)
+        self._refresh_lookup_device_hit = _env_flag(
+            REFRESH_LOOKUP_DEVICE_HIT_ENV_VAR, default=False
+        )
 
         # State for the KVConnector.
         self._connector = connector
+        # One bound method every lookup shares, so starting one allocates
+        # nothing to count its drop.
+        self._on_lookup_drop = self._count_lookup_drop
+        # Admission recency touches, applied once the forward has launched so
+        # they stay off the allocation path. Only recency: a block being loaded
+        # is pinned by the load. A device hit's host copy is not, so one at
+        # the tier's LRU tail can be evicted by an offload that runs first,
+        # which costs a later refetch and is accepted.
+        self._deferred_touches: list[tuple[list[bytes], int]] = []
+
+        self.with_checkpointer(Checkpointer.factory().disabled().build())
 
         self._pending_transfers: list[list[_PendingTransfer]] = [
             [] for _ in range(self._num_replicas)
         ]
-        # Runs of newly committed hashes awaiting an `offload` call.
-        self._pending_offloads: list[list[list[bytes]]] = [
+        # What the next `offload` call sends, per replica: committed runs and
+        # peer write-backs, each with its parent hash, and checkpoints.
+        self._pending_offloads: list[list[_QueuedOffload]] = [
             [] for _ in range(self._num_replicas)
         ]
+        # Queued write-backs plus tracked transfers that publish something,
+        # on every replica. While none exist nothing can be held, so the hold
+        # scans are skipped, as with the option off.
+        self._holders_outstanding = 0
+        # Blocks of abandoned loads, kept out of use for the life of the engine.
+        self._quarantined_blocks = 0
 
     # ============================================================================
     # Request Lifecycle APIs
@@ -584,7 +960,11 @@ class JengaBlockManager:
                 f"Request is already claimed, on replica "
                 f"{existing.replica_idx}: {req_id}"
             )
-        self._requests[req_id] = RequestCacheState(replica_idx=replica_idx)
+        self._requests[req_id] = RequestCacheState(
+            replica_idx=replica_idx,
+            placement_key=_placement_key(req_id),
+            hashes=list(self._priced_hashes.pop(req_id, ())),
+        )
         for group in self._groups.values():
             group.claim(req_id)
 
@@ -592,6 +972,54 @@ class JengaBlockManager:
     def groups(self) -> Mapping[str, KVGroupCoordinatorInterface]:
         """The per-leaf coordinators this manager owns, keyed by leaf id."""
         return self._groups
+
+    def populate_checkpointer(
+        self, factory: CheckpointerFactory
+    ) -> CheckpointerFactory:
+        """Populates ``factory`` with the queries this cache answers.
+
+        Disables the factory unless this cache has a connector and prefix
+        caching enabled: checkpoints are persisted through the connector, and
+        only committed blocks can be checkpointed.
+
+        Returns:
+            ``factory``, for chaining.
+        """
+        if self._connector is None or not self._enable_prefix_caching:
+            return factory.disabled()
+
+        def candidate_at_or_before(
+            request_id: RequestID, position: int
+        ) -> int | None:
+            # Only a boundary the request can resume from is resident.
+            state = self._requests.get(request_id)
+            if state is None:
+                return None
+            fits = [
+                p
+                for b in state.resumable.boundaries
+                if (p := b * self._block_size) <= position
+            ]
+            return fits[-1] if fits else None
+
+        return factory.with_candidate_at_or_before(candidate_at_or_before)
+
+    def with_checkpointer(self, checkpointer: Checkpointer) -> None:
+        """Sets the checkpointer that decides where this cache checkpoints.
+
+        A cache with a full prefix dependency is offloaded as each block
+        commits. Every other cacheable leaf is offloaded only at checkpoints,
+        unless the checkpointer takes none, in which case it streams too.
+        """
+        self._checkpointer = checkpointer
+        checkpoints = any(
+            checkpointer.handles(kind) for kind in CheckpointEventKind
+        )
+        self._streamed_leaf_ids = [
+            leaf_id
+            for leaf_id, group in self._cacheable_groups.items()
+            if group.has_full_prefix_dependency or not checkpoints
+        ]
 
     def contains(self, ctx: TextContext) -> bool:
         """Returns whether the request is registered with the block manager."""
@@ -604,21 +1032,152 @@ class JengaBlockManager:
         req_id = ctx.request_id
         replica_idx = self._replica_of(ctx)
 
+        self._checkpointer.record(
+            CheckpointEvent(
+                req_id, CheckpointEventKind.RELEASE, ctx.tokens.processed_length
+            )
+        )
+        # Normally queued when the onload landed; this covers an alloc that
+        # raised before queueing what it landed. Best effort: another request
+        # may have device-hit those blocks and posted a tail past them in the
+        # meantime, which nothing held because this write-back was in neither
+        # queue.
+        self._queue_peer_writeback(self._requests[req_id])
+        self.offload(replica_idx)
+
         for group in self._groups.values():
             group.release(req_id, replica_idx)
 
+        self._apply_deferred_touches()
         self._touch_committed_sequence(ctx)
 
         # The pages are already free, so the request goes before the hand
         # back and one that raises cannot leave it claimed over them.
         state = self._requests.pop(req_id)
-        self._abandon_pending_lookup(state)
+        self._pending_probes.pop(req_id, None)
+        self._priced_hashes.pop(req_id, None)
+        self._abandon_pending_lookup(state, "release")
+        self._record_lookup_retries(state)
 
-    def _abandon_pending_lookup(self, state: RequestCacheState) -> None:
+    def abandon_presence(self, ctx: TextContext) -> None:
+        """Drops the request's pricing probe, for one released unclaimed."""
+        self._pending_probes.pop(ctx.request_id, None)
+        self._priced_hashes.pop(ctx.request_id, None)
+
+    def awaits_presence(self, ctx: TextContext) -> bool:
+        """Returns whether the request's pricing probe is still out."""
+        probe = self._pending_probes.get(ctx.request_id)
+        return probe is not None and not probe.is_answered()
+
+    def _abandon_pending_lookup(
+        self, state: RequestCacheState, reason: ConnectorLookupDrop
+    ) -> None:
         """Hands back a lookup the request started and will never load from."""
         pending, state.pending_lookup = state.pending_lookup, None
         if pending is not None:
-            pending.abandon()
+            pending.abandon(reason)
+
+    def _count_lookup_drop(
+        self,
+        pending: _PendingLookup,
+        reason: ConnectorLookupDrop,
+        blocks: int | None,
+    ) -> None:
+        """Counts a lookup whose handle goes back without a load.
+
+        ``blocks`` is what a drop at the load measured past the device hit
+        then. Elsewhere the drop costs the run the answer offered.
+        """
+        run = self._answer_run(pending)
+        answer: ConnectorLookupAnswer = (
+            "unseen" if run is None else "offered" if run else "empty"
+        )
+        self._record_lookup_drop(
+            reason,
+            answer,
+            (run or 0) if blocks is None else blocks,
+            hinted=self._routes_hint(pending.hint),
+        )
+
+    def _answer_run(self, pending: _PendingLookup) -> int | None:
+        """Returns the run a lookup's answer offered, in prompt blocks.
+
+        Counted from the lookup's ``first_block``, which is where the device
+        hit ended when it was asked. ``None`` without an answer in hand, or
+        with one too broken to read, which the load could not have used
+        either. Read once per lookup, and never raises, because it runs on
+        paths that are already unwinding.
+        """
+        if pending.answer_run is not None:
+            return pending.answer_run
+        try:
+            masks = pending.known_masks()
+            if masks is None:
+                return None
+            pending.answer_run = self._longest_connector_hit(masks)
+        except (KeyboardInterrupt, SystemExit):
+            raise
+        except BaseException:
+            # BaseException because a pyo3 PanicException is not an Exception.
+            logger.debug(
+                "counting a dropped lookup could not read its answer",
+                exc_info=True,
+            )
+            return None
+        return pending.answer_run
+
+    def _routes_hint(self, hint: bytes | None) -> bool:
+        """Returns whether a lookup asked with ``hint`` was routed by it."""
+        return (
+            hint is not None
+            and self._connector is not None
+            and self._connector.routes_hint(hint)
+        )
+
+    def _record_lookup_drop(
+        self,
+        reason: ConnectorLookupDrop,
+        answer: ConnectorLookupAnswer,
+        blocks: int,
+        *,
+        hinted: bool,
+    ) -> None:
+        """Counts one dropped lookup answer and the ``blocks`` it cost."""
+        drops = self._metrics.connector_lookup_drops
+        key = (reason, answer, hinted)
+        drops[key] = drops.get(key, 0) + 1
+        if blocks:
+            dropped = self._metrics.connector_lookup_dropped_blocks
+            blocks_key = (reason, hinted)
+            dropped[blocks_key] = dropped.get(blocks_key, 0) + blocks
+
+    def _record_lookup_shrink(self, depth: int) -> None:
+        """Counts a device hit that shrank ``depth`` blocks under a lookup."""
+        shrinks = self._metrics.connector_lookup_shrink_depths
+        shrinks[depth] = shrinks.get(depth, 0) + 1
+
+    def _record_lookup_retries(self, state: RequestCacheState) -> None:
+        """Records a released claim's re-asks and hand backs, when it had any.
+
+        Claims with none are skipped, so the common release costs two
+        compares and the distributions describe the claims that retried.
+        """
+        if state.connector_lookup_reasks:
+            reasks = self._metrics.connector_lookup_reasks_per_request
+            count = state.connector_lookup_reasks
+            reasks[count] = reasks.get(count, 0) + 1
+        if state.connector_lookup_hand_backs:
+            hand_backs = self._metrics.connector_lookup_hand_backs_per_request
+            count = state.connector_lookup_hand_backs
+            hand_backs[count] = hand_backs.get(count, 0) + 1
+
+    def _apply_deferred_touches(self) -> None:
+        """Sends the connector the admission touches queued since the last."""
+        touches, self._deferred_touches = self._deferred_touches, []
+        connector = self._connector
+        for hashes, replica_idx in touches:
+            assert connector is not None
+            connector.touch(hashes, replica_idx=replica_idx)
 
     def _touch_committed_sequence(self, ctx: TextContext) -> None:
         """Re-ranks the request's whole committed sequence in the external tier.
@@ -707,8 +1266,16 @@ class JengaBlockManager:
             )
 
         for group in self._groups.values():
-            group.grow(ctx.request_id, num_required_blocks, replica_idx)
+            group.grow(
+                ctx.request_id,
+                num_required_blocks,
+                replica_idx,
+                allocation_owner=self,
+            )
 
+        # An onload that landed in place is queued as the alloc ends, or by
+        # the rollback if the alloc rolls it back.
+        self._queue_peer_writeback(self._state_of(ctx))
         return transfer
 
     @traced
@@ -723,6 +1290,8 @@ class JengaBlockManager:
         to load, or one the device hit it was asked past shrank under, is
         asked again rather than consumed, so it reads ``True``, until the
         request's re-asks after a shrink run out and the rest is computed.
+        A first chunk whose pricing probe answered a miss past its device
+        hit reads ``False``, since that alloc leases nothing.
         """
         state = self._state_of(ctx)
         if (
@@ -741,7 +1310,16 @@ class JengaBlockManager:
         )
         pending = state.pending_lookup
         if pending is None or state.lookup_is_stale():
-            return num_device_blocks < len(desired_hashes)
+            remaining = desired_hashes[num_device_blocks:]
+            if not remaining or pending is not None:
+                return bool(remaining)
+            # A pricing probe that answered this chunk a miss leaves nothing
+            # to lease, so the deferred alloc starts no lookup.
+            first = state.committed_idx // self._block_size + num_device_blocks
+            return (
+                self._probed_run(ctx, self._replica_of(ctx), first, remaining)
+                != 0
+            )
         return (
             pending.is_answered()
             and not pending.missed
@@ -781,6 +1359,57 @@ class JengaBlockManager:
         """
         return self._state_of(ctx).pending_lookup is not None
 
+    def active_length_after_alloc(self, ctx: TextContext) -> int:
+        """Returns how many tokens the request's next deferred ``alloc`` leaves.
+
+        Settles landed transfers first and polls the request's lookup, as
+        ``alloc`` does, but takes no pages for the request, so a caller can
+        check it against a budget before ``alloc`` changes it. A failed
+        onload reads as rolled back to its whole prompt, crediting none of
+        the device hit ``alloc`` then takes again. An answered lookup reads
+        as loading the longest run its answer serves past the device hit.
+        A load the connector refuses or fails, or one the pool has no room
+        for, leaves the request more. Anything else reads the active length
+        the request has now, which reuse only shrinks, and so does a request
+        never claimed.
+        """
+        self.poll_transfers()
+        state = self._requests.get(ctx.request_id)
+        if state is None:
+            return ctx.tokens.active_length
+        if state.failed_onload is not None:
+            return ctx.tokens.processed_length + ctx.tokens.active_length
+
+        pending = state.pending_lookup
+        if (
+            pending is None
+            or not self._enable_prefix_caching
+            or ctx.tokens.processed_length != 0
+            or not pending.is_answered()
+            or state.lookup_is_stale()
+        ):
+            return ctx.tokens.active_length
+
+        self._compute_hashes_for_request(ctx)
+        desired_hashes = state.hashes[state.committed_idx // self._block_size :]
+        num_device_blocks = self._count_device_prefix_blocks(
+            desired_hashes, self._replica_of(ctx)
+        )
+        num_loaded = 0
+        if (
+            not pending.missed
+            and not state.skips_connector
+            and num_device_blocks >= pending.first_block
+        ):
+            num_loaded = self._longest_connector_hit(
+                _answer_past(pending, num_device_blocks)
+            )
+        reused = (
+            state.committed_idx
+            + (num_device_blocks + num_loaded) * self._block_size
+        )
+        return ctx.tokens.active_length - reused
+
     def hand_back_lookup(self, ctx: TextContext) -> bool:
         """Hands back the request's lookup without loading from it.
 
@@ -811,7 +1440,7 @@ class JengaBlockManager:
             return False
 
         state.connector_lookup_hand_backs += 1
-        self._abandon_pending_lookup(state)
+        self._abandon_pending_lookup(state, "hand_back")
         return True
 
     def alloc_dummy(self, ctx: TextContext, replica_idx: int = 0) -> None:
@@ -830,7 +1459,19 @@ class JengaBlockManager:
 
     @traced
     def step(self, ctx: TextContext) -> None:
-        """Records what the forward just wrote and slides every window."""
+        """Records what the forward just wrote and slides every window.
+
+        Each cache then frees the blocks the request no longer needs, keeping
+        what resuming at ``resumable``'s boundaries needs.
+        """
+        # The scheduler polls an onload itself, so the request can run on a
+        # copy that landed after the last drain. Draining it here queues its
+        # write-back ahead of the tail this step commits. The drain covers
+        # every replica's transfers, so the first such step in a batch lands
+        # the others too; revisit if `poll_transfers` grows costly.
+        if self._state_of(ctx).peer_onload is not None:
+            self.poll_transfers()
+        self._apply_deferred_touches()
         replica_idx = self._replica_of(ctx)
         write_ranges = ctx.kv_cache_write_ranges
         ctx.kv_cache_write_ranges = {}
@@ -852,66 +1493,145 @@ class JengaBlockManager:
                 group.record_full_write(
                     ctx.request_id, ctx.tokens.processed_length
                 )
+        keep: tuple[int, ...] = ()
         if self._enable_prefix_caching:
             self._commit_blocks_into_prefix_cache(ctx, replica_idx)
+            keep = self._update_resumable(ctx)
 
         num_filled_blocks = self._num_filled_blocks(ctx)
         for group in self._groups.values():
-            group.advance(ctx.request_id, num_filled_blocks, replica_idx)
+            group.advance(
+                ctx.request_id, num_filled_blocks, replica_idx, keep=keep
+            )
+
+    def _update_resumable(self, ctx: TextContext) -> tuple[int, ...]:
+        """Returns where the request can resume, and records it on the request.
+
+        That is the committed boundary and, on the step that commits past the
+        end of a page-aligned prompt, the boundary a replay of it resumes from,
+        each only if every cache holds what resuming there needs.
+        """
+        state = self._state_of(ctx)
+        last = state.resumable
+        if (
+            last.committed_idx == state.committed_idx
+            and len(last.boundaries) <= 1
+        ):
+            return last.boundaries
+        candidates: list[int] = []
+        if self._checkpointer.handles(CheckpointEventKind.END_OF_PROMPT) and (
+            replay := self._distinct_replay_boundary(
+                ctx, last.committed_idx, state.committed_idx
+            )
+        ):
+            candidates.append(replay)
+        candidates.append(state.committed_idx // self._block_size)
+        state.resumable = _RequestResumableState(
+            tuple(
+                b for b in candidates if self._resumable_at(ctx.request_id, b)
+            ),
+            state.committed_idx,
+        )
+        return state.resumable.boundaries
+
+    def _distinct_replay_boundary(
+        self, ctx: TextContext, start: int, end: int
+    ) -> int | None:
+        """Returns where a replay resumes, if not where the prompt's end commits.
+
+        Only for a prompt that ends after ``start`` and at or before ``end``.
+        A replay recomputes the prompt's last token, so it resumes at the
+        start of the page holding that token. Unless the prompt ends on a page
+        boundary, that is the boundary its end commits, and this returns
+        ``None``.
+        """
+        prompt_end = ctx.tokens.prompt_length
+        if prompt_end % self._block_size or not start < prompt_end <= end:
+            return None
+        return prompt_end // self._block_size - 1 or None
+
+    def _publishes_states(self, ctx: TextContext) -> bool:
+        """Whether the forward that just ran may publish its recurrent state.
+
+        Not when it ends a page-aligned prompt whose replay can already
+        resume; the request keeps that state and continues in place.
+        """
+        state = self._state_of(ctx)
+        replay = self._distinct_replay_boundary(
+            ctx, state.committed_idx, ctx.tokens.processed_length
+        )
+        return not (
+            self._checkpointer.handles(CheckpointEventKind.END_OF_PROMPT)
+            and replay in state.resumable.boundaries
+        )
 
     def get_prefix_cache_hit_counts(
         self, ctx: TextContext
     ) -> list[PrefixCacheHits]:
         """Counts the number of prefix cache hits for a request per replica.
 
-        Read-only. With cross-replica copies on, a block held by any replica
-        counts as a hit, without checking there is room to copy it in.
-
-        Both halves run the same reconcile the reuse path runs, the device
-        one over the block pools and the external one over the connector's
-        masks, so this cannot disagree with what a real admit would serve
-        on the leaves the masks cover. The external half is one ``probe``
-        over the whole chain, answered for every replica at once since the
-        connector's tiers are shared, and read from wherever each replica's
-        device hit ends. A probe may answer for one representative leaf, as
-        the dKV connector does against a server without presence, so only
-        the leaves it covers are reconciled, and the count can then exceed
-        what an admit serves when another leaf holds less. A connector with
-        no probe is asked with a ``lookup`` per replica instead, which is
-        advisory, and this never goes on to load. The dKV connector declines
-        the probe only for a tree without a full-attention leaf. Its one
-        caller, the prefix-aware DP prefill balancer, fails open.
+        With cross-replica copies on, the replicas holding the longest local
+        run also count what copies from peers would add, without checking
+        there is room to copy it in; the rest count what they hold. The
+        external count comes from one connector probe over the whole chain. A
+        connector that can start its probe has it started on the first call,
+        and the request counts its device tier alone until the probe
+        answers (see :meth:`awaits_presence`). The probe is kept for the
+        request's first deferred allocation. A probe that covers only one
+        representative leaf can count more than an admit serves when
+        another leaf holds less. A connector with no probe is asked with an
+        advisory ``lookup`` per replica instead.
 
         Returns:
             A list of PrefixCacheHits for each replica.
         """
-        desired_hashes = self._compute_block_hashes(ctx, [])
+        connector = self._connector
+        probe = self._pending_probes.get(ctx.request_id)
+        desired_hashes = (
+            probe.hashes
+            if probe is not None
+            else self._priced_hashes.get(ctx.request_id)
+        )
+        if desired_hashes is None:
+            desired_hashes = self._compute_block_hashes(ctx, [])
+            self._priced_hashes[ctx.request_id] = desired_hashes
         device_hits = [
             self._find_longest_device_prefix_cache_hit(
-                desired_hashes, replica_idx, self._cross_replica_copy_enabled
+                desired_hashes, replica_idx, False
             )
             for replica_idx in range(self._num_replicas)
         ]
+        if self._cross_replica_copy_enabled:
+            # Crediting copies to every replica would price them all the same
+            # and route requests away from the replica holding their prefix.
+            best = max(device_hits)
+            cross = self._find_longest_cross_replica_hit(
+                desired_hashes, device_hits.index(best), best
+            )
+            device_hits = [
+                cross if num_hit_blocks == best else num_hit_blocks
+                for num_hit_blocks in device_hits
+            ]
         probed = None
-        if self._connector is not None and any(
+        if connector is not None and any(
             num_hit_blocks < len(desired_hashes)
             for num_hit_blocks in device_hits
         ):
-            # TODO(CLIN-2105): The probe still runs on the scheduler thread,
-            # a few ms per presence call against a healthy dKV but up to its
-            # RPC timeout against a slow one, and a request requeued under KV
-            # pressure is priced again on every pass. Move it behind
-            # start_presence once presence time shows up in batch creation.
-            probed = self._connector.probe(
-                desired_hashes,
-                range(self._num_replicas),
-                hint=ctx.dkv_cache_hint,
-            )
+            if probe is None:
+                probe = self._start_presence_probe(ctx, desired_hashes)
+            if probe is not None:
+                probed = probe.answers()
+            else:
+                probed = connector.probe(
+                    desired_hashes,
+                    range(self._num_replicas),
+                    hint=ctx.dkv_cache_hint,
+                )
 
         hit_counts: list[PrefixCacheHits] = []
         for replica_idx, num_hit_blocks in enumerate(device_hits):
             remaining = desired_hashes[num_hit_blocks:]
-            if self._connector is None or not remaining:
+            if connector is None or not remaining:
                 num_external_blocks = 0
             elif probed is not None:
                 num_external_blocks = self._longest_connector_hit(
@@ -921,10 +1641,17 @@ class JengaBlockManager:
                     },
                     covered_only=True,
                 )
+            elif probe is not None:
+                # Out, or answered nothing: the external run is unknown and
+                # priced as none rather than asked for on this thread.
+                num_external_blocks = 0
             else:
                 num_external_blocks = (
                     self._find_longest_connector_prefix_cache_hit(
-                        remaining, replica_idx, ctx.dkv_cache_hint
+                        remaining,
+                        replica_idx,
+                        ctx.dkv_cache_hint,
+                        chain_start=num_hit_blocks,
                     )
                 )
             hit_counts.append(
@@ -948,38 +1675,81 @@ class JengaBlockManager:
 
     @traced
     def offload(self, replica_idx: int = 0) -> None:
-        """Offloads the recently committed blocks to the connector.
+        """Offloads the recently committed blocks and the pending checkpoints.
 
-        A run stops at the first hash an attention leaf has evicted. A
-        recurrent leaf holds only checkpoint boundaries, so its missing hashes
-        are skipped.
+        A checkpoint offloads what each leaf needs to resume at it, except
+        the leaves streamed as they commit. A leaf with a full prefix
+        dependency stops at its first missing block, since a reload needs
+        everything before it. A windowed leaf skips a missing block instead:
+        each block it published is a whole page of valid KV, and a window
+        reload needs only its own window, so the blocks past a gap (a page
+        never fully written, or one evicted since it was queued) still serve
+        the windows that do not contain it. A request holds its committed
+        blocks until it is released, which offloads first, and keeps what a
+        checkpoint reads until after the next offload, so only a streamed
+        leaf that frees blocks as it slides can have evicted one.
         """
         connector = self._connector
         if connector is None:
             return
+        for checkpoint in self._checkpointer.checkpoint():
+            state = self._requests[checkpoint.request_id]
+            num_blocks = checkpoint.position // self._block_size
+            needed: dict[str, Sequence[bytes]] = {}
+            for leaf_id, group in self._cacheable_groups.items():
+                if leaf_id in self._streamed_leaf_ids:
+                    continue
+                held = group.blocks_held_of_connector_hit(num_blocks)
+                needed[leaf_id] = state.hashes[num_blocks - held : num_blocks]
+            if needed:
+                self._pending_offloads[state.replica_idx].append(
+                    _QueuedOffload(needed, state.placement_key)
+                )
+        if not self._pending_offloads[replica_idx]:
+            return
         pool = self.pools[replica_idx]
-        for hashes in self._pending_offloads[replica_idx]:
+        # A run whose parent is unpublished is held, here at posting as
+        # `poll_transfers` holds it later. A checkpoint carries no parent and
+        # is never held: write-back covers streamed leaves only.
+        now = time.monotonic()
+        unpublished = (
+            self._unpublished_hashes(now, skip_queued=replica_idx)
+            if self._holders_outstanding
+            else set()
+        )
+        for queued in self._pending_offloads[replica_idx]:
             src: dict[str, list[LittleKVCacheBlock]] = {
                 leaf_id: [] for leaf_id in self._cacheable_leaf_ids
             }
             block_hashes: dict[str, list[bytes]] = {
                 leaf_id: [] for leaf_id in self._cacheable_leaf_ids
             }
-            for block_hash in hashes:
-                held = {
-                    leaf_id: pool.prefix_caches[leaf_id].get(block_hash)
-                    for leaf_id in self._cacheable_leaf_ids
-                }
-                if any(
-                    block is None
-                    for leaf_id, block in held.items()
-                    if not self._groups[leaf_id].group_id.is_recurrent()
-                ):
-                    break
-                for leaf_id, block in held.items():
-                    if block is not None:
-                        src[leaf_id].append(block)
-                        block_hashes[leaf_id].append(block_hash)
+            writeback = queued.writeback
+            parent_hash = queued.parent_hash
+            for leaf_id, hashes in queued.hashes.items():
+                prefix_cache = pool.prefix_caches[leaf_id]
+                stops_at_gap = self._cacheable_groups[
+                    leaf_id
+                ].has_full_prefix_dependency
+                for block_hash in hashes:
+                    block = prefix_cache.get(block_hash)
+                    if block is None:
+                        if stops_at_gap:
+                            break
+                        continue
+                    src[leaf_id].append(block)
+                    block_hashes[leaf_id].append(block_hash)
+                if writeback:
+                    sent = len(block_hashes[leaf_id])
+                    self._metrics.dkv_peer_writeback_blocks += sent
+                    if queued.orphaned:
+                        self._metrics.dkv_peer_writeback_blocks_dropped += (
+                            len(hashes) - sent
+                        )
+                    else:
+                        self._metrics.dkv_peer_writeback_blocks_evicted += (
+                            len(hashes) - sent
+                        )
             if not any(block_hashes.values()):
                 continue
             bids = {
@@ -989,22 +1759,54 @@ class JengaBlockManager:
                 bids,
                 block_hashes,
                 replica_idx=replica_idx,
+                placement_key=queued.placement_key,
             )
             # Use the event to determine which pages the connector needs to read
-            # and track only those in the transfer.
-            if not event.is_complete():
+            # and track only those in the transfer. A held one is not polled
+            # here either, since a connector may publish an offload on the
+            # first poll that sees its copy land. One that took no page
+            # publishes nothing and holds nothing.
+            took_pages = any(event.g0_blocks_per_leaf.values())
+            held = (
+                took_pages
+                and parent_hash is not None
+                and parent_hash in unpublished
+            )
+            if held or not event.is_complete():
                 by_bid = {
                     leaf_id: {block.bid: block for block in blocks}
                     for leaf_id, blocks in src.items()
                 }
+                taken_blocks = {
+                    leaf_id: [by_bid[leaf_id][bid] for bid in taken]
+                    for leaf_id, taken in event.g0_blocks_per_leaf.items()
+                }
+                publishes: frozenset[bytes] = frozenset()
+                if writeback or held:
+                    hash_of = {
+                        leaf_id: dict(zip(bids[leaf_id], hashes, strict=True))
+                        for leaf_id, hashes in block_hashes.items()
+                    }
+                    publishes = frozenset(
+                        hash_of[leaf_id][bid]
+                        for leaf_id, taken in event.g0_blocks_per_leaf.items()
+                        for bid in taken
+                    )
+                    unpublished |= publishes
                 self._track_transfer(
                     event,
-                    {
-                        leaf_id: [by_bid[leaf_id][bid] for bid in taken]
-                        for leaf_id, taken in event.g0_blocks_per_leaf.items()
-                    },
+                    taken_blocks,
                     replica_idx,
+                    parent_hash=parent_hash,
+                    publishes=publishes,
+                    hold_deadline=now + _PEER_WRITEBACK_HOLD_TIMEOUT_S
+                    if writeback and publishes
+                    else None,
+                    held_since=now if held else None,
                 )
+        self._holders_outstanding -= sum(
+            queued.writeback for queued in self._pending_offloads[replica_idx]
+        )
         self._pending_offloads[replica_idx].clear()
 
     def poll_transfers(self) -> None:
@@ -1022,15 +1824,69 @@ class JengaBlockManager:
                 continue
             pool = self.pools[replica_idx]
             still_pending: list[_PendingTransfer] = []
+            # A connector may publish an offload the moment a poll sees its
+            # copy land, as dKV registers it. So an offload whose run follows
+            # a block a peer write-back, or an offload held behind one, has
+            # yet to publish is not polled until that settles. That orders
+            # registration only on one replica: dKV queues a register on the
+            # polling client's FIFO settle worker, and each DP replica has its
+            # own, so across replicas it orders polls rather than registers.
+            #
+            # Only write-backs start a hold. A write-back carries the whole
+            # pulled prefix, so its copy can outlast a forward, while a plain
+            # run normally lands before the next one is posted; plain runs on
+            # one chain are left unordered. Holding every run behind any
+            # in-flight parent would close that rarer window too, at the cost
+            # of a hold on nearly every decode offload. Holding everything
+            # posted after a write-back on its replica, and leaning on the
+            # FIFO settle worker, would be simpler but stalls unrelated
+            # chains and still misses other replicas.
+            now = time.monotonic()
+            unpublished = (
+                self._unpublished_hashes(now, skip_pending=replica_idx)
+                if self._holders_outstanding
+                else set()
+            )
             unreached = iter(pending_list)
             for pending in unreached:
+                # Counted whether or not the copy has landed since, so a hold
+                # that lapsed between two polls still counts, once.
+                if (
+                    pending.hold_deadline is not None
+                    and now >= pending.hold_deadline
+                    and not pending.hold_expired
+                ):
+                    pending.hold_expired = True
+                    self._metrics.dkv_peer_writeback_hold_expired += 1
+                if (
+                    pending.commit_hashes is None
+                    and pending.parent_hash is not None
+                    and pending.parent_hash in unpublished
+                ):
+                    if pending.held_since is None:
+                        pending.held_since = now
+                    still_pending.append(pending)
+                    unpublished.update(pending.publishes)
+                    continue
+                if pending.held_since is not None:
+                    self._metrics.dkv_peer_writeback_held_offloads += 1
+                    self._metrics.dkv_peer_writeback_hold_ms_total += (
+                        now - pending.held_since
+                    ) * 1000
+                    pending.held_since = None
                 try:
                     complete = pending.event.is_complete()
                 except KVLoadFailed as failure:
-                    # Settled on the way to failing, so its pages can go back,
-                    # unpublished: they hold no valid KV.
-                    for block in pending.pinned_blocks():
-                        pool.free_block(block)
+                    # The pages hold no valid KV, so none is published. A copy
+                    # that settled on the way to failing lets them go back, and
+                    # one the connector abandoned may still write them, so they
+                    # keep their pin for good instead.
+                    if isinstance(failure, KVLoadAbandoned):
+                        self._quarantine(pool, pending.pinned_blocks(), failure)
+                    else:
+                        for block in pending.pinned_blocks():
+                            pool.free_block(block)
+                    self._holders_outstanding -= bool(pending.publishes)
                     if pending.splice is not None:
                         self._fail_onload(pending.splice, failure)
                     continue
@@ -1042,38 +1898,210 @@ class JengaBlockManager:
                     # would free their blocks a second time.
                     for block in pending.pinned_blocks():
                         pool.free_block(block)
+                    self._holders_outstanding -= bool(pending.publishes)
                     self._pending_transfers[replica_idx] = still_pending + list(
                         unreached
                     )
                     raise
                 if not complete:
                     still_pending.append(pending)
+                    # An offload held at posting keeps holding the runs past
+                    # it until its own copy lands, even once its own hold has
+                    # lifted, so the chain still registers in order. That wait
+                    # is a plain copy's, so only a write-back needs a deadline.
+                    if self._holds(pending, now):
+                        unpublished.update(pending.publishes)
                     continue
                 if pending.commit_hashes is not None:
                     self._commit_onloaded_blocks(
                         pool, pending.blocks, pending.commit_hashes
                     )
+                    splice = pending.splice
+                    state = (
+                        self._requests.get(splice.request_id)
+                        if splice is not None
+                        else None
+                    )
+                    if state is not None and state.peer_onload is splice:
+                        state.peer_onload = None
+                        self._record_peer_loads(
+                            state,
+                            pending.event,
+                            pending.blocks,
+                            pending.commit_hashes,
+                        )
+                        self._queue_peer_writeback(state)
+                    else:
+                        self._queue_orphaned_writeback(replica_idx, pending)
                 for block in pending.pinned_blocks():
                     pool.free_block(block)
+                self._holders_outstanding -= bool(pending.publishes)
             self._pending_transfers[replica_idx] = still_pending
+
+    def _unpublished_hashes(
+        self,
+        now: float,
+        *,
+        skip_pending: int | None = None,
+        skip_queued: int | None = None,
+    ) -> set[bytes]:
+        """Returns what write-backs and the offloads they hold must publish.
+
+        Covers every replica's peer write-backs and the offloads held behind
+        them, in flight or queued. DP replicas share one co-located dKV and
+        copy prefixes across, so a run on one replica can follow pulled blocks
+        another is writing back.
+        ``skip_pending`` and ``skip_queued`` leave out the replica whose
+        transfers or queue the caller walks itself, in order.
+        """
+        unpublished: set[bytes] = set()
+        for idx, pending_list in enumerate(self._pending_transfers):
+            if idx != skip_pending:
+                for pending in pending_list:
+                    if self._holds(pending, now):
+                        unpublished.update(pending.publishes)
+        for idx, queue in enumerate(self._pending_offloads):
+            if idx != skip_queued:
+                for queued in queue:
+                    if queued.writeback:
+                        for hashes in queued.hashes.values():
+                            unpublished.update(hashes)
+        return unpublished
+
+    @staticmethod
+    def _holds(pending: _PendingTransfer, now: float) -> bool:
+        """Whether an unsettled offload still holds the runs that follow it."""
+        return bool(pending.publishes) and (
+            pending.hold_deadline is None or now < pending.hold_deadline
+        )
 
     def pending_transfers_exist(self, replica_idx: int = 0) -> bool:
         """Returns whether any async transfer is in flight on the replica."""
         return bool(self._pending_transfers[replica_idx])
 
     def _find_longest_connector_prefix_cache_hit(
-        self, desired: Sequence[bytes], replica_idx: int, hint: bytes | None
+        self,
+        desired: Sequence[bytes],
+        replica_idx: int,
+        hint: bytes | None,
+        chain_start: int,
     ) -> int:
         """Returns how many of ``desired`` the connector can serve at once.
 
         One lookup over the whole tree, reconciled by the same rules the
-        device tier runs over its own block pools.
+        device tier runs over its own block pools. ``desired`` begins
+        ``chain_start`` blocks from the root.
         """
         assert self._connector is not None
         resident = self._connector.lookup(
-            desired, replica_idx=replica_idx, hint=hint
+            desired,
+            replica_idx=replica_idx,
+            hint=hint,
+            chain_start=chain_start,
         )
         return self._longest_connector_hit(resident)
+
+    def _start_presence_probe(
+        self, ctx: TextContext, hashes: list[bytes]
+    ) -> _PendingProbe | None:
+        """Starts the request's pricing probe over its whole chain.
+
+        ``None`` when the connector has no started probe, which leaves the
+        request to the blocking one.
+        """
+        assert self._connector is not None
+        if not self._async_presence:
+            return None
+        # Taken before the connector is asked, since the start waits for the
+        # connector lock and a miss must not be trusted for that wait too.
+        started_at = time.monotonic()
+        # TODO(CLIN-2105): A request requeued under KV pressure is released,
+        # which drops its probe, and priced again on the next pass, so it
+        # starts one presence call per pass for as long as it stays requeued.
+        # Keep the probe across the requeue if that rate shows up in dKV's
+        # presence RPCs.
+        handle = self._connector.start_probe(
+            hashes, range(self._num_replicas), hint=ctx.dkv_cache_hint
+        )
+        if handle is None:
+            return None
+        probe = _PendingProbe(self._connector, handle, hashes, started_at)
+        self._pending_probes[ctx.request_id] = probe
+        return probe
+
+    def _probed_run(
+        self,
+        ctx: TextContext,
+        replica_idx: int,
+        first: int,
+        remaining: Sequence[bytes],
+    ) -> int | None:
+        """Returns how deep a run the request's pricing probe reports.
+
+        Read from block ``first`` of the request's chain over ``remaining``,
+        the blocks its device hit leaves. ``None`` when there is no probe,
+        it has not answered, answered nothing, is too old to trust a miss
+        from, or was asked over another chain, in which case a lease
+        decides what the connector holds as it would have without a probe.
+        """
+        probe = self._pending_probes.get(ctx.request_id)
+        if (
+            not self._probed_miss_skip
+            or probe is None
+            or probe.age_s() >= _PROBED_MISS_AGE_S
+        ):
+            return None
+        answers = probe.answers()
+        if answers is None or replica_idx >= len(answers):
+            return None
+        last = first + len(remaining)
+        if probe.hashes[first:last] != list(remaining):
+            return None
+        covered = {
+            leaf_id: mask[first:last]
+            for leaf_id, mask in answers[replica_idx].items()
+            if leaf_id in self._cacheable_groups
+        }
+        # An answer covering no leaf says nothing, where reconciling it
+        # would read as a miss and spare a lease that may have found a run.
+        if not covered:
+            return None
+        return min(
+            self._longest_connector_hit(covered, covered_only=True),
+            len(remaining),
+        )
+
+    def _probed_colocated_runs(
+        self,
+        ctx: TextContext,
+        replica_idx: int,
+        first: int,
+        remaining: Sequence[bytes],
+    ) -> dict[str, int] | None:
+        """Returns the co-located run past the device hit the probe found.
+
+        Per leaf, counted from block ``first`` of the request's chain over
+        ``remaining``, as the lease asks. A leaf whose run ends at or before
+        ``first`` is left out, since the probe cannot say what the store holds
+        from there. ``None`` without a probe that answered runs, is younger
+        than ``_PROBED_RUN_AGE_S`` and was asked over this chain, or when no
+        leaf is left. The probe's masks need not have answered.
+        """
+        probe = self._pending_probes.get(ctx.request_id)
+        if probe is None or probe.age_s() >= _PROBED_RUN_AGE_S:
+            return None
+        answers = probe.colocated_runs()
+        if answers is None or replica_idx >= len(answers):
+            return None
+        last = first + len(remaining)
+        if probe.hashes[first:last] != list(remaining):
+            return None
+        runs = {
+            leaf_id: min(run - first, len(remaining))
+            for leaf_id, run in answers[replica_idx].items()
+            if leaf_id in self._cacheable_groups and run > first
+        }
+        return runs or None
 
     def _longest_connector_hit(
         self,
@@ -1146,7 +2174,7 @@ class JengaBlockManager:
             )
         except BaseException:
             if pending is not None:
-                pending.abandon()
+                pending.abandon("exception")
             raise
 
     def _load_connector_prefix_cache_hit(
@@ -1172,7 +2200,10 @@ class JengaBlockManager:
         state = self._requests[request_id]
         if connector is None or not desired or state.skips_connector:
             if pending is not None:
-                pending.abandon()
+                if desired:
+                    pending.abandon("skip")
+                else:
+                    pending.abandon("covered", blocks=0)
             return miss
         # Already handed back, because polling it raised or it ran past its
         # deadline.
@@ -1185,7 +2216,8 @@ class JengaBlockManager:
         # only when the connector answers in place, and otherwise serves it
         # as a miss with the hit kept.
         if pending is not None and num_device_blocks < pending.first_block:
-            pending.abandon()
+            self._record_lookup_shrink(pending.first_block - num_device_blocks)
+            pending.abandon("shrink_at_load")
             pending = None
 
         lookup: KVLookup | None = None
@@ -1193,15 +2225,15 @@ class JengaBlockManager:
             if defer_lookup and connector.defers_lookup(replica_idx):
                 return miss
             resident = connector.lookup(
-                desired, replica_idx=replica_idx, hint=hint
+                desired,
+                replica_idx=replica_idx,
+                hint=hint,
+                chain_start=state.committed_idx // self._block_size
+                + num_device_blocks,
             )
         else:
-            offset = num_device_blocks - pending.first_block
             lookup = pending.handle
-            resident = {
-                leaf_id: mask[offset:]
-                for leaf_id, mask in lookup.masks().items()
-            }
+            resident = _answer_past(pending, num_device_blocks)
         aligned = self._longest_connector_hit(resident)
 
         pool = self.pools[replica_idx]
@@ -1216,11 +2248,32 @@ class JengaBlockManager:
         # the request owns.
         if aligned == 0 or not pool.can_satisfy_demand(held):
             if pending is not None:
-                pending.abandon()
+                # A run the device hit grew over is covered, so
+                # nothing_to_load always means the answer was empty.
+                reason: ConnectorLookupDrop = (
+                    "no_room"
+                    if aligned
+                    else "covered"
+                    if self._answer_run(pending)
+                    else "nothing_to_load"
+                )
+                pending.abandon(reason, blocks=aligned)
+            elif aligned:
+                # A lookup asked in place that found nothing is a miss with
+                # no answer to drop, so only a run the pool refused counts.
+                self._record_lookup_drop(
+                    "no_room",
+                    "offered",
+                    aligned,
+                    hinted=self._routes_hint(hint),
+                )
             return miss
 
         rows = {
-            leaf_id: [pool.alloc_block(leaf_id) for _ in range(num_blocks)]
+            leaf_id: [
+                self.allocate_block(replica_idx, leaf_id)
+                for _ in range(num_blocks)
+            ]
             for leaf_id, num_blocks in held.items()
         }
         row_bids = {
@@ -1248,18 +2301,28 @@ class JengaBlockManager:
         except (KVLoadRefused, KVLoadFailed) as err:
             # Evicted between the two calls, no room to stage the copy, or a
             # transport fault while posting or on this first poll; nothing is
-            # in flight into the rows either way, and nothing is spliced yet.
-            # There is no shorter hit to fall back to: a windowed leaf's
+            # spliced yet, and nothing is in flight into the rows unless the
+            # connector abandoned a copy it posted, whose rows it may still
+            # write. There is no shorter hit to fall back to: a windowed leaf's
             # remaining run no longer ends where the prefix does.
             if isinstance(err, KVLoadFailed):
                 self._skip_connector_after_failure(request_id, err)
+                reason = "load_failed"
             else:
                 logger.warning("serving a request as a cache miss: %s", err)
+                reason = "load_refused"
             if pending is not None:
-                pending.abandon()
-            for blocks in rows.values():
-                for block in blocks:
-                    pool.free_block(block)
+                pending.abandon(reason, blocks=aligned)
+            else:
+                self._record_lookup_drop(
+                    reason, "offered", aligned, hinted=self._routes_hint(hint)
+                )
+            if isinstance(err, KVLoadAbandoned):
+                self._quarantine(pool, chain.from_iterable(rows.values()), err)
+            else:
+                for blocks in rows.values():
+                    for block in blocks:
+                        pool.free_block(block)
             return miss
 
         # Every leaf's row has to be `aligned` long: the groups splice them onto
@@ -1273,19 +2336,27 @@ class JengaBlockManager:
         loaded_hashes = list(desired[:aligned])
         if landed:
             self._commit_onloaded_blocks(pool, loaded_blocks, loaded_hashes)
+            self._record_peer_loads(state, event, loaded_blocks, loaded_hashes)
         else:
             start_idx = state.committed_idx
+            splice = _OnloadSplice(
+                request_id=request_id,
+                start_idx=start_idx,
+                end_idx=start_idx
+                + (num_device_blocks + aligned) * self._block_size,
+            )
+            if writeback_blocks_of(event):
+                state.peer_onload = splice
+            first_loaded = start_idx // self._block_size + num_device_blocks
             self._track_transfer(
                 event,
                 loaded_blocks,
                 replica_idx,
                 commit_hashes=loaded_hashes,
-                splice=_OnloadSplice(
-                    request_id=request_id,
-                    start_idx=start_idx,
-                    end_idx=start_idx
-                    + (num_device_blocks + aligned) * self._block_size,
-                ),
+                splice=splice,
+                parent_hash=state.hashes[first_loaded - 1]
+                if first_loaded
+                else None,
             )
         return aligned, loaded_blocks, event
 
@@ -1306,6 +2377,115 @@ class JengaBlockManager:
                 ):
                     pool.commit_into_prefix_cache(block_hash, block)
 
+    def _record_peer_loads(
+        self,
+        state: RequestCacheState,
+        event: KVTransfer,
+        blocks: Mapping[str, list[LittleKVCacheBlock]],
+        hashes: Sequence[bytes],
+    ) -> None:
+        """Records which of a landed onload's hashes a remote peer served.
+
+        Write-back covers the streamed, full-attention leaves only, which
+        offload their whole prefix as it commits. That is complete today:
+        MAX sends no peer hint for a tree with a sliding leaf (see
+        ``DKVConnector._usable_hint``), so a windowed leaf is never
+        peer-filled. ``blocks`` is each leaf's row, positional with
+        ``hashes``.
+        """
+        for leaf_id, pulled in self._peer_filled(event, blocks, hashes).items():
+            state.peer_loaded_hashes.setdefault(leaf_id, []).extend(pulled)
+
+    def _peer_filled(
+        self,
+        event: KVTransfer,
+        blocks: Mapping[str, list[LittleKVCacheBlock]],
+        hashes: Sequence[bytes],
+    ) -> dict[str, list[bytes]]:
+        """Returns the hashes a remote peer filled, per streamed leaf."""
+        served = writeback_blocks_of(event)
+        pulled: dict[str, list[bytes]] = {}
+        for leaf_id in self._streamed_leaf_ids:
+            bids = set(served.get(leaf_id, ()))
+            if bids:
+                pulled[leaf_id] = [
+                    block_hash
+                    for block, block_hash in zip(
+                        blocks[leaf_id], hashes, strict=True
+                    )
+                    if not block.is_null and block.bid in bids
+                ]
+        return pulled
+
+    def _queue_orphaned_writeback(
+        self, replica_idx: int, pending: _PendingTransfer
+    ) -> None:
+        """Queues the write-back of an onload whose request let it go.
+
+        Its request was released, or rolled the onload back, before the copy
+        landed. The pulled blocks are published all the same, and a later
+        request can device-hit them and compute past them, so they are
+        written back like any other. ``offload``'s walk checks they are still
+        cached, and counts one gone by then as dropped.
+        """
+        assert pending.commit_hashes is not None
+        # every onload that commits carries its splice, whose request names
+        # the placement key even after the request itself is gone
+        assert pending.splice is not None
+        hashes = pending.commit_hashes
+        pulled = self._peer_filled(pending.event, pending.blocks, hashes)
+        if not any(pulled.values()):
+            return
+        first = min(
+            hashes.index(leaf_hashes[0])
+            for leaf_hashes in pulled.values()
+            if leaf_hashes
+        )
+        self._pending_offloads[replica_idx].append(
+            _QueuedOffload(
+                pulled,
+                _placement_key(pending.splice.request_id),
+                parent_hash=hashes[first - 1] if first else pending.parent_hash,
+                writeback=True,
+                orphaned=True,
+            )
+        )
+        self._holders_outstanding += 1
+
+    def _queue_peer_writeback(
+        self, state: RequestCacheState, *, orphaned: bool = False
+    ) -> None:
+        """Queues the request's peer-filled hashes for the next offload.
+
+        Queued as the onload lands, or as its alloc rolls it back, so the
+        co-located dKV takes them before the blocks computed past them: a
+        store holding the request's head and its computed tail without the
+        peer-filled middle would read as owning a prefix it cannot serve.
+        ``offload`` reads the pages back through the prefix cache and pins
+        what it takes, so they are still valid when the copy runs, whether
+        the request still holds them, its release offloads before freeing
+        them, or a rollback left them cached. One evicted before then is
+        skipped, and counted as dropped for a rollback's ``orphaned``
+        write-back, whose pages nobody else held, or as evicted otherwise.
+        """
+        if any(state.peer_loaded_hashes.values()):
+            first = min(
+                state.hashes.index(hashes[0])
+                for hashes in state.peer_loaded_hashes.values()
+                if hashes
+            )
+            self._pending_offloads[state.replica_idx].append(
+                _QueuedOffload(
+                    state.peer_loaded_hashes,
+                    state.placement_key,
+                    parent_hash=state.hashes[first - 1] if first else None,
+                    writeback=True,
+                    orphaned=orphaned,
+                )
+            )
+            self._holders_outstanding += 1
+            state.peer_loaded_hashes = {}
+
     def _skip_connector_after_failure(
         self, request_id: RequestID, failure: KVLoadFailed
     ) -> None:
@@ -1324,6 +2504,38 @@ class JengaBlockManager:
         state = self._requests.get(request_id)
         if state is not None:
             state.skips_connector = True
+
+    def _quarantine(
+        self,
+        pool: JengaBlockPool,
+        blocks: Iterable[LittleKVCacheBlock],
+        failure: KVLoadAbandoned,
+    ) -> None:
+        """Keeps the blocks of an abandoned load out of use for good.
+
+        They are never freed, so neither the free list nor eviction can hand
+        them to another request while the copy the connector gave up on may
+        still write them. Nothing reports when it stops, so they stay out for
+        the life of the engine. A null block pads a windowed leaf and no copy
+        writes it, so it goes back as usual and is not counted.
+        """
+        count = 0
+        for block in blocks:
+            if block.is_null:
+                pool.free_block(block)
+            else:
+                count += 1
+        self._quarantined_blocks += count
+        assert self._connector is not None
+        logger.warning(
+            "%s gave up on a load whose copy may still write its %d device "
+            "blocks, so they stay out of use for the life of the engine, "
+            "%d blocks in all: %s",
+            self._connector.name,
+            count,
+            self._quarantined_blocks,
+            failure,
+        )
 
     def _fail_onload(
         self, splice: _OnloadSplice, failure: KVLoadFailed
@@ -1358,6 +2570,7 @@ class JengaBlockManager:
             return
         splice, failure = state.failed_onload
         state.failed_onload = None
+        state.peer_onload = None
         if (
             state.committed_idx != splice.end_idx
             or ctx.tokens.processed_length != splice.end_idx
@@ -1370,6 +2583,7 @@ class JengaBlockManager:
             group.release(ctx.request_id, replica_idx)
             group.claim(ctx.request_id)
         state.committed_idx = 0
+        state.resumable = _RequestResumableState()
         ctx.tokens.rewind_processing(ctx.tokens.processed_length)
         self._metrics.cache_tokens -= splice.end_idx - splice.start_idx
         ctx.cached_prefix_length = 0
@@ -1382,6 +2596,10 @@ class JengaBlockManager:
         replica_idx: int,
         commit_hashes: list[bytes] | None = None,
         splice: _OnloadSplice | None = None,
+        parent_hash: bytes | None = None,
+        publishes: frozenset[bytes] = frozenset(),
+        hold_deadline: float | None = None,
+        held_since: float | None = None,
     ) -> None:
         """Tracks an async connector transfer and the pages it pins.
 
@@ -1406,8 +2624,13 @@ class JengaBlockManager:
                 },
                 commit_hashes=commit_hashes,
                 splice=splice,
+                parent_hash=parent_hash,
+                publishes=publishes,
+                hold_deadline=hold_deadline,
+                held_since=held_since,
             )
         )
+        self._holders_outstanding += bool(publishes)
 
     # ============================================================================
     # Misc
@@ -1419,7 +2642,7 @@ class JengaBlockManager:
         metrics = self._metrics
         if self._connector is not None:
             metrics += self._connector.metrics
-        return metrics
+        return self._with_levels(metrics)
 
     def take_metrics(self) -> KVCacheMetrics:
         """Reads and clears this manager's and its connector's metrics."""
@@ -1427,7 +2650,17 @@ class JengaBlockManager:
         self._metrics = KVCacheMetrics()
         if self._connector is not None:
             metrics += self._connector.take_metrics()
-        return metrics
+        return self._with_levels(metrics)
+
+    def _with_levels(self, metrics: KVCacheMetrics) -> KVCacheMetrics:
+        """Returns a copy of ``metrics`` carrying this manager's levels.
+
+        Levels are read fresh for every snapshot rather than kept in the
+        per-window deltas that ``take_metrics`` clears.
+        """
+        return replace(
+            metrics, connector_quarantined_blocks=self._quarantined_blocks
+        )
 
     @property
     def effective_max_seq_length(self) -> int | None:
@@ -1436,7 +2669,7 @@ class JengaBlockManager:
         return _max_seq_len_fitting_in_geometry(
             self._leaves,
             self._block_size,
-            self.huge_block_count().total,
+            pool.num_allocatable_huge_blocks,
             pool.cache_ratios,
             enable_prefix_caching=self._enable_prefix_caching,
         )
@@ -1479,13 +2712,13 @@ class JengaBlockManager:
     def huge_block_count(self, replica_idx: int = 0) -> BlockCount:
         """Returns the huge-block occupancy for the given replica.
 
-        ``total`` excludes the null block (huge block 0), which every cache
-        shares and which is never allocable.
+        ``total`` excludes the huge blocks the leaves' null blocks pin, so an
+        idle pool reads ``used == 0``.
         """
         pool = self.pools[replica_idx]
         return BlockCount(
             free=pool.num_free_huge_blocks,
-            total=pool.num_allocatable_huge_blocks,
+            total=pool.num_allocatable_huge_blocks - len(pool.cache_ratios),
         )
 
     def little_block_count(self, replica_idx: int = 0) -> dict[str, BlockCount]:
@@ -1583,6 +2816,28 @@ class JengaBlockManager:
         )
         return hashes
 
+    def _resumable_at(self, req_id: RequestID, num_blocks: int) -> bool:
+        """Returns whether every cache can resume after ``num_blocks`` blocks.
+
+        Only published blocks count. Each cache applies the same rule as its
+        prefix-cache lookup.
+        """
+        num_committed_blocks = (
+            self._requests[req_id].committed_idx // self._block_size
+        )
+        if not 0 < num_blocks <= num_committed_blocks:
+            return False
+        for group in self._cacheable_groups.values():
+            row = group.blocks_of(req_id)[group.leaf_id][:num_blocks]
+            published = [
+                not block.is_null and block.block_hash is not None
+                for block in row
+            ]
+            hit = group.group_id.longest_hit(self._block_size, published)
+            if hit != num_blocks:
+                return False
+        return True
+
     def _find_longest_device_prefix_cache_hit(
         self,
         desired_hashes: Sequence[bytes],
@@ -1590,19 +2845,80 @@ class JengaBlockManager:
         allow_cross_replica: bool,
     ) -> int:
         """Returns how many blocks every leaf can serve at once."""
-        # One residency pass per leaf, read repeatedly by the settling loop
-        # below. It used to re-read the prefix caches on every turn, because
-        # narrowing meant re-slicing the hashes rather than moving a bound.
+        # A full leaf's hit is its run from the root, which bounds the joint
+        # hit, so the other leaves are read only that far (vLLM's rule). Every
+        # leaf's answer under a bound depends only on the blocks below it, so
+        # this settles where reading the whole chain would.
+        for group in self._cacheable_groups.values():
+            if group.group_id.is_full():
+                desired_hashes = desired_hashes[
+                    : group.resident_run(
+                        desired_hashes, replica_idx, allow_cross_replica
+                    )
+                ]
         return longest_joint_prefix_hit(
             [
                 (
                     group.group_id.prefix_hit_shape(self._block_size),
-                    group.residency(
+                    [True] * len(desired_hashes)
+                    if group.group_id.is_full()
+                    else group.residency(
                         desired_hashes, replica_idx, allow_cross_replica
                     ),
                 )
                 for group in self._cacheable_groups.values()
             ]
+        )
+
+    def _find_longest_cross_replica_hit(
+        self,
+        desired_hashes: Sequence[bytes],
+        replica_idx: int,
+        num_local_hit_blocks: int,
+    ) -> int:
+        """Returns the hit counting peer replicas, given the local hit.
+
+        Answers as :meth:`_find_longest_device_prefix_cache_hit` with
+        ``allow_cross_replica`` does, but reads only the blocks that can
+        decide a longer run.
+        """
+        start = num_local_hit_blocks
+        bound = len(desired_hashes)
+        for group in self._cacheable_groups.values():
+            if group.group_id.is_full():
+                bound = start + group.resident_run(
+                    desired_hashes[start:bound], replica_idx, True
+                )
+        if bound <= start:
+            return start
+        # Every full leaf holds the local run already, and a run ending past
+        # it reads no block more than a window below it, so the blocks under
+        # ``low`` cannot change whether a longer run exists.
+        reach = max(
+            (
+                group.group_id.blocks_in_window(self._block_size)
+                for group in self._cacheable_groups.values()
+                if group.group_id.is_sliding_window()
+            ),
+            default=1,
+        )
+        low = max(0, start + 1 - reach)
+        return max(
+            start,
+            longest_joint_prefix_hit(
+                [
+                    (
+                        group.group_id.prefix_hit_shape(self._block_size),
+                        [True] * bound
+                        if group.group_id.is_full()
+                        else [True] * low
+                        + group.residency(
+                            desired_hashes[low:bound], replica_idx, True
+                        ),
+                    )
+                    for group in self._cacheable_groups.values()
+                ]
+            ),
         )
 
     def _lookup_device_prefix_cache_hit(
@@ -1620,19 +2936,18 @@ class JengaBlockManager:
             return {leaf_id: [] for leaf_id in self._groups}, 0
 
         num_hit_blocks = self._find_longest_device_prefix_cache_hit(
-            desired_hashes, replica_idx, self._cross_replica_copy_enabled
+            desired_hashes, replica_idx, False
         )
-
         if self._cross_replica_copy_enabled:
-            self._copy_prefix_from_peers(
-                desired_hashes[:num_hit_blocks], replica_idx
+            num_cross_hit_blocks = self._find_longest_cross_replica_hit(
+                desired_hashes, replica_idx, num_hit_blocks
             )
-            # The copy is best effort, so re-read what actually landed. Every
-            # page that fit is local now, and one that did not shortens the
-            # hit instead of breaking it.
-            num_hit_blocks = self._find_longest_device_prefix_cache_hit(
-                desired_hashes, replica_idx, False
-            )
+            if num_cross_hit_blocks > num_hit_blocks and (
+                self._copy_prefix_from_peers(
+                    desired_hashes[:num_cross_hit_blocks], replica_idx
+                )
+            ):
+                num_hit_blocks = num_cross_hit_blocks
 
         hit_hashes = desired_hashes[:num_hit_blocks]
         hit_blocks: dict[str, list[LittleKVCacheBlock]] = {}
@@ -1642,53 +2957,63 @@ class JengaBlockManager:
 
     def _copy_prefix_from_peers(
         self, hit_hashes: Sequence[bytes], replica_idx: int
-    ) -> None:
+    ) -> bool:
         """Copies the pages of ``hit_hashes`` that only peer replicas hold.
 
-        Best effort. The caller re-reads the prefix cache afterwards, so a
-        page that does not fit shortens the hit rather than corrupting it.
-        Every page taken is held until the end, so allocating for a later one
-        cannot evict an earlier one.
+        All or nothing: a page copied for one leaf buys no hit unless every
+        leaf can serve the same run, so nothing is copied unless every
+        missing page fits. Every local page of the hit is held until the
+        end, so allocating for a copy cannot evict it.
+
+        Returns:
+            Whether every leaf now holds its share of ``hit_hashes`` locally.
         """
         pool = self.pools[replica_idx]
+        local: list[LittleKVCacheBlock] = []
+        missing: list[tuple[str, bytes, int]] = []
+        demand: dict[str, int] = {}
+        for leaf_id, group in self._cacheable_groups.items():
+            cache = pool.prefix_caches[leaf_id]
+            for block_hash in group.claimable_hashes(hit_hashes):
+                block = cache.get(block_hash)
+                if block is not None:
+                    local.append(block)
+                    continue
+                src = group.find_replica_with_hash(
+                    block_hash, replica_idx, allow_cross_replica=True
+                )
+                if src is None:
+                    return False
+                missing.append((leaf_id, block_hash, src))
+                demand[leaf_id] = demand.get(leaf_id, 0) + 1
+        # Holding the local pages only shrinks the room, so a refusal here
+        # needs no holds to undo.
+        if not pool.can_satisfy_demand(demand):
+            return False
+
         held: list[LittleKVCacheBlock] = []
         copies: list[_PageCopy] = []
         staged: list[tuple[bytes, LittleKVCacheBlock]] = []
         try:
-            for group in self._groups.values():
-                for block_hash in group.claimable_hashes(hit_hashes):
-                    src = group.find_replica_with_hash(
-                        block_hash, replica_idx, allow_cross_replica=True
+            for block in local:
+                pool.touch(block)
+                held.append(block)
+            if not pool.can_satisfy_demand(demand):
+                return False
+            for leaf_id, block_hash, src in missing:
+                dst = self.allocate_block(replica_idx, leaf_id)
+                held.append(dst)
+                copies.append(
+                    _PageCopy(
+                        leaf_id=leaf_id,
+                        dst_bid=dst.bid,
+                        src_bid=self.pools[src]
+                        .prefix_caches[leaf_id][block_hash]
+                        .bid,
+                        src_replica=src,
                     )
-                    if src is None:
-                        break
-                    leaf_id = group.leaf_id
-                    try:
-                        local = pool.prefix_caches[leaf_id].get(block_hash)
-                        if local is not None:
-                            pool.touch(local)
-                            held.append(local)
-                        else:
-                            dst = pool.alloc_block(leaf_id)
-                            held.append(dst)
-                            copies.append(
-                                _PageCopy(
-                                    leaf_id=leaf_id,
-                                    dst_bid=dst.bid,
-                                    src_bid=self.pools[src]
-                                    .prefix_caches[leaf_id][block_hash]
-                                    .bid,
-                                    src_replica=src,
-                                )
-                            )
-                            staged.append((block_hash, dst))
-                    except InsufficientBlocksError:
-                        # No room left; this group copies no further. A hash
-                        # left half-committed is harmless: every page that
-                        # landed holds the right bytes for its leaf, and a hit
-                        # needs every leaf, so the re-read just will not count
-                        # it.
-                        break
+                )
+                staged.append((block_hash, dst))
 
             num_bytes = self._submit_page_copies(replica_idx, copies)
 
@@ -1698,6 +3023,9 @@ class JengaBlockManager:
                 pool.commit_into_prefix_cache(block_hash, dst)
             self._metrics.cross_replica_blocks_copied += len(copies)
             self._metrics.cross_replica_bytes_copied += num_bytes
+            return True
+        except InsufficientBlocksError:
+            return False
         finally:
             for block in held:
                 pool.free_block(block)
@@ -1707,8 +3035,8 @@ class JengaBlockManager:
     ) -> int:
         """Batch-copies pages from other replicas into ``dst_replica``.
 
-        Every page view is built before the call so host-side getitem work
-        does not sit between the peer copies. Destinations all live on
+        Pages are passed as row indices, not Python views, so a long prefix
+        costs no per-page buffer objects. Destinations all live on
         ``dst_replica``, so mixed sources still cost one submission.
 
         Returns:
@@ -1722,8 +3050,10 @@ class JengaBlockManager:
         assert self._replica_kv_memory is not None
 
         num_bytes = 0
-        dst_pages: list[Buffer] = []
-        src_pages: list[Buffer] = []
+        dsts: list[Buffer] = []
+        srcs: list[Buffer] = []
+        dst_rows: list[int] = []
+        src_rows: list[int] = []
         for page in copies:
             src_unit = self._replica_kv_memory[page.src_replica][page.leaf_id]
             dst_unit = self._replica_kv_memory[dst_replica][page.leaf_id]
@@ -1731,11 +3061,13 @@ class JengaBlockManager:
             for src_buf, dst_buf in zip(
                 src_unit.buffers, dst_unit.buffers, strict=True
             ):
-                dst_pages.append(dst_buf[page.dst_bid, :])
-                src_pages.append(src_buf[page.src_bid, :])
+                dsts.append(dst_buf)
+                srcs.append(src_buf)
+                dst_rows.append(page.dst_bid)
+                src_rows.append(page.src_bid)
             num_bytes += src_unit.bytes_per_page * len(src_unit.buffers)
 
-        batch_inplace_copy(dst_pages, src_pages)
+        _batch_copy_rows(dsts, srcs, dst_rows, src_rows)
         return num_bytes
 
     def _reuse_blocks_from_prefix_cache(
@@ -1793,9 +3125,11 @@ class JengaBlockManager:
         # never reports one -- so the path would go unexercised in exactly the
         # configuration that leans on the connector hardest.
         if self._connector is not None and committed_blocks + num_reused:
-            self._connector.touch(
-                self._state_of(ctx).hashes[: committed_blocks + num_reused],
-                replica_idx=replica_idx,
+            self._deferred_touches.append(
+                (
+                    self._state_of(ctx).hashes[: committed_blocks + num_reused],
+                    replica_idx,
+                )
             )
 
         self._metrics.device_blocks_served += num_hit_blocks
@@ -1858,7 +3192,7 @@ class JengaBlockManager:
             and pending.is_answered()
             and state.lookup_is_stale()
         ):
-            self._abandon_pending_lookup(state)
+            self._abandon_pending_lookup(state, "stale_reask")
             state.connector_lookup_hand_backs += 1
             pending = None
         if pending is None:
@@ -1873,8 +3207,46 @@ class JengaBlockManager:
             remaining = desired_hashes[num_device_blocks:]
             if not remaining:
                 return True
+            # The pricing probe is read once, here, and the lookup it does
+            # not spare supersedes it. A miss leaves nothing to lease, and
+            # the reuse serves the chunk from the device hit alone.
+            first = state.committed_idx // self._block_size + num_device_blocks
+            probed = self._probed_run(ctx, replica_idx, first, remaining)
+            colocated_runs = self._probed_colocated_runs(
+                ctx, replica_idx, first, remaining
+            )
+            probe = self._pending_probes.pop(ctx.request_id, None)
+            # A probe that is the connector's lookup, read fresh enough to
+            # trust, is loaded from rather than asked again, and a miss it
+            # reports reads as a miss without asking either.
+            if probed is not None and connector.probe_is_lookup():
+                assert probe is not None
+                answers = probe.answers()
+                assert answers is not None
+                last = first + len(remaining)
+                state.pending_lookup = _PendingLookup(
+                    connector,
+                    CompletedLookup(
+                        {
+                            leaf_id: mask[first:last]
+                            for leaf_id, mask in answers[replica_idx].items()
+                        }
+                    ),
+                    first_block=num_device_blocks,
+                    started_at=time.monotonic() - probe.age_s(),
+                    # The probe was asked with the same hint.
+                    hint=ctx.dkv_cache_hint,
+                    on_drop=self._on_lookup_drop,
+                )
+                return True
+            if probed == 0:
+                return True
             pending = self._start_connector_lookup(
-                ctx, remaining, replica_idx, first_block=num_device_blocks
+                ctx,
+                remaining,
+                replica_idx,
+                first_block=num_device_blocks,
+                colocated_runs=colocated_runs,
             )
             return pending.is_answered()
 
@@ -1882,7 +3254,7 @@ class JengaBlockManager:
             if start:
                 return False
             state.pending_lookup = None
-            pending.abandon()
+            pending.abandon("sync_alloc")
             return True
         if not start or pending.missed:
             return True
@@ -1900,9 +3272,22 @@ class JengaBlockManager:
         )
         if num_device_blocks >= pending.first_block:
             return True
-        self._abandon_pending_lookup(state)
+        shrink = pending.first_block - num_device_blocks
+        self._record_lookup_shrink(shrink)
         if state.connector_lookup_reasks >= _MAX_CONNECTOR_LOOKUP_REASKS:
+            # The blocks the device lost plus the run the answer offered past
+            # them estimate what asking again would have saved. A connector
+            # that answers in place is asked about the gap at once, so it
+            # loses none of them. The run is read once, and the drop count
+            # below reuses it.
+            run = self._answer_run(pending)
+            if connector is not None and connector.defers_lookup(replica_idx):
+                self._metrics.connector_lookup_shrink_cap_blocks += shrink + (
+                    run or 0
+                )
+            self._abandon_pending_lookup(state, "shrink_cap")
             return True
+        self._abandon_pending_lookup(state, "shrink_reask")
 
         state.connector_lookup_reasks += 1
         replacement = self._start_connector_lookup(
@@ -1934,25 +3319,70 @@ class JengaBlockManager:
         remaining: Sequence[bytes],
         replica_idx: int,
         first_block: int,
+        colocated_runs: Mapping[str, int] | None = None,
     ) -> _PendingLookup:
         """Starts a lookup over ``remaining`` for a later ``alloc`` to read.
 
         ``remaining`` begins ``first_block`` blocks past the committed index,
         and the lookup becomes the request's ``pending_lookup``.
+        ``colocated_runs`` is what :meth:`_probed_colocated_runs` found.
         """
         assert self._connector is not None
+        committed_blocks = self._state_of(ctx).committed_idx // self._block_size
+        # A connector that answers in place reaches here too, through
+        # alloc(defer_lookup=True), and that same alloc reads its answer
+        # before anything else allocates, so a refresh would buy nothing.
+        if self._refresh_lookup_device_hit and self._connector.defers_lookup(
+            replica_idx
+        ):
+            self._refresh_device_hit(
+                self._state_of(ctx).hashes[
+                    committed_blocks : committed_blocks + first_block
+                ],
+                replica_idx,
+            )
+
         # Taken before the store is asked, so the age never trails the lease.
         started_at = time.monotonic()
         pending = _PendingLookup(
             self._connector,
             self._connector.start_lookup(
-                remaining, replica_idx=replica_idx, hint=ctx.dkv_cache_hint
+                remaining,
+                replica_idx=replica_idx,
+                hint=ctx.dkv_cache_hint,
+                chain_start=committed_blocks + first_block,
+                colocated_runs=colocated_runs,
             ),
             first_block=first_block,
             started_at=started_at,
+            hint=ctx.dkv_cache_hint,
+            on_drop=self._on_lookup_drop,
         )
         self._state_of(ctx).pending_lookup = pending
         return pending
+
+    def _refresh_device_hit(
+        self, hit_hashes: Sequence[bytes], replica_idx: int
+    ) -> None:
+        """Moves the device hit a lookup is asked past to the recent end.
+
+        Refreshes the pages each leaf would take for the hit from this
+        replica's pool, tail first as a released row is freed, so eviction
+        reaches the hit after every older commit and its tail before its
+        head. Nothing is held. A block only a peer replica holds is copied
+        from it when the hit is taken, and reordering the peer would move
+        pages for a replica that does not run the request, so that part of
+        the hit can still shrink and the re-ask path covers it. A take whose
+        copy fails falls back to the local run, and a windowed or state
+        leaf's pages at the end of that run may not have been refreshed.
+        """
+        pool = self.pools[replica_idx]
+        for leaf_id, group in self._cacheable_groups.items():
+            cache = pool.prefix_caches[leaf_id]
+            for block_hash in reversed(group.claimable_hashes(hit_hashes)):
+                block = cache.get(block_hash)
+                if block is not None:
+                    pool.refresh(block)
 
     def _rollback_prefix_reuse(
         self, ctx: TextContext, replica_idx: int, committed_idx: int
@@ -1968,6 +3398,12 @@ class JengaBlockManager:
         reused_tokens = state.committed_idx - committed_idx
         if reused_tokens == 0:
             return
+        # The pages a peer filled stay published past the rollback, and the
+        # retry device-hits them and computes past them, so they are written
+        # back as if the request had kept them. One rolled back before its
+        # copy landed is written back when it lands.
+        self._queue_peer_writeback(state, orphaned=True)
+        state.peer_onload = None
         state.committed_idx = committed_idx
         self._release_uncommitted_blocks(ctx, replica_idx)
         self._metrics.cache_tokens -= reused_tokens
@@ -1978,7 +3414,11 @@ class JengaBlockManager:
         self, ctx: TextContext, replica_idx: int
     ) -> None:
         """Drops the blocks past the committed index, in every cache."""
-        committed_idx = self._state_of(ctx).committed_idx
+        state = self._state_of(ctx)
+        # The rows are about to change, so where the request can resume is
+        # recomputed.
+        state.resumable = _RequestResumableState()
+        committed_idx = state.committed_idx
         num_committed_blocks = committed_idx // self._block_size
 
         for group in self._groups.values():
@@ -2006,9 +3446,24 @@ class JengaBlockManager:
 
         self._state_of(ctx).committed_idx = last_block * self._block_size
 
-        # Queue the newly committed run for the next `offload`. Every leaf
-        # commits the same hashes in lockstep, so one run covers them all.
-        if self._connector is not None and last_block > first_block:
-            self._pending_offloads[self._replica_of(ctx)].append(
-                list(req_hashes[first_block:last_block])
+        # Queue the newly committed run for the next `offload`, per leaf, as
+        # far as the leaf published it: a recurrent leaf holds only states.
+        if (
+            self._connector is not None
+            and self._streamed_leaf_ids
+            and last_block > first_block
+        ):
+            run = req_hashes[first_block:last_block]
+            prefix_caches = self.pools[replica_idx].prefix_caches
+            self._pending_offloads[replica_idx].append(
+                _QueuedOffload(
+                    {
+                        leaf_id: [h for h in run if h in prefix_caches[leaf_id]]
+                        for leaf_id in self._streamed_leaf_ids
+                    },
+                    self._state_of(ctx).placement_key,
+                    parent_hash=req_hashes[first_block - 1]
+                    if first_block
+                    else None,
+                )
             )

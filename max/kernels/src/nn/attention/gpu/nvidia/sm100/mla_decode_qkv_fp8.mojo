@@ -32,7 +32,7 @@ SMEM Layout (native FP8):
 
 from std.math import ceildiv
 from std.sys import size_of
-from max.gpu import MAX_THREADS_PER_BLOCK_METADATA, block_idx, warp_id
+from max.gpu import MAX_THREADS_PER_BLOCK_METADATA, warp_id
 from max.gpu.sync import barrier
 from max.gpu.globals import WARPGROUP_SIZE
 from max.gpu.primitives.grid_controls import launch_dependent_grids
@@ -49,17 +49,16 @@ from layout.tma_async import (
 )
 from layout import (
     ComptimeInt,
-    Layout,
     RowMajorLayout,
     TensorEngine,
     TileTensor,
 )
-from layout.tile_layout import row_major as tt_row_major
+from layout.layout import row_major as tt_row_major
 from nn.attention.gpu.nvidia.common import (
     OptionalPointer,
     KVTMATile,
 )
-from nn.attention.mha_mask import MHAMask
+from nn.attention.mha_mask import CausalMask, MHAMask, NullMask
 from nn.attention.mha_operand import MHAOperand
 from std.utils.numerics import get_accum_type
 from std.utils.static_tuple import StaticTuple
@@ -72,6 +71,8 @@ from nn.attention.gpu.nvidia.sm100.attention_utils import (
 )
 
 from nn.attention.gpu.nvidia.sm100.mla_decode_utils import (
+    decode_pdl_wait,
+    _MLA_PDL_ALWAYS,
     MLA_SM100_Decode_Config,
     MLA_SM100_Decode_Common,
     QOTMATile,
@@ -301,14 +302,15 @@ struct MLA_SM100_Decode_QKV_FP8[
         # this backend.
         comptime _mask_type_name: String = Self.MaskType.get_type_name()
         comptime assert (
-            _mask_type_name == "NullMask"
-            or _mask_type_name == "CausalMask"
+            Self.MaskType == NullMask
+            or Self.MaskType == CausalMask
             or _mask_type_name == "SlidingWindowCausalMask"
         ), (
             "MLA_SM100_Decode_QKV_FP8 supports NullMask, CausalMask, and"
             " SlidingWindowCausalMask only."
         )
 
+        comptime _pdl_on = Self.config.decoding_warp_split_k or _MLA_PDL_ALWAYS
         # Extract scalar launch args from the stable device buffer.
         var batch_size = Int(scalar_args[0])
         var q_max_seq_len = Int(scalar_args[1])
@@ -321,6 +323,7 @@ struct MLA_SM100_Decode_QKV_FP8[
         var mask = mla_decode_pack.mask
         var valid_length = mla_decode_pack.valid_length
         var lse_accum_split_ptr = mla_decode_pack.lse_accum_split_ptr
+        decode_pdl_wait[_pdl_on]()
         var offset_position = OffsetPosition[
             Self.config,
             Self.KVLUTType,
@@ -333,8 +336,8 @@ struct MLA_SM100_Decode_QKV_FP8[
             rebind[
                 ImmPointer[
                     Scalar[Self.ValidLengthType.dtype],
-                    ImmutAnyOrigin,
-                    address_space=.GENERIC,
+                    ImmAnyOrigin,
+                    address_space=.generic,
                 ]
             ](valid_length.value()),
             q_max_seq_len,
@@ -405,7 +408,7 @@ struct MLA_SM100_Decode_QKV_FP8[
 
         # Early exit for ragged: skip blocks beyond actual sequence length
         comptime if Self.ragged:
-            if block_idx.y >= offset_position.seq_len:
+            if offset_position.seq_idx >= offset_position.seq_len:
                 comptime if Self.config.decoding_warp_split_k:
                     comptime if Self.fold_q:
                         # Fold: under seq_len==0 emit -inf for every slot.
@@ -437,7 +440,7 @@ struct MLA_SM100_Decode_QKV_FP8[
         # Q FP8 region: 64 x 576 x 1 bytes = 36864 bytes
         var q_smem = external_memory[
             Scalar[Self.fp8_type],
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=128,
             name="mha_dynamic_shared_memory",
         ]()
@@ -520,6 +523,7 @@ struct MLA_SM100_Decode_QKV_FP8[
             num_out_stages=OutPipeType.num_out_stages,
             num_producer=WARPGROUP_SIZE,
             num_consumer=1,
+            cta_group=Self.config.cta_group,
         ](mbar_base)
         mbar_base = mbar_base.unsafe_offset(out_pipeline.num_mbars())
 
@@ -541,7 +545,7 @@ struct MLA_SM100_Decode_QKV_FP8[
                 k_tma.prefetch_descriptor()
                 o_tma.prefetch_descriptor()
         elif warp_idx == 9:
-            tcgen05_alloc[Self.config.cta_group](
+            tcgen05_alloc[Int32(Self.config.cta_group)](
                 ptr_tmem_addr, Self.config.sm100_tmem_cols
             )
         barrier()
@@ -627,12 +631,12 @@ struct MLA_SM100_Decode_QKV_FP8[
         barrier()
 
         # PDL: Signal that this CTA is done
-        comptime if Self.config.decoding_warp_split_k:
+        comptime if _pdl_on:
             launch_dependent_grids()
 
         if warp_idx == 9:
-            tcgen05_release_allocation_lock[Self.config.cta_group]()
-            tcgen05_dealloc[Self.config.cta_group](
+            tcgen05_release_allocation_lock[Int32(Self.config.cta_group)]()
+            tcgen05_dealloc[Int32(Self.config.cta_group)](
                 ptr_tmem_addr[0], Self.config.sm100_tmem_cols
             )
 
@@ -727,15 +731,15 @@ struct MLA_SM100_Decode_QKV_FP8[
         if is_leader:
             # Q TMA: load FP8 Q directly into q_smem
             comptime q_elems = (
-                type_of(q_tma).tile_shape.element_types[0].static_value
-                * type_of(q_tma).tile_shape.element_types[1].static_value
+                type_of(q_tma).tile_shape.Ts[0].static_value
+                * type_of(q_tma).tile_shape.Ts[1].static_value
             )
             comptime q_tt_layout = tt_row_major[q_elems]()
             var q_smem_tensor = TileTensor[
                 Self.kv_type,
                 type_of(q_tt_layout),
                 MutAnyOrigin,
-                address_space=.SHARED,
+                address_space=.shared,
             ](q_smem.unsafe_bitcast[Scalar[Self.kv_type]](), q_tt_layout)
             q_tma.async_copy(q_smem_tensor, mbar_q[], (0, row))
 

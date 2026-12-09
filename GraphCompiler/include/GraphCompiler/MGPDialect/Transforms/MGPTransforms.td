@@ -174,7 +174,7 @@ def ExecInvariantCodeMotionPass : Pass<"mgp-exec-invariant-code-motion", "MGP::M
 
     For example:
     ```mlir
-    mgp.model @example : mof init {
+    mgp.model @example init {
       %ch0 = grt.chain.create ()
       %ctx = mgp.context.create 1
       mef.output %ch0, %ctx : !mef.chain, !mgp.context
@@ -195,7 +195,7 @@ def ExecInvariantCodeMotionPass : Pass<"mgp-exec-invariant-code-motion", "MGP::M
     ```
     is rewritten to:
     ```mlir
-    mgp.model @example : mof init {
+    mgp.model @example init {
       %ch0 = grt.chain.create ()
       // number of slots increased, to store lifted buffers
       %ctx = mgp.context.create 2
@@ -234,6 +234,17 @@ def ExecInvariantCodeMotionPass : Pass<"mgp-exec-invariant-code-motion", "MGP::M
     ```
 
     TODO(#24751): Possible improvements to this pass are tracked in this issue.
+  }];
+}
+
+def SinkCachedReadsIntoControlFlowPass
+    : Pass<"mgp-sink-cached-reads-into-control-flow", "MGP::ModelOp"> {
+  let summary = "Read cached buffers inside the grt.if branches that use them.";
+  let description = [{
+    Moves each `mgp.buffer.get_cached` that a `grt.if` takes as an input into
+    the branches that use it, passing the context and chain in instead. A read
+    in the branch can join the kernel that uses the buffer, rather than run
+    on its own before the if.
   }];
 }
 
@@ -531,7 +542,7 @@ def OutlineModelsToCallables : Pass<"mgp-outline-models-to-callables", "mlir::Mo
     BEFORE:
     ```mlir
     module {
-      mgp.model @exp subgraph : mof ...
+      mgp.model @exp subgraph ...
       init (/* weights registry, device contexts */...) {
         %0 = grt.chain.create ()
         %1 = mgp.context.create 2
@@ -546,7 +557,7 @@ def OutlineModelsToCallables : Pass<"mgp-outline-models-to-callables", "mlir::Mo
         ...
         mef.output %arg0, %3 : !mef.chain, !mgp.tensor<4x5xf32>
       }
-      mgp.model @main : mof
+      mgp.model @main
         {argument_device_indices = [0 : ui32], result_device_indices = [0 : ui32]}
         devices [#M.device_ref<"cpu", 0>]
         init (/* weights registry, device contexts */)
@@ -823,6 +834,70 @@ def FinalizeDeviceGraphsPass :
   // (MOGG ops/attrs) carrying a `KGEN::ParamDeclArrayAttr`, so those dialects
   // must be loaded even for inputs that don't already reference them.
   let dependentDialects = ["M::MOGG::MOGGDialect", "M::KGEN::KGENDialect"];
+}
+
+//===----------------------------------------------------------------------===//
+// SinkIntoDeviceGraphBodiesPass
+//===----------------------------------------------------------------------===//
+
+def SinkIntoDeviceGraphBodiesPass :
+    Pass<"mgp-sink-into-device-graph-bodies", "mlir::ModuleOp"> {
+  let summary = "Sink ops that feed only a device-graph build body into it.";
+  let description = [{
+    Runs after the canonicalization that precedes outlining.
+    Canonicalization hoists every op whose operands all come from outside a
+    `mgp.device_graph.dependencies` body ahead of it, which helps
+    canonicalization and CSE but leaves the outlined function holding less of
+    the recording than the body does.
+
+    This pass sinks those ops back. A value the body uses from above moves in
+    only when every use of it is inside that one body, because a value shared
+    with another body, or with the rest of the graph, would have to be
+    duplicated. The sweep repeats, so a sunk consumer pulls in a producer that
+    no longer has a user outside the body. A `mgp.device_graph.add_input` and
+    any constant stay where they are, since both cross as call arguments or
+    order the graph inputs.
+
+    A body that yields values, and an empty body, are left alone: nothing is
+    outlined out of either yet.
+
+    For models without device graphs, the pass is a no-op.
+  }];
+}
+
+//===----------------------------------------------------------------------===//
+// OutlineDeviceGraphDependenciesPass
+//===----------------------------------------------------------------------===//
+
+def OutlineDeviceGraphDependenciesPass :
+    Pass<"mgp-outline-device-graph-dependencies", "mlir::ModuleOp"> {
+  let summary = "Outline each device-graph build body into a `mogg.func`.";
+  let description = [{
+    Runs after device-graph synthesis (it must follow
+    `mgp-generate-build-graph-stubs`, whose stub retargeting would otherwise
+    rewrite the wrapper call). Two ops carry build bodies:
+
+    - `mgp.device_graph.dependencies`: its body is one unit of recording work.
+      Each body with no results becomes a module-level `mogg.func`, leaving a
+      single `mogg.call` that forwards the body's builder and the values it
+      captured from above.
+    - `mgp.device_graph.collective.create`: each build region records one
+      device's whole graph. The region's block arguments become the stub's
+      parameters and the values it yields become its results, so the region is
+      left as one `mogg.call` forwarding its arguments into a `yield`.
+
+    These operations contain the majority of the Mojo code that requires
+    elaboration in the device graph synthesis workflow. Outlining this work
+    allows MergeIdenticalFuncs to perform deduplication, similar to how
+    outlining kernel stubs facilitates deduplication.
+
+    For models without device graphs, the pass is a no-op.
+  }];
+
+  let dependentDialects = [
+    "M::MO::MODialect",
+    "M::MOGG::MOGGDialect",
+  ];
 }
 
 #endif // GENERICML_MGPDIALECT_MGPTRANSFORMS_TD

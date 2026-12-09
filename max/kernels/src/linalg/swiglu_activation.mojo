@@ -17,7 +17,7 @@ each activation compiles to its own specialization. `get_swiglu_activation`
 builds one from a name and its f32 scalar constants.
 """
 
-from std.math import exp, recip, tanh
+from std.math import clamp, exp, recip, tanh
 
 
 comptime swiglu_activation_type = def(Float32, Float32) thin -> Float32
@@ -30,6 +30,11 @@ comptime values."""
 # The stock activations use `recip()` (`rcp.approx.ftz.f32` on NVIDIA) rather
 # than fp32 `/`: the fused grouped-matmul epilogue runs 4 warps (1 per
 # scheduler), where IEEE `div.f32` latency does not hide.
+@inline(.always)
+def _silu(x: Float32) -> Float32:
+    return x * recip(Float32(1.0) + exp(-x))
+
+
 @inline(.always)
 def swiglu[limit: Float32](gate: Float32, up: Float32) -> Float32:
     """Computes the SwiGLU activation `silu(gate) * up`.
@@ -51,8 +56,26 @@ def swiglu[limit: Float32](gate: Float32, up: Float32) -> Float32:
     var u = up
     comptime if limit != 0.0:
         g = min(g, limit)
-        u = max(min(u, limit), -limit)
-    return g * recip(Float32(1.0) + exp(-g)) * u
+        u = clamp(u, -limit, limit)
+    return _silu(g) * u
+
+
+@inline(.always)
+def swiglu_post_clamp[limit: Float32](gate: Float32, up: Float32) -> Float32:
+    """Computes `min(silu(gate), limit) * clamp(up, -limit, limit)`.
+
+    Parameters:
+        limit: Clamp bound, which must be non-zero.
+
+    Args:
+        gate: Gate projection value.
+        up: Up projection value.
+
+    Returns:
+        The activated value.
+    """
+    comptime assert limit != 0.0, "silu_post_clamp needs a non-zero limit"
+    return min(_silu(gate), limit) * clamp(up, -limit, limit)
 
 
 @inline(.always)
@@ -76,11 +99,45 @@ def swigluoai[
         The activated value.
     """
     var g = min(gate, limit)
-    var u = max(min(up, limit), -limit)
+    var u = clamp(up, -limit, limit)
     # `g` is unbounded below. Scaling it by its sigmoid first keeps a huge
     # negative `g` at `g * 0`; `(u + 1) * g` first overflows to -inf, and
     # -inf * 0 is NaN.
     return g * recip(Float32(1.0) + exp(-(g * alpha))) * (u + Float32(1.0))
+
+
+@inline(.always)
+def situ[alpha: Float32, limit: Float32](gate: Float32, up: Float32) -> Float32:
+    """Computes the SiTU gated activation.
+
+    With ``beta = alpha`` and ``linear_beta = limit``, returns
+    ``beta * tanh(gate / beta) * sigmoid(gate) * u``, where ``u`` is
+    ``linear_beta * tanh(up / linear_beta)`` when ``limit != 0`` and ``up``
+    otherwise. Unlike the stock activations this uses IEEE fp32 division
+    rather than ``recip``, like the graph's elementwise SiTU chain: the
+    quantize consumes the value's bfloat16 rounding, so it must track the
+    chain within its transcendental ulps, which recip would exceed.
+
+    Parameters:
+        alpha: The gate's tanh scale (``beta``); non-zero, since the gate
+            is divided by it.
+        limit: The up half's soft saturation (``linear_beta``); 0 passes
+            ``up`` through unchanged.
+
+    Args:
+        gate: Gate projection value.
+        up: Up projection value.
+
+    Returns:
+        The activated value.
+    """
+    comptime assert alpha != 0.0, "situ needs a non-zero alpha (beta)"
+    var s = alpha * tanh(gate / alpha)
+    s = s * (Float32(1.0) / (Float32(1.0) + exp(-gate)))
+    var u = up
+    comptime if limit != 0.0:
+        u = limit * tanh(up / limit)
+    return s * u
 
 
 @inline(.always)
@@ -113,16 +170,30 @@ def geglu_tanh(gate: Float32, up: Float32) -> Float32:
 
 
 @inline(.always)
+def _round_to_bf16(x: Float32) -> Float32:
+    """Rounds `x` through bfloat16, as a BF16 activation buffer would."""
+    return x.cast[.bfloat16]().cast[.float32]()
+
+
+@inline(.always)
 def _named_swiglu_activation[
     name: StaticString, alpha: Float32, limit: Float32
 ](gate: Float32, up: Float32) -> Float32:
     comptime match name:
         case "silu":
             return swiglu[limit](gate, up)
+        case "silu_post_clamp":
+            return swiglu_post_clamp[limit](gate, up)
         case "swigluoai":
             return swigluoai[alpha, limit](gate, up)
+        case "silu_bf16":
+            return _round_to_bf16(swiglu[limit](gate, up))
+        case "swigluoai_bf16":
+            return _round_to_bf16(swigluoai[alpha, limit](gate, up))
         case "gelu_tanh":
             return geglu_tanh(gate, up)
+        case "situ":
+            return situ[alpha, limit](gate, up)
         case _:
             comptime assert False, String(
                 "unsupported fused SwiGLU activation: ", name

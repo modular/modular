@@ -96,26 +96,8 @@ def test_conv2d_implicit_im2col[
     var K = problem.gemm_k()
 
     print(
-        "[IMPLICIT IM2COL] batch=",
-        batch,
-        " in=(",
-        in_h,
-        "x",
-        in_w,
-        "x",
-        in_c,
-        ") filter=(",
-        filter_h,
-        "x",
-        filter_w,
-        ") out=(",
-        out_h,
-        "x",
-        out_w,
-        "x",
-        out_c,
-        ")",
-        sep="",
+        t"[IMPLICIT IM2COL] batch={batch} in=({in_h}x{in_w}x{in_c})"
+        t" filter=({filter_h}x{filter_w}) out=({out_h}x{out_w}x{out_c})"
     )
 
     # Sizes
@@ -274,29 +256,9 @@ def test_conv2d_1sm[
     ]()
 
     print(
-        "[1-SM MODE] batch=",
-        batch,
-        " in=(",
-        in_h,
-        "x",
-        in_w,
-        "x",
-        in_c,
-        ") filter=(",
-        filter_h,
-        "x",
-        filter_w,
-        ") out=(",
-        out_h,
-        "x",
-        out_w,
-        "x",
-        out_c,
-        ") cta_group=",
-        config.cta_group,
-        " stages=",
-        config.num_pipeline_stages,
-        sep="",
+        t"[1-SM MODE] batch={batch} in=({in_h}x{in_w}x{in_c})"
+        t" filter=({filter_h}x{filter_w}) out=({out_h}x{out_w}x{out_c})"
+        t" cta_group={config.cta_group} stages={config.num_pipeline_stages}"
     )
 
     # Sizes
@@ -356,9 +318,9 @@ def test_conv2d_1sm[
     im2col(im2col_host, act_host, problem)
     ctx.enqueue_copy(im2col_device, im2col_host_ptr)
 
-    var _dynamic_a_ref_shape = IndexList[2](M, K)
-    var _dynamic_b_ref_shape = IndexList[2](N, K)
-    var _dynamic_c_ref_shape = IndexList[2](M, N)
+    var _dynamic_a_ref_shape = (M, K)
+    var _dynamic_b_ref_shape = (N, K)
+    var _dynamic_c_ref_shape = (M, N)
     var im2col_device_nd = TileTensor(im2col_device, row_major(M, K))
     var filter_2d_device_nd = TileTensor(filter_device, row_major(N, K))
     var out_2d_ref_nd = TileTensor(out_device_ref, row_major(M, N))
@@ -440,26 +402,8 @@ def test_conv2d_epilogue_lambda[
     ].default_bf16_1sm()
 
     print(
-        "[EPILOGUE LAMBDA] batch=",
-        batch,
-        " in=(",
-        in_h,
-        "x",
-        in_w,
-        "x",
-        in_c,
-        ") filter=(",
-        filter_h,
-        "x",
-        filter_w,
-        ") out=(",
-        out_h,
-        "x",
-        out_w,
-        "x",
-        out_c,
-        ")",
-        sep="",
+        t"[EPILOGUE LAMBDA] batch={batch} in=({in_h}x{in_w}x{in_c})"
+        t" filter=({filter_h}x{filter_w}) out=({out_h}x{out_w}x{out_c})"
     )
 
     # Sizes
@@ -633,21 +577,8 @@ def test_conv2d_bias_fusion[
 
     var mode_str = "1-SM" if use_1sm else "2-SM"
     print(
-        "[CONV+BIAS ",
-        mode_str,
-        "] ",
-        in_h,
-        "x",
-        in_w,
-        "x",
-        in_c,
-        " -> ",
-        out_h,
-        "x",
-        out_w,
-        "x",
-        out_c,
-        sep="",
+        t"[CONV+BIAS {mode_str}] {in_h}x{in_w}x{in_c} ->"
+        t" {out_h}x{out_w}x{out_c}"
     )
 
     # Allocate memory
@@ -812,26 +743,8 @@ def test_conv2d_residual_api[
     comptime config = Conv2dConfig[dtype, dtype, dtype].default_bf16_1sm()
 
     print(
-        "[RESIDUAL API] batch=",
-        batch,
-        " in=(",
-        in_h,
-        "x",
-        in_w,
-        "x",
-        in_c,
-        ") filter=(",
-        filter_h,
-        "x",
-        filter_w,
-        ") out=(",
-        out_h,
-        "x",
-        out_w,
-        "x",
-        out_c,
-        ")",
-        sep="",
+        t"[RESIDUAL API] batch={batch} in=({in_h}x{in_w}x{in_c})"
+        t" filter=({filter_h}x{filter_w}) out=({out_h}x{out_w}x{out_c})"
     )
 
     # Sizes
@@ -1111,9 +1024,9 @@ def test_conv_gpu_scale_epilogue[
         input_tt,
         filter_tt,
         out_epilogue_tt,
-        IndexList[2](1, 1),
-        IndexList[2](1, 1),
-        IndexList[4](pad, pad, pad, pad),
+        Coord(1, 1),
+        Coord(1, 1),
+        Coord(pad, pad, pad, pad),
         1,
         ctx,
         compute_fn=scale_compute,
@@ -1127,9 +1040,9 @@ def test_conv_gpu_scale_epilogue[
         input_tt,
         filter_tt,
         out_ref_tt,
-        IndexList[2](1, 1),
-        IndexList[2](1, 1),
-        IndexList[4](pad, pad, pad, pad),
+        Coord(1, 1),
+        Coord(1, 1),
+        Coord(pad, pad, pad, pad),
         1,
         ctx,
     )
@@ -1223,9 +1136,9 @@ def test_conv_gpu_additive_epilogue[
         input_tt,
         filter_tt,
         out_epilogue_tt,
-        IndexList[2](1, 1),
-        IndexList[2](1, 1),
-        IndexList[4](pad, pad, pad, pad),
+        Coord(1, 1),
+        Coord(1, 1),
+        Coord(pad, pad, pad, pad),
         1,
         ctx,
         compute_fn=add_bias_compute,
@@ -1239,9 +1152,9 @@ def test_conv_gpu_additive_epilogue[
         input_tt,
         filter_tt,
         out_ref_tt,
-        IndexList[2](1, 1),
-        IndexList[2](1, 1),
-        IndexList[4](pad, pad, pad, pad),
+        Coord(1, 1),
+        Coord(1, 1),
+        Coord(pad, pad, pad, pad),
         1,
         ctx,
     )
@@ -1335,9 +1248,9 @@ def test_conv_gpu_residual[
         input_tt,
         filter_tt,
         out_residual_tt,
-        IndexList[2](1, 1),
-        IndexList[2](1, 1),
-        IndexList[4](pad, pad, pad, pad),
+        Coord(1, 1),
+        Coord(1, 1),
+        Coord(pad, pad, pad, pad),
         1,
         ctx,
         source_dev.unsafe_ptr().as_unsafe_any_origin(),
@@ -1352,9 +1265,9 @@ def test_conv_gpu_residual[
         input_tt,
         filter_tt,
         out_ref_tt,
-        IndexList[2](1, 1),
-        IndexList[2](1, 1),
-        IndexList[4](pad, pad, pad, pad),
+        Coord(1, 1),
+        Coord(1, 1),
+        Coord(pad, pad, pad, pad),
         1,
         ctx,
     )
@@ -1458,9 +1371,9 @@ def test_conv_gpu_residual_diag_no_lambda[
         input_tt,
         filter_tt,
         out_tt,
-        IndexList[2](1, 1),
-        IndexList[2](1, 1),
-        IndexList[4](pad, pad, pad, pad),
+        Coord(1, 1),
+        Coord(1, 1),
+        Coord(pad, pad, pad, pad),
         1,
         ctx,
         source_dev.unsafe_ptr().as_unsafe_any_origin(),
@@ -1497,20 +1410,9 @@ def test_conv_gpu_residual_diag_no_lambda[
 
     if errors > 0:
         print(
-            "    FAILED: ",
-            errors,
-            "/",
-            out_size,
-            " errors, max_diff=",
-            max_diff,
-            " (first @ ",
-            first_err_coords,
-            ": got=",
-            first_err_got,
-            " want=",
-            first_err_expected,
-            ")",
-            sep="",
+            t"    FAILED: {errors}/{out_size} errors,"
+            t" max_diff={max_diff} (first @ {first_err_coords}:"
+            t" got={first_err_got} want={first_err_expected})"
         )
     else:
         print("    PASSED (max_diff=", max_diff, ")")
@@ -1601,9 +1503,9 @@ def test_conv_gpu_residual_with_bias[
         input_tt,
         filter_tt,
         out_tt,
-        IndexList[2](1, 1),
-        IndexList[2](1, 1),
-        IndexList[4](pad, pad, pad, pad),
+        Coord(1, 1),
+        Coord(1, 1),
+        Coord(pad, pad, pad, pad),
         1,
         ctx,
         source_dev.unsafe_ptr().as_unsafe_any_origin(),
@@ -1643,20 +1545,9 @@ def test_conv_gpu_residual_with_bias[
 
     if errors > 0:
         print(
-            "    FAILED: ",
-            errors,
-            "/",
-            out_size,
-            " errors, max_diff=",
-            max_diff,
-            " (first @ ",
-            first_err_coords,
-            ": got=",
-            first_err_got,
-            " want=",
-            first_err_expected,
-            ")",
-            sep="",
+            t"    FAILED: {errors}/{out_size} errors,"
+            t" max_diff={max_diff} (first @ {first_err_coords}:"
+            t" got={first_err_got} want={first_err_expected})"
         )
     else:
         print("    PASSED (max_diff=", max_diff, ")")

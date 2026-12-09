@@ -60,7 +60,6 @@ from max.gpu.sync import (
 from max.gpu.compute.arch.mma_nvidia_sm100 import *
 from max.gpu.compute.arch.tcgen05 import *
 from max.gpu.primitives.grid_controls import (
-    launch_dependent_grids,
     PDLLevel,
     wait_on_dependent_grids,
 )
@@ -69,7 +68,6 @@ from max.gpu.host.nvidia.tma import TensorMapSwizzle
 
 from layout import (
     Coord,
-    Layout,
     RowMajorLayout,
     TensorEngine,
     TileTensor,
@@ -78,13 +76,14 @@ from layout import (
 from layout.tma_async import SharedMemBarrier, TMATensorTile, _idx_product
 from structured_kernels.tile_types import (
     SMemTileArray2D,
-    swizzle_mode_to_bytes,
     static_row_major,
     tma_desc_layout_3d,
 )
-from layout.tile_layout import _IntToComptimeInt
+from layout.layout import _IntToComptimeInt
+from layout.layout import row_major as tt_row_major
 
-from std.utils.index import Index, IndexList
+from std.utils.coord import Coord
+from std.utils.index import Index
 from std.utils.static_tuple import StaticTuple
 
 from linalg.arch.sm100 import MmaOpSM100_SS
@@ -94,7 +93,6 @@ from .config import FusedSwiGLUMatmulConfig
 from ..structured_kernels.tile_scheduler import TileScheduler
 from linalg.matmul.gpu.tile_scheduler import RasterOrder
 from ..structured_kernels.epilogue_components import (
-    AccumBarrier,
     EpilogueApplier,
     EpilogueConfig,
     FragmentCoords,
@@ -196,10 +194,13 @@ def load_AB[
     num_pipeline_stages: Int,
     /,
     *,
-    block_tile_shape: IndexList[3],
-    mma_shape: IndexList[3],
+    block_tile_shape: Coord[Int, Int, Int],
+    mma_shape: Coord[Int, Int, Int],
     cta_group: Int = 1,
     k_group_size: Int = 1,
+    load_a: Bool = True,
+    load_b: Bool = True,
+    claim_stage: Bool = True,
 ](
     a_tma_op: TMATensorTile[a_type, a_tile_shape, a_desc_shape],
     b_tma_op: TMATensorTile[b_type, b_tile_shape, b_desc_shape],
@@ -216,8 +217,16 @@ def load_AB[
     b_multicast_mask: UInt16,
     iter_idx: UInt32,
     elect_one_cta: Bool,
+    stage_in: UInt32 = UInt32.max,
 ):
     """TMA producer phase that loads A and B tiles from GMEM into SMEM via multicast.
+
+    ``claim_stage`` waits for the stage to be free and sets the barrier's
+    expected bytes for both operands; with it False the call fills the
+    ``stage_in`` stage that an earlier ``claim_stage`` call claimed.
+    ``load_a`` and ``load_b`` select the operands this call loads, so the
+    static weight can be loaded ahead of the PDL wait and the activation after
+    it.
 
     Parameters:
         a_type: DType of the A operand elements.
@@ -241,6 +250,10 @@ def load_AB[
             (defaults to 1).
         k_group_size: Number of K tiles loaded per pipeline stage
             (defaults to 1).
+        load_a: Whether to load the A tiles (defaults to True).
+        load_b: Whether to load the B tiles (defaults to True).
+        claim_stage: Whether to claim the current producer stage (defaults
+            to True).
 
     Args:
         a_tma_op: TMA tensor map descriptor for the A operand.
@@ -260,6 +273,7 @@ def load_AB[
         iter_idx: Current K iteration index for this pipeline stage.
         elect_one_cta: Whether this CTA sets up the TMA barrier byte
             expectation.
+        stage_in: Stage to fill when ``claim_stage`` is False.
     """
     comptime BM = block_tile_shape[0]
     comptime BN = block_tile_shape[1]
@@ -275,10 +289,17 @@ def load_AB[
 
     comptime a_tma_load_size = _idx_product[a_desc_shape]()
     comptime b_tma_load_size = _idx_product[b_desc_shape]()
-    comptime a_tma_rows = a_desc_shape.element_types[1].static_value
-    comptime b_tma_rows = b_desc_shape.element_types[1].static_value
+    comptime a_tma_rows = a_desc_shape.Ts[1].static_value
+    comptime b_tma_rows = b_desc_shape.Ts[1].static_value
 
-    var stage = load_mma_pipeline.producer_stage()
+    var stage = stage_in
+    comptime if claim_stage:
+        stage = load_mma_pipeline.producer_stage()
+    else:
+        debug_assert(
+            stage_in != UInt32.max,
+            "claim_stage=False needs the stage an earlier call claimed",
+        )
     var tma_mbar = load_mma_pipeline.producer_mbar(stage)
     var a_gmem_slice_coord = (
         peer_cta_coord[2] * a_tma_rows + work_tile_coord[0] * BM
@@ -290,11 +311,13 @@ def load_AB[
     )
     var batch_coord = work_tile_coord[2]
 
-    load_mma_pipeline.wait_consumer()
+    comptime if claim_stage:
+        load_mma_pipeline.wait_consumer()
 
     if elect_one_sync():
-        if elect_one_cta:
-            tma_mbar[0].expect_bytes(Int32(expected_bytes))
+        comptime if claim_stage:
+            if elect_one_cta:
+                tma_mbar[0].expect_bytes(Int32(expected_bytes))
 
         for jj in range(k_group_size):
             var j = UInt32(jj)
@@ -315,27 +338,29 @@ def load_AB[
                 b_smem_tile.layout,
             )
 
-            a_tma_op.async_multicast_load_3d[cta_group](
-                a_smem_slice,
-                tma_mbar[0],
-                (
-                    Int(iter_idx + j) * BK,
-                    a_gmem_slice_coord,
-                    batch_coord,
-                ),
-                a_multicast_mask,
-            )
+            comptime if load_a:
+                a_tma_op.async_multicast_load_3d[cta_group](
+                    a_smem_slice,
+                    tma_mbar[0],
+                    (
+                        Int(iter_idx + j) * BK,
+                        a_gmem_slice_coord,
+                        batch_coord,
+                    ),
+                    a_multicast_mask,
+                )
 
-            b_tma_op.async_multicast_load_3d[cta_group](
-                b_smem_slice,
-                tma_mbar[0],
-                (
-                    Int(iter_idx + j) * BK,
-                    b_gmem_slice_coord,
-                    batch_coord,
-                ),
-                b_multicast_mask,
-            )
+            comptime if load_b:
+                b_tma_op.async_multicast_load_3d[cta_group](
+                    b_smem_slice,
+                    tma_mbar[0],
+                    (
+                        Int(iter_idx + j) * BK,
+                        b_gmem_slice_coord,
+                        batch_coord,
+                    ),
+                    b_multicast_mask,
+                )
 
 
 # ===----------------------------------------------------------------------=== #
@@ -363,10 +388,10 @@ def consumer_main_loop[
     pipeline_stages: Int,
     /,
     *,
-    block_tile_shape: IndexList[3],
-    mma_shape: IndexList[3],
+    block_tile_shape: Coord[Int, Int, Int],
+    mma_shape: Coord[Int, Int, Int],
     cta_group: Int = 1,
-    cluster_shape: IndexList[3] = (1, 1, 1),
+    cluster_shape: Coord[Int, Int, Int] = Coord[Int, Int, Int](1, 1, 1),
     k_group_size: Int = 1,
 ](
     tmem_addr: UInt32,
@@ -469,15 +494,13 @@ def _swiglu_epilogue_gmem[
     tmem_offset: UInt32,
     mma_output_pipeline: ProducerConsumerPipeline[num_accum_stages],
     output_stage_index: UInt32,
-    c_gmem_ptr: MutPointer[Scalar[c_type], MutAnyOrigin],
+    c_gmem_ptr: MutPointer[Scalar[c_type], _],
     c_gmem_stride: UInt32,
     c_m_base: UInt32,
     c_h_base: UInt32,
     M_bound: UInt32,
     H_bound: UInt32,
-    bias_smem_ptr: MutPointer[
-        Scalar[c_type], MutAnyOrigin, address_space=.SHARED
-    ],
+    bias_smem_ptr: MutPointer[Scalar[c_type], _, address_space=.shared],
 ):
     """TMEM → FP32 SwiGLU → BF16 GMEM epilogue. No SMEM, no TMA."""
     comptime AB_swapped = config.AB_swapped
@@ -508,9 +531,13 @@ def _swiglu_epilogue_gmem[
     comptime is_lower_frag_required = epc.is_lower_frag_required
     comptime num_stages = epc.num_stages
 
-    comptime accum_tile_layout = Layout.row_major(BM, stageN)
+    comptime accum_tile_layout = tt_row_major[BM, stageN]()
     comptime AccumTmemArray = TmemArrayType[
-        accum_type, accum_tile_layout, num_stages, cta_group=cta_group
+        accum_type,
+        type_of(accum_tile_layout),
+        accum_tile_layout,
+        num_stages,
+        cta_group=cta_group,
     ]
     comptime EpilogueApplierType = EpilogueApplier[
         MMA_M,
@@ -546,9 +573,7 @@ def _swiglu_epilogue_gmem[
             lower_frag_partial = rebind[PartialType](frags.lower).copy()
 
         comptime if stage == num_stages - 1:
-            AccumBarrier[cta_group].arrive(
-                mma_output_pipeline, output_stage_index
-            )
+            mma_output_pipeline.arrive_consumer[cta_group](output_stage_index)
 
         comptime for r1 in range(rep):
             comptime if AB_swapped:
@@ -868,14 +893,12 @@ def _swiglu_epilogue_smem_tma[
     mma_output_pipeline: ProducerConsumerPipeline[num_accum_stages],
     output_stage_index: UInt32,
     c_tma_op: TMATensorTile[c_type, c_tile_shape, c_desc_shape],
-    c_out_smem: MutPointer[Scalar[c_type], MutAnyOrigin, address_space=.SHARED],
+    c_out_smem: MutPointer[Scalar[c_type], _, address_space=.shared],
     c_m_base: UInt32,
     c_h_base: UInt32,
     M_bound: UInt32,
     H_bound: UInt32,
-    bias_smem_ptr: MutPointer[
-        Scalar[c_type], MutAnyOrigin, address_space=.SHARED
-    ],
+    bias_smem_ptr: MutPointer[Scalar[c_type], _, address_space=.shared],
 ):
     """TMEM → FP32 SwiGLU → half SMEM → TMA store epilogue."""
     comptime AB_swapped = config.AB_swapped
@@ -907,9 +930,13 @@ def _swiglu_epilogue_smem_tma[
     comptime is_lower_frag_required = epc.is_lower_frag_required
     comptime num_stages = epc.num_stages
 
-    comptime accum_tile_layout = Layout.row_major(BM, stageN)
+    comptime accum_tile_layout = tt_row_major[BM, stageN]()
     comptime AccumTmemArray = TmemArrayType[
-        accum_type, accum_tile_layout, num_stages, cta_group=cta_group
+        accum_type,
+        type_of(accum_tile_layout),
+        accum_tile_layout,
+        num_stages,
+        cta_group=cta_group,
     ]
 
     comptime _is_layout_b_swap = AB_swapped and cta_group == 2 and MMA_M == 128
@@ -965,9 +992,7 @@ def _swiglu_epilogue_smem_tma[
             lower_frag_partial = rebind[PartialType](frags.lower).copy()
 
         comptime if stage == num_stages - 1:
-            AccumBarrier[cta_group].arrive(
-                mma_output_pipeline, output_stage_index
-            )
+            mma_output_pipeline.arrive_consumer[cta_group](output_stage_index)
 
         var buf_base = c_out_smem.unsafe_offset(
             Int(store_idx & 1) * c_out_tile_elems
@@ -1261,7 +1286,7 @@ def _swiglu_epilogue_smem_tma[
                         Pointer(to=c_tma_op.descriptor).unsafe_bitcast[
                             NoneType
                         ](),
-                        Index(Int(out_col), Int(pair0_row)),
+                        (Int(out_col), Int(pair0_row)),
                     )
 
                 var pair1_buf = buf_base.unsafe_offset(c_out_pair_tile_elems)
@@ -1271,7 +1296,7 @@ def _swiglu_epilogue_smem_tma[
                         Pointer(to=c_tma_op.descriptor).unsafe_bitcast[
                             NoneType
                         ](),
-                        Index(Int(out_col), Int(pair1_row)),
+                        (Int(out_col), Int(pair1_row)),
                     )
 
                 cp_async_bulk_commit_group()
@@ -1288,7 +1313,7 @@ def _swiglu_epilogue_smem_tma[
                         Pointer(to=c_tma_op.descriptor).unsafe_bitcast[
                             NoneType
                         ](),
-                        Index(Int(out_col), Int(out_row)),
+                        (Int(out_col), Int(out_row)),
                     )
 
                 cp_async_bulk_commit_group()
@@ -1305,7 +1330,7 @@ def _swiglu_epilogue_smem_tma[
                         Pointer(to=c_tma_op.descriptor).unsafe_bitcast[
                             NoneType
                         ](),
-                        Index(Int(out_col), Int(out_row)),
+                        (Int(out_col), Int(out_row)),
                     )
 
                 cp_async_bulk_commit_group()
@@ -1325,7 +1350,7 @@ def _swiglu_epilogue_smem_tma[
                         Pointer(to=c_tma_op.descriptor).unsafe_bitcast[
                             NoneType
                         ](),
-                        Index(Int(top_out_col), Int(out_row)),
+                        (Int(top_out_col), Int(out_row)),
                     )
 
                 var bot_buf = buf_base.unsafe_offset(BM * HalfN)
@@ -1335,7 +1360,7 @@ def _swiglu_epilogue_smem_tma[
                         Pointer(to=c_tma_op.descriptor).unsafe_bitcast[
                             NoneType
                         ](),
-                        Index(Int(bot_out_col), Int(out_row)),
+                        (Int(bot_out_col), Int(out_row)),
                     )
 
                 cp_async_bulk_commit_group()
@@ -1456,7 +1481,7 @@ struct SwiGLUKernelConstants[
     comptime Bias1DTile = TileTensor[
         Self.c_type,
         type_of(Self.Bias1DTileLayout),
-        ImmutAnyOrigin,
+        ImmUntrackedOrigin,
         Engine=Self.BiasEngine,
     ]
 
@@ -1466,7 +1491,13 @@ struct SwiGLUKernelConstants[
 # ===----------------------------------------------------------------------=== #
 
 
-@__llvm_metadata(`nvvm.cluster_dim`=cluster_shape)
+@__llvm_metadata(
+    `nvvm.cluster_dim`=StaticTuple[Int32, 3](
+        Int32(cluster_shape[0]),
+        Int32(cluster_shape[1]),
+        Int32(cluster_shape[2]),
+    )
+)
 @__llvm_arg_metadata(a_tma_op, `nvvm.grid_constant`)
 @__llvm_arg_metadata(b_tma_op, `nvvm.grid_constant`)
 @__llvm_arg_metadata(c_tma_op, `nvvm.grid_constant`)
@@ -1487,13 +1518,13 @@ def blackwell_swiglu_warp_specialized_kernel[
     transpose_b: Bool,
     config: FusedSwiGLUMatmulConfig[a_type, b_type, c_type, transpose_b],
     BiasEngine: TensorEngine,
-    cluster_shape: StaticTuple[Int32, 3] = StaticTuple[Int32, 3](1),
+    cluster_shape: Coord[Int, Int, Int] = Coord[Int, Int, Int](1, 1, 1),
     pdl_level: PDLLevel = PDLLevel(),
 ](
     a_tma_op: TMATensorTile[a_type, a_tile_shape, a_desc_shape],
     b_tma_op: TMATensorTile[b_type, b_tile_shape, b_desc_shape],
     c_tma_op: TMATensorTile[c_type, c_tile_shape, c_desc_shape],
-    c_gmem_ptr: MutPointer[Scalar[c_type], MutAnyOrigin],
+    c_gmem_ptr: MutPointer[Scalar[c_type], MutUntrackedOrigin],
     c_gmem_stride: UInt32,
     bias_1d_tile: OptionalReg[
         SwiGLUKernelConstants[
@@ -1507,7 +1538,7 @@ def blackwell_swiglu_warp_specialized_kernel[
     ],
     cluster_dim: StaticTuple[Int32, 3],
     mnk: StaticTuple[UInt32, 3],
-    workspace: Span[UInt64, MutAnyOrigin],
+    workspace: Span[UInt64, MutUntrackedOrigin],
 ):
     """Fused GEMM+SwiGLU warp-specialized kernel for SM100.
 
@@ -1569,6 +1600,30 @@ def blackwell_swiglu_warp_specialized_kernel[
     comptime num_clc_pipeline_stages = config.num_clc_pipeline_stages
     comptime num_accum_pipeline_stages = config.num_accum_pipeline_stages
 
+    # The weight tiles of the first work tile's leading pipeline groups load
+    # before the PDL wait, so they stream in while the predecessor grid drains.
+    # Two groups measured as well as four and holds less of the ring. By
+    # contract the weight (the B operand, or A when swapped) and the bias are
+    # constant model weights, written before any grid in the chain launches, so
+    # both are read ahead of the wait; only the activation waits for the
+    # predecessor.
+    #
+    # The kernel never calls `launch_dependent_grids()`, so a dependent grid
+    # launches when this one completes. On B200 in an RMSNorm -> gate/up ->
+    # down chain, releasing at kernel entry was slower per layer at one token
+    # (3.4-3.9 us on Llama-3.1-8B, 2.3 us on the 70B shard, 0.3 us on the tuned
+    # shape) and at up to 64 tokens on the two-wave 8B config. It was 0.5-2 us
+    # faster per layer from 4 tokens up on the one-wave configs (the 70B shard,
+    # the tuned shape). That gain is inside the tie band, and avoiding the
+    # one-token loss needs a runtime branch on M, so no release is issued.
+    comptime assert (
+        pdl_level != PDLLevel.NO_WAIT_OVERLAP_AT_END
+    ), "the fused SwiGLU kernel always waits when PDL is on"
+    comptime pdl_on = pdl_level > PDLLevel.OFF
+    comptime prefetch_tiles_n = min(
+        2, num_group_pipeline_stages
+    ) if pdl_on else 0
+
     comptime NUM_TMEM_COLS = 512
     comptime stage_stride_cols = NUM_TMEM_COLS // num_accum_pipeline_stages
 
@@ -1609,12 +1664,12 @@ def blackwell_swiglu_warp_specialized_kernel[
     # ===== Shared memory =====
     var smem_bytes = external_memory[
         UInt8,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=128,
     ]()
     ref smem = smem_bytes.unsafe_bitcast[SmemType]()[]
     var ptr_tmem_addr: MutPointer[
-        UInt32, origin_of(smem.tmem_addr), address_space=.SHARED
+        UInt32, origin_of(smem.tmem_addr), address_space=.shared
     ] = smem.tmem_addr.unsafe_ptr()
     var tmem_dealloc_mbar = smem.tmem_dealloc_mbar.unsafe_ptr()
     var c_out_smem = smem_bytes.unsafe_offset(c_out_smem_offset).unsafe_bitcast[
@@ -1627,14 +1682,14 @@ def blackwell_swiglu_warp_specialized_kernel[
         BM,
         BK,
         num_pipeline_stages,
-        swizzle_mode_to_bytes[config.a_swizzle],
+        config.a_swizzle.bytes(),
     ](smem.a_smem.unsafe_ptr())
     var b_smem_tt = SMemTileArray2D[
         b_type,
         BN,
         BK,
         num_pipeline_stages,
-        swizzle_mode_to_bytes[config.b_swizzle],
+        config.b_swizzle.bytes(),
     ](smem.b_smem.unsafe_ptr())
 
     # ===== Pipelines =====
@@ -1664,7 +1719,7 @@ def blackwell_swiglu_warp_specialized_kernel[
     )
     var scheduler = TileScheduler[
         num_stages=num_clc_pipeline_stages,
-        cluster_shape=Index[dtype=DType.uint32](CLUSTER_M, CLUSTER_N, 1),
+        cluster_shape=(CLUSTER_M, CLUSTER_N, 1),
         block_swizzle_size=config.block_swizzle_size,
         rasterize_order=RasterOrder(config.raster_order._value),
     ](cluster_dim, clc_resp, clc_full, clc_empty, clc_throttle)
@@ -1769,12 +1824,80 @@ def blackwell_swiglu_warp_specialized_kernel[
 
     # ===== TMA Load Warp =====
     if WarpRole.is_main_load():
-        comptime if pdl_level > PDLLevel.OFF:
+        comptime if pdl_on and prefetch_tiles_n == 0:
             wait_on_dependent_grids()
 
+        var first_tile = True
         for current in scheduler.work_iterator():
-            scheduler.throttle_signal(is_first_cta_in_cluster)
-            for i in range(0, Int(num_iters), k_group_size):
+            # With no CLC stages the scheduler warp exits before consuming
+            # throttle signals, and the zero-length throttle array aliases
+            # the next barrier in shared memory (`tmem_dealloc_mbar`).
+            comptime if num_clc_pipeline_stages > 0:
+                scheduler.throttle_signal(is_first_cta_in_cluster)
+            var first_iter = 0
+            comptime if prefetch_tiles_n > 0:
+                if first_tile:
+                    first_tile = False
+                    var pf_stages = StaticTuple[UInt32, prefetch_tiles_n]()
+                    comptime for pf in range(prefetch_tiles_n):
+                        if pf * k_group_size < Int(num_iters):
+                            pf_stages[pf] = load_mma_pipeline.producer_stage()
+                            load_AB[
+                                block_tile_shape=config.block_tile_shape,
+                                mma_shape=config.mma_shape,
+                                cta_group=cta_group,
+                                k_group_size=k_group_size,
+                                load_a=AB_swapped,
+                                load_b=not AB_swapped,
+                            ](
+                                a_tma_op,
+                                b_tma_op,
+                                a_smem_tt,
+                                b_smem_tt,
+                                load_mma_pipeline,
+                                peer_cta_coord,
+                                (
+                                    Int(current.m),
+                                    Int(current.n),
+                                    Int(current.k_start),
+                                ),
+                                a_multicast_mask,
+                                b_multicast_mask,
+                                UInt32(pf * k_group_size),
+                                elect_one_cta,
+                            )
+                            load_mma_pipeline.producer_step()
+                    wait_on_dependent_grids()
+                    comptime for pf in range(prefetch_tiles_n):
+                        if pf * k_group_size < Int(num_iters):
+                            load_AB[
+                                block_tile_shape=config.block_tile_shape,
+                                mma_shape=config.mma_shape,
+                                cta_group=cta_group,
+                                k_group_size=k_group_size,
+                                load_a=not AB_swapped,
+                                load_b=AB_swapped,
+                                claim_stage=False,
+                            ](
+                                a_tma_op,
+                                b_tma_op,
+                                a_smem_tt,
+                                b_smem_tt,
+                                load_mma_pipeline,
+                                peer_cta_coord,
+                                (
+                                    Int(current.m),
+                                    Int(current.n),
+                                    Int(current.k_start),
+                                ),
+                                a_multicast_mask,
+                                b_multicast_mask,
+                                UInt32(pf * k_group_size),
+                                elect_one_cta,
+                                pf_stages[pf],
+                            )
+                    first_iter = prefetch_tiles_n * k_group_size
+            for i in range(first_iter, Int(num_iters), k_group_size):
                 load_AB[
                     block_tile_shape=config.block_tile_shape,
                     mma_shape=config.mma_shape,
@@ -1860,14 +1983,13 @@ def blackwell_swiglu_warp_specialized_kernel[
         tcgen05_release_allocation_lock[Int32(cta_group)]()
         tmem_dealloc_mbar[].wait()
 
-        comptime if pdl_level > PDLLevel.OFF:
-            launch_dependent_grids()
-
         tcgen05_dealloc[Int32(cta_group)](tmem_addr, NUM_TMEM_COLS)
 
     # ===== Epilogue Load Producer Warp (warp 7, bias only) =====
     comptime if config.use_bias:
         if WarpRole.is_epilogue_load():
+            # The bias is a constant model weight (see the prefetch note
+            # above), so this warp reads it without waiting on the predecessor.
             var epi_load_pl = ProducerConsumerPipeline[2](
                 smem.epilogue_load_mbars.unsafe_ptr()
             )
@@ -1901,13 +2023,14 @@ def blackwell_swiglu_warp_specialized_kernel[
                     )
                     var src_ptr = (
                         bias_1d_tile.value()
-                        .ptr.unsafe_offset(gmem_offset)
+                        .unsafe_ptr()
+                        .unsafe_offset(gmem_offset)
                         .unsafe_offset(lane_start)
-                    ).unsafe_address_space_cast[.GLOBAL]()
+                    ).unsafe_address_space_cast[.global]()
                     var bias_smem_base: MutPointer[
                         Scalar[c_type],
                         origin_of(smem.bias_smem),
-                        address_space=.SHARED,
+                        address_space=.shared,
                     ] = smem.bias_smem.unsafe_ptr()
                     var dst_ptr = bias_smem_base.unsafe_offset(
                         Int(stage) * bias_dim
@@ -1964,7 +2087,7 @@ def blackwell_swiglu_warp_specialized_kernel[
                 var bias_smem_base: MutPointer[
                     Scalar[c_type],
                     origin_of(smem.bias_smem),
-                    address_space=.SHARED,
+                    address_space=.shared,
                 ] = smem.bias_smem.unsafe_ptr()
                 var bias_smem_ptr = bias_smem_base.unsafe_offset(
                     epi_stage * bias_dim
@@ -1987,7 +2110,7 @@ def blackwell_swiglu_warp_specialized_kernel[
                         c_h_base,
                         out_M,
                         out_H,
-                        bias_smem_ptr.as_unsafe_any_origin(),
+                        bias_smem_ptr,
                     )
                 else:
                     _swiglu_epilogue_smem_tma[
@@ -2004,12 +2127,12 @@ def blackwell_swiglu_warp_specialized_kernel[
                         mma_output_pipeline,
                         stage_idx,
                         c_tma_op,
-                        c_out_smem.as_unsafe_any_origin(),
+                        c_out_smem,
                         c_m_base,
                         c_h_base,
                         out_M,
                         out_H,
-                        bias_smem_ptr.as_unsafe_any_origin(),
+                        bias_smem_ptr,
                     )
                 _ = epi_load_pl.consumer_mbar(UInt32(epi_stage))[0].arrive()
                 epi_load_pl.consumer_step()
@@ -2051,7 +2174,7 @@ def blackwell_swiglu_warp_specialized_kernel[
                         c_h_base,
                         out_M,
                         out_H,
-                        bias_smem_ptr.as_unsafe_any_origin(),
+                        bias_smem_ptr,
                     )
                 else:
                     _swiglu_epilogue_smem_tma[
@@ -2068,12 +2191,12 @@ def blackwell_swiglu_warp_specialized_kernel[
                         mma_output_pipeline,
                         stage_idx,
                         c_tma_op,
-                        c_out_smem.as_unsafe_any_origin(),
+                        c_out_smem,
                         c_m_base,
                         c_h_base,
                         out_M,
                         out_H,
-                        bias_smem_ptr.as_unsafe_any_origin(),
+                        bias_smem_ptr,
                     )
                 mma_output_pipeline.consumer_step()
 

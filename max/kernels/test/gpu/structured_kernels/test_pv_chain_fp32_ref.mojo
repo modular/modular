@@ -68,7 +68,7 @@ from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
 from std.testing import assert_true
 
-from layout.tile_layout import row_major
+from layout.layout import row_major
 from layout.tile_tensor import stack_allocation as tt_stack_allocation
 
 from nn.attention.gpu.amd_structured.mha_mma_op import (
@@ -158,10 +158,13 @@ def _dequant_to_f32[T: DType](v: Scalar[T]) -> Float32:
 def kernel_pv_chain[
     cfg: MhaConfigV2,
     T: DType,
+    src_v_subtile_origin: MutOrigin,
+    src_p_origin: MutOrigin,
+    dump_origin: MutOrigin,
 ](
-    src_v_subtile_ptr: MutPointer[Scalar[T], MutAnyOrigin],
-    src_p_ptr: MutPointer[Scalar[T], MutAnyOrigin],
-    dump_ptr: MutPointer[Float32, MutAnyOrigin],
+    src_v_subtile_ptr: MutPointer[Scalar[T], src_v_subtile_origin],
+    src_p_ptr: MutPointer[Scalar[T], src_p_origin],
+    dump_ptr: MutPointer[Float32, dump_origin],
 ):
     """Loads V from sub-tile-major SMEM, fills P per-lane from gmem,
     calls `mma_PV`, dumps per-lane FP32 accumulator to `dump_ptr`.
@@ -183,7 +186,7 @@ def kernel_pv_chain[
     comptime smem_layout_v = row_major[_V_SLOT_ROWS, _V_SUB_COLS]()
 
     # ---- V SMEM allocation + cooperative fill from gmem image -------------
-    var v_smem = tt_stack_allocation[T, address_space=.SHARED](smem_layout_v)
+    var v_smem = tt_stack_allocation[T, address_space=.shared](smem_layout_v)
     var tid = thread_idx.x
     comptime _smem_total = _V_SLOT_ROWS * _V_SUB_COLS
     var i = tid
@@ -193,7 +196,7 @@ def kernel_pv_chain[
     barrier()
 
     # ---- V register tile + load_V (the unit under test) -------------------
-    var v_reg = tt_stack_allocation[T, address_space=.LOCAL](_Op.V_LAYOUT)
+    var v_reg = tt_stack_allocation[T, address_space=.local](_Op.V_LAYOUT)
     _Op.load_V(v_reg, v_smem)
 
     # ---- P register tile + per-lane fill from gmem ------------------------
@@ -205,7 +208,7 @@ def kernel_pv_chain[
     #     ]
     # where MMA_K // 2 == FRAG_ELTS (FP8: 32, BF16: 8 — the half-warp
     # stride). Validated by `test_mfma_fragment_lane_mapping`.
-    var p_reg = tt_stack_allocation[T, address_space=.LOCAL](
+    var p_reg = tt_stack_allocation[T, address_space=.local](
         _Op.ATT_BF16_FULL_LAYOUT
     )
     var lid = Int(lane_id())
@@ -226,7 +229,7 @@ def kernel_pv_chain[
             p_v[i_k, j_n, 0] = rebind[p_v.ElementType](frag)
 
     # ---- Accumulator + mma_PV ---------------------------------------------
-    var o_reg = tt_stack_allocation[.float32, address_space=.LOCAL](
+    var o_reg = tt_stack_allocation[.float32, address_space=.local](
         _Op.O_LAYOUT
     )
     comptime _OH = _Op.O_LAYOUT.static_shape[0]
@@ -336,7 +339,15 @@ def test_pv_chain[T: DType](ctx: DeviceContext) raises -> Bool:
                 host_p[key * Q_BLOCK_SIZE + q] = _quantize[T](_P_fp32(key, q))
 
     # ---- Launch the kernel ------------------------------------------------
-    ctx.enqueue_function[kernel_pv_chain[CFG, T]](
+    ctx.enqueue_function[
+        kernel_pv_chain[
+            CFG,
+            T,
+            origin_of(dev_v_subtile),
+            origin_of(dev_p),
+            origin_of(dev_dump),
+        ]
+    ](
         dev_v_subtile.unsafe_ptr(),
         dev_p.unsafe_ptr(),
         dev_dump.unsafe_ptr(),
@@ -423,24 +434,10 @@ def test_pv_chain[T: DType](ctx: DeviceContext) raises -> Bool:
                         if diff > _tol:
                             if mismatches < 8:
                                 print(
-                                    "  MISMATCH lid=",
-                                    lid,
-                                    " n_out=",
-                                    n_out,
-                                    " m_out=",
-                                    m_out,
-                                    " k_local=",
-                                    k_local,
-                                    " depth=",
-                                    depth,
-                                    " q=",
-                                    q,
-                                    " got=",
-                                    got,
-                                    " expected=",
-                                    expected,
-                                    " diff=",
-                                    diff,
+                                    t"  MISMATCH lid= {lid}  n_out= {n_out} "
+                                    t" m_out= {m_out}  k_local= {k_local} "
+                                    t" depth= {depth}  q= {q}  got= {got} "
+                                    t" expected= {expected}  diff= {diff}"
                                 )
                             mismatches += 1
 
@@ -450,17 +447,8 @@ def test_pv_chain[T: DType](ctx: DeviceContext) raises -> Bool:
         cos_sim = dot_got_ref / denom
 
     print(
-        "  mismatches=",
-        mismatches,
-        " max_diff=",
-        max_diff,
-        " cos_sim=",
-        cos_sim,
-        " worst@(depth=",
-        worst_depth,
-        " q=",
-        worst_q,
-        ")",
+        t"  mismatches= {mismatches}  max_diff= {max_diff}  cos_sim= {cos_sim} "
+        t" worst@(depth= {worst_depth}  q= {worst_q} )"
     )
 
     _ = dev_v_subtile^
@@ -481,13 +469,8 @@ def test_pv_chain[T: DType](ctx: DeviceContext) raises -> Bool:
         return True
     else:
         print(
-            "  FAILED (mismatches=",
-            mismatches,
-            " cos_sim=",
-            cos_sim,
-            " tol=",
-            _tol,
-            ")",
+            t"  FAILED (mismatches= {mismatches}  cos_sim= {cos_sim}  tol="
+            t" {_tol} )"
         )
         return False
 
@@ -508,8 +491,8 @@ def main() raises:
 
         print("=" * 60)
         print("Summary:")
-        print("  BF16 = ", "PASS" if ok_bf16 else "FAIL")
-        print("  FP8  = ", "PASS" if ok_fp8 else "FAIL")
+        print(t"  BF16 =  {"PASS" if ok_bf16 else "FAIL"}")
+        print(t"  FP8  =  {"PASS" if ok_fp8 else "FAIL"}")
         print("=" * 60)
 
         assert_true(ok_bf16, "BF16 PV chain test failed")

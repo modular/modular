@@ -30,17 +30,17 @@ def reduce_sum[...](shape, target="cpu", ctx=None) raises:
         params: rowwise.ContextParams
     ](row_coords: Coord, mut ctx: rowwise.Context[params]) {var axis_size}:
         comptime W = params.emit_tile_width
-        comptime rank = row_coords.rank
+        var coords = row_coords.make_dynamic[DType.int]()
         var state = ReduceSum[accum_type, W]()
 
         @inline(.always)
         def tile_fn[
             ws: Int
-        ](mut state: ReduceSum[accum_type, W], coords: RowCoord[rank]):
+        ](mut state: ReduceSum[accum_type, W], idx: type_of(coords)):
             ...
             state.accumulate[dtype, ws](...)
 
-        rowwise.reduce(row_coords, axis_size, ctx, state, tile_fn)
+        rowwise.reduce(coords, axis_size, ctx, state, tile_fn)
         rowwise.pjoin(state, ctx)
 
         @inline(.always)
@@ -52,7 +52,7 @@ def reduce_sum[...](shape, target="cpu", ctx=None) raises:
     # `num_phases=1` if the output collapses the axis (one value per
     # row); `num_phases>1` if the output keeps the input shape
     # (per-element emission along axis).
-    rowwise.launch[body, axis=..., simd_width=..., target=target, num_phases=1, ...](shape, ctx)
+    rowwise.launch[body, axis=..., simd_width=..., num_phases=1, ...](shape, ctx)
 ```
 
 The body never branches on `target` directly. `rowwise.reduce` /
@@ -82,6 +82,7 @@ from algorithm.cpu.rowwise import (
     reduce as _cpu_reduce,
 )
 from algorithm.gpu.rowwise import (
+    _lanes_per_row,
     launch as _gpu_launch,
     once as _gpu_once,
     pjoin as _gpu_pjoin,
@@ -94,19 +95,16 @@ from algorithm.rowwise_types import (
     ContextParams,
     ReduceTier,
     RowBody,
-    RowCoord,
+    at_axis,
+    dynamic_row_coord,
     tile_alignment,
 )
 from algorithm.reduce_op import ReduceOp, Reducer
+from max.gpu.primitives.grid_controls import PDLLevel
 from std.collections import Optional
-from max.gpu import (
-    WARP_SIZE,
-    lane_id,
-    thread_idx,
-    warp_id,
-)
+from max.gpu import lane_id, thread_idx
 from max.gpu import barrier, syncwarp
-from max.gpu.host import DeviceContext, get_gpu_target
+from max.gpu.host import DeviceContext
 from max.gpu.host.info import is_cpu, is_gpu
 from std.math import ceildiv, iota
 from std.memory import stack_allocation
@@ -118,7 +116,7 @@ from std.sys.info import (
     CompilationTarget,
 )
 from std.sys.intrinsics import strided_load as _strided_load
-from std.utils.coord import Coord, CoordLike
+from std.utils.coord import Coord, CoordLike, DynamicCoord
 
 
 # ===-----------------------------------------------------------------------===#
@@ -129,14 +127,14 @@ from std.utils.coord import Coord, CoordLike
 @inline(.always)
 def reduce[
     params: ContextParams,
-    rank: Int,
     //,
-    TileFn: ImplicitlyCopyable & (def[ws: Int](RowCoord[rank]) -> None),
 ](
-    row_coords: RowCoord[rank],
+    row_coords: Coord,
     axis_size: Int,
     mut ctx: Context[params],
-    tile_fn: TileFn,
+    tile_fn: Some[
+        ImplicitlyCopyable & (def[ws: Int](type_of(row_coords)) -> None)
+    ],
 ):
     """Drives `tile_fn` over the reduce axis on the target backend, with
     no monoid state — pure per-tile iteration. See the state-carrying
@@ -144,14 +142,19 @@ def reduce[
 
     Parameters:
         params: Comptime dispatch parameters (target + tier).
-        TileFn: The value-closure type of `tile_fn`.
 
     Args:
-        row_coords: The current row's coords.
+        row_coords: The current row's coords; the reduce axis must be a
+            dynamic `Int`.
         axis_size: Length of the reduce axis.
         ctx: The dispatch bundle.
         tile_fn: Per-tile callback; closes over input/output closures.
     """
+    comptime AxisT = type_of(row_coords).Ts[params.axis]
+    comptime assert not AxisT.is_static_value and AxisT.DTYPE == DType.int, (
+        "the reduce axis of `row_coords` must be a dynamic `Int`; convert the"
+        " row's coords with `make_dynamic[DType.int]()` first"
+    )
     comptime if is_cpu[params.target]():
         _cpu_reduce(row_coords, axis_size, ctx, tile_fn)
     else:
@@ -163,16 +166,16 @@ def reduce[
 def reduce[
     State: ReduceOp,
     params: ContextParams,
-    rank: Int,
     //,
-    TileFn: ImplicitlyCopyable
-    & (def[ws: Int](mut State, RowCoord[rank]) -> None),
 ](
-    row_coords: RowCoord[rank],
+    row_coords: Coord,
     axis_size: Int,
     mut ctx: Context[params],
     mut state: State,
-    tile_fn: TileFn,
+    tile_fn: Some[
+        ImplicitlyCopyable
+        & (def[ws: Int](mut State, type_of(row_coords)) -> None)
+    ],
 ):
     """Drives `tile_fn` over the reduce axis on the target backend.
 
@@ -185,10 +188,10 @@ def reduce[
     Parameters:
         State: The monoid type being accumulated.
         params: Comptime dispatch parameters (target + tier).
-        TileFn: The value-closure type of `tile_fn`.
 
     Args:
-        row_coords: The current row's coords.
+        row_coords: The current row's coords; the reduce axis must be a
+            dynamic `Int`.
         axis_size: Length of the reduce axis.
         ctx: The dispatch bundle.
         state: The caller's monoid accumulator, threaded through by
@@ -196,6 +199,11 @@ def reduce[
         tile_fn: Per-tile callback; closes over input closures and
             folds each tile into `state`.
     """
+    comptime AxisT = type_of(row_coords).Ts[params.axis]
+    comptime assert not AxisT.is_static_value and AxisT.DTYPE == DType.int, (
+        "the reduce axis of `row_coords` must be a dynamic `Int`; convert the"
+        " row's coords with `make_dynamic[DType.int]()` first"
+    )
     comptime if is_cpu[params.target]():
         _cpu_reduce(row_coords, axis_size, ctx, state, tile_fn)
     else:
@@ -274,7 +282,7 @@ def once[
 @inline(.always)
 def pick_simd_width[
     M: ReduceOp,
-    target: StaticString = "cpu",
+    target: CompilationTarget = CompilationTarget.current(),
     PER_THREAD_BUDGET: Int = 64,
     *Ts: DType,
 ]() -> Int:
@@ -301,7 +309,7 @@ def pick_simd_width[
     Parameters:
         M: The monoid type at `W=1` (`sizeof` proxy for the GPU
             storage-budget check).
-        target: `"cpu"` or `"gpu"` (anything non-CPU = GPU).
+        target: The compilation target the body launches on.
         PER_THREAD_BUDGET: GPU per-thread storage cap in bytes.
             Tunable; default 64B is an empirically reasonable
             register-pressure ceiling on B200-class GPUs.
@@ -313,19 +321,13 @@ def pick_simd_width[
         The SIMD width for the monoid `M[dtype, W]`, `simd_width=W` in
         `ContextParams`, and `tile_fn[ws]` calls. Always at least `1`.
     """
-    comptime is_gpu_target = (target != StaticString("cpu"))
+    comptime is_gpu_target = not target.is_cpu()
     # `simd_width_of` defaults to `_current_target()` (host = CPU),
     # giving wrong widths for a GPU-bound body. Resolve against the
     # actual launch target.
     var w_out = 1
     comptime for T in Ts:
-        comptime wi = (
-            simd_width_of[
-                T, get_gpu_target()
-            ]() if is_gpu_target else simd_width_of[
-                T, CompilationTarget.current()
-            ]()
-        )
+        comptime wi = simd_width_of[T, target]()
         if wi > w_out:
             w_out = wi
 
@@ -438,7 +440,7 @@ def strided_load[
 #
 # - `num_phases > 1`: normalize-shaped — output keeps the input shape,
 #   per-element emission along the axis (e.g. `softmax`, `layer_norm`,
-#   `rms_norm`, `rms_norm_rope`, `rms_norm_fused_residual_add`). Body writes
+#   `rms_norm`). Body writes
 #   via `rowwise.elementwise` inside `rowwise.reduce` over the row. The
 #   reduce-shaped single-launch split-K (partials-buffer join) does not
 #   apply here — its last-block-only emission can't produce per-element
@@ -450,10 +452,11 @@ def strided_load[
 # `num_phases` is the number of plain (uncached) `row.reduce` calls plus one:
 # the 8 pure reductions plus `row_mean_of_squares` pass `1` (the reduce's own
 # result IS the final output — no separate normalize phase); `rms_norm` /
-# `layer_norm` / `rms_norm_rope` / `layer_norm_rope_ragged` /
-# `rms_norm_fused_residual_add` (its second reduce reads a cache) pass `2`;
-# `softmax` / `log_softmax` / `rms_norm_fused_quantize_dynamic_scaled_fp8`
-# pass `3` (two plain reduces, then the per-element write). Cached reduces,
+# `layer_norm` / `layer_norm_rope_ragged` pass `2`, and so
+# does the generated rms_norm_fused_residual_add (its second reduce reads a
+# cache);
+# `softmax` / `log_softmax` pass `3` (two plain reduces, then the
+# per-element write). Cached reduces,
 # `cache`, and `emit` aren't phase-aware, so a body using them must leave
 # `dtype_size = 0` (asserted). Asserted `> 0`; a reduce-shaped body's
 # `num_phases == 1` never reaches the phase-aware split-K branch (that branch
@@ -566,17 +569,19 @@ def strided_load[
 # Each backend module must export these 5 functions, under these exact names
 # (this file imports them aliased `_cpu_X` / `_gpu_X` — see the imports above):
 #
-#   reduce[params: ContextParams, rank: Int, //, TileFn: ...](
-#       row_coords: RowCoord[rank], axis_size: Int, ctx: Context[params],
-#       tile_fn: TileFn)
+#   reduce[params: ContextParams, //](
+#       row_coords: Coord, axis_size: Int, ctx: Context[params],
+#       tile_fn: Some[ImplicitlyCopyable
+#           & (def[ws: Int](type_of(row_coords)) -> None)])
 #       -- stateless tile walk: calls `tile_fn[ws](coords)` once per tile
 #       on the target's tiers. No monoid; used by `elementwise`/`emit`-only
 #       bodies.
 #
-#   reduce[State: ReduceOp, params: ContextParams, rank: Int, //,
-#          TileFn: ...](
-#       row_coords: RowCoord[rank], axis_size: Int, mut ctx: Context[params],
-#       mut state: State, tile_fn: TileFn)
+#   reduce[State: ReduceOp, params: ContextParams, //](
+#       row_coords: Coord, axis_size: Int, mut ctx: Context[params],
+#       mut state: State,
+#       tile_fn: Some[ImplicitlyCopyable
+#           & (def[ws: Int](mut State, type_of(row_coords)) -> None)])
 #       -- state-carrying tile walk: calls `tile_fn[ws](state, coords)`,
 #       folding into `state` in place (a `mut` argument, not a capture — see
 #       the module docstring above on why). This is the overload every
@@ -616,7 +621,7 @@ def strided_load[
 #       that's fine.
 #
 # Implicit in all five: every argument/return type that crosses one of these
-# calls (`Coord`, `Context[params]`, `State: ReduceOp`, `TileFn`, `Emit`,
+# calls (`Coord`, `Context[params]`, `State: ReduceOp`, `tile_fn`, `Emit`,
 # `Body: RowBody`) must be `ImplicitlyCopyable & RegisterPassable` (or
 # conform to `RowBody`/`ReduceOp` directly) — a body-authored value closure,
 # not a `capturing` comptime parameter, because the GPU backend's `launch`
@@ -635,12 +640,17 @@ def launch[
     //,
     axis: Int,
     simd_width: Int,
-    target: StaticString,
     num_phases: Int,
     computationally_expensive: Bool = False,
     dtype_size: Int = 0,
     name: StaticString = "rowwise",
-](body: Body, shape: Coord, ctx: Optional[DeviceContext] = None) raises:
+    pdl_level: PDLLevel = PDLLevel.OVERLAP_AT_BEGINNING,
+    max_simd_width: Int = 0,
+](
+    body: Body,
+    shape: Coord,
+    ctx: DeviceContext.Optional = DeviceContext.NoneValue,
+) raises:
     """Top-level scaffolder. `num_phases` picks reduce-shaped
     (`num_phases == 1`, output collapses the reduced axis, terminal
     `emit`) vs. normalize-shaped (`num_phases > 1`, output keeps the
@@ -651,15 +661,14 @@ def launch[
         axis: Axis being reduced.
         simd_width: SIMD width for tile dispatch. Bodies compute this
             via `rowwise.pick_simd_width[...]` and pass it directly.
-        target: `"cpu"` or `"gpu"` (anything non-CPU routes through the
-            GPU backend).
         num_phases: Total phase count — `1` for reduce-shaped bodies
             (the reduce's own result is the final output); `> 1` for
             normalize-shaped bodies (`num_phases - 1` dependent
             `row.reduce` phases before a final per-element write).
             Asserted `> 0`.
         computationally_expensive: GPU author hint — flips the block tier's
-            SIMD-full threshold for compute-heavy bodies. CPU ignores.
+            SIMD-full threshold for compute-heavy bodies, and lowers a
+            reduce-shaped body's warp-tier chunk cap. CPU ignores.
         dtype_size: Normalize-shaped (`num_phases > 1`) only. Byte size
             of the body's primary dtype (`size_of[dtype]()`), used by the
             GPU phase-aware split-K byte gate; any value `> 0` also opts
@@ -670,6 +679,13 @@ def launch[
         name: Operation name propagated to the GPU tier kernels'
             `@__name` so a profile row identifies the op (defaults to
             `"rowwise"`). CPU ignores.
+        pdl_level: GPU programmatic dependent launch level of the tier
+            kernels (NVIDIA SM90+ only). `OVERLAP_AT_BEGINNING` releases
+            dependent kernels right after the predecessor wait instead of
+            at exit. CPU ignores.
+        max_simd_width: The widest load the body may take, `0` for any:
+            the CPU wide-accumulator path widens only up to it. The GPU
+            tiers already load at `simd_width`.
 
     Args:
         body: The per-row computation. Receives a `Context` and the
@@ -687,16 +703,17 @@ def launch[
     comptime if num_phases == 1:
         # Reduce-shaped: output collapses the reduced axis, one value per
         # row. Terminal is `emit`.
-        comptime if is_cpu[target]():
+        comptime if ctx.T.target.is_cpu():
             _cpu_launch[
                 axis=axis,
                 simd_width=simd_width,
                 supports_tiled=True,
                 reduce_shaped=True,
                 supports_splitk=True,
+                max_simd_width=max_simd_width,
             ](body, shape)
         else:
-            comptime assert is_gpu[target](), "unknown rowwise target"
+            comptime assert ctx.T.target.is_gpu(), "unknown rowwise target"
             # GPU launch geometry: no caller has ever needed a different
             # block/warp size than these, so they are internal to this
             # function rather than forwarded from the public signature.
@@ -712,11 +729,12 @@ def launch[
                 COOPERATIVE_BLOCK_SIZE=COOPERATIVE_BLOCK_SIZE,
                 WARP_BLOCK_WARPS=WARP_BLOCK_WARPS,
                 name=name,
+                pdl_level=pdl_level,
             ](body, shape, ctx.value())
     else:
         # Normalize-shaped: output keeps the input shape, per-element
         # emission along the axis. Terminal is `elementwise`.
-        comptime if is_cpu[target]():
+        comptime if ctx.T.target.is_cpu():
             _cpu_launch[
                 axis=axis,
                 simd_width=simd_width,
@@ -724,7 +742,7 @@ def launch[
                 num_phases=num_phases if dtype_size > 0 else 0,
             ](body, shape)
         else:
-            comptime assert is_gpu[target](), "unknown rowwise target"
+            comptime assert ctx.T.target.is_gpu(), "unknown rowwise target"
             # GPU launch geometry: no caller has ever needed a different
             # block/warp size than these, so they are internal to this
             # function rather than forwarded from the public signature.
@@ -742,6 +760,7 @@ def launch[
                 num_phases=num_phases,
                 dtype_size=dtype_size,
                 name=name,
+                pdl_level=pdl_level,
             ](body, shape, ctx.value())
 
 
@@ -758,12 +777,13 @@ def launch[
 #    per-row shmem strip so any column is readable via `load` from a *different*
 #    participant — cross-participant reuse (e.g. rope's rotate-half partner).
 #
-# Off a cache-eligible tier (`fuse=False`: CPU, dynamic/odd cols, oversized
-# rows) both backings are empty and every access falls back to `recompute`
-# (re-run `compute` on a freshly loaded input tile) — always correct, no traffic
-# saved. `compute` may side-effect (e.g. emit a secondary output); on the
-# fallback path it can run more than once per element, so its stores must be
-# idempotent (the fused body re-emits the same residual value each time).
+# When the tile isn't kept in registers (`in_registers=False`: CPU,
+# dynamic/odd cols, oversized rows) both backings are empty and every access
+# falls back to `recompute` (re-run `compute` on a freshly loaded input
+# tile) — always correct, no traffic saved. `compute` may side-effect (e.g.
+# emit a secondary output); on the fallback path it can run more than once
+# per element, so its stores must be idempotent (the fused body re-emits the
+# same residual value each time).
 # ===-----------------------------------------------------------------------===#
 
 
@@ -784,7 +804,7 @@ struct RowCache[
     NCH: Int,
     W: Int,
     cols: Int,
-    fuse: Bool,
+    in_registers: Bool,
     shared: Bool,
 ](ImplicitlyCopyable, Movable):
     """A row value cached once by `Row.cache` and read
@@ -810,20 +830,21 @@ struct RowCache[
         NCH: Per-participant chunk count (mirrors `Row._NCH`).
         W: SIMD width (mirrors `Row._W`).
         cols: Reduced-axis length (mirrors `Row._cols`).
-        fuse: Whether the owning view is on a cache-eligible tier.
+        in_registers: Whether the owning view keeps its tile in registers
+            (`Row._tile_in_registers`).
         shared: Whether the row is also published to shared memory.
     """
 
     var _owned: Array[SIMD[Self.T, Self.W], Self.NCH]
-    """This participant's cached tiles (valid when `fuse`)."""
+    """This participant's cached tiles (valid when `in_registers`)."""
 
     var _shmem_addr: Int
     """Base address of the per-row shmem strip that `cache` wrote
-    (valid when `fuse and shared`); `load` rebuilds a SHARED pointer from
-    it. Carrying the address in the handle guarantees `load` reads the
+    (valid when `in_registers and shared`); `load` rebuilds a SHARED pointer
+    from it. Carrying the address in the handle guarantees `load` reads the
     exact buffer `cache` allocated."""
 
-    var row_coord: RowCoord[Self.rank]
+    var row_coord: DynamicCoord[DType.int, Self.rank]
     """The row's coords (reduced axis pinned to its base)."""
 
     @inline(.always)
@@ -839,7 +860,7 @@ struct RowCache[
         self.row_coord = copy.row_coord
 
     @inline(.always)
-    def __init__(out self, row_coord: RowCoord[Self.rank]):
+    def __init__(out self, row_coord: DynamicCoord[DType.int, Self.rank]):
         """Builds an empty handle; `cache` fills the backing.
 
         Args:
@@ -852,10 +873,10 @@ struct RowCache[
         # Seed from a runtime value (never a literal): on `shared=False`
         # handles `load`'s shmem branch is comptime-dead but still
         # type-checked, and a provably-constant address would fold into
-        # `UnsafePointer(unsafe_from_address=...)`'s IntLiteral overload,
+        # `Pointer(unsafe_from_address=...)`'s IntLiteral overload,
         # whose comptime null check rejects it. `cache` overwrites this
         # with the real base when `shared`.
-        self._shmem_addr = Int(row_coord.coord[0])
+        self._shmem_addr = Int(row_coord[0])
 
     @inline(.always)
     def recompute[
@@ -865,18 +886,20 @@ struct RowCache[
         & (
             def[
                 width: Int, alignment: Int
-            ](RowCoord[Self.rank]) -> SIMD[Self.dtype, width]
+            ](DynamicCoord[DType.int, Self.rank]) -> SIMD[Self.dtype, width]
         ),
         Compute: ImplicitlyCopyable
         & RegisterPassable
         & (
             def[
                 w: Int
-            ](SIMD[Self.dtype, w], RowCoord[Self.rank]) -> SIMD[Self.T, w]
+            ](SIMD[Self.dtype, w], DynamicCoord[DType.int, Self.rank]) -> SIMD[
+                Self.T, w
+            ]
         ),
     ](
         self,
-        coord: RowCoord[Self.rank],
+        coord: DynamicCoord[DType.int, Self.rank],
         input_fn: InputFn,
         compute: Compute,
     ) -> SIMD[Self.T, w]:
@@ -910,18 +933,20 @@ struct RowCache[
         & (
             def[
                 width: Int, alignment: Int
-            ](RowCoord[Self.rank]) -> SIMD[Self.dtype, width]
+            ](DynamicCoord[DType.int, Self.rank]) -> SIMD[Self.dtype, width]
         ),
         Compute: ImplicitlyCopyable
         & RegisterPassable
         & (
             def[
                 w: Int
-            ](SIMD[Self.dtype, w], RowCoord[Self.rank]) -> SIMD[Self.T, w]
+            ](SIMD[Self.dtype, w], DynamicCoord[DType.int, Self.rank]) -> SIMD[
+                Self.T, w
+            ]
         ),
     ](
         self,
-        coord: RowCoord[Self.rank],
+        coord: DynamicCoord[DType.int, Self.rank],
         input_fn: InputFn,
         compute: Compute,
     ) -> SIMD[Self.T, w]:
@@ -947,16 +972,16 @@ struct RowCache[
         Returns:
             The cached value at `coord`.
         """
-        comptime if Self.fuse and Self.shared:
+        comptime if Self.in_registers and Self.shared:
             comptime al = align_of[SIMD[Self.T, Self.W]]()
             var warp_off = (
-                Int(warp_id()) * Self.cols
+                thread_idx.x // _lanes_per_row[Self.params]() * Self.cols
             ) if Self.params._tier == ReduceTier.Warp else 0
             var sh = MutPointer[
-                Scalar[Self.T], MutUntrackedOrigin, address_space=.SHARED
+                Scalar[Self.T], MutUntrackedOrigin, address_space=.shared
             ](unsafe_from_address=self._shmem_addr)
             return sh.unsafe_load[width=w, alignment=al](
-                warp_off + Int(coord.coord[Self.axis])
+                warp_off + Int(coord[Self.axis])
             )
         else:
             return self.recompute[w](coord, input_fn, compute)
@@ -971,8 +996,8 @@ struct RowCache[
 # (per-element output: normalizing reductions) or `row.emit` (one value per
 # row: true reductions).
 #
-# The scaffolder owns the per-row register cache. On a cache-eligible tier
-# (`is_cached`, GPU block tier, inner axis, statically-known SIMD-aligned
+# The scaffolder can keep the row's tile in registers. On an eligible tier
+# (`keep_tile`, GPU block tier, inner axis, statically-known SIMD-aligned
 # cols) it stages the row's input strip once into registers and replays
 # it across every phase + the elementwise terminal — so an N-phase reduction
 # loads each element once, not N+1 times. Otherwise it streams (re-loads):
@@ -994,7 +1019,7 @@ struct Row[
     axis: Int,
     rank: Int,
     AxisSize: CoordLike,
-    is_cached: Bool,
+    keep_tile: Bool,
 ](Copyable, Movable):
     """The body's handle to one logical row. See the module-level note.
 
@@ -1017,23 +1042,26 @@ struct Row[
         axis: Reduced axis (statically known).
         rank: Tensor rank.
         AxisSize: The reduced-axis length's `CoordLike` type —
-            `ComptimeInt[N]` when known at comptime (enables the
-            register-resident `_fuse` path) or a dynamic `Scalar` type
-            otherwise. One type carries both the comptime-known-ness
+            `ComptimeInt[N]` when known at comptime (enables keeping
+            the tile in registers) or a dynamic `Scalar` type otherwise.
+            One type carries both the comptime-known-ness
             and (via `.value()`) the runtime length, so the caller
             supplies a single `AxisSize`-typed value instead of a
             separate comptime "is it static" signal.
-        is_cached: Whether this view may cache the row — true for
-            normalizing multi-phase bodies; false for single-pass true
-            reductions where caching buys nothing.
+        keep_tile: Whether this view may keep the row's tiles in
+            registers between phases instead of loading them again — true
+            for normalizing multi-phase bodies; false for single-pass true
+            reductions where keeping them buys nothing. `cache` keeps its
+            values in registers only when the tile is kept.
     """
 
     comptime _W = Self.params.simd_width
-    # Participant stride: one warp (WARP_SIZE lanes) per row on the warp
-    # tier, one block (BLOCK_SIZE threads) per row on the block tier.
-    # Participant owns elements [pid*_W + chunk*_PSTRIDE ...] over `_chunks`.
+    # Participant stride: the row's lanes (a warp, or a lane group of short
+    # rows) on the warp tier, one block (BLOCK_SIZE threads) per row on the
+    # block tier. Participant owns elements [pid*_W + chunk*_PSTRIDE ...]
+    # over `_chunks`.
     comptime _PSTRIDE = (
-        WARP_SIZE if Self.params._tier
+        _lanes_per_row[Self.params]() if Self.params._tier
         == ReduceTier.Warp else Self.params.BLOCK_SIZE
     ) * Self._W
     comptime _cols = Self.AxisSize.static_value if Self.AxisSize.is_static_value else 0
@@ -1047,27 +1075,29 @@ struct Row[
     # count regardless of width (`_PSTRIDE` scales with `_W` too), so this
     # budget caps register pressure the same way whether the tier vectorized
     # or not.
-    comptime _FUSE_BYTE_BUDGET = 256
-    comptime _fuse = (
-        Self.is_cached
+    comptime _TILE_BYTE_BUDGET = 256
+    comptime _tile_in_registers = (
+        Self.keep_tile
         and not is_cpu[Self.params.target]()
         and Self.params._tier != ReduceTier.Splitk
         and Self.axis == Self.rank - 1
         and Self._cols > 0
         and Self._cols % Self._W == 0
         and Self._chunks * size_of[SIMD[Self.dtype, Self._W]]()
-        <= Self._FUSE_BYTE_BUDGET
+        <= Self._TILE_BYTE_BUDGET
     )
-    comptime _NCH = Self._chunks if Self._fuse else 1
-    # Warps per block (warp tier packs this many rows per block). Shmem
-    # staging (`cache[shared=True]`) allocates one row strip per warp
-    # on the warp tier, one per block otherwise.
-    comptime _WARPS_PER_BLOCK = Self.params.BLOCK_SIZE // WARP_SIZE
+    comptime _NCH = Self._chunks if Self._tile_in_registers else 1
+    # Rows per block (the warp tier packs this many rows per block). Shmem
+    # staging (`cache[shared=True]`) allocates one row strip per row on the
+    # warp tier, one per block otherwise.
+    comptime _ROWS_PER_BLOCK = (
+        Self.params.BLOCK_SIZE // _lanes_per_row[Self.params]()
+    )
     comptime _shmem_elems = (
-        Self._WARPS_PER_BLOCK if Self.params._tier == ReduceTier.Warp else 1
+        Self._ROWS_PER_BLOCK if Self.params._tier == ReduceTier.Warp else 1
     ) * Self._cols
 
-    var row_coord: RowCoord[Self.rank]
+    var row_coord: DynamicCoord[DType.int, Self.rank]
     """The row's coords (reduced axis pinned to its base)."""
     var axis_size: Self.AxisSize
     var ctx: Context[Self.params]
@@ -1084,7 +1114,7 @@ struct Row[
         & (
             def[
                 width: Int, alignment: Int
-            ](RowCoord[Self.rank]) -> SIMD[Self.dtype, width]
+            ](DynamicCoord[DType.int, Self.rank]) -> SIMD[Self.dtype, width]
         ),
     ](
         out self,
@@ -1094,7 +1124,7 @@ struct Row[
         input_fn: InputFn,
     ):
         """Builds the view, staging the row strip into registers
-        on cache-eligible tiers.
+        when it keeps the tile there.
 
         Parameters:
             InputFn: The value-closure type of `input_fn`.
@@ -1106,10 +1136,10 @@ struct Row[
                 dynamic `Scalar`).
             ctx: The dispatch bundle.
             input_fn: Loads a tile of the primary input at a coord. Used
-                only here (fuse-path staging); not retained as a field —
-                later non-fuse-path methods take it again as an argument.
+                only here (register-path staging); not retained as a field —
+                later streaming-path methods take it again as an argument.
         """
-        self.row_coord = row_coords
+        self.row_coord = dynamic_row_coord[Self.rank](row_coords)
         self.axis_size = axis_size
         self.ctx = ctx
         self._row_regs = Array[SIMD[Self.dtype, Self._W], Self._NCH](
@@ -1117,7 +1147,7 @@ struct Row[
         )
         self._reduce_index = 0
 
-        comptime if Self._fuse:
+        comptime if Self._tile_in_registers:
             var participant = Self._participant()
             var base = self.row_coord
             comptime al = ctx.element_alignment[Self.dtype, Self._W]()
@@ -1125,16 +1155,16 @@ struct Row[
             comptime for chunk in range(Self._NCH):
                 var pos = participant * Self._W + chunk * Self._PSTRIDE
                 if pos < Self._cols:
-                    var idx = base.at_axis[Self.axis](pos)
+                    var idx = at_axis[Self.axis](base, pos)
                     self._row_regs[chunk] = input_fn[Self._W, al](idx)
 
     @staticmethod
     @inline(.always)
     def _participant() -> Int:
         # Row-local participant index (comptime-resolved): lane within the
-        # warp (warp tier) or thread within the block (block tier).
+        # row's lanes (warp tier) or thread within the block (block tier).
         comptime if Self.params._tier == ReduceTier.Warp:
-            return Int(lane_id())
+            return Int(lane_id()) % _lanes_per_row[Self.params]()
         else:
             return thread_idx.x
 
@@ -1158,25 +1188,27 @@ struct Row[
         & (
             def[
                 w: Int
-            ](SIMD[Self.dtype, w], RowCoord[Self.rank]) -> SIMD[Self.accum, w]
+            ](SIMD[Self.dtype, w], DynamicCoord[DType.int, Self.rank]) -> SIMD[
+                Self.accum, w
+            ]
         ),
         InputFn: ImplicitlyCopyable
         & RegisterPassable
         & (
             def[
                 width: Int, alignment: Int
-            ](RowCoord[Self.rank]) -> SIMD[Self.dtype, width]
+            ](DynamicCoord[DType.int, Self.rank]) -> SIMD[Self.dtype, width]
         ),
     ](mut self, contribute: Contribute, input_fn: InputFn) -> M:
         """Runs one reduction phase: folds `contribute(tile, idx)` into
         `M` across the row, cross-thread-joins, and returns the joined
         state. The body reads `M`'s result fields (e.g. `ReduceSum.acc[0]`,
-        `Welford.mean[0]`, `ArgMin.best_idx`).
+        `Welford.mean[0]`, `ArgMin.acc_indices[0]`).
 
         `contribute` is a value closure (its copy-captured state rides the
         value); the tier loop's `reduce_tile` captures it directly.
         `input_fn` (the primary-input loader) is likewise a fresh value
-        argument, used only on the non-fuse (streaming) path — see the
+        argument, used only on the streaming path — see the
         module note above `Row` on why it isn't a stored field.
 
         Parameters:
@@ -1189,7 +1221,7 @@ struct Row[
             contribute: Per-element math; maps the loaded primary tile +
                 its coord to the accumulator-dtype contribution.
             input_fn: Loads a tile of the primary input at a coord
-                (non-fuse path only).
+                (streaming path only).
 
         Returns:
             The joined `M`, broadcast to every participant.
@@ -1220,11 +1252,11 @@ struct Row[
             @inline(.always)
             def splitk_reduce_tile[
                 ws: Int
-            ](mut state: M, coords: RowCoord[Self.rank]) {
+            ](mut state: M, coords: DynamicCoord[DType.int, Self.rank]) {
                 var input_fn, var contribute, var ctx
             }:
                 comptime al = ctx.element_alignment[Self.dtype, ws]()
-                var pos = Int(coords.coord[Self.axis])
+                var pos = Int(coords[Self.axis])
                 state.accumulate[Self.accum, ws](
                     contribute[ws](input_fn[ws, al](coords), coords),
                     Self._index_vector[ws](pos),
@@ -1252,14 +1284,14 @@ struct Row[
 
         var state = M()
 
-        comptime if Self._fuse:
+        comptime if Self._tile_in_registers:
             var participant = Self._participant()
             var base = self.row_coord
 
             comptime for chunk in range(Self._NCH):
                 var pos = participant * Self._W + chunk * Self._PSTRIDE
                 if pos < Self._cols:
-                    var idx = base.at_axis[Self.axis](pos)
+                    var idx = at_axis[Self.axis](base, pos)
                     state.accumulate[Self.accum, Self._W](
                         contribute[Self._W](self._row_regs[chunk], idx),
                         Self._index_vector[Self._W](pos),
@@ -1270,11 +1302,11 @@ struct Row[
             @inline(.always)
             def reduce_tile[
                 ws: Int
-            ](mut state: M, coords: RowCoord[Self.rank]) {
+            ](mut state: M, coords: DynamicCoord[DType.int, Self.rank]) {
                 var input_fn, var contribute, var ctx
             }:
                 comptime al = ctx.element_alignment[Self.dtype, ws]()
-                var pos = Int(coords.coord[Self.axis])
+                var pos = Int(coords[Self.axis])
                 state.accumulate[Self.accum, ws](
                     contribute[ws](input_fn[ws, al](coords), coords),
                     Self._index_vector[ws](pos),
@@ -1307,22 +1339,26 @@ struct Row[
     def elementwise[
         G: ImplicitlyCopyable
         & RegisterPassable
-        & (def[w: Int](SIMD[Self.dtype, w], RowCoord[Self.rank]) -> None),
+        & (
+            def[
+                w: Int
+            ](SIMD[Self.dtype, w], DynamicCoord[DType.int, Self.rank]) -> None
+        ),
         InputFn: ImplicitlyCopyable
         & RegisterPassable
         & (
             def[
                 width: Int, alignment: Int
-            ](RowCoord[Self.rank]) -> SIMD[Self.dtype, width]
+            ](DynamicCoord[DType.int, Self.rank]) -> SIMD[Self.dtype, width]
         ),
     ](mut self, g: G, input_fn: InputFn):
         """Per-element terminal (normalizing reductions): runs `g(tile,
         idx)` over the row; `g` computes and stores each output element.
-        Reuses the register cache when present.
+        Reuses the tile kept in registers when present.
 
         `g` is a value closure (its copy-captured state rides the value);
         the tier loop's `emit_tile` captures it directly. `input_fn` is
-        likewise a fresh value argument (non-fuse path only) — see the
+        likewise a fresh value argument (streaming path only) — see the
         module note above `Row`.
 
         Parameters:
@@ -1333,7 +1369,7 @@ struct Row[
             g: Per-element write; closes over the joined results and side
                 inputs, and stores via the body's output closure.
             input_fn: Loads a tile of the primary input at a coord
-                (non-fuse path only).
+                (streaming path only).
         """
         comptime if Self.params._num_phases > 1:
             debug_assert(
@@ -1352,7 +1388,9 @@ struct Row[
                 @inline(.always)
                 def splitk_emit_tile[
                     ws: Int
-                ](coords: RowCoord[Self.rank]) {var input_fn, var g, var ctx}:
+                ](coords: DynamicCoord[DType.int, Self.rank]) {
+                    var input_fn, var g, var ctx
+                }:
                     comptime al = ctx.element_alignment[Self.dtype, ws]()
                     g[ws](input_fn[ws, al](coords), coords)
 
@@ -1372,14 +1410,14 @@ struct Row[
                     )
             return
 
-        comptime if Self._fuse:
+        comptime if Self._tile_in_registers:
             var participant = Self._participant()
             var base = self.row_coord
 
             comptime for chunk in range(Self._NCH):
                 var pos = participant * Self._W + chunk * Self._PSTRIDE
                 if pos < Self._cols:
-                    var idx = base.at_axis[Self.axis](pos)
+                    var idx = at_axis[Self.axis](base, pos)
                     g[Self._W](
                         self._row_regs[chunk],
                         idx,
@@ -1390,7 +1428,9 @@ struct Row[
             @inline(.always)
             def emit_tile[
                 ws: Int
-            ](coords: RowCoord[Self.rank]) {var input_fn, var g, var ctx}:
+            ](coords: DynamicCoord[DType.int, Self.rank]) {
+                var input_fn, var g, var ctx
+            }:
                 comptime al = ctx.element_alignment[Self.dtype, ws]()
                 g[ws](input_fn[ws, al](coords), coords)
 
@@ -1412,11 +1452,39 @@ struct Row[
                     emit_tile,
                 )
 
+    @staticmethod
+    @inline(.always)
+    def splat_lane[
+        value_dtype: DType
+    ](value: SIMD[value_dtype, Self.params.emit_tile_width]) -> SIMD[
+        value_dtype, Self._W
+    ]:
+        """Spreads a per-row value, read with one lane per row, over the width
+        of a fold's result: every lane when the participant handles one row,
+        and unchanged on the tiled tier, where each lane is its own row.
+
+        Parameters:
+            value_dtype: The value's element type.
+
+        Args:
+            value: The per-row value, one lane per row.
+
+        Returns:
+            The value at `simd_width` lanes.
+        """
+        comptime if Self.params.emit_tile_width == 1:
+            return SIMD[value_dtype, Self._W](value[0])
+        else:
+            comptime assert (
+                Self.params.emit_tile_width == Self._W
+            ), "a tiled tier emits one output per lane"
+            return rebind[SIMD[value_dtype, Self._W]](value)
+
     @inline(.always)
     def emit[
         Write: ImplicitlyCopyable
         & RegisterPassable
-        & (def(RowCoord[Self.rank]) -> None),
+        & (def(DynamicCoord[DType.int, Self.rank]) -> None),
     ](mut self, write: Write):
         """Per-row terminal (true reductions): runs `write(out_coord)`
         once on the canonical writer for this row. `write` closes over the
@@ -1446,7 +1514,7 @@ struct Row[
 
         @inline(.always)
         def emit_once() {var write, var row_coord}:
-            var oc = row_coord.at_axis[Self.axis](0)
+            var oc = at_axis[Self.axis](row_coord, 0)
             write(oc)
 
         once(emit_once, self.ctx)
@@ -1468,7 +1536,13 @@ struct Row[
         T: DType,
         Compute: ImplicitlyCopyable
         & RegisterPassable
-        & (def[w: Int](SIMD[Self.dtype, w], RowCoord[Self.rank]) -> SIMD[T, w]),
+        & (
+            def[
+                w: Int
+            ](SIMD[Self.dtype, w], DynamicCoord[DType.int, Self.rank]) -> SIMD[
+                T, w
+            ]
+        ),
         shared: Bool = False,
     ](mut self, compute: Compute) -> RowCache[
         Self.params,
@@ -1479,7 +1553,7 @@ struct Row[
         Self._NCH,
         Self._W,
         Self._cols,
-        Self._fuse,
+        Self._tile_in_registers,
         shared,
     ]:
         """Caches a per-row value the later phases reuse: runs
@@ -1488,10 +1562,10 @@ struct Row[
         `shared=True`, `load` at any column) read it back instead of
         recomputing.
 
-        On a cache-eligible tier this writes each participant's tiles into
-        registers (and, when `shared`, publishes the row to a shmem strip
-        with one row-local sync); otherwise the returned handle recomputes
-        on access (always correct) — the caller re-supplies `input_fn` /
+        When the tile is kept in registers this writes each participant's
+        tiles into registers (and, when `shared`, publishes the row to a
+        shmem strip with one row-local sync); otherwise the returned handle
+        recomputes on access (always correct) — the caller re-supplies `input_fn` /
         `compute` to the cached `reduce` / `elementwise` overloads on that
         path, since `RowCache` doesn't carry them as fields (see its
         module note).
@@ -1522,11 +1596,11 @@ struct Row[
             Self._NCH,
             Self._W,
             Self._cols,
-            Self._fuse,
+            Self._tile_in_registers,
             shared,
         ](self.row_coord)
 
-        comptime if Self._fuse:
+        comptime if Self._tile_in_registers:
             var participant = Self._participant()
             var base = self.row_coord
 
@@ -1536,10 +1610,10 @@ struct Row[
                     Scalar[T],
                     name=_STAGED_SHMEM_NAME,
                     alignment=align_of[SIMD[T, Self._W]](),
-                    address_space=.SHARED,
+                    address_space=.shared,
                 ]()
                 var warp_off = (
-                    Int(warp_id()) * Self._cols
+                    thread_idx.x // _lanes_per_row[Self.params]() * Self._cols
                 ) if Self.params._tier == ReduceTier.Warp else 0
                 comptime al = align_of[SIMD[T, Self._W]]()
                 # Protect the previous grid-stride row's readers before we
@@ -1549,7 +1623,7 @@ struct Row[
                 comptime for chunk in range(Self._NCH):
                     var pos = participant * Self._W + chunk * Self._PSTRIDE
                     if pos < Self._cols:
-                        var idx = base.at_axis[Self.axis](pos)
+                        var idx = at_axis[Self.axis](base, pos)
                         var v = compute[Self._W](
                             self._row_regs[chunk],
                             idx,
@@ -1563,7 +1637,7 @@ struct Row[
                 comptime for chunk in range(Self._NCH):
                     var pos = participant * Self._W + chunk * Self._PSTRIDE
                     if pos < Self._cols:
-                        var idx = base.at_axis[Self.axis](pos)
+                        var idx = at_axis[Self.axis](base, pos)
                         out._owned[chunk] = compute[Self._W](
                             self._row_regs[chunk],
                             idx,
@@ -1578,17 +1652,29 @@ struct Row[
         M: ReduceOp,
         Contribute: ImplicitlyCopyable
         & RegisterPassable
-        & (def[w: Int](SIMD[T, w], RowCoord[Self.rank]) -> SIMD[Self.accum, w]),
+        & (
+            def[
+                w: Int
+            ](SIMD[T, w], DynamicCoord[DType.int, Self.rank]) -> SIMD[
+                Self.accum, w
+            ]
+        ),
         InputFn: ImplicitlyCopyable
         & RegisterPassable
         & (
             def[
                 width: Int, alignment: Int
-            ](RowCoord[Self.rank]) -> SIMD[Self.dtype, width]
+            ](DynamicCoord[DType.int, Self.rank]) -> SIMD[Self.dtype, width]
         ),
         Compute: ImplicitlyCopyable
         & RegisterPassable
-        & (def[w: Int](SIMD[Self.dtype, w], RowCoord[Self.rank]) -> SIMD[T, w]),
+        & (
+            def[
+                w: Int
+            ](SIMD[Self.dtype, w], DynamicCoord[DType.int, Self.rank]) -> SIMD[
+                T, w
+            ]
+        ),
     ](
         mut self,
         over: RowCache[
@@ -1600,7 +1686,7 @@ struct Row[
             Self._NCH,
             Self._W,
             Self._cols,
-            Self._fuse,
+            Self._tile_in_registers,
             shared,
         ],
         contribute: Contribute,
@@ -1622,7 +1708,7 @@ struct Row[
         value); the tier loop's `reduce_tile` captures it directly.
         `input_fn` / `compute` (the same producer passed to the `cache`
         call that built `over`) are likewise fresh value arguments, used
-        only on the non-fuse (recompute) path — `RowCache` doesn't carry
+        only on the recompute path — `RowCache` doesn't carry
         them as fields (see its module note). `axis_size` / `ctx` are read
         from `self` rather than threaded as separate arguments — the
         owning view already holds both.
@@ -1639,8 +1725,8 @@ struct Row[
             over: The cached row to reduce.
             contribute: Per-element math over the staged tile, as a value.
             input_fn: Loads a tile of the primary input at a coord
-                (non-fuse path only).
-            compute: The producer that built `over` (non-fuse path only).
+                (streaming path only).
+            compute: The producer that built `over` (streaming path only).
 
         Returns:
             The joined `M`, broadcast to every participant.
@@ -1650,14 +1736,14 @@ struct Row[
         ), "cached reduce isn't phase-aware; pass dtype_size=0 to launch"
         var state = M()
 
-        comptime if Self._fuse:
+        comptime if Self._tile_in_registers:
             var participant = Self._participant()
             var base = over.row_coord
 
             comptime for chunk in range(Self._NCH):
                 var pos = participant * Self._W + chunk * Self._PSTRIDE
                 if pos < Self._cols:
-                    var idx = base.at_axis[Self.axis](pos)
+                    var idx = at_axis[Self.axis](base, pos)
                     state.accumulate[Self.accum, Self._W](
                         contribute[Self._W](over._owned[chunk], idx),
                         Self._index_vector[Self._W](pos),
@@ -1669,13 +1755,13 @@ struct Row[
             @inline(.always)
             def reduce_tile[
                 ws: Int
-            ](mut state: M, coords: RowCoord[Self.rank]) {
+            ](mut state: M, coords: DynamicCoord[DType.int, Self.rank]) {
                 var over_,
                 var contribute,
                 var input_fn,
                 var compute,
             }:
-                var pos = Int(coords.coord[Self.axis])
+                var pos = Int(coords[Self.axis])
                 state.accumulate[Self.accum, ws](
                     contribute[ws](
                         over_.recompute[ws](coords, input_fn, compute),
@@ -1713,17 +1799,23 @@ struct Row[
         shared: Bool,
         //,
         G: ImplicitlyCopyable
-        & (def[w: Int](SIMD[T, w], RowCoord[Self.rank]) -> None),
+        & (def[w: Int](SIMD[T, w], DynamicCoord[DType.int, Self.rank]) -> None),
         InputFn: ImplicitlyCopyable
         & RegisterPassable
         & (
             def[
                 width: Int, alignment: Int
-            ](RowCoord[Self.rank]) -> SIMD[Self.dtype, width]
+            ](DynamicCoord[DType.int, Self.rank]) -> SIMD[Self.dtype, width]
         ),
         Compute: ImplicitlyCopyable
         & RegisterPassable
-        & (def[w: Int](SIMD[Self.dtype, w], RowCoord[Self.rank]) -> SIMD[T, w]),
+        & (
+            def[
+                w: Int
+            ](SIMD[Self.dtype, w], DynamicCoord[DType.int, Self.rank]) -> SIMD[
+                T, w
+            ]
+        ),
     ](
         mut self,
         over: RowCache[
@@ -1735,7 +1827,7 @@ struct Row[
             Self._NCH,
             Self._W,
             Self._cols,
-            Self._fuse,
+            Self._tile_in_registers,
             shared,
         ],
         g: G,
@@ -1758,7 +1850,7 @@ struct Row[
         the tier loop's `emit_tile` captures it directly. `input_fn` /
         `compute` (the same producer passed to the `cache` call that
         built `over`) are likewise fresh value arguments, used only on
-        the non-fuse (recompute) path — `RowCache` doesn't carry them as
+        the recompute path — `RowCache` doesn't carry them as
         fields (see its module note). `axis_size` / `ctx` are read from
         `self` rather than threaded as separate arguments — the owning
         view already holds both.
@@ -1781,20 +1873,20 @@ struct Row[
             over: The cached row to walk.
             g: Per-element write over the staged tile, as a value.
             input_fn: Loads a tile of the primary input at a coord
-                (non-fuse path only).
-            compute: The producer that built `over` (non-fuse path only).
+                (streaming path only).
+            compute: The producer that built `over` (streaming path only).
         """
         comptime assert (
             Self.params._num_phases <= 1
         ), "cached elementwise isn't phase-aware; pass dtype_size=0 to launch"
-        comptime if Self._fuse:
+        comptime if Self._tile_in_registers:
             var participant = Self._participant()
             var base = over.row_coord
 
             comptime for chunk in range(Self._NCH):
                 var pos = participant * Self._W + chunk * Self._PSTRIDE
                 if pos < Self._cols:
-                    var idx = base.at_axis[Self.axis](pos)
+                    var idx = at_axis[Self.axis](base, pos)
                     g[Self._W](
                         over._owned[chunk],
                         idx,
@@ -1806,7 +1898,7 @@ struct Row[
             @inline(.always)
             def emit_tile[
                 ws: Int
-            ](coords: RowCoord[Self.rank]) {
+            ](coords: DynamicCoord[DType.int, Self.rank]) {
                 var over_,
                 var g,
                 var input_fn,

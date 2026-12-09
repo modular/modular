@@ -78,23 +78,25 @@ comptime RMS_NORM_EPSILON = Float32(0.001)
 def _run_rms_norm[
     dtype: DType, epsilon: Float32
 ](
-    in_ptr: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    in_ptr: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     out_ptr: MutPointer[Scalar[dtype], MutAnyOrigin],
-    gamma_ptr: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    gamma_ptr: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     M: Int,
     K: Int,
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
 ) raises:
-    var shape = Index(M, K)
+    var shape = (M, K)
     var in_view = TileTensor(in_ptr, row_major(Coord(shape)))
     var out_view = TileTensor(out_ptr, row_major(Coord(shape)))
     var gamma_view = TileTensor(gamma_ptr, row_major(Coord(K)))
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def input_fn[width: Int](coords: Coord) {var in_view} -> SIMD[dtype, width]:
         return in_view.load[width=width](coords)
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def output_fn[
         width: SIMDLength, alignment: Int
     ](coords: Coord, val: SIMD[dtype, width]) {var out_view} -> None:
@@ -117,7 +119,7 @@ def _verify_results[
     num_cols: Int,
 ](
     num_rows: Int,
-    list_of_ctx: List[DeviceContext],
+    list_of_ctx: List[DeviceContext[]],
     sigs_ar: List[DeviceBuffer[.uint8]],
     sigs_fused: List[DeviceBuffer[.uint8]],
     cb_inputs: List[CacheBustingBuffer[dtype]],
@@ -143,7 +145,7 @@ def _verify_results[
 
     # ---- Unfused path on GPU 0: allreduce -> rms_norm_gpu. ----
     comptime InTensorType = TileTensor[
-        dtype, type_of(row_major(0)), ImmutAnyOrigin
+        dtype, type_of(row_major(0)), ImmAnyOrigin
     ]
     comptime OutTensorType = TileTensor[
         dtype, type_of(row_major(0)), MutAnyOrigin
@@ -151,7 +153,7 @@ def _verify_results[
     var v_layout = row_major(length)
     var v_in_tensors = Array[_, ngpus](
         fill_with=lambda (g: Int) -> InTensorType: InTensorType(
-            rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+            rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                 cb_inputs[g].offset_ptr(0)
             ),
             v_layout,
@@ -166,22 +168,20 @@ def _verify_results[
     allreduce[ngpus=ngpus](v_in_tensors, v_ar_out, rank_sigs_ar, ctx0)
     ctx0.synchronize()
     _run_rms_norm[dtype, RMS_NORM_EPSILON](
-        rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+        rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
             v_ar_out_dev.unsafe_ptr()
         ),
         rebind[MutPointer[Scalar[dtype], MutAnyOrigin]](
             v_unfused_dev.unsafe_ptr()
         ),
-        rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
-            gamma_dev.unsafe_ptr()
-        ),
+        rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](gamma_dev.unsafe_ptr()),
         num_rows,
         num_cols,
         ctx0,
     )
     ctx0.synchronize()
 
-    # ---- Fused path on GPU 0 (PDL off for clean comparison). ----
+    # ---- Fused path on GPU 0. ----
     # Both ranks must call so the Lamport pushes complete; otherwise GPU 0's
     # poll blocks waiting for peers.
     group_start()
@@ -189,13 +189,13 @@ def _verify_results[
         var out_ptr = v_fused_dev.unsafe_ptr() if g == 0 else cb_inputs[
             g
         ].offset_ptr(0)
-        lamport_allreduce_rmsnorm[dtype, ngpus, pdl=False](
+        lamport_allreduce_rmsnorm[dtype, ngpus](
             g,
-            rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+            rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                 cb_inputs[g].offset_ptr(0)
             ),
             rebind[MutPointer[Scalar[dtype], MutAnyOrigin]](out_ptr),
-            rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+            rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                 gamma_dev.unsafe_ptr()
             ),
             rank_sigs_fused,
@@ -248,7 +248,7 @@ def bench_fused_lamport_allreduce_rmsnorm[
     ngpus: Int,
     num_cols: Int,
     cache_busting: Bool = True,
-](num_rows: Int, mut b: Bench, list_of_ctx: List[DeviceContext]) raises:
+](num_rows: Int, mut b: Bench, list_of_ctx: List[DeviceContext[]]) raises:
     var length = num_rows * num_cols
 
     # ---- Shared per-GPU input + signal buffer setup. ----
@@ -335,14 +335,14 @@ def bench_fused_lamport_allreduce_rmsnorm[
 
     # TileTensor views for the unfused `allreduce` path.
     comptime InTensorType = TileTensor[
-        dtype, type_of(row_major(0)), ImmutAnyOrigin
+        dtype, type_of(row_major(0)), ImmAnyOrigin
     ]
     comptime OutTensorType = TileTensor[
         dtype, type_of(row_major(0)), MutAnyOrigin
     ]
     var in_tensors = Array[_, ngpus](
         fill_with=lambda (i: Int) -> InTensorType: InTensorType(
-            rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+            rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                 cb_inputs[i].unsafe_ptr()
             ),
             row_major(length),
@@ -398,20 +398,21 @@ def bench_fused_lamport_allreduce_rmsnorm[
 
     # ===== Benchmark 1: fused `lamport_allreduce_rmsnorm` (1 kernel) =====
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def bench_fused_iter(
-        mut bench: Bencher, ctx: DeviceContext, ctx_idx: Int
+        mut bench: Bencher, ctx: DeviceContext[], ctx_idx: Int
     ) raises {imm}:
         @inline(.always)
-        def call_fn(ctx_inner: DeviceContext, cache_iter: Int) raises {imm}:
-            lamport_allreduce_rmsnorm[dtype, ngpus, pdl=False](
+        def call_fn(ctx_inner: DeviceContext[], cache_iter: Int) raises {imm}:
+            lamport_allreduce_rmsnorm[dtype, ngpus](
                 ctx_idx,
-                rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+                rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                     cb_inputs[ctx_idx].offset_ptr(cache_iter)
                 ),
                 rebind[MutPointer[Scalar[dtype], MutAnyOrigin]](
                     fused_out_ptrs[ctx_idx]
                 ),
-                rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+                rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                     gamma_ptrs[ctx_idx]
                 ),
                 rank_sigs_fused,
@@ -433,16 +434,17 @@ def bench_fused_lamport_allreduce_rmsnorm[
 
     # ===== Benchmark 2: unfused `allreduce` + `rms_norm_gpu` (2 kernels) =====
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def bench_unfused_iter(
-        mut bench: Bencher, ctx: DeviceContext, ctx_idx: Int
+        mut bench: Bencher, ctx: DeviceContext[], ctx_idx: Int
     ) raises {mut in_tensors, imm}:
         @inline(.always)
         def call_fn(
-            ctx_inner: DeviceContext, cache_iter: Int
+            ctx_inner: DeviceContext[], cache_iter: Int
         ) raises {mut in_tensors, imm}:
             comptime for _j in range(ngpus):
                 in_tensors[_j] = InTensorType(
-                    rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+                    rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                         cb_inputs[_j].offset_ptr(cache_iter)
                     ),
                     row_major(length),
@@ -455,13 +457,13 @@ def bench_fused_lamport_allreduce_rmsnorm[
                 ctx_inner,
             )
             _run_rms_norm[dtype, RMS_NORM_EPSILON](
-                rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+                rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                     ar_out_ptrs[ctx_idx]
                 ),
                 rebind[MutPointer[Scalar[dtype], MutAnyOrigin]](
                     unfused_out_ptrs[ctx_idx]
                 ),
-                rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+                rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                     gamma_ptrs[ctx_idx]
                 ),
                 num_rows,
@@ -510,13 +512,7 @@ def main() raises:
 
     var num_devices = DeviceContext.number_of_devices()
     if num_devices < num_gpus:
-        print(
-            "Need",
-            num_gpus,
-            "GPUs but only found",
-            num_devices,
-            "- skipping.",
-        )
+        print(t"Need {num_gpus} GPUs but only found {num_devices} - skipping.")
         return
 
     _ = enable_p2p()
@@ -530,37 +526,25 @@ def main() raises:
     comptime atomic_width = 16 // size_of[dtype]()
     comptime if num_cols % atomic_width != 0:
         print(
-            "num_cols=",
-            num_cols,
-            " not a multiple of atomic_width=",
-            atomic_width,
-            " (bf16 needs cols % 8 == 0); skipping.",
+            t"num_cols= {num_cols}  not a multiple of atomic_width="
+            t" {atomic_width}  (bf16 needs cols % 8 == 0); skipping."
         )
         return
     comptime BLOCK_SIZE_MAX = 1024
     comptime if num_cols // atomic_width > BLOCK_SIZE_MAX:
         print(
-            "num_cols=",
-            num_cols,
-            " exceeds BLOCK_SIZE*atomic_width=",
-            BLOCK_SIZE_MAX * atomic_width,
-            " (kernel cap); skipping.",
+            t"num_cols= {num_cols}  exceeds BLOCK_SIZE*atomic_width="
+            t" {BLOCK_SIZE_MAX * atomic_width}  (kernel cap); skipping."
         )
         return
 
-    var list_of_ctx = List[DeviceContext]()
+    var list_of_ctx = List[DeviceContext[]]()
     for i in range(num_gpus):
         list_of_ctx.append(DeviceContext(device_id=i))
 
     print(
-        "Benchmarking fused vs unfused Lamport allreduce + RMSNorm:",
-        num_gpus,
-        "GPUs,",
-        dtype,
-        ",",
-        num_rows,
-        "x",
-        num_cols,
+        t"Benchmarking fused vs unfused Lamport allreduce + RMSNorm:"
+        t" {num_gpus} GPUs, {dtype} , {num_rows} x {num_cols}"
     )
 
     var m = Bench(BenchConfig(num_repetitions=1))

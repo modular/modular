@@ -23,6 +23,7 @@
 #include "GraphCompiler/MODialect/MODevices.h"
 #include "GraphCompiler/MODialect/MOTypes.h"
 #include "GraphCompiler/MOGGDialect/Analysis/KernelDeclAdaptor.h"
+#include "GraphCompiler/MOGGDialect/Analysis/LegacyTileTraits.h"
 #include "GraphCompiler/MOGGDialect/MOGGOps.h"
 #include "GraphCompiler/MOGGDialect/Support/FusionUtils.h"
 #include "GraphCompiler/MOGGDialect/Support/MojoIdentifiers.h"
@@ -31,6 +32,8 @@
 #include "Support/AssertStream.h"
 #include "mlir/IR/AttrTypeSubElements.h"
 #include "llvm/ADT/SetVector.h"
+
+#include <type_traits>
 
 using namespace mlir;
 
@@ -114,8 +117,17 @@ Value buildTensor(Location loc, Value ptr, Type tensorType, MO::IOKind io,
       state.builder, loc, resultType, ptr, shape, shapeAttr,
       state.builder.getStringAttr(state.device.getLabel()),
       TypeAttr::get(tensorTy.getElementType()),
-      state.builder.getBoolAttr(isMut), MO::IOKindAttr::get(ctx, io),
-      state.builder.getBoolAttr(tensorTy.isStable()));
+      state.builder.getBoolAttr(isMut), MO::IOKindAttr::get(ctx, io));
+}
+
+// Reconstructs a workspace of `bufferType` from the `!mogg.pointer` `ptr`.
+Value buildWorkspace(Location loc, Value ptr, Type bufferType,
+                     MAPToMOGGState &state) {
+  Value size =
+      buildShape(loc, MO::castFromTensorLike(bufferType).getShape(), state);
+  Type workspaceType = MOGG::WorkspaceType::get(state.builder.getContext());
+  return MOGG::WorkspaceCreateOp::create(state.builder, loc, workspaceType, ptr,
+                                         size);
 }
 
 } // namespace
@@ -197,6 +209,53 @@ LogicalResult lowerInvokeShapeFuncToMOGG(MO::InvokeShapeFuncOp shapeFuncOp,
   return success();
 }
 
+// mogg.invoke_workspace_size -> mogg.routine wrapping a
+// mogg.call.workspace_size. The routine has no inputs: the call gets the shape
+// of each tensor, and the size it defines rides in `outputParamDecls`.
+LogicalResult lowerInvokeWorkspaceSize(MOGG::InvokeWorkspaceSizeOp sizeOp,
+                                       MAPToMOGGState &state) {
+  Operation *op = sizeOp.getOperation();
+  MLIRContext *ctx = op->getContext();
+  Location loc = op->getLoc();
+  OpBuilder &builder = state.builder;
+  builder.setInsertionPoint(op);
+
+  Type sizeResultType = MOGG::ShapeFuncResultType::get(ctx, /*rank=*/1);
+
+  state.device = MO::getDeviceOrDefaultAny(op);
+
+  auto kernel = MOGG::RoutineOp::create(
+      builder, loc, /*resultTypes=*/TypeRange{sizeResultType},
+      /*inputs=*/ValueRange(), /*chain=*/Value(),
+      MOGG::FusionInfoAttr::get(ctx, MOGG::createFusionLeaf(op)),
+      sizeOp.getOutputParamDeclsAttr());
+  kernel.setDeviceRef(state.device);
+
+  ArrayAttr inputTypes = sizeOp.getInputTypes();
+  dynamicDimWalker(state).walk(inputTypes);
+
+  Block *body = builder.createBlock(&kernel.getBody());
+  for (auto &[dim, blockArg] : state.dimArgs)
+    blockArg = body->addArgument(
+        MOGG::DimType::get(ctx, dyn_cast<KGEN::ParamDeclRefAttr>(dim)), loc);
+  state.contextArgs.assign(
+      {body->addArgument(MOGG::ContextType::get(ctx), loc)});
+
+  builder.setInsertionPointToEnd(body);
+  SmallVector<Value> shapes;
+  for (auto type : inputTypes.getAsValueRange<TypeAttr>())
+    shapes.push_back(
+        buildShape(loc, cast<MO::TensorType>(type).getShape(), state));
+
+  auto call = MOGG::CallWorkspaceSizeOp::create(
+      builder, loc, sizeOp.getKernelAttr(), shapes, inputTypes,
+      sizeOp.getKernelParamAttr());
+  MOGG::OutputOp::create(builder, loc, call.getResult());
+
+  op->erase();
+  return success();
+}
+
 // map.constant -> mogg.buffer.constant + mogg.tensor.create. `MOGGToMGP` turns
 // the buffer into an `mgp.buffer.constant` at the call site, where the minimum
 // CPU alignment is known.
@@ -219,6 +278,14 @@ LogicalResult ConstantScalarOp::lowerToMOGG(MAPToMOGGState &state) {
   return success();
 }
 
+// map.constant.scalar -> mogg.constant.scalar, a plain literal.
+LogicalResult ConstantScalarOp::lowerToMOGGTile(MAPToMOGGState &state) {
+  auto constant = MOGG::ConstantScalarOp::create(
+      state.builder, getLoc(), getResult().getType(), getValue());
+  state.mapping.map(getResult(), constant.getResult());
+  return success();
+}
+
 // map.load -> mogg.tensor.load.
 LogicalResult LoadOp::lowerToMOGG(MAPToMOGGState &state) {
   Value result = MOGG::TensorLoadOp::create(
@@ -228,9 +295,26 @@ LogicalResult LoadOp::lowerToMOGG(MAPToMOGGState &state) {
   return success();
 }
 
+// map.load -> mogg.tile.load.
+LogicalResult LoadOp::lowerToMOGGTile(MAPToMOGGState &state) {
+  Value result = MOGG::TileLoadOp::create(
+      state.builder, getLoc(), MOGG::TileType::get(getResult().getType()),
+      state.mapping.lookup(getTensor()), state.mapping.lookup(getIndex()));
+  state.mapping.map(getResult(), result);
+  return success();
+}
+
 // map.store -> mogg.tensor.store.
 LogicalResult StoreOp::lowerToMOGG(MAPToMOGGState &state) {
   MOGG::TensorStoreOp::create(
+      state.builder, getLoc(), state.mapping.lookup(getTensor()),
+      state.mapping.lookup(getIndex()), state.mapping.lookup(getValue()));
+  return success();
+}
+
+// map.store -> mogg.tile.store.
+LogicalResult StoreOp::lowerToMOGGTile(MAPToMOGGState &state) {
+  MOGG::TileStoreOp::create(
       state.builder, getLoc(), state.mapping.lookup(getTensor()),
       state.mapping.lookup(getIndex()), state.mapping.lookup(getValue()));
   return success();
@@ -266,31 +350,113 @@ LogicalResult SliceSelectOp::lowerToMOGG(MAPToMOGGState &state) {
   return state.lowerRegionBody(getBody().front());
 }
 
-// map.call.elementwise -> mogg.call.elementwise. `$moOpName` comes from the
-// kernel decl, which `verifySymbolUses` guarantees has an `elementwise`
-// function.
-LogicalResult CallElementwiseOp::lowerToMOGG(MAPToMOGGState &state) {
-  StringRef kernelSymName = getCallee();
-  MOGG::KernelDeclOp decl = state.registry.lookupKernelBySymName(kernelSymName);
-  MOGG::KernelDeclAdaptor adaptor(decl);
+// map.index.concat.select -> mogg.index.concat.select, lowered in place
+// inside the foreach closure and wired to the runtime shapes it threaded in
+// when a leading input's axis extent is dynamic. Each region lowers into the
+// new op's own, its `map.yield` becoming a `mogg.yield`.
+LogicalResult ConcatSelectOp::lowerToMOGG(MAPToMOGGState &state) {
+  ConcatSpecAttr spec = getSpec();
+  int64_t axis = spec.getAxis();
+  ValueRange dynamicShapes;
+  if (!getDynamicShapes().empty()) {
+    auto it = state.indexShapeArgs.find(getOperation());
+    if (it == state.indexShapeArgs.end())
+      return emitOpError("MAPToMOGG: a dynamic concat select has no shape "
+                         "captures; its kernel did not thread them in");
+    dynamicShapes = ValueRange(it->second);
+  }
+
+  // Every input's extent on the axis: the select reads all but the last's,
+  // and the kernel launch checks them all against the vector width.
+  SmallVector<TypedAttr> sizes;
+  for (MOSH::ShapeAttr in : spec.getInputShapes())
+    sizes.push_back(in[axis]);
+  auto sizesAttr = MOSH::ShapeAttr::get(sizes, spec.getResultShape().getType());
+
+  auto select = MOGG::IndexConcatSelectOp::create(
+      state.builder, getLoc(), MOGG::SimdType::get(getResult().getType()),
+      state.mapping.lookup(getIndex()), axis, sizesAttr, dynamicShapes,
+      getInputs().size());
+
+  for (auto [region, moggRegion] :
+       llvm::zip_equal(getInputs(), select.getInputs())) {
+    OpBuilder::InsertionGuard guard(state.builder);
+    Block &block = region.front();
+    BlockArgument inIdx = block.getArgument(0);
+    Block *body = state.builder.createBlock(
+        &moggRegion, moggRegion.end(), {inIdx.getType()}, {inIdx.getLoc()});
+    state.mapping.map(inIdx, body->getArgument(0));
+    if (failed(state.lowerRegionBody(
+            block, [](Operation *op) { return !isa<YieldOp>(op); })))
+      return failure();
+    auto yield = cast<YieldOp>(block.getTerminator());
+    SmallVector<Value> yielded;
+    for (Value v : yield.getOperands())
+      yielded.push_back(state.mapping.lookup(v));
+    MOGG::YieldOp::create(state.builder, yield.getLoc(), yielded);
+  }
+
+  state.mapping.map(getResult(), select.getResult());
+  return success();
+}
+
+namespace {
+// The operands both lowerings of a `map.call.elementwise` pass.
+struct ElementwiseCallOperands {
+  MOGG::KernelDeclAdaptor adaptor;
   SmallVector<Value> inputs;
-  for (Value arg : getArgs())
-    inputs.push_back(state.mapping.lookup(arg));
-  // Only if the `elementwise` function declares a trailing index-list
+  // Set only if the `elementwise` function declares a trailing index-list
   // parameter.
   Value index;
-  const MOGG::KernelDeclFunctionAdaptor &fn = *adaptor.elementwiseFunction;
-  if (!fn.inputArguments.empty() &&
-      fn.inputArguments.back().isOpaqueWithTypeName(
-          MOGG::kMojoInternalDpsIndexListTypeQualifiedName))
-    index = state.mapping.lookup(getIndex());
-  // `kernelSymName` is a plain name; the builder wraps it into the op's
+};
+} // namespace
+
+// `$moOpName` comes from the kernel decl, which `verifySymbolUses` guarantees
+// has an `elementwise` function.
+static ElementwiseCallOperands resolveElementwiseCall(CallElementwiseOp op,
+                                                      MAPToMOGGState &state) {
+  ElementwiseCallOperands call{
+      MOGG::KernelDeclAdaptor(
+          state.registry.lookupKernelBySymName(op.getCallee())),
+      {},
+      Value()};
+  for (Value arg : op.getArgs())
+    call.inputs.push_back(state.mapping.lookup(arg));
+  if (call.adaptor.elementwiseFunction->takesIndex())
+    call.index = state.mapping.lookup(op.getIndex());
+  return call;
+}
+
+static void createElementwiseCall(CallElementwiseOp op, MAPToMOGGState &state,
+                                  const ElementwiseCallOperands &call,
+                                  Type resultType) {
+  // `getCallee()` is a plain name; the builder wraps it into the op's
   // `$callee` `FlatSymbolRefAttr`.
   auto moggCall = MOGG::CallElementwiseOp::create(
-      state.builder, getLoc(), MOGG::SimdType::get(getResult().getType()),
-      kernelSymName, adaptor.registeredOpName.strref(), inputs, index,
-      getParamsAttr());
-  state.mapping.map(getResult(), moggCall.getOutputs()[0]);
+      state.builder, op.getLoc(), resultType, op.getCallee(),
+      call.adaptor.registeredOpName.strref(), call.inputs, call.index,
+      op.getParamsAttr());
+  state.mapping.map(op.getResult(), moggCall.getOutputs()[0]);
+}
+
+// map.call.elementwise -> mogg.call.elementwise.
+LogicalResult CallElementwiseOp::lowerToMOGG(MAPToMOGGState &state) {
+  createElementwiseCall(*this, state, resolveElementwiseCall(*this, state),
+                        MOGG::SimdType::get(getResult().getType()));
+  return success();
+}
+
+// map.call.elementwise -> mogg.call.elementwise on whole tiles, through the
+// kernel's TileTensor overload.
+LogicalResult CallElementwiseOp::lowerToMOGGTile(MAPToMOGGState &state) {
+  ElementwiseCallOperands call = resolveElementwiseCall(*this, state);
+  if (!call.adaptor.isTileElementwise())
+    return emitOpError("the kernel has no TileTensor elementwise overload");
+  if (call.index)
+    return emitOpError("a tile fusion cannot call an elementwise kernel "
+                       "that takes an index");
+  createElementwiseCall(*this, state, call,
+                        MOGG::TileType::get(getResult().getType()));
   return success();
 }
 
@@ -322,12 +488,14 @@ consumingKernelArg(Value mapResult, bool isOutput, MAPToMOGGState &state) {
   // widening, as ConformCallOperands applies: an input fed by a fused
   // `mo.mutable.load` arrives as a buffer for a read-only argument, and only
   // positions are read here.
+  ValueRange callInputs =
+      adaptor.executeFunction->dropWorkspaceInput(callOp.getInputs());
   ErrorOr<MOGG::KernelDeclOperandMapping> mapping =
       MOGG::mapToKernelImplementation(
-          callOp.getInputs(), callOp.getOutputs(), *adaptor.executeFunction,
+          callInputs, callOp.getOutputs(), *adaptor.executeFunction,
           callOp.getCallee(), callOp.getHasSameVariadicOperandSize(),
           /*hasExtraOutputShapeArgument=*/false,
-          /*resultLeavesByValue=*/callOp.getOpaqueResult() != nullptr,
+          /*resultLeavesByValue=*/false,
           /*allowMutToImmut=*/true);
   if (mapping.isError())
     return std::nullopt;
@@ -337,6 +505,17 @@ consumingKernelArg(Value mapResult, bool isOutput, MAPToMOGGState &state) {
   if (arg == argForOperand.end())
     return std::nullopt;
   return arg->second;
+}
+
+// Whether `device` opted into tile-based fusion, in which case every
+// elementwise kernel a standalone body calls needs a TileTensor overload, with
+// no SIMD fallback.
+static bool isTileBasedFusionEnabledForDevice(Operation *op,
+                                              DeviceRefAttr device) {
+  return device.getLabel() != M::kCPULabel &&
+         MO::DeviceInfoMapping(op->getParentOfType<ModuleOp>())
+             .get(device)
+             .getTileBasedFusion();
 }
 
 // Which fusion-lambda kind the kernel consuming `epilogueOp` wants. Resolved
@@ -357,21 +536,20 @@ classifyEpilogueLambdaKind(IterEpilogueOp epilogueOp, MAPToMOGGState &state) {
   if (!tensorArg)
     return Kind::Output;
 
-  // `EpilogueFuser` only builds the SIMD body shape.
-  if (tensorArg->ioSpec == MOGG::IOSpec::FusedComputeOutputTileTensor ||
-      tensorArg->ioSpec == MOGG::IOSpec::FusedOutputTileTensor)
-    return Error("MAP-driven epilogue fusion into a tile fused-output kernel "
-                 "argument is not yet supported");
+  // TODO(GEX-4340): the legacy tile trait form of the same two lanes; remove
+  // with GEX-4467.
+  if (tensorArg->traitContract)
+    if (std::optional<MOGG::LegacyTileLane> lane =
+            MOGG::legacyTileLane(*tensorArg->traitContract))
+      return *lane == MOGG::LegacyTileLane::compute ? Kind::ComputeTile
+                                                    : Kind::OutputTile;
 
-  // A trait-lane `_LegacyComputeOutput` slot (contract access `transform`)
-  // follows the same rules as a legacy `FusedComputeOutputTensor`. Its
-  // `ioSpec` is the plain `OutputTensor` the contract maps to, so check the
-  // contract.
+  // Only a `_LegacyComputeOutput` slot (contract access `legacy_compute`) may
+  // take a compute lambda.
   bool isComputeOutputSlot =
       tensorArg->traitContract &&
-      tensorArg->traitContract->hasAccess(MOGG::TensorArgAccess::transform);
-  if (tensorArg->ioSpec != MOGG::IOSpec::FusedComputeOutputTensor &&
-      !isComputeOutputSlot)
+      tensorArg->traitContract->hasAccess(MOGG::TensorArgAccess::legacyCompute);
+  if (!isComputeOutputSlot)
     return Kind::Output;
 
   // A compute lambda returns one value the kernel stores at one destination,
@@ -400,11 +578,9 @@ classifyEpilogueLambdaKind(IterEpilogueOp epilogueOp, MAPToMOGGState &state) {
 }
 
 // The trait contract the consuming `map.call.opaque` declares for the fused
-// operand `mapResult` feeds. Present only for a trait-ABI fused argument
-// (`Fused & ... & Access`), whose functor emit wraps in a conforming trait
-// tensor; null for the legacy `FusedInput/OutputTensor` (MTS-API) lane, which
-// binds the functor onto a `ManagedTensorSlice`. Resolved at MAP level,
-// like `classifyEpilogueLambdaKind`.
+// operand `mapResult` feeds (`Fused & ... & Access`), whose functor emit wraps
+// in a conforming trait tensor. Resolved at MAP level, like
+// `classifyEpilogueLambdaKind`.
 static MOGG::TensorArgContractAttr
 consumingFusedContract(Value mapResult, bool isOutput, MAPToMOGGState &state) {
   std::optional<MOGG::KernelDeclOperandAdaptor> arg =
@@ -468,8 +644,84 @@ struct IndexShapeCaptures {
 };
 } // namespace
 
+// Whether `body` still transforms an index. `LoopInvariantViewMotion` hoists
+// every load-side transform, so what is left transforms a store index, which a
+// tile body cannot do: it stores at the kernel's own tile coordinates.
+static bool transformsStoreIndex(Block &body) {
+  return llvm::any_of(body, [](Operation &op) {
+    return isa<IndexTransformOpInterface, SliceSelectOp>(op);
+  });
+}
+
+// The tile half of `lowerToMOGG`.
+LogicalResult
+IterEpilogueOp::lowerTile(MAPToMOGGState &state, bool isCompute, Value outShape,
+                          ArrayRef<Value> moggCaptures, Value outputPtr,
+                          MOGG::TensorArgContractAttr contractAttr) {
+  MLIRContext *ctx = getContext();
+  Location loc = getLoc();
+  Block &epiBody = getBody().front();
+  Block::BlockArgListType epiArgs = epiBody.getArguments();
+  size_t numCaptures = moggCaptures.size();
+  size_t numParams = epiArgs.size() - numCaptures;
+  Type outElemType =
+      cast<MO::TensorType>(getResult().getType()).getElementType();
+
+  auto tileOp = MOGG::TileCreateEpilogueOp::create(
+      state.builder, loc, MOGG::TensorType::get(ctx), outShape, moggCaptures,
+      outputPtr,
+      MOGG::TileFusionLaneAttr::get(ctx, isCompute
+                                             ? MOGG::TileFusionLane::Compute
+                                             : MOGG::TileFusionLane::Store),
+      state.builder.getStringAttr(state.device.getLabel()),
+      TypeAttr::get(outElemType), state.builder.getBoolAttr(true),
+      MO::IOKindAttr::get(ctx, MO::IOKind::Output),
+      /*contract=*/contractAttr);
+
+  Block *body = state.builder.createBlock(&tileOp.getBody());
+  for (size_t i = 0; i < numParams; ++i) {
+    Type type = epiArgs[i].getType();
+    if (i == 0)
+      type = MOGG::TileType::get(type);
+    else if (i == 1)
+      type =
+          MOGG::TileCoordType::get(ctx, cast<MAP::IndexType>(type).getRank());
+    state.mapping.map(epiArgs[i], body->addArgument(type, epiArgs[i].getLoc()));
+  }
+  for (size_t j = 0; j < numCaptures; ++j)
+    state.mapping.map(epiArgs[numParams + j],
+                      body->addArgument(moggCaptures[j].getType(),
+                                        epiArgs[numParams + j].getLoc()));
+
+  state.builder.setInsertionPointToEnd(body);
+  Value yielded;
+  Value storeTarget = isCompute ? epiBody.getArgument(numParams) : Value();
+  auto shouldLower = [&](Operation *op) {
+    auto storeOp = dyn_cast<StoreOp>(op);
+    if (!storeOp || storeOp.getTensor() != storeTarget)
+      return true;
+    ASSERT_STREAM(!yielded, "a MAP epilogue body must store to its "
+                            "store-target capture exactly once");
+    yielded = state.mapping.lookup(storeOp.getValue());
+    return false;
+  };
+  if (failed(state.withTileBody(
+          [&] { return state.lowerRegionBody(epiBody, shouldLower); })))
+    return failure();
+  if (isCompute) {
+    ASSERT_STREAM(yielded, "expected a MAP epilogue body to store to its "
+                           "store-target capture");
+    MOGG::YieldOp::create(state.builder, loc, yielded);
+  }
+
+  state.builder.setInsertionPointAfter(tileOp);
+  state.mapping.map(getResult(), tileOp.getTensor());
+  return success();
+}
+
 // map.iter.epilogue -> mogg.tensor.create.epilogue, mapped under the
 // epilogue's result so `CallOpaqueOp` resolves it like a plain kernel output.
+// An epilogue into a tile output lowers to mogg.tile.create.epilogue instead.
 LogicalResult IterEpilogueOp::lowerToMOGG(MAPToMOGGState &state) {
   MLIRContext *ctx = getContext();
   Location loc = getLoc();
@@ -505,11 +757,19 @@ LogicalResult IterEpilogueOp::lowerToMOGG(MAPToMOGGState &state) {
   if (kindOr.isError())
     return emitOpError() << kindOr.getError();
   MOGG::KernelOutputFusionLambdaType kind = *kindOr;
-  // A downgraded `_LegacyComputeOutput` slot (`OutputLegacyForCompute`) keeps
-  // a store body, which emit wraps as a store fusion.
-  bool isCompute = kind == MOGG::KernelOutputFusionLambdaType::Compute;
+  bool isTile = MOGG::isTileFusionLambda(kind);
+  if (isTile) {
+    if (!shapeCaptures.uses.empty() || transformsStoreIndex(epiBody))
+      return emitOpError("a tile fused-output epilogue cannot transform its "
+                         "store index");
+    if (epiBody.getArgument(0).getType() != outElemType)
+      return emitOpError("a tile fused-output epilogue cannot change dtype");
+    if (kind == MOGG::KernelOutputFusionLambdaType::ComputeTile &&
+        getOutputStores(epiBody).size() != 1)
+      return emitOpError("a compute tile epilogue must store exactly once");
+  }
 
-  // A trait-ABI fused output's contract (null for the legacy MTS API).
+  // The consuming kernel argument's trait contract.
   MOGG::TensorArgContractAttr contractAttr =
       consumingFusedContract(getResult(), /*isOutput=*/true, state);
   bool computeOutputArg = kind != MOGG::KernelOutputFusionLambdaType::Output;
@@ -521,6 +781,15 @@ LogicalResult IterEpilogueOp::lowerToMOGG(MAPToMOGGState &state) {
   Value outputPtr = MOGG::TensorGetPtrOp::create(
       state.builder, loc, MOGG::PointerType::get(ctx),
       state.mapping.lookup(intermediateTensor));
+
+  bool isComputeTile = kind == MOGG::KernelOutputFusionLambdaType::ComputeTile;
+  if (isTile)
+    return lowerTile(state, isComputeTile, outShape, moggCaptures, outputPtr,
+                     contractAttr);
+
+  // A downgraded `_LegacyComputeOutput` slot (`OutputLegacyForCompute`) keeps
+  // a store body, which emit wraps as a store fusion.
+  bool isCompute = kind == MOGG::KernelOutputFusionLambdaType::Compute;
 
   auto epilogueOp = MOGG::TensorCreateEpilogueOp::create(
       state.builder, loc, MOGG::TensorType::get(ctx), outShape, moggCaptures,
@@ -650,8 +919,6 @@ LogicalResult CallOpaqueOp::lowerToMOGG(MAPToMOGGState &state) {
   SmallVector<Value> callOutputs;
   for (Value callOut : getOutputs())
     callOutputs.push_back(state.mapping.lookup(callOut));
-  Value opaqueOut = getOpaqueResult();
-  Type opaqueResultTy = opaqueOut ? opaqueOut.getType() : Type();
 
   // Baked in so emit never inspects an output's producer.
   bool hasEpilogueFusion = llvm::any_of(callOutputs, [](Value out) {
@@ -672,14 +939,10 @@ LogicalResult CallOpaqueOp::lowerToMOGG(MAPToMOGGState &state) {
         fn->inputArguments.back().isVariadicContextType())))
     contexts = state.contextArgs;
 
-  auto call = MOGG::CallOpaqueOp::create(
-      state.builder, getLoc(),
-      opaqueResultTy ? TypeRange{opaqueResultTy} : TypeRange{}, getCalleeAttr(),
-      callInputs, callOutputs, contexts, getParams(),
-      state.builder.getBoolAttr(hasEpilogueFusion),
+  MOGG::CallOpaqueOp::create(
+      state.builder, getLoc(), getCalleeAttr(), callInputs, callOutputs,
+      contexts, getParams(), state.builder.getBoolAttr(hasEpilogueFusion),
       state.builder.getBoolAttr(getHasSameVariadicOperandSize()));
-  if (opaqueOut)
-    state.mapping.map(opaqueOut, call.getOpaqueResult());
   return success();
 }
 
@@ -717,37 +980,33 @@ LogicalResult SliceStrideOp::lowerToMOGG(MAPToMOGGState &state) {
   return success();
 }
 
-// map.index.broadcast.stride -> mogg.tensor.create.broadcast.
-LogicalResult BroadcastStrideOp::lowerToMOGG(MAPToMOGGState &state) {
-  MLIRContext *ctx = getContext();
-  MAP::ViewSignatureAttr signature = getSpec().getSignature();
+// A view whose layout reads its output shape at runtime gets a real
+// `!mogg.shape` (via `buildShape`, so CSE can fold duplicates): a reshape
+// de-linearizes its strides from it, and a slice composed on a broadcast
+// clamps against it.
+template <typename CreateOpT, typename StrideOpT>
+static LogicalResult lowerShapedView(StrideOpT op, MAPToMOGGState &state) {
+  MAP::ViewSignatureAttr signature = op.getSpec().getSignature();
   Type elementType =
-      MO::castFromTensorLike(getInput().getType()).getElementType();
-  auto createBroadcast = MOGG::TensorCreateBroadcastOp::create(
-      state.builder, getLoc(), MOGG::TensorType::get(ctx), signature.getOut(),
-      TypeAttr::get(elementType),
-      state.builder.getBoolAttr(viewsMutableStorage(getInput())),
-      state.mapping.lookup(getInput()));
-  state.mapping.map(getResult(), createBroadcast.getResult());
+      MO::castFromTensorLike(op.getInput().getType()).getElementType();
+  Value shape = buildShape(op.getLoc(), signature.getOut(), state);
+  auto create = CreateOpT::create(
+      state.builder, op.getLoc(), MOGG::TensorType::get(op.getContext()),
+      signature.getOut(), TypeAttr::get(elementType),
+      state.builder.getBoolAttr(viewsMutableStorage(op.getInput())),
+      state.mapping.lookup(op.getInput()), shape);
+  state.mapping.map(op.getResult(), create.getResult());
   return success();
 }
 
-// map.index.reshape.stride -> mogg.tensor.create.reshape. Row-major
-// de-linearization needs the output shape's runtime values, so it gets a real
-// `!mogg.shape` (via `buildShape`, so CSE can fold duplicates).
+// map.index.broadcast.stride -> mogg.tensor.create.broadcast.
+LogicalResult BroadcastStrideOp::lowerToMOGG(MAPToMOGGState &state) {
+  return lowerShapedView<MOGG::TensorCreateBroadcastOp>(*this, state);
+}
+
+// map.index.reshape.stride -> mogg.tensor.create.reshape.
 LogicalResult ReshapeStrideOp::lowerToMOGG(MAPToMOGGState &state) {
-  MLIRContext *ctx = getContext();
-  MAP::ViewSignatureAttr signature = getSpec().getSignature();
-  Type elementType =
-      MO::castFromTensorLike(getInput().getType()).getElementType();
-  Value shape = buildShape(getLoc(), signature.getOut(), state);
-  auto createReshape = MOGG::TensorCreateReshapeOp::create(
-      state.builder, getLoc(), MOGG::TensorType::get(ctx), signature.getOut(),
-      TypeAttr::get(elementType),
-      state.builder.getBoolAttr(viewsMutableStorage(getInput())),
-      state.mapping.lookup(getInput()), shape);
-  state.mapping.map(getResult(), createReshape.getResult());
-  return success();
+  return lowerShapedView<MOGG::TensorCreateReshapeOp>(*this, state);
 }
 
 // map.index.reshape -> mogg.index.reshape, lowered in place since a
@@ -773,74 +1032,219 @@ LogicalResult ReshapeIndexOp::lowerToMOGG(MAPToMOGGState &state) {
   return success();
 }
 
+// map.index.collapse.stride -> mogg.tensor.create.collapse. The run-time
+// extents are products of the input's own, so no shape is built. Unlike the
+// load-side views, a collapse view can be stored into, so it is as mutable as
+// what it views.
+LogicalResult CollapseStrideOp::lowerToMOGG(MAPToMOGGState &state) {
+  MLIRContext *ctx = getContext();
+  Type elementType =
+      MO::castFromTensorLike(getInput().getType()).getElementType();
+  Value input = state.mapping.lookup(getInput());
+  auto inputCreate = input.getDefiningOp<MOGG::TensorCreateInterface>();
+  bool mut =
+      viewsMutableStorage(getInput()) || (inputCreate && inputCreate.getMut());
+  auto createCollapse = MOGG::TensorCreateCollapseOp::create(
+      state.builder, getLoc(), MOGG::TensorType::get(ctx),
+      getSignature().getOut(), getGroupsAttr(), TypeAttr::get(elementType),
+      state.builder.getBoolAttr(mut), input);
+  state.mapping.map(getResult(), createCollapse.getResult());
+  return success();
+}
+
 // map.index.transpose.stride -> mogg.tensor.create.transpose.
 LogicalResult TransposeStrideOp::lowerToMOGG(MAPToMOGGState &state) {
   MLIRContext *ctx = getContext();
   MAP::ViewSignatureAttr signature = getSpec().getSignature();
   Type elementType =
       MO::castFromTensorLike(getInput().getType()).getElementType();
+  Value permutations = getPermutations();
+  if (permutations)
+    permutations = state.mapping.lookup(permutations);
   auto createTranspose = MOGG::TensorCreateTransposeOp::create(
       state.builder, getLoc(), MOGG::TensorType::get(ctx), signature.getOut(),
       getSpec().getPerm(), TypeAttr::get(elementType),
       state.builder.getBoolAttr(viewsMutableStorage(getInput())),
-      state.mapping.lookup(getInput()),
-      state.mapping.lookup(getPermutations()));
+      state.mapping.lookup(getInput()), permutations);
   state.mapping.map(getResult(), createTranspose.getResult());
   return success();
 }
 
-// map.iter.elementwise.body -> mogg.call.foreach.
-LogicalResult IterElementwiseBodyOp::lowerToMOGG(MAPToMOGGState &state) {
-  MLIRContext *ctx = getContext();
-  Location loc = getLoc();
-  // From `$shape`, not an I/O tensor: they can differ (e.g. a broadcast).
-  Value loopShape = buildShape(loc, getShape(), state);
+// Checks a standalone body against what the tile foreach driver supports.
+// TODO(GEX-4488): delete once `foreach_fusion_tile` supports any rank and mixed
+// dtypes.
+LogicalResult IterElementwiseBodyOp::verifyTileBody(Value output,
+                                                    ArrayRef<Value> inputs) {
+  if (inputs.empty())
+    return emitOpError("a tile foreach needs a tensor input");
+  auto outTy = MO::dynCastFromTensorLike(output.getType());
+  auto inTy = MO::dynCastFromTensorLike(inputs.front().getType());
+  if (!outTy || !inTy)
+    return emitOpError("a tile foreach reads and writes tensors");
+  if (outTy.getRank() != 2)
+    return emitOpError("a tile foreach supports rank-2 outputs only");
+  if (inTy.getElementType() != outTy.getElementType())
+    return emitOpError("a tile foreach cannot change dtype");
+  return success();
+}
 
-  MOGG::PrimitiveDeclOp foreachPrim =
-      state.registry.lookupPrimitive(MOGG::CallForeachOp::getOperationName());
-
-  // A dynamic index op (a select) reads its runtime shapes, built here in the
-  // kernel scope, which the foreach's closure captures.
-  IndexShapeCaptures::build(getBody(), loc, state).bindInScope(state);
-
-  // Every capture (kernel I/O or hoisted view) is defined, and so lowered,
-  // earlier in the block.
-  Block &body = getBody().front();
-  Value oldIndexArg = body.getArgument(0);
-  ValueRange captures = getCaptures();
-  Block::BlockArgListType captureBlockArgs =
-      body.getArguments().take_back(captures.size());
-
+// The captures, lowered: each (kernel I/O or hoisted view) is defined, and so
+// lowered, earlier in the block.
+SmallVector<Value> IterElementwiseBodyOp::lowerCaptures(MAPToMOGGState &state) {
   SmallVector<Value> capturing;
-  for (Value v : captures)
+  for (Value v : getCaptures())
     capturing.push_back(state.mapping.lookup(v));
+  return capturing;
+}
 
-  // A foreach kernel is single-device, so it has exactly one context.
-  auto callForeach = MOGG::CallForeachOp::create(
-      state.builder, loc, FlatSymbolRefAttr::get(ctx, foreachPrim.getSymName()),
-      loopShape, state.contextArgs.front(), capturing,
-      state.builder.getStringAttr(state.device.getLabel()));
-
-  // One arg per capture, then the index.
-  Block *foreachBlock = state.builder.createBlock(&callForeach.getBody());
+// Lowers this body into `call`'s region, whose block takes one argument per
+// capture, then the index.
+LogicalResult IterElementwiseBodyOp::lowerBody(Operation *call,
+                                               MAPToMOGGState &state,
+                                               ArrayRef<Value> capturing,
+                                               Type indexType) {
+  Location loc = getLoc();
+  Block &body = getBody().front();
+  Block::BlockArgListType captureBlockArgs =
+      body.getArguments().take_back(capturing.size());
+  Block *foreachBlock = state.builder.createBlock(&call->getRegion(0));
   for (auto [i, v] : llvm::enumerate(captureBlockArgs))
     state.mapping.map(v,
                       foreachBlock->addArgument(capturing[i].getType(), loc));
-  state.mapping.map(oldIndexArg,
-                    foreachBlock->addArgument(oldIndexArg.getType(), loc));
+  state.mapping.map(body.getArgument(0),
+                    foreachBlock->addArgument(indexType, loc));
 
   state.builder.setInsertionPointToStart(foreachBlock);
   if (failed(state.lowerRegionBody(body)))
     return failure();
 
-  state.builder.setInsertionPointAfter(callForeach);
+  state.builder.setInsertionPointAfter(call);
   return success();
+}
+
+// The callee and device of this body's `ForeachOpT` kernel, which is
+// single-device, so it has exactly one context.
+template <typename ForeachOpT>
+std::pair<FlatSymbolRefAttr, StringAttr>
+IterElementwiseBodyOp::calleeFor(MAPToMOGGState &state) {
+  MOGG::PrimitiveDeclOp prim =
+      state.registry.lookupPrimitive(ForeachOpT::getOperationName());
+  return {FlatSymbolRefAttr::get(getContext(), prim.getSymName()),
+          state.builder.getStringAttr(state.device.getLabel())};
+}
+
+// A body's SIMD width as a launch takes it: a static width as a number, one
+// with run-time dims as a shape whose dims' GCD the launch takes, which gives
+// each dim its `!mogg.dim` value. Neither for no width.
+static std::pair<IntegerAttr, Value> lowerSimdWidth(TypedAttr width,
+                                                    MOSH::ShapeType shapeType,
+                                                    Location loc,
+                                                    MAPToMOGGState &state) {
+  TypedAttr simplified = GCDAttr::getSimplified(width);
+  if (!simplified)
+    return {};
+  if (std::optional<int64_t> constant =
+          MOSH::ShapeAttr::getStaticDim(simplified))
+    return {*constant ? state.builder.getI64IntegerAttr(*constant)
+                      : IntegerAttr(),
+            Value()};
+  SmallVector<TypedAttr> dims;
+  GCDAttr::collectDims(simplified, dims);
+  return {IntegerAttr(),
+          buildShape(loc, MOSH::ShapeAttr::get(dims, shapeType), state)};
+}
+
+// Lowers this body into a `mogg.call.foreach`, passing on its SIMD width.
+LogicalResult IterElementwiseBodyOp::buildSimdCall(MAPToMOGGState &state,
+                                                   Value loopShape,
+                                                   Type indexType) {
+  Location loc = getLoc();
+  SmallVector<Value> capturing = lowerCaptures(state);
+  auto [maxSimdWidth, dynamicMaxSimdWidth] =
+      lowerSimdWidth(getMaxSimdWidthAttr(), getShape().getType(), loc, state);
+  auto [callee, device] = calleeFor<MOGG::CallForeachOp>(state);
+  auto callForeach = MOGG::CallForeachOp::create(
+      state.builder, loc, callee, loopShape, state.contextArgs.front(),
+      capturing, dynamicMaxSimdWidth, device, maxSimdWidth);
+  return lowerBody(callForeach, state, capturing, indexType);
+}
+
+// Lowers this body into a `mogg.call.foreach.tile`, which carries no SIMD
+// width: running such a loop at its tile width could cross the boundaries a
+// width stands for.
+LogicalResult IterElementwiseBodyOp::buildTileCall(MAPToMOGGState &state,
+                                                   Value loopShape,
+                                                   Type indexType) {
+  if (GCDAttr::getSimplified(getMaxSimdWidthAttr()))
+    return emitOpError("a tile foreach cannot set max_simd_width");
+  SmallVector<Value> capturing = lowerCaptures(state);
+  auto [callee, device] = calleeFor<MOGG::CallForeachTileOp>(state);
+  auto callForeach = MOGG::CallForeachTileOp::create(
+      state.builder, getLoc(), callee, loopShape, state.contextArgs.front(),
+      capturing, device);
+  return lowerBody(callForeach, state, capturing, indexType);
+}
+
+// The tile half of `lowerToMOGG`.
+LogicalResult IterElementwiseBodyOp::lowerTileBody(MAPToMOGGState &state,
+                                                   Value loopShape) {
+  Block &body = getBody().front();
+  ValueRange captures = getCaptures();
+  Block::BlockArgListType captureBlockArgs =
+      body.getArguments().take_back(captures.size());
+
+  if (transformsStoreIndex(body))
+    return emitOpError("a tile foreach cannot transform its store index");
+
+  // TODO(GEX-4488): drop once `foreach_fusion_tile` supports multiple outputs.
+  auto stores = body.getOps<StoreOp>();
+  if (!llvm::hasSingleElement(stores))
+    return emitOpError("a tile foreach body must store exactly once");
+  auto storeArg = dyn_cast<BlockArgument>((*stores.begin()).getTensor());
+  auto storeIt = storeArg ? llvm::find(captureBlockArgs, storeArg)
+                          : captureBlockArgs.end();
+  if (storeIt == captureBlockArgs.end())
+    return emitOpError("a tile foreach body must store to a capture");
+  size_t outIdx = storeIt - captureBlockArgs.begin();
+  SmallVector<Value> inputs;
+  for (auto [i, cap] : llvm::enumerate(captures))
+    if (i != outIdx)
+      inputs.push_back(cap);
+  if (failed(verifyTileBody(captures[outIdx], inputs)))
+    return failure();
+
+  auto index = cast<MAP::IndexType>(body.getArgument(0).getType());
+  return state.withTileBody([&] {
+    return buildTileCall(
+        state, loopShape,
+        MOGG::TileCoordType::get(getContext(), index.getRank()));
+  });
+}
+
+// map.iter.elementwise.body -> mogg.call.foreach, or mogg.call.foreach.tile on
+// a device with tile-based fusion.
+LogicalResult IterElementwiseBodyOp::lowerToMOGG(MAPToMOGGState &state) {
+  Location loc = getLoc();
+  // From `$shape`, not an I/O tensor: they can differ (e.g. a broadcast).
+  Value loopShape = buildShape(loc, getShape(), state);
+
+  // A dynamic index op (a select) reads its runtime shapes, built here in the
+  // kernel scope, which the foreach's closure captures.
+  IndexShapeCaptures::build(getBody(), loc, state).bindInScope(state);
+
+  if (state.tileBasedFusionEnabled)
+    return lowerTileBody(state, loopShape);
+  return buildSimdCall(state, loopShape,
+                       getBody().front().getArgument(0).getType());
 }
 
 // map.iter.rowwise.body -> mogg.call.rowwise.
 LogicalResult IterRowwiseBodyOp::lowerToMOGG(MAPToMOGGState &state) {
   Location loc = getLoc();
   Value rowShape = buildShape(loc, getShape(), state);
+
+  // A dynamic select in a fold reads its runtime shapes, as in a foreach.
+  IndexShapeCaptures::build(getBody(), loc, state).bindInScope(state);
 
   Block &body = getBody().front();
   BlockArgument oldRowArg = body.getArgument(0);
@@ -852,13 +1256,18 @@ LogicalResult IterRowwiseBodyOp::lowerToMOGG(MAPToMOGGState &state) {
   for (Value v : captures)
     capturing.push_back(state.mapping.lookup(v));
 
+  // A width, as for a foreach.
+  auto [maxSimdWidth, dynamicMaxSimdWidth] =
+      lowerSimdWidth(getMaxSimdWidthAttr(), getShape().getType(), loc, state);
+
   auto callRowwise = MOGG::CallRowwiseOp::create(
       state.builder, loc, rowShape, getAxisAttr(), state.contextArgs.front(),
-      capturing, state.builder.getStringAttr(state.device.getLabel()),
-      /*primary=*/nullptr, /*dtype=*/nullptr, /*accum=*/nullptr,
-      /*is_cached=*/nullptr, /*cols=*/nullptr, /*num_phases=*/nullptr,
+      capturing, dynamicMaxSimdWidth,
+      state.builder.getStringAttr(state.device.getLabel()),
+      /*accum=*/nullptr, /*keep_tile=*/nullptr, /*cols=*/nullptr,
+      /*num_phases=*/nullptr,
       /*dtype_size=*/nullptr, /*computationally_expensive=*/nullptr,
-      /*simd_monoid=*/nullptr);
+      /*simd_monoid=*/nullptr, maxSimdWidth);
 
   // One arg per capture, then the row index.
   Block *rowwiseBlock = state.builder.createBlock(&callRowwise.getBody());
@@ -903,6 +1312,82 @@ LogicalResult IterReduceOp::lowerToMOGG(MAPToMOGGState &state) {
   return success();
 }
 
+// Lowers a `map.iter.tile` or `map.iter.cache` to `MOGGOp`, its body at a
+// fresh index argument.
+template <typename MOGGOp>
+static LogicalResult lowerRowValue(Operation *op, MAPToMOGGState &state) {
+  Location loc = op->getLoc();
+  Value result = op->getResult(0);
+  auto newOp =
+      MOGGOp::create(state.builder, loc, MOGG::SimdType::get(result.getType()));
+  Block &body = op->getRegion(0).front();
+  Block *newBlock = state.builder.createBlock(&newOp.getBody());
+  BlockArgument index = body.getArgument(0);
+  state.mapping.map(index, newBlock->addArgument(index.getType(), loc));
+
+  state.builder.setInsertionPointToStart(newBlock);
+  for (Operation &bodyOp : body.without_terminator())
+    if (failed(state.lowerOp(&bodyOp)))
+      return failure();
+  auto yield = cast<YieldOp>(body.getTerminator());
+  MOGG::YieldOp::create(state.builder, yield.getLoc(),
+                        state.mapping.lookup(yield.getOperand(0)));
+
+  state.builder.setInsertionPointAfter(newOp);
+  state.mapping.map(result, newOp.getResult());
+  return success();
+}
+
+// map.iter.tile -> mogg.rowwise.tile.
+LogicalResult IterTileOp::lowerToMOGG(MAPToMOGGState &state) {
+  return lowerRowValue<MOGG::RowwiseTileOp>(*this, state);
+}
+
+// map.iter.tile.load -> mogg.rowwise.tile.load.
+LogicalResult IterTileLoadOp::lowerToMOGG(MAPToMOGGState &state) {
+  state.mapping.map(getResult(),
+                    MOGG::RowwiseTileLoadOp::create(
+                        state.builder, getLoc(), MOGG::SimdType::get(getType()))
+                        .getResult());
+  return success();
+}
+
+// map.iter.cache -> mogg.rowwise.cache.
+LogicalResult IterCacheOp::lowerToMOGG(MAPToMOGGState &state) {
+  if (failed(lowerRowValue<MOGG::RowwiseCacheOp>(*this, state)))
+    return failure();
+  state.mapping.lookup(getResult())
+      .getDefiningOp<MOGG::RowwiseCacheOp>()
+      .setShared(getShared());
+  return success();
+}
+
+// map.iter.cache.load -> mogg.rowwise.cache.load.
+LogicalResult IterCacheLoadOp::lowerToMOGG(MAPToMOGGState &state) {
+  state.mapping.map(getResult(),
+                    MOGG::RowwiseCacheLoadOp::create(
+                        state.builder, getLoc(),
+                        state.mapping.lookup(getCache()), getOffset())
+                        .getResult());
+  return success();
+}
+
+// map.iter.map -> mogg.rowwise.map.
+LogicalResult IterMapOp::lowerToMOGG(MAPToMOGGState &state) {
+  Location loc = getLoc();
+  auto map = MOGG::RowwiseMapOp::create(state.builder, loc);
+  Block *mapBlock = state.builder.createBlock(&map.getBody());
+  state.mapping.map(getIndexArg(),
+                    mapBlock->addArgument(getIndexArg().getType(), loc));
+
+  state.builder.setInsertionPointToStart(mapBlock);
+  if (failed(state.lowerRegionBody(getBody().front())))
+    return failure();
+
+  state.builder.setInsertionPointAfter(map);
+  return success();
+}
+
 // map.iter.opaque -> mogg.kernel.
 LogicalResult IterOpaqueOp::lowerToMOGG(MAPToMOGGState &state) {
   MLIRContext *ctx = getContext();
@@ -916,6 +1401,8 @@ LogicalResult IterOpaqueOp::lowerToMOGG(MAPToMOGGState &state) {
   // Reconstructed tensors record only the device label; the full ref stays on
   // the `mogg.routine` for device-context resolution.
   state.device = MO::getDeviceOrDefault(*this);
+  state.tileBasedFusionEnabled =
+      isTileBasedFusionEnabledForDevice(*this, state.device);
 
   // A fresh leaf only when absent (e.g. hand-written test IR).
   Attribute rawFusionInfo = getFusionInfoAttr();
@@ -939,24 +1426,21 @@ LogicalResult IterOpaqueOp::lowerToMOGG(MAPToMOGGState &state) {
   collectDynamicDims(getOperation(), state);
   getBody().walk([&](Operation *op) { collectDynamicDims(op, state); });
 
-  // Body block args: non-chain inputs, DPS outputs, dims, contexts. A
-  // tensor-like entry gets a pointer; an opaque input crosses as itself.
+  // Body block args: non-chain inputs, DPS outputs, dims, contexts. Each
+  // input and output gets a pointer.
   Block *body = builder.createBlock(&kernel.getBody());
-  auto addBodyArg = [&](Type ty) {
-    return body->addArgument(
-        isa<MO::OpaqueType>(ty) ? ty : Type(MOGG::PointerType::get(ctx)), loc);
+  auto addPointerArg = [&] {
+    return body->addArgument(MOGG::PointerType::get(ctx), loc);
   };
   SmallVector<BlockArgument> inputArgs;
-  // Indexed by result number; null for a by-value opaque or the chain.
+  // Indexed by result number; null for the chain.
   SmallVector<BlockArgument> outputArgs(resultTypes.size(), BlockArgument());
-  for (Value in : inputs)
-    inputArgs.push_back(addBodyArg(in.getType()));
+  for (size_t i = 0, e = inputs.size(); i < e; ++i)
+    inputArgs.push_back(addPointerArg());
   for (size_t i = 0, e = resultTypes.size(); i < e; ++i) {
     if (hasOutputChain && i + 1 == e)
       break;
-    if (isa<MO::OpaqueType>(resultTypes[i]))
-      continue;
-    outputArgs[i] = addBodyArg(resultTypes[i]);
+    outputArgs[i] = addPointerArg();
   }
   // E.g. `!mogg.dim<batch>`. Shapes hold no dim expressions, so each dynamic
   // dim is a `ParamDeclRefAttr`.
@@ -973,20 +1457,22 @@ LogicalResult IterOpaqueOp::lowerToMOGG(MAPToMOGGState &state) {
   // re-derives -- any reordering of `getUniqueDevicesFromKernel` would silently
   // misassign devices.
   bool variadicContext = false;
+  // The inputs that kernels take as their `Workspace`.
+  SmallPtrSet<Value, 1> workspaces;
   getBody().walk([&](CallOpaqueOp call) {
     MOGG::KernelDeclOp decl =
         state.registry.lookupKernelBySymName(call.getCallee());
     if (!decl)
-      return WalkResult::advance();
+      return;
     MOGG::KernelDeclAdaptor adaptor(decl);
     if (!adaptor.executeFunction)
-      return WalkResult::advance();
-    for (const auto &arg : adaptor.executeFunction->inputArguments)
-      if (arg.isVariadicContextType()) {
-        variadicContext = true;
-        return WalkResult::interrupt();
-      }
-    return WalkResult::advance();
+      return;
+    variadicContext |= llvm::any_of(
+        adaptor.executeFunction->inputArguments,
+        [](const auto &arg) { return arg.isVariadicContextType(); });
+    if (Value workspace =
+            adaptor.executeFunction->getWorkspaceInput(call.getInputs()))
+      workspaces.insert(workspace);
   });
   size_t numContexts =
       variadicContext
@@ -1002,8 +1488,9 @@ LogicalResult IterOpaqueOp::lowerToMOGG(MAPToMOGGState &state) {
   // Keyed on the block args, since the region is isolated from above.
   Block::BlockArgListType inputBlockArgs = getInputBlockArgs();
   for (auto [i, in] : llvm::enumerate(inputs)) {
-    if (isa<MO::OpaqueType>(in.getType())) {
-      state.mapping.map(inputBlockArgs[i], inputArgs[i]);
+    if (workspaces.contains(inputBlockArgs[i])) {
+      state.mapping.map(inputBlockArgs[i],
+                        buildWorkspace(loc, inputArgs[i], in.getType(), state));
       continue;
     }
     // A `!mo.buffer` input (e.g. a collective's signal buffers) is mutable.
@@ -1019,21 +1506,8 @@ LogicalResult IterOpaqueOp::lowerToMOGG(MAPToMOGGState &state) {
                       buildTensor(loc, outputArgs[i], resultTypes[i],
                                   MO::IOKind::Output, /*isMut=*/true, state));
 
-  // `map.yield` becomes the `mogg.output` forwarding the by-value result.
-  auto yieldOp = dyn_cast<YieldOp>(opaqueBody.back());
-  if (failed(state.lowerRegionBody(
-          opaqueBody, [&](Operation *op) { return op != yieldOp; })))
+  if (failed(state.lowerRegionBody(opaqueBody)))
     return failure();
-
-  // A yielded DPS output block arg is redundant and not forwarded.
-  if (getOpaqueResult() && yieldOp) {
-    Block::BlockArgListType outputArgs = getOutputBlockArgs();
-    for (Value operand : yieldOp.getOperands())
-      if (!llvm::is_contained(outputArgs, operand)) {
-        MOGG::OutputOp::create(builder, loc, state.mapping.lookup(operand));
-        break;
-      }
-  }
 
   replaceAllUsesWith(kernel.getResults());
   erase();

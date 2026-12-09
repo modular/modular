@@ -64,11 +64,11 @@ comptime DET_RUNS = 8
 
 
 def block_scaled_matmul_fp8_ref(
-    a_ptr: ImmPointer[UInt8, ImmutAnyOrigin],
-    b_ptr: ImmPointer[UInt8, ImmutAnyOrigin],
-    a_scales_ptr: ImmPointer[Float8_e8m0fnu, ImmutAnyOrigin],
-    b_scales_ptr: ImmPointer[Float8_e8m0fnu, ImmutAnyOrigin],
-    c_ptr: MutPointer[Float32, MutAnyOrigin],
+    a_ptr: ImmPointer[UInt8, ImmUntrackedOrigin],
+    b_ptr: ImmPointer[UInt8, ImmUntrackedOrigin],
+    a_scales_ptr: ImmPointer[Float8_e8m0fnu, ImmUntrackedOrigin],
+    b_scales_ptr: ImmPointer[Float8_e8m0fnu, ImmUntrackedOrigin],
+    c_ptr: MutPointer[Float32, MutUntrackedOrigin],
     M_arg: Int32,
     N_arg: Int32,
     K_arg: Int32,
@@ -153,16 +153,17 @@ def _preb_fp8_grid_kernel[
     SFBEngine: TensorEngine,
     N: Int,
     K_BYTES: Int,
+    c_origin: MutOrigin,
+    a_origin: ImmOrigin,
+    b_pre_origin: ImmOrigin,
+    sfa_origin: ImmOrigin,
+    sfb_origin: ImmOrigin,
 ](
-    c: TileTensor[mut=True, out_dtype, LayoutC, MutAnyOrigin, Engine=CEngine],
-    a: TileTensor[.uint8, LayoutA, ImmutAnyOrigin, Engine=AEngine],
-    b_pre: TileTensor[.uint8, LayoutBPre, ImmutAnyOrigin, Engine=BPreEngine],
-    sfa: TileTensor[
-        .float8_e8m0fnu, LayoutSFA, ImmutAnyOrigin, Engine=SFAEngine
-    ],
-    sfb: TileTensor[
-        .float8_e8m0fnu, LayoutSFB, ImmutAnyOrigin, Engine=SFBEngine
-    ],
+    c: TileTensor[out_dtype, LayoutC, c_origin, Engine=CEngine],
+    a: TileTensor[.uint8, LayoutA, a_origin, Engine=AEngine],
+    b_pre: TileTensor[.uint8, LayoutBPre, b_pre_origin, Engine=BPreEngine],
+    sfa: TileTensor[.float8_e8m0fnu, LayoutSFA, sfa_origin, Engine=SFAEngine],
+    sfb: TileTensor[.float8_e8m0fnu, LayoutSFB, sfb_origin, Engine=SFBEngine],
 ):
     BlockScaledMatmulAMD_PreB[
         BM=BM,
@@ -251,24 +252,8 @@ def _test_case[
     comptime padded_M = ceildiv(M_static, 32) * 32
 
     print(
-        "  ",
-        name,
-        " M=",
-        M_static,
-        " N=",
-        N_static,
-        " K=",
-        K_static,
-        " BM=",
-        BM,
-        " BN=",
-        BN,
-        " BK_ELEMS=",
-        BK_ELEMS,
-        " WN=",
-        WN,
-        " b_prefetch=",
-        b_prefetch,
+        t"   {name}  M= {M_static}  N= {N_static}  K= {K_static}  BM= {BM}  BN="
+        t" {BN}  BK_ELEMS= {BK_ELEMS}  WN= {WN}  b_prefetch= {b_prefetch}"
     )
 
     # ---- Host buffers + random init ----
@@ -387,6 +372,11 @@ def _test_case[
         type_of(sfb_tt).Engine,
         N_static,
         K_BYTES,
+        c_origin=c_tt.origin,
+        a_origin=a_tt.origin,
+        b_pre_origin=b_pre_tt.origin,
+        sfa_origin=sfa_tt.origin,
+        sfb_origin=sfb_tt.origin,
     ]
     ctx.enqueue_function[kernel](
         c_tt,
@@ -456,16 +446,8 @@ def _test_grouped_case[
     var max_padded_M = align_up(max_tokens, 32)
 
     print(
-        "  ",
-        name,
-        " experts=",
-        num_active,
-        " total_tokens=",
-        total_tokens,
-        " N=",
-        N,
-        " K=",
-        K,
+        t"   {name}  experts= {num_active}  total_tokens= {total_tokens}  N="
+        t" {N}  K= {K}"
     )
 
     var a_h = ctx.enqueue_create_host_buffer[.uint8](total_tokens * K_BYTES)
@@ -667,18 +649,8 @@ def _probe_grouped_determinism[
     var n_elem = total_tokens * N
 
     print(
-        "  ",
-        name,
-        " etm=",
-        estimated_total_m,
-        " tokens=",
-        total_tokens,
-        " experts=",
-        num_active,
-        " N=",
-        N,
-        " K=",
-        K,
+        t"   {name}  etm= {estimated_total_m}  tokens= {total_tokens}  experts="
+        t" {num_active}  N= {N}  K= {K}"
     )
 
     var a_h = ctx.enqueue_create_host_buffer[.uint8](total_tokens * K_BYTES)
@@ -854,12 +826,8 @@ def _probe_grouped_determinism[
     # Loose absolute bound: catch a wrong-but-stable result, not fp8 rounding.
     var ref_ok = max_err <= 0.5
     print(
-        "     byte-identical:",
-        all_equal,
-        "| nans:",
-        nans,
-        "| max_err_vs_ref:",
-        max_err,
+        t"     byte-identical: {all_equal} | nans: {nans} | max_err_vs_ref:"
+        t" {max_err}"
     )
     var ok = all_equal and nans == 0 and ref_ok
     print("     PASS" if ok else "     FAIL")

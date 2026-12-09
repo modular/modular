@@ -10,6 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
+# DOC: Mojo/docs/site/reference/cheat-sheets/compile-time.mdx
 # test_compile_time.mojo
 # Tests for the Mojo "compile-time" cheat-sheet card.
 #
@@ -219,7 +220,9 @@ def tile_count[m: Int]() -> Int:
     comptime match m:
         case 16:
             hits += 1
-    # no case _: an unmatched subject skips the match
+        case _:
+            pass
+    # The catch-all preserves the unmatched case's zero count.
     return hits
 
 

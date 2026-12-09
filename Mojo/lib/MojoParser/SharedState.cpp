@@ -32,6 +32,7 @@
 #include "Mojo/MojoParser/DeclResolver.h"
 #include "Mojo/MojoParser/EntryPoint.h"
 #include "Mojo/MojoParser/IRValues.h"
+#include "Mojo/MojoParser/ModuleCache.h"
 #include "Mojo/MojoParser/ModuleLoader.h"
 #include "Mojo/MojoParser/SharedState.h"
 
@@ -55,6 +56,7 @@
 #include "mlir/Bytecode/BytecodeWriter.h"
 #include "mlir/Dialect/Index/IR/IndexOps.h"
 #include "mlir/IR/Location.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/StringMap.h"
@@ -67,6 +69,8 @@
 #include "llvm/Support/Process.h"
 #include "llvm/Support/SaveAndRestore.h"
 #include "llvm/Support/SourceMgr.h"
+#include <array>
+#include <iterator>
 #include <string>
 
 #define DEBUG_TYPE "mojo-parser"
@@ -221,7 +225,7 @@ private:
   /// Process the given attributes and types for bytecode references.
   WalkResult processBytecodeReferences(Attribute attr) {
     return TypeSwitch<Attribute, WalkResult>(attr)
-        .Case<SymbolConstantAttr, FuncSymbolAttr>([&](auto ref) {
+        .Case([&](FuncSymbolAttr ref) {
           ASTDecl *decl =
               resolveBytecodeReferenceSignature(shared, ref.getSymbol());
           if (!decl)
@@ -255,7 +259,7 @@ private:
 
   WalkResult processBytecodeSignatureReferences(Attribute attr) {
     return TypeSwitch<Attribute, WalkResult>(attr)
-        .Case<SymbolConstantAttr, FuncSymbolAttr>([&](auto ref) {
+        .Case([&](FuncSymbolAttr ref) {
           return success(
               resolveBytecodeReferenceSignature(shared, ref.getSymbol()));
         })
@@ -325,9 +329,6 @@ struct SharedState::Impl {
   /// Flag indicating if the deps of a module are currently being resolved.
   bool activelyResolvingModuleDeps = false;
 
-  /// Flag indicating if we should diagnose missing doc strings while parsing.
-  bool diagnoseMissingDocStrings = false;
-
   /// This keeps track of body decorators for a given declaration, this is
   /// logically part of ASTDecl, but is stored out of line to reduce its size
   /// since these are uncommon.
@@ -342,8 +343,10 @@ struct SharedState::Impl {
   /// The parser configuration used when loading bytecode.
   mlir::ParserConfig bytecodeParserContext;
 
-  /// The decl corresponding to the universal parametric closure trait.
-  ASTDecl *parametricClosureTrait = nullptr;
+  /// The decls corresponding to the universal parametric closure traits, in the
+  /// same order as `closureSelfConventions`. Populated lazily.
+  std::array<ASTDecl *, std::size(LIT::closureSelfConventions)>
+      parametricClosureTraits{};
 
   /// The capture values and decls associated with their enclosing nested
   /// function. This data structure is populated during the parsing of the FnOp
@@ -429,27 +432,25 @@ static std::string canonicalizeFileCompilationDir(StringRef stripFilePrefix) {
   return workingFileCompilationDir.str().str();
 }
 
-SharedState::SharedState(llvm::SourceMgr &sourceMgr, ParserConfig &config)
-    : diags(sourceMgr, config.context, config.useMLIRDiagnostics,
-            config.maxNotesPerDiagnostic,
-            canonicalizeFileCompilationDir(config.stripFilePrefix),
-            /*disableWarnings=*/config.options.disableWarnings,
-            /*warningsAsErrors=*/config.options.warningsAsErrors,
+SharedState::SharedState(llvm::SourceMgr &sourceMgr, MLIRContext *context,
+                         const CompilationOptions &options,
+                         const FrontendOptions &frontendOptions)
+    : diags(sourceMgr, context, frontendOptions.useMLIRDiagnostics,
+            frontendOptions.maxNotesPerDiagnostic,
+            canonicalizeFileCompilationDir(frontendOptions.stripFilePrefix),
+            /*disableWarnings=*/frontendOptions.disableWarnings,
+            /*warningsAsErrors=*/frontendOptions.warningsAsErrors,
             /*extraContext=*/this,
-            /*autoFixItHandler=*/config.autoFixItHandler),
-      options(config.options),
+            /*autoFixItHandler=*/frontendOptions.autoFixItHandler),
+      options(options), frontendOptions(frontendOptions),
       declResolver(std::make_unique<DeclResolver>(*this)),
       moduleLoader(std::make_unique<ModuleLoader>(*this)),
-      parserListener(config.parserListener),
-      extensionsScopeMarker(StringAttr::get(config.context, "extension:")),
-      disablePrebuiltPackages(config.disablePrebuiltPackages),
-      useBuiltinModule(config.useBuiltinModule),
+      parserListener(frontendOptions.parserListener),
+      extensionsScopeMarker(StringAttr::get(context, "extension:")),
       impl(std::make_unique<Impl>(*this)) {
-  impl->diagnoseMissingDocStrings = config.diagnoseMissingDocStrings;
-  docsBasePath = config.docsBasePath;
-
-  preloadAllKGENDialects(config.context);
-  compilerCaches = KGEN::CompilerCaches::getOrCreate(config.context);
+  preloadAllKGENDialects(context);
+  compilerCaches = KGEN::CompilerCaches::getOrCreate(context);
+  noAssumptions = KGEN::SIMDAttr::getScalarBool(context, true);
 
   // Record any existing buffers in the source manager.
   for (int i = 0, e = sourceMgr.getNumBuffers(); i < e; ++i) {
@@ -464,7 +465,7 @@ SharedState::SharedState(llvm::SourceMgr &sourceMgr, ParserConfig &config)
       [this](SMLoc &loc) { adjustTokenEndPoint(*this, loc); });
 
   if (options.getDebugInfoLevelForInput() > CompilationOptions::kSynthetic) {
-    diBuilder = std::make_unique<DebugInfo::DIBuilder>(config.context);
+    diBuilder = std::make_unique<DebugInfo::DIBuilder>(context);
 
     diBuilder->initializeCompileUnit(
         options.debugInfoLanguage,
@@ -478,7 +479,7 @@ SharedState::SharedState(llvm::SourceMgr &sourceMgr, ParserConfig &config)
 SharedState::~SharedState() { declResolver.reset(); }
 
 bool SharedState::shouldDiagnoseMissingDocStrings() const {
-  return impl->diagnoseMissingDocStrings;
+  return frontendOptions.diagnoseMissingDocStrings;
 }
 
 void SharedState::initialize(TopLevelModuleASTDecl &topLevelDecl) {
@@ -530,6 +531,20 @@ MojoInflightDiag SharedState::emitError(Location loc, const Twine &message) {
 /// Emit an error through the parser's logic.
 MojoInflightDiag SharedState::emitError(llvm::SMLoc loc, const Twine &message) {
   return diags.emitError(loc, message);
+}
+
+bool SharedState::checkExprTooDeep(llvm::SMLoc loc) {
+  if (exprNestingDepth <= frontendOptions.maxExprNestingDepth)
+    return false;
+  if (!exprTooDeepDiagnosed) {
+    auto diag = emitError(loc, "expression is nested too deeply; split it into "
+                               "smaller expressions");
+    diag.attachNote(loc) << "the nesting limit is "
+                         << size_t(frontendOptions.maxExprNestingDepth)
+                         << "; raise it with --max-expr-nesting-depth";
+  }
+  exprTooDeepDiagnosed = true;
+  return true;
 }
 
 /// Emit a warning.
@@ -962,7 +977,9 @@ void SharedState::recordDepEdge(ASTDecl *importer, ASTDecl *imported) {
   return getModuleLoader().recordDepEdge(importer, imported);
 }
 
-bool SharedState::hasBuiltinModule() const { return useBuiltinModule; }
+bool SharedState::hasBuiltinModule() const {
+  return frontendOptions.useBuiltinModule;
+}
 
 /// Builds the fully-qualified cache key for a builtin/std lookup into a stack
 /// buffer, so the hot lookup path allocates nothing and interns nothing. The
@@ -1045,7 +1062,7 @@ ASTDecl *SharedState::lookupNamedTypeDecl(StringRef name, ASTDecl &context,
 static ASTType typeForResolvedTypeDecl(SharedState &state, ASTDecl *decl,
                                        SMLoc loc) {
   if (auto *structDecl = dyn_cast_if_present<StructASTDecl>(decl))
-    return structDecl->getOp().bindReference();
+    return structDecl->getOp().bindReference(&state.getEvaluationContext());
   if (auto *aliasDecl = dyn_cast<AliasASTDecl>(decl)) {
     if (failed(state.declResolver->resolveBody(*decl, loc)))
       return state.getTypeCheckErrorType();
@@ -1122,6 +1139,10 @@ ASTType SharedState::getStandardCollectionType(llvm::SMLoc loc,
 
 ASTType SharedState::getBuiltinSliceType(llvm::SMLoc loc, StringRef name) {
   return getCachedBuiltinType({"std", "builtin", "builtin_slice"}, name, loc);
+}
+
+ASTType SharedState::getBuiltinEnumType(llvm::SMLoc loc, StringRef name) {
+  return getCachedBuiltinType({"std", "builtin", "_enum"}, name, loc);
 }
 
 ASTType SharedState::getBuiltinStubsMLIRType(llvm::SMLoc loc) {
@@ -1300,6 +1321,107 @@ bool SharedState::tryRegisterConversionThunk(Attribute key, FnOp thunk) {
   return true;
 }
 
+bool SharedState::isIncrParsingEnabled() const {
+  return !frontendOptions.incrParsingCacheFile.empty();
+}
+
+void SharedState::addIncrParsingCacheResumeAttrs(
+    Operation *op, ASTDecl &decl, const llvm::MemoryBuffer &buffer) {
+  LexerCursor resumeCursor = decl.getDeclStartCursor();
+  std::optional<size_t> resumeIndent = resumeCursor.getToken().getIndentation();
+  // A compiler-synthesized decl (e.g. an implicit `__del__`) has no source
+  // cursor to resume from; it serves from its serialized form instead.
+  if (resumeCursor.isInvalid() || !resumeIndent)
+    return;
+  const char *bufferStart = buffer.getBufferStart();
+  // Use the resume token's own spelling, not `resumeCursor.getState()`, which
+  // points past the current token rather than at its start.
+  const char *resumeTokenStart = resumeCursor.getToken().getSpelling().data();
+  int64_t resumeOffset = resumeTokenStart - bufferStart;
+  int64_t resumeIndentation = static_cast<int64_t>(*resumeIndent);
+  int64_t endOffset = decl.getEndCursorState() - bufferStart;
+  int64_t declIndentation = decl.getIndentation();
+  int64_t resumeInfo[] = {resumeOffset, resumeIndentation, endOffset,
+                          declIndentation};
+  op->setAttr(kIncrParsingCacheResumeInfoAttrName,
+              mlir::DenseI64ArrayAttr::get(getContext(), resumeInfo));
+}
+
+/// An alias whose attr payload is fully materialized is complete even when
+/// unparsed (its meaning is just its attrs), so it needs no resume mark.
+static bool isAttrCompleteAlias(Operation *op) {
+  auto alias = dyn_cast<AliasDeclOp>(op);
+  if (!alias || isa<UnresolvedType>(alias.getType()))
+    return false;
+  if (TypedAttr value = alias.getValueAttr())
+    return !isa<UnresolvedAliasValueAttr>(value);
+  // No initializer is legal only for a trait's associated aliases.
+  return isa_and_nonnull<TraitDeclOp>(op->getParentOp());
+}
+
+/// True if the lazy parse left this decl incomplete, so a cache-served run
+/// must resume its parse from source.
+static bool needsSourceResumeMark(const ASTDecl &decl, Operation *op) {
+  switch (decl.resolvedness) {
+  case DeclResolvedness::unparsed:
+    return !isa<ImportOp, UnresolvedImportOp, UnresolvedWildcardImportOp>(op) &&
+           !isAttrCompleteAlias(op);
+  case DeclResolvedness::signature:
+    return isa<FnOp, StructDeclOp, TraitDeclOp, ExtensionDeclOp, FileModuleOp>(
+        op);
+  case DeclResolvedness::body:
+    return false;
+  }
+  llvm_unreachable("unknown DeclResolvedness");
+}
+
+void SharedState::prepareModuleForIncrParsingCache() {
+  auto theModule = cast_or_null<ModuleOp>(getTopLevelDecl().getIfOperation());
+  if (!theModule)
+    return;
+
+  // Reverse index op -> decl, consulted only by walking live IR (decl op links
+  // can dangle).
+  llvm::DenseMap<Operation *, ASTDecl *> opToDecl;
+  for (ASTDecl *decl : declResolver->parsedDeclList)
+    if (decl && !decl->loadedFromBytecode && !decl->isErroneous())
+      if (Operation *op = decl->getIfOperation())
+        if (!decl->getDeclStartCursor().isInvalid())
+          opToDecl[op] = decl;
+
+  // Resolve each module's source buffer once (null = cache-ineligible) so the
+  // mark loop below skips a FindBufferContainingLoc scan per decl.
+  llvm::DenseMap<Operation *, const llvm::MemoryBuffer *> moduleBuffers;
+  auto cacheableModuleBuffer =
+      [&](Operation *op) -> const llvm::MemoryBuffer * {
+    Operation *moduleOp = op;
+    while (moduleOp && !isa<FileModuleOp>(moduleOp))
+      moduleOp = moduleOp->getParentOp();
+    if (!moduleOp)
+      return nullptr;
+    auto [it, inserted] = moduleBuffers.try_emplace(moduleOp, nullptr);
+    if (!inserted)
+      return it->second;
+    ASTDecl *moduleDecl = opToDecl.lookup(moduleOp);
+    ModuleState *state =
+        moduleDecl ? getModuleLoader().lookupState(moduleDecl) : nullptr;
+    if (!state || !state->contentHash)
+      return nullptr;
+    if (unsigned bufferId =
+            getSourceMgr().FindBufferContainingLoc(moduleDecl->getLoc()))
+      it->second = getSourceMgr().getMemoryBuffer(bufferId);
+    return it->second;
+  };
+
+  theModule->walk([&](Operation *op) {
+    ASTDecl *decl = opToDecl.lookup(op);
+    if (!decl || !needsSourceResumeMark(*decl, op))
+      return;
+    if (const llvm::MemoryBuffer *buffer = cacheableModuleBuffer(op))
+      addIncrParsingCacheResumeAttrs(op, *decl, *buffer);
+  });
+}
+
 ASTDecl *
 SharedState::lookupAndResolveMangledDecl(StringAttr leafRef, SMLoc loc,
                                          ASTDecl &container,
@@ -1436,16 +1558,14 @@ SharedState::resolveDeclFromBytecode(ASTDecl &decl,
               assert(targetStruct && "extension doesn't have target");
               // TODO(MOCO-522): Look into storing the type in the extension
               // rather than a SymbolRefAttr.
-              auto structType = LIT::StructType::get(
-                  targetStruct, {},
-                  TypeSignatureType::get(targetStruct.getContext()));
+              auto structType = LIT::StructType::get(targetStruct);
               refWalker.walk(StructMetaType::get(structType));
               ASTDecl &structAstDecl =
                   declResolver->getDeclForTypeSymbol(targetStruct);
               auto *structDecl = dyn_cast<StructASTDecl>(&structAstDecl);
               assert(structDecl && "extension target is not a struct");
               cast<ExtensionASTDecl>(decl).setSelfType(
-                  StructASTDecl::computeSelfType(structDecl->getOp()));
+                  structDecl->computeSelfType());
               return success();
             })
             .Case([&](ImportOp) {
@@ -1553,12 +1673,15 @@ SharedState::resolveDeclFromBytecode(ASTDecl &decl,
 
     // Fully resolve any dependencies of the package.
     if (LinkDependencyArrayAttr deps = declPackage.getDependenciesAttr()) {
-      // Each dependency is a top-level package's symbol name (see
-      // mojo-precompile's buildPackage), so any periods belong to the package
-      // name itself; this is never a dotted path.
-      for (FlatSymbolRefAttr dep : deps) {
+      // Each dependency is a package's symbol reference, nested when the
+      // package is within a namespace. Its components are the import path; any
+      // periods belong to a component's name itself.
+      for (SymbolRefAttr dep : deps) {
+        SmallVector<StringRef> components = {dep.getRootReference()};
+        for (FlatSymbolRefAttr nested : dep.getNestedReferences())
+          components.push_back(nested.getValue());
         ModuleASTDecl *depDecl =
-            &importModule({dep.getValue()},
+            &importModule(ImportPath(ArrayRef<StringRef>(components)),
                           /*currentPackage=*/nullptr, packageImportLoc);
         if (failed(declResolver->resolveBody(*depDecl, decl.getLoc())))
           return failure();
@@ -1597,7 +1720,7 @@ SharedState::resolveDeclFromBytecode(ASTDecl &decl,
           .Case([&](StructDeclOp op) {
             auto &structDecl =
                 cast<StructASTDecl>(addDeclForOp(op, op.getSymNameAttr()));
-            structDecl.setSelfType(StructASTDecl::computeSelfType(op));
+            structDecl.setSelfType(structDecl.computeSelfType());
             SmallVector<ASTDecl *> paramDecls;
             for (auto [paramIndex, param] : llvm::enumerate(op.getParams())) {
               // Add the parameters as accessible member decls. Make sure
@@ -1725,26 +1848,21 @@ SharedState::getSourceName(mlir::SymbolOpInterface op) {
   return impl->sourceNames.getSourceName(op);
 }
 
-/// Given a valid pointer into a source buffer for some token, return the
-/// length of the token by re-lex'ing it.  This is efficient.
+/// Returns the length of the token that starts at `loc` by re-lexing it.
+/// Returns 0 when `loc` is not inside a source buffer.
 static size_t getTokenLength(SharedState &shared, SMLoc loc) {
-  // Because we know the pointer is to a valid place in a source buffer, and
-  // because we know that all source buffers are NUL terminated, we know that
-  // the end of buffer check isn't needed.  This allows us to form a lexer
-  // without having to find the MemoryBuffer it came from, saving some expense
-  // in diagnostic emission.
-  const char *curPtr = loc.getPointer();
-
-  // If the byte is NUL, it is an invalid token and might be end of buffer.
-  if (*curPtr == '\0')
+  llvm::SourceMgr &sourceMgr = shared.getSourceMgr();
+  unsigned bufferId = sourceMgr.FindBufferContainingLoc(loc);
+  if (!bufferId)
     return 0;
 
-  // Use ~0U to indicate the end of the buffer, that should be fine as we don't
-  // expect tokens to be >= 2^32 charachetrs long.
-  // NOTE: We cannot use ~0ULL as it leads to integer overflow when computing
-  // end of the StringRef.
-  Lexer lexer(shared.diags,
-              StringRef(curPtr, std::numeric_limits<uint32_t>::max()), curPtr);
+  StringRef buffer = sourceMgr.getMemoryBuffer(bufferId)->getBuffer();
+  const char *curPtr = loc.getPointer();
+  // No token starts at the buffer end, and that byte may not be readable.
+  if (curPtr >= buffer.end() || *curPtr == '\0')
+    return 0;
+
+  Lexer lexer(shared.diags, buffer, curPtr);
   return lexer.getToken().getSpelling().size();
 }
 
@@ -1754,18 +1872,43 @@ static void adjustTokenEndPoint(SharedState &shared, SMLoc &loc) {
   loc = SMLoc::getFromPointer(loc.getPointer() + tokenSize);
 }
 
-TraitASTDecl *SharedState::getUniversalParametricClosureTrait() {
-  if (!impl->parametricClosureTrait) {
-    auto *closureTrait = IREmitter::createParametricClosureTrait(*this);
+/// Returns the slot `convention` occupies in `parametricClosureTraits`.
+static size_t closureTraitSlot(ArgConvention convention) {
+  auto it = llvm::find(closureSelfConventions, convention);
+  assert(it != std::end(closureSelfConventions) &&
+         "not a convention a closure's `self` may take");
+  return it - std::begin(closureSelfConventions);
+}
+
+TraitASTDecl *SharedState::getClosureTrait(ArgConvention convention) {
+  auto &slot = impl->parametricClosureTraits[closureTraitSlot(convention)];
+  if (!slot) {
+    auto *closureTrait =
+        IREmitter::createParametricClosureTrait(*this, convention);
     assert(closureTrait && "internal error: failed to create closure trait");
-    impl->parametricClosureTrait = closureTrait;
+    slot = closureTrait;
   }
 
-  return cast<TraitASTDecl>(impl->parametricClosureTrait);
+  return cast<TraitASTDecl>(slot);
+}
+
+/// Returns the convention of the existing closure trait decl that `symbol`
+/// names, or `nullopt` if it names something else.
+std::optional<ArgConvention>
+SharedState::getClosureTraitConvention(TraitSymbolAttr symbol) {
+  for (auto [slot, convention] : llvm::enumerate(closureSelfConventions)) {
+    if (ASTDecl *trait = impl->parametricClosureTraits[slot];
+        trait && trait->getSymbolRef() == symbol.getSymbol())
+      return convention;
+  }
+  return std::nullopt;
 }
 
 FnTypeGeneratorType SharedState::getClosureFnSig(TraitSymbolAttr closureInst) {
-  TraitASTDecl *traitDecl = getUniversalParametricClosureTrait();
+  std::optional<ArgConvention> convention =
+      getClosureTraitConvention(closureInst);
+  assert(convention && "internal error: unknown closure trait instance");
+  TraitASTDecl *traitDecl = getClosureTrait(*convention);
   ParameterEvaluator evaluator =
       *populateTraitBindingEvaluator(closureInst, traitDecl->getOp());
 
@@ -1781,12 +1924,13 @@ SharedState::getClosureFnSigWithoutSelf(TraitSymbolAttr closureInst) {
 }
 
 bool SharedState::isUniversalParametricClosureTrait(TraitSymbolAttr symbol) {
-  return getUniversalParametricClosureTrait()->getSymbolRef() ==
-         symbol.getSymbol();
+  return getClosureTraitConvention(symbol).has_value();
 }
 
 bool SharedState::isUniversalParametricClosureTrait(ASTDecl *trait) {
-  return trait == getUniversalParametricClosureTrait();
+  if (!trait)
+    return false;
+  return llvm::is_contained(impl->parametricClosureTraits, trait);
 }
 
 FnOp SharedState::getOrCreateFunctionThunk(Attribute key, CreateThunkFn create,
@@ -2626,7 +2770,8 @@ FailureOr<TypedAttr> BuiltinFunctionFolder::fold(Operation &op) {
   // FIXME(StringLiteral): Remove this operation.
   if (auto strSize = dyn_cast<POP::StringSizeOp>(op)) {
     if (auto str = findValue(strSize.getStr()))
-      return POP::StringSizeAttr::get(str.getContext(), str);
+      return KGEN::CastFromBuiltinAttr::get(
+          POP::StringSizeAttr::get(str.getContext(), str));
   }
 
   if (auto call = dyn_cast<LIT::CallOp>(op)) {
@@ -2635,7 +2780,7 @@ FailureOr<TypedAttr> BuiltinFunctionFolder::fold(Operation &op) {
     // Check for recursion. At this point we have only marked the callee as
     // being processed if we have already visited it in an always-inline
     // context.
-    if (auto symCst = dyn_cast<SymbolConstantAttr>(callee)) {
+    if (auto symCst = FuncSymbolGenerator::dynCast(callee)) {
       auto &resolver = shared.getDeclResolver();
       if (ASTDecl *calleeDecl =
               resolver.getDeclForFuncSymbol(symCst.getSymbol())) {
@@ -2840,7 +2985,7 @@ TypedAttr SharedState::foldInlineBuiltinFunction(ArrayRef<TypedAttr> operands,
 
   // Resolve the callee and check to verify it is a "builtin" call that is
   // eligible for parameter inlining.
-  auto symCst = dyn_cast<SymbolConstantAttr>(operands.front());
+  auto symCst = FuncSymbolGenerator::dynCast(operands.front());
   if (!symCst) {
     folder.emitError(callLoc) << "only supports direct calls";
     return {};
@@ -2913,7 +3058,6 @@ TypedAttr SharedState::foldInlineBuiltinFunction(ArrayRef<TypedAttr> operands,
   return {};
 }
 
-bool Capture::isCopy() const { return !isRef(); }
 bool Capture::isRef() const {
   return kind == CaptureConvention::kConventionRef ||
          kind == CaptureConvention::kConventionRead ||

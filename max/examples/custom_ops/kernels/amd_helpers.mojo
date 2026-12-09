@@ -19,7 +19,13 @@ from max.gpu import block_dim, block_idx, global_idx, thread_idx
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceBuffer, DeviceContext
 from max.gpu.sync import AMDScheduleBarrierMask, schedule_group_barrier
-from layout import TensorLayout, TileTensor, row_major
+from layout import (
+    ImmTileTensor,
+    MutTileTensor,
+    TensorLayout,
+    TileTensor,
+    row_major,
+)
 
 from std.utils.index import IndexList
 
@@ -113,9 +119,9 @@ def compute_relative_error_kernel[
     dtype: DType,
     layout: TensorLayout,
 ](
-    reference: TileTensor[dtype, layout, MutAnyOrigin],
-    computed: TileTensor[dtype, layout, MutAnyOrigin],
-    output: TileTensor[dtype, layout, MutAnyOrigin],
+    reference: ImmTileTensor[dtype, layout, ImmUntrackedOrigin],
+    computed: ImmTileTensor[dtype, layout, ImmUntrackedOrigin],
+    output: MutTileTensor[dtype, layout, MutUntrackedOrigin],
 ):
     """
     GPU kernel that computes element-wise relative error between two TileTensors.
@@ -174,7 +180,7 @@ def max_reduce_kernel[
     dtype: DType,
     layout: TensorLayout,
 ](
-    relative_error: TileTensor[dtype, layout, MutAnyOrigin],
+    relative_error: MutTileTensor[dtype, layout, MutUntrackedOrigin],
     elements_dev: Int32,
     offset_dev: Int32,
     max_idx_dev: Int32,
@@ -228,8 +234,8 @@ def compare_equal[
     dtype: DType,
     layout: TensorLayout,
 ](
-    reference: TileTensor[dtype, layout, MutAnyOrigin],
-    computed: TileTensor[dtype, layout, MutAnyOrigin],
+    reference: ImmTileTensor[dtype, layout, _],
+    computed: ImmTileTensor[dtype, layout, _],
     print_results: Bool,
 ) raises:
     """
@@ -256,7 +262,7 @@ def compare_equal[
     var max_relative_error_buf = gpu_ctx.enqueue_create_buffer[dtype](m * n)
     var max_relative_error = TileTensor(
         max_relative_error_buf, reference.layout
-    ).as_unsafe_any_origin()
+    )
 
     # Zero out the memory in the max relative error tensor.
     gpu_ctx.enqueue_memset(
@@ -313,6 +319,10 @@ def compare_equal[
     # Copy just the first element from device to host
     gpu_ctx.enqueue_copy(host_buffer, first_element_buf)
     gpu_ctx.synchronize()
+    # Mojo destroys a value after its last use. Using
+    # `max_relative_error_buf` here keeps it alive until the queued work no
+    # longer needs it.
+    _ = max_relative_error_buf^
 
     # Access the result from the host buffer
     var host_max_relative_error = host_buffer[0]
@@ -336,9 +346,14 @@ def compare_equal[
             computed_host_buf,
             computed._storage,
         )
+        gpu_ctx.synchronize()
+        # Mojo destroys a value after its last use. Using the host buffers
+        # here keeps them alive until the queued copies finish.
+        _ = reference_host_buf^
+        _ = computed_host_buf^
 
         var diff_buf = gpu_ctx.enqueue_create_host_buffer[dtype](m * n)
-        var diff = TileTensor(diff_buf, reference.layout).as_unsafe_any_origin()
+        var diff = TileTensor(diff_buf, reference.layout)
         # Evidence that `diff` is flat rank-2 for the 2-index `__setitem__`.
         comptime assert diff.flat_rank == 2
         var max_diff: Float64 = 0.0

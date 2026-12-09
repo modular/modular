@@ -12,13 +12,13 @@
 # ===----------------------------------------------------------------------=== #
 """Implements the ONNX Tile operator, which replicates a tensor a specified number of times along each axis."""
 
-from layout import Coord, TileTensor, coord_to_index_list
+from layout import Coord, TileTensor
+from layout.coord import DynamicCoord
 from max.algorithm.functional import elementwise
 from max.gpu.host import DeviceContext
-from max.gpu.host.info import is_cpu
 from std.memory import unsafe_memcpy
 from std.sys.info import simd_width_of
-from std.utils import IndexList, StaticTuple
+from std.utils import StaticTuple
 
 # Note: This implementation supports tensors of any rank.
 
@@ -32,9 +32,9 @@ from std.utils import IndexList, StaticTuple
 def _tile_cpu[
     dtype: DType, type_repeats: DType
 ](
-    input: TileTensor[dtype, address_space=.GENERIC, ...],
-    repeats: TileTensor[type_repeats, address_space=.GENERIC, ...],
-    output: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
+    input: TileTensor[dtype, address_space=.generic, ...],
+    repeats: TileTensor[type_repeats, address_space=.generic, ...],
+    output: TileTensor[mut=True, dtype, address_space=.generic, ...],
 ) raises:
     """
     Implements the `Tile` operator from the ONNX spec. This behaves like Numpy
@@ -87,9 +87,9 @@ def _tile_cpu[
 
     # Extents and repeat counts, innermost axis first (the ONNX `repeats`
     # order is outermost-first).
-    var dims = IndexList[rank]()
-    var reps = IndexList[rank]()
-    var odims = IndexList[rank]()
+    var dims = Array[Int, rank](fill=0)
+    var reps = Array[Int, rank](fill=0)
+    var odims = Array[Int, rank](fill=0)
     comptime for axis in range(rank):
         dims[axis] = Int(input.dim(rank - 1 - axis))
         reps[axis] = Int(repeats[rank - 1 - axis])
@@ -97,8 +97,8 @@ def _tile_cpu[
 
     # Row-major offset step of each axis in the input and the output: the
     # product of every inner extent.
-    var in_stride = IndexList[rank]()
-    var out_stride = IndexList[rank]()
+    var in_stride = Array[Int, rank](fill=0)
+    var out_stride = Array[Int, rank](fill=0)
     in_stride[0] = 1
     out_stride[0] = 1
     comptime for axis in range(1, rank):
@@ -138,8 +138,8 @@ def _tile_cpu[
             dst_index += coord * out_stride[axis]
 
         unsafe_memcpy(
-            dest=output.ptr.unsafe_offset(dst_index),
-            src=input.ptr.unsafe_offset(src_index),
+            dest=output.unsafe_ptr().unsafe_offset(dst_index),
+            src=input.unsafe_ptr().unsafe_offset(src_index),
             count=dims[0],
         )
         for rep in range(1, reps[0]):
@@ -149,10 +149,12 @@ def _tile_cpu[
             # of exclusivity with an unsafe any-origin: unsafe_memcpy's
             # non-overlap is a caller contract the checker can't prove.
             unsafe_memcpy(
-                dest=output.ptr.unsafe_offset(dst_index).unsafe_offset(
-                    rep * dims[0]
-                ),
-                src=output.ptr.unsafe_offset(dst_index).as_unsafe_any_origin(),
+                dest=output.unsafe_ptr()
+                .unsafe_offset(dst_index)
+                .unsafe_offset(rep * dims[0]),
+                src=output.unsafe_ptr()
+                .unsafe_offset(dst_index)
+                .as_unsafe_any_origin(),
                 count=dims[0],
             )
 
@@ -189,9 +191,11 @@ def _tile_cpu[
                 base_index += coord * out_stride[outer]
 
             for rep in range(1, reps[axis]):
-                var dst_ptr = output.ptr.unsafe_offset(
-                    base_index
-                ).unsafe_offset(rep * chunk)
+                var dst_ptr = (
+                    output.unsafe_ptr()
+                    .unsafe_offset(base_index)
+                    .unsafe_offset(rep * chunk)
+                )
                 # dst_ptr and src_ptr are non-overlapping slices of the
                 # same `output` buffer (shared origin). Opt out of
                 # exclusivity with an unsafe any-origin:
@@ -199,9 +203,9 @@ def _tile_cpu[
                 # checker can't prove.
                 unsafe_memcpy(
                     dest=dst_ptr,
-                    src=output.ptr.unsafe_offset(
-                        base_index
-                    ).as_unsafe_any_origin(),
+                    src=output.unsafe_ptr()
+                    .unsafe_offset(base_index)
+                    .as_unsafe_any_origin(),
                     count=chunk,
                 )
 
@@ -210,11 +214,10 @@ def _tile_cpu[
 def _tile_gpu[
     dtype: DType,
     type_repeats: DType,
-    target: StaticString,
 ](
-    input: TileTensor[dtype, address_space=.GENERIC, ...],
-    repeats: TileTensor[type_repeats, address_space=.GENERIC, ...],
-    output: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
+    input: TileTensor[dtype, address_space=.generic, ...],
+    repeats: TileTensor[type_repeats, address_space=.generic, ...],
+    output: TileTensor[mut=True, dtype, address_space=.generic, ...],
     ctx: DeviceContext,
 ) raises:
     """Tiles `input` into `output` on a GPU.
@@ -258,12 +261,12 @@ def _tile_gpu[
 
     # All extents are read on the host and captured by value: the source
     # coordinate of each output element wraps per axis by the input extent.
-    var input_dims = coord_to_index_list(input.layout.shape_coord())
-    var output_dims = coord_to_index_list(output.layout.shape_coord())
+    var input_dims = input.layout.shape_coord()
+    var output_dims = output.layout.shape_coord()
     comptime rank = input.rank
     var in_dims_t = StaticTuple[Int64, rank](fill=0)
     comptime for axis in range(rank):
-        in_dims_t[axis] = Int64(input_dims[axis])
+        in_dims_t[axis] = Int64(Int(input_dims[axis]))
 
     var in_inner = Int(input_dims[rank - 1])
     var out_inner = Int(output_dims[rank - 1])
@@ -287,32 +290,27 @@ def _tile_gpu[
             # The framework may probe or fall back to other widths (the
             # scalar tail path); every width <= full_width stays within a
             # row because the inner extent divides by the launch width.
-            var out_coord = coord_to_index_list(output_index)
-            var in_coord = out_coord
+            var in_coord = DynamicCoord[.int, rank]()
             comptime for axis in range(rank):
-                in_coord[axis] = out_coord[axis] % Int(in_dims_t[axis])
-            output.store(
-                Coord(out_coord),
-                input.load[width=simd_width](Coord(in_coord)),
-            )
+                in_coord.replace_dynamic[axis](
+                    Int(output_index[axis]) % Int(in_dims_t[axis])
+                )
+            output.store(output_index, input.load[width=simd_width](in_coord))
 
         comptime if full_width > 1:
             if width == full_width:
                 elementwise[
                     simd_width=full_width,
-                    target=target,
                     _trace_description="tile",
                 ](copy_row, output.layout.shape_coord(), ctx)
             else:
                 elementwise[
                     simd_width=1,
-                    target=target,
                     _trace_description="tile",
                 ](copy_row, output.layout.shape_coord(), ctx)
         else:
             elementwise[
                 simd_width=1,
-                target=target,
                 _trace_description="tile",
             ](copy_row, output.layout.shape_coord(), ctx)
     else:
@@ -328,18 +326,15 @@ def _tile_gpu[
             comptime assert simd_width == 1
             # `output_index` is the output's per-axis coordinate. The
             # source coordinate wraps each axis by the input's extent.
-            var output_coord = coord_to_index_list(output_index)
-            var input_index = output_coord
+            var input_index = DynamicCoord[.int, rank]()
             comptime for axis in range(rank):
-                input_index[axis] = output_coord[axis] % Int(in_dims_t[axis])
-            output.store(
-                Coord(output_coord),
-                input.load(Coord(input_index)),
-            )
+                input_index.replace_dynamic[axis](
+                    Int(output_index[axis]) % Int(in_dims_t[axis])
+                )
+            output.store(output_index, input.load(input_index))
 
         elementwise[
             simd_width=1,
-            target=target,
             _trace_description="tile",
         ](copy_element, output.layout.shape_coord(), ctx)
 
@@ -348,9 +343,9 @@ def _tile_gpu[
 def tile[
     dtype: DType, type_repeats: DType
 ](
-    input: TileTensor[dtype, address_space=.GENERIC, ...],
-    repeats: TileTensor[type_repeats, address_space=.GENERIC, ...],
-    output: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
+    input: TileTensor[dtype, address_space=.generic, ...],
+    repeats: TileTensor[type_repeats, address_space=.generic, ...],
+    output: TileTensor[mut=True, dtype, address_space=.generic, ...],
 ) raises:
     """Tiles `input` into `output` on the CPU."""
     _tile_cpu(input, repeats, output)
@@ -360,18 +355,17 @@ def tile[
 def tile[
     dtype: DType,
     type_repeats: DType,
-    target: StaticString,
 ](
-    input: TileTensor[dtype, address_space=.GENERIC, ...],
-    repeats: TileTensor[type_repeats, address_space=.GENERIC, ...],
-    output: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
+    input: TileTensor[dtype, address_space=.generic, ...],
+    repeats: TileTensor[type_repeats, address_space=.generic, ...],
+    output: TileTensor[mut=True, dtype, address_space=.generic, ...],
     ctx: DeviceContext,
 ) raises:
     """Tiles `input` into `output` on CPU or GPU."""
-    comptime if is_cpu[target]():
+    comptime if ctx.target.is_cpu():
         _tile_cpu(input, repeats, output)
     else:
-        _tile_gpu[dtype, type_repeats, target](input, repeats, output, ctx)
+        _tile_gpu[dtype, type_repeats](input, repeats, output, ctx)
 
 
 @inline(.always)
@@ -381,7 +375,7 @@ def tile_shape[
 ](
     input_buf: TileTensor[input_type, ...],
     repeats_buf: TileTensor[repeats_type, ...],
-) raises -> IndexList[input_buf.rank]:
+) raises -> DynamicCoord[.int, input_buf.rank]:
     """
     Compute the output shape of a `tile` operation, and assert the inputs are
     compatible.
@@ -406,12 +400,12 @@ def tile_shape[
 
     # Compute and return the output shape. Negative repeats would produce a
     # negative dimension, so reject them here (zero stays valid, like NumPy).
-    var output_shape = IndexList[input_buf.rank]()
+    var output_shape = DynamicCoord[.int, input_buf.rank]()
 
     comptime for i in range(input_buf.rank):
         var repeat = Int(repeats_buf[i])
         if repeat < 0:
             raise Error("[tile] requires non-negative repeats")
-        output_shape[i] = Int(input_buf.dim(i)) * repeat
+        output_shape.replace_dynamic[i](Int(input_buf.dim(i)) * repeat)
 
     return output_shape

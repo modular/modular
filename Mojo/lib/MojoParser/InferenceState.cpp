@@ -18,6 +18,8 @@
 #include "Mojo/MojoParser/SharedState.h"
 #include "Mojo/lib/MojoParser/ExprNodes.h"
 #include "Mojo/lib/MojoParser/IREmitter.h"
+#include "Mojo/lib/MojoParser/ParserEvaluationContext.h"
+#include "llvm/ADT/ScopeExit.h"
 
 using namespace M;
 using namespace M::KGEN;
@@ -42,8 +44,8 @@ InferenceState::InferenceState(ASTDecl &declScope,
                                ArrayRef<Type> declaredParamTypes,
                                PogListAttr declaredParamPogs, SMLoc defaultLoc,
                                bool discardError,
-                               DeferredTypingContext *deferredTypingContext,
-                               ArrayRef<ConstraintAttr> additionalAssumptions)
+                               TypedAttr additionalAssumptions,
+                               DeferredTypingContext *deferredTypingContext)
     : deferredTypingContext(deferredTypingContext),
       additionalAssumptions(additionalAssumptions), declScope(declScope),
       shared(declScope.getShared()), evaluator(shared.getParameterEvaluator()),
@@ -57,7 +59,12 @@ InferenceState::InferenceState(ASTDecl &declScope,
 void InferenceState::setInferredValue(size_t paramIdx, TypedAttr paramVal,
                                       bool isDefaulted) {
   paramVal = evaluator.getReboundAttribute(paramVal);
-  ASTType targetType = evaluator.getReboundType(declaredParamTypes[paramIdx]);
+  ASTType targetType;
+  {
+    // The decl is always at depth 0.
+    auto declScope = evaluator.enterDeclScope();
+    targetType = evaluator.getReboundType(declaredParamTypes[paramIdx]);
+  }
 
   // If the parameter being inferred is a type, and if the source value is
   // non-mterializable, infer to the materialized type. This ensures that things
@@ -155,13 +162,13 @@ private:
 LogicalResult InferenceState::checkBodyConstraints(
     ArrayRef<ConstraintAttr> extraConstraints) {
   // Substitute the parameters that are bound, but leave the unbound ones as
-  // references rather than inlining their `UnboundAttr` marker.
+  // references.
+  assert(evaluator.getDepth() == 0 &&
+         "body constraints are checked from the decl scope");
   ParameterEvaluator partialEvaluator;
   partialEvaluator.setEvaluationContext(evaluator.getEvaluationContext());
-  partialEvaluator.setInputDepth(evaluator.getInputDepth());
   for (TypedAttr binding : evaluator.getIndexBindings())
-    partialEvaluator.appendIndexBinding(
-        binding && sugarIsa<UnboundAttr>(binding) ? TypedAttr() : binding);
+    partialEvaluator.appendIndexBinding(binding);
 
   // Check the extra constraints first.
   if (LIT::canDischargeConstraintsInScope(
@@ -215,24 +222,65 @@ LogicalResult InferenceState::checkBodyConstraints(
   return success();
 }
 
+LogicalResult VerifiedParamBindings::reEmitIfNecessary() {
+  if (paramsNeedReEmission.empty())
+    return success();
+
+  // If the binding has been reset, but re-emission is not resolved, we already
+  // hit a re-emission failure.
+  if (!bindings)
+    return failure();
+
+  IREmitter emitter(*declScope, EC_ParameterList);
+  SmallVector<TypedAttr> values = bindings.getDenseBindingArray();
+  for (auto [info, binding] : paramsNeedReEmission) {
+    size_t paramIdx = info.operandIdx;
+    // Inference bound an `UnknownAttr` of the fully concretized expected type
+    // as a placeholder.
+    Type expectedType = values[paramIdx].getType();
+
+    if (info.isNeedingOrigins()) {
+      if (info.getNeedingOrigins().argConvention != ArgConvention::OwnedMem)
+        binding.ir = PMBValue::getFromPValue(binding.ir.getIfPValue());
+      else
+        binding.ir = PMRValue::getFromPValue(binding.ir.getIfPValue());
+    } else if (info.isLambdas()) {
+      auto ctx = info.getLambdas();
+      LambdaUValue lambdaUValue = binding.ir.getIfLambda();
+      binding.ir = lambdaUValue.emitAsCValue(emitter, ctx.ctxSig, ctx.isThin);
+    } else {
+      llvm_unreachable("unrecognized re-emission kind");
+    }
+
+    PValue value;
+    if (binding.ir) {
+      // Issue the conversion with a comptime.origin ref.
+      value = emitter.emitPValue({binding.ir, binding.expr}, EC_ParameterList,
+                                 expectedType);
+    }
+    if (!value) {
+      // Record a failure
+      bindings = nullptr;
+      return failure();
+    }
+    values[paramIdx] = value.get();
+  }
+
+  // Mark as resolved.
+  paramsNeedReEmission.clear();
+  bindings = ParamsBindingArrayAttr::get(bindings.getContext(), values);
+  return success();
+}
+
 TypedAttr
 VerifiedParamBindings::specializeStructType(StructDeclOp structOp) const {
   assert(*this && "specializing with failed inference bindings");
-  return PValue(structOp.bindReference(getValues()));
+  return PValue(structOp.bindReference(evaluationContext, bindings));
 }
 
 TypedAttr
 VerifiedParamBindings::specializeGenerator(TypedAttr generator) const {
   assert(*this && "specializing with failed inference bindings");
-  // Special case for structs types: If the generator is a struct meta type,
-  // bind the corresponding struct type directly.
-  if (auto structMetaType = sugarDynCast<StructMetaType>(generator.getType())) {
-    LIT::StructType boundType =
-        structMetaType.getType().bindUnbound(getValues());
-    return TypeParamAttr::get(boundType, StructMetaType::get(boundType));
-  }
-
-  // Otherwise, the type of the generator must be a GeneratorType.
   assert(sugarIsa<GeneratorType>(generator.getType()) &&
          "generator type expected");
   Type specializedType =
@@ -240,8 +288,8 @@ VerifiedParamBindings::specializeGenerator(TypedAttr generator) const {
   DenseBoolArrayAttr discharged = KGEN::getDenseBoolArrayAttr(
       generator.getContext(), dischargedBodyConstraints);
   TypedAttr result =
-      BindParamsAttr::get(generator.getContext(), generator, getValues(),
-                          discharged, evaluationContext);
+      BindParamsAttr::get(generator.getContext(), generator, bindings,
+                          discharged, /*resultType=*/{}, evaluationContext);
   assert(isEqualCanon(result.getType(), specializedType) &&
          "inferred bind_params type must match verified specialization");
   return result;
@@ -252,7 +300,7 @@ Type VerifiedParamBindings::specializeGeneratorType(
   assert(*this && "specializing with failed inference bindings");
   std::optional<PartiallySpecializedInputParams> specializationOpt =
       PartiallySpecializedInputParams::from(
-          genType.getInputParamTypes(), getValues(), evaluationContext,
+          genType.getInputParamTypes(), bindings, evaluationContext,
           /*emitErrorFn=*/{}, dischargedBodyConstraints);
   assert(specializationOpt &&
          "verified bindings should specialize this generator");

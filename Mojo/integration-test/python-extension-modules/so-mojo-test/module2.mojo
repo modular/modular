@@ -19,7 +19,7 @@ from std.python.bindings import PythonModuleBuilder
 
 
 @export
-def PyInit_module1() abi("C") -> PythonObject:
+def PyInit_module1() abi(.c) -> PythonObject:
     try:
         var b = PythonModuleBuilder("mojo_module")
 

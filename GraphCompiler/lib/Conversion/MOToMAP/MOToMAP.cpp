@@ -11,12 +11,16 @@
 // limitations under the License.
 //===----------------------------------------------------------------------===//
 //
-// Lowers MO ops into `map` kernels. Each lowerable MO op with a registered
-// Mojo kernel becomes either a `map.iter.opaque` wrapping a `map.call.opaque`
-// to that kernel (with a trivial store epilogue per result), or, for
-// elementwise kernels, a `map.iter.elementwise` expressing the loop body
-// explicitly as scalar `map.load` / `map.call.elementwise` / `map.store` ops.
-// A reduction monoid becomes a `map.iter.rowwise`.
+// Lowers MO ops into `map` kernels. The views lower to a
+// `map.iter.elementwise` expressing their index map explicitly, or to a
+// `map.iter.opaque` calling a backend-registered whole-tensor kernel when
+// one exists; `mo.mutable.store` to a loop storing into its buffer input.
+// Every other lowerable MO op with a registered Mojo kernel becomes either a
+// `map.iter.opaque` wrapping a `map.call.opaque` to that kernel (with a
+// trivial store epilogue per result), or, for elementwise kernels, a
+// `map.iter.elementwise` expressing the loop body explicitly as scalar
+// `map.load` / `map.call.elementwise` / `map.store` ops. A reduction monoid
+// becomes a `map.iter.rowwise`.
 // Contexts, variadics and scalars are materialized after fusion, not here.
 //
 //===----------------------------------------------------------------------===//
@@ -33,10 +37,12 @@
 #include "GraphCompiler/MOGGDialect/Analysis/MojoRegistry.h"
 #include "GraphCompiler/MOGGDialect/Analysis/Support.h"
 #include "GraphCompiler/MOGGDialect/MOGGAttrs.h"
+#include "GraphCompiler/MOGGDialect/MOGGOps.h"
 #include "GraphCompiler/MOGGDialect/Support/FusionUtils.h"
 #include "GraphCompiler/MOSHDialect/MOSHAttrs.h"
 #include "Support/ML/TensorShape.h"
 #include "mlir/IR/Builders.h"
+#include "llvm/ADT/TypeSwitch.h"
 
 using namespace M;
 using namespace mlir;
@@ -131,15 +137,72 @@ void stampAsyncLaunch(OpT iterOp, Operation *srcOp) {
                          : MOGG::DispatchKind::Deferred);
 }
 
-FailureOr<Operation *>
-lowerToOpaque(Operation *op, const MOGG::KernelDeclAdaptor &adaptor,
-              const MOGG::KernelDeclOperandMapping &mapping) {
-  llvm::DenseMap<uint64_t, bool> inputFusible;
+// Creates the workspace buffer that the kernel's `execute` function requests,
+// with the size that its `workspace_size` function returns for the types of the
+// tensor operands of `op` and the kernel parameters `params`. Returns null when
+// the kernel requests none.
+FailureOr<Value>
+createWorkspaceBuffer(OpBuilder &builder, Operation *op,
+                      const MOGG::KernelDeclAdaptor &adaptor,
+                      const MOGG::KernelDeclOperandMapping &mapping,
+                      DeviceRefAttr device, DictionaryAttr params) {
+  if (!adaptor.executeFunction->hasWorkspaceArgument())
+    return Value();
+
+  auto graph = op->getParentOfType<MO::GraphOp>();
+  if (!graph) {
+    op->emitOpError("MOToMAP: a kernel with a workspace buffer must be in a "
+                    "mo.graph, which declares the size of the buffer");
+    return failure();
+  }
+
+  MLIRContext *ctx = op->getContext();
+  Location loc = op->getLoc();
+
+  SmallVector<Attribute> inputTypes;
   for (const auto &[idx, arg] : mapping.operandMapping)
+    if (arg.isTensorType())
+      inputTypes.push_back(TypeAttr::get(
+          MO::dynCastFromTensorLike(op->getOperand(idx).getType())));
+
+  KGEN::ParamDeclAttr size = graph.getNewDimParam("workspace_size");
+  MOGG::InvokeWorkspaceSizeOp::create(
+      builder, loc,
+      FlatSymbolRefAttr::get(ctx, adaptor.fullyResolvedName.strref()),
+      KGEN::ParamDeclArrayAttr::get(ctx, {size}),
+      builder.getArrayAttr(inputTypes), params.empty() ? nullptr : params);
+
+  auto shape = MOSH::ShapeAttr::get({KGEN::ParamDeclRefAttr::get(size)},
+                                    MOSH::ShapeType::get(ctx));
+  auto bufferType = MO::BufferType::get(shape, DType(DType::ui8), device,
+                                        /*metadata=*/DictionaryAttr());
+  return MO::BufferCreateOp::create(builder, loc, bufferType).getResult();
+}
+
+// Lowers `op` to a `map.iter.opaque` wrapping a `map.call.opaque` to its
+// kernel. The kernel must have an `execute` function, and `op`'s operands
+// must map onto it.
+FailureOr<Operation *> lowerToOpaque(Operation *op,
+                                     const MOGG::KernelDeclAdaptor &adaptor) {
+  if (!adaptor.executeFunction) {
+    op->emitOpError("MOToMAP: kernel has no execute function");
+    return failure();
+  }
+
+  ErrorOr<MOGG::KernelDeclOperandMapping> mapping =
+      MOGG::mapMOOpToKernelImplementation(op, *adaptor.executeFunction);
+  if (mapping.isError()) {
+    op->emitOpError("MOToMAP: failed to map operands to kernel: ")
+        << mapping.getError();
+    return failure();
+  }
+
+  llvm::DenseMap<uint64_t, bool> inputFusible;
+  for (const auto &[idx, arg] : mapping->operandMapping)
     inputFusible[idx] = arg.isFusedTensorType();
 
   llvm::DenseMap<uint64_t, bool> outputFusible;
-  for (const auto &[idx, arg] : mapping.resultMapping)
+  for (const auto &[idx, arg] : mapping->resultMapping)
     outputFusible[idx] = arg.isFusedTensorType();
 
   OpBuilder builder(op);
@@ -154,11 +217,6 @@ lowerToOpaque(Operation *op, const MOGG::KernelDeclAdaptor &adaptor,
   Value inputChain = hasInputChain ? operands.back() : Value();
   ValueRange nonChainOperands = hasInputChain ? operands.drop_back() : operands;
 
-  TypeRange resultTypes = op->getResultTypes();
-
-  auto opaque = MAP::IterOpaqueOp::create(builder, loc, resultTypes,
-                                          nonChainOperands, inputChain,
-                                          /*fusionInfo=*/Attribute());
   // A collective executes on several devices, on which getDeviceOrDefaultAny
   // asserts. Take the first; the label only picks host or GPU codegen.
   // TODO(GEX-2278): carry all of them.
@@ -168,7 +226,28 @@ lowerToOpaque(Operation *op, const MOGG::KernelDeclAdaptor &adaptor,
     if (!devices.empty())
       device = devices.front();
   }
-  opaque.setDeviceRef(device ? device : MO::getDeviceOrDefaultAny(op));
+  if (!device)
+    device = MO::getDeviceOrDefaultAny(op);
+
+  DictionaryAttr params = inferParameters(op, builder);
+
+  FailureOr<Value> workspace =
+      createWorkspaceBuffer(builder, op, adaptor, *mapping, device, params);
+  if (failed(workspace))
+    return failure();
+
+  // The workspace buffer follows the operands, as the `Workspace` argument does
+  // in the kernel's signature.
+  SmallVector<Value> inputs(nonChainOperands);
+  if (*workspace)
+    inputs.push_back(*workspace);
+
+  TypeRange resultTypes = op->getResultTypes();
+
+  auto opaque =
+      MAP::IterOpaqueOp::create(builder, loc, resultTypes, inputs, inputChain,
+                                /*fusionInfo=*/Attribute());
+  opaque.setDeviceRef(device);
   opaque.setFusionInfoAttr(
       MOGG::FusionInfoAttr::get(op->getContext(), MOGG::createFusionLeaf(op)));
   auto [hasReadEffect, hasWriteEffect] = getReadWriteEffects(op);
@@ -181,17 +260,13 @@ lowerToOpaque(Operation *op, const MOGG::KernelDeclAdaptor &adaptor,
   SmallVector<BlockArgument> ins;
   for (Value operand : nonChainOperands)
     ins.push_back(body->addArgument(operand.getType(), loc));
+  Value workspaceArg;
+  if (*workspace)
+    workspaceArg = body->addArgument(workspace->getType(), loc);
   SmallVector<BlockArgument> outs;
-  Type opaqueResultType;
   for (Type resultType : resultTypes) {
     if (isa<MO::ChainType>(resultType))
       continue;
-    // A `!mo.opaque` result is returned by value and carried out by
-    // `map.yield`, so it has no block argument.
-    if (isa<MO::OpaqueType>(resultType)) {
-      opaqueResultType = resultType;
-      continue;
-    }
     outs.push_back(body->addArgument(resultType, loc));
   }
 
@@ -209,6 +284,8 @@ lowerToOpaque(Operation *op, const MOGG::KernelDeclAdaptor &adaptor,
     }
     callInputs.push_back(buildLoadPrologue(builder, loc, operand).getResult());
   }
+  if (workspaceArg)
+    callInputs.push_back(workspaceArg);
 
   SmallVector<Value> callOutputs;
   for (auto [idx, out] : llvm::enumerate(outs)) {
@@ -224,20 +301,9 @@ lowerToOpaque(Operation *op, const MOGG::KernelDeclAdaptor &adaptor,
     callOutputs.push_back(buildStoreEpilogue(builder, loc, out).getResult());
   }
 
-  // Parameters named only by opaque types (e.g.
-  // `MakeSimdPair.execute[P0, P1]() -> SIMDPair[P0, P1]`).
-  DictionaryAttr params = inferParameters(op, builder);
-  if (adaptor.executeFunction && adaptor.executeFunction->attr) {
-    SmallVector<NamedAttribute> withOpaque(params.begin(), params.end());
-    MOGG::inferOpaqueParameters(withOpaque, op, *adaptor.executeFunction,
-                                adaptor.executeFunction->attr.getParams());
-    params = builder.getDictionaryAttr(withOpaque);
-  }
-
   builder.setInsertionPointToEnd(body);
   auto callOp = MAP::CallOpaqueOp::create(
       builder, loc,
-      opaqueResultType ? TypeRange{opaqueResultType} : TypeRange{},
       FlatSymbolRefAttr::get(op->getContext(),
                              adaptor.fullyResolvedName.strref()),
       adaptor.registeredOpName, params,
@@ -247,10 +313,6 @@ lowerToOpaque(Operation *op, const MOGG::KernelDeclAdaptor &adaptor,
   // groups (e.g. a bundled collective's N peers and N signal buffers).
   callOp.setHasSameVariadicOperandSize(
       isa<MO::SameVariadicOperandSizeInterface>(op));
-
-  // Only a by-value opaque result needs a terminator.
-  if (opaqueResultType)
-    MAP::YieldOp::create(builder, loc, callOp.getOpaqueResult());
 
   op->replaceAllUsesWith(opaque.getResults());
   op->erase();
@@ -480,6 +542,72 @@ LogicalResult lowerSliceToForeach(MO::SliceOp op) {
   return success();
 }
 
+// Lowers mo.concat to a map.iter.elementwise over the output shape: the body
+// reads each element from the one input holding it, through a
+// map.index.concat.select whose region per input loads at the rebased index,
+// and stores it unchanged. The concat is then a view like a slice, which
+// producers fuse into and which fuses into its readers.
+LogicalResult lowerConcatToForeach(MO::ConcatOp op) {
+  MLIRContext *ctx = op->getContext();
+  Location loc = op->getLoc();
+  OpBuilder builder(op);
+
+  auto outputTy = cast<MO::TensorType>(op.getResult().getType());
+  int64_t rank = outputTy.getShape().getRank();
+  int64_t axis = op.getAxisAttr().getInt();
+  if (axis < 0)
+    axis += rank;
+
+  SmallVector<MOSH::ShapeAttr> inShapes;
+  for (Value input : op.getInputs())
+    inShapes.push_back(cast<MO::TensorType>(input.getType()).getShape());
+
+  // Verify first: `get` asserts on a rejected spec.
+  auto emitConcatError = [&] { return op->emitOpError("MOToMAP: "); };
+  if (failed(MAP::ConcatSpecAttr::verify(emitConcatError, inShapes,
+                                         outputTy.getShape(), axis)))
+    return failure();
+  auto spec =
+      MAP::ConcatSpecAttr::get(ctx, inShapes, outputTy.getShape(), axis);
+
+  auto foreachOp = MAP::IterElementwiseOp::create(
+      builder, loc,
+      /*resultTypes=*/SmallVector<Type>{outputTy},
+      /*shape=*/outputTy.getShape(),
+      /*inputs=*/op.getInputs(),
+      /*chain=*/Value(),
+      /*fusionInfo=*/
+      MOGG::FusionInfoAttr::get(ctx, MOGG::createFusionLeaf(op)));
+  stampAsyncLaunch(foreachOp, op);
+
+  // Body block args: [inputs..., output, map.index<rank>].
+  Block *body = &foreachOp.getBody().emplaceBlock();
+  for (Value input : op.getInputs())
+    body->addArgument(input.getType(), loc);
+  BlockArgument outputArg = body->addArgument(outputTy, loc);
+  auto indexTy = MAP::IndexType::get(ctx, rank);
+  BlockArgument idxArg = body->addArgument(indexTy, loc);
+
+  OpBuilder bodyBuilder = OpBuilder::atBlockEnd(body);
+  auto select = MAP::ConcatSelectOp::create(
+      bodyBuilder, loc, outputTy.getElementType(), spec, idxArg,
+      /*inputsCount=*/op.getInputs().size());
+  for (auto [r, region] : llvm::enumerate(select.getInputs())) {
+    Block *regionBody = bodyBuilder.createBlock(&region, {}, {indexTy}, {loc});
+    OpBuilder regionBuilder = OpBuilder::atBlockEnd(regionBody);
+    Value loaded =
+        MAP::LoadOp::create(regionBuilder, loc, outputTy.getElementType(),
+                            body->getArgument(r), regionBody->getArgument(0));
+    MAP::YieldOp::create(regionBuilder, loc, loaded);
+  }
+  bodyBuilder.setInsertionPointAfter(select);
+  MAP::StoreOp::create(bodyBuilder, loc, outputArg, idxArg, select.getResult());
+
+  op->replaceAllUsesWith(foreachOp.getResults());
+  op->erase();
+  return success();
+}
+
 // Lowers mo.static.broadcast_to like lowerSliceToForeach, via
 // map.index.broadcast. Broadcast can add rank, so the load index rank may
 // differ from the loop's.
@@ -630,8 +758,15 @@ LogicalResult lowerTransposeToForeach(MO::TransposeOp op) {
   BlockArgument permArg = body->getArgument(1);
   BlockArgument outputArg = body->getArgument(2);
 
-  Value innerIdx = MAP::TransposeIndexOp::create(
-      bodyBuilder, loc, MAP::IndexType::get(ctx, rank), spec, idxArg, permArg);
+  // A constant perm is read at compile time, so the view doesn't take it, and
+  // canonicalization drops the loop's unused input.
+  Value permutations =
+      llvm::none_of(permAttr.asArrayRef(), ShapedType::isDynamic)
+          ? Value()
+          : Value(permArg);
+  Value innerIdx = MAP::TransposeIndexOp::create(bodyBuilder, loc,
+                                                 MAP::IndexType::get(ctx, rank),
+                                                 spec, idxArg, permutations);
   Value loaded = MAP::LoadOp::create(
       bodyBuilder, loc, outputTy.getElementType(), inputArg, innerIdx);
   MAP::StoreOp::create(bodyBuilder, loc, outputArg, idxArg, loaded);
@@ -641,8 +776,18 @@ LogicalResult lowerTransposeToForeach(MO::TransposeOp op) {
   return success();
 }
 
+// The element types of the monoid fields `op` folds into; its results are the
+// last ones.
+SmallVector<Type> getFoldTypes(Operation *op) {
+  if (auto reduction = dyn_cast<MO::Reduction>(op))
+    return reduction.getFoldTypes();
+  return llvm::map_to_vector(op->getResultTypes(), [](Type type) -> Type {
+    return cast<MO::TensorType>(type).getElementType();
+  });
+}
+
 // Lowers a reduction monoid to a `map.iter.rowwise`: one fold over the input,
-// then a per-row store of each output field. Expects a verified reduction.
+// then a per-row store of each result field. Expects a verified reduction.
 LogicalResult lowerReductionToRowwise(Operation *op,
                                       const MOGG::KernelDeclAdaptor &adaptor) {
   ErrorOr<int64_t> axis =
@@ -674,13 +819,9 @@ LogicalResult lowerReductionToRowwise(Operation *op,
     outputArgs.push_back(body->addArgument(resultTy, loc));
   BlockArgument rowArg = body->addArgument(indexTy, loc);
 
-  SmallVector<Type> foldTypes;
-  for (Type resultTy : op->getResultTypes())
-    foldTypes.push_back(cast<MO::TensorType>(resultTy).getElementType());
-
   OpBuilder bodyBuilder = OpBuilder::atBlockEnd(body);
   auto reduceOp = MAP::IterReduceOp::create(
-      bodyBuilder, loc, foldTypes,
+      bodyBuilder, loc, getFoldTypes(op),
       FlatSymbolRefAttr::get(ctx, adaptor.fullyResolvedName.strref()));
   {
     OpBuilder::InsertionGuard guard(bodyBuilder);
@@ -692,8 +833,8 @@ LogicalResult lowerReductionToRowwise(Operation *op,
     MAP::YieldOp::create(bodyBuilder, loc, loaded);
   }
 
-  for (auto [outputArg, field] :
-       llvm::zip_equal(outputArgs, reduceOp.getResults()))
+  for (auto [outputArg, field] : llvm::zip_equal(
+           outputArgs, reduceOp.getResults().take_back(outputArgs.size())))
     MAP::StoreOp::create(bodyBuilder, loc, outputArg, rowArg, field);
 
   op->replaceAllUsesWith(rowwiseOp.getResults());
@@ -701,64 +842,87 @@ LogicalResult lowerReductionToRowwise(Operation *op,
   return success();
 }
 
-// See `lowerMOOpToMAP`.
-FailureOr<Operation *> lowerOp(Operation *op, MOGG::MojoRegistry &registry) {
+// Wraps a lowering's `LogicalResult` in `lowerMOOpToMAP`'s contract: the op
+// was replaced in place, with no opaque op to return.
+FailureOr<Operation *> toLowerResult(LogicalResult result) {
+  if (failed(result))
+    return failure();
+  return nullptr;
+}
+
+// Returns `op`'s kernel adaptor, or emits an error: nothing after this pass
+// lowers an MO kernel op.
+FailureOr<MOGG::KernelDeclAdaptor>
+getKernelAdaptor(Operation *op, MOGG::MojoRegistry &registry) {
+  ErrorOr<MOGG::KernelDeclAdaptor> adaptor =
+      MOGG::getMojoKernelAdaptor(registry, op);
+  if (adaptor.isError()) {
+    op->emitOpError("MOToMAP: ") << adaptor.getError();
+    return failure();
+  }
+  return std::move(*adaptor);
+}
+
+// A view lowers to a `map.iter.elementwise` expressing its index map, which
+// fuses with its neighbors. A backend that registered a whole-tensor kernel
+// for it is called instead, like any other op's.
+template <typename ViewOp>
+FailureOr<Operation *> lowerView(ViewOp op, MOGG::MojoRegistry &registry,
+                                 LogicalResult (*lowerToForeach)(ViewOp)) {
   ErrorOr<MOGG::KernelDeclAdaptor> adaptor =
       MOGG::getMojoKernelAdaptor(registry, op);
   if (adaptor.isError())
-    return nullptr;
+    return toLowerResult(lowerToForeach(op));
+  return lowerToOpaque(op, *adaptor);
+}
 
-  if (auto mutableStoreOp = dyn_cast<MO::MutableStoreOp>(op)) {
-    if (failed(lowerMutableStoreToForeach(mutableStoreOp, *adaptor)))
-      return failure();
-    return nullptr;
-  }
-
-  // Reductions have no executeFunction either.
-  if (adaptor->isReduction()) {
-    if (failed(lowerReductionToRowwise(op, *adaptor)))
-      return failure();
-    return nullptr;
-  }
-
-  // Elementwise kernels have no executeFunction.
-  if (adaptor->isElementwise()) {
-    if (failed(lowerElementwiseToForeach(op, *adaptor)))
-      return failure();
-    return nullptr;
-  }
-
-  if (!adaptor->executeFunction) {
-    op->emitOpError("MOToMAP: kernel has no execute function");
+// `mo.mutable.store` lowers to a loop that stores into its buffer input,
+// through its kernel's elementwise symbol.
+FailureOr<Operation *> lowerMutableStore(MO::MutableStoreOp op,
+                                         MOGG::MojoRegistry &registry) {
+  FailureOr<MOGG::KernelDeclAdaptor> adaptor = getKernelAdaptor(op, registry);
+  if (failed(adaptor))
     return failure();
-  }
+  return toLowerResult(lowerMutableStoreToForeach(op, *adaptor));
+}
 
-  ErrorOr<MOGG::KernelDeclOperandMapping> mapping =
-      MOGG::mapMOOpToKernelImplementation(op, *adaptor->executeFunction);
-  if (mapping.isError()) {
-    op->emitOpError("MOToMAP: failed to map operands to kernel");
+// Every other op lowers through its kernel's kind: a reduction to a
+// `map.iter.rowwise`, an elementwise kernel to a `map.iter.elementwise`, and
+// anything else to a `map.iter.opaque`.
+FailureOr<Operation *> lowerThroughKernel(Operation *op,
+                                          MOGG::MojoRegistry &registry) {
+  FailureOr<MOGG::KernelDeclAdaptor> adaptor = getKernelAdaptor(op, registry);
+  if (failed(adaptor))
     return failure();
-  }
+  if (adaptor->isReduction())
+    return toLowerResult(lowerReductionToRowwise(op, *adaptor));
+  if (adaptor->isElementwise())
+    return toLowerResult(lowerElementwiseToForeach(op, *adaptor));
+  return lowerToOpaque(op, *adaptor);
+}
 
-  LogicalResult foreachResult = success();
-  if (isa<MO::InvokeShapeFuncOp>(op)) {
-    op->emitOpError("MOToMAP: shape-function kernels are not yet supported");
-    return failure();
-  } else if (auto sliceOp = dyn_cast<MO::SliceOp>(op)) {
-    foreachResult = lowerSliceToForeach(sliceOp);
-  } else if (auto broadcastOp = dyn_cast<MO::Static::BroadcastToOp>(op)) {
-    foreachResult = lowerBroadcastToForeach(broadcastOp);
-  } else if (auto reshapeOp = dyn_cast<MO::Static::ReshapeOp>(op)) {
-    foreachResult = lowerReshapeToForeach(reshapeOp);
-  } else if (auto transposeOp = dyn_cast<MO::TransposeOp>(op)) {
-    foreachResult = lowerTransposeToForeach(transposeOp);
-  } else {
-    return lowerToOpaque(op, *adaptor, *mapping);
-  }
-
-  if (failed(foreachResult))
-    return failure();
-  return nullptr;
+// See `lowerMOOpToMAP`.
+FailureOr<Operation *> lowerOp(Operation *op, MOGG::MojoRegistry &registry) {
+  return TypeSwitch<Operation *, FailureOr<Operation *>>(op)
+      .Case([&](MO::SliceOp view) {
+        return lowerView(view, registry, lowerSliceToForeach);
+      })
+      .Case([&](MO::TransposeOp view) {
+        return lowerView(view, registry, lowerTransposeToForeach);
+      })
+      .Case([&](MO::Static::BroadcastToOp view) {
+        return lowerView(view, registry, lowerBroadcastToForeach);
+      })
+      .Case([&](MO::Static::ReshapeOp view) {
+        return lowerView(view, registry, lowerReshapeToForeach);
+      })
+      .Case([&](MO::ConcatOp view) {
+        return lowerView(view, registry, lowerConcatToForeach);
+      })
+      .Case([&](MO::MutableStoreOp store) {
+        return lowerMutableStore(store, registry);
+      })
+      .Default([&](Operation *) { return lowerThroughKernel(op, registry); });
 }
 
 struct MOToMAPPass : public M::MO::impl::MOToMAPBase<MOToMAPPass> {

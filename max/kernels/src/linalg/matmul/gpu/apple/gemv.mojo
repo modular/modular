@@ -35,7 +35,7 @@ accumulator set per row.
 from std.math import ceildiv, min
 
 from max.gpu import WARP_SIZE, global_idx, lane_id
-from max.gpu.host import DeviceContext
+from max.gpu.host import DeviceContext, GridBlockLaunchConfig
 import max.gpu.primitives.warp as warp
 
 from layout import Coord, TensorEngine, TensorLayout, TileTensor
@@ -59,8 +59,8 @@ def _accumulate_chunk[
     rows_per_warp: Int,
     tile_k: Int,
 ](
-    a: TileTensor[in_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-    weight: TileTensor[in_type, w_layout, ImmutAnyOrigin, Engine=w_engine],
+    a: TileTensor[in_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+    weight: TileTensor[in_type, w_layout, ImmAnyOrigin, Engine=w_engine],
     k0: Int,
     w_rows: Array[Int, rows_per_warp],
     m_idx: Array[Int, tile_m],
@@ -99,8 +99,8 @@ def apple_gemv_kernel[
     unroll: Int,
 ](
     c: TileTensor[c_type, c_layout, MutAnyOrigin, Engine=c_engine],
-    a: TileTensor[in_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-    weight: TileTensor[in_type, w_layout, ImmutAnyOrigin, Engine=w_engine],
+    a: TileTensor[in_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+    weight: TileTensor[in_type, w_layout, ImmAnyOrigin, Engine=w_engine],
     m_arg: Int32,
     n_arg: Int32,
     k_arg: Int32,
@@ -262,9 +262,11 @@ def enqueue_apple_gemv_config[
         Int32(m),
         Int32(n),
         Int32(k),
+        execution_config=GridBlockLaunchConfig(
+            grid_dim=ceildiv(num_warps, warps_per_block),
+            block_dim=BLK,
+        ),
         host_args=(epilogue_fn, compute_fn),
-        grid_dim=ceildiv(num_warps, warps_per_block),
-        block_dim=BLK,
     )
 
 

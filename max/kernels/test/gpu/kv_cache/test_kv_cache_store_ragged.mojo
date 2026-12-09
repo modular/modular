@@ -85,8 +85,8 @@ def test_kv_cache_store_ragged_basic(ctx: DeviceContext) raises:
         kv_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     var kv_collection_paged_device = Collection(
@@ -135,7 +135,7 @@ def test_kv_cache_store_ragged_basic(ctx: DeviceContext) raises:
         return q_device_tensor.load[width=width](idx)
 
     var k_cache_device = kv_collection_paged_device.get_key_cache(0)
-    kv_cache_store_ragged[target="gpu"](
+    kv_cache_store_ragged(
         k_cache_device,
         q_shape,
         cache_lengths_table.input_row_offsets.device_tile_tensor(),
@@ -259,8 +259,8 @@ def test_kv_cache_store_padded_basic(ctx: DeviceContext) raises:
         kv_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     var kv_collection_paged_device = Collection(
@@ -271,7 +271,7 @@ def test_kv_cache_store_padded_basic(ctx: DeviceContext) raises:
         UInt32(max_full_context_length),
     )
 
-    var q_shape = IndexList[4](
+    var q_shape = (
         batch_size,
         max_seq_length_batch,
         num_kv_heads,
@@ -325,7 +325,7 @@ def test_kv_cache_store_padded_basic(ctx: DeviceContext) raises:
         return q_device_tensor.load[width=width](idx)
 
     var k_cache_device = kv_collection_paged_device.get_key_cache(0)
-    kv_cache_store_padded[target="gpu"](
+    kv_cache_store_padded(
         k_cache_device, q_shape, valid_lengths_tensor, input_fn, ctx
     )
     ctx.synchronize()

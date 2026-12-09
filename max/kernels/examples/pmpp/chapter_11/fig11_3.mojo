@@ -14,8 +14,6 @@
 from max.gpu import block_idx, thread_idx
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
-from std.memory import unsafe_stack_allocation
-from std.memory.alloc import unsafe_alloc
 
 from std.math import abs
 
@@ -25,8 +23,8 @@ comptime SEG_SIZE = 256
 
 # ========================== KERNEL CODE ==========================
 def scan_kernel(
-    input: ImmPointer[Float32, ImmutAnyOrigin],
-    output: MutPointer[Float32, MutAnyOrigin],
+    input: ImmPointer[Float32, ImmUntrackedOrigin],
+    output: MutPointer[Float32, MutUntrackedOrigin],
     N: UInt32,
 ):
     """Kogge-Stone scan kernel using shared memory.
@@ -37,11 +35,9 @@ def scan_kernel(
         N: Number of elements.
     """
     # Allocate shared memory
-    var buffer_s = unsafe_stack_allocation[
-        SEG_SIZE,
-        Float32,
-        address_space=.SHARED,
-    ]()
+    @__address_space(.shared)
+    var buffer_s_storage = Array[Float32, SEG_SIZE](uninitialized=True)
+    var buffer_s = buffer_s_storage.unsafe_ptr()
 
     var tx = thread_idx.x
     var idx = block_idx.x * SEG_SIZE + tx
@@ -90,13 +86,9 @@ def main() raises:
     comptime dtype = DType.float32
 
     # Allocate host memory
-    var h_input = unsafe_alloc[Float32](N)
-    var h_output = unsafe_alloc[Float32](N)
-    var h_ref = unsafe_alloc[Float32](N)
-
-    # Initialize input
-    for i in range(N):
-        h_input[i] = 1.0
+    var h_input = List(length=N, fill=Float32(1.0))
+    var h_output = List(length=N, fill=Float32(0))
+    var h_ref = List(length=N, fill=Float32(0))
 
     print(
         "Launching Kogge-Stone scan kernel (Fig 11.3) with 1 block and",
@@ -126,7 +118,7 @@ def main() raises:
         ctx.synchronize()
 
     # Run CPU reference
-    cpu_scan(h_input, h_ref, N)
+    cpu_scan(h_input.unsafe_ptr(), h_ref.unsafe_ptr(), N)
 
     # Verify results
     var errors = 0
@@ -142,11 +134,6 @@ def main() raises:
                     h_output[i],
                 )
             errors += 1
-
-    # Cleanup
-    h_input.unsafe_free()
-    h_output.unsafe_free()
-    h_ref.unsafe_free()
 
     if errors == 0:
         print("SUCCESS: All values match!")

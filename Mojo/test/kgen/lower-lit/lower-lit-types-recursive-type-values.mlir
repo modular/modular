@@ -24,12 +24,12 @@ kgen.generator @type_values() {
 // CHECK: kgen.struct.generator @Bar = struct_inst<"Bar"(foo: [typevalue<#kgen.genref<@Foo>>, pointer<none>])>
 lit.struct.decl @Bar register_passable {
   lit.struct.field foo: !lit.struct<@Foo>
-}
+} <transparentWrapper>
 
 // CHECK: kgen.struct.generator @Foo = struct_inst<"Foo"(bar_ptr: [pointer<typevalue<#kgen.genref<@Bar>>>, pointer<pointer<none>>])>
 lit.struct.decl @Foo register_passable {
   lit.struct.field bar_ptr: !kgen.pointer<@Bar>
-}
+} <transparentWrapper>
 
 kgen.generator @type_values() {
   // CHECK: kgen.param.declare bar: type = <[typevalue<#kgen.genref<@Bar>>, pointer<none>]>
@@ -53,7 +53,7 @@ lit.struct.decl @ListNode {
 // CHECK: kgen.struct.generator @Pointer<ty: type> = struct_inst<"Pointer"[ty]<:type ty>(address: [pointer<typevalue<ty>>, pointer<ty>])>
 lit.struct.decl @Pointer<ty: type> register_passable {
   lit.struct.field address : !kgen.pointer<ty>
-}
+} <transparentWrapper>
 
 kgen.generator @type_values() {
   // CHECK: kgen.param.declare listnode: type = <[typevalue<#kgen.genref<@ListNode>>, struct<(pointer<none>) memoryOnly>]>

@@ -35,9 +35,8 @@ RMOConversionTarget::RMOConversionTarget(MLIRContext &ctx)
       // Custom ops allowed for now
       MO::CustomOp,
       // TODO (GEX-723)
-      MO::ReduceGroupNormOp, MO::LayerNormOp, MO::ReduceMinAndMaxOp,
-      MO::Composite::ReduceRMSNormFusedResidualAddOp,
-      MO::Composite::RMSNormResidualAddOp, MO::ReduceRMSNormOp,
+      MO::ReduceGroupNormOp, MO::Composite::ReduceLayerNormOp,
+      MO::Composite::RMSNormResidualAddOp, MO::Composite::ReduceRMSNormOp,
       // Buffer operations
       MO::ChainCreateOp,
       // Copied from MOConversionTarget

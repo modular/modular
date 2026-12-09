@@ -33,7 +33,6 @@ from ..value import (
     TensorValue,
     Value,
     _is_strong_tensor_value_like,
-    _OpaqueValue,
 )
 from .rms_norm import _float32_attr
 
@@ -85,7 +84,8 @@ def custom(
         out_types: The list of op function's return type.
         parameters: Dictionary of extra parameters expected by the kernel.
         device: Device that the op is assigned to.
-            This becomes a `target` parameter to the kernel.
+            The kernel reads it as `ctx.target` from its `DeviceContext`
+            argument.
 
     Returns:
         Symbolic values representing the outputs of the op in the graph.
@@ -96,10 +96,10 @@ def custom(
     symbol_attr = StringAttr.get(name, context)
     device = DeviceRef.from_device(device)
 
-    if any(isinstance(val, BufferValue | _OpaqueValue) for val in values):
+    if any(isinstance(val, BufferValue) for val in values):
         raise TypeError(
-            "custom ops that take buffers or opaque values to do in-place "
-            "updates should use ops.inplace_custom instead"
+            "custom ops that take buffers to do in-place updates should use "
+            "ops.inplace_custom instead"
         )
 
     values = [
@@ -145,7 +145,8 @@ def inplace_custom(
     Args:
         name: The op name provided to ``@extensibility.register``.
         device: Device that the op is assigned to.
-            This becomes a `target` parameter to the kernel.
+            The kernel reads it as `ctx.target` from its `DeviceContext`
+            argument.
         values: The op function's arguments.
         out_types: Optional sequence of output types for the op.
         parameters: Dictionary of extra parameters expected by the kernel.
@@ -158,13 +159,9 @@ def inplace_custom(
     #
     # Until that switch is made check that at least one input to the custom op
     # is a BufferValue to provide some level of safety.
-    has_buffer_operand = any(isinstance(val, BufferValue) for val in values)
-    if not has_buffer_operand and not any(
-        isinstance(val, _OpaqueValue) for val in values
-    ):
+    if not any(isinstance(val, BufferValue) for val in values):
         raise TypeError(
-            "expected at least one BufferValue or _OpaqueValue as input to an "
-            "in-place custom op"
+            "expected at least one BufferValue as input to an in-place custom op"
         )
 
     # Pass empty out_types if unspecified.

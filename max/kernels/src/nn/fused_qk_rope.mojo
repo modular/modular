@@ -14,7 +14,7 @@
 
 from std.collections import OptionalReg
 from std.math import gcd
-from std.sys.info import CompilationTarget, align_of, simd_width_of
+from std.sys.info import align_of, simd_width_of
 
 from max.algorithm.functional import elementwise
 from std.utils.numerics import get_accum_type
@@ -307,13 +307,12 @@ def fused_qk_rope_ragged[
     cache_t: KVCacheT,
     *,
     interleaved: Bool,
-    target: StaticString,
-    mrope_types: TypeList[Trait=CoordLike, ...] = TypeList.of[
+    mrope_types: TypeList[Trait=CoordLike, ...] = TypeList.Of[
         Trait=CoordLike
     ](),
     mrope_section: Optional[Coord[*mrope_types]] = None,
     PositionIdsLayoutType: TensorLayout = RowMajorLayout[
-        *Coord[Int64, Int64].element_types
+        *Coord[Int64, Int64].Ts
     ],
     # `position_ids` is optional, so its engine cannot be inferred.
     PositionIdsEngine: TensorEngine = DefaultEngine[element_width=1],
@@ -326,7 +325,7 @@ def fused_qk_rope_ragged[
         TileTensor[
             .uint32,
             PositionIdsLayoutType,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=PositionIdsEngine,
         ]
     ],
@@ -349,7 +348,6 @@ def fused_qk_rope_ragged[
         cache_t: The KV cache type used to store and load key cache entries.
         interleaved: Whether the RoPE weights use interleaved real and
             imaginary layout.
-        target: The compilation target string for the kernel.
         mrope_types: The coordinate element types for multimodal RoPE
             sections (defaults to a single `CoordLike` type).
         mrope_section: Optional section boundaries splitting the head
@@ -372,6 +370,7 @@ def fused_qk_rope_ragged[
         output: Output tensor for Q with RoPE applied, same shape as `q_proj`.
         context: Device context for GPU execution.
     """
+
     comptime assert q_proj.flat_rank == 3, "q_proj must be rank 3"
     comptime assert freqs_cis.flat_rank == 2, "freqs_cis must be rank 2"
     comptime assert output.flat_rank == 3, "output must be rank 3"
@@ -383,7 +382,9 @@ def fused_qk_rope_ragged[
     comptime num_q_heads = Int(q_proj.static_shape[1])
     comptime num_k_heads = kv_params.num_heads
     comptime q_head_size = Int(q_proj.static_shape[2])
-    comptime k_head_size = kv_params.head_size
+    # The key's width, not the row pitch: a split cache's row also holds
+    # the value.
+    comptime k_head_size = kv_params.k_head_size()
     var batch_size = input_row_offsets.dim[0]() - 1
 
     # Add rope dimension parameters
@@ -397,11 +398,9 @@ def fused_qk_rope_ragged[
     comptime assert freqs_cis.LayoutType._shape_types[
         1
     ].is_static_value, "Need static shape for freqs_cis"
-    comptime assert rope_dim <= q_head_size and rope_dim <= k_head_size, (
-        "rope_dim must be smaller or equal to head size, but got rope_dim = "
-        + String(rope_dim)
-        + " and head_size = "
-        + String(k_head_size)
+    comptime assert rope_dim <= q_head_size and rope_dim <= k_head_size, String(
+        t"rope_dim must be smaller or equal to head size, but got rope_dim ="
+        t" {rope_dim} and head_size = {k_head_size}"
     )
     comptime has_nope_prefix = has_nope and not interleaved
     comptime if has_nope and not interleaved:
@@ -417,6 +416,7 @@ def fused_qk_rope_ragged[
     # parameter-closure overload until cache captures in unified closures are
     # supported.
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def rope_fn[width: Int, alignment: Int = 1](idx: Coord) {var}:
         comptime assert idx.rank == 3, "Invalid rank passed to rope kernel"
 
@@ -438,11 +438,11 @@ def fused_qk_rope_ragged[
             var post_seq_idx = k_cache.cache_length(batch_idx) + token_idx
 
             var position_ids_idx = post_seq_idx
-            if case .Some(position_ids) = position_ids:
+            if case .some(position_ids) = position_ids:
                 comptime PIdTensor = type_of(position_ids)
                 comptime assert PIdTensor.flat_rank == 2
 
-                comptime if case .Some(sections) = mrope_section:
+                comptime if case .some(sections) = mrope_section:
                     var section_idx = 0
 
                     comptime for i in range(len(sections)):
@@ -459,7 +459,7 @@ def fused_qk_rope_ragged[
             # WARN assumes head_size % simd_width == 0
             # guarded by constrained statement below
             var is_q_proj = head_idx < num_q_heads
-            comptime _alignment = 1 if is_cpu[target]() else align_of[
+            comptime _alignment = 1 if context.target.is_cpu() else align_of[
                 SIMD[freq_dtype, width]
             ]()
 
@@ -527,14 +527,10 @@ def fused_qk_rope_ragged[
         num_q_heads + num_k_heads,  # concat q and k along head dim
         q_head_size,
     )
-    comptime target_simd_width = (
-        simd_width_of[dtype, target=CompilationTarget.current()]() if is_cpu[
-            target
-        ]() else simd_width_of[dtype, target=context.target]()
-    )
+    comptime target_simd_width = simd_width_of[dtype, target=context.target]()
     comptime kernel_simd_width = gcd(target_simd_width, rope_dim)
 
-    comptime if case .Some(sections) = mrope_section:
+    comptime if case .some(sections) = mrope_section:
         comptime for i in range(len(sections)):
             comptime assert (
                 Int(sections[i]) % kernel_simd_width == 0
@@ -544,6 +540,5 @@ def fused_qk_rope_ragged[
 
     elementwise[
         simd_width=kernel_simd_width,
-        target=target,
         _trace_description="fused_qk_rope_ragged",
     ](rope_fn, launch_shape, context)

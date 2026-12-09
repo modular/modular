@@ -39,6 +39,20 @@ logger = logging.getLogger("max._entrypoints")
 _P = ParamSpec("_P")
 _R = TypeVar("_R")
 
+# Pipeline flags that change how max export runs or how a server names the
+# model, never what the artifact holds. Any other flag counts as a change
+# on a rerun, so a flag missing here costs an --overwrite, not a stale
+# artifact.
+_EXPORT_IGNORED_ARGS = {
+    "cascade",
+    "config_file",
+    "force_download",
+    "model_worker_impl",
+    "section_name",
+    "served_model_name",
+    "verbose",
+}
+
 # Subcommands that should not configure/emit telemetry.
 _TELEMETRY_OPT_OUT_COMMANDS = {
     "benchmark",
@@ -65,7 +79,7 @@ def check_model_flag_conflict(args: list[str]) -> None:
 
 
 class WithLazyPipelineOptions(click.Command):
-    """Command wrapper that defers loading pipeline configuration options
+    """Command wrapper that defers loading pipeline configuration options.
 
     Lazily applies pipeline_config_options to the callback only when
     command help or execution is actually requested, improving startup time.
@@ -165,7 +179,6 @@ def _handle_import_error(
         subcommand: The subcommand that was run (that is, "serve" for `max serve`)
         suggestion: Which package to install, first item is when using conda, second is for wheels.
     """
-
     if sys.version_info < (3, 11):
         # Backport `add_note()`
         import exceptiongroup  # noqa: F401
@@ -312,17 +325,48 @@ def _apply_interpreter_cache_policy(allow_cold: bool) -> None:
         os.environ.setdefault(_eager_policy.ALLOW_LAZY_COMPILE_ENV_VAR, "0")
 
 
+def _refuse_eager(eager: object, reason: str) -> None:
+    """Fails a command that can't run in eager mode.
+
+    Raises:
+        click.UsageError: If ``eager`` is set.
+    """
+    if eager:
+        raise click.UsageError(reason)
+
+
+def _refuse_context_parallel(
+    degree: int | None, prefill: bool | None, command: str
+) -> None:
+    """Fails a command whose KV cache can't split positions across ranks.
+
+    MAX's own KV cache manager holds every position on every rank, so a graph
+    built for decode or prefill context parallelism would read positions its
+    rank never stored.
+
+    Raises:
+        click.UsageError: If ``degree`` is above 1 or ``prefill`` is set.
+    """
+    if (degree or 1) > 1 or prefill:
+        raise click.UsageError(
+            f"max {command} runs MAX's own KV cache manager, which doesn't"
+            " split token positions across ranks, so it can't take"
+            " --decode-context-parallel-degree or --prefill-context-parallel."
+            " Export the model with max export and serve the artifact on Mach."
+        )
+
+
 def click_option_requires(
     requires: str,
 ) -> Callable[..., Callable[..., Any]]:
-    """Decorator factory for a ``click.option`` that requires another flag.
+    """Decorator factory for a ``click.option`` that needs another flag on.
 
-    Returns a function that builds a click option whose eager-gating callback
-    rejects the flag when ``--{requires}`` was not supplied. This centralizes
-    the dependency so the flag name is declared exactly once and stays in sync
-    between the CLI option and the error message. Gated flags default to
-    ``None`` or empty tuple, so values outside ``(None, ())`` mean the user
-    supplied them.
+    Returns a function that builds a click option whose callback rejects the
+    flag when ``--no-{requires}`` turned the other flag off. Left unset, the
+    other flag is decided later (``max serve`` picks the server per model),
+    so the flag parses and the command checks it against that pick. Gated
+    flags default to ``None`` or empty tuple, so values outside
+    ``(None, ())`` mean the user supplied them.
     """
 
     def option_for_flag(
@@ -332,8 +376,10 @@ def click_option_requires(
         def _callback(
             ctx: click.Context, param: click.Parameter, value: Any
         ) -> Any:
-            if value not in (None, ()) and not ctx.params.get(requires):
-                raise click.UsageError(f"--{flag} requires --{requires}.")
+            if value not in (None, ()) and ctx.params.get(requires) is False:
+                raise click.UsageError(
+                    f"--{flag} is not supported with --no-{requires}."
+                )
             return value
 
         def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
@@ -371,63 +417,54 @@ def click_option_requires(
 )
 @click.option(
     "--cascade/--no-cascade",
-    default=False,
-    # Eager so the click_option_requires("cascade") callbacks on the context
-    # knobs below see ctx.params['cascade'] populated before they run.
+    default=None,
+    # Eager so the click_option_requires("cascade") callbacks on the
+    # deployment knobs below see ctx.params['cascade'] before they run.
     is_eager=True,
     help=(
-        "Serve via the experimental Cascade server "
-        "(`max.experimental.cascade.serve.main.serve`) instead of the "
-        "standard API server + model worker. The resolved PipelineArgs is "
-        "forwarded to the Cascade entrypoint."
+        "Force the server. By default max serve picks per model: a model "
+        "that migrated to the Rust engine (Mach) serves on Cascade, and every "
+        "other model on the standard API server and model worker. --cascade "
+        "serves on Cascade, on Mach whenever the build carries it, and "
+        "--no-cascade on the standard server."
     ),
 )
-# Cascade-only deployment knobs: these size the Cascade worker process
-# pools and select the worker transport.
+# Cascade-only deployment knobs. Cascade decides the transport and runs every
+# local worker in the server process, so only the remote pool endpoints and the
+# internal worker implementation imports remain configurable.
 @click_option_requires("cascade")(
-    "cascade-transport",
-    type=click.Choice(["http", "grpc"], case_sensitive=False),
+    "model-worker-impl",
+    type=str,
     default=None,
-    help="[--cascade] Worker transport: ``http`` (default) or ``grpc``. "
-    "Sets the address format expected by ``--cascade-remote-cpu-workers`` / "
-    "``--cascade-remote-gpu-workers``.",
-)
-@click_option_requires("cascade")(
-    "cascade-local-cpu-workers",
-    type=int,
-    default=None,
-    help="[--cascade] Number of local CPU worker subprocesses. "
-    "Defaults to ``2``.",
-)
-@click_option_requires("cascade")(
-    "cascade-local-gpu-workers",
-    type=int,
-    default=None,
+    hidden=True,
     help=(
-        "[--cascade] Number of local GPU worker subprocesses. When unset, "
-        "auto-sized from ``--devices`` (one per distinct GPU set)."
+        "[--cascade] Import path of a ``ModelWorker`` subclass, as "
+        "``module.path:ClassName``. Used by internal builds that ship a model "
+        "worker."
     ),
 )
 @click_option_requires("cascade")(
     "cascade-remote-cpu-workers",
     multiple=True,
     type=str,
+    hidden=True,
     help=(
         "[--cascade] Addresses of already-running remote CPU workers "
-        "to include in the pool (repeatable). Format depends on "
-        "``--cascade-transport``: an ``http://`` or ``unix://`` URL for "
-        "``http``, ``host:port`` (or ``grpc://host:port``) for ``grpc``."
+        "to include in the pool (repeatable). Cascade picks the transport "
+        "from the address: an ``http://`` or ``unix://`` URL selects HTTP, "
+        "and ``host:port`` (or ``grpc://host:port``) selects gRPC."
     ),
 )
 @click_option_requires("cascade")(
     "cascade-remote-gpu-workers",
     multiple=True,
     type=str,
+    hidden=True,
     help=(
         "[--cascade] Addresses of already-running remote GPU workers "
-        "to include in the pool (repeatable). Format depends on "
-        "``--cascade-transport``: an ``http://`` or ``unix://`` URL for "
-        "``http``, ``host:port`` (or ``grpc://host:port``) for ``grpc``."
+        "to include in the pool (repeatable). Cascade picks the transport "
+        "from the address: an ``http://`` or ``unix://`` URL selects HTTP, "
+        "and ``host:port`` (or ``grpc://host:port``) selects gRPC."
     ),
 )
 def cli_serve(
@@ -441,9 +478,7 @@ def cli_serve(
     task_arg: tuple[str, ...],
     pretty_print_config: bool,
     allow_cold_interpreter_cache: bool,
-    cascade_transport: str | None,
-    cascade_local_cpu_workers: int | None,
-    cascade_local_gpu_workers: int | None,
+    model_worker_impl: str | None,
     cascade_remote_cpu_workers: tuple[str, ...],
     cascade_remote_gpu_workers: tuple[str, ...],
     **config_kwargs: Any,
@@ -460,6 +495,7 @@ def cli_serve(
     from max.pipelines import PipelineArgs
     from max.pipelines.context import SamplingParams, SamplingParamsInput
     from max.pipelines.lib import MAXModelConfig
+    from max.pipelines.lib.pipeline_args import is_cascade_local_model_path
     from max.serve.config import Settings
     from max.serve.telemetry.common import configure_logging
 
@@ -494,10 +530,30 @@ def cli_serve(
         is click.core.ParameterSource.DEFAULT
     ):
         config_kwargs.pop("cascade", None)
+    if model_worker_impl is not None:
+        config_kwargs["model_worker_impl"] = model_worker_impl
 
     # Initialize config, and serve.
     # Load tokenizer & pipeline.
+    # The flag is checked before the merge, which can reach the network, and
+    # an eager set in a config file after it.
+    refusal = (
+        "--eager is for debugging with max generate or AutoModel, not max "
+        "serve."
+    )
+    _refuse_eager(config_kwargs.get("eager"), refusal)
+    _refuse_context_parallel(
+        config_kwargs.get("decode_context_parallel_degree"),
+        config_kwargs.get("prefill_context_parallel"),
+        "serve",
+    )
     pipeline_args = PipelineArgs.from_flat_kwargs(**config_kwargs)
+    _refuse_eager(pipeline_args.runtime.eager, refusal)
+    _refuse_context_parallel(
+        pipeline_args.decode_context_parallel_degree,
+        pipeline_args.prefill_context_parallel,
+        "serve",
+    )
     if not pipeline_args.model_path:
         raise click.UsageError(
             "No model specified. Pass --model with a Hugging Face repo ID "
@@ -505,43 +561,14 @@ def cli_serve(
             "  max serve --model modularai/Llama-3.1-8B-Instruct-GGUF"
         )
 
-    if pipeline_args.cascade:
-        import asyncio
-
-        from max.experimental.cascade.deployment.context_config import (
-            ContextConfig,
-        )
-        from max.experimental.cascade.serve.main import serve as cascade_serve
-
-        # Build the Cascade deployment context from the cascade-only CLI
-        # knobs. Unset values fall through to ContextConfig's defaults so
-        # ``--local-gpu-workers`` unset still auto-sizes from ``--devices``
-        # inside the Cascade entrypoint.
-        context_kwargs: dict[str, Any] = {}
-        for attr, cli_value in (
-            ("transport", cascade_transport),
-            ("local_cpu_workers", cascade_local_cpu_workers),
-            ("local_gpu_workers", cascade_local_gpu_workers),
-            ("remote_cpu_workers", cascade_remote_cpu_workers),
-            ("remote_gpu_workers", cascade_remote_gpu_workers),
-        ):
-            if cli_value is not None and cli_value != ():
-                context_kwargs[attr] = cli_value
-
-        asyncio.run(
-            cascade_serve(
-                pipeline_args=pipeline_args,
-                context_config=ContextConfig(**context_kwargs),
-                host=host if host is not None else settings.host,
-                port=port if port is not None else settings.port,
-            )
-        )
-        return
-
-    # Log Pipeline and Sampling Configuration
+    # Log Pipeline and Sampling Configuration. The in-process fixtures have no
+    # Hugging Face config or sampling defaults to report.
     if pretty_print_config:
         # Log Default Sampling Configuration (only for single-model pipelines)
-        if pipeline_args.model_path:
+        if pipeline_args.model_path and not (
+            pipeline_args.cascade
+            and is_cascade_local_model_path(pipeline_args.model_path)
+        ):
             model_config = MAXModelConfig.from_pipeline_args(pipeline_args)
             sampling_params = SamplingParams.from_input_and_generation_config(
                 SamplingParamsInput(),
@@ -554,6 +581,76 @@ def cli_serve(
 
     # Configure Logging Globally
     configure_logging(settings)
+
+    if pipeline_args.cascade:
+        if headless:
+            raise click.UsageError(
+                "--headless is not supported with --cascade. Pass "
+                "--no-cascade to run the standard headless model worker."
+            )
+        if eplb_stats is not None:
+            raise click.UsageError(
+                "--eplb-stats is not supported with --cascade. Pass "
+                "--no-cascade to serve with EPLB rebalancing."
+            )
+
+    legacy_only = None
+    if headless:
+        legacy_only = "--headless runs the standard model worker"
+    elif eplb_stats is not None:
+        legacy_only = "--eplb-stats runs on the standard server"
+    # Imported here, not at the top: every max import stays inside its
+    # command to keep `max --help` fast.
+    from max._artifact.export import SubprocessExporter
+    from max.pipelines.lib.serve_engine import select_engine
+
+    choice = select_engine(
+        pipeline_args,
+        force_cascade=pipeline_args.cascade,
+        legacy_only=legacy_only,
+        exporter=SubprocessExporter(),
+    )
+    logger.info(choice.describe(pipeline_args.model_path))
+
+    if choice.server != "cascade":
+        cascade_only = {
+            "--model-worker-impl": model_worker_impl,
+            "--cascade-remote-cpu-workers": cascade_remote_cpu_workers,
+            "--cascade-remote-gpu-workers": cascade_remote_gpu_workers,
+        }
+        if given := [flag for flag, v in cascade_only.items() if v]:
+            raise click.UsageError(
+                f"{', '.join(given)} configures Cascade, but "
+                f"{pipeline_args.model_path} serves on the standard server "
+                f"({choice.reason}). Pass --cascade to serve it on Cascade."
+            )
+
+    if choice.server == "cascade":
+        import asyncio
+
+        from max.experimental.cascade.deployment.context_config import (
+            ContextConfig,
+        )
+        from max.experimental.cascade.serve.main import serve_deployed
+
+        # Cascade runs its own local workers in the server process and picks
+        # the transport from the remote endpoints, so only the remote pools
+        # are configurable.
+        context_kwargs: dict[str, Any] = {}
+        if cascade_remote_cpu_workers:
+            context_kwargs["remote_cpu_workers"] = cascade_remote_cpu_workers
+        if cascade_remote_gpu_workers:
+            context_kwargs["remote_gpu_workers"] = cascade_remote_gpu_workers
+
+        asyncio.run(
+            serve_deployed(
+                pipeline_args=pipeline_args,
+                settings=settings,
+                context_config=ContextConfig(**context_kwargs),
+                mach_artifact=choice.artifact,
+            )
+        )
+        return
 
     if headless:
         start_workers(
@@ -581,7 +678,8 @@ def cli_serve(
     help=(
         "Images to include along with prompt, specified as URLs."
         " The images are ignored if the model does not support"
-        " image inputs."
+        " image inputs. An image generation model takes one input"
+        " image, if it reads one."
     ),
 )
 @click.option(
@@ -620,6 +718,72 @@ def cli_serve(
     show_default=True,
     help="Number of rows to show in the GPU kernel and Python profile tables.",
 )
+@click.option(
+    "--negative-prompt",
+    type=str,
+    default=None,
+    help="For an image model, what to steer the image away from.",
+)
+@click.option(
+    "--height",
+    type=int,
+    default=None,
+    help="For an image model, the image height in pixels.",
+)
+@click.option(
+    "--width",
+    type=int,
+    default=None,
+    help="For an image model, the image width in pixels.",
+)
+@click.option(
+    "--num-inference-steps",
+    type=click.IntRange(min=1),
+    default=None,
+    help="For an image model, the number of denoising steps.",
+)
+@click.option(
+    "--guidance-scale",
+    type=float,
+    default=None,
+    help="For an image model, the guidance scale.",
+)
+@click.option(
+    "--true-cfg-scale",
+    type=float,
+    default=None,
+    help=(
+        "For an image model, the true classifier-free guidance scale. "
+        "Models that use it need it above 1 and --negative-prompt."
+    ),
+)
+@click.option(
+    "--strength",
+    type=float,
+    default=None,
+    help=(
+        "For an image model, how far the input image is noised, in (0, 1]. "
+        "Z-Image reads it, and FLUX.2 ignores it."
+    ),
+)
+@click.option(
+    "--num-images-per-prompt",
+    type=click.IntRange(min=1),
+    default=1,
+    show_default=True,
+    help="For an image model, the number of images to generate.",
+)
+@click.option(
+    "--output",
+    type=click.Path(path_type=Path),
+    default=Path("image.png"),
+    show_default=True,
+    help=(
+        "For an image model, where to save the image. The suffix picks the "
+        "format, several images get -0, -1 and so on, and a path without a "
+        "suffix is a directory, created with its parents if missing."
+    ),
+)
 def cli_pipeline(
     prompt: str,
     image_url: list[str],
@@ -627,6 +791,15 @@ def cli_pipeline(
     profile: bool,
     profile_output: str | None,
     profile_top_n: int,
+    negative_prompt: str | None,
+    height: int | None,
+    width: int | None,
+    num_inference_steps: int | None,
+    guidance_scale: float | None,
+    true_cfg_scale: float | None,
+    strength: float | None,
+    num_images_per_prompt: int,
+    output: Path,
     top_k: int,
     top_p: float,
     min_p: float,
@@ -643,20 +816,49 @@ def cli_pipeline(
     seed: int,
     **config_kwargs: Any,
 ) -> None:
-    """Generate text using the specified model.
+    """Generate text or images using the specified model.
 
     This command runs text generation using the loaded model, optionally
-    accepting image inputs for multimodal models.
+    accepting image inputs for multimodal models. For an image generation
+    model, it saves the generated images, and --image_url gives the input
+    image.
     """
-    from max._entrypoints.cli.generate import generate_text_for_pipeline
+    from max._entrypoints.cli.generate import (
+        check_flags_fit_model,
+        generate_images_for_pipeline,
+        generate_text_for_pipeline,
+        is_image_generation_model,
+    )
+    from max.pipelines import PipelineArgs
     from max.pipelines.context import SamplingParams, SamplingParamsInput
     from max.profiler import maybe_reexec_under_nsys
 
+    ctx = click.get_current_context()
+    # A boolean pair is named by both spellings, since either may be the one
+    # the user passed.
+    set_flags = {
+        param.name: "/".join(param.opts + param.secondary_opts)
+        for param in ctx.command.params
+        if param.name is not None
+        and ctx.get_parameter_source(param.name)
+        not in (None, click.core.ParameterSource.DEFAULT)
+    }
+    _refuse_context_parallel(
+        config_kwargs.get("decode_context_parallel_degree"),
+        config_kwargs.get("prefill_context_parallel"),
+        "generate",
+    )
     # When --profile is set and we have a usable nsys + NVIDIA GPU, re-exec
     # under nsys *before* loading any model state. The child process picks
     # up the same argv, detects it is running under nsys, and runs normally.
     # This keeps the parent process's wasted work to ~zero.
     if profile:
+        # An image model would fail under nsys and hide the error behind
+        # nsys's own, so the flags are checked before the re-exec.
+        args = PipelineArgs.from_flat_kwargs(**config_kwargs)
+        check_flags_fit_model(
+            set_flags, is_image_generation_model(args), args.model_path
+        )
         maybe_reexec_under_nsys(profile_output, top_n=profile_top_n)
 
     params = SamplingParamsInput(
@@ -678,7 +880,6 @@ def cli_pipeline(
     )
 
     # Load tokenizer & pipeline.
-    from max.pipelines import PipelineArgs
     from max.pipelines.lib import MAXModelConfig
 
     # Leaves the field unset unless the user passed the flag, so the AMD
@@ -692,6 +893,30 @@ def cli_pipeline(
         config_kwargs.pop("disable_vendor_blas_fallback", None)
 
     pipeline_args = PipelineArgs.from_flat_kwargs(**config_kwargs)
+    _refuse_context_parallel(
+        pipeline_args.decode_context_parallel_degree,
+        pipeline_args.prefill_context_parallel,
+        "generate",
+    )
+    image_model = is_image_generation_model(pipeline_args)
+    check_flags_fit_model(set_flags, image_model, pipeline_args.model_path)
+    if image_model:
+        generate_images_for_pipeline(
+            pipeline_args,
+            prompt,
+            image_url,
+            output,
+            negative_prompt=negative_prompt,
+            height=height,
+            width=width,
+            num_inference_steps=num_inference_steps,
+            guidance_scale=guidance_scale,
+            true_cfg_scale=true_cfg_scale,
+            strength=strength,
+            num_images_per_prompt=num_images_per_prompt,
+            seed=seed if seed is not None else 0,
+        )
+        return
     model_config = MAXModelConfig.from_pipeline_args(pipeline_args)
     generate_text_for_pipeline(
         pipeline_args,
@@ -707,160 +932,52 @@ def cli_pipeline(
     )
 
 
-@main.command(name="quantize", cls=WithLazySamplingAndPipelineOptions)
+@main.command(name="quantize", cls=WithLazyPipelineOptions)
 @click.option(
-    "--targets",
-    default=[
-        r"^language_model\.layers\.\d+\.mlp\.down_proj$",
-        r"^language_model\.layers\.\d+\.self_attn\.o_proj$",
-    ],
-    type=str,
-    multiple=True,
-    help="Tensor-name regex to quantize (repeatable)",
-)
-@click.option(
-    "--quantization-format",
-    type=str,
-    default="nvfp4",
-    show_default=True,
+    "--output",
+    type=click.Path(file_okay=False, path_type=Path),
+    required=True,
     help=(
-        "Format the targeted weights are quantized into on load. Only"
-        " formats that can be produced on the fly are accepted; the error"
-        " lists them."
+        "Write a checkpoint in --quantization-format (nvfp4, mxfp4, or"
+        " mxfp8) to this directory. Warns up front if the model's serving"
+        " cannot load that format."
     ),
-)
-@click.option(
-    "--prompt",
-    type=str,
-    default="I believe the meaning of life is",
-    help="The text prompt to use for further generation.",
-)
-@click.option(
-    "--image_url",
-    type=str,
-    multiple=True,
-    default=[],
-    help=(
-        "Images to include along with prompt, specified as URLs."
-        " The images are ignored if the model does not support"
-        " image inputs."
-    ),
-)
-@click.option(
-    "--num-warmups",
-    type=int,
-    default=0,
-    show_default=True,
-    help="Number of warmup iterations to run before the final timed run.",
-)
-@click.option(
-    "--profile",
-    is_flag=True,
-    default=False,
-    show_default=True,
-    help=(
-        "Capture a rudimentary profile of the timed run. If Nsight Systems "
-        "(`nsys`) and an NVIDIA GPU are available, captures the GPU kernel "
-        "trace into an .nsys-rep file and prints the top kernels. Always "
-        "captures a Python/CPU profile via cProfile."
-    ),
-)
-@click.option(
-    "--profile-output",
-    type=str,
-    default=None,
-    help=(
-        "Path for the .nsys-rep file when `--profile` is on. Default: "
-        "$BUILD_WORKSPACE_DIRECTORY/max-profile.nsys-rep, or "
-        "./max-profile.nsys-rep."
-    ),
-)
-@click.option(
-    "--profile-top-n",
-    type=int,
-    default=15,
-    show_default=True,
-    help="Number of rows to show in the GPU kernel and Python profile tables.",
 )
 def quantize(
-    targets: list[str],
-    quantization_format: str,
-    prompt: str,
-    image_url: list[str],
-    num_warmups: int,
-    profile: bool,
-    profile_output: str | None,
-    profile_top_n: int,
-    top_k: int,
-    top_p: float,
-    min_p: float,
-    temperature: float,
-    frequency_penalty: float,
-    presence_penalty: float,
-    repetition_penalty: float,
-    max_new_tokens: int,
-    min_new_tokens: int,
-    ignore_eos: bool,
-    stop: list[str],
-    stop_token_ids: list[int],
-    detokenize: bool,
-    seed: int,
+    output: Path,
     **config_kwargs: Any,
 ) -> None:
-    """Quantize the specified model.
+    """Quantize the specified model and write a quantized checkpoint.
 
-    This command runs text generation using the loaded model, optionally
-    accepting image inputs for multimodal models.
+    Requires ``--output`` and ``--targets``. On-the-fly settings
+    (``--quantization-format``, ``--targets``, ``--error-report-dir``,
+    ``--verbose``, ``--mse-sweep-scales``) come from the pipeline's
+    quantization config; the format is NVFP4, MXFP4, or MXFP8 and defaults
+    to ``nvfp4`` when unset. Logs a warning if the model's architecture
+    could not serve a checkpoint in that format.
+    For graph-level error measurement without a checkpoint export, use
+    ``max export``.
     """
     from max._entrypoints.cli.quantize import quantize_pipeline
-    from max.pipelines.context import SamplingParams, SamplingParamsInput
-    from max.profiler import maybe_reexec_under_nsys
-
-    # When --profile is set and we have a usable nsys + NVIDIA GPU, re-exec
-    # under nsys *before* loading any model state. The child process picks
-    # up the same argv, detects it is running under nsys, and runs normally.
-    # This keeps the parent process's wasted work to ~zero.
-    if profile:
-        maybe_reexec_under_nsys(profile_output, top_n=profile_top_n)
-
-    params = SamplingParamsInput(
-        top_k=top_k,
-        top_p=top_p,
-        min_p=min_p,
-        temperature=temperature,
-        frequency_penalty=frequency_penalty,
-        presence_penalty=presence_penalty,
-        repetition_penalty=repetition_penalty,
-        # Limit generate default max_new_tokens to 100.
-        max_new_tokens=max_new_tokens or 100,
-        min_new_tokens=min_new_tokens,
-        ignore_eos=ignore_eos,
-        stop=stop,
-        stop_token_ids=stop_token_ids,
-        detokenize=detokenize,
-        seed=seed,
-    )
-
-    # Load tokenizer & pipeline.
     from max.pipelines import PipelineArgs
-    from max.pipelines.lib import MAXModelConfig
 
+    # Checkpoint export always needs a format; match the previous CLI default.
+    if not config_kwargs.get("quantization_format"):
+        config_kwargs["quantization_format"] = "nvfp4"
+    if not config_kwargs.get("targets"):
+        raise click.ClickException(
+            "Pass --targets with one or more module-path regexes of the"
+            " linears to quantize."
+        )
     pipeline_args = PipelineArgs.from_flat_kwargs(**config_kwargs)
-    model_config = MAXModelConfig.from_pipeline_args(pipeline_args)
-    quantize_pipeline(
-        pipeline_args,
-        sampling_params=SamplingParams.from_input_and_generation_config(
-            params,
-            sampling_params_defaults=model_config.sampling_params_defaults,
-        ),
-        targets=targets,
-        prompt=prompt,
-        quantization_format=quantization_format,
-        image_urls=image_url,
-        num_warmups=num_warmups,
-        profile=profile,
-        profile_top_n=profile_top_n,
-    )
+    if pipeline_args.error_report_dir is not None:
+        _refuse_eager(
+            pipeline_args.runtime.eager,
+            "--error-report-dir names each weight by its checkpoint path, "
+            "which only a compiled graph keeps, so it can't be combined with "
+            "--eager.",
+        )
+    quantize_pipeline(pipeline_args, output=output)
 
 
 @main.command(name="encode", cls=WithLazyPipelineOptions)
@@ -891,8 +1008,7 @@ def encode(prompt: str, num_warmups: int, **config_kwargs: Any) -> None:
     pipeline_encode(pipeline_args, prompt=prompt, num_warmups=num_warmups)
 
 
-@main.command(name="warm-cache", cls=WithLazyPipelineOptions)
-@click.option(
+_virtual_target_option = click.option(
     "--target",
     type=str,
     default=None,
@@ -902,6 +1018,10 @@ def encode(prompt: str, num_warmups: int, **config_kwargs: Any) -> None:
         "compilation without requiring physical hardware."
     ),
 )
+
+
+@main.command(name="warm-cache", cls=WithLazyPipelineOptions)
+@_virtual_target_option
 def cli_warm_cache(target: str | None, **config_kwargs) -> None:
     """Load and compile the model to prepare caches."""
     from max.engine import CompilationStopped
@@ -916,7 +1036,14 @@ def cli_warm_cache(target: str | None, **config_kwargs) -> None:
             f"Compiling for target: {api} ({target_arch}) using virtual devices"
         )
 
+    refusal = (
+        "--eager runs the decoder without compiling it, so max warm-cache has "
+        "no decoder to warm. Drop --eager, or run max warm-interpreter-cache "
+        "to prepare the ops eager mode runs."
+    )
+    _refuse_eager(config_kwargs.get("eager"), refusal)
     pipeline_args = PipelineArgs.from_flat_kwargs(**config_kwargs)
+    _refuse_eager(pipeline_args.runtime.eager, refusal)
     pipeline_config = PipelineConfig.from_args(pipeline_args)
     # Resolve the task rather than taking `retrieve`'s text-generation default,
     # which sends a diffusion pipeline down a branch that reads the main
@@ -935,31 +1062,169 @@ def cli_warm_cache(target: str | None, **config_kwargs) -> None:
 
 
 @main.command(name="export", cls=WithLazyPipelineOptions)
+@_virtual_target_option
 @click.option(
     "--output",
     type=click.Path(path_type=Path),
     required=True,
     help=(
         "Where to write the pipeline artifact directory. ``.m`` is appended"
-        " if missing. The path must not exist."
+        " if missing. If an artifact exported with the same settings is"
+        " there, the export is skipped. One exported with other settings"
+        " needs --overwrite."
     ),
 )
-def cli_export(output: Path, **config_kwargs: Any) -> None:
+@click.option(
+    "--overwrite",
+    is_flag=True,
+    default=False,
+    help="Replace the artifact at --output, whatever settings it has.",
+)
+@click.option(
+    "--format-spec",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    default=None,
+    help=(
+        "The FormatSpec document to store in the artifact, in place of the"
+        " one the architecture names for the checkpoint."
+    ),
+)
+@click.option(
+    "--prefill-token-budget",
+    type=click.IntRange(min=1),
+    default=None,
+    help=(
+        "Prefill tokens the serving engine's scheduler gives one step, per"
+        " data-parallel replica, excluding draft rows. Defaults to the"
+        " compiled input capacity, which it doesn't change."
+    ),
+)
+@click.option(
+    "--prefill-graph-max-tokens",
+    type=click.IntRange(min=0),
+    default=0,
+    help=(
+        "The most tokens per replica a serving engine captures a prefill"
+        " step's device graph for, capped at the prefill token budget. 0"
+        " (the default) captures no prefill step."
+    ),
+)
+def cli_export(
+    output: Path,
+    overwrite: bool,
+    format_spec: Path | None,
+    prefill_token_budget: int | None,
+    prefill_graph_max_tokens: int,
+    target: str | None,
+    **config_kwargs: Any,
+) -> None:
     """Build the pipeline and export it as a ``.m`` pipeline artifact.
 
     Takes the same pipeline options as ``serve`` and ``generate`` and builds
     the pipeline the same way, so the artifact holds the graphs a served
-    pipeline compiles, keyed by role.
+    pipeline compiles, keyed by role, and the overlap helper graphs a serving
+    engine may load. For an architecture with weight rules, it also holds the
+    rules its checkpoint loads through. With ``--target``, it compiles for
+    that target on virtual devices, so no GPU is needed.
+
+    With ``--quantization-format`` and ``--targets``, the named linears
+    quantize inside those graphs via the pipeline's on-the-fly quantization
+    config. The weights the MEFs load stay the checkpoint's.
+
+    With ``--error-report-dir``, the graphs also measure each quantized
+    weight's error. The print stays in the MEF and runs whenever the graph
+    runs.
     """
     from max._artifact import ArtifactError
-    from max._artifact.export import export_pipeline
+    from max._artifact.export import export_input_changes, export_pipeline
+    from max._artifact.serialization import artifact_path
+    from max._artifact.value_types import JsonValue, sha256_file
     from max.pipelines import PipelineArgs, PipelineConfig
 
-    pipeline_config = PipelineConfig.from_args(
-        PipelineArgs.from_flat_kwargs(**config_kwargs)
+    if target:
+        # The device options already switched to virtual devices for it.
+        logging.info("Exporting for target %s on virtual devices", target)
+        # Virtual devices have no memory to size the batch from, and the
+        # artifact records the batch size and captures every size up to it.
+        if config_kwargs.get("max_batch_size") is None:
+            raise click.UsageError(
+                "--target compiles on virtual devices, which cannot size the"
+                " batch; pass --max-batch-size"
+            )
+
+    refusal = (
+        "--eager runs the decoder without compiling it, so max export has "
+        "nothing to export. Drop --eager."
     )
+    ctx = click.get_current_context()
+    quantization_format = config_kwargs.get("quantization_format")
+    targets = config_kwargs.get("targets") or ()
+    if (
+        quantization_format is None
+        and ctx.get_parameter_source("targets")
+        is not click.core.ParameterSource.DEFAULT
+    ):
+        raise click.ClickException(
+            "Pass --quantization-format to insert the --targets quantizers"
+            " into the exported graphs."
+        )
+    if quantization_format is not None and not targets:
+        raise click.ClickException(
+            "Pass --targets with one or more module-path regexes of the"
+            " linears to quantize."
+        )
+    if (
+        config_kwargs.get("error_report_dir") is not None
+        and quantization_format is None
+    ):
+        raise click.ClickException(
+            "--error-report-dir measures the --quantization-format"
+            " quantizers, so it needs that option."
+        )
+    _refuse_eager(config_kwargs.get("eager"), refusal)
+    pipeline_args = PipelineArgs.from_flat_kwargs(**config_kwargs)
+    _refuse_eager(pipeline_args.runtime.eager, refusal)
+    inputs: dict[str, JsonValue] = {
+        "pipeline": pipeline_args.model_dump(
+            mode="json", exclude=_EXPORT_IGNORED_ARGS
+        ),
+        "target": target,
+        "format_spec_sha256": sha256_file(format_spec)
+        if format_spec is not None
+        else None,
+        "prefill_token_budget": prefill_token_budget,
+        "prefill_graph_max_tokens": prefill_graph_max_tokens,
+    }
+    dest = artifact_path(output)
+    # Before the config resolves, so a skip is quick.
+    if dest.exists() and not overwrite:
+        try:
+            changes = export_input_changes(dest, inputs)
+        except ArtifactError as e:
+            raise click.ClickException(str(e)) from e
+        if not changes:
+            click.echo(
+                f"{dest} is already exported with these settings. Pass"
+                " --overwrite to export it again."
+            )
+            return
+        listed = "".join(f"\n  {change}" for change in changes)
+        raise click.ClickException(
+            f"{dest} already exists and doesn't match these settings:{listed}"
+            "\nIf this command is intentional, add --overwrite to replace"
+            f" {dest}."
+        )
+    pipeline_config = PipelineConfig.from_args(pipeline_args)
     try:
-        dest = export_pipeline(pipeline_config, output)
+        dest = export_pipeline(
+            pipeline_config,
+            output,
+            format_spec,
+            prefill_token_budget=prefill_token_budget,
+            prefill_capture_tokens=prefill_graph_max_tokens,
+            inputs=inputs,
+            overwrite=overwrite,
+        )
     except ArtifactError as e:
         raise click.ClickException(str(e)) from e
     click.echo(f"Exported pipeline artifact to {dest}")

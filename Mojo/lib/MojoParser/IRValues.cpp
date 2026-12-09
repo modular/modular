@@ -19,11 +19,13 @@
 #include "ExprNodes.h"
 #include "IREmitter.h"
 #include "OverloadSet.h"
+#include "Signatures.h"
 
 #include "Mojo/Interpreter/InterpreterAttrs.h"
 #include "Mojo/KGENDialect/KGENTypes.h"
 #include "Mojo/LITDialect/LITOps.h"
 #include "Mojo/LITDialect/LITUtils.h"
+#include "Mojo/MojoParser/DeclResolver.h"
 #include "Mojo/MojoParser/ExprNode.h"
 #include "Mojo/POPDialect/POPTypes.h"
 
@@ -99,6 +101,13 @@ static raw_ostream &printStorage(raw_ostream &os,
       // Print the inferred attribute expression (e.g. `.f64`).
       val.getExpr()->print(os);
     }
+  } else if (auto val = dyn_cast<LambdaUValue>(storage)) {
+    if (isDump)
+      os << "LambdaUValue: ";
+    if (!val)
+      os << "<<NULL>>";
+    else
+      os << "lambda " << val.getPartialSignature();
   } else if (auto val = dyn_cast<MLValue>(storage)) {
     if (isDump)
       os << "ML: ";
@@ -132,6 +141,9 @@ raw_ostream &LIT::operator<<(raw_ostream &os, PValue value) {
   return printStorage(os, value);
 }
 raw_ostream &LIT::operator<<(raw_ostream &os, OverloadSetUValue value) {
+  return printStorage(os, value);
+}
+raw_ostream &LIT::operator<<(raw_ostream &os, LambdaUValue value) {
   return printStorage(os, value);
 }
 raw_ostream &LIT::operator<<(raw_ostream &os, InitializerUValue value) {
@@ -221,6 +233,7 @@ static ASTType getTypeFrom(AnyValue::Storage storage) {
   assert(!isa<OverloadSetUValue>(storage) && "overloaded rvalue has no type");
   assert(!isa<InferredBaseAttrRefUValue>(storage) &&
          "inferred base attr ref has no type");
+  assert(!isa<LambdaUValue>(storage) && "unresolved lambda has no type");
   llvm_unreachable("unknown IRValue");
 }
 
@@ -466,6 +479,178 @@ OverloadSetUValue OverloadSetUValue::create(OverloadSet &&set) {
 }
 
 //===----------------------------------------------------------------------===//
+// LambdaUValue
+//===----------------------------------------------------------------------===//
+
+/// Reference-counted storage that keeps LambdaUValue copyable.
+struct LambdaUValue::LambdaWrapper
+    : public NonAtomicallyReferenceCounted<LambdaWrapper> {
+  SMLoc loc;
+
+  ArrayRef<ParsedArgument> args;
+  ArrayRef<ParsedArgument> params;
+  const ParsedArgument *resultArg = nullptr;
+
+  const ExprNode *bodyExpr = nullptr;
+
+  ArrayRef<Capture> captures;
+  bool hasExplicitCaptureList = false; // whether a `{...}` was written at all
+  std::optional<CaptureConvention> captureAllByConvention;
+
+  FnTypeGeneratorType partialSig;
+};
+
+LambdaUValue::LambdaUValue() = default;
+LambdaUValue::LambdaUValue(const LambdaUValue &existing)
+    : storage(existing.storage.copy()) {}
+LambdaUValue::LambdaUValue(RCRef<LambdaWrapper> storage)
+    : storage(std::move(storage)) {}
+LambdaUValue::~LambdaUValue() = default;
+
+LambdaUValue &LambdaUValue::operator=(const LambdaUValue &existing) {
+  storage = existing.storage.copy();
+  return *this;
+}
+
+LambdaUValue
+LambdaUValue::create(SMLoc loc, FnTypeGeneratorType partialSignature,
+                     ArrayRef<ParsedArgument> params,
+                     ArrayRef<ParsedArgument> args,
+                     const ParsedArgument *resultArg, const ExprNode *bodyExpr,
+                     ArrayRef<Capture> captures, bool hasExplicitCaptureList,
+                     std::optional<CaptureConvention> captureAllByConvention) {
+  assert(params.size() <= partialSignature.getInputParamTypes().size() &&
+         args.size() <= partialSignature.getArguments().size() &&
+         "more user parameters or arguments than the signature has");
+  auto *wrapper = new LambdaWrapper();
+  wrapper->loc = loc;
+  wrapper->args = args;
+  wrapper->params = params;
+  assert(resultArg);
+  wrapper->resultArg = resultArg;
+  wrapper->bodyExpr = bodyExpr;
+  wrapper->captures = captures;
+  wrapper->hasExplicitCaptureList = hasExplicitCaptureList;
+  wrapper->captureAllByConvention = captureAllByConvention;
+  wrapper->partialSig = partialSignature;
+  return LambdaUValue(takeRCRef(wrapper));
+}
+
+SMLoc LambdaUValue::getLoc() const { return storage->loc; }
+FnTypeGeneratorType LambdaUValue::getPartialSignature() const {
+  return storage->partialSig;
+}
+ArrayRef<ParsedArgument> LambdaUValue::getParams() const {
+  return storage->params;
+}
+ArrayRef<ParsedArgument> LambdaUValue::getArgs() const { return storage->args; }
+const ParsedArgument &LambdaUValue::getResultArg() const {
+  return *storage->resultArg;
+}
+const ExprNode *LambdaUValue::getBodyExpr() const { return storage->bodyExpr; }
+ArrayRef<LambdaUValue::Capture> LambdaUValue::getCaptures() const {
+  return storage->captures;
+}
+bool LambdaUValue::hasExplicitCaptureList() const {
+  return storage->hasExplicitCaptureList;
+}
+std::optional<CaptureConvention>
+LambdaUValue::getCaptureAllByConvention() const {
+  return storage->captureAllByConvention;
+}
+
+FnTypeGeneratorType LambdaUValue::finalizeWithoutCtxSig(IREmitter &emitter,
+                                                        Type resultType) const {
+  assert(!isa<UnresolvedType>(resultType));
+  SharedState &shared = emitter.shared;
+  MLIRContext *ctx = shared.getContext();
+
+  FnTypeGeneratorType partialSig = getPartialSignature();
+  FuncType partialBody = partialSig.getBody();
+  ArrayRef<Type> argTypes = partialBody.getArguments();
+  ArrayRef<ArgConvention> argConventions = partialBody.getArgConventions();
+  PogListAttr argListAttrs = partialBody.getArgListAttrs();
+  ArrayRef<PogMetadataAttr> argPogs = argListAttrs.getPogs();
+  auto metadata = cast<FnOriginMetadataAttr>(partialBody.getMetadata());
+
+  FnEffects partialEffects = partialBody.getFnEffects();
+  bool mightThrow = partialEffects.isThrows() || partialEffects.isUnresolved();
+  bool hasResultSlot = partialBody.hasMemoryOnlyResult();
+  size_t numUserArgs = argTypes.size() - mightThrow - hasResultSlot;
+
+  // If error/result type are specified, adjust the number of implicit origin
+  // created for them: they will be added later when resolving the types.
+  size_t numImplicitOrigins = metadata.getNumImplicitOriginDecls();
+  if (!isa<UnresolvedType>(partialBody.getUserThrownType()))
+    --numImplicitOrigins;
+  if (!isa<UnresolvedType>(partialBody.getUserResultType()))
+    --numImplicitOrigins;
+
+  // Finalize the arg types of the function types first.
+  SmallVector<Type> newArgTypes(argTypes.take_front(numUserArgs));
+  SmallVector<PogMetadataAttr> newPogs(argPogs.take_front(numUserArgs));
+  SmallVector<ArgConvention> newConventions(
+      argConventions.take_front(numUserArgs));
+  // A typed argument without a convention already defaults to `imm` during
+  // parsing.
+  assert(llvm::none_of(newConventions,
+                       [](ArgConvention convention) {
+                         return convention == ArgConvention::Unresolved;
+                       }) &&
+         "typed lambda argument has an unresolved convention");
+
+  // A util to add result/error slot to the fn sig.
+  auto addSlot = [&](ASTType type, ArgConvention convention,
+                     PogMetadataAttr pog) {
+    auto origin =
+        ImplicitOriginRefAttr::get(ctx, /*depth=*/0, numImplicitOrigins++,
+                                   OriginType::get(ctx, /*isMutable=*/true));
+    newArgTypes.push_back(RefType::get(type, origin));
+    newConventions.push_back(convention);
+    newPogs.push_back(pog);
+  };
+
+  // Default to no effect.
+  FnEffects effects =
+      partialEffects.isUnresolved() ? FnEffects() : partialEffects;
+
+  ASTType thrownType;
+  if (effects.isThrows()) {
+    // If the effect is set to be thrown, but the type is unspecified, default
+    // the error type to `std.Error`.
+    thrownType = partialBody.getUserThrownType();
+    if (isa<UnresolvedType>(thrownType))
+      thrownType =
+          shared.lookupBuiltinType("Error", emitter.getDeclScope(), getLoc());
+    // TODO: make this an error.
+    assert(thrownType && "failed to resolve std.Error type?");
+    addSlot(thrownType, ArgConvention::ByRefError, argPogs[numUserArgs]);
+  }
+
+  Type abiResultType = resultType;
+  if (effects.isThrows() || effects.isAsync() ||
+      ASTType(resultType).getRegisterPassability(storage->loc, shared) ==
+          TypeConvention::MemoryOnly) {
+    assert(hasResultSlot && "a partial signature always has a result slot");
+    addSlot(resultType, ArgConvention::ByRefResult, argPogs.back());
+    if (effects.isThrows())
+      abiResultType = SIMDType::getScalarBoolType(ctx);
+    else
+      abiResultType = shared.getNoneType();
+  }
+
+  auto newMetadata = FnOriginMetadataAttr::get(
+      ctx, numImplicitOrigins, metadata.getCaptureOrigins(),
+      metadata.getDefinesInteriorOrigins(), metadata.getNestedOriginAccess(),
+      metadata.getAccessSets());
+  auto newBody = FuncType::get(
+      FunctionType::get(ctx, newArgTypes, {abiResultType}), newConventions,
+      effects, newMetadata, argListAttrs.cloneWith(newPogs));
+  FnTypeGeneratorType signature = partialSig.getWithBody(newBody);
+  return signature;
+}
+
+//===----------------------------------------------------------------------===//
 // InitializerUValue
 //===----------------------------------------------------------------------===//
 
@@ -559,7 +744,7 @@ InitializerUValue::getOperandsForInferredType(ASTType type, ExprDest &&dest,
     // {} turns into a dict with PythonObject.
 
     // Convert MySet[*(0, 0)] to MySet[?] so we can infer the parameter(s).
-    type = type.getWithUnknownParametersReplaced(emitter.shared);
+    type = type.extractAndRelinkParamRef(emitter.shared);
     if (operands.values.empty()) {
       auto getEmptyList = [&]() -> AnyValue {
         return InitializerUValue::create(InitializerUValue::kListLiteral,
@@ -728,6 +913,31 @@ CValue InitializerUValue::emitAsCValue(IREmitter &emitter, ExprDest &dest) {
   }
   }
   return {};
+}
+
+CValue LambdaUValue::emitAsCValue(IREmitter &emitter, ExprDest &dest) {
+  FnTypeGeneratorType ctxSig = nullptr;
+  bool requireThin = false;
+  if (auto expectType = dest.getExpectedTypeIfSpecified();
+      expectType && sugarIsa<FnTypeGeneratorType>(expectType)) {
+    // If the ctxSig is a fn pointer, just use it as the ctx signature, in that
+    // case, we must be emitting a thin lambda (since user can never spell out a
+    // anonymous closure type).
+    ctxSig = sugarCast<FnTypeGeneratorType>(expectType);
+    requireThin = true;
+  }
+  auto cVal = emitter.getDeclResolver()
+                  .resolveAnonymousClosure(*this, ctxSig, requireThin, emitter)
+                  .getIfCValue();
+  return emitter.emitResult(cVal, getBodyExpr(), dest).getIfCValue();
+}
+
+CValue LambdaUValue::emitAsCValue(IREmitter &emitter,
+                                  FnTypeGeneratorType ctxSig,
+                                  bool requireThin) {
+  return emitter.getDeclResolver()
+      .resolveAnonymousClosure(*this, ctxSig, requireThin, emitter)
+      .getIfCValue();
 }
 
 //===----------------------------------------------------------------------===//

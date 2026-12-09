@@ -231,7 +231,7 @@ While `TileTensor` is often used on the GPU, you can also use it to create
 tensors for use on the CPU.
 
 To create a `TileTensor` for use on the CPU, you need a
-[`Layout`](/api/mojo/layout/tile_layout/Layout/) and a block of memory to store
+[`Layout`](/api/mojo/layout/layout/Layout/) and a block of memory to store
 the tensor data. A common way to allocate memory for a `TileTensor` is to use an
 [`Array`](https://mojolang.org/docs/std/collections/array/Array/) or a `List`:
 
@@ -355,8 +355,9 @@ initializing a `TileTensor` from the CPU and passing it to a GPU kernel.
 ```mojo
 from max.gpu import global_idx
 from max.gpu.host import DeviceContext
-from layout import TileTensor
-from layout.tile_layout import row_major
+from layout import MutTileTensor, TileTensor
+from layout.layout import row_major
+
 
 def initialize_tensor_from_cpu_example() raises:
     comptime dtype = DType.float32
@@ -368,11 +369,12 @@ def initialize_tensor_from_cpu_example() raises:
     comptime input_layout = row_major[rows, cols]()
     comptime size: Int = rows * cols
 
-    def kernel(tensor: TileTensor[dtype, type_of(input_layout), MutAnyOrigin]):
+    def kernel(
+        tensor: MutTileTensor[dtype, type_of(input_layout), MutUntrackedOrigin],
+    ):
         comptime assert tensor.flat_rank == 2
-        if (
-            global_idx.y < Int(tensor.dim[0]())
-            and global_idx.x < Int(tensor.dim[1]())
+        if global_idx.y < Int(tensor.dim[0]()) and global_idx.x < Int(
+            tensor.dim[1]()
         ):
             tensor[global_idx.y, global_idx.x] = (
                 tensor[global_idx.y, global_idx.x] + 1
@@ -389,7 +391,7 @@ def initialize_tensor_from_cpu_example() raises:
         host_buf[i] = Scalar[dtype](i)
         expected_values[i] = Scalar[dtype](i + 1)
     ctx.enqueue_copy(dev_buf, host_buf)
-    var tensor = TileTensor(dev_buf, input_layout).as_unsafe_any_origin()
+    var tensor = TileTensor(dev_buf, input_layout)
 
     ctx.enqueue_function[kernel](
         tensor,
@@ -398,6 +400,9 @@ def initialize_tensor_from_cpu_example() raises:
     )
     ctx.enqueue_copy(host_buf, dev_buf)
     ctx.synchronize()
+    # Mojo destroys a value after its last use. Using `dev_buf` here keeps
+    # it alive until the queued work no longer needs it.
+    _ = dev_buf^
 
     for i in range(rows * cols):
         if host_buf[i] != expected_values[i]:
@@ -408,10 +413,13 @@ def initialize_tensor_from_cpu_example() raises:
             )
 ```
 
-The origin cast matches the kernel's `MutAnyOrigin` parameter. It doesn't make
-device memory accessible on the host or change who owns it. The cast disables
-origin and exclusivity checks, so keep the device buffer alive until the queued
-work finishes. The example synchronizes before reading the copied host buffer.
+The kernel takes a `MutTileTensor` with the `MutUntrackedOrigin` origin, because
+`enqueue_function()` can't infer the origin of a kernel argument. The tensor
+converts to that origin when you pass it. The kernel runs after
+`enqueue_function()` returns, so the example uses `dev_buf` after the final
+`synchronize()` call to keep the buffer alive until the queued work finishes.
+For details, see
+[Keep a buffer alive until the work finishes](/gpu/memory-management/#keep-a-buffer-alive-until-the-work-finishes).
 
 #### Creating a `TileTensor` in shared or local memory
 
@@ -429,7 +437,7 @@ from layout import stack_allocation, row_major
 
 comptime tile_layout = row_major[block_size, block_size]()
 var shared_tile = stack_allocation[
-    dtype, address_space=.SHARED
+    dtype, address_space=.shared
 ](tile_layout)
 ```
 
@@ -482,9 +490,9 @@ both tensors, instead of doing a bunch of math with thread and block indexes.
 The [`TileTensor` layouts](/tile-tensor/layouts/) page describes
 *tiled layouts*, which organize tensor elements by tile, so that all of the
 elements in a given tile are either contiguous in memory
-([`blocked_product()`](/api/mojo/layout/tile_layout/blocked_product/))
+([`blocked_product()`](/api/mojo/layout/layout/blocked_product/))
 or easily addressed by logical coordinates
-([`zipped_divide()`](/api/mojo/layout/tile_layout/zipped_divide/)).
+([`zipped_divide()`](/api/mojo/layout/layout/zipped_divide/)).
 
 These functions are distinct from the `TileTensor.tile()` method, which extracts
 a sub-tensor from a parent tensor. The `tile()` method works on both flat and
@@ -555,7 +563,7 @@ second along the column mode.
 ```mojo
 from std.collections import Array
 from layout import TileTensor
-from layout.tile_layout import blocked_product, row_major
+from layout.layout import blocked_product, row_major
 
 # A tiled layout: a 2x2 grid of 3x4 fragments. `blocked_product()`
 # puts the fragment first in each mode: shape ((3, 2), (4, 2)).
@@ -587,7 +595,7 @@ mode's leading leaves, the last one possibly cut to a divisor of its extent;
 any other size is a compile-time error. See
 [`TileTensor` layouts](/tile-tensor/layouts/#nested-layouts) for how to
 construct nested layouts with
-[`blocked_product()`](/api/mojo/layout/tile_layout/blocked_product/)
+[`blocked_product()`](/api/mojo/layout/layout/blocked_product/)
 and other functions.
 
 ### Iterating over tiles
@@ -1002,9 +1010,12 @@ from max.gpu import (
 )
 from max.gpu.host import DeviceContext
 from max.gpu.memory import async_copy_commit_group, async_copy_wait_all
-from layout import TileTensor, stack_allocation
-from layout.tile_io import GenericToSharedAsyncTileCopier, SharedToGenericTileCopier
-from layout.tile_layout import row_major
+from layout import MutTileTensor, TileTensor, stack_allocation
+from layout.tile_io import (
+    GenericToSharedAsyncTileCopier,
+    SharedToGenericTileCopier,
+)
+from layout.layout import row_major
 from std.sys import align_of
 
 
@@ -1019,7 +1030,7 @@ def tile_copier_example() raises:
     comptime simd_width = 4
 
     def kernel(
-        tensor: TileTensor[dtype, type_of(input_layout), MutAnyOrigin]
+        tensor: MutTileTensor[dtype, type_of(input_layout), MutUntrackedOrigin],
     ):
         comptime assert tensor.flat_rank == 2
         var global_tile = tensor.tile[block_size, block_size](
@@ -1028,12 +1039,14 @@ def tile_copier_example() raises:
         comptime tile_layout = row_major[block_size, block_size]()
         var shared_tile = stack_allocation[
             dtype,
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=align_of[SIMD[dtype, simd_width]](),
         ](tile_layout)
         comptime assert shared_tile.flat_rank == 2
 
-        comptime thread_layout = row_major[WARP_SIZE // simd_width, simd_width]()
+        comptime thread_layout = row_major[
+            WARP_SIZE // simd_width, simd_width
+        ]()
 
         GenericToSharedAsyncTileCopier[
             thread_layout, num_threads=block_size * block_size
@@ -1063,7 +1076,7 @@ def tile_copier_example() raises:
     var dev_buf = ctx.enqueue_create_buffer[dtype](rows * cols)
     for i in range(rows * cols):
         host_buf[i] = Float32(i)
-    var tensor = TileTensor(dev_buf, input_layout).as_unsafe_any_origin()
+    var tensor = TileTensor(dev_buf, input_layout)
     ctx.enqueue_copy(dev_buf, host_buf)
     ctx.enqueue_function[kernel](
         tensor,
@@ -1072,12 +1085,13 @@ def tile_copier_example() raises:
     )
     ctx.enqueue_copy(host_buf, dev_buf)
     ctx.synchronize()
+    # Mojo destroys a value after its last use. Using `dev_buf` here keeps
+    # it alive until the queued work no longer needs it.
+    _ = dev_buf^
     for i in range(rows * cols):
         if host_buf[i] != Float32(i + 1):
             raise Error(
-                String(
-                    "Unexpected value ", host_buf[i], " at position ", i
-                )
+                String("Unexpected value ", host_buf[i], " at position ", i)
             )
 ```
 

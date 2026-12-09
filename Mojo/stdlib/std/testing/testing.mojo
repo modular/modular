@@ -134,20 +134,57 @@ def assert_equal[
         )
 
 
+@inline(.always)
+def assert_equal[
+    T: Equatable & Writable,
+    //,
+](
+    lhs: Optional[T],
+    rhs: T,
+    msg: String = "",
+    *,
+    location: Optional[SourceLocation] = None,
+) raises:
+    """Asserts that an `Optional` holds a value equal to `rhs`. If it is empty
+    or holds a different value, an Error is raised.
+
+    Parameters:
+        T: The type of the value the `Optional` holds.
+
+    Args:
+        lhs: The `Optional` to check.
+        rhs: The value `lhs` must hold.
+        msg: The message to be printed if the assertion fails.
+        location: The location of the error (defaults to `call_location`).
+
+    Raises:
+        An Error with the provided message if assert fails and `None` otherwise.
+    """
+    if case .some(value) = lhs:
+        if value == rhs:
+            return
+    raise _assert_cmp_error["`left == right` comparison"](
+        String(lhs),
+        String(rhs),
+        msg=msg,
+        loc=location.or_else(call_location()),
+    )
+
+
 # TODO: Remove the PythonObject, String and List overloads once we have
 # more powerful traits.
 
 
 # TODO(MSTDL-1071):
 #   Once Mojo supports parametric traits, implement Equatable for
-#   StringSlice such that string slices with different origin types can be
+#   StringSpan such that string slices with different origin types can be
 #   compared, then drop this overload.
 @inline(.always)
 def assert_equal[
-    O1: ImmOrigin, O2: ImmOrigin
+    lhs_origin: ImmOrigin, rhs_origin: ImmOrigin
 ](
-    lhs: List[StringSlice[O1]],
-    rhs: List[StringSlice[O2]],
+    lhs: List[StringSpan[lhs_origin]],
+    rhs: List[StringSpan[rhs_origin]],
     msg: String = "",
     *,
     location: Optional[SourceLocation] = None,
@@ -155,8 +192,8 @@ def assert_equal[
     """Asserts that two lists are equal.
 
     Parameters:
-        O1: The origin of lhs.
-        O2: The origin of rhs.
+        lhs_origin: The origin of lhs.
+        rhs_origin: The origin of rhs.
 
     Args:
         lhs: The left-hand side list.
@@ -170,7 +207,7 @@ def assert_equal[
 
     # Cast `rhs` to have the same origin as `lhs`, so that we can delegate to
     # `List.__ne__`.
-    var rhs_origin_casted = rebind[List[StringSlice[O1]]](rhs).copy()
+    var rhs_origin_casted = rebind[List[StringSpan[lhs_origin]]](rhs).copy()
 
     if lhs != rhs_origin_casted:
         raise _assert_cmp_error["`left == right` comparison"](
@@ -209,13 +246,13 @@ def assert_equal[
 
 @inline(.always)
 def assert_equal(
-    lhs: StringSlice,
-    rhs: StringSlice,
+    lhs: StringSpan,
+    rhs: StringSpan,
     msg: String = "",
     *,
     location: Optional[SourceLocation] = None,
 ) raises:
-    """Asserts that a `StringSlice` is equal to a `String`.
+    """Asserts that a `StringSpan` is equal to a `String`.
 
     Args:
         lhs: The left-hand side value.
@@ -467,9 +504,9 @@ def _create_colored_diff(lhs: String, rhs: String) -> String:
     """
     return String(
         "\n   left: ",
-        _colorize_diff_string[Color.RED](lhs, rhs),
+        _colorize_diff_string[.red](lhs, rhs),
         "\n  right: ",
-        _colorize_diff_string[Color.GREEN](rhs, lhs),
+        _colorize_diff_string[.green](rhs, lhs),
     )
 
 
@@ -486,103 +523,404 @@ def _assert_cmp_error[
     return _assert_error(err, loc)
 
 
-struct assert_raises:
-    """Context manager that asserts that the block raises an exception.
+@inline(.always)
+def assert_raises(*, location: Optional[SourceLocation] = None) -> AssertRaises:
+    """Asserts that the `with` block raises an error of any type.
 
-    You can use this to test expected error cases, and to test that the correct
-    errors are raised. Works with `Error` and any custom `Writable` error type.
-    For instance:
+    Args:
+        location: The source location reported when the block doesn't raise
+            (defaults to the call location).
+
+    Returns:
+        An `AssertRaises` context manager.
+
+    Examples:
 
     ```mojo
     from std.testing import assert_raises
 
-    # Good! Caught the raised error, test passes
     with assert_raises():
         raise Error("SomeError")
-
-    # Also good!
-    with assert_raises(contains="Some"):
-        raise Error("SomeError")
-
-    # This will assert, we didn't raise
-    with assert_raises():
-        pass
-
-    # This will let the underlying error propagate, failing the test
-    with assert_raises(contains="Some"):
-        raise Error("OtherError")
     ```
     """
+    return AssertRaises(location.or_else(call_location()))
 
-    var message_contains: Optional[String]
-    """If present, check that the error message contains this literal string."""
 
-    var call_location: SourceLocation
-    """Assigned the value returned by call_locations() at Self.__init__."""
+@inline(.always)
+def assert_raises(
+    *, contains: String, location: Optional[SourceLocation] = None
+) -> AssertRaisesWithMessage:
+    """Asserts that the `with` block raises an error with a matching message.
 
-    @inline(.always)
-    def __init__(out self, *, location: Optional[SourceLocation] = None):
-        """Construct a context manager with no message pattern.
+    The raised error must be `Writable`. An error whose message doesn't contain
+    `contains` propagates out of the `with` block.
+
+    Args:
+        contains: The text the error message must contain.
+        location: The source location reported when the block doesn't raise
+            (defaults to the call location).
+
+    Returns:
+        An `AssertRaisesWithMessage` context manager.
+
+    Examples:
+
+    ```mojo
+    from std.testing import assert_raises
+
+    with assert_raises(contains="Some"):
+        raise Error("SomeError")
+    ```
+    """
+    return AssertRaisesWithMessage(contains, location.or_else(call_location()))
+
+
+@inline(.always)
+def assert_raises[
+    T: AnyType
+](*, location: Optional[SourceLocation] = None) -> AssertRaisesWithType[T]:
+    """Asserts that the `with` block raises an error of type `T`.
+
+    Only the error type is checked, not its contents. An error of any other
+    type propagates out of the `with` block.
+
+    The check uses the block's static error type. A function declared with
+    plain `raises` raises `Error`, so an error of type `T` that it raises
+    reaches the block as `Error` and doesn't match.
+
+    Parameters:
+        T: The expected error type.
+
+    Args:
+        location: The source location reported when the block doesn't raise
+            (defaults to the call location).
+
+    Returns:
+        An `AssertRaisesWithType` context manager.
+
+    Examples:
+
+    ```mojo
+    from std.testing import assert_raises
+
+    @fieldwise_init
+    struct MyError(Copyable, Writable):
+        var message: String
+
+    with assert_raises[MyError]():
+        raise MyError("something broke")
+    ```
+    """
+    return AssertRaisesWithType[T](location.or_else(call_location()))
+
+
+@inline(.always)
+def assert_raises[
+    E: Equatable, origin: ImmOrigin, //
+](
+    *, ref[origin] error: E, location: Optional[SourceLocation] = None
+) -> AssertRaisesWithCheckedError[E, _ErrorEquals[E, origin]]:
+    """Asserts that the `with` block raises an error equal to `error`.
+
+    The raised error must have type `E` and compare equal to `error`. Any other
+    error propagates out of the `with` block. For an error type that isn't
+    `Equatable`, use `assert_raises(check=...)`.
+
+    The check uses the block's static error type. A function declared with
+    plain `raises` raises `Error`, so an error of type `E` that it raises
+    reaches the block as `Error` and doesn't match.
+
+    Parameters:
+        E: The expected error type.
+        origin: The origin of `error`.
+
+    Args:
+        error: The error the raised error must equal.
+        location: The source location reported when the block doesn't raise
+            (defaults to the call location).
+
+    Returns:
+        An `AssertRaisesWithCheckedError` context manager.
+
+    Examples:
+
+    ```mojo
+    from std.testing import assert_raises
+
+    @fieldwise_init
+    struct MyError(Copyable, Equatable, Writable):
+        var code: Int
+
+    with assert_raises(error=MyError(42)):
+        raise MyError(42)
+    ```
+    """
+    return assert_raises(
+        check=_ErrorEquals(error), location=location.or_else(call_location())
+    )
+
+
+@inline(.always)
+def assert_raises[
+    E: AnyType, F: def(E) -> Bool
+](
+    *, var check: F, location: Optional[SourceLocation] = None
+) -> AssertRaisesWithCheckedError[E, F]:
+    """Asserts that the `with` block raises an error that passes `check`.
+
+    The raised error must have type `E`, and `check` must return `True` for it.
+    Any other error propagates out of the `with` block. Use it to check the
+    fields of an error, including one whose type isn't `Equatable`.
+
+    The check uses the block's static error type. A function declared with
+    plain `raises` raises `Error`, so an error of type `E` that it raises
+    reaches the block as `Error` and doesn't match.
+
+    Parameters:
+        E: The expected error type, inferred from the argument type of `check`.
+        F: The type of `check`.
+
+    Args:
+        check: A function that returns `True` when the raised error is the
+            expected one.
+        location: The source location reported when the block doesn't raise
+            (defaults to the call location).
+
+    Returns:
+        An `AssertRaisesWithCheckedError` context manager.
+
+    Examples:
+
+    ```mojo
+    from std.testing import assert_raises
+
+    @fieldwise_init
+    struct MyError(Copyable, Writable):
+        var code: Int
+
+    with assert_raises(check=lambda (e: MyError) -> Bool: e.code == 42):
+        raise MyError(42)
+    ```
+    """
+    return {check^, location.or_else(call_location())}
+
+
+def _no_raise_error(location: SourceLocation) -> Error:
+    return Error(t"AssertionError: Didn't raise at {location}")
+
+
+struct AssertRaises:
+    """Asserts that the `with` block raises an error of any type.
+
+    Construct it with `assert_raises()`.
+    """
+
+    var _call_location: SourceLocation
+
+    def __init__(out self, location: SourceLocation):
+        """Constructs a context manager that matches any error.
 
         Args:
-            location: The location of the error (defaults to `call_location`).
+            location: The location reported when the block doesn't raise.
         """
-        self.message_contains = None
-        self.call_location = location.or_else(call_location())
-
-    @inline(.always)
-    def __init__(
-        out self,
-        *,
-        contains: String,
-        location: Optional[SourceLocation] = None,
-    ):
-        """Construct a context manager matching specific errors.
-
-        Args:
-            contains: The test will only pass if the error message
-                includes the literal text passed.
-            location: The location of the error (defaults to `call_location`).
-        """
-        self.message_contains = contains
-        self.call_location = location.or_else(call_location())
+        self._call_location = location
 
     def __enter__(self):
-        """Enter the context manager."""
+        """Enters the context manager."""
         pass
 
     def __exit__(self) raises:
-        """Exit the context manager with no error.
+        """Raises an assertion error because the block didn't raise.
 
         Raises:
-            AssertionError: Always. The block must raise to pass the test.
+            Error: Always, because the block must raise.
         """
-        raise Error("AssertionError: Didn't raise at ", self.call_location)
+        raise _no_raise_error(self._call_location)
 
-    def __exit__[E: AnyType](self, error: E) raises -> Bool:
-        """Exit the context manager with an error.
-
-        Works with `Error` and any custom `Writable` error type. When
-        `contains` is specified, the error type must be `Writable` so
-        it can be converted to a string for matching.
+    @inline(.always)
+    def __exit__[CaughtError: AnyType](self, error: CaughtError) -> Bool:
+        """Suppresses the error the block raised.
 
         Parameters:
-            E: The error type.
+            CaughtError: The error type.
 
         Args:
             error: The error raised.
 
+        Returns:
+            Always `True`.
+        """
+        return True
+
+
+struct AssertRaisesWithMessage:
+    """Asserts that the `with` block raises an error with a matching message.
+
+    Construct it with `assert_raises(contains=...)`.
+    """
+
+    var _call_location: SourceLocation
+    var _message_contains: String
+
+    def __init__(out self, message_contains: String, location: SourceLocation):
+        """Constructs a context manager that matches on the error message.
+
+        Args:
+            message_contains: The literal text the error message must contain.
+            location: The location reported when the block doesn't raise.
+        """
+        self._call_location = location
+        self._message_contains = message_contains
+
+    def __enter__(self):
+        """Enters the context manager."""
+        pass
+
+    def __exit__(self) raises:
+        """Raises an assertion error because the block didn't raise.
+
         Raises:
-            Error: If `contains` is set and the error message doesn't
-                include the expected string, or if `contains` is set
-                but the error type is not `Writable`.
+            Error: Always, because the block must raise.
+        """
+        raise _no_raise_error(self._call_location)
+
+    def __exit__[CaughtError: AnyType](self, error: CaughtError) -> Bool:
+        """Checks whether the error message contains `message_contains`.
+
+        Parameters:
+            CaughtError: The error type.
+
+        Args:
+            error: The error raised.
 
         Returns:
-            True if the error was successfully caught and matched.
+            `True` if the error message contains `message_contains`. `False`
+            lets the error propagate.
+
+        Constraints:
+            `CaughtError` must be `Writable`.
         """
-        if case .Some(message_contains) = self.message_contains:
-            comptime assert conforms_to(
-                E, Writable
-            ), "assert_raises(contains=...) requires a Writable error type"
-            return message_contains in String(error)
-        return True
+        comptime assert conforms_to(
+            CaughtError, Writable
+        ), "assert_raises(contains=...) requires a Writable error type"
+
+        return self._message_contains in String(error)
+
+
+struct AssertRaisesWithType[T: AnyType]:
+    """Asserts that the `with` block raises an error of type `T`.
+
+    Construct it with `assert_raises[T]()`.
+
+    Parameters:
+        T: The expected error type.
+    """
+
+    var _call_location: SourceLocation
+
+    def __init__(out self, location: SourceLocation):
+        """Constructs a context manager that matches on the error type.
+
+        Args:
+            location: The location reported when the block doesn't raise.
+        """
+        self._call_location = location
+
+    def __enter__(self):
+        """Enters the context manager."""
+        pass
+
+    def __exit__(self) raises:
+        """Raises an assertion error because the block didn't raise.
+
+        Raises:
+            Error: Always, because the block must raise.
+        """
+        raise _no_raise_error(self._call_location)
+
+    @inline(.always)
+    def __exit__[CaughtError: AnyType](self, error: CaughtError) -> Bool:
+        """Checks whether the error has type `T`.
+
+        Parameters:
+            CaughtError: The error type.
+
+        Args:
+            error: The error raised.
+
+        Returns:
+            `True` if the error has type `T`. `False` lets the error
+            propagate.
+        """
+        return Self.T == CaughtError
+
+
+struct AssertRaisesWithCheckedError[T: AnyType, F: def(T) -> Bool]:
+    """Asserts that the `with` block raises an error that passes a check.
+
+    Construct it with `assert_raises(check=...)`.
+
+    Parameters:
+        T: The expected error type.
+        F: The type of the check function.
+    """
+
+    var _check: Self.F
+    var _call_location: SourceLocation
+
+    def __init__(out self, var check: Self.F, location: SourceLocation):
+        """Constructs a context manager that matches errors that pass `check`.
+
+        Args:
+            check: A function that returns `True` when the raised error is the
+                expected one.
+            location: The location reported when the block doesn't raise.
+        """
+        self._check = check^
+        self._call_location = location
+
+    def __enter__(self):
+        """Enters the context manager."""
+        pass
+
+    def __exit__(self) raises:
+        """Raises an assertion error because the block didn't raise.
+
+        Raises:
+            Error: Always, because the block must raise.
+        """
+        raise _no_raise_error(self._call_location)
+
+    def __exit__[CaughtError: AnyType](self, error: CaughtError) -> Bool:
+        """Checks whether the error has type `T` and passes the check.
+
+        Parameters:
+            CaughtError: The error type.
+
+        Args:
+            error: The error raised.
+
+        Returns:
+            `True` if the error has type `T` and the check returns `True` for
+            it. `False` lets the error propagate.
+        """
+        comptime if Self.T == CaughtError:
+            return self._check(rebind[Self.T](error))
+        else:
+            return False
+
+
+struct _ErrorEquals[E: Equatable, origin: ImmOrigin](def(E) -> Bool, Movable):
+    """Checks that an error equals the expected error it points to.
+
+    `assert_raises(error=...)` must name its check's type in its return type,
+    and a lambda's type has no name, so this struct stands in for one.
+    """
+
+    var _expected: Pointer[Self.E, Self.origin]
+
+    def __init__(out self, ref[Self.origin] expected: Self.E):
+        self._expected = Pointer(to=expected)
+
+    def __call__(self, error: Self.E) -> Bool:
+        return error == self._expected[]

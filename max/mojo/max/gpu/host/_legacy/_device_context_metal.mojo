@@ -17,31 +17,37 @@ from std.builtin.device_passable import (
     DeviceTypeEncoder,
 )
 from std.collections.optional import Optional
-from std.memory import unsafe_stack_allocation
 from std.reflection import SourceLocation
-from std.sys import size_of
-from ..info import _device_type_encoder_target
+from std.sys import size_of, CompilationTarget
 
 from .device_context import (
     _checked_call,
+    _FunctionEnqueuer,
+    LegacyDeviceContext,
+)
+from max.gpu.host._driver_handles import (
     _DeviceBufferCpp,
     _DeviceFunctionPtr,
-    _FunctionEnqueuer,
-    DeviceContext,
 )
 
 from . import Dim, LaunchAttribute
+from .._launch_args import DenseArgs
 
 
 @doc_hidden
 @fieldwise_init
-struct MetalEnqueueFunctionArgs:
+struct MetalEnqueueFunctionArgs[
+    args_origin: ImmOrigin,
+    args_array_origin: MutOrigin,
+    args_sizes_array_origin: ImmOrigin,
+    args_is_device_ptr_array_origin: MutOrigin,
+]:
     """Passes through Metal specific kernel launch data through to the
     driver."""
 
-    var args: Pointer[OpaquePointer[MutUntrackedOrigin], MutUntrackedOrigin]
-    var arg_sizes: Pointer[UInt64, ImmUntrackedOrigin]
-    var arg_is_device_ptr: Pointer[Bool, MutUntrackedOrigin]
+    var args: Pointer[OpaquePointer[Self.args_origin], Self.args_array_origin]
+    var arg_sizes: Pointer[UInt64, Self.args_sizes_array_origin]
+    var arg_is_device_ptr: Pointer[Bool, Self.args_is_device_ptr_array_origin]
     var buffers: Optional[
         Pointer[
             Pointer[_DeviceBufferCpp, MutUntrackedOrigin], MutUntrackedOrigin
@@ -50,7 +56,9 @@ struct MetalEnqueueFunctionArgs:
     var num_buffers: Int32
 
 
-struct MetalDeviceTypeEncoder(DeviceTypeEncoder):
+struct MetalDeviceTypeEncoder[encoder_target: CompilationTarget](
+    DeviceTypeEncoder
+):
     """Provides a Metal specific implementation of the `DeviceTypeEncoder`
     trait."""
 
@@ -60,7 +68,7 @@ struct MetalDeviceTypeEncoder(DeviceTypeEncoder):
         """Initializes the encoder with an empty buffer list."""
         self._buffers = []
 
-    comptime _raw_mlir_target = _device_type_encoder_target()
+    comptime _raw_mlir_target = Self.encoder_target._mlir_value
 
     def encode_device_ptr[
         DevicePointerType: DevicePointerLike
@@ -85,15 +93,18 @@ struct MetalDeviceTypeEncoder(DeviceTypeEncoder):
 
 @inline(.always)
 def call_with_pack_metal[
+    # TODO(MOCO-5073): Remove once nested autoparameterization is supported
+    dense_args_origin: ImmOrigin,
+    //,
     func: Some[TrivialRegisterPassable],
     ContextT: _FunctionEnqueuer,
     num_args: Int,
 ](
     ctx: ContextT,
     func_handle: _DeviceFunctionPtr[mut=True],
-    device_context: DeviceContext,
-    dense_args_addrs: Pointer[OpaquePointer[MutAnyOrigin], MutUntrackedOrigin],
-    dense_args_sizes: Pointer[UInt64, MutUntrackedOrigin],
+    device_context: LegacyDeviceContext,
+    dense_args_addrs: MutPointer[ImmOpaquePointer[dense_args_origin], _],
+    dense_args_sizes: MutPointer[UInt64, _],
     grid_dim: Dim,
     block_dim: Dim,
     shared_mem_bytes: Int,
@@ -145,16 +156,17 @@ def call_with_pack_metal[
     )
 
     var metal_args = MetalEnqueueFunctionArgs(
-        dense_args_addrs.unsafe_bitcast[OpaquePointer[MutUntrackedOrigin]](),
+        dense_args_addrs,
         dense_args_sizes,
         dense_args_is_device_ptr,
         None,
         Int32(0),
     )
 
-    var metal_args_addrs = unsafe_stack_allocation[
-        1, OpaquePointer[origin_of(metal_args)]
-    ]()
+    var metal_args_addrs_storage = Array[
+        ImmOpaquePointer[origin_of(metal_args)], 1
+    ](uninitialized=True)
+    var metal_args_addrs = metal_args_addrs_storage.unsafe_ptr()
     metal_args_addrs[] = Pointer(to=metal_args).unsafe_bitcast[NoneType]()
 
     _checked_call[func](
@@ -187,11 +199,10 @@ def call_with_pack_checked_metal[
     *args: *Ts,
     host_args: Tuple[*HostArgs],
     func_handle: _DeviceFunctionPtr[mut=True],
-    device_context: DeviceContext,
+    device_context: LegacyDeviceContext,
     translated_arg_offsets: Array[Int, num_passed_args],
     extra_align: Int,
-    translated_args_ptr: Pointer[Byte, MutAnyOrigin],
-    dense_args_addrs: Pointer[OpaquePointer[MutAnyOrigin], MutUntrackedOrigin],
+    translated_args_ptr: MutPointer[Byte, _],
     grid_dim: Dim,
     block_dim: Dim,
     shared_mem_bytes: Int,
@@ -219,8 +230,6 @@ def call_with_pack_checked_metal[
         extra_align: Alignment padding to add to each `translated_arg_offset`.
         translated_args_ptr: Storage for the encoded device-side argument
             bytes, owned by the caller.
-        dense_args_addrs: Storage for the per-argument value pointers, owned
-            by the caller.
         grid_dim: Grid dimensions for the kernel launch.
         block_dim: Block dimensions for the kernel launch.
         shared_mem_bytes: Bytes of dynamic shared memory per block.
@@ -232,17 +241,15 @@ def call_with_pack_checked_metal[
     comptime extra_host_count = host_args.Ts.length
     comptime num_slots = max(num_passed_args + extra_host_count, 1)
 
-    # Using `Array` (rather than `unsafe_stack_allocation`) gives the compiler
-    # a named local whose origin flows into the `MetalEnqueueFunctionArgs`
-    # pointer fields below — that origin dependency keeps the storage
-    # alive across the `ctx.enqueue` call, preventing stack-slot reuse
-    # for `metal_args` from clobbering the sizes/is-device-ptr arrays.
-    var sizes_inline = Array[UInt64, num_slots](fill=0)
+    # Safety: `dense_args_addrs` holds immutable pointers into either
+    #   `translated_args_ptr` or `host_args`, depending on the argument
+    #   position/type.
+    comptime dense_args_origin = origin_of(
+        host_args, ImmOrigin(translated_args_ptr.origin)
+    )
+    var dense_args = DenseArgs[dense_args_origin, num_slots]()
     var is_dev_inline = Array[Bool, num_slots](fill=False)
 
-    var dense_args_sizes = sizes_inline.unsafe_ptr().unsafe_origin_cast[
-        MutUntrackedOrigin
-    ]()
     var dense_args_is_device_ptr = (
         is_dev_inline.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
     )
@@ -254,7 +261,7 @@ def call_with_pack_checked_metal[
     # The device type encoder is passed into
     # `DevicePassable._to_device_type()` to enable target specific encoding
     # of device types.
-    var device_type_encoder = MetalDeviceTypeEncoder()
+    var device_type_encoder = MetalDeviceTypeEncoder[device_context.target]()
 
     comptime for i in range(num_passed_args):
         # If the arg offset is negative then the corresponding declared
@@ -280,10 +287,12 @@ def call_with_pack_checked_metal[
 
         var arg_size = size_of[
             actual_arg_type.device_type,
-            target=device_type_encoder.target(),
+            target=device_context.target,
         ]()
-        dense_args_addrs[unsafe_offset=translated_arg_idx] = first_word_addr
-        dense_args_sizes[unsafe_offset=translated_arg_idx] = UInt64(arg_size)
+        dense_args.addrs.unsafe_get(
+            translated_arg_idx
+        ) = first_word_addr.as_imm()._as_origin_superset[dense_args_origin]()
+        dense_args.sizes.unsafe_get(translated_arg_idx) = UInt64(arg_size)
         dense_args_is_device_ptr[unsafe_offset=translated_arg_idx] = (
             len(device_type_encoder._buffers) - buffers_before == 1
             and arg_size == size_of[OpaquePointer[MutAnyOrigin]]()
@@ -296,19 +305,16 @@ def call_with_pack_checked_metal[
         if arg_size == 0:
             continue
 
-        var arg_addr = (
-            Pointer(to=host_args[i])
-            .unsafe_bitcast[NoneType]()
-            .unsafe_mut_cast[True]()
-            .as_unsafe_any_origin()
-        )
-        dense_args_addrs[unsafe_offset=translated_arg_idx] = arg_addr
-        dense_args_sizes[unsafe_offset=translated_arg_idx] = UInt64(arg_size)
+        var arg_addr = Pointer(to=host_args[i]).unsafe_bitcast[NoneType]()
+        dense_args.addrs.unsafe_get(
+            translated_arg_idx
+        ) = arg_addr._as_origin_superset[dense_args_origin]()
+        dense_args.sizes.unsafe_get(translated_arg_idx) = UInt64(arg_size)
         translated_arg_idx += 1
 
     var metal_args = MetalEnqueueFunctionArgs(
-        dense_args_addrs.unsafe_bitcast[OpaquePointer[MutUntrackedOrigin]](),
-        dense_args_sizes,
+        dense_args.addrs.unsafe_ptr(),
+        dense_args.sizes.unsafe_ptr(),
         dense_args_is_device_ptr,
         Optional[
             Pointer[
@@ -323,12 +329,11 @@ def call_with_pack_checked_metal[
         Int32(len(device_type_encoder._buffers)),
     )
 
-    var metal_args_addrs = unsafe_stack_allocation[
-        1, OpaquePointer[MutAnyOrigin]
-    ]()
-    metal_args_addrs[] = (
-        Pointer(to=metal_args).unsafe_bitcast[NoneType]().as_unsafe_any_origin()
-    )
+    var metal_args_addrs_storage = Array[
+        ImmOpaquePointer[origin_of(metal_args)], 1
+    ](uninitialized=True)
+    var metal_args_addrs = metal_args_addrs_storage.unsafe_ptr()
+    metal_args_addrs[] = Pointer(to=metal_args).unsafe_bitcast[NoneType]()
 
     _checked_call[func](
         ctx.enqueue(

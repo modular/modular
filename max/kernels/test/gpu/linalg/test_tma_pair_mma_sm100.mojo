@@ -22,7 +22,7 @@ from max.gpu.primitives.cluster import (
     cluster_sync,
     elect_one_sync_with_mask,
 )
-from max.gpu.host import DeviceContext, FuncAttribute
+from max.gpu.host import DeviceContext
 from max.gpu.host.nvidia.tma import TensorMapSwizzle
 from max.gpu import (
     block_id_in_cluster,
@@ -54,14 +54,22 @@ from layout.tma_async import (
     _idx_product,
     create_tensor_tile,
 )
+from std.utils.coord import DynamicCoord
 from std.testing import assert_almost_equal
 
 from std.utils.index import Index, IndexList
 from std.utils.numerics import get_accum_type, max_finite, min_finite
 from std.utils.static_tuple import StaticTuple
+from std.utils.coord import Coord
 
 
-@__llvm_metadata(`nvvm.cluster_dim`=cluster_shape)
+@__llvm_metadata(
+    `nvvm.cluster_dim`=StaticTuple[Int32, 3](
+        Int32(cluster_shape[0]),
+        Int32(cluster_shape[1]),
+        Int32(cluster_shape[2]),
+    )
+)
 @__llvm_arg_metadata(a_tma_op, `nvvm.grid_constant`)
 @__llvm_arg_metadata(b_tma_op, `nvvm.grid_constant`)
 def tma_umma_kernel_pair_cta[
@@ -71,19 +79,20 @@ def tma_umma_kernel_pair_cta[
     a_tile_shape: Coord,
     b_tile_shape: Coord,
     c_layout: TensorLayout,
+    c_origin: MutOrigin,
     a_desc_shape: Coord,
     b_desc_shape: Coord,
-    block_tile_shape: IndexList[3],
-    mma_shape: IndexList[3],
+    block_tile_shape: Coord[Int, Int, Int],
+    mma_shape: DynamicCoord[.int, 3],
     transpose_b: Bool = True,
-    cluster_shape: StaticTuple[Int32, 3] = StaticTuple[Int32, 3](1, 1, 1),
+    cluster_shape: Coord[Int, Int, Int] = Coord[Int, Int, Int](1, 1, 1),
     a_swizzle: TensorMapSwizzle = TensorMapSwizzle.SWIZZLE_NONE,
     b_swizzle: TensorMapSwizzle = TensorMapSwizzle.SWIZZLE_NONE,
     cta_group: Int = 1,
 ](
     a_tma_op: TMATensorTile[a_type, a_tile_shape, a_desc_shape],
     b_tma_op: TMATensorTile[b_type, b_tile_shape, b_desc_shape],
-    c: TileTensor[c_type, c_layout, MutAnyOrigin],
+    c: TileTensor[c_type, c_layout, c_origin],
     num_iters_dev: Int32,
 ):
     var num_iters = Int(num_iters_dev)
@@ -103,12 +112,10 @@ def tma_umma_kernel_pair_cta[
 
     comptime a_tma_load_size = _idx_product[a_desc_shape]()
     comptime b_tma_load_size = _idx_product[b_desc_shape]()
-    comptime a_tma_rows = a_desc_shape.element_types[0].static_value
-    comptime b_tma_rows = b_desc_shape.element_types[
+    comptime a_tma_rows = a_desc_shape.Ts[0].static_value
+    comptime b_tma_rows = b_desc_shape.Ts[
         0
-    ].static_value if transpose_b else b_desc_shape.element_types[
-        1
-    ].static_value
+    ].static_value if transpose_b else b_desc_shape.Ts[1].static_value
 
     comptime a_smem_layout = tile_layout_k_major_typed[
         a_type, BM, BK, a_swizzle
@@ -123,7 +130,7 @@ def tma_umma_kernel_pair_cta[
         stride_types=BSmemLayout._stride_types,
     ]()
 
-    var smem = external_memory[UInt8, address_space=.SHARED, alignment=8]()
+    var smem = external_memory[UInt8, address_space=.shared, alignment=8]()
 
     comptime a_smem_bytes = BM * BK * size_of[a_type]()
     comptime b_smem_bytes = BN * BK * size_of[b_type]()
@@ -174,7 +181,7 @@ def tma_umma_kernel_pair_cta[
     if elect_one_warp and elect_one_thread:
         tma_mbar[0].init()
         mma_mbar[0].init(
-            cluster_shape[0] // Int32(cta_group) + cluster_shape[1] - 1
+            Int32(cluster_shape[0] // cta_group + cluster_shape[1] - 1)
         )
 
     cluster_sync()
@@ -206,7 +213,7 @@ def tma_umma_kernel_pair_cta[
         accum_type,
         a_type,
         b_type,
-        Index[dtype=.uint32](mma_shape[0], mma_shape[1]),
+        (UInt32(mma_shape[0]), UInt32(mma_shape[1])),
         transpose_b=transpose_b,
     ]()
 
@@ -257,15 +264,15 @@ def tma_umma_kernel_pair_cta[
             var a_smem_slice = TileTensor(
                 a_smem.unsafe_offset(peer_cta_coord[2] * a_tma_load_size),
                 row_major[
-                    a_tile_shape.element_types[0].static_value,
-                    a_tile_shape.element_types[1].static_value,
+                    a_tile_shape.Ts[0].static_value,
+                    a_tile_shape.Ts[1].static_value,
                 ](),
             )
             var b_smem_slice = TileTensor(
                 b_smem.unsafe_offset(peer_cta_coord[1] * b_tma_load_size),
                 row_major[
-                    b_tile_shape.element_types[0].static_value,
-                    b_tile_shape.element_types[1].static_value,
+                    b_tile_shape.Ts[0].static_value,
+                    b_tile_shape.Ts[1].static_value,
                 ](),
             )
 
@@ -400,9 +407,9 @@ def test_tma_umma_pair_cta[
     ab_type: DType,
     c_type: DType,
     prob_shape: IndexList[3],
-    block_tile_shape: IndexList[3],
+    block_tile_shape: Coord[Int, Int, Int],
     transpose_b: Bool = True,
-    cluster_shape: StaticTuple[Int32, 3] = StaticTuple[Int32, 3](1, 1, 1),
+    cluster_shape: Coord[Int, Int, Int] = Coord[Int, Int, Int](1, 1, 1),
     a_swizzle: TensorMapSwizzle = TensorMapSwizzle.SWIZZLE_NONE,
     b_swizzle: TensorMapSwizzle = TensorMapSwizzle.SWIZZLE_NONE,
     cta_group: Int = 1,
@@ -414,7 +421,7 @@ def test_tma_umma_pair_cta[
     comptime MMA_M = 2 * BM
     comptime MMA_N = 2 * BN
     comptime MMA_K = 32 if ab_type == DType.float8_e4m3fn else 16
-    comptime mma_shape = Index(MMA_M, MMA_N, MMA_K)
+    comptime mma_shape = (MMA_M, MMA_N, MMA_K)
     comptime assert (BN if MMA_M == 128 else MMA_N) <= 256, String(
         "MMA_M = ",
         MMA_M,
@@ -503,6 +510,7 @@ def test_tma_umma_pair_cta[
         type_of(a_tma_op).tile_shape,
         type_of(b_tma_op).tile_shape,
         type_of(c_dev).LayoutType,
+        c_dev.origin,
         type_of(a_tma_op).desc_shape,
         type_of(b_tma_op).desc_shape,
         block_tile_shape,
@@ -526,9 +534,6 @@ def test_tma_umma_pair_cta[
         ),
         block_dim=(128),
         shared_mem_bytes=smem_size,
-        func_attribute=FuncAttribute.MAX_DYNAMIC_SHARED_SIZE_BYTES(
-            UInt32(smem_size)
-        ),
     )
 
     comptime if ab_type == .float8_e4m3fn and (not transpose_b):
@@ -590,10 +595,10 @@ def main() raises:
                 test_tma_umma_pair_cta[
                     ab_type=dtype,
                     c_type=.bfloat16,
-                    prob_shape=Index(512, 1024, 2 * BK),
-                    block_tile_shape=Index(64, 64, BK),
+                    prob_shape=(512, 1024, 2 * BK),
+                    block_tile_shape=(Int(64), Int(64), Int(BK)),
                     transpose_b=True,
-                    cluster_shape=StaticTuple[Int32, 3](4, 4, 1),
+                    cluster_shape=(4, 4, 1),
                     a_swizzle=swizzle,
                     b_swizzle=swizzle,
                     cta_group=2,
@@ -601,10 +606,10 @@ def main() raises:
                 test_tma_umma_pair_cta[
                     ab_type=dtype,
                     c_type=.bfloat16,
-                    prob_shape=Index(256, 1024, 2 * BK),
-                    block_tile_shape=Index(64, 128, BK),
+                    prob_shape=(256, 1024, 2 * BK),
+                    block_tile_shape=(Int(64), Int(128), Int(BK)),
                     transpose_b=True,
-                    cluster_shape=StaticTuple[Int32, 3](4, 4, 1),
+                    cluster_shape=(4, 4, 1),
                     a_swizzle=swizzle,
                     b_swizzle=swizzle,
                     cta_group=2,
@@ -614,10 +619,10 @@ def main() raises:
                 test_tma_umma_pair_cta[
                     ab_type=dtype,
                     c_type=.bfloat16,
-                    prob_shape=Index(512, 512, 2 * BK),
-                    block_tile_shape=Index(128, 64, BK),
+                    prob_shape=(512, 512, 2 * BK),
+                    block_tile_shape=(Int(128), Int(64), Int(BK)),
                     transpose_b=True,
-                    cluster_shape=StaticTuple[Int32, 3](4, 4, 1),
+                    cluster_shape=(4, 4, 1),
                     a_swizzle=swizzle,
                     b_swizzle=swizzle,
                     cta_group=2,
@@ -632,10 +637,10 @@ def main() raises:
                     test_tma_umma_pair_cta[
                         ab_type=dtype,
                         c_type=.bfloat16,
-                        prob_shape=Index(128, 4 * BN_BM64, 2 * BK),
-                        block_tile_shape=Index(64, BN_BM64, BK),
+                        prob_shape=(128, 4 * BN_BM64, 2 * BK),
+                        block_tile_shape=(Int(64), Int(BN_BM64), Int(BK)),
                         transpose_b=transpose_b,
-                        cluster_shape=StaticTuple[Int32, 3](2, 2, 1),
+                        cluster_shape=(2, 2, 1),
                         a_swizzle=swizzle,
                         b_swizzle=swizzle,
                         cta_group=2,
@@ -644,10 +649,10 @@ def main() raises:
                     test_tma_umma_pair_cta[
                         ab_type=dtype,
                         c_type=.bfloat16,
-                        prob_shape=Index(128, 2 * BN_BM64, 2 * BK),
-                        block_tile_shape=Index(64, BN_BM64, BK),
+                        prob_shape=(128, 2 * BN_BM64, 2 * BK),
+                        block_tile_shape=(Int(64), Int(BN_BM64), Int(BK)),
                         transpose_b=transpose_b,
-                        cluster_shape=StaticTuple[Int32, 3](2, 1, 1),
+                        cluster_shape=(2, 1, 1),
                         a_swizzle=swizzle,
                         b_swizzle=swizzle,
                         cta_group=2,
@@ -657,10 +662,10 @@ def main() raises:
                     test_tma_umma_pair_cta[
                         ab_type=dtype,
                         c_type=.bfloat16,
-                        prob_shape=Index(256, 2 * BN_BM128, 2 * BK),
-                        block_tile_shape=Index(128, BN_BM128, BK),
+                        prob_shape=(256, 2 * BN_BM128, 2 * BK),
+                        block_tile_shape=(Int(128), Int(BN_BM128), Int(BK)),
                         transpose_b=transpose_b,
-                        cluster_shape=StaticTuple[Int32, 3](2, 1, 1),
+                        cluster_shape=(2, 1, 1),
                         a_swizzle=swizzle,
                         b_swizzle=swizzle,
                         cta_group=2,
@@ -669,10 +674,10 @@ def main() raises:
                     test_tma_umma_pair_cta[
                         ab_type=dtype,
                         c_type=.bfloat16,
-                        prob_shape=Index(256, 4 * BN_BM128, 2 * BK),
-                        block_tile_shape=Index(128, BN_BM128, BK),
+                        prob_shape=(256, 4 * BN_BM128, 2 * BK),
+                        block_tile_shape=(Int(128), Int(BN_BM128), Int(BK)),
                         transpose_b=transpose_b,
-                        cluster_shape=StaticTuple[Int32, 3](2, 2, 1),
+                        cluster_shape=(2, 2, 1),
                         a_swizzle=swizzle,
                         b_swizzle=swizzle,
                         cta_group=2,

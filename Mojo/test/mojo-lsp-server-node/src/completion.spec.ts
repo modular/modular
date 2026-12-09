@@ -192,9 +192,9 @@ def function(arg: Foo):
         "__deinit__",
         "__init__",
         "__dunder__",
-        "__copy_ctor_is_trivial",
-        "__del__is_trivial",
-        "__move_ctor_is_trivial",
+        "__unsafe_is_trivially_copyable",
+        "__unsafe_is_trivially_deinitable",
+        "__unsafe_is_trivially_movable",
         "___another__",
         "__other",
       ]
@@ -235,6 +235,27 @@ def function() -> De
     assert.strictEqual(kindOf("Copyable"), CompletionItemKind.Interface);
     assert.strictEqual(kindOf("collections"), CompletionItemKind.Module);
   });
+
+  it("should render function docs that import from packages that uses __init__.mojo files", async () => {
+    let doc = new Document(
+      server,
+      "test:///package_init_function_docs.mojo",
+      `
+from std.iter import zip
+
+`
+    );
+
+    await doc.open();
+    const completions = await doc.complete(Position.create(2, 0));
+    assert.ok(completions);
+
+    // helper function that returns the completion kind
+    let kindOf = (label: string) =>
+      completions!.find((i) => i.label === label)?.kind;
+
+    assert.strictEqual(kindOf("zip"), CompletionItemKind.Function);
+  })
 
   it("should complete members", async function () {
     let doc = new Document(

@@ -236,6 +236,55 @@ def raising_finally_no_use_of_uninit():
         return
 
 
+@fieldwise_init
+struct FirstError(Copyable):
+    var code: Int
+
+
+@fieldwise_init
+struct SecondError(Copyable):
+    var code: Int
+
+
+def raise_from_handler_and_finally(which: Int):
+    try:
+        try:
+            raise SecondError(0)
+        except SecondError:
+            raise FirstError(1)
+        finally:
+            if which == 1:
+                raise SecondError(2)
+            if which == 2:
+                raise FirstError(3)
+    except FirstError as error:
+        print("first", error.code)
+    except SecondError as error:
+        print("second", error.code)
+
+
+def raise_from_finally_only(fail: Bool) raises SecondError:
+    try:
+        print("body")
+    finally:
+        if fail:
+            raise SecondError(4)
+
+
+def forward_body_errors(first: Bool):
+    try:
+        try:
+            if first:
+                raise FirstError(5)
+            raise SecondError(6)
+        finally:
+            print("cleanup")
+    except FirstError as error:
+        print("first", error.code)
+    except SecondError as error:
+        print("second", error.code)
+
+
 def main() raises:
     # CHECK-LABEL: == try-finally
     print("== try-finally")
@@ -342,3 +391,28 @@ def main() raises:
     # CHECK-NEXT: moved called
     # CHECK-NOT: moved called
     raising_finally_no_use_of_uninit()
+
+    # CHECK-LABEL: == typed try-finally
+    print("== typed try-finally")
+    # CHECK-NEXT: first 1
+    # CHECK-NEXT: second 2
+    # CHECK-NEXT: first 3
+    raise_from_handler_and_finally(0)
+    raise_from_handler_and_finally(1)
+    raise_from_handler_and_finally(2)
+
+    # CHECK-NEXT: body
+    # CHECK-NEXT: body
+    # CHECK-NEXT: second 4
+    try:
+        raise_from_finally_only(False)
+        raise_from_finally_only(True)
+    except SecondError as error:
+        print("second", error.code)
+
+    # CHECK-NEXT: cleanup
+    # CHECK-NEXT: first 5
+    # CHECK-NEXT: cleanup
+    # CHECK-NEXT: second 6
+    forward_body_errors(True)
+    forward_body_errors(False)

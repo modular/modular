@@ -14,7 +14,6 @@
 """Shares GPU launches and parity checks between SSD tests and benchmarks."""
 
 from std.math import ceildiv
-from std.memory.alloc import unsafe_alloc
 from std.sys import size_of
 from std.testing import assert_almost_equal
 from std.utils.numerics import isfinite, isnan, nan
@@ -44,12 +43,12 @@ trait SSDRunObserver:
 
     @staticmethod
     def observe[
-        Operation: def(DeviceContext, Int) raises -> None,
+        Operation: def(DeviceContext[], Int) raises -> None,
         //,
         grouped_pair: Bool,
         paired: Bool,
         grouped_mode: Int,
-    ](ctx: DeviceContext, operation: Operation) raises:
+    ](ctx: DeviceContext[], operation: Operation) raises:
         """Leaves correctness-only launches unobserved."""
         return
 
@@ -161,6 +160,8 @@ def run_ssd_gpu[
     DSTATE_SPLIT: Int,
     CH_PER_THREAD: Int,
     prefill: Bool,
+    ROW_RULE: Bool = False,
+    SKIP_LONG_ROWS: Bool = False,
     compare_chunked: Bool = False,
     guard_output: Bool = False,
     grouped_pair: Bool = False,
@@ -168,7 +169,7 @@ def run_ssd_gpu[
     use_grouped_default: Bool = False,
     Observer: SSDRunObserver = NoSSDObservation,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     nheads: Int,
     head_dim: Int,
     ngroups: Int,
@@ -192,8 +193,9 @@ def run_ssd_gpu[
     his_h: ImmPointer[Scalar[.bool], _],
     us_h: ImmPointer[Scalar[.bool], _],
     slot_h: ImmPointer[UInt32, _],
-    y_out: MutPointer[Scalar[dtype], MutUntrackedOrigin],
-    pool: MutPointer[Scalar[state_dtype], MutUntrackedOrigin],
+    y_out: MutPointer[Scalar[dtype], _],
+    pool: MutPointer[Scalar[state_dtype], _],
+    num_draft_tokens: Int = 0,
 ) raises:
     """Runs a GPU scan, optionally checking a paired implementation first.
 
@@ -225,6 +227,10 @@ def run_ssd_gpu[
     )
     comptime if guard_output:
         ctx.enqueue_memset(y_d, nan[dtype]())
+    else:
+        # Seed the output from the caller's buffer: a launch that leaves
+        # rows alone must keep their sentinel visible.
+        ctx.enqueue_copy(y_d, y_out)
     var pool_d = ctx.enqueue_create_buffer[state_dtype](pool_size)
     ctx.enqueue_copy(x_d, x_h)
     ctx.enqueue_copy(dt_d, dt_h)
@@ -282,13 +288,20 @@ def run_ssd_gpu[
     ](b: Int) {var slot_g} -> SIMD[.uint32, width]:
         return slot_g.load[width=width]((b,))
 
-    def launch_chunked(lctx: DeviceContext) raises {imm}:
-        comptime if (
-            (DSTATE_SPLIT < 0 or compare_chunked)
-            and lctx.target._is_sm_8x_or_newer()
+    # The grouped-CB arms compare two generic output kernels; the sm100
+    # path (which ignores grouped_cb_mode) would make both arms the same.
+    var sm100_x = 0 if grouped_pair else Int(x_d.unsafe_ptr())
+
+    def launch_chunked(lctx: DeviceContext[]) raises {imm}:
+        comptime if (DSTATE_SPLIT < 0 or compare_chunked) and (
+            lctx.target._is_sm_8x_or_newer()
+            or lctx.target.is_amd_gpu["gfx950"]()
         ):
             mamba2_ssd_chunked_fwd_inplace_gpu[
-                DSTATE, dt_softplus=True, grouped_cb_mode=GROUPED_CB_OFF
+                DSTATE,
+                dt_softplus=True,
+                grouped_cb_mode=GROUPED_CB_OFF,
+                ROW_RULE=ROW_RULE,
             ](
                 lctx,
                 total_len,
@@ -307,9 +320,15 @@ def run_ssd_gpu[
                 b_fn,
                 c_fn,
                 slot_fn,
+                x_addr=sm100_x,
+                x_ld=x_row,
+                b_addr=Int(B_d.unsafe_ptr()),
+                c_addr=Int(C_d.unsafe_ptr()),
+                bc_ld=bc_row,
+                num_draft_tokens=num_draft_tokens,
             )
 
-    def launch_grouped(lctx: DeviceContext) raises {imm}:
+    def launch_grouped(lctx: DeviceContext[]) raises {imm}:
         comptime if (grouped_pair and lctx.target._is_sm_8x_or_newer()):
             comptime if use_grouped_default:
                 mamba2_ssd_chunked_fwd_inplace_gpu[DSTATE, dt_softplus=True](
@@ -330,6 +349,11 @@ def run_ssd_gpu[
                     b_fn,
                     c_fn,
                     slot_fn,
+                    x_addr=sm100_x,
+                    x_ld=x_row,
+                    b_addr=Int(B_d.unsafe_ptr()),
+                    c_addr=Int(C_d.unsafe_ptr()),
+                    bc_ld=bc_row,
                 )
             else:
                 mamba2_ssd_chunked_fwd_inplace_gpu[
@@ -352,9 +376,14 @@ def run_ssd_gpu[
                     b_fn,
                     c_fn,
                     slot_fn,
+                    x_addr=sm100_x,
+                    x_ld=x_row,
+                    b_addr=Int(B_d.unsafe_ptr()),
+                    c_addr=Int(C_d.unsafe_ptr()),
+                    bc_ld=bc_row,
                 )
 
-    def launch(lctx: DeviceContext) raises {imm}:
+    def launch(lctx: DeviceContext[]) raises {imm}:
         comptime if DSTATE_SPLIT < 0:
             launch_chunked(lctx)
         elif DSTATE_SPLIT > 0:
@@ -382,9 +411,12 @@ def run_ssd_gpu[
                 type_of(slot_fn),
                 prefill=prefill,
                 CH_PER_THREAD=CH_PER_THREAD,
+                ROW_RULE=ROW_RULE,
+                SKIP_LONG_ROWS=SKIP_LONG_ROWS,
             ]
             lctx.enqueue_function[kernel](
                 Int32(ngroups),
+                Int32(num_draft_tokens),
                 A_g,
                 D_g,
                 dt_bias_g,
@@ -421,9 +453,12 @@ def run_ssd_gpu[
                 type_of(b_fn),
                 type_of(c_fn),
                 type_of(slot_fn),
+                ROW_RULE=ROW_RULE,
+                SKIP_LONG_ROWS=SKIP_LONG_ROWS,
             ]
             lctx.enqueue_function[kernel](
                 Int32(ngroups),
+                Int32(num_draft_tokens),
                 A_g,
                 D_g,
                 dt_bias_g,
@@ -449,11 +484,14 @@ def run_ssd_gpu[
         ), "grouped A/B requires poisoned output guards"
         var pool_seed_d = ctx.enqueue_create_buffer[state_dtype](pool_size)
         ctx.enqueue_copy(pool_seed_d, pool)
-        var y_base_h = unsafe_alloc[Scalar[dtype]](y_size + 64)
-        var pool_base_h = unsafe_alloc[Scalar[state_dtype]](pool_size)
-        var pool_initial_h = unsafe_alloc[Scalar[state_dtype]](pool_size)
-        for i in range(pool_size):
-            pool_initial_h.unsafe_store(i, pool.unsafe_load(i))
+        var y_base_h = List(length=y_size + 64, fill=Scalar[dtype](0))
+        var pool_base_h = List(length=pool_size, fill=Scalar[state_dtype](0))
+        var pool_initial_h = List(
+            length=pool_size,
+            fill_with=lambda (i: Int) {imm pool} -> Scalar[
+                state_dtype
+            ]: pool.unsafe_load(i),
+        )
 
         ctx.enqueue_memset(y_d, nan[dtype]())
         comptime if grouped_pair:
@@ -474,15 +512,25 @@ def run_ssd_gpu[
         ctx.synchronize()
         comptime if grouped_pair:
             check_grouped_exact(
-                y_base_h, y_out, pool_base_h, pool, y_size, pool_size
+                y_base_h.unsafe_ptr(),
+                y_out,
+                pool_base_h.unsafe_ptr(),
+                pool,
+                y_size,
+                pool_size,
             )
         else:
             check_chunked_parity(
-                y_base_h, y_out, pool_base_h, pool, y_size, pool_size
+                y_base_h.unsafe_ptr(),
+                y_out,
+                pool_base_h.unsafe_ptr(),
+                pool,
+                y_size,
+                pool_size,
             )
         check_preserved_slots(
-            pool_base_h,
-            pool_initial_h,
+            pool_base_h.unsafe_ptr(),
+            pool_initial_h.unsafe_ptr(),
             slot_h,
             us_h,
             us_size,
@@ -492,7 +540,7 @@ def run_ssd_gpu[
         )
         check_preserved_slots(
             pool,
-            pool_initial_h,
+            pool_initial_h.unsafe_ptr(),
             slot_h,
             us_h,
             us_size,
@@ -501,15 +549,10 @@ def run_ssd_gpu[
             max_slots,
         )
         for i in range(y_size, y_size + 64):
-            if not isnan(y_base_h.unsafe_load(i)) or not isnan(
-                y_out.unsafe_load(i)
-            ):
+            if not isnan(y_base_h[i]) or not isnan(y_out.unsafe_load(i)):
                 raise Error(
                     "grouped SSD output guard overwritten at " + String(i)
                 )
-        y_base_h.unsafe_free()
-        pool_base_h.unsafe_free()
-        pool_initial_h.unsafe_free()
         comptime if grouped_pair:
             print("SSD_GROUPED_EXACT_PASS")
             print("SSD_GROUPED_CANDIDATE_MODE,", grouped_mode, sep="")
@@ -519,7 +562,7 @@ def run_ssd_gpu[
         comptime if Observer.enabled:
 
             def pair_operation(
-                lctx: DeviceContext, action: Int
+                lctx: DeviceContext[], action: Int
             ) raises {
                 imm pool_d,
                 imm pool_seed_d,
@@ -549,7 +592,7 @@ def run_ssd_gpu[
         ctx.synchronize()
 
         def single_operation(
-            lctx: DeviceContext, action: Int
+            lctx: DeviceContext[], action: Int
         ) raises {imm pool_d, imm pool_seed_d, imm launch}:
             if action == SSD_RESET:
                 lctx.enqueue_copy(pool_d, pool_seed_d)

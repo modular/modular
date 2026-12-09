@@ -25,6 +25,7 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from typing import (
     TYPE_CHECKING,
+    Any,
     Generic,
     Protocol,
     TypeVar,
@@ -48,7 +49,7 @@ from max.pipelines.context import (
     VLMContextType,
 )
 from max.pipelines.lib.vlm_utils import (
-    compute_multimodal_merge_indices,
+    _compute_selected_merge_indices,
     compute_windowed_merge_indices,
 )
 from max.pipelines.request import RequestID
@@ -378,6 +379,32 @@ class SupportsVisionEncoding(Protocol[PackedVisionInputsT]):
         the model owns the hidden size and dtype.
         """
         ...
+
+
+@runtime_checkable
+class DelegatesVisionEncoding(Protocol):
+    """A pipeline model that hands its image encoding to another object.
+
+    A pipeline model that serves every registration of a task implements
+    this rather than :class:`SupportsVisionEncoding`, since only some of
+    them take images.
+    """
+
+    @property
+    def vision_encoding(self) -> SupportsVisionEncoding[Any] | None:
+        """What encodes the model's images, or ``None`` when it takes none."""
+        ...
+
+
+def vision_encoding(
+    pipeline_model: object,
+) -> SupportsVisionEncoding[Any] | None:
+    """Returns what encodes a pipeline model's images, if it takes any."""
+    if isinstance(pipeline_model, DelegatesVisionEncoding):
+        return pipeline_model.vision_encoding
+    if isinstance(pipeline_model, SupportsVisionEncoding):
+        return pipeline_model
+    return None
 
 
 @runtime_checkable
@@ -974,10 +1001,14 @@ class VisionEncoderCache(Generic[VLMContextType]):
             self._batch_metrics = None
 
         if not self.enabled:
+            # The encoder ran on the selection alone (in-window images), so
+            # the indices follow the selection, not every image in the batch.
             embeddings = (
                 vision_embeds if uncached_contexts else empty_embeddings
             )
-            indices = compute_multimodal_merge_indices(context_batch)
+            indices = _compute_selected_merge_indices(
+                context_batch, uncached_contexts, uncached_images
+            )
             return embeddings, indices
 
         if not per_image_token_counts:

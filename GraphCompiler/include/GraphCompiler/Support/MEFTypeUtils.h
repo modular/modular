@@ -21,22 +21,25 @@
 
 #include "MLRT/GraphRT/MEFExecutor/PrimitiveRegistry.h"
 #include "Support/LLVMForwardDecls.h"
+#include "Support/SymbolExport.h"
 
 namespace M {
 
+namespace MLRT {
 class MEFFunctionType;
+} // namespace MLRT
 class ErrorOrSuccess;
 class QuantTensorSpec;
 
 /// Decodes a MEFFunctionType signature into input and output QuantTensorSpecs.
-ErrorOrSuccess
-decodeQuantizedSignature(MEFFunctionType signature,
+MODULAR_CXX_EXPORT ErrorOrSuccess
+decodeQuantizedSignature(MLRT::MEFFunctionType signature,
                          SmallVectorImpl<QuantTensorSpec> &inputSpecs,
                          SmallVectorImpl<QuantTensorSpec> &outputSpecs);
 
 /// Decodes e.g. {argument_names = ["a", "b"], result_names = ["c"]} into
 /// `inputNames` and `outputNames`.
-ErrorOrSuccess decodeTensorNames(MEFDictionaryAttr attrDictionary,
+ErrorOrSuccess decodeTensorNames(MLRT::MEFDictionaryAttr attrDictionary,
                                  SmallVectorImpl<StringRef> &inputNames,
                                  SmallVectorImpl<StringRef> &outputNames);
 

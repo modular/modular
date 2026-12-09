@@ -12,11 +12,19 @@
 ##===----------------------------------------------------------------------===##
 # 8x B200 recipe for Hy4-preview MXFP8, after vLLM's: tensor and expert
 # parallel 8, MTP with three speculative tokens, the hy_v4 reasoning and tool
-# parsers.
+# parsers. `max serve` refuses Hy4: `max export --config-file` builds the
+# pipeline artifact from this recipe, and Mach serves it
+# (max/mach/docs/models/hy4.md).
 #
 # Attention is tensor-parallel (data_parallel_degree 1 across eight devices).
 # vLLM's FLASHMLA_SPARSE backend has no MAX flag; the sparse MLA kernel is the
 # arch's own. device_graph_capture is left to the arch default, which is on.
+#
+# Env vars:
+#  - MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_VMM_PAGE_MB=32: init interleaves
+#    each layer's routed gate/up on the device and frees the checkpoint-order
+#    copy; at the default 256 MB pages that traps ~20 GB per device in partly
+#    used pages, and the KV pool allocation fails.
 model:
   model_path: tencent/Hy4-preview-FP8
   device_specs: [0, 1, 2, 3, 4, 5, 6, 7]
@@ -30,6 +38,7 @@ speculative:
   num_speculative_tokens: 3
 
 runtime:
+  prefer_module_v3: false
   ep_size: 8
   reasoning_parser: hy_v4
   tool_parser: hy_v4

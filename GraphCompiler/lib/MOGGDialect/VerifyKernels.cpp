@@ -16,6 +16,8 @@
 #include "GraphCompiler/MOGGDialect/MOGGPasses.h"
 #include "Mojo/KGENDialect/KGENAttrs.h"
 #include "Mojo/KGENDialect/KGENPogUtils.h"
+#include "mlir/IR/AttrTypeSubElements.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/StringSet.h"
 
 using namespace M;
@@ -39,6 +41,34 @@ template <typename Func, typename... Args>
   return ret;
 }
 
+/// Emits an error at the Mojo location of `arg` of `decl`'s `kind` function. A
+/// shape function lives in its own decl, so its errors point at the struct.
+static mlir::InFlightDiagnostic
+emitMojoArgumentError(KernelDeclOp decl, KernelFunctionKind kind,
+                      const KernelDeclOperandAdaptor &arg) {
+  if (!arg.sourceDescriptor)
+    return mlir::emitError(decl.getMojoFunctionLocation(kind));
+  return mlir::emitError(
+      decl.getMojoArgLocation(kind, arg.sourceDescriptor->position));
+}
+
+/// Emits an error at the Mojo location of `decl`'s `kind` function.
+static mlir::InFlightDiagnostic emitMojoFunctionError(KernelDeclOp decl,
+                                                      KernelFunctionKind kind) {
+  return mlir::emitError(decl.getMojoFunctionLocation(kind));
+}
+
+/// Whether `arg` is declared as an output tensor, wherever it sits.
+static bool isDeclaredOutput(const KernelDeclOperandAdaptor &arg) {
+  const auto *tensor =
+      std::get_if<KernelDeclTensorAdaptor>(&arg.underlyingType);
+  if (!tensor)
+    return false;
+  if (tensor->traitContract)
+    return tensor->traitContract->role == TensorArgRole::output;
+  return isOutputIOSpec(tensor->ioSpec);
+}
+
 //===----------------------------------------------------------------------===//
 // KernelDeclAdaptor-based verification (mogg.kernel.decl path)
 //===----------------------------------------------------------------------===//
@@ -56,7 +86,7 @@ LogicalResult declVerifyShapeFunctionReturnsShape(
 }
 
 // Return `s` with its first ASCII letter uppercased, for error messages that
-// start with a role label like "execute".
+// start with a kernel function name like "execute".
 static std::string capitalize(llvm::StringRef s) {
   if (s.empty())
     return "";
@@ -66,28 +96,31 @@ static std::string capitalize(llvm::StringRef s) {
 }
 
 /// Walk the input argument lists of `lhs` and `rhs` in parallel, skipping
-/// launch args (DeviceContext / DeviceGraphBuilder) from either side, and
-/// require pairwise compatibility. `lhsKind` / `rhsKind` are lowercase role
-/// labels used in error messages (e.g. "execute" / "shape").
+/// launch args (DeviceContext / DeviceGraphBuilder) and workspace buffers from
+/// either side, and
+/// require pairwise compatibility. `lhsKind` / `rhsKind` name the functions in
+/// error messages.
 ///
 /// A pair is compatible when types match exactly, or when the lhs side has a
 /// `MutableInputTensor` and the rhs side has a non-mutable tensor (shape /
 /// build_graph cannot mutate their inputs, so a relaxed match is allowed).
 /// Adaptor equality ignores the `stable` flag on purpose, so a build_graph
-/// `StableTensor` / `StableVariadicTensors` argument aligns with the plain
-/// execute argument at the same position; `declVerifyStableTensorArguments`
-/// owns the rules for where stable arguments may appear.
+/// `Stable` argument aligns with the plain shape-function argument at the same
+/// position; `declVerifyStableTensorArguments` owns the rules for where stable
+/// arguments may appear.
 LogicalResult verifyInputArgumentsAlign(KernelDeclOp decl,
                                         const KernelDeclFunctionAdaptor &lhs,
-                                        llvm::StringRef lhsKind,
+                                        KernelFunctionKind lhsKind,
                                         const KernelDeclFunctionAdaptor &rhs,
-                                        llvm::StringRef rhsKind) {
+                                        KernelFunctionKind rhsKind) {
+  llvm::StringRef lhsName = stringifyKernelFunctionKind(lhsKind);
+  llvm::StringRef rhsName = stringifyKernelFunctionKind(rhsKind);
   auto skipLaunchArg =
       [](const llvm::SmallVector<KernelDeclOperandAdaptor> &inputs,
          uint64_t &idx) -> std::optional<KernelDeclOperandAdaptor> {
     while (idx < inputs.size()) {
       const auto &arg = inputs[idx];
-      if (!arg.isLaunchArgument())
+      if (arg.isOperand())
         return arg;
       ++idx;
     }
@@ -109,12 +142,12 @@ LogicalResult verifyInputArgumentsAlign(KernelDeclOp decl,
     };
 
     if (!isCompatibleArgs()) {
-      return decl->emitError()
-             << capitalize(rhsKind) << " function and " << lhsKind
+      return emitMojoArgumentError(decl, lhsKind, *lhsArgOpt)
+             << capitalize(rhsName) << " function and " << lhsName
              << " function input argument types do not match. "
-             << capitalize(lhsKind) << " function input at position "
+             << capitalize(lhsName) << " function input at position "
              << lhsArgOpt->sourceDescriptor->position << " is a "
-             << lhsArgOpt->underlyingType << " but corresponding " << rhsKind
+             << lhsArgOpt->underlyingType << " but corresponding " << rhsName
              << " function argument at position " << rhsIndex << " is a "
              << rhsArgOpt->underlyingType;
     }
@@ -127,7 +160,7 @@ LogicalResult verifyInputArgumentsAlign(KernelDeclOp decl,
 
   if (!lhsEnd || !rhsEnd) {
     std::stringstream errorMessage;
-    errorMessage << capitalize(lhsKind) << " and " << rhsKind.str()
+    errorMessage << capitalize(lhsName) << " and " << rhsName.str()
                  << " functions do not have the same input tensors. ";
     auto appendUnmatchedInputs =
         [&](const llvm::SmallVector<KernelDeclOperandAdaptor> &inputs,
@@ -137,16 +170,25 @@ LogicalResult verifyInputArgumentsAlign(KernelDeclOp decl,
             ++idx;
           }
         };
+    // Point at the first input the other function lacks.
+    const KernelDeclFunctionAdaptor &extra = lhsEnd ? rhs : lhs;
+    KernelFunctionKind extraKind = lhsEnd ? rhsKind : lhsKind;
+    uint64_t extraIndex = lhsEnd ? rhsIndex : lhsIndex;
     if (lhsEnd) {
-      errorMessage << capitalize(rhsKind) << " function inputs at positions (";
+      errorMessage << capitalize(rhsName) << " function inputs at positions (";
       appendUnmatchedInputs(rhs.inputArguments, rhsIndex);
-      errorMessage << ") do not appear in the " << lhsKind.str() << " function";
+      errorMessage << ") do not appear in the " << lhsName.str() << " function";
     } else {
-      errorMessage << capitalize(lhsKind) << " function inputs at positions (";
+      errorMessage << capitalize(lhsName) << " function inputs at positions (";
       appendUnmatchedInputs(lhs.inputArguments, lhsIndex);
-      errorMessage << ") do not appear in the " << rhsKind.str() << " function";
+      errorMessage << ") do not appear in the " << rhsName.str() << " function";
     }
-    return decl->emitError(errorMessage.str());
+    std::optional<KernelDeclOperandAdaptor> firstExtra =
+        skipLaunchArg(extra.inputArguments, extraIndex);
+    if (!firstExtra)
+      return decl->emitError(errorMessage.str());
+    return emitMojoArgumentError(decl, extraKind, *firstExtra)
+           << errorMessage.str();
   }
 
   return success();
@@ -159,92 +201,198 @@ LogicalResult declVerifyShapeFunctionInputsMatchExecuteFunction(
     return success();
 
   if (adaptor.executeFunction.has_value() &&
-      verifyInputArgumentsAlign(decl, *adaptor.executeFunction, "execute",
-                                *shapeFunction, "shape")
+      verifyInputArgumentsAlign(decl, *adaptor.executeFunction,
+                                KernelFunctionKind::Execute, *shapeFunction,
+                                KernelFunctionKind::Shape)
           .failed())
     return failure();
 
   if (adaptor.buildGraphFunction.has_value() &&
       verifyInputArgumentsAlign(decl, *adaptor.buildGraphFunction,
-                                "build_graph", *shapeFunction, "shape")
+                                KernelFunctionKind::BuildGraph, *shapeFunction,
+                                KernelFunctionKind::Shape)
           .failed())
     return failure();
 
   return success();
 }
 
-/// build_graph must align with execute modulo their launch arguments
-/// (DeviceContext vs DeviceGraphBuilder). Same tensor signature is required,
-/// except that a build_graph argument may be the slot-backed (`StableTensor` /
-/// `StableVariadicTensors`) form of the execute argument at the same position:
-/// the adaptor equality used by `verifyInputArgumentsAlign` ignores `stable`.
+/// `build_graph` takes the same arguments as `execute`: a recording stub hands
+/// both entry points the same values. The signatures are compared position by
+/// position, with two exceptions:
+///
+/// - The `DeviceContext` of `execute` is a `DeviceGraphBuilder` on
+///   `build_graph`.
+///
+/// - And a `build_graph` tensor may add `Stable` to the `execute` tensor at the
+///   same position, as long as that tensor is not fused: a slot publishes the
+///   address of a tensor in memory, and a fused input is a compute lambda with
+///   no address.
 LogicalResult
 declVerifyExecuteMatchesBuildGraph(KernelDeclOp decl,
                                    const KernelDeclAdaptor &adaptor) {
   if (!adaptor.executeFunction.has_value() ||
       !adaptor.buildGraphFunction.has_value())
     return success();
-  return verifyInputArgumentsAlign(decl, *adaptor.executeFunction, "execute",
-                                   *adaptor.buildGraphFunction, "build_graph");
-}
-
-/// Slot-backed tensor arguments (`StableTensor` / `StableVariadicTensors`)
-/// are a device-graph recording concept: the slot is populated by the graph
-/// builder, so only `build_graph` may declare them, and only as inputs (a
-/// kernel writes its outputs through live addresses). The pack never carries
-/// fusion functors, so a fused stable argument is rejected too.
-LogicalResult
-declVerifyStableTensorArguments(KernelDeclOp decl,
-                                const KernelDeclAdaptor &adaptor) {
+  StringRef executeName =
+      stringifyKernelFunctionKind(KernelFunctionKind::Execute);
+  StringRef buildGraphName =
+      stringifyKernelFunctionKind(KernelFunctionKind::BuildGraph);
+  std::string contract =
+      (buildGraphName + " takes the same arguments as " + executeName +
+       ", with the DeviceContext replaced by a DeviceGraphBuilder")
+          .str();
   auto positionOf = [](const KernelDeclOperandAdaptor &arg) -> uint64_t {
     return arg.sourceDescriptor ? arg.sourceDescriptor->position : 0;
   };
+  // A trait argument's IOSpec names only its role, so it prints its whole
+  // contract: two trait arguments can differ only in fusion or access form.
+  auto describe = [&](const KernelDeclOperandAdaptor &arg) -> std::string {
+    std::string out;
+    llvm::raw_string_ostream os(out);
+    if (std::optional<TensorArgContract> contract = arg.getTraitContract())
+      os << (arg.isVariadicTensorType() ? "variadic " : "") << "trait "
+         << tensorArgContractToAttr(decl.getContext(), *contract);
+    else if (std::optional<IOSpec> ioSpec = arg.getIoSpec())
+      os << (arg.isVariadicTensorType() ? "variadic " : "")
+         << toString(*ioSpec);
+    else
+      os << arg.underlyingType;
+    return out;
+  };
+  // Tensor equality ignores the `stable` bit, in the trait contract too;
+  // everything else must agree. `declVerifyStableTensorArguments` keeps
+  // `Stable` off `execute`.
+  auto contractIgnoringStable = [](const KernelDeclOperandAdaptor &arg) {
+    std::optional<TensorArgContract> contract = arg.getTraitContract();
+    if (contract)
+      contract->stable = false;
+    return contract;
+  };
+  auto sameArgument = [&](const KernelDeclOperandAdaptor &executeArg,
+                          const KernelDeclOperandAdaptor &buildGraphArg) {
+    if (!executeArg.isTensorType())
+      return executeArg == buildGraphArg;
+    return executeArg.isVariadicTensorType() ==
+               buildGraphArg.isVariadicTensorType() &&
+           executeArg.getIoSpec() == buildGraphArg.getIoSpec() &&
+           contractIgnoringStable(executeArg) ==
+               contractIgnoringStable(buildGraphArg);
+  };
 
+  // `execute` is the reference, so errors point at the `build_graph` side.
+  auto compare =
+      [&](StringRef kind, ArrayRef<KernelDeclOperandAdaptor> executeArgs,
+          ArrayRef<KernelDeclOperandAdaptor> buildGraphArgs) -> LogicalResult {
+    if (executeArgs.size() != buildGraphArgs.size())
+      return mlir::emitError(
+                 decl.getMojoFunctionLocation(KernelFunctionKind::BuildGraph))
+             << executeName << " declares " << executeArgs.size() << " " << kind
+             << "s but " << buildGraphName << " declares "
+             << buildGraphArgs.size() << "; " << contract;
+    for (auto [executeArg, buildGraphArg] :
+         llvm::zip(executeArgs, buildGraphArgs)) {
+      if (executeArg.isContextType() && buildGraphArg.isBuilderType())
+        continue;
+      if (buildGraphArg.isStableTensorType() && executeArg.isFusedTensorType())
+        return emitMojoArgumentError(decl, KernelFunctionKind::BuildGraph,
+                                     buildGraphArg)
+               << "the " << kind << " at position " << positionOf(buildGraphArg)
+               << " of " << buildGraphName
+               << " reads a stable address slot, but the " << kind
+               << " at position " << positionOf(executeArg) << " of "
+               << executeName
+               << " is fused; a slot publishes the address of a tensor in "
+                  "memory, and a fused input is a functor with none";
+      if (!sameArgument(executeArg, buildGraphArg))
+        return emitMojoArgumentError(decl, KernelFunctionKind::BuildGraph,
+                                     buildGraphArg)
+               << "the " << kind << " at position " << positionOf(executeArg)
+               << " is " << describe(executeArg) << " on " << executeName
+               << " but " << describe(buildGraphArg) << " on " << buildGraphName
+               << "; " << contract;
+    }
+    return success();
+  };
+
+  if (compare("input", adaptor.executeFunction->inputArguments,
+              adaptor.buildGraphFunction->inputArguments)
+          .failed())
+    return failure();
+  return compare("output", adaptor.executeFunction->outputArguments,
+                 adaptor.buildGraphFunction->outputArguments);
+}
+
+/// A `Stable` trait argument is a device-graph recording concept: only
+/// `build_graph` operands are routed through a slot, so on any other entry
+/// point it would read a data pointer as a slot address. Import already
+/// rejects a `Stable` output or one alongside `Fused`, and trait arguments on
+/// the elementwise entry points.
+LogicalResult
+declVerifyStableTensorArguments(KernelDeclOp decl,
+                                const KernelDeclAdaptor &adaptor) {
   auto rejectStable = [&](const std::optional<KernelDeclFunctionAdaptor> &func,
-                          StringRef kind) -> LogicalResult {
+                          KernelFunctionKind kind) -> LogicalResult {
     if (!func.has_value())
       return success();
     for (const auto &args : {func->inputArguments, func->outputArguments})
       for (const auto &arg : args)
         if (arg.isStableTensorType())
           return decl->emitError()
-                 << "stable tensor arguments (StableTensor / "
-                    "StableVariadicTensors) are only supported on build_graph "
-                    "functions (argument at position "
-                 << positionOf(arg) << " of the " << kind << " function)";
+                 << "Stable trait arguments are only supported on "
+                 << stringifyKernelFunctionKind(KernelFunctionKind::BuildGraph)
+                 << " functions (argument at position "
+                 << (arg.sourceDescriptor ? arg.sourceDescriptor->position : 0)
+                 << " of the " << stringifyKernelFunctionKind(kind)
+                 << " function)";
     return success();
   };
 
-  if (rejectStable(adaptor.executeFunction, "execute").failed() ||
-      rejectStable(adaptor.elementwiseFunction, "elementwise").failed() ||
-      rejectStable(adaptor.tileElementwiseFunction, "tile_elementwise")
-          .failed())
+  // A declarative kernel's `executeFunction` is its `execute_device`.
+  if (failed(rejectStable(adaptor.executeFunction,
+                          adaptor.isDeclarative()
+                              ? KernelFunctionKind::ExecuteDevice
+                              : KernelFunctionKind::Execute)))
     return failure();
-
-  if (!adaptor.buildGraphFunction.has_value())
-    return success();
-
-  for (const auto &arg : adaptor.buildGraphFunction->outputArguments)
-    if (arg.isStableTensorType())
-      return decl->emitError()
-             << "a stable tensor argument cannot be an output (argument at "
-                "position "
-             << positionOf(arg)
-             << " of the build_graph function); a device graph writes "
-                "through live addresses, not stable address slots";
-
-  for (const auto &arg : adaptor.buildGraphFunction->inputArguments)
-    if (arg.isStableTensorType() && arg.isFusedTensorType())
-      return decl->emitError()
-             << "stable tensor arguments cannot be fused (argument at "
-                "position "
-             << positionOf(arg) << " of the build_graph function)";
-
-  return success();
+  return rejectStable(adaptor.executeConfigurationFunction,
+                      KernelFunctionKind::ExecuteConfiguration);
 }
 
-/// A build_graph method records nodes against a DeviceGraphBuilder, so the
-/// signature must explicitly accept one.
+/// `execute` and `build_graph` take tensor trait arguments;
+/// `ManagedTensorSlice` and its variadic forms are no longer accepted. Shape
+/// functions reject them at import, and `declVerifyDeclarative` covers
+/// `execute_device`.
+LogicalResult declVerifyTakesTraitArguments(KernelDeclOp decl,
+                                            const KernelDeclAdaptor &adaptor) {
+  bool ok = true;
+  for (KernelFunctionKind kind :
+       {KernelFunctionKind::Execute, KernelFunctionKind::BuildGraph}) {
+    // Without a written `execute`, `executeFunction` is a declarative kernel's
+    // `execute_device` or an elementwise kernel's synthesized entry point.
+    if (kind == KernelFunctionKind::Execute && !decl.getExecute())
+      continue;
+    const KernelDeclFunctionAdaptor *function = adaptor.getFunction(kind);
+    if (!function)
+      continue;
+    auto sig = function->attr.getSignature();
+    for (size_t i = 0, n = sig.getNumArguments(); i < n; ++i) {
+      KGEN::LIT::StructType legacyType =
+          getLegacyTensorArgType(sig.getArgument(i));
+      if (!legacyType)
+        continue;
+      mlir::emitError(decl.getMojoArgLocation(kind, i))
+          << stringifyKernelFunctionKind(kind)
+          << " functions take tensor trait arguments; argument at position "
+          << i << " is a '"
+          << legacyType.getSymbol().getLeafReference().getValue()
+          << "'; use a trait bound such as 'Some[Input & Tensor]', or "
+             "'TensorTuple' for variadic operands";
+      ok = false;
+    }
+  }
+  return success(ok);
+}
+
 LogicalResult declVerifyBuildGraphHasBuilder(KernelDeclOp decl,
                                              const KernelDeclAdaptor &adaptor) {
   if (!adaptor.buildGraphFunction.has_value())
@@ -287,30 +435,50 @@ LogicalResult
 declVerifyOutputsAppearBeforeInputs(KernelDeclOp decl,
                                     const KernelDeclAdaptor &adaptor) {
   auto outputsBeforeInputs =
-      [&decl](const std::optional<KernelDeclFunctionAdaptor> &func)
-      -> LogicalResult {
+      [&decl](const std::optional<KernelDeclFunctionAdaptor> &func,
+              KernelFunctionKind kind) -> LogicalResult {
     if (!func.has_value())
       return success();
-    int64_t indexOfFirstInput = std::numeric_limits<int64_t>::max();
-    for (const auto &arg : func->inputArguments) {
-      indexOfFirstInput =
-          std::min<int64_t>(indexOfFirstInput, arg.sourceDescriptor->position);
-    }
-    int64_t indexOfLastOutput = std::numeric_limits<int64_t>::min();
-    for (const auto &arg : func->outputArguments) {
-      indexOfLastOutput =
-          std::max<int64_t>(indexOfLastOutput, arg.sourceDescriptor->position);
-    }
-    if (indexOfFirstInput < indexOfLastOutput) {
-      decl->emitError()
-          << "Outputs must appear before inputs in the function signature";
+    auto position = [](const KernelDeclOperandAdaptor &arg) {
+      return arg.sourceDescriptor->position;
+    };
+    // Only leading outputs are classified as outputs, so an output after an
+    // input shows up among the inputs; its declared role still marks it.
+    const KernelDeclOperandAdaptor *firstInput = nullptr;
+    for (const auto &arg : func->inputArguments)
+      if (!isDeclaredOutput(arg) &&
+          (!firstInput || position(arg) < position(*firstInput)))
+        firstInput = &arg;
+    if (!firstInput)
+      return success();
+    // Blame the first output that comes after an input.
+    const KernelDeclOperandAdaptor *lateOutput = nullptr;
+    auto consider = [&](const KernelDeclOperandAdaptor &arg) {
+      if (position(arg) > position(*firstInput) &&
+          (!lateOutput || position(arg) < position(*lateOutput)))
+        lateOutput = &arg;
+    };
+    for (const auto &arg : func->outputArguments)
+      consider(arg);
+    for (const auto &arg : func->inputArguments)
+      if (isDeclaredOutput(arg))
+        consider(arg);
+    if (lateOutput) {
+      emitMojoArgumentError(decl, kind, *lateOutput)
+          << "Outputs must appear before inputs in the function signature: "
+          << "output '" << lateOutput->sourceDescriptor->sourceName.getValue()
+          << "' comes after input '"
+          << firstInput->sourceDescriptor->sourceName.getValue() << "'";
       return failure();
     }
     return success();
   };
 
-  if (outputsBeforeInputs(adaptor.executeFunction).failed() ||
-      outputsBeforeInputs(adaptor.buildGraphFunction).failed())
+  if (outputsBeforeInputs(adaptor.executeFunction, KernelFunctionKind::Execute)
+          .failed() ||
+      outputsBeforeInputs(adaptor.buildGraphFunction,
+                          KernelFunctionKind::BuildGraph)
+          .failed())
     return failure();
   return success();
 }
@@ -323,89 +491,206 @@ LogicalResult declVerifyContextsAppearLastInSignature(
     const std::optional<KernelDeclFunctionAdaptor> &shapeFunction) {
   const auto launchArgsAreLast =
       [&decl](const std::optional<KernelDeclFunctionAdaptor> &func,
-              llvm::StringRef argLower,
+              KernelFunctionKind kind, llvm::StringRef argLower,
               llvm::StringRef argTitle) -> LogicalResult {
     if (!func.has_value())
       return success();
-    if (llvm::count_if(func->inputArguments,
-                       [](const KernelDeclOperandAdaptor &arg) {
-                         return arg.isLaunchArgument();
-                       }) > 1) {
-      decl->emitError() << "There can be at most one " << argLower;
-      return failure();
-    }
+    const KernelDeclOperandAdaptor *launchArg = nullptr;
     int64_t indexOfLastArgument = std::numeric_limits<int64_t>::min();
-    int64_t indexOfLaunchArgument = std::numeric_limits<int64_t>::max();
     for (const auto &arg : func->inputArguments) {
-      if (arg.isLaunchArgument())
-        indexOfLaunchArgument = arg.sourceDescriptor->position;
+      if (arg.isLaunchArgument()) {
+        if (launchArg) {
+          emitMojoArgumentError(decl, kind, arg)
+              << "There can be at most one " << argLower;
+          return failure();
+        }
+        launchArg = &arg;
+      }
       indexOfLastArgument = std::max<int64_t>(indexOfLastArgument,
                                               arg.sourceDescriptor->position);
     }
-    if (indexOfLaunchArgument < indexOfLastArgument) {
-      decl->emitError() << argTitle
-                        << " argument must be the last argument "
-                           "in the function signature";
+    if (launchArg &&
+        static_cast<int64_t>(launchArg->sourceDescriptor->position) <
+            indexOfLastArgument) {
+      emitMojoArgumentError(decl, kind, *launchArg)
+          << argTitle
+          << " argument must be the last argument "
+             "in the function signature";
       return failure();
     }
     return success();
   };
 
-  if (launchArgsAreLast(adaptor.executeFunction, "context", "Context")
+  if (launchArgsAreLast(adaptor.executeFunction, KernelFunctionKind::Execute,
+                        "context", "Context")
           .failed() ||
-      launchArgsAreLast(shapeFunction, "context", "Context").failed() ||
-      launchArgsAreLast(adaptor.buildGraphFunction, "graph builder",
+      launchArgsAreLast(shapeFunction, KernelFunctionKind::Shape, "context",
+                        "Context")
+          .failed() ||
+      launchArgsAreLast(adaptor.buildGraphFunction,
+                        KernelFunctionKind::BuildGraph, "graph builder",
                         "Graph builder")
           .failed())
     return failure();
   return success();
 }
 
-LogicalResult declVerifyOpaqueArgumentsArePassedByReference(
-    KernelDeclOp decl, KernelDeclAdaptor &adaptor,
-    std::optional<KernelDeclFunctionAdaptor> shapeFunction) {
-  auto opaquesByReference =
-      [&decl](std::optional<KernelDeclFunctionAdaptor> &func) -> LogicalResult {
-    if (!func.has_value())
-      return success();
-    auto allArgs = llvm::concat<const KernelDeclOperandAdaptor>(
-        func->outputArguments, func->inputArguments);
-    for (const auto &arg : allArgs) {
-      // Copy sig to call the non-const getArgConvention.
-      auto sig = func->attr.getSignature();
-      auto convention = sig.getArgConvention(arg.sourceDescriptor->position);
-      if (arg.isOpaqueType() && (convention == KGEN::ArgConvention::OwnedMem ||
-                                 convention == KGEN::ArgConvention::DeinitMem ||
-                                 convention == KGEN::ArgConvention::OwnedReg)) {
-        decl->emitError()
-            << "Argument convention for argument at position "
-            << arg.sourceDescriptor->position
-            << " is invalid: Owned arguments not supported for custom types "
-               "in kernels";
-        return failure();
-      }
-      // Tensors must be passed by const reference (`read`/`read_mem`):
-      // their mutability is in the IOSpec type, not the calling convention.
-      // Trait-bound tensors are left to `declVerifyTensorArgsAreBorrowed` and
-      // its trait-specific diagnostic.
-      if (arg.isTensorType() && !arg.isTraitTensorType() &&
-          convention != KGEN::ArgConvention::ImmMem &&
-          convention != KGEN::ArgConvention::ImmReg) {
-        decl->emitError()
-            << "Only the borrowed argument (read) convention is supported "
-               "for tensor arguments (argument at position "
-            << arg.sourceDescriptor->position << " uses '"
-            << KGEN::stringifyArgConvention(convention) << "')";
-        return failure();
-      }
-    }
-    return success();
+/// A kernel requests a workspace buffer with one `Workspace` argument on
+/// `execute` or `execute_device`, placed after its operands, and sizes it with
+/// a `workspace_size` function over its tensor inputs. `workspace_size` binds
+/// each input by `Tensor` alone, so the size is a function of the input shapes.
+LogicalResult declVerifyWorkspace(KernelDeclOp decl,
+                                  const KernelDeclAdaptor &adaptor) {
+  KernelFunctionKind entryKind = adaptor.isDeclarative()
+                                     ? KernelFunctionKind::ExecuteDevice
+                                     : KernelFunctionKind::Execute;
+  StringRef entryName = stringifyKernelFunctionKind(entryKind);
+  StringRef workspaceSizeName =
+      stringifyKernelFunctionKind(KernelFunctionKind::WorkspaceSize);
+  auto position = [](const KernelDeclOperandAdaptor &arg) {
+    return arg.sourceDescriptor->position;
+  };
+  // A package's kernels are verified together, so each error names its kernel.
+  auto argError = [&](KernelFunctionKind kind,
+                      const KernelDeclOperandAdaptor &arg) {
+    return emitMojoArgumentError(decl, kind, arg)
+           << "kernel '" << decl.getRegistration() << "': ";
+  };
+  auto functionError = [&](KernelFunctionKind kind) {
+    return emitMojoFunctionError(decl, kind)
+           << "kernel '" << decl.getRegistration() << "': ";
   };
 
-  if (opaquesByReference(adaptor.executeFunction).failed() ||
-      opaquesByReference(shapeFunction).failed() ||
-      opaquesByReference(adaptor.buildGraphFunction).failed())
-    return failure();
+  auto workspaceArgumentsOf = [](const KernelDeclFunctionAdaptor &func) {
+    SmallVector<const KernelDeclOperandAdaptor *, 1> workspaceArgs;
+    for (const KernelDeclOperandAdaptor &arg : func.inputArguments)
+      if (arg.isWorkspaceType())
+        workspaceArgs.push_back(&arg);
+    return workspaceArgs;
+  };
+
+  using KindPair =
+      std::pair<std::optional<KernelDeclFunctionAdaptor>, KernelFunctionKind>;
+
+  std::initializer_list<KindPair> invalidWorkspaceArgs = {
+      {adaptor.buildGraphFunction, KernelFunctionKind::BuildGraph},
+      {adaptor.executeConfigurationFunction,
+       KernelFunctionKind::ExecuteConfiguration},
+      {adaptor.workspaceSizeFunction, KernelFunctionKind::WorkspaceSize},
+      {adaptor.elementwiseFunction, KernelFunctionKind::Elementwise},
+      {adaptor.tileElementwiseFunction, KernelFunctionKind::TileElementwise}};
+
+  for (auto &[func, kind] : invalidWorkspaceArgs) {
+    if (!func.has_value())
+      continue;
+    auto workspaceArgs = workspaceArgumentsOf(*func);
+    if (workspaceArgs.empty())
+      continue;
+    const KernelDeclOperandAdaptor &workspace = *workspaceArgs.front();
+    return argError(kind, workspace)
+           << "Workspace arguments are only supported on "
+           << stringifyKernelFunctionKind(KernelFunctionKind::Execute)
+           << " and "
+           << stringifyKernelFunctionKind(KernelFunctionKind::ExecuteDevice)
+           << " functions (argument at position " << position(workspace)
+           << " of the " << stringifyKernelFunctionKind(kind) << " function)";
+  }
+
+  const KernelDeclFunctionAdaptor &entry = *adaptor.executeFunction;
+  auto workspaceArgs = workspaceArgumentsOf(entry);
+  if (workspaceArgs.empty()) {
+    if (!adaptor.workspaceSizeFunction)
+      return success();
+    return functionError(KernelFunctionKind::WorkspaceSize)
+           << "the kernel declares " << workspaceSizeName << ", but its "
+           << entryName << " function takes no Workspace argument";
+  }
+
+  if (workspaceArgs.size() > 1)
+    return argError(entryKind, *workspaceArgs[1])
+           << "there can be at most one Workspace argument";
+  const KernelDeclOperandAdaptor &workspace = *workspaceArgs.front();
+  for (const KernelDeclOperandAdaptor &arg : entry.inputArguments)
+    if (arg.isOperand() && position(arg) > position(workspace))
+      return argError(entryKind, workspace)
+             << "the Workspace argument must come after every operand, but it "
+                "comes before '"
+             << arg.sourceDescriptor->sourceName.getValue() << "'";
+
+  // A recording stub hands `build_graph` the arguments of `execute`, and it
+  // has no workspace buffer to hand over.
+  if (adaptor.buildGraphFunction)
+    return argError(entryKind, workspace)
+           << "Workspace arguments are not supported on a kernel with a "
+           << stringifyKernelFunctionKind(KernelFunctionKind::BuildGraph)
+           << " function";
+
+  if (!adaptor.workspaceSizeFunction)
+    return argError(entryKind, workspace)
+           << "the " << entryName
+           << " function takes a Workspace argument, but the kernel declares "
+              "no "
+           << workspaceSizeName << " function to size it";
+
+  const KernelDeclFunctionAdaptor &workspaceSize =
+      *adaptor.workspaceSizeFunction;
+  // `Int` is `SIMD[.index, 1]`.
+  auto isInt = [&](const KernelDeclOperandAdaptor &result) {
+    if (!result.isScalarType())
+      return false;
+    auto sig = workspaceSize.attr.getSignature();
+    Type type = result.sourceDescriptor
+                    ? sig.getArgument(result.sourceDescriptor->position)
+                    : sig.getResultType();
+    if (auto ref = KGEN::sugarDynCast<KGEN::LIT::RefType>(type))
+      type = ref.getElementType();
+    auto simd = KGEN::sugarDynCast<KGEN::LIT::StructType>(type);
+    if (!simd || simd.getParamValues().empty())
+      return false;
+    bool isIndex = false;
+    mlir::Attribute dtypeParam = simd.getParamValues().front();
+    dtypeParam.walk([&](DTypeConstantAttr dtype) {
+      isIndex |= dtype.getDType().isIndex();
+    });
+    return isIndex;
+  };
+  if (!workspaceSize.outputResult || !isInt(*workspaceSize.outputResult))
+    return functionError(KernelFunctionKind::WorkspaceSize)
+           << workspaceSizeName
+           << " must return the size of the workspace buffer in bytes, as an "
+              "Int";
+
+  SmallVector<const KernelDeclOperandAdaptor *> tensorInputs;
+  for (const KernelDeclOperandAdaptor &arg : entry.inputArguments)
+    if (arg.isTensorType())
+      tensorInputs.push_back(&arg);
+  ArrayRef<KernelDeclOperandAdaptor> sizeArgs = workspaceSize.inputArguments;
+  if (sizeArgs.size() != tensorInputs.size())
+    return functionError(KernelFunctionKind::WorkspaceSize)
+           << workspaceSizeName << " takes " << sizeArgs.size()
+           << " argument(s) but " << entryName << " has " << tensorInputs.size()
+           << " tensor input(s); " << workspaceSizeName
+           << " takes one argument per tensor input";
+  for (auto [sizeArg, input] : llvm::zip(sizeArgs, tensorInputs)) {
+    std::optional<TensorArgContract> contract = sizeArg.getTraitContract();
+    if (!contract || contract->bound != TensorArgBound::tensor)
+      return argError(KernelFunctionKind::WorkspaceSize, sizeArg)
+             << workspaceSizeName << " argument at position "
+             << position(sizeArg)
+             << " must be bound by Tensor alone, as in 'Some[Tensor]'; the "
+                "workspace size depends on the shapes of the inputs and not "
+                "on their data";
+    if (sizeArg.isVariadicTensorType() != input->isVariadicTensorType())
+      return argError(KernelFunctionKind::WorkspaceSize, sizeArg)
+             << workspaceSizeName << " argument at position "
+             << position(sizeArg) << " is "
+             << (sizeArg.isVariadicTensorType() ? "a TensorTuple"
+                                                : "a single tensor")
+             << ", but the " << entryName << " input at position "
+             << position(*input) << " is "
+             << (input->isVariadicTensorType() ? "a TensorTuple"
+                                               : "a single tensor");
+  }
   return success();
 }
 
@@ -449,15 +734,15 @@ LogicalResult declVerifyTensorArgsAreBorrowed(
   return success();
 }
 
-// Per-function-kind policy for trait-bound tensor arguments: only `execute`
-// and the declarative `execute_device` / `execute_configuration` accept them.
-// Kind-specific rules go here (e.g. build_graph forbidding `TileTensorable`);
-// shape functions, primitives and universal well-formedness are checked at
-// import.
+// Per-function-kind policy for trait-bound tensor arguments: `execute`,
+// `build_graph`, and the declarative `execute_device` /
+// `execute_configuration` accept them. Kind-specific rules go here (e.g.
+// build_graph forbidding `TileTensorable`); shape functions, primitives and
+// universal well-formedness are checked at import.
 LogicalResult declVerifyTraitArgFunctionKinds(KernelDeclOp decl,
                                               KernelDeclAdaptor &adaptor) {
   auto rejectTraitArgs = [&decl](std::optional<KernelDeclFunctionAdaptor> &func,
-                                 StringRef kind) -> LogicalResult {
+                                 KernelFunctionKind kind) -> LogicalResult {
     if (!func.has_value())
       return success();
     auto sig = func->attr.getSignature();
@@ -465,9 +750,17 @@ LogicalResult declVerifyTraitArgFunctionKinds(KernelDeclOp decl,
     for (size_t i = 0, n = sig.getNumArguments(); i < n; ++i) {
       if (isTraitBoundTensorArg(sig.getArgument(i))) {
         decl->emitError()
-            << "trait-bound tensor arguments are not supported on " << kind
-            << " functions yet (only `execute`, `execute_device` and "
-               "`execute_configuration`)";
+            << "trait-bound tensor arguments are not supported on "
+            << stringifyKernelFunctionKind(kind) << " functions yet (only `"
+            << stringifyKernelFunctionKind(KernelFunctionKind::Execute)
+            << "`, `"
+            << stringifyKernelFunctionKind(KernelFunctionKind::BuildGraph)
+            << "`, `"
+            << stringifyKernelFunctionKind(KernelFunctionKind::ExecuteDevice)
+            << "` and `"
+            << stringifyKernelFunctionKind(
+                   KernelFunctionKind::ExecuteConfiguration)
+            << "`)";
         ok = false;
       }
     }
@@ -475,11 +768,12 @@ LogicalResult declVerifyTraitArgFunctionKinds(KernelDeclOp decl,
   };
 
   bool ok = true;
-  if (rejectTraitArgs(adaptor.buildGraphFunction, "build_graph").failed())
+  if (rejectTraitArgs(adaptor.elementwiseFunction,
+                      KernelFunctionKind::Elementwise)
+          .failed())
     ok = false;
-  if (rejectTraitArgs(adaptor.elementwiseFunction, "elementwise").failed())
-    ok = false;
-  if (rejectTraitArgs(adaptor.tileElementwiseFunction, "tile_elementwise")
+  if (rejectTraitArgs(adaptor.tileElementwiseFunction,
+                      KernelFunctionKind::TileElementwise)
           .failed())
     ok = false;
   return ok ? success() : failure();
@@ -523,28 +817,6 @@ LogicalResult declVerifyAtMostOneVariadicInputAndOutput(
   return success();
 }
 
-LogicalResult
-declVerifyExecuteNotReturningOpaqueAndThrows(KernelDeclOp decl,
-                                             KernelDeclAdaptor &adaptor) {
-  auto notOpaqueAndThrows =
-      [&decl](std::optional<KernelDeclFunctionAdaptor> &func) -> LogicalResult {
-    if (!func.has_value() || !func->outputResult.has_value())
-      return success();
-    auto sig = func->attr.getSignature();
-    if (func->outputResult->isOpaqueType() && sig.isThrows()) {
-      decl->emitError() << "Functions that raise and return a custom type are "
-                           "not yet supported";
-      return failure();
-    }
-    return success();
-  };
-
-  if (notOpaqueAndThrows(adaptor.executeFunction).failed() ||
-      notOpaqueAndThrows(adaptor.buildGraphFunction).failed())
-    return failure();
-  return success();
-}
-
 LogicalResult declVerifyHasEntryPoint(KernelDeclOp decl,
                                       const KernelDeclAdaptor &adaptor) {
   if (!adaptor.executeFunction.has_value() &&
@@ -555,17 +827,59 @@ LogicalResult declVerifyHasEntryPoint(KernelDeclOp decl,
   return success();
 }
 
+// A kernel reads its device through its `DeviceContext` argument's `target`, so
+// the graph compiler no longer infers a `target: StaticString` parameter.
+LogicalResult declVerifyNoTargetParameter(KernelDeclOp decl,
+                                          const KernelDeclAdaptor &adaptor) {
+  bool failed = false;
+  auto check =
+      [&](mlir::ArrayAttr params, mlir::Location loc, llvm::StringRef where) {
+        if (!params)
+          return;
+        for (mlir::Attribute attr : params) {
+          auto param = mlir::cast<ParamDeclAttr>(attr);
+          if (demangleParameterName(param.getName().strref()) !=
+              MOGG::kMoggTargetParameterName)
+            continue;
+          mlir::emitError(loc)
+              << where << " declares a `target` parameter, which is no longer "
+              << "supported; take a `ctx: DeviceContext` argument and use "
+                 "`ctx.target` instead";
+          failed = true;
+        }
+      };
+
+  check(adaptor.structParams, decl.getMojoStructLocation(),
+        "the kernel struct");
+  auto checkFunction =
+      [&](const std::optional<KernelDeclFunctionAdaptor> &function,
+          KernelFunctionKind kind) {
+        if (function && function->attr)
+          check(function->attr.getParams(), decl.getMojoFunctionLocation(kind),
+                stringifyKernelFunctionKind(kind));
+      };
+  checkFunction(adaptor.executeFunction, KernelFunctionKind::Execute);
+  checkFunction(adaptor.elementwiseFunction, KernelFunctionKind::Elementwise);
+  checkFunction(adaptor.tileElementwiseFunction,
+                KernelFunctionKind::TileElementwise);
+  checkFunction(adaptor.buildGraphFunction, KernelFunctionKind::BuildGraph);
+  checkFunction(adaptor.executeDeviceFunction,
+                KernelFunctionKind::ExecuteDevice);
+  checkFunction(adaptor.executeConfigurationFunction,
+                KernelFunctionKind::ExecuteConfiguration);
+  return failed ? failure() : success();
+}
+
 // Whether the generated launch can pass `operand` to a declarative entry point:
-// a trait-bound tensor crosses as its `TileTensor` projection and is rebuilt on
-// the device, and a scalar crosses as is.
+// a trait-bound tensor/buffer crosses as its `TileTensor` projection and is
+// rebuilt on the device, a fused tensor crosses as itself, and a scalar
+// crosses as-is.
 static bool isDeclarativeOperand(const KernelDeclOperandAdaptor &operand) {
   if (std::holds_alternative<KernelDeclScalarAdaptor>(operand.underlyingType))
     return true;
   const auto *tensor =
       std::get_if<KernelDeclTensorAdaptor>(&operand.underlyingType);
-  // TODO(GEX-4429): Accept mutable inputs, which reach the launch as buffers.
-  return tensor && tensor->traitContract && !tensor->traitContract->fused &&
-         tensor->traitContract->role != TensorArgRole::mutableInput;
+  return tensor && tensor->traitContract;
 }
 
 // `execute_device` and `execute_configuration` come as a pair over the same
@@ -579,20 +893,28 @@ LogicalResult declVerifyDeclarative(KernelDeclOp decl,
   auto error = [&] {
     return decl->emitError() << "kernel '" << decl.getRegistration() << "': ";
   };
+  StringRef executeName =
+      stringifyKernelFunctionKind(KernelFunctionKind::Execute);
+  StringRef deviceName =
+      stringifyKernelFunctionKind(KernelFunctionKind::ExecuteDevice);
+  StringRef configurationName =
+      stringifyKernelFunctionKind(KernelFunctionKind::ExecuteConfiguration);
   if (adaptor.executeDeviceFunction && decl.getExecute()) {
-    return error() << "a kernel has either 'execute' or 'execute_device'";
+    return error() << "a kernel has either '" << executeName << "' or '"
+                   << deviceName << "'";
   }
   if (!adaptor.executeDeviceFunction || !adaptor.executeConfigurationFunction) {
-    return error() << "a declarative kernel needs both 'execute_device' and "
-                      "'execute_configuration'";
+    return error() << "a declarative kernel needs both '" << deviceName
+                   << "' and '" << configurationName << "'";
   }
 
   const KernelDeclFunctionAdaptor &executeDevice =
       *adaptor.executeDeviceFunction;
   if (executeDevice.attr.getSignature().isThrows())
-    return error() << "'execute_device' runs on the device and must not raise";
+    return error() << "'" << deviceName
+                   << "' runs on the device and must not raise";
   if (executeDevice.outputResult)
-    return error() << "'execute_device' must not return a value";
+    return error() << "'" << deviceName << "' must not return a value";
 
   // `execute_configuration` takes its operands by `Tensor`, which has no io
   // role, so all of them count as inputs; compare the operands in order.
@@ -603,7 +925,8 @@ LogicalResult declVerifyDeclarative(KernelDeclOp decl,
     for (const KernelDeclOperandAdaptor &arg : fn.outputArguments)
       operands.push_back(&arg);
     for (const KernelDeclOperandAdaptor &arg : fn.inputArguments)
-      operands.push_back(&arg);
+      if (!arg.isWorkspaceType())
+        operands.push_back(&arg);
     return operands;
   };
   auto deviceOperands = operandsOf(executeDevice);
@@ -614,31 +937,29 @@ LogicalResult declVerifyDeclarative(KernelDeclOp decl,
     for (auto [i, operand] : llvm::enumerate(operands)) {
       if (!isDeclarativeOperand(*operand)) {
         return error() << "'" << function << "' operand " << i
-                       << " must be a trait-bound tensor (not fused or a "
-                          "mutable input) or a scalar";
+                       << " must be a trait-bound tensor or a scalar";
       }
     }
     return success();
   };
-  if (failed(checkOperands("execute_device", deviceOperands)) ||
-      failed(checkOperands("execute_configuration", configurationOperands)))
+  if (failed(checkOperands(deviceName, deviceOperands)) ||
+      failed(checkOperands(configurationName, configurationOperands)))
     return failure();
 
   if (deviceOperands.size() != configurationOperands.size()) {
-    return error() << "'execute_configuration' takes "
-                   << configurationOperands.size()
-                   << " argument(s) but 'execute_device' takes "
-                   << deviceOperands.size()
+    return error() << "'" << configurationName << "' takes "
+                   << configurationOperands.size() << " argument(s) but '"
+                   << deviceName << "' takes " << deviceOperands.size()
                    << "; both take the kernel's operands";
   }
   for (size_t i = 0, e = deviceOperands.size(); i < e; ++i) {
     bool deviceTensor = deviceOperands[i]->isTensorType();
     if (deviceTensor != configurationOperands[i]->isTensorType()) {
       return error() << "operand " << i << " is a "
-                     << (deviceTensor ? "tensor" : "scalar")
-                     << " in 'execute_device' but a "
-                     << (deviceTensor ? "scalar" : "tensor")
-                     << " in 'execute_configuration'";
+                     << (deviceTensor ? "tensor" : "scalar") << " in '"
+                     << deviceName << "' but a "
+                     << (deviceTensor ? "scalar" : "tensor") << " in '"
+                     << configurationName << "'";
     }
   }
   return success();
@@ -709,16 +1030,32 @@ LogicalResult declVerifyElementwiseFunction(KernelDeclOp decl,
   size_t operandsCount = 0;
   for (size_t i = 0, inputsCount = elemwiseFn.inputArguments.size();
        i < inputsCount; ++i) {
-    // The last argument might be an IndexList. Skip it — it is an
+    // The last argument might be the `Coord` index. Skip it -- it is an
     // elementwise-only concept.
-    if (i + 1 == inputsCount &&
-        elemwiseFn.inputArguments[i].isOpaqueWithTypeName(
-            MOGG::kMojoInternalDpsIndexListTypeQualifiedName)) {
+    if (i + 1 == inputsCount && elemwiseFn.takesIndex())
       continue;
-    }
     ++operandsCount;
-    if (!elemwiseFn.inputArguments[i].isScalarType())
+    const KernelDeclOperandAdaptor &arg = elemwiseFn.inputArguments[i];
+    // A trailing `IndexList` is the index's old type: name the fix rather
+    // than report a non-SIMD operand.
+    if (i + 1 == inputsCount && arg.isUnsupportedStructNamed(
+                                    kMojoInternalDpsIndexListTypeQualifiedName))
+      return decl->emitError()
+             << "Elementwise kernels take the element's index as a trailing "
+                "`Coord`, not an `IndexList`";
+    if (!arg.isScalarType())
       return decl->emitError() << "Elementwise kernels must have SIMD operands";
+    // Fused consumers of a load share its value, so an operand must not be
+    // written in place.
+    uint64_t position = arg.sourceDescriptor->position;
+    KGEN::ArgConvention convention = sig.getArgConvention(position);
+    if (convention != KGEN::ArgConvention::ImmMem &&
+        convention != KGEN::ArgConvention::ImmReg)
+      return decl->emitError()
+             << "Elementwise kernels take SIMD operands by the borrowed (read) "
+                "convention (argument at position "
+             << position << " uses '"
+             << KGEN::stringifyArgConvention(convention) << "')";
   }
 
   if (!operandsCount)
@@ -793,10 +1130,10 @@ static llvm::StringRef kernelTypeName(KernelTypeTag t) {
 }
 
 static llvm::SmallVector<KernelDeclOperandAdaptor>
-getNonLaunchInputs(const KernelDeclFunctionAdaptor &fn) {
+getOperandInputs(const KernelDeclFunctionAdaptor &fn) {
   llvm::SmallVector<KernelDeclOperandAdaptor> result;
   for (const KernelDeclOperandAdaptor &arg : fn.inputArguments)
-    if (!arg.isLaunchArgument())
+    if (arg.isOperand())
       result.push_back(arg);
   return result;
 }
@@ -811,10 +1148,14 @@ getSemanticResult(const KernelDeclFunctionAdaptor &fn) {
   return fn.outputResult;
 }
 
-/// Verify cross-kernel consistency for every registration identity — the
-/// {op name, device_info} pair ImportPackages deduplicates on — with multiple
-/// declarations. For each group, decls[0] is the reference (ImportPackages
-/// inserts built-ins first, so it is the built-in when one exists).
+/// Verify cross-kernel consistency for every registration identity — an op
+/// name and a set of devices — with multiple declarations. Two registrations
+/// have the same identity if their platforms apply to exactly the
+/// same devices, however the platforms are written. ImportPackages rejects
+/// such a pair within one provenance group, so a group here is a user
+/// registration that replaces a built-in on the same devices. For each group,
+/// decls[0] is the reference (ImportPackages inserts built-ins first, so it is
+/// the built-in when one exists).
 ///
 /// Decls differing in device scope are grouped apart: `getResolvedKernel`
 /// picks among them by device, so they need not agree (e.g. an accelerator
@@ -825,17 +1166,43 @@ getSemanticResult(const KernelDeclFunctionAdaptor &fn) {
 ///   2. If execute: output count, non-launch input count, and per-operand
 ///      types must all match (fusion variants are treated as equivalent).
 LogicalResult crossVerifyKernels(ModuleOp moduleOp) {
-  using RegistrationKey = std::pair<mlir::StringAttr, DeviceInfoAttr>;
-  llvm::DenseMap<RegistrationKey, llvm::SmallVector<KernelDeclOp>> byReg;
-  for (KernelDeclOp decl : moduleOp.getOps<KernelDeclOp>())
-    byReg[{decl.getRegistrationAttr(), decl.getRegistrationDeviceInfo()}]
-        .push_back(decl);
-
   bool failed = false;
-  for (auto &[regKey, decls] : byReg) {
+  llvm::MapVector<mlir::StringAttr, llvm::SmallVector<KernelDeclOp>> byName;
+  for (KernelDeclOp decl : moduleOp.getOps<KernelDeclOp>())
+    byName[decl.getRegistrationAttr()].push_back(decl);
+
+  llvm::SmallVector<llvm::SmallVector<KernelDeclOp>> groups;
+  for (auto &[name, decls] : byName) {
     if (decls.size() < 2)
       continue;
-    mlir::StringAttr regName = regKey.first;
+    llvm::SmallVector<
+        std::pair<PlatformPredicate, llvm::SmallVector<KernelDeclOp>>>
+        classes;
+    for (KernelDeclOp decl : decls) {
+      ErrorOr<PlatformPredicate> platform =
+          getRegistrationPlatformPredicate(decl);
+      if (platform.isError()) {
+        decl->emitError() << "invalid platform: " << platform.getError();
+        failed = true;
+        continue;
+      }
+      auto *it = classes.begin();
+      for (; it != classes.end(); ++it)
+        if (comparePlatformPredicates(it->first, *platform).order ==
+            PlatformPredicateOrder::Equivalent)
+          break;
+      if (it == classes.end())
+        classes.push_back({platform.takeValue(), {decl}});
+      else
+        it->second.push_back(decl);
+    }
+    for (auto &[platform, members] : classes)
+      if (members.size() >= 2)
+        groups.push_back(std::move(members));
+  }
+
+  for (llvm::SmallVector<KernelDeclOp> &decls : groups) {
+    mlir::StringAttr regName = decls.front().getRegistrationAttr();
 
     KernelDeclAdaptor refAdaptor(decls[0]);
     KernelTypeTag refTag = getKernelType(refAdaptor);
@@ -848,11 +1215,11 @@ LogicalResult crossVerifyKernels(ModuleOp moduleOp) {
     std::optional<KernelDeclOperandAdaptor> refOutputResult;
     if (refTag == KernelTypeTag::Execute) {
       refOutputs = &refAdaptor.executeFunction->outputArguments;
-      refInputs = getNonLaunchInputs(*refAdaptor.executeFunction);
+      refInputs = getOperandInputs(*refAdaptor.executeFunction);
       refOutputResult = getSemanticResult(*refAdaptor.executeFunction);
     } else if (refTag == KernelTypeTag::Elementwise) {
       refOutputs = &refAdaptor.elementwiseFunction->outputArguments;
-      refInputs = getNonLaunchInputs(*refAdaptor.elementwiseFunction);
+      refInputs = getOperandInputs(*refAdaptor.elementwiseFunction);
       refOutputResult = getSemanticResult(*refAdaptor.elementwiseFunction);
     }
 
@@ -892,12 +1259,12 @@ LogicalResult crossVerifyKernels(ModuleOp moduleOp) {
       if (refTag == KernelTypeTag::Execute) {
         sigKind = "Execute";
         outputs = &adaptor.executeFunction->outputArguments;
-        inputs = getNonLaunchInputs(*adaptor.executeFunction);
+        inputs = getOperandInputs(*adaptor.executeFunction);
         outputResult = getSemanticResult(*adaptor.executeFunction);
       } else {
         sigKind = "Elementwise";
         outputs = &adaptor.elementwiseFunction->outputArguments;
-        inputs = getNonLaunchInputs(*adaptor.elementwiseFunction);
+        inputs = getOperandInputs(*adaptor.elementwiseFunction);
         outputResult = getSemanticResult(*adaptor.elementwiseFunction);
       }
 
@@ -999,6 +1366,10 @@ struct VerifyKernelsPass : public impl::VerifyKernelsBase<VerifyKernelsPass> {
               .failed())
         continue;
 
+      if (setFlagIfFailed(failed, declVerifyNoTargetParameter, decl, adaptor)
+              .failed())
+        continue;
+
       // A reduction's entry points are the monoid's own methods.
       if (adaptor.isReduction()) {
         (void)setFlagIfFailed(failed, declVerifyReduction, decl, adaptor);
@@ -1018,6 +1389,10 @@ struct VerifyKernelsPass : public impl::VerifyKernelsBase<VerifyKernelsPass> {
         continue;
       }
 
+      if (setFlagIfFailed(failed, declVerifyTakesTraitArguments, decl, adaptor)
+              .failed())
+        continue;
+
       if (setFlagIfFailed(failed, declVerifyShapeFunctionReturnsShape, decl,
                           shapeFnAdaptor)
               .failed())
@@ -1030,16 +1405,6 @@ struct VerifyKernelsPass : public impl::VerifyKernelsBase<VerifyKernelsPass> {
         continue;
 
       if (setFlagIfFailed(failed, declVerifyBuildGraphHasBuilder, decl, adaptor)
-              .failed())
-        continue;
-
-      if (setFlagIfFailed(failed, declVerifyExecuteMatchesBuildGraph, decl,
-                          adaptor)
-              .failed())
-        continue;
-
-      if (setFlagIfFailed(failed, declVerifyStableTensorArguments, decl,
-                          adaptor)
               .failed())
         continue;
 
@@ -1058,8 +1423,16 @@ struct VerifyKernelsPass : public impl::VerifyKernelsBase<VerifyKernelsPass> {
               .failed())
         continue;
 
-      if (setFlagIfFailed(failed, declVerifyOpaqueArgumentsArePassedByReference,
-                          decl, adaptor, shapeFnAdaptor)
+      if (setFlagIfFailed(failed, declVerifyWorkspace, decl, adaptor).failed())
+        continue;
+
+      if (setFlagIfFailed(failed, declVerifyExecuteMatchesBuildGraph, decl,
+                          adaptor)
+              .failed())
+        continue;
+
+      if (setFlagIfFailed(failed, declVerifyStableTensorArguments, decl,
+                          adaptor)
               .failed())
         continue;
 
@@ -1075,11 +1448,6 @@ struct VerifyKernelsPass : public impl::VerifyKernelsBase<VerifyKernelsPass> {
 
       if (setFlagIfFailed(failed, declVerifyAtMostOneVariadicInputAndOutput,
                           decl, adaptor, shapeFnAdaptor)
-              .failed())
-        continue;
-
-      if (setFlagIfFailed(failed, declVerifyExecuteNotReturningOpaqueAndThrows,
-                          decl, adaptor)
               .failed())
         continue;
 

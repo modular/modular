@@ -31,7 +31,7 @@ from ._cpython import (
 )
 from .python_object import PythonObject
 
-comptime _PYTHON_GLOBAL = _Global[
+comptime _PythonGlobalSlot = _Global[
     StorageType=_PythonGlobal, name="Python", init_fn=_PythonGlobal.__init__
 ]
 
@@ -53,7 +53,9 @@ def _get_python_interface() raises -> Pointer[CPython, ImmStaticOrigin]:
     this global variable. Once it is initialized, it may not be mutated.
     """
 
-    var python = _PYTHON_GLOBAL.get_or_create_indexed_ptr(_Global._python_idx)
+    var python = _PythonGlobalSlot.get_or_create_indexed_ptr(
+        _Global._python_idx
+    )
     var cpython_instance = (
         Pointer(to=python[].cpython)
         .as_imm()
@@ -175,7 +177,7 @@ struct Python(Defaultable, ImplicitlyCopyable):
             return PythonObject(from_owned=res_ptr)
 
     @staticmethod
-    def add_to_path(dir_path: StringSlice) raises:
+    def add_to_path(dir_path: StringSpan) raises:
         """Adds a directory to the Python path.
 
         This might be necessary to import a Python module via `import_module()`.
@@ -312,7 +314,7 @@ struct Python(Defaultable, ImplicitlyCopyable):
             # Safety: `module` pointer lives long enough because its reference
             #   argument.
             module._obj_ptr,
-            functions.as_unsafe_any_origin(),
+            functions,
         )
         if errno == -1:
             raise cpy.unsafe_get_error()
@@ -342,7 +344,7 @@ struct Python(Defaultable, ImplicitlyCopyable):
         ref cpy = Self().cpython()
         var errno = cpy.PyModule_AddObjectRef(
             module._obj_ptr,
-            name.as_c_string_span().ptr().as_unsafe_any_origin(),
+            name.as_c_string_span().ptr(),
             value._obj_ptr,
         )
         if errno == -1:
@@ -369,7 +371,7 @@ struct Python(Defaultable, ImplicitlyCopyable):
         ref cpy = Self().cpython()
         var dict_ptr = cpy.PyDict_New()
         for entry in kwargs.items():
-            var key_ptr = cpy.PyUnicode_DecodeUTF8(StringSlice(entry.key))
+            var key_ptr = cpy.PyUnicode_DecodeUTF8(StringSpan(entry.key))
             if not key_ptr:
                 raise cpy.unsafe_get_error()
             # PyDict_SetItem doesn't steal the value.
@@ -471,7 +473,7 @@ struct Python(Defaultable, ImplicitlyCopyable):
         return PythonObject(from_owned=tup_ptr)
 
     @inline(.never)
-    def as_string_slice(self, obj: PythonObject) -> StringSlice[ImmutAnyOrigin]:
+    def as_string_slice(self, obj: PythonObject) -> StringSpan[ImmAnyOrigin]:
         """Return a string representing the given Python object.
 
         Args:
@@ -608,7 +610,7 @@ struct Python(Defaultable, ImplicitlyCopyable):
         # `PyLong_AsSize_t` returns `(size_t)-1` on error (e.g. a negative
         # input, which raises `OverflowError`). Unlike the signed path, the
         # sentinel is the maximum `size_t`, so we must check `PyErr_Occurred`.
-        if num == c_size_t.MAX and cpy.PyErr_Occurred():
+        if num == c_size_t.max and cpy.PyErr_Occurred():
             raise cpy.unsafe_get_error()
         return num
 

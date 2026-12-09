@@ -66,7 +66,7 @@ def _get_run_name[
 def execute_kv_cache_ragged_rope[
     dtype: DType, head_dim: Int, num_q_heads: Int, num_kv_heads: Int
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut m: Bench,
     batch_size: Int,
     seq_len: Int,
@@ -80,8 +80,8 @@ def execute_kv_cache_ragged_rope[
         dtype,
         KVCacheStaticParams(num_heads=num_kv_heads, head_size=head_dim),
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
     ]
     var input_row_offsets_device = ctx.enqueue_create_buffer[dtype.uint32](
         batch_size + 1
@@ -198,6 +198,7 @@ def execute_kv_cache_ragged_rope[
     var flop_count = num_flops_per_elem * num_elems
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def bench_func(
         mut b: Bencher,
     ) raises {
@@ -209,11 +210,10 @@ def execute_kv_cache_ragged_rope[
         imm,
     }:
         @inline(.always)
-        def kernel_launch(ctx: DeviceContext) raises {imm}:
+        def kernel_launch(ctx: DeviceContext[]) raises {imm}:
             fused_qk_rope_ragged[
                 kv_collection_device.CacheType,
                 interleaved=False,
-                target="gpu",
             ](
                 TileTensor(q_device, q_layout),
                 TileTensor(input_row_offsets_device, row_major(batch_size + 1)),

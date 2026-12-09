@@ -11,16 +11,17 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from std.memory.alloc import unsafe_alloc
 from max.gpu.host import DeviceContext
 from max.gpu import block_idx, thread_idx
 from layout import *
 
 
-def gpu_kernel(
-    dst: MutPointer[Float32, MutAnyOrigin],
-    rhs: ImmPointer[Float32, ImmutAnyOrigin],
-    lhs: ImmPointer[Float32, ImmutAnyOrigin],
+def gpu_kernel[
+    dst_origin: MutOrigin, rhs_origin: ImmOrigin, lhs_origin: ImmOrigin
+](
+    dst: MutPointer[Float32, dst_origin],
+    rhs: ImmPointer[Float32, rhs_origin],
+    lhs: ImmPointer[Float32, lhs_origin],
 ):
     dst[block_idx.x * 4 + thread_idx.x] = (
         rhs[block_idx.x * 4 + thread_idx.x]
@@ -32,24 +33,29 @@ def gpu_kernel(
 
 def main() raises:
     with DeviceContext() as ctx:
-        var vec_a_ptr = unsafe_alloc[Float32](16)
-        var vec_b_ptr = unsafe_alloc[Float32](16)
-        var vec_c_ptr = unsafe_alloc[Float32](16)
+        var vec_a_ptr = List(
+            length=16, fill_with=lambda (i: Int) -> Float32: Float32(i)
+        )
+        var vec_b_ptr = List(
+            length=16, fill_with=lambda (i: Int) -> Float32: Float32(i)
+        )
+        var vec_c_ptr = List(length=16, fill=Float32(0))
 
         var vec_a_dev = ctx.enqueue_create_buffer[.float32](16)
         var vec_b_dev = ctx.enqueue_create_buffer[.float32](16)
         var vec_c_dev = ctx.enqueue_create_buffer[.float32](16)
 
-        for i in range(16):
-            vec_a_ptr[i] = Float32(i)
-            vec_b_ptr[i] = Float32(i)
-            vec_c_ptr[i] = 0
-
         ctx.enqueue_copy(vec_a_dev, vec_a_ptr)
         ctx.enqueue_copy(vec_b_dev, vec_b_ptr)
         ctx.enqueue_copy(vec_c_dev, vec_c_ptr)
 
-        ctx.enqueue_function[gpu_kernel](
+        ctx.enqueue_function[
+            gpu_kernel[
+                dst_origin=origin_of(vec_c_dev),
+                rhs_origin=origin_of(vec_a_dev),
+                lhs_origin=origin_of(vec_b_dev),
+            ]
+        ](
             vec_c_dev,
             vec_a_dev,
             vec_b_dev,

@@ -13,24 +13,28 @@
 """Cascade worker that delegates decode work to a MAX Serve model worker.
 
 This worker does **not** load the model in its own process. Instead it spawns a
-``max.serve`` model-worker subprocess (the same one used by
-``max.serve.api_server`` and ``max.entrypoints.LLM``) and communicates with it
-over ZMQ (via :class:`ZmqModelWorkerInterface`). As in ``max.serve``, a single
+``max.serve`` model-worker subprocess (the same one ``max.serve.api_server``
+uses) and communicates with it over ZMQ (via :class:`ZmqModelWorkerInterface`). As in ``max.serve``, a single
 fan-out task on the proxy side pulls ``SchedulerResult`` batches off the response
 socket and routes individual outputs to per-request ``asyncio.Queue`` instances.
 """
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
+import importlib
 import logging
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
+from pathlib import Path
+from typing import TYPE_CHECKING, cast
 
 import numpy as np
 import numpy.typing as npt
-from max.experimental.cascade.core import Worker, worker_method
+from max.experimental.cascade.core import worker_method
 from max.experimental.cascade.interfaces.gen_ai import TextGenOptions
+from max.experimental.cascade.workers.model_worker import ModelWorker
 from max.pipelines.architectures import register_all_models
 from max.pipelines.context import (
     EOSTracker,
@@ -43,6 +47,9 @@ from max.pipelines.context import (
 )
 from max.pipelines.lib import PIPELINE_REGISTRY, PipelineConfig
 from max.pipelines.modeling.types import RequestID
+
+if TYPE_CHECKING:
+    from max.serve.config import Settings
 
 logger = logging.getLogger(__name__)
 
@@ -70,24 +77,26 @@ def _sampling_params_input(req: TextGenOptions) -> SamplingParamsInput:
         frequency_penalty=req.frequency_penalty,
         presence_penalty=req.presence_penalty,
         repetition_penalty=req.repetition_penalty,
-        stop=req.stop,
         stop_token_ids=req.stop_token_ids,
     )
 
 
-class MAXModelWorker(Worker):
+class MAXModelWorker(ModelWorker):
     """Cascade worker backed by a MAX Serve model-worker subprocess.
 
     The worker is constructed with a :py:class:`PipelineConfig` (typically built
     once by the entrypoint/CLI and shared across the cascade pipeline's
     workers). It does **not** load the model in its own process; instead it
-    spawns a ``max.serve`` model-worker subprocess (the same one used by
-    ``max.serve.api_server`` and ``max.entrypoints.LLM``) and communicates with
-    it over ZMQ. Per-request streaming is handled by the proxy's single
+    spawns a ``max.serve`` model-worker subprocess (the same one
+    ``max.serve.api_server`` uses) and communicates with it over ZMQ. Per-request streaming is handled by the proxy's single
     response-fan-out task.
     """
 
-    def __init__(self, pipeline_config: PipelineConfig) -> None:
+    def __init__(
+        self,
+        pipeline_config: PipelineConfig,
+        settings: Settings | None = None,
+    ) -> None:
         device_specs = pipeline_config.model.device_specs
         on_cpu = all(spec.device_type == "cpu" for spec in device_specs)
         super().__init__(deploy_hints=["cpu"] if on_cpu else ["gpu"])
@@ -106,7 +115,14 @@ class MAXModelWorker(Worker):
         from max.serve.config import Settings
         from max.serve.worker_interface import ModelWorkerProxy
 
-        self.deploy_timeout = Settings().mw_timeout_s
+        # The server settings the model worker's queue caps, heartbeat, and
+        # telemetry read. ``None`` builds them from the environment.
+        self.settings = settings if settings is not None else Settings()
+        self.deploy_timeout = self.settings.mw_timeout_s
+        # Set when the worker context exits, whether by shutdown or by a crash
+        # or missed heartbeat. The server watches it so a failed worker takes
+        # the process down, as the standard server does.
+        self.closed = asyncio.Event()
         self._proxy: (
             ModelWorkerProxy[
                 TextAndVisionContext | TextContext, TextGenerationOutput
@@ -126,12 +142,10 @@ class MAXModelWorker(Worker):
         registry lookups (no config mutation, no network). The telemetry
         consumer, model-worker subprocess and proxy (with its single response
         fan-out task) stay alive for the worker's lifetime -- the same async
-        context managers used by ``max.entrypoints.LLM`` and
-        ``max.serve.api_server``.
+        context managers ``max.serve.api_server`` uses.
         """
         # lazy import to avoid circular imports when defining
         # CascadePipelines in model arch.py layers
-        from max.serve.config import MetricRecordingMethod, Settings
         from max.serve.pipelines.model_worker import start_model_worker
         from max.serve.pipelines.telemetry_worker import (
             start_telemetry_consumer,
@@ -162,17 +176,19 @@ class MAXModelWorker(Worker):
         assert issubclass(context_type, TextContext)
         self._context_type = context_type
 
-        settings = Settings(
-            offline_inference=True,
-            disable_telemetry=True,
-            metric_recording=MetricRecordingMethod.NOOP,
-        )
+        # Offline inference only stops ``max.serve`` starting its own API
+        # server; everything else (queue caps, pending-request cap, heartbeat,
+        # telemetry) is the serve settings verbatim, so cascade enforces the
+        # same admission and reports the same ``max_*`` metrics as ``max
+        # serve``.
+        settings = self.settings.model_copy(update={"offline_inference": True})
 
         model_worker_interface = ZmqModelWorkerInterface[
             TextAndVisionContext | TextContext, TextGenerationOutput
         ](
             pipeline_task,
             context_type=context_type,
+            request_queue_size=settings.max_queue_size,
         )
 
         async with contextlib.AsyncExitStack() as exit_stack:
@@ -190,11 +206,28 @@ class MAXModelWorker(Worker):
                     memory_plan=self._memory_plan,
                 )
             )
+            # The managed scope only notices a dead worker when it exits, and
+            # this context stays suspended for the worker's lifetime. Watch
+            # its lifecycle tasks directly so a crash or a missed heartbeat
+            # closes the worker now, which the server observes.
+            for watcher in (
+                getattr(self._proxy, "process_task", None),
+                getattr(self._proxy, "heartbeat_task", None),
+            ):
+                if watcher is not None:
+                    watcher.add_done_callback(lambda _task: self.closed.set())
+
+            # The worker sized its KV cache once loaded and may serve a
+            # shorter max_length than the plan made here.
+            served = self._proxy.memory_plan
+            if served is not None and served.planned_max_length is not None:
+                self.max_length = served.planned_max_length
             logger.info("MAXModelWorker ready in %.1fs", time.monotonic() - t0)
             try:
                 yield self
             finally:
                 self._proxy = None
+                self.closed.set()
 
     @worker_method()
     async def decode(
@@ -220,9 +253,11 @@ class MAXModelWorker(Worker):
             _sampling_params_input(req),
             sampling_params_defaults=self.pipeline_config.model.sampling_params_defaults,
         )
-        request_max_length = min(
-            self.max_length, int(prompt_tokens.shape[0]) + req.num_tokens
-        )
+        request_max_length = self.max_length
+        if req.num_tokens is not None:
+            request_max_length = min(
+                request_max_length, int(prompt_tokens.shape[0]) + req.num_tokens
+            )
         # Mirror max-serve's tokenizer behaviour: when ignore_eos is set,
         # strip the EOS triggers entirely. The scheduler terminates a request
         # as soon as it samples any token in ``eos_token_ids``, regardless of
@@ -255,3 +290,52 @@ class MAXModelWorker(Worker):
         """Echo the tokens back to the caller, for debugging."""
         for token in tokens:
             yield np.int32(token)
+
+
+def make_model_worker(
+    config: PipelineConfig,
+    model_worker_impl: str | type[ModelWorker] | None = None,
+    settings: Settings | None = None,
+    mach_artifact: Path | None = None,
+) -> ModelWorker:
+    """Builds the model worker for *config*.
+
+    Args:
+        config: The pipeline config the worker is constructed from.
+        model_worker_impl: The ``ModelWorker`` subclass to construct, either
+            as the class itself or as a ``"module.path:ClassName"`` import
+            path. ``None`` builds :class:`MAXModelWorker`.
+        settings: The server settings :class:`MAXModelWorker` reads for its
+            queue caps, heartbeat, and telemetry.
+        mach_artifact: The pipeline artifact the Mach model worker boots,
+            passed to the worker as its second argument when set.
+
+    Raises:
+        ValueError: If *model_worker_impl* is a string that is not in
+            ``"module.path:ClassName"`` form.
+        TypeError: If *model_worker_impl* does not name a ``ModelWorker``
+            subclass.
+    """
+    if model_worker_impl is None:
+        return MAXModelWorker(config, settings)
+    if isinstance(model_worker_impl, str):
+        module_path, sep, class_name = model_worker_impl.partition(":")
+        if not sep:
+            raise ValueError(
+                f"model_worker_impl {model_worker_impl!r} must be in "
+                "'module.path:ClassName' form."
+            )
+        cls = getattr(importlib.import_module(module_path), class_name)
+    else:
+        cls = model_worker_impl
+    if not (isinstance(cls, type) and issubclass(cls, ModelWorker)):
+        raise TypeError(
+            f"{model_worker_impl} is {cls!r}, expected a ModelWorker subclass"
+        )
+    if issubclass(cls, MAXModelWorker):
+        return cls(config, settings)
+    if mach_artifact is not None:
+        return cast(Callable[[PipelineConfig, Path], ModelWorker], cls)(
+            config, mach_artifact
+        )
+    return cast(Callable[[PipelineConfig], ModelWorker], cls)(config)

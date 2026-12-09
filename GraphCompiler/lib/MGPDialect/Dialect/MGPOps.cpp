@@ -30,7 +30,6 @@
 #include "Support/ErrorOr.h"
 #include "Support/LogicalResult.h"
 #include "Support/MDialect/MAttrs.h"
-#include "Support/ML/CompiledFrameworkLabel.h"
 #include "Support/ML/SizeUtils.h"
 #include "mlir/Dialect/Index/IR/IndexOps.h"
 #include "mlir/IR/Builders.h"
@@ -146,7 +145,7 @@ static ParseResult parseBufferTypeToDeviceImpl(OpAsmParser &p, Type &buffer,
     return p.emitError(loc) << "expected an !mgp.buffer type.";
   device = bufferType.getDevice();
   for (Type *chain : chains)
-    *chain = MEF::ChainType::get(p.getContext());
+    *chain = MLRT::MEF::ChainType::get(p.getContext());
   return success();
 }
 
@@ -169,7 +168,7 @@ static ParseResult parseBufferTypeToDevice(OpAsmParser &p, Type &buffer,
 static void printBufferTypeToDevice(OpAsmPrinter &p, Operation *op,
                                     DeviceBufferType buffer,
                                     DeviceRefAttr device,
-                                    MEF::ChainType chain) {
+                                    MLRT::MEF::ChainType chain) {
   p << buffer;
 }
 
@@ -181,7 +180,7 @@ static ParseResult parseBufferTypeToChain(OpAsmParser &p, Type &buffer,
 
 static void printBufferTypeToChain(OpAsmPrinter &p, Operation *op,
                                    DeviceBufferType buffer,
-                                   MEF::ChainType chain) {
+                                   MLRT::MEF::ChainType chain) {
   p << buffer;
 }
 
@@ -202,7 +201,7 @@ static ParseResult parseTensorTypeToDeviceBufferSpecImpl(
   tensorSpec = tensorType.getTensorSpec();
   buffer = DeviceBufferType::get(tensorType);
   for (Type *chain : chains)
-    *chain = MEF::ChainType::get(p.getContext());
+    *chain = MLRT::MEF::ChainType::get(p.getContext());
   return success();
 }
 
@@ -219,7 +218,7 @@ static void printTensorTypeToDeviceBufferSpec(OpAsmPrinter &p, Operation *op,
                                               DeviceTensorType tensorType,
                                               DeviceBufferType buffer,
                                               TensorSpecType tensorSpec,
-                                              MEF::ChainType chain) {
+                                              MLRT::MEF::ChainType chain) {
   p << tensorType;
 }
 
@@ -245,7 +244,7 @@ parseSrcDstBufferTypesToDevices(OpAsmParser &p, Type &srcBuffer,
     return p.emitError(loc, "expected an !mgp.buffer type");
   srcDevice = srcBufferType.getDevice();
   dstDevice = dstBufferType.getDevice();
-  inChain = MEF::ChainType::get(p.getContext());
+  inChain = MLRT::MEF::ChainType::get(p.getContext());
   return success();
 }
 
@@ -254,7 +253,7 @@ static void printSrcDstBufferTypesToDevices(OpAsmPrinter &p, Operation *op,
                                             DeviceBufferType dstBuffer,
                                             DeviceRefAttr srcDevice,
                                             DeviceRefAttr dstDevice,
-                                            MEF::ChainType inChain) {
+                                            MLRT::MEF::ChainType inChain) {
   p << srcBuffer;
   p << " -> ";
   p << dstBuffer;
@@ -270,7 +269,7 @@ LogicalResult ResourceConstantOp::emitMojo(MOGG::EmitMojoState &state) {
   MOGG::MojoValue function(primitiveMojoName(primDecl));
   auto &[ptr, bytecount] =
       state.mojoConstantResources[getResourceSlot().getZExtValue()];
-  MOGG::MojoValue result = state.builder.var(function({}, {ptr, bytecount}));
+  MOGG::MojoValue result = state.file->var(function({ptr, bytecount}));
   state.setMojoValueFor(getOutBuffer(), result);
 
   return success();
@@ -322,7 +321,7 @@ LogicalResult BufferConstantOp::emitMojo(MOGG::EmitMojoState &state) {
   uint64_t resourceIndex = std::distance(constantResources.begin(), it);
   auto &[ptr, bytecount] = state.mojoConstantResources[resourceIndex];
 
-  MOGG::MojoValue result = state.builder.var(function({}, {ptr, bytecount}));
+  MOGG::MojoValue result = state.file->var(function({ptr, bytecount}));
   state.setMojoValueFor(getOutBuffer(), result);
 
   return success();
@@ -342,17 +341,21 @@ LogicalResult TensorSpecCreateOp::emitMojo(MOGG::EmitMojoState &state) {
   size_t rank = tensorSpec.getRank();
   MojoValue rawDimsRankParam = rank;
 
-  // Emit dims as an IntTuple, mapping dynamic dims to -1 (UNKNOWN_VALUE).
+  // Emit dims as a Coord of fully static components: a dynamic dim is
+  // `Idx[-1]`, the raw-dims encoding `!mgp.tensor_spec` itself uses. The dims
+  // ride as a runtime argument, not a comptime parameter, so the host KGEN
+  // interpreter never has to materialize them.
   SmallVector<int64_t> dimValues;
   dimValues.reserve(rank);
   llvm::transform(tensorSpec.getDims(), std::back_inserter(dimValues),
                   [](const std::optional<int64_t> &d) -> int64_t {
                     return d.value_or(-1);
                   });
-  MojoValue rawDimsParam = EmitMojoState::getAsIntTupleMojoValue(dimValues);
+  MojoValue rawDimsArg = EmitMojoState::getAsCoordMojoValue(dimValues);
 
-  MojoValue result = state.builder.var(function(
-      {rawDimsParam, rawDimsRankParam}, state.getMojoValuesFor(getOperands())));
+  SmallVector<MojoValue> operands = state.getMojoValuesFor(getOperands());
+  operands.insert(operands.begin(), rawDimsArg);
+  MojoValue result = state.file->var(function[{rawDimsRankParam}](operands));
   state.setMojoValueFor(getResult(), result);
 
   return success();
@@ -449,7 +452,7 @@ LogicalResult BufferGetSizeOp::emitMojo(MOGG::EmitMojoState &state) {
   MojoValue getSizeFunc(primitiveMojoName(primDecl));
 
   MojoValue bufferVar = state.getMojoValueFor(getBuffer());
-  state.setMojoValueFor(getResult(), getSizeFunc({}, {bufferVar}));
+  state.setMojoValueFor(getResult(), getSizeFunc({bufferVar}));
 
   return success();
 }
@@ -462,12 +465,13 @@ LogicalResult TensorSpecGetDimOp::emitMojo(MOGG::EmitMojoState &state) {
   auto primDecl = state.registry.lookupPrimitive(getOperationName());
   MOGG::MojoValue getDimFunc(primitiveMojoName(primDecl));
 
-  MOGG::MojoValue axisParam = MOGG::MojoValue(getAxis());
+  MOGG::MojoValue axisParam = getAxis();
   MOGG::MojoValue rankParam = getSpec().getType().getRank();
   MOGG::MojoValue specVar = state.getMojoValueFor(getSpec());
 
-  state.setMojoValueFor(getResult(), state.builder.var(getDimFunc(
-                                         {rankParam, axisParam}, {specVar})));
+  state.setMojoValueFor(
+      getResult(),
+      state.file->var(getDimFunc[{rankParam, axisParam}]({specVar})));
 
   return success();
 }
@@ -506,9 +510,9 @@ LogicalResult BufferGetCachedOp::emitMojo(MOGG::EmitMojoState &state) {
   using namespace MOGG;
   auto primDecl = state.registry.lookupPrimitive(getOperationName());
   MOGG::MojoValue mgpBufferGetCacheFunc(primitiveMojoName(primDecl));
-  auto res = state.builder.var(
-      mgpBufferGetCacheFunc({}, {state.getMojoValueFor(getTheContext()),
-                                 state.getMojoValueFor(getBBufferSlot())}));
+  auto res = state.file->var(
+      mgpBufferGetCacheFunc({state.getMojoValueFor(getTheContext()),
+                             state.getMojoValueFor(getBBufferSlot())}));
   // The primitive returns a single storage-carrying `OwnedByteBuffer`.
   state.setMojoValueFor(getResult(0), res);
 
@@ -536,10 +540,10 @@ LogicalResult BufferGetCachedOp::canonicalize(BufferGetCachedOp op,
 LogicalResult IntCacheOp::emitMojo(MOGG::EmitMojoState &state) {
   auto primDecl = state.registry.lookupPrimitive(getOperationName());
   MOGG::MojoValue function(primitiveMojoName(primDecl));
-  MOGG::MojoValue bIntSlotParam = MOGG::MojoValue(getBIntSlot());
-  state.builder.call(function, {bIntSlotParam},
-                     {state.getMojoValueFor(getTheContext()),
-                      state.getMojoValueFor(getValue())});
+  MOGG::MojoValue bIntSlotParam = getBIntSlot();
+  state.file->call(function, {bIntSlotParam},
+                   {state.getMojoValueFor(getTheContext()),
+                    state.getMojoValueFor(getValue())});
   return success();
 }
 
@@ -550,9 +554,8 @@ LogicalResult IntCacheOp::emitMojo(MOGG::EmitMojoState &state) {
 LogicalResult IntGetCachedOp::emitMojo(MOGG::EmitMojoState &state) {
   auto primDecl = state.registry.lookupPrimitive(getOperationName());
   MOGG::MojoValue function(primitiveMojoName(primDecl));
-  auto res =
-      state.builder.var(function({}, {state.getMojoValueFor(getTheContext()),
-                                      state.getMojoValueFor(getBIntSlot())}));
+  auto res = state.file->var(function({state.getMojoValueFor(getTheContext()),
+                                       state.getMojoValueFor(getBIntSlot())}));
   state.setMojoValueFor(getResult(), res);
   return success();
 }
@@ -561,7 +564,7 @@ LogicalResult IntGetCachedOp::emitMojo(MOGG::EmitMojoState &state) {
 // AssertOp
 //===----------------------------------------------------------------------===//
 
-bool AssertOp::isThrows() { return true; }
+bool AssertOp::isThrows(mlir::SymbolTable &) { return true; }
 
 LogicalResult AssertOp::emitMojo(MOGG::EmitMojoState &state) {
   auto primDecl = state.registry.lookupPrimitive(getOperationName());
@@ -569,13 +572,9 @@ LogicalResult AssertOp::emitMojo(MOGG::EmitMojoState &state) {
 
   MOGG::MojoValue conditionVar = state.getMojoValueFor(getCond());
   MOGG::MojoValue messageLiteral = MOGG::MojoValue(getMessage()).quote();
-  MOGG::MojoValue messageString = state.builder.var(
-      MOGG::MojoValue(MOGG::kStructString)({}, {messageLiteral}));
-  MOGG::MojoStringRef message(messageString);
-  MOGG::MojoValue messagePtr = message.unsafePtr();
-  MOGG::MojoValue messageSize = message.byteLength();
+  MOGG::MojoValue message = MOGG::kStructString({messageLiteral});
 
-  state.builder.call(function, {}, {conditionVar, messagePtr, messageSize});
+  state.file->call(function, {}, {conditionVar, message});
 
   return success();
 }
@@ -598,7 +597,7 @@ LogicalResult AssertOp::canonicalize(AssertOp op, PatternRewriter &rewriter) {
       if (isInKernel) {
         rewriter.replaceOpWithNewOp<MOGG::ChainDummyOp>(op);
       } else {
-        rewriter.replaceOpWithNewOp<GRT::ChainCreateOp>(op);
+        rewriter.replaceOpWithNewOp<MLRT::GRT::ChainCreateOp>(op);
       }
       return success();
     }
@@ -615,8 +614,7 @@ LogicalResult TensorExtractBufferOp::emitMojo(MOGG::EmitMojoState &state) {
   auto primDecl = state.registry.lookupPrimitive(getOperationName());
   MojoValue function(primitiveMojoName(primDecl));
 
-  MojoValue res =
-      state.builder.var(function({}, state.getMojoValueFor(getTensor())));
+  MojoValue res = state.file->var(function(state.getMojoValueFor(getTensor())));
   state.setMojoValueFor(getOutBuffer(), res);
 
   return success();
@@ -674,9 +672,9 @@ LogicalResult TensorExtractTensorSpecOp::emitMojo(MOGG::EmitMojoState &state) {
   MojoValue tensorDtypeParam =
       state.mlirDTypeToMojoType(tensorSpec.getOptDType().value());
 
-  MojoValue result = state.builder.var(
-      function({tensorRankParam, bufferRankParam, tensorDtypeParam},
-               state.getMojoValueFor(getTensor())));
+  MojoValue result = state.file->var(
+      function[{tensorRankParam, bufferRankParam, tensorDtypeParam}](
+          state.getMojoValueFor(getTensor())));
   state.setMojoValueFor(getResult(), result);
   return success();
 }
@@ -758,16 +756,14 @@ LogicalResult TensorCreateOp::emitMojo(MOGG::EmitMojoState &state) {
   // `kind` names how the tensor participates as a device graph input; the
   // Mojo default (`data`) is left implicit.
   if (tensorType.getMut())
-    params.push_back(MojoValue(MOGG::kParameterKind)
-                         .equal(MojoValue(MOGG::kStructDeviceGraphInputKind)
-                                    .get(MOGG::kInputKindMutable)));
+    params.push_back(MOGG::kParameterKind.equal(
+        MOGG::kStructDeviceGraphInputKind.get(MOGG::kInputKindMutable)));
   else if (M::isHostPlaced(tensorType.getDevice()))
-    params.push_back(MojoValue(MOGG::kParameterKind)
-                         .equal(MojoValue(MOGG::kStructDeviceGraphInputKind)
-                                    .get(MOGG::kInputKindHost)));
+    params.push_back(MOGG::kParameterKind.equal(
+        MOGG::kStructDeviceGraphInputKind.get(MOGG::kInputKindHost)));
 
-  MojoValue result = state.builder.var(
-      function(params, state.getMojoValuesFor(getOperands().drop_front())));
+  MojoValue result = state.file->var(
+      function[params](state.getMojoValuesFor(getOperands().drop_front())));
   state.setMojoValueFor(getOutTensor(), result);
 
   return success();
@@ -781,7 +777,7 @@ bool TensorCreateOp::extendsLifetime(size_t operandIndex, size_t resultIndex) {
 // TensorSliceOp
 //===----------------------------------------------------------------------===//
 
-bool TensorSliceOp::isThrows() { return true; }
+bool TensorSliceOp::isThrows(mlir::SymbolTable &) { return true; }
 
 LogicalResult TensorSliceOp::emitMojo(MOGG::EmitMojoState &state) {
   using namespace MOGG;
@@ -796,8 +792,8 @@ LogicalResult TensorSliceOp::emitMojo(MOGG::EmitMojoState &state) {
       state.mlirDTypeToMojoType(tensorSpec.getOptDType().value());
 
   // input, outputSpec, and start are all runtime operands.
-  MojoValue result = state.builder.var(
-      function({rankParam, dtypeParam}, state.getMojoValuesFor(getOperands())));
+  MojoValue result = state.file->var(
+      function[{rankParam, dtypeParam}](state.getMojoValuesFor(getOperands())));
   state.setMojoValueFor(getOutput(), result);
 
   return success();
@@ -814,9 +810,9 @@ LogicalResult TensorSliceOp::inferReturnTypes(
   if (!specType)
     return mlir::emitError(location.value_or(UnknownLoc::get(context)),
                            "expected tensor spec operand");
-  inferredReturnTypes.emplace_back(
-      DeviceTensorType::get(context, inputType.getDevice(), specType,
-                            inputType.getMut(), inputType.getStable()));
+  inferredReturnTypes.emplace_back(DeviceTensorType::get(
+      context, inputType.getDevice(), specType, inputType.getMut(),
+      inputType.getStable(), inputType.getShapeOnly()));
   return success();
 }
 
@@ -884,7 +880,7 @@ CallOp::verifySymbolUses(mlir::SymbolTableCollection &symbolTable) {
     }
   }
 
-  auto outputOp = dyn_cast<MEF::OutputOp>(executeBlock->getTerminator());
+  auto outputOp = dyn_cast<MLRT::MEF::OutputOp>(executeBlock->getTerminator());
   if (!outputOp) {
     return emitOpError() << "execute block of " << getCalleeAttr()
                          << " does not end with an mef.output op.";
@@ -906,7 +902,7 @@ CallOp::verifySymbolUses(mlir::SymbolTableCollection &symbolTable) {
 // DebugPrintOp
 //===----------------------------------------------------------------------===//
 
-bool DebugPrintOp::isThrows() { return true; }
+bool DebugPrintOp::isThrows(mlir::SymbolTable &) { return true; }
 
 LogicalResult DebugPrintOp::emitMojo(MOGG::EmitMojoState &state) {
   auto primDecl = state.registry.lookupPrimitive(getOperationName());
@@ -916,7 +912,7 @@ LogicalResult DebugPrintOp::emitMojo(MOGG::EmitMojoState &state) {
   MOGG::MojoValue labelParam = MOGG::MojoValue(getLabel()).quote();
   MOGG::MojoValue ctxVar = state.getMojoValueFor(getTheContext());
 
-  state.builder.call(function, {debugStringParam, labelParam}, ctxVar);
+  state.file->call(function, {debugStringParam, labelParam}, ctxVar);
 
   return success();
 }
@@ -933,7 +929,7 @@ LogicalResult DebugPrintIntOp::emitMojo(MOGG::EmitMojoState &state) {
   MOGG::MojoValue ctxVar = state.getMojoValueFor(getTheContext());
   MOGG::MojoValue valueVar = state.getMojoValueFor(getValue());
 
-  state.builder.call(function, {labelParam}, {ctxVar, valueVar});
+  state.file->call(function, {labelParam}, {ctxVar, valueVar});
 
   return success();
 }
@@ -966,7 +962,7 @@ static FunctionType implicitInitSignature(Builder &builder,
   SmallVector<Type> inputs;
   appendInitExecImplicitArgs(inputs, builder.getContext(), devices);
 
-  SmallVector<Type> outputs = {builder.getType<MEF::ChainType>(),
+  SmallVector<Type> outputs = {builder.getType<MLRT::MEF::ChainType>(),
                                builder.getType<MGP::ContextType>()};
   appendInitExecImplicitArgs(outputs, builder.getContext(), devices);
 
@@ -977,13 +973,13 @@ static FunctionType implicitInitSignature(Builder &builder,
 /// any explicit inputs and results have been included.
 static FunctionType implicitExecuteSignature(Builder &builder,
                                              ArrayRef<DeviceRef> devices) {
-  SmallVector<Type> inputs = {builder.getType<MEF::ChainType>(),
+  SmallVector<Type> inputs = {builder.getType<MLRT::MEF::ChainType>(),
                               builder.getType<MGP::ContextType>()};
 
   appendInitExecImplicitArgs(inputs, builder.getContext(), devices);
 
   return builder.getFunctionType(
-      inputs, /*results=*/{builder.getType<MEF::ChainType>()});
+      inputs, /*results=*/{builder.getType<MLRT::MEF::ChainType>()});
 }
 
 /// Returns true if requiredTypes is a prefix of actualTypes, in which case
@@ -1015,21 +1011,6 @@ static void printSymbolVisibility(OpAsmPrinter &p, Operation *op,
                                   StringAttr visibility) {
   if (visibility)
     p << visibility.getValue() << ' ';
-}
-
-/// Parse the frameworkName attribute as a keyword.
-static ParseResult parseClassName(OpAsmParser &p, StringAttr &frameworkName) {
-  StringRef keyword;
-  if (p.parseKeyword(&keyword))
-    return failure();
-  frameworkName = StringAttr::get(p.getContext(), keyword);
-  return success();
-}
-
-/// Prints the frameworkName attribute as a keyword.
-static void printClassName(OpAsmPrinter &p, const ModelOp &op,
-                           StringAttr frameworkName) {
-  p << frameworkName.getValue();
 }
 
 /// Parse the init region.
@@ -1111,10 +1092,10 @@ static void printExecuteRegion(OpAsmPrinter &p, const ModelOp &op,
 }
 
 void ModelOp::build(OpBuilder &builder, OperationState &state, StringAttr name,
-                    StringRef frameworkName, ArrayRef<DeviceRef> devices,
-                    ArrayRef<Type> inputTypes, ArrayRef<Type> outputTypes,
-                    ArrayRef<Location> inputArgLocs, bool isSubgraph,
-                    bool isDeviceGraph, ArrayRef<NamedAttribute> extraAttrs) {
+                    ArrayRef<DeviceRef> devices, ArrayRef<Type> inputTypes,
+                    ArrayRef<Type> outputTypes, ArrayRef<Location> inputArgLocs,
+                    bool isSubgraph, bool isDeviceGraph,
+                    ArrayRef<NamedAttribute> extraAttrs) {
   MLIRContext *ctx = state.getContext();
 
   SmallVector<Type> finalInputTypes(inputTypes.begin(), inputTypes.end());
@@ -1132,7 +1113,6 @@ void ModelOp::build(OpBuilder &builder, OperationState &state, StringAttr name,
     return dyn_cast<Attribute>(DeviceRefAttr::get(ctx, ref.label, ref.id));
   });
   build(builder, state, ArrayAttr::get(ctx, deviceAttrs),
-        StringAttr::get(ctx, frameworkName),
         TypeAttr::get(builder.getFunctionType(finalInputTypes, outputTypes)),
         name, /*sym_visibility=*/nullptr,
         isSubgraph ? builder.getUnitAttr() : nullptr,
@@ -1170,7 +1150,7 @@ LogicalResult ModelOp::verifyRegions() {
   //  () -> (!mef.chain, !mgp.context)
   Block *initBlock = getInitBlock();
   BlockArgTypeRange initArgTypes = initBlock->getArgumentTypes();
-  if (auto output = dyn_cast<MEF::OutputOp>(initBlock->getTerminator())) {
+  if (auto output = dyn_cast<MLRT::MEF::OutputOp>(initBlock->getTerminator())) {
     FunctionType implicitInitSig = implicitInitSignature(builder, devices);
 
     // One arg per device plus the weights registry.
@@ -1209,7 +1189,7 @@ LogicalResult ModelOp::verifyRegions() {
   // where the ModelOp's inputOutputTypes are:
   //   (arg_1, ... arg_n) -> (res_1, ... res_m)
   Block *execBlock = getExecuteBlock();
-  if (auto output = dyn_cast<MEF::OutputOp>(execBlock->getTerminator())) {
+  if (auto output = dyn_cast<MLRT::MEF::OutputOp>(execBlock->getTerminator())) {
     FunctionType implicitExecSig = implicitExecuteSignature(builder, devices);
     ArrayRef<Type> modelArgTypes = getInputOutputTypes().getInputs();
     SmallVector<Type> expectedArgTypes(implicitExecSig.getInputs());

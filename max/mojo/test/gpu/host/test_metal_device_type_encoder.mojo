@@ -25,6 +25,7 @@
 # which appends the owning buffer's handle.
 
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
+from std.memory import Layout, dealloc
 from std.testing import assert_equal, assert_true, TestSuite
 
 from max.gpu.host import DeviceContext, DevicePointer
@@ -65,9 +66,17 @@ struct PtrPair[
     ):
         encoder.encode_fields[Self.device_type](self, target)
 
-    @staticmethod
-    def get_type_name() -> String:
-        return "PtrPair"
+
+def encode_device_type[
+    T: DevicePassable
+](value: T, mut encoder: Some[DeviceTypeEncoder]):
+    var storage = alloc(Layout[T.device_type].single())
+    # SAFETY: `_to_device_type` writes a `T.device_type`, which `storage` is
+    # laid out for.
+    value._to_device_type(
+        encoder, storage.unsafe_ptr().unsafe_bitcast[NoneType]()
+    )
+    dealloc(storage^)
 
 
 def test_closure_registers_captured_buffers() raises:
@@ -82,18 +91,15 @@ def test_closure_registers_captured_buffers() raises:
     def k(z: Int) {var pa, var pb} -> Int:
         return pa.offset() + pb.offset()
 
-    var storage = alloc[type_of(k)]({length = 1}).unsafe_leak()
-    var encoder = MetalDeviceTypeEncoder()
-    k._to_device_type(
-        encoder, storage.unsafe_bitcast[NoneType]().as_unsafe_any_origin()
-    )
+    var encoder = MetalDeviceTypeEncoder[ctx.target]()
+    encode_device_type(k, encoder)
 
     # Both captured pointers route through `encode_device_ptr`, registering
     # their owning buffers' handles — and nothing else.
     assert_equal(len(encoder._buffers), 2)
 
-    var handle_a = a._handle.value()
-    var handle_b = b._handle.value()
+    var handle_a = a.unwrap_legacy()._handle.value()
+    var handle_b = b.unwrap_legacy()._handle.value()
     var found_a = False
     var found_b = False
     for ref handle in encoder._buffers:
@@ -103,8 +109,6 @@ def test_closure_registers_captured_buffers() raises:
             found_b = True
     assert_true(found_a, "buffer a was not registered in _buffers")
     assert_true(found_b, "buffer b was not registered in _buffers")
-
-    storage.unsafe_free()
 
 
 def test_closure_registers_buffers_via_nested_struct() raises:
@@ -118,16 +122,13 @@ def test_closure_registers_buffers_via_nested_struct() raises:
     def k(z: Int) {var pair} -> Int:
         return pair.first.offset() + pair.second.offset()
 
-    var storage = alloc[type_of(k)]({length = 1}).unsafe_leak()
-    var encoder = MetalDeviceTypeEncoder()
-    k._to_device_type(
-        encoder, storage.unsafe_bitcast[NoneType]().as_unsafe_any_origin()
-    )
+    var encoder = MetalDeviceTypeEncoder[ctx.target]()
+    encode_device_type(k, encoder)
 
     assert_equal(len(encoder._buffers), 2)
 
-    var handle_a = a._handle.value()
-    var handle_b = b._handle.value()
+    var handle_a = a.unwrap_legacy()._handle.value()
+    var handle_b = b.unwrap_legacy()._handle.value()
     var found_a = False
     var found_b = False
     for ref handle in encoder._buffers:
@@ -137,8 +138,6 @@ def test_closure_registers_buffers_via_nested_struct() raises:
             found_b = True
     assert_true(found_a, "nested buffer a was not registered in _buffers")
     assert_true(found_b, "nested buffer b was not registered in _buffers")
-
-    storage.unsafe_free()
 
 
 def main() raises:

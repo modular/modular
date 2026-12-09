@@ -14,7 +14,7 @@
 from std.sys import size_of, get_defined_bool
 from std.math import ceildiv
 from nn.attention.mha_operand import MHAOperand
-from nn.attention.mha_mask import MHAMask, TileMaskStatus
+from nn.attention.mha_mask import CausalMask, MHAMask, TileMaskStatus
 from nn.attention.gpu.nvidia.mha_tile_scheduler import (
     SeqInfo,
     TransientScheduler,
@@ -46,8 +46,9 @@ from nn.attention.gpu.nvidia.common import (
 )
 from layout.tma_async import RaggedTMA3DTile, SharedMemBarrier
 from layout import TileTensor
-from layout.tile_layout import row_major as tt_row_major
-from max.gpu.host import DeviceAttribute, DeviceContext, FuncAttribute
+from layout.layout import row_major as tt_row_major
+from max.gpu.host import DeviceContext
+from max.gpu.host.nvidia import GridBlockAttributeLaunchConfig
 from max.gpu.intrinsics import warpgroup_reg_alloc, warpgroup_reg_dealloc
 from max.gpu import MAX_THREADS_PER_BLOCK_METADATA, thread_idx, warp_id
 from max.gpu.sync import barrier
@@ -108,7 +109,7 @@ struct WarpRole(EnumLike, Equatable, TrivialRegisterPassable):
     # cases, so the enum is not exhaustive.
     comptime _enum_is_exhaustive = False
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "Softmax0".value,
         "Softmax1".value,
         "Correction".value,
@@ -117,8 +118,8 @@ struct WarpRole(EnumLike, Equatable, TrivialRegisterPassable):
         "Empty".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
-        ParameterList[Self._enum_case_names].length, NoneType
+    comptime _enum_case_types = TypeList.Splat[
+        ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 
     @inline(.always)
@@ -274,7 +275,7 @@ __extension SM100MLA:
         var seq_info: SeqInfo = get_seq_info[
             Self.BM,
             Self.num_q_heads,
-            Self.MaskType.get_type_name() == "CausalMask",
+            Self.MaskType == CausalMask,
         ](batch_size, pack.max_seq_len, pack.valid_length, pack.partition)
 
         comptime cfg_1q = Self.config.switch_1q_config()
@@ -439,17 +440,11 @@ __extension SM100MLA:
     ):
         comptime assert Self.MMA_M == 64 or Self.MMA_M == 128
         comptime assert _is_decoding[Self.MaxSeqLenType]() == False
-        comptime assert Self.config.supported(), (
-            "depth = "
-            + String(Self.config.qk_depth)
-            + "\nBN = "
-            + String(Self.config.BN)
-            + "\nnum_kv_stages = "
-            + String(Self.config.num_kv_stages)
-            + "\ntmem_used = "
-            + String(Self.config.tmem_used)
-            + "\nsmem_used = "
-            + String(Self.config.smem_used)
+        comptime assert Self.config.supported(), String(
+            t"depth = {Self.config.qk_depth}\nBN = "
+            t"{Self.config.BN}\nnum_kv_stages = "
+            t"{Self.config.num_kv_stages}\ntmem_used = "
+            t"{Self.config.tmem_used}\nsmem_used = {Self.config.smem_used}"
         )
         comptime assert (
             not Self.SchedulerType.may_advance
@@ -674,6 +669,8 @@ __extension SM100MLA:
                 )
             case .Empty:
                 warpgroup_reg_dealloc[num_reg_empty]()
+            case _:
+                pass
 
     @staticmethod
     @inline(.always)
@@ -750,15 +747,15 @@ __extension SM100MLA:
             Self.KVLUTType.dtype,
             type_of(tt_row_major[elems]()),
             MutAnyOrigin,
-            address_space=.SHARED,
+            address_space=.shared,
         ]
-        comptime q_elems = type_of(q_tma_op).tile_shape.element_types[
+        comptime q_elems = type_of(q_tma_op).tile_shape.Ts[
             0
-        ].static_value * type_of(q_tma_op).tile_shape.element_types[
+        ].static_value * type_of(q_tma_op).tile_shape.Ts[
             1
         ].static_value * type_of(
             q_tma_op
-        ).tile_shape.element_types[
+        ).tile_shape.Ts[
             2
         ].static_value
         comptime QType = SMemTensorLT[q_elems]
@@ -872,7 +869,7 @@ __extension SM100MLA:
             KRopeType.dtype,
             type_of(tt_row_major[k_rope_sub_elems]()),
             MutAnyOrigin,
-            address_space=.SHARED,
+            address_space=.shared,
         ]
         # Full-tile byte counts (no partial bound applies).
         comptime k_nope_full_bytes = (
@@ -1015,6 +1012,7 @@ __extension SM100MLA:
             )
 
             @inline(.always)
+            @__allow_legacy_any_origin_fields
             def _fused_rope_smem_ptr(
                 idx: UInt32,
             ) {imm} -> SharedMemPointer[Scalar[KRopeType.dtype]]:
@@ -1031,6 +1029,7 @@ __extension SM100MLA:
                 ]().unsafe_offset(idx * UInt32(rope_stage_elems))
 
             @inline(.always)
+            @__allow_legacy_any_origin_fields
             def _fused_v_smem_ptr() {
                 imm
             } -> SharedMemPointer[Scalar[Self.KVLUTType.dtype]]:
@@ -1046,6 +1045,7 @@ __extension SM100MLA:
             )
 
             @inline(.always)
+            @__allow_legacy_any_origin_fields
             def _produce_k_fused[
                 partial: Bool,
                 with_q: Bool = False,
@@ -1517,7 +1517,7 @@ __extension SM100MLA:
                 `pipeline_v.get_v(e)`'s fixed-size auto-expect).
                 """
                 return rebind[SharedMemPointer[Scalar[Self.KVLUTType.dtype]]](
-                    pair.smem.ptr
+                    pair.smem.unsafe_ptr()
                 )
 
             comptime produce_k_split_paged_type = type_of(paged_rows)
@@ -1525,6 +1525,7 @@ __extension SM100MLA:
             comptime produce_k_split_mbar_type = type_of(k0_mbar)
 
             @inline(.always)
+            @__allow_legacy_any_origin_fields
             def _produce_k_split[
                 partial: Bool,
                 with_q: Bool = False,
@@ -1576,7 +1577,7 @@ __extension SM100MLA:
                 paged.tma_copy_k[needs_partial=partial](
                     k_nope_tma_op,
                     rebind[SharedMemPointer[Scalar[Self.KVLUTType.dtype]]](
-                        k_nope_smem_local.ptr
+                        k_nope_smem_local.unsafe_ptr()
                     ),
                     mbar[],
                     kv_head_idx=kv_head_idx,
@@ -1587,7 +1588,7 @@ __extension SM100MLA:
                     rope_paged,
                     kv_row_local,
                     rebind[SharedMemPointer[Scalar[KRopeType.dtype]]](
-                        k_rope_smem_local.ptr
+                        k_rope_smem_local.unsafe_ptr()
                     ),
                     mbar,
                     rope_nvp,
@@ -2123,6 +2124,7 @@ __extension SM100MLA:
             # byte-identical. Captures pipeline_v/consumer_s0/pipeline_o0/
             # s0_tmem/o0_tmem from this scope (mirrors `_advance_kv`).
             @inline(.always)
+            @__allow_legacy_any_origin_fields
             def _pv_into_o0(
                 mut s_phase: UInt32, mut c_scale: UInt32, e: Int32
             ) {mut pipeline_o0, mut pipeline_v, imm}:
@@ -2631,13 +2633,13 @@ def mla_sm100_prefill_generic[
     _ndbuffer_mha_operand: Bool,
     v_depth: Int = -1,
 ](
-    output: TileTensor[output_dtype, address_space=.GENERIC, ...],
-    q: TileTensor[q_type, address_space=.GENERIC, ...],
+    output: TileTensor[output_dtype, address_space=.generic, ...],
+    q: TileTensor[q_type, address_space=.generic, ...],
     k: KVType,
     v: VType,
     k_rope: KRopeType,
     mask_functor: MaskType,
-    valid_length: TileTensor[.uint32, address_space=.GENERIC, ...],
+    valid_length: TileTensor[.uint32, address_space=.generic, ...],
     max_prompt_len: MaxPromptLenType,
     scale: Float32,
     batch_size: Int,
@@ -2687,7 +2689,7 @@ def mla_sm100_prefill_generic[
     ]
 
     var ragged_tma_store = RaggedStoreType.create(
-        ctx, output.ptr, rows=num_rows_q
+        ctx, output.unsafe_ptr(), rows=num_rows_q
     )
 
     var q_tma_op = q_tma_prefill[
@@ -2697,7 +2699,7 @@ def mla_sm100_prefill_generic[
         q_num_heads=fa4_config.num_q_heads,
     ](
         ctx,
-        q.ptr,
+        q.unsafe_ptr(),
         num_rows_q,
     )
 
@@ -2810,7 +2812,7 @@ def _mla_prefill_sm100_valid_length_dispatch[
     kv_lut: KVType,
     k_rope_lut: KRopeType,
     mask_functor: MaskType,
-    valid_length: TileTensor[.uint32, address_space=.GENERIC, ...],
+    valid_length: TileTensor[.uint32, address_space=.generic, ...],
     max_prompt_len: MaxPromptLenType,
     scale: Float32,
     batch_size: Int,
@@ -2833,7 +2835,7 @@ def _mla_prefill_sm100_valid_length_dispatch[
         comptime SchedulerType = TransientScheduler[
             UInt32(cfg.BM),
             UInt32(cfg.num_q_heads),
-            flip_prompt_idx=MaskType.get_type_name() == "CausalMask",
+            flip_prompt_idx=MaskType == CausalMask,
         ]
 
         comptime SM100MLAType = SM100MLA[
@@ -2897,13 +2899,12 @@ def _mla_prefill_sm100_valid_length_dispatch[
             scale,
             UInt32(batch_size),
             pack,
-            grid_dim=SchedulerType.grid_dim(UInt32(batch_size), num_blocks),
-            block_dim=(num_threads, 1, 1),
-            shared_mem_bytes=smem_use,
-            func_attribute=FuncAttribute.MAX_DYNAMIC_SHARED_SIZE_BYTES(
-                UInt32(smem_use)
+            execution_config=GridBlockAttributeLaunchConfig(
+                grid_dim=SchedulerType.grid_dim(UInt32(batch_size), num_blocks),
+                block_dim=(num_threads, 1, 1),
+                shared_mem_bytes=smem_use,
+                attributes=pdl_launch_attributes(MLA_PREFILL_PDL_LEVEL),
             ),
-            attributes=pdl_launch_attributes(MLA_PREFILL_PDL_LEVEL),
         )
 
     # --- 1Q / 2Q dispatch ---
@@ -2928,7 +2929,7 @@ def _mla_prefill_sm100_valid_length_dispatch[
                 max_prompt_len.as_uint32(),
                 UInt32(PartitionType().num_partitions()),
                 UInt32(batch_size),
-                ctx.get_attribute(DeviceAttribute.MULTIPROCESSOR_COUNT),
+                ctx.device().multiprocessor_count(),
             ):
                 _launch[cfg_1q]()
             else:

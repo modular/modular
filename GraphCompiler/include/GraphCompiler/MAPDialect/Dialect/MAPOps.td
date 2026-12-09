@@ -38,6 +38,12 @@ include "mlir/Interfaces/SideEffectInterfaces.td"
 class MAP_Op<string mnemonic, list<Trait> traits = []>
     : Op<MAPDialect, mnemonic, traits>;
 
+// A rowwise phase that stores at its element, into tensors of the rowwise
+// shape. A fold only reads the row.
+def MAP_StoresElements : NativeOpTrait<"StoresElements"> {
+  let cppNamespace = "::M::MAP";
+}
+
 // Type constraint matching the `map.index<N>` type.
 def MAP_AnyIndex : Type<
     CPred<"::llvm::isa<::M::MAP::IndexType>($_self)">,
@@ -68,8 +74,7 @@ def MAP_IterOpaqueOp : MAP_Op<"iter.opaque", [
 
     The region is isolated from above: `inputs` and `outputs` are shadowed as
     body block arguments. Outputs are destination-passing, so the body needs no
-    terminator unless a `map.call.opaque` returns a by-value result, which
-    `map.yield` carries out.
+    terminator.
 
     ```mlir
     %mm = map.iter.opaque
@@ -78,7 +83,7 @@ def MAP_IterOpaqueOp : MAP_Op<"iter.opaque", [
       %epi = map.iter.epilogue (%val : bf16, %idx : !map.index<2>) capturing {%cap = %out : !mo.tensor<[M, N], bf16>} {
         map.store %cap[%idx] = %val : !mo.tensor<[M, N], bf16>
       } : !mo.tensor<[M, N], bf16>
-      map.call.opaque @builtin_kernels.linalg.Matmul[transpose_b = false]
+      map.call.opaque @builtin_kernels.linalg_ops.Matmul[transpose_b = false]
         inputs (%A, %B) outputs (%epi) : (...) -> (...)
     }
     ```
@@ -100,7 +105,7 @@ def MAP_IterOpaqueOp : MAP_Op<"iter.opaque", [
   }];
 
   let arguments = (ins
-    Variadic<AnyTypeOf<[MO_Tensor, MO_Buffer, MO_Opaque]>>:$inputs,
+    Variadic<AnyTypeOf<[MO_Tensor, MO_Buffer]>>:$inputs,
     Optional<MO_Chain>:$inputChain,
     OptionalAttr<AnyAttr>:$fusionInfo,
     DefaultValuedOptionalAttr<BoolAttr, "false">:$hasReadEffect,
@@ -108,17 +113,13 @@ def MAP_IterOpaqueOp : MAP_Op<"iter.opaque", [
     DefaultValuedOptionalAttr<MOGG_DispatchKindAttr,
                               "::M::MOGG::DispatchKind::Deferred">:$dispatch
   );
-  let results = (outs Variadic<AnyTypeOf<[MO_Tensor, MO_Opaque, MO_Chain]>>:$results);
+  let results = (outs Variadic<AnyTypeOf<[MO_Tensor, MO_Chain]>>:$results);
   let regions = (region SizedRegion<1>:$body);
 
   let extraClassDeclaration = [{
     /// The number of results that have a body block argument. `$results` is
-    /// ordered [DPS results..., by-value opaque?, chain?]; only the DPS ones
-    /// have one.
+    /// ordered [DPS results..., chain?]; only the DPS ones have one.
     unsigned getNumNonChainResults();
-
-    /// The by-value `!mo.opaque` result, or null when there is none.
-    ::mlir::Value getOpaqueResult();
 
     /// The trailing `getNumNonChainResults()` body block arguments (block
     /// arguments are ordered [non-chain inputs..., DPS outputs...]).
@@ -161,11 +162,11 @@ def MAP_IterOpaqueOp : MAP_Op<"iter.opaque", [
 //===----------------------------------------------------------------------===//
 
 def MAP_YieldOp : MAP_Op<"yield", [Terminator]> {
-  let summary = "Terminates a map.iter.opaque body, yielding its results.";
+  let summary = "Terminates a MAP region, yielding its results.";
   let description = [{
     Terminates a `map.iter.prologue`, a `map.iter.reduce` (yielding its
-    contribution), or a `map.iter.opaque` body whose `map.call.opaque` returns
-    a by-value result.
+    contribution), or a `map.index.concat.select` region (yielding the value
+    its input holds).
   }];
 
   let arguments = (ins Variadic<AnyType>:$operands);
@@ -208,6 +209,16 @@ def MAP_IterEpilogueOp : MAP_Op<"iter.epilogue", [
 
   let hasCustomAssemblyFormat = 1;
   let hasCanonicalizer = 1;
+
+  let extraClassDeclaration = [{
+  private:
+    /// The tile half of `lowerToMOGG`.
+    ::mlir::LogicalResult lowerTile(
+        ::M::MAP::MAPToMOGGState &state, bool isCompute,
+        ::mlir::Value outShape, ::llvm::ArrayRef<::mlir::Value> moggCaptures,
+        ::mlir::Value outputPtr,
+        ::M::MOGG::TensorArgContractAttr contractAttr);
+  }];
 }
 
 //===----------------------------------------------------------------------===//
@@ -242,6 +253,7 @@ def MAP_IterPrologueOp : MAP_Op<"iter.prologue", [
 //===----------------------------------------------------------------------===//
 
 def MAP_ConstantOp : MAP_Op<"constant", [
+  DeclareOpInterfaceMethods<MAP_FlattenableOpInterface, ["getOutputLayout"]>,
     ConstantLike,
     Pure,
     DeclareOpInterfaceMethods<LowerableToMOGGInterface>,
@@ -268,7 +280,7 @@ def MAP_CallOpaqueOp : MAP_Op<"call.opaque", [
   let summary = "Invoke an opaque Mojo kernel by symbol.";
   let description = [{
     Calls the kernel declared under `callee` (a `mogg.kernel.decl` symbol, e.g.
-    `@builtin_kernels.linalg.Matmul`) with the given `inputs` and `outputs`. The
+    `@builtin_kernels.linalg_ops.Matmul`) with the given `inputs` and `outputs`. The
     kernel parameters (e.g. `packed_b`, `transpose_b`) are carried in brackets
     immediately after the callee symbol, e.g.
     `@...Matmul[packed_b = false, transpose_b = false]`.
@@ -290,15 +302,9 @@ def MAP_CallOpaqueOp : MAP_Op<"call.opaque", [
     DefaultValuedAttr<BoolAttr, "false">:$hasSameVariadicOperandSize
   );
 
-  // A by-value result, with no `$outputs` entry; carried out by `map.yield`.
-  let results = (outs Optional<MO_Opaque>:$opaqueResult);
-
-  let hasVerifier = 1;
-
   let assemblyFormat = [{
     $callee `[` custom<KernelParamsBody>($params) `]`
     `inputs` `(` $inputs `)` `outputs` `(` $outputs `)`
-    (`returns` type($opaqueResult)^)?
     `kernelName` `=` $kernelName
     (`hasSameVariadicOperandSize` `=` $hasSameVariadicOperandSize^)?
     attr-dict `:` functional-type($inputs, $outputs)
@@ -400,7 +406,10 @@ def MAP_IterElementwiseBodyOp : MAP_Op<"iter.elementwise.body", [
     `OutlineStructuredKernelBodies` wraps it in a `map.iter.opaque`. The
     opaque's input and output block arguments are its `$captures` (see
     `CapturingFusionClosure`); the leading block argument is the index.
-    `shape` is copied from the wrapped `map.iter.elementwise`.
+    `shape` is copied from the wrapped `map.iter.elementwise`. `max_simd_width`,
+    set by `map-infer-max-simd-width`, is a limit every SIMD width the loop
+    runs at must divide (a constant, a parameter or a `#map.gcd`); unset
+    means no limit.
 
     Example:
     ```mlir
@@ -421,12 +430,52 @@ def MAP_IterElementwiseBodyOp : MAP_Op<"iter.elementwise.body", [
   }];
 
   let arguments = (ins MOSH_ShapeAttr:$shape,
-                       Variadic<AnyTypeOf<[MO_Tensor, MO_Buffer]>>:$captures);
+                       Variadic<AnyTypeOf<[MO_Tensor, MO_Buffer]>>:$captures,
+                       OptionalAttr<MAP_SimdWidthAttr>:$max_simd_width);
   let regions = (region SizedRegion<1>:$body);
 
   let hasCustomAssemblyFormat = 1;
   let hasCanonicalizer = 1;
   let hasVerifier = 1;
+
+  let extraClassDeclaration = [{
+  private:
+    /// The captures, lowered: each (kernel I/O or hoisted view) is defined,
+    /// and so lowered, earlier in the block.
+    ::llvm::SmallVector<::mlir::Value>
+    lowerCaptures(::M::MAP::MAPToMOGGState &state);
+
+    /// Lowers this body into `call`'s region, whose block takes one argument
+    /// per capture, then the index.
+    ::mlir::LogicalResult lowerBody(::mlir::Operation *call,
+                                    ::M::MAP::MAPToMOGGState &state,
+                                    ::llvm::ArrayRef<::mlir::Value> capturing,
+                                    ::mlir::Type indexType);
+
+    /// The callee and device of this body's `ForeachOpT` kernel.
+    template <typename ForeachOpT>
+    std::pair<::mlir::FlatSymbolRefAttr, ::mlir::StringAttr>
+    calleeFor(::M::MAP::MAPToMOGGState &state);
+
+    /// Lowers this body into a `mogg.call.foreach`, passing on its width
+    /// limit.
+    ::mlir::LogicalResult buildSimdCall(::M::MAP::MAPToMOGGState &state,
+                                        ::mlir::Value loopShape,
+                                        ::mlir::Type indexType);
+
+    /// Lowers this body into a `mogg.call.foreach.tile`.
+    ::mlir::LogicalResult buildTileCall(::M::MAP::MAPToMOGGState &state,
+                                        ::mlir::Value loopShape,
+                                        ::mlir::Type indexType);
+
+    /// The tile half of `lowerToMOGG`.
+    ::mlir::LogicalResult lowerTileBody(::M::MAP::MAPToMOGGState &state,
+                                        ::mlir::Value loopShape);
+
+    /// Checks this body against what the tile foreach driver supports.
+    ::mlir::LogicalResult verifyTileBody(::mlir::Value output,
+                                         ::llvm::ArrayRef<::mlir::Value> inputs);
+  }];
 }
 
 //===----------------------------------------------------------------------===//
@@ -437,6 +486,7 @@ def MAP_IterRowwiseOp : MAP_Op<"iter.rowwise", [
   AttrSizedOperandSegments,
   IsolatedFromAbove,
   MAP_IterOpInterface,
+  MAP_RowwiseOpInterface,
   DeclareOpInterfaceMethods<MAP_StructuredIterOpInterface>,
   SingleBlock,
   NoTerminator,
@@ -446,8 +496,9 @@ def MAP_IterRowwiseOp : MAP_Op<"iter.rowwise", [
   let summary = "A kernel that runs its body once per row of a shape";
   let description = [{
     Iterates over the rows of `shape` along `axis`. The body runs once per row
-    and holds the row's phases in order: folds (`map.iter.reduce`), row-scalar
-    ops on their results, and stores.
+    and holds the row's phases in order: folds (`map.iter.reduce`), row caches
+    (`map.iter.cache`) and per-element phases (`map.iter.map`), row-scalar ops
+    on their results, and stores.
 
     The row index `%row` indexes the per-row space, `shape` with the `axis`
     coordinate pinned to 0, so it addresses a per-row (`axis` size 1) output
@@ -496,6 +547,7 @@ def MAP_IterRowwiseOp : MAP_Op<"iter.rowwise", [
 
   let hasCustomAssemblyFormat = 1;
   let hasVerifier = 1;
+  let hasRegionVerifier = 1;
 
   let extraClassDeclaration = [{
     ::mlir::Block::BlockArgListType getInputBlockArgs();
@@ -520,6 +572,7 @@ def MAP_IterRowwiseOp : MAP_Op<"iter.rowwise", [
 
 def MAP_IterRowwiseBodyOp : MAP_Op<"iter.rowwise.body", [
   HasParent<"IterOpaqueOp">,
+  MAP_RowwiseOpInterface,
   IsolatedFromAbove,
   SingleBlock,
   NoTerminator,
@@ -557,11 +610,19 @@ def MAP_IterRowwiseBodyOp : MAP_Op<"iter.rowwise.body", [
 
   let arguments = (ins MOSH_ShapeAttr:$shape,
                        I64Attr:$axis,
-                       Variadic<AnyTypeOf<[MO_Tensor, MO_Buffer]>>:$captures);
+                       Variadic<AnyTypeOf<[MO_Tensor, MO_Buffer]>>:$captures,
+                       OptionalAttr<MAP_SimdWidthAttr>:$max_simd_width);
   let regions = (region SizedRegion<1>:$body);
 
   let hasCustomAssemblyFormat = 1;
   let hasVerifier = 1;
+  let hasRegionVerifier = 1;
+
+  let extraClassDeclaration = [{
+    ::mlir::BlockArgument getRowArg() {
+      return getBody().front().getArgument(0);
+    }
+  }];
 }
 
 //===----------------------------------------------------------------------===//
@@ -569,9 +630,13 @@ def MAP_IterRowwiseBodyOp : MAP_Op<"iter.rowwise.body", [
 //===----------------------------------------------------------------------===//
 
 def MAP_IterReduceOp : MAP_Op<"iter.reduce", [
+  DeclareOpInterfaceMethods<MAP_FlattenableOpInterface, ["canFlattenDims", "flatten"]>,
+  // Its index is the rowwise kernel's; the ops it holds limit the width.
+  MAP_MaxSimdWidthInterface,
   ParentOneOf<["IterRowwiseOp", "IterRowwiseBodyOp"]>,
   SingleBlock,
   RecursiveMemoryEffects,
+  MAP_RowwisePhaseOpInterface,
   DeclareOpInterfaceMethods<OpAsmOpInterface, ["getAsmResultNames"]>,
   DeclareOpInterfaceMethods<SymbolUserOpInterface>,
   DeclareOpInterfaceMethods<LowerableToMOGGInterface>,
@@ -604,11 +669,190 @@ def MAP_IterReduceOp : MAP_Op<"iter.reduce", [
   let hasVerifier = 1;
 
   let extraClassDeclaration = [{
+    YieldOp getYield();
+  }];
+}
+
+//===----------------------------------------------------------------------===//
+// map.iter.map
+//===----------------------------------------------------------------------===//
+
+def MAP_IterTileOp : MAP_Op<"iter.tile", [
+  DeclareOpInterfaceMethods<MAP_FlattenableOpInterface, ["canFlattenDims", "flatten"]>,
+  // Its index is the rowwise kernel's; the ops it holds limit the width.
+  MAP_MaxSimdWidthInterface,
+  ParentOneOf<["IterRowwiseOp", "IterRowwiseBodyOp"]>,
+  SingleBlock,
+  RecursiveMemoryEffects,
+  DeclareOpInterfaceMethods<LowerableToMOGGInterface>,
+]> {
+  let summary = "The row's tile: the value every phase of the row reads";
+  let description = [{
+    Computes, at index `%i`, a value the phases of the enclosing rowwise all
+    compute: a load of the reduced input, or a fused computation on it. It
+    is the tile the Row loads, which it may keep (`keep_tile`) instead of
+    loading it again; each phase reads it with `map.iter.tile.load`. A row
+    has at most one, after only constants, so it reads nothing the row
+    computes. `map-rcse` creates it.
+
+    Example:
+    ```mlir
+    %p = map.iter.tile index (%i: !map.index<2>) -> bf16 {
+      %x = map.load %x[%i] : !mo.tensor<[M, N], bf16>
+      %s = map.load %s[%i] : !mo.tensor<[M, N], bf16>
+      %v = map.call.elementwise @builtin_kernels.elementwise.Mul(%i, %x, %s)
+          : !map.index<2>, bf16, bf16 -> bf16
+      map.yield %v : bf16
+    }
+    %acc = map.iter.reduce @builtin_kernels.monoids.ReduceSum
+        index (%i: !map.index<2>) -> f32 {
+      %v = map.iter.tile.load %p[%i] : !map.index<2>, bf16
+      ...
+    }
+    ```
+  }];
+
+  let results = (outs AnyType:$result);
+  let regions = (region SizedRegion<1>:$body);
+
+  let hasCustomAssemblyFormat = 1;
+  let hasVerifier = 1;
+
+  let extraClassDeclaration = [{
     ::mlir::BlockArgument getIndexArg() {
       return getBody().front().getArgument(0);
     }
-    YieldOp getYield();
   }];
+}
+
+def MAP_IterTileLoadOp : MAP_Op<"iter.tile.load", [
+  ParentOneOf<["IterReduceOp", "IterMapOp", "IterCacheOp"]>,
+  AllTypesMatch<["tile", "result"]>,
+  Pure,
+  DeclareOpInterfaceMethods<LowerableToMOGGInterface>,
+]> {
+  let summary = "Read the row's tile at the current phase's element";
+  let description = [{
+    Reads the value `$tile` computes at `$index`, the enclosing phase's
+    index.
+  }];
+  let arguments = (ins AnyType:$tile, MAP_AnyIndex:$index);
+  let results = (outs AnyType:$result);
+  let assemblyFormat = [{
+    $tile `[` $index `]` attr-dict `:` type($index) `,` type($result)
+  }];
+  let hasVerifier = 1;
+}
+
+def MAP_IterCacheOp : MAP_Op<"iter.cache", [
+  // Its index is the rowwise kernel's; the ops it holds limit the width.
+  MAP_MaxSimdWidthInterface,
+  ParentOneOf<["IterRowwiseOp", "IterRowwiseBodyOp"]>,
+  SingleBlock,
+  RecursiveMemoryEffects,
+  MAP_RowwisePhaseOpInterface,
+  MAP_StoresElements,
+  DeclareOpInterfaceMethods<LowerableToMOGGInterface>,
+]> {
+  let summary = "A per-element value of the row that later phases read";
+  let description = [{
+    Computes, at index `%i`, a value of the row that later phases read with
+    `map.iter.cache.load` instead of computing it again: the Row's `cache`.
+    Unlike the tile, it comes after folds and may read their results, and it
+    may store at `%i` into tensors of the rowwise shape, such as a side
+    output. A phase reads either the tile or one cache, and a row with a
+    cache ends with a map phase. A `shared` cache can also be read at
+    another element of the row.
+
+    Example:
+    ```mlir
+    %acc = map.iter.reduce @builtin_kernels.monoids.ReduceSum
+        index (%i: !map.index<2>) -> f32 { ... }
+    %c = map.iter.cache index (%i: !map.index<2>) -> f32 {
+      %x = map.iter.tile.load %t[%i] : !map.index<2>, f32
+      %h = map.call.elementwise @builtin_kernels.elementwise.Mul(%i, %x, %acc)
+          : !map.index<2>, f32, f32 -> f32
+      map.store %h_out[%i] = %h : !mo.tensor<[M, N], f32>
+      map.yield %h : f32
+    }
+    map.iter.map index (%i: !map.index<2>) {
+      %h = map.iter.cache.load %c[%i] : !map.index<2>, f32
+      ...
+    }
+    ```
+  }];
+
+  let arguments = (ins DefaultValuedAttr<BoolAttr, "false">:$shared);
+  let results = (outs AnyType:$result);
+  let regions = (region SizedRegion<1>:$body);
+
+  let hasCustomAssemblyFormat = 1;
+  let hasVerifier = 1;
+}
+
+def MAP_IterCacheLoadOp : MAP_Op<"iter.cache.load", [
+  AllTypesMatch<["cache", "result"]>,
+  Pure,
+  DeclareOpInterfaceMethods<LowerableToMOGGInterface>,
+]> {
+  let summary = "Read a row cache at the current phase's element";
+  let description = [{
+    Reads the value the `map.iter.cache` `$cache` computes at `$index`, the
+    enclosing phase's index, moved `$offset` elements along the row. A
+    nonzero offset reads another element of the row, so the cache must be
+    `shared`; it may sit in a region of the phase, such as a concat
+    select's, that runs only where the moved element is in the row.
+
+    Example:
+    ```mlir
+    %p = map.iter.cache.load %c[%j] offset(64) : !map.index<2>, bf16
+    ```
+  }];
+  let arguments = (ins AnyType:$cache, MAP_AnyIndex:$index,
+                       DefaultValuedAttr<I64Attr, "0">:$offset);
+  let results = (outs AnyType:$result);
+  let assemblyFormat = [{
+    $cache `[` $index `]` (`offset` `(` $offset^ `)`)? attr-dict `:`
+    type($index) `,` type($result)
+  }];
+  let hasVerifier = 1;
+}
+
+def MAP_IterMapOp : MAP_Op<"iter.map", [
+  DeclareOpInterfaceMethods<MAP_FlattenableOpInterface, ["canFlattenDims", "flatten"]>,
+  // Its index is the rowwise kernel's; the ops it holds limit the width.
+  MAP_MaxSimdWidthInterface,
+  ParentOneOf<["IterRowwiseOp", "IterRowwiseBodyOp"]>,
+  SingleBlock,
+  NoTerminator,
+  RecursiveMemoryEffects,
+  MAP_RowwisePhaseOpInterface,
+  MAP_StoresElements,
+  DeclareOpInterfaceMethods<LowerableToMOGGInterface>,
+]> {
+  let summary = "A per-element phase over the current row";
+  let description = [{
+    Runs its body once per element of the enclosing rowwise's current row, at
+    index `%i`. It reads the row's values computed before it, such as fold
+    results, and stores at `%i` into tensors of the rowwise shape.
+
+    Example:
+    ```mlir
+    %acc = map.iter.reduce @builtin_kernels.monoids.ReduceSum
+        index (%i: !map.index<2>) -> f32 { ... }
+    map.iter.map index (%i: !map.index<2>) {
+      %v = map.load %x[%i] : !mo.tensor<[M, N], f32>
+      %y = map.call.elementwise @builtin_kernels.elementwise.Div(%i, %v, %acc)
+          : !map.index<2>, f32, f32 -> f32
+      map.store %out[%i] = %y : !mo.tensor<[M, N], f32>
+    }
+    ```
+  }];
+
+  let regions = (region SizedRegion<1>:$body);
+
+  let hasCustomAssemblyFormat = 1;
+  let hasVerifier = 1;
 }
 
 //===----------------------------------------------------------------------===//
@@ -618,7 +862,7 @@ def MAP_IterReduceOp : MAP_Op<"iter.reduce", [
 def MAP_ConstantScalarOp : MAP_Op<"constant.scalar", [
   ConstantLike,
   Pure,
-  DeclareOpInterfaceMethods<LowerableToMOGGInterface>,
+  DeclareOpInterfaceMethods<LowerableToMOGGInterface, ["lowerToMOGGTile"]>,
 ]> {
   let summary = "A compile-time scalar constant, as a value not a tensor";
   let description = [{
@@ -654,7 +898,7 @@ def MAP_LoadOp : MAP_Op<"load", [
                  "::M::MAP::IndexType::get($_self.getContext(), "
                  "::M::MO::castFromTensorLike($_self).getRank())">,
   Pure,
-  DeclareOpInterfaceMethods<LowerableToMOGGInterface>
+  DeclareOpInterfaceMethods<LowerableToMOGGInterface, ["lowerToMOGGTile"]>
 ]> {
   let summary = "Load a value from a tensor at an N-D index";
   let description = [{
@@ -687,7 +931,7 @@ def MAP_StoreOp : MAP_Op<"store", [
                  "tensor", "index",
                  "::M::MAP::IndexType::get($_self.getContext(), "
                  "::M::MO::castFromTensorLike($_self).getRank())">,
-  DeclareOpInterfaceMethods<LowerableToMOGGInterface>,
+  DeclareOpInterfaceMethods<LowerableToMOGGInterface, ["lowerToMOGGTile"]>,
 ]> {
   let summary = "Store a value into a tensor (or buffer) at an N-D index";
   let description = [{
@@ -713,7 +957,7 @@ def MAP_StoreOp : MAP_Op<"store", [
 
 def MAP_CallElementwiseOp : MAP_Op<"call.elementwise", [
   Pure,
-  DeclareOpInterfaceMethods<LowerableToMOGGInterface>,
+  DeclareOpInterfaceMethods<LowerableToMOGGInterface, ["lowerToMOGGTile"]>,
   DeclareOpInterfaceMethods<SymbolUserOpInterface>,
 ]> {
   let summary = "Call a named pointwise kernel on the current index and scalar arguments";
@@ -740,6 +984,13 @@ def MAP_CallElementwiseOp : MAP_Op<"call.elementwise", [
     `` `(` $index `,` $args `)` attr-dict
     `:` type($index) `,` type($args) `->` type($result)
   }];
+
+  let extraClassDeclaration = [{
+    /// Whether the kernel is an index reader: it reads its element index, so
+    /// the index operand changes the result. A callee that does not resolve
+    /// counts as one.
+    bool readsIndex();
+  }];
 }
 
 //===----------------------------------------------------------------------===//
@@ -747,8 +998,10 @@ def MAP_CallElementwiseOp : MAP_Op<"call.elementwise", [
 //===----------------------------------------------------------------------===//
 
 def MAP_SliceIndexOp : MAP_Op<"index.slice", [
+  DeclareOpInterfaceMethods<MAP_FlattenableOpInterface, ["getOutputLayout"]>,
   Pure,
-  DeclareOpInterfaceMethods<MAP_IndexTransformOpInterface, ["createStridedView"]>,
+  DeclareOpInterfaceMethods<MAP_IndexTransformOpInterface, [
+    "createStridedView", "mapLoopDims"]>,
 ]> {
   let summary = "Project an output-shape index to the input-shape index for a slice view";
   let description = [{
@@ -789,11 +1042,13 @@ def MAP_SliceIndexOp : MAP_Op<"index.slice", [
 //===----------------------------------------------------------------------===//
 
 def MAP_SliceSelectOp : MAP_Op<"index.slice.select", [
-  ParentOneOf<["IterEpilogueOp", "IterElementwiseOp", "IterElementwiseBodyOp",
-               "SliceSelectOp"]>,
+  DeclareOpInterfaceMethods<MAP_FlattenableOpInterface, ["canFlattenDims", "flatten"]>,
   SingleBlock,
   NoTerminator,
   RecursiveMemoryEffects,
+  // The verifier keeps the innermost dim whole, so the body's index has the
+  // loop's innermost coordinate and its SIMD width hold as it is.
+  MAP_MaxSimdWidthInterface,
   DeclareOpInterfaceMethods<MAP_DynamicShapeIndexOpInterface>,
   DeclareOpInterfaceMethods<LowerableToMOGGInterface>,
 ]> {
@@ -855,10 +1110,64 @@ def MAP_SliceSelectOp : MAP_Op<"index.slice.select", [
 }
 
 //===----------------------------------------------------------------------===//
+// map.index.concat.select
+//===----------------------------------------------------------------------===//
+
+def MAP_ConcatSelectOp : MAP_Op<"index.concat.select", [
+  DeclareOpInterfaceMethods<MAP_FlattenableOpInterface, ["canFlattenDims", "flatten"]>,
+  RecursiveMemoryEffects,
+  DeclareOpInterfaceMethods<MAP_MaxSimdWidthInterface, ["getMaxSimdWidth"]>,
+  DeclareOpInterfaceMethods<MAP_DynamicShapeIndexOpInterface>,
+  DeclareOpInterfaceMethods<LowerableToMOGGInterface>,
+]> {
+  let summary = "Read a concat at its output index, from the one input holding it";
+  let description = [{
+    The load-side view of a `mo.concat`: `index` addresses the concat's
+    output (the spec's out-shape), and of the regions, one per input, only
+    the one whose part of the axis holds `index` runs. Its one block argument
+    is `index` rebased into that input: with `k` the index on the axis and
+    `o_r` the sum of the axis extents of the inputs before `r`, region `r`
+    runs where `o_r <= k < o_r + extent_r`, at `k - o_r`. The op returns what
+    that region yields. The other regions do not run, so a load in them
+    never sees an index outside its tensor.
+
+    The lowering evaluates the op once per loaded vector, which runs along
+    the output's innermost dim, so `index` must be one the vector runs along:
+    a foreach's own index, a rowwise phase's index or an enclosing select's
+    argument, never a transformed one. Along the innermost axis a vector
+    could cross from one input into the next; the kernel launch rules that
+    out, running only widths that divide every input's extent.
+
+    Example:
+    ```mlir
+    %v = map.index.concat.select<#map.index.concat.spec<[256, 512], [256, 768] -> [256, 1280], axis = 1>> (%idx) : !map.index<2> -> f32 (%i: !map.index<2>) {
+      %a = map.load %lhs[%i] : !mo.tensor<[256, 512], f32>
+      map.yield %a : f32
+    }, (%i: !map.index<2>) {
+      %b = map.load %rhs[%i] : !mo.tensor<[256, 768], f32>
+      map.yield %b : f32
+    }
+    ```
+  }];
+
+  let arguments = (ins
+    MAP_ConcatSpecAttr:$spec,
+    MAP_AnyIndex:$index
+  );
+  let results = (outs AnyType:$result);
+  let regions = (region VariadicRegion<SizedRegion<1>>:$inputs);
+
+  let hasCustomAssemblyFormat = 1;
+
+  let hasVerifier = 1;
+}
+
+//===----------------------------------------------------------------------===//
 // map.index.slice.stride
 //===----------------------------------------------------------------------===//
 
 def MAP_SliceStrideOp : MAP_Op<"index.slice.stride", [
+  DeclareOpInterfaceMethods<MAP_FlattenableOpInterface, ["getOutputLayout"]>,
   ParentOneOf<["IterOpaqueOp"]>,
   Pure,
   MAP_StrideViewOpInterface,
@@ -905,8 +1214,10 @@ def MAP_SliceStrideOp : MAP_Op<"index.slice.stride", [
 //===----------------------------------------------------------------------===//
 
 def MAP_BroadcastIndexOp : MAP_Op<"index.broadcast", [
+  DeclareOpInterfaceMethods<MAP_FlattenableOpInterface, ["getOutputLayout"]>,
   Pure,
-  DeclareOpInterfaceMethods<MAP_IndexTransformOpInterface, ["createStridedView"]>,
+  DeclareOpInterfaceMethods<MAP_IndexTransformOpInterface, [
+    "createStridedView", "mapLoopDims"]>,
 ]> {
   let summary = "Project an output-shape index to the input-shape index for a broadcast view";
   let description = [{
@@ -941,6 +1252,7 @@ def MAP_BroadcastIndexOp : MAP_Op<"index.broadcast", [
 //===----------------------------------------------------------------------===//
 
 def MAP_BroadcastStrideOp : MAP_Op<"index.broadcast.stride", [
+  DeclareOpInterfaceMethods<MAP_FlattenableOpInterface, ["getOutputLayout"]>,
   ParentOneOf<["IterOpaqueOp"]>,
   Pure,
   MAP_StrideViewOpInterface,
@@ -981,8 +1293,10 @@ def MAP_BroadcastStrideOp : MAP_Op<"index.broadcast.stride", [
 //===----------------------------------------------------------------------===//
 
 def MAP_TransposeIndexOp : MAP_Op<"index.transpose", [
+  DeclareOpInterfaceMethods<MAP_FlattenableOpInterface, ["getOutputLayout"]>,
   Pure,
-  DeclareOpInterfaceMethods<MAP_IndexTransformOpInterface, ["createStridedView"]>,
+  DeclareOpInterfaceMethods<MAP_IndexTransformOpInterface, [
+    "createStridedView", "mapLoopDims"]>,
 ]> {
   let summary = "Project an output-shape index to the input-shape index for a transpose view";
   let description = [{
@@ -990,10 +1304,10 @@ def MAP_TransposeIndexOp : MAP_Op<"index.transpose", [
     `mo.transpose`. Since `out.dim[i] == in.dim[perm[i]]`, this applies
     `perm`'s inverse.
 
-    `permutations` is the runtime permutation, read only where `spec` is
-    dynamic (the eager interpreter's one-graph-per-op transpose). It rides
-    along for the hoisted `map.index.transpose.stride`; this op is never
-    lowered to MOGG directly.
+    `permutations` is the runtime permutation, present exactly when some
+    entry of `spec`'s perm is dynamic (the eager interpreter's one-graph-per-op
+    transpose). It rides along for the hoisted `map.index.transpose.stride`;
+    this op is never lowered to MOGG directly.
 
     Example:
     ```mlir
@@ -1005,14 +1319,14 @@ def MAP_TransposeIndexOp : MAP_Op<"index.transpose", [
   let arguments = (ins
     MAP_TransposeSpecAttr:$spec,
     MAP_AnyIndex:$index,
-    MO_Tensor:$permutations
+    Optional<MO_Tensor>:$permutations
   );
   let results = (outs MAP_AnyIndex:$result);
 
   let assemblyFormat = [{
-    `<` qualified($spec) `>` `(` $index `,` $permutations `)` attr-dict
-    `:` `(` qualified(type($index)) `,` qualified(type($permutations)) `)` `->`
-    qualified(type($result))
+    `<` qualified($spec) `>` `(` $index (`,` $permutations^)? `)` attr-dict
+    `:` `(` qualified(type($index)) (`,` qualified(type($permutations))^)? `)`
+    `->` qualified(type($result))
   }];
 
   let hasVerifier = 1;
@@ -1023,6 +1337,7 @@ def MAP_TransposeIndexOp : MAP_Op<"index.transpose", [
 //===----------------------------------------------------------------------===//
 
 def MAP_TransposeStrideOp : MAP_Op<"index.transpose.stride", [
+  DeclareOpInterfaceMethods<MAP_FlattenableOpInterface, ["getOutputLayout"]>,
   ParentOneOf<["IterOpaqueOp"]>,
   Pure,
   MAP_StrideViewOpInterface,
@@ -1038,8 +1353,8 @@ def MAP_TransposeStrideOp : MAP_Op<"index.transpose.stride", [
     whose loads it feeds. `input` is a buffer when the view feeds an in-place
     kernel's fused load.
 
-    `permutations` is read only where `spec` is dynamic; emission elides the
-    read behind a `comptime if` for a static perm.
+    `permutations` is present exactly when some entry of `spec`'s perm is
+    dynamic, and is read only for those entries.
 
     Example:
     ```mlir
@@ -1051,14 +1366,14 @@ def MAP_TransposeStrideOp : MAP_Op<"index.transpose.stride", [
   let arguments = (ins
     MAP_TransposeSpecAttr:$spec,
     AnyTypeOf<[MO_Tensor, MO_Buffer]>:$input,
-    MO_Tensor:$permutations
+    Optional<MO_Tensor>:$permutations
   );
   let results = (outs MO_Tensor:$result);
 
   let assemblyFormat = [{
-    `<` qualified($spec) `>` `(` $input `,` $permutations `)` attr-dict
-    `:` `(` qualified(type($input)) `,` qualified(type($permutations)) `)` `->`
-    qualified(type($result))
+    `<` qualified($spec) `>` `(` $input (`,` $permutations^)? `)` attr-dict
+    `:` `(` qualified(type($input)) (`,` qualified(type($permutations))^)? `)`
+    `->` qualified(type($result))
   }];
 
   let hasVerifier = 1;
@@ -1069,10 +1384,13 @@ def MAP_TransposeStrideOp : MAP_Op<"index.transpose.stride", [
 //===----------------------------------------------------------------------===//
 
 def MAP_ReshapeIndexOp : MAP_Op<"index.reshape", [
+  DeclareOpInterfaceMethods<MAP_FlattenableOpInterface, ["flatten", "getOutputLayout"]>,
   Pure,
-  DeclareOpInterfaceMethods<MAP_IndexTransformOpInterface, ["createStridedView"]>,
+  DeclareOpInterfaceMethods<MAP_IndexTransformOpInterface, [
+    "createStridedView", "mapLoopDims", "requiresContiguousSource"]>,
   DeclareOpInterfaceMethods<MAP_DynamicShapeIndexOpInterface>,
   DeclareOpInterfaceMethods<LowerableToMOGGInterface>,
+  DeclareOpInterfaceMethods<MAP_MaxSimdWidthInterface, ["getMaxSimdWidth"]>,
 ]> {
   let summary = "Project an output-shape index to the input-shape index for a reshape view";
   let description = [{
@@ -1101,7 +1419,15 @@ def MAP_ReshapeIndexOp : MAP_Op<"index.reshape", [
     `:` qualified(type($index)) `->` qualified(type($result))
   }];
 
+  let hasFolder = 1;
   let hasVerifier = 1;
+  let extraClassDeclaration = [{
+    /// `mapLoopDims` for a reshape from an index over `out` to one over
+    /// `in`.
+    static std::optional<::llvm::SmallVector<int64_t>>
+    mapLoopDimsThroughUnitDims(::M::MOSH::ShapeAttr in, ::M::MOSH::ShapeAttr out,
+                ::llvm::ArrayRef<int64_t> dims);
+  }];
 }
 
 //===----------------------------------------------------------------------===//
@@ -1109,6 +1435,7 @@ def MAP_ReshapeIndexOp : MAP_Op<"index.reshape", [
 //===----------------------------------------------------------------------===//
 
 def MAP_ReshapeStrideOp : MAP_Op<"index.reshape.stride", [
+  DeclareOpInterfaceMethods<MAP_FlattenableOpInterface, ["getOutputLayout"]>,
   ParentOneOf<["IterOpaqueOp"]>,
   Pure,
   MAP_StrideViewOpInterface,
@@ -1139,6 +1466,52 @@ def MAP_ReshapeStrideOp : MAP_Op<"index.reshape.stride", [
   let assemblyFormat = [{
     `<` qualified($spec) `>` `(` $input `)` attr-dict
     `:` qualified(type($input)) `->` qualified(type($result))
+  }];
+
+  let hasVerifier = 1;
+}
+
+//===----------------------------------------------------------------------===//
+// map.index.collapse.stride
+//===----------------------------------------------------------------------===//
+
+def MAP_CollapseStrideOp : MAP_Op<"index.collapse.stride", [
+  ParentOneOf<["IterOpaqueOp"]>,
+  Pure,
+  MAP_StrideViewOpInterface,
+  DeclareOpInterfaceMethods<LowerableToMOGGInterface>,
+]> {
+  let summary = "Merge groups of adjacent dims of a view, keeping its strides";
+  let description = [{
+    A view of `input` whose dims are `input`'s, merged in consecutive groups:
+    `groups` lists each group's size, and the view's dim `g` has the product
+    of its group's extents and the stride of the group's innermost dim.
+    Nothing is copied. It is only correct when, within each group, every dim's
+    stride is the next dim's stride times its extent (a group's rows are laid
+    out one after the other), or all are 0 (a broadcast);
+    `map-flatten-shapes` checks that before creating one, and the Mojo
+    primitive asserts it. On a contiguous input it produces the same code as
+    `map.index.reshape.stride`. It exists because it keeps the input's
+    strides, where reshape recomputes row-major ones: over a broadcast, a
+    slice or an in-order transpose, only the collapse view is correct.
+
+    Example:
+    ```mlir
+    %flat = map.index.collapse.stride<#map.view.signature<[B, S, 64] -> [BS, 64]>, groups = [2, 1]> (%x)
+        : !mo.tensor<[B, S, 64], f32> -> !mo.tensor<[BS, 64], f32>
+    ```
+  }];
+
+  let arguments = (ins
+    MAP_ViewSignatureAttr:$signature,
+    DenseI64ArrayAttr:$groups,
+    AnyTypeOf<[MO_Tensor, MO_Buffer]>:$input
+  );
+  let results = (outs MO_Tensor:$result);
+
+  let assemblyFormat = [{
+    `<` qualified($signature) `,` `groups` `=` $groups `>` `(` $input `)`
+    attr-dict `:` qualified(type($input)) `->` qualified(type($result))
   }];
 
   let hasVerifier = 1;

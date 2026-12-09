@@ -65,7 +65,7 @@ for coordinating parallel work on the GPU. Key topics include:
   synchronization with
   [`syncwarp()`](/api/mojo/max/gpu/sync/sync/syncwarp/) and
   leverage high-speed data exchange using
-  [`gpu.primitives.warp`](https://docs.modular.com/api/mojo/max/gpu/primitives/warp/)
+  [`gpu.primitives.warp`](/api/mojo/max/gpu/primitives/warp/)
   primitives.
 - [Best practices and common pitfalls](#best-practices-and-common-pitfalls): How
   to use these primitives correctly to write reliable and portable GPU code.
@@ -238,8 +238,6 @@ phases, the algorithm produces incorrect results. For a deeper understanding of
 the tiling strategy, see
 [this section of our blog post on optimizing matrix multiplication on NVIDIA's Blackwell](https://www.modular.com/blog/matrix-multiplication-on-nvidias-blackwell-part-2-using-hardware-features-to-optimize-matmul#shared-memory).
 
-{/* @sync: ../../../../../max/examples/gpu-block-and-warp/tiled_matmul.mojo */}
-
 ```mojo title="tiled_matmul.mojo"
 from std.math import ceildiv
 from std.sys import exit, has_accelerator
@@ -250,8 +248,8 @@ from max.gpu.host import DeviceContext
 from max.gpu import thread_idx, block_idx
 
 # TileTensor support from open source layout package
-from layout import TileTensor, stack_allocation
-from layout.tile_layout import row_major
+from layout import ImmTileTensor, MutTileTensor, TileTensor, stack_allocation
+from layout.layout import row_major
 
 # Data type selection: float32 provides good balance of precision and performance
 comptime float_dtype = DType.float32
@@ -287,9 +285,15 @@ comptime tile_b_layout = row_major[TILE_K, TILE_N]()
 
 
 def tiled_matmul_kernel(
-    matrix_a: TileTensor[float_dtype, type_of(matrix_a_layout), ImmutAnyOrigin],
-    matrix_b: TileTensor[float_dtype, type_of(matrix_b_layout), ImmutAnyOrigin],
-    matrix_c: TileTensor[float_dtype, type_of(matrix_c_layout), MutAnyOrigin],
+    matrix_a: ImmTileTensor[
+        float_dtype, type_of(matrix_a_layout), ImmUntrackedOrigin
+    ],
+    matrix_b: ImmTileTensor[
+        float_dtype, type_of(matrix_b_layout), ImmUntrackedOrigin
+    ],
+    matrix_c: MutTileTensor[
+        float_dtype, type_of(matrix_c_layout), MutUntrackedOrigin
+    ],
 ):
     # Thread and block indices
     var thread_x = thread_idx.x
@@ -306,13 +310,13 @@ def tiled_matmul_kernel(
     var tile_col_start = block_x * TILE_N
 
     # Allocate shared memory tiles for fast on-chip access
-    var tile_a_shared = stack_allocation[
-        float_dtype, address_space=.SHARED
-    ](tile_a_layout)
+    var tile_a_shared = stack_allocation[float_dtype, address_space=.shared](
+        tile_a_layout
+    )
 
-    var tile_b_shared = stack_allocation[
-        float_dtype, address_space=.SHARED
-    ](tile_b_layout)
+    var tile_b_shared = stack_allocation[float_dtype, address_space=.shared](
+        tile_b_layout
+    )
 
     # Initialize accumulator and start tiling loop
     var accumulator: matrix_c.ElementType = 0.0
@@ -369,16 +373,14 @@ def tiled_matmul_kernel(
 
 This tiled algorithm leverages the GPU's memory hierarchy for better
 performance. Shared memory is an on-chip cache that's much faster than global
-memory, but it's limited in size, and the limit depends on the GPU. NVIDIA GPUs
-allow 48 KB per block by default and more when the kernel requests it through
-the `shared_mem_bytes` launch argument (up to 227 KB on B200). AMD MI355X GPUs
-provide 160 KB of local data share (LDS) per workgroup, and Apple silicon GPUs
-allow 32 KB of threadgroup memory. We break the computation into stages: threads
-cooperatively load small tiles from global memory into this fast shared memory,
-perform computations on those tiles, then repeat for the next set of tiles. Each
-thread loads one element per tile, creating coalesced memory accesses that
-maximize bandwidth. Once a tile sits in shared memory, all threads in the block
-can access it repeatedly without triggering expensive global memory reads.
+memory, but it's limited in size, and the limit depends on the GPU (see
+[Shared memory limits](/gpu/memory/#shared-memory-limits)). We break the
+computation into stages: threads cooperatively load small tiles from global
+memory into this fast shared memory, perform computations on those tiles, then
+repeat for the next set of tiles. Each thread loads one element per tile,
+creating coalesced memory accesses that maximize bandwidth. Once a tile sits in
+shared memory, all threads in the block can access it repeatedly without
+triggering expensive global memory reads.
 
 The first `barrier()` call appears immediately after the cooperative tile
 loading phase. This synchronization point is critical: it ensures that all
@@ -464,10 +466,12 @@ which Mojo's portable API abstracts away:
   forces the participating threads to wait for each other. It is necessary for
   correctness in algorithms that rely on warp-synchronous behavior.
 
-- On AMD GPUs, threads within a wavefront (the AMD equivalent of a warp) are
-  guaranteed by the hardware to execute in lock-step. They cannot diverge in the
-  same way. Consequently, `syncwarp()` is a **no-op** on AMD architectures; the
-  Mojo compiler emits no instruction for it.
+- On AMD GPUs, the hardware executes the threads of a wavefront (the AMD
+  equivalent of a warp) in lock-step, so `syncwarp()` needs no hardware
+  instruction. It compiles to `llvm.amdgcn.wave.barrier`, a compiler-level
+  barrier that emits no instruction but stops the compiler from moving memory
+  operations across it. This keeps shared-memory writes before the call ahead
+  of reads after it. On AMD GPUs, `syncwarp()` ignores the `mask` argument.
 
 - On Apple silicon GPUs, this provides only execution synchronization within a
   SIMD group (the Apple equivalent of a warp), with no memory fence (the Apple
@@ -516,11 +520,11 @@ to achieve near-zero latency data exchange. This makes them ideal for:
 #### Warp shuffle operations
 
 The
-[`gpu.primitives.warp`](https://docs.modular.com/api/mojo/max/gpu/primitives/warp/)
+[`gpu.primitives.warp`](/api/mojo/max/gpu/primitives/warp/)
 module provides five shuffle primitives, each optimized for specific data
 movement patterns:
 
-- [`shuffle_up(value, offset)`](https://docs.modular.com/api/mojo/max/gpu/primitives/warp/shuffle_up/):
+- [`shuffle_up(value, offset)`](/api/mojo/max/gpu/primitives/warp/shuffle_up/):
   Each thread receives the value from a thread with a lower lane ID (that is,
   from lane current_lane - `offset`). If the resulting lane ID is less than 0,
   the thread receives an undefined value.
@@ -536,7 +540,7 @@ movement patterns:
 
   </figure>
 
-- [`shuffle_down(value, offset)`](https://docs.modular.com/api/mojo/max/gpu/primitives/warp/shuffle_down/):
+- [`shuffle_down(value, offset)`](/api/mojo/max/gpu/primitives/warp/shuffle_down/):
   Each thread receives a value from a thread with a higher lane ID (that is,
   from lane current_lane + `offset`). If the resulting lane ID is greater than
   or equal to the warp size, the thread receives an undefined value.
@@ -552,7 +556,7 @@ movement patterns:
 
   </figure>
 
-- [`shuffle_xor(value, offset)`](https://docs.modular.com/api/mojo/max/gpu/primitives/warp/shuffle_xor/):
+- [`shuffle_xor(value, offset)`](/api/mojo/max/gpu/primitives/warp/shuffle_xor/):
   Each thread exchanges its value with the thread at lane current_lane XOR
   `offset`. This is particularly useful for implementing butterfly patterns
   common in algorithms like FFTs and parallel reductions.
@@ -568,7 +572,7 @@ movement patterns:
 
   </figure>
 
-- [`shuffle_idx(value, offset)`](https://docs.modular.com/api/mojo/max/gpu/primitives/warp/shuffle_idx/):
+- [`shuffle_idx(value, offset)`](/api/mojo/max/gpu/primitives/warp/shuffle_idx/):
   Each thread receives the value from the thread at the specified `offset`. This
   is effectively a broadcast from one lane to all others in the warp. Essential
   for sharing computed results or constants across the entire warp.
@@ -584,7 +588,7 @@ movement patterns:
 
   </figure>
 
-- [`broadcast(value)`](https://docs.modular.com/api/mojo/max/gpu/primitives/warp/broadcast/):
+- [`broadcast(value)`](/api/mojo/max/gpu/primitives/warp/broadcast/):
   A convenience wrapper around `shuffle_idx()` that distributes the value from
   lane 0 to all other threads in the warp.
 
@@ -680,19 +684,19 @@ performing common reduction computations across all threads in a warp. These
 functions take advantage of hardware-specific intrinsics where possible, and
 fall back to shuffle-based reduction on other architectures:
 
-- [`max(value)`](https://docs.modular.com/api/mojo/max/gpu/primitives/warp/max/):
+- [`max(value)`](/api/mojo/max/gpu/primitives/warp/max/):
   Computes the maximum `value` across all threads in the warp. The result is
   broadcast to all lanes.
 
-- [`min(value)`](https://docs.modular.com/api/mojo/max/gpu/primitives/warp/min/):
+- [`min(value)`](/api/mojo/max/gpu/primitives/warp/min/):
   Computes the minimum `value` across all threads in the warp. The result is
   broadcast to all lanes.
 
-- [`sum(value)`](https://docs.modular.com/api/mojo/max/gpu/primitives/warp/sum/):
+- [`sum(value)`](/api/mojo/max/gpu/primitives/warp/sum/):
   Computes the sum of `value` across all threads in the warp. The result is
   broadcast to all lanes.
 
-- [`prefix_sum[exclusive=False](value)`](https://docs.modular.com/api/mojo/max/gpu/primitives/warp/prefix_sum/):
+- [`prefix_sum[exclusive=False](value)`](/api/mojo/max/gpu/primitives/warp/prefix_sum/):
   Computes an inclusive (default) or exclusive prefix sum (scan) across threads
   in the warp. A prefix sum transforms an input sequence into cumulative sums:
   given $[x_0, x_1, x_2, x_3]$, an *inclusive* scan produces $[x_0, x_0+x_1,
@@ -772,7 +776,7 @@ Mechanisms currently available only on NVIDIA GPUs:
   [`gpu.sync.mbarrier_try_wait_parity_shared()`](/api/mojo/max/gpu/sync/sync/mbarrier_try_wait_parity_shared/)).
 
 - **Thread fence**
-  ([`gpu.intrinsics.threadfence()`](https://docs.modular.com/api/mojo/max/gpu/intrinsics/threadfence/)):
+  ([`gpu.intrinsics.threadfence()`](/api/mojo/max/gpu/intrinsics/threadfence/)):
   Memory ordering fence (no execution barrier) that ensures memory operations
   are visible within a specified scope (block, GPU-wide, or system). Essential
   for lock-free algorithms and cross-block communication.
@@ -828,11 +832,17 @@ common sources of bugs in parallel programs.
 As a quick reminder, a race condition occurs when multiple threads write to the
 same memory location without a defined order of execution, leading to a
 non-deterministic outcome. Here's a simple example where threads attempt to
-update a shared counter:
+update a shared counter, an `Int32` in shared memory:
 
 ```mojo
+from std.memory import unsafe_stack_allocation
+
+var shared_counter = unsafe_stack_allocation[
+    1, DType.int32, address_space=.shared
+]()
+
 # INCORRECT: Race condition
-shared_counter[0] += my_value  # Multiple threads modify same location
+shared_counter[] += my_value  # Multiple threads modify same location
 ```
 
 This leads to "lost updates" because the read-modify-write sequence isn't
@@ -841,11 +851,13 @@ atomic. To prevent this, you must use synchronization primitives like
 [`Atomic`](https://mojolang.org/docs/std/atomic/atomic/Atomic/) operations for
 simple updates. For example, you could use the
 [`Atomic.fetch_add()`](https://mojolang.org/docs/std/atomic/atomic/Atomic/#fetch_add)
-method to atomically increment the counter:
+method, which takes a pointer to the value, to atomically increment the counter:
 
 ```mojo
+from std.atomic import Atomic
+
 # CORRECT: Atomic increment
-_ = Atomic.fetch_add(shared_counter[0], my_value)
+_ = Atomic.fetch_add(shared_counter, my_value)
 ```
 
 #### Avoiding deadlocks with `barrier()`
@@ -950,7 +962,7 @@ and correctness everywhere else.
 
 Second, always avoid hardcoding hardware-specific values. The most common
 mistake is assuming a warp size of 32. Use the
-[`gpu.WARP_SIZE`](https://docs.modular.com/api/mojo/max/gpu/#warp_size) constant
+[`gpu.WARP_SIZE`](/api/mojo/max/gpu/globals/#warp_size) constant
 to ensure your code works correctly on all vendors' hardware.
 
 Finally, for highly-tuned kernels, you can use `comptime if` blocks to write
@@ -1012,8 +1024,8 @@ blocks for writing correct and high-performance parallel algorithms.
   barrier and a memory fence, primarily to coordinate access to shared memory.
 
 - `gpu.sync.syncwarp()`: A fine-grained primitive for managing thread divergence
-  within a single warp. It's necessary for correctness on hardware that supports
-  independent thread scheduling.
+  within a single warp. Use it when lanes of a warp exchange data through
+  memory after divergent code.
 
 - `gpu.primitives.block` operations: High-level primitives that combine
   synchronization with common computational patterns (like reductions) across

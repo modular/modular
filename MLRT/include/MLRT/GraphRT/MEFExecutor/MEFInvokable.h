@@ -19,12 +19,13 @@
 #include "Support/ForwardDecls.h"
 #include "Support/FunctionExtras.h"
 #include "Support/LLVMForwardDecls.h"
+#include "Support/SymbolExport.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringRef.h"
 
 #include <functional>
 
-namespace M {
+namespace M::MLRT {
 class PrimitiveDescriptor;
 
 /// This exposes an abstract interface that describes an "invokable", which is a
@@ -34,7 +35,7 @@ class PrimitiveDescriptor;
 ///
 /// Invokables may be shared across many different runtimes.
 ///
-class MEFInvokable {
+class MODULAR_CXX_EXPORT MEFInvokable {
 public:
   virtual ~MEFInvokable() = default;
 
@@ -159,6 +160,6 @@ private:
   virtual void vtableAnchor();
 };
 
-} // namespace M
+} // namespace M::MLRT
 
 #endif // MLRT_GRAPHRT_MEFEXECUTOR_MEFINVOKABLE_H

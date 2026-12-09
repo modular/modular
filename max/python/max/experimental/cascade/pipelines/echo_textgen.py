@@ -62,7 +62,9 @@ class EchoTransformer(Worker):
     async def decode(
         self, req: TextGenOptions, tokens: Int32Array
     ) -> AsyncIterator[Int32Array]:
-        """Stream ``num_tokens`` tokens back, one per chunk, cycling the prompt.
+        """Stream ``num_tokens`` (default 10) tokens back, one per chunk.
+
+        The tokens cycle the prompt.
 
         Yielding one token per chunk mirrors decode-phase streaming (one token
         per scheduler step), so incremental detokenization and per-token
@@ -72,7 +74,7 @@ class EchoTransformer(Worker):
         prompt = np.asarray(tokens, dtype=np.int32).reshape(-1)
         if prompt.size == 0:
             return
-        for i in range(int(req.num_tokens)):
+        for i in range(10 if req.num_tokens is None else req.num_tokens):
             yield np.array([prompt[i % prompt.size]], dtype=np.int32)
 
 
@@ -89,8 +91,8 @@ class EchoTextGenPipeline(GenAIPipeline):
                 worker loads. No model worker is created, so the pipeline config
                 is never resolved and no weights are downloaded.
             tokenizer_impl: Import path (``"module.path:ClassName"``) of the
-                ``TokenizerWorker`` subclass to construct, or ``None`` to use
-                the HuggingFace tokenizer.
+                ``TokenizerWorker`` subclass to construct, or ``None`` to pick
+                per model.
         """
         self.tokenizer = make_tokenizer_worker(model_path, tokenizer_impl)
         self.transformer = EchoTransformer()
@@ -117,9 +119,19 @@ class EchoTextGenPipeline(GenAIPipeline):
         with the model worker replaced by the echo worker: every stage's stream
         flows worker-to-worker.
         """
-        tokens = await self.tokenizer.encode(req.messages)
-        gen_tokens = await self.transformer.decode(req.text, tokens)
+        encode_with_tools = (
+            getattr(self.tokenizer, "encode_with_tools", None)
+            if req.tools_enabled
+            else None
+        )
+        if encode_with_tools is not None:
+            tokens = await encode_with_tools(req.messages, req.tools)
+        else:
+            tokens = await self.tokenizer.encode(req.messages)
+        gen_tokens = await self.transformer.decode(
+            req.text.model_copy(update={"stop": None}), tokens
+        )
         text = await self.tokenizer.decode_stream(gen_tokens, True)
         return await self.parser.parse_stream(
-            text, req.tools_enabled, req.tool_schemas()
+            text, req.tools_enabled, req.tool_schemas(), req.text.stop
         )

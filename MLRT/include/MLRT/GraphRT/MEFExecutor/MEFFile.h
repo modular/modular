@@ -15,21 +15,22 @@
 #define MLRT_GRAPHRT_MEFEXECUTOR_MEFFILE_H
 
 #include "AsyncRT/ForwardDecls.h"
+#include "Support/Buffer.h"
 #include "Support/ErrorOr.h"
 #include "Support/LLVMForwardDecls.h"
-#include "Support/ML/CompiledFrameworkLabel.h"
 #include "Support/ReferenceCounted.h"
+#include "Support/SymbolExport.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/StringRef.h"
 
-namespace M {
+namespace M::MLRT {
 class MEFInvokable;
 class PrimitiveRegistry;
 class PrimitiveDescriptor;
 
 /// Instances of this class represent opened and decoded MEF files, allowing
 /// clients to interact with the invokable list, etc.
-class MEFFile : public ReferenceCounted<MEFFile> {
+class MODULAR_CXX_EXPORT MEFFile : public ReferenceCounted<MEFFile> {
 public:
   virtual ~MEFFile();
 
@@ -42,11 +43,9 @@ public:
   /// Note that this doesn't set up the primitive table, it requires an explicit
   /// call to `installPrimitives` to do so.
   ///
-  /// TODO: This should (optionally) manage ownership of the underlying data
-  /// passed in.  For example, we could take a closure to run when the lifetime
-  /// of the MEFFile is done, or have a reference counted abstraction for
-  /// holding memory buffers.
-  static ErrorOr<RCRef<MEFFile>> open(StringRef file);
+  /// The file retains `buffer` until it and all invokables and asynchronous
+  /// executions retaining it have been released.
+  static ErrorOr<RCRef<MEFFile>> open(BufferRef buffer);
 
   /// Check that the primitives name table is valid and can be resolved to
   /// entries in the specified registry.
@@ -54,22 +53,10 @@ public:
 
   /// This method inspects the contents of the MEF file to make an educated
   /// guess of what it contains, allowing for better QoI and usability of tools.
-  CompiledFrameworkLabel sniffFileContents() const;
+  const char *sniffFileContents() const;
 
-  /// Open and read a MEF file, setting up our internal state and returning a
-  /// pointer to our initialized object on success.  On an initial parse
-  /// failure, an error message is returned in the `ErrorOr`.  MEF file format
-  /// errors discovered lazily when running invokables, so they are returned
-  /// through the invokable's result AsyncValue's.
-  ///
-  /// Note that this doesn't set up the primitive table, it requires an explicit
-  /// call to `installPrimitives` to do so.
-  ///
-  /// TODO: This should (optionally) manage ownership of the underlying data
-  /// passed in.  For example, we could take a closure to run when the lifetime
-  /// of the MEFFile is done, or have a reference counted abstraction for
-  /// holding memory buffers.
-  static ErrorOr<RCRef<MEFFile>> open(StringRef file,
+  /// Open a MEF file and install its primitives.
+  static ErrorOr<RCRef<MEFFile>> open(BufferRef buffer,
                                       const PrimitiveRegistry &registry);
 
   /// Return the top level invokable in the file. This object corresponds to the
@@ -82,8 +69,8 @@ protected:
 
 /// Return true if the specified file contents look like it is a MEF file, by
 /// checking the magic number.
-bool isMEFFile(llvm::StringRef contents);
+MODULAR_CXX_EXPORT bool isMEFFile(llvm::StringRef contents);
 
-} // namespace M
+} // namespace M::MLRT
 
 #endif // MLRT_GRAPHRT_MEFEXECUTOR_MEFFILE_H

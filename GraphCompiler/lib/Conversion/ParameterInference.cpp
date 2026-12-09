@@ -74,7 +74,7 @@ DictionaryAttr inferParameters(Operation *op, OpBuilder &builder) {
     if (isa<M::DeviceRefAttr, KGEN::ParamDeclArrayAttr>(value))
       continue;
     // An all-integer `ArrayAttr` (e.g. a fused slice's `static_starts`) is not
-    // a `TypedAttr`, but is a valid comptime `IntTuple` kernel parameter.
+    // a `TypedAttr`, but is a valid comptime `Coord` kernel parameter.
     if (auto arrayAttr = dyn_cast<ArrayAttr>(value)) {
       if (llvm::all_of(arrayAttr,
                        [](Attribute a) { return isa<IntegerAttr>(a); }))
@@ -136,99 +136,6 @@ void appendStaticOperandParameters(Operation *op, OpBuilder &builder,
 } // namespace M
 
 namespace M::MOGG {
-
-/// Resolves kernel parameters (P0, P1, ...) from the opaque type parameters
-/// (S0, S1, ...) on operands and results, via the kernel's annotations:
-///   mogg.value_params: [{S0 = #kgen.param.decl.ref<P0>, ...}, ...]
-///   mogg.value_result_params: [{S0 = #kgen.param.decl.ref<P0>, ...}]
-void inferOpaqueParameters(SmallVectorImpl<NamedAttribute> &forwardedParameters,
-                           Operation *moOp,
-                           const KernelDeclFunctionAdaptor &function,
-                           mlir::ArrayAttr inputParams) {
-  auto inputParamsAttr = function.attr.getArgParams();
-  auto resultParamsAttr = function.attr.getResultParams();
-
-  // Explicitly declared parameters only (e.g. "P0" from "[P0: Int]"); a
-  // backtick marks an inferred one (e.g. "S1`2x1" from a "_" placeholder).
-  llvm::DenseSet<StringRef> declaredParams;
-  if (inputParams) {
-    for (auto paramAttr : inputParams) {
-      if (auto param = dyn_cast<KGEN::ParamDeclAttr>(paramAttr)) {
-        StringRef paramName = param.getName();
-        if (!paramName.contains('`'))
-          declaredParams.insert(paramName);
-      }
-    }
-  }
-
-  auto inferFromOpaque = [&](DictionaryAttr kernelParamDict,
-                             MO::OpaqueType opaqueType) {
-    if (!kernelParamDict || !opaqueType)
-      return;
-
-    DictionaryAttr opaqueParams = opaqueType.getParameters();
-    if (!opaqueParams)
-      return;
-
-    for (NamedAttribute kernelParam : kernelParamDict) {
-      auto declRef = dyn_cast<KGEN::ParamDeclRefAttr>(kernelParam.getValue());
-      if (!declRef)
-        continue;
-
-      StringRef paramName = declRef.getName();
-      if (!declaredParams.contains(paramName))
-        continue;
-
-      // Same key as in the opaque type (e.g. "S0").
-      auto opaqueValue = opaqueParams.getNamed(kernelParam.getName());
-      if (!opaqueValue)
-        continue;
-
-      auto typedValue = dyn_cast<TypedAttr>(opaqueValue->getValue());
-      if (!typedValue)
-        continue;
-
-      forwardedParameters.push_back(
-          NamedAttribute(declRef.getName(), typedValue));
-    }
-  };
-
-  // Kernel arguments list DPS outputs first, then inputs; MO operands are
-  // only the inputs.
-  if (inputParamsAttr) {
-    unsigned numDpsOutputs =
-        static_cast<unsigned>(function.outputArguments.size());
-
-    for (auto [idx, operand] : llvm::enumerate(moOp->getOperands())) {
-      unsigned kernelArgIdx = idx + numDpsOutputs;
-      if (kernelArgIdx >= inputParamsAttr.size())
-        break;
-
-      auto opaqueType = dyn_cast<MO::OpaqueType>(operand.getType());
-      if (!opaqueType)
-        continue;
-
-      auto kernelParamDict =
-          dyn_cast<DictionaryAttr>(inputParamsAttr[kernelArgIdx]);
-      inferFromOpaque(kernelParamDict, opaqueType);
-    }
-  }
-
-  if (!resultParamsAttr)
-    return;
-
-  for (auto [idx, result] : llvm::enumerate(moOp->getResults())) {
-    if (idx >= resultParamsAttr.size())
-      break;
-
-    auto opaqueType = dyn_cast<MO::OpaqueType>(result.getType());
-    if (!opaqueType)
-      continue;
-
-    auto kernelParamDict = dyn_cast<DictionaryAttr>(resultParamsAttr[idx]);
-    inferFromOpaque(kernelParamDict, opaqueType);
-  }
-}
 
 /// Removes parameters from inferByInputs that appear in the function's result
 /// type but not in its input argument types.
@@ -393,11 +300,11 @@ computeDefaultParamsDict(KernelDeclFunctionAdaptor *fnAdaptor) {
       fnAdaptor->attr.getSignature().getNumImplicitOriginDecls();
   size_t totalPogs = pogs.getPogs().size();
   // Fn-level params are at the end of the merged pog list (struct-level
-  // params come first).
-  size_t fnStart =
-      totalPogs >= fnParams.size() ? totalPogs - fnParams.size() : 0;
+  // params come first). The implicit origin decls trail `fnParams` and have no
+  // pog, so only the explicit fn-level params map onto the list.
   size_t fnEnd =
       fnParams.size() > numImplicit ? fnParams.size() - numImplicit : 0;
+  size_t fnStart = totalPogs >= fnEnd ? totalPogs - fnEnd : 0;
 
   mlir::Builder builder(fnAdaptor->attr.getSignature().getContext());
   mlir::NamedAttrList defaultNames;
@@ -419,13 +326,13 @@ computeDefaultParamsDict(KernelDeclFunctionAdaptor *fnAdaptor) {
 }
 
 ErrorOr<InferredParameters> inferKernelParameters(
-    KernelDeclAdaptor &adaptor, llvm::StringRef funcLabel,
+    KernelDeclAdaptor &adaptor, KernelFunctionKind kind,
     std::function<ErrorOr<MojoValue>(StringRef)> &&inferCallback) {
   KernelDeclFunctionAdaptor *fnAdaptor =
-      const_cast<KernelDeclFunctionAdaptor *>(
-          adaptor.getFunctionByLabel(funcLabel));
-  ASSERT_STREAM(fnAdaptor,
-                "Function label '" << funcLabel << "' not found in adaptor");
+      const_cast<KernelDeclFunctionAdaptor *>(adaptor.getFunction(kind));
+  ASSERT_STREAM(fnAdaptor, "Kernel has no '"
+                               << stringifyKernelFunctionKind(kind)
+                               << "' function");
 
   // Each variant (execute / elementwise / shape / build_graph) has its own
   // param list, since signatures differ (e.g. elementwise omits
@@ -441,7 +348,7 @@ ErrorOr<InferredParameters> inferKernelParameters(
   // Defaults are declared on the execute signature (`execute_device`'s, for a
   // declarative kernel), except that `execute_configuration` declares its own.
   KernelDeclFunctionAdaptor *defaultsFn =
-      funcLabel == kMoggExecuteConfigurationFunctionLabel
+      kind == KernelFunctionKind::ExecuteConfiguration
           ? fnAdaptor
           : (adaptor.executeFunction ? &*adaptor.executeFunction : nullptr);
   mlir::DictionaryAttr defaultParams = computeDefaultParamsDict(defaultsFn);

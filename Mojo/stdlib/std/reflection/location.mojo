@@ -161,16 +161,16 @@ struct SourceLocation(TrivialRegisterPassable, UnsafeSingleNicheable, Writable):
         """
         writer.write(self._file_name, ":", self._line, ":", self._col)
 
-    comptime _LineNiche = -1
-    comptime _LineByteOffset = reflect[Self].field_offset[name="_line"]()
+    comptime _line_niche = -1
+    comptime _line_byte_offset = reflect[Self].field_offset[name="_line"]()
 
     @staticmethod
     @inline(.always)
     @doc_hidden
     def write_niche(memory: MutPointer[MaybeUninit[Self], _]):
         memory.unsafe_bitcast[Byte]().unsafe_offset(
-            Self._LineByteOffset
-        ).unsafe_bitcast[Int]().write(Self._LineNiche)
+            Self._line_byte_offset
+        ).unsafe_bitcast[Int]().write(Self._line_niche)
 
     @staticmethod
     @inline(.always)
@@ -178,9 +178,9 @@ struct SourceLocation(TrivialRegisterPassable, UnsafeSingleNicheable, Writable):
     def isa_niche(memory: ImmPointer[MaybeUninit[Self], _]) -> Bool:
         return (
             memory.unsafe_bitcast[Byte]()
-            .unsafe_offset(Self._LineByteOffset)
+            .unsafe_offset(Self._line_byte_offset)
             .unsafe_bitcast[Int]()[]
-            == Self._LineNiche
+            == Self._line_niche
         )
 
 

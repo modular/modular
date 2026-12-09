@@ -23,7 +23,7 @@ from std.math.uutils import umod
 from max.gpu import lane_id, warp_id as get_warp_id
 from max.gpu.sync import barrier
 from layout import TileTensor
-from layout.tile_layout import col_major, row_major
+from layout.layout import col_major, row_major
 from layout.tile_tensor import stack_allocation as tt_stack_allocation
 from nn.softmax import _exp2_concrete, _exp_concrete
 
@@ -85,7 +85,7 @@ struct SoftmaxRDNA[
         Self.dtype,
         type_of(Self.row_layout),
         MutUntrackedOrigin,
-        address_space=.LOCAL,
+        address_space=.local,
     ]
     comptime RowSumTensorType = Self.RowMaxTensorType
 
@@ -99,7 +99,7 @@ struct SoftmaxRDNA[
         Self.dtype,
         type_of(Self.score_frag_layout),
         MutUntrackedOrigin,
-        address_space=.LOCAL,
+        address_space=.local,
     ]
 
     var score_frag_rowmax: Self.ScoreFragTensorType
@@ -109,19 +109,19 @@ struct SoftmaxRDNA[
     @inline(.always)
     def __init__(out self):
         self.rowmax_tensor = tt_stack_allocation[
-            dtype=Self.dtype, address_space=.LOCAL
+            dtype=Self.dtype, address_space=.local
         ](Self.row_layout)
         self.rowsum_tensor = tt_stack_allocation[
-            dtype=Self.dtype, address_space=.LOCAL
+            dtype=Self.dtype, address_space=.local
         ](Self.row_layout)
         self.score_frag_rowmax = tt_stack_allocation[
-            dtype=Self.dtype, address_space=.LOCAL
+            dtype=Self.dtype, address_space=.local
         ](Self.score_frag_layout)
         self.score_frag_rowsum = tt_stack_allocation[
-            dtype=Self.dtype, address_space=.LOCAL
+            dtype=Self.dtype, address_space=.local
         ](Self.score_frag_layout).fill(0)
         self.correction = tt_stack_allocation[
-            dtype=Self.dtype, address_space=.LOCAL
+            dtype=Self.dtype, address_space=.local
         ](Self.score_frag_layout).fill(1)
 
     @inline(.always)

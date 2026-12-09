@@ -124,11 +124,10 @@ def sample_image_dimensions(
 def estimate_image_token_len(width: int, height: int) -> int:
     """Estimate the vision-token cost of one image, scaled by pixel area.
 
-    Anchored on the same 512x512 -> 256-token reference the `random` dataset
-    already used for a fixed image size. Scaling by area rather than by the
-    long side alone keeps `--image-aspect-ratio` meaningful: a 1024x256 image
-    costs a quarter of a 1024x1024 one, matching how patch-based vision
-    encoders price an image.
+    Anchored on a 512x512 image costing 256 tokens. Scaling by area rather
+    than by the long side alone keeps `--image-aspect-ratio` meaningful: a
+    1024x256 image costs a quarter of a 1024x1024 one, matching how
+    patch-based vision encoders price an image.
     """
     scale = (width * height) / (_REFERENCE_LONG_SIDE**2)
     return max(round(_REFERENCE_TOKENS * scale), 1)

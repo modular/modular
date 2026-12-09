@@ -17,7 +17,7 @@ Helper functions for Expert Parallelism (EP) Communication Kernels.
 """
 
 from max.gpu.primitives.grid_controls import PDLLevel, pdl_launch_attributes
-from max.gpu.host import DeviceContext, FuncAttribute
+from max.gpu.host import DeviceContext, FuncAttribute, GridBlockLaunchConfig
 from max.gpu.host.info import is_gpu
 from std.math import ceildiv
 from layout import DefaultEngine, TensorEngine, TensorLayout, TileTensor
@@ -27,7 +27,16 @@ from std.ffi import external_call, _get_global_or_null
 
 from shmem import shmem_module_init, shmem_my_pe
 from shmem.ep_comm import (
+    EP_P2P_SMALL_COMBINE_BYTES,
+    EP_P2P_SMALL_HIDDEN_MULTIPLE,
+    EP_P2P_SMALL_MAX_TOKENS,
+    get_device_alignment,
+    MAX_GPUS_PER_NODE,
+    EP_PDL_MAX_RANKS,
+    ep_mx_msg_bytes,
     EPLocalSyncCounters,
+    ExpertLoadSink,
+    NullExpertLoad,
     TokenFormat,
     dispatch_async_kernel,
     dispatch_wait_kernel,
@@ -35,10 +44,20 @@ from shmem.ep_comm import (
     combine_async_kernel,
     combine_wait_kernel,
     combine_kernel,
+    p2p_small_combine_kernel,
+    p2p_small_dispatch_kernel,
+    p2p_prefill_combine_kernel,
+    p2p_prefill_combine_prep_kernel,
+    p2p_prefill_dispatch_count_kernel,
+    p2p_prefill_dispatch_place_kernel,
+    p2p_prefill_dispatch_send_kernel,
+    EP_P2P_PREFILL_PLACE_THREADS,
+    ep_p2p_prefill_on,
     EPCombineStoreFn,
     RouterWeightsFn,
     InputScalesFn,
 )
+from shmem.ep_local import ep_local_combine, ep_local_dispatch
 
 
 @inline(.always)
@@ -56,7 +75,7 @@ def global_cache_insert(key: String, value: OpaquePointer[mut=True, _]):
         value: An opaque pointer to the resource to cache.
     """
     external_call["KGEN_CompilerRT_InsertGlobal", NoneType](
-        StringSlice(key),
+        StringSpan(key),
         value,
     )
 
@@ -153,6 +172,119 @@ def pack_ptrs_array[
     return ptr_arr^
 
 
+@inline(.always)
+def ep_token_recv[n_nodes: Int]() -> Bool:
+    """Returns whether the dispatch receives each token once per rank.
+
+    Within one node every rank stores straight into its peers' receive
+    buffers, so a token is copied to a rank once and listed under each of its
+    experts there. Across nodes SHMEM puts publish each expert through its own
+    channel, so each routed pair keeps its own message slot.
+
+    Parameters:
+        n_nodes: Number of physical nodes.
+
+    Returns:
+        The `token_recv` parameter of the dispatch kernels.
+    """
+    return n_nodes == 1
+
+
+def ep_p2p_small_on[
+    n_experts: Int,
+    top_k: Int,
+    max_token_per_rank: Int,
+    n_gpus_per_node: Int,
+    n_nodes: Int,
+    fused_shared_expert: Bool,
+    skip_a2a: Bool,
+    is_amd: Bool,
+    p2p_small_max_tokens: Int,
+    hidden_size: Int,
+    counter_words: Int,
+]() -> Bool:
+    """Returns whether the fused dispatch and combine take the P2P small path.
+
+    Both read this one gate, so they always pair. The graph opts in by giving
+    the counter buffer the small path's words, and does so only when every
+    device holds within one token of every other (see
+    `ep_fused_dispatch_kernel_api`).
+
+    Parameters:
+        n_experts: Total number of experts.
+        top_k: Experts each token is routed to.
+        max_token_per_rank: Maximum tokens a device dispatches.
+        n_gpus_per_node: Number of GPUs per node.
+        n_nodes: Number of physical nodes.
+        fused_shared_expert: Whether the shared expert rides the dispatch.
+        skip_a2a: Whether each device routes within itself.
+        is_amd: Whether the target is an AMD GPU.
+        p2p_small_max_tokens: The small path's bound; 0 turns it off.
+        hidden_size: Model hidden size, which the dispatch and the combine
+            both know.
+        counter_words: Elements of the counter buffer (-1 when dynamic).
+
+    Returns:
+        Whether the small path's kernels run.
+    """
+    return (
+        fused_shared_expert
+        and not skip_a2a
+        and n_nodes == 1
+        and is_amd
+        and p2p_small_max_tokens > 0
+        and max_token_per_rank >= p2p_small_max_tokens
+        and n_gpus_per_node <= MAX_GPUS_PER_NODE
+        and n_gpus_per_node * p2p_small_max_tokens <= 256
+        # One small-kernel thread per local expert group and the shared one.
+        and n_experts // n_gpus_per_node + 1 < 256
+        and top_k * p2p_small_max_tokens * 4 <= EP_P2P_SMALL_COMBINE_BYTES
+        # `_p2p_copy_from_peer` moves whole 16-byte vectors; a message is a
+        # sum of terms aligned to the device alignment.
+        and get_device_alignment() % 16 == 0
+        # `p2p_small_combine_kernel` moves one wavefront of vectors per chunk.
+        # The gate cannot see the combine dtype, so it takes the narrowest
+        # one (16 elements per vector), which divides every other width.
+        and hidden_size % EP_P2P_SMALL_HIDDEN_MULTIPLE == 0
+        and EPLocalSyncCounters[n_experts].has_p2p_small_words(counter_words)
+    )
+
+
+@always_inline
+def ep_local_on[
+    skip_a2a: Bool,
+    is_nvidia: Bool,
+    *,
+    local_rows: Bool = True,
+    has_router_weights: Bool = True,
+]() -> Bool:
+    """Returns whether a fused dispatch or combine runs within one device.
+
+    In the all-reduce mode every device holds every row, so
+    `ep_local_dispatch` and `ep_local_combine` replace the protocol kernels
+    and their cross-CTA handoffs, with the same results bit for bit. Either
+    one pairs with the other's protocol kernels, so the dispatch and the
+    combine decide on their own.
+
+    Parameters:
+        skip_a2a: Whether each device routes within itself.
+        is_nvidia: Whether the target is an NVIDIA GPU.
+        local_rows: Whether the dispatch's token format writes local rows
+            (`TokenFormat.local_rows`). Defaults to True, for the combine,
+            which reads the rows of any format.
+        has_router_weights: Whether the combine sums the routed rows by
+            weight, which the local combine always does. Defaults to True,
+            for the dispatch.
+
+    Returns:
+        Whether `ep_local_dispatch` or `ep_local_combine` runs.
+    """
+    # TODO(KERN-4016): AMD GPUs keep the protocol kernels until a run of
+    # `test_ep_local_allreduce` on AMD shows the local kernels match them bit
+    # for bit there.
+    return skip_a2a and is_nvidia and local_rows and has_router_weights
+
+
 # ===-----------------------------------------------------------------------===#
 # Expert Parallelism Async Dispatch
 # ===-----------------------------------------------------------------------===#
@@ -172,7 +304,6 @@ def ep_dispatch_async_kernel_api[
     max_token_per_rank: Int,
     n_gpus_per_node: Int,
     n_nodes: Int,
-    target: StaticString,
     use_shmem: Bool = (n_nodes > 1),
 ](
     atomic_counters: TileTensor[.int32, Engine=AtomicCountersEngine, ...],
@@ -199,7 +330,6 @@ def ep_dispatch_async_kernel_api[
         max_token_per_rank: Maximum tokens any device can send.
         n_gpus_per_node: GPUs per physical node.
         n_nodes: Number of physical nodes.
-        target: Target.
         use_shmem: Whether to enable SHMEM communication.
 
     Arguments:
@@ -223,7 +353,6 @@ def ep_dispatch_async_kernel_api[
         max_token_per_rank,
         n_gpus_per_node,
         n_nodes,
-        target,
         use_shmem,
         has_input_scales=False,
     ](
@@ -253,7 +382,6 @@ def ep_dispatch_async_kernel_api[
     max_token_per_rank: Int,
     n_gpus_per_node: Int,
     n_nodes: Int,
-    target: StaticString,
     use_shmem: Bool = (n_nodes > 1),
     has_input_scales: Bool = True,
 ](
@@ -286,7 +414,6 @@ def ep_dispatch_async_kernel_api[
         max_token_per_rank: Maximum tokens any device can send.
         n_gpus_per_node: GPUs per physical node.
         n_nodes: Number of physical nodes.
-        target: Target.
         use_shmem: Whether to enable SHMEM communication.
         has_input_scales: Whether `input_scales_fn` supplies the input scale.
             The overload without `input_scales_fn` passes `False`.
@@ -303,7 +430,7 @@ def ep_dispatch_async_kernel_api[
             copy what it captures.
     """
 
-    comptime assert is_gpu[target](), "EP is only supported on GPU."
+    comptime assert context.target.is_gpu(), "EP is only supported on GPU."
     comptime assert (
         input_tokens.static_shape[1] == token_fmt_type.hid_dim
     ), "EP dispatch: input tokens shape doesn't match hidden size."
@@ -327,7 +454,7 @@ def ep_dispatch_async_kernel_api[
     comptime n_ranks = n_gpus_per_node * n_nodes
     comptime hw_info = gpu_ctx.default_device_info
 
-    var gpu_id = Int(gpu_ctx.id())
+    var gpu_id = Int(gpu_ctx.device().id)
     var my_rank = Int32(gpu_id)
 
     comptime if n_nodes > 1:
@@ -347,6 +474,7 @@ def ep_dispatch_async_kernel_api[
         InputScalesFnType=InputScalesFnType,
         has_input_scales=has_input_scales,
         use_shmem=use_shmem,
+        token_recv=ep_token_recv[n_nodes](),
     ]
 
     @inline(.always)
@@ -363,7 +491,7 @@ def ep_dispatch_async_kernel_api[
         )
         # fmt: on
 
-    with Trace[TraceLevel.OP, target=target](
+    with Trace[TraceLevel.OP, target=context.target.device_kind_label()](
         "ep.dispatch_async",
         Trace[TraceLevel.OP]._get_detail_str(description_fn),
         task_id=get_safe_task_id(context),
@@ -392,7 +520,7 @@ def ep_dispatch_async_kernel_api[
         )
         var ep_counters = EPLocalSyncCounters[n_experts](
             MutPointer[Int32, MutUntrackedOrigin](
-                unsafe_from_address=Int(atomic_counters.ptr)
+                unsafe_from_address=Int(atomic_counters.unsafe_ptr())
             )
         )
 
@@ -408,6 +536,9 @@ def ep_dispatch_async_kernel_api[
             host_args=(input_scales_fn,),
             grid_dim=hw_info.sm_count,
             block_dim=hw_info.max_thread_block_size,
+            attributes=pdl_launch_attributes(
+                PDLLevel.ON if n_ranks <= EP_PDL_MAX_RANKS else PDLLevel.OFF
+            ),
         )
 
 
@@ -430,7 +561,7 @@ def ep_dispatch_wait_kernel_api[
     max_token_per_rank: Int,
     n_gpus_per_node: Int,
     n_nodes: Int,
-    target: StaticString,
+    ExpertLoadT: ExpertLoadSink = NullExpertLoad,
 ](
     token_handler: token_fmt_type,
     row_offsets: TileTensor[.uint32, Engine=RowOffsetsEngine, ...],
@@ -441,6 +572,7 @@ def ep_dispatch_wait_kernel_api[
     atomic_counters: TileTensor[.int32, Engine=AtomicCountersEngine, ...],
     context: DeviceContext,
     num_input_tokens: Int = -1,
+    expert_load: ExpertLoadT = NullExpertLoad(),
 ) raises:
     """Execute the Expert Parallelism dispatch completion kernel.
 
@@ -461,7 +593,8 @@ def ep_dispatch_wait_kernel_api[
         max_token_per_rank: Maximum tokens any device can send.
         n_gpus_per_node: GPUs per physical node.
         n_nodes: Number of physical nodes.
-        target: Target.
+        ExpertLoadT: Type of `expert_load`; the default `NullExpertLoad`
+            compiles the counting away.
 
     Arguments:
         token_handler: Token handler. Wrapper for the output token tensor.
@@ -475,11 +608,13 @@ def ep_dispatch_wait_kernel_api[
         num_input_tokens: Per-rank input token count for this layer. When >= 0
             enables the decode-fast-path grid sizing. Default `-1` keeps the
             full-`sm_count` grid for backwards compatibility.
+        expert_load: Receives each local expert's routed-token count, for
+            EPLB load statistics.
     """
     comptime n_local_experts = n_experts // (n_gpus_per_node * n_nodes)
 
     # Ensure this kernel only runs on GPU targets
-    comptime assert is_gpu[target](), "EP is only supported on GPU."
+    comptime assert context.target.is_gpu(), "EP is only supported on GPU."
     comptime assert (
         recv_ptrs.flat_rank == 1
     ), "Receive pointers must be a 1D tensor."
@@ -488,7 +623,7 @@ def ep_dispatch_wait_kernel_api[
     ), "Receive count pointers must be a 1D tensor."
 
     var gpu_ctx = context
-    var gpu_id = Int(gpu_ctx.id())
+    var gpu_id = Int(gpu_ctx.device().id)
     var my_rank = Int32(gpu_id)
 
     comptime if n_nodes > 1:
@@ -507,6 +642,8 @@ def ep_dispatch_wait_kernel_api[
         n_ranks,
         max_token_per_rank,
         token_fmt_type,
+        token_recv=ep_token_recv[n_nodes](),
+        ExpertLoadT=ExpertLoadT,
     ]
 
     @inline(.always)
@@ -522,7 +659,7 @@ def ep_dispatch_wait_kernel_api[
         )
         # fmt: on
 
-    with Trace[TraceLevel.OP, target=target](
+    with Trace[TraceLevel.OP, target=context.target.device_kind_label()](
         "ep.dispatch_wait",
         Trace[TraceLevel.OP]._get_detail_str(description_fn),
         task_id=get_safe_task_id(context),
@@ -535,7 +672,7 @@ def ep_dispatch_wait_kernel_api[
         )
         var ep_counters = EPLocalSyncCounters[n_experts](
             MutPointer[Int32, MutUntrackedOrigin](
-                unsafe_from_address=Int(atomic_counters.ptr)
+                unsafe_from_address=Int(atomic_counters.unsafe_ptr())
             )
         )
 
@@ -559,11 +696,11 @@ def ep_dispatch_wait_kernel_api[
             recv_count_ptr,
             ep_counters,
             my_rank,
-            grid_dim=grid_dim_x,
-            block_dim=hw_info.max_thread_block_size,
-            shared_mem_bytes=Int(smem_size),
-            func_attribute=FuncAttribute.MAX_DYNAMIC_SHARED_SIZE_BYTES(
-                smem_size
+            expert_load,
+            execution_config=GridBlockLaunchConfig(
+                grid_dim=grid_dim_x,
+                block_dim=hw_info.max_thread_block_size,
+                shared_mem_bytes=Int(smem_size),
             ),
         )
 
@@ -592,10 +729,12 @@ def ep_fused_dispatch_kernel_api[
     n_gpus_per_node: Int,
     n_nodes: Int,
     fused_shared_expert: Bool,
-    target: StaticString,
     skip_a2a: Bool = False,
     use_shmem: Bool = (n_nodes > 1),
     allreduce_world_size: Int = 1,
+    dispatch_warp_min_tokens: Int = -1,
+    p2p_small_max_tokens: Int = EP_P2P_SMALL_MAX_TOKENS,
+    ExpertLoadT: ExpertLoadSink = NullExpertLoad,
 ](
     token_handler: token_fmt_type,
     row_offsets: TileTensor[.uint32, Engine=RowOffsetsEngine, ...],
@@ -610,6 +749,7 @@ def ep_fused_dispatch_kernel_api[
     recv_ptrs: TileTensor[.uint64, Engine=RecvPtrsEngine, ...],
     recv_count_ptrs: TileTensor[.uint64, Engine=RecvCountPtrsEngine, ...],
     context: DeviceContext,
+    expert_load: ExpertLoadT = NullExpertLoad(),
 ) raises:
     """Execute the fused Expert Parallelism dispatch kernel at unit input scale.
 
@@ -633,13 +773,27 @@ def ep_fused_dispatch_kernel_api[
         n_nodes: Number of physical nodes.
         fused_shared_expert: Whether to pack shared expert inputs with
             routed experts' inputs.
-        target: Target.
         skip_a2a: Whether to skip the A2A communication. If true, we will only
             send tokens within the current device.
         use_shmem: Whether to enable SHMEM communication.
         allreduce_world_size: The world size of the allreduce operation. Only
             needed for skip_a2a. Used to calculate the workload distribution for
             the shared expert (if has one).
+        dispatch_warp_min_tokens: From this many tokens a rank on, send
+            one token per warp instead of one per CTA, and count each
+            expert's rows with one shared-memory histogram pass at any count.
+            Same bytes and receive layout. -1 (the default) keeps the stock
+            send and count, as does every configuration but single-node NVFP4
+            or MXFP8 without a fused shared expert.
+        p2p_small_max_tokens: Up to this many tokens on every device, a
+            single-node P2P dispatch with a fused shared expert on AMD GPUs
+            runs the single-launch `p2p_small_dispatch_kernel` instead, and
+            the steps it declines take the P2P prefill dispatch when
+            `ep_p2p_prefill_on` holds; both need `atomic_counters` to end in
+            the small path's words. Must match the combine's; 0 keeps the
+            protocol kernels.
+        ExpertLoadT: Type of `expert_load`; the default `NullExpertLoad`
+            compiles the counting away.
 
     Arguments:
         token_handler: Token handler. Wrapper for the output token tensor.
@@ -653,6 +807,8 @@ def ep_fused_dispatch_kernel_api[
         recv_ptrs: Receive buffer pointers for each local GPU.
         recv_count_ptrs: Receive count buffer pointers for each local GPU.
         context: Device context pointer.
+        expert_load: Receives each local expert's routed-token count, for
+            EPLB load statistics.
     """
 
     # Stands in for the input scales `has_input_scales=False` never reads.
@@ -666,11 +822,13 @@ def ep_fused_dispatch_kernel_api[
         n_gpus_per_node,
         n_nodes,
         fused_shared_expert,
-        target,
         skip_a2a,
         use_shmem,
         allreduce_world_size,
         has_input_scales=False,
+        dispatch_warp_min_tokens=dispatch_warp_min_tokens,
+        p2p_small_max_tokens=p2p_small_max_tokens,
+        ExpertLoadT=ExpertLoadT,
     ](
         token_handler,
         row_offsets,
@@ -684,6 +842,7 @@ def ep_fused_dispatch_kernel_api[
         recv_count_ptrs,
         context,
         no_input_scales,
+        expert_load,
     )
 
 
@@ -707,11 +866,13 @@ def ep_fused_dispatch_kernel_api[
     n_gpus_per_node: Int,
     n_nodes: Int,
     fused_shared_expert: Bool,
-    target: StaticString,
     skip_a2a: Bool = False,
     use_shmem: Bool = (n_nodes > 1),
     allreduce_world_size: Int = 1,
     has_input_scales: Bool = True,
+    dispatch_warp_min_tokens: Int = -1,
+    p2p_small_max_tokens: Int = EP_P2P_SMALL_MAX_TOKENS,
+    ExpertLoadT: ExpertLoadSink = NullExpertLoad,
 ](
     token_handler: token_fmt_type,
     row_offsets: TileTensor[.uint32, Engine=RowOffsetsEngine, ...],
@@ -727,6 +888,7 @@ def ep_fused_dispatch_kernel_api[
     recv_count_ptrs: TileTensor[.uint64, Engine=RecvCountPtrsEngine, ...],
     context: DeviceContext,
     input_scales_fn: InputScalesFnType,
+    expert_load: ExpertLoadT = NullExpertLoad(),
 ) raises:
     """Execute the fused Expert Parallelism dispatch kernel.
 
@@ -755,7 +917,6 @@ def ep_fused_dispatch_kernel_api[
         n_nodes: Number of physical nodes.
         fused_shared_expert: Whether to pack shared expert inputs with
             routed experts' inputs.
-        target: Target.
         skip_a2a: Whether to skip the A2A communication. If true, we will only
             send tokens within the current device.
         use_shmem: Whether to enable SHMEM communication.
@@ -764,6 +925,21 @@ def ep_fused_dispatch_kernel_api[
             the shared expert (if has one).
         has_input_scales: Whether `input_scales_fn` supplies the input scale.
             The overload without `input_scales_fn` passes `False`.
+        dispatch_warp_min_tokens: From this many tokens a rank on, send
+            one token per warp instead of one per CTA, and count each
+            expert's rows with one shared-memory histogram pass at any count.
+            Same bytes and receive layout. -1 (the default) keeps the stock
+            send and count, as does every configuration but single-node NVFP4
+            or MXFP8 without a fused shared expert.
+        p2p_small_max_tokens: Up to this many tokens on every device, a
+            single-node P2P dispatch with a fused shared expert on AMD GPUs
+            runs the single-launch `p2p_small_dispatch_kernel` instead, and
+            the steps it declines take the P2P prefill dispatch when
+            `ep_p2p_prefill_on` holds; both need `atomic_counters` to end in
+            the small path's words. Must match the combine's; 0 keeps the
+            protocol kernels.
+        ExpertLoadT: Type of `expert_load`; the default `NullExpertLoad`
+            compiles the counting away.
 
     Arguments:
         token_handler: Token handler. Wrapper for the output token tensor.
@@ -779,10 +955,12 @@ def ep_fused_dispatch_kernel_api[
         context: Device context pointer.
         input_scales_fn: The input scales. It runs on the device, so it must
             copy what it captures.
+        expert_load: Receives each local expert's routed-token count, for
+            EPLB load statistics.
     """
 
     # Ensure this kernel only runs on GPU targets
-    comptime assert is_gpu[target](), "EP is only supported on GPU."
+    comptime assert context.target.is_gpu(), "EP is only supported on GPU."
     comptime assert dispatch_dtype == .bfloat16
     comptime assert (
         send_ptrs.flat_rank == 1
@@ -805,12 +983,311 @@ def ep_fused_dispatch_kernel_api[
     )
 
     var gpu_ctx = context
-    var gpu_id = Int(gpu_ctx.id())
+    var gpu_id = Int(gpu_ctx.device().id)
     var my_rank = Int32(gpu_id)
 
     comptime if n_nodes > 1:
         my_rank = Int32(shmem_my_pe())
 
+    # A decode step's tokens take the single-launch P2P small path when every
+    # device holds few enough of them. The small kernel decides that from
+    # every device's count, so it always runs; the protocol kernel runs only
+    # when this device's count leaves the decision open or sends the step to
+    # it, and returns at once when the small kernel took the step. That host
+    # decision needs token counts within one of each other on every device
+    # (tensor-parallel attention's even row split), so a device below the
+    # bound knows the step is small; the graph opts in only then
+    # (`EPConfig.uses_p2p_small_path`). The fused combine must follow, and
+    # only a fused shared expert guarantees that: the split dispatch cannot
+    # carry one, so it never pairs with this combine.
+    comptime counter_words = type_of(atomic_counters).static_shape[0]
+    comptime p2p_small = ep_p2p_small_on[
+        n_experts,
+        token_fmt_type.top_k,
+        max_token_per_rank,
+        n_gpus_per_node,
+        n_nodes,
+        fused_shared_expert,
+        skip_a2a,
+        gpu_ctx.target.is_amd_gpu(),
+        p2p_small_max_tokens,
+        token_fmt_type.hid_dim,
+        counter_words,
+    ]()
+    comptime p2p_small_counter_words = counter_words if p2p_small else 0
+    comptime if p2p_small:
+        # The combine cannot see the token format, so a format the small
+        # dispatch cannot serve must not reach here with the words.
+        comptime assert (
+            token_fmt_type.dispatch_smem_size == 0
+        ), "the P2P small path does not serve this dispatch format"
+        comptime small_threads = 256
+        var n_mine = Int(input_tokens.dim(0))
+        comptime small_dispatch = p2p_small_dispatch_kernel[
+            dispatch_dtype,
+            small_threads,
+            input_tokens.LayoutType,
+            topk_ids.LayoutType,
+            row_offsets.LayoutType,
+            expert_ids.LayoutType,
+            src_info.LayoutType,
+            n_experts,
+            n_gpus_per_node,
+            max_token_per_rank,
+            token_fmt_type,
+            InputScalesFnType,
+            fused_shared_expert,
+            has_input_scales,
+            p2p_small_max_tokens,
+            InputTokensEngine=input_tokens.Engine,
+            TopkIdsEngine=topk_ids.Engine,
+            RowOffsetsEngine=row_offsets.Engine,
+            ExpertIdsEngine=expert_ids.Engine,
+            SrcInfoEngine=src_info.Engine,
+            ExpertLoadT=ExpertLoadT,
+        ]
+        var small_func = gpu_ctx.compile_function[small_dispatch]()
+        var small_counters = EPLocalSyncCounters[n_experts](
+            MutPointer[Int32, MutUntrackedOrigin](
+                unsafe_from_address=Int(atomic_counters.unsafe_ptr())
+            )
+        )
+        var small_grid = 1
+        if n_mine <= p2p_small_max_tokens:
+            small_grid = min(
+                n_gpus_per_node * p2p_small_max_tokens,
+                n_gpus_per_node * (n_mine + 1),
+            )
+        small_func._call_with_pack_checked(
+            gpu_ctx,
+            input_tokens,
+            topk_ids,
+            token_handler,
+            row_offsets,
+            expert_ids,
+            src_info,
+            pack_ptrs_array[DType.uint8](recv_ptrs, my_rank),
+            small_counters.get_p2p_small_ptr[counter_words](),
+            my_rank,
+            expert_load,
+            host_args=(input_scales_fn,),
+            grid_dim=small_grid,
+            block_dim=small_threads,
+        )
+        if n_mine < p2p_small_max_tokens:
+            return
+
+    # The other steps take the P2P prefill dispatch, whose kernels return at
+    # once on a step the small path took, so the protocol dispatch never
+    # runs; the combine API pairs it with the partial-row combine.
+    comptime if p2p_small and ep_p2p_prefill_on[
+        n_experts, n_gpus_per_node, token_fmt_type.top_k
+    ]():
+        comptime warp_size = gpu_ctx.default_device_info.warp_size
+        var n_tok = Int(input_tokens.dim(0))
+        var pf_recv = pack_ptrs_array[DType.uint8](recv_ptrs, my_rank)
+        var pf_words = EPLocalSyncCounters[n_experts](
+            MutPointer[Int32, MutUntrackedOrigin](
+                unsafe_from_address=Int(atomic_counters.unsafe_ptr())
+            )
+        ).get_p2p_small_ptr[counter_words]()
+        comptime send = p2p_prefill_dispatch_send_kernel[
+            dispatch_dtype,
+            input_tokens.LayoutType,
+            topk_ids.LayoutType,
+            n_experts,
+            n_gpus_per_node,
+            max_token_per_rank,
+            token_fmt_type,
+            InputScalesFnType,
+            fused_shared_expert,
+            has_input_scales,
+            InputTokensEngine=input_tokens.Engine,
+            TopkIdsEngine=topk_ids.Engine,
+        ]
+        gpu_ctx.compile_function[send]()._call_with_pack_checked(
+            gpu_ctx,
+            input_tokens,
+            topk_ids,
+            token_handler,
+            pf_recv,
+            pf_words,
+            my_rank,
+            host_args=(input_scales_fn,),
+            grid_dim=max(min(n_gpus_per_node * n_tok // 4, 2048), 1),
+            block_dim=warp_size,
+        )
+        comptime count = p2p_prefill_dispatch_count_kernel[
+            256,
+            n_experts,
+            n_gpus_per_node,
+            max_token_per_rank,
+            token_fmt_type.msg_size(),
+            token_fmt_type.top_k,
+            token_fmt_type.topk_info_offset(),
+        ]
+        gpu_ctx.compile_function[count]()._call_with_pack_checked(
+            gpu_ctx,
+            pf_recv,
+            pf_words,
+            my_rank,
+            grid_dim=64,
+            block_dim=256,
+        )
+        comptime place = p2p_prefill_dispatch_place_kernel[
+            EP_P2P_PREFILL_PLACE_THREADS,
+            row_offsets.LayoutType,
+            expert_ids.LayoutType,
+            src_info.LayoutType,
+            n_experts,
+            n_gpus_per_node,
+            max_token_per_rank,
+            token_fmt_type,
+            fused_shared_expert,
+            RowOffsetsEngine=row_offsets.Engine,
+            ExpertIdsEngine=expert_ids.Engine,
+            SrcInfoEngine=src_info.Engine,
+            ExpertLoadT=ExpertLoadT,
+        ]
+        gpu_ctx.compile_function[place]()._call_with_pack_checked(
+            gpu_ctx,
+            token_handler,
+            row_offsets,
+            expert_ids,
+            src_info,
+            Int32(n_tok),
+            pf_recv,
+            pf_words,
+            my_rank,
+            expert_load,
+            grid_dim=max(min(n_gpus_per_node * n_tok // 2, 2048), 1),
+            block_dim=EP_P2P_PREFILL_PLACE_THREADS,
+        )
+        return
+
+    @inline(.always)
+    def description_fn() {imm} -> String:
+        # fmt: off
+        return String(
+            "token_fmt_type=", token_fmt_type.get_type_name(),
+            ";n_experts=", n_experts,
+            ";max_token_per_rank=", max_token_per_rank,
+            ";n_gpus_per_node=", n_gpus_per_node,
+            ";n_nodes=", n_nodes,
+            ";my_rank=", my_rank,
+        )
+        # fmt: on
+
+    comptime if ep_local_on[
+        skip_a2a,
+        gpu_ctx.target.is_nvidia_gpu(),
+        local_rows=token_fmt_type.local_rows,
+    ]():
+        with Trace[TraceLevel.OP, target=context.target.device_kind_label()](
+            "ep.dispatch",
+            Trace[TraceLevel.OP]._get_detail_str(description_fn),
+            task_id=get_safe_task_id(context),
+        ):
+            comptime assert n_gpus_per_node * n_nodes == 1, (
+                "the all-reduce mode gives each device a one-rank view, so"
+                " `n_experts` counts its own experts"
+            )
+            ep_local_dispatch[
+                n_experts,
+                fused_shared_expert,
+                allreduce_world_size,
+                has_input_scales,
+                ExpertLoadT=ExpertLoadT,
+            ](
+                token_handler,
+                row_offsets,
+                expert_ids,
+                src_info,
+                atomic_counters,
+                input_tokens,
+                topk_ids,
+                send_ptrs,
+                context,
+                input_scales_fn,
+                expert_load,
+            )
+        return
+
+    _ep_fused_dispatch_protocol[
+        n_experts,
+        max_token_per_rank,
+        n_gpus_per_node,
+        n_nodes,
+        fused_shared_expert,
+        skip_a2a,
+        use_shmem,
+        allreduce_world_size,
+        has_input_scales,
+        dispatch_warp_min_tokens,
+        p2p_small_counter_words,
+    ](
+        token_handler,
+        row_offsets,
+        expert_ids,
+        src_info,
+        atomic_counters,
+        input_tokens,
+        topk_ids,
+        send_ptrs,
+        recv_ptrs,
+        recv_count_ptrs,
+        context,
+        my_rank,
+        input_scales_fn,
+        expert_load,
+    )
+
+
+@inline(.always)
+def _ep_fused_dispatch_protocol[
+    token_fmt_type: TokenFormat,
+    dispatch_dtype: DType,
+    InputScalesFnType: InputScalesFn,
+    ExpertLoadT: ExpertLoadSink,
+    //,
+    n_experts: Int,
+    max_token_per_rank: Int,
+    n_gpus_per_node: Int,
+    n_nodes: Int,
+    fused_shared_expert: Bool,
+    skip_a2a: Bool,
+    use_shmem: Bool,
+    allreduce_world_size: Int,
+    has_input_scales: Bool,
+    dispatch_warp_min_tokens: Int,
+    p2p_small_counter_words: Int,
+](
+    token_handler: token_fmt_type,
+    row_offsets: TileTensor[.uint32, ...],
+    expert_ids: TileTensor[.int32, ...],
+    src_info: TileTensor[.int32, ...],
+    atomic_counters: TileTensor[.int32, ...],
+    input_tokens: TileTensor[mut=False, dispatch_dtype, ...],
+    topk_ids: TileTensor[mut=False, .int32, ...],
+    send_ptrs: TileTensor[.uint64, ...],
+    recv_ptrs: TileTensor[.uint64, ...],
+    recv_count_ptrs: TileTensor[.uint64, ...],
+    context: DeviceContext,
+    my_rank: Int32,
+    input_scales_fn: InputScalesFnType,
+    expert_load: ExpertLoadT,
+) raises:
+    """Launches `dispatch_kernel`, the fused dispatch's protocol kernel.
+
+    `ep_fused_dispatch_kernel_api` and `test_ep_local_allreduce` call it.
+    Where `ep_local_on` holds, the API runs `ep_local_dispatch` instead, and
+    the test checks that kernel against this one. `p2p_small_counter_words`
+    is the element count of the counter buffer when the P2P small path is on
+    (`ep_p2p_small_on`), or 0. `my_rank` is the rank of this device. The
+    other parameters and arguments are as in the API.
+    """
+    var gpu_ctx = context
+    var gpu_id = Int(gpu_ctx.device().id)
     comptime hw_info = gpu_ctx.default_device_info
     comptime n_ranks = n_gpus_per_node * n_nodes
 
@@ -834,11 +1311,15 @@ def ep_fused_dispatch_kernel_api[
         skip_a2a=skip_a2a,
         use_shmem=use_shmem,
         allreduce_world_size=allreduce_world_size,
+        warp_min_tokens=dispatch_warp_min_tokens,
+        token_recv=ep_token_recv[n_nodes](),
+        p2p_small_counter_words=p2p_small_counter_words,
         InputTokensEngine=input_tokens.Engine,
         TopkIdsEngine=topk_ids.Engine,
         RowOffsetsEngine=row_offsets.Engine,
         ExpertIdsEngine=expert_ids.Engine,
         SrcInfoEngine=src_info.Engine,
+        ExpertLoadT=ExpertLoadT,
     ]
 
     @inline(.always)
@@ -854,7 +1335,7 @@ def ep_fused_dispatch_kernel_api[
         )
         # fmt: on
 
-    with Trace[TraceLevel.OP, target=target](
+    with Trace[TraceLevel.OP, target=context.target.device_kind_label()](
         "ep.dispatch",
         Trace[TraceLevel.OP]._get_detail_str(description_fn),
         task_id=get_safe_task_id(context),
@@ -893,7 +1374,7 @@ def ep_fused_dispatch_kernel_api[
         ](recv_count_ptrs, my_rank)
         var ep_counters = EPLocalSyncCounters[n_experts](
             MutPointer[Int32, MutUntrackedOrigin](
-                unsafe_from_address=Int(atomic_counters.ptr)
+                unsafe_from_address=Int(atomic_counters.unsafe_ptr())
             )
         )
 
@@ -922,6 +1403,7 @@ def ep_fused_dispatch_kernel_api[
             recv_count_ptrs_arr,
             ep_counters,
             my_rank,
+            expert_load,
             host_args=(input_scales_fn,),
             grid_dim=grid_dim_x,
             block_dim=hw_info.max_thread_block_size,
@@ -951,8 +1433,8 @@ def ep_combine_async_kernel_api[
     max_token_per_rank: Int,
     n_gpus_per_node: Int,
     n_nodes: Int,
-    target: StaticString,
     use_shmem: Bool = (n_nodes > 1),
+    mx_msg: Bool = False,
 ](
     atomic_counters: TileTensor[.int32, Engine=AtomicCountersEngine, ...],
     input_tokens: TileTensor[
@@ -987,8 +1469,9 @@ def ep_combine_async_kernel_api[
         max_token_per_rank: Maximum tokens any device can send.
         n_gpus_per_node: GPUs per physical node.
         n_nodes: Number of physical nodes.
-        target: Target.
         use_shmem: Whether to enable SHMEM communication.
+        mx_msg: Send each token as MXFP8 (lossy, peer-to-peer only); the
+            matching `ep_combine_wait_kernel_api` must take it too.
 
     Arguments:
         output_tokens: Output tokens for the shared experts.
@@ -1003,7 +1486,7 @@ def ep_combine_async_kernel_api[
     """
 
     # Ensure this kernel only runs on GPU targets
-    comptime assert is_gpu[target](), "EP is only supported on GPU."
+    comptime assert context.target.is_gpu(), "EP is only supported on GPU."
     comptime assert (
         input_tokens.static_shape[1] == hidden_size
     ), "EP combine: input tokens shape doesn't match hidden size."
@@ -1012,14 +1495,16 @@ def ep_combine_async_kernel_api[
     ), "Send pointers must be a 1D tensor."
 
     var gpu_ctx = context
-    var gpu_id = Int(gpu_ctx.id())
+    var gpu_id = Int(gpu_ctx.device().id)
     var my_rank = Int32(gpu_id)
 
     comptime if n_nodes > 1:
         my_rank = Int32(shmem_my_pe())
 
     comptime hw_info = gpu_ctx.default_device_info
-    comptime combine_msg_size = hidden_size * size_of[combine_dtype]()
+    comptime combine_msg_size = ep_mx_msg_bytes(
+        hidden_size
+    ) if mx_msg else hidden_size * size_of[combine_dtype]()
     comptime n_ranks = n_gpus_per_node * n_nodes
 
     comptime combine_async = combine_async_kernel[
@@ -1035,6 +1520,7 @@ def ep_combine_async_kernel_api[
         max_token_per_rank,
         n_gpus_per_node,
         use_shmem=use_shmem,
+        mx_msg=mx_msg,
         InputTokensEngine=input_tokens.Engine,
         SrcInfoEngine=src_info.Engine,
     ]
@@ -1054,7 +1540,7 @@ def ep_combine_async_kernel_api[
         )
         # fmt: on
 
-    with Trace[TraceLevel.OP, target=target](
+    with Trace[TraceLevel.OP, target=context.target.device_kind_label()](
         "ep.combine",
         Trace[TraceLevel.OP]._get_detail_str(description_fn),
         task_id=get_safe_task_id(context),
@@ -1084,7 +1570,7 @@ def ep_combine_async_kernel_api[
         )
         var ep_counters = EPLocalSyncCounters[n_experts](
             MutPointer[Int32, MutUntrackedOrigin](
-                unsafe_from_address=Int(atomic_counters.ptr)
+                unsafe_from_address=Int(atomic_counters.unsafe_ptr())
             )
         )
 
@@ -1099,6 +1585,9 @@ def ep_combine_async_kernel_api[
             my_rank,
             grid_dim=hw_info.sm_count,
             block_dim=hw_info.max_thread_block_size,
+            attributes=pdl_launch_attributes(
+                PDLLevel.ON if n_ranks <= EP_PDL_MAX_RANKS else PDLLevel.OFF
+            ),
         )
 
 
@@ -1121,7 +1610,6 @@ def ep_combine_wait_kernel_api[
     max_token_per_rank: Int,
     n_gpus_per_node: Int,
     n_nodes: Int,
-    target: StaticString,
 ](
     num_tokens: Int,
     atomic_counters: TileTensor[.int32, Engine=AtomicCountersEngine, ...],
@@ -1147,7 +1635,6 @@ def ep_combine_wait_kernel_api[
         max_token_per_rank: Maximum tokens any device can receive.
         n_gpus_per_node: GPUs per physical node.
         n_nodes: Number of physical nodes.
-        target: Target.
 
     Arguments:
         num_tokens: Number of output tokens.
@@ -1176,7 +1663,6 @@ def ep_combine_wait_kernel_api[
         max_token_per_rank,
         n_gpus_per_node,
         n_nodes,
-        target,
         has_router_weights=False,
     ](
         num_tokens,
@@ -1204,8 +1690,8 @@ def ep_combine_wait_kernel_api[
     max_token_per_rank: Int,
     n_gpus_per_node: Int,
     n_nodes: Int,
-    target: StaticString,
     has_router_weights: Bool = True,
+    mx_msg: Bool = False,
 ](
     num_tokens: Int,
     atomic_counters: TileTensor[.int32, Engine=AtomicCountersEngine, ...],
@@ -1235,10 +1721,11 @@ def ep_combine_wait_kernel_api[
         max_token_per_rank: Maximum tokens any device can receive.
         n_gpus_per_node: GPUs per physical node.
         n_nodes: Number of physical nodes.
-        target: Target.
         has_router_weights: Whether the routed expert outputs are weighted by
             `router_weights_fn` and summed. The overload without
             `router_weights_fn` passes `False`.
+        mx_msg: The messages are MXFP8, as `ep_combine_async_kernel_api`
+            sent them with `mx_msg`.
 
     Arguments:
         num_tokens: Number of output tokens.
@@ -1256,7 +1743,7 @@ def ep_combine_wait_kernel_api[
     """
 
     # Ensure this kernel only runs on GPU targets
-    comptime assert is_gpu[target](), "EP is only supported on GPU."
+    comptime assert context.target.is_gpu(), "EP is only supported on GPU."
     comptime assert (
         recv_ptrs.flat_rank == 1
     ), "Receive pointers must be a 1D tensor."
@@ -1265,14 +1752,16 @@ def ep_combine_wait_kernel_api[
     ), "Receive count pointers must be a 1D tensor."
 
     var gpu_ctx = context
-    var gpu_id = Int(gpu_ctx.id())
+    var gpu_id = Int(gpu_ctx.device().id)
     var my_rank = Int32(gpu_id)
 
     comptime if n_nodes > 1:
         my_rank = Int32(shmem_my_pe())
 
     comptime hw_info = gpu_ctx.default_device_info
-    comptime combine_msg_size = hidden_size * size_of[combine_dtype]()
+    comptime combine_msg_size = ep_mx_msg_bytes(
+        hidden_size
+    ) if mx_msg else hidden_size * size_of[combine_dtype]()
     comptime n_ranks = n_gpus_per_node * n_nodes
 
     comptime combine_wait = combine_wait_kernel[
@@ -1287,6 +1776,7 @@ def ep_combine_wait_kernel_api[
         StoreFnType,
         RouterWeightsFnType,
         has_router_weights,
+        mx_msg=mx_msg,
     ]
 
     @inline(.always)
@@ -1304,7 +1794,7 @@ def ep_combine_wait_kernel_api[
         )
         # fmt: on
 
-    with Trace[TraceLevel.OP, target=target](
+    with Trace[TraceLevel.OP, target=context.target.device_kind_label()](
         "ep.combine_wait",
         Trace[TraceLevel.OP]._get_detail_str(description_fn),
         task_id=get_safe_task_id(context),
@@ -1317,7 +1807,7 @@ def ep_combine_wait_kernel_api[
         )
         var ep_counters = EPLocalSyncCounters[n_experts](
             MutPointer[Int32, MutUntrackedOrigin](
-                unsafe_from_address=Int(atomic_counters.ptr)
+                unsafe_from_address=Int(atomic_counters.unsafe_ptr())
             )
         )
 
@@ -1347,6 +1837,9 @@ def ep_combine_wait_kernel_api[
             host_args=(store_fn, router_weights_fn),
             grid_dim=grid_dim_x,
             block_dim=hw_info.max_thread_block_size,
+            attributes=pdl_launch_attributes(
+                PDLLevel.ON if n_ranks <= EP_PDL_MAX_RANKS else PDLLevel.OFF
+            ),
         )
 
 
@@ -1372,11 +1865,11 @@ def ep_fused_combine_kernel_api[
     max_token_per_rank: Int,
     n_gpus_per_node: Int,
     n_nodes: Int,
-    target: StaticString,
     fused_shared_expert: Bool = False,
     skip_a2a: Bool = False,
     use_shmem: Bool = (n_nodes > 1),
     allreduce_world_size: Int = 1,
+    p2p_small_max_tokens: Int = EP_P2P_SMALL_MAX_TOKENS,
     *,
     # The output goes through `store_fn`, so there is no output tile to infer
     # the engine from.
@@ -1415,7 +1908,6 @@ def ep_fused_combine_kernel_api[
         max_token_per_rank: Maximum tokens any device can receive.
         n_gpus_per_node: GPUs per physical node.
         n_nodes: Number of physical nodes.
-        target: Target.
         fused_shared_expert: Whether to add shared expert outputs to the
             combined routed expert outputs.
         skip_a2a: Whether to skip the A2A communication. If true, we will only
@@ -1424,6 +1916,13 @@ def ep_fused_combine_kernel_api[
         allreduce_world_size: The world size of the allreduce operation. Only
             needed for skip_a2a. Used to calculate the workload distribution for
             the shared expert (if has one).
+        p2p_small_max_tokens: Up to this many tokens on every device, a
+            single-node P2P combine with a fused shared expert on AMD GPUs
+            runs the single-launch `p2p_small_combine_kernel` instead, and
+            the steps it declines take the partial-row combine when
+            `ep_p2p_prefill_on` holds; both need `atomic_counters` to end in
+            the small path's words. Must match the dispatch's; 0 keeps the
+            protocol kernels.
         OutputTokensEngine: Storage engine backing the output tokens tile.
 
     Arguments:
@@ -1456,12 +1955,12 @@ def ep_fused_combine_kernel_api[
         max_token_per_rank,
         n_gpus_per_node,
         n_nodes,
-        target,
         fused_shared_expert,
         skip_a2a,
         use_shmem,
         allreduce_world_size,
         has_router_weights=False,
+        p2p_small_max_tokens=p2p_small_max_tokens,
         OutputTokensEngine=OutputTokensEngine,
     ](
         num_tokens,
@@ -1496,12 +1995,12 @@ def ep_fused_combine_kernel_api[
     max_token_per_rank: Int,
     n_gpus_per_node: Int,
     n_nodes: Int,
-    target: StaticString,
     fused_shared_expert: Bool = False,
     skip_a2a: Bool = False,
     use_shmem: Bool = (n_nodes > 1),
     allreduce_world_size: Int = 1,
     has_router_weights: Bool = True,
+    p2p_small_max_tokens: Int = EP_P2P_SMALL_MAX_TOKENS,
     *,
     # The output goes through `store_fn`, so there is no output tile to infer
     # the engine from.
@@ -1545,7 +2044,6 @@ def ep_fused_combine_kernel_api[
         max_token_per_rank: Maximum tokens any device can receive.
         n_gpus_per_node: GPUs per physical node.
         n_nodes: Number of physical nodes.
-        target: Target.
         fused_shared_expert: Whether to add shared expert outputs to the
             combined routed expert outputs.
         skip_a2a: Whether to skip the A2A communication. If true, we will only
@@ -1557,6 +2055,13 @@ def ep_fused_combine_kernel_api[
         has_router_weights: Whether the routed expert outputs are weighted by
             `router_weights_fn` and summed. The overload without
             `router_weights_fn` passes `False`.
+        p2p_small_max_tokens: Up to this many tokens on every device, a
+            single-node P2P combine with a fused shared expert on AMD GPUs
+            runs the single-launch `p2p_small_combine_kernel` instead, and
+            the steps it declines take the partial-row combine when
+            `ep_p2p_prefill_on` holds; both need `atomic_counters` to end in
+            the small path's words. Must match the dispatch's; 0 keeps the
+            protocol kernels.
         OutputTokensEngine: Storage engine backing the output tokens tile.
 
     Arguments:
@@ -1579,7 +2084,7 @@ def ep_fused_combine_kernel_api[
     """
 
     # Ensure this kernel only runs on GPU targets
-    comptime assert is_gpu[target](), "EP is only supported on GPU."
+    comptime assert context.target.is_gpu(), "EP is only supported on GPU."
     # Ensure the shape for the tensors are correct
     comptime assert (
         input_tokens.static_shape[1] == hidden_size
@@ -1589,7 +2094,7 @@ def ep_fused_combine_kernel_api[
     ), "Send pointers must be a 1D tensor."
 
     var gpu_ctx = context
-    var gpu_id = Int(gpu_ctx.id())
+    var gpu_id = Int(gpu_ctx.device().id)
     var my_rank = Int32(gpu_id)
 
     comptime if n_nodes > 1:
@@ -1602,6 +2107,244 @@ def ep_fused_combine_kernel_api[
         if not topk_ids_p:
             raise "topk_ids_p is required when skip_a2a is True."
 
+    # Pairs with the P2P small path in `ep_fused_dispatch_kernel_api`, under
+    # the same gate; each kernel returns at once on the other's steps.
+    comptime counter_words = type_of(atomic_counters).static_shape[0]
+    comptime p2p_small = ep_p2p_small_on[
+        n_experts,
+        top_k,
+        max_token_per_rank,
+        n_gpus_per_node,
+        n_nodes,
+        fused_shared_expert,
+        skip_a2a,
+        gpu_ctx.target.is_amd_gpu(),
+        p2p_small_max_tokens,
+        hidden_size,
+        counter_words,
+    ]()
+    comptime p2p_small_counter_words = counter_words if p2p_small else 0
+    comptime if p2p_small:
+        if num_tokens <= p2p_small_max_tokens:
+            comptime small_threads = 256
+            comptime small_combine = p2p_small_combine_kernel[
+                combine_dtype,
+                small_threads,
+                input_tokens.LayoutType,
+                src_info.LayoutType,
+                top_k,
+                n_gpus_per_node,
+                max_token_per_rank,
+                StoreFnType,
+                RouterWeightsFnType,
+                has_router_weights,
+                fused_shared_expert,
+                p2p_small_max_tokens,
+                InputTokensEngine=input_tokens.Engine,
+                SrcInfoEngine=src_info.Engine,
+            ]
+            var small_func = gpu_ctx.compile_function[small_combine]()
+            var small_counters = EPLocalSyncCounters[n_experts](
+                MutPointer[Int32, MutUntrackedOrigin](
+                    unsafe_from_address=Int(atomic_counters.unsafe_ptr())
+                )
+            )
+            small_func._call_with_pack_checked(
+                gpu_ctx,
+                input_tokens,
+                src_info,
+                Int32(num_tokens),
+                pack_ptrs_array[DType.uint8](recv_ptrs, my_rank),
+                small_counters.get_p2p_small_ptr[counter_words](),
+                my_rank,
+                host_args=(store_fn, router_weights_fn),
+                grid_dim=128,
+                block_dim=small_threads,
+            )
+            if num_tokens < p2p_small_max_tokens:
+                return
+
+    # Every other step with the small path enabled sends one partial row per
+    # (token, device) instead of one row per top-k slot; see
+    # `p2p_prefill_combine_kernel`. Its kernels return at once on a step the
+    # small path took, so the protocol combine never runs.
+    comptime p2p_prefill = p2p_small and ep_p2p_prefill_on[
+        n_experts, n_gpus_per_node, top_k
+    ]()
+    comptime assert (
+        not p2p_prefill or has_router_weights
+    ), "the partial-row combine needs router weights"
+    comptime if p2p_prefill:
+        comptime prefill_threads = 256
+        var prefill_counters = EPLocalSyncCounters[n_experts](
+            MutPointer[Int32, MutUntrackedOrigin](
+                unsafe_from_address=Int(atomic_counters.unsafe_ptr())
+            )
+        )
+        var prefill_recv = pack_ptrs_array[DType.uint8](recv_ptrs, my_rank)
+        comptime prep = p2p_prefill_combine_prep_kernel[
+            prefill_threads,
+            src_info.LayoutType,
+            top_k,
+            n_experts,
+            n_gpus_per_node,
+            max_token_per_rank,
+            RouterWeightsFnType,
+            SrcInfoEngine=src_info.Engine,
+        ]
+        gpu_ctx.compile_function[prep]()._call_with_pack_checked(
+            gpu_ctx,
+            src_info,
+            Int32(num_tokens),
+            prefill_recv,
+            prefill_counters.get_p2p_small_ptr[counter_words](),
+            my_rank,
+            host_args=(router_weights_fn,),
+            grid_dim=128,
+            block_dim=prefill_threads,
+        )
+        comptime for phase in range(2):
+            comptime reduce = p2p_prefill_combine_kernel[
+                combine_dtype,
+                prefill_threads,
+                input_tokens.LayoutType,
+                top_k,
+                n_gpus_per_node,
+                max_token_per_rank,
+                StoreFnType,
+                fused_shared_expert,
+                phase,
+                InputTokensEngine=input_tokens.Engine,
+            ]
+            gpu_ctx.compile_function[reduce]()._call_with_pack_checked(
+                gpu_ctx,
+                input_tokens,
+                Int32(num_tokens),
+                prefill_recv,
+                prefill_counters.get_p2p_small_ptr[counter_words](),
+                my_rank,
+                host_args=(store_fn,),
+                grid_dim=256,
+                block_dim=prefill_threads,
+            )
+        return
+
+    @inline(.always)
+    def description_fn() {imm} -> String:
+        # fmt: off
+        return String(
+            "combine_dtype=", combine_dtype,
+            ";hidden_size=", hidden_size,
+            ";top_k=", top_k,
+            ";n_experts=", n_experts,
+            ";max_token_per_rank=", max_token_per_rank,
+            ";n_gpus_per_node=", n_gpus_per_node,
+            ";n_nodes=", n_nodes,
+            ";my_rank=", my_rank,
+        )
+        # fmt: on
+
+    comptime if ep_local_on[
+        skip_a2a,
+        gpu_ctx.target.is_nvidia_gpu(),
+        has_router_weights=has_router_weights,
+    ]():
+        with Trace[TraceLevel.OP, target=context.target.device_kind_label()](
+            "ep.combine",
+            Trace[TraceLevel.OP]._get_detail_str(description_fn),
+            task_id=get_safe_task_id(context),
+        ):
+            comptime assert n_gpus_per_node * n_nodes == 1, (
+                "the all-reduce mode gives each device a one-rank view, so"
+                " `n_experts` counts its own experts"
+            )
+            ep_local_combine[
+                top_k, n_experts, fused_shared_expert, allreduce_world_size
+            ](
+                num_tokens,
+                atomic_counters,
+                input_tokens,
+                src_info,
+                recv_ptrs,
+                context,
+                store_fn,
+                router_weights_fn,
+                topk_ids_p.value(),
+            )
+        return
+
+    _ep_fused_combine_protocol[
+        hidden_size,
+        top_k,
+        n_experts,
+        max_token_per_rank,
+        n_gpus_per_node,
+        n_nodes,
+        fused_shared_expert,
+        skip_a2a,
+        use_shmem,
+        allreduce_world_size,
+        has_router_weights,
+        p2p_small_counter_words,
+    ](
+        num_tokens,
+        atomic_counters,
+        input_tokens,
+        src_info,
+        send_ptrs,
+        recv_ptrs,
+        recv_count_ptrs,
+        context,
+        my_rank,
+        store_fn,
+        router_weights_fn,
+        topk_ids_p,
+    )
+
+
+@inline(.always)
+def _ep_fused_combine_protocol[
+    combine_dtype: DType,
+    StoreFnType: EPCombineStoreFn,
+    RouterWeightsFnType: RouterWeightsFn,
+    //,
+    hidden_size: Int,
+    top_k: Int,
+    n_experts: Int,
+    max_token_per_rank: Int,
+    n_gpus_per_node: Int,
+    n_nodes: Int,
+    fused_shared_expert: Bool,
+    skip_a2a: Bool,
+    use_shmem: Bool,
+    allreduce_world_size: Int,
+    has_router_weights: Bool,
+    p2p_small_counter_words: Int,
+](
+    num_tokens: Int,
+    atomic_counters: TileTensor[.int32, ...],
+    input_tokens: TileTensor[mut=False, combine_dtype, ...],
+    src_info: TileTensor[mut=False, .int32, ...],
+    send_ptrs: TileTensor[.uint64, ...],
+    recv_ptrs: TileTensor[.uint64, ...],
+    recv_count_ptrs: TileTensor[.uint64, ...],
+    context: DeviceContext,
+    my_rank: Int32,
+    store_fn: StoreFnType,
+    router_weights_fn: RouterWeightsFnType,
+    topk_ids_p: Optional[ImmPointer[Int32, ImmUntrackedOrigin]],
+) raises:
+    """Launches `combine_kernel`, the fused combine's protocol kernel.
+
+    `ep_fused_combine_kernel_api` and `test_ep_local_allreduce` call it.
+    Where `ep_local_on` holds, the API runs `ep_local_combine` instead, and
+    the test checks that kernel against this one. `p2p_small_counter_words`
+    is the element count of the counter buffer when the P2P small path is on
+    (`ep_p2p_small_on`), or 0. `my_rank` is the rank of this device. The
+    other parameters and arguments are as in the API.
+    """
+    var gpu_ctx = context
+    var gpu_id = Int(gpu_ctx.device().id)
     comptime hw_info = gpu_ctx.default_device_info
     comptime combine_msg_size = hidden_size * size_of[combine_dtype]()
     comptime n_ranks = n_gpus_per_node * n_nodes
@@ -1625,6 +2368,7 @@ def ep_fused_combine_kernel_api[
         skip_a2a=skip_a2a,
         use_shmem=use_shmem,
         allreduce_world_size=allreduce_world_size,
+        p2p_small_counter_words=p2p_small_counter_words,
         InputTokensEngine=input_tokens.Engine,
         SrcInfoEngine=src_info.Engine,
     ]
@@ -1644,7 +2388,7 @@ def ep_fused_combine_kernel_api[
         )
         # fmt: on
 
-    with Trace[TraceLevel.OP, target=target](
+    with Trace[TraceLevel.OP, target=context.target.device_kind_label()](
         "ep.combine",
         Trace[TraceLevel.OP]._get_detail_str(description_fn),
         task_id=get_safe_task_id(context),
@@ -1678,7 +2422,7 @@ def ep_fused_combine_kernel_api[
         ](recv_count_ptrs, my_rank)
         var ep_counters = EPLocalSyncCounters[n_experts](
             MutPointer[Int32, MutUntrackedOrigin](
-                unsafe_from_address=Int(atomic_counters.ptr)
+                unsafe_from_address=Int(atomic_counters.unsafe_ptr())
             )
         )
 

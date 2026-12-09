@@ -23,21 +23,25 @@
 #                use `redzone` to catch realistic off-by-one global overflows.
 #   racecheck  - intra-block shared-memory data races (pool-independent).
 #   initcheck  - uninitialized global-memory reads.
-#   synccheck  - divergent / mismatched __syncthreads / named-barrier. NOTE:
-#                this lane reports "Divergent thread(s) in block" for every
+#   synccheck  - divergent / mismatched __syncthreads / named-barrier. This
+#                lane reports "Divergent thread(s) in block" for every
 #                `named_barrier` in the warp-specialized SM100 attention/MLA
 #                family. PTX permits warps to arrive at different `bar.sync`
 #                instructions sharing a barrier name -- exactly what those
 #                partial-CTA rendezvous do -- but synccheck accepts arrivals
 #                from only one instruction address, and NVIDIA supports
 #                `--suppressions` for memcheck/initcheck/racecheck but NOT for
-#                synccheck. Expect ~48 noise findings on SM100. KERN-3536.
+#                synccheck. `classify_synccheck.py` filters that one class out
+#                by resolving each report to its source line, so the lane gates
+#                on the rest. `negative_control_synccheck_named_barrier.mojo`
+#                is the proof the class is tool noise and the calibration for
+#                the rule.
 #   redzone    - MAX's own guard-region allocator (no compute-sanitizer): fast,
 #                catches small global OOB at free time (host alloc/free trace).
 #
 # Env knobs: CS_JOBS (local test parallelism, default 6), COMPUTE_SANITIZER
 # (path to the binary), CS_RESULTS_DIR (output dir, default
-# .derived/cs-findings).
+# .derived/cs-findings), CS_SHARD (k/n: sweep only slice k of n).
 #
 # compute-sanitizer is compiled with `--mojocopt=--debug-level
 # --mojocopt=line-tables` (line-tables, NOT full: keeps ptxas -O optimizations
@@ -59,6 +63,8 @@ cd "$WORKDIR" || exit 1
 CS="${COMPUTE_SANITIZER:-/usr/local/cuda/bin/compute-sanitizer}"
 RESULTS="${CS_RESULTS_DIR:-$WORKDIR/.derived/cs-findings}/$TOOL"
 mkdir -p "$RESULTS"
+CLASSIFY="$WORKDIR/max/kernels/test/gpu/compute_sanitizer/classify_synccheck.py"
+CLASSIFY_INITCHECK="$WORKDIR/max/kernels/test/gpu/compute_sanitizer/classify_initcheck.py"
 
 COMMON=(
   # Build the test binaries under the shared CI GPU config (same as the
@@ -96,7 +102,11 @@ POOL=""
 MOJOCOPTS=()
 case "$TOOL" in
   memcheck)  EXTRA="--leak-check no --report-api-errors no"; POOL="--//:gpu_disable_memory_manager" ;;
-  racecheck) EXTRA="--racecheck-report all" ;;
+  # Tracking data grows with the launches a stream runs between host syncs.
+  # Timing loops of hundreds of launches took racecheck to the runner's
+  # 246 GB limit, so force a sync every 8 launches. 1 would be blocking
+  # mode, which reports fewer and less precise errors.
+  racecheck) EXTRA="--racecheck-report all --force-synchronization-limit 8" ;;
   # `--track-unused-memory` takes NO argument in compute-sanitizer 2025.4.1 and
   # defaults to OFF (the noisy unused-memory check we want disabled anyway), so
   # we omit it. (The design doc's `--track-unused-memory no` is wrong: it makes
@@ -115,9 +125,26 @@ case "$TOOL" in
   # `VENDOR_BLAS_ZERO_WORKSPACE` hands cuBLAS a zeroed workspace: its split-K
   # reduction reads workspace bytes it never wrote. Other builds skip the
   # zeroing, which costs a 32 MiB memset a call.
+  # `VENDOR_BLAS_ZERO_OUTPUT` and `VENDOR_CUDNN_ZERO_OUTPUT` likewise zero what
+  # a vendor GEMM or conv is about to write: compute-sanitizer does not
+  # instrument cuBLAS's and cuDNN's Blackwell kernels, so their writes leave no
+  # shadow and the epilogue or reference kernel that reads the result reports
+  # every byte of it as uninitialized. The zeroing starts the shadow
+  # initialized; the lane still gates on the reads MAX performs.
+  #
+  # The PDL tests below assert that a dependent kernel starts before its
+  # producer ends. The sanitizer serializes launches, so they raise under every
+  # tool, and initcheck is the lane that gates on a raise (see below).
   initcheck) EXTRA=""; POOL="--//:gpu_disable_memory_manager"
              MOJOCOPTS=(--mojocopt=-D --mojocopt=FA4_WS_POISON=1
-                        --mojocopt=-D --mojocopt=VENDOR_BLAS_ZERO_WORKSPACE=true) ;;
+                        --mojocopt=-D --mojocopt=VENDOR_BLAS_ZERO_WORKSPACE=true
+                        --mojocopt=-D --mojocopt=VENDOR_BLAS_ZERO_OUTPUT=true
+                        --mojocopt=-D --mojocopt=VENDOR_CUDNN_ZERO_OUTPUT=true)
+             set -- "$@" \
+               -//max/kernels/test/gpu/nn:attention/test_fa4_splitk_combine_pdl.mojo.test \
+               -//max/kernels/test/gpu/nn:test_mha_fallback_pdl_wait.mojo.test \
+               -//max/kernels/test/gpu/nn:test_mla_decode_combine_pdl.mojo.test \
+               -//max/kernels/test/gpu/nn:test_moe_routing_pdl.mojo.test ;;
   synccheck) EXTRA="" ;;
   redzone)   EXTRA="" ;;
   *) usage ;;
@@ -128,12 +155,35 @@ esac
 # OOM-killed remote action (Exit 34) aborts the whole bazel invocation despite
 # --keep_going. They are therefore tested in a separate invocation without line
 # tables: their findings still gate, but reports lack source lines.
+#
+# The two fp8 QKV prefill targets are here for the same reason: the 2026-10-23
+# sweep lost both to the OOM killer ("Exit 34: Unavailable: task process or
+# child process killed by oom killer") on the line-tables build only, which
+# cost the whole invocation its results (KERN-3802's sibling failure mode).
 NO_LINE_TABLES_TARGETS=(
+  //max/kernels/test/gpu/nn:attention/test_mha_sm100_qkv_fp8_d64_prefill.mojo.test
+  //max/kernels/test/gpu/nn:attention/test_mha_sm100_qkv_fp8_d128_prefill.mojo.test
   //max/kernels/test/gpu/nn:attention/test_mha_sm100_ws_bm32.mojo.test
   //max/kernels/test/gpu/nn:attention/test_mha_sm100_ws_bm32_splitk.mojo.test
   //max/kernels/test/gpu/nn:test_flash_attention.mojo.test
   //max/kernels/test/gpu/nn:test_mha_causal_mask_depth_64.mojo.test
   //max/kernels/test/gpu/nn:test_mha_causal_mask_depth_128.mojo.test
+  # Same OOM (Exit 34): it aborted the line-tables invocation on 2026-11-14
+  # and 2026-11-15, so those nights swept about half of the targets.
+  //max/kernels/test/gpu/nn:attention/test_mha_sm100_ws_bm32_fuse_gqa_tail_rows.mojo.test
+)
+
+# Graph capture records the conv routes' scratch buffers as graph memory
+# nodes, which needs the allocator's stream-ordered path. With the pool
+# disabled (memcheck and initcheck) each scratch is a 1:1 allocation made
+# outside the graph, so a replay writes into memory the record-time free
+# already returned -- which is what these tests record and replay, not a
+# kernel bug. They run in a second invocation with the memory manager on;
+# their own output comparisons still gate, and the sanitizer still sees
+# violations outside the pool.
+POOL_ON_TARGETS=(
+  //max/kernels/test/gpu/nn:test_conv2d_im2col_graph_capture.mojo.test
+  //max/kernels/test/gpu/nn:test_conv3d_qslice_sm100_graph_replay.mojo.test
 )
 
 # Expand the caller's patterns (honoring `-//...` excludes) to concrete test
@@ -151,6 +201,35 @@ if [ -n "$POS" ]; then
   while IFS= read -r t; do [ -n "$t" ] && EXPANDED+=("$t"); done \
     < <(./bazelw query "tests($POS)$NEG" 2>/dev/null)
 fi
+# CS_SHARD=k/n keeps slice k (1-based) of n, so one lane can run on several
+# runners. A label hashes to the same slice every night, which keeps each
+# target's history in one job. The other slices become negative patterns, so
+# bazel still skips manual and incompatible targets as the caller's patterns do.
+queried="${#EXPANDED[@]}"
+SHARD_EXCLUDES=()
+if [ -n "${CS_SHARD:-}" ] && [ "$queried" -eq 0 ]; then
+  # Without the target list every shard would sweep the whole suite.
+  echo "::error::bazel query matched no tests, so shard $CS_SHARD cannot be selected"
+  exit 2
+fi
+if [ -n "${CS_SHARD:-}" ]; then
+  k="${CS_SHARD%/*}"
+  n="${CS_SHARD#*/}"
+  mine=()
+  for t in "${EXPANDED[@]}"; do
+    if [ $(($(printf %s "$t" | cksum | cut -d' ' -f1) % n + 1)) -eq "$k" ]; then
+      mine+=("$t")
+    else
+      SHARD_EXCLUDES+=("-$t")
+    fi
+  done
+  EXPANDED=(${mine[@]+"${mine[@]}"})
+  echo ">>> shard $CS_SHARD: ${#EXPANDED[@]} of $queried targets"
+  if [ "${#EXPANDED[@]}" -eq 0 ]; then
+    echo ">>> nothing to sweep in this shard; the other shards cover the rest"
+    exit 0
+  fi
+fi
 NO_LT_SELECTED=()
 NO_LT_EXCLUDES=()
 for h in "${NO_LINE_TABLES_TARGETS[@]}"; do
@@ -159,7 +238,17 @@ for h in "${NO_LINE_TABLES_TARGETS[@]}"; do
     [ "$t" = "$h" ] && NO_LT_SELECTED+=("$h")
   done
 done
-if [ "${#EXPANDED[@]}" -eq 0 ]; then
+POOL_ON_SELECTED=()
+POOL_ON_EXCLUDES=()
+if [ -n "$POOL" ]; then
+  for h in "${POOL_ON_TARGETS[@]}"; do
+    POOL_ON_EXCLUDES+=("-$h")
+    for t in ${EXPANDED[@]+"${EXPANDED[@]}"}; do
+      [ "$t" = "$h" ] && POOL_ON_SELECTED+=("$h")
+    done
+  done
+fi
+if [ "$queried" -eq 0 ]; then
   # The query failed or matched nothing: one run over the caller's patterns.
   EXPANDED=("$@")
   NO_LT_EXCLUDES=()
@@ -168,32 +257,62 @@ fi
 LOG="$RESULTS/run.log"
 echo ">>> tool=$TOOL targets=$# results=$RESULTS" | tee "$LOG"
 
+# Every bazel invocation goes through `run_bazel` so its exit status is
+# *captured* rather than discarded by the `tee` pipe: there is no `-e` under
+# `set -uo pipefail`, and the pipeline's own status is `tee`'s.
+#
+# The status is NOT itself a gate -- under `--error-exitcode 1` a lane's benign
+# findings turn PASSING targets into bazel FAILs, which is why the gate below
+# keys off violation markers. It is recorded because "bazel never reached the
+# test phase" and "every target failed to build" must not read as "clean";
+# `report_execution` below turns that into a hard failure (KERN-3802).
+bazel_status=0
+run_bazel() {
+  ./bazelw "$@" 2>&1 | tee -a "$LOG"
+  local status="${PIPESTATUS[0]}"
+  [ "$status" -ne 0 ] && bazel_status="$status"
+  return 0
+}
+
 # Targets go after a `--` separator so negative patterns (e.g. `-//pkg:target`)
 # passed by the caller are parsed as target patterns, not flags.
 if [ "$TOOL" = "redzone" ]; then
   # No compute-sanitizer; the allocator validates guard patterns at free time.
-  ./bazelw test "${COMMON[@]}" \
+  run_bazel test "${COMMON[@]}" \
     --test_env=MODULAR_DEBUG_DEVICE_ALLOCATOR=out-of-bounds \
-    -- "$@" 2>&1 | tee -a "$LOG"
+    -- "$@"
 else
-  RUNUNDER="$CS --tool $TOOL --target-processes all --launch-timeout 0 --error-exitcode 1 $EXTRA"
+  # --require-cuda-init no: tests that only print generated assembly never
+  # initialize CUDA, which the tool otherwise reports as an error.
+  RUNUNDER="$CS --tool $TOOL --target-processes all --launch-timeout 0 --error-exitcode 1 --require-cuda-init no $EXTRA"
   # Exclude filecheck tests under the compute-sanitizer lanes: they can't run
   # under `--run_under`, and one (test_gather_nd_oob) is a deliberate
   # expect_crash OOB that would surface a spurious memcheck "out of bounds"
   # finding. Restrict to `gpu`-tagged tests while we're at it.
   CS_FLAGS=("${COMMON[@]}" "--test_tag_filters=gpu,-filecheck" --run_under="$RUNUNDER")
   [ -n "$POOL" ] && CS_FLAGS+=("$POOL")
-  if [ "${#NO_LT_SELECTED[@]}" -lt "${#EXPANDED[@]}" ]; then
-    ./bazelw test "${CS_FLAGS[@]}" \
+  if [ "${#NO_LT_SELECTED[@]}" -lt "${#EXPANDED[@]}" ] \
+     && [ "${#POOL_ON_SELECTED[@]}" -lt "${#EXPANDED[@]}" ]; then
+    run_bazel test "${CS_FLAGS[@]}" \
       --mojocopt=--debug-level --mojocopt=line-tables \
       ${MOJOCOPTS[@]+"${MOJOCOPTS[@]}"} \
-      -- "$@" ${NO_LT_EXCLUDES[@]+"${NO_LT_EXCLUDES[@]}"} 2>&1 | tee -a "$LOG"
+      -- "$@" ${NO_LT_EXCLUDES[@]+"${NO_LT_EXCLUDES[@]}"} \
+      ${POOL_ON_EXCLUDES[@]+"${POOL_ON_EXCLUDES[@]}"} \
+      ${SHARD_EXCLUDES[@]+"${SHARD_EXCLUDES[@]}"}
   fi
   if [ "${#NO_LT_SELECTED[@]}" -gt 0 ]; then
     echo ">>> ${#NO_LT_SELECTED[@]} target(s) without line tables" | tee -a "$LOG"
-    ./bazelw test "${CS_FLAGS[@]}" \
+    run_bazel test "${CS_FLAGS[@]}" \
       ${MOJOCOPTS[@]+"${MOJOCOPTS[@]}"} \
-      -- "${NO_LT_SELECTED[@]}" 2>&1 | tee -a "$LOG"
+      -- "${NO_LT_SELECTED[@]}"
+  fi
+  if [ "${#POOL_ON_SELECTED[@]}" -gt 0 ]; then
+    echo ">>> ${#POOL_ON_SELECTED[@]} target(s) with the memory manager on" | tee -a "$LOG"
+    run_bazel test "${COMMON[@]}" "--test_tag_filters=gpu,-filecheck" \
+      --run_under="$RUNUNDER" \
+      --mojocopt=--debug-level --mojocopt=line-tables \
+      ${MOJOCOPTS[@]+"${MOJOCOPTS[@]}"} \
+      -- "${POOL_ON_SELECTED[@]}"
   fi
 fi
 
@@ -222,7 +341,28 @@ for tgt in "${EXPANDED[@]}"; do
   rel="${tgt#//}"; rel="${rel/://}"
   tl="bazel-testlogs/$rel/test.log"
   [ -f "$tl" ] || continue
-  hits="$(grep -nE "$MARKERS" "$tl" 2>/dev/null | grep -vE 'ERROR SUMMARY: 0 errors' | head -40)"
+  if [ "$TOOL" = synccheck ]; then
+    # Same marker set, minus the one class we can prove is the tool's own gap:
+    # a divergence attributed to a `named_barrier` call site. PTX permits one
+    # barrier name to be reached from several instruction addresses (that IS a
+    # partial-CTA rendezvous); synccheck models a barrier as one address and
+    # reports every SM100 attention/MLA rendezvous as divergent. NVIDIA has no
+    # `--suppressions` for synccheck, so the filter lives here. It removes
+    # nothing else -- a plain `barrier()` divergence, which is what a real
+    # desynchronized block looks like, still reports.
+    hits="$("$CLASSIFY" --markers "$MARKERS" "$tl" 2>>"$LOG" | head -40)"
+  elif [ "$TOOL" = initcheck ]; then
+    # Same marker set, minus the one class we can prove is the tool's own gap:
+    # an uninitialized read whose whole device stack is a vendor library's,
+    # which compute-sanitizer does not instrument (cuDNN's padded staging
+    # buffers). NVIDIA's `--suppressions` cannot express "no Mojo frame", so
+    # the filter lives here. It removes nothing else: a report carrying any
+    # `.mojo` frame still gates, which is what every finding in the four conv
+    # targets looked like before the lane zeroed what the vendor writes.
+    hits="$("$CLASSIFY_INITCHECK" --markers "$MARKERS" "$tl" 2>>"$LOG" | head -40)"
+  else
+    hits="$(grep -nE "$MARKERS" "$tl" 2>/dev/null | grep -vE 'ERROR SUMMARY: 0 errors' | head -40)"
+  fi
   if [ -n "$hits" ]; then
     found_any=1
     echo "" | tee -a "$LOG"
@@ -277,8 +417,41 @@ fi
 echo "==================================================================" | tee -a "$LOG"
 echo ">>> full logs under $RESULTS" | tee -a "$LOG"
 
+# --- Report how much the lane actually measured -------------------------------
+# The marker scan above answers "did a test report a violation?". It cannot
+# answer "did any test run?", and the two must not collapse into the same
+# answer: on 2026-10-09 every target failed to build, no test.log held a
+# marker, and the sweep exited 0 -- a green check over an empty measurement
+# that the nightly-SHA train then recorded as a healthy run (KERN-3802).
+#
+# So bazel's own executed-test tally, which is the only trustworthy evidence
+# that tests ran, is the gate here. Zero executed tests is a hard failure
+# whatever the markers say. It is deliberately NOT a floor on the count: the
+# sweep is also dispatchable over a single target, so "at least one" is all
+# that can be asserted from the caller's patterns.
+#
+# Nothing else about bazel's status is gated -- see the `run_bazel` note above
+# and the findings gate below: partial coverage gaps (Internal Sanitizer
+# Errors, the odd FAILED TO BUILD) stay triage-from-logs, not regressions.
+executed_total="$(
+  # bazel says "1 out of 1 test" -- singular -- for a one-test invocation and
+  # "1 out of 2 tests" otherwise, so the noun is optional.
+  grep -oE 'Executed [0-9]+ out of [0-9]+ tests?' "$LOG" \
+    | awk '{ total += $2 } END { print total + 0 }'
+)"
+echo ">>> RESULT tool=$TOOL executed=$executed_total findings=$found_any bazel_status=$bazel_status" \
+  | tee -a "$LOG"
+
+if [ "$executed_total" -eq 0 ]; then
+  echo "::error::compute-sanitizer sweep ($TOOL) executed 0 tests (bazel exit $bazel_status): the lane measured nothing, so its findings are not evidence. Check the build failures above." \
+    | tee -a "$LOG"
+  exit 2
+fi
+
 # Exit non-zero when a real violation marker was found, so this doubles as a CI
 # gate (and gives local callers a meaningful exit status). Internal Sanitizer
 # Errors and other bazel failures are intentionally NOT gated here -- they are
 # coverage gaps (e.g. SM100 cuBLAS) to triage from the logs, not regressions.
+#
+# 0 = ran and clean, 1 = ran and a marker was found, 2 = did not run.
 exit "$found_any"

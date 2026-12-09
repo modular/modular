@@ -725,7 +725,7 @@ class TextTokenizer(
             **chat_template_options,
         }
 
-        flattened = [message.flatten_content() for message in messages]
+        flattened = [self._flatten_message(message) for message in messages]
 
         if self._chat_template is not None:
             return _render_custom_chat_template(
@@ -743,6 +743,16 @@ class TextTokenizer(
         )
         assert isinstance(templated_message, str)
         return templated_message
+
+    def _flatten_message(
+        self, message: TextGenerationRequestMessage
+    ) -> dict[str, Any]:
+        """Returns the dict the chat template renders for ``message``.
+
+        Overridden by a tokenizer whose chat template renders media parts
+        itself, which flattening to text rejects.
+        """
+        return message.flatten_content()
 
     @property
     def expects_content_wrapping(self) -> bool:
@@ -872,7 +882,7 @@ class TextTokenizer(
     def take_chat_encoder_outcomes(self) -> dict[str, int]:
         """Returns the chats encoded since the last call, and forgets them.
 
-        ``custom`` counts the chats the ``--tokenizer-impl`` encoder served,
+        ``custom`` counts the chats the fast chat encoder served,
         and ``fallback`` the ones it failed on, which HuggingFace encoded.
         Chats are not counted when no encoder is in use.
         """
@@ -1326,6 +1336,10 @@ class TextAndVisionTokenizer(
                 extra_model_args["aspect_ratio_mask"] = (
                     processed_inputs.aspect_ratio_mask
                 )
+            if "spatial_shapes" in processed_inputs:
+                extra_model_args["spatial_shapes"] = processed_inputs[
+                    "spatial_shapes"
+                ]
         else:
             pixel_values = tuple()
 

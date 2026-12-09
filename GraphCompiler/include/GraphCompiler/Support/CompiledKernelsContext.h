@@ -17,6 +17,7 @@
 #include "Mojo/Compiler/ObjectCompiler.h"
 #include "Mojo/ExecutionEngine/ExecutionEngine.h"
 #include "Support/AssertStream.h"
+#include "Support/SymbolExport.h"
 #include "llvm/ADT/StringExtras.h"
 
 namespace M::GML {
@@ -28,23 +29,6 @@ namespace M::GML {
 // Data structures supporting the MOGG/MGP ABI
 namespace CompiledKernelABI {
 
-// ABI version of GML::List. Layout must match the Mojo `ABI_List`.
-struct ABIList {
-  size_t numElems;
-  void *elements; // Currently always points to ABITensors
-
-  ABIList(size_t numElems, void *elements)
-      : numElems(numElems), elements(elements) {}
-};
-
-// ABI version of Tensor. Layout must match the Mojo `ABI_Tensor`.
-struct ABITensor {
-  ssize_t *dims; // Shape, with implied rank
-  void *dataPtr; // The underlying buffer
-
-  ABITensor(ssize_t *dims, void *dataPtr) : dims(dims), dataPtr(dataPtr) {}
-};
-
 /// Holds marshalled data until the ABI call returns; the called kernel must
 /// unmarshal it before returning, even if asynchronous.
 ///
@@ -52,17 +36,6 @@ struct ABITensor {
 struct CompiledKernelCall {
   /// The accumulated pointer arguments.
   SmallVector<void *, 8> inputPointers;
-
-  // `inputPointers` and the other memory vectors point into these, so the
-  // pointees must stay put when a vector grows: hence `std::vector<T>` and
-  // `std::unique_ptr<T>` rather than `SmallVector<T>` and `T`.
-
-  /// ABI Shapes, in the form of arrays of ssize_ts.
-  SmallVector<std::vector<ssize_t>> dimsMemory;
-  /// ABI Tensors, which combine raw buffers with shapes.
-  SmallVector<std::vector<ABITensor>> tensorsMemory;
-  /// ABI Lists, which hold pointers to arbitrary marshalled objects.
-  SmallVector<std::unique_ptr<ABIList>> listMemory;
 
   CompiledKernelCall(size_t numPointers) { inputPointers.reserve(numPointers); }
 
@@ -89,8 +62,6 @@ struct CompiledKernelCall {
 // Each void* arg is either:
 //  - A TensorBufferRef's buffer (for `!mgp.buffer`s), kept alive by the C++
 //    runtime, possibly by moving references into a sub-task closure.
-//  - A `CompiledKernelABI::ABIList*` (for `!mgp.list`s), owned by the
-//    `CompiledKernelCall`; the kernel shim must unmarshal it before returning.
 //
 // If the called kernel is asynchronous then the C++ runtime will keep all
 // operands alive until the kernel's coroutine completes.
@@ -104,7 +75,8 @@ using CompiledKernelAsyncABIFn = void(void **);
 //===----------------------------------------------------------------------===//
 
 // Holds all loaded compiled kernels, in a state slot of the mgp.context.
-class CompiledKernelsContext : public ReferenceCounted<CompiledKernelsContext> {
+class MODULAR_CXX_EXPORT CompiledKernelsContext
+    : public ReferenceCounted<CompiledKernelsContext> {
 public:
   CompiledKernelsContext(KGEN::ExecutionEngine *engine, bool loadDebuginfo)
       : engine(engine), loadDebuginfo(loadDebuginfo) {}

@@ -79,7 +79,7 @@ void LIT::emitConstraintInconclusive(DeclResolver &resolver,
     // because it calls a function that is not always_inline("builtin").
     if (op.getOpcode() == POC::Apply) {
       auto callee = op.getOperand(0);
-      if (auto sym = dyn_cast<SymbolConstantAttr>(callee)) {
+      if (auto sym = FuncSymbolGenerator::dynCast(callee)) {
         ASTDecl *calleeDecl = resolver.getDeclForFuncSymbol(sym.getSymbol());
         diag.attachNote(*calleeDecl)
             << "cannot evaluate call to non-builtin function declared here";
@@ -89,38 +89,84 @@ void LIT::emitConstraintInconclusive(DeclResolver &resolver,
   });
 }
 
+namespace {
+struct BooleanConditional {
+  TypedAttr condition, thenValue, elseValue;
+};
+} // namespace
+
+/// Recover a boolean conditional even when the scalar proposition is extracted
+/// from a conditional returning the builtin `Bool` struct.
+static std::optional<BooleanConditional>
+getBooleanConditional(TypedAttr value) {
+  LIT::StructExtractAttr extract;
+  TypedAttr inner = getCanonicalAttr(value);
+  if ((extract = dyn_cast<LIT::StructExtractAttr>(inner)))
+    inner = extract.getStructValue();
+
+  auto op = dyn_cast<ParamOperatorAttr>(inner);
+  if (!op || op.getOpcode() != POC::Cond)
+    return std::nullopt;
+
+  ArrayRef<TypedAttr> operands = op.getOperands();
+  assert(operands.size() == 3 && "cond should have 3 operands");
+  auto [condition, thenValue, elseValue] =
+      BooleanConditional{operands[0], operands[1], operands[2]};
+  if (extract) {
+    thenValue = LIT::StructExtractAttr::get(thenValue, extract.getField(),
+                                            extract.getType());
+    elseValue = LIT::StructExtractAttr::get(elseValue, extract.getField(),
+                                            extract.getType());
+  }
+  return BooleanConditional{condition, thenValue, elseValue};
+}
+
+static TriBool proveConstraint(TypedAttr proposition, TypedAttr assumptions) {
+  TriBool result = isPropositionImplied(proposition, assumptions);
+  if (result.isDefinite())
+    return result;
+
+  // A symbolic condition may be known from a where clause or comptime assert
+  // even when KGEN cannot constant-fold it. Prove only the selected arm.
+  if (auto cond = getBooleanConditional(proposition)) {
+    TriBool condition = proveConstraint(cond->condition, assumptions);
+    if (condition.isDefinite())
+      return proveConstraint(
+          condition.isTrue() ? cond->thenValue : cond->elseValue, assumptions);
+    return TriBool::unknown();
+  }
+
+  // Short-circuit conjunctions and disjunctions can already be in their
+  // proposition form, with a conditional remaining in one of their operands.
+  if (auto op = sugarDynCast<ParamOperatorAttr>(proposition);
+      op && (op.getOpcode() == POC::And || op.getOpcode() == POC::Or)) {
+    bool isAnd = op.getOpcode() == POC::And;
+    bool allDecided = true;
+    for (TypedAttr operand : op.getOperands()) {
+      TriBool proof = proveConstraint(operand, assumptions);
+      if (isAnd ? proof.isFalse() : proof.isTrue())
+        return proof;
+      allDecided &= proof.isDefinite();
+    }
+    if (allDecided)
+      return isAnd ? TriBool::yes() : TriBool::no();
+  }
+  return TriBool::unknown();
+}
+
 TriBool LIT::canDischargeConstraintsInScope(
     ASTDecl &declScope, PogListAttr paramListAttr,
     ArrayRef<ConstraintAttr> constraints,
     ArrayRef<ConstraintAttr> origConstraints,
     llvm::function_ref<MojoInflightDiag &(std::optional<SMLoc> loc)> getDiag,
     SmallVectorImpl<ConstraintAttr> *unprovableConstraints,
-    ParameterEvaluator *evaluator,
-    ArrayRef<ConstraintAttr> additionalAssumptions,
+    ParameterEvaluator *evaluator, TypedAttr additionalAssumptions,
     llvm::BitVector *provenConstraints) {
   if (constraints.empty())
     return TriBool::yes();
 
-  SmallVector<ConstraintAttr> assumptions;
-  declScope.getKnownAssumptionsIncludingParents(assumptions);
-  // Add any additional assumptions passed in (e.g., conformance constraint).
-  assumptions.append(additionalAssumptions.begin(),
-                     additionalAssumptions.end());
-
-  SmallVector<TypedAttr> overallAssumptionOperands;
-  for (ConstraintAttr assumption : assumptions)
-    overallAssumptionOperands.push_back(
-        getCanonicalAttr(assumption.getProposition()));
-
-  TypedAttr overallAssumption;
-  if (overallAssumptionOperands.empty())
-    overallAssumption = SIMDAttr::getScalarBool(
-        constraints.front().getProposition().getContext(), true);
-  else if (overallAssumptionOperands.size() == 1)
-    overallAssumption = overallAssumptionOperands.front();
-  else
-    overallAssumption =
-        ParamOperatorAttr::get(POC::And, overallAssumptionOperands);
+  TypedAttr overallAssumption = conjoinAssumptions(
+      declScope.getScopeAssumptions(), additionalAssumptions);
 
   if (provenConstraints)
     provenConstraints->resize(constraints.size());
@@ -135,7 +181,7 @@ TriBool LIT::canDischargeConstraintsInScope(
 
     // If assumptions imply the constraint, skip it; if they contradict it,
     // treat it as violated.
-    TriBool result = isPropositionImplied(canonProp, overallAssumption);
+    TriBool result = proveConstraint(canonProp, overallAssumption);
     if (result.isTrue()) {
       if (provenConstraints)
         provenConstraints->set(idx);
@@ -200,33 +246,10 @@ TypedAttr LIT::deShortCircuitCond(TypedAttr value) {
   assert(isScalarOf<KGENDType::kBool>(value.getType()) &&
          "expected scalar<bool>");
 
-  // Check if this is a struct.extract on top of a cond.
-  LIT::StructExtractAttr extractAttr;
-  TypedAttr innerValue = getCanonicalAttr(value);
-  if (auto extract = dyn_cast<LIT::StructExtractAttr>(innerValue)) {
-    extractAttr = extract;
-    innerValue = extract.getStructValue();
-  }
-
-  // Check if the inner value is a cond operation.
-  auto paramOp = dyn_cast<ParamOperatorAttr>(innerValue);
-  if (!paramOp || paramOp.getOpcode() != POC::Cond)
-    return value; // Not a cond, return unchanged.
-
-  ArrayRef<TypedAttr> operands = paramOp.getOperands();
-  assert(operands.size() == 3 && "cond should have 3 operands");
-
-  TypedAttr condOrig = operands[0];
-  TypedAttr trueVal = operands[1];
-  TypedAttr falseVal = operands[2];
-
-  // If we had a field extraction, apply it to each operand.
-  if (extractAttr) {
-    trueVal = LIT::StructExtractAttr::get(trueVal, extractAttr.getField(),
-                                          extractAttr.getType());
-    falseVal = LIT::StructExtractAttr::get(falseVal, extractAttr.getField(),
-                                           extractAttr.getType());
-  }
+  auto cond = getBooleanConditional(value);
+  if (!cond)
+    return value;
+  auto [condOrig, trueVal, falseVal] = *cond;
 
   POC opcode;
   if (condOrig == falseVal) {
@@ -258,11 +281,13 @@ ConstraintAttr LIT::buildBranchAssumption(TypedAttr cond, bool invertCondition,
   return ConstraintAttr::get(branchCondition, loc, /*message=*/StringAttr());
 }
 
-bool LIT::attrConformsToTraitUnderAssumptions(
-    TypedAttr actualAttr, TraitType expectedTrait, SharedState &shared,
-    ArrayRef<ConstraintAttr> assumptions) {
+bool LIT::attrConformsToTraitUnderAssumptions(TypedAttr actualAttr,
+                                              TraitType expectedTrait,
+                                              SharedState &shared,
+                                              TypedAttr assumptions) {
   ASTType actualType(actualAttr.getType());
-  if (actualType.doesConformTo(expectedTrait, shared, {}).isTrue()) {
+  if (actualType.doesConformTo(expectedTrait, shared, shared.noAssumptions)
+          .isTrue()) {
     return true;
   }
 
@@ -278,6 +303,6 @@ bool LIT::attrConformsToTraitUnderAssumptions(
     return false;
 
   return ASTType(refinedBound)
-      .doesConformTo(expectedTrait, shared, {})
+      .doesConformTo(expectedTrait, shared, shared.noAssumptions)
       .isTrue();
 }

@@ -176,7 +176,7 @@ def test_histogram() raises:
     assert_equal(stars(histogram.get(4, 0)), "****")
 
 
-# --- FFI interop: a thin `abi("C")` lambda as a qsort comparator ---
+# --- FFI interop: a thin `abi(.c)` lambda as a qsort comparator ---
 
 
 def test_ffi_qsort() raises:
@@ -193,7 +193,7 @@ def test_ffi_qsort() raises:
         lambda (
             a: MutOpaquePointer[MutUntrackedOrigin],
             b: MutOpaquePointer[MutUntrackedOrigin],
-        ) abi("C") -> c_int: a.unsafe_bitcast[c_int]()[]
+        ) abi(.c) -> c_int: a.unsafe_bitcast[c_int]()[]
         - b.unsafe_bitcast[c_int]()[],
     )
 

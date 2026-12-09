@@ -31,7 +31,8 @@ from max.gpu.primitives.cluster import (
     cluster_arrive_relaxed,
     cluster_sync,
 )
-from max.gpu.host import DeviceContext, FuncAttribute
+from max.gpu.host import DeviceContext
+from max.gpu.host.nvidia import GridBlockAttributeLaunchConfig
 from max.gpu.host.nvidia.tma import TensorMapSwizzle
 from max.gpu.host.info import B200
 from max.gpu import block_id_in_cluster, lane_id, warp_id as get_warp_id
@@ -62,11 +63,9 @@ from layout import (
     coord,
 )
 from layout.coord import ComptimeInt
-from layout.tile_layout import Layout as TileLayout
+from layout.layout import Layout
 from layout.tensor_core_async import (
-    tile_layout_k_major,
-    tile_layout_mn_major,
-    tile_sf_layout_k_major,
+    tile_sf_layout_k_major_typed,
 )
 from layout.tma_async import (
     PipelineState,
@@ -83,7 +82,6 @@ from structured_kernels.tile_types import (
     internal_sf_k_major,
     sf_tile_dim0,
     sf_tile_dim1,
-    swizzle_mode_to_bytes,
 )
 from linalg.matmul.gpu.sm100_structured.structured_kernels.config import (
     OutputPipelineConfig,
@@ -95,7 +93,8 @@ from linalg.matmul.gpu.sm100_structured.structured_kernels.tile_pipeline import 
     OutputStage,
 )
 
-from std.utils.index import Index, IndexList
+from std.utils.coord import Coord
+from std.utils.index import Index
 from std.utils.static_tuple import StaticTuple
 
 from ....arch.sm100 import MmaOpSM100_BlockScaled_SS
@@ -335,8 +334,8 @@ def load_AB_SFA[
     num_pipeline_stages: Int,
     /,
     *,
-    block_tile_shape: IndexList[3],
-    mma_shape: IndexList[3],
+    block_tile_shape: Tuple[Int, Int, Int],
+    mma_shape: Tuple[Int, Int, Int],
     num_sf_k_tiles: Int,
     cta_group: Int = 1,
     k_group_size: Int = 1,
@@ -445,8 +444,8 @@ def load_AB_SFA[
 
     comptime a_tma_load_size = _idx_product[a_desc_shape]()
     comptime b_tma_load_size = _idx_product[b_desc_shape]()
-    comptime a_tma_rows = a_desc_shape.element_types[1].static_value
-    comptime b_tma_rows = b_desc_shape.element_types[1].static_value
+    comptime a_tma_rows = a_desc_shape.Ts[1].static_value
+    comptime b_tma_rows = b_desc_shape.Ts[1].static_value
 
     var stage = load_mma_pipeline.producer_stage()
     var tma_mbar = load_mma_pipeline.producer_mbar(stage)
@@ -475,13 +474,13 @@ def load_AB_SFA[
             var sfa_smem_tile = sfa_smem_tiles[offset]
 
             var a_smem_slice = type_of(a_smem_tile)(
-                a_smem_tile.ptr.unsafe_offset(
+                a_smem_tile.unsafe_ptr().unsafe_offset(
                     peer_cta_coord[2] * a_tma_load_size
                 ),
                 a_smem_tile.layout,
             )
             var b_smem_slice = type_of(b_smem_tile)(
-                b_smem_tile.ptr.unsafe_offset(
+                b_smem_tile.unsafe_ptr().unsafe_offset(
                     peer_cta_coord[1] * b_tma_load_size
                 ),
                 b_smem_tile.layout,
@@ -536,8 +535,8 @@ def _prefetch_weight_tiles_l2_sbn[
     sfa_desc_shape: Coord,
     /,
     *,
-    block_tile_shape: IndexList[3],
-    mma_shape: IndexList[3],
+    block_tile_shape: Tuple[Int, Int, Int],
+    mma_shape: Tuple[Int, Int, Int],
     num_sf_k_tiles: Int,
     k_group_size: Int = 1,
     AB_swapped: Bool = False,
@@ -558,8 +557,8 @@ def _prefetch_weight_tiles_l2_sbn[
     comptime BN = block_tile_shape[1]
     comptime BK = block_tile_shape[2]
     comptime MMA_N = mma_shape[1]
-    comptime a_tma_rows = a_desc_shape.element_types[1].static_value
-    comptime b_tma_rows = b_desc_shape.element_types[1].static_value
+    comptime a_tma_rows = a_desc_shape.Ts[1].static_value
+    comptime b_tma_rows = b_desc_shape.Ts[1].static_value
     var batch_coord = work_tile_coord[2]
 
     comptime for j in range(k_group_size):
@@ -615,8 +614,8 @@ def _prefetch_weight_tiles_sbn[
     num_pipeline_stages: Int,
     /,
     *,
-    block_tile_shape: IndexList[3],
-    mma_shape: IndexList[3],
+    block_tile_shape: Tuple[Int, Int, Int],
+    mma_shape: Tuple[Int, Int, Int],
     num_sf_k_tiles: Int,
     cta_group: Int = 1,
     k_group_size: Int = 1,
@@ -662,8 +661,8 @@ def _prefetch_weight_tiles_sbn[
 
     comptime a_tma_load_size = _idx_product[a_desc_shape]()
     comptime b_tma_load_size = _idx_product[b_desc_shape]()
-    comptime a_tma_rows = a_desc_shape.element_types[1].static_value
-    comptime b_tma_rows = b_desc_shape.element_types[1].static_value
+    comptime a_tma_rows = a_desc_shape.Ts[1].static_value
+    comptime b_tma_rows = b_desc_shape.Ts[1].static_value
 
     var a_gmem_slice_coord = (
         peer_cta_coord[2] * a_tma_rows + work_tile_coord[0] * BM
@@ -688,7 +687,7 @@ def _prefetch_weight_tiles_sbn[
             comptime if not AB_swapped:
                 var b_smem_tile = b_smem_tiles[offset]
                 var b_smem_slice = type_of(b_smem_tile)(
-                    b_smem_tile.ptr.unsafe_offset(
+                    b_smem_tile.unsafe_ptr().unsafe_offset(
                         peer_cta_coord[1] * b_tma_load_size
                     ),
                     b_smem_tile.layout,
@@ -706,7 +705,7 @@ def _prefetch_weight_tiles_sbn[
             else:
                 var a_smem_tile = a_smem_tiles[offset]
                 var a_smem_slice = type_of(a_smem_tile)(
-                    a_smem_tile.ptr.unsafe_offset(
+                    a_smem_tile.unsafe_ptr().unsafe_offset(
                         peer_cta_coord[2] * a_tma_load_size
                     ),
                     a_smem_tile.layout,
@@ -757,8 +756,8 @@ def _complete_activation_tiles_sbn[
     b_swizzle_bytes: Int,
     /,
     *,
-    block_tile_shape: IndexList[3],
-    mma_shape: IndexList[3],
+    block_tile_shape: Tuple[Int, Int, Int],
+    mma_shape: Tuple[Int, Int, Int],
     num_sf_k_tiles: Int,
     cta_group: Int = 1,
     k_group_size: Int = 1,
@@ -793,8 +792,8 @@ def _complete_activation_tiles_sbn[
 
     comptime a_tma_load_size = _idx_product[a_desc_shape]()
     comptime b_tma_load_size = _idx_product[b_desc_shape]()
-    comptime a_tma_rows = a_desc_shape.element_types[1].static_value
-    comptime b_tma_rows = b_desc_shape.element_types[1].static_value
+    comptime a_tma_rows = a_desc_shape.Ts[1].static_value
+    comptime b_tma_rows = b_desc_shape.Ts[1].static_value
 
     var a_gmem_slice_coord = (
         peer_cta_coord[2] * a_tma_rows + work_tile_coord[0] * BM
@@ -814,7 +813,7 @@ def _complete_activation_tiles_sbn[
             comptime if not AB_swapped:
                 var a_smem_tile = a_smem_tiles[offset]
                 var a_smem_slice = type_of(a_smem_tile)(
-                    a_smem_tile.ptr.unsafe_offset(
+                    a_smem_tile.unsafe_ptr().unsafe_offset(
                         peer_cta_coord[2] * a_tma_load_size
                     ),
                     a_smem_tile.layout,
@@ -844,7 +843,7 @@ def _complete_activation_tiles_sbn[
             else:
                 var b_smem_tile = b_smem_tiles[offset]
                 var b_smem_slice = type_of(b_smem_tile)(
-                    b_smem_tile.ptr.unsafe_offset(
+                    b_smem_tile.unsafe_ptr().unsafe_offset(
                         peer_cta_coord[1] * b_tma_load_size
                     ),
                     b_smem_tile.layout,
@@ -885,12 +884,12 @@ def consumer_main_loop[
     num_group_pipeline_stages: Int,
     /,
     *,
-    block_tile_shape: IndexList[3],
-    mma_shape: IndexList[3],
+    block_tile_shape: Tuple[Int, Int, Int],
+    mma_shape: Tuple[Int, Int, Int],
     SFA_NUM_COLS: Int,
     SFB_NUM_COLS: Int,
     cta_group: Int = 1,
-    cluster_shape: IndexList[3] = Index(1, 1, 1),
+    cluster_shape: Tuple[Int, Int, Int] = (1, 1, 1),
     k_group_size: Int = 1,
 ](
     tmem_addr: UInt32,
@@ -906,7 +905,7 @@ def consumer_main_loop[
     sfb_smem_tiles: SMemTileArrayWithLayout[sfb_dtype, ...],
     load_mma_pipeline: ProducerConsumerPipeline[pipeline_stages],
     sfb_pipeline: ProducerConsumerPipeline[num_group_pipeline_stages],
-    sfb_ready_mbars: Pointer[SharedMemBarrier, _, address_space=.SHARED],
+    sfb_ready_mbars: Pointer[SharedMemBarrier, _, address_space=.shared],
     mut sfb_ready_state: PipelineState[num_group_pipeline_stages],
     mma_op: MmaOpSM100_BlockScaled_SS[
         c_type,
@@ -1061,7 +1060,7 @@ def _sfb_cpasync_produce_tile[
     work_info: WorkInfo,
     num_iters: UInt32,
     mut sfb_pipeline: ProducerConsumerPipeline[num_sfb_pipeline_stages],
-    sfb_smem_base_ptr: MutPointer[Scalar[sfb_dtype], _, address_space=.SHARED],
+    sfb_smem_base_ptr: MutPointer[Scalar[sfb_dtype], _, address_space=.shared],
     sfb_global_ptr: ImmPointer[Scalar[sfb_dtype], _],
     sfb_batch_stride: Int,
     sfb_n_stride: Int,
@@ -1091,7 +1090,7 @@ def _sfb_cpasync_produce_tile[
     # Global memory atom layout: (k_tile, row_in_atom, sub_column) → flat
     # offset within one n_group. Strides: k_tile by K_TILE_ELEMS (512),
     # row by ROW_STRIDE (16), sub_column by SF_ATOM_K (4).
-    comptime sfb_global_atom_layout = TileLayout(
+    comptime sfb_global_atom_layout = Layout(
         Coord(
             Idx[num_sf_k_tiles],
             Idx[SF_ATOM_M[0]],
@@ -1105,7 +1104,7 @@ def _sfb_cpasync_produce_tile[
     )
 
     # SMEM stage layout: pipeline stage offset → flat SMEM element offset.
-    comptime sfb_smem_stage_layout = TileLayout(
+    comptime sfb_smem_stage_layout = Layout(
         Coord(Idx[num_sfb_pipeline_stages * k_group_size]),
         Coord(Idx[sfb_smem_tile_elems]),
     )
@@ -1172,7 +1171,7 @@ def _sfb_cpasync_produce_tile[
                             async_copy[size=SF_ATOM_K * size_of[sfb_dtype](),](
                                 (
                                     sfb_global_ptr.unsafe_offset(global_offset)
-                                ).unsafe_address_space_cast[.GLOBAL](),
+                                ).unsafe_address_space_cast[.global](),
                                 sfb_smem_tile_ptr.unsafe_offset(smem_offset),
                             )
                         else:
@@ -1203,7 +1202,7 @@ def _sfb_cpasync_produce_tile_warpwide[
     work_info: WorkInfo,
     num_iters: UInt32,
     mut sfb_pipeline: ProducerConsumerPipeline[num_sfb_pipeline_stages],
-    sfb_smem_base_ptr: MutPointer[Scalar[sfb_dtype], _, address_space=.SHARED],
+    sfb_smem_base_ptr: MutPointer[Scalar[sfb_dtype], _, address_space=.shared],
     sfb_global_ptr: ImmPointer[Scalar[sfb_dtype], _],
     sfb_batch_stride: Int,
     sfb_n_stride: Int,
@@ -1237,7 +1236,7 @@ def _sfb_cpasync_produce_tile_warpwide[
 
     # Global memory atom layout: (k_tile, row_in_atom, sub_column) → flat
     # offset within one n_group.
-    comptime sfb_global_atom_layout = TileLayout(
+    comptime sfb_global_atom_layout = Layout(
         Coord(
             Idx[num_sf_k_tiles],
             Idx[SF_ATOM_M[0]],
@@ -1251,7 +1250,7 @@ def _sfb_cpasync_produce_tile_warpwide[
     )
 
     # SMEM stage layout: pipeline stage offset → flat SMEM element offset.
-    comptime sfb_smem_stage_layout = TileLayout(
+    comptime sfb_smem_stage_layout = Layout(
         Coord(Idx[num_sfb_pipeline_stages * k_group_size]),
         Coord(Idx[sfb_smem_tile_elems]),
     )
@@ -1317,7 +1316,7 @@ def _sfb_cpasync_produce_tile_warpwide[
                     async_copy[size=SF_ATOM_K * size_of[sfb_dtype](),](
                         sfb_global_ptr.unsafe_offset(
                             global_offset
-                        ).unsafe_address_space_cast[.GLOBAL](),
+                        ).unsafe_address_space_cast[.global](),
                         sfb_smem_tile_ptr.unsafe_offset(smem_offset),
                     )
                 else:
@@ -1333,7 +1332,13 @@ def _sfb_cpasync_produce_tile_warpwide[
 
 
 @inline(.always)
-@__llvm_metadata(`nvvm.cluster_dim`=cluster_shape)
+@__llvm_metadata(
+    `nvvm.cluster_dim`=StaticTuple[Int32, 3](
+        Int32(cluster_shape[0]),
+        Int32(cluster_shape[1]),
+        Int32(cluster_shape[2]),
+    )
+)
 # Declare the kernel's actual launch block size so the compiler register-allocates
 # accordingly and the CUDA driver permits the launch. Without this, the compiled
 # kernel's FUNC_ATTRIBUTE_MAX_THREADS_PER_BLOCK is derived from register pressure
@@ -1376,7 +1381,7 @@ def blackwell_block_scaled_tma_umma_warp_specialized_kernel[
         a_type, b_type, c_type, sfa_dtype, sfb_dtype, transpose_b
     ],
     # Need because nvvm.cluster_dim only takes StaticTuple
-    cluster_shape: StaticTuple[Int32, 3] = StaticTuple[Int32, 3](1),
+    cluster_shape: Coord[Int, Int, Int] = Coord[Int, Int, Int](1, 1, 1),
     pdl_level: PDLLevel = PDLLevel(),
     max_profiled_tiles_per_SM: UInt32 = 0,
     *,
@@ -1391,9 +1396,9 @@ def blackwell_block_scaled_tma_umma_warp_specialized_kernel[
     sfa_tma_op: TMATensorTile[sfa_tma_dtype, sfa_tile_shape, sfa_desc_shape],
     cluster_dim: StaticTuple[Int32, 3],
     mnk: StaticTuple[UInt32, 3],
-    workspace: Span[UInt64, MutAnyOrigin],
+    workspace: Span[UInt64, MutUntrackedOrigin],
     alpha: Float32,
-    sfb_global_ptr: ImmPointer[Scalar[sfb_dtype], ImmutAnyOrigin],
+    sfb_global_ptr: ImmPointer[Scalar[sfb_dtype], ImmAnyOrigin],
     sfb_batch_stride: Int32,
     sfb_n_stride: Int32,
     sfb_k_tiles: Int32,
@@ -1472,32 +1477,24 @@ def blackwell_block_scaled_tma_umma_warp_specialized_kernel[
 
     comptime a_tma_load_size = _idx_product[a_desc_shape]()
     comptime b_tma_load_size = _idx_product[b_desc_shape]()
-    comptime a_tma_rows = a_desc_shape.element_types[1].static_value
-    comptime b_tma_rows = b_desc_shape.element_types[1].static_value
+    comptime a_tma_rows = a_desc_shape.Ts[1].static_value
+    comptime b_tma_rows = b_desc_shape.Ts[1].static_value
 
     # keep the physical SMEM buffer BM x MMA_N
-    comptime a_smem_layout = tile_layout_k_major[
-        a_type, BM, BK, swizzle_mode=config.a_swizzle
-    ]()
-    comptime b_smem_layout = tile_layout_k_major[
-        b_type, BN, BK, swizzle_mode=config.b_swizzle
-    ]() if transpose_b else tile_layout_mn_major[
-        b_type, BN, BK, swizzle_mode=config.b_swizzle
-    ]()
 
-    comptime sfa_smem_layout = tile_sf_layout_k_major[
+    comptime sfa_smem_layout = tile_sf_layout_k_major_typed[
         BM,
         SF_K_GROUP_SIZE[config.vec_sf_size] * config.num_sf_k_tiles,
         config.vec_sf_size,
-    ]()
+    ]
     # Always use the hardware atom layout for SFB so that tcgen05_cp can
     # bulk-copy SMEM→TMEM from the MMA warp (no 4-warp tcgen05_st needed).
     # cp.async scatters data into the correct atom positions on load.
-    comptime sfb_smem_layout = tile_sf_layout_k_major[
+    comptime sfb_smem_layout = tile_sf_layout_k_major_typed[
         align_up(MMA_N, SF_MN_GROUP_SIZE),
         SF_K_GROUP_SIZE[config.vec_sf_size] * config.num_sf_k_tiles,
         config.vec_sf_size,
-    ]()
+    ]
 
     comptime SmemType = B200BlockScaledMatmulSmem[
         a_type,
@@ -1511,7 +1508,7 @@ def blackwell_block_scaled_tma_umma_warp_specialized_kernel[
 
     ref smem_storage = external_memory[
         UInt8,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=128,
     ]().unsafe_bitcast[SmemType]()[]
 
@@ -1550,7 +1547,11 @@ def blackwell_block_scaled_tma_umma_warp_specialized_kernel[
         a_type=a_type,
         accum_type=accum_type,
         block_tile_shape=config.block_tile_shape,
-        mma_shape=config.mma_shape,
+        mma_shape=(
+            config.mma_shape[0],
+            config.mma_shape[1],
+            config.mma_shape[2],
+        ),
         opc=opc,
         c_swizzle=config.c_swizzle,
         transpose_c=config.AB_swapped,
@@ -1575,14 +1576,14 @@ def blackwell_block_scaled_tma_umma_warp_specialized_kernel[
         BM,
         BK,
         num_ab_tiles,
-        swizzle_mode_to_bytes[config.a_swizzle],
+        config.a_swizzle.bytes(),
     ]
     comptime BSMemTiles = SMemTileArray2D[
         b_type,
         BN,
         BK,
         num_ab_tiles,
-        swizzle_mode_to_bytes[config.b_swizzle],
+        config.b_swizzle.bytes(),
     ]
     comptime assert ASMemTiles.tile_size == BM * BK, "A SMEM tile size mismatch"
     comptime assert BSMemTiles.tile_size == BN * BK, "B SMEM tile size mismatch"
@@ -1599,10 +1600,10 @@ def blackwell_block_scaled_tma_umma_warp_specialized_kernel[
 
     # Verify TileTensor tile sizes match the iterator tile sizes.
     comptime assert (
-        sfa_d0 * sfa_d1 == sfa_smem_layout.size()
+        sfa_d0 * sfa_d1 == sfa_smem_layout.static_product
     ), "SFA TileTensor tile size must match iterator tile size"
     comptime assert (
-        sfb_d0 * sfb_d1 == sfb_smem_layout.size()
+        sfb_d0 * sfb_d1 == sfb_smem_layout.static_product
     ), "SFB TileTensor tile size must match iterator tile size"
 
     comptime num_sf_tiles = config.num_pipeline_stages
@@ -1652,26 +1653,26 @@ def blackwell_block_scaled_tma_umma_warp_specialized_kernel[
     )
 
     var ptr_tmem_addr: MutPointer[
-        UInt32, origin_of(tmem_addr_storage), address_space=.SHARED
+        UInt32, origin_of(tmem_addr_storage), address_space=.shared
     ] = tmem_addr_storage.unsafe_ptr()
 
     var clc_response = clc_response_storage.unsafe_ptr()
     var clc_full_mbar: MutPointer[
         SharedMemBarrier,
         origin_of(clc_mbars_full_storage),
-        address_space=.SHARED,
+        address_space=.shared,
     ] = clc_mbars_full_storage.unsafe_ptr()
     var clc_empty_mbar: MutPointer[
         SharedMemBarrier,
         origin_of(clc_mbars_empty_storage),
-        address_space=.SHARED,
+        address_space=.shared,
     ] = clc_mbars_empty_storage.unsafe_ptr()
 
     var tmem_dealloc_mbar = tmem_dealloc_mbar_storage.unsafe_ptr()
     var sfb_ready_mbars: MutPointer[
         SharedMemBarrier,
         origin_of(sfb_ready_mbars_storage),
-        address_space=.SHARED,
+        address_space=.shared,
     ] = sfb_ready_mbars_storage.unsafe_ptr()
 
     var warp_id = get_warp_id()
@@ -1751,7 +1752,7 @@ def blackwell_block_scaled_tma_umma_warp_specialized_kernel[
         sfb_dtype,
         config.scaling_kind,
         config.block_tile_shape,
-        config.mma_shape,
+        (config.mma_shape[0], config.mma_shape[1], config.mma_shape[2]),
         accum_type=accum_type,
         cta_group=config.cta_group,
         cluster_shape=config.cluster_shape,
@@ -1763,11 +1764,7 @@ def blackwell_block_scaled_tma_umma_warp_specialized_kernel[
 
     var scheduler = TileScheduler[
         num_stages=config.num_clc_pipeline_stages,
-        cluster_shape=Index[dtype=DType.uint32](
-            config.cluster_shape[0],
-            config.cluster_shape[1],
-            config.cluster_shape[2],
-        ),
+        cluster_shape=config.cluster_shape,
         block_swizzle_size=config.block_swizzle_size,
         rasterize_order=config.raster_order,
     ](cluster_dim, clc_response, clc_full_mbar, clc_empty_mbar)
@@ -1805,8 +1802,8 @@ def blackwell_block_scaled_tma_umma_warp_specialized_kernel[
 
     var num_iters: UInt32 = ceildiv(mnk[2], UInt32(BK))
 
-    comptime MatmulProfilerType[warp_role: UInt32] = MatmulProfileWarp[
-        warp_role, max_profiled_tiles_per_SM
+    comptime MatmulProfilerType = MatmulProfileWarp[
+        _, max_profiled_tiles_per_SM
     ]
 
     comptime if CLUSTER_SIZE > 1:
@@ -1834,13 +1831,19 @@ def blackwell_block_scaled_tma_umma_warp_specialized_kernel[
                     Int(work_info.k_start),
                 )
 
-                # Phase 1: prefetch weight K-groups before PDL wait
+                # Phase 1: prefetch weight K-groups before PDL wait. The
+                # weights (and weight scales) must be loaded straight from
+                # the checkpoint, never written by a predecessor grid.
                 comptime for pf in range(config.prefetch_tiles_n):
                     if UInt32(pf * config.k_group_size) < num_iters:
                         prefetch_stages[pf] = load_mma_pipeline.producer_stage()
                         _prefetch_weight_tiles_sbn[
                             block_tile_shape=config.block_tile_shape,
-                            mma_shape=config.mma_shape,
+                            mma_shape=(
+                                config.mma_shape[0],
+                                config.mma_shape[1],
+                                config.mma_shape[2],
+                            ),
                             num_sf_k_tiles=config.num_sf_k_tiles,
                             cta_group=config.cta_group,
                             k_group_size=config.k_group_size,
@@ -1873,7 +1876,11 @@ def blackwell_block_scaled_tma_umma_warp_specialized_kernel[
                     if UInt32(pf * config.k_group_size) < num_iters:
                         _complete_activation_tiles_sbn[
                             block_tile_shape=config.block_tile_shape,
-                            mma_shape=config.mma_shape,
+                            mma_shape=(
+                                config.mma_shape[0],
+                                config.mma_shape[1],
+                                config.mma_shape[2],
+                            ),
                             num_sf_k_tiles=config.num_sf_k_tiles,
                             cta_group=config.cta_group,
                             k_group_size=config.k_group_size,
@@ -1929,7 +1936,11 @@ def blackwell_block_scaled_tma_umma_warp_specialized_kernel[
                         if pf_iter < num_iters and elect_one_sync():
                             _prefetch_weight_tiles_l2_sbn[
                                 block_tile_shape=config.block_tile_shape,
-                                mma_shape=config.mma_shape,
+                                mma_shape=(
+                                    config.mma_shape[0],
+                                    config.mma_shape[1],
+                                    config.mma_shape[2],
+                                ),
                                 num_sf_k_tiles=config.num_sf_k_tiles,
                                 k_group_size=config.k_group_size,
                                 AB_swapped=config.AB_swapped,
@@ -1947,7 +1958,11 @@ def blackwell_block_scaled_tma_umma_warp_specialized_kernel[
                             )
                     load_AB_SFA[
                         block_tile_shape=config.block_tile_shape,
-                        mma_shape=config.mma_shape,
+                        mma_shape=(
+                            config.mma_shape[0],
+                            config.mma_shape[1],
+                            config.mma_shape[2],
+                        ),
                         num_sf_k_tiles=config.num_sf_k_tiles,
                         cta_group=config.cta_group,
                         k_group_size=config.k_group_size,
@@ -1991,7 +2006,10 @@ def blackwell_block_scaled_tma_umma_warp_specialized_kernel[
     if WarpRole.is_sfb_load():
         with MatmulProfilerType[0](workspace, 0):
             # When AB_swapped=True, SFB is the dynamic activation scale
-            # (user's SFA), so it must not be read before PDL fires.
+            # (user's SFA), so it must not be read before PDL fires. When
+            # unswapped, SFB is a weight scale read before the wait, so it
+            # must be loaded straight from the checkpoint, never written by
+            # a predecessor grid.
             comptime if pdl_level > PDLLevel.OFF and config.AB_swapped:
                 wait_on_dependent_grids()
 
@@ -2015,7 +2033,7 @@ def blackwell_block_scaled_tma_umma_warp_specialized_kernel[
                         config.num_sf_k_tiles,
                         config.k_group_size,
                         config.num_pipeline_stages // config.k_group_size,
-                        sfb_smem_layout.size(),
+                        sfb_smem_layout.static_product,
                     ](
                         work_info,
                         num_iters,
@@ -2036,7 +2054,7 @@ def blackwell_block_scaled_tma_umma_warp_specialized_kernel[
                         config.num_sf_k_tiles,
                         config.k_group_size,
                         config.num_pipeline_stages // config.k_group_size,
-                        sfb_smem_layout.size(),
+                        sfb_smem_layout.static_product,
                     ](
                         work_info,
                         num_iters,
@@ -2179,7 +2197,11 @@ def blackwell_block_scaled_tma_umma_warp_specialized_kernel[
                     for i in range(num_iters // UInt32(config.k_group_size)):
                         consumer_main_loop[
                             block_tile_shape=config.block_tile_shape,
-                            mma_shape=config.mma_shape,
+                            mma_shape=(
+                                config.mma_shape[0],
+                                config.mma_shape[1],
+                                config.mma_shape[2],
+                            ),
                             SFA_NUM_COLS=SFA_NUM_COLS,
                             SFB_NUM_COLS=SFB_NUM_COLS,
                             cta_group=config.cta_group,
@@ -2253,6 +2275,14 @@ def blackwell_block_scaled_tma_umma_warp_specialized_kernel[
             tcgen05_dealloc[Int32(config.cta_group)](tmem_addr, max_tmem_cols)
 
     if WarpRole.is_epilogue():
+        # A closure can read what the predecessor grid writes, such as a
+        # residual. These warps skip the load warp's wait, and the barriers
+        # after that wait do not keep their read-only loads below it (see
+        # `wait_on_dependent_grids`).
+        comptime if pdl_level > PDLLevel.OFF and (
+            has_epilogue_fn or has_compute_fn
+        ):
+            wait_on_dependent_grids()
         named_barrier[Int32(MMA_THREADS + EPILOGUE_THREADS)](1)
         var tmem_addr = ptr_tmem_addr[0]
         var tile_writer = TileWriterType(Pointer(to=c_tma_op))
@@ -2274,7 +2304,7 @@ def blackwell_block_scaled_tma_umma_warp_specialized_kernel[
                 )
 
                 # TileWriter handles: TMEM load -> alpha scale -> SMEM write
-                # -> TMA store -> AccumBarrier.arrive()
+                # -> TMA store -> arrive_consumer()
                 comptime if has_epilogue_fn:
                     tile_writer.write_batched(
                         c_tiles,
@@ -2382,10 +2412,9 @@ def _create_tma_and_launch[
         ceildiv(K, BK) % config.k_group_size == 0
     ), "K iterations must be a multiple of k_group_size"
 
-    comptime assert K % 16 == 0, (
-        "Due to TMA limitations, K must be a multiple of 16 bytes"
-        + " but got K = "
-        + String(K)
+    comptime assert K % 16 == 0, String(
+        t"Due to TMA limitations, K must be a multiple of 16 bytes but got "
+        t"K = {K}"
     )
 
     # A matrix TMA (from TileTensor)
@@ -2431,7 +2460,7 @@ def _create_tma_and_launch[
     comptime sbn_fin_m = (
         sbn_c_m
         if not config.AB_swapped
-        else c_tma_tile_shape.element_types[1].static_value
+        else c_tma_tile_shape.Ts[1].static_value
     )
     comptime sbn_fin_n = (
         sbn_c_n
@@ -2462,7 +2491,7 @@ def _create_tma_and_launch[
         Int64(sfa_5d_tensor.dim[2]()),
         Idx[sf_atom_u16],
     )
-    var sfa_4d_layout = TileLayout(
+    var sfa_4d_layout = Layout(
         sfa_4d_shape,
         Coord(
             Int64(sfa_5d_tensor.dynamic_stride(0) // 2),
@@ -2490,15 +2519,12 @@ def _create_tma_and_launch[
 
     # SFB global pointer and strides for cp.async path.
     # 5D layout: (batch, n_groups, k_tiles, SF_ATOM_M[0], SF_ATOM_M[1]*SF_ATOM_K)
-    var sfb_ptr = sfb_5d_tensor.ptr
+    var sfb_ptr = sfb_5d_tensor.unsafe_ptr()
     var _sfb_k_tiles = Int(sfb_5d_tensor.dim[2]())
     var _sfb_n_stride_val = Int(sfb_5d_tensor.dynamic_stride(1))
     var _sfb_batch_stride_val = Int(sfb_5d_tensor.dynamic_stride(0))
 
     # Shared memory
-    # ctx.default_device_info.shared_memory_per_multiprocessor gives this magic number on B200
-    comptime b200_smem = B200.shared_memory_per_multiprocessor - 1024
-
     comptime SmemType = B200BlockScaledMatmulSmem[
         a_type,
         b_type,
@@ -2531,11 +2557,7 @@ def _create_tma_and_launch[
         type_of(sfa_tma_op).desc_shape,
         transpose_b,
         config=config,
-        cluster_shape=StaticTuple[Int32, 3](
-            Int32(config.cluster_shape[0]),
-            Int32(config.cluster_shape[1]),
-            Int32(config.cluster_shape[2]),
-        ),
+        cluster_shape=config.cluster_shape,
         pdl_level=pdl_level,
         max_profiled_tiles_per_SM=max_profiled_tiles,
         EpilogueFnType=EpilogueFnType,
@@ -2566,7 +2588,7 @@ def _create_tma_and_launch[
     var mnk = StaticTuple[UInt32, 3](UInt32(M), UInt32(N), UInt32(K))
 
     # Profiling workspace
-    var workspace: Span[UInt64, MutAnyOrigin]
+    var workspace: Span[UInt64, MutUntrackedOrigin]
 
     comptime if enable_profiling:
         workspace = MatmulWarpSpecializationWorkSpaceManager[
@@ -2576,7 +2598,7 @@ def _create_tma_and_launch[
         workspace = {}
 
     # Launch kernel
-    ctx.enqueue_function[kernel, dump_asm=False](
+    ctx.enqueue_function[kernel](
         a_tma_op,
         b_tma_op,
         c_tma_op,
@@ -2590,25 +2612,24 @@ def _create_tma_and_launch[
         Int32(_sfb_n_stride_val),
         Int32(_sfb_k_tiles),
         Int32(N_maybe_swapped),
+        execution_config=GridBlockAttributeLaunchConfig(
+            grid_dim=grid_dim,
+            # 1 TMA, 1 SFB_LOAD, 1 MMA, 1 Scheduler, 4 EPILOGUE (+1 SFB_READY for 2CTA)
+            block_dim=(
+                32
+                * (
+                    load_warps
+                    + sfb_load_warps
+                    + sfb_ready_warps
+                    + mma_warps
+                    + scheduler_warps
+                    + epilogue_warps
+                )
+            ),
+            shared_mem_bytes=smem_size,
+            attributes=pdl_launch_attributes(pdl_level),
+        ),
         host_args=(epilogue_fn, compute_fn),
-        grid_dim=grid_dim,
-        # 1 TMA, 1 SFB_LOAD, 1 MMA, 1 Scheduler, 4 EPILOGUE (+1 SFB_READY for 2CTA)
-        block_dim=(
-            32
-            * (
-                load_warps
-                + sfb_load_warps
-                + sfb_ready_warps
-                + mma_warps
-                + scheduler_warps
-                + epilogue_warps
-            )
-        ),
-        shared_mem_bytes=smem_size,
-        func_attribute=FuncAttribute.MAX_DYNAMIC_SHARED_SIZE_BYTES(
-            UInt32(b200_smem)
-        ),
-        attributes=pdl_launch_attributes(pdl_level),
     )
 
     comptime if enable_profiling:
@@ -2802,11 +2823,11 @@ def _blackwell_block_scaled_matmul_tma_umma_warp_specialized[
                 Idx[1],
             )
 
-    var sfa_5d_layout = TileLayout(
+    var sfa_5d_layout = Layout(
         _scales_5d_shape(a_scales_tensor), _scales_5d_stride(a_scales_tensor)
     )
     var sfa_5d_tensor = a_scales_tensor.as_imm().reshape(sfa_5d_layout)
-    var sfb_5d_layout = TileLayout(
+    var sfb_5d_layout = Layout(
         _scales_5d_shape(b_scales_tensor), _scales_5d_stride(b_scales_tensor)
     )
     var sfb_5d_tensor = b_scales_tensor.as_imm().reshape(sfb_5d_layout)

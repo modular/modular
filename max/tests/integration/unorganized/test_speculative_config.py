@@ -18,7 +18,7 @@ import logging
 from types import SimpleNamespace
 
 import pytest
-from max.nn.sampling.rejection_sampler import (
+from max.nn._graph_ops.sampling import (
     AcceptanceSampler,
     compute_synthetic_acceptance_base_rate,
 )
@@ -70,7 +70,15 @@ def test_speculative_config_model_copy_update() -> None:
     config = SpeculativeConfig(speculative_method="dflash")
     patched = config.model_copy(update={"num_speculative_tokens": 7})
     assert patched.num_speculative_tokens == 7
+    assert patched.model_fields_set == {"speculative_method", "verify_widths"}
+    assert patched.model_dump(exclude_unset=True)["num_speculative_tokens"] == 7
     assert config.num_speculative_tokens is None
+
+    adaptive = patched.model_copy(update={"num_speculative_tokens": [7, 3, 3]})
+    assert adaptive.num_speculative_tokens == 7
+    assert adaptive.adaptive_verify_widths == (3, 7)
+    with pytest.raises(ValueError, match="num_speculative_tokens"):
+        config.model_copy(update={"verify_widths": 7})
 
 
 def test_rejection_sampling_strategy_is_rejected() -> None:
@@ -133,6 +141,41 @@ def test_sampled_draft_proposal_rejects_relaxed_acceptance() -> None:
     assert SpeculativeConfig(
         use_relaxed_acceptance_for_thinking=True
     ).use_relaxed_acceptance_for_thinking
+
+
+@pytest.mark.parametrize(
+    "method", ["mtp", "dspark"], ids=["argmax_mtp", "block_driver"]
+)
+def test_per_row_verify_refuses_a_synthetic_acceptance_rate(
+    method: str,
+) -> None:
+    """Checks that per-row verification rejects a synthetic acceptance rate."""
+    with pytest.raises(ValueError, match="synthetic_acceptance_rate"):
+        SpeculativeConfig.model_validate(
+            {
+                "speculative_method": method,
+                "num_speculative_tokens": 3,
+                "per_row_verify": True,
+                "synthetic_acceptance_rate": 0.0,
+            }
+        )
+
+    per_row = SpeculativeConfig.model_validate(
+        {
+            "speculative_method": method,
+            "num_speculative_tokens": 3,
+            "per_row_verify": True,
+        }
+    )
+    assert per_row.per_row_verify
+    synthetic = SpeculativeConfig.model_validate(
+        {
+            "speculative_method": method,
+            "num_speculative_tokens": 3,
+            "synthetic_acceptance_rate": 0.7,
+        }
+    )
+    assert synthetic.synthetic_acceptance_rate == 0.7
 
 
 @pytest.mark.parametrize("num_steps", [1, 2, 3, 5, 7, 10])

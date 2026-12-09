@@ -120,7 +120,7 @@ def _launch_default[
     a: TileTensor[mut=False, dtype, ...],
     b: TileTensor[mut=False, dtype, ...],
     c: TileTensor[mut=True, c_dtype, ...],
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
 ) raises:
     """Host launcher for the AMDMatmul "standard" 256x256 FP8 config.
 
@@ -201,11 +201,11 @@ def _get_run_name[
     var m_str = String(shape_c[0], "_dynamic")
     var n_str = String(
         shape_c[1],
-        "_dynamic" if not shape_c.element_types[1].is_static_value else "",
+        "_dynamic" if not shape_c.Ts[1].is_static_value else "",
     )
     var k_str = String(
         shape_a[1],
-        "_dynamic" if not shape_a.element_types[1].is_static_value else "",
+        "_dynamic" if not shape_a.Ts[1].is_static_value else "",
     )
     var transpose_b_str = String(
         "/transpose_b=", "True" if transpose_b else "False"
@@ -241,7 +241,7 @@ def _bench_one_kernel[
     bk_4wave: Int = 0,
     num_splits: Int = 1,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut b: Bench,
     cb_a: CacheBustingBuffer[dtype],
     cb_b: CacheBustingBuffer[dtype],
@@ -281,7 +281,7 @@ def _bench_one_kernel[
         imm,
     }:
         @inline(.always)
-        def kernel_launch(ctx: DeviceContext, iteration: Int) raises {imm}:
+        def kernel_launch(ctx: DeviceContext[], iteration: Int) raises {imm}:
             var tensor_a = TileTensor(
                 cb_a.offset_ptr(iteration), row_major(shape_a)
             )
@@ -369,7 +369,7 @@ def bench_shape[
     bn_4wave: Int,
     bk_4wave: Int,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut b: Bench,
     M: Int,
     n: NType,
@@ -556,28 +556,22 @@ def main() raises:
     var single_M = Int(arg_parse("M", -1))
     var ms = _shape_set_m_values(shape_set_id, N, single_M)
 
-    print(
-        "bench_amd_matmul: dtype=",
-        String(dtype),
-        " N=",
-        N,
-        " K=",
-        K,
-        " shape_set=",
-        _shape_set_label[shape_set_id](),
-        " kernels=[",
-        "default " if run_default else "",
-        "ping_pong " if run_ping_pong else "",
-        "4wave " if run_4wave else "",
-        "vendor " if run_vendor else "",
-        String("4wave_split_k(", num_splits, ") ") if run_4wave_split_k else "",
+    var default_label = "default " if run_default else ""
+    var ping_pong_label = "ping_pong " if run_ping_pong else ""
+    var four_wave_label = "4wave " if run_4wave else ""
+    var vendor_label = "vendor " if run_vendor else ""
+    var split_k_label = String(
+        "4wave_split_k(", num_splits, ") "
+    ) if run_4wave_split_k else ""
+    var block_label = (
         String(" bm/bn/bk=", bm_4wave, "/", bn_4wave, "/", bk_4wave) if bm_4wave
         > 0
-        or bk_4wave > 0 else "",
-        "] M sweep=",
-        len(ms),
-        " values",
-        sep="",
+        or bk_4wave > 0 else ""
+    )
+    print(
+        t"bench_amd_matmul:"
+        t" dtype={String(dtype)} N={N} K={K} shape_set={_shape_set_label[shape_set_id]()} kernels=[{default_label}{ping_pong_label}{four_wave_label}{vendor_label}{split_k_label}{block_label}]"
+        t" M sweep={len(ms)} values"
     )
 
     var m = Bench()

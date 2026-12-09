@@ -62,8 +62,9 @@ def packed_fp4_load_3d_kernel[
     tile_rows: Int,
     tile_shape: Coord,
     desc_shape: Coord,
+    dst_origin: MutOrigin,
 ](
-    dst: TileTensor[DType.uint8, DstLayout, MutAnyOrigin],
+    dst: TileTensor[DType.uint8, DstLayout, dst_origin],
     tma_tile: TMATensorTile[DType.uint8, tile_shape, desc_shape],
 ):
     """Loads one `(1, tile_rows, 128)` padded FP4 tile and copies it out raw.
@@ -72,13 +73,13 @@ def packed_fp4_load_3d_kernel[
     `[b * rows_roundup, (b + 1) * rows_roundup)`.
     """
     var smem_tile = stack_allocation[
-        dtype=DType.uint8, address_space=.SHARED, alignment=1024
+        dtype=DType.uint8, address_space=.shared, alignment=1024
     ](row_major[tile_rows, FP4_BOX_SMEM_BYTES]())
 
     var mbar = unsafe_stack_allocation[
         1,
         SharedMemBarrier,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=8,
     ]()
 
@@ -140,17 +141,8 @@ def test_packed_fp4_load_3d[
     ]()
 
     print(
-        "test_packed_fp4_load_3d batch=",
-        batch,
-        " rows=",
-        rows,
-        " k_elems=",
-        k_elems,
-        " tile_rows=",
-        tile_rows,
-        " swizzle=",
-        swizzle_mode,
-        sep="",
+        t"test_packed_fp4_load_3d"
+        t" batch={batch} rows={rows} k_elems={k_elems} tile_rows={tile_rows} swizzle={swizzle_mode}"
     )
 
     comptime num_bytes = batch * rows * k_bytes
@@ -186,9 +178,10 @@ def test_packed_fp4_load_3d[
         tile_rows,
         type_of(tma_tensor).tile_shape,
         type_of(tma_tensor).desc_shape,
+        dst_origin=origin_of(dst_device),
     ]
     ctx.enqueue_function[kernel](
-        TileTensor(dst_device, dst_layout).as_unsafe_any_origin(),
+        TileTensor(dst_device, dst_layout),
         tma_tensor,
         grid_dim=(num_k_tiles, rows_roundup // tile_rows, batch),
         block_dim=(128),

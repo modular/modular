@@ -14,7 +14,7 @@
 
 NOTE: This module is maintained for backward compatibility with grouped_matmul
 implementations that depend on internal functions (WarpRole, consumer_main_loop,
-stsm_helper, accum_arrive).
+stsm_helper).
 The helper surface is TileTensor-native; legacy callers should adapt at their
 own boundary before entering this module.
 
@@ -30,10 +30,6 @@ from max.gpu.primitives.cluster import elect_one_sync
 from max.gpu.host.nvidia.tma import TensorMapSwizzle
 from max.gpu.compute.mma import st_matrix
 from max.gpu.compute.arch.mma_nvidia_sm100 import *
-from max.gpu.sync import (
-    umma_arrive_leader_cta,
-    mbarrier_arrive,
-)
 from max.gpu.compute.arch.tcgen05 import *
 from layout import (
     Coord,
@@ -43,13 +39,14 @@ from layout import (
     row_major,
 )
 from layout.swizzle import Swizzle
-from layout.tile_layout import Layout as TileLayout, TensorLayout
+from layout.layout import Layout, TensorLayout
 from structured_kernels.tile_types import SMemTileArray2D
 
-from std.utils.index import Index, IndexList
+from std.utils.coord import Coord, DynamicCoord
+from std.utils.index import Index
 
 from ....arch.sm100 import MmaOpSM100_SS
-from .pipeline import ProducerConsumerPipeline, MbarPtr
+from .pipeline import ProducerConsumerPipeline
 
 
 @fieldwise_init
@@ -131,10 +128,10 @@ def consumer_main_loop[
     pipeline_stages: Int,
     /,
     *,
-    block_tile_shape: IndexList[3],
-    mma_shape: IndexList[3],
+    block_tile_shape: Tuple[Int, Int, Int],
+    mma_shape: Tuple[Int, Int, Int],
     cta_group: Int = 1,
-    cluster_shape: IndexList[3] = Index(1, 1, 1),
+    cluster_shape: Tuple[Int, Int, Int] = (1, 1, 1),
     k_group_size: Int = 1,
 ](
     tmem_addr: UInt32,
@@ -204,7 +201,7 @@ def f32_frag_to_smem[
         MutAnyOrigin,
         # Shared memory is raw-pointer addressed so pin DefaultEngine.
         Engine=DefaultEngine[element_width=1],
-        address_space=.SHARED,
+        address_space=.shared,
     ],
 ):
     """Writes an FP32 TCGEN05 accumulator fragment to a swizzled shared-memory tile.
@@ -269,7 +266,7 @@ def stsm_helper[
         MutAnyOrigin,
         # Shared memory is raw-pointer addressed so pin DefaultEngine.
         Engine=DefaultEngine[element_width=1],
-        address_space=.SHARED,
+        address_space=.shared,
     ],
     warp_offset: UInt32 = 0,
 ):
@@ -308,14 +305,8 @@ def stsm_helper[
     # the dst row offset.
     comptime stride0 = dst.static_stride[0]
     comptime stride1 = dst.static_stride[1]
-    comptime assert stride1 == 1, (
-        "stride1 must be 1. Got: "
-        + String(stride1)
-        + " for strides ("
-        + String(stride0)
-        + ", "
-        + String(stride1)
-        + ")"
+    comptime assert stride1 == 1, String(
+        t"stride1 must be 1. Got: {stride1} for strides ({stride0}, {stride1})"
     )
     comptime shape0 = dst.static_shape[
         1
@@ -323,7 +314,7 @@ def stsm_helper[
     # the layout looks like
     # https://docs.nvidia.com/cuda/parallel-thread-execution/#tcgen05-matrix-fragments-shape-16256b
     # but transposed and coalesced by 8 elements.
-    comptime trans_st_matrix_layout = TileLayout(
+    comptime trans_st_matrix_layout = Layout(
         Coord(Idx[8], Idx[2], Idx[2]),
         Coord(Idx[stride0], Idx[8 * stride1], Idx[8 * stride0]),
     )
@@ -363,33 +354,6 @@ def stsm_helper[
             comptime for _j in range(cast_width):
                 v[k * cast_width + _j] = casted[_j]
         st_matrix[simd_width=stmtx_simd_width, transpose=transpose_c](
-            dst.ptr.unsafe_offset(offset),
+            dst.unsafe_ptr().unsafe_offset(offset),
             bitcast[.float32, stmtx_simd_width](v),
-        )
-
-
-@inline(.always)
-def accum_arrive[
-    cta_group: Int
-](mma_output_pipeline: ProducerConsumerPipeline, mma_output_stage: UInt32):
-    """Signals arrival at the MMA output pipeline barrier for a given stage.
-
-    Dispatches between a plain `mbarrier_arrive` for single-CTA groups and
-    `umma_arrive_leader_cta` for multi-CTA UMMA groups, where only the leader
-    CTA signals arrival.
-
-    Parameters:
-        cta_group: Number of CTAs in the UMMA group.
-
-    Args:
-        mma_output_pipeline: Producer-consumer pipeline tracking MMA completion.
-        mma_output_stage: Pipeline stage index to arrive at.
-    """
-    comptime if cta_group == 1:
-        _ = mbarrier_arrive(
-            rebind[MbarPtr](mma_output_pipeline.consumer_mbar(mma_output_stage))
-        )
-    else:
-        umma_arrive_leader_cta(
-            rebind[MbarPtr](mma_output_pipeline.consumer_mbar(mma_output_stage))
         )

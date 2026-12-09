@@ -16,7 +16,7 @@ The checkpoint carries no ``model.`` prefix and names every module after the
 reference ``inference/model.py`` attributes, so the MAX modules are named to
 match. The one exception is a block's mHC triple: the checkpoint stores
 ``hc_attn_fn`` flat on the block, and the model holds it in a
-:class:`~max.nn.HyperConnection` as ``hc_attn.hc_fn``. Beyond that, the
+:class:`~max.nn.legacy.HyperConnection` as ``hc_attn.hc_fn``. Beyond that, the
 adapter changes the *storage* of the quantized tensors, which the reference's
 ``convert.py`` step would otherwise do:
 
@@ -29,10 +29,11 @@ adapter changes the *storage* of the quantized tensors, which the reference's
   ``[E, N, K/2]`` uint8 tensors of :class:`DeepseekV4RoutedExperts`
   (``gate_up_proj`` = ``[w1; w3]`` along N, ``down_proj`` = ``w2``) with
   ``[E, N, K/32]`` e8m0 scales; the grouped W4A8 kernel reads both as is.
-* the compressors' ``wkv`` / ``wgate`` and every norm weight are stored bf16
-  but declared float32 by the reference, which upcasts them on load; so does
-  this adapter (exact). ``head`` is the exception: the reference upcasts it
-  too, but here it stays bf16 (see ``DeepseekV4._lm_head``).
+* every norm weight is stored bf16 but declared float32 by the reference,
+  which upcasts it on load; so does this adapter (exact). ``head`` and the
+  compressors' ``wkv`` / ``wgate`` are the exceptions: the reference upcasts
+  them too, but here they stay bf16 (see ``DeepseekV4._lm_head`` and
+  :class:`~.layers.DeepseekV4Compressor`).
 * everything else (bf16 / f32 / the int64 ``tid2eid`` tables) passes through.
 
 Last, projections that read the same input are stacked along N into one
@@ -57,7 +58,12 @@ import re
 from collections.abc import Mapping
 
 import numpy as np
-from max.driver import Buffer, DLPackArray, bfloat16_as_uint16_to_float32
+from max.driver import (
+    Buffer,
+    DLPackArray,
+    bfloat16_as_uint16_to_float32,
+    is_virtual_device_mode,
+)
 from max.dtype import DType
 from max.graph.type import Shape
 from max.graph.weights import WeightData, Weights
@@ -82,13 +88,8 @@ GATE_UP_PROJ = "gate_up_proj"
 DOWN_PROJ = "down_proj"
 
 # bf16 in the checkpoint, float32 in the reference (and here), which upcasts
-# them on load: the compressor's raw projections (it pools in float32), every
-# norm weight (``*norm.weight``).
-_FLOAT32_WEIGHTS = (
-    ".compressor.wkv.weight",
-    ".compressor.wgate.weight",
-    "norm.weight",
-)
+# them on load: every norm weight (``*norm.weight``).
+_FLOAT32_WEIGHTS = ("norm.weight",)
 
 _FP8_WEIGHT_BLOCK = 128
 
@@ -194,6 +195,27 @@ def stack_projections(state_dict: dict[str, WeightData]) -> None:
                 )
 
 
+def _stack_rows(
+    experts: Mapping[int, Mapping[str, np.ndarray]],
+    ids: list[int],
+    keys: tuple[str, ...],
+) -> np.ndarray:
+    """Stacks each expert's ``keys`` tensors, joined along rows, by expert id.
+
+    Virtual devices only compile, so nothing reads these bytes. The zeros are
+    then left unwritten, and pages the OS has not touched take no host memory.
+    """
+    first = [experts[ids[0]][key] for key in keys]
+    out = np.zeros(
+        (len(ids), sum(part.shape[0] for part in first), *first[0].shape[1:]),
+        dtype=first[0].dtype,
+    )
+    if not is_virtual_device_mode():
+        for row, e in zip(out, ids, strict=True):
+            np.concatenate([experts[e][key] for key in keys], axis=0, out=row)
+    return out
+
+
 def stack_experts(
     experts: Mapping[int, Mapping[str, np.ndarray]], prefix: str
 ) -> dict[str, WeightData]:
@@ -206,22 +228,10 @@ def stack_experts(
     ids = sorted(experts)
     if ids != list(range(len(ids))):
         raise ValueError(f"{prefix}: expert ids are not dense: {ids}")
-    gate_up = np.stack(
-        [
-            np.concatenate([experts[e]["w1"], experts[e]["w3"]], axis=0)
-            for e in ids
-        ]
-    )
-    gate_up_scale = np.stack(
-        [
-            np.concatenate(
-                [experts[e]["w1.scale"], experts[e]["w3.scale"]], axis=0
-            )
-            for e in ids
-        ]
-    )
-    down = np.stack([experts[e]["w2"] for e in ids])
-    down_scale = np.stack([experts[e]["w2.scale"] for e in ids])
+    gate_up = _stack_rows(experts, ids, ("w1", "w3"))
+    gate_up_scale = _stack_rows(experts, ids, ("w1.scale", "w3.scale"))
+    down = _stack_rows(experts, ids, ("w2",))
+    down_scale = _stack_rows(experts, ids, ("w2.scale",))
     return {
         f"{prefix}.{GATE_UP_PROJ}.weight": with_dtype(
             gate_up, DType.uint8, f"{prefix}.{GATE_UP_PROJ}.weight"

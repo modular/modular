@@ -36,7 +36,7 @@ from std.sys import size_of
 
 from max.gpu import thread_idx, warp_id as get_warp_id
 from max.gpu.sync import barrier
-from max.gpu.host import DeviceContext, FuncAttribute
+from max.gpu.host import DeviceContext
 from max.gpu.host.nvidia.tma import (
     TensorMapSwizzle,
     prefetch_tma_descriptor,
@@ -224,7 +224,7 @@ def dense_mma_ws_ts_kernel[
 
     # ---- Dynamic shared memory base pointer ----
     var smem_base = external_memory[
-        UInt8, address_space=.SHARED, alignment=128
+        UInt8, address_space=.shared, alignment=128
     ]()
 
     # ---- Q SMEM region ----
@@ -347,7 +347,7 @@ def dense_mma_ws_ts_kernel[
         ACCUM_TYPE,  # d_type
         OP_TYPE,  # a_type (bf16)
         OP_TYPE,  # b_type (bf16)
-        Index[dtype=DType.uint32](MMA_M, MMA_N),
+        (UInt32(MMA_M), UInt32(MMA_N)),
         transpose_b=True,
     ]()
 
@@ -495,7 +495,7 @@ def sparse_mma_ws_ts_kernel[
 
     # ---- Dynamic shared memory base pointer ----
     var smem_base = external_memory[
-        UInt8, address_space=.SHARED, alignment=128
+        UInt8, address_space=.shared, alignment=128
     ]()
 
     # ---- Q SMEM region ----
@@ -625,7 +625,7 @@ def sparse_mma_ws_ts_kernel[
         accum_type,
         op_type,
         op_type,
-        Index[dtype=DType.uint32](mma_m, mma_n),
+        (UInt32(mma_m), UInt32(mma_n)),
         transpose_b=True,
     ]()
 
@@ -728,9 +728,6 @@ def test_dense_mma_ws_ts(ctx: DeviceContext) raises:
         grid_dim=(1, 1),
         block_dim=(NUM_THREADS),
         shared_mem_bytes=TOTAL_SMEM_BYTES,
-        func_attribute=FuncAttribute.MAX_DYNAMIC_SHARED_SIZE_BYTES(
-            UInt32(TOTAL_SMEM_BYTES)
-        ),
     )
     ctx.synchronize()
 
@@ -764,7 +761,7 @@ def test_dense_mma_ws_ts(ctx: DeviceContext) raises:
 
     # Build TileTensors for the naive kernel.
     # C (output) is mutable; A and B are immutable to match the
-    # ImmutAnyOrigin parameters that matmul_kernel_naive expects.
+    # ImmAnyOrigin parameters that matmul_kernel_naive expects.
     var q_device_ptr = q_inp.device_tensor().unsafe_ptr()
     var k_device_ptr = k_inp.device_tensor().unsafe_ptr()
 
@@ -773,13 +770,13 @@ def test_dense_mma_ws_ts(ctx: DeviceContext) raises:
         row_major(P_REF_ROWS, P_REF_COLS),
     )
     var a_tt = TileTensor(
-        ImmPointer[Scalar[OP_TYPE], ImmutAnyOrigin](
+        ImmPointer[Scalar[OP_TYPE], ImmAnyOrigin](
             unsafe_from_address=Int(q_device_ptr)
         ),
         row_major(ROWS, COLS),
     )
     var b_tt = TileTensor(
-        ImmPointer[Scalar[OP_TYPE], ImmutAnyOrigin](
+        ImmPointer[Scalar[OP_TYPE], ImmAnyOrigin](
             unsafe_from_address=Int(k_device_ptr)
         ),
         row_major(K_ROWS, K_COLS),
@@ -983,9 +980,6 @@ def test_sparse_mma_ws_ts[
         grid_dim=(1, 1),
         block_dim=(num_threads),
         shared_mem_bytes=total_smem_bytes,
-        func_attribute=FuncAttribute.MAX_DYNAMIC_SHARED_SIZE_BYTES(
-            UInt32(total_smem_bytes)
-        ),
     )
     ctx.synchronize()
 
@@ -1017,13 +1011,13 @@ def test_sparse_mma_ws_ts[
         row_major(p_ref_rows, p_ref_cols),
     )
     var a_tt = TileTensor(
-        ImmPointer[Scalar[op_type], ImmutAnyOrigin](
+        ImmPointer[Scalar[op_type], ImmAnyOrigin](
             unsafe_from_address=Int(q_device_ptr)
         ),
         row_major(rows, cols),
     )
     var b_tt = TileTensor(
-        ImmPointer[Scalar[op_type], ImmutAnyOrigin](
+        ImmPointer[Scalar[op_type], ImmAnyOrigin](
             unsafe_from_address=Int(k_ref_device.unsafe_ptr())
         ),
         row_major(rows, cols),
@@ -1177,7 +1171,7 @@ def test_sparse_paged_mma_ws_ts[
 
     # ---- Build the 6D blocks tensor ----
     # Shape: [num_blocks, kv_dim, num_layers, page_size, num_heads, head_size]
-    comptime pg_shape_6d = IndexList[6](
+    comptime pg_shape_6d = Index(
         num_blocks,
         kv_dim,
         num_layers,
@@ -1194,8 +1188,8 @@ def test_sparse_paged_mma_ws_ts[
         kv_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     comptime BlocksLayout = Collection.blocks_tt_layout
@@ -1318,9 +1312,6 @@ def test_sparse_paged_mma_ws_ts[
         grid_dim=(1, 1),
         block_dim=(num_threads),
         shared_mem_bytes=total_smem_bytes,
-        func_attribute=FuncAttribute.MAX_DYNAMIC_SHARED_SIZE_BYTES(
-            UInt32(total_smem_bytes)
-        ),
     )
     ctx.synchronize()
 
@@ -1352,13 +1343,13 @@ def test_sparse_paged_mma_ws_ts[
         row_major(p_ref_rows, p_ref_cols),
     )
     var a_tt = TileTensor(
-        ImmPointer[Scalar[op_type], ImmutAnyOrigin](
+        ImmPointer[Scalar[op_type], ImmAnyOrigin](
             unsafe_from_address=Int(q_device_ptr)
         ),
         row_major(rows, cols),
     )
     var b_tt = TileTensor(
-        ImmPointer[Scalar[op_type], ImmutAnyOrigin](
+        ImmPointer[Scalar[op_type], ImmAnyOrigin](
             unsafe_from_address=Int(k_ref_device.unsafe_ptr())
         ),
         row_major(topk, row_width),

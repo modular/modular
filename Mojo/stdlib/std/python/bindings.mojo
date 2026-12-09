@@ -55,13 +55,19 @@ from std.utils import Variant
 # Global `PyTypeObject` Registration
 # ===-----------------------------------------------------------------------===#
 
-comptime MOJO_PYTHON_TYPE_OBJECTS = _Global[
+comptime MojoPythonTypeObjects = _Global[
     StorageType=Dict[StaticString, PythonObject],
     "MOJO_PYTHON_TYPE_OBJECTS",
     Dict[StaticString, PythonObject].__init__,
 ]
 """Mapping of Mojo type identifiers to unique `PyTypeObject*` binding
 that Mojo type to this CPython interpreter instance."""
+
+
+@doc_hidden
+@deprecated(use=MojoPythonTypeObjects)
+comptime MOJO_PYTHON_TYPE_OBJECTS = MojoPythonTypeObjects
+"""Alias for `MojoPythonTypeObjects`."""
 
 
 def _register_py_type_object(
@@ -81,7 +87,7 @@ def _register_py_type_object(
         If a Python type object has already been registered in the current
         session for the provided type id.
     """
-    var type_dict = MOJO_PYTHON_TYPE_OBJECTS.get_or_create_ptr()
+    var type_dict = MojoPythonTypeObjects.get_or_create_ptr()
 
     if type_id in type_dict[]:
         raise Error(
@@ -114,7 +120,7 @@ def lookup_py_type_object[T: AnyType]() raises -> PythonObject:
         If no `PythonTypeBuilder` was ever finalized for type `T`, or if no
         Python type object has been registered for the provided type identifier.
     """
-    var type_dict = MOJO_PYTHON_TYPE_OBJECTS.get_or_create_ptr()
+    var type_dict = MojoPythonTypeObjects.get_or_create_ptr()
 
     # FIXME(MSTDL-1580):
     #   This should use a unique compiler type ID, not the Python name of this
@@ -174,7 +180,7 @@ struct PyMojoObject[T: Deinitable](Movable where conforms_to(T, Movable)):
     """Whether the Mojo value has been initialized."""
 
 
-def _tp_dealloc_wrapper[T: Deinitable](py_self: PyObjectPtr) abi("C"):
+def _tp_dealloc_wrapper[T: Deinitable](py_self: PyObjectPtr) abi(.c):
     """Python-compatible wrapper for deallocating a `PyMojoObject`.
 
     This function serves as the tp_dealloc slot for Python type objects that
@@ -202,7 +208,7 @@ def _tp_dealloc_wrapper[T: Deinitable](py_self: PyObjectPtr) abi("C"):
 
 def _tp_repr_wrapper[
     T: Deinitable
-](py_self: PyObjectPtr) abi("C") -> PyObjectPtr:
+](py_self: PyObjectPtr) abi(.c) -> PyObjectPtr:
     """Python-compatible wrapper for generating string representation of a
     `PyMojoObject`.
 
@@ -574,7 +580,7 @@ struct PythonTypeBuilder(Copyable):
     var basicsize: Int
     """The required allocation size to hold an instance of this type as a Python object."""
 
-    var _slots: Dict[Int, OptionalPointer[NoneType, MutUntrackedOrigin]]
+    var _slots: Dict[Int, Optional[Pointer[NoneType, MutUntrackedOrigin]]]
     """Dictionary of Python type slots that define the behavior of the type, mapping slot number to function pointer."""
 
     var methods: List[PyMethodDef]
@@ -681,13 +687,11 @@ struct PythonTypeBuilder(Copyable):
             0,
             Py_TPFLAGS_DEFAULT,
             # Note: This pointer is only "read-only" by PyType_FromSpec.
-            slots.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+            slots.unsafe_ptr(),
         )
 
         # Construct a Python 'type' object from our type spec.
-        var type_obj_ptr = cpython.PyType_FromSpec(
-            Pointer(to=type_spec).as_unsafe_any_origin()
-        )
+        var type_obj_ptr = cpython.PyType_FromSpec(Pointer(to=type_spec))
 
         if not type_obj_ptr:
             raise cpython.get_error()
@@ -699,9 +703,8 @@ struct PythonTypeBuilder(Copyable):
         # correctness. This check here ensures that the user is not accidentally
         # creating multiple `PyTypeObject` instances that bind the same Mojo
         # type.
-        var type_id = self._type_id
-        if type_id:
-            _register_py_type_object(type_id[], type_obj)
+        if case .some(type_id) = self._type_id:
+            _register_py_type_object(type_id, type_obj)
 
         Python.add_object(module, self.type_name, type_obj)
         self.methods.clear()
@@ -1192,7 +1195,7 @@ def _set_python_error(
     var error_type = cpython.get_error_global(exc_type.global_name)
     cpython.PyErr_SetString(
         error_type,
-        error_message.as_c_string_span().ptr().as_unsafe_any_origin(),
+        error_message.as_c_string_span().ptr(),
     )
 
 
@@ -1242,23 +1245,21 @@ def raise_python_exception(
 
 def _py_init_function_nonregistered(
     py_self_ptr: PyObjectPtr, args_ptr: PyObjectPtr, kwargs_ptr: PyObjectPtr
-) abi("C") -> c_int:
+) abi(.c) -> c_int:
     ref cpython = Python().cpython()
     var error_type = cpython.get_error_global("PyExc_TypeError")
-    cpython.PyErr_SetString(
-        error_type,
+    comptime message = (
         "No initializer registered for this type. Use def_py_init() or"
-        " def_init_defaultable() to register an initializer.".as_c_string_span()
-        .ptr()
-        .as_unsafe_any_origin(),
+        " def_init_defaultable() to register an initializer."
     )
+    cpython.PyErr_SetString(error_type, message.as_c_string_span().ptr())
     return -1
 
 
 def _py_new_function_wrapper[
     T: AnyType
 ](subtype: PyTypeObjectPtr, args_ptr: PyObjectPtr, kwargs_ptr: PyObjectPtr) abi(
-    "C"
+    .c
 ) -> PyObjectPtr:
     try:
         return _unsafe_alloc[T](subtype)
@@ -1270,7 +1271,7 @@ def _py_init_function_wrapper[
     T: Movable & Deinitable,
     init_func: def(out T, args: PythonObject, kwargs: PythonObject) thin raises,
 ](py_self: PyObjectPtr, args_ptr: PyObjectPtr, kwargs_ptr: PyObjectPtr) abi(
-    "C"
+    .c
 ) -> c_int:
     """Wrapper function that adapts a Mojo `PyInitFunction` to be callable from
     Python.
@@ -1302,7 +1303,7 @@ def _raising_py_init_wrapper[
 def _py_c_function_wrapper[
     user_func: GenericPyFunction
 ](py_self_ptr: PyObjectPtr, args_ptr: PyObjectPtr, kwargs_ptr: PyObjectPtr) abi(
-    "C"
+    .c
 ) -> PyObjectPtr:
     """
     1. Wraps a raw Python C function to convert raw `PyObjectPtr`s to `PythonObject`s.
@@ -1491,7 +1492,7 @@ def _py_function_fastcall_wrapper[
     py_self_ptr: PyObjectPtr,
     args: Pointer[PyObjectPtr, MutUntrackedOrigin],
     nargs: Py_ssize_t,
-) abi("C") -> PyObjectPtr:
+) abi(.c) -> PyObjectPtr:
     """Build a `METH_FASTCALL`-shaped wrapper around a non-kwargs user Python
     function.
 
@@ -1519,8 +1520,8 @@ def _py_function_fastcall_wrapper[
         # CPython's vectorcall protocol (PEP 590) guarantees `args` is
         # non-null for every METH_FASTCALL invocation, including the
         # `nargs == 0` case (CPython hands the callee a pointer into a
-        # cached empty tuple). `_dispatch_fast` therefore accepts a plain
-        # `Pointer` rather than `OptionalPointer`.
+        # cached empty tuple). `_dispatch_python_object_function` therefore
+        # accepts a plain `Pointer` rather than `Optional[Pointer]`.
         return _dispatch_python_object_function[func](
             args, Int(nargs)
         ).steal_data()
@@ -1542,7 +1543,7 @@ def _py_method_typed_fastcall_wrapper[
     py_self_ptr: PyObjectPtr,
     args: Pointer[PyObjectPtr, MutUntrackedOrigin],
     nargs: Py_ssize_t,
-) abi("C") -> PyObjectPtr:
+) abi(.c) -> PyObjectPtr:
     try:
         var py_self = PythonObject(from_borrowed=py_self_ptr)
         var self_ptr = py_self.downcast_value_ptr[SelfType]()
@@ -1563,7 +1564,7 @@ def _py_method_fastcall_wrapper[
     py_self_ptr: PyObjectPtr,
     args: Pointer[PyObjectPtr, MutUntrackedOrigin],
     nargs: Py_ssize_t,
-) abi("C") -> PyObjectPtr:
+) abi(.c) -> PyObjectPtr:
     try:
         var py_self = PythonObject(from_borrowed=py_self_ptr)
         return _dispatch_python_object_method[method](
@@ -1761,13 +1762,12 @@ def check_arguments_arity(
                indicating whether too few or too many arguments were provided.
     """
     # This overload (and the `(arity, arg_count)` overload below) exists
-    # because the generic dispatch templates in `_python_func.mojo`
-    # (`_dispatch_kwargs`, `_dispatch_fast`) don't have access to the
-    # registered function name. The wrappers that invoke them
+    # because the generic `_dispatch_python_object_*` templates don't have
+    # access to the registered function name. The wrappers that invoke them
     # (`_py_kwargs_function_wrapper`, `_py_function_fastcall_wrapper`) decay to
     # `thin -> ...` C function pointers for CPython's `PyMethodDef`
     # table, which means they cannot capture any runtime state - so a
-    # runtime `func_name: StringSlice` cannot be threaded down to the
+    # runtime `func_name: StringSpan` cannot be threaded down to the
     # dispatch site. Threading it as a `comptime` parameter would force
     # `func_name` to be `comptime` on `def_function` / `def_method` /
     # `def_staticmethod`, a breaking change for thousands of callers.
@@ -1781,7 +1781,7 @@ def check_arguments_arity(
 def check_arguments_arity(
     arity: Int,
     args: PythonObject,
-    func_name: StringSlice,
+    func_name: StringSpan,
 ) raises:
     """Validate that the provided arguments match the expected function arity.
 
@@ -1834,7 +1834,7 @@ def check_arguments_arity(
 def check_arguments_arity(
     arity: Int,
     arg_count: Int,
-    func_name: StringSlice,
+    func_name: StringSpan,
 ) raises:
     """Validate that the provided argument count matches the expected arity.
 
@@ -1906,7 +1906,7 @@ def check_and_get_arg[
 def _try_convert_arg[
     T: ConvertibleFromPython
 ](
-    func_name: StringSlice, py_args: PythonObject, argidx: Int, out result: T
+    func_name: StringSpan, py_args: PythonObject, argidx: Int, out result: T
 ) raises:
     try:
         result = T(py=py_args[argidx])

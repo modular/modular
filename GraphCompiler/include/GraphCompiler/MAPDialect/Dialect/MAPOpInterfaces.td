@@ -220,6 +220,76 @@ def MAP_StructuredIterOpInterface : OpInterface<"StructuredIterOpInterface"> {
            "::mlir::ValueRange":$captures)
     >,
   ];
+
+  let extraClassDeclaration = [{
+    /// Rebuilds the kernel with the outputs in `kept`, in order, then one new
+    /// output per `extraTypes`. A dropped output must have no uses, inside or
+    /// outside the body.
+    StructuredIterOpInterface rebuildWithOutputs(
+        ::llvm::ArrayRef<unsigned> kept, ::mlir::TypeRange extraTypes,
+        ::mlir::RewriterBase &rewriter);
+
+    /// Drops each output nothing outside the kernel reads, with the stores
+    /// that write it. An output the kernel reads back stays. Returns the
+    /// rebuilt kernel, or this one when every output is read.
+    StructuredIterOpInterface dropUnreadOutputs(::mlir::RewriterBase &rewriter);
+  }];
+}
+
+def MAP_RowwiseOpInterface : OpInterface<"RowwiseOpInterface"> {
+  let description = [{
+    A rowwise kernel's row: `map.iter.rowwise` or its outlined form,
+    `map.iter.rowwise.body`. Its body runs once per row of `getShape()` along
+    `getAxis()`, at the row index `getRowArg()`.
+  }];
+
+  let cppNamespace = "::M::MAP";
+
+  let methods = [
+    InterfaceMethod<"Returns the shape the rows span.",
+      "::M::MOSH::ShapeAttr", "getShape", (ins)>,
+    InterfaceMethod<"Returns the reduced axis.", "int64_t", "getAxis", (ins)>,
+    InterfaceMethod<"Returns the row index block argument.",
+      "::mlir::BlockArgument", "getRowArg", (ins)>,
+  ];
+}
+
+def MAP_RowwisePhaseOpInterface : OpInterface<"RowwisePhaseOpInterface"> {
+  let description = [{
+    A phase of a `map.iter.rowwise` row: a fold (`map.iter.reduce`), a
+    per-element phase (`map.iter.map`) or a row cache (`map.iter.cache`). Its
+    body runs once per element of the row, at the index in its only block
+    argument.
+  }];
+
+  let cppNamespace = "::M::MAP";
+
+  let methods = [
+    InterfaceMethod<
+      "Returns the element index block argument.",
+      "::mlir::BlockArgument", "getIndexArg", (ins), [{}],
+      "return $_op.getBody().front().getArgument(0);"
+    >,
+  ];
+
+  let extraClassDeclaration = [{
+    /// The cache the phase reads in place of the row's tile, or null.
+    IterCacheOp getReadCache();
+
+    /// The operations of this phase that compute `value`: its definition and,
+    /// transitively, the definitions of its operands, up to `stopAt` and to
+    /// values from outside the phase.
+    ::llvm::SetVector<::mlir::Operation *>
+    collectOperationsComputing(::mlir::Value value,
+                               ::mlir::Value stopAt = nullptr);
+
+    /// Clones the operations computing `value` at `builder`, with `index` in
+    /// place of `from`, and returns the clone of `value`.
+    ::mlir::Value cloneComputationAtIndex(::mlir::OpBuilder &builder,
+                                          ::mlir::Value value,
+                                          ::mlir::Value from,
+                                          ::mlir::Value index);
+  }];
 }
 
 def MAP_IndexTransformOpInterface : OpInterface<"IndexTransformOpInterface"> {
@@ -236,6 +306,12 @@ def MAP_IndexTransformOpInterface : OpInterface<"IndexTransformOpInterface"> {
       "::mlir::Value", "getIndex", (ins)
     >,
     InterfaceMethod<
+      "Returns the shape the index this op produces addresses: its view's "
+      "input shape.",
+      "::M::MOSH::ShapeAttr", "getInShape", (ins), [{}],
+      "return $_op.getSpec().getSignature().getIn();"
+    >,
+    InterfaceMethod<
       "Materializes this transform's hoisted strided view: a tensor of this "
       "transform's output shape that a load addresses with the loop's own "
       "untransformed index. `tensor` is the original load target or, when "
@@ -247,7 +323,58 @@ def MAP_IndexTransformOpInterface : OpInterface<"IndexTransformOpInterface"> {
       (ins "::mlir::OpBuilder &":$builder, "::mlir::Value":$tensor,
            "const ::mlir::IRMapping &":$outerValues)
     >,
+    InterfaceMethod<
+      "Returns the spec's signature. For a load index, `getOut()` is the "
+      "shape `getIndex()` addresses and `getIn()` the shape of the index it "
+      "returns.",
+      "::M::MAP::ViewSignatureAttr", "getSignature", (ins), [{}],
+      "return $_op.getSpec().getSignature();"
+    >,
+    InterfaceMethod<
+      "Returns whether `createStridedView` needs a contiguous `tensor`. Such a "
+      "view is contiguous itself, so a chain of these views stays valid.",
+      "bool", "requiresContiguousSource", (ins), [{}],
+      "return false;"
+    >,
+    InterfaceMethod<
+      [{Tracks which loop dimension each coordinate of an index is.
+
+        `dims[k]` is the loop dimension coordinate `k` of `getIndex()` equals,
+        or `kPinnedCoordinate` when the coordinate is always 0. Returns the
+        same for the index this op produces, or nullopt when one of its
+        coordinates isn't a single loop dimension (say, a reshape that merges
+        two). For a loop over [M, N] and its index, dims = [0, 1]:
+
+          broadcast [M, 1] -> [M, N]:  [0, kPinnedCoordinate]
+          broadcast [N] -> [M, N]:     [1]
+          transpose, perm [1, 0]:      [1, 0]
+
+        With `axis`, a coordinate of loop dimension `axis` may also move
+        along it and still report `axis`, as a slice along a row moves it.}],
+      "std::optional<::llvm::SmallVector<int64_t>>", "mapLoopDims",
+      (ins "::llvm::ArrayRef<int64_t>":$dims,
+           "std::optional<int64_t>":$axis), [{}],
+      "return std::nullopt;"
+    >,
   ];
+
+  let extraClassDeclaration = [{
+    /// In `mapLoopDims`, a coordinate that is 0 for every element.
+    static constexpr int64_t kPinnedCoordinate = -1;
+
+    /// The loop dimension each coordinate of `index` is (see `mapLoopDims`),
+    /// following the index transforms from `loopIdx`. Nullopt when one of them
+    /// doesn't map loop dimensions.
+    ///
+    /// With `rowAxis`, the coordinate of loop dimension `rowAxis` may also
+    /// move along it, through a slice or a concat select on it, and still
+    /// reports that dimension. Pass it only when that coordinate's value
+    /// doesn't matter, as for a read of a per-row value, whose broadcast pins
+    /// it.
+    static std::optional<::llvm::SmallVector<int64_t>>
+    traceLoopDims(::mlir::Value index, ::mlir::Value loopIdx,
+                  std::optional<int64_t> rowAxis = std::nullopt);
+  }];
 }
 
 def MAP_DynamicShapeIndexOpInterface
@@ -289,6 +416,91 @@ def MAP_StrideViewOpInterface : OpInterface<"StrideViewOpInterface"> {
       "return $_op.getInput();"
     >,
   ];
+}
+
+def MAP_FlattenableOpInterface : OpInterface<"FlattenableOpInterface"> {
+  let description = [{
+    An op `map-flatten-shapes` has to understand to merge the dims of the kernel
+    it is in, or of the views the kernel reads: a select in a kernel body, a
+    strided view of a kernel's tensor, or an index op. In an epilogue,
+    `map.index.reshape` merges its in-shape, the shape the epilogue's
+    tensors are read in.
+
+    An op without the interface that computes an index (see `computesIndex`)
+    keeps its loop from being flattened.
+  }];
+
+  let cppNamespace = "::M::MAP";
+
+  let methods = [
+    InterfaceMethod<
+      "Clears `merges[d]` for each pair of loop dims (d, d+1) this op needs "
+      "kept apart. By default every pair stays apart: an op that takes a "
+      "merge says so, so implementing the interface for its layout alone "
+      "never lets a loop it is in merge dims it doesn't rewrite.",
+      "void", "canFlattenDims", (ins "::llvm::MutableArrayRef<bool>":$merges),
+      [{}], [{ ::llvm::fill(merges, false); }]
+    >,
+    InterfaceMethod<
+      "Rewrites the op for the driver's groups. Called only for groups "
+      "`canFlattenDims` allows, so it can't fail.",
+      "void", "flatten", (ins "::M::MAP::FlattenDriver &":$driver),
+      [{}], [{ return; }]
+    >,
+    InterfaceMethod<
+      "The layout of this view, given its input's (nullopt when the input's "
+      "is unknown); nullopt when it can't be told.",
+      "std::optional<::M::MAP::Layout>", "getOutputLayout",
+      (ins "std::optional<::M::MAP::Layout>":$inputLayout),
+      [{}], [{ return std::nullopt; }]
+    >,
+  ];
+}
+
+def MAP_MaxSimdWidthInterface : OpInterface<"MaxSimdWidthInterface"> {
+  let description = [{
+    An op in a fused kernel body (`map.iter.elementwise.body` or
+    `map.iter.rowwise.body`) that limits the SIMD width the kernel may run at,
+    or whose regions see an index other than the kernel's own.
+
+    `getMaxSimdWidth` returns a SIMD width, a number every width must divide
+    (see `MAP::GCDAttr`), for the op and everything nested in its regions,
+    stated for the index the op itself sees; null means no limit. An op
+    implementing the interface vouches for
+    its regions' index arguments: it translates what its regions require into
+    its own index. The default is right for an op whose regions see the same
+    innermost coordinate as its own index, and that limits nothing itself. An
+    index op implementing it vouches for its result the same way.
+
+    Every other index in a kernel body, an op's index result or the index
+    argument of a region of an op without the interface, is index computation
+    the width inference can't follow, and limits the width to 1 (see
+    `MaxSimdWidthInterface::ofRegion`).
+  }];
+
+  let cppNamespace = "::M::MAP";
+
+  let methods = [
+    InterfaceMethod<
+      "Returns a number every SIMD width must divide, null for no limit.",
+      "::mlir::TypedAttr", "getMaxSimdWidth", (ins),
+      [{}], [{
+        ::llvm::SmallVector<::mlir::TypedAttr> widths;
+        for (::mlir::Region &region : $_op->getRegions())
+          widths.push_back(
+              ::M::MAP::MaxSimdWidthInterface::ofRegion(region));
+        return ::M::MAP::GCDAttr::getSimplified($_op->getContext(), widths);
+      }]
+    >,
+  ];
+
+  let extraClassDeclaration = [{
+    /// The SIMD width `region`'s ops need, stated for `region`'s own index:
+    /// the GCD of what each op implements the interface for requires, and 1
+    /// for index computation the width inference can't follow. Null for no
+    /// limit; not in normal form.
+    static ::mlir::TypedAttr ofRegion(::mlir::Region &region);
+  }];
 }
 
 #endif // GENERICML_GRAPHCOMPILER_MAPDIALECT_MAPOPINTERFACES_TD

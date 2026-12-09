@@ -22,16 +22,12 @@
 #include "Mojo/MojoParser/CallOperands.h"
 
 #include "Mojo/KGENDialect/KGENAttrs.h"
-#include "Mojo/KGENDialect/KGENEnums.h"
 #include "Mojo/MojoParser/MojoDiags.h"
-
-namespace M::KGEN {
-class PogListAttr;
-}
 
 namespace M::KGEN::LIT {
 class CallOperands;
 class FnTypeGeneratorType;
+class ParamBindings;
 
 /// This struct indicates whether a signature can be successfully applied to a
 /// parameter binding and argument list. If so, it keeps track of several
@@ -46,8 +42,7 @@ public:
       takeDiag().abandon();
   }
 
-  /// Return the parameter bindings if the candidate is valid.
-  const VerifiedParamBindings &getParamBindings() const {
+  VerifiedParamBindings &getParamBindings() {
     assert(getValidity() >= Validity::kFunctionConstraintInconclusive);
     return paramBindings;
   }
@@ -98,22 +93,24 @@ public:
     return getValidity() == Validity::kFunctionConstraintInconclusive;
   }
 
-  /// Determine whether the specified signature can be invoked with the
-  /// parameter bindings specified in `callable` and the arguments specified in
-  /// `callOperands`.
-  ///
-  /// The 'funcIfDirect' member is set if this is a direct call, or null if
-  /// indirect.  It can be used to tune diagnostics.
-  static OverloadFitness evaluate(FnTypeGeneratorType signature,
-                                  ASTDecl *funcIfDirect,
-                                  const OverloadSet &callable,
-                                  const CallOperands &callOperands,
-                                  bool allowImplicitConversions);
+  /// Determine whether `candidate` can be invoked with the parameter bindings
+  /// specified in `callable` and the arguments specified in `callOperands`.
+  static OverloadFitness evaluateDirectCall(ASTDecl *candidate,
+                                            const OverloadSet &callable,
+                                            const CallOperands &callOperands,
+                                            bool allowImplicitConversions);
 
-  /// Determine whether the specified signature can be invoked with the
-  /// parameter bindings specified in `callable`.
-  static OverloadFitness evaluate(ASTDecl *candidate,
-                                  const OverloadSet &callable);
+  /// Determine whether `candidate` can be invoked with the parameter bindings
+  /// specified in `callable`.
+  static OverloadFitness evaluateDirectCall(ASTDecl *candidate,
+                                            const OverloadSet &callable);
+
+  /// Determine whether a callee value of type `signature` can be invoked with
+  /// `operands`, inferring all of its parameters from them. `declScope` is the
+  /// scope the call appears in.
+  static OverloadFitness evaluateIndirectCall(FnTypeGeneratorType signature,
+                                              ASTDecl &declScope,
+                                              const CallOperands &operands);
 
   /// Build a fitness for a candidate already known to be valid. For callers
   /// that decide validity themselves.
@@ -134,11 +131,20 @@ public:
 
   /// Return the set of args that need to be emitted to MValues to select this
   /// candidate.
-  const OperandsNeedingOriginsList &getOperandsNeedingOrigins() const {
-    return operandsNeedingOrigins;
+  const OperandsNeedingReEmissionList &getOperandsNeedingReEmission() const {
+    return operandsNeedingReEmission;
   }
 
 private:
+  /// The checks shared by direct and indirect calls: assigns `operands` to the
+  /// signature's arguments, infers its parameters, and ranks the result.
+  static OverloadFitness evaluateImpl(FnTypeGeneratorType signature,
+                                      ASTDecl *funcIfDirect,
+                                      const ParamBindings &paramBindings,
+                                      TypedAttr additionalAssumptions,
+                                      const CallOperands &operands,
+                                      bool allowImplicitConversions);
+
   /// For valid candidates, this defines the parameter bindings to use.
   VerifiedParamBindings paramBindings;
   /// The diagnostic for invalid candidates, or null for valid ones.
@@ -149,7 +155,7 @@ private:
   /// If this candidate requires any arguments to be emitted (from a PValue or
   /// SValue to an MValue) so a origin can be inferred, the argument is tracked
   /// in this list.
-  const OperandsNeedingOriginsList operandsNeedingOrigins;
+  const OperandsNeedingReEmissionList operandsNeedingReEmission;
 
   /// Describes the metrics that can be used to compare candidates.
   struct Payload {
@@ -172,9 +178,9 @@ private:
   /// To create a kFunctionConstraintInconclusive fitness, just insert the
   /// constraints into `unprovableConstraints`.
   OverloadFitness(VerifiedParamBindings paramBindings,
-                  OperandsNeedingOriginsList &&operandsNeedingOrigins)
+                  OperandsNeedingReEmissionList &&operandsNeedingReEmission)
       : paramBindings(std::move(paramBindings)),
-        operandsNeedingOrigins(std::move(operandsNeedingOrigins)) {}
+        operandsNeedingReEmission(std::move(operandsNeedingReEmission)) {}
 };
 
 } // namespace M::KGEN::LIT

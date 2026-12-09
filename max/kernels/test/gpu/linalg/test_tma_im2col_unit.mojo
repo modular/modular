@@ -25,7 +25,7 @@ from std.sys import size_of
 from layout import Coord, TileTensor, coord, row_major
 from max.gpu import thread_idx
 from max.gpu.sync import barrier
-from max.gpu.host import DeviceContext, FuncAttribute
+from max.gpu.host import DeviceContext
 from std.testing import assert_false
 from max.gpu.host.nvidia.tma import TensorMapSwizzle
 from max.gpu.memory import external_memory
@@ -51,7 +51,7 @@ def im2col_load_kernel[
     BK: Int,
 ](
     act_tma_op: TMATensorTileIm2col[dtype, tile_shape, desc_shape],
-    output_ptr: MutPointer[Scalar[dtype], MutAnyOrigin],
+    output_ptr: MutPointer[Scalar[dtype], MutUntrackedOrigin],
     k_coord: Int32,
     m_coord: Int32,
 ):
@@ -66,7 +66,7 @@ def im2col_load_kernel[
 
     var smem_ptr = external_memory[
         Scalar[dtype],
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=128,
         name="im2col_smem",
     ]()
@@ -74,7 +74,7 @@ def im2col_load_kernel[
     var barrier_ptr = (
         external_memory[
             UInt8,
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=128,
             name="im2col_smem",
         ]().unsafe_offset(barrier_offset)
@@ -222,28 +222,14 @@ def run_im2col_test[
     comptime K_gemm = filter_h * filter_w * in_channels
 
     print(
-        "    Input: [",
-        batch,
-        ",",
-        in_height,
-        ",",
-        in_width,
-        ",",
-        in_channels,
-        "] NHWC",
+        t"    Input: [ {batch} , {in_height} , {in_width} , {in_channels} ]"
+        t" NHWC"
     )
     print(
-        "    Filter: [",
-        out_channels,
-        ",",
-        filter_h,
-        ",",
-        filter_w,
-        ",",
-        in_channels,
-        "] KRSC",
+        t"    Filter: [ {out_channels} , {filter_h} , {filter_w} ,"
+        t" {in_channels} ] KRSC"
     )
-    print("    Output spatial: [", out_height, ",", out_width, "]")
+    print(t"    Output spatial: [ {out_height} , {out_width} ]")
     print("    GEMM: M=", M, " K=", K_gemm)
     print("    Tile: BM=", BM, " BK=", BK)
 
@@ -276,8 +262,8 @@ def run_im2col_test[
 
     # Debug: print descriptor parameters
     print("    Descriptor params:")
-    print("      lower_corner: (", lower_corner_h, ",", lower_corner_w, ")")
-    print("      upper_corner: (", upper_corner_h, ",", upper_corner_w, ")")
+    print(t"      lower_corner: ( {lower_corner_h} , {lower_corner_w} )")
+    print(t"      upper_corner: ( {upper_corner_h} , {upper_corner_w} )")
     print("      channels_per_pixel: 64 (128B swizzle / 2B bf16)")
     print("      pixels_per_column: 1")
 
@@ -345,9 +331,6 @@ def run_im2col_test[
         grid_dim=(1, 1, 1),
         block_dim=128,
         shared_mem_bytes=smem_bytes,
-        func_attribute=FuncAttribute.MAX_DYNAMIC_SHARED_SIZE_BYTES(
-            UInt32(smem_bytes)
-        ),
     )
     ctx.synchronize()
 

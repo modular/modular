@@ -25,10 +25,9 @@ Provides two paths for 2-D convolution on RDNA 3+:
 
 from std.math import ceildiv
 from max.gpu import global_idx, WARP_SIZE
-from max.gpu.host import DeviceContext
+from max.gpu.host import DeviceContext, GridBlockLaunchConfig
 from layout import Coord, TileTensor, row_major
 from linalg.matmul.gpu import _matmul_gpu
-from std.utils.index import IndexList
 from linalg.utils import (
     ElementwiseComputeFn,
     ElementwiseEpilogueFn,
@@ -54,7 +53,7 @@ def _im2col_nhwc_kernel[
     dtype: DType,
 ](
     output_ptr: MutPointer[Scalar[dtype], MutAnyOrigin],
-    input_ptr: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    input_ptr: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     batch_size: Int32,
     H: Int32,
     W: Int32,
@@ -109,7 +108,7 @@ def _im2col_nhwc_kernel[
 def _transpose_rscf_to_nk[
     dtype: DType,
 ](
-    src_ptr: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    src_ptr: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     dst_ptr: MutPointer[Scalar[dtype], MutAnyOrigin],
     R: Int32,
     S: Int32,
@@ -135,7 +134,7 @@ def _transpose_rscf_to_nk[
 def _transpose_fcrs_to_nk[
     dtype: DType,
 ](
-    src_ptr: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    src_ptr: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     dst_ptr: MutPointer[Scalar[dtype], MutAnyOrigin],
     F: Int32,
     C: Int32,
@@ -180,9 +179,9 @@ def dispatch_rdna_conv2d[
     input: TileTensor[input_type, ...],
     filter: TileTensor[filter_type, ...],
     output: TileTensor[mut=True, output_type, ...],
-    stride: IndexList[2],
-    dilation: IndexList[2],
-    symmetric_padding: IndexList[2],
+    stride: Coord[Int, Int],
+    dilation: Coord[Int, Int],
+    symmetric_padding: Coord[Int, Int],
     num_groups: Int,
     ctx: DeviceContext,
     source_ptr: MutPointer[Scalar[output_type], MutAnyOrigin] = MutPointer[
@@ -231,7 +230,7 @@ def dispatch_rdna_conv2d[
         symmetric_padding: Symmetric spatial padding `[pad_h, pad_w]`
             applied to the input.
         num_groups: Number of convolution groups; only `1` is supported.
-        ctx: `DeviceContext` used to enqueue kernels and synchronize.
+        ctx: `DeviceContext` used to enqueue kernels.
         source_ptr: NHWC-contiguous residual source with the same shape as
             `output`; read only when `has_residual=True` (defaults to a
             dangling pointer).
@@ -296,25 +295,29 @@ def dispatch_rdna_conv2d[
 
         comptime if filter_is_fcrs:
             ctx.enqueue_function[_transpose_fcrs_to_nk[filter_type]](
-                filter.ptr,
+                filter.unsafe_ptr(),
                 filter_nk_ptr,
                 Int32(filter.dim[0]()),
                 Int32(filter.dim[1]()),
                 Int32(filter.dim[2]()),
                 Int32(filter.dim[3]()),
-                grid_dim=transpose_grid,
-                block_dim=transpose_block,
+                execution_config=GridBlockLaunchConfig(
+                    grid_dim=transpose_grid,
+                    block_dim=transpose_block,
+                ),
             )
         else:
             ctx.enqueue_function[_transpose_rscf_to_nk[filter_type]](
-                filter.ptr,
+                filter.unsafe_ptr(),
                 filter_nk_ptr,
                 Int32(filter.dim[0]()),
                 Int32(filter.dim[1]()),
                 Int32(filter.dim[2]()),
                 Int32(filter.dim[3]()),
-                grid_dim=transpose_grid,
-                block_dim=transpose_block,
+                execution_config=GridBlockLaunchConfig(
+                    grid_dim=transpose_grid,
+                    block_dim=transpose_block,
+                ),
             )
 
         # Choose BLOCK_K based on K alignment
@@ -353,7 +356,7 @@ def dispatch_rdna_conv2d[
 
             ctx.enqueue_function[conv_kernel](
                 out_tt,
-                input.ptr,
+                input.unsafe_ptr(),
                 filter_nk_tt,
                 Int32(M),
                 Int32(N),
@@ -367,9 +370,11 @@ def dispatch_rdna_conv2d[
                 Int32(fw),
                 Int32(symmetric_padding[0]),
                 Int32(symmetric_padding[1]),
+                execution_config=GridBlockLaunchConfig(
+                    grid_dim=(ceildiv(N, BLOCK_N), ceildiv(M, BLOCK_M)),
+                    block_dim=(NUM_WARPS * WARP_SIZE,),
+                ),
                 host_args=(epilogue_fn, compute_fn),
-                grid_dim=(ceildiv(N, BLOCK_N), ceildiv(M, BLOCK_M)),
-                block_dim=(NUM_WARPS * WARP_SIZE,),
             )
 
         # --- Helper to launch explicit im2col + matmul fallback ---
@@ -389,7 +394,7 @@ def dispatch_rdna_conv2d[
             var im2col_grid = ceildiv(im2col_size, im2col_block)
             ctx.enqueue_function[_im2col_nhwc_kernel[input_type]](
                 im2col_ptr,
-                input.ptr,
+                input.unsafe_ptr(),
                 Int32(batch),
                 Int32(in_h),
                 Int32(in_w),
@@ -400,8 +405,10 @@ def dispatch_rdna_conv2d[
                 Int32(out_w),
                 Int32(symmetric_padding[0]),
                 Int32(symmetric_padding[1]),
-                grid_dim=(im2col_grid,),
-                block_dim=(im2col_block,),
+                execution_config=GridBlockLaunchConfig(
+                    grid_dim=(im2col_grid,),
+                    block_dim=(im2col_block,),
+                ),
             )
 
             var a_tt = TileTensor(im2col_ptr, row_major(M, K))
@@ -451,6 +458,7 @@ def dispatch_rdna_conv2d[
             var resid_beta = beta
 
             @inline(.always)
+            @__allow_legacy_any_origin_fields
             def _gemm_epilogue[
                 _dtype: DType,
                 _width: SIMDLength,
@@ -502,6 +510,7 @@ def dispatch_rdna_conv2d[
             # The kernel stores the result, so the closure doesn't capture
             # `output`.
             @inline(.always)
+            @__allow_legacy_any_origin_fields
             def _residual_compute[
                 _dtype: DType,
                 _width: SIMDLength,
@@ -549,9 +558,9 @@ def dispatch_rdna_conv2d[
                 no_epilogue_fn, no_compute_fn
             )
 
-        # Full sync required to keep filter_buf alive until the kernel completes.
-        # TODO: attach buffer to a stream callback to allow pipelining.
-        ctx.synchronize()
+        # Same lifetime argument as `dispatch_im2col_matmul_conv2d`: every
+        # kernel that reads this scratch was enqueued earlier on this stream,
+        # so the free does not cut its reads short and needs no drain.
         _ = filter_buf^
         return True
 

@@ -19,7 +19,7 @@ MLA kernel's per-token-scale variant (mla_prefill_kernel_per_token_scale).
 from std.sys import size_of
 from std.math import ceildiv
 from nn.attention.mha_operand import MHAOperand
-from nn.attention.mha_mask import MHAMask, TileMaskStatus
+from nn.attention.mha_mask import CausalMask, MHAMask, TileMaskStatus
 from nn.attention.gpu.nvidia.mha_tile_scheduler import TransientScheduler
 from nn.attention.gpu.nvidia.common import (
     get_seq_info,
@@ -43,7 +43,13 @@ from layout.coord import Idx, coord
 from max.gpu import MAX_THREADS_PER_BLOCK_METADATA, thread_idx, warp_id
 from max.gpu.sync import barrier
 from max.gpu.primitives.warp import broadcast
-from max.gpu.host import DeviceAttribute, DeviceContext, FuncAttribute
+from max.gpu.primitives.grid_controls import (
+    PDL,
+    PDLLevel,
+    pdl_launch_attributes,
+)
+from max.gpu.host import DeviceContext
+from max.gpu.host.nvidia import GridBlockAttributeLaunchConfig
 from max.gpu.compute.arch.tcgen05 import tcgen05_alloc
 from max.gpu.host.nvidia.tma import TensorMapSwizzle
 from max.gpu.intrinsics import warpgroup_reg_alloc, warpgroup_reg_dealloc
@@ -64,7 +70,6 @@ from nn.attention.gpu.nvidia.sm100.attention_utils import (
 )
 from nn.attention.gpu.nvidia.sm100.mla_prefill_generic import (
     warp_idx_to_role,
-    WarpRole,
 )
 from nn.attention.gpu.nvidia.mha_tile_scheduler import (
     SeqInfo,
@@ -85,59 +90,6 @@ from nn.attention.gpu.nvidia.sm100.mla_prefill_utils import (
     select_mla_prefill_config,
     split_smem,
 )
-
-
-struct MLASmemStorage[
-    qkv_dtype: DType, rope_dtype: DType, num_mbars: Int, config: MLAConfig
-]:
-    """Shared memory storage layout for the per-token-scale MLA prefill kernel.
-
-    Holds the Q (nope + rope), KV (nope + rope), q_scale, k_scale, correction,
-    and barrier buffers sized from `config` for one CTA's worth of tile data.
-
-    Parameters:
-        qkv_dtype: `DType` of the Q, K_nope, and V shared-memory buffers.
-        rope_dtype: `DType` of the Q_rope and K_rope shared-memory buffers.
-        num_mbars: Number of shared-memory barriers in the `mbar_base` array.
-        config: `MLAConfig` supplying tile sizes, depths, and pipeline stage
-            counts used to size each buffer.
-    """
-
-    comptime q_nope_bytes = Self.config.BM * Self.config.nope_depth * size_of[
-        Self.qkv_dtype
-    ]()
-    comptime q_rope_bytes = Self.config.BM * Self.config.rope_depth * size_of[
-        Self.rope_dtype
-    ]()
-    comptime q_bytes = Self.q_nope_bytes + Self.q_rope_bytes
-
-    comptime num_kv_stages = Self.config.num_kv_stages * Self.config.num_qk_stages
-
-    # Per-stage K_nope/V data width: the buffer fits the wider of K_nope/V
-    # (shared_kv_cols, padded). Equal for DeepSeek (nope == v).
-    comptime kv_nope_bytes = (
-        Self.config.fa4_config.shared_kv_cols()
-        * Self.config.BN
-        * size_of[Self.qkv_dtype]()
-        * Self.num_kv_stages
-    )
-    comptime kv_rope_bytes = Self.config.rope_depth * Self.config.BN * size_of[
-        Self.rope_dtype
-    ]() * Self.num_kv_stages
-    comptime kv_bytes = Self.kv_nope_bytes + Self.kv_rope_bytes
-
-    comptime q_scale_bytes = Self.config.BM * size_of[DType.float32]()
-    comptime k_scale_bytes = Self.config.BN * size_of[DType.float32]()
-
-    comptime correction_smem_size = Self.config.correction_smem_elements()
-
-    var q_smem: Array[UInt8, Self.q_bytes]
-    var kv_smem: Array[UInt8, Self.kv_bytes]
-    var q_scale_smem: Array[UInt8, Self.q_scale_bytes]
-    var k_scale_smem: Array[UInt8, Self.k_scale_bytes]
-    var correction_smem: Array[Float32, Self.correction_smem_size]
-    var mbar_base: Array[SharedMemBarrier, Self.num_mbars]
-    var tmem_addr: Array[UInt32, 1]
 
 
 __extension SM100MLA:
@@ -242,137 +194,134 @@ __extension SM100MLA:
             Self.PartitionType,
         ],
     ):
-        # Thin entrypoint — see `mla_prefill_kernel_generic` for the full
-        # rationale. Compute `SeqInfo` once (blockIdx-derived, warp-uniform)
-        # and route per-tile work whose remaining valid rows fit a single 1Q
-        # tile to the cheaper 1Q body when this 2Q config admits a
-        # type-compatible 1Q variant AND the mask needs no runtime FULL_MASK
-        # slow path. `seq_info.prompt_offset` is a multiple of the 2Q `BM`
-        # (256) — also a valid 1Q tile boundary (128).
-        var seq_info: SeqInfo = get_seq_info[
-            Self.BM,
-            Self.num_q_heads,
-            Self.MaskType.get_type_name() == "CausalMask",
-        ](batch_size, pack.max_seq_len, pack.valid_length, pack.partition)
+        with PDL():
+            var seq_info: SeqInfo = get_seq_info[
+                Self.BM,
+                Self.num_q_heads,
+                Self.MaskType == CausalMask,
+            ](batch_size, pack.max_seq_len, pack.valid_length, pack.partition)
 
-        comptime cfg_1q = Self.config.switch_1q_config()
-        comptime check_mask = (
-            Self.MaskType.nonfull_sets[cfg_1q.BM, cfg_1q.BN]()[0]
-            == TileMaskStatus.UNKNOWN_MASK
-        )
-        comptime if Self.config.can_switch_to_1q() and not check_mask:
-            comptime Kernel1Q = SM100MLA[
-                Self.KVLUTType,
-                Self.KRopeType,
-                Self.output_dtype,
-                Self.MaskType,
-                Self.SchedulerType,
-                cfg_1q,
-                Self.ValidLengthType,
-                Self.SinkType,
-                Self.KVRowOffsetsType,
-                Self.MaxSeqLenType,
-                Self.PartitionType,
-                Self._ndbuffer_mha_operand,
-            ]
-            # All eight TMA-op types fold between the 2Q and 1Q configs (Q
-            # nope/rope and the q_scale box use `BM // num_q` = 128 in both;
-            # K_nope/K_rope/V/k_scale and the ragged store are
-            # BM-independent), but the parser sees distinct parameter
-            # expressions, so `rebind`.
-            comptime QNope1Q = QTMATilePrefill[
-                Kernel1Q.KVLUTType.dtype,
-                Kernel1Q.config.qkv_swizzle_mode,
-                BM=Kernel1Q.config.q_tile_rows(),
-                depth=Kernel1Q.config.nope_depth,
-            ]
-            comptime QRope1Q = QTMATilePrefill[
-                Kernel1Q.config.rope_gmem_dtype,
-                Kernel1Q.config.rope_gmem_swizzle_mode,
-                BM=Kernel1Q.config.q_tile_rows(),
-                depth=Kernel1Q.config.rope_depth,
-            ]
-            comptime KNope1Q = KVTMATile[
-                Kernel1Q.KVLUTType.dtype,
-                Kernel1Q.config.qkv_swizzle_mode,
-                BN=kv_sub_tile_rows(Kernel1Q.config.BN, Kernel1Q.page_size),
-                BK=Kernel1Q.nope_depth,
-            ]
-            comptime KRope1Q = KVTMATile[
-                Kernel1Q.KRopeType.dtype,
-                Kernel1Q.config.rope_gmem_swizzle_mode,
-                BN=kv_sub_tile_rows(
-                    Kernel1Q.config.BN, Kernel1Q.KRopeType.page_size
-                ),
-                BK=Kernel1Q.rope_depth,
-            ]
-            comptime V1Q = KVTMATile[
-                Kernel1Q.KVLUTType.dtype,
-                Kernel1Q.config.qkv_swizzle_mode,
-                BN=kv_sub_tile_rows(Kernel1Q.config.BN, Kernel1Q.page_size),
-                BK=Kernel1Q.ov_depth,  # V tile: ov_depth-wide
-            ]
-            comptime QScale1Q = TMATensorTile[
-                Kernel1Q.config.scale_dtype,
-                coord[1, Kernel1Q.config.q_tile_rows()],
-            ]
-            comptime KScale1Q = TMATensorTile[
-                Kernel1Q.config.scale_dtype,
-                coord[
-                    1, kv_sub_tile_rows(Kernel1Q.config.BN, Kernel1Q.page_size)
-                ],
-            ]
-            comptime O1Q = RaggedTMA3DTile[
-                Kernel1Q.output_dtype,
-                Kernel1Q.config.output_swizzle_mode,
-                BM=Kernel1Q.config.fa4_config.BM
-                // Kernel1Q.config.fa4_config.num_q,
-                BN=Kernel1Q.config.fa4_config.ov_depth,
-                middle_dim=Kernel1Q.config.num_q_heads,
-                group=Kernel1Q.config.fa4_config.group if Kernel1Q.config.fa4_config.fuse_gqa else 1,
-                # Rebind target: must match the batched store the kernel built.
-                tma_blocks_per_op=o_store_tma_blocks_per_op[
+            comptime cfg_1q = Self.config.switch_1q_config()
+            comptime check_mask = (
+                Self.MaskType.nonfull_sets[cfg_1q.BM, cfg_1q.BN]()[0]
+                == TileMaskStatus.UNKNOWN_MASK
+            )
+            comptime if Self.config.can_switch_to_1q() and not check_mask:
+                comptime Kernel1Q = SM100MLA[
+                    Self.KVLUTType,
+                    Self.KRopeType,
+                    Self.output_dtype,
+                    Self.MaskType,
+                    Self.SchedulerType,
+                    cfg_1q,
+                    Self.ValidLengthType,
+                    Self.SinkType,
+                    Self.KVRowOffsetsType,
+                    Self.MaxSeqLenType,
+                    Self.PartitionType,
+                    Self._ndbuffer_mha_operand,
+                ]
+                # All eight TMA-op types fold between the 2Q and 1Q configs (Q
+                # nope/rope and the q_scale box use `BM // num_q` = 128 in both;
+                # K_nope/K_rope/V/k_scale and the ragged store are
+                # BM-independent), but the parser sees distinct parameter
+                # expressions, so `rebind`.
+                comptime QNope1Q = QTMATilePrefill[
+                    Kernel1Q.KVLUTType.dtype,
+                    Kernel1Q.config.qkv_swizzle_mode,
+                    BM=Kernel1Q.config.q_tile_rows(),
+                    depth=Kernel1Q.config.nope_depth,
+                ]
+                comptime QRope1Q = QTMATilePrefill[
+                    Kernel1Q.config.rope_gmem_dtype,
+                    Kernel1Q.config.rope_gmem_swizzle_mode,
+                    BM=Kernel1Q.config.q_tile_rows(),
+                    depth=Kernel1Q.config.rope_depth,
+                ]
+                comptime KNope1Q = KVTMATile[
+                    Kernel1Q.KVLUTType.dtype,
+                    Kernel1Q.config.qkv_swizzle_mode,
+                    BN=kv_sub_tile_rows(Kernel1Q.config.BN, Kernel1Q.page_size),
+                    BK=Kernel1Q.nope_depth,
+                ]
+                comptime KRope1Q = KVTMATile[
+                    Kernel1Q.KRopeType.dtype,
+                    Kernel1Q.config.rope_gmem_swizzle_mode,
+                    BN=kv_sub_tile_rows(
+                        Kernel1Q.config.BN, Kernel1Q.KRopeType.page_size
+                    ),
+                    BK=Kernel1Q.rope_depth,
+                ]
+                comptime V1Q = KVTMATile[
+                    Kernel1Q.KVLUTType.dtype,
+                    Kernel1Q.config.qkv_swizzle_mode,
+                    BN=kv_sub_tile_rows(Kernel1Q.config.BN, Kernel1Q.page_size),
+                    BK=Kernel1Q.ov_depth,  # V tile: ov_depth-wide
+                ]
+                comptime QScale1Q = TMATensorTile[
+                    Kernel1Q.config.scale_dtype,
+                    coord[1, Kernel1Q.config.q_tile_rows()],
+                ]
+                comptime KScale1Q = TMATensorTile[
+                    Kernel1Q.config.scale_dtype,
+                    coord[
+                        1,
+                        kv_sub_tile_rows(
+                            Kernel1Q.config.BN, Kernel1Q.page_size
+                        ),
+                    ],
+                ]
+                comptime O1Q = RaggedTMA3DTile[
                     Kernel1Q.output_dtype,
                     Kernel1Q.config.output_swizzle_mode,
-                    Kernel1Q.config.fa4_config.ov_depth,
-                    Kernel1Q.config.fa4_config.group if Kernel1Q.config.fa4_config.fuse_gqa else 1,
-                    depth_splits=2,
-                ](),
-            ]
-            if broadcast(seq_info.seq_len - seq_info.prompt_offset) <= UInt32(
-                Kernel1Q.BM
-            ):
-                Kernel1Q._kernel_impl_per_token_scale(
-                    rebind[QNope1Q](q_nope_tma_op),
-                    rebind[QRope1Q](q_rope_tma_op),
-                    rebind[KNope1Q](k_nope_tma_op),
-                    rebind[KRope1Q](k_rope_tma_op),
-                    rebind[V1Q](v_tma_op),
-                    rebind[QScale1Q](q_scale_tma_op),
-                    rebind[KScale1Q](k_scale_tma_op),
-                    rebind[O1Q](ragged_tma_store),
-                    kv_lut,
-                    k_rope_lut,
-                    scale,
-                    pack,
-                    seq_info,
-                )
-                return
-        Self._kernel_impl_per_token_scale(
-            q_nope_tma_op,
-            q_rope_tma_op,
-            k_nope_tma_op,
-            k_rope_tma_op,
-            v_tma_op,
-            q_scale_tma_op,
-            k_scale_tma_op,
-            ragged_tma_store,
-            kv_lut,
-            k_rope_lut,
-            scale,
-            pack,
-            seq_info,
-        )
+                    BM=Kernel1Q.config.fa4_config.BM
+                    // Kernel1Q.config.fa4_config.num_q,
+                    BN=Kernel1Q.config.fa4_config.ov_depth,
+                    middle_dim=Kernel1Q.config.num_q_heads,
+                    group=Kernel1Q.config.fa4_config.group if Kernel1Q.config.fa4_config.fuse_gqa else 1,
+                    # Rebind target: must match the batched store the kernel built.
+                    tma_blocks_per_op=o_store_tma_blocks_per_op[
+                        Kernel1Q.output_dtype,
+                        Kernel1Q.config.output_swizzle_mode,
+                        Kernel1Q.config.fa4_config.ov_depth,
+                        Kernel1Q.config.fa4_config.group if Kernel1Q.config.fa4_config.fuse_gqa else 1,
+                        depth_splits=2,
+                    ](),
+                ]
+                if broadcast(
+                    seq_info.seq_len - seq_info.prompt_offset
+                ) <= UInt32(Kernel1Q.BM):
+                    Kernel1Q._kernel_impl_per_token_scale(
+                        rebind[QNope1Q](q_nope_tma_op),
+                        rebind[QRope1Q](q_rope_tma_op),
+                        rebind[KNope1Q](k_nope_tma_op),
+                        rebind[KRope1Q](k_rope_tma_op),
+                        rebind[V1Q](v_tma_op),
+                        rebind[QScale1Q](q_scale_tma_op),
+                        rebind[KScale1Q](k_scale_tma_op),
+                        rebind[O1Q](ragged_tma_store),
+                        kv_lut,
+                        k_rope_lut,
+                        scale,
+                        pack,
+                        seq_info,
+                    )
+                    return
+            Self._kernel_impl_per_token_scale(
+                q_nope_tma_op,
+                q_rope_tma_op,
+                k_nope_tma_op,
+                k_rope_tma_op,
+                v_tma_op,
+                q_scale_tma_op,
+                k_scale_tma_op,
+                ragged_tma_store,
+                kv_lut,
+                k_rope_lut,
+                scale,
+                pack,
+                seq_info,
+            )
 
     @staticmethod
     @inline(.always)
@@ -559,21 +508,21 @@ __extension SM100MLA:
                     max_seq_len.as_uint32(),
                     ragged_tma_store,
                     NullPointer[Self.output_dtype](),
-                    NonNullPointer[config.scale_dtype, AddressSpace.SHARED](
+                    NonNullPointer[config.scale_dtype, AddressSpace.shared](
                         rebind[
                             ImmPointer[
                                 Scalar[config.scale_dtype],
-                                ImmutAnyOrigin,
-                                address_space=.SHARED,
+                                ImmAnyOrigin,
+                                address_space=.shared,
                             ]
                         ](q_scale_smem)
                     ),
-                    NonNullPointer[config.scale_dtype, AddressSpace.SHARED](
+                    NonNullPointer[config.scale_dtype, AddressSpace.shared](
                         rebind[
                             ImmPointer[
                                 Scalar[config.scale_dtype],
-                                ImmutAnyOrigin,
-                                address_space=.SHARED,
+                                ImmAnyOrigin,
+                                address_space=.shared,
                             ]
                         ](k_scale_smem)
                     ),
@@ -745,31 +694,31 @@ __extension SM100MLA:
             Self.KVLUTType.dtype,
             type_of(tt_row_major[elems]()),
             MutAnyOrigin,
-            address_space=.SHARED,
+            address_space=.shared,
         ]
         comptime RopeMemTensorLT[elems: Int] = TileTensor[
             config.rope_gmem_dtype,
             type_of(tt_row_major[elems]()),
             MutAnyOrigin,
-            address_space=.SHARED,
+            address_space=.shared,
         ]
-        comptime q_nope_elems = type_of(q_nope_tma_op).tile_shape.element_types[
+        comptime q_nope_elems = type_of(q_nope_tma_op).tile_shape.Ts[
             0
-        ].static_value * type_of(q_nope_tma_op).tile_shape.element_types[
+        ].static_value * type_of(q_nope_tma_op).tile_shape.Ts[
             1
         ].static_value * type_of(
             q_nope_tma_op
-        ).tile_shape.element_types[
+        ).tile_shape.Ts[
             2
         ].static_value
         comptime QNopeType = SMemTensorLT[q_nope_elems]
-        comptime q_rope_elems = type_of(q_rope_tma_op).tile_shape.element_types[
+        comptime q_rope_elems = type_of(q_rope_tma_op).tile_shape.Ts[
             0
-        ].static_value * type_of(q_rope_tma_op).tile_shape.element_types[
+        ].static_value * type_of(q_rope_tma_op).tile_shape.Ts[
             1
         ].static_value * type_of(
             q_rope_tma_op
-        ).tile_shape.element_types[
+        ).tile_shape.Ts[
             2
         ].static_value
         comptime QRopeType = RopeMemTensorLT[q_rope_elems]
@@ -777,23 +726,15 @@ __extension SM100MLA:
             config.scale_dtype,
             type_of(tt_row_major[elems]()),
             MutAnyOrigin,
-            address_space=.SHARED,
+            address_space=.shared,
         ]
-        comptime q_scale_elems_tma = type_of(
-            q_scale_tma_op
-        ).tile_shape.element_types[0].static_value * type_of(
-            q_scale_tma_op
-        ).tile_shape.element_types[
-            1
-        ].static_value
+        comptime q_scale_elems_tma = type_of(q_scale_tma_op).tile_shape.Ts[
+            0
+        ].static_value * type_of(q_scale_tma_op).tile_shape.Ts[1].static_value
         comptime QScaleSmemType = ScaleSmemLT[q_scale_elems_tma]
-        comptime k_scale_elems_tma = type_of(
-            k_scale_tma_op
-        ).tile_shape.element_types[0].static_value * type_of(
-            k_scale_tma_op
-        ).tile_shape.element_types[
-            1
-        ].static_value
+        comptime k_scale_elems_tma = type_of(k_scale_tma_op).tile_shape.Ts[
+            0
+        ].static_value * type_of(k_scale_tma_op).tile_shape.Ts[1].static_value
         comptime KScaleSmemType = ScaleSmemLT[k_scale_elems_tma]
         comptime q_scale_elems = Self.config.BM
         comptime k_scale_elems = Self.config.BN
@@ -937,7 +878,7 @@ __extension SM100MLA:
             Self.KRopeType.dtype,
             type_of(tt_row_major[k_rope_sub_elems]()),
             MutAnyOrigin,
-            address_space=.SHARED,
+            address_space=.shared,
         ]
 
         # K_rope shared closure. Bytes are accounted by the caller on
@@ -1109,6 +1050,7 @@ __extension SM100MLA:
             var k_scale_idx: UInt32 = 0
 
             @inline(.always)
+            @__allow_legacy_any_origin_fields
             def _fused_kv_buffer_ptr() {
                 imm
             } -> SharedMemPointer[Scalar[Self.KVLUTType.dtype]]:
@@ -1118,6 +1060,7 @@ __extension SM100MLA:
                 )
 
             @inline(.always)
+            @__allow_legacy_any_origin_fields
             def _fused_rope_smem_ptr() {
                 imm
             } -> SharedMemPointer[Scalar[Self.KRopeType.dtype]]:
@@ -1132,6 +1075,7 @@ __extension SM100MLA:
                 )
 
             @inline(.always)
+            @__allow_legacy_any_origin_fields
             def _fused_k_scale_smem_ptr() {
                 imm
             } -> SharedMemPointer[Scalar[config.scale_dtype]]:
@@ -1147,6 +1091,7 @@ __extension SM100MLA:
             )
 
             @inline(.always)
+            @__allow_legacy_any_origin_fields
             def _produce_k_fused[
                 partial: Bool,
                 with_q: Bool = False,
@@ -1678,7 +1623,7 @@ __extension SM100MLA:
                 `expect_bytes_pred` itself.
                 """
                 return rebind[SharedMemPointer[Scalar[Self.KVLUTType.dtype]]](
-                    pair.smem.ptr
+                    pair.smem.unsafe_ptr()
                 )
 
             comptime produce_k_split_paged_type = type_of(paged_rows)
@@ -1688,6 +1633,7 @@ __extension SM100MLA:
             )
 
             @inline(.always)
+            @__allow_legacy_any_origin_fields
             def _produce_k_split[
                 partial: Bool,
                 with_q: Bool = False,
@@ -1763,7 +1709,7 @@ __extension SM100MLA:
                 paged.tma_copy_k[needs_partial=partial](
                     k_nope_tma_op,
                     rebind[SharedMemPointer[Scalar[Self.KVLUTType.dtype]]](
-                        k_nope_smem_local.ptr
+                        k_nope_smem_local.unsafe_ptr()
                     ),
                     mbar[],
                     kv_head_idx=kv_head_idx,
@@ -1774,7 +1720,7 @@ __extension SM100MLA:
                     rope_paged,
                     kv_row_local,
                     rebind[SharedMemPointer[Scalar[Self.KRopeType.dtype]]](
-                        k_rope_smem_local.ptr
+                        k_rope_smem_local.unsafe_ptr()
                     ),
                     mbar,
                     rope_nvp,
@@ -2018,15 +1964,15 @@ def mla_sm100_prefill_per_token_scale[
     _ndbuffer_mha_operand: Bool,
     v_depth: Int = -1,
 ](
-    output: TileTensor[mut=True, output_dtype, address_space=.GENERIC, ...],
-    q_nope: TileTensor[q_dtype, address_space=.GENERIC, ...],
-    q_rope: TileTensor[rope_dtype, address_space=.GENERIC, ...],
-    q_scale: TileTensor[scale_dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, output_dtype, address_space=.generic, ...],
+    q_nope: TileTensor[q_dtype, address_space=.generic, ...],
+    q_rope: TileTensor[rope_dtype, address_space=.generic, ...],
+    q_scale: TileTensor[scale_dtype, address_space=.generic, ...],
     k_nope: KType,
     k_rope: KRopeType,
     v: VType,
     mask_functor: MaskType,
-    valid_length: TileTensor[.uint32, address_space=.GENERIC, ...],
+    valid_length: TileTensor[.uint32, address_space=.generic, ...],
     max_prompt_len: MaxPromptLenType,
     scale: Float32,
     batch_size: Int,
@@ -2127,7 +2073,7 @@ def mla_sm100_prefill_per_token_scale[
     ]
 
     var ragged_tma_store = RaggedStoreType.create(
-        ctx, output.ptr, rows=num_rows_q
+        ctx, output.unsafe_ptr(), rows=num_rows_q
     )
 
     var q_nope_tma_op = q_tma_prefill[
@@ -2137,7 +2083,7 @@ def mla_sm100_prefill_per_token_scale[
         q_num_heads=fa4_config.num_q_heads,
     ](
         ctx,
-        q_nope.ptr,
+        q_nope.unsafe_ptr(),
         num_rows_q,
     )
 
@@ -2196,7 +2142,7 @@ def mla_sm100_prefill_per_token_scale[
         comptime SchedulerType = TransientScheduler[
             UInt32(cfg.BM),
             UInt32(cfg.num_q_heads),
-            flip_prompt_idx=MaskType.get_type_name() == "CausalMask",
+            flip_prompt_idx=MaskType == CausalMask,
         ]
 
         comptime SM100MLAType = SM100MLA[
@@ -2263,11 +2209,11 @@ def mla_sm100_prefill_per_token_scale[
             scale,
             UInt32(batch_size),
             pack,
-            grid_dim=SchedulerType.grid_dim(UInt32(batch_size), num_blocks),
-            block_dim=(num_threads, 1, 1),
-            shared_mem_bytes=smem_use,
-            func_attribute=FuncAttribute.MAX_DYNAMIC_SHARED_SIZE_BYTES(
-                UInt32(smem_use)
+            execution_config=GridBlockAttributeLaunchConfig(
+                grid_dim=SchedulerType.grid_dim(UInt32(batch_size), num_blocks),
+                block_dim=(num_threads, 1, 1),
+                shared_mem_bytes=smem_use,
+                attributes=pdl_launch_attributes(PDLLevel.ON),
             ),
         )
 
@@ -2287,7 +2233,7 @@ def mla_sm100_prefill_per_token_scale[
                 max_prompt_len.as_uint32(),
                 UInt32(PartitionType().num_partitions()),
                 UInt32(batch_size),
-                ctx.get_attribute(DeviceAttribute.MULTIPROCESSOR_COUNT),
+                ctx.device().multiprocessor_count(),
             ):
                 _launch[cfg_1q]()
             else:

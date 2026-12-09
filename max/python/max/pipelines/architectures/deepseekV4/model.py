@@ -10,7 +10,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-
 """Implements the DeepSeek-V4-Flash PipelineModel."""
 
 from __future__ import annotations
@@ -28,7 +27,7 @@ from max.engine import InferenceSession, Model
 from max.graph import BufferType, DeviceRef, TensorType
 from max.graph.weights import Weights, WeightsAdapter
 from max.nn.kv_cache import KVCacheInputs, KVCacheParamInterface
-from max.nn.transformer import ReturnLogits
+from max.nn.outputs import ReturnLogits
 from max.pipelines.context import TextContext
 from max.pipelines.lib import (
     GraphPipelineModelWithKVCache,
@@ -47,7 +46,7 @@ from max.pipelines.lib.interfaces.batch_processor import (
     single_replica_context_batch,
 )
 from max.pipelines.lib.interfaces.pipeline_model import ModelLoadContext
-from max.pipelines.lib.memory_estimation import MemoryPlan
+from max.pipelines.lib.memory_plan import MemoryPlan
 from max.pipelines.lib.utils import parse_state_dict_from_weights
 
 from .deepseekV4 import DeepseekV4
@@ -75,6 +74,7 @@ class DeepseekV4Inputs(ModelInputs):
 
     @property
     def buffers(self) -> tuple[Buffer, ...]:
+        """The buffers the model takes as graph inputs."""
         assert self.kv_cache_inputs is not None
         return (
             self.tokens,
@@ -100,6 +100,7 @@ class DeepseekV4BatchProcessor(
         kv_params: KVCacheParamInterface,
         device_refs: list[DeviceRef],
     ) -> list[TensorType | BufferType]:
+        """The symbolic inputs the batch processor builds."""
         # A single device keeps the signal-free signature, and with it the
         # compiled graph, of the single-device bringup.
         return ragged_kv_symbolic_inputs(
@@ -116,6 +117,7 @@ class DeepseekV4BatchProcessor(
         kv_cache_inputs: KVCacheInputs[Buffer, Buffer] | None = None,
         return_n_logits: int = 1,
     ) -> DeepseekV4Inputs:
+        """Builds the first token inputs from the request batch."""
         context_batch = single_replica_context_batch(
             replica_batches, processor_name=type(self).__qualname__
         )
@@ -160,10 +162,10 @@ def set_checkpoint_dtypes(
         # is the reference's default dtype, bf16, which is also what the
         # checkpoint stores ``embed`` / ``ffn.gate`` /
         # ``indexer.weights_proj`` in and the reference declares them as;
-        # those follow ``config.dtype``, and so does ``head`` (bf16 GEMM, see
-        # ``head_logits``). The other weights the reference declares float32
-        # (norms, compressor ``wkv`` / ``wgate``) are declared so by the
-        # modules and upcast by the adapter.
+        # those follow ``config.dtype``, and so do ``head`` (bf16 GEMM, see
+        # ``head_logits``) and the compressor's ``wkv`` / ``wgate`` (bf16
+        # GEMM, float32 out). The norms, which the reference declares
+        # float32, are declared so by the modules and upcast by the adapter.
         quant_config = fp8_block_quant_config(
             getattr(huggingface_config, "quantization_config", None),
             config.num_hidden_layers,
@@ -307,6 +309,7 @@ class DeepseekV4Model(GraphPipelineModelWithKVCache[TextContext]):
         }
 
     def execute(self, model_inputs: ModelInputs) -> ModelOutputs:
+        """Runs the model on one batch of inputs."""
         model_inputs = cast(DeepseekV4Inputs, model_inputs)
         model_outputs = self.model.execute(*model_inputs.buffers)
         assert self.batch_processor is not None

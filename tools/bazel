@@ -47,16 +47,41 @@ if [[ -z "${GITHUB_REPOSITORY:-}" && $OSTYPE != darwin* && -d /dev/shm && ! -e /
   bazelrc_lines+=("common --sandbox_base=/dev/shm")
 fi
 
+# Read from the public cache by default. Health-checked first so a build
+# offline or behind a firewall warns instead of stalling on every action.
+if [[ -n "${BAZEL_DISABLE_REMOTE_CACHE:-}" ]]; then
+  echo "warning: remote cache disabled with \$BAZEL_DISABLE_REMOTE_CACHE" >&2
+elif [[ -n "${BUILDBUDDY_TOKEN:-}" ]]; then
+  : # Trusted CI passes its own read-write key; --remote_header accumulates.
+elif curl \
+  --connect-timeout 3 --retry 3 --head --output /dev/null --fail --silent \
+  'https://modular-public.buildbuddy.io/healthz?server-type=prod-buildbuddy-server'; then
+  bazelrc_lines+=("build --config=public-cache-readonly")
+else
+  echo "warning: cannot connect to the public remote cache" >&2
+fi
+
 readonly bazelrc_root="$script_root/../build"
 readonly logs_dir="$bazelrc_root/logs"
 mkdir -p "$logs_dir"
 
-# Cache resource results
-if [[ ! -f "$bazelrc_root/local-resources.bazelrc" ]]; then
-  "$script_root/../bazel/internal/detect_local_resources.sh" > "$bazelrc_root/local-resources.bazelrc"
+# Cache resource results per boot; the GPU set can't change without one.
+readonly detect_resources="$script_root/../bazel/internal/detect_local_resources.sh"
+readonly local_resources="$bazelrc_root/local-resources.bazelrc"
+host_fingerprint="$("$detect_resources" --fingerprint)"
+if [[ "$(head -n 1 "$local_resources" 2>/dev/null)" != "# host-fingerprint: $host_fingerprint" ]]; then
+  local_resources_tmp="$local_resources.tmp.$$"
+  if ! "$detect_resources" > "$local_resources_tmp"; then
+    cat "$local_resources_tmp" >&2
+    rm -f "$local_resources_tmp"
+    exit 1
+  fi
+  mv -f "$local_resources_tmp" "$local_resources"
 fi
 
 bazelrc_lines+=("import %workspace%/build/local-resources.bazelrc")
+# Re-runs the @mojo_host_platform GPU detection on the same schedule.
+bazelrc_lines+=("common --repo_env=MOJO_HOST_FINGERPRINT=$host_fingerprint")
 
 printf "%s\n" "${bazelrc_lines[@]}" > "$bazelrc_root/wrapper.bazelrc"
 

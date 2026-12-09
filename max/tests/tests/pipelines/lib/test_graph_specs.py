@@ -25,16 +25,17 @@ from max._artifact.value_types import ArtifactError, treedef_to_json
 from max.driver import CPU, Buffer
 from max.dtype import DType
 from max.engine import InferenceSession, Model
-from max.experimental.compilation import CompiledCallable
-from max.experimental.nn import Module as ModuleV3
-from max.experimental.nn import module_dataclass
-from max.experimental.sharding.types import as_layout
-from max.experimental.tensor import Tensor
 from max.graph import DeviceRef, TensorType, TensorValue, Weight
-from max.nn import Module
-from max.nn.graph_groups import HiddenStates, Logits, RaggedBatch
-from max.nn.transformer import DecoderOutputs
+from max.nn import Module as ModuleV3
+from max.nn import module_dataclass
+from max.nn.legacy import Module
+from max.nn.legacy.graph_groups import HiddenStates, Logits, RaggedBatch
+from max.nn.legacy.transformer import DecoderOutputs
 from max.pipelines.lib import GraphRole, GraphSpec, compile_and_init_graphs
+from max.pipelines.lib.graph_specs import _EagerCallable
+from max.tensor import Tensor
+from max.tensor.compilation import CompiledCallable
+from max.tensor.sharding.types import as_layout
 
 X = TensorType(DType.float32, [2], device=DeviceRef.CPU())
 
@@ -89,6 +90,13 @@ class ScaleV3(ModuleV3[[Tensor], Tensor]):
 
     def forward(self, x: Tensor) -> Tensor:
         return x * self.weight
+
+
+class Identity(ModuleV3[[Tensor], Tensor]):
+    """Returns its input as it gets it."""
+
+    def forward(self, x: Tensor) -> Tensor:
+        return x
 
 
 def _v3_spec(name: str, value: float, group: str | None = None) -> GraphSpec:
@@ -313,6 +321,31 @@ def test_a_modulev3_graph_runs_as_its_forward(
     assert set(run.weights) == {"weight"}
 
 
+@pytest.mark.parametrize(
+    ("kwargs", "expected"), [({}, False), ({"tile_based_fusion": True}, True)]
+)
+def test_a_compile_passes_tile_based_fusion_through(
+    session: InferenceSession,
+    monkeypatch: pytest.MonkeyPatch,
+    kwargs: dict[str, bool],
+    expected: bool,
+) -> None:
+    seen: list[bool] = []
+    compile_ = session.compile_reusing_mefs
+
+    def spy(model: Any, **spied: Any) -> Any:
+        seen.append(spied["tile_based_fusion"])
+        # The CPU has no tile-based lowering, so compile without it.
+        return compile_(model, custom_extensions=spied["custom_extensions"])
+
+    monkeypatch.setattr(session, "compile_reusing_mefs", spy)
+    graphs = compile_and_init_graphs(
+        session, {GraphRole.DECODER: _v3_spec("scale_tile", 3.0)}, **kwargs
+    )
+    assert seen == [expected]
+    assert _run(graphs[GraphRole.DECODER].engine_model) == [3.0, 3.0]
+
+
 def test_a_modulev3_graph_takes_no_group(session: InferenceSession) -> None:
     with pytest.raises(ValueError, match="no group"):
         compile_and_init_graphs(
@@ -337,3 +370,16 @@ def test_a_modulev3_graph_casts_its_weights_only_when_asked() -> None:
     assert set(spec(auto_cast=True).weights_registry()) == {"weight"}
     with pytest.raises(ValueError):
         spec(auto_cast=False).weights_registry()
+
+
+def test_an_eager_role_runs_forward_on_real_tensors() -> None:
+    run = _EagerCallable(GraphSpec(Identity(), "identity", [X]))
+    buffer = Buffer.from_numpy(np.ones(2, dtype=np.float32))
+
+    out = run(buffer)
+
+    assert out.real
+    assert out.driver_tensor is buffer
+    # It also runs on flat buffers, as a compiled callable does.
+    assert run.execute_raw(buffer) == [buffer]
+    assert len(run.out_layouts) == 1

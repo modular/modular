@@ -66,8 +66,8 @@ struct _Info(TrivialRegisterPassable):
 
 @fieldwise_init
 struct CompiledFunctionInfo[
-    func_type: TrivialRegisterPassable,
-    func: func_type,
+    FuncType: TrivialRegisterPassable,
+    func: FuncType,
     target: CompilationTarget,
 ](TrivialRegisterPassable, Writable):
     """Contains compilation information and results for a function.
@@ -76,7 +76,7 @@ struct CompiledFunctionInfo[
     compiling a function.
 
     Parameters:
-        func_type: Type of the function being compiled.
+        FuncType: Type of the function being compiled.
         func: The function being compiled.
         target: The target architecture to compile for.
     """
@@ -103,12 +103,8 @@ struct CompiledFunctionInfo[
         return writer.write(self.asm)
 
     @inline(.never)
-    def write_text[path_like: PathLike](self, path: path_like) raises:
+    def write_text(self, path: Some[PathLike]) raises:
         """Writes the assembly/IR to a file.
-
-        Parameters:
-            path_like: Type that implements the `PathLike` interface for file
-                path representation.
 
         Args:
             path: Path to write the file to.
@@ -131,12 +127,12 @@ struct CompiledFunctionInfo[
         return content in String(self)
 
 
-comptime _EMISSION_KIND_ASM = 0
-comptime _EMISSION_KIND_LLVM = 1
-comptime _EMISSION_KIND_LLVM_OPT = 2
-comptime _EMISSION_KIND_OBJECT = 3
-comptime _EMISSION_KIND_LLVM_BITCODE = 4
-comptime _EMISSION_KIND_LLVM_OPT_BITCODE = 5
+comptime _emission_kind_asm = 0
+comptime _emission_kind_llvm = 1
+comptime _emission_kind_llvm_opt = 2
+comptime _emission_kind_object = 3
+comptime _emission_kind_llvm_bitcode = 4
+comptime _emission_kind_llvm_opt_bitcode = 5
 
 
 def _get_emission_kind_id[emission_kind: StaticString]() -> Int:
@@ -155,31 +151,31 @@ def _get_emission_kind_id[emission_kind: StaticString]() -> Int:
 
     comptime match emission_kind:
         case "llvm":
-            return _EMISSION_KIND_LLVM
+            return _emission_kind_llvm
         case "llvm-bitcode":
-            return _EMISSION_KIND_LLVM_BITCODE
+            return _emission_kind_llvm_bitcode
         case "llvm-opt":
-            return _EMISSION_KIND_LLVM_OPT
+            return _emission_kind_llvm_opt
         case "llvm-opt-bitcode":
-            return _EMISSION_KIND_LLVM_OPT_BITCODE
+            return _emission_kind_llvm_opt_bitcode
         case "object":
-            return _EMISSION_KIND_OBJECT
+            return _emission_kind_object
         case _:
-            return _EMISSION_KIND_ASM
+            return _emission_kind_asm
 
 
 @inline(.always)
 def compile_info[
-    func_type: TrivialRegisterPassable,
+    FuncType: TrivialRegisterPassable,
     //,
-    func: func_type,
+    func: FuncType,
     /,
     *,
     emission_kind: StaticString = "asm",
     target: CompilationTarget = CompilationTarget.current(),
     compile_options: StaticString = target.default_compile_options(),
     link_options: StaticString = "",
-]() -> CompiledFunctionInfo[func_type, func, target]:
+]() -> CompiledFunctionInfo[FuncType, func, target]:
     """Compiles a function and returns detailed compilation information.
 
     This function takes a Mojo function and compiles it, providing access to the
@@ -188,9 +184,9 @@ def compile_info[
     optimization.
 
     Parameters:
-        func_type: Type of the function to compile. Must be a trivially-copyable
+        FuncType: Type of the function to compile. Must be a trivially-copyable
             register type.
-        func: The function to compile. Must match the specified func_type.
+        func: The function to compile. Must match the specified `FuncType`.
         emission_kind: The desired output format. Valid options are:
             - "asm": Assembly code (default).
             - "llvm": Unoptimized LLVM IR.
@@ -235,7 +231,7 @@ def compile_info[
         _type=_Info,
     ]()
 
-    return CompiledFunctionInfo[func_type, func, target](
+    return CompiledFunctionInfo[FuncType, func, target](
         asm=StaticString(offload.asm),
         function_name=get_linkage_name[func, target=target](),
         module_name=StaticString(offload.module_name),

@@ -20,6 +20,7 @@
 #include "Mojo/Compiler/Target/TargetBackend.h"
 #include "Mojo/ExecutionEngine/JIT/StaticArchiveLayer.h"
 #include "Mojo/HLCFDialect/HLCFOps.h"
+#include "Mojo/KGENDialect/KGENDialect.h"
 #include "Mojo/KGENDialect/KGENOps.h"
 #include "Mojo/POPDialect/POPOps.h"
 #include "Mojo/Support/BuildInfo.h"
@@ -49,7 +50,10 @@
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "mlir/Transforms/Passes.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/EndianStream.h"
+#include "llvm/Support/LibraryOptionsContext.h"
+#include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/Target/TargetMachine.h"
 #include "llvm/TargetParser/Triple.h"
@@ -73,7 +77,7 @@ using M::HLCF::UnreachableOp;
 /// parameters, then rename it to match the expected symbol name and export it
 /// This is how compilation is rooted at instantiations of parametric functions.
 static void
-generateInstantiateStub(GeneratorOp func, SymbolConstantAttr symbol,
+generateInstantiateStub(GeneratorOp func, FuncSymbolAttr symbol,
                         StringAttr name, IRMapping &mapping,
                         SymbolTable *symtab = nullptr,
                         std::optional<uint64_t> kernelId = std::nullopt) {
@@ -81,8 +85,9 @@ generateInstantiateStub(GeneratorOp func, SymbolConstantAttr symbol,
   GeneratorOp sliced = cast<GeneratorOp>(mapping.lookup(func));
   ImplicitLocOpBuilder b(func.getLoc(), OpBuilder(sliced));
   StringAttr stubName = b.getStringAttr(name.getValue() + "_asm_stub");
-  FuncTypeGeneratorType sigGen = symbol.getType();
-  FuncType sigBase = sigGen.getBody();
+  FuncType sigBase = symbol.getType();
+  auto sigGen = FuncTypeGeneratorType::get(/*inputParamTypes=*/{}, sigBase,
+                                           /*metadata=*/nullptr);
 
   // Build debuginfo for the stub if requested.
   if (auto sp = func.getSubprogramScope()) {
@@ -161,9 +166,44 @@ generateInstantiateStub(GeneratorOp func, SymbolConstantAttr symbol,
     ParamDeclareOp::create(b, decl, value);
 
   auto call = CallOp::create(
-      b, SymbolConstantAttr::get(stubName, sigGen, symbol.getParamValues()),
+      b,
+      FuncSymbolGenerator::get(sigGen.getInputParamTypes(),
+                               FuncSymbolAttr::get(stubName, symbol.getType(),
+                                                   symbol.getParamValues()),
+                               sigGen.getParamListAttrs()),
       entry->getArguments());
   ReturnOp::create(b, call.getResults());
+}
+
+// Appends the target's post-elaboration pipeline, or the default one when the
+// target has none.
+static void buildPostElaborationPipeline(mlir::PassManager &pm,
+                                         TargetInfoAttr target,
+                                         const CompilationOptions &options) {
+  ErrorOr<const TargetBackend *> backendOr =
+      TargetBackendRegistry::get().lookup(target.getTriple());
+
+  // Every target needs its `pop.var_alloc`s lowered, and before anything could
+  // promote one to registers, so this runs ahead of a target's own pipeline.
+  LowerVarAllocsOptions varAllocOptions;
+  if (!backendOr.isError()) {
+    if (std::optional<unsigned> shared =
+            (*backendOr)->sharedMemoryAddressSpace())
+      varAllocOptions.sharedAddressSpace = *shared;
+  }
+  ErrorOr<const TargetTraits *> traitsOr =
+      TargetTraitsRegistry::get().lookup(target.getTriple());
+  if (!traitsOr.isError()) {
+    if (std::optional<unsigned> stack =
+            (*traitsOr)->requiredStackAllocationAddressSpace())
+      varAllocOptions.stackAddressSpace = *stack;
+  }
+  pm.addPass(createLowerVarAllocs(varAllocOptions));
+
+  if (!backendOr.isError() &&
+      (*backendOr)->buildPostElaborationPipeline(pm, options))
+    return;
+  buildPostElaborationPipeline(pm, options);
 }
 
 /// Find a FuncOp in the module by its kgen.offload.kernelid LLVM metadata.
@@ -194,14 +234,15 @@ static ElaboratorCompileOffloadRetType compileOffloads(
     const SymbolTable &symtab, CompilationOptions compilationOptions,
     ElaborateGeneratorsOptions elabOptions);
 
-static ErrorOr<CrossDeviceFunction> compileElaboratorAsm(
-    GeneratorOp func, SymbolConstantAttr symbol, StringAttr name,
-    const SymbolTable &symtab, TargetInfoAttr target, EmitAs emissionKind,
-    EmissionOptions emissionOptions, CompilationOptions compilationOptions,
-    ElaborateGeneratorsOptions elaboratorOptions);
+static ErrorOr<CrossDeviceFunction>
+compileElaboratorAsm(GeneratorOp func, FuncSymbolAttr symbol, StringAttr name,
+                     const SymbolTable &symtab, TargetInfoAttr target,
+                     EmitAs emissionKind, EmissionOptions emissionOptions,
+                     CompilationOptions compilationOptions,
+                     ElaborateGeneratorsOptions elaboratorOptions);
 
 static ErrorOr<OffloadCompilationResult>
-compileElaboratorKernel(GeneratorOp func, SymbolConstantAttr symbol,
+compileElaboratorKernel(GeneratorOp func, FuncSymbolAttr symbol,
                         StringAttr name, const SymbolTable &symtab,
                         TargetInfoAttr target, ArrayRef<EmitAs> emissionKinds,
                         EmissionOptions emissionOptions,
@@ -214,7 +255,7 @@ compileElaboratorKernel(GeneratorOp func, SymbolConstantAttr symbol,
 /// symbol table `symtab`, slice out a standalone module rooted at `func`,
 /// elaborate it, and compile it for `target`.
 static ErrorOr<StringAttr> compileStandaloneKernel(
-    GeneratorOp func, SymbolConstantAttr symbol, StringAttr name,
+    GeneratorOp func, FuncSymbolAttr symbol, StringAttr name,
     const SymbolTable &symtab, TargetInfoAttr target, EmitAs emissionKind,
     EmissionOptions emissionOptions, CompilationOptions compilationOptions,
     ElaborateGeneratorsOptions elaboratorOptions) {
@@ -234,17 +275,16 @@ static ErrorOr<StringAttr> compileStandaloneKernel(
   if (!targetDataLayout.empty())
     compilationOptions.targetDataLayout = targetDataLayout;
 
-  // Pull `target-abi` out of the emission options and apply it directly to
-  // `compilationOptions` before the target machine is created: `createTarget-
-  // Machine` reads `targetABI` as a struct field, not by re-querying LLVM's
-  // registered `-target-abi` cl option, so letting it flow through the
-  // generic cl-parsed list below would only mutate global state unseen here.
-  compilationOptions.targetABI.clear();
-  applyTargetABIEmissionOptions(emissionOptions, compilationOptions.targetABI);
+  // The target machine and the pass pipeline read the intercepted options as
+  // `compilationOptions` fields, so set the fields before creating them.
+  if (ErrorOrSuccess applied =
+          applyInterceptedEmissionOptions(emissionOptions, compilationOptions);
+      applied.isError())
+    return applied.takeError();
   SmallVector<StringRef> clEmissionOptions;
   llvm::copy_if(
       emissionOptions, std::back_inserter(clEmissionOptions),
-      [](StringRef item) { return !isTargetABIEmissionOption(item); });
+      [](StringRef item) { return !isInterceptedEmissionOption(item); });
 
   // Initialize the object compiler.
   PassManagerConfigOptions pmOptions;
@@ -279,17 +319,18 @@ static ErrorOr<StringAttr> compileStandaloneKernel(
   exportedSymbols.insert({func.getSymNameAttr(), ExportKind::Exported});
   // Make sure to slice out anything referenced in the input parameters. When
   // generator references are instantiated in the standalone module, they are
-  // instantiated with the new target. Mirrors `bundleCompileOffloadOp` so a
-  // per-kernel offload slice exports the same dependency set.
+  // instantiated with the new target. Mirrors the per-kind handlers in
+  // `Elaborator::bundleCompileOffloadOp` so a per-kernel offload slice
+  // exports the same dependency set as the bundled-offload slice.
   mlir::AttrTypeWalker walker;
-  walker.addWalk([&](SymbolConstantAttr ref) {
-    exportedSymbols.insert(
-        {ref.getSymbol().getRootReference(), ExportKind::NotExported});
-  });
   walker.addWalk([&](FuncSymbolAttr ref) {
     exportedSymbols.insert(
         {ref.getSymbol().getRootReference(), ExportKind::NotExported});
   });
+  // Only generator references are exported: `bundleCompileOffloadOp` upgrades
+  // every type instance reference to the generator that defines it before it
+  // records the symbol, because the slicer cannot slice a
+  // `kgen.struct.instance` (it does not implement `ExportInterface`).
   walker.addWalk([&](TypeGeneratorRefAttr ref) {
     exportedSymbols.insert(
         {ref.getSymbol().getRootReference(), ExportKind::NotExported});
@@ -344,7 +385,7 @@ static ErrorOr<StringAttr> compileStandaloneKernel(
   pm.addPass(createElaborateGenerators(target, elaboratorOptions,
                                        compilationOptions, compileElaboratorAsm,
                                        compileOffloads));
-  buildPostElaborationPipeline(pm, compilationOptions);
+  ::buildPostElaborationPipeline(pm, target, compilationOptions);
 
   if (failed(pm.run(*module)))
     return Error("failed to run the pass manager");
@@ -425,11 +466,12 @@ static ErrorOr<StringAttr> compileStandaloneKernel(
 }
 
 /// Cross-device closure compilation (the comptime `compile_closure` path).
-static ErrorOr<CrossDeviceFunction> compileElaboratorAsm(
-    GeneratorOp func, SymbolConstantAttr symbol, StringAttr name,
-    const SymbolTable &symtab, TargetInfoAttr target, EmitAs emissionKind,
-    EmissionOptions emissionOptions, CompilationOptions compilationOptions,
-    ElaborateGeneratorsOptions elaboratorOptions) {
+static ErrorOr<CrossDeviceFunction>
+compileElaboratorAsm(GeneratorOp func, FuncSymbolAttr symbol, StringAttr name,
+                     const SymbolTable &symtab, TargetInfoAttr target,
+                     EmitAs emissionKind, EmissionOptions emissionOptions,
+                     CompilationOptions compilationOptions,
+                     ElaborateGeneratorsOptions elaboratorOptions) {
   ErrorOr<StringAttr> compiledOr = compileStandaloneKernel(
       func, symbol, name, symtab, target, emissionKind, emissionOptions,
       compilationOptions, elaboratorOptions);
@@ -440,7 +482,7 @@ static ErrorOr<CrossDeviceFunction> compileElaboratorAsm(
 
 /// Per-kernel offload compilation.
 static ErrorOr<OffloadCompilationResult>
-compileElaboratorKernel(GeneratorOp func, SymbolConstantAttr symbol,
+compileElaboratorKernel(GeneratorOp func, FuncSymbolAttr symbol,
                         StringAttr name, const SymbolTable &symtab,
                         TargetInfoAttr target, ArrayRef<EmitAs> emissionKinds,
                         EmissionOptions emissionOptions,
@@ -547,25 +589,32 @@ static ElaboratorCompileOffloadRetType compileOffloads(
       if (!targetDataLayout.empty())
         compilationOptions.targetDataLayout = targetDataLayout;
       // Every offload compile below -- bundled or per-kernel -- needs the same
-      // fp-mode, target-abi and link options derived from this group.
-      if (std::optional<std::string> badItem = applyOffloadEmissionOptions(
+      // options derived from this group.
+      if (ErrorOrSuccess applied = applyOffloadEmissionOptions(
               offloadInfo.emissionOptions, offloadInfo.emissionLinkOptions,
-              hostFpMode, compilationOptions))
-        return Error(llvm::formatv("invalid fp-mode emission option '{0}', "
-                                   "expected 'contract=fast' or 'contract=off'",
-                                   *badItem));
+              hostFpMode, compilationOptions);
+          applied.isError())
+        return applied.takeError();
       offloadInfo.emissionOptions = compilationOptions.emissionOptions;
 
       // A backend that owns offload lowering emits one artifact per entry
       // function, so there is nothing to bundle: slice and compile each kernel
-      // on its own. This sits after the option setup above so the per-kernel
-      // compiles see the same fp-mode, target-abi and link options as a
-      // bundled group would. Each compile below parses its options into
-      // LLVM's registered cl options, so they are reset after the loop.
+      // on its own. A target whose emitter accepts one entry function per
+      // artifact asks for the same treatment. This sits after the option setup
+      // above so the per-kernel compiles see the same fp-mode, target-abi and
+      // link options as a bundled group would. Each compile below parses its
+      // options into LLVM's registered cl options, so they are reset after the
+      // loop.
       ErrorOr<const TargetBackend *> offloadBackendOr =
           TargetBackendRegistry::get().lookup(target.getTriple());
-      if (!offloadBackendOr.isError() &&
-          (*offloadBackendOr)->ownsOffloadLowering()) {
+      const TargetBackend *offloadBackend =
+          offloadBackendOr.isError() ? nullptr : *offloadBackendOr;
+      const TargetTraits *traits =
+          offloadBackend ? offloadBackend->traits() : nullptr;
+      bool perKernel =
+          (traits && traits->requiresPerKernelOffload()) ||
+          (offloadBackend && offloadBackend->ownsOffloadLowering());
+      if (perKernel) {
         SmallVector<StringRef> perKernelOptions;
         StringRef(offloadInfo.emissionOptions)
             .split(perKernelOptions, /*Separator=*/",",
@@ -594,12 +643,12 @@ static ElaboratorCompileOffloadRetType compileOffloads(
         // `compileStandaloneKernel` parses these into LLVM's registered cl
         // options per kernel and does not reset them, so restore this loop's
         // per-target invariant here instead of leaking one target's
-        // configuration into the next. `target-abi` is excluded because that
-        // path deliberately never parses it as a cl option.
+        // configuration into the next. The intercepted options are excluded
+        // because that path deliberately never parses them as cl options.
         SmallVector<StringRef> clPerKernelOptions;
         llvm::copy_if(
             perKernelOptions, std::back_inserter(clPerKernelOptions),
-            [](StringRef item) { return !isTargetABIEmissionOption(item); });
+            [](StringRef item) { return !isInterceptedEmissionOption(item); });
         if (ErrorOrSuccess resetOr = resetEmissionOptions(clPerKernelOptions);
             resetOr.isError())
           return resetOr.takeError();
@@ -627,7 +676,7 @@ static ElaboratorCompileOffloadRetType compileOffloads(
       module->walk(
           [&](CallOp call) { callees.insert(call.getCalleeSymbol()); });
 
-      // Collect SymbolConstantAttr names to rename.
+      // Collect FuncSymbolAttr names to rename.
       DenseMap<SymbolRefAttr, StringAttr> symToRename;
 
       for (auto [op, symbolInfo] : offloadInfo.symbols) {
@@ -691,22 +740,16 @@ static ElaboratorCompileOffloadRetType compileOffloads(
         }
       }
 
-      // Replace the SymbolConstantAttr names for the renamed generator
-      // references.
+      // Replace the FuncSymbolAttr names for the renamed generator references.
       if (!symToRename.empty()) {
         mlir::AttrTypeReplacer replacer;
-        auto replaceSymbol = [&symToRename](auto attr) {
+        replacer.addReplacement([&](FuncSymbolAttr attr) {
           auto iter = symToRename.find(attr.getSymbol());
-          if (iter != symToRename.end()) {
-            return decltype(attr)::get(iter->second, attr.getType(),
+          if (iter != symToRename.end())
+            return FuncSymbolAttr::get(iter->second, attr.getType(),
                                        attr.getParamValues());
-          }
           return attr;
-        };
-        replacer.addReplacement(
-            [&](SymbolConstantAttr attr) { return replaceSymbol(attr); });
-        replacer.addReplacement(
-            [&](FuncSymbolAttr attr) { return replaceSymbol(attr); });
+        });
 
         replacer.recursivelyReplaceElementsIn(*module, /*replaceAttrs=*/true,
                                               /*replaceLocs=*/true,
@@ -759,7 +802,7 @@ static ElaboratorCompileOffloadRetType compileOffloads(
           createElaborateGenerators(target, elabOptions, compilationOptions,
                                     compileElaboratorAsm, compileOffloads));
 
-      buildPostElaborationPipeline(pm, compilationOptions);
+      ::buildPostElaborationPipeline(pm, target, compilationOptions);
 
       if (failed(pm.run(*module)))
         return Error("failed to run the pass manager for offload functions");
@@ -813,10 +856,9 @@ static ElaboratorCompileOffloadRetType compileOffloads(
       StringRef(offloadInfo.emissionOptions)
           .split(emissionOptions, /*Separator=*/",",
                  /*MaxSplit=*/-1, /*KeepEmpty=*/false);
-      // `target-abi` was already applied to `compilationOptions.targetABI`
-      // above; keep it out of the parse/reset lists so it doesn't also mutate
-      // LLVM's shared, registered `-target-abi` cl option as a side effect.
-      llvm::erase_if(emissionOptions, isTargetABIEmissionOption);
+      // `applyOffloadEmissionOptions` already set the intercepted options in
+      // `compilationOptions`.
+      llvm::erase_if(emissionOptions, isInterceptedEmissionOption);
 
       KGEN_DEBUG(0, {
         llvm::dbgs() << "Emit offloads with options: "
@@ -931,12 +973,38 @@ static ElaboratorCompileOffloadRetType compileOffloads(
 /// Returns Mojo transform backend, or an error if the backend could not be
 /// created.
 static ErrorOr<RCRef<Cache::BlobCacheBackend>>
-getMojoCacheBackend(const std::string baseExtra) {
+getMojoCacheBackend(const CompilationOptions &options) {
   std::filesystem::path path(kMojoCacheBaseDirName.str());
-  if (!baseExtra.empty())
-    path = path / baseExtra;
+  if (!options.cacheBaseExtra.empty())
+    path = path / options.cacheBaseExtra;
   path = path / "transform";
-  return Cache::getLocalDefaultBackendChain(path, getVersionString());
+  // Interpreter libraries act as part of the compiler, so each set of them gets
+  // its own cache, as getBinaryID() does for a CUDA toolchain path. The key is
+  // each library's file name and contents. The compiler does not see what a
+  // library depends on, so by convention its author puts a version in the
+  // name, such as libmoka_compiler.v1.1.so, and bumps it when a dependency
+  // changes.
+  std::string version = getVersionString();
+  if (!options.interpreterLibs.empty()) {
+    std::string key;
+    for (const std::string &lib : options.interpreterLibs) {
+      llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> bytes =
+          llvm::MemoryBuffer::getFile(lib, /*IsText=*/false,
+                                      /*RequiresNullTerminator=*/false);
+      if (!bytes) {
+        return Error(Twine("cannot read interpreter library '") + lib +
+                     "': " + bytes.getError().message());
+      }
+      key += std::filesystem::path(lib).filename().string() + ":" +
+             llvm::utohexstr(XXH3_64bits((*bytes)->getBufferStart(),
+                                         (*bytes)->getBufferSize())) +
+             "\n";
+    }
+    version += "-" + llvm::utohexstr(XXH3_64bits(key.data(), key.size()));
+  }
+  return Cache::getLocalDefaultBackendChain(
+      path, version,
+      Cache::CacheOwner{getVersionBinaryPath(), getVersionBuildID()});
 }
 
 //===----------------------------------------------------------------------===//
@@ -969,7 +1037,7 @@ void KGEN::populateElaborateModulePasses(mlir::PassManager &pm,
                                          const CompilationOptions &options) {
   buildElaborateModulePipeline(pm, target, options, compileElaboratorAsm,
                                compileOffloads);
-  buildPostElaborationPipeline(pm, options);
+  ::buildPostElaborationPipeline(pm, target, options);
 }
 
 //===----------------------------------------------------------------------===//
@@ -997,11 +1065,15 @@ ErrorOr<std::unique_ptr<ExecutionEngine>> KGEN::initializeExecutionEngine(
 KGENCompiler::KGENCompiler(MLIRContext &context, CompilationOptions options,
                            PassManagerConfigOptions pmConfigOptions)
     : options(std::move(options)), pmConfigOptions(std::move(pmConfigOptions)),
-      context(context) {}
+      context(context) {
+  // Every pass that builds a parameter use-def graph reads this.
+  context.getOrLoadDialect<KGENDialect>()->setRunParameterVerifier(
+      this->options.runParameterVerifier);
+}
 
 ErrorOrSuccess KGENCompiler::runKGENPipeline(ModuleOp theModule,
                                              TargetInfoAttr target) {
-  auto cacheBackend = getMojoCacheBackend(options.cacheBaseExtra);
+  auto cacheBackend = getMojoCacheBackend(options);
   if (cacheBackend.isError())
     return cacheBackend.takeError();
 
@@ -1047,10 +1119,12 @@ KGENCompiler::runKGENPipeline(ModuleOp theModule, TargetInfoAttr target,
         mlir::StringAttr::get(&context,
                               stringifyEmitAs(options.offloadOutputKind)));
 
+  // Declared before `pm` so it outlives the pass manager reporting into it.
+  mlir::TimingScope timing = pmConfigOptions.nestTimingScope("KGEN pipeline");
   mlir::PassManager pm =
       createPassManager(pmConfigOptions.operationName, &context);
 
-  ErrorOrSuccess configPM = pmConfigOptions.configurePassManager(pm);
+  ErrorOrSuccess configPM = pmConfigOptions.configurePassManager(pm, timing);
   if (configPM)
     return configPM.takeError();
 
@@ -1082,7 +1156,7 @@ KGENCompiler::runKGENPipeline(ModuleOp theModule, TargetInfoAttr target,
 }
 
 ErrorOrSuccess KGENCompiler::runGenerateLibraryPipeline(ModuleOp module) {
-  auto cacheBackend = getMojoCacheBackend(options.cacheBaseExtra);
+  auto cacheBackend = getMojoCacheBackend(options);
   if (cacheBackend.isError())
     return cacheBackend.takeError();
   auto transformCache =
@@ -1155,7 +1229,7 @@ ErrorOrSuccess KGENCompiler::runElaborationPipeline(
     return configPM.takeError();
 
   populateElaborateModulePasses(pm, target, options);
-  auto cacheBackend = getMojoCacheBackend(options.cacheBaseExtra);
+  auto cacheBackend = getMojoCacheBackend(options);
 
   if (cacheBackend.isError() || !chain) {
     if (failed(pm.run(module)))
@@ -1190,15 +1264,31 @@ setEmissionOptions(llvm::DenseMap<llvm::StringRef, llvm::cl::Option *> &options,
 
   llvm::cl::Option *opt = options.lookup(key);
   if (!opt) {
-    // Only `ParseCommandLineOptions` reaches options LLVM declares in TableGen.
-    // TODO: Reset them once LLVM can reset a single such option.
-    if (reset)
+    // LLVM declares this option in TableGen, so its value lives in
+    // `getEmissionLibraryOptions`, which only `parseCommandLineOptions` sets.
+    llvm::cl::LibraryOptionsContext &libraryOptions =
+        getEmissionLibraryOptions();
+    if (reset) {
+      // Parse the other set options again into an empty context.
+      std::string prefix = ("-" + key + "=").str();
+      SmallVector<std::string> keptArgs;
+      for (const char *arg : libraryOptions.args())
+        if (!StringRef(arg).starts_with(prefix))
+          keptArgs.push_back(arg);
+      SmallVector<const char *> argv = {"mojo"};
+      for (const std::string &arg : keptArgs)
+        argv.push_back(arg.c_str());
+      llvm::cl::LibraryOptionsContext kept;
+      if (!llvm::cl::parseCommandLineOptions(kept, argv, "", &llvm::nulls()))
+        return Error("cannot reset emission option \"" + Twine(key) + "\"");
+      libraryOptions.assign(kept);
       return success();
+    }
     std::string arg = ("-" + key + "=" + normalizedValue).str();
     const char *argv[] = {"mojo", arg.c_str()};
     std::string parseErrors;
     llvm::raw_string_ostream errs(parseErrors);
-    if (llvm::cl::ParseCommandLineOptions(2, argv, "", &errs))
+    if (llvm::cl::parseCommandLineOptions(libraryOptions, argv, "", &errs))
       return success();
     if (StringRef(parseErrors).contains("Unknown command line argument"))
       return Error("emission option \"" + Twine(key) + "\" is not found");

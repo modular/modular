@@ -7,7 +7,7 @@ load("@bazel_tools//tools/cpp:toolchain_utils.bzl", "find_cpp_toolchain", "use_c
 load("@rules_cc//cc/common:cc_common.bzl", "cc_common")
 load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
 load("@rules_mojo//mojo:providers.bzl", "MojoInfo")
-load("@rules_mojo//mojo/private:utils.bzl", "collect_mojoinfo")  # buildifier: disable=bzl-visibility
+load("@rules_mojo//mojo/private:utils.bzl", "collect_mojoinfo", "resolve_env")  # buildifier: disable=bzl-visibility
 load("@rules_python//python:py_info.bzl", "PyInfo")
 
 def _extract_linker_variables(ctx):
@@ -76,18 +76,26 @@ def _runtime_link_files(ctx, cc_toolchain):
     return depset([f for f in cc_toolchain.all_files.to_list() if f not in compile_only])
 
 def _mojo_test_environment_implementation(ctx):
-    mojo_toolchain = ctx.toolchains["@rules_mojo//:toolchain_type"].mojo_toolchain_info
+    toolchain = ctx.toolchains["@rules_mojo//:toolchain_type"]
+    mojo_toolchain = toolchain.mojo_toolchain_info
 
-    _, transitive_mojodeps, data_ccdeps = collect_mojoinfo(ctx.attr.data)
+    # The driver plugins Mojo tests get from the toolchain, so Python tests on
+    # the same platform load the same ones.
+    driver_plugins = resolve_env(mojo_toolchain.preprocessed_runtime_env, is_runtime = True).get("MODULAR_DRIVER_PLUGINS", "")
+    driver_plugin_runfiles = ctx.runfiles(files = mojo_toolchain.extra_runfiles)
+
+    dep_import_paths, transitive_mojodeps, data_ccdeps = collect_mojoinfo(ctx.attr.data)
     if not transitive_mojodeps:
         return [
             CcInfo(),  # Requirement of py_test
             PyInfo(transitive_sources = depset()),  # Requirement of py_test
+            DefaultInfo(runfiles = driver_plugin_runfiles),
             platform_common.TemplateVariableInfo({
                 "COMPILER_RT_PATH": "",
                 "COMPUTED_IMPORT_PATH": "",
                 "COMPUTED_LIBS": "",
                 "LLD_PATH": "",
+                "MODULAR_DRIVER_PLUGINS": driver_plugins,
                 "MOJO_BINARY_PATH": "",
                 "MOJO_LINKER_DRIVER": "",
                 "MOJO_LINKER_SYSTEM_LIBS": "",
@@ -95,19 +103,21 @@ def _mojo_test_environment_implementation(ctx):
         ]
 
     # The import_paths when used as runfiles like this differs from the standard ones
+    # `import_path` is the package's root relative to its own directory, so a
+    # namespace package, whose name is the directory holding it, resolves from
+    # the directory above. Taking the dirname alone would hide it.
     import_paths = sets.make()
-    for pkg in transitive_mojodeps.to_list():
-        if ctx.attr.short_path:
-            sets.insert(import_paths, paths.dirname(pkg.short_path))
-        else:
-            sets.insert(import_paths, paths.dirname(pkg.path))
+    for entry in dep_import_paths.to_list():
+        pkg = entry.package
+        directory = paths.dirname(pkg.short_path if ctx.attr.short_path else pkg.path)
+        sets.insert(import_paths, paths.normalize(paths.join(directory, entry.import_path)))
 
     transitive_runfiles = []
     for target in ctx.attr.data:
         transitive_runfiles.append(target[DefaultInfo].default_runfiles)
 
     shared_libs = []
-    transitive_files = [depset([mojo_toolchain.lld])] + mojo_toolchain.all_tools
+    transitive_files = [depset([mojo_toolchain.lld])] + mojo_toolchain.build_tools
     compilerrt = None
     cc_deps = mojo_toolchain.implicit_deps + ([ctx.attr._link_extra_lib] if ctx.attr._link_extra_lib else [])
     for lib in cc_deps:
@@ -178,7 +188,7 @@ def _mojo_test_environment_implementation(ctx):
             runfiles = ctx.runfiles(
                 transitive_files = depset(transitive = [transitive_mojodeps] + transitive_files +
                                                        [_runtime_link_files(ctx, cc_toolchain)]),
-            ).merge_all(transitive_runfiles),
+            ).merge_all(transitive_runfiles + [driver_plugin_runfiles]),
         ),
         platform_common.TemplateVariableInfo({
             # CompilerRT is no longer an implicit dep, so it is only present for
@@ -192,6 +202,7 @@ def _mojo_test_environment_implementation(ctx):
             "COMPUTED_IMPORT_PATH": ",".join(sorted(sets.to_list(import_paths))),
             "COMPUTED_LIBS": ",".join(sorted(shared_libs)),
             "LLD_PATH": mojo_toolchain.lld.short_path if ctx.attr.short_path else mojo_toolchain.lld.path,
+            "MODULAR_DRIVER_PLUGINS": driver_plugins,
             "MOJO_BINARY_PATH": mojo_toolchain.mojo.short_path if ctx.attr.short_path else mojo_toolchain.mojo.path,
             "MOJO_LINKER_DRIVER": linker_driver,
             "MOJO_LINKER_SYSTEM_LIBS": ",".join(new_system_libs),

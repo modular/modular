@@ -32,17 +32,14 @@ from layout import (
 from nn.normalization import rms_norm_gpu, rms_norm_fused_fp8
 
 from linalg.fp8_quantization import quantize_dynamic_scaled_fp8
-from std.utils.index import Index, IndexList
 
 
 def bench_rms_norm_fused_fp8[
-    rank: Int,
-    //,
     in_dtype: DType,
     out_dtype: DType,
-    shape: IndexList[rank],
+    shape: Coord,
     cache_busting: Bool = True,
-](ctx: DeviceContext, mut b: Bench, fn_name: String) raises:
+](ctx: DeviceContext[], mut b: Bench, fn_name: String) raises:
     """Benchmark fused RMS norm + FP8 quantization against separate operations.
 
     Compares:
@@ -50,8 +47,9 @@ def bench_rms_norm_fused_fp8[
     2. FP8 quantization alone
     3. Fused RMS norm + FP8 quantization
     """
-    comptime cols = shape[rank - 1]
-    comptime rows = shape.flattened_length() // cols
+    comptime rank = shape.rank
+    comptime cols = Int(shape[rank - 1])
+    comptime rows = Int(shape.product()) // cols
 
     # Allocate host memory
     var data_h = List(length=rows * cols, fill=Scalar[in_dtype](0))
@@ -83,10 +81,8 @@ def bench_rms_norm_fused_fp8[
     var gamma_d = ctx.enqueue_create_buffer[in_dtype](cols)
     var scales_d = ctx.enqueue_create_buffer[.float32](rows)
 
-    var param_shape = Index(cols)
-
     # Create TileTensor for gamma
-    var gamma_tensor = TileTensor(gamma_d, row_major(Coord(param_shape)))
+    var gamma_tensor = TileTensor(gamma_d, row_major(Coord(cols)))
 
     var epsilon = Float32(0.001)
     var weight_offset = Scalar[in_dtype](0.0)
@@ -107,15 +103,13 @@ def bench_rms_norm_fused_fp8[
         mut b: Bencher,
     ) raises {var gamma_tensor, var cb_data, var cb_rms_output, imm,}:
         @inline(.always)
-        def kernel_launch(ctx: DeviceContext, iteration: Int) raises {imm}:
+        def kernel_launch(ctx: DeviceContext[], iteration: Int) raises {imm}:
             # Construct buffers with offsets
             var data_ptr_offset = cb_data.offset_ptr(iteration)
             var rms_output_ptr_offset = cb_rms_output.offset_ptr(iteration)
-            var data_buf_offset = TileTensor(
-                data_ptr_offset, row_major(Coord(shape))
-            )
+            var data_buf_offset = TileTensor(data_ptr_offset, row_major(shape))
             var rms_output_buf_offset = TileTensor(
-                rms_output_ptr_offset, row_major(Coord(shape))
+                rms_output_ptr_offset, row_major(shape)
             )
 
             # Input function for RMS norm. `rms_norm_gpu` migrated to a `Coord`
@@ -145,7 +139,7 @@ def bench_rms_norm_fused_fp8[
             ](
                 input_fn,
                 rms_output_fn,
-                Coord(shape),
+                shape,
                 gamma_tensor,
                 ctx,
             )
@@ -168,7 +162,7 @@ def bench_rms_norm_fused_fp8[
         mut b: Bencher,
     ) raises {var cb_rms_output, var cb_fp8_output, var scales_base_ptr, imm,}:
         @inline(.always)
-        def kernel_launch(ctx: DeviceContext, iteration: Int) raises {imm}:
+        def kernel_launch(ctx: DeviceContext[], iteration: Int) raises {imm}:
             # Input function for FP8 quant (reads from RMS norm output)
             var rms_ptr_offset = cb_rms_output.offset_ptr(iteration)
 
@@ -220,32 +214,30 @@ def bench_rms_norm_fused_fp8[
         imm,
     }:
         @inline(.always)
-        def kernel_launch(ctx_: DeviceContext, iteration: Int) raises {imm}:
+        def kernel_launch(ctx_: DeviceContext[], iteration: Int) raises {imm}:
             # Input function with offset
             var data_ptr_offset = cb_data.offset_ptr(iteration)
 
             @inline(.always)
             def input_fn_fused[
-                width: Int, _rank: Int
-            ](coords: IndexList[_rank]) {var data_ptr_offset} -> SIMD[
-                in_dtype, width
-            ]:
+                width: Int
+            ](coords: Coord) {var data_ptr_offset} -> SIMD[in_dtype, width]:
                 var data_buf_offset = TileTensor(
-                    data_ptr_offset, row_major(Coord(shape))
+                    data_ptr_offset, row_major(shape)
                 )
                 return data_buf_offset.load[width=width, alignment=width](
-                    Coord(coords)
+                    coords
                 )
 
             var fused_output_tt = TileTensor(
                 cb_fused_output.offset_ptr(iteration),
-                row_major(Coord(shape)),
+                row_major(shape),
             )
             var fused_scale_shape = shape
-            fused_scale_shape[rank - 1] = 1
+            fused_scale_shape.replace_dynamic[rank - 1](1)
             var fused_scales_tt = TileTensor(
                 scales_base_ptr_fused,
-                row_major(Coord(fused_scale_shape)),
+                row_major(fused_scale_shape),
             )
 
             # DeviceContext is passed directly
@@ -294,9 +286,9 @@ def bench_rms_norm_fused_fp8[
     # Run separate operations with zero offset
     var data_ptr_verify = cb_data.unsafe_ptr()
     var rms_output_ptr_verify = rms_verify_base_ptr
-    var data_buf_verify = TileTensor(data_ptr_verify, row_major(Coord(shape)))
+    var data_buf_verify = TileTensor(data_ptr_verify, row_major(shape))
     var rms_output_buf_verify = TileTensor(
-        rms_output_ptr_verify, row_major(Coord(shape))
+        rms_output_ptr_verify, row_major(shape)
     )
 
     # Input function for verification. `rms_norm_gpu` migrated to a `Coord`
@@ -325,7 +317,7 @@ def bench_rms_norm_fused_fp8[
     ](
         input_fn_verify,
         rms_output_fn_verify,
-        Coord(shape),
+        shape,
         gamma_tensor,
         ctx,
     )
@@ -366,23 +358,21 @@ def bench_rms_norm_fused_fp8[
 
     @inline(.always)
     def input_fn_fused_verify[
-        width: Int, _rank: Int
-    ](coords: IndexList[_rank]) {var data_base_ptr_verify} -> SIMD[
-        in_dtype, width
-    ]:
+        width: Int
+    ](coords: Coord) {var data_base_ptr_verify} -> SIMD[in_dtype, width]:
         var data_ptr = data_base_ptr_verify
-        var data_buf = TileTensor(data_ptr, row_major(Coord(shape)))
-        return data_buf.load[width=width](Coord(coords))
+        var data_buf = TileTensor(data_ptr, row_major(shape))
+        return data_buf.load[width=width](coords)
 
     var fused_output_tt_verify = TileTensor(
         fused_verify_base_ptr,
-        row_major(Coord(shape)),
+        row_major(shape),
     )
     var verify_scale_shape = shape
-    verify_scale_shape[rank - 1] = 1
+    verify_scale_shape.replace_dynamic[rank - 1](1)
     var fused_scales_tt_verify = TileTensor(
         scales_base_ptr_fused,
-        row_major(Coord(verify_scale_shape)),
+        row_major(verify_scale_shape),
     )
 
     var ctx_ptr_verify = ctx
@@ -450,16 +440,8 @@ def bench_rms_norm_fused_fp8[
             num_errors += 1
             if num_errors <= 10:  # Print first 10 errors
                 print(
-                    "Mismatch at index",
-                    i,
-                    ": separate =",
-                    fp8_val,
-                    ", fused =",
-                    fused_val,
-                    ", diff =",
-                    diff,
-                    ", rel =",
-                    rel_diff,
+                    t"Mismatch at index {i} : separate = {fp8_val} , fused ="
+                    t" {fused_val} , diff = {diff} , rel = {rel_diff}"
                 )
 
     var mean_abs_diff = sum_abs_diff / Float64(rows * cols)
@@ -467,7 +449,7 @@ def bench_rms_norm_fused_fp8[
 
     print("\nVerification Statistics:")
     print("  Total elements:", rows * cols)
-    print("  Exact matches:", num_exact, "(", percent_exact, "%)")
+    print(t"  Exact matches: {num_exact} ( {percent_exact} %)")
     print("  Max absolute diff:", max_diff)
     print("  Max relative diff:", max_rel_diff)
     print("  Mean absolute diff:", mean_abs_diff)
@@ -478,25 +460,17 @@ def bench_rms_norm_fused_fp8[
     if num_errors > 0:
         if error_rate > 0.05:  # More than 5% errors is concerning
             print(
-                "\nVerification FAILED:",
-                num_errors,
-                "mismatches (",
-                error_rate * 100.0,
-                "%) exceed threshold (rtol=",
-                rtol,
-                ", atol=",
-                atol,
-                ")",
+                t"\nVerification FAILED: {num_errors} mismatches ("
+                t" {error_rate * 100.0} %) exceed threshold (rtol= {rtol} ,"
+                t" atol= {atol} )"
             )
             raise Error("Output verification failed - too many mismatches")
         else:
             # Small number of mismatches might be due to FP8 scaling differences
             print(
-                "\nVerification PASSED with warnings:",
-                num_errors,
-                "minor mismatches (",
-                error_rate * 100.0,
-                "%) likely due to FP8 scaling differences",
+                t"\nVerification PASSED with warnings: {num_errors} minor"
+                t" mismatches ( {error_rate * 100.0} %) likely due to FP8"
+                t" scaling differences"
             )
     else:
         print(

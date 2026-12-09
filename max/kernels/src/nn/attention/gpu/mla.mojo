@@ -20,7 +20,7 @@ prediction (MTP) query folding, per-token scale, and sparse-attention support.
 """
 
 from std.collections import Array, OptionalReg
-from std.math import align_up, ceildiv, recip
+from std.math import align_up, ceildiv, exp2, recip
 from std.math.uutils import umod, ufloordiv, udivmod
 from nn.attention.mha_utils import DynamicInt, MHA_PDL_LEVEL
 from std.math.constants import log2e
@@ -31,16 +31,25 @@ from std.sys import (
     size_of,
     is_nvidia_gpu,
     is_amd_gpu,
-    CompilationTarget,
 )
 
 from nn.attention.gpu.nvidia.common import ImmutTileTensor1D
 from nn.attention.gpu.mha import mha_splitk_reduce
 from nn.attention.gpu.mha_decode_partition_heuristic import (
+    AMD_MLA_BF16_DECODE_BLOCK_M,
+    AMD_MLA_DECODE_FOLD_MAX_NUM_HEADS,
+    AMD_MLA_DECODE_FOLD_MAX_SEQ_LEN,
+    AMD_MLA_DECODE_MTP_SEQ_LEN,
+    amd_mla_decode_fold_m_tile_rows,
+    amd_mla_decode_fold_num_m_tiles,
     mha_decoding_num_partitions,
 )
 import max.gpu.primitives.warp as warp
-from max.gpu.primitives.grid_controls import pdl_launch_attributes
+from max.gpu.primitives.grid_controls import (
+    PDL,
+    PDLLevel,
+    pdl_launch_attributes,
+)
 from std.algorithm.functional import (
     tile_and_unswitch,
     unswitch,
@@ -61,7 +70,6 @@ from max.gpu import (
 from max.gpu.sync import barrier
 from max.gpu.host import (
     DeviceContext,
-    FuncAttribute,
     DeviceBuffer,
     Dim as LaunchDim,
     default_accelerator,
@@ -79,10 +87,8 @@ from layout import (
     RowMajorLayout,
     TensorLayout,
     TileTensor,
-    coord_to_index_list,
     row_major,
 )
-from layout.layout import *
 from layout.tile_io import (
     copy_local_to_dram,
     copy_local_to_shared,
@@ -92,13 +98,14 @@ from layout.swizzle import make_swizzle
 from layout.tensor_core import get_fragment_size, get_mma_shape
 from layout.tile_async_copy import copy_dram_to_sram_async_ldmatrix
 from layout.tile_iterator import TileTensorIter
-from layout.tile_layout import Layout as TileLayout
+from layout.layout import Layout
 from layout.tile_tensor import NullableTileTensor
 from layout.tile_tensor import stack_allocation as tt_stack_allocation
+from layout.coord import coord
 from linalg.matmul.gpu._multistage_gemm_gpu import multistage_mma
 from std.memory import unsafe_stack_allocation
 from nn._ragged_utils import get_batch_from_row_offsets
-from nn.attention.mha_mask import MHAMask, TileMaskStatus
+from nn.attention.mha_mask import CausalMask, MHAMask, TileMaskStatus
 from nn.attention.mha_operand import (
     KVCacheMHAOperand,
     MHAOperand,
@@ -118,7 +125,6 @@ from nn.attention.mha_utils import (
 )
 from max.runtime.tracing import Trace, TraceLevel, trace_arg
 
-from std.utils.index import Index, IndexList
 from std.utils.numerics import get_accum_type, min_or_neg_inf
 from std.utils.static_tuple import StaticTuple
 
@@ -128,6 +134,8 @@ from nn.softmax import (
     _exp_concrete,
     _online_softmax_iter_for_mma_output,
 )
+from .amd_structured.attention import row_lse
+from .amd_structured.config import mla_decode_dma_warp
 from .amd_structured.mla_decode import Attention
 from .amd_structured.mla_prefill import Attention
 from .nvidia.sm100.mla_prefill import mla_sm100_prefill
@@ -135,7 +143,7 @@ from nn.attention.gpu.nvidia.sm100.mla_decode_dispatch import (
     MLADispatchScalarArgs,
     mla_decode_sm100_dispatch,
 )
-from nn.attention.gpu.nvidia.sm100.mla_decode_utils import SparseRowLayout
+from nn.attention.gpu.mla_common import SparseRowLayout
 from nn.attention.gpu.nvidia.sm100.nvfp4_kv_dequant import mla_kv_is_nvfp4
 from .nvidia.sm100.mla_prefill_per_token_scale import (
     mla_sm100_prefill_per_token_scale,
@@ -150,34 +158,69 @@ from .nvidia.sm100.mla_prefill_per_token_scale import (
 # Max query tokens per sequence (S) the decode branch handles (MTP) —
 # the coarse graph-routing ceiling (`mla_graph.mojo` decode-vs-prefill
 # split). The precise per-call gate is `AMD_MLA_DECODE_FOLD_M_MAX` below. AMD
-# folds H*S query rows into the MMA M dimension up to M=128, with S independently
-# capped at this value. At num_heads=16 the two caps coincide (16*8==128); for
-# num_heads<16 the S<=8 cap binds first (e.g. H=8 reaches M=64 at S=8), so the
-# chokepoint enforces both. Under-routing is unsafe: it sends S>1 to the MLA
-# prefill kernel, which can't read the absorbed-latent decode KV cache (NaN +
-# OOB). FP8-only; BF16 S>1 is rejected at the chokepoint.
-comptime MLA_DECODE_MAX_SEQ_LEN = 8
+# folds H*S query rows into the MMA M dimension, with S independently capped at
+# this value on the MTP ladder (one kernel per S). Under-routing is unsafe: it
+# sends S>1 to the MLA prefill kernel, which can't read the absorbed-latent
+# decode KV cache (NaN + OOB). FP8-only; BF16 S>1 is rejected at the chokepoint.
+comptime MLA_DECODE_MAX_SEQ_LEN = AMD_MLA_DECODE_MTP_SEQ_LEN
+
+
+# Max query tokens per sequence (S) a *short prompt chunk* folds on the decode
+# branch: a chunk of 8 < S <= this value over a long cached context runs the
+# absorbed decode (split-KV over the latent cache) on padded S buckets instead
+# of MLA prefill, which decompresses the whole cached context per chunk and
+# launches `num_heads` workgroups for it (see `mla_decode_max_seq_len`).
+comptime MLA_DECODE_FOLD_MAX_SEQ_LEN = AMD_MLA_DECODE_FOLD_MAX_SEQ_LEN
 
 
 # AMD MLA decode S>1 (MTP) token-fold is wired only in the num_heads<=16 dispatch
-# arm of `flare_mla_decoding_dispatch`; the larger-head arms hardcode q_seq_len=1.
-# Both the host-side fold gate and the `mla_graph` decode-vs-prefill router key on
-# this, so an S>1 batch with num_heads>16 (e.g. DP-attention Kimi: 64 heads/rank)
-# routes to MLA prefill instead of the nonexistent large-head decode fold.
-comptime AMD_MLA_DECODE_FOLD_MAX_NUM_HEADS = 16
+# arm of `AMDMLA.decode_dispatch`; the larger-head arms hardcode q_seq_len=1.
+# Both the host-side fold gate and the `mla_graph` decode-vs-prefill router key
+# on AMD_MLA_DECODE_FOLD_MAX_NUM_HEADS (imported from the partition heuristic
+# beside the fold helper), so an S>1 batch with num_heads>16 (e.g.
+# DP-attention Kimi: 64 heads/rank) routes to MLA prefill instead of the
+# nonexistent large-head decode fold.
+
+
+@inline(.always)
+def mla_mask_places_query_span[mask_str: StaticString]() -> Bool:
+    """Returns whether the named mask derives its key spans from the query width.
+
+    Every mask but causal and null sets `check_mask_during_decoding`, so the
+    decode kernel asks it for each key tile's status from a query span placed at
+    the comptime query width. A short prompt chunk's fold pads that width up to
+    a bucket ceiling, which would place the span past a sequence's real length,
+    so those masks keep the decode branch's exact-width (MTP) fold only.
+
+    Parameters:
+        mask_str: Mask variant name (`MHAMaskVariant`/`MaskName` spelling).
+
+    Returns:
+        True for every mask except `"causal"` and `"null"`.
+    """
+    return mask_str != "causal" and mask_str != "null"
 
 
 @inline(.always)
 def mla_decode_max_seq_len[
-    dtype: DType, num_heads: Int, sparse_mla: Bool
+    dtype: DType,
+    num_heads: Int,
+    sparse_mla: Bool,
+    mask_places_query_span: Bool = False,
 ]() -> Int:
     """Max query tokens (S) the MLA *decode* branch can fold for this config.
 
     On AMD the S>1 fold is FP8-only AND num_heads<=AMD_MLA_DECODE_FOLD_MAX_NUM_HEADS
     only (the larger-head dispatch arm is S=1-only), so a BF16 cache or num_heads>16
     routes S>1 to MLA prefill; NVIDIA folds up to `MLA_DECODE_MAX_SEQ_LEN` for both.
-    Mirrors the host-side fold gate in `flare_mla_decoding_dispatch` so the router
+    Mirrors the host-side fold gate in `AMDMLA.decode_dispatch` so the router
     never hands the gate an S>1 batch it would reject.
+
+    A short prompt chunk (up to `MLA_DECODE_FOLD_MAX_SEQ_LEN` query tokens) also
+    runs the absorbed decode when this head count has a head-aligned M-tile for
+    it, because MLA prefill decompresses the whole cached context per chunk. A
+    mask that places the query span (see `mla_mask_places_query_span`) cannot
+    take that padded width and stays on the exact-width MTP fold.
 
     Sparse MLA on AMD is a different composition -- one gather slot per row of
     `q`, so the batch geometry is only correct at S=1 -- and it has no fold at
@@ -191,795 +234,541 @@ def mla_decode_max_seq_len[
             requires `num_heads <= AMD_MLA_DECODE_FOLD_MAX_NUM_HEADS`.
         sparse_mla: Whether top-k sparse attention is in use. On AMD this
             forces S>1 to prefill regardless of dtype and head count.
+        mask_places_query_span: Whether the batch's mask places the query span
+            from the comptime query width, which excludes the padded
+            short-chunk buckets (defaults to `False`).
     """
-    return 1 if (
-        default_accelerator().is_amd_gpu()
-        and (
+    if default_accelerator().is_amd_gpu():
+        comptime if (
             sparse_mla
             or not dtype.is_float8()
             or num_heads > AMD_MLA_DECODE_FOLD_MAX_NUM_HEADS
-        )
-    ) else MLA_DECODE_MAX_SEQ_LEN
+        ):
+            return 1
+        comptime if mask_places_query_span:
+            return MLA_DECODE_MAX_SEQ_LEN
+        if (
+            amd_mla_decode_fold_m_tile_rows(
+                num_heads, MLA_DECODE_FOLD_MAX_SEQ_LEN
+            )
+            > 0
+        ):
+            return MLA_DECODE_FOLD_MAX_SEQ_LEN
+    return MLA_DECODE_MAX_SEQ_LEN
 
 
 # Precise AMD MLA-decode token-fold cap: M = num_heads * S must be <= this for
-# the warp-local geometry (one 16-row MFMA M-tile per warp, BM = align16(M), up
-# to 8 warps). Enforced by a host-side `raise` (active in DEFAULT builds). At
-# BM=128 total LDS is ~89KB < the 160KB gfx950 limit (KV SMEM ~72KB is
-# BM-independent, Q is register-resident).
+# the token fold's tile geometry. Enforced by a host-side `raise`. At BM=128
+# total LDS is ~89KB < the 160KB gfx950 limit (KV SMEM ~72KB is BM-independent,
+# Q is register-resident).
 #
-# Occupancy: BM <= 64 fits 1 block/CU at ~510 VGPR with no spill; BM >= 80 forces
-# >= 2 waves/SIMD, capping VGPR at 256 so the working set spills (~1KB).
-# Correctness-neutral. A register-resident-P path would relieve this.
-comptime AMD_MLA_DECODE_FOLD_M_MAX = 128
+# Occupancy: BM <= 64 fits 1 block/CU at ~510 VGPR with no spill. Past 64
+# folded rows a head-aligned fold therefore splits across grid.y M-tiles of
+# BM = align_up(ceil(M/2), 16) rows (3-4 warps each); head-unaligned counts keep
+# the single warp-local tile (one 16-row MFMA M-tile per warp, BM = align16(M),
+# up to 8 warps), where BM >= 80 forces >= 2 waves/SIMD, capping VGPR at 256 so
+# the working set spills (~1KB). Correctness-neutral. A register-resident-P path
+# would relieve this. A short prompt chunk keeps the same spill-free tile and
+# spans as many tiles as `H*S` needs, which is what lifts the row cap to
+# H * MLA_DECODE_FOLD_MAX_SEQ_LEN.
+comptime AMD_MLA_DECODE_FOLD_M_MAX = (
+    AMD_MLA_DECODE_FOLD_MAX_NUM_HEADS * MLA_DECODE_FOLD_MAX_SEQ_LEN
+)
 
 
-# entrypoint for MLA decoding kernels
-# Disable nested-origin exclusivity checking: MLA decode reads (does not write)
-# the paged KV cache, but the cache's buffer views and the mutable `output`
-# carry tracked origins the exclusivity checker cannot prove disjoint, so it
-# rejects them as separately-writable arguments. They are distinct allocations,
-# so the check is a false positive here (proper fix: give the cache views
-# provably-disjoint origins instead of sharing the collection's).
-@__unsafe_nested_origins_read_only
-@inline(.always)
-def flare_mla_decoding[
-    rank: Int,
-    cache_t: KVCacheT,
-    mask_t: MHAMask,
-    dtype: DType,
-    //,
-    config: MHAConfig[dtype],
-    ragged: Bool = False,
-    decoding_warp_split_k: Bool = False,
-    per_token_scale_rope_aware: Bool = False,
-    sparse: Bool = False,
-    # Sparse-only routing flag: True selects the BF16-rope sparse kernel
-    # (split FP8 nope + BF16 rope). False (default) selects the all-FP8
-    # sparse kernel. This is the production default; True is only used by
-    # internal BF16-rope-kernel tests.
-    rope_aware_kv_sparse: Bool = False,
-    # Read-once shared-index MTP fold (KERN-3141): set True (compile-time, from
-    # the model's index_share signal) when the folded q positions share one
-    # identical topk list, so the sparse fp8 decode gathers it ONCE. False
-    # (default) -> unchanged per-position behavior.
-    fold_shared_index: Bool = False,
-    # Whether `extra_k` is supplied; must match `extra_k is not None`.
-    has_extra_k: Bool = False,
-    physical_indices: Bool = True,
-    # Presence of `attn_sink_ptr` / `topk_lengths` + `extra_topk_lengths`
-    # (inferred from those arguments).
-    AttnSinkPtrType: OptionalPointer = NullPointer[DType.float32],
-    TopkLengthsPtrType: OptionalPointer = NullPointer[DType.int32],
-    # How the sparse index producer packs each row; SM100 bounds each row by
-    # its closed-form valid length. See mla_decode_utils.mojo.
-    sparse_row: SparseRowLayout = SparseRowLayout(),
-](
-    output: TileTensor[mut=True, address_space=.GENERIC, ...],
-    q: TileTensor[dtype, address_space=.GENERIC, ...],
-    k: cache_t,
-    mask_functor: mask_t,
-    valid_length: TileTensor[.uint32, address_space=.GENERIC, ...],
-    scale: Float32,
-    ctx: DeviceContext,
-    scalar_args_buf: NullableTileTensor[
-        DType.int64, address_space=.GENERIC, ...
-    ],
-    q_max_seq_len: OptionalReg[Int] = None,
-    kv_input_row_offsets: OptionalReg[ImmutTileTensor1D[.uint32]] = None,
-    num_partitions: Optional[Int] = None,
-    # Per-token Q scale pointer: float32 array with one scale per Q token.
-    # sigma_Q[q_token_idx] is folded into scale_log2e inside the Softmax function.
-    # Default is null (sigma_Q = 1.0, no effect).
-    q_scale_ptr: OptionalReg[MutPointer[Float32, MutAnyOrigin]] = None,
-    # Sparse indices: when non-null, the kernel uses gather4 TMA with
-    # pre-computed physical row indices instead of page-table lookups.
-    # d_indices[batch * indices_stride + token] = physical KV row index.
-    d_indices: OptionalReg[MutPointer[Int32, MutAnyOrigin]] = None,
-    indices_stride: Int = 0,
-    # Per-batch topk lengths: when non-null, topk_lengths[batch_idx] gives
-    # the actual number of valid sparse indices for that batch. indices_stride
-    # is the allocation stride (max topk across all batches).
-    topk_lengths: TopkLengthsPtrType = null_pointer[TopkLengthsPtrType](),
-    attn_sink_ptr: AttnSinkPtrType = null_pointer[AttnSinkPtrType](),
-    # Extra KV: separate always-attend cache. Tokens from extra_k are
-    # appended after the topk tokens in a unified attention loop.
-    extra_k: OptionalReg[cache_t] = None,
-    extra_d_indices: OptionalReg[MutPointer[Int32, MutAnyOrigin]] = None,
-    extra_indices_stride: Int = 0,
-    extra_topk_lengths: TopkLengthsPtrType = unread_pointer[
-        TopkLengthsPtrType
-    ](),
-    extra_scales_ptr: OptionalReg[MutPointer[Float32, MutAnyOrigin]] = None,
-    # Capturable-graph scalar from the Python resolver. When set, the
-    # SM100 dispatcher uses this instead of recomputing num_partitions
-    # at grid time.
-    num_partitions_in: Optional[Int] = None,
-    # Logical sparse indices for position-based causal masking; `None` keeps
-    # the prior slot-count behavior. See mla_decode_utils.mojo.
-    logical_indices: OptionalReg[MutPointer[Int32, MutAnyOrigin]] = None,
-    # Positions between the token each sparse row was computed for and the
-    # token that reads it, for a selection reused at a later position.
-    selection_lag: Int = 0,
-) raises:
-    """MLA decoding kernel that would only be called in the optimized compute
-    graph.
+trait MLAKernels:
+    """A GPU vendor's MLA decode and prefill dispatch.
 
-    The Q input has a shape of [seq_len, num_heads, depth].
-    The K input has a shape of [seq_len, 1, depth].
-    The V tensor is derived by reusing K, where V = K[:, :, :depth_v].
-
-    Specifically, for DeepSeek V2/3, depth = 576 and depth_v = 512.
-
-    When per_token_scale_rope_aware is True, Q and KV cache have an interleaved
-    FP8+BF16 layout: FP8 content (512 bytes) + BF16 rope (128 bytes) = 640
-    bytes/row. Q's last dimension is 640 (FP8 elements) but represents 576
-    logical dimensions (512 nope + 64 rope).
-
-    This kernel computes attention without needing to load V twice. This kernel
-    only handles decoding requests. In this case q_max_seq_len = 1.
-
-    This kernel handles batches with different valid lengths (i.e., before the
-    padding). Such lengths are passed in valid_length argument.
-
-    Parameters:
-        rank: Tensor rank of `q` and `output` (inferred). Must be 4 for
-            padded inputs or 3 for `ragged` inputs.
-        cache_t: Paged KV cache type backing `k` (inferred). Carries the
-            KV layout, dtype, and head geometry.
-        mask_t: Mask functor type applied to attention scores (inferred).
-        dtype: Element type of `q` (inferred). Must be a half-float or
-            `float8_e4m3fn`.
-        config: MLA attention config carrying `num_heads` and `depth`
-            (576 for DeepSeek V2/3).
-        ragged: Whether `q` is a ragged rank-3 tensor with batch offsets
-            in `valid_length` instead of a padded rank-4 tensor (defaults
-            to `False`).
-        decoding_warp_split_k: Whether to use warp-level split-K
-            reduction within the decode kernel (defaults to `False`).
-        per_token_scale_rope_aware: Whether `q` and the KV cache use the
-            interleaved FP8+BF16 rope-aware layout (640 bytes/row, 576
-            logical dims) (defaults to `False`).
-        sparse: Whether to use sparse attention with pre-computed
-            physical KV row indices via gather4 TMA (defaults to
-            `False`).
-        rope_aware_kv_sparse: Sparse-only routing flag: `True` selects
-            the BF16-rope sparse kernel (split FP8 nope + BF16 rope);
-            `False` selects the all-FP8 sparse kernel (defaults to
-            `False`).
-        fold_shared_index: Whether to use the read-once shared-index fold
-            that packs folded output/LSE slots into one CTA (defaults to
-            `False`).
-        has_extra_k: Whether `extra_k` is supplied (defaults to `False`).
-            Must match `extra_k is not None`; comptime so callers without an
-            extra cache do not build the extra-KV sparse kernels.
-        physical_indices: Whether `d_indices` holds paged
-            `physical_block * page_size + offset` rows rather than token
-            positions, which the kernels decode through the cache's lookup
-            table (defaults to `True`).
-        AttnSinkPtrType: `OptionalPointer` type of `attn_sink_ptr`
-            (inferred, defaults to `NullPointer`).
-        TopkLengthsPtrType: `OptionalPointer` type shared by `topk_lengths`
-            and `extra_topk_lengths` (inferred, defaults to `NullPointer`).
-        sparse_row: How the sparse index producer packs each row; SM100
-            masks the `-1` padding past each row's closed-form valid length
-            (defaults to plain top-k, which adds no bound).
-
-    Args:
-        output: Output tensor with shape `[batch, num_heads, depth_v]`
-            (or ragged equivalent). Dtype is `bfloat16` when `q` is
-            `float8_e4m3fn`, else matches `q`.
-        q: Query tensor. Padded rank-4 shape
-            `[batch, q_seq_len, num_heads, depth]` (or rank-3 ragged).
-            For `per_token_scale_rope_aware`, the last dim is 640 FP8
-            elements representing 576 logical dims.
-        k: Paged KV cache operand. V is derived as `K[:, :, :depth_v]`,
-            so V is not loaded separately.
-        mask_functor: Mask functor instance applied to attention scores.
-        valid_length: Per-batch `uint32` tensor of valid (pre-padding)
-            sequence lengths. For ragged inputs, carries cumulative row
-            offsets.
-        scale: Softmax scale factor applied to QK^T.
-        ctx: Device context used to enqueue the kernel.
-        scalar_args_buf: Optional GPU buffer of pre-computed scalar
-            dispatch args for capturable graph launches; null for the
-            legacy host-computed path.
-        q_max_seq_len: Maximum query sequence length (query tokens per
-            batch). Defaults to the cache's `max_prompt_length` when
-            `None`.
-        kv_input_row_offsets: Optional per-batch row offsets into a
-            ragged KV layout; `None` for non-ragged inputs.
-        num_partitions: Optional explicit split-K partition count;
-            `None` selects via heuristic.
-        q_scale_ptr: Optional per-token Q scale array (`float32`); folded
-            into the softmax as `sigma_Q[token_idx]`. `None` means scale
-            1.0.
-        d_indices: Optional sparse indices: `d_indices[batch *
-            indices_stride + token]` gives the physical KV row index.
-            Valid entries must form a prefix of each row, followed by
-            `-1`: the scan covers only `min(topk_length, cache_len +
-            q_len)` entries. `None` for non-sparse.
-        indices_stride: Allocation stride (max topk across all batches)
-            for `d_indices` (defaults to 0).
-        topk_lengths: Optional per-batch array of actual valid sparse
-            index counts; null means every batch uses `indices_stride`.
-        attn_sink_ptr: Optional attention-sink scale pointer
-            (`float32`); null to disable.
-        extra_k: Optional separate always-attend KV cache operand,
-            appended after the topk tokens in the attention loop; `None`
-            to disable.
-        extra_d_indices: Optional sparse indices for `extra_k`, same
-            layout as `d_indices`; `None` for non-sparse extra KV.
-        extra_indices_stride: Allocation stride for `extra_d_indices`
-            (defaults to 0).
-        extra_topk_lengths: Optional per-batch valid index counts for
-            `extra_k`; null means every batch uses `extra_indices_stride`.
-        extra_scales_ptr: Optional per-token scale pointer for
-            `extra_k`; `None` to disable.
-        num_partitions_in: Optional capturable-graph scalar from the
-            Python resolver; when set, the SM100 dispatcher uses it
-            instead of recomputing `num_partitions` at grid time.
-        logical_indices: Logical sparse indices for position-based causal
-            masking; `None` keeps the prior slot-count behavior.
-        selection_lag: Positions between the token each sparse row was
-            computed for and the token that reads it (defaults to 0).
+    The generic `flare_mla_*` entry points take one as `kernels`, so a caller
+    that names a vendor reaches only that vendor's kernels. Pre-elaboration
+    passes process every arm of a `comptime if`, so routing on the target
+    inside a generic body would compile every vendor's call tree.
     """
-    comptime assert (
-        ragged or rank == 4
-    ), "only support rank 4 inputs for non-ragged inputs."
-    comptime assert (
-        not ragged or rank == 3
-    ), "only support rank 3 inputs for ragged inputs."
-    # Q and output may differ for native FP8 path: Q is float8_e4m3fn,
-    # output is bfloat16. Both half-float Q (bfloat16) and FP8 Q are valid.
-    comptime assert q.dtype == output.dtype or (
-        q.dtype == .float8_e4m3fn and output.dtype == .bfloat16
-    ), (
-        "Q and output must have same type, or Q=float8_e4m3fn with"
-        " output=bfloat16."
-    )
 
-    @inline(.always)
-    def description_fn() {imm} -> String:
-        return String(";").join(
-            Span(
-                [
-                    trace_arg(
-                        "q",
-                        coord_to_index_list(q.layout.shape_coord()),
-                    ),
-                    trace_arg(
-                        "output",
-                        coord_to_index_list(output.layout.shape_coord()),
-                    ),
-                ]
-            )
-        )
+    @staticmethod
+    def decode_dispatch[
+        k_t: MHAOperand,
+        mask_t: MHAMask,
+        dtype: DType,
+        //,
+        kv_num_heads: Int,
+        config: MHAConfig[dtype],
+        ragged: Bool = False,
+        # Work arounds to unify KVCache and TileTensor inputs:
+        # Differentiate two cases, KV cache's length is before adding the latest
+        # tokens e.g. zero for CE, and KV TileTensor's length is the latest length
+        # e.g. prompt length for CE.
+        _is_cache_length_accurate: Bool = False,
+        # valid_length is needed for KV cache inputs and is empty for TileTensor
+        # inputs to avoid overhead in benchmark.
+        _use_valid_length: Bool = True,
+        decoding_warp_split_k: Bool = False,
+        per_token_scale_rope_aware: Bool = False,
+        sparse: Bool = False,
+        # Read-once shared-index MTP fold (KERN-3141); see flare_mla_decoding.
+        fold_shared_index: Bool = False,
+        # See flare_mla_decoding.
+        has_extra_k: Bool = False,
+        physical_indices: Bool = True,
+        AttnSinkPtrType: OptionalPointer = NullPointer[DType.float32],
+        TopkLengthsPtrType: OptionalPointer = NullPointer[DType.int32],
+        # How the sparse index producer packs each row; SM100 bounds each row by
+        # its closed-form valid length. See mla_decode_utils.mojo.
+        sparse_row: SparseRowLayout = SparseRowLayout(),
+        # Presence of `lse_out` (inferred from it).
+        LseOutPtrType: OptionalPointer = NullPointer[DType.float32],
+        *,
+        skip_masked_tiles: Bool = False,
+    ](
+        output: TileTensor[mut=True, address_space=.generic, ...],
+        q: TileTensor[dtype, address_space=.generic, ...],
+        k: k_t,
+        mask_functor: mask_t,
+        valid_length: TileTensor[.uint32, address_space=.generic, ...],
+        max_prompt_len: Int,
+        max_cache_valid_length: Int,
+        scale: Float32,
+        ctx: DeviceContext,
+        scalar_args_buf: NullableTileTensor[
+            DType.int64, address_space=.generic, ...
+        ],
+        kv_input_row_offsets: OptionalReg[ImmutTileTensor1D[.uint32]] = None,
+        num_partitions: Optional[Int] = None,
+        q_scale_ptr: OptionalReg[MutPointer[Float32, MutAnyOrigin]] = None,
+        d_indices: OptionalReg[MutPointer[Int32, MutAnyOrigin]] = None,
+        indices_stride: Int = 0,
+        topk_lengths: TopkLengthsPtrType = null_pointer[TopkLengthsPtrType](),
+        attn_sink_ptr: AttnSinkPtrType = null_pointer[AttnSinkPtrType](),
+        # Extra KV: separate always-attend cache operand.
+        extra_k: OptionalReg[k_t] = None,
+        extra_d_indices: OptionalReg[MutPointer[Int32, MutAnyOrigin]] = None,
+        extra_indices_stride: Int = 0,
+        extra_topk_lengths: TopkLengthsPtrType = unread_pointer[
+            TopkLengthsPtrType
+        ](),
+        extra_scales_ptr: OptionalReg[MutPointer[Float32, MutAnyOrigin]] = None,
+        # Capturable-graph scalar: forwarded by the Python resolver so grid-time
+        # dispatch matches the kernel's device-side divmod.
+        num_partitions_in: Optional[Int] = None,
+        # Logical sparse indices for position-based causal masking; `None` keeps
+        # the prior slot-count behavior. See mla_decode_utils.mojo.
+        logical_indices: OptionalReg[MutPointer[Int32, MutAnyOrigin]] = None,
+        # Positions between the token each sparse row was computed for and the
+        # token that reads it, for a selection reused at a later position.
+        selection_lag: Int = 0,
+        # Optional `[total_q_tokens, num_heads]` float32 output for each (token,
+        # head)'s attention LSE in base 2, and the split-K sizing bound that goes
+        # with it; see `mla_decode_sm100_dispatch`.
+        lse_out: LseOutPtrType = null_pointer[LseOutPtrType](),
+        split_len_bound: Int = 0,
+        # Whether this launch belongs to the row-invariant pin's verify: the
+        # capture key takes its count from the flag, while the SM100 launch is
+        # overridden by the pin. Other targets ignore it. See
+        # `_mla_decode_split`.
+        row_invariant_verify: Bool = False,
+    ) raises:
+        """Dispatches an MLA decoding request to the vendor's kernels.
 
-    with Trace[TraceLevel.OP, target=ctx.default_device_info.api](
-        "flare_mla_decoding",
-        Trace[
-            TraceLevel.OP, target=ctx.default_device_info.api
-        ]._get_detail_str(description_fn),
-        task_id=Int(ctx.id()),
-    ):
-        comptime kv_num_heads = cache_t.kv_params.num_heads
+        Routes to the SM100 (`mla_decode_sm100_dispatch`), AMD, or legacy NVIDIA
+        decode path based on the target GPU, selects the block-M tile geometry
+        (including the AMD MTP token-fold and BM=32/64 heuristic), and launches the
+        `mla_decoding` kernel with optional split-K reduction via
+        `mla_splitk_reduce`.
 
-        var max_prompt_len: Int
-        var num_keys = Int(k.max_context_length())
+        Parameters:
+            k_t: KV cache operand type backing `k` (inferred). Either
+                `KVCacheMHAOperand` (paged cache) or
+                `TileTensorMHAOperand` (TileTensor input).
+            mask_t: Mask functor type applied to attention scores (inferred).
+            dtype: Element type of `q` (inferred). Must be a half-float or
+                `float8_e4m3fn`.
+            kv_num_heads: Number of KV attention heads. Must be 1 for MLA.
+            config: MLA attention config carrying `num_heads` and `depth`
+                (576 for DeepSeek V2/3).
+            ragged: Whether `q` is a ragged rank-3 tensor with batch offsets
+                in `valid_length` instead of a padded rank-4 tensor (defaults
+                to `False`).
+            _is_cache_length_accurate: Workaround unifying KVCache and
+                TileTensor inputs: `True` when `max_cache_valid_length` is the
+                accurate latest length (TileTensor case); `False` when it
+                precedes the latest tokens, for example zero for continuous
+                execution (KV cache case) (defaults to `False`).
+            _use_valid_length: Whether `valid_length` is needed for masking;
+                `False` skips it for TileTensor inputs to avoid benchmark
+                overhead (defaults to `True`).
+            decoding_warp_split_k: Whether to use warp-level split-K
+                reduction within the decode kernel (defaults to `False`).
+            per_token_scale_rope_aware: Whether `q` and the KV cache use the
+                interleaved FP8+BF16 rope-aware layout (640 bytes/row, 576
+                logical dims) (defaults to `False`).
+            sparse: Whether to use sparse attention with pre-computed
+                physical KV row indices via gather4 TMA (defaults to
+                `False`).
+            fold_shared_index: Whether to use the read-once shared-index fold
+                that packs folded output/LSE slots into one CTA (defaults to
+                `False`).
+            has_extra_k: Whether `extra_k` is supplied (defaults to `False`).
+                Must match `extra_k is not None`; comptime so callers without an
+                extra cache do not build the extra-KV sparse kernels.
+            physical_indices: Whether `d_indices` holds paged
+                `physical_block * page_size + offset` rows rather than token
+                positions, which the kernels decode through the cache's lookup
+                table (defaults to `True`).
+            AttnSinkPtrType: `OptionalPointer` type of `attn_sink_ptr`
+                (inferred, defaults to `NullPointer`).
+            TopkLengthsPtrType: `OptionalPointer` type shared by `topk_lengths`
+                and `extra_topk_lengths` (inferred, defaults to `NullPointer`).
+            sparse_row: How the sparse index producer packs each row; SM100
+                masks the `-1` padding past each row's closed-form valid length
+                (defaults to plain top-k, which adds no bound).
+            LseOutPtrType: `OptionalPointer` type of `lse_out` (inferred,
+                defaults to `NullPointer`).
+            skip_masked_tiles: Whether each query token stops at the slots its
+                causal key count covers instead of walking the sequence-wide
+                slot count; SM100 only, and requires one query token per CTA.
+                Under it `topk_lengths` holds one count per query token rather
+                than per batch (defaults to `False`).
 
-        if case .Some(q_max_seq_len) = q_max_seq_len:
-            max_prompt_len = q_max_seq_len
-        else:
-            max_prompt_len = Int(k.max_prompt_length())
+        Args:
+            output: Output tensor with shape `[batch, num_heads, depth_v]`
+                (or ragged equivalent). Dtype is `bfloat16` when `q` is
+                `float8_e4m3fn`, else matches `q`.
+            q: Query tensor. Padded rank-4 shape
+                `[batch, q_seq_len, num_heads, depth]` (or rank-3 ragged).
+                For `per_token_scale_rope_aware`, the last dim is 640 FP8
+                elements representing 576 logical dims.
+            k: KV cache operand. V is derived as `K[:, :, :depth_v]`, so V is
+                not loaded separately.
+            mask_functor: Mask functor instance applied to attention scores.
+            valid_length: Per-batch `uint32` tensor of valid (pre-padding)
+                sequence lengths. For ragged inputs, carries cumulative row
+                offsets.
+            max_prompt_len: Maximum query sequence length (query tokens per
+                batch); the MTP token-fold ceiling.
+            max_cache_valid_length: Total number of cached KV entries (the
+                cache context length).
+            scale: Softmax scale factor applied to QK^T.
+            ctx: Device context used to enqueue the kernel.
+            scalar_args_buf: Optional GPU buffer of pre-computed scalar
+                dispatch args for capturable graph launches; null for the
+                legacy host-computed path.
+            kv_input_row_offsets: Optional per-batch row offsets into a
+                ragged KV layout; `None` for non-ragged inputs.
+            num_partitions: Optional explicit split-K partition count;
+                `None` selects via heuristic.
+            q_scale_ptr: Optional per-token Q scale array (`float32`); folded
+                into the softmax as `sigma_Q[token_idx]`. `None` means scale
+                1.0.
+            d_indices: Optional sparse indices: `d_indices[batch *
+                indices_stride + token]` gives the physical KV row index.
+                Valid entries must form a prefix of each row, followed by
+                `-1`: the scan covers only `min(topk_length, cache_len +
+                q_len)` entries. `None` for non-sparse.
+            indices_stride: Allocation stride (max topk across all batches)
+                for `d_indices` (defaults to 0).
+            topk_lengths: Optional valid sparse-slot counts, per batch by
+                default or per packed query token with `skip_masked_tiles`.
+                Null uses `indices_stride`; present arrays must cover that domain.
+            attn_sink_ptr: Optional attention-sink scale pointer
+                (`float32`); null to disable.
+            extra_k: Optional separate always-attend KV cache operand,
+                appended after the topk tokens in the attention loop; `None`
+                to disable.
+            extra_d_indices: Optional sparse indices for `extra_k`, same
+                layout as `d_indices`; `None` for non-sparse extra KV.
+            extra_indices_stride: Allocation stride for `extra_d_indices`
+                (defaults to 0).
+            extra_topk_lengths: Optional per-batch valid index counts for
+                `extra_k`; null means every batch uses `extra_indices_stride`.
+            extra_scales_ptr: Optional per-token scale pointer for
+                `extra_k`; `None` to disable.
+            num_partitions_in: Optional capturable-graph scalar from the
+                Python resolver; when set, the SM100 dispatcher uses it
+                instead of recomputing `num_partitions` at grid time.
+            logical_indices: Logical sparse indices for position-based causal
+                masking; `None` keeps the prior slot-count behavior.
+            selection_lag: Positions between the token each sparse row was
+                computed for and the token that reads it (defaults to 0).
+            lse_out: Optional `[total_q_tokens, num_heads]` float32 output for
+                each (token, head)'s attention LSE in base 2; SM100 sparse with
+                `skip_masked_tiles` only. A token with no keys gets `-inf` and an
+                O of zero.
+            split_len_bound: With `lse_out`, an upper bound on the per-token
+                lengths that sizes split-K in place of `indices_stride` (0 keeps
+                the stride).
+            row_invariant_verify: Whether this launch is the row-invariant pin's
+                own verify, which the SM100 dispatcher sizes at the pin's count
+                instead of from the live cache; the other targets ignore it.
+        """
+        ...
 
-        var k_operand = KVCacheMHAOperand(k)
+    @staticmethod
+    def prefill_dispatch[
+        k_t: MHAOperand,
+        v_t: MHAOperand,
+        k_rope_t: MHAOperand,
+        mask_t: MHAMask,
+        dtype: DType,
+        output_type: DType,
+        //,
+        kv_num_heads: Int,
+        config: MHAConfig[dtype],
+        q_depth: Int = 192,
+        cache_depth: Int = 576,
+        _ndbuffer_mha_operand: Bool = False,
+    ](
+        output: TileTensor[mut=True, output_type, address_space=.generic, ...],
+        q: TileTensor[dtype, address_space=.generic, ...],
+        k: k_t,
+        v: v_t,
+        k_rope: k_rope_t,
+        mask_functor: mask_t,
+        valid_length: TileTensor[.uint32, address_space=.generic, ...],
+        max_prompt_len: Int,
+        scale: Float32,
+        ctx: DeviceContext,
+        cache_offsets: OptionalReg[ImmutTileTensor1D[.uint32]] = None,
+    ) raises:
+        """Dispatches an MLA prefill request to the vendor's kernels.
 
-        # For per_token_scale_rope_aware: Q's last dim is 640 (interleaved FP8+BF16)
-        # but the logical depth is 576. Override config to use 576.
+        Routes to `mla_sm100_prefill` on SM100 GPUs or enqueues the generic
+        `mla_prefill` kernel on other NVIDIA and AMD targets, computing the grid
+        and shared-memory layout from the MHA config.
+
+        Parameters:
+            k_t: Key operand type backing `k` (inferred). Either
+                `RaggedMHAOperand` or `TileTensorMHAOperand`.
+            v_t: Value operand type backing `v` (inferred). Either
+                `RaggedMHAOperand` or `TileTensorMHAOperand`.
+            k_rope_t: KV cache operand type backing `k_rope` (inferred).
+                Either `KVCacheMHAOperand` or `TileTensorMHAOperand`.
+            mask_t: Mask functor type applied to attention scores (inferred).
+            dtype: Element type of `q` (inferred). Must be `bfloat16` or
+                `float8_e4m3fn`.
+            output_type: Element type of `output` (inferred). `bfloat16`
+                when `q` is `float8_e4m3fn`, else matches `q`.
+            kv_num_heads: Number of KV attention heads. Must be 1 for MLA.
+            config: MLA attention config carrying `num_heads`, `depth`, and
+                tile geometry (`block_m`, `block_n`, `block_k`).
+            q_depth: Q head dimension in elements (defaults to 192). For
+                DeepSeek V2/3, 192 = 128 nope + 64 rope.
+            cache_depth: KV cache head dimension in elements (defaults to
+                576). The absorbed-latent width of the paged MLA cache.
+            _ndbuffer_mha_operand: Whether the K/V/`k_rope` operands use
+                ND-buffer layout instead of the default TileTensor layout
+                (defaults to `False`).
+
+        Args:
+            output: Output tensor with ragged rank-3 shape
+                `[total_q_tokens, num_heads, v_depth]`. Dtype is
+                `bfloat16` when `q` is `float8_e4m3fn`, else matches `q`.
+            q: Query tensor with ragged rank-3 shape
+                `[total_q_tokens, num_heads, q_depth]`.
+            k: Key operand (nope part). Carries the ragged K tensor and
+                row offsets.
+            v: Value operand. Carries the ragged V tensor and row offsets.
+            k_rope: KV cache operand providing the rope part of K, with
+                shape `[cache_len, 1, q_depth - depth]`.
+            mask_functor: Mask functor instance applied to attention scores.
+            valid_length: Per-batch `uint32` tensor of cumulative row offsets
+                with `batch_size + 1` entries; `offsets[b]` to
+                `offsets[b+1]` gives batch `b`'s token range.
+            max_prompt_len: Maximum query sequence length (tokens per batch
+                across all batches); drives the grid's M dimension.
+            scale: Softmax scale factor applied to QK^T.
+            ctx: Device context used to enqueue the kernel.
+            cache_offsets: Optional per-batch `uint32` tensor of starting
+                offsets into the paged KV cache; `None` when the cache is
+                contiguous.
+        """
+        ...
+
+
+struct AMDMLA(MLAKernels):
+    """AMD MLA kernels."""
+
+    @staticmethod
+    def decode_dispatch[
+        k_t: MHAOperand,
+        mask_t: MHAMask,
+        dtype: DType,
+        //,
+        kv_num_heads: Int,
+        config: MHAConfig[dtype],
+        ragged: Bool = False,
+        # Work arounds to unify KVCache and TileTensor inputs:
+        # Differentiate two cases, KV cache's length is before adding the latest
+        # tokens e.g. zero for CE, and KV TileTensor's length is the latest length
+        # e.g. prompt length for CE.
+        _is_cache_length_accurate: Bool = False,
+        # valid_length is needed for KV cache inputs and is empty for TileTensor
+        # inputs to avoid overhead in benchmark.
+        _use_valid_length: Bool = True,
+        decoding_warp_split_k: Bool = False,
+        per_token_scale_rope_aware: Bool = False,
+        sparse: Bool = False,
+        # Read-once shared-index MTP fold (KERN-3141); see flare_mla_decoding.
+        fold_shared_index: Bool = False,
+        # See flare_mla_decoding.
+        has_extra_k: Bool = False,
+        physical_indices: Bool = True,
+        AttnSinkPtrType: OptionalPointer = NullPointer[DType.float32],
+        TopkLengthsPtrType: OptionalPointer = NullPointer[DType.int32],
+        # How the sparse index producer packs each row; SM100 bounds each row by
+        # its closed-form valid length. See mla_decode_utils.mojo.
+        sparse_row: SparseRowLayout = SparseRowLayout(),
+        # Presence of `lse_out` (inferred from it).
+        LseOutPtrType: OptionalPointer = NullPointer[DType.float32],
+        *,
+        skip_masked_tiles: Bool = False,
+    ](
+        output: TileTensor[mut=True, address_space=.generic, ...],
+        q: TileTensor[dtype, address_space=.generic, ...],
+        k: k_t,
+        mask_functor: mask_t,
+        valid_length: TileTensor[.uint32, address_space=.generic, ...],
+        max_prompt_len: Int,
+        max_cache_valid_length: Int,
+        scale: Float32,
+        ctx: DeviceContext,
+        scalar_args_buf: NullableTileTensor[
+            DType.int64, address_space=.generic, ...
+        ],
+        kv_input_row_offsets: OptionalReg[ImmutTileTensor1D[.uint32]] = None,
+        num_partitions: Optional[Int] = None,
+        q_scale_ptr: OptionalReg[MutPointer[Float32, MutAnyOrigin]] = None,
+        d_indices: OptionalReg[MutPointer[Int32, MutAnyOrigin]] = None,
+        indices_stride: Int = 0,
+        topk_lengths: TopkLengthsPtrType = null_pointer[TopkLengthsPtrType](),
+        attn_sink_ptr: AttnSinkPtrType = null_pointer[AttnSinkPtrType](),
+        # Extra KV: separate always-attend cache operand.
+        extra_k: OptionalReg[k_t] = None,
+        extra_d_indices: OptionalReg[MutPointer[Int32, MutAnyOrigin]] = None,
+        extra_indices_stride: Int = 0,
+        extra_topk_lengths: TopkLengthsPtrType = unread_pointer[
+            TopkLengthsPtrType
+        ](),
+        extra_scales_ptr: OptionalReg[MutPointer[Float32, MutAnyOrigin]] = None,
+        # Capturable-graph scalar: forwarded by the Python resolver so grid-time
+        # dispatch matches the kernel's device-side divmod.
+        num_partitions_in: Optional[Int] = None,
+        # Logical sparse indices for position-based causal masking; `None` keeps
+        # the prior slot-count behavior. See mla_decode_utils.mojo.
+        logical_indices: OptionalReg[MutPointer[Int32, MutAnyOrigin]] = None,
+        # Positions between the token each sparse row was computed for and the
+        # token that reads it, for a selection reused at a later position.
+        selection_lag: Int = 0,
+        # Optional `[total_q_tokens, num_heads]` float32 output for each (token,
+        # head)'s attention LSE in base 2, and the split-K sizing bound that goes
+        # with it; see `mla_decode_sm100_dispatch`.
+        lse_out: LseOutPtrType = null_pointer[LseOutPtrType](),
+        split_len_bound: Int = 0,
+        # Whether this launch belongs to the row-invariant pin's verify: the
+        # capture key takes its count from the flag, while the SM100 launch is
+        # overridden by the pin. Other targets ignore it. See
+        # `_mla_decode_split`.
+        row_invariant_verify: Bool = False,
+    ) raises:
+        """Dispatches an MLA decoding request to the AMD kernels."""
+        comptime num_heads = config.num_heads
+        comptime depth = config.depth
+        comptime group = config.num_heads // kv_num_heads
+        comptime assert num_heads == type_of(q).static_shape[q.rank - 2]
+
+        # For per_token_scale_rope_aware: Q's physical last dim is 640 (interleaved
+        # FP8+BF16) but the logical depth (from config) is 576. Only validate
+        # the config depth; the Q physical dim is checked separately.
         comptime if per_token_scale_rope_aware:
-            comptime rope_aware_config = MHAConfig[dtype](config.num_heads, 576)
-            # Build extra_k_operand when extra_k is provided.
-            var extra_k_operand: OptionalReg[type_of(k_operand)] = None
-            if case .Some(extra_k) = extra_k:
-                extra_k_operand = KVCacheMHAOperand(extra_k)
-
-            flare_mla_decoding_dispatch[
-                kv_num_heads=kv_num_heads,
-                config=rope_aware_config,
-                ragged=ragged,
-                decoding_warp_split_k=decoding_warp_split_k,
-                per_token_scale_rope_aware=True,
-                sparse=sparse,
-                rope_aware_kv_sparse=rope_aware_kv_sparse,
-                fold_shared_index=fold_shared_index,
-                has_extra_k=has_extra_k,
-                physical_indices=physical_indices,
-                sparse_row=sparse_row,
-            ](
-                output,
-                q,
-                k_operand,
-                mask_functor,
-                valid_length,
-                max_prompt_len,
-                num_keys,
-                scale,
-                ctx,
-                scalar_args_buf,
-                kv_input_row_offsets,
-                num_partitions,
-                q_scale_ptr,
-                d_indices,
-                indices_stride,
-                topk_lengths,
-                attn_sink_ptr,
-                extra_k=extra_k_operand,
-                extra_d_indices=extra_d_indices,
-                extra_indices_stride=extra_indices_stride,
-                extra_topk_lengths=extra_topk_lengths,
-                extra_scales_ptr=extra_scales_ptr,
-                num_partitions_in=num_partitions_in,
-                logical_indices=logical_indices,
-                selection_lag=selection_lag,
-            )
+            comptime assert (
+                depth == 576
+            ), "per_token_scale_rope_aware requires logical depth == 576."
+            comptime assert (
+                type_of(q).static_shape[q.rank - 1] == 640
+            ), "per_token_scale_rope_aware requires Q physical dim == 640."
         else:
-            # Build extra_k_operand when extra_k is provided.
-            var extra_k_operand: OptionalReg[type_of(k_operand)] = None
-            if case .Some(extra_k) = extra_k:
-                extra_k_operand = KVCacheMHAOperand(extra_k)
-
-            flare_mla_decoding_dispatch[
-                kv_num_heads=kv_num_heads,
-                config=config,
-                ragged=ragged,
-                decoding_warp_split_k=decoding_warp_split_k,
-                per_token_scale_rope_aware=False,
-                sparse=sparse,
-                rope_aware_kv_sparse=rope_aware_kv_sparse,
-                fold_shared_index=fold_shared_index,
-                has_extra_k=has_extra_k,
-                physical_indices=physical_indices,
-                sparse_row=sparse_row,
-            ](
-                output,
-                q,
-                k_operand,
-                mask_functor,
-                valid_length,
-                max_prompt_len,
-                num_keys,
-                scale,
-                ctx,
-                scalar_args_buf,
-                kv_input_row_offsets,
-                num_partitions,
-                q_scale_ptr,
-                d_indices,
-                indices_stride,
-                topk_lengths,
-                attn_sink_ptr,
-                extra_k=extra_k_operand,
-                extra_d_indices=extra_d_indices,
-                extra_indices_stride=extra_indices_stride,
-                extra_topk_lengths=extra_topk_lengths,
-                extra_scales_ptr=extra_scales_ptr,
-                num_partitions_in=num_partitions_in,
-                logical_indices=logical_indices,
-                selection_lag=selection_lag,
+            # 576 = 512 latent + 64 rotary. A NoPE model stores the 512 latent alone.
+            # The kernels keep SMEM at 576 and zero-fill the tail, so both rows run.
+            comptime assert depth == type_of(q).static_shape[q.rank - 1] and (
+                depth == 576 or depth == 512
+            ), (
+                "flareMLA_decoding only supports head_dim 576 (rotary) or 512"
+                " (NoPE)."
             )
-
-
-# entrypoint for TileTensor as K input, used by tests and benchmarks.
-def flare_mla_decoding[
-    mask_t: MHAMask,
-    dtype: DType,
-    //,
-    config: MHAConfig[dtype],
-    decoding_warp_split_k: Bool = False,
-](
-    output: TileTensor[mut=True, address_space=.GENERIC, ...],
-    q: TileTensor[dtype, address_space=.GENERIC, ...],
-    k: TileTensor[address_space=.GENERIC, ...],
-    mask_functor: mask_t,
-    scale: Float32,
-    ctx: DeviceContext,
-    scalar_args_buf: NullableTileTensor[
-        DType.int64, address_space=.GENERIC, ...
-    ],
-    # if not set, we select num_partitions based on heuristics
-    num_partitions: Optional[Int] = None,
-) raises:
-    comptime assert q.rank == 4, "only support rank 4 inputs."
-
-    comptime kv_num_heads = type_of(k).static_shape[2]
-
-    # Runtime dimensions.
-    var num_keys = Int(k.dim[1]())
-
-    # Preserve static/runtime dimension types for the operand's buffer layout.
-    var k_operand = TileTensorMHAOperand(
-        k.reshape(row_major(k.layout.shape_coord()))
-    )
-
-    var valid_length = TileTensor(
-        MutPointer[UInt32, MutUntrackedOrigin].unsafe_dangling(),
-        row_major(Idx[0]),
-    )
-
-    flare_mla_decoding_dispatch[
-        kv_num_heads=kv_num_heads,
-        config=config,
-        ragged=False,
-        _is_cache_length_accurate=True,
-        _use_valid_length=False,
-        decoding_warp_split_k=decoding_warp_split_k,
-    ](
-        output,
-        q,
-        k_operand,
-        mask_functor,
-        valid_length,
-        Int(q.dim[1]()),
-        num_keys,
-        scale,
-        ctx,
-        scalar_args_buf,
-        kv_input_row_offsets=None,
-        num_partitions=num_partitions,
-    )
-
-
-def flare_mla_decoding_rows[
-    k_t: MHAOperand,
-    mask_t: MHAMask,
-    dtype: DType,
-    //,
-    config: MHAConfig[dtype],
-](
-    output: TileTensor[mut=True, address_space=.GENERIC, ...],
-    q: TileTensor[dtype, address_space=.GENERIC, ...],
-    k: k_t,
-    num_keys: Int,
-    mask_functor: mask_t,
-    scale: Float32,
-    ctx: DeviceContext,
-    scalar_args_buf: NullableTileTensor[
-        DType.int64, address_space=.GENERIC, ...
-    ],
-    num_partitions: Optional[Int] = None,
-) raises:
-    """Runs MLA decode over a K operand with `num_keys` keys per entry.
-
-    The operand form of the `TileTensor` overload: `k` decides where each
-    key row lives, so a `SparseRowsMHAOperand` attends a top-k selection
-    straight from the paged cache, with no gathered copy. Each entry has one
-    absorbed-latent KV head.
-
-    Parameters:
-        k_t: The K operand type (inferred).
-        mask_t: The mask type (inferred).
-        dtype: Q's element type (inferred).
-        config: The attention configuration.
-
-    Args:
-        output: `[batch, 1, num_heads, v_depth]` output.
-        q: `[batch, 1, num_heads, depth]` queries.
-        k: The K (and aliased V) operand.
-        num_keys: Keys per batch entry; `mask_functor` hides the invalid ones.
-        mask_functor: The attention mask.
-        scale: The softmax scale.
-        ctx: The device context.
-        scalar_args_buf: Precomputed dispatch scalars, or null.
-        num_partitions: Split-K partition count; `None` picks heuristically.
-    """
-    comptime assert q.rank == 4, "only support rank 4 inputs."
-    # Only the AMD decode loader honors `rows_indexed`; the SM100 kernels
-    # would read the base operand's dense rows instead.
-    comptime assert (
-        not k_t.rows_indexed or ctx.target.is_amd_gpu()
-    ), "row-indexed K operands are only supported on AMD"
-
-    var valid_length = TileTensor(
-        MutPointer[UInt32, MutUntrackedOrigin].unsafe_dangling(),
-        row_major(Idx[0]),
-    )
-
-    flare_mla_decoding_dispatch[
-        kv_num_heads=1,
-        config=config,
-        ragged=False,
-        _is_cache_length_accurate=True,
-        _use_valid_length=False,
-        decoding_warp_split_k=False,
-    ](
-        output,
-        q,
-        k,
-        mask_functor,
-        valid_length,
-        Int(q.dim[1]()),
-        num_keys,
-        scale,
-        ctx,
-        scalar_args_buf,
-        kv_input_row_offsets=None,
-        num_partitions=num_partitions,
-    )
-
-
-@inline(.always)
-def flare_mla_decoding_dispatch[
-    k_t: MHAOperand,
-    mask_t: MHAMask,
-    dtype: DType,
-    //,
-    kv_num_heads: Int,
-    config: MHAConfig[dtype],
-    ragged: Bool = False,
-    # Work arounds to unify KVCache and TileTensor inputs:
-    # Differentiate two cases, KV cache's length is before adding the latest
-    # tokens e.g. zero for CE, and KV TileTensor's length is the latest length
-    # e.g. prompt length for CE.
-    _is_cache_length_accurate: Bool = False,
-    # valid_length is needed for KV cache inputs and is empty for TileTensor
-    # inputs to avoid overhead in benchmark.
-    _use_valid_length: Bool = True,
-    decoding_warp_split_k: Bool = False,
-    per_token_scale_rope_aware: Bool = False,
-    sparse: Bool = False,
-    # Sparse-only routing flag: True selects the BF16-rope sparse kernel,
-    # False (default) selects the all-FP8 sparse kernel.
-    rope_aware_kv_sparse: Bool = False,
-    # Read-once shared-index MTP fold (KERN-3141); see flare_mla_decoding.
-    fold_shared_index: Bool = False,
-    # See flare_mla_decoding.
-    has_extra_k: Bool = False,
-    physical_indices: Bool = True,
-    AttnSinkPtrType: OptionalPointer = NullPointer[DType.float32],
-    TopkLengthsPtrType: OptionalPointer = NullPointer[DType.int32],
-    # How the sparse index producer packs each row; SM100 bounds each row by
-    # its closed-form valid length. See mla_decode_utils.mojo.
-    sparse_row: SparseRowLayout = SparseRowLayout(),
-](
-    output: TileTensor[mut=True, address_space=.GENERIC, ...],
-    q: TileTensor[dtype, address_space=.GENERIC, ...],
-    k: k_t,
-    mask_functor: mask_t,
-    valid_length: TileTensor[.uint32, address_space=.GENERIC, ...],
-    max_prompt_len: Int,
-    max_cache_valid_length: Int,
-    scale: Float32,
-    ctx: DeviceContext,
-    scalar_args_buf: NullableTileTensor[
-        DType.int64, address_space=.GENERIC, ...
-    ],
-    kv_input_row_offsets: OptionalReg[ImmutTileTensor1D[.uint32]] = None,
-    num_partitions: Optional[Int] = None,
-    q_scale_ptr: OptionalReg[MutPointer[Float32, MutAnyOrigin]] = None,
-    d_indices: OptionalReg[MutPointer[Int32, MutAnyOrigin]] = None,
-    indices_stride: Int = 0,
-    topk_lengths: TopkLengthsPtrType = null_pointer[TopkLengthsPtrType](),
-    attn_sink_ptr: AttnSinkPtrType = null_pointer[AttnSinkPtrType](),
-    # Extra KV: separate always-attend cache operand.
-    extra_k: OptionalReg[k_t] = None,
-    extra_d_indices: OptionalReg[MutPointer[Int32, MutAnyOrigin]] = None,
-    extra_indices_stride: Int = 0,
-    extra_topk_lengths: TopkLengthsPtrType = unread_pointer[
-        TopkLengthsPtrType
-    ](),
-    extra_scales_ptr: OptionalReg[MutPointer[Float32, MutAnyOrigin]] = None,
-    # Capturable-graph scalar: forwarded by the Python resolver so grid-time
-    # dispatch matches the kernel's device-side divmod.
-    num_partitions_in: Optional[Int] = None,
-    # Logical sparse indices for position-based causal masking; `None` keeps
-    # the prior slot-count behavior. See mla_decode_utils.mojo.
-    logical_indices: OptionalReg[MutPointer[Int32, MutAnyOrigin]] = None,
-    # Positions between the token each sparse row was computed for and the
-    # token that reads it, for a selection reused at a later position.
-    selection_lag: Int = 0,
-) raises:
-    """Dispatches an MLA decoding request to the platform-specific kernel.
-
-    Routes to the SM100 (`mla_decode_sm100_dispatch`), AMD, or legacy NVIDIA
-    decode path based on the target GPU, selects the block-M tile geometry
-    (including the AMD MTP token-fold and BM=32/64 heuristic), and launches the
-    `mla_decoding` kernel with optional split-K reduction via
-    `mla_splitk_reduce`.
-
-    Parameters:
-        k_t: KV cache operand type backing `k` (inferred). Either
-            `KVCacheMHAOperand` (paged cache) or
-            `TileTensorMHAOperand` (TileTensor input).
-        mask_t: Mask functor type applied to attention scores (inferred).
-        dtype: Element type of `q` (inferred). Must be a half-float or
-            `float8_e4m3fn`.
-        kv_num_heads: Number of KV attention heads. Must be 1 for MLA.
-        config: MLA attention config carrying `num_heads` and `depth`
-            (576 for DeepSeek V2/3).
-        ragged: Whether `q` is a ragged rank-3 tensor with batch offsets
-            in `valid_length` instead of a padded rank-4 tensor (defaults
-            to `False`).
-        _is_cache_length_accurate: Workaround unifying KVCache and
-            TileTensor inputs: `True` when `max_cache_valid_length` is the
-            accurate latest length (TileTensor case); `False` when it
-            precedes the latest tokens, for example zero for continuous
-            execution (KV cache case) (defaults to `False`).
-        _use_valid_length: Whether `valid_length` is needed for masking;
-            `False` skips it for TileTensor inputs to avoid benchmark
-            overhead (defaults to `True`).
-        decoding_warp_split_k: Whether to use warp-level split-K
-            reduction within the decode kernel (defaults to `False`).
-        per_token_scale_rope_aware: Whether `q` and the KV cache use the
-            interleaved FP8+BF16 rope-aware layout (640 bytes/row, 576
-            logical dims) (defaults to `False`).
-        sparse: Whether to use sparse attention with pre-computed
-            physical KV row indices via gather4 TMA (defaults to
-            `False`).
-        rope_aware_kv_sparse: Sparse-only routing flag: `True` selects
-            the BF16-rope sparse kernel (split FP8 nope + BF16 rope);
-            `False` selects the all-FP8 sparse kernel (defaults to
-            `False`).
-        fold_shared_index: Whether to use the read-once shared-index fold
-            that packs folded output/LSE slots into one CTA (defaults to
-            `False`).
-        has_extra_k: Whether `extra_k` is supplied (defaults to `False`).
-            Must match `extra_k is not None`; comptime so callers without an
-            extra cache do not build the extra-KV sparse kernels.
-        physical_indices: Whether `d_indices` holds paged
-            `physical_block * page_size + offset` rows rather than token
-            positions, which the kernels decode through the cache's lookup
-            table (defaults to `True`).
-        AttnSinkPtrType: `OptionalPointer` type of `attn_sink_ptr`
-            (inferred, defaults to `NullPointer`).
-        TopkLengthsPtrType: `OptionalPointer` type shared by `topk_lengths`
-            and `extra_topk_lengths` (inferred, defaults to `NullPointer`).
-        sparse_row: How the sparse index producer packs each row; SM100
-            masks the `-1` padding past each row's closed-form valid length
-            (defaults to plain top-k, which adds no bound).
-
-    Args:
-        output: Output tensor with shape `[batch, num_heads, depth_v]`
-            (or ragged equivalent). Dtype is `bfloat16` when `q` is
-            `float8_e4m3fn`, else matches `q`.
-        q: Query tensor. Padded rank-4 shape
-            `[batch, q_seq_len, num_heads, depth]` (or rank-3 ragged).
-            For `per_token_scale_rope_aware`, the last dim is 640 FP8
-            elements representing 576 logical dims.
-        k: KV cache operand. V is derived as `K[:, :, :depth_v]`, so V is
-            not loaded separately.
-        mask_functor: Mask functor instance applied to attention scores.
-        valid_length: Per-batch `uint32` tensor of valid (pre-padding)
-            sequence lengths. For ragged inputs, carries cumulative row
-            offsets.
-        max_prompt_len: Maximum query sequence length (query tokens per
-            batch); the MTP token-fold ceiling.
-        max_cache_valid_length: Total number of cached KV entries (the
-            cache context length).
-        scale: Softmax scale factor applied to QK^T.
-        ctx: Device context used to enqueue the kernel.
-        scalar_args_buf: Optional GPU buffer of pre-computed scalar
-            dispatch args for capturable graph launches; null for the
-            legacy host-computed path.
-        kv_input_row_offsets: Optional per-batch row offsets into a
-            ragged KV layout; `None` for non-ragged inputs.
-        num_partitions: Optional explicit split-K partition count;
-            `None` selects via heuristic.
-        q_scale_ptr: Optional per-token Q scale array (`float32`); folded
-            into the softmax as `sigma_Q[token_idx]`. `None` means scale
-            1.0.
-        d_indices: Optional sparse indices: `d_indices[batch *
-            indices_stride + token]` gives the physical KV row index.
-            Valid entries must form a prefix of each row, followed by
-            `-1`: the scan covers only `min(topk_length, cache_len +
-            q_len)` entries. `None` for non-sparse.
-        indices_stride: Allocation stride (max topk across all batches)
-            for `d_indices` (defaults to 0).
-        topk_lengths: Optional per-batch array of actual valid sparse
-            index counts; null means every batch uses `indices_stride`.
-        attn_sink_ptr: Optional attention-sink scale pointer
-            (`float32`); null to disable.
-        extra_k: Optional separate always-attend KV cache operand,
-            appended after the topk tokens in the attention loop; `None`
-            to disable.
-        extra_d_indices: Optional sparse indices for `extra_k`, same
-            layout as `d_indices`; `None` for non-sparse extra KV.
-        extra_indices_stride: Allocation stride for `extra_d_indices`
-            (defaults to 0).
-        extra_topk_lengths: Optional per-batch valid index counts for
-            `extra_k`; null means every batch uses `extra_indices_stride`.
-        extra_scales_ptr: Optional per-token scale pointer for
-            `extra_k`; `None` to disable.
-        num_partitions_in: Optional capturable-graph scalar from the
-            Python resolver; when set, the SM100 dispatcher uses it
-            instead of recomputing `num_partitions` at grid time.
-        logical_indices: Logical sparse indices for position-based causal
-            masking; `None` keeps the prior slot-count behavior.
-        selection_lag: Positions between the token each sparse row was
-            computed for and the token that reads it (defaults to 0).
-    """
-    comptime num_heads = config.num_heads
-    comptime depth = config.depth
-    comptime group = config.num_heads // kv_num_heads
-    comptime assert num_heads == type_of(q).static_shape[q.rank - 2]
-
-    # only A100 or H100 have the enough smem to store the full BM * head_dim Q tensor.
-    comptime has_enough_smem = ctx.default_device_info == A100 or ctx.default_device_info == H100
-
-    # For per_token_scale_rope_aware: Q's physical last dim is 640 (interleaved
-    # FP8+BF16) but the logical depth (from config) is 576. Only validate
-    # the config depth; the Q physical dim is checked separately.
-    comptime if per_token_scale_rope_aware:
+            # The mixed BF16-Q / FP8-KV converter narrowed its TMA widths but not
+            # the byte counts its barriers wait for, so a 512 row hangs rather
+            # than returns wrong. Refuse it here while the combination is legible.
+            comptime assert (
+                depth == 576 or q.dtype != .bfloat16 or k_t.dtype == .bfloat16
+            ), (
+                "the NoPE 512-wide row is supported with a BF16 KV cache (BF16"
+                " Q) or with an all-FP8 QKV cache. The BF16-Q / FP8-KV"
+                " combination still expects the 576-wide rotary row"
+            )
         comptime assert (
-            depth == 576
-        ), "per_token_scale_rope_aware requires logical depth == 576."
+            kv_num_heads == 1
+        ), "flareMLA_decoding only supports kv_num_heads == 1."
         comptime assert (
-            type_of(q).static_shape[q.rank - 1] == 640
-        ), "per_token_scale_rope_aware requires Q physical dim == 640."
-    else:
-        # 576 = 512 latent + 64 rotary. A NoPE model stores the 512 latent alone.
-        # The kernels keep SMEM at 576 and zero-fill the tail, so both rows run.
-        comptime assert depth == type_of(q).static_shape[q.rank - 1] and (
-            depth == 576 or depth == 512
-        ), (
-            "flareMLA_decoding only supports head_dim 576 (rotary) or 512"
-            " (NoPE)."
-        )
-        # The mixed BF16-Q / FP8-KV converter narrowed its TMA widths but not
-        # the byte counts its barriers wait for, so a 512 row hangs rather
-        # than returns wrong. Refuse it here while the combination is legible.
+            ctx.target.is_amd_gpu()
+        ), "AMDMLA.decode_dispatch requires an AMD GPU."
+
         comptime assert (
-            depth == 576 or q.dtype != .bfloat16 or k_t.dtype == .bfloat16
-        ), (
-            "the NoPE 512-wide row is supported with a BF16 KV cache (BF16 Q)"
-            " or with an all-FP8 QKV cache. The BF16-Q / FP8-KV combination"
-            " still expects the 576-wide rotary row"
-        )
-    comptime assert (
-        kv_num_heads == 1
-    ), "flareMLA_decoding only supports kv_num_heads == 1."
-    comptime assert (
-        ctx.target.is_nvidia_gpu() or ctx.target.is_amd_gpu()
-    ), "flareMLA_decoding currently only supports Nvidia and AMD GPUs."
+            q.dtype.is_half_float() or q.dtype == .float8_e4m3fn
+        ), "Only support half precision or float8_e4m3fn Q."
 
-    comptime assert (
-        q.dtype.is_half_float() or q.dtype == .float8_e4m3fn
-    ), "Only support half precision or float8_e4m3fn Q."
-
-    # AMD MLA decode folds H*S query rows into the QK^T MMA M dimension up to
-    # M = num_heads * S <= 128 (legacy (1,4) for M <= 16, else warp-local
-    # (M/16, 1)). S=1 is always supported (large-H S=1 uses the multi-tile grid.y
-    # path, not the fold).
-    #
-    # The host-side `raise` below is the only gate (the dispatch fn is `raises`,
-    # so it fires in every build). A `debug_assert` backstop would be wrong: under
-    # `-D ASSERT=all` it aborts before the catchable `raise` and breaks the
-    # `assert_raises` unsupported-fold tests.
-    comptime if ctx.target.is_amd_gpu():
+        # AMD MLA decode folds H*S query rows into the QK^T MMA M dimension (legacy
+        # (1,4) for M <= 16, else warp-local (M/16, 1)) and splits the rows across
+        # grid.y M-tiles past the 64-row occupancy cliff. S=1 is always supported
+        # (large-H S=1 uses the multi-tile grid.y path, not the fold).
+        #
+        # The host-side `raise` below is the only gate (the dispatch fn is `raises`,
+        # so it fires in every build). A `debug_assert` backstop would be wrong: under
+        # `-D ASSERT=all` it aborts before the catchable `raise` and breaks the
+        # `assert_raises` unsupported-fold tests.
         # Hard launch-time rejection, and the single source of truth for the
         # fold envelope. Supported: S == 1 (any), or S > 1 with FP8 Q, num_heads
-        # <= 16, S <= MLA_DECODE_MAX_SEQ_LEN, and num_heads*S <= 128. The other
+        # <= 16, S <= MLA_DECODE_FOLD_MAX_SEQ_LEN, a head-aligned M-tile for that
+        # head count, and num_heads*S <= AMD_MLA_DECODE_FOLD_M_MAX. The other
         # arms would silently downgrade S>1 to S=1 and drop tokens: the BF16 arm
         # and the num_heads>16 arms both hardcode q_seq_len=1 (only the
         # FP8/num_heads<=16 arm threads it). Routing S>1 to MLA prefill is also
         # unsafe (it can't read the absorbed-latent decode KV cache → NaN + OOB),
-        # so raise loudly. The S<=MLA_DECODE_MAX_SEQ_LEN term matters for
-        # num_heads<16, where num_heads*S<=128 alone would admit S>8 (e.g. H=8,
-        # S=10 → M=80); without it such a call falls through to the dispatch
-        # ladder's backstop raise instead of failing here.
+        # so raise loudly. The S>1 cap and the tile-alignment term matter for
+        # num_heads<16: the row cap alone would admit S past the padding buckets
+        # (e.g. H=8, S=200), and head counts like 5 or 10 have no head-aligned
+        # tile under the cliff (the tile-offset row math is validated on one).
+        comptime fold_tile_rows = amd_mla_decode_fold_m_tile_rows(
+            num_heads, MLA_DECODE_FOLD_MAX_SEQ_LEN
+        )
+        # A short prompt chunk pads its query rows up to a bucket ceiling, which
+        # a mask that places the query span would read as the sequence's real
+        # length, so those masks cap at the exact-width MTP fold. Dense Q
+        # (`ragged=False`) takes its sequence length and batch stride from the
+        # launched width, so only ragged Q, whose row offsets carry each
+        # sequence's real length, can run on a padded bucket.
+        comptime chunk_mask_ok = not mask_t.check_mask_during_decoding
         if max_prompt_len > 1 and (
             not dtype.is_float8()
             or num_heads > AMD_MLA_DECODE_FOLD_MAX_NUM_HEADS
-            or max_prompt_len > MLA_DECODE_MAX_SEQ_LEN
+            or max_prompt_len > MLA_DECODE_FOLD_MAX_SEQ_LEN
             or num_heads * max_prompt_len > AMD_MLA_DECODE_FOLD_M_MAX
+            or (
+                max_prompt_len > MLA_DECODE_MAX_SEQ_LEN
+                and (fold_tile_rows == 0 or not chunk_mask_ok or not ragged)
+            )
         ):
             raise Error(
                 t"AMD MLA decode (MTP) supports S=1 (any num_heads), or S>1"
-                t" with FP8 Q, num_heads <= 16, S <= {MLA_DECODE_MAX_SEQ_LEN},"
-                t" and num_heads*S <= {AMD_MLA_DECODE_FOLD_M_MAX}."
+                t" with FP8 Q, num_heads <= 16, S <="
+                t" {MLA_DECODE_FOLD_MAX_SEQ_LEN} (8 < S needs ragged Q, a"
+                t" head-aligned M-tile under 64 rows and a mask that does not"
+                t" place the query span, i.e. causal or null), and"
+                t" num_heads*S <="
+                t" {AMD_MLA_DECODE_FOLD_M_MAX}."
                 t" Requested S={max_prompt_len} with num_heads={num_heads}"
-                t" (M = num_heads*S = {num_heads * max_prompt_len}) is not"
-                t" supported."
+                t" (M = num_heads*S = {num_heads * max_prompt_len}, tile rows ="
+                t" {fold_tile_rows}, span-placing mask ="
+                t" {mask_t.check_mask_during_decoding}, ragged = {ragged}) is"
+                t" not supported."
             )
 
         # Variable per-sequence query length is supported: the comptime
@@ -989,140 +778,32 @@ def flare_mla_decoding_dispatch[
         # short sequences' pad rows are dropped. Uniform batches are
         # byte-equivalent (seq_len == q_seq_len).
 
-    # TileTensor always has static shapes for the last two dims.
+        # TileTensor always has static shapes for the last two dims.
 
-    comptime if _is_sm10x_gpu(ctx.default_device_info):
-        if scalar_args_buf.ptr:
-            # Capturable path: GPU buffer is pre-computed, compute host-side
-            # dispatch args from inputs.
-            var batch_size: Int
-            comptime if ragged:
-                batch_size = Int(valid_length.dim[0]()) - 1
-            else:
-                batch_size = Int(q.dim(0))
-            if batch_size == 0:
-                return
-            mla_decode_sm100_dispatch[
-                q.dtype,
-                k_t,
-                output.dtype,
-                mask_t,
-                config=config,
-                depth=depth,
-                num_heads=num_heads,
-                group=group,
-                ragged=ragged,
-                _is_cache_length_accurate=_is_cache_length_accurate,
-                decoding_warp_split_k=decoding_warp_split_k,
-                per_token_scale_rope_aware=per_token_scale_rope_aware,
-                sparse=sparse,
-                rope_aware_kv_sparse=rope_aware_kv_sparse,
-                fold_shared_index=fold_shared_index,
-                has_extra_k=has_extra_k,
-                physical_indices=physical_indices,
-                sparse_row=sparse_row,
-            ](
-                q,
-                k,
-                output,
-                scale,
-                valid_length,
-                mask_functor,
-                scalar_args_buf.value(),
-                batch_size,
-                max_prompt_len,
-                max_cache_valid_length,
-                ctx,
-                q_scale_ptr,
-                d_indices,
-                indices_stride,
-                topk_lengths,
-                attn_sink_ptr,
-                extra_k=extra_k,
-                extra_d_indices=extra_d_indices,
-                extra_indices_stride=extra_indices_stride,
-                extra_topk_lengths=extra_topk_lengths,
-                extra_scales_ptr=extra_scales_ptr,
-                num_partitions_in=num_partitions_in,
-                logical_indices=logical_indices,
-                selection_lag=selection_lag,
-            )
-        else:
-            # Legacy path: compute dispatch params and GPU buffer from inputs.
-            var batch_size: Int
-            comptime if ragged:
-                batch_size = Int(valid_length.dim[0]()) - 1
-            else:
-                batch_size = Int(q.dim(0))
-            if batch_size == 0:
-                return
-
-            comptime num_heads_val = type_of(q).static_shape[q.rank - 2]
-            comptime _is_fp8_kv = (
-                k_t.dtype == DType.float8_e4m3fn or mla_kv_is_nvfp4[k_t]()
-            )
-            var local_args = MLADispatchScalarArgs[
-                num_heads=num_heads_val,
-                _is_cache_length_accurate=_is_cache_length_accurate,
-                is_fp8_kv=_is_fp8_kv,
-                fold_shared_index=fold_shared_index,
-            ](batch_size, max_cache_valid_length, max_prompt_len, ctx)
-            mla_decode_sm100_dispatch[
-                q.dtype,
-                k_t,
-                output.dtype,
-                mask_t,
-                config=config,
-                depth=depth,
-                num_heads=num_heads,
-                group=group,
-                ragged=ragged,
-                _is_cache_length_accurate=_is_cache_length_accurate,
-                decoding_warp_split_k=decoding_warp_split_k,
-                per_token_scale_rope_aware=per_token_scale_rope_aware,
-                sparse=sparse,
-                rope_aware_kv_sparse=rope_aware_kv_sparse,
-                fold_shared_index=fold_shared_index,
-                has_extra_k=has_extra_k,
-                physical_indices=physical_indices,
-                sparse_row=sparse_row,
-            ](
-                q,
-                k,
-                output,
-                scale,
-                valid_length,
-                mask_functor,
-                TileTensor(
-                    rebind[MutPointer[Int64, origin=MutAnyOrigin]](
-                        local_args.gpu_buf.unsafe_ptr()
-                    ),
-                    row_major[3](),
-                ),
-                local_args.batch_size,
-                local_args.q_max_seq_len,
-                max_cache_valid_length,
-                ctx,
-                q_scale_ptr,
-                d_indices,
-                indices_stride,
-                topk_lengths,
-                attn_sink_ptr,
-                extra_k=extra_k,
-                extra_d_indices=extra_d_indices,
-                extra_indices_stride=extra_indices_stride,
-                extra_topk_lengths=extra_topk_lengths,
-                extra_scales_ptr=extra_scales_ptr,
-                selection_lag=selection_lag,
-            )
-            _ = local_args^
-
-    else:
         comptime assert (
             not sparse_row.is_bounded()
         ), "sparse_row row bounds are only implemented for SM100."
+        comptime assert (
+            not skip_masked_tiles
+        ), "skip_masked_tiles is only implemented for SM100."
         if selection_lag != 0:
             raise Error("selection_lag is only implemented for SM100.")
+        comptime if not LseOutPtrType.is_null:
+            # The LSE rides the per-row softmax stats this kernel already
+            # produces: each CTA writes its own rows while split-K is off and
+            # `mla_splitk_reduce` writes them when it is on. Anything that
+            # would move, drop or blend a row is refused here rather than
+            # silently writing a wrong plane.
+            comptime assert (
+                LseOutPtrType.dtype == .float32
+            ), "the MLA decode LSE output is float32"
+            comptime assert (
+                AttnSinkPtrType.is_null
+            ), "the MLA decode LSE output does not fold in an attention sink"
+            comptime assert not ragged, (
+                "the MLA decode LSE output does not remap a ragged Q yet;"
+                " pass a dense [batch, seq_len, num_heads, depth] Q."
+            )
         var batch_size: Int
         comptime if ragged:
             batch_size = Int(valid_length.dim[0]()) - 1
@@ -1136,10 +817,6 @@ def flare_mla_decoding_dispatch[
             "Sparse MLA decode is implemented only for SM100 (B200). This"
             " architecture would otherwise silently compute dense attention"
             " over the whole KV cache."
-        )
-        comptime assert not rope_aware_kv_sparse, (
-            "rope_aware_kv_sparse is a sparse-only SM100 routing flag and is"
-            " not honored by this architecture's dense MLA decode path."
         )
         comptime assert not fold_shared_index, (
             "Read-once shared-index fold (fold_shared_index) is implemented"
@@ -1155,9 +832,6 @@ def flare_mla_decoding_dispatch[
             " decode kernel. Use split-K via num_partitions instead."
         )
 
-        # only A100 or H100 have the enough smem to store the full BM * head_dim Q tensor.
-        comptime has_enough_smem = ctx.default_device_info == A100 or ctx.default_device_info == H100
-
         # AMD FP8 MLA decode uses 32x32x64 MMA (depth=576 is not a multiple
         # of 128, so the 16x16x128 path is unusable). That requires BM>=32
         # and BK>=64. BF16 AMD MLA keeps BM=16, BK=32 (16x16x32 MMA).
@@ -1168,22 +842,31 @@ def flare_mla_decoding_dispatch[
         # kernel reaches the bandwidth-bound regime; otherwise BM=64's 2×
         # per-block compute (more MFMAs, more SMEM round-trip) loses out.
         # See heuristic dispatch below.
-        comptime amd_fp8 = ctx.target.is_amd_gpu() and q.dtype.is_float8()
+        comptime amd_fp8 = q.dtype.is_float8()
+
+        # With the LSE output a caller passes an upper bound on the per-token
+        # key count (`split_len_bound`), so split-K is sized from the bound
+        # instead of the live length, as the SM100 dispatcher does. The
+        # kernel still reads every key: a loose bound only costs parallelism.
+        var split_k_len = max_cache_valid_length
+        comptime if not LseOutPtrType.is_null:
+            if split_len_bound > 0:
+                split_k_len = min(split_k_len, split_len_bound)
 
         @inline(.always)
         def launch_with_BM[
             BM: Int,
             q_seq_len: Int = 1,
             WM: Int = BM,
-            WN: Int = (16 if ctx.target.is_nvidia_gpu() else 32),
+            WN: Int = 32,
         ]() raises {imm}:
             # `q_seq_len` (S) folds H*S query rows into the MMA M dimension.
             # Default 1 = single-token decode. `WM`/`WN` default to the legacy
-            # (1,4) geometry (WM=BM, WN=32 AMD / 16 NVIDIA), so S=1 call sites are
+            # (1,4) geometry (WM=BM, WN=32), so S=1 call sites are
             # byte-identical; warp-local passes `WM=16, WN=128` (num_warps_m=
             # BM//16, num_warps_n=1, one 16-row tile per warp).
             comptime warp_size = ctx.default_device_info.warp_size
-            comptime BN = 64 if ctx.target.is_nvidia_gpu() else 128
+            comptime BN = 128
             # AMD-structured config picks 16x16x128 for MLA decode when
             # `num_heads <= 16` (Kimi-K2.5 TP=4) or `depth % 128 == 0`;
             # both need BK=128 so each MFMA call consumes 128 elements
@@ -1192,30 +875,20 @@ def flare_mla_decoding_dispatch[
             comptime amd_fp8_16x16x128 = amd_fp8 and (
                 num_heads <= 16 or depth % 128 == 0
             )
-            comptime BK = 128 if amd_fp8_16x16x128 else (
-                64 if (ctx.target.is_nvidia_gpu() or amd_fp8) else 32
-            )  # 8 mma_tile per row resolves bank conflict on nvidia
-            # num warps in M and N, multiplied by warp size.
-            comptime num_threads = (BM // WM) * (BN // WN) * warp_size
+            comptime BK = 128 if amd_fp8_16x16x128 else (64 if amd_fp8 else 32)
+            # num warps in M and N (plus the fold's DMA producer warp),
+            # multiplied by warp size.
+            comptime dma_warp = mla_decode_dma_warp[
+                q.dtype, k_t, mask_t, BM, BN, WM, WN, depth, q_seq_len
+            ]()
+            comptime num_threads = (
+                (BM // WM) * (BN // WN) + Int(dma_warp)
+            ) * warp_size
 
             comptime accum_type = get_accum_type[q.dtype]()
             comptime num_pipeline_stages = 6
-            # smem for q
-            var shared_mem_bytes = BM * depth * size_of[q.dtype]()
-
-            shared_mem_bytes += BN * depth * size_of[k_t.dtype]()
-
-            comptime num_warps = ceildiv(num_threads, warp_size)
-
-            # smem for p and warp_scratch
-            shared_mem_bytes += (
-                BM * BN * size_of[k_t.dtype]()
-                + 2 * num_warps * BM * size_of[accum_type]()
-            )
-
-            shared_mem_bytes = (
-                shared_mem_bytes if ctx.target.is_nvidia_gpu() else 0
-            )
+            # AMD launches with no dynamic shared memory.
+            comptime shared_mem_bytes = 0
 
             # M-based, not num_heads-based: the fold makes M = num_heads *
             # q_seq_len, so grid.y must cover all H*S rows. At S=1 this is
@@ -1224,16 +897,38 @@ def flare_mla_decoding_dispatch[
             comptime _fold_m = num_heads * q_seq_len
             comptime num_blocks_y = ceildiv(_fold_m, BM)
             comptime assert BM % 16 == 0
-            # The S>1 fold packs all H*S rows into one block's M tile, so M must
-            # fit BM (= align16(M) for warp-local).
-            comptime assert (q_seq_len == 1) or (_fold_m <= BM), (
-                "S>1 requires M = num_heads*q_seq_len <= BM (the folded query"
-                " rows must fit the block M tile)."
+            # Backstop for the host-side fold cap (the chokepoint `raise`):
+            # the fold ladder, split-K workspace, and reducer are sized for
+            # M = num_heads*q_seq_len <= AMD_MLA_DECODE_FOLD_M_MAX.
+            comptime assert (q_seq_len == 1) or (
+                _fold_m <= AMD_MLA_DECODE_FOLD_M_MAX
+            ), (
+                "S>1 requires M = num_heads*q_seq_len <="
+                " AMD_MLA_DECODE_FOLD_M_MAX."
             )
+            # Multi-tile S>1 fold (num_blocks_y > 1): the tile-offset row
+            # math in `Attention` (valid_rows clamp, absolute stat-write and
+            # mask rows) is validated at BM % num_heads == 0; the dispatch
+            # ladder only launches multi-tile folds that satisfy it.
+            comptime if q_seq_len > 1 and num_blocks_y > 1:
+                comptime assert (
+                    BM % num_heads == 0
+                ), "Multi-tile S>1 fold requires BM % num_heads == 0."
+                # The partition heuristic and the HIP capture key count the
+                # M-tiles with `amd_mla_decode_fold_num_m_tiles` while the
+                # kernel bakes its split from `num_blocks_y` here; a ladder
+                # drift between the two would desync the host np from the
+                # launched grid silently.
+                comptime assert num_blocks_y == amd_mla_decode_fold_num_m_tiles(
+                    num_heads, q_seq_len
+                ), (
+                    "Multi-tile S>1 fold: num_blocks_y must equal"
+                    " amd_mla_decode_fold_num_m_tiles."
+                )
 
             comptime depth_v = type_of(output).static_shape[output.rank - 1]
 
-            comptime kernel = mla_decoding[
+            comptime kernel = mla_decoding_amd[
                 q.dtype,
                 k_t,
                 output.dtype,
@@ -1255,26 +950,31 @@ def flare_mla_decoding_dispatch[
                 _is_cache_length_accurate=_is_cache_length_accurate,
                 decoding_warp_split_k=decoding_warp_split_k,
                 q_seq_len=q_seq_len,
+                LseO=LseOutPtrType,
             ]
 
             # Pick num_partitions for split-K. Only AMD has a tuned heuristic
             # today; non-SM10x NVIDIA stays at 1 to preserve existing behavior.
-            # Partition count is independent of BM; both BM variants share it.
+            # The AMD default assumes block-M 32 whichever BM launches; see
+            # `AMD_MLA_BF16_DECODE_BLOCK_M`.
             var num_partitions_value: Int
-            if case .Some(num_partitions) = num_partitions:
+            if case .some(num_partitions) = num_partitions:
                 num_partitions_value = num_partitions
             else:
-                comptime if ctx.target.is_amd_gpu():
-                    # MLA: kv_num_heads == 1, so heads_per_group == num_heads.
-                    num_partitions_value = mha_decoding_num_partitions(
-                        batch_size,
-                        max_cache_valid_length,
-                        num_heads,
-                        ctx,
-                        is_mla=True,
-                    )
-                else:
-                    num_partitions_value = 1
+                # MLA: kv_num_heads == 1, so heads_per_group == num_heads.
+                # The S>1 fold spans num_blocks_y M-tiles per (batch,
+                # partition); the heuristic sizes the split for that CTA
+                # count. At S=1 the ceildiv(heads, block_m) packing already
+                # models the multi-tile grid, so it keeps num_m_tiles=1.
+                num_partitions_value = mha_decoding_num_partitions(
+                    batch_size,
+                    split_k_len,
+                    num_heads,
+                    ctx,
+                    is_mla=True,
+                    num_m_tiles=(num_blocks_y if q_seq_len > 1 else 1),
+                    q_seq_len=q_seq_len,
+                )
 
             # Token fold (S>1): split-K is re-keyed by query row, so the
             # intermediate + stat workspaces are sized by `_split_k_rows =
@@ -1301,15 +1001,11 @@ def flare_mla_decoding_dispatch[
                     Int32(max_cache_valid_length),
                     valid_length.as_imm(),
                     mask_functor,
+                    lse_out,
                     grid_dim=(1, num_blocks_y, batch_size),
                     block_dim=(num_threads, 1, 1),
                     shared_mem_bytes=shared_mem_bytes,
-                    func_attribute=FuncAttribute.MAX_DYNAMIC_SHARED_SIZE_BYTES(
-                        UInt32(
-                            ctx.default_device_info.shared_memory_per_multiprocessor
-                            - 4096
-                        )
-                    ),
+                    attributes=pdl_launch_attributes(PDLLevel.ON),
                 )
             else:
                 # Split-K: per-partition output (depth_v) and softmax stats.
@@ -1348,6 +1044,7 @@ def flare_mla_decoding_dispatch[
                     Int32(max_cache_valid_length),
                     valid_length.as_imm(),
                     mask_functor,
+                    lse_out,
                     grid_dim=(
                         num_partitions_value,
                         num_blocks_y,
@@ -1355,148 +1052,150 @@ def flare_mla_decoding_dispatch[
                     ),
                     block_dim=(num_threads, 1, 1),
                     shared_mem_bytes=shared_mem_bytes,
-                    func_attribute=FuncAttribute.MAX_DYNAMIC_SHARED_SIZE_BYTES(
-                        UInt32(
-                            ctx.default_device_info.shared_memory_per_multiprocessor
-                            - 4096
-                        )
-                    ),
+                    attributes=pdl_launch_attributes(PDLLevel.ON),
                 )
 
-                # AMD softmax always uses exp2; CUDA non-FA3 path uses exp.
-                comptime reduce_use_exp2 = ctx.target.is_amd_gpu()
-                comptime if ctx.target.is_amd_gpu():
-                    # W per kernel: target parts_per_warp = MAX_PARTITIONS/W
-                    # = 8, the sweet spot for step-2 software pipelining
-                    # (~HBM_latency / FMA_throughput loads in flight). So
-                    # the 64-kernel uses W=8 and the 128-kernel uses W=16.
-                    # D_TILES picks per num_heads: tiny grids
-                    # (num_heads<=16, e.g. Kimi-K2.5 TP=4) need D=8 to
-                    # spread CTAs; large grids (num_heads>=64) already
-                    # saturate CUs at D=4, so going higher just adds
-                    # launch overhead.
-                    comptime D_TILES_DEFAULT = 8 if num_heads <= 16 else 4
-                    comptime D_TILES = get_defined_int[
-                        "MODULAR_MLA_REDUCE_DTILES", D_TILES_DEFAULT
-                    ]()
-                    comptime W_PARTS_64 = get_defined_int[
-                        "MODULAR_MLA_REDUCE_WPARTS_64", 8
-                    ]()
-                    comptime W_PARTS_128 = get_defined_int[
-                        "MODULAR_MLA_REDUCE_WPARTS_128", 16
-                    ]()
-                    # 256-partition reducer for launch-starved large-num_keys
-                    # bs=1 decode (nk>=64K): W_PARTS=16 => 1024 threads/CTA
-                    # (the block-dim ceiling), giving parts_per_warp=16 (2x
-                    # the 8 sweet spot, but the np=128->256 decode-parallelism
-                    # win dominates here — the decode grid was launch-starved
-                    # at ~128 blocks / 256 CUs).
-                    comptime W_PARTS_256 = get_defined_int[
-                        "MODULAR_MLA_REDUCE_WPARTS_256", 16
-                    ]()
-                    # Two specializations: 64-kernel covers np <= 64
-                    # (short context); 128-kernel covers np > 64 (long
-                    # context). Picking per dispatch keeps O(MAX_PARTITIONS)
-                    # per-CTA work proportional to the actual partition
-                    # count bucket.
-                    # `ragged` + input_row_offsets let the reducer remap the
-                    # final store to the ragged `[total_q_tokens, H, depth]`
-                    # layout and skip short-sequence pad rows. Comptime-dead at
-                    # S=1 / non-ragged (byte-identical store).
-                    comptime kernel_reduce_64 = mla_splitk_reduce[
-                        intermediate_dtype,
-                        output.dtype,
-                        type_of(valid_length).LayoutType,
-                        depth=depth_v,
-                        num_heads=num_heads,
-                        D_TILES=D_TILES,
-                        W_PARTS=W_PARTS_64,
-                        MAX_PARTITIONS=64,
-                        use_exp2=reduce_use_exp2,
-                        q_seq_len=q_seq_len,
-                        ragged=ragged,
-                    ]
-                    comptime kernel_reduce_128 = mla_splitk_reduce[
-                        intermediate_dtype,
-                        output.dtype,
-                        type_of(valid_length).LayoutType,
-                        depth=depth_v,
-                        num_heads=num_heads,
-                        D_TILES=D_TILES,
-                        W_PARTS=W_PARTS_128,
-                        MAX_PARTITIONS=128,
-                        use_exp2=reduce_use_exp2,
-                        q_seq_len=q_seq_len,
-                        ragged=ragged,
-                    ]
-                    comptime kernel_reduce_256 = mla_splitk_reduce[
-                        intermediate_dtype,
-                        output.dtype,
-                        type_of(valid_length).LayoutType,
-                        depth=depth_v,
-                        num_heads=num_heads,
-                        D_TILES=D_TILES,
-                        W_PARTS=W_PARTS_256,
-                        MAX_PARTITIONS=256,
-                        use_exp2=reduce_use_exp2,
-                        q_seq_len=q_seq_len,
-                        ragged=ragged,
-                    ]
-                    if num_partitions_value <= 64:
-                        ctx.enqueue_function[kernel_reduce_64](
-                            output_intermediate_data,
-                            output_device,
-                            exp_sum_device,
-                            qk_max_device,
-                            Int32(batch_size),
-                            Int32(num_partitions_value),
-                            valid_length.as_imm(),
-                            grid_dim=(D_TILES, _split_k_rows, batch_size),
-                            block_dim=(W_PARTS_64 * warp_size, 1, 1),
-                        )
-                    elif num_partitions_value <= 128:
-                        ctx.enqueue_function[kernel_reduce_128](
-                            output_intermediate_data,
-                            output_device,
-                            exp_sum_device,
-                            qk_max_device,
-                            Int32(batch_size),
-                            Int32(num_partitions_value),
-                            valid_length.as_imm(),
-                            grid_dim=(D_TILES, _split_k_rows, batch_size),
-                            block_dim=(W_PARTS_128 * warp_size, 1, 1),
-                        )
-                    else:
-                        ctx.enqueue_function[kernel_reduce_256](
-                            output_intermediate_data,
-                            output_device,
-                            exp_sum_device,
-                            qk_max_device,
-                            Int32(batch_size),
-                            Int32(num_partitions_value),
-                            valid_length.as_imm(),
-                            grid_dim=(D_TILES, _split_k_rows, batch_size),
-                            block_dim=(W_PARTS_256 * warp_size, 1, 1),
-                        )
-                else:
-                    comptime kernel_reduce = mha_splitk_reduce[
-                        intermediate_dtype,
-                        output.dtype,
-                        depth=depth_v,
-                        num_heads=num_heads,
-                        num_threads=warp_size,
-                        use_exp2=reduce_use_exp2,
-                    ]
-                    ctx.enqueue_function[kernel_reduce](
+                # AMD softmax always uses exp2.
+                comptime reduce_use_exp2 = True
+                # W per kernel: target parts_per_warp = MAX_PARTITIONS/W
+                # = 8, the sweet spot for step-2 software pipelining
+                # (~HBM_latency / FMA_throughput loads in flight). So
+                # the 64-kernel uses W=8 and the 128-kernel uses W=16.
+                # D_TILES picks per num_heads: tiny grids
+                # (num_heads<=16, e.g. Kimi-K2.5 TP=4) need D=8 to
+                # spread CTAs; large grids (num_heads>=64) already
+                # saturate CUs at D=4, so going higher just adds
+                # launch overhead. The sparse rows arm launches one
+                # z-slice per query token, so its grid is already wide
+                # and extra depth tiles only add reduce CTAs. A padded
+                # short-chunk fold multiplies the row count (grid.y) by up
+                # to 16, so it halves the depth split per doubling of rows
+                # instead: D*rows stays within one wave of CTAs rather than
+                # launching tens of thousands that each read a few hundred
+                # bytes. MTP widths (rows <= 8*16) keep D=8.
+                comptime reduce_rows = num_heads * q_seq_len
+                comptime row_depth_tiles = (
+                    8 if reduce_rows
+                    <= 256 else (
+                        4 if reduce_rows
+                        <= 512 else (2 if reduce_rows <= 1024 else 1)
+                    )
+                )
+                comptime D_TILES_DEFAULT = (
+                    2 if (k_t.rows_indexed and not k_t.rows_predicated) else (
+                        4 if num_heads > 16 else row_depth_tiles
+                    )
+                )
+                comptime D_TILES = get_defined_int[
+                    "MODULAR_MLA_REDUCE_DTILES", D_TILES_DEFAULT
+                ]()
+                comptime W_PARTS_64 = get_defined_int[
+                    "MODULAR_MLA_REDUCE_WPARTS_64", 8
+                ]()
+                comptime W_PARTS_128 = get_defined_int[
+                    "MODULAR_MLA_REDUCE_WPARTS_128", 16
+                ]()
+                # 256-partition reducer for launch-starved large-num_keys
+                # bs=1 decode (nk>=64K): W_PARTS=16 => 1024 threads/CTA
+                # (the block-dim ceiling), giving parts_per_warp=16 (2x
+                # the 8 sweet spot, but the np=128->256 decode-parallelism
+                # win dominates here — the decode grid was launch-starved
+                # at ~128 blocks / 256 CUs).
+                comptime W_PARTS_256 = get_defined_int[
+                    "MODULAR_MLA_REDUCE_WPARTS_256", 16
+                ]()
+                # Two specializations: 64-kernel covers np <= 64
+                # (short context); 128-kernel covers np > 64 (long
+                # context). Picking per dispatch keeps O(MAX_PARTITIONS)
+                # per-CTA work proportional to the actual partition
+                # count bucket.
+                # `ragged` + input_row_offsets let the reducer remap the
+                # final store to the ragged `[total_q_tokens, H, depth]`
+                # layout and skip short-sequence pad rows. Comptime-dead at
+                # S=1 / non-ragged (byte-identical store).
+                comptime kernel_reduce_64 = mla_splitk_reduce[
+                    intermediate_dtype,
+                    output.dtype,
+                    type_of(valid_length).LayoutType,
+                    depth=depth_v,
+                    num_heads=num_heads,
+                    D_TILES=D_TILES,
+                    W_PARTS=W_PARTS_64,
+                    MAX_PARTITIONS=64,
+                    use_exp2=reduce_use_exp2,
+                    q_seq_len=q_seq_len,
+                    ragged=ragged,
+                    LseO=LseOutPtrType,
+                ]
+                comptime kernel_reduce_128 = mla_splitk_reduce[
+                    intermediate_dtype,
+                    output.dtype,
+                    type_of(valid_length).LayoutType,
+                    depth=depth_v,
+                    num_heads=num_heads,
+                    D_TILES=D_TILES,
+                    W_PARTS=W_PARTS_128,
+                    MAX_PARTITIONS=128,
+                    use_exp2=reduce_use_exp2,
+                    q_seq_len=q_seq_len,
+                    ragged=ragged,
+                    LseO=LseOutPtrType,
+                ]
+                comptime kernel_reduce_256 = mla_splitk_reduce[
+                    intermediate_dtype,
+                    output.dtype,
+                    type_of(valid_length).LayoutType,
+                    depth=depth_v,
+                    num_heads=num_heads,
+                    D_TILES=D_TILES,
+                    W_PARTS=W_PARTS_256,
+                    MAX_PARTITIONS=256,
+                    use_exp2=reduce_use_exp2,
+                    q_seq_len=q_seq_len,
+                    ragged=ragged,
+                    LseO=LseOutPtrType,
+                ]
+                if num_partitions_value <= 64:
+                    ctx.enqueue_function[kernel_reduce_64](
                         output_intermediate_data,
                         output_device,
                         exp_sum_device,
                         qk_max_device,
                         Int32(batch_size),
                         Int32(num_partitions_value),
-                        grid_dim=(1, num_heads, batch_size),
-                        block_dim=(warp_size, 1, 1),
-                        attributes=pdl_launch_attributes(MHA_PDL_LEVEL),
+                        valid_length.as_imm(),
+                        lse_out,
+                        grid_dim=(D_TILES, _split_k_rows, batch_size),
+                        block_dim=(W_PARTS_64 * warp_size, 1, 1),
+                        attributes=pdl_launch_attributes(PDLLevel.ON),
+                    )
+                elif num_partitions_value <= 128:
+                    ctx.enqueue_function[kernel_reduce_128](
+                        output_intermediate_data,
+                        output_device,
+                        exp_sum_device,
+                        qk_max_device,
+                        Int32(batch_size),
+                        Int32(num_partitions_value),
+                        valid_length.as_imm(),
+                        lse_out,
+                        grid_dim=(D_TILES, _split_k_rows, batch_size),
+                        block_dim=(W_PARTS_128 * warp_size, 1, 1),
+                        attributes=pdl_launch_attributes(PDLLevel.ON),
+                    )
+                else:
+                    ctx.enqueue_function[kernel_reduce_256](
+                        output_intermediate_data,
+                        output_device,
+                        exp_sum_device,
+                        qk_max_device,
+                        Int32(batch_size),
+                        Int32(num_partitions_value),
+                        valid_length.as_imm(),
+                        lse_out,
+                        grid_dim=(D_TILES, _split_k_rows, batch_size),
+                        block_dim=(W_PARTS_256 * warp_size, 1, 1),
+                        attributes=pdl_launch_attributes(PDLLevel.ON),
                     )
                 _ = exp_sum_qk_max_data^
                 _ = output_intermediate_data^
@@ -1550,16 +1249,85 @@ def flare_mla_decoding_dispatch[
                             # legacy (1,4) — WM/WN default to BM/32.
                             launch_with_BM[16, s]()
                         else:
-                            # warp-local (M/16, 1): one 16-row MFMA M-tile per
-                            # warp over align16(M) rows (W = BM//16 warps),
-                            # full N=128 KV, warp-local softmax.
-                            comptime _bm = align_up(_m, 16)
-                            launch_with_BM[_bm, s, WM=16, WN=128]()
+                            comptime _bm_single = align_up(_m, 16)
+                            # M > 64 needs >= 5 warps/CTA, which crosses the
+                            # 1-wave/SIMD occupancy cliff (2 waves/SIMD caps
+                            # VGPRs at 256; the working set then spills ~1 KB
+                            # of scratch per lane). Split the folded rows
+                            # across grid.y = 2 M-tiles of BM_tile rows
+                            # (3-4 warps each) instead, reusing the spill-free
+                            # BM <= 64 geometry. Gated on a head-aligned tile
+                            # (BM_tile % num_heads == 0) — the tile-offset row
+                            # math is validated there; other head counts keep
+                            # the single-tile launch (spilling, but
+                            # unchanged).
+                            comptime _bm_tile = align_up(ceildiv(_m, 2), 16)
+                            # The tile-count rule lives in
+                            # `amd_mla_decode_fold_num_m_tiles` (same file
+                            # as the partition heuristic) so the heuristic
+                            # and the device-graph capture key count the
+                            # same tiles this ladder launches.
+                            comptime if (
+                                amd_mla_decode_fold_num_m_tiles(num_heads, s)
+                                > 1
+                            ):
+                                launch_with_BM[_bm_tile, s, WM=16, WN=128]()
+                            else:
+                                # warp-local (M/16, 1): one 16-row MFMA
+                                # M-tile per warp over align16(M) rows
+                                # (W = BM//16 warps), full N=128 KV,
+                                # warp-local softmax.
+                                launch_with_BM[_bm_single, s, WM=16, WN=128]()
                         return
+                # Short prompt chunk (8 < S <= MLA_DECODE_FOLD_MAX_SEQ_LEN):
+                # the same absorbed decode, with the query rows padded up to a
+                # bucket ceiling and split across grid.y M-tiles of the
+                # spill-free geometry. `valid_length` drops each sequence's pad
+                # rows, so only the bucket granularity is wasted. Buckets are
+                # few so a chunk width maps to one kernel/geometry per bucket.
+                #
+                # Gated on `ragged` (comptime): only ragged Q learns each
+                # sequence's real length from the row offsets, so the host gate
+                # admits a padded bucket width for it alone and dense Q would
+                # build four decode + up to twelve reduce kernels that can
+                # never run.
+                comptime bm_16 = amd_mla_decode_fold_m_tile_rows(num_heads, 16)
+                comptime bm_32 = amd_mla_decode_fold_m_tile_rows(num_heads, 32)
+                comptime bm_64 = amd_mla_decode_fold_m_tile_rows(num_heads, 64)
+                comptime bm_128 = amd_mla_decode_fold_m_tile_rows(
+                    num_heads, MLA_DECODE_FOLD_MAX_SEQ_LEN
+                )
+                comptime if (
+                    ragged
+                    and bm_128 > 0
+                    and not mask_t.check_mask_during_decoding
+                ):
+                    if max_prompt_len <= 16:
+                        launch_with_BM[bm_16, 16, WM=16, WN=128]()
+                        return
+                    elif max_prompt_len <= 32:
+                        launch_with_BM[bm_32, 32, WM=16, WN=128]()
+                        return
+                    elif max_prompt_len <= 64:
+                        launch_with_BM[bm_64, 64, WM=16, WN=128]()
+                        return
+                    elif max_prompt_len <= MLA_DECODE_FOLD_MAX_SEQ_LEN:
+                        launch_with_BM[
+                            bm_128,
+                            MLA_DECODE_FOLD_MAX_SEQ_LEN,
+                            WM=16,
+                            WN=128,
+                        ]()
+                        return
+                    # Wider than the last bucket: fall through to the backstop
+                    # `raise` below rather than return without a launch, which
+                    # would leave `output` unwritten.
                 raise Error(
-                    "AMD MLA decode (MTP): num_heads*S must be <= 128 (the"
-                    " 8-tile fold cap) and S <= MLA_DECODE_MAX_SEQ_LEN; larger"
-                    " folds must not be downgraded."
+                    t"AMD MLA decode: S beyond {MLA_DECODE_MAX_SEQ_LEN} needs a"
+                    t" head-aligned M-tile under 64 rows (num_heads={num_heads}"
+                    t" has none) and a mask that does not place the query span"
+                    t" ({mask_t.check_mask_during_decoding}); larger folds must"
+                    t" not be downgraded."
                 )
             elif num_heads > 32:
                 # MI355X L2 = 256 MB; threshold ≈ 0.4 × L2 = 100 MB leaves
@@ -1580,15 +1348,1563 @@ def flare_mla_decoding_dispatch[
             # BF16 AMD or non-AMD: keep original BM choice.
             # AMD decode MMA is 16x16x32, so BM is a multiple of 16: one 16-row
             # tile, masking padding at num_heads<16; NVIDIA clamps instead.
-            comptime preferred_BM_default = (
-                16 if (not has_enough_smem or ctx.target.is_amd_gpu()) else 32
-            )
+            comptime preferred_BM_default = AMD_MLA_BF16_DECODE_BLOCK_M
             # Round up, not clamp: the kernel asserts `BM % 16 == 0`, so e.g.
             # 12 heads per device must use BM=16.
             comptime BM_default = preferred_BM_default if (
                 preferred_BM_default <= num_heads
             ) else align_up(num_heads, 16)
             launch_with_BM[BM_default]()
+
+    @staticmethod
+    def prefill_dispatch[
+        k_t: MHAOperand,
+        v_t: MHAOperand,
+        k_rope_t: MHAOperand,
+        mask_t: MHAMask,
+        dtype: DType,
+        output_type: DType,
+        //,
+        kv_num_heads: Int,
+        config: MHAConfig[dtype],
+        q_depth: Int = 192,
+        cache_depth: Int = 576,
+        _ndbuffer_mha_operand: Bool = False,
+    ](
+        output: TileTensor[mut=True, output_type, address_space=.generic, ...],
+        q: TileTensor[dtype, address_space=.generic, ...],
+        k: k_t,
+        v: v_t,
+        k_rope: k_rope_t,
+        mask_functor: mask_t,
+        valid_length: TileTensor[.uint32, address_space=.generic, ...],
+        max_prompt_len: Int,
+        scale: Float32,
+        ctx: DeviceContext,
+        cache_offsets: OptionalReg[ImmutTileTensor1D[.uint32]] = None,
+    ) raises:
+        """Dispatches an MLA prefill request to the AMD kernels."""
+        comptime num_heads = config.num_heads
+        comptime depth = config.depth
+        comptime group = config.num_heads // kv_num_heads
+        comptime rank = output.rank
+
+        # Per-head V / output width (`v_head_dim`), read from the output tensor's
+        # last dim. Decoupled from the non-rope Q/K width: DeepSeek has them equal
+        # (so this is byte-identical to the old behavior), GLM-style MLA does not.
+        # The decode path already derives this as `depth_v`.
+        comptime v_depth = type_of(output).static_shape[rank - 1]
+
+        comptime assert q_depth == type_of(q).static_shape[rank - 1]
+        comptime assert num_heads == type_of(q).static_shape[rank - 2]
+        comptime assert (
+            ctx.target.is_amd_gpu()
+        ), "AMDMLA.prefill_dispatch requires an AMD GPU."
+
+        var batch_size: Int = Int(valid_length.dim[0]()) - 1
+
+        if batch_size == 0 or max_prompt_len == 0:
+            return
+
+        comptime q_half_float = dtype in (DType.float16, DType.bfloat16)
+
+        comptime BM = config.block_m()
+        # AMD launches with no dynamic shared memory.
+        comptime smem_use = 0
+
+        comptime assert (
+            k_rope_t.dtype == .bfloat16 or k_rope_t.dtype == .float8_e4m3fn
+        ), "AMD MLA prefill supports bfloat16 and float8_e4m3fn k_rope."
+
+        var q_device = q.to_device_buffer(ctx)
+        var output_device = output.to_device_buffer(ctx)
+
+        comptime kernel = mla_prefill_amd[
+            config.dtype,
+            k_t,
+            v_t,
+            k_rope_t,
+            output.dtype,
+            mask_t,
+            type_of(valid_length).LayoutType,
+            config,
+            group=group,
+            q_depth=q_depth,
+            cache_depth=cache_depth,
+            _ndbuffer_mha_operand=_ndbuffer_mha_operand,
+            v_depth=v_depth,
+        ]
+
+        # Ragged query rows, the row count of every plane the split path
+        # allocates and the combine indexes.
+        var total_rows = Int(q.dim[0]())
+
+        # Split the key range when the (head, query tile, batch) grid leaves
+        # the GPU underfilled: short chunks over a long cached context. Causal
+        # only, on the ragged rank-3 layout: the split heuristic and its two key
+        # bounds were sized for that mask (the only prefill mask K3 runs) over a
+        # cached prefix, where the per-CTA key range is a long rectangle. Other
+        # masks keep the unsplit grid until a split is measured for them;
+        # correctness does not depend on the gate, since the combine drops fully
+        # masked splits.
+        comptime if mask_t == CausalMask and rank == 3:
+            # `num_kv_rows()` is the K buffer's extent, which for a verify step
+            # is a bucket bound rather than the cached keys a sequence really
+            # has, so the count only gates the launch: each CTA caps its own
+            # split by the key tiles its mask reports (see `mla_prefill`).
+            var num_splits = amd_mla_prefill_num_splits(
+                config.num_heads,
+                BM,
+                max_prompt_len,
+                batch_size,
+                k.num_kv_rows(),
+            )
+            if num_splits > 1:
+                var num_pairs = total_rows * config.num_heads
+                var partial = ctx.enqueue_create_buffer[DType.float32](
+                    num_splits * num_pairs * v_depth
+                )
+                var lse = ctx.enqueue_create_buffer[DType.float32](
+                    num_splits * num_pairs
+                )
+                comptime split_kernel = mla_prefill_amd[
+                    config.dtype,
+                    k_t,
+                    v_t,
+                    k_rope_t,
+                    DType.float32,
+                    mask_t,
+                    type_of(valid_length).LayoutType,
+                    config,
+                    group=group,
+                    q_depth=q_depth,
+                    cache_depth=cache_depth,
+                    _ndbuffer_mha_operand=_ndbuffer_mha_operand,
+                    v_depth=v_depth,
+                    split_kv=True,
+                ]
+                ctx.enqueue_function[split_kernel](
+                    q_device,
+                    k,
+                    v,
+                    k_rope,
+                    partial,
+                    scale,
+                    Int32(batch_size),
+                    Int32(max_prompt_len),
+                    valid_length.as_imm(),
+                    cache_offsets,
+                    mask_functor,
+                    Int32(num_splits),
+                    OptionalReg[MutPointer[Float32, MutUntrackedOrigin]](
+                        lse.unsafe_ptr().unsafe_origin_cast[
+                            MutUntrackedOrigin
+                        ]()
+                    ),
+                    Int32(total_rows),
+                    grid_dim=LaunchDim(
+                        config.num_heads,
+                        ceildiv(max_prompt_len, BM),
+                        batch_size * num_splits,
+                    ),
+                    block_dim=(config.num_threads(), 1, 1),
+                    shared_mem_bytes=smem_use,
+                    attributes=pdl_launch_attributes(PDLLevel.ON),
+                )
+                comptime combine = mla_prefill_split_kv_combine[
+                    output.dtype, config.num_heads, v_depth
+                ]
+                ctx.enqueue_function[combine](
+                    output_device,
+                    partial,
+                    lse,
+                    Int32(total_rows),
+                    Int32(num_splits),
+                    grid_dim=ceildiv(num_pairs, AMD_MLA_PREFILL_COMBINE_WARPS),
+                    block_dim=WARP_SIZE * AMD_MLA_PREFILL_COMBINE_WARPS,
+                )
+                return
+
+        var grid_dim = LaunchDim(
+            config.num_heads,
+            ceildiv(max_prompt_len, BM),
+            batch_size,
+        )
+        ctx.enqueue_function[kernel](
+            q_device,
+            k,
+            v,
+            k_rope,
+            output_device,
+            scale,
+            Int32(batch_size),
+            Int32(max_prompt_len),
+            valid_length.as_imm(),
+            cache_offsets,
+            mask_functor,
+            Int32(1),
+            OptionalReg[MutPointer[Float32, MutUntrackedOrigin]](None),
+            Int32(total_rows),
+            grid_dim=grid_dim,
+            block_dim=(config.num_threads(), 1, 1),
+            shared_mem_bytes=smem_use,
+            attributes=pdl_launch_attributes(PDLLevel.ON),
+        )
+
+
+struct SM100MLA(MLAKernels):
+    """SM100 (Blackwell datacenter) MLA kernels."""
+
+    @staticmethod
+    def decode_dispatch[
+        k_t: MHAOperand,
+        mask_t: MHAMask,
+        dtype: DType,
+        //,
+        kv_num_heads: Int,
+        config: MHAConfig[dtype],
+        ragged: Bool = False,
+        # Work arounds to unify KVCache and TileTensor inputs:
+        # Differentiate two cases, KV cache's length is before adding the latest
+        # tokens e.g. zero for CE, and KV TileTensor's length is the latest length
+        # e.g. prompt length for CE.
+        _is_cache_length_accurate: Bool = False,
+        # valid_length is needed for KV cache inputs and is empty for TileTensor
+        # inputs to avoid overhead in benchmark.
+        _use_valid_length: Bool = True,
+        decoding_warp_split_k: Bool = False,
+        per_token_scale_rope_aware: Bool = False,
+        sparse: Bool = False,
+        # Read-once shared-index MTP fold (KERN-3141); see flare_mla_decoding.
+        fold_shared_index: Bool = False,
+        # See flare_mla_decoding.
+        has_extra_k: Bool = False,
+        physical_indices: Bool = True,
+        AttnSinkPtrType: OptionalPointer = NullPointer[DType.float32],
+        TopkLengthsPtrType: OptionalPointer = NullPointer[DType.int32],
+        # How the sparse index producer packs each row; SM100 bounds each row by
+        # its closed-form valid length. See mla_decode_utils.mojo.
+        sparse_row: SparseRowLayout = SparseRowLayout(),
+        # Presence of `lse_out` (inferred from it).
+        LseOutPtrType: OptionalPointer = NullPointer[DType.float32],
+        *,
+        skip_masked_tiles: Bool = False,
+    ](
+        output: TileTensor[mut=True, address_space=.generic, ...],
+        q: TileTensor[dtype, address_space=.generic, ...],
+        k: k_t,
+        mask_functor: mask_t,
+        valid_length: TileTensor[.uint32, address_space=.generic, ...],
+        max_prompt_len: Int,
+        max_cache_valid_length: Int,
+        scale: Float32,
+        ctx: DeviceContext,
+        scalar_args_buf: NullableTileTensor[
+            DType.int64, address_space=.generic, ...
+        ],
+        kv_input_row_offsets: OptionalReg[ImmutTileTensor1D[.uint32]] = None,
+        num_partitions: Optional[Int] = None,
+        q_scale_ptr: OptionalReg[MutPointer[Float32, MutAnyOrigin]] = None,
+        d_indices: OptionalReg[MutPointer[Int32, MutAnyOrigin]] = None,
+        indices_stride: Int = 0,
+        topk_lengths: TopkLengthsPtrType = null_pointer[TopkLengthsPtrType](),
+        attn_sink_ptr: AttnSinkPtrType = null_pointer[AttnSinkPtrType](),
+        # Extra KV: separate always-attend cache operand.
+        extra_k: OptionalReg[k_t] = None,
+        extra_d_indices: OptionalReg[MutPointer[Int32, MutAnyOrigin]] = None,
+        extra_indices_stride: Int = 0,
+        extra_topk_lengths: TopkLengthsPtrType = unread_pointer[
+            TopkLengthsPtrType
+        ](),
+        extra_scales_ptr: OptionalReg[MutPointer[Float32, MutAnyOrigin]] = None,
+        # Capturable-graph scalar: forwarded by the Python resolver so grid-time
+        # dispatch matches the kernel's device-side divmod.
+        num_partitions_in: Optional[Int] = None,
+        # Logical sparse indices for position-based causal masking; `None` keeps
+        # the prior slot-count behavior. See mla_decode_utils.mojo.
+        logical_indices: OptionalReg[MutPointer[Int32, MutAnyOrigin]] = None,
+        # Positions between the token each sparse row was computed for and the
+        # token that reads it, for a selection reused at a later position.
+        selection_lag: Int = 0,
+        # Optional `[total_q_tokens, num_heads]` float32 output for each (token,
+        # head)'s attention LSE in base 2, and the split-K sizing bound that goes
+        # with it; see `mla_decode_sm100_dispatch`.
+        lse_out: LseOutPtrType = null_pointer[LseOutPtrType](),
+        split_len_bound: Int = 0,
+        # Whether this launch belongs to the row-invariant pin's verify: the
+        # capture key takes its count from the flag, while the SM100 launch is
+        # overridden by the pin. Other targets ignore it. See
+        # `_mla_decode_split`.
+        row_invariant_verify: Bool = False,
+    ) raises:
+        """Dispatches an MLA decoding request to the SM100 kernels."""
+        comptime num_heads = config.num_heads
+        comptime depth = config.depth
+        comptime group = config.num_heads // kv_num_heads
+        comptime assert num_heads == type_of(q).static_shape[q.rank - 2]
+
+        # For per_token_scale_rope_aware: Q's physical last dim is 640 (interleaved
+        # FP8+BF16) but the logical depth (from config) is 576. Only validate
+        # the config depth; the Q physical dim is checked separately.
+        comptime if per_token_scale_rope_aware:
+            comptime assert (
+                depth == 576
+            ), "per_token_scale_rope_aware requires logical depth == 576."
+            comptime assert (
+                type_of(q).static_shape[q.rank - 1] == 640
+            ), "per_token_scale_rope_aware requires Q physical dim == 640."
+        else:
+            # 576 = 512 latent + 64 rotary. A NoPE model stores the 512 latent alone.
+            # The kernels keep SMEM at 576 and zero-fill the tail, so both rows run.
+            comptime assert depth == type_of(q).static_shape[q.rank - 1] and (
+                depth == 576 or depth == 512
+            ), (
+                "flareMLA_decoding only supports head_dim 576 (rotary) or 512"
+                " (NoPE)."
+            )
+            # The mixed BF16-Q / FP8-KV converter narrowed its TMA widths but not
+            # the byte counts its barriers wait for, so a 512 row hangs rather
+            # than returns wrong. Refuse it here while the combination is legible.
+            comptime assert (
+                depth == 576 or q.dtype != .bfloat16 or k_t.dtype == .bfloat16
+            ), (
+                "the NoPE 512-wide row is supported with a BF16 KV cache (BF16"
+                " Q) or with an all-FP8 QKV cache. The BF16-Q / FP8-KV"
+                " combination still expects the 576-wide rotary row"
+            )
+        comptime assert (
+            kv_num_heads == 1
+        ), "flareMLA_decoding only supports kv_num_heads == 1."
+        comptime assert _is_sm10x_gpu(
+            ctx.default_device_info
+        ), "SM100MLA.decode_dispatch requires an SM100 GPU."
+
+        comptime assert (
+            q.dtype.is_half_float() or q.dtype == .float8_e4m3fn
+        ), "Only support half precision or float8_e4m3fn Q."
+
+        # TileTensor always has static shapes for the last two dims.
+
+        var sm100_num_partitions = num_partitions
+        if case .some(capture_num_partitions) = num_partitions_in:
+            sm100_num_partitions = Optional[Int](capture_num_partitions)
+        if scalar_args_buf.ptr:
+            # Capturable path: GPU buffer is pre-computed, compute host-side
+            # dispatch args from inputs.
+            var batch_size: Int
+            comptime if ragged:
+                batch_size = Int(valid_length.dim[0]()) - 1
+            else:
+                batch_size = Int(q.dim(0))
+            if batch_size == 0:
+                return
+            mla_decode_sm100_dispatch[
+                q.dtype,
+                k_t,
+                output.dtype,
+                mask_t,
+                config=config,
+                depth=depth,
+                num_heads=num_heads,
+                group=group,
+                ragged=ragged,
+                _is_cache_length_accurate=_is_cache_length_accurate,
+                decoding_warp_split_k=decoding_warp_split_k,
+                per_token_scale_rope_aware=per_token_scale_rope_aware,
+                sparse=sparse,
+                fold_shared_index=fold_shared_index,
+                has_extra_k=has_extra_k,
+                physical_indices=physical_indices,
+                sparse_row=sparse_row,
+                skip_masked_tiles=skip_masked_tiles,
+            ](
+                q,
+                k,
+                output,
+                scale,
+                valid_length,
+                mask_functor,
+                scalar_args_buf.value(),
+                batch_size,
+                max_prompt_len,
+                max_cache_valid_length,
+                ctx,
+                q_scale_ptr,
+                d_indices,
+                indices_stride,
+                topk_lengths,
+                attn_sink_ptr,
+                extra_k=extra_k,
+                extra_d_indices=extra_d_indices,
+                extra_indices_stride=extra_indices_stride,
+                extra_topk_lengths=extra_topk_lengths,
+                extra_scales_ptr=extra_scales_ptr,
+                num_partitions_in=sm100_num_partitions,
+                logical_indices=logical_indices,
+                selection_lag=selection_lag,
+                lse_out=lse_out,
+                split_len_bound=split_len_bound,
+                row_invariant_verify=row_invariant_verify,
+            )
+        else:
+            # Legacy path: compute dispatch params and GPU buffer from inputs.
+            var batch_size: Int
+            comptime if ragged:
+                batch_size = Int(valid_length.dim[0]()) - 1
+            else:
+                batch_size = Int(q.dim(0))
+            if batch_size == 0:
+                return
+
+            comptime num_heads_val = type_of(q).static_shape[q.rank - 2]
+            comptime _is_fp8_kv = (
+                k_t.dtype == DType.float8_e4m3fn or mla_kv_is_nvfp4[k_t]()
+            )
+            var local_args = MLADispatchScalarArgs[
+                num_heads=num_heads_val,
+                _is_cache_length_accurate=_is_cache_length_accurate,
+                is_fp8_kv=_is_fp8_kv,
+                fold_shared_index=fold_shared_index,
+            ](batch_size, max_cache_valid_length, max_prompt_len, ctx)
+            mla_decode_sm100_dispatch[
+                q.dtype,
+                k_t,
+                output.dtype,
+                mask_t,
+                config=config,
+                depth=depth,
+                num_heads=num_heads,
+                group=group,
+                ragged=ragged,
+                _is_cache_length_accurate=_is_cache_length_accurate,
+                decoding_warp_split_k=decoding_warp_split_k,
+                per_token_scale_rope_aware=per_token_scale_rope_aware,
+                sparse=sparse,
+                fold_shared_index=fold_shared_index,
+                has_extra_k=has_extra_k,
+                physical_indices=physical_indices,
+                sparse_row=sparse_row,
+                skip_masked_tiles=skip_masked_tiles,
+            ](
+                q,
+                k,
+                output,
+                scale,
+                valid_length,
+                mask_functor,
+                TileTensor(
+                    rebind[MutPointer[Int64, origin=MutAnyOrigin]](
+                        local_args.gpu_buf.unsafe_ptr()
+                    ),
+                    row_major[3](),
+                ),
+                local_args.batch_size,
+                local_args.q_max_seq_len,
+                max_cache_valid_length,
+                ctx,
+                q_scale_ptr,
+                d_indices,
+                indices_stride,
+                topk_lengths,
+                attn_sink_ptr,
+                extra_k=extra_k,
+                extra_d_indices=extra_d_indices,
+                extra_indices_stride=extra_indices_stride,
+                extra_topk_lengths=extra_topk_lengths,
+                extra_scales_ptr=extra_scales_ptr,
+                num_partitions_in=sm100_num_partitions,
+                logical_indices=logical_indices,
+                selection_lag=selection_lag,
+                lse_out=lse_out,
+                split_len_bound=split_len_bound,
+                row_invariant_verify=row_invariant_verify,
+            )
+            _ = local_args^
+
+    @staticmethod
+    def prefill_dispatch[
+        k_t: MHAOperand,
+        v_t: MHAOperand,
+        k_rope_t: MHAOperand,
+        mask_t: MHAMask,
+        dtype: DType,
+        output_type: DType,
+        //,
+        kv_num_heads: Int,
+        config: MHAConfig[dtype],
+        q_depth: Int = 192,
+        cache_depth: Int = 576,
+        _ndbuffer_mha_operand: Bool = False,
+    ](
+        output: TileTensor[mut=True, output_type, address_space=.generic, ...],
+        q: TileTensor[dtype, address_space=.generic, ...],
+        k: k_t,
+        v: v_t,
+        k_rope: k_rope_t,
+        mask_functor: mask_t,
+        valid_length: TileTensor[.uint32, address_space=.generic, ...],
+        max_prompt_len: Int,
+        scale: Float32,
+        ctx: DeviceContext,
+        cache_offsets: OptionalReg[ImmutTileTensor1D[.uint32]] = None,
+    ) raises:
+        """Dispatches an MLA prefill request to the SM100 kernels."""
+        comptime num_heads = config.num_heads
+        comptime depth = config.depth
+        comptime group = config.num_heads // kv_num_heads
+        comptime rank = output.rank
+
+        # Per-head V / output width (`v_head_dim`), read from the output tensor's
+        # last dim. Decoupled from the non-rope Q/K width: DeepSeek has them equal
+        # (so this is byte-identical to the old behavior), GLM-style MLA does not.
+        # The decode path already derives this as `depth_v`.
+        comptime v_depth = type_of(output).static_shape[rank - 1]
+
+        comptime assert q_depth == type_of(q).static_shape[rank - 1]
+        comptime assert num_heads == type_of(q).static_shape[rank - 2]
+        comptime assert _is_sm10x_gpu(
+            ctx.default_device_info
+        ), "SM100MLA.prefill_dispatch requires an SM100 GPU."
+
+        var batch_size: Int = Int(valid_length.dim[0]()) - 1
+
+        if batch_size == 0 or max_prompt_len == 0:
+            return
+
+        comptime q_half_float = dtype in (DType.float16, DType.bfloat16)
+
+        comptime assert (
+            k_rope_t.dtype == .bfloat16 or k_rope_t.dtype == .float8_e4m3fn
+        ), "Only support bfloat16 or float8_e4m3fn for SM100"
+
+        mla_sm100_prefill[
+            config=config,
+            group=group,
+            q_depth=q_depth,
+            cache_depth=cache_depth,
+            _ndbuffer_mha_operand=_ndbuffer_mha_operand,
+            v_depth=v_depth,
+        ](
+            output,
+            q,
+            k,
+            v,
+            k_rope,
+            mask_functor,
+            valid_length,
+            DynamicInt(max_prompt_len),
+            scale,
+            batch_size,
+            ctx,
+        )
+
+
+struct LegacyNVMLA(MLAKernels):
+    """Pre-Blackwell NVIDIA MLA kernels."""
+
+    @staticmethod
+    def decode_dispatch[
+        k_t: MHAOperand,
+        mask_t: MHAMask,
+        dtype: DType,
+        //,
+        kv_num_heads: Int,
+        config: MHAConfig[dtype],
+        ragged: Bool = False,
+        # Work arounds to unify KVCache and TileTensor inputs:
+        # Differentiate two cases, KV cache's length is before adding the latest
+        # tokens e.g. zero for CE, and KV TileTensor's length is the latest length
+        # e.g. prompt length for CE.
+        _is_cache_length_accurate: Bool = False,
+        # valid_length is needed for KV cache inputs and is empty for TileTensor
+        # inputs to avoid overhead in benchmark.
+        _use_valid_length: Bool = True,
+        decoding_warp_split_k: Bool = False,
+        per_token_scale_rope_aware: Bool = False,
+        sparse: Bool = False,
+        # Read-once shared-index MTP fold (KERN-3141); see flare_mla_decoding.
+        fold_shared_index: Bool = False,
+        # See flare_mla_decoding.
+        has_extra_k: Bool = False,
+        physical_indices: Bool = True,
+        AttnSinkPtrType: OptionalPointer = NullPointer[DType.float32],
+        TopkLengthsPtrType: OptionalPointer = NullPointer[DType.int32],
+        # How the sparse index producer packs each row; SM100 bounds each row by
+        # its closed-form valid length. See mla_decode_utils.mojo.
+        sparse_row: SparseRowLayout = SparseRowLayout(),
+        # Presence of `lse_out` (inferred from it).
+        LseOutPtrType: OptionalPointer = NullPointer[DType.float32],
+        *,
+        skip_masked_tiles: Bool = False,
+    ](
+        output: TileTensor[mut=True, address_space=.generic, ...],
+        q: TileTensor[dtype, address_space=.generic, ...],
+        k: k_t,
+        mask_functor: mask_t,
+        valid_length: TileTensor[.uint32, address_space=.generic, ...],
+        max_prompt_len: Int,
+        max_cache_valid_length: Int,
+        scale: Float32,
+        ctx: DeviceContext,
+        scalar_args_buf: NullableTileTensor[
+            DType.int64, address_space=.generic, ...
+        ],
+        kv_input_row_offsets: OptionalReg[ImmutTileTensor1D[.uint32]] = None,
+        num_partitions: Optional[Int] = None,
+        q_scale_ptr: OptionalReg[MutPointer[Float32, MutAnyOrigin]] = None,
+        d_indices: OptionalReg[MutPointer[Int32, MutAnyOrigin]] = None,
+        indices_stride: Int = 0,
+        topk_lengths: TopkLengthsPtrType = null_pointer[TopkLengthsPtrType](),
+        attn_sink_ptr: AttnSinkPtrType = null_pointer[AttnSinkPtrType](),
+        # Extra KV: separate always-attend cache operand.
+        extra_k: OptionalReg[k_t] = None,
+        extra_d_indices: OptionalReg[MutPointer[Int32, MutAnyOrigin]] = None,
+        extra_indices_stride: Int = 0,
+        extra_topk_lengths: TopkLengthsPtrType = unread_pointer[
+            TopkLengthsPtrType
+        ](),
+        extra_scales_ptr: OptionalReg[MutPointer[Float32, MutAnyOrigin]] = None,
+        # Capturable-graph scalar: forwarded by the Python resolver so grid-time
+        # dispatch matches the kernel's device-side divmod.
+        num_partitions_in: Optional[Int] = None,
+        # Logical sparse indices for position-based causal masking; `None` keeps
+        # the prior slot-count behavior. See mla_decode_utils.mojo.
+        logical_indices: OptionalReg[MutPointer[Int32, MutAnyOrigin]] = None,
+        # Positions between the token each sparse row was computed for and the
+        # token that reads it, for a selection reused at a later position.
+        selection_lag: Int = 0,
+        # Optional `[total_q_tokens, num_heads]` float32 output for each (token,
+        # head)'s attention LSE in base 2, and the split-K sizing bound that goes
+        # with it; see `mla_decode_sm100_dispatch`.
+        lse_out: LseOutPtrType = null_pointer[LseOutPtrType](),
+        split_len_bound: Int = 0,
+        # Whether this launch belongs to the row-invariant pin's verify: the
+        # capture key takes its count from the flag, while the SM100 launch is
+        # overridden by the pin. Other targets ignore it. See
+        # `_mla_decode_split`.
+        row_invariant_verify: Bool = False,
+    ) raises:
+        """Dispatches an MLA decode to the pre-Blackwell NVIDIA kernels."""
+        comptime num_heads = config.num_heads
+        comptime depth = config.depth
+        comptime group = config.num_heads // kv_num_heads
+        comptime assert num_heads == type_of(q).static_shape[q.rank - 2]
+
+        # For per_token_scale_rope_aware: Q's physical last dim is 640 (interleaved
+        # FP8+BF16) but the logical depth (from config) is 576. Only validate
+        # the config depth; the Q physical dim is checked separately.
+        comptime if per_token_scale_rope_aware:
+            comptime assert (
+                depth == 576
+            ), "per_token_scale_rope_aware requires logical depth == 576."
+            comptime assert (
+                type_of(q).static_shape[q.rank - 1] == 640
+            ), "per_token_scale_rope_aware requires Q physical dim == 640."
+        else:
+            # 576 = 512 latent + 64 rotary. A NoPE model stores the 512 latent alone.
+            # The kernels keep SMEM at 576 and zero-fill the tail, so both rows run.
+            comptime assert depth == type_of(q).static_shape[q.rank - 1] and (
+                depth == 576 or depth == 512
+            ), (
+                "flareMLA_decoding only supports head_dim 576 (rotary) or 512"
+                " (NoPE)."
+            )
+            # The mixed BF16-Q / FP8-KV converter narrowed its TMA widths but not
+            # the byte counts its barriers wait for, so a 512 row hangs rather
+            # than returns wrong. Refuse it here while the combination is legible.
+            comptime assert (
+                depth == 576 or q.dtype != .bfloat16 or k_t.dtype == .bfloat16
+            ), (
+                "the NoPE 512-wide row is supported with a BF16 KV cache (BF16"
+                " Q) or with an all-FP8 QKV cache. The BF16-Q / FP8-KV"
+                " combination still expects the 576-wide rotary row"
+            )
+        comptime assert (
+            kv_num_heads == 1
+        ), "flareMLA_decoding only supports kv_num_heads == 1."
+        comptime assert (
+            ctx.target.is_nvidia_gpu()
+        ), "LegacyNVMLA.decode_dispatch requires an NVIDIA GPU."
+
+        comptime assert (
+            q.dtype.is_half_float() or q.dtype == .float8_e4m3fn
+        ), "Only support half precision or float8_e4m3fn Q."
+
+        # TileTensor always has static shapes for the last two dims.
+
+        comptime assert (
+            not sparse_row.is_bounded()
+        ), "sparse_row row bounds are only implemented for SM100."
+        comptime assert (
+            not skip_masked_tiles
+        ), "skip_masked_tiles is only implemented for SM100."
+        if selection_lag != 0:
+            raise Error("selection_lag is only implemented for SM100.")
+        comptime assert (
+            LseOutPtrType.is_null
+        ), "the MLA decode LSE output is only implemented for SM100."
+        var batch_size: Int
+        comptime if ragged:
+            batch_size = Int(valid_length.dim[0]()) - 1
+        else:
+            batch_size = Int(q.dim(0))
+
+        if batch_size == 0:
+            return
+
+        comptime assert not sparse, (
+            "Sparse MLA decode is implemented only for SM100 (B200). This"
+            " architecture would otherwise silently compute dense attention"
+            " over the whole KV cache."
+        )
+        comptime assert not fold_shared_index, (
+            "Read-once shared-index fold (fold_shared_index) is implemented"
+            " only for SM100 (B200); this architecture would ignore the flag."
+        )
+        comptime assert not per_token_scale_rope_aware, (
+            "per_token_scale_rope_aware is implemented only for SM100 (B200);"
+            " this architecture's dense MLA decode path would ignore the"
+            " interleaved FP8+BF16 layout."
+        )
+        comptime assert not decoding_warp_split_k, (
+            "decoding_warp_split_k is not supported by this architecture's MLA"
+            " decode kernel. Use split-K via num_partitions instead."
+        )
+
+        # only A100 or H100 have the enough smem to store the full BM * head_dim Q tensor.
+        comptime has_enough_smem = ctx.default_device_info == A100 or ctx.default_device_info == H100
+
+        @inline(.always)
+        def launch_with_BM[
+            BM: Int,
+            q_seq_len: Int = 1,
+            WM: Int = BM,
+            WN: Int = 16,
+        ]() raises {imm}:
+            # `q_seq_len` (S) folds H*S query rows into the MMA M dimension.
+            # Default 1 = single-token decode. `WM`/`WN` default to the legacy
+            # (1,4) geometry (WM=BM, WN=16), so S=1 call sites are
+            # byte-identical; warp-local passes `WM=16, WN=128` (num_warps_m=
+            # BM//16, num_warps_n=1, one 16-row tile per warp).
+            comptime warp_size = ctx.default_device_info.warp_size
+            comptime BN = 64
+            comptime BK = 64  # 8 mma_tile per row resolves bank conflict
+            # num warps in M and N, multiplied by warp size.
+            comptime num_threads = (BM // WM) * (BN // WN) * warp_size
+
+            comptime accum_type = get_accum_type[q.dtype]()
+            comptime num_pipeline_stages = 6
+            # smem for q
+            var shared_mem_bytes = BM * depth * size_of[q.dtype]()
+
+            shared_mem_bytes += BN * depth * size_of[k_t.dtype]()
+
+            comptime num_warps = ceildiv(num_threads, warp_size)
+
+            # smem for p and warp_scratch
+            shared_mem_bytes += (
+                BM * BN * size_of[k_t.dtype]()
+                + 2 * num_warps * BM * size_of[accum_type]()
+            )
+
+            # M-based, not num_heads-based: the fold makes M = num_heads *
+            # q_seq_len, so grid.y must cover all H*S rows. At S=1 this is
+            # `ceildiv(num_heads, BM)`, byte-identical (the S=1 large-H path keeps
+            # grid.y>1).
+            comptime _fold_m = num_heads * q_seq_len
+            comptime num_blocks_y = ceildiv(_fold_m, BM)
+            comptime assert BM % 16 == 0
+            # The S>1 fold packs all H*S rows into one block's M tile, so M must
+            # fit BM (= align16(M) for warp-local).
+            comptime assert (q_seq_len == 1) or (_fold_m <= BM), (
+                "S>1 requires M = num_heads*q_seq_len <= BM (the folded query"
+                " rows must fit the block M tile)."
+            )
+
+            comptime depth_v = type_of(output).static_shape[output.rank - 1]
+
+            comptime kernel = mla_decoding_legacy[
+                q.dtype,
+                k_t,
+                output.dtype,
+                mask_t,
+                type_of(valid_length).LayoutType,
+                BM=BM,
+                BN=BN,
+                BK=BK,
+                WM=WM,
+                WN=WN,
+                depth=depth,
+                depth_v=depth_v,
+                num_heads=num_heads,
+                num_threads=num_threads,
+                num_pipeline_stages=num_pipeline_stages,
+                group=group,
+                ragged=ragged,
+                _use_valid_length=_use_valid_length,
+                _is_cache_length_accurate=_is_cache_length_accurate,
+                decoding_warp_split_k=decoding_warp_split_k,
+                q_seq_len=q_seq_len,
+            ]
+
+            # No tuned split-K heuristic here; the default is one partition.
+            var num_partitions_value: Int
+            if case .some(num_partitions) = num_partitions:
+                num_partitions_value = num_partitions
+            else:
+                num_partitions_value = 1
+
+            # Token fold (S>1): split-K is re-keyed by query row, so the
+            # intermediate + stat workspaces are sized by `_split_k_rows =
+            # num_heads * q_seq_len` (= M, heads-inner: row = token*H + head),
+            # `store_partition_info` writes one stat per row, and the reducer runs
+            # one CTA per row. At S=1 == num_heads, byte-identical.
+            comptime _split_k_rows = num_heads * q_seq_len
+
+            var q_device = q.to_device_buffer(ctx)
+            var output_device = output.to_device_buffer(ctx)
+
+            if num_partitions_value == 1:
+                # Single-partition fast path — no intermediate buffers, no reduce.
+                var nullptr_device = DeviceBuffer[accum_type].empty(ctx)
+                ctx.enqueue_function[kernel](
+                    q_device,
+                    k,
+                    output_device,
+                    nullptr_device,
+                    nullptr_device,
+                    scale,
+                    Int32(batch_size),
+                    Int32(num_partitions_value),
+                    Int32(max_cache_valid_length),
+                    valid_length.as_imm(),
+                    mask_functor,
+                    grid_dim=(1, num_blocks_y, batch_size),
+                    block_dim=(num_threads, 1, 1),
+                    shared_mem_bytes=shared_mem_bytes,
+                    attributes=pdl_launch_attributes(PDLLevel.ON),
+                )
+            else:
+                # Split-K: per-partition output (depth_v) and softmax stats.
+                comptime intermediate_dtype = output.dtype
+
+                var output_intermediate_data = ctx.enqueue_create_buffer[
+                    intermediate_dtype
+                ](_split_k_rows * depth_v * batch_size * num_partitions_value)
+
+                var data_len = _split_k_rows * batch_size * num_partitions_value
+                var exp_sum_qk_max_data = ctx.enqueue_create_buffer[accum_type](
+                    2 * data_len
+                )
+                var exp_sum_device = DeviceBuffer[accum_type](
+                    ctx,
+                    exp_sum_qk_max_data.unsafe_ptr(),
+                    data_len,
+                    owning=False,
+                )
+                var qk_max_device = DeviceBuffer[accum_type](
+                    ctx,
+                    exp_sum_qk_max_data.unsafe_ptr().unsafe_offset(data_len),
+                    data_len,
+                    owning=False,
+                )
+
+                ctx.enqueue_function[kernel](
+                    q_device,
+                    k,
+                    output_intermediate_data,
+                    exp_sum_device,
+                    qk_max_device,
+                    scale,
+                    Int32(batch_size),
+                    Int32(num_partitions_value),
+                    Int32(max_cache_valid_length),
+                    valid_length.as_imm(),
+                    mask_functor,
+                    grid_dim=(
+                        num_partitions_value,
+                        num_blocks_y,
+                        batch_size,
+                    ),
+                    block_dim=(num_threads, 1, 1),
+                    shared_mem_bytes=shared_mem_bytes,
+                    attributes=pdl_launch_attributes(PDLLevel.ON),
+                )
+
+                # The non-FA3 CUDA softmax uses exp.
+                comptime reduce_use_exp2 = False
+                comptime kernel_reduce = mha_splitk_reduce[
+                    intermediate_dtype,
+                    output.dtype,
+                    depth=depth_v,
+                    num_heads=num_heads,
+                    num_threads=warp_size,
+                    use_exp2=reduce_use_exp2,
+                ]
+                ctx.enqueue_function[kernel_reduce](
+                    output_intermediate_data,
+                    output_device,
+                    exp_sum_device,
+                    qk_max_device,
+                    Int32(batch_size),
+                    Int32(num_partitions_value),
+                    grid_dim=(1, num_heads, batch_size),
+                    block_dim=(warp_size, 1, 1),
+                    attributes=pdl_launch_attributes(MHA_PDL_LEVEL),
+                )
+                _ = exp_sum_qk_max_data^
+                _ = output_intermediate_data^
+
+        comptime preferred_BM_default = 16 if not has_enough_smem else 32
+        # Round up, not clamp: the kernel asserts `BM % 16 == 0`, so e.g.
+        # 12 heads per device must use BM=16.
+        comptime BM_default = preferred_BM_default if (
+            preferred_BM_default <= num_heads
+        ) else align_up(num_heads, 16)
+        launch_with_BM[BM_default]()
+
+    @staticmethod
+    def prefill_dispatch[
+        k_t: MHAOperand,
+        v_t: MHAOperand,
+        k_rope_t: MHAOperand,
+        mask_t: MHAMask,
+        dtype: DType,
+        output_type: DType,
+        //,
+        kv_num_heads: Int,
+        config: MHAConfig[dtype],
+        q_depth: Int = 192,
+        cache_depth: Int = 576,
+        _ndbuffer_mha_operand: Bool = False,
+    ](
+        output: TileTensor[mut=True, output_type, address_space=.generic, ...],
+        q: TileTensor[dtype, address_space=.generic, ...],
+        k: k_t,
+        v: v_t,
+        k_rope: k_rope_t,
+        mask_functor: mask_t,
+        valid_length: TileTensor[.uint32, address_space=.generic, ...],
+        max_prompt_len: Int,
+        scale: Float32,
+        ctx: DeviceContext,
+        cache_offsets: OptionalReg[ImmutTileTensor1D[.uint32]] = None,
+    ) raises:
+        """Dispatches an MLA prefill to the pre-Blackwell NVIDIA kernels."""
+        comptime num_heads = config.num_heads
+        comptime depth = config.depth
+        comptime group = config.num_heads // kv_num_heads
+        comptime rank = output.rank
+
+        # Per-head V / output width (`v_head_dim`), read from the output tensor's
+        # last dim. Decoupled from the non-rope Q/K width: DeepSeek has them equal
+        # (so this is byte-identical to the old behavior), GLM-style MLA does not.
+        # The decode path already derives this as `depth_v`.
+        comptime v_depth = type_of(output).static_shape[rank - 1]
+
+        comptime assert q_depth == type_of(q).static_shape[rank - 1]
+        comptime assert num_heads == type_of(q).static_shape[rank - 2]
+        comptime assert (
+            ctx.target.is_nvidia_gpu()
+        ), "LegacyNVMLA.prefill_dispatch requires an NVIDIA GPU."
+
+        var batch_size: Int = Int(valid_length.dim[0]()) - 1
+
+        if batch_size == 0 or max_prompt_len == 0:
+            return
+
+        comptime q_half_float = dtype in (DType.float16, DType.bfloat16)
+
+        comptime BM = config.block_m()
+        comptime BN = config.block_n()
+        comptime BK = config.block_k()
+
+        comptime q_smem = BM * q_depth
+        comptime k_smem = BN * q_depth
+        comptime v_smem = BN * depth
+
+        comptime smem_use = (q_smem + k_smem + v_smem) * size_of[config.dtype]()
+
+        comptime assert (
+            k_rope_t.dtype == .bfloat16
+        ), "Only support bfloat16 for non-SM100 NVIDIA GPUs."
+
+        var q_device = q.to_device_buffer(ctx)
+        var output_device = output.to_device_buffer(ctx)
+
+        comptime kernel = mla_prefill_legacy[
+            config.dtype,
+            k_t,
+            v_t,
+            k_rope_t,
+            output.dtype,
+            mask_t,
+            type_of(valid_length).LayoutType,
+            config,
+            group=group,
+            q_depth=q_depth,
+            cache_depth=cache_depth,
+            _ndbuffer_mha_operand=_ndbuffer_mha_operand,
+            v_depth=v_depth,
+        ]
+        var grid_dim = LaunchDim(
+            ceildiv(max_prompt_len, BM),
+            config.num_heads,
+            batch_size,
+        )
+        ctx.enqueue_function[kernel](
+            q_device,
+            k,
+            v,
+            k_rope,
+            output_device,
+            scale,
+            Int32(batch_size),
+            Int32(max_prompt_len),
+            valid_length.as_imm(),
+            cache_offsets,
+            mask_functor,
+            grid_dim=grid_dim,
+            block_dim=(config.num_threads(), 1, 1),
+            shared_mem_bytes=smem_use,
+            attributes=pdl_launch_attributes(PDLLevel.ON),
+        )
+
+
+# Entry point for MLA decoding kernels.
+@inline(.always)
+def flare_mla_decoding[
+    rank: Int,
+    cache_t: KVCacheT,
+    mask_t: MHAMask,
+    dtype: DType,
+    //,
+    config: MHAConfig[dtype],
+    ragged: Bool = False,
+    decoding_warp_split_k: Bool = False,
+    per_token_scale_rope_aware: Bool = False,
+    sparse: Bool = False,
+    # Read-once shared-index MTP fold (KERN-3141): set True (compile-time, from
+    # the model's index_share signal) when the folded q positions share one
+    # identical topk list, so the sparse fp8 decode gathers it ONCE. False
+    # (default) -> unchanged per-position behavior.
+    fold_shared_index: Bool = False,
+    # Whether `extra_k` is supplied; must match `extra_k is not None`.
+    has_extra_k: Bool = False,
+    physical_indices: Bool = True,
+    # Presence of `attn_sink_ptr` / `topk_lengths` + `extra_topk_lengths`
+    # (inferred from those arguments).
+    AttnSinkPtrType: OptionalPointer = NullPointer[DType.float32],
+    TopkLengthsPtrType: OptionalPointer = NullPointer[DType.int32],
+    # How the sparse index producer packs each row; SM100 bounds each row by
+    # its closed-form valid length. See mla_decode_utils.mojo.
+    sparse_row: SparseRowLayout = SparseRowLayout(),
+    # Presence of `lse_out` (inferred from it).
+    LseOutPtrType: OptionalPointer = NullPointer[DType.float32],
+    *,
+    skip_masked_tiles: Bool = False,
+    kernels: MLAKernels,
+](
+    output: TileTensor[mut=True, address_space=.generic, ...],
+    q: TileTensor[dtype, address_space=.generic, ...],
+    k: cache_t,
+    mask_functor: mask_t,
+    valid_length: TileTensor[.uint32, address_space=.generic, ...],
+    scale: Float32,
+    ctx: DeviceContext,
+    scalar_args_buf: NullableTileTensor[
+        DType.int64, address_space=.generic, ...
+    ],
+    q_max_seq_len: OptionalReg[Int] = None,
+    kv_input_row_offsets: OptionalReg[ImmutTileTensor1D[.uint32]] = None,
+    num_partitions: Optional[Int] = None,
+    # Per-token Q scale pointer: float32 array with one scale per Q token.
+    # sigma_Q[q_token_idx] is folded into scale_log2e inside the Softmax function.
+    # Default is null (sigma_Q = 1.0, no effect).
+    q_scale_ptr: OptionalReg[MutPointer[Float32, MutAnyOrigin]] = None,
+    # Sparse indices: when non-null, the kernel uses gather4 TMA with
+    # pre-computed physical row indices instead of page-table lookups.
+    # d_indices[batch * indices_stride + token] = physical KV row index.
+    d_indices: OptionalReg[MutPointer[Int32, MutAnyOrigin]] = None,
+    indices_stride: Int = 0,
+    # Counts are per batch by default, or per packed query token with
+    # skip_masked_tiles. They bound KV slots, not the query sequence length.
+    topk_lengths: TopkLengthsPtrType = null_pointer[TopkLengthsPtrType](),
+    attn_sink_ptr: AttnSinkPtrType = null_pointer[AttnSinkPtrType](),
+    # Extra KV: separate always-attend cache. Tokens from extra_k are
+    # appended after the topk tokens in a unified attention loop.
+    extra_k: OptionalReg[cache_t] = None,
+    extra_d_indices: OptionalReg[MutPointer[Int32, MutAnyOrigin]] = None,
+    extra_indices_stride: Int = 0,
+    extra_topk_lengths: TopkLengthsPtrType = unread_pointer[
+        TopkLengthsPtrType
+    ](),
+    extra_scales_ptr: OptionalReg[MutPointer[Float32, MutAnyOrigin]] = None,
+    # Capturable-graph scalar from the Python resolver. When set, the
+    # SM100 dispatcher uses this instead of recomputing num_partitions
+    # at grid time.
+    num_partitions_in: Optional[Int] = None,
+    # Logical sparse indices for position-based causal masking; `None` keeps
+    # the prior slot-count behavior. See mla_decode_utils.mojo.
+    logical_indices: OptionalReg[MutPointer[Int32, MutAnyOrigin]] = None,
+    # Positions between the token each sparse row was computed for and the
+    # token that reads it, for a selection reused at a later position.
+    selection_lag: Int = 0,
+    # Optional `[total_q_tokens, num_heads]` float32 output for each (token,
+    # head)'s attention LSE in base 2, and the split-K sizing bound that goes
+    # with it; see `mla_decode_sm100_dispatch`.
+    lse_out: LseOutPtrType = null_pointer[LseOutPtrType](),
+    split_len_bound: Int = 0,
+    # Whether this launch is the row-invariant pin's own verify; forwarded to
+    # the SM100 dispatcher and ignored elsewhere.
+    row_invariant_verify: Bool = False,
+) raises:
+    """MLA decoding kernel that would only be called in the optimized compute
+    graph.
+
+    The Q input has a shape of [seq_len, num_heads, depth].
+    The K input has a shape of [seq_len, 1, depth].
+    The V tensor is derived by reusing K, where V = K[:, :, :depth_v].
+
+    Specifically, for DeepSeek V2/3, depth = 576 and depth_v = 512.
+
+    When per_token_scale_rope_aware is True, Q and KV cache have an interleaved
+    FP8+BF16 layout: FP8 content (512 bytes) + BF16 rope (128 bytes) = 640
+    bytes/row. Q's last dimension is 640 (FP8 elements) but represents 576
+    logical dimensions (512 nope + 64 rope).
+
+    This kernel computes attention without needing to load V twice. This kernel
+    only handles decoding requests. In this case q_max_seq_len = 1.
+
+    This kernel handles batches with different valid lengths (i.e., before the
+    padding). Such lengths are passed in valid_length argument.
+
+    Parameters:
+        rank: Tensor rank of `q` and `output` (inferred). Must be 4 for
+            padded inputs or 3 for `ragged` inputs.
+        cache_t: Paged KV cache type backing `k` (inferred). Carries the
+            KV layout, dtype, and head geometry.
+        mask_t: Mask functor type applied to attention scores (inferred).
+        dtype: Element type of `q` (inferred). Must be a half-float or
+            `float8_e4m3fn`.
+        config: MLA attention config carrying `num_heads` and `depth`
+            (576 for DeepSeek V2/3).
+        ragged: Whether `q` is a ragged rank-3 tensor with batch offsets
+            in `valid_length` instead of a padded rank-4 tensor (defaults
+            to `False`).
+        decoding_warp_split_k: Whether to use warp-level split-K
+            reduction within the decode kernel (defaults to `False`).
+        per_token_scale_rope_aware: Whether `q` and the KV cache use the
+            interleaved FP8+BF16 rope-aware layout (640 bytes/row, 576
+            logical dims) (defaults to `False`).
+        sparse: Whether to use sparse attention with pre-computed
+            physical KV row indices via gather4 TMA (defaults to
+            `False`).
+        fold_shared_index: Whether to use the read-once shared-index fold
+            that packs folded output/LSE slots into one CTA (defaults to
+            `False`).
+        has_extra_k: Whether `extra_k` is supplied (defaults to `False`).
+            Must match `extra_k is not None`; comptime so callers without an
+            extra cache do not build the extra-KV sparse kernels.
+        physical_indices: Whether `d_indices` holds paged
+            `physical_block * page_size + offset` rows rather than token
+            positions, which the kernels decode through the cache's lookup
+            table (defaults to `True`).
+        AttnSinkPtrType: `OptionalPointer` type of `attn_sink_ptr`
+            (inferred, defaults to `NullPointer`).
+        TopkLengthsPtrType: `OptionalPointer` type shared by `topk_lengths`
+            and `extra_topk_lengths` (inferred, defaults to `NullPointer`).
+        sparse_row: How the sparse index producer packs each row; SM100
+            masks the `-1` padding past each row's closed-form valid length
+            (defaults to plain top-k, which adds no bound).
+        LseOutPtrType: `OptionalPointer` type of `lse_out` (inferred,
+            defaults to `NullPointer`).
+        skip_masked_tiles: Whether each query token stops at the slots its
+            causal key count covers instead of walking the sequence-wide
+            slot count; SM100 only, and requires one query token per CTA.
+            Under it `topk_lengths` holds one count per query token rather
+            than per batch (defaults to `False`).
+        kernels: The vendor MLA kernels to dispatch to. Callers pass their
+            vendor's, so they never reach other vendors' kernels.
+
+    Args:
+        output: Output tensor with shape `[batch, num_heads, depth_v]`
+            (or ragged equivalent). Dtype is `bfloat16` when `q` is
+            `float8_e4m3fn`, else matches `q`.
+        q: Query tensor. Padded rank-4 shape
+            `[batch, q_seq_len, num_heads, depth]` (or rank-3 ragged).
+            For `per_token_scale_rope_aware`, the last dim is 640 FP8
+            elements representing 576 logical dims.
+        k: Paged KV cache operand. V is derived as `K[:, :, :depth_v]`,
+            so V is not loaded separately.
+        mask_functor: Mask functor instance applied to attention scores.
+        valid_length: Per-batch `uint32` tensor of valid (pre-padding)
+            sequence lengths. For ragged inputs, carries cumulative row
+            offsets.
+        scale: Softmax scale factor applied to QK^T.
+        ctx: Device context used to enqueue the kernel.
+        scalar_args_buf: Optional GPU buffer of pre-computed scalar
+            dispatch args for capturable graph launches; null for the
+            legacy host-computed path.
+        q_max_seq_len: Maximum query sequence length (query tokens per
+            batch). Defaults to the cache's `max_prompt_length` when
+            `None`.
+        kv_input_row_offsets: Optional per-batch row offsets into a
+            ragged KV layout; `None` for non-ragged inputs.
+        num_partitions: Optional explicit split-K partition count;
+            `None` selects via heuristic.
+        q_scale_ptr: Optional per-token Q scale array (`float32`); folded
+            into the softmax as `sigma_Q[token_idx]`. `None` means scale
+            1.0.
+        d_indices: Optional sparse indices: `d_indices[batch *
+            indices_stride + token]` gives the physical KV row index.
+            Valid entries must form a prefix of each row, followed by
+            `-1`: the scan covers only `min(topk_length, cache_len +
+            q_len)` entries. `None` for non-sparse.
+        indices_stride: Allocation stride (max topk across all batches)
+            for `d_indices` (defaults to 0).
+        topk_lengths: Optional valid sparse-slot counts, per batch by
+            default or per packed query token with `skip_masked_tiles`.
+            Null uses `indices_stride`; present arrays must cover that domain.
+        attn_sink_ptr: Optional attention-sink scale pointer
+            (`float32`); null to disable.
+        extra_k: Optional separate always-attend KV cache operand,
+            appended after the topk tokens in the attention loop; `None`
+            to disable.
+        extra_d_indices: Optional sparse indices for `extra_k`, same
+            layout as `d_indices`; `None` for non-sparse extra KV.
+        extra_indices_stride: Allocation stride for `extra_d_indices`
+            (defaults to 0).
+        extra_topk_lengths: Optional per-batch valid index counts for
+            `extra_k`; null means every batch uses `extra_indices_stride`.
+        extra_scales_ptr: Optional per-token scale pointer for
+            `extra_k`; `None` to disable.
+        num_partitions_in: Optional capturable-graph scalar from the
+            Python resolver; when set, the SM100 dispatcher uses it
+            instead of recomputing `num_partitions` at grid time.
+        logical_indices: Logical sparse indices for position-based causal
+            masking; `None` keeps the prior slot-count behavior.
+        selection_lag: Positions between the token each sparse row was
+            computed for and the token that reads it (defaults to 0).
+        lse_out: Optional `[total_q_tokens, num_heads]` float32 output for
+            each (token, head)'s attention LSE in base 2; SM100 sparse with
+            `skip_masked_tiles` only. A token with no keys gets `-inf` and an
+            O of zero.
+        split_len_bound: With `lse_out`, an upper bound on the per-token
+            lengths that sizes split-K in place of `indices_stride` (0 keeps
+            the stride).
+        row_invariant_verify: Whether this launch is the row-invariant pin's
+            own verify, which the SM100 dispatcher sizes at the pin's count
+            instead of from the live cache; other targets ignore it.
+    """
+    comptime assert (
+        ragged or rank == 4
+    ), "only support rank 4 inputs for non-ragged inputs."
+    comptime assert (
+        not ragged or rank == 3
+    ), "only support rank 3 inputs for ragged inputs."
+    # Q and output may differ for native FP8 path: Q is float8_e4m3fn,
+    # output is bfloat16. Both half-float Q (bfloat16) and FP8 Q are valid.
+    comptime assert q.dtype == output.dtype or (
+        q.dtype == .float8_e4m3fn and output.dtype == .bfloat16
+    ), (
+        "Q and output must have same type, or Q=float8_e4m3fn with"
+        " output=bfloat16."
+    )
+
+    @inline(.always)
+    def description_fn() {imm} -> String:
+        return String(";").join(
+            Span(
+                [
+                    trace_arg(
+                        "q",
+                        q.layout.shape_coord(),
+                    ),
+                    trace_arg(
+                        "output",
+                        output.layout.shape_coord(),
+                    ),
+                ]
+            )
+        )
+
+    with Trace[TraceLevel.OP, target=ctx.default_device_info.api](
+        "flare_mla_decoding",
+        Trace[
+            TraceLevel.OP, target=ctx.default_device_info.api
+        ]._get_detail_str(description_fn),
+        task_id=Int(ctx.device().id),
+    ):
+        comptime kv_num_heads = cache_t.kv_params.num_heads
+
+        var max_prompt_len: Int
+        var num_keys = Int(k.max_context_length())
+
+        if case .some(q_max_seq_len) = q_max_seq_len:
+            max_prompt_len = q_max_seq_len
+        else:
+            max_prompt_len = Int(k.max_prompt_length())
+
+        var k_operand = KVCacheMHAOperand(k)
+
+        # For per_token_scale_rope_aware: Q's last dim is 640 (interleaved FP8+BF16)
+        # but the logical depth is 576. Override config to use 576.
+        comptime if per_token_scale_rope_aware:
+            comptime rope_aware_config = MHAConfig[dtype](config.num_heads, 576)
+            # Build extra_k_operand when extra_k is provided.
+            var extra_k_operand: OptionalReg[type_of(k_operand)] = None
+            if case .some(extra_k) = extra_k:
+                extra_k_operand = KVCacheMHAOperand(extra_k)
+
+            kernels.decode_dispatch[
+                kv_num_heads=kv_num_heads,
+                config=rope_aware_config,
+                ragged=ragged,
+                decoding_warp_split_k=decoding_warp_split_k,
+                per_token_scale_rope_aware=True,
+                sparse=sparse,
+                fold_shared_index=fold_shared_index,
+                has_extra_k=has_extra_k,
+                physical_indices=physical_indices,
+                sparse_row=sparse_row,
+                skip_masked_tiles=skip_masked_tiles,
+            ](
+                output,
+                q,
+                k_operand,
+                mask_functor,
+                valid_length,
+                max_prompt_len,
+                num_keys,
+                scale,
+                ctx,
+                scalar_args_buf,
+                kv_input_row_offsets,
+                num_partitions,
+                q_scale_ptr,
+                d_indices,
+                indices_stride,
+                topk_lengths,
+                attn_sink_ptr,
+                extra_k=extra_k_operand,
+                extra_d_indices=extra_d_indices,
+                extra_indices_stride=extra_indices_stride,
+                extra_topk_lengths=extra_topk_lengths,
+                extra_scales_ptr=extra_scales_ptr,
+                num_partitions_in=num_partitions_in,
+                logical_indices=logical_indices,
+                selection_lag=selection_lag,
+                lse_out=lse_out,
+                split_len_bound=split_len_bound,
+                row_invariant_verify=row_invariant_verify,
+            )
+        else:
+            # Build extra_k_operand when extra_k is provided.
+            var extra_k_operand: OptionalReg[type_of(k_operand)] = None
+            if case .some(extra_k) = extra_k:
+                extra_k_operand = KVCacheMHAOperand(extra_k)
+
+            kernels.decode_dispatch[
+                kv_num_heads=kv_num_heads,
+                config=config,
+                ragged=ragged,
+                decoding_warp_split_k=decoding_warp_split_k,
+                per_token_scale_rope_aware=False,
+                sparse=sparse,
+                fold_shared_index=fold_shared_index,
+                has_extra_k=has_extra_k,
+                physical_indices=physical_indices,
+                sparse_row=sparse_row,
+                skip_masked_tiles=skip_masked_tiles,
+            ](
+                output,
+                q,
+                k_operand,
+                mask_functor,
+                valid_length,
+                max_prompt_len,
+                num_keys,
+                scale,
+                ctx,
+                scalar_args_buf,
+                kv_input_row_offsets,
+                num_partitions,
+                q_scale_ptr,
+                d_indices,
+                indices_stride,
+                topk_lengths,
+                attn_sink_ptr,
+                extra_k=extra_k_operand,
+                extra_d_indices=extra_d_indices,
+                extra_indices_stride=extra_indices_stride,
+                extra_topk_lengths=extra_topk_lengths,
+                extra_scales_ptr=extra_scales_ptr,
+                num_partitions_in=num_partitions_in,
+                logical_indices=logical_indices,
+                selection_lag=selection_lag,
+                lse_out=lse_out,
+                split_len_bound=split_len_bound,
+                row_invariant_verify=row_invariant_verify,
+            )
+
+
+# entrypoint for TileTensor as K input, used by tests and benchmarks.
+def flare_mla_decoding[
+    mask_t: MHAMask,
+    dtype: DType,
+    //,
+    config: MHAConfig[dtype],
+    decoding_warp_split_k: Bool = False,
+    # Presence of `lse_out` (inferred from it); see `mla_decoding_amd`.
+    LseOutPtrType: OptionalPointer = NullPointer[DType.float32],
+    *,
+    kernels: MLAKernels,
+](
+    output: TileTensor[mut=True, address_space=.generic, ...],
+    q: TileTensor[dtype, address_space=.generic, ...],
+    k: TileTensor[address_space=.generic, ...],
+    mask_functor: mask_t,
+    scale: Float32,
+    ctx: DeviceContext,
+    scalar_args_buf: NullableTileTensor[
+        DType.int64, address_space=.generic, ...
+    ],
+    # if not set, we select num_partitions based on heuristics
+    num_partitions: Optional[Int] = None,
+    lse_out: LseOutPtrType = null_pointer[LseOutPtrType](),
+    split_len_bound: Int = 0,
+) raises:
+    comptime assert q.rank == 4, "only support rank 4 inputs."
+
+    comptime kv_num_heads = type_of(k).static_shape[2]
+
+    # Runtime dimensions.
+    var num_keys = Int(k.dim[1]())
+
+    # Preserve static/runtime dimension types for the operand's buffer layout.
+    var k_operand = TileTensorMHAOperand(
+        k.reshape(row_major(k.layout.shape_coord()))
+    )
+
+    var valid_length = TileTensor(
+        MutPointer[UInt32, MutUntrackedOrigin].unsafe_dangling(),
+        row_major(Idx[0]),
+    )
+
+    kernels.decode_dispatch[
+        kv_num_heads=kv_num_heads,
+        config=config,
+        ragged=False,
+        _is_cache_length_accurate=True,
+        _use_valid_length=False,
+        decoding_warp_split_k=decoding_warp_split_k,
+    ](
+        output,
+        q,
+        k_operand,
+        mask_functor,
+        valid_length,
+        Int(q.dim[1]()),
+        num_keys,
+        scale,
+        ctx,
+        scalar_args_buf,
+        kv_input_row_offsets=None,
+        num_partitions=num_partitions,
+        lse_out=lse_out,
+        split_len_bound=split_len_bound,
+    )
+
+
+def flare_mla_decoding_rows[
+    k_t: MHAOperand,
+    mask_t: MHAMask,
+    dtype: DType,
+    //,
+    config: MHAConfig[dtype],
+    # Presence of `lse_out` (inferred from it); see `mla_decoding_amd`.
+    LseOutPtrType: OptionalPointer = NullPointer[DType.float32],
+](
+    output: TileTensor[mut=True, address_space=.generic, ...],
+    q: TileTensor[dtype, address_space=.generic, ...],
+    k: k_t,
+    num_keys: Int,
+    mask_functor: mask_t,
+    scale: Float32,
+    ctx: DeviceContext,
+    scalar_args_buf: NullableTileTensor[
+        DType.int64, address_space=.generic, ...
+    ],
+    num_partitions: Optional[Int] = None,
+    lse_out: LseOutPtrType = null_pointer[LseOutPtrType](),
+    split_len_bound: Int = 0,
+) raises:
+    """Runs MLA decode over a K operand with `num_keys` keys per entry.
+
+    The operand form of the `TileTensor` overload: `k` decides where each
+    key row lives, so a `SparseRowsMHAOperand` attends a top-k selection
+    straight from the paged cache, with no gathered copy. Each entry has one
+    absorbed-latent KV head.
+
+    Parameters:
+        k_t: The K operand type (inferred).
+        mask_t: The mask type (inferred).
+        dtype: Q's element type (inferred).
+        config: The attention configuration.
+        LseOutPtrType: `OptionalPointer` type of `lse_out` (inferred,
+            defaults to `NullPointer`).
+
+    Args:
+        output: `[batch, 1, num_heads, v_depth]` output.
+        q: `[batch, 1, num_heads, depth]` queries.
+        k: The K (and aliased V) operand.
+        num_keys: Keys per batch entry; `mask_functor` hides the invalid ones.
+        mask_functor: The attention mask.
+        scale: The softmax scale.
+        ctx: The device context.
+        scalar_args_buf: Precomputed dispatch scalars, or null.
+        num_partitions: Split-K partition count; `None` picks heuristically.
+        lse_out: Optional `[batch, num_heads]` float32 attention LSE in base
+            2, or null.
+        split_len_bound: With `lse_out`, an upper bound on the per-entry key
+            count that sizes split-K in place of `num_keys` (0 keeps it).
+    """
+    comptime assert q.rank == 4, "only support rank 4 inputs."
+    # Only the AMD decode loader honors `rows_indexed`; the SM100 kernels
+    # would read the base operand's dense rows instead.
+    comptime assert (
+        not k_t.rows_indexed or ctx.target.is_amd_gpu()
+    ), "row-indexed K operands are only supported on AMD"
+
+    var valid_length = TileTensor(
+        MutPointer[UInt32, MutUntrackedOrigin].unsafe_dangling(),
+        row_major(Idx[0]),
+    )
+
+    AMDMLA.decode_dispatch[
+        kv_num_heads=1,
+        config=config,
+        ragged=False,
+        _is_cache_length_accurate=True,
+        _use_valid_length=False,
+        decoding_warp_split_k=False,
+    ](
+        output,
+        q,
+        k,
+        mask_functor,
+        valid_length,
+        Int(q.dim[1]()),
+        num_keys,
+        scale,
+        ctx,
+        scalar_args_buf,
+        kv_input_row_offsets=None,
+        num_partitions=num_partitions,
+        lse_out=lse_out,
+        split_len_bound=split_len_bound,
+    )
 
 
 # Split-K combine for MLA decode. Splits work two ways vs the generic
@@ -1625,8 +2941,10 @@ def mla_splitk_reduce[
     # False (and S=1) keeps the padded-dense `[B, num_rows, depth]` store
     # byte-identically.
     ragged: Bool = False,
+    # Presence of the `float32` LSE output; see `mla_decoding_amd`.
+    LseO: OptionalPointer = NullPointer[DType.float32],
 ](
-    intermediate_ptr: ImmPointer[Scalar[intermediate_type], ImmutAnyOrigin],
+    intermediate_ptr: ImmPointer[Scalar[intermediate_type], ImmAnyOrigin],
     output_ptr: MutPointer[Scalar[output_type], MutAnyOrigin],
     exp_sum_ptr: MutPointer[
         Scalar[get_accum_type[output_type]()], MutAnyOrigin
@@ -1637,7 +2955,8 @@ def mla_splitk_reduce[
     # input_row_offsets `[batch_size + 1]`. Read only on the `ragged and
     # q_seq_len > 1` path (remap the final store, skip short-sequence pad rows);
     # a zero-length placeholder otherwise.
-    valid_length_tt: TileTensor[.uint32, ValidLT, ImmutAnyOrigin],
+    valid_length_tt: TileTensor[.uint32, ValidLT, ImmAnyOrigin],
+    lse_out: LseO = null_pointer[LseO](),
 ):
     var _batch_size = Int(batch_size)
     var _num_partitions = Int(num_partitions)
@@ -1703,10 +3022,10 @@ def mla_splitk_reduce[
     )
 
     var scales_tt = tt_stack_allocation[
-        dtype=accum_type, address_space=.SHARED
+        dtype=accum_type, address_space=.shared
     ](row_major[MAX_PARTITIONS]())
     var warp_partial_tt = tt_stack_allocation[
-        dtype=accum_type, address_space=.SHARED
+        dtype=accum_type, address_space=.shared
     ](row_major[W_PARTS, depth_per_cta]())
 
     var d_tile_idx = block_idx.x
@@ -1723,141 +3042,150 @@ def mla_splitk_reduce[
     # intermediate/stat reads below stay keyed by (batch_idx, row_idx)).
     var out_row = batch_idx * num_rows + row_idx
 
-    # Variable per-sequence query length: on the ragged S>1 path remap the store
-    # to `[total_q_tokens, H, depth]`. `valid_length` is the input_row_offsets,
-    # so `seq_len_rt = valid_length[b+1] - valid_length[b]`; skip pad rows
-    # (row_idx >= H*seq_len_rt, never written by the decode kernel) and send live
-    # rows to `start_of_seq*H + row_idx`. Comptime-dead at S=1 / non-ragged
-    # (byte-identical `out_row`).
-    comptime if ragged and q_seq_len > 1:
-        var valid_length = valid_length_tt
-        var start_of_seq = Int(valid_length[batch_idx])
-        var seq_len_rt = Int(valid_length[batch_idx + 1]) - start_of_seq
-        if Int(row_idx) >= num_heads * seq_len_rt:
-            return
-        out_row = start_of_seq * num_heads + Int(row_idx)
+    with PDL():
+        comptime if ragged and q_seq_len > 1:
+            var valid_length = valid_length_tt
+            var start_of_seq = Int(valid_length[batch_idx])
+            var seq_len_rt = Int(valid_length[batch_idx + 1]) - start_of_seq
+            if Int(row_idx) >= num_heads * seq_len_rt:
+                return
+            out_row = start_of_seq * num_heads + Int(row_idx)
 
-    # Step 1: warp 0 computes per-partition scales. Each lane owns
-    # `parts_per_lane` partitions strided by WARP_SIZE; `parts_per_lane`
-    # is comptime so the `comptime for` unrolls to the right shape (and
-    # to a single iteration when MAX_PARTITIONS == WARP_SIZE).
-    if warp_idx == 0:
-        comptime exp_fn = _exp2_concrete if use_exp2 else _exp_concrete
-        var np_last = _num_partitions - 1
-        var lse_lane = SIMD[accum_type, parts_per_lane](
-            min_or_neg_inf[accum_type]()
-        )
-        var local_max: Scalar[accum_type] = min_or_neg_inf[accum_type]()
-        # Clamp the partition index so the load stays in-bounds for lanes
-        # whose partition_idx >= _num_partitions; ternary-select to -inf
-        # for OOB lanes so neither lse_lane nor local_max are polluted.
-        comptime for k in range(parts_per_lane):
-            var partition_idx = Int(lane_idx) + k * WARP_SIZE
-            var pi_safe = min(partition_idx, np_last)
-            var v_raw = qk_max_tt[pi_safe, batch_idx, row_idx]
-            var v = (
-                v_raw if partition_idx
-                < _num_partitions else min_or_neg_inf[accum_type]()
+        # Step 1: warp 0 computes per-partition scales. Each lane owns
+        # `parts_per_lane` partitions strided by WARP_SIZE; `parts_per_lane`
+        # is comptime so the `comptime for` unrolls to the right shape (and
+        # to a single iteration when MAX_PARTITIONS == WARP_SIZE).
+        if warp_idx == 0:
+            comptime exp_fn = _exp2_concrete if use_exp2 else _exp_concrete
+            var np_last = _num_partitions - 1
+            var lse_lane = SIMD[accum_type, parts_per_lane](
+                min_or_neg_inf[accum_type]()
             )
-            lse_lane[k] = v
-            local_max = max(local_max, v)
+            var local_max: Scalar[accum_type] = min_or_neg_inf[accum_type]()
+            # Clamp the partition index so the load stays in-bounds for lanes
+            # whose partition_idx >= _num_partitions; ternary-select to -inf
+            # for OOB lanes so neither lse_lane nor local_max are polluted.
+            comptime for k in range(parts_per_lane):
+                var partition_idx = Int(lane_idx) + k * WARP_SIZE
+                var pi_safe = min(partition_idx, np_last)
+                var v_raw = qk_max_tt[pi_safe, batch_idx, row_idx]
+                var v = (
+                    v_raw if partition_idx
+                    < _num_partitions else min_or_neg_inf[accum_type]()
+                )
+                lse_lane[k] = v
+                local_max = max(local_max, v)
 
-        var qk_max_global = warp.max(local_max)
-        # exp_sum == 0 only if every partition had qk_max == -inf;
-        # emit scale=0 instead of NaN so step 2 produces clean zero.
-        if qk_max_global == min_or_neg_inf[accum_type]():
-            qk_max_global = 0
+            var qk_max_global = warp.max(local_max)
+            # exp_sum == 0 only if every partition had qk_max == -inf;
+            # emit scale=0 instead of NaN so step 2 produces clean zero.
+            if qk_max_global == min_or_neg_inf[accum_type]():
+                qk_max_global = 0
 
-        var rescaled_lane = SIMD[accum_type, parts_per_lane](0)
-        var local_sum: Scalar[accum_type] = 0
-        # No predicate needed: for OOB lanes lse_lane[k] is -inf so
-        # exp_fn(-inf - qk_max_global) == 0, making r == 0 regardless of
-        # the (clamped) exp_sum value loaded.
-        comptime for k in range(parts_per_lane):
-            var partition_idx = Int(lane_idx) + k * WARP_SIZE
-            var pi_safe = min(partition_idx, np_last)
-            var r = exp_sum_tt[pi_safe, batch_idx, row_idx] * exp_fn(
-                lse_lane[k] - qk_max_global
-            )
-            rescaled_lane[k] = r
-            local_sum += r
+            var rescaled_lane = SIMD[accum_type, parts_per_lane](0)
+            var local_sum: Scalar[accum_type] = 0
+            # No predicate needed: for OOB lanes lse_lane[k] is -inf so
+            # exp_fn(-inf - qk_max_global) == 0, making r == 0 regardless of
+            # the (clamped) exp_sum value loaded.
+            comptime for k in range(parts_per_lane):
+                var partition_idx = Int(lane_idx) + k * WARP_SIZE
+                var pi_safe = min(partition_idx, np_last)
+                var r = exp_sum_tt[pi_safe, batch_idx, row_idx] * exp_fn(
+                    lse_lane[k] - qk_max_global
+                )
+                rescaled_lane[k] = r
+                local_sum += r
 
-        var exp_sum = warp.sum(local_sum)
-        var inv_global_exp_sum: Scalar[accum_type] = 0
-        if exp_sum > 0:
-            inv_global_exp_sum = recip(exp_sum)
+            var exp_sum = warp.sum(local_sum)
+            comptime if not LseO.is_null:
+                # The LSE of the (batch, row) this CTA reduces, from the stats
+                # step 1 already has: split-K on, the reducer is the only
+                # writer of the plane (`mla_decoding_amd` leaves it alone).
+                # `qk_max_global` was zeroed for an all-empty row, whose
+                # `exp_sum` is 0, so `row_lse` still yields -inf there.
+                # Every depth tile reads the same stats, so one stores.
+                if d_tile_idx == 0 and lane_idx == 0:
+                    var lse = rebind[MutPointer[Float32, MutAnyOrigin]](
+                        lse_out.value()
+                    )
+                    lse[out_row] = row_lse(
+                        Float32(exp_sum), Float32(qk_max_global)
+                    )
+            var inv_global_exp_sum: Scalar[accum_type] = 0
+            if exp_sum > 0:
+                inv_global_exp_sum = recip(exp_sum)
 
-        # partition_idx is in [0, MAX_PARTITIONS) by construction, so no
-        # bounds check is needed.
-        comptime for k in range(parts_per_lane):
-            var partition_idx = Int(lane_idx) + k * WARP_SIZE
-            scales_tt[partition_idx] = rescaled_lane[k] * inv_global_exp_sum
+            # partition_idx is in [0, MAX_PARTITIONS) by construction, so no
+            # bounds check is needed.
+            comptime for k in range(parts_per_lane):
+                var partition_idx = Int(lane_idx) + k * WARP_SIZE
+                scales_tt[partition_idx] = rescaled_lane[k] * inv_global_exp_sum
 
-    barrier()
-
-    # Step 2: per-warp partition accumulation.
-    #
-    # Warp-level bail: when `part_start_warp >= _num_partitions` the entire
-    # warp has no real work, so it just leaves `acc = 0` and jumps to the
-    # step-3 barrier. This matches the old per-iter-predicated code's
-    # behavior for fully-OOB warps (critical for small-np / large-grid
-    # shapes like num_heads=128 bs=8 where np=16 → most warps would
-    # otherwise issue clamped loads + zero-FMAs for nothing).
-    #
-    # Warps that pass the bail issue all `parts_per_warp` partitions
-    # together (no per-iter predicate) so the compiler can
-    # software-pipeline the HBM loads with a single `vmcnt` drain. For
-    # the boundary warp (some real partitions, some OOB):
-    #   - The HBM index is clamped to `_num_partitions - 1` so the load
-    #     stays in-bounds. The clamped data is irrelevant because:
-    #   - `scales_tt[p]` is 0 (step 1 writes 0 for slots whose lse stayed
-    #     at -inf, i.e. partitions outside [0, _num_partitions)), and
-    #   - the `scale > 0` mask zeros out the contribution.
-    var part_start_warp = warp_idx * parts_per_warp
-    var acc = SIMD[accum_type, elems_per_lane](0)
-
-    if part_start_warp < _num_partitions:
-        var np_last_s2 = _num_partitions - 1
-        var xs = Array[SIMD[accum_type, elems_per_lane], parts_per_warp](
-            fill=SIMD[accum_type, elems_per_lane](0)
-        )
-        var scales_local = Array[Scalar[accum_type], parts_per_warp](
-            fill=Scalar[accum_type](0)
-        )
-        comptime for k in range(parts_per_warp):
-            var p = part_start_warp + k
-            var p_safe = min(p, np_last_s2)
-            scales_local[k] = scales_tt[p]
-            xs[k] = intermediate_tt.load[width=elems_per_lane](
-                (p_safe, batch_idx, row_idx, depth_global)
-            ).cast[accum_type]()
-        comptime for k in range(parts_per_warp):
-            var scale_k = scales_local[k]
-            var safe = SIMD[.bool, elems_per_lane](fill=scale_k > 0).select(
-                xs[k], type_of(xs[k])(0)
-            )
-            acc += safe * type_of(safe)(scale_k)
-
-    # Step 3: cross-warp reduction and output store (`out_row` set above).
-    comptime if W_PARTS == 1:
-        output_tt.store(
-            (out_row, depth_global),
-            acc.cast[output_type](),
-        )
-    else:
-        warp_partial_tt.store((warp_idx, depth_in_tile), acc)
         barrier()
 
-        if warp_idx == 0:
-            var final_acc = SIMD[accum_type, elems_per_lane](0)
-            comptime for w in range(W_PARTS):
-                final_acc += warp_partial_tt.load[width=elems_per_lane](
-                    (Idx[w], depth_in_tile)
+        # Step 2: per-warp partition accumulation.
+        #
+        # Warp-level bail: when `part_start_warp >= _num_partitions` the entire
+        # warp has no real work, so it just leaves `acc = 0` and jumps to the
+        # step-3 barrier. This matches the old per-iter-predicated code's
+        # behavior for fully-OOB warps (critical for small-np / large-grid
+        # shapes like num_heads=128 bs=8 where np=16 → most warps would
+        # otherwise issue clamped loads + zero-FMAs for nothing).
+        #
+        # Warps that pass the bail issue all `parts_per_warp` partitions
+        # together (no per-iter predicate) so the compiler can
+        # software-pipeline the HBM loads with a single `vmcnt` drain. For
+        # the boundary warp (some real partitions, some OOB):
+        #   - The HBM index is clamped to `_num_partitions - 1` so the load
+        #     stays in-bounds. The clamped data is irrelevant because:
+        #   - `scales_tt[p]` is 0 (step 1 writes 0 for slots whose lse stayed
+        #     at -inf, i.e. partitions outside [0, _num_partitions)), and
+        #   - the `scale > 0` mask zeros out the contribution.
+        var part_start_warp = warp_idx * parts_per_warp
+        var acc = SIMD[accum_type, elems_per_lane](0)
+
+        if part_start_warp < _num_partitions:
+            var np_last_s2 = _num_partitions - 1
+            var xs = Array[SIMD[accum_type, elems_per_lane], parts_per_warp](
+                fill=SIMD[accum_type, elems_per_lane](0)
+            )
+            var scales_local = Array[Scalar[accum_type], parts_per_warp](
+                fill=Scalar[accum_type](0)
+            )
+            comptime for k in range(parts_per_warp):
+                var p = part_start_warp + k
+                var p_safe = min(p, np_last_s2)
+                scales_local[k] = scales_tt[p]
+                xs[k] = intermediate_tt.load[width=elems_per_lane](
+                    (p_safe, batch_idx, row_idx, depth_global)
+                ).cast[accum_type]()
+            comptime for k in range(parts_per_warp):
+                var scale_k = scales_local[k]
+                var safe = SIMD[.bool, elems_per_lane](fill=scale_k > 0).select(
+                    xs[k], type_of(xs[k])(0)
                 )
+                acc += safe * type_of(safe)(scale_k)
+
+        # Step 3: cross-warp reduction and output store (`out_row` set above).
+        comptime if W_PARTS == 1:
             output_tt.store(
                 (out_row, depth_global),
-                final_acc.cast[output_type](),
+                acc.cast[output_type](),
             )
+        else:
+            warp_partial_tt.store((warp_idx, depth_in_tile), acc)
+            barrier()
+
+            if warp_idx == 0:
+                var final_acc = SIMD[accum_type, elems_per_lane](0)
+                comptime for w in range(W_PARTS):
+                    final_acc += warp_partial_tt.load[width=elems_per_lane](
+                        (Idx[w], depth_in_tile)
+                    )
+                output_tt.store(
+                    (out_row, depth_global),
+                    final_acc.cast[output_type](),
+                )
 
 
 @__llvm_metadata(
@@ -1866,7 +3194,7 @@ def mla_splitk_reduce[
 @__name(
     t"mla_decoding_{q_type}_{output_type}_{BM}x{BN}x{BK}_{ragged}_nqh{num_heads}_nkvh{num_heads // group}",
 )
-def mla_decoding[
+def mla_decoding_amd[
     q_type: DType,
     k_t: MHAOperand,
     output_type: DType,
@@ -1888,8 +3216,257 @@ def mla_decoding[
     _is_cache_length_accurate: Bool = False,
     decoding_warp_split_k: Bool = False,
     # MTP (multi-token prediction): number of query tokens (S) folded into the
-    # MMA M dimension on AMD. Default 1 = single-token decode. NVIDIA ignores
-    # it (its fold path is selected separately).
+    # MMA M dimension. Default 1 = single-token decode.
+    q_seq_len: Int = 1,
+    # Presence of the `float32` LSE output (see `mla_splitk_reduce`).
+    LseO: OptionalPointer = NullPointer[DType.float32],
+](
+    q_ptr: MutPointer[Scalar[q_type], MutAnyOrigin],
+    k: k_t,
+    output_ptr: MutPointer[Scalar[output_type], MutAnyOrigin],
+    exp_sum_ptr: MutPointer[Scalar[get_accum_type[q_type]()], MutAnyOrigin],
+    qk_max_ptr: MutPointer[Scalar[get_accum_type[q_type]()], MutAnyOrigin],
+    scale: Float32,
+    batch_size_dev: Int32,
+    num_partitions_dev: Int32,
+    max_cache_valid_length_dev: Int32,  # longest KV cache entry
+    valid_length_tt: TileTensor[
+        .uint32, ValidLT, ImmAnyOrigin
+    ],  # valid length per batch
+    mask: mask_t,
+    lse_out: LseO = null_pointer[LseO](),
+):
+    """MLA decoding kernel that computes single-batch attention per CTA.
+
+    Sets up split-K offsets, batch indexing, and ragged or dense query strides,
+    then delegates to `Attention.mla_decode` to perform the actual QK and PV
+    computation for one decode step (with optional MTP query folding).
+
+    Parameters:
+        q_type: Element type of the query tensor `q_ptr`. Must be a
+            half-float or `float8_e4m3fn`.
+        k_t: KV cache operand type backing `k`. Carries the KV layout,
+            dtype, and head geometry.
+        output_type: Element type of the output tensor `output_ptr`.
+            `bfloat16` when `q_type` is `float8_e4m3fn`, else matches
+            `q_type`.
+        mask_t: Mask functor type applied to attention scores.
+        ValidLT: Compile-time layout of the `valid_length_tt` tensor.
+        BM: Number of query rows per block (the M-tile height).
+        BN: Number of key rows per block (the N-tile width).
+        BK: Tile size in the depth (head) dimension.
+        WM: Warp tile height in the M dimension.
+        WN: Warp tile width in the N dimension.
+        depth: Total head dimension of Q and K (576 for DeepSeek V2/3).
+        depth_v: V head dimension; V is derived as `K[:, :, :depth_v]`
+            (512 for DeepSeek V2/3).
+        num_heads: Number of query attention heads.
+        num_threads: Number of threads per CTA, derived from the warp
+            tile geometry.
+        num_pipeline_stages: Number of software-pipelined MMA stages.
+        group: GQA group size (`num_heads // kv_num_heads`); for MLA
+            `kv_num_heads == 1` so `group == num_heads` (defaults to 1).
+        ragged: Whether `q_ptr` is a ragged tensor with batch offsets in
+            `valid_length_tt` instead of a padded tensor (defaults to
+            `False`).
+        _use_valid_length: Whether to read `valid_length_tt` for per-batch
+            sequence lengths; `False` treats all sequences as `q_seq_len`
+            long (defaults to `False`).
+        _is_cache_length_accurate: Whether `max_cache_valid_length` is the
+            accurate latest length; `False` adds `seq_len` for continuous
+            execution (defaults to `False`).
+        decoding_warp_split_k: Whether to use warp-level split-K
+            reduction within the decode kernel (defaults to `False`).
+        q_seq_len: Number of query tokens (S) folded into the MMA M
+            dimension for MTP; 1 for single-token decode (defaults to 1).
+        LseO: Presence of the LSE output `lse_out`.
+
+    Args:
+        q_ptr: Pointer to the query tensor with shape `[batch,
+            q_seq_len, num_heads, depth]` (or ragged equivalent).
+        k: KV cache operand. V is derived as `K[:, :, :depth_v]`, so V
+            is not loaded separately.
+        output_ptr: Pointer to the output tensor with shape `[batch,
+            q_seq_len, num_heads, depth_v]` (or ragged equivalent).
+        exp_sum_ptr: Pointer to the per-row softmax exp-sum stats
+            buffer, used for split-K reduction.
+        qk_max_ptr: Pointer to the per-row softmax max stats buffer,
+            used for split-K reduction.
+        scale: Softmax scale factor applied to QK^T.
+        batch_size_dev: Number of sequences in the batch.
+        num_partitions_dev: Split-K partition count; 1 disables split-K
+            reduction.
+        max_cache_valid_length_dev: Total number of cached KV entries (the
+            cache context length).
+        valid_length_tt: Per-batch `uint32` tensor of valid (pre-padding)
+            sequence lengths. For ragged inputs, carries cumulative row
+            offsets.
+        mask: Mask functor instance applied to attention scores.
+        lse_out: `[rows, num_heads]` float32 LSE plane, or null. Unsplit, this
+            kernel writes its rows; split-K leaves them to
+            `mla_splitk_reduce`.
+    """
+    var batch_size = Int(batch_size_dev)
+    var num_partitions = Int(num_partitions_dev)
+    var max_cache_valid_length = Int(max_cache_valid_length_dev)
+    var valid_length = valid_length_tt
+    var batch_idx = block_idx.z
+
+    # split-k offsets
+    var partition_idx = block_idx.x
+    # Output is [B, S, H, depth_v]. Split-K re-keys the intermediate workspaces
+    # by query row, so both the intermediate output and the softmax stats stride
+    # by M = q_seq_len * num_heads (heads-inner: row = token*H + head). At S=1
+    # every q_seq_len factor is 1, byte-identical to the num_heads-keyed offsets.
+    var output_batch_offset: Int = (
+        q_seq_len * depth_v * num_heads * batch_idx
+        + q_seq_len * depth_v * num_heads * batch_size * partition_idx
+    )
+    var qk_max_offset = (
+        q_seq_len * num_heads * batch_idx
+        + q_seq_len * num_heads * batch_size * partition_idx
+    )
+    var exp_sum_offset = qk_max_offset
+
+    # split-k intermediate buffers — only used when num_partitions > 1
+    var qk_max_batch_ptr = qk_max_ptr
+    if num_partitions > 1:
+        qk_max_batch_ptr = qk_max_ptr.unsafe_offset(qk_max_offset)
+
+    var exp_sum_batch_ptr = exp_sum_ptr
+    if num_partitions > 1:
+        exp_sum_batch_ptr = exp_sum_ptr.unsafe_offset(exp_sum_offset)
+
+    var seq_len: Int
+    var q_batch_offset: Int
+
+    with PDL():
+        comptime if ragged:
+            # treat valid_lengths as a input_row_offsets
+            var start_of_seq = Int(valid_length[batch_idx])
+            var end_of_seq = Int(valid_length[batch_idx + 1])
+            seq_len = end_of_seq - start_of_seq
+            q_batch_offset = start_of_seq * depth * num_heads
+
+            # Variable per-sequence query length: at num_partitions == 1 `output_ptr`
+            # is the final ragged output, so the per-batch base is the ragged row
+            # start `start_of_seq * H * depth_v`, not the comptime-uniform
+            # `q_seq_len * H * depth_v * batch_idx`. (The kernel still reads M =
+            # q_seq_len*H rows; the mask + SRD clamp drop short-sequence pad rows.)
+            # At num_partitions > 1 the output is the padded intermediate workspace —
+            # keep the dense offset; the reducer does the ragged remap. Comptime-dead
+            # at S=1.
+            comptime if q_seq_len > 1:
+                if num_partitions == 1:
+                    output_batch_offset = start_of_seq * depth_v * num_heads
+        elif _use_valid_length:
+            # treat valid_lengths as valid lengths
+            # Q is [B, S, H, depth] → batch stride = q_seq_len * H * depth.
+            q_batch_offset = q_seq_len * depth * num_heads * batch_idx
+            seq_len = Int(valid_length[batch_idx])
+        else:
+            # No valid-length path (standalone S>1 tests): dense Q is [B, S, H,
+            # depth], seq_len is the comptime fold S. Bit-identical at S=1.
+            seq_len = q_seq_len
+            q_batch_offset = q_seq_len * depth * num_heads * batch_idx
+
+        var num_keys = k.cache_length(batch_idx)
+
+        comptime if not _is_cache_length_accurate:
+            num_keys += seq_len
+
+        # A padded short-chunk fold spans ceil(H*S_bucket / BM) grid.y tiles
+        # while a sequence owns only H*seq_len of those rows, so a tile based
+        # past them has nothing to read or write: its Q read and output store
+        # are SRD-clamped to zero rows, the stat writer skips pad rows, and the
+        # reducer early-returns on them. Skipping it here keeps a short batch
+        # row from walking the whole context per dead tile.
+        comptime if q_seq_len > MLA_DECODE_MAX_SEQ_LEN:
+            if block_idx.y * BM >= num_heads * seq_len:
+                return
+
+        comptime config = MHAConfig[q_type](
+            num_heads,
+            depth,
+            num_queries_per_block=BM,
+            num_keys_per_block=BN,
+            BK=BK,
+            WM=WM,
+            WN=WN,
+            num_pipeline_stages=num_pipeline_stages,
+            k_group_size=group,
+        )
+
+        var attention = Attention[
+            config,
+            group,
+            False,  # sink
+            token_gen=True,
+            q_depth=depth,
+            output_depth=depth_v,
+            mla_mode=True,
+            # K==V in MLA — load once, let PV reuse K's SMEM.
+            mla_kv_alias=True,
+            # MTP token fold: M = num_heads * q_seq_len query rows.
+            q_seq_len=q_seq_len,
+        ](
+            output_ptr.unsafe_offset(output_batch_offset),
+            q_ptr.unsafe_offset(q_batch_offset),
+            k,
+            k,
+            mask,
+            None,
+            batch_idx,
+            scale,
+            seq_len,
+            num_keys,
+            0,
+        )
+        comptime AttentionT = type_of(attention)
+        comptime assert num_threads == (
+            AttentionT.num_threads + Int(AttentionT.mla_dma_warp) * WARP_SIZE
+        ), "num_threads must add one warp exactly when mla_dma_warp is set"
+        attention.mla_decode(
+            exp_sum_batch_ptr,
+            qk_max_batch_ptr,
+            num_partitions,
+            lse_ptr=lse_out,
+            # The LSE plane is keyed by output row, so this CTA's first row is
+            # where its batch element starts; split-K re-keys the plane by row
+            # in the reducer.
+            lse_row_base=q_seq_len * batch_idx,
+        )
+
+
+@__llvm_metadata(
+    MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](Int32(num_threads))
+)
+@__name(
+    t"mla_decoding_{q_type}_{output_type}_{BM}x{BN}x{BK}_{ragged}_nqh{num_heads}_nkvh{num_heads // group}",
+)
+def mla_decoding_legacy[
+    q_type: DType,
+    k_t: MHAOperand,
+    output_type: DType,
+    mask_t: MHAMask,
+    ValidLT: TensorLayout,
+    BM: Int,  # number of queries per block
+    BN: Int,  # number of keys per block
+    BK: Int,  # tile size in depth dimension
+    WM: Int,
+    WN: Int,
+    depth: Int,
+    depth_v: Int,
+    num_heads: Int,
+    num_threads: Int,
+    num_pipeline_stages: Int,
+    group: Int = 1,
+    ragged: Bool = False,
+    _use_valid_length: Bool = False,
+    _is_cache_length_accurate: Bool = False,
+    decoding_warp_split_k: Bool = False,
+    # MTP (multi-token prediction): number of query tokens (S) per sequence.
+    # Default 1 = single-token decode.
     q_seq_len: Int = 1,
 ](
     q_ptr: MutPointer[Scalar[q_type], MutAnyOrigin],
@@ -1902,16 +3479,15 @@ def mla_decoding[
     num_partitions_dev: Int32,
     max_cache_valid_length_dev: Int32,  # longest KV cache entry
     valid_length_tt: TileTensor[
-        .uint32, ValidLT, ImmutAnyOrigin
+        .uint32, ValidLT, ImmAnyOrigin
     ],  # valid length per batch
     mask: mask_t,
 ):
     """MLA decoding kernel that computes single-batch attention per CTA.
 
     Sets up split-K offsets, batch indexing, and ragged or dense query strides,
-    then delegates to `mla_decoding_single_batch` on NVIDIA or
-    `Attention.mla_decode` on AMD to perform the actual QK and PV computation
-    for one decode step (with optional MTP query folding on AMD).
+    then delegates to `mla_decoding_single_batch` to perform the actual QK
+    and PV computation for one decode step.
 
     Parameters:
         q_type: Element type of the query tensor `q_ptr`. Must be a
@@ -2007,41 +3583,41 @@ def mla_decoding[
     var seq_len: Int
     var q_batch_offset: Int
 
-    comptime if ragged:
-        # treat valid_lengths as a input_row_offsets
-        var start_of_seq = Int(valid_length[batch_idx])
-        var end_of_seq = Int(valid_length[batch_idx + 1])
-        seq_len = end_of_seq - start_of_seq
-        q_batch_offset = start_of_seq * depth * num_heads
+    with PDL():
+        comptime if ragged:
+            # treat valid_lengths as a input_row_offsets
+            var start_of_seq = Int(valid_length[batch_idx])
+            var end_of_seq = Int(valid_length[batch_idx + 1])
+            seq_len = end_of_seq - start_of_seq
+            q_batch_offset = start_of_seq * depth * num_heads
 
-        # Variable per-sequence query length: at num_partitions == 1 `output_ptr`
-        # is the final ragged output, so the per-batch base is the ragged row
-        # start `start_of_seq * H * depth_v`, not the comptime-uniform
-        # `q_seq_len * H * depth_v * batch_idx`. (The kernel still reads M =
-        # q_seq_len*H rows; the mask + SRD clamp drop short-sequence pad rows.)
-        # At num_partitions > 1 the output is the padded intermediate workspace —
-        # keep the dense offset; the reducer does the ragged remap. Comptime-dead
-        # at S=1.
-        comptime if q_seq_len > 1:
-            if num_partitions == 1:
-                output_batch_offset = start_of_seq * depth_v * num_heads
-    elif _use_valid_length:
-        # treat valid_lengths as valid lengths
-        # Q is [B, S, H, depth] → batch stride = q_seq_len * H * depth.
-        q_batch_offset = q_seq_len * depth * num_heads * batch_idx
-        seq_len = Int(valid_length[batch_idx])
-    else:
-        # No valid-length path (standalone S>1 tests): dense Q is [B, S, H,
-        # depth], seq_len is the comptime fold S. Bit-identical at S=1.
-        seq_len = q_seq_len
-        q_batch_offset = q_seq_len * depth * num_heads * batch_idx
+            # Variable per-sequence query length: at num_partitions == 1 `output_ptr`
+            # is the final ragged output, so the per-batch base is the ragged row
+            # start `start_of_seq * H * depth_v`, not the comptime-uniform
+            # `q_seq_len * H * depth_v * batch_idx`. (The kernel still reads M =
+            # q_seq_len*H rows; the mask + SRD clamp drop short-sequence pad rows.)
+            # At num_partitions > 1 the output is the padded intermediate workspace —
+            # keep the dense offset; the reducer does the ragged remap. Comptime-dead
+            # at S=1.
+            comptime if q_seq_len > 1:
+                if num_partitions == 1:
+                    output_batch_offset = start_of_seq * depth_v * num_heads
+        elif _use_valid_length:
+            # treat valid_lengths as valid lengths
+            # Q is [B, S, H, depth] → batch stride = q_seq_len * H * depth.
+            q_batch_offset = q_seq_len * depth * num_heads * batch_idx
+            seq_len = Int(valid_length[batch_idx])
+        else:
+            # No valid-length path (standalone S>1 tests): dense Q is [B, S, H,
+            # depth], seq_len is the comptime fold S. Bit-identical at S=1.
+            seq_len = q_seq_len
+            q_batch_offset = q_seq_len * depth * num_heads * batch_idx
 
-    var num_keys = k.cache_length(batch_idx)
+        var num_keys = k.cache_length(batch_idx)
 
-    comptime if not _is_cache_length_accurate:
-        num_keys += seq_len
+        comptime if not _is_cache_length_accurate:
+            num_keys += seq_len
 
-    comptime if is_nvidia_gpu():
         mla_decoding_single_batch[
             BM=BM,
             BN=BN,
@@ -2065,53 +3641,6 @@ def mla_decoding[
             mask,
             batch_idx,
         )
-    elif is_amd_gpu():
-        comptime config = MHAConfig[q_type](
-            num_heads,
-            depth,
-            num_queries_per_block=BM,
-            num_keys_per_block=BN,
-            BK=BK,
-            WM=WM,
-            WN=WN,
-            num_pipeline_stages=num_pipeline_stages,
-            k_group_size=group,
-        )
-
-        var attention = Attention[
-            config,
-            group,
-            False,  # sink
-            token_gen=True,
-            q_depth=depth,
-            output_depth=depth_v,
-            mla_mode=True,
-            # K==V in MLA — load once, let PV reuse K's SMEM.
-            mla_kv_alias=True,
-            # MTP token fold: M = num_heads * q_seq_len query rows.
-            q_seq_len=q_seq_len,
-        ](
-            output_ptr.unsafe_offset(output_batch_offset),
-            q_ptr.unsafe_offset(q_batch_offset),
-            k,
-            k,
-            mask,
-            None,
-            batch_idx,
-            scale,
-            seq_len,
-            num_keys,
-            0,
-        )
-        attention.mla_decode(
-            exp_sum_batch_ptr,
-            qk_max_batch_ptr,
-            num_partitions,
-        )
-    else:
-        CompilationTarget.unsupported_target_error[
-            operation=__get_current_function_name()
-        ]()
 
 
 @inline(.always)
@@ -2227,12 +3756,12 @@ def mla_decoding_single_batch[
     comptime q_smem_size = BM * depth
     var q_smem = external_memory[
         Scalar[q_type],
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=alignment,
     ]()
     comptime q_smem_layout = row_major[BM, BK]()
     var q_smem_iter = TileTensorIter[
-        q_type, type_of(q_smem_layout), _, address_space=.SHARED
+        q_type, type_of(q_smem_layout), _, address_space=.shared
     ](q_smem, q_smem_layout, bound=q_smem_size)
 
     comptime kv_smem_size = BN * depth
@@ -2247,14 +3776,14 @@ def mla_decoding_single_batch[
     # (BN, BK) like standard mha kernels, we manually set the following
     # layout. This ensures that once Q @ K calculation is complete, the
     # K[:, :nope_dim] tensor stored continuously in the smem.
-    comptime kv_nope_smem_layout = TileLayout(
+    comptime kv_nope_smem_layout = Layout(
         Coord(Idx[BN], Idx[BK]), Coord(Idx[nope_dim], Idx[1])
     )
     var kv_nope_smem_iter = TileTensorIter[
         k_type,
         type_of(kv_nope_smem_layout),
         _,
-        address_space=.SHARED,
+        address_space=.shared,
         circular=True,
     ](k_smem, kv_nope_smem_layout, bound=nope_dim, stride=BK)
 
@@ -2264,7 +3793,7 @@ def mla_decoding_single_batch[
         k_type,
         type_of(v_smem_layout),
         _,
-        address_space=.SHARED,
+        address_space=.shared,
         circular=True,
     ](k_smem, v_smem_layout, bound=BN * nope_dim)
 
@@ -2275,7 +3804,7 @@ def mla_decoding_single_batch[
         k_type,
         type_of(k_rope_smem_layout),
         _,
-        address_space=.SHARED,
+        address_space=.shared,
         circular=True,
     ](
         k_smem.unsafe_offset(BN * nope_dim),
@@ -2295,13 +3824,13 @@ def mla_decoding_single_batch[
     comptime p_frag_size = frag_size[2]
     comptime p_frag_simdwidth = p_frag_size // 2
 
-    var p_reg_tile = tt_stack_allocation[accum_type, address_space=.LOCAL](
+    var p_reg_tile = tt_stack_allocation[accum_type, address_space=.local](
         row_major[num_m_mmas * num_n_mmas, p_frag_size]()
     )
 
     comptime num_output_rows = num_m_mmas * (WN_O // MMA_N)  # num_n_mmas
     comptime num_output_rows_full = num_output_rows
-    var output_reg_tile = tt_stack_allocation[accum_type, address_space=.LOCAL](
+    var output_reg_tile = tt_stack_allocation[accum_type, address_space=.local](
         row_major[num_output_rows_full, p_frag_size]()
     ).fill(0)
 
@@ -2327,7 +3856,7 @@ def mla_decoding_single_batch[
     comptime p_smem_size = BM * BN
     comptime p_smem_layout = row_major[BM, BK]()
     var p_smem_iter = TileTensorIter[
-        k_type, type_of(p_smem_layout), _, address_space=.SHARED
+        k_type, type_of(p_smem_layout), _, address_space=.shared
     ](p_smem, p_smem_layout, bound=BM * BN)
 
     # Each warp group needs separate maximum and sum slots.
@@ -2342,7 +3871,7 @@ def mla_decoding_single_batch[
 
     var q_offset = depth * BM * q_head_group
 
-    comptime q_gmem_tile_layout = TileLayout(
+    comptime q_gmem_tile_layout = Layout(
         Coord(Idx[BM], Idx[BK]), Coord(Idx[depth], Idx[1])
     )
     var q_gmem_iter = TileTensorIter[q_type, type_of(q_gmem_tile_layout), _](
@@ -2395,7 +3924,7 @@ def mla_decoding_single_batch[
             UInt32(batch_idx), UInt32(kv_tile_start_row), kv_head_idx, 0
         )
 
-        comptime k_gmem_tile_layout = TileLayout(
+        comptime k_gmem_tile_layout = Layout(
             Coord(Idx[BN], Idx[BK]), Coord(Idx[kv_num_heads * depth], Idx[1])
         )
         # kv cache gmem has to clip num rows when masked.
@@ -2528,11 +4057,11 @@ def mla_decoding_single_batch[
 
                         comptime if masked:
                             p_reg_vec2[mma_id, i] = mask.mask(
-                                IndexList[4, element_type=.uint32](
+                                (
                                     block_idx.z,
-                                    score_head_idx,
-                                    score_row_with_start_pos,
-                                    score_col,
+                                    Int(score_head_idx),
+                                    Int(score_row_with_start_pos),
+                                    Int(score_col),
                                 ),
                                 p_reg_vec2[mma_id, i] * scale_log2e,
                             )
@@ -2548,24 +4077,16 @@ def mla_decoding_single_batch[
 
                         comptime if not not_last_iter:
                             p_reg_vec2[mma_id, i] = _kernel_mask(
-                                IndexList[2, element_type=.uint32](
-                                    score_row, score_col
-                                ),
-                                IndexList[2, element_type=.uint32](
-                                    seq_len,
-                                    num_keys,
-                                ),
+                                (score_row, Int(score_col)),
+                                (seq_len, num_keys),
                                 p_reg_vec2[mma_id, i],
                             )
 
         unswitch(
             mask.status(
                 UInt32(batch_idx),
-                Index[dtype=DType.uint32](
-                    num_keys,
-                    kv_tile_start_row,
-                ),
-                Index[dtype=DType.uint32](1, BN),
+                (Int(num_keys), Int(kv_tile_start_row)),
+                (Int(1), Int(BN)),
             )
             == TileMaskStatus.PARTIAL_MASK,
             _apply_mask,
@@ -2585,10 +4106,10 @@ def mla_decoding_single_batch[
             accum_type,
             # score layout by mma unit
             # TODO: generalize beyond 16x8 layout
-            Layout.row_major(2 * num_m_mmas, num_n_mmas),
+            coord[2 * num_m_mmas, num_n_mmas],
             # threads layout by warp
-            Layout.row_major(num_warps_m, num_warps_n),
-            Layout.row_major(8, 4),
+            coord[num_warps_m, num_warps_n],
+            coord[8, 4],
             use_exp2=True,
         ](
             output_reg_tile.reshape[type_of(output_layout_by_mma_unit)](
@@ -2710,57 +4231,62 @@ def mla_decoding_single_batch[
 
 @inline(.always)
 def _ragged_kv_view(
-    src: TileTensor[address_space=.GENERIC, ...],
+    src: TileTensor[address_space=.generic, ...],
 ) -> TileTensor[
     src.dtype,
-    RowMajorLayout[*Coord[Int, Int, Int].element_types],
-    ImmutAnyOrigin,
+    RowMajorLayout[*Coord[Int, Int, Int].Ts],
+    ImmAnyOrigin,
 ]:
     """Rebuild a ragged K/V buffer as a rank-3 row-major TileTensor view.
 
     The MLA prefill K/V operands are contiguous row-major
     `[total_keys, num_heads, depth]` tensors. Rebuilding the view directly
     from the source pointer normalizes the origin, address space, and
-    linear-index type to the canonical GENERIC + `ImmutAnyOrigin` form the
+    linear-index type to the canonical GENERIC + `ImmAnyOrigin` form the
     `RaggedMHAOperand` buffer field expects.
     """
-    return TileTensor(
-        rebind[ImmPointer[Scalar[src.dtype], ImmutAnyOrigin]](src.ptr),
-        row_major(Int(src.dim[0]()), Int(src.dim[1]()), Int(src.dim[2]())),
+    return rebind[
+        TileTensor[
+            src.dtype,
+            RowMajorLayout[*Coord[Int, Int, Int].Ts],
+            ImmAnyOrigin,
+        ]
+    ](
+        src.reshape(
+            row_major(Int(src.dim[0]()), Int(src.dim[1]()), Int(src.dim[2]()))
+        )
     )
 
 
 @inline(.always)
 def _ragged_offsets_view(
-    src: TileTensor[.uint32, address_space=.GENERIC, ...],
-) -> TileTensor[
-    .uint32, RowMajorLayout[*Coord[Int].element_types], ImmutAnyOrigin
-]:
+    src: TileTensor[.uint32, address_space=.generic, ...],
+) -> TileTensor[.uint32, RowMajorLayout[*Coord[Int].Ts], ImmAnyOrigin]:
     """Rebuild ragged cache-row-offsets as a rank-1 row-major TileTensor view.
 
     Mirrors `_ragged_kv_view` for the rank-1 `cache_row_offsets` operand.
     """
-    return TileTensor(
-        rebind[ImmPointer[UInt32, ImmutAnyOrigin]](src.ptr),
-        row_major(Int(src.dim[0]())),
-    )
+    return rebind[
+        TileTensor[.uint32, RowMajorLayout[*Coord[Int].Ts], ImmAnyOrigin]
+    ](src.reshape(row_major(Int(src.dim[0]()))))
 
 
 @inline(.always)
 def _ragged_scales_view(
-    src: TileTensor[address_space=.GENERIC, ...],
-) -> TileTensor[
-    src.dtype, RowMajorLayout[*Coord[Int, Int].element_types], ImmutAnyOrigin
-]:
+    src: TileTensor[address_space=.generic, ...],
+) -> TileTensor[src.dtype, RowMajorLayout[*Coord[Int, Int].Ts], ImmAnyOrigin]:
     """Rebuild a ragged per-token scale buffer as a rank-2 row-major view.
 
     Mirrors `_ragged_kv_view` for the rank-2 `[total_keys, 1]` `k_scales`
-    operand, normalizing to the GENERIC + `ImmutAnyOrigin` scale-buffer form.
+    operand, normalizing to the GENERIC + `ImmAnyOrigin` scale-buffer form.
     """
-    return TileTensor(
-        rebind[ImmPointer[Scalar[src.dtype], ImmutAnyOrigin]](src.ptr),
-        row_major(Int(src.dim[0]()), Int(src.dim[1]())),
-    )
+    return rebind[
+        TileTensor[
+            src.dtype,
+            RowMajorLayout[*Coord[Int, Int].Ts],
+            ImmAnyOrigin,
+        ]
+    ](src.reshape(row_major(Int(src.dim[0]()), Int(src.dim[1]()))))
 
 
 # entrypoint for MLA prefill kernels
@@ -2772,15 +4298,17 @@ def flare_mla_prefill[
     dtype: DType,
     output_type: DType,
     //,
+    *,
+    kernels: MLAKernels,
 ](
-    output: TileTensor[mut=True, output_type, address_space=.GENERIC, ...],
-    q: TileTensor[dtype, address_space=.GENERIC, ...],
-    k: TileTensor[mut=False, address_space=.GENERIC, ...],
-    v: TileTensor[mut=False, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, output_type, address_space=.generic, ...],
+    q: TileTensor[dtype, address_space=.generic, ...],
+    k: TileTensor[mut=False, address_space=.generic, ...],
+    v: TileTensor[mut=False, address_space=.generic, ...],
     k_rope: cache_t,
     mask_functor: mask_t,
-    valid_length: TileTensor[.uint32, address_space=.GENERIC, ...],
-    cache_row_offsets: TileTensor[.uint32, address_space=.GENERIC, ...],
+    valid_length: TileTensor[.uint32, address_space=.generic, ...],
+    cache_row_offsets: TileTensor[.uint32, address_space=.generic, ...],
     scale: Float32,
     ctx: DeviceContext,
     q_max_seq_len: OptionalReg[Int] = None,
@@ -2814,6 +4342,8 @@ def flare_mla_prefill[
             `float8_e4m3fn`.
         output_type: Element type of `output` (inferred). `bfloat16` when
             `q` is `float8_e4m3fn`, else matches `q`.
+        kernels: The vendor MLA kernels to dispatch to. Callers pass their
+            vendor's, so they never reach other vendors' kernels.
 
     Args:
         output: Output tensor with ragged rank-3 shape
@@ -2878,19 +4408,19 @@ def flare_mla_prefill[
                 [
                     trace_arg(
                         "q",
-                        coord_to_index_list(q.layout.shape_coord()),
+                        q.layout.shape_coord(),
                     ),
                     trace_arg(
                         "k",
-                        coord_to_index_list(k.layout.shape_coord()),
+                        k.layout.shape_coord(),
                     ),
                     trace_arg(
                         "v",
-                        coord_to_index_list(v.layout.shape_coord()),
+                        v.layout.shape_coord(),
                     ),
                     trace_arg(
                         "output",
-                        coord_to_index_list(output.layout.shape_coord()),
+                        output.layout.shape_coord(),
                     ),
                 ]
             )
@@ -2901,11 +4431,11 @@ def flare_mla_prefill[
         Trace[
             TraceLevel.OP, target=ctx.default_device_info.api
         ]._get_detail_str(description_fn),
-        task_id=Int(ctx.id()),
+        task_id=Int(ctx.device().id),
     ):
         var max_prompt_len: Int
 
-        if case .Some(q_max_seq_len) = q_max_seq_len:
+        if case .some(q_max_seq_len) = q_max_seq_len:
             max_prompt_len = q_max_seq_len
         else:
             max_prompt_len = Int(k_rope.max_prompt_length())
@@ -2929,7 +4459,7 @@ def flare_mla_prefill[
             algorithm=FlashAttentionAlgorithm.FLASH_ATTENTION_2,
         )
 
-        flare_mla_prefill_dispatch[
+        kernels.prefill_dispatch[
             kv_num_heads=kv_num_heads,
             q_depth=q_depth,
             cache_depth=cache_depth,
@@ -2956,16 +4486,18 @@ def flare_mla_prefill[
     mask_t: MHAMask,
     dtype: DType,
     //,
+    *,
+    kernels: MLAKernels,
 ](
-    output: TileTensor[mut=True, address_space=.GENERIC, ...],
-    q: TileTensor[dtype, address_space=.GENERIC, ...],
-    k: TileTensor[address_space=.GENERIC, ...],
-    v: TileTensor[address_space=.GENERIC, ...],
-    k_rope: TileTensor[address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, address_space=.generic, ...],
+    q: TileTensor[dtype, address_space=.generic, ...],
+    k: TileTensor[address_space=.generic, ...],
+    v: TileTensor[address_space=.generic, ...],
+    k_rope: TileTensor[address_space=.generic, ...],
     mask_functor: mask_t,
-    valid_length: TileTensor[.uint32, address_space=.GENERIC, ...],
+    valid_length: TileTensor[.uint32, address_space=.generic, ...],
     cache_row_offsets: TileTensor[
-        mut=True, .uint32, address_space=.GENERIC, ...
+        mut=True, .uint32, address_space=.generic, ...
     ],
     scale: Float32,
     ctx: DeviceContext,
@@ -3001,19 +4533,19 @@ def flare_mla_prefill[
                 [
                     trace_arg(
                         "q",
-                        coord_to_index_list(q.layout.shape_coord()),
+                        q.layout.shape_coord(),
                     ),
                     trace_arg(
                         "k",
-                        coord_to_index_list(k.layout.shape_coord()),
+                        k.layout.shape_coord(),
                     ),
                     trace_arg(
                         "v",
-                        coord_to_index_list(v.layout.shape_coord()),
+                        v.layout.shape_coord(),
                     ),
                     trace_arg(
                         "output",
-                        coord_to_index_list(output.layout.shape_coord()),
+                        output.layout.shape_coord(),
                     ),
                 ]
             )
@@ -3024,11 +4556,11 @@ def flare_mla_prefill[
         Trace[
             TraceLevel.OP, target=ctx.default_device_info.api
         ]._get_detail_str(description_fn),
-        task_id=Int(ctx.id()),
+        task_id=Int(ctx.device().id),
     ):
         var max_prompt_len: Int = Int(q.dim[0]())
 
-        if case .Some(q_max_seq_len) = q_max_seq_len:
+        if case .some(q_max_seq_len) = q_max_seq_len:
             max_prompt_len = q_max_seq_len
         var cro_buf = _ragged_offsets_view(cache_row_offsets)
         var k_operand = RaggedMHAOperand(_ragged_kv_view(k), cro_buf)
@@ -3049,7 +4581,7 @@ def flare_mla_prefill[
             WN=num_keys_per_block,
             algorithm=FlashAttentionAlgorithm.FLASH_ATTENTION_2,
         )
-        flare_mla_prefill_dispatch[
+        kernels.prefill_dispatch[
             kv_num_heads=kv_num_heads,
             config=mha_config,
             q_depth=q_depth,
@@ -3077,17 +4609,19 @@ def flare_mla_prefill[
     mask_t: MHAMask,
     dtype: DType,
     //,
+    *,
+    kernels: MLAKernels,
 ](
-    output: TileTensor[mut=True, address_space=.GENERIC, ...],
-    q: TileTensor[dtype, address_space=.GENERIC, ...],
-    k: TileTensor[address_space=.GENERIC, ...],
-    v: TileTensor[address_space=.GENERIC, ...],
-    k_rope: TileTensor[address_space=.GENERIC, ...],
-    k_rope_scales: TileTensor[address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, address_space=.generic, ...],
+    q: TileTensor[dtype, address_space=.generic, ...],
+    k: TileTensor[address_space=.generic, ...],
+    v: TileTensor[address_space=.generic, ...],
+    k_rope: TileTensor[address_space=.generic, ...],
+    k_rope_scales: TileTensor[address_space=.generic, ...],
     mask_functor: mask_t,
-    valid_length: TileTensor[.uint32, address_space=.GENERIC, ...],
+    valid_length: TileTensor[.uint32, address_space=.generic, ...],
     cache_row_offsets: TileTensor[
-        mut=True, .uint32, address_space=.GENERIC, ...
+        mut=True, .uint32, address_space=.generic, ...
     ],
     scale: Float32,
     ctx: DeviceContext,
@@ -3114,19 +4648,19 @@ def flare_mla_prefill[
                 [
                     trace_arg(
                         "q",
-                        coord_to_index_list(q.layout.shape_coord()),
+                        q.layout.shape_coord(),
                     ),
                     trace_arg(
                         "k",
-                        coord_to_index_list(k.layout.shape_coord()),
+                        k.layout.shape_coord(),
                     ),
                     trace_arg(
                         "v",
-                        coord_to_index_list(v.layout.shape_coord()),
+                        v.layout.shape_coord(),
                     ),
                     trace_arg(
                         "output",
-                        coord_to_index_list(output.layout.shape_coord()),
+                        output.layout.shape_coord(),
                     ),
                 ]
             )
@@ -3137,11 +4671,11 @@ def flare_mla_prefill[
         Trace[
             TraceLevel.OP, target=ctx.default_device_info.api
         ]._get_detail_str(description_fn),
-        task_id=Int(ctx.id()),
+        task_id=Int(ctx.device().id),
     ):
         var max_prompt_len: Int = Int(q.dim[0]())
 
-        if case .Some(q_max_seq_len) = q_max_seq_len:
+        if case .some(q_max_seq_len) = q_max_seq_len:
             max_prompt_len = q_max_seq_len
         var cro_buf = _ragged_offsets_view(cache_row_offsets)
         var k_operand = RaggedMHAOperand(_ragged_kv_view(k), cro_buf)
@@ -3165,7 +4699,7 @@ def flare_mla_prefill[
             WN=num_keys_per_block,
             algorithm=FlashAttentionAlgorithm.FLASH_ATTENTION_2,
         )
-        flare_mla_prefill_dispatch[
+        kernels.prefill_dispatch[
             kv_num_heads=kv_num_heads,
             q_depth=q_depth,
             cache_depth=cache_depth,
@@ -3194,18 +4728,18 @@ def flare_mla_prefill[
     scale_dtype: DType,
     //,
 ](
-    output: TileTensor[mut=True, address_space=.GENERIC, ...],
-    q_nope: TileTensor[dtype, address_space=.GENERIC, ...],
-    q_rope: TileTensor[address_space=.GENERIC, ...],
-    q_scale: TileTensor[scale_dtype, address_space=.GENERIC, ...],
-    k: TileTensor[address_space=.GENERIC, ...],
-    k_scales: TileTensor[scale_dtype, address_space=.GENERIC, ...],
-    v: TileTensor[address_space=.GENERIC, ...],
-    k_rope: TileTensor[address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, address_space=.generic, ...],
+    q_nope: TileTensor[dtype, address_space=.generic, ...],
+    q_rope: TileTensor[address_space=.generic, ...],
+    q_scale: TileTensor[scale_dtype, address_space=.generic, ...],
+    k: TileTensor[address_space=.generic, ...],
+    k_scales: TileTensor[scale_dtype, address_space=.generic, ...],
+    v: TileTensor[address_space=.generic, ...],
+    k_rope: TileTensor[address_space=.generic, ...],
     mask_functor: mask_t,
-    valid_length: TileTensor[.uint32, address_space=.GENERIC, ...],
+    valid_length: TileTensor[.uint32, address_space=.generic, ...],
     cache_row_offsets: TileTensor[
-        mut=True, .uint32, address_space=.GENERIC, ...
+        mut=True, .uint32, address_space=.generic, ...
     ],
     scale: Float32,
     ctx: DeviceContext,
@@ -3219,23 +4753,23 @@ def flare_mla_prefill[
                 [
                     trace_arg(
                         "q_nope",
-                        coord_to_index_list(q_nope.layout.shape_coord()),
+                        q_nope.layout.shape_coord(),
                     ),
                     trace_arg(
                         "q_rope",
-                        coord_to_index_list(q_rope.layout.shape_coord()),
+                        q_rope.layout.shape_coord(),
                     ),
                     trace_arg(
                         "k",
-                        coord_to_index_list(k.layout.shape_coord()),
+                        k.layout.shape_coord(),
                     ),
                     trace_arg(
                         "v",
-                        coord_to_index_list(v.layout.shape_coord()),
+                        v.layout.shape_coord(),
                     ),
                     trace_arg(
                         "output",
-                        coord_to_index_list(output.layout.shape_coord()),
+                        output.layout.shape_coord(),
                     ),
                 ]
             )
@@ -3246,7 +4780,7 @@ def flare_mla_prefill[
         Trace[
             TraceLevel.OP, target=ctx.default_device_info.api
         ]._get_detail_str(description_fn),
-        task_id=Int(ctx.id()),
+        task_id=Int(ctx.device().id),
     ):
         var max_prompt_len: Int = Int(q_nope.dim[0]())
 
@@ -3254,7 +4788,7 @@ def flare_mla_prefill[
             "q_scale must be a per token scale 2D tensor of [batch_size *"
             " seq_len, 1]"
         )
-        if case .Some(q_max_seq_len) = q_max_seq_len:
+        if case .some(q_max_seq_len) = q_max_seq_len:
             max_prompt_len = q_max_seq_len
 
         comptime assert k_scales.rank == 2, (
@@ -3330,18 +4864,18 @@ def flare_mla_prefill[
     scale_dtype: DType,
     //,
 ](
-    output: TileTensor[mut=True, address_space=.GENERIC, ...],
-    q_nope: TileTensor[dtype, address_space=.GENERIC, ...],
-    q_rope: TileTensor[address_space=.GENERIC, ...],
-    q_scale: TileTensor[scale_dtype, address_space=.GENERIC, ...],
-    k: TileTensor[address_space=.GENERIC, ...],
-    k_scales: TileTensor[scale_dtype, address_space=.GENERIC, ...],
-    v: TileTensor[address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, address_space=.generic, ...],
+    q_nope: TileTensor[dtype, address_space=.generic, ...],
+    q_rope: TileTensor[address_space=.generic, ...],
+    q_scale: TileTensor[scale_dtype, address_space=.generic, ...],
+    k: TileTensor[address_space=.generic, ...],
+    k_scales: TileTensor[scale_dtype, address_space=.generic, ...],
+    v: TileTensor[address_space=.generic, ...],
     k_rope: cache_t,
     mask_functor: mask_t,
-    valid_length: TileTensor[.uint32, address_space=.GENERIC, ...],
+    valid_length: TileTensor[.uint32, address_space=.generic, ...],
     cache_row_offsets: TileTensor[
-        mut=True, .uint32, address_space=.GENERIC, ...
+        mut=True, .uint32, address_space=.generic, ...
     ],
     scale: Float32,
     ctx: DeviceContext,
@@ -3355,23 +4889,23 @@ def flare_mla_prefill[
                 [
                     trace_arg(
                         "q_nope",
-                        coord_to_index_list(q_nope.layout.shape_coord()),
+                        q_nope.layout.shape_coord(),
                     ),
                     trace_arg(
                         "q_rope",
-                        coord_to_index_list(q_rope.layout.shape_coord()),
+                        q_rope.layout.shape_coord(),
                     ),
                     trace_arg(
                         "k",
-                        coord_to_index_list(k.layout.shape_coord()),
+                        k.layout.shape_coord(),
                     ),
                     trace_arg(
                         "v",
-                        coord_to_index_list(v.layout.shape_coord()),
+                        v.layout.shape_coord(),
                     ),
                     trace_arg(
                         "output",
-                        coord_to_index_list(output.layout.shape_coord()),
+                        output.layout.shape_coord(),
                     ),
                 ]
             )
@@ -3382,11 +4916,11 @@ def flare_mla_prefill[
         Trace[
             TraceLevel.OP, target=ctx.default_device_info.api
         ]._get_detail_str(description_fn),
-        task_id=Int(ctx.id()),
+        task_id=Int(ctx.device().id),
     ):
         var max_prompt_len: Int
 
-        if case .Some(q_max_seq_len) = q_max_seq_len:
+        if case .some(q_max_seq_len) = q_max_seq_len:
             max_prompt_len = q_max_seq_len
         else:
             max_prompt_len = Int(k_rope.max_prompt_length())
@@ -3452,201 +4986,268 @@ def flare_mla_prefill[
         )
 
 
-@inline(.always)
-def flare_mla_prefill_dispatch[
+@__llvm_metadata(`rocdl.waves_per_eu`=SIMDLength(2))
+@__llvm_metadata(
+    MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](
+        Int32(config.num_threads())
+    )
+)
+@__name(
+    t"mla_prefill_{q_type}_{output_type}_{q_depth}_{cache_depth}_nqh{config.num_heads}_nkvh{config.num_heads // group}",
+)
+def mla_prefill_amd[
+    q_type: DType,
     k_t: MHAOperand,
     v_t: MHAOperand,
     k_rope_t: MHAOperand,
-    mask_t: MHAMask,
-    dtype: DType,
     output_type: DType,
-    //,
-    kv_num_heads: Int,
-    config: MHAConfig[dtype],
+    mask_t: MHAMask,
+    valid_layout: TensorLayout,
+    config: MHAConfig,
+    group: Int = 128,
     q_depth: Int = 192,
     cache_depth: Int = 576,
     _ndbuffer_mha_operand: Bool = False,
+    v_depth: Int = config.depth,
+    split_kv: Bool = False,
 ](
-    output: TileTensor[mut=True, output_type, address_space=.GENERIC, ...],
-    q: TileTensor[dtype, address_space=.GENERIC, ...],
+    q_ptr: MutPointer[Scalar[q_type], MutAnyOrigin],
     k: k_t,
     v: v_t,
     k_rope: k_rope_t,
-    mask_functor: mask_t,
-    valid_length: TileTensor[.uint32, address_space=.GENERIC, ...],
-    max_prompt_len: Int,
+    output_ptr: MutPointer[Scalar[output_type], MutAnyOrigin],
     scale: Float32,
-    ctx: DeviceContext,
-    cache_offsets: OptionalReg[ImmutTileTensor1D[.uint32]] = None,
-) raises:
-    """Dispatches an MLA prefill request to the platform-specific kernel.
+    batch_size: Int32,
+    seq_len_arg: Int32,
+    valid_length_tt: TileTensor[.uint32, valid_layout, ImmAnyOrigin],
+    cache_offsets: OptionalReg[ImmutTileTensor1D[.uint32]],
+    mask: mask_t,
+    num_splits: Int32 = 1,
+    lse_ptr: OptionalReg[MutPointer[Float32, MutUntrackedOrigin]] = None,
+    total_rows_arg: Int32 = 0,
+):
+    var _batch_size = Int(batch_size)
+    var _seq_len_arg = Int(seq_len_arg)
+    var valid_length = valid_length_tt
+    comptime depth = config.depth
+    # Split-KV packs (batch, split) into grid.z, split-minor.
+    var batch_idx: Int
+    var split_idx = 0
+    comptime if split_kv:
+        batch_idx, split_idx = udivmod(block_idx.z, Int(num_splits))
+    else:
+        batch_idx = block_idx.z
 
-    Routes to `mla_sm100_prefill` on SM100 GPUs or enqueues the generic
-    `mla_prefill` kernel on other NVIDIA and AMD targets, computing the grid
-    and shared-memory layout from the MHA config.
+    # mha inputs
+    var seq_len: Int
+    var max_seq_len = _seq_len_arg
+    var num_keys: Int
+    var start_pos: UInt32 = 0
+    var cache_start_pos: UInt32 = 0
 
-    Parameters:
-        k_t: Key operand type backing `k` (inferred). Either
-            `RaggedMHAOperand` or `TileTensorMHAOperand`.
-        v_t: Value operand type backing `v` (inferred). Either
-            `RaggedMHAOperand` or `TileTensorMHAOperand`.
-        k_rope_t: KV cache operand type backing `k_rope` (inferred).
-            Either `KVCacheMHAOperand` or `TileTensorMHAOperand`.
-        mask_t: Mask functor type applied to attention scores (inferred).
-        dtype: Element type of `q` (inferred). Must be `bfloat16` or
-            `float8_e4m3fn`.
-        output_type: Element type of `output` (inferred). `bfloat16`
-            when `q` is `float8_e4m3fn`, else matches `q`.
-        kv_num_heads: Number of KV attention heads. Must be 1 for MLA.
-        config: MLA attention config carrying `num_heads`, `depth`, and
-            tile geometry (`block_m`, `block_n`, `block_k`).
-        q_depth: Q head dimension in elements (defaults to 192). For
-            DeepSeek V2/3, 192 = 128 nope + 64 rope.
-        cache_depth: KV cache head dimension in elements (defaults to
-            576). The absorbed-latent width of the paged MLA cache.
-        _ndbuffer_mha_operand: Whether the K/V/`k_rope` operands use
-            ND-buffer layout instead of the default TileTensor layout
-            (defaults to `False`).
+    with PDL():
+        # treat valid_lengths as a input_row_offsets
+        var start_of_seq = Int(valid_length[batch_idx])
+        var end_of_seq = Int(valid_length[batch_idx + 1])
+        seq_len = end_of_seq - start_of_seq
+
+        @inline(.always)
+        def q_block_idx() -> Int:
+            return block_idx.y
+
+        if seq_len < q_block_idx() * config.block_m():
+            return
+
+        comptime if _ndbuffer_mha_operand:
+            num_keys = k_rope.cache_length(batch_idx)
+            start_pos = UInt32(num_keys - seq_len)
+
+        else:
+            start_pos = UInt32(k_rope.cache_length(batch_idx))
+            num_keys = Int(start_pos) + seq_len
+
+        if case .some(cache_offsets_nd) = cache_offsets:
+            cache_start_pos = cache_offsets_nd[batch_idx][0]
+
+        var q_batch_offset = start_of_seq * q_depth * config.num_heads
+        var o_batch_offset = start_of_seq * v_depth * config.num_heads
+        # Each split owns a full `[total_rows, num_heads, v_depth]` partial
+        # output plane, and a `[num_splits, total_rows, num_heads]`
+        # log2-sum-exp stack the split indexes by its own `split_idx`.
+        # `total_rows_arg` is the host's `q.dim[0]`, the same row count the
+        # combine and the plane allocations use.
+        var split_total_rows = 0
+        comptime if split_kv:
+            debug_assert(
+                total_rows_arg > 0,
+                "split-KV MLA prefill requires total_rows_arg > 0",
+            )
+            split_total_rows = Int(total_rows_arg)
+            o_batch_offset += (
+                split_idx * split_total_rows * config.num_heads * v_depth
+            )
+
+        var attention = Attention[
+            config,
+            1,
+            False,
+            q_depth=q_depth,
+            output_depth=v_depth,
+            p_scale_in_exp=True,
+            # Sums each row's P values with packed adds and a log-depth tree
+            # (see `Softmax.packed_row_sum`).
+            packed_row_sum=True,
+            # Keep the per-key-tile mask classification in SALU (32-bit,
+            # wave-uniform); only the causal mask has that path.
+            uniform_mask_row=mask_t == CausalMask,
+        ](
+            output_ptr.unsafe_offset(o_batch_offset),
+            q_ptr.unsafe_offset(q_batch_offset),
+            k,
+            v,
+            mask,
+            None,
+            batch_idx,
+            scale,
+            seq_len,
+            num_keys,
+            Int(start_pos),
+            Int(cache_start_pos),
+        )
+        attention.mla_prefill[
+            split_kv=split_kv,
+            split_min_keys=AMD_MLA_PREFILL_SPLIT_MIN_KEYS,
+        ](
+            k_rope,
+            split_idx,
+            Int(num_splits),
+            lse_ptr,
+            start_of_seq,
+            split_total_rows,
+        )
+
+
+# Split sizes for the gfx950 part this kernel targets: the CTA target is two
+# generations of the 2-CTA/CU residency over 256 CUs, and both key floors were
+# measured against the causal mask that the split gate accepts.
+# TODO: derive the CTA target from the device's CU count and re-measure the
+# key floors for a non-causal prefill mask; until then a part with a different
+# CU count, or a split for another mask, reuses these.
+# Grid size (in CTAs) the split aims for: two generations of the 2-CTA/CU
+# residency on 256 CUs.
+comptime AMD_MLA_PREFILL_SPLIT_TARGET_CTAS = 1024
+# Key positions each split keeps off a grid smaller than
+# AMD_MLA_PREFILL_RESIDENT_CTAS, so a split stays loop-bound.
+comptime AMD_MLA_PREFILL_SPLIT_MIN_KEYS = 1024
+# CTA count at which the unsplit grid fills one residency generation of the GPU
+# (256 CUs with 2 CTAs each), leaving only the tail wave for a split to remove.
+comptime AMD_MLA_PREFILL_RESIDENT_CTAS = 512
+# Key positions each split keeps off a resident grid, where the fp32 partial
+# write and the combine have to earn back more than a tail wave.
+comptime AMD_MLA_PREFILL_FULL_GRID_SPLIT_MIN_KEYS = 16384
+comptime AMD_MLA_PREFILL_MAX_SPLITS = 32
+# Warps the split-KV combine launches per CTA: one (row, head) pair each.
+comptime AMD_MLA_PREFILL_COMBINE_WARPS = 4
+
+
+def amd_mla_prefill_num_splits(
+    num_heads: Int,
+    block_m: Int,
+    max_prompt_len: Int,
+    batch_size: Int,
+    num_keys: Int,
+) -> Int:
+    """Returns the KV split count for the AMD MLA prefill grid.
+
+    A split divides the per-CTA key range evenly, which needs a cached prefix
+    at least as long as the new tokens. Without a prefix the causal triangle
+    leaves the early query tiles few key tiles per split, so the fp32 partials
+    and the combine are not earned back by the extra CTAs.
+
+    When the unsplit grid already fills one residency generation
+    (AMD_MLA_PREFILL_RESIDENT_CTAS), a split removes only the tail wave, so
+    every split must keep AMD_MLA_PREFILL_FULL_GRID_SPLIT_MIN_KEYS keys for its
+    fp32 partial and the combine pass to be worth a launch (no split below 32K
+    keys). Smaller grids use the shorter AMD_MLA_PREFILL_SPLIT_MIN_KEYS bound.
 
     Args:
-        output: Output tensor with ragged rank-3 shape
-            `[total_q_tokens, num_heads, v_depth]`. Dtype is
-            `bfloat16` when `q` is `float8_e4m3fn`, else matches `q`.
-        q: Query tensor with ragged rank-3 shape
-            `[total_q_tokens, num_heads, q_depth]`.
-        k: Key operand (nope part). Carries the ragged K tensor and
-            row offsets.
-        v: Value operand. Carries the ragged V tensor and row offsets.
-        k_rope: KV cache operand providing the rope part of K, with
-            shape `[cache_len, 1, q_depth - depth]`.
-        mask_functor: Mask functor instance applied to attention scores.
-        valid_length: Per-batch `uint32` tensor of cumulative row offsets
-            with `batch_size + 1` entries; `offsets[b]` to
-            `offsets[b+1]` gives batch `b`'s token range.
-        max_prompt_len: Maximum query sequence length (tokens per batch
-            across all batches); drives the grid's M dimension.
-        scale: Softmax scale factor applied to QK^T.
-        ctx: Device context used to enqueue the kernel.
-        cache_offsets: Optional per-batch `uint32` tensor of starting
-            offsets into the paged KV cache; `None` when the cache is
-            contiguous.
+        num_heads: Query heads per device.
+        block_m: Query rows per CTA.
+        max_prompt_len: Longest query span in the batch.
+        batch_size: Number of sequences.
+        num_keys: Total keys across the batch.
+
+    Returns:
+        The number of KV splits, 1 when the unsplit grid is kept.
     """
-    comptime num_heads = config.num_heads
-    comptime depth = config.depth
-    comptime group = config.num_heads // kv_num_heads
-    comptime rank = output.rank
+    var keys_per_seq = ufloordiv(num_keys, max(batch_size, 1))
+    if keys_per_seq - max_prompt_len < max_prompt_len:
+        return 1
+    var ctas = num_heads * ceildiv(max_prompt_len, block_m) * batch_size
+    # A resident grid only gains from long splits; an underfilled one can take
+    # short ones.
+    var min_keys = AMD_MLA_PREFILL_SPLIT_MIN_KEYS
+    if ctas >= AMD_MLA_PREFILL_RESIDENT_CTAS:
+        min_keys = AMD_MLA_PREFILL_FULL_GRID_SPLIT_MIN_KEYS
+    var splits = min(
+        ceildiv(AMD_MLA_PREFILL_SPLIT_TARGET_CTAS, max(ctas, 1)),
+        ufloordiv(keys_per_seq, min_keys),
+        AMD_MLA_PREFILL_MAX_SPLITS,
+    )
+    return max(splits, 1)
 
-    # Per-head V / output width (`v_head_dim`), read from the output tensor's
-    # last dim. Decoupled from the non-rope Q/K width: DeepSeek has them equal
-    # (so this is byte-identical to the old behavior), GLM-style MLA does not.
-    # The decode path already derives this as `depth_v`.
-    comptime v_depth = type_of(output).static_shape[rank - 1]
 
-    comptime assert q_depth == type_of(q).static_shape[rank - 1]
-    comptime assert num_heads == type_of(q).static_shape[rank - 2]
-    comptime assert (
-        ctx.target.is_nvidia_gpu() or ctx.target.is_amd_gpu()
-    ), "flareMLA_prefill currently only supports Nvidia and AMD GPUs."
+@__llvm_metadata(
+    MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](
+        Int32(WARP_SIZE * AMD_MLA_PREFILL_COMBINE_WARPS)
+    )
+)
+@__name(t"mla_prefill_split_kv_combine_{output_type}_nqh{num_heads}_d{v_depth}")
+def mla_prefill_split_kv_combine[
+    output_type: DType,
+    num_heads: Int,
+    v_depth: Int,
+](
+    output_ptr: MutPointer[Scalar[output_type], MutUntrackedOrigin],
+    partial_ptr: ImmPointer[Float32, ImmUntrackedOrigin],
+    lse_ptr: ImmPointer[Float32, ImmUntrackedOrigin],
+    total_rows: Int32,
+    num_splits_arg: Int32,
+):
+    """Merges the KV splits of an AMD MLA prefill into the output.
 
-    var batch_size: Int = Int(valid_length.dim[0]()) - 1
-
-    if batch_size == 0 or max_prompt_len == 0:
+    One warp per (row, head): weights each split's normalized fp32 partial by
+    `exp2(lse_split - lse_max)`; splits with no key tiles (lse = -inf) are
+    skipped, so their unwritten partials are never read.
+    """
+    comptime assert v_depth % WARP_SIZE == 0, "v_depth must tile the warp"
+    comptime elems = v_depth // WARP_SIZE
+    var num_splits = Int(num_splits_arg)
+    var num_pairs = Int(total_rows) * num_heads
+    var pair = block_idx.x * AMD_MLA_PREFILL_COMBINE_WARPS + Int(warp_id())
+    if pair >= num_pairs:
         return
+    var lse_tt = TileTensor(lse_ptr, row_major((num_splits, num_pairs)))
+    var partial_tt = TileTensor(
+        partial_ptr, row_major((num_splits, num_pairs, Idx[v_depth]))
+    )
+    var output_tt = TileTensor(output_ptr, row_major((num_pairs, Idx[v_depth])))
+    var col = Int(lane_id()) * elems
 
-    comptime q_half_float = dtype in (DType.float16, DType.bfloat16)
+    var lse_max = min_or_neg_inf[DType.float32]()
+    for s in range(num_splits):
+        lse_max = max(lse_max, lse_tt[s, pair][0])
 
-    comptime BM = config.block_m()
-    comptime BN = config.block_n()
-    comptime BK = config.block_k()
-
-    comptime q_smem = BM * q_depth
-    comptime k_smem = BN * q_depth
-    comptime v_smem = BN * depth
-
-    comptime smem_use = (q_smem + k_smem + v_smem) * size_of[
-        config.dtype
-    ]() if ctx.target.is_nvidia_gpu() else 0
-
-    comptime if _is_sm10x_gpu(ctx.default_device_info):
-        comptime assert (
-            k_rope_t.dtype == .bfloat16 or k_rope_t.dtype == .float8_e4m3fn
-        ), "Only support bfloat16 or float8_e4m3fn for SM100"
-
-        mla_sm100_prefill[
-            config=config,
-            group=group,
-            q_depth=q_depth,
-            cache_depth=cache_depth,
-            _ndbuffer_mha_operand=_ndbuffer_mha_operand,
-            v_depth=v_depth,
-        ](
-            output,
-            q,
-            k,
-            v,
-            k_rope,
-            mask_functor,
-            valid_length,
-            DynamicInt(max_prompt_len),
-            scale,
-            batch_size,
-            ctx,
-        )
-
-    else:
-        comptime assert (
-            k_rope_t.dtype == .bfloat16 or ctx.target.is_amd_gpu()
-        ), (
-            "Only support bfloat16 for non-SM100 Nvidia GPUs; AMD supports"
-            " bfloat16 and float8_e4m3fn"
-        )
-
-        var q_device = q.to_device_buffer(ctx)
-        var output_device = output.to_device_buffer(ctx)
-
-        comptime kernel = mla_prefill[
-            config.dtype,
-            k_t,
-            v_t,
-            k_rope_t,
-            output.dtype,
-            mask_t,
-            type_of(valid_length).LayoutType,
-            config,
-            group=group,
-            q_depth=q_depth,
-            cache_depth=cache_depth,
-            _ndbuffer_mha_operand=_ndbuffer_mha_operand,
-            v_depth=v_depth,
-        ]
-        var grid_dim = LaunchDim(
-            ceildiv(max_prompt_len, BM),
-            config.num_heads,
-            batch_size,
-        ) if ctx.target.is_nvidia_gpu() else LaunchDim(
-            config.num_heads,
-            ceildiv(max_prompt_len, BM),
-            batch_size,
-        )
-        ctx.enqueue_function[kernel](
-            q_device,
-            k,
-            v,
-            k_rope,
-            output_device,
-            scale,
-            Int32(batch_size),
-            Int32(max_prompt_len),
-            valid_length.as_imm(),
-            cache_offsets,
-            mask_functor,
-            grid_dim=grid_dim,
-            block_dim=(config.num_threads(), 1, 1),
-            shared_mem_bytes=smem_use,
-            func_attribute=FuncAttribute.MAX_DYNAMIC_SHARED_SIZE_BYTES(
-                UInt32(smem_use)
-            ),
-        )
+    var acc = SIMD[DType.float32, elems](0)
+    var weight_sum = Float32(0)
+    for s in range(num_splits):
+        var lse = lse_tt[s, pair][0]
+        if lse == min_or_neg_inf[DType.float32]():
+            continue
+        var weight = exp2(lse - lse_max)
+        weight_sum += weight
+        acc += weight * partial_tt.load[width=elems]((s, pair, col))
+    output_tt.store((pair, col), (acc / weight_sum).cast[output_type]())
 
 
 @__llvm_metadata(`rocdl.waves_per_eu`=SIMDLength(2))
@@ -3658,7 +5259,7 @@ def flare_mla_prefill_dispatch[
 @__name(
     t"mla_prefill_{q_type}_{output_type}_{q_depth}_{cache_depth}_nqh{config.num_heads}_nkvh{config.num_heads // group}",
 )
-def mla_prefill[
+def mla_prefill_legacy[
     q_type: DType,
     k_t: MHAOperand,
     v_t: MHAOperand,
@@ -3681,7 +5282,7 @@ def mla_prefill[
     scale: Float32,
     batch_size: Int32,
     seq_len_arg: Int32,
-    valid_length_tt: TileTensor[.uint32, valid_layout, ImmutAnyOrigin],
+    valid_length_tt: TileTensor[.uint32, valid_layout, ImmAnyOrigin],
     cache_offsets: OptionalReg[ImmutTileTensor1D[.uint32]],
     mask: mask_t,
 ):
@@ -3698,37 +5299,33 @@ def mla_prefill[
     var start_pos: UInt32 = 0
     var cache_start_pos: UInt32 = 0
 
-    # treat valid_lengths as a input_row_offsets
-    var start_of_seq = Int(valid_length[batch_idx])
-    var end_of_seq = Int(valid_length[batch_idx + 1])
-    seq_len = end_of_seq - start_of_seq
+    with PDL():
+        # treat valid_lengths as a input_row_offsets
+        var start_of_seq = Int(valid_length[batch_idx])
+        var end_of_seq = Int(valid_length[batch_idx + 1])
+        seq_len = end_of_seq - start_of_seq
 
-    @inline(.always)
-    def q_block_idx() -> Int:
-        return block_idx.x if is_nvidia_gpu() else block_idx.y
+        @inline(.always)
+        def q_block_idx() -> Int:
+            return block_idx.x
 
-    # @inline(.always)
-    # def head_idx() -> Int:
-    #     return block_idx.y if is_nvidia_gpu() else block_idx.x
+        if seq_len < q_block_idx() * config.block_m():
+            return
 
-    if seq_len < q_block_idx() * config.block_m():
-        return
+        comptime if _ndbuffer_mha_operand:
+            num_keys = k_rope.cache_length(batch_idx)
+            start_pos = UInt32(num_keys - seq_len)
 
-    comptime if _ndbuffer_mha_operand:
-        num_keys = k_rope.cache_length(batch_idx)
-        start_pos = UInt32(num_keys - seq_len)
+        else:
+            start_pos = UInt32(k_rope.cache_length(batch_idx))
+            num_keys = Int(start_pos) + seq_len
 
-    else:
-        start_pos = UInt32(k_rope.cache_length(batch_idx))
-        num_keys = Int(start_pos) + seq_len
+        if case .some(cache_offsets_nd) = cache_offsets:
+            cache_start_pos = cache_offsets_nd[batch_idx][0]
 
-    if case .Some(cache_offsets_nd) = cache_offsets:
-        cache_start_pos = cache_offsets_nd[batch_idx][0]
+        var q_batch_offset = start_of_seq * q_depth * config.num_heads
+        var o_batch_offset = start_of_seq * v_depth * config.num_heads
 
-    var q_batch_offset = start_of_seq * q_depth * config.num_heads
-    var o_batch_offset = start_of_seq * v_depth * config.num_heads
-
-    comptime if is_nvidia_gpu():
         mla_prefill_single_batch[
             config=config,
             group=group,
@@ -3749,30 +5346,6 @@ def mla_prefill[
             mask,
             batch_idx,
         )
-    elif is_amd_gpu():
-        var attention = Attention[
-            config, 1, False, q_depth=q_depth, output_depth=v_depth
-        ](
-            output_ptr.unsafe_offset(o_batch_offset),
-            q_ptr.unsafe_offset(q_batch_offset),
-            k,
-            v,
-            mask,
-            None,
-            batch_idx,
-            scale,
-            seq_len,
-            num_keys,
-            Int(start_pos),
-            Int(cache_start_pos),
-        )
-        attention.mla_prefill(
-            k_rope,
-        )
-    else:
-        CompilationTarget.unsupported_target_error[
-            operation=__get_current_function_name()
-        ]()
 
 
 @inline(.always)
@@ -3890,12 +5463,12 @@ def mla_prefill_single_batch[
     comptime q_smem_size = BM * q_depth
     var q_smem = external_memory[
         Scalar[q_type],
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=alignment,
     ]()
     comptime q_smem_layout = row_major[BM, BK]()
     var q_smem_iter = TileTensorIter[
-        q_type, type_of(q_smem_layout), _, address_space=.SHARED
+        q_type, type_of(q_smem_layout), _, address_space=.shared
     ](q_smem, q_smem_layout, bound=q_smem_size)
     # There is one pre-allocated dynamic shared buffer.
     # Need to explicitly offset key after at query's end.
@@ -3908,7 +5481,7 @@ def mla_prefill_single_batch[
         k_type,
         type_of(k_smem_layout),
         _,
-        address_space=.SHARED,
+        address_space=.shared,
         circular=True,
     ](k_smem, k_smem_layout, bound=k_smem_size)
 
@@ -3921,7 +5494,7 @@ def mla_prefill_single_batch[
         v_type,
         type_of(v_smem_layout),
         _,
-        address_space=.SHARED,
+        address_space=.shared,
         circular=True,
     ](v_smem, v_smem_layout, bound=v_smem_size)
 
@@ -3929,7 +5502,7 @@ def mla_prefill_single_batch[
     var q_tile_idx = UInt32(block_idx.x)
 
     # Query global memory iterator
-    comptime q_gmem_tile_layout = TileLayout(
+    comptime q_gmem_tile_layout = Layout(
         Coord(Idx[BM], Idx[BK]), Coord(Idx[num_heads * q_depth], Idx[1])
     )
     var q_tile_num_rows = min(
@@ -3967,11 +5540,11 @@ def mla_prefill_single_batch[
     comptime p_frag_size = frag_size[2]
     comptime p_frag_simdwidth = p_frag_size // 2
 
-    var p_reg_tile = tt_stack_allocation[accum_type, address_space=.LOCAL](
+    var p_reg_tile = tt_stack_allocation[accum_type, address_space=.local](
         row_major[num_m_mmas * num_n_mmas, p_frag_size]()
     )
 
-    var output_reg_tile = tt_stack_allocation[accum_type, address_space=.LOCAL](
+    var output_reg_tile = tt_stack_allocation[accum_type, address_space=.local](
         row_major[num_m_mmas * num_n_mmas_output, p_frag_size]()
     ).fill(0)
 
@@ -4002,7 +5575,7 @@ def mla_prefill_single_batch[
         v_type,
         type_of(p_smem_layout),
         _,
-        address_space=.SHARED,
+        address_space=.shared,
         circular=True,
     ](p_smem, p_smem_layout, bound=BM * BN)
 
@@ -4067,23 +5640,23 @@ def mla_prefill_single_batch[
         if (
             mask.status(
                 UInt32(batch_idx),
-                Index[dtype=DType.uint32](
+                (
                     Int(q_tile_idx * UInt32(BM) + start_pos),
                     Int(UInt32(kv_tile_start_row) + cache_start_pos),
                 ),
-                Index[dtype=DType.uint32](BM, BN),
+                (Int(BM), Int(BN)),
             )
             == TileMaskStatus.FULL_MASK
         ):
             return
 
-        comptime k_gmem_tile_layout = TileLayout(
+        comptime k_gmem_tile_layout = Layout(
             Coord(Idx[BN], Idx[BK]), Coord(Idx[num_heads * depth], Idx[1])
         )
-        comptime v_gmem_tile_layout = TileLayout(
+        comptime v_gmem_tile_layout = Layout(
             Coord(Idx[BK], Idx[depth]), Coord(Idx[num_heads * depth], Idx[1])
         )
-        comptime k_rope_gmem_tile_layout = TileLayout(
+        comptime k_rope_gmem_tile_layout = Layout(
             Coord(Idx[BN], Idx[BK]),
             Coord(Idx[cache_num_heads * cache_depth], Idx[1]),
         )
@@ -4261,7 +5834,7 @@ def mla_prefill_single_batch[
 
                         comptime if masked:
                             p_reg_vec2[mma_id, i] = mask.mask(
-                                IndexList[4, element_type=.uint32](
+                                (
                                     block_idx.z,
                                     block_idx.y,
                                     Int(score_row_with_start_pos),
@@ -4281,24 +5854,19 @@ def mla_prefill_single_batch[
 
                         comptime if not not_last_iter:
                             p_reg_vec2[mma_id, i] = _kernel_mask(
-                                IndexList[2, element_type=.uint32](
-                                    Int(score_row), Int(score_col)
-                                ),
-                                IndexList[2, element_type=.uint32](
-                                    seq_len,
-                                    num_keys,
-                                ),
+                                (Int(score_row), Int(score_col)),
+                                (seq_len, num_keys),
                                 p_reg_vec2[mma_id, i],
                             )
 
         unswitch(
             mask.status(
                 UInt32(batch_idx),
-                Index[dtype=DType.uint32](
+                (
                     Int(q_tile_idx * UInt32(BM) + start_pos),
-                    UInt32(kv_tile_start_row) + cache_start_pos,
+                    Int(UInt32(kv_tile_start_row) + cache_start_pos),
                 ),
-                Index[dtype=DType.uint32](BM, BN),
+                (Int(BM), Int(BN)),
             )
             == TileMaskStatus.PARTIAL_MASK,
             _apply_mask,
@@ -4318,10 +5886,10 @@ def mla_prefill_single_batch[
             accum_type,
             # score layout by mma unit
             # TODO: generalize beyond 16x8 layout
-            Layout.row_major(2 * num_m_mmas, num_n_mmas),
+            coord[2 * num_m_mmas, num_n_mmas],
             # threads layout by warp
-            Layout.row_major(num_warps_m, num_warps_n),
-            Layout.row_major(8, 4),
+            coord[num_warps_m, num_warps_n],
+            coord[8, 4],
             use_exp2=True,
         ](
             output_reg_tile.reshape[type_of(reg_output_layout_by_mma_unit)](
@@ -4410,7 +5978,7 @@ def mla_prefill_single_batch[
                 accum_type,
                 type_of(p_reg_tile_layout),
                 _,
-                address_space=.LOCAL,
+                address_space=.local,
             ](
                 p_reg_tile,
                 p_reg_tile_layout,
@@ -4450,7 +6018,7 @@ def mla_prefill_single_batch[
     # The tile keeps its static BM-row shape so the copies distribute threads
     # the same way as the shared-memory source; `q_tile_num_rows` bounds the
     # rows actually stored.
-    comptime output_gmem_layout = TileLayout(
+    comptime output_gmem_layout = Layout(
         Coord(Idx[BM], Idx[depth]), Coord(Idx[num_heads * depth], Idx[1])
     )
     var output_gmem_tile = TileTensor[linear_idx_type=.int32](
@@ -4542,8 +6110,9 @@ def set_buffer_lengths_to_zero[
     comptime assert buffer_lengths.flat_rank == 1
     comptime MAX_CHUNKS = buffer_lengths.static_shape[0]
 
-    comptime for chunk_idx in range(MAX_CHUNKS):
-        buffer_lengths[chunk_idx] = 0
+    with PDL():
+        comptime for chunk_idx in range(MAX_CHUNKS):
+            buffer_lengths[chunk_idx] = 0
 
 
 @inline(.always)
@@ -4601,7 +6170,12 @@ def mla_prefill_plan[
     if batch_size == 0:
         # Fill buffer lengths with 0
         comptime kernel = set_buffer_lengths_to_zero[buffer_lengths.LayoutType,]
-        ctx.enqueue_function[kernel](buffer_lengths, grid_dim=1, block_dim=1)
+        ctx.enqueue_function[kernel](
+            buffer_lengths,
+            grid_dim=1,
+            block_dim=1,
+            attributes=pdl_launch_attributes(PDLLevel.ON),
+        )
     else:
         comptime kernel = mla_prefill_plan_kernel[
             buffer_row_offsets.LayoutType,
@@ -4620,6 +6194,7 @@ def mla_prefill_plan[
             buffer_token_size,
             grid_dim=(ceildiv(batch_size, 128), 1, 1),
             block_dim=(128, 1, 1),
+            attributes=pdl_launch_attributes(PDLLevel.ON),
         )
 
 
@@ -4704,81 +6279,84 @@ def mla_prefill_plan_kernel[
     if seq_idx >= batch_size:
         return
 
-    # Calculate starting position for this sequence.
-    # Note: the total cache length of each sequence is aligned to the page size.
-    var prev_row_offset = Int(input_row_offsets[0])
-    for i in range(seq_idx):
-        # The cache length that has been prefilled in previous forward passes.
-        var cache_length = k_cache.cache_length(i)
+    with PDL():
+        # Calculate starting position for this sequence.
+        # Note: the total cache length of each sequence is aligned to the page size.
+        var prev_row_offset = Int(input_row_offsets[0])
+        for i in range(seq_idx):
+            # The cache length that has been prefilled in previous forward passes.
+            var cache_length = k_cache.cache_length(i)
 
-        # account for the new input tokens.
-        var row_offset_i = Int(input_row_offsets[i + 1])
-        cache_length += row_offset_i - prev_row_offset
-        prev_row_offset = row_offset_i
+            # account for the new input tokens.
+            var row_offset_i = Int(input_row_offsets[i + 1])
+            cache_length += row_offset_i - prev_row_offset
+            prev_row_offset = row_offset_i
 
-        seq_start_pos += align_up(cache_length, page_size)
+            seq_start_pos += align_up(cache_length, page_size)
 
-    var curr_seq_len = align_up(
-        k_cache.cache_length(seq_idx)
-        + Int(input_row_offsets[seq_idx + 1])
-        - prev_row_offset,
-        page_size,
-    )
-
-    # which chunk this sequence starts in
-    var start_chunk = seq_start_pos // buffer_size
-    # The batch scheduler is expected to cap combined context so this
-    # never fires in practice. This is a backstop against that invariant ever
-    # breaking (which has happened before).
-    debug_assert(
-        start_chunk < MAX_CHUNKS,
-        (
-            "mla_prefill_plan_kernel: start_chunk exceeds MAX_CHUNKS; the"
-            " batch's combined context overflowed the prefill buffer"
-        ),
-    )
-    var processed_seq_len = UInt32(0)
-    var seq_len_left = curr_seq_len
-
-    # Fill buffer offsets for this sequence
-    comptime for chunk_idx in range(MAX_CHUNKS):
-        if chunk_idx < start_chunk:
-            buffer_row_offsets[chunk_idx, seq_idx] = UInt32(buffer_size)
-        elif chunk_idx == start_chunk:
-            buffer_row_offsets[chunk_idx, seq_idx] = UInt32(
-                seq_start_pos % buffer_size
-            )
-        else:
-            buffer_row_offsets[chunk_idx, seq_idx] = 0
-
-        cache_offsets[chunk_idx, seq_idx] = processed_seq_len
-
-        var chunk_len = min(
-            seq_len_left,
-            buffer_size - Int(buffer_row_offsets[chunk_idx, seq_idx]),
+        var curr_seq_len = align_up(
+            k_cache.cache_length(seq_idx)
+            + Int(input_row_offsets[seq_idx + 1])
+            - prev_row_offset,
+            page_size,
         )
-        processed_seq_len += UInt32(chunk_len)
-        seq_len_left -= chunk_len
 
-    # If this is the last sequence in the batch
-    if seq_idx == batch_size - 1:
-        var seq_end_pos = seq_start_pos + curr_seq_len
-        var end_chunk = ceildiv(seq_end_pos, buffer_size) - 1
+        # which chunk this sequence starts in
+        var start_chunk = seq_start_pos // buffer_size
+        # The batch scheduler is expected to cap combined context so this
+        # never fires in practice. This is a backstop against that invariant ever
+        # breaking (which has happened before).
+        debug_assert(
+            start_chunk < MAX_CHUNKS,
+            (
+                "mla_prefill_plan_kernel: start_chunk exceeds MAX_CHUNKS; the"
+                " batch's combined context overflowed the prefill buffer"
+            ),
+        )
+        var processed_seq_len = UInt32(0)
+        var seq_len_left = curr_seq_len
 
-        # Set buffer lengths for all chunks
+        # Fill buffer offsets for this sequence
         comptime for chunk_idx in range(MAX_CHUNKS):
-            if chunk_idx < end_chunk:
-                buffer_row_offsets[chunk_idx, seq_idx + 1] = UInt32(buffer_size)
-                buffer_lengths[chunk_idx] = Int32(buffer_size)
-            elif chunk_idx == end_chunk:
-                var last_chunk_len = seq_end_pos - end_chunk * buffer_size
-                buffer_row_offsets[chunk_idx, seq_idx + 1] = UInt32(
-                    last_chunk_len
+            if chunk_idx < start_chunk:
+                buffer_row_offsets[chunk_idx, seq_idx] = UInt32(buffer_size)
+            elif chunk_idx == start_chunk:
+                buffer_row_offsets[chunk_idx, seq_idx] = UInt32(
+                    seq_start_pos % buffer_size
                 )
-                buffer_lengths[chunk_idx] = Int32(last_chunk_len)
             else:
-                buffer_row_offsets[chunk_idx, seq_idx + 1] = 0
-                buffer_lengths[chunk_idx] = -1
+                buffer_row_offsets[chunk_idx, seq_idx] = 0
+
+            cache_offsets[chunk_idx, seq_idx] = processed_seq_len
+
+            var chunk_len = min(
+                seq_len_left,
+                buffer_size - Int(buffer_row_offsets[chunk_idx, seq_idx]),
+            )
+            processed_seq_len += UInt32(chunk_len)
+            seq_len_left -= chunk_len
+
+        # If this is the last sequence in the batch
+        if seq_idx == batch_size - 1:
+            var seq_end_pos = seq_start_pos + curr_seq_len
+            var end_chunk = ceildiv(seq_end_pos, buffer_size) - 1
+
+            # Set buffer lengths for all chunks
+            comptime for chunk_idx in range(MAX_CHUNKS):
+                if chunk_idx < end_chunk:
+                    buffer_row_offsets[chunk_idx, seq_idx + 1] = UInt32(
+                        buffer_size
+                    )
+                    buffer_lengths[chunk_idx] = Int32(buffer_size)
+                elif chunk_idx == end_chunk:
+                    var last_chunk_len = seq_end_pos - end_chunk * buffer_size
+                    buffer_row_offsets[chunk_idx, seq_idx + 1] = UInt32(
+                        last_chunk_len
+                    )
+                    buffer_lengths[chunk_idx] = Int32(last_chunk_len)
+                else:
+                    buffer_row_offsets[chunk_idx, seq_idx + 1] = 0
+                    buffer_lengths[chunk_idx] = -1
 
 
 # ===-----------------------------------------------------------------------===#
@@ -4807,12 +6385,10 @@ def _k_cache_to_buffer[
     comptime assert cache_offsets.flat_rank == 1
 
     @inline(.always)
-    def copy_fn[
-        width: Int, rank: Int, alignment: Int = 1
-    ](idx: IndexList[rank]) {var}:
-        comptime assert rank == 2, "rank should be equal to 2"
+    def copy_fn[width: Int, alignment: Int = 1](idx: Coord) {var}:
+        comptime assert idx.rank == 2, "rank should be equal to 2"
 
-        var global_token_idx = idx[0]
+        var global_token_idx = Int(idx[0])
 
         # KERN-3412: `length` can exceed the plan's real total. Past it, a
         # gather would read the shared null page through the LUT sentinel,
@@ -4822,7 +6398,7 @@ def _k_cache_to_buffer[
             buffer_row_offsets[buffer_row_offsets.num_elements() - 1]
         )
         if global_token_idx >= real_total_rows:
-            buffer.store(Coord(idx), SIMD[dtype, width](0))
+            buffer.store(idx, SIMD[dtype, width](0))
             return
 
         var batch_idx: Int = get_batch_from_row_offsets(
@@ -4835,7 +6411,7 @@ def _k_cache_to_buffer[
             + Int(cache_offsets[batch_idx])
         )
 
-        var head_dim_idx = idx[1]
+        var head_dim_idx = Int(idx[1])
 
         var cache_val = rebind[SIMD[dtype, width]](
             k_cache.load[width=width](
@@ -4843,7 +6419,7 @@ def _k_cache_to_buffer[
             ).cast[dtype]()
         )
 
-        buffer.store(Coord(idx), cache_val)
+        buffer.store(idx, cache_val)
 
     var launch_shape = Coord(Int(length), Int(buffer.dim[1]()))
     comptime target_simd_width = simd_width_of[dtype, target=context.target]()
@@ -4851,7 +6427,7 @@ def _k_cache_to_buffer[
     def copy_fn_unified[
         width: Int, alignment: Int = 1
     ](idx: Coord) {var copy_fn}:
-        copy_fn[width, idx.rank, alignment](coord_to_index_list(idx))
+        copy_fn[width, alignment](idx)
 
     _elementwise_impl_gpu[
         simd_width=target_simd_width,

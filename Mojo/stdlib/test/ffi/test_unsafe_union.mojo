@@ -64,8 +64,8 @@ def test_union_size() raises:
     # Union where Int64 is largest
     comptime U2 = UnsafeUnion[Int8, Int16, Int32, Int64]
     assert_equal(size_of[U2](), 8)
-    var u2 = U2(Int64.MAX_FINITE)
-    assert_equal(u2.unsafe_get[Int64](), Int64.MAX_FINITE)
+    var u2 = U2(Int64.max_finite)
+    assert_equal(u2.unsafe_get[Int64](), Int64.max_finite)
 
     # Single element union
     comptime U3 = UnsafeUnion[Int8]
@@ -146,8 +146,8 @@ def test_multiple_types() raises:
     var u = BigUnion(Int8(127))
     assert_equal(u.unsafe_get[Int8](), 127)
 
-    u.unsafe_set(Int64.MAX_FINITE)
-    assert_equal(u.unsafe_get[Int64](), Int64.MAX_FINITE)
+    u.unsafe_set(Int64.max_finite)
+    assert_equal(u.unsafe_get[Int64](), Int64.max_finite)
 
     u.unsafe_set(Float64(2.718281828))
     assert_almost_equal(u.unsafe_get[Float64](), 2.718281828, atol=0.01)
@@ -235,9 +235,9 @@ def test_trivial_struct_types() raises:
     assert_equal(pair.b, 20)
 
     # Store and retrieve TrivialSingle
-    u.unsafe_set(TrivialSingle(Int64.MAX_FINITE))
+    u.unsafe_set(TrivialSingle(Int64.max_finite))
     var single = u.unsafe_get[TrivialSingle]()
-    assert_equal(single.value, Int64.MAX_FINITE)
+    assert_equal(single.value, Int64.max_finite)
 
 
 def test_writable() raises:

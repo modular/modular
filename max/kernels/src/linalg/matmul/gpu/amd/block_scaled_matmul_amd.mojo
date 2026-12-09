@@ -71,12 +71,13 @@ from max.gpu import (
     warp_id,
 )
 from max.gpu.sync import barrier
-from max.gpu.host import DeviceContext
+from max.gpu.host import DeviceContext, GridBlockLaunchConfig
 from max.gpu.sync import (
     AMDScheduleBarrierMask,
     schedule_barrier,
     schedule_group_barrier,
 )
+from std.utils.coord import Coord
 from layout import (
     Coord,
     Idx,
@@ -84,11 +85,11 @@ from layout import (
     TensorEngine,
     TileTensor,
 )
-from layout.tile_layout import row_major, col_major
+from layout.layout import row_major, col_major
 from layout.tile_tensor import stack_allocation
 from layout.swizzle import Swizzle
 
-from std.utils import IndexList, StaticTuple
+from std.utils import StaticTuple
 from linalg.arch.amd.block_scaled_mma import (
     CDNA4F8F6F4MatrixFormat,
     cdna4_block_scaled_mfma,
@@ -204,7 +205,7 @@ def _swizzled_smem_off[
     """Flat `row*BK_BYTES + col_byte` in-tile byte offset, XOR-swizzled if enabled.
     """
     var off = row * BK_BYTES + col_byte
-    comptime if case .Some(swizzle_fn) = swizzle:
+    comptime if case .some(swizzle_fn) = swizzle:
         off = swizzle_fn(off)
     return off
 
@@ -215,7 +216,7 @@ def _swizzled_smem_off[
 
 
 struct BlockScaledMmaOp[
-    mma_shape: IndexList[3],  # (16, 16, 128) for MXFP4 and MXFP8 alike
+    mma_shape: Coord[Int, Int, Int],  # (16, 16, 128) for MXFP4 and MXFP8 alike
     num_m_mmas: Int,
     num_n_mmas: Int,
     num_k_tiles: Int,
@@ -375,19 +376,19 @@ struct BlockScaledMmaOp[
         .uint8,
         type_of(Self._a_reg_layout),
         MutUntrackedOrigin,
-        address_space=.LOCAL,
+        address_space=.local,
     ]
     var _b_reg: TileTensor[
         .uint8,
         type_of(Self._b_reg_layout),
         MutUntrackedOrigin,
-        address_space=.LOCAL,
+        address_space=.local,
     ]
     var _c_reg: TileTensor[
         .float32,
         type_of(Self._c_reg_layout),
         MutUntrackedOrigin,
-        address_space=.LOCAL,
+        address_space=.local,
     ]
 
     # Packed scale VGPRs: one Int32 per k_tile for A and B. Byte i of
@@ -400,13 +401,13 @@ struct BlockScaledMmaOp[
         .int32,
         type_of(Self._scale_layout),
         MutUntrackedOrigin,
-        address_space=.LOCAL,
+        address_space=.local,
     ]
     var _b_scale_packed: TileTensor[
         .int32,
         type_of(Self._scale_layout),
         MutUntrackedOrigin,
-        address_space=.LOCAL,
+        address_space=.local,
     ]
 
     @inline(.always)
@@ -421,21 +422,21 @@ struct BlockScaledMmaOp[
         comptime assert (
             Self.num_n_mmas <= 4
         ), "num_n_mmas must be <= 4 for packed scales"
-        self._a_reg = stack_allocation[DType.uint8, address_space=.LOCAL](
+        self._a_reg = stack_allocation[DType.uint8, address_space=.local](
             Self._a_reg_layout
         )
-        self._b_reg = stack_allocation[DType.uint8, address_space=.LOCAL](
+        self._b_reg = stack_allocation[DType.uint8, address_space=.local](
             Self._b_reg_layout
         )
-        self._c_reg = stack_allocation[DType.float32, address_space=.LOCAL](
+        self._c_reg = stack_allocation[DType.float32, address_space=.local](
             Self._c_reg_layout
         )
         _ = self._c_reg.fill(Float32(0))
         self._a_scale_packed = stack_allocation[
-            DType.int32, address_space=.LOCAL
+            DType.int32, address_space=.local
         ](Self._scale_layout)
         self._b_scale_packed = stack_allocation[
-            DType.int32, address_space=.LOCAL
+            DType.int32, address_space=.local
         ](Self._scale_layout)
         _ = self._a_scale_packed.fill(Int32(0))
         _ = self._b_scale_packed.fill(Int32(0))
@@ -449,8 +450,8 @@ struct BlockScaledMmaOp[
         k_tile_idx: Int, slot: Int = 0
     ](
         mut self,
-        a_smem_warp: TileTensor[.uint8, _, _, address_space=.SHARED, ...],
-        b_smem_warp: TileTensor[.uint8, _, _, address_space=.SHARED, ...],
+        a_smem_warp: TileTensor[.uint8, _, _, address_space=.shared, ...],
+        b_smem_warp: TileTensor[.uint8, _, _, address_space=.shared, ...],
     ):
         """Loads A/B fragments from row-major SMEM for k-tile `k_tile_idx`.
 
@@ -526,7 +527,7 @@ struct BlockScaledMmaOp[
         k_tile_idx: Int, slot: Int = 0
     ](
         mut self,
-        b_smem_warp: TileTensor[.uint8, _, _, address_space=.SHARED, ...],
+        b_smem_warp: TileTensor[.uint8, _, _, address_space=.shared, ...],
     ):
         """Loads B fragments for a power-of-two encoding (FP4 or FP8).
 
@@ -582,7 +583,7 @@ struct BlockScaledMmaOp[
         k_tile_idx: Int
     ](
         mut self,
-        a_smem_warp: TileTensor[.uint8, _, _, address_space=.SHARED, ...],
+        a_smem_warp: TileTensor[.uint8, _, _, address_space=.shared, ...],
     ):
         """A-side counterpart of `_load_b_frag_vectorized`.
 
@@ -621,7 +622,7 @@ struct BlockScaledMmaOp[
     @inline(.always)
     def load_a_frag_from_smem[
         k_tile_idx: Int
-    ](self, a_smem_warp: TileTensor[.uint8, _, _, address_space=.SHARED, ...],):
+    ](self, a_smem_warp: TileTensor[.uint8, _, _, address_space=.shared, ...],):
         """A-only variant of `load_frag_from_smem` for callers that source B
         elsewhere (e.g. preshuffled DRAM via PreshuffledBLoader).
 
@@ -720,8 +721,8 @@ struct BlockScaledMmaOp[
         k_tile_idx: Int
     ](
         mut self,
-        a_scale_smem_warp: TileTensor[.uint8, address_space=.SHARED, ...],
-        b_scale_smem_warp: TileTensor[.uint8, address_space=.SHARED, ...],
+        a_scale_smem_warp: TileTensor[.uint8, address_space=.shared, ...],
+        b_scale_smem_warp: TileTensor[.uint8, address_space=.shared, ...],
     ):
         """Load packed scale VGPRs for k-tile k_tile_idx from SMEM.
 
@@ -946,13 +947,13 @@ struct BlockScaledMatmulAMD[
         num_splits: Int = 1,
     ](
         c: TileTensor[out_dtype, c_layout, MutAnyOrigin, Engine=c_engine],
-        a: TileTensor[.uint8, a_layout, ImmutAnyOrigin, Engine=a_engine],
-        b: TileTensor[.uint8, b_layout, ImmutAnyOrigin, Engine=b_engine],
+        a: TileTensor[.uint8, a_layout, ImmAnyOrigin, Engine=a_engine],
+        b: TileTensor[.uint8, b_layout, ImmAnyOrigin, Engine=b_engine],
         sfa: TileTensor[
-            .float8_e8m0fnu, sfa_layout, ImmutAnyOrigin, Engine=sfa_engine
+            .float8_e8m0fnu, sfa_layout, ImmAnyOrigin, Engine=sfa_engine
         ],
         sfb: TileTensor[
-            .float8_e8m0fnu, sfb_layout, ImmutAnyOrigin, Engine=sfb_engine
+            .float8_e8m0fnu, sfb_layout, ImmAnyOrigin, Engine=sfb_engine
         ],
     ):
         """Block-scaled GEMM kernel with SMEM pipeline.
@@ -1025,13 +1026,13 @@ struct BlockScaledMatmulAMD[
         EpilogueFnType: ElementwiseEpilogueFn,
     ](
         c: TileTensor[out_dtype, c_layout, MutAnyOrigin, Engine=c_engine],
-        a: TileTensor[.uint8, a_layout, ImmutAnyOrigin, Engine=a_engine],
-        b: TileTensor[.uint8, b_layout, ImmutAnyOrigin, Engine=b_engine],
+        a: TileTensor[.uint8, a_layout, ImmAnyOrigin, Engine=a_engine],
+        b: TileTensor[.uint8, b_layout, ImmAnyOrigin, Engine=b_engine],
         sfa: TileTensor[
-            .float8_e8m0fnu, sfa_layout, ImmutAnyOrigin, Engine=sfa_engine
+            .float8_e8m0fnu, sfa_layout, ImmAnyOrigin, Engine=sfa_engine
         ],
         sfb: TileTensor[
-            .float8_e8m0fnu, sfb_layout, ImmutAnyOrigin, Engine=sfb_engine
+            .float8_e8m0fnu, sfb_layout, ImmAnyOrigin, Engine=sfb_engine
         ],
         epilogue_fn: EpilogueFnType,
     ):
@@ -1091,13 +1092,13 @@ struct BlockScaledMatmulAMD[
         ComputeFnType: ElementwiseComputeFn,
     ](
         c: TileTensor[out_dtype, c_layout, MutAnyOrigin, Engine=c_engine],
-        a: TileTensor[.uint8, a_layout, ImmutAnyOrigin, Engine=a_engine],
-        b: TileTensor[.uint8, b_layout, ImmutAnyOrigin, Engine=b_engine],
+        a: TileTensor[.uint8, a_layout, ImmAnyOrigin, Engine=a_engine],
+        b: TileTensor[.uint8, b_layout, ImmAnyOrigin, Engine=b_engine],
         sfa: TileTensor[
-            .float8_e8m0fnu, sfa_layout, ImmutAnyOrigin, Engine=sfa_engine
+            .float8_e8m0fnu, sfa_layout, ImmAnyOrigin, Engine=sfa_engine
         ],
         sfb: TileTensor[
-            .float8_e8m0fnu, sfb_layout, ImmutAnyOrigin, Engine=sfb_engine
+            .float8_e8m0fnu, sfb_layout, ImmAnyOrigin, Engine=sfb_engine
         ],
         compute_fn: ComputeFnType,
     ):
@@ -1157,13 +1158,13 @@ struct BlockScaledMatmulAMD[
         has_compute_fn: Bool,
     ](
         c: TileTensor[out_dtype, c_layout, MutAnyOrigin, Engine=c_engine],
-        a: TileTensor[.uint8, a_layout, ImmutAnyOrigin, Engine=a_engine],
-        b: TileTensor[.uint8, b_layout, ImmutAnyOrigin, Engine=b_engine],
+        a: TileTensor[.uint8, a_layout, ImmAnyOrigin, Engine=a_engine],
+        b: TileTensor[.uint8, b_layout, ImmAnyOrigin, Engine=b_engine],
         sfa: TileTensor[
-            .float8_e8m0fnu, sfa_layout, ImmutAnyOrigin, Engine=sfa_engine
+            .float8_e8m0fnu, sfa_layout, ImmAnyOrigin, Engine=sfa_engine
         ],
         sfb: TileTensor[
-            .float8_e8m0fnu, sfb_layout, ImmutAnyOrigin, Engine=sfb_engine
+            .float8_e8m0fnu, sfb_layout, ImmAnyOrigin, Engine=sfb_engine
         ],
         epilogue_fn: EpilogueFnType,
         compute_fn: ComputeFnType,
@@ -1251,28 +1252,28 @@ struct BlockScaledMatmulAMD[
             "num_stages must be 1 (single-buffer schedule) or 2 (LDS"
             " ping-pong); deeper rings are not implemented"
         )
-        var a_smem = stack_allocation[DType.uint8, address_space=.SHARED](
+        var a_smem = stack_allocation[DType.uint8, address_space=.shared](
             row_major[num_stages * Self.BM, A_SMEM_ROW_BYTES]()
         )
-        var b_smem = stack_allocation[DType.uint8, address_space=.SHARED](
+        var b_smem = stack_allocation[DType.uint8, address_space=.shared](
             row_major[num_stages * Self.BN, B_SMEM_ROW_BYTES]()
         )
 
         comptime scales_per_mma = Self.scales_per_mma
-        var sfa_smem = stack_allocation[DType.uint8, address_space=.SHARED](
+        var sfa_smem = stack_allocation[DType.uint8, address_space=.shared](
             row_major[num_stages * Self.BM, scales_per_mma * num_k_tiles]()
         )
-        var sfb_smem = stack_allocation[DType.uint8, address_space=.SHARED](
+        var sfb_smem = stack_allocation[DType.uint8, address_space=.shared](
             row_major[num_stages * Self.BN, scales_per_mma * num_k_tiles]()
         )
 
         # Scale staging: GMEM read at LOAD_DRAM, LDS write at STORE_SMEM.
         # A direct SMEM write aliases the MFMA scale operand.
         comptime SCALE_WORDS_PER_ROW = (scales_per_mma * num_k_tiles) // 4
-        var sfa_load_reg = stack_allocation[DType.int32, address_space=.LOCAL](
+        var sfa_load_reg = stack_allocation[DType.int32, address_space=.local](
             row_major[1, SCALE_WORDS_PER_ROW]()
         )
-        var sfb_load_reg = stack_allocation[DType.int32, address_space=.LOCAL](
+        var sfb_load_reg = stack_allocation[DType.int32, address_space=.local](
             row_major[1, SCALE_WORDS_PER_ROW]()
         )
 
@@ -1309,10 +1310,10 @@ struct BlockScaledMatmulAMD[
 
         # Register buffers for DRAM loads (one per matrix). Sized per
         # matrix so BM != BN works.
-        var a_load_reg = stack_allocation[DType.uint8, address_space=.LOCAL](
+        var a_load_reg = stack_allocation[DType.uint8, address_space=.local](
             row_major[1, a_reg_elems]()
         )
-        var b_load_reg = stack_allocation[DType.uint8, address_space=.LOCAL](
+        var b_load_reg = stack_allocation[DType.uint8, address_space=.local](
             row_major[1, b_reg_elems]()
         )
 
@@ -1330,7 +1331,7 @@ struct BlockScaledMatmulAMD[
 
         # === MMA operator ===
         var mma_op = BlockScaledMmaOp[
-            mma_shape=IndexList[3](Self.MMA_M, Self.MMA_N, Self.MMA_K),
+            mma_shape=(Self.MMA_M, Self.MMA_N, Self.MMA_K),
             num_m_mmas=num_m_mmas,
             num_n_mmas=num_n_mmas,
             num_k_tiles=num_k_tiles,
@@ -1388,6 +1389,7 @@ struct BlockScaledMatmulAMD[
         var k_scale_counter = split_id * tiles_per_split
 
         @inline(.always)
+        @__allow_legacy_any_origin_fields
         def load_tiles_from_dram() {mut k_counter, imm}:
             """Load one BK-wide tile from DRAM to register buffers."""
             var a_block = a_blockrow.tile[Self.BM, A_BK_BYTES](0, k_counter)
@@ -1475,6 +1477,7 @@ struct BlockScaledMatmulAMD[
                     store_b()
 
         @inline(.always)
+        @__allow_legacy_any_origin_fields
         def load_scales_from_dram() {mut k_scale_counter, imm}:
             """Cooperatively read one BK iteration's scale tiles to registers.
 
@@ -1661,6 +1664,10 @@ struct BlockScaledMatmulAMD[
                                 schedule_group_barrier(
                                     AMDScheduleBarrierMask.MFMA, Int32(wait), 0
                                 )
+                            case _:
+                                pass
+                    case _:
+                        pass
 
             # Prologue.
             comptime for i in range(len(schedule.prologue)):
@@ -1879,6 +1886,7 @@ def _launch_block_scaled_impl[
     *,
     has_epilogue_fn: Bool,
     has_compute_fn: Bool,
+    stages: Int = 0,
 ](
     c: TileTensor[mut=True, ...],
     a: TileTensor,
@@ -1892,7 +1900,8 @@ def _launch_block_scaled_impl[
 ) raises:
     """`_launch_block_scaled`, optionally routing the output through
     `epilogue_fn` or `compute_fn` (selected by `has_epilogue_fn` and
-    `has_compute_fn`)."""
+    `has_compute_fn`). `stages` overrides the pipeline depth the tile gate
+    below would pick (0 keeps the gate), so a tile sweep can hold it fixed."""
     # Depth-2 LDS ping-pong: at BK=128 the K-sub-tile is one deep, so the
     # single-buffer body cannot overlap ds_write with MFMA. VGPR-bound, so 2x
     # LDS costs no occupancy (64 KiB of the 160 KiB budget at BM=BN=128).
@@ -1905,7 +1914,7 @@ def _launch_block_scaled_impl[
     # MXFP6 dense dispatch below for which shapes actually take this tile.
     comptime _a_bk_bytes = (BK_ELEMS * matrix_format.bits_per_element()) // 8
     comptime _k_tiles_total = type_of(a).static_shape[1] // _a_bk_bytes
-    comptime num_stages = 2 if (
+    comptime gated_stages = 2 if (
         (
             matrix_format == CDNA4F8F6F4MatrixFormat.FLOAT8_E4M3
             or matrix_format == CDNA4F8F6F4MatrixFormat.FLOAT6_E2M3
@@ -1923,6 +1932,7 @@ def _launch_block_scaled_impl[
         and _k_tiles_total >= 2
         and _k_tiles_total % 2 == 0
     ) else 1
+    comptime num_stages = stages if stages else gated_stages
     comptime Kernel = BlockScaledMatmulAMD[
         BM=BM,
         BN=BN,
@@ -1961,9 +1971,11 @@ def _launch_block_scaled_impl[
             b,
             a_scales,
             b_scales,
+            execution_config=GridBlockLaunchConfig(
+                grid_dim=(ceildiv(N, BN), ceildiv(M, BM)),
+                block_dim=Kernel.num_threads,
+            ),
             host_args=(epilogue_fn,),
-            grid_dim=(ceildiv(N, BN), ceildiv(M, BM)),
-            block_dim=Kernel.num_threads,
         )
     elif has_compute_fn:
         comptime kernel = Kernel.run_with_compute_fn[
@@ -1986,9 +1998,11 @@ def _launch_block_scaled_impl[
             b,
             a_scales,
             b_scales,
+            execution_config=GridBlockLaunchConfig(
+                grid_dim=(ceildiv(N, BN), ceildiv(M, BM)),
+                block_dim=Kernel.num_threads,
+            ),
             host_args=(compute_fn,),
-            grid_dim=(ceildiv(N, BN), ceildiv(M, BM)),
-            block_dim=Kernel.num_threads,
         )
     else:
         comptime kernel = Kernel.run[
@@ -2010,8 +2024,10 @@ def _launch_block_scaled_impl[
             b,
             a_scales,
             b_scales,
-            grid_dim=(ceildiv(N, BN), ceildiv(M, BM)),
-            block_dim=Kernel.num_threads,
+            execution_config=GridBlockLaunchConfig(
+                grid_dim=(ceildiv(N, BN), ceildiv(M, BM)),
+                block_dim=Kernel.num_threads,
+            ),
         )
 
 
@@ -2030,6 +2046,7 @@ def _launch_block_scaled_split_k[
         CDNA4F8F6F4MatrixFormat.FLOAT4_E2M1 if lane_bytes
         == 16 else CDNA4F8F6F4MatrixFormat.FLOAT8_E4M3
     ),
+    b_matrix_format: CDNA4F8F6F4MatrixFormat = matrix_format,
 ](
     c: TileTensor[mut=True, ...],
     a: TileTensor,
@@ -2054,6 +2071,7 @@ def _launch_block_scaled_split_k[
         MMA_N=MMA_N,
         MMA_K=MMA_K,
         matrix_format=matrix_format,
+        b_matrix_format=b_matrix_format,
         has_epilogue_fn=False,
         has_compute_fn=False,
     ](
@@ -2083,9 +2101,11 @@ def _launch_block_scaled_split_k_impl[
     MMA_N: Int = 16,
     MMA_K: Int = 128,
     matrix_format: CDNA4F8F6F4MatrixFormat = CDNA4F8F6F4MatrixFormat.FLOAT4_E2M1,
+    b_matrix_format: CDNA4F8F6F4MatrixFormat = matrix_format,
     *,
     has_epilogue_fn: Bool,
     has_compute_fn: Bool,
+    stages: Int = 1,
 ](
     c: TileTensor[mut=True, ...],
     a: TileTensor,
@@ -2098,6 +2118,9 @@ def _launch_block_scaled_split_k_impl[
     ctx: DeviceContext,
 ) raises:
     """Inter-block split-K launch of BlockScaledMatmulAMD + reduce.
+
+    `stages` is the matmul's pipeline depth: 1 (the single-buffer schedule)
+    unless a caller asks for the depth-2 LDS ping-pong.
 
     Mirrors `amd_4wave_split_k_matmul`: allocate a `(num_splits * M, N)`
     float32 workspace, launch the matmul over a `grid_dim.z = num_splits`
@@ -2123,7 +2146,9 @@ def _launch_block_scaled_split_k_impl[
         BK_ELEMS=BK_ELEMS,
         WM=WM,
         WN=WN,
+        num_stages=stages,
         matrix_format=matrix_format,
+        b_matrix_format=b_matrix_format,
     ]
     comptime N = type_of(c).static_shape[1]
     comptime c_dtype = type_of(c).dtype
@@ -2168,8 +2193,10 @@ def _launch_block_scaled_split_k_impl[
         b,
         a_scales,
         b_scales,
-        grid_dim=(ceildiv(N, BN), ceildiv(M, BM), num_splits),
-        block_dim=Kernel.num_threads,
+        execution_config=GridBlockLaunchConfig(
+            grid_dim=(ceildiv(N, BN), ceildiv(M, BM), num_splits),
+            block_dim=Kernel.num_threads,
+        ),
     )
 
     # Reduce + cast on the same stream — naturally serialized after the
@@ -2192,9 +2219,11 @@ def _launch_block_scaled_split_k_impl[
             Int32(total_elems),
             Int32(elems_per_split),
             Int32(N),
+            execution_config=GridBlockLaunchConfig(
+                grid_dim=num_blocks,
+                block_dim=block_dim_x,
+            ),
             host_args=(epilogue_fn,),
-            grid_dim=num_blocks,
-            block_dim=block_dim_x,
         )
     elif has_compute_fn:
         comptime reduce_kernel = _split_k_reduce_kernel_compute_fn[
@@ -2210,9 +2239,11 @@ def _launch_block_scaled_split_k_impl[
             Int32(total_elems),
             Int32(elems_per_split),
             Int32(N),
+            execution_config=GridBlockLaunchConfig(
+                grid_dim=num_blocks,
+                block_dim=block_dim_x,
+            ),
             host_args=(compute_fn,),
-            grid_dim=num_blocks,
-            block_dim=block_dim_x,
         )
     else:
         comptime reduce_kernel = _split_k_reduce_kernel[
@@ -2227,8 +2258,10 @@ def _launch_block_scaled_split_k_impl[
             Int32(total_elems),
             Int32(elems_per_split),
             Int32(N),
-            grid_dim=num_blocks,
-            block_dim=block_dim_x,
+            execution_config=GridBlockLaunchConfig(
+                grid_dim=num_blocks,
+                block_dim=block_dim_x,
+            ),
         )
 
     # Keep the workspace alive until both kernels are enqueued.
@@ -2241,15 +2274,12 @@ def _pick_num_splits[
     BN: Int,
     BK_BYTES: Int,
     cta_cap: Int,
-    max_splits: Int = K_BYTES,
 ]() -> Int:
     """Comptime split-K factor for the small-M decode regime.
 
     Picks the largest `num_splits` such that the split is legal, the
     resulting CTA count `ceildiv(N, BN) * num_splits` stays under
-    `cta_cap`, and `num_splits <= max_splits`. Cap here, not with
-    `min(pick(), cap)`: that can name a factor that does not divide K.
-    Legality (mirrors `BlockScaledMatmulAMD.run`'s split-K asserts):
+    `cta_cap`. Legality (mirrors `BlockScaledMatmulAMD.run`'s split-K asserts):
       * `K_BYTES % num_splits == 0`, and
       * `(K_BYTES // num_splits) % BK_BYTES == 0`
     i.e. `num_splits` divides `K_BYTES // BK_BYTES`. Additionally each
@@ -2274,26 +2304,9 @@ def _pick_num_splits[
             and (K_BYTES // s) % BK_BYTES == 0
             and (K_BYTES // s) >= 2 * BK_BYTES
             and n_blocks * s <= cta_cap
-            and s <= max_splits
         ):
             best = s
     return best
-
-
-def _sk_perf_clamped_max_m[
-    lane_bytes: Int, N: Int, K_BYTES: Int, workspace_max_m: Int
-]() -> Int:
-    """Largest M the split-K route may claim.
-
-    Clamps the workspace ceiling to 320 at MXFP8 (N=6144, K=2048); other
-    shapes keep the byte budget.
-    """
-    # Measured o_proj crossover. Do not drop below 256: the dense path's
-    # latency floor loses to split-K at M=128.
-    comptime SK_PERF_MAX_M = 320
-    return min(workspace_max_m, SK_PERF_MAX_M) if (
-        lane_bytes == 32 and N == 6144 and K_BYTES == 2048
-    ) else workspace_max_m
 
 
 def block_scaled_matmul_amd[
@@ -2301,6 +2314,7 @@ def block_scaled_matmul_amd[
     MMA_N: Int = 16,
     MMA_K: Int = 128,
     lane_bytes: Int = 16,
+    b_lane_bytes: Int = 0,
 ](
     c: TileTensor[mut=True, ...],
     a: TileTensor[mut=False, .uint8, ...],
@@ -2317,8 +2331,8 @@ def block_scaled_matmul_amd[
     during the store epilogue.
 
     Tile shape is selected at runtime based on M to match the expected
-    arithmetic intensity regime (decode vs. prefill). A proper
-    (N, K)-keyed dispatch table is planned for a follow-up PR.
+    arithmetic intensity regime (decode vs. prefill). MiniMax M3.1's MXFP8
+    shapes read it from a measured (N, K)-keyed table of M bands.
 
     Parameters:
         MMA_M: MFMA tile rows. Default 16. Pass 32 to opt into the
@@ -2329,6 +2343,10 @@ def block_scaled_matmul_amd[
         MMA_K: MFMA K-depth in logical FP4 elements. Default 128.
         lane_bytes: Operand bytes per lane per MFMA: 16 (MXFP4, default) or
             32 (MXFP8), which selects the operand format and byte extents.
+        b_lane_bytes: Operand bytes per lane for B only. 0 (default) uses
+            `lane_bytes`, i.e. A and B share an encoding; 16 against
+            `lane_bytes=32` selects the mixed E4M3 A x E2M1 B pair, where
+            B's K extent is half of A's.
 
     Args:
         c: Output [M, N] (any float dtype, e.g. float32 or bfloat16).
@@ -2343,6 +2361,7 @@ def block_scaled_matmul_amd[
         MMA_N=MMA_N,
         MMA_K=MMA_K,
         lane_bytes=lane_bytes,
+        b_lane_bytes=b_lane_bytes,
         has_epilogue_fn=False,
         has_compute_fn=False,
     ](c, a, b, a_scales, b_scales, no_epilogue_fn, no_compute_fn, ctx)
@@ -2355,6 +2374,7 @@ def block_scaled_matmul_amd[
     MMA_N: Int = 16,
     MMA_K: Int = 128,
     lane_bytes: Int = 16,
+    b_lane_bytes: Int = 0,
 ](
     c: TileTensor[mut=True, ...],
     a: TileTensor[mut=False, .uint8, ...],
@@ -2376,6 +2396,8 @@ def block_scaled_matmul_amd[
         MMA_N: MFMA tile cols.
         MMA_K: MFMA K-depth in logical elements.
         lane_bytes: 16 (MXFP4) or 32 (MXFP8).
+        b_lane_bytes: Operand bytes per lane for B only (see the other
+            overload); 0 shares A's encoding.
 
     Args:
         c: Output [M, N]. Only its shape is read.
@@ -2391,6 +2413,7 @@ def block_scaled_matmul_amd[
         MMA_N=MMA_N,
         MMA_K=MMA_K,
         lane_bytes=lane_bytes,
+        b_lane_bytes=b_lane_bytes,
         has_epilogue_fn=True,
         has_compute_fn=False,
     ](c, a, b, a_scales, b_scales, epilogue_fn, no_compute_fn, ctx)
@@ -2403,6 +2426,7 @@ def block_scaled_matmul_amd[
     MMA_N: Int = 16,
     MMA_K: Int = 128,
     lane_bytes: Int = 16,
+    b_lane_bytes: Int = 0,
 ](
     c: TileTensor[mut=True, ...],
     a: TileTensor[mut=False, .uint8, ...],
@@ -2423,6 +2447,8 @@ def block_scaled_matmul_amd[
         MMA_N: MFMA tile cols.
         MMA_K: MFMA K-depth in logical elements.
         lane_bytes: 16 (MXFP4) or 32 (MXFP8).
+        b_lane_bytes: Operand bytes per lane for B only (see the other
+            overload); 0 shares A's encoding.
 
     Args:
         c: Output [M, N].
@@ -2438,9 +2464,110 @@ def block_scaled_matmul_amd[
         MMA_N=MMA_N,
         MMA_K=MMA_K,
         lane_bytes=lane_bytes,
+        b_lane_bytes=b_lane_bytes,
         has_epilogue_fn=False,
         has_compute_fn=True,
     ](c, a, b, a_scales, b_scales, no_epilogue_fn, compute_fn, ctx)
+
+
+@fieldwise_init
+struct _MXFP8Band(Copyable, Movable):
+    """One M band of a shape's MXFP8 tile table: every M above the previous
+    band's `max_m` and up to this one's launches this tile."""
+
+    var max_m: Int
+    var BM: Int
+    var BN: Int
+    var BK_ELEMS: Int
+    var WM: Int
+    var WN: Int
+    var num_splits: Int
+    """1 launches the plain kernel; more splits K and adds the reduce."""
+    var stages: Int
+    """1 is the single-buffer schedule, 2 the LDS ping-pong."""
+
+
+def _m3_mxfp8_bands(lane_bytes: Int, N: Int, K: Int) -> List[_MXFP8Band]:
+    """Returns the measured MI355X tile table for a MiniMax M3.1 dense MXFP8
+    GEMM at TP4, or an empty list for any other shape or format.
+
+    Args:
+        lane_bytes: Operand bytes per lane per MFMA; only 32 (MXFP8) has bands.
+        N: Output columns.
+        K: Reduction depth in elements.
+
+    Returns:
+        The bands in increasing `max_m`; the last one takes every larger M.
+    """
+    # The closed-form buckets in `_block_scaled_matmul_amd_heuristic` derive
+    # the split from a CTA cap, so on these shapes they split K 4-12 ways out
+    # to M=320-1213 and never pair a small tile with the ping-pong. Each band
+    # is the fastest of 34 fixed configs of this kernel at M = 1, 8, 32, ...,
+    # 4096 (median of 50 calls, weights rotated past the MALL, every config
+    # checked against an FP32 reference): 1.006x the per-point best at the
+    # geomean, 1.09x at worst. Edges started at the geometric midpoints and
+    # moved where an in-between M measured otherwise; a BM=16 tile runs to
+    # M=16 because it is one M-tile either way. A config within ~3% of a
+    # band's best was preferred when it already serves a neighbor, to keep
+    # each shape's kernel count down. Against the buckets, same GPU at 22 M
+    # per shape, the table is 0.73-0.98x per forward pass for T = 16..4096.
+    #
+    # Columns: max_m, BM, BN, BK_ELEMS, WM, WN, num_splits, stages. Every
+    # split workspace stays under 40 MB at its band's largest M.
+    if lane_bytes != 32:
+        return []
+    if (N == 2304 or N == 2560) and K == 6144:
+        # Fused QKV (dense layers) and QKV+index (sparse layers).
+        return [
+            _MXFP8Band(16, 16, 64, 128, 16, 32, 12, 1),
+            _MXFP8Band(128, 64, 128, 128, 64, 32, 12, 1),
+            _MXFP8Band(384, 128, 128, 128, 64, 64, 4, 2),
+            _MXFP8Band(768, 64, 128, 128, 64, 32, 4, 2),
+            _MXFP8Band(Int.max, 128, 128, 128, 64, 64, 1, 2),
+        ]
+    if N == 3072 and K == 6144:
+        # Shared-expert gate and up.
+        return [
+            _MXFP8Band(8, 16, 64, 256, 16, 32, 6, 1),
+            _MXFP8Band(32, 16, 32, 512, 16, 16, 1, 1),
+            _MXFP8Band(64, 32, 64, 128, 16, 32, 4, 1),
+            _MXFP8Band(384, 64, 128, 128, 64, 32, 4, 2),
+            _MXFP8Band(768, 64, 64, 128, 32, 32, 1, 2),
+            _MXFP8Band(Int.max, 128, 128, 128, 64, 64, 1, 2),
+        ]
+    if N == 12288 and K == 6144:
+        # Dense-layer MLP gate and up.
+        return [
+            _MXFP8Band(16, 16, 64, 512, 16, 32, 1, 1),
+            _MXFP8Band(32, 32, 64, 128, 16, 32, 4, 1),
+            _MXFP8Band(128, 64, 128, 128, 64, 32, 4, 2),
+            _MXFP8Band(256, 64, 128, 128, 32, 64, 1, 2),
+            _MXFP8Band(1536, 128, 128, 128, 64, 64, 1, 2),
+            _MXFP8Band(Int.max, 256, 128, 128, 64, 64, 1, 2),
+        ]
+    if N == 6144 and (K == 2048 or K == 3072):
+        # Attention output projection and shared-expert down.
+        return [
+            _MXFP8Band(16, 16, 32, 512, 16, 16, 1, 1),
+            _MXFP8Band(32, 16, 64, 512, 16, 32, 1, 1),
+            _MXFP8Band(64, 32, 64, 256, 16, 32, 1, 1),
+            _MXFP8Band(128, 32, 64, 128, 16, 32, 1, 2),
+            _MXFP8Band(384, 64, 64, 128, 32, 32, 1, 2),
+            _MXFP8Band(512, 128, 128, 128, 32, 64, 1, 2),
+            _MXFP8Band(Int.max, 128, 128, 128, 64, 64, 1, 2),
+        ]
+    if N == 6144 and K == 12288:
+        # Dense-layer MLP down.
+        return [
+            _MXFP8Band(16, 16, 64, 128, 16, 32, 8, 1),
+            _MXFP8Band(64, 64, 128, 128, 64, 32, 4, 2),
+            _MXFP8Band(128, 128, 128, 128, 64, 64, 4, 2),
+            _MXFP8Band(256, 64, 128, 128, 64, 32, 4, 2),
+            _MXFP8Band(640, 128, 128, 128, 64, 64, 2, 1),
+            _MXFP8Band(3072, 128, 128, 128, 64, 64, 1, 2),
+            _MXFP8Band(Int.max, 256, 128, 128, 64, 64, 1, 2),
+        ]
+    return []
 
 
 def _block_scaled_matmul_amd_impl[
@@ -2452,6 +2579,101 @@ def _block_scaled_matmul_amd_impl[
     MMA_N: Int,
     MMA_K: Int,
     lane_bytes: Int,
+    b_lane_bytes: Int,
+    has_epilogue_fn: Bool,
+    has_compute_fn: Bool,
+](
+    c: TileTensor[mut=True, ...],
+    a: TileTensor[mut=False, .uint8, ...],
+    b: TileTensor[mut=False, .uint8, ...],
+    a_scales: TileTensor[mut=False, .float8_e8m0fnu, ...],
+    b_scales: TileTensor[mut=False, .float8_e8m0fnu, ...],
+    epilogue_fn: EpilogueFnType,
+    compute_fn: ComputeFnType,
+    ctx: DeviceContext,
+) raises:
+    comptime N = type_of(c).static_shape[1]
+    comptime K = type_of(a).static_shape[1] * 32 // lane_bytes
+    comptime bands = _m3_mxfp8_bands(lane_bytes, N, K)
+    # Every band's split launch instantiates only the 16x16x128 MFMA, and the
+    # bands were measured with MXFP8 on both operands, so an MXFP4 B
+    # (`b_lane_bytes == 16`) keeps the heuristic.
+    comptime mma_is_default = MMA_M == 16 and MMA_N == 16 and MMA_K == 128
+    comptime if len(bands) > 0 and mma_is_default and b_lane_bytes == 0:
+        var M = Int(c.dim[0]())
+        if M == 0:
+            return
+        comptime for i in range(len(bands)):
+            comptime band = bands[i]
+            if M <= band.max_m:
+                comptime if band.num_splits > 1:
+                    _launch_block_scaled_split_k_impl[
+                        BM=band.BM,
+                        BN=band.BN,
+                        BK_ELEMS=band.BK_ELEMS,
+                        WM=band.WM,
+                        WN=band.WN,
+                        num_splits=band.num_splits,
+                        matrix_format=CDNA4F8F6F4MatrixFormat.FLOAT8_E4M3,
+                        has_epilogue_fn=has_epilogue_fn,
+                        has_compute_fn=has_compute_fn,
+                        stages=band.stages,
+                    ](
+                        c,
+                        a,
+                        b,
+                        a_scales,
+                        b_scales,
+                        M,
+                        epilogue_fn,
+                        compute_fn,
+                        ctx,
+                    )
+                else:
+                    _launch_block_scaled_impl[
+                        BM=band.BM,
+                        BN=band.BN,
+                        BK_ELEMS=band.BK_ELEMS,
+                        WM=band.WM,
+                        WN=band.WN,
+                        matrix_format=CDNA4F8F6F4MatrixFormat.FLOAT8_E4M3,
+                        has_epilogue_fn=has_epilogue_fn,
+                        has_compute_fn=has_compute_fn,
+                        stages=band.stages,
+                    ](
+                        c,
+                        a,
+                        b,
+                        a_scales,
+                        b_scales,
+                        M,
+                        epilogue_fn,
+                        compute_fn,
+                        ctx,
+                    )
+                return
+    else:
+        _block_scaled_matmul_amd_heuristic[
+            MMA_M=MMA_M,
+            MMA_N=MMA_N,
+            MMA_K=MMA_K,
+            lane_bytes=lane_bytes,
+            b_lane_bytes=b_lane_bytes,
+            has_epilogue_fn=has_epilogue_fn,
+            has_compute_fn=has_compute_fn,
+        ](c, a, b, a_scales, b_scales, epilogue_fn, compute_fn, ctx)
+
+
+def _block_scaled_matmul_amd_heuristic[
+    EpilogueFnType: ElementwiseEpilogueFn,
+    ComputeFnType: ElementwiseComputeFn,
+    //,
+    *,
+    MMA_M: Int,
+    MMA_N: Int,
+    MMA_K: Int,
+    lane_bytes: Int,
+    b_lane_bytes: Int,
     has_epilogue_fn: Bool,
     has_compute_fn: Bool,
 ](
@@ -2484,6 +2706,21 @@ def _block_scaled_matmul_amd_impl[
     comptime _fmt = (
         CDNA4F8F6F4MatrixFormat.FLOAT4_E2M1 if lane_bytes
         == 16 else CDNA4F8F6F4MatrixFormat.FLOAT8_E4M3
+    )
+    # B's encoding. `b_lane_bytes` defaults to `lane_bytes` (equal encodings);
+    # 16 against A's 32 selects the mixed pair the MFMA also consumes natively,
+    # E4M3 activations against nibble-packed E2M1 weights, so a weight-only
+    # quantized GEMM does not have to widen B to one byte per element first.
+    # Nothing below changes: `lane_bytes` stays A's, and every K rule is
+    # expressed in A's bytes (== logical elements at E4M3).
+    comptime assert b_lane_bytes == 0 or (
+        lane_bytes == 32 and b_lane_bytes == 16
+    ), (
+        "b_lane_bytes must be 0 (same encoding as A) or 16 with lane_bytes=32"
+        " (E4M3 A x E2M1 B); the kernel only validates that mixed pair"
+    )
+    comptime _bfmt = (
+        CDNA4F8F6F4MatrixFormat.FLOAT4_E2M1 if b_lane_bytes == 16 else _fmt
     )
     comptime _elems_per_byte = 32 // lane_bytes
     comptime _bk_256_bytes = 256 // _elems_per_byte
@@ -2530,36 +2767,14 @@ def _block_scaled_matmul_amd_impl[
         K_BYTES, N, SK_BN, SK_SPLIT_BK_BYTES, cta_cap=_sk_cta_cap
     ]()
 
-    # BM=64 already has enough CTAs from M; extra splits only grow the reduce
-    # workspace. Cap at 2 for the measured o_proj key; M<=16 still uses `_sk_splits`.
-    comptime SK_BAND_MAX_SPLITS = 2 if (
-        lane_bytes == 32 and N == 6144 and K_BYTES == 2048
-    ) else _sk_splits
-    comptime _sk_band_splits = _pick_num_splits[
-        K_BYTES,
-        N,
-        SK_BN,
-        SK_SPLIT_BK_BYTES,
-        cta_cap=_sk_cta_cap,
-        max_splits=SK_BAND_MAX_SPLITS,
-    ]()
-
     # The f32 workspace grows with M while the benefit does not, so a byte
     # budget on it is an M ceiling (everything but M is comptime). 128 MiB stays
     # under the 205 MB a `mojo_test` gets from the MAX memory manager and still
     # admits M <= 1092 on M3's QKV+index GEMM (N=2560, 12 splits).
     comptime SK_MAX_WORKSPACE_BYTES = 128 * 1024 * 1024
-    # Keyed on `_sk_splits`, not `_sk_band_splits`: the band clamp must not
-    # spend freed workspace to widen reach (would pull M=2048 onto split-K).
     comptime _sk_max_m = SK_MAX_WORKSPACE_BYTES // (
         _sk_splits * N * size_of[DType.float32]()
     )
-
-    # Workspace bytes are a legality bound, ~4x past the measured crossover.
-    # `_sk_perf_clamped_max_m` holds that constant; a test pins it.
-    comptime _sk_route_max_m = _sk_perf_clamped_max_m[
-        lane_bytes, N, K_BYTES, _sk_max_m
-    ]()
 
     # Narrow-M split-K tile (M <= 16): BM=16 wastes no M rows, where BM=64 would
     # load and run MFMA on 48-63 OOB-zero rows. The DRAM→SMEM loader requires
@@ -2583,25 +2798,6 @@ def _block_scaled_matmul_amd_impl[
     # and the narrow wide-N tile below can only be the default MFMA; route a
     # 32x32x64 request past them rather than downgrading it silently.
     comptime _mma_is_default = MMA_M == 16 and MMA_N == 16 and MMA_K == 128
-    # Decode O-projection: N=6144, K=2048 elements.
-    comptime _m3_mxfp8_o_projection = (
-        lane_bytes == 32 and N == 6144 and K_BYTES * _elems_per_byte == 2048
-    )
-    # Fused QKV projections: N=2304 and N=2560, K=6144 elements.
-    comptime _m3_mxfp8_qkv_projection = (
-        lane_bytes == 32
-        and (N == 2304 or N == 2560)
-        and K_BYTES * _elems_per_byte == 6144
-    )
-    comptime _shape_gated_split_k = (
-        _m3_mxfp8_o_projection or _m3_mxfp8_qkv_projection
-    )
-    comptime assert not _shape_gated_split_k or (
-        can_use_bk_256 and _sk_splits > 1 and _sk_n_aligned
-    ), (
-        "shape-gated split-K needs BK256-tileable K, a legal split factor, and"
-        " N aligned to the branch's BN"
-    )
 
     # Wide-N short-K decode gate (e.g. down-proj N=16384, K<=3072). For wide
     # N the plain launch already yields ceildiv(N, BN) CTAs that fill the GPU,
@@ -2631,51 +2827,13 @@ def _block_scaled_matmul_amd_impl[
     )
 
     # Runtime M-bucket dispatch. Tile shapes tuned on MI355.
-    #   M <=  16  → BN=32/64 split-K for the MXFP8 O/QKV projections; other
-    #               shapes use the wide-N short-K route or narrow BM=16 split-K.
-    #   16 < M <= 32 → BM=32 split-K for the MXFP8 O-projection shape; other
-    #                  shapes use the BM=64 split-K tile below.
-    #   32 < M <= 128 → BN=64 split-K for the MXFP8 O-projection shape.
-    #   M >   16  → BM=64 split-K when `_sk_band_splits` found a legal factor
-    #               and M <= `_sk_route_max_m`. `_sk_splits` is
+    #   M <=  16  → the wide-N short-K route or narrow BM=16 split-K.
+    #   M >   16  → BM=64 split-K when `_sk_splits` found a legal factor
+    #               and M <= `_sk_max_m`. `_sk_splits` is
     #               keyed on N/K/cta_cap, not M, so a shape that's still
     #               CTA-starved at large M keeps benefiting there too. The
     #               BK512 fallback stays capped at M<=64 — see that branch.
     if M <= 16:
-        comptime if _m3_mxfp8_qkv_projection and _mma_is_default:
-            _launch_block_scaled_split_k_impl[
-                BM=16,
-                BN=64,
-                BK_ELEMS=SK_BK_ELEMS,
-                WM=16,
-                WN=32,
-                num_splits=_sk_splits,
-                MMA_M=MMA_M,
-                MMA_N=MMA_N,
-                MMA_K=MMA_K,
-                matrix_format=_fmt,
-                has_epilogue_fn=has_epilogue_fn,
-                has_compute_fn=has_compute_fn,
-            ](c, a, b, a_scales, b_scales, M, epilogue_fn, compute_fn, ctx)
-            return
-        comptime if _m3_mxfp8_o_projection and _mma_is_default:
-            # Reuses `_sk_splits` outside its `SK_BN=128` calibration, as the
-            # `M <= 128` branch below does.
-            _launch_block_scaled_split_k_impl[
-                BM=16,
-                BN=32,
-                BK_ELEMS=SK_BK_ELEMS,
-                WM=16,
-                WN=16,
-                num_splits=_sk_splits,
-                MMA_M=MMA_M,
-                MMA_N=MMA_N,
-                MMA_K=MMA_K,
-                matrix_format=_fmt,
-                has_epilogue_fn=has_epilogue_fn,
-                has_compute_fn=has_compute_fn,
-            ](c, a, b, a_scales, b_scales, M, epilogue_fn, compute_fn, ctx)
-            return
         comptime if _wide_n_short_k_decode and _mma_is_default:
             # Single kernel, no split-K, no reduce. BN=32 → ceildiv(N,32) CTAs
             # fill the GPU; BM=16 wastes no M rows. Mirrors aiter NUM_KSPLIT=1.
@@ -2686,6 +2844,7 @@ def _block_scaled_matmul_amd_impl[
                 WM=16,
                 WN=16,
                 matrix_format=_fmt,
+                b_matrix_format=_bfmt,
                 has_epilogue_fn=has_epilogue_fn,
                 has_compute_fn=has_compute_fn,
             ](c, a, b, a_scales, b_scales, M, epilogue_fn, compute_fn, ctx)
@@ -2706,6 +2865,7 @@ def _block_scaled_matmul_amd_impl[
                 MMA_N=MMA_N,
                 MMA_K=MMA_K,
                 matrix_format=_fmt,
+                b_matrix_format=_bfmt,
                 has_epilogue_fn=has_epilogue_fn,
                 has_compute_fn=has_compute_fn,
             ](c, a, b, a_scales, b_scales, M, epilogue_fn, compute_fn, ctx)
@@ -2720,6 +2880,7 @@ def _block_scaled_matmul_amd_impl[
                 MMA_N=MMA_N,
                 MMA_K=MMA_K,
                 matrix_format=_fmt,
+                b_matrix_format=_bfmt,
                 has_epilogue_fn=has_epilogue_fn,
                 has_compute_fn=has_compute_fn,
             ](c, a, b, a_scales, b_scales, M, epilogue_fn, compute_fn, ctx)
@@ -2734,38 +2895,71 @@ def _block_scaled_matmul_amd_impl[
                 MMA_N=MMA_N,
                 MMA_K=MMA_K,
                 matrix_format=_fmt,
+                b_matrix_format=_bfmt,
                 has_epilogue_fn=has_epilogue_fn,
                 has_compute_fn=has_compute_fn,
             ](c, a, b, a_scales, b_scales, M, epilogue_fn, compute_fn, ctx)
     else:
-        comptime if _m3_mxfp8_o_projection and _mma_is_default:
-            if M <= 32:
-                _launch_block_scaled_split_k_impl[
-                    BM=32,
+        # Wide-N short-K, M > 16: keep the split route's own tile (BM=64,
+        # BN=128, BK=256) and drop the split. A split does not add blocks -- it
+        # re-runs K in shorter bands and then pays a workspace round trip of
+        # `(s + 1) * M * N` float32 (80 MiB at M=256, N=16384, s=4) plus a
+        # second launch, which a wide N does not need: the plain launch already
+        # supplies the blocks.
+        # The crossover tracks the block count
+        # (`blocks = ceildiv(N, SK_BN) * ceildiv(M, SK_BM)`), not N. Measured
+        # on MI355X at MXFP4, K=2048, this tile against the split the
+        # heuristic picks (medians of interleaved rounds):
+        #    32 blocks (M= 64, N=4096)   0.93x   plain loses
+        #    36 blocks (M=128, N=2304)   1.06x   ~neutral
+        #    54 blocks (M=192, N=2304)   1.17x
+        #    56 blocks (M= 64, N=7168)   1.17x
+        #    64 blocks (M=128, N=4096)   1.23x
+        #    72 blocks (M=256, N=2304)   1.45x
+        #   112 blocks (M=128, N=7168)   1.70x
+        #   128 blocks (M= 64, N=16384)  1.49x
+        #   512 blocks (M=256, N=16384)  2.14x
+        # hence a floor of 3/16 of the CUs (48 blocks here): above the neutral
+        # 36-block point, below the 54-block point worth 17%.
+        # Long K keeps the split at every block count: with the plain tile
+        # forced on, N=4096 K=7168 at 32 blocks is 29.2 us against the split's
+        # 17.6 us (1.66x), at 64 blocks 28.0 us against 26.1 us, and N=2304
+        # K=8192 at 18 blocks 31.0 us against 14.8 us (2.1x). That is the same
+        # short-K bound the decode gate above measured, reused for M > 16.
+        # `_sk_splits > 1` keeps this a replacement for a split, not for
+        # the BK512/narrow plain fallbacks below, which are unmeasured against
+        # this tile.
+        # MXFP8 is excluded: its crossover is not measured, and its production
+        # shapes take the M3.1 tile table in `_block_scaled_matmul_amd_impl`.
+        #
+        # TODO: both constants are measured heuristics with known limits that
+        # someone should lift rather than widen blindly. The block floor comes
+        # from one MI355X sweep (36 blocks neutral, 54 blocks worth 17%); a
+        # per-shape tile that keeps the coalesced epilogue would move it, and
+        # the short-K bound is inherited from the decode gate rather than
+        # re-measured for M > 16. Re-run the sweep in
+        # `bench_block_scaled_matmul_amd_splitk.yaml` (the gate forced open on
+        # both sides) before changing either number.
+        comptime _plain_min_blocks = 3 * _gpu.sm_count // 16
+        comptime _plain_wide_n = (
+            lane_bytes == 16
+            and can_use_bk_256
+            and _sk_splits > 1
+            and _sk_n_aligned
+            and _mma_is_default
+            and K_BYTES * _elems_per_byte <= 3072
+        )
+        comptime if _plain_wide_n:
+            if (
+                M <= _sk_max_m
+                and ceildiv(N, SK_BN) * ceildiv(M, SK_BM) >= _plain_min_blocks
+            ):
+                _launch_block_scaled_impl[
+                    BM=SK_BM,
                     BN=SK_BN,
                     BK_ELEMS=SK_BK_ELEMS,
-                    WM=32,
-                    WN=64,
-                    num_splits=_sk_splits,
-                    MMA_M=MMA_M,
-                    MMA_N=MMA_N,
-                    MMA_K=MMA_K,
-                    matrix_format=_fmt,
-                    has_epilogue_fn=has_epilogue_fn,
-                    has_compute_fn=has_compute_fn,
-                ](c, a, b, a_scales, b_scales, M, epilogue_fn, compute_fn, ctx)
-                return
-            if M <= 128:
-                # Reuses `_sk_splits` outside its `SK_BN=128` calibration: at
-                # BN=64 this overshoots the CTA cap, but measured faster, so
-                # the derivation is not authoritative for this branch.
-                _launch_block_scaled_split_k_impl[
-                    BM=64,
-                    BN=64,
-                    BK_ELEMS=SK_BK_ELEMS,
-                    WM=64,
-                    WN=32,
-                    num_splits=_sk_splits,
+                    WM=SK_WM,
+                    WN=SK_WN,
                     MMA_M=MMA_M,
                     MMA_N=MMA_N,
                     MMA_K=MMA_K,
@@ -2776,23 +2970,23 @@ def _block_scaled_matmul_amd_impl[
                 return
         comptime if (
             can_use_bk_256
-            and _sk_band_splits > 1
+            and _sk_splits > 1
             and _sk_n_aligned
             and _mma_is_default
         ):
-            # Past `_sk_route_max_m` the workspace round-trip outweighs the split.
-            if M <= _sk_route_max_m:
+            if M <= _sk_max_m:
                 _launch_block_scaled_split_k_impl[
                     BM=SK_BM,
                     BN=SK_BN,
                     BK_ELEMS=SK_BK_ELEMS,
                     WM=SK_WM,
                     WN=SK_WN,
-                    num_splits=_sk_band_splits,
+                    num_splits=_sk_splits,
                     MMA_M=MMA_M,
                     MMA_N=MMA_N,
                     MMA_K=MMA_K,
                     matrix_format=_fmt,
+                    b_matrix_format=_bfmt,
                     has_epilogue_fn=has_epilogue_fn,
                     has_compute_fn=has_compute_fn,
                 ](c, a, b, a_scales, b_scales, M, epilogue_fn, compute_fn, ctx)
@@ -2807,6 +3001,7 @@ def _block_scaled_matmul_amd_impl[
                     MMA_N=MMA_N,
                     MMA_K=MMA_K,
                     matrix_format=_fmt,
+                    b_matrix_format=_bfmt,
                     has_epilogue_fn=has_epilogue_fn,
                     has_compute_fn=has_compute_fn,
                 ](c, a, b, a_scales, b_scales, M, epilogue_fn, compute_fn, ctx)
@@ -2840,6 +3035,7 @@ def _block_scaled_matmul_amd_impl[
                     MMA_N=MMA_N,
                     MMA_K=MMA_K,
                     matrix_format=_fmt,
+                    b_matrix_format=_bfmt,
                     has_epilogue_fn=has_epilogue_fn,
                     has_compute_fn=has_compute_fn,
                 ](c, a, b, a_scales, b_scales, M, epilogue_fn, compute_fn, ctx)
@@ -2854,6 +3050,7 @@ def _block_scaled_matmul_amd_impl[
                     MMA_N=MMA_N,
                     MMA_K=MMA_K,
                     matrix_format=_fmt,
+                    b_matrix_format=_bfmt,
                     has_epilogue_fn=has_epilogue_fn,
                     has_compute_fn=has_compute_fn,
                 ](c, a, b, a_scales, b_scales, M, epilogue_fn, compute_fn, ctx)
@@ -2868,6 +3065,7 @@ def _block_scaled_matmul_amd_impl[
                 MMA_N=MMA_N,
                 MMA_K=MMA_K,
                 matrix_format=_fmt,
+                b_matrix_format=_bfmt,
                 has_epilogue_fn=has_epilogue_fn,
                 has_compute_fn=has_compute_fn,
             ](c, a, b, a_scales, b_scales, M, epilogue_fn, compute_fn, ctx)
@@ -2926,15 +3124,13 @@ def _preb_grid_kernel[
     K_BYTES: Int,
 ](
     c: TileTensor[mut=True, out_dtype, LayoutC, MutAnyOrigin, Engine=StoreC],
-    a: TileTensor[DType.uint8, LayoutA, ImmutAnyOrigin, Engine=StoreA],
-    b_pre: TileTensor[
-        DType.uint8, LayoutBPre, ImmutAnyOrigin, Engine=StoreBPre
-    ],
+    a: TileTensor[DType.uint8, LayoutA, ImmAnyOrigin, Engine=StoreA],
+    b_pre: TileTensor[DType.uint8, LayoutBPre, ImmAnyOrigin, Engine=StoreBPre],
     sfa: TileTensor[
-        DType.float8_e8m0fnu, LayoutSFA, ImmutAnyOrigin, Engine=StoreSFA
+        DType.float8_e8m0fnu, LayoutSFA, ImmAnyOrigin, Engine=StoreSFA
     ],
     sfb: TileTensor[
-        DType.float8_e8m0fnu, LayoutSFB, ImmutAnyOrigin, Engine=StoreSFB
+        DType.float8_e8m0fnu, LayoutSFB, ImmAnyOrigin, Engine=StoreSFB
     ],
 ):
     """Thin `enqueue_function` wrapper around `BlockScaledMatmulAMD_PreB.run`.
@@ -2999,15 +3195,13 @@ def _preb_grid_kernel_epilogue_fn[
     EpilogueFnType: ElementwiseEpilogueFn,
 ](
     c: TileTensor[mut=True, out_dtype, LayoutC, MutAnyOrigin, Engine=StoreC],
-    a: TileTensor[DType.uint8, LayoutA, ImmutAnyOrigin, Engine=StoreA],
-    b_pre: TileTensor[
-        DType.uint8, LayoutBPre, ImmutAnyOrigin, Engine=StoreBPre
-    ],
+    a: TileTensor[DType.uint8, LayoutA, ImmAnyOrigin, Engine=StoreA],
+    b_pre: TileTensor[DType.uint8, LayoutBPre, ImmAnyOrigin, Engine=StoreBPre],
     sfa: TileTensor[
-        DType.float8_e8m0fnu, LayoutSFA, ImmutAnyOrigin, Engine=StoreSFA
+        DType.float8_e8m0fnu, LayoutSFA, ImmAnyOrigin, Engine=StoreSFA
     ],
     sfb: TileTensor[
-        DType.float8_e8m0fnu, LayoutSFB, ImmutAnyOrigin, Engine=StoreSFB
+        DType.float8_e8m0fnu, LayoutSFB, ImmAnyOrigin, Engine=StoreSFB
     ],
     epilogue_fn: EpilogueFnType,
 ):
@@ -3074,15 +3268,13 @@ def _preb_grid_kernel_compute_fn[
     ComputeFnType: ElementwiseComputeFn,
 ](
     c: TileTensor[mut=True, out_dtype, LayoutC, MutAnyOrigin, Engine=StoreC],
-    a: TileTensor[DType.uint8, LayoutA, ImmutAnyOrigin, Engine=StoreA],
-    b_pre: TileTensor[
-        DType.uint8, LayoutBPre, ImmutAnyOrigin, Engine=StoreBPre
-    ],
+    a: TileTensor[DType.uint8, LayoutA, ImmAnyOrigin, Engine=StoreA],
+    b_pre: TileTensor[DType.uint8, LayoutBPre, ImmAnyOrigin, Engine=StoreBPre],
     sfa: TileTensor[
-        DType.float8_e8m0fnu, LayoutSFA, ImmutAnyOrigin, Engine=StoreSFA
+        DType.float8_e8m0fnu, LayoutSFA, ImmAnyOrigin, Engine=StoreSFA
     ],
     sfb: TileTensor[
-        DType.float8_e8m0fnu, LayoutSFB, ImmutAnyOrigin, Engine=StoreSFB
+        DType.float8_e8m0fnu, LayoutSFB, ImmAnyOrigin, Engine=StoreSFB
     ],
     compute_fn: ComputeFnType,
 ):
@@ -3125,7 +3317,7 @@ def _preshuffle_a_scale_4d_kernel[
     DstEngine: TensorEngine,
 ](
     src: TileTensor[
-        DType.float8_e8m0fnu, SrcLayout, ImmutAnyOrigin, Engine=SrcEngine
+        DType.float8_e8m0fnu, SrcLayout, ImmAnyOrigin, Engine=SrcEngine
     ],
     dst: TileTensor[
         mut=True,
@@ -3144,7 +3336,7 @@ def _preshuffle_a_scale_4d_kernel[
     preshuffled once at load time), so this has to run once per matmul call.
     Pad rows (`mn >= M`) get zero, matching the CPU version's zero-fill.
     """
-    var idx = Int(global_idx.x)
+    var idx = global_idx.x
     var total = Int(padded_M) * K_SCALES
     if idx >= total:
         return
@@ -3155,61 +3347,6 @@ def _preshuffle_a_scale_4d_kernel[
         src_flat.load((idx,))
     ) if mn < Int(M) else Scalar[DType.float8_e8m0fnu](0)
     dst.reshape(row_major(total)).store(Coord(byte_off), value)
-
-
-def _launch_block_scaled_preb[
-    BM: Int,
-    BN: Int,
-    BK_ELEMS: Int,
-    WN: Int,
-    matrix_format: CDNA4F8F6F4MatrixFormat,
-](
-    c: TileTensor[mut=True, ...],
-    a: TileTensor[mut=False, DType.uint8, ...],
-    b_pre: TileTensor[mut=False, DType.uint8, ...],
-    a_scales: TileTensor[mut=False, DType.float8_e8m0fnu, ...],
-    b_scales_pre: TileTensor[mut=False, DType.float8_e8m0fnu, ...],
-    M: Int,
-    ctx: DeviceContext,
-) raises:
-    """Launch the preshuffled-B dense matmul (`BlockScaledMatmulAMD_PreB`).
-
-    `b_pre` and `b_scales_pre` must already be in the plane-split /
-    packed-scale layouts `Shuffler` produces (a one-time, load-time cost for
-    the static weight -- see `Shuffler.preshuffle_b_planes` /
-    `preshuffle_scale_4d`). `a` stays row-major (it is the caller's
-    per-request activation). `a_scales` is per-request too, so this
-    preshuffles it into a scratch buffer on every call -- cheap relative to
-    the matmul (M rows x K//32 bytes), but not free; a caller issuing many
-    back-to-back calls with the same `a_scales` shape may want to hoist that
-    scratch allocation out of the hot loop in a future revision.
-
-    Parameters:
-        BM: CTA tile size along M (locked to WM; single warp along M).
-        BN: CTA tile size along N.
-        BK_ELEMS: K tile size in FP6 elements per outer-K iteration.
-        WN: Per-warp tile size along N.
-        matrix_format: FP6 encoding of both operands.
-    """
-    _launch_block_scaled_preb_impl[
-        BM,
-        BN,
-        BK_ELEMS,
-        WN,
-        matrix_format,
-        has_epilogue_fn=False,
-        has_compute_fn=False,
-    ](
-        c,
-        a,
-        b_pre,
-        a_scales,
-        b_scales_pre,
-        M,
-        no_epilogue_fn,
-        no_compute_fn,
-        ctx,
-    )
 
 
 def _launch_block_scaled_preb_impl[
@@ -3235,9 +3372,9 @@ def _launch_block_scaled_preb_impl[
     compute_fn: ComputeFnType,
     ctx: DeviceContext,
 ) raises:
-    """`_launch_block_scaled_preb`, optionally routing the output through
-    `epilogue_fn` or `compute_fn` (selected by `has_epilogue_fn` and
-    `has_compute_fn`)."""
+    """Launches the preshuffled-B dense matmul (`BlockScaledMatmulAMD_PreB`),
+    optionally routing the output through `epilogue_fn` or `compute_fn`
+    (selected by `has_epilogue_fn` and `has_compute_fn`)."""
     comptime N = type_of(c).static_shape[1]
     comptime K_BYTES = type_of(a).static_shape[1]
     comptime SCALE_K = type_of(a_scales).static_shape[1]
@@ -3271,8 +3408,10 @@ def _launch_block_scaled_preb_impl[
         a_scales_pre_dst_tt,
         Int32(M),
         Int32(a_scale_pad),
-        grid_dim=ceildiv(total_scale_cells, PRESHUFFLE_BLOCK),
-        block_dim=PRESHUFFLE_BLOCK,
+        execution_config=GridBlockLaunchConfig(
+            grid_dim=ceildiv(total_scale_cells, PRESHUFFLE_BLOCK),
+            block_dim=PRESHUFFLE_BLOCK,
+        ),
     )
 
     var a_scales_pre_view = TileTensor[mut=False, Engine=_](
@@ -3308,15 +3447,17 @@ def _launch_block_scaled_preb_impl[
             b_pre,
             a_scales_pre_view,
             b_scales_pre,
+            execution_config=GridBlockLaunchConfig(
+                grid_dim=(N // BN, ceildiv(M, BM)),
+                block_dim=BlockScaledMatmulAMD_PreB[
+                    BM=BM,
+                    BN=BN,
+                    BK_ELEMS=BK_ELEMS,
+                    WN=WN,
+                    matrix_format=matrix_format,
+                ].num_threads,
+            ),
             host_args=(epilogue_fn,),
-            grid_dim=(N // BN, ceildiv(M, BM)),
-            block_dim=BlockScaledMatmulAMD_PreB[
-                BM=BM,
-                BN=BN,
-                BK_ELEMS=BK_ELEMS,
-                WN=WN,
-                matrix_format=matrix_format,
-            ].num_threads,
         )
     elif has_compute_fn:
         comptime kernel = _preb_grid_kernel_compute_fn[
@@ -3346,15 +3487,17 @@ def _launch_block_scaled_preb_impl[
             b_pre,
             a_scales_pre_view,
             b_scales_pre,
+            execution_config=GridBlockLaunchConfig(
+                grid_dim=(N // BN, ceildiv(M, BM)),
+                block_dim=BlockScaledMatmulAMD_PreB[
+                    BM=BM,
+                    BN=BN,
+                    BK_ELEMS=BK_ELEMS,
+                    WN=WN,
+                    matrix_format=matrix_format,
+                ].num_threads,
+            ),
             host_args=(compute_fn,),
-            grid_dim=(N // BN, ceildiv(M, BM)),
-            block_dim=BlockScaledMatmulAMD_PreB[
-                BM=BM,
-                BN=BN,
-                BK_ELEMS=BK_ELEMS,
-                WN=WN,
-                matrix_format=matrix_format,
-            ].num_threads,
         )
     else:
         comptime kernel = _preb_grid_kernel[
@@ -3383,14 +3526,16 @@ def _launch_block_scaled_preb_impl[
             b_pre,
             a_scales_pre_view,
             b_scales_pre,
-            grid_dim=(N // BN, ceildiv(M, BM)),
-            block_dim=BlockScaledMatmulAMD_PreB[
-                BM=BM,
-                BN=BN,
-                BK_ELEMS=BK_ELEMS,
-                WN=WN,
-                matrix_format=matrix_format,
-            ].num_threads,
+            execution_config=GridBlockLaunchConfig(
+                grid_dim=(N // BN, ceildiv(M, BM)),
+                block_dim=BlockScaledMatmulAMD_PreB[
+                    BM=BM,
+                    BN=BN,
+                    BK_ELEMS=BK_ELEMS,
+                    WN=WN,
+                    matrix_format=matrix_format,
+                ].num_threads,
+            ),
         )
     _ = a_scales_pre_d^
 
@@ -3439,7 +3584,7 @@ def mxfp6_block_scaled_matmul_amd[
             / packed-scale layouts from `Shuffler.preshuffle_b_planes` /
             `preshuffle_scale_4d` -- a one-time, load-time cost for the
             static weight. `a_scales` (per-request) is preshuffled on every
-            call by `_launch_block_scaled_preb` itself. Ignored (falls back
+            call inside the launcher. Ignored (falls back
             to the row-major dispatch) when `M <= DECODE_M_MAX`, where the
             existing split-K tile already performs well and preshuffling has
             not been validated. Incompatible with `num_splits > 1`.

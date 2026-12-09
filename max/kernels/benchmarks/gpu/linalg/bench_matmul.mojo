@@ -49,8 +49,8 @@ from linalg.matmul.gpu import _matmul_gpu
 def _verify_buffers_gpu[
     c_type: DType, BLOCK_SIZE: Int
 ](
-    output: ImmPointer[Scalar[c_type], ImmutAnyOrigin],
-    reference: ImmPointer[Scalar[c_type], ImmutAnyOrigin],
+    output: ImmPointer[Scalar[c_type], ImmAnyOrigin],
+    reference: ImmPointer[Scalar[c_type], ImmAnyOrigin],
     length: Int32,
     atol: Float32,
     rtol: Float32,
@@ -68,7 +68,7 @@ def _verify_buffers_gpu[
     # Per-thread accumulators
     var abs_diff_sum: Float32 = 0
     var abs_ref_sum: Float32 = 0
-    var max_violation = Float32.MIN_FINITE
+    var max_violation = Float32.min_finite
     var out_nz: Float32 = 0
     var ref_nz: Float32 = 0
 
@@ -112,7 +112,7 @@ def verify_matmul[
     init_on_gpu: Bool = True,
     enable_normal_epilogue: Bool = False,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     c_shape: Coord,
     a_shape: Coord,
     b_shape: Coord,
@@ -229,7 +229,7 @@ def verify_matmul[
     # Reduce partial results from all blocks
     var total_abs_diff: Float32 = 0
     var total_abs_ref: Float32 = 0
-    var worst_violation = Float32.MIN_FINITE
+    var worst_violation = Float32.min_finite
     var any_out_nz: Float32 = 0
     var any_ref_nz: Float32 = 0
 
@@ -297,12 +297,12 @@ def _get_run_name[
     # N
     var n_str = String(
         shape_c[1],
-        "_dynamic" if not shape_c.element_types[1].is_static_value else "",
+        "_dynamic" if not shape_c.Ts[1].is_static_value else "",
     )
     # K
     var k_str = String(
         shape_a[1],
-        "_dynamic" if not shape_a.element_types[1].is_static_value else "",
+        "_dynamic" if not shape_a.Ts[1].is_static_value else "",
     )
 
     var transpose_b_str = String(
@@ -334,7 +334,7 @@ def bench_matmul[
     enable_compute_epilogue: Bool = False,
     enable_normal_epilogue: Bool = False,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut b: Bench,
     shape_c: Coord,
     shape_a: Coord,
@@ -387,7 +387,7 @@ def bench_matmul[
 
     # Helper to run vendor BLAS matmul - used by both benchmark and verification
     def run_vendor_blas(
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         tensor_a: TileTensor[a_type, ...],
         tensor_b: TileTensor[a_type, ...],
         tensor_c: TileTensor[mut=True, c_type, ...],
@@ -403,7 +403,7 @@ def bench_matmul[
 
     @inline(.always)
     def kernel_launch(
-        ctx: DeviceContext, iteration: Int
+        ctx: DeviceContext[], iteration: Int
     ) raises {var cb_a, var cb_b, var cb_c, imm}:
         var tensor_a = TileTensor(
             cb_a.offset_ptr(iteration), row_major(shape_a)
@@ -514,7 +514,7 @@ def create_matmul_bench[
     enable_compute_epilogue: Bool,
     enable_normal_epilogue: Bool,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut b: Bench,
     m: MType,
     n: NType,

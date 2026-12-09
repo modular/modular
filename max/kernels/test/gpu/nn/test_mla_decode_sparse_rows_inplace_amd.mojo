@@ -36,8 +36,12 @@ from max.gpu.host import DeviceContext, default_accelerator
 from internal_utils.fp8_utils import cast_saturating
 from kv_cache.types import KVCacheStaticParams, PagedKVCacheCollection
 from layout import Idx, TileTensor, row_major
-from layout.tile_layout import Layout as TileLayout
-from nn.attention.gpu.mla import flare_mla_decoding, flare_mla_decoding_rows
+from layout.layout import Layout
+from nn.attention.gpu.mla import (
+    AMDMLA,
+    flare_mla_decoding,
+    flare_mla_decoding_rows,
+)
 from nn.attention.gpu.mla_graph import (
     _AMD_SPARSE_MLA_GATHER_VEC,
     _amd_sparse_mla_gather_kv_rows_and_lengths,
@@ -90,13 +94,13 @@ def _oracle_max_err[
             var q_base = (b * NUM_HEADS + h) * K_CACHE_DIM
             var m = Float64(-1e300)
             for j in range(n):
-                var r = Int(idx_host.ptr[b * TOPK + j])
+                var r = Int(idx_host.unsafe_ptr()[b * TOPK + j])
                 var dot = Float64(0)
                 for d in range(K_CACHE_DIM):
                     dot += Float64(
-                        q_host.ptr[q_base + d].cast[DType.float64]()
+                        q_host.unsafe_ptr()[q_base + d].cast[DType.float64]()
                     ) * Float64(
-                        blocks_host.ptr[r * K_CACHE_DIM + d].cast[
+                        blocks_host.unsafe_ptr()[r * K_CACHE_DIM + d].cast[
                             DType.float64
                         ]()
                     )
@@ -108,10 +112,10 @@ def _oracle_max_err[
             for j in range(n):
                 var p = exp(scores[j] - m)
                 l += p
-                var r = Int(idx_host.ptr[b * TOPK + j])
+                var r = Int(idx_host.unsafe_ptr()[b * TOPK + j])
                 for d in range(KV_LATENT_DIM):
                     acc[d] += p * Float64(
-                        blocks_host.ptr[r * K_CACHE_DIM + d].cast[
+                        blocks_host.unsafe_ptr()[r * K_CACHE_DIM + d].cast[
                             DType.float64
                         ]()
                     )
@@ -119,7 +123,9 @@ def _oracle_max_err[
             for d in range(KV_LATENT_DIM):
                 # An entry with no visible key attends nothing: zeros.
                 var expected = acc[d] / l if n > 0 else Float64(0)
-                var g = Float64(got.ptr[o_base + d].cast[DType.float64]())
+                var g = Float64(
+                    got.unsafe_ptr()[o_base + d].cast[DType.float64]()
+                )
                 var err = abs(g - expected)
                 # NaN must fail, and NaN compares false.
                 max_err = max(max_err, err) if err == err else Float64(1e300)
@@ -242,8 +248,8 @@ def _run_case(
         kv_params,
         PAGE_SIZE,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     var kv_collection = Collection(
@@ -258,7 +264,7 @@ def _run_case(
 
     var q_tt = TileTensor(
         q_device.unsafe_ptr(),
-        TileLayout(
+        Layout(
             (batch_size, Idx[1], Idx[NUM_HEADS], Idx[K_CACHE_DIM]),
             (
                 Idx[NUM_HEADS * K_CACHE_DIM],
@@ -268,7 +274,7 @@ def _run_case(
             ),
         ),
     )
-    var out_layout = TileLayout(
+    var out_layout = Layout(
         (batch_size, Idx[1], Idx[NUM_HEADS], Idx[KV_LATENT_DIM]),
         (
             Idx[NUM_HEADS * KV_LATENT_DIM],
@@ -324,6 +330,7 @@ def _run_case(
     flare_mla_decoding[
         config=MHAConfig[dtype](NUM_HEADS, K_CACHE_DIM),
         decoding_warp_split_k=False,
+        kernels=AMDMLA,
     ](
         TileTensor(out_gather.unsafe_ptr(), out_layout),
         q_tt,
@@ -407,22 +414,8 @@ def _run_case(
             Float64(scale),
         )
         print(
-            name,
-            " num_partitions=",
-            num_partitions,
-            " fp32_err rows=",
-            rows_err,
-            " gather=",
-            gather_err,
-            " max_abs_diff=",
-            max_abs,
-            " max_abs_ref=",
-            max_ref,
-            " mismatches=",
-            bad,
-            "/",
-            out_size,
-            sep="",
+            t"{name} num_partitions={num_partitions} fp32_err"
+            t" rows={rows_err} gather={gather_err} max_abs_diff={max_abs} max_abs_ref={max_ref} mismatches={bad}/{out_size}"
         )
         assert_true(bad == 0, "in-place sparse decode differs from gather")
         # Split-K changes rounding (fp8 P per partition, bf16 partials), not

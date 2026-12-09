@@ -43,6 +43,7 @@ from std.sys.info import (
     bit_width_of,
     _is_amd_cdna,
     _cdna_4_or_newer,
+    _cdna_5_or_newer,
     _is_amd_rdna1,
     _is_amd_rdna2,
     _is_amd_rdna3,
@@ -350,29 +351,6 @@ def _byte_permute_inst() -> StaticString:
 
 
 # ===-----------------------------------------------------------------------===#
-# get_ib_sts
-# ===-----------------------------------------------------------------------===#
-
-
-@inline(.always)
-def get_ib_sts() -> Int32:
-    """Returns the IB status of the current thread.
-
-    Returns:
-        The IB status of the current thread.
-    """
-    if is_amd_gpu():
-        return inlined_assembly[
-            "s_getreg_b32 $0, hwreg(HW_REG_IB_STS);",
-            Int32,
-            constraints="=r",
-            has_side_effect=False,
-        ]()
-    else:
-        return 0
-
-
-# ===-----------------------------------------------------------------------===#
 # threadfence
 # ===-----------------------------------------------------------------------===#
 
@@ -412,7 +390,7 @@ struct Scope(EnumLike, Equatable, ImplicitlyCopyable, Writable):
     comptime SYSTEM = Self(6)
     """System-wide scope. Memory operations ordered across the entire system."""
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "NONE".value,
         "THREAD".value,
         "WARP".value,
@@ -422,8 +400,8 @@ struct Scope(EnumLike, Equatable, ImplicitlyCopyable, Writable):
         "SYSTEM".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
-        ParameterList[Self._enum_case_names].length, NoneType
+    comptime _enum_case_types = TypeList.Splat[
+        ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 
     @inline(.always)
@@ -586,7 +564,7 @@ struct AMDBufferResource(TrivialRegisterPassable):
         # TODO: This should propagate mutability correctly.
         # E.g. only allow AMDBufferResource.store when mutable.
         gds_ptr: Pointer[Scalar[dtype], ...],
-        num_records: Int = Int(UInt32.MAX),
+        num_records: Int = Int(UInt32.max),
     ):
         """Constructs an AMD buffer resource descriptor.
 
@@ -677,20 +655,28 @@ struct AMDBufferResource(TrivialRegisterPassable):
 
         comptime bytes = size_of[dtype]() * width
         comptime aux = _cache_operation_to_amd_aux[cache_policy]()
+        comptime buffer_dtype = _get_buffer_intrinsic_simd_dtype[bytes]()
+        comptime buffer_width = _get_buffer_intrinsic_simd_width[bytes]()
 
         var vector_offset_bytes = vector_offset * Int32(size_of[dtype]())
         var scalar_offset_bytes = scalar_offset * Int32(size_of[dtype]())
-
-        var load_val = llvm_intrinsic[
-            "llvm.amdgcn.raw.buffer.load",
-            SIMD[
-                _get_buffer_intrinsic_simd_dtype[bytes](),
-                _get_buffer_intrinsic_simd_width[bytes](),
-            ],
-            has_side_effect=False,
-        ](self.desc, vector_offset_bytes, scalar_offset_bytes, aux)
-
-        return bitcast[dtype, width](load_val)
+        var desc_llvm = __mlir_op.`builtin.unrealized_conversion_cast`[
+            _type=SIMD[DType.uint32, 4]._to_int_vector
+        ](self.desc)
+        var result = __mlir_op.`rocdl.raw.buffer.load`[
+            aux=__mlir_deferred_attr[+aux.__mlir_index__(), `: i32`],
+            _type=SIMD[buffer_dtype, buffer_width]._to_int_vector,
+        ](
+            desc_llvm,
+            to_i32(vector_offset_bytes),
+            to_i32(scalar_offset_bytes),
+        )
+        var buffer_val = rebind[SIMD[buffer_dtype, buffer_width]](
+            __mlir_op.`builtin.unrealized_conversion_cast`[
+                _type=SIMD[buffer_dtype, buffer_width]._mlir_type
+            ](result)
+        )
+        return bitcast[dtype, width](buffer_val)
 
     @inline(.nodebug)
     def load_to_lds[
@@ -702,7 +688,7 @@ struct AMDBufferResource(TrivialRegisterPassable):
     ](
         self,
         vector_offset: Int32,
-        shared_ptr: Pointer[Scalar[dtype], address_space=.SHARED, ...],
+        shared_ptr: Pointer[Scalar[dtype], address_space=.shared, ...],
         *,
         scalar_offset: Int32 = 0,
     ):
@@ -759,41 +745,39 @@ struct AMDBufferResource(TrivialRegisterPassable):
         # Convert the SIMD[uint32, 4] descriptor to a `ptr addrspace(8)`
         # so the `.ptr.` form of the intrinsic accepts it.
         var desc_ptr = Pointer[
-            BFloat16, MutAnyOrigin, address_space=.BUFFER_RESOURCE
+            BFloat16, MutAnyOrigin, address_space=.buffer_resource
         ].unsafe_dangling()
         var ptr_to_ptr = Pointer(to=desc_ptr)
         var ptr_to_simd = Pointer(to=self.desc)
         ptr_to_ptr[] = ptr_to_simd.unsafe_bitcast[
-            Pointer[BFloat16, MutAnyOrigin, address_space=.BUFFER_RESOURCE]
+            Pointer[BFloat16, MutAnyOrigin, address_space=.buffer_resource]
         ]()[]
 
+        var desc_ptr_llvm = __mlir_op.`builtin.unrealized_conversion_cast`[
+            _type=__mlir_type.`!llvm.ptr<8>`
+        ](desc_ptr)
+        var shared_ptr3 = __mlir_op.`builtin.unrealized_conversion_cast`[
+            _type=__mlir_type.`!llvm.ptr<3>`
+        ](shared_ptr)
+
         comptime if not async_copies:
-            # No alias-scope metadata — clean `llvm_intrinsic` call path.
-            llvm_intrinsic[
-                "llvm.amdgcn.raw.ptr.buffer.load.lds",
-                NoneType,
-                has_side_effect=True,
+            __mlir_op.`rocdl.raw.ptr.buffer.load.lds`[
+                aux=__mlir_deferred_attr[+aux.__mlir_index__(), `: i32`],
+                _type=None,
             ](
-                desc_ptr,
-                shared_ptr,
-                Int32(bytes),
-                vector_offset_bytes,
-                scalar_offset_bytes,
-                Int32(0),
-                aux,
+                desc_ptr_llvm,
+                shared_ptr3,
+                to_i32(Int32(bytes)),
+                to_i32(vector_offset_bytes),
+                to_i32(scalar_offset_bytes),
+                to_i32(Int32(0)),
             )
         else:
             # Attach `amdgpu.AsyncCopies` alias scope via the
             # `rocdl.raw.ptr.buffer.load.lds` MLIR op (the `llvm_intrinsic`
             # wrapper can't attach arbitrary attrs).
-            var desc_ptr_llvm = __mlir_op.`builtin.unrealized_conversion_cast`[
-                _type=__mlir_type.`!llvm.ptr<8>`
-            ](desc_ptr)
-            var shared_ptr3 = __mlir_op.`builtin.unrealized_conversion_cast`[
-                _type=__mlir_type.`!llvm.ptr<3>`
-            ](shared_ptr)
             comptime async_copies_scope = __mlir_attr.`[#llvm.alias_scope<id= "amdgpu.AsyncCopies", domain=#llvm.alias_scope_domain<id = "amdgpu.AsyncOps">>]`
-            _raw_ptr_buffer_load_lds[async_copies_scope, Int(aux)](
+            _raw_ptr_buffer_load_lds[async_copies_scope, aux](
                 desc_ptr_llvm,
                 shared_ptr3,
                 to_i32(Int32(bytes)),
@@ -842,7 +826,7 @@ struct AMDBufferResource(TrivialRegisterPassable):
         ), "The buffer_store function is only applicable on AMDGPU hardware."
 
         comptime bytes = width * size_of[dtype]()
-        comptime aux: Int32 = _cache_operation_to_amd_aux[cache_policy]()
+        comptime aux = _cache_operation_to_amd_aux[cache_policy]()
 
         var vector_offset_bytes = vector_offset * Int32(size_of[dtype]())
         var scalar_offset_bytes = scalar_offset * Int32(size_of[dtype]())
@@ -852,18 +836,173 @@ struct AMDBufferResource(TrivialRegisterPassable):
             _get_buffer_intrinsic_simd_width[bytes](),
         ](val)
 
-        llvm_intrinsic[
-            "llvm.amdgcn.raw.buffer.store", NoneType, has_side_effect=True
+        var store_val_llvm = __mlir_op.`builtin.unrealized_conversion_cast`[
+            _type=SIMD[
+                _get_buffer_intrinsic_simd_dtype[bytes](),
+                _get_buffer_intrinsic_simd_width[bytes](),
+            ]._to_int_vector
+        ](store_val)
+        var desc_llvm = __mlir_op.`builtin.unrealized_conversion_cast`[
+            _type=SIMD[DType.uint32, 4]._to_int_vector
+        ](self.desc)
+        __mlir_op.`rocdl.raw.buffer.store`[
+            aux=__mlir_deferred_attr[+aux.__mlir_index__(), `: i32`],
+            _type=None,
         ](
-            store_val,
-            self.desc,
-            vector_offset_bytes,
-            scalar_offset_bytes,
-            aux,
+            store_val_llvm,
+            desc_llvm,
+            to_i32(vector_offset_bytes),
+            to_i32(scalar_offset_bytes),
         )
 
 
-def _cache_operation_to_amd_aux[cache_policy: CacheOperation]() -> Int32:
+struct AMDBufferResourceAsync(TrivialRegisterPassable):
+    """AMD buffer resource whose LDS DMAs are asynchronous.
+
+    Wraps an `AMDBufferResource`. `load_to_lds` emits the async LDS DMA, whose
+    completion is tracked with `async_mark` and `wait_async_mark` rather than
+    alias scopes and hand-counted `s_waitcnt`. Use `resource` for register
+    loads and stores.
+    """
+
+    var resource: AMDBufferResource
+    """The wrapped buffer resource."""
+
+    @inline(.nodebug)
+    def __init__[
+        dtype: DType
+    ](
+        out self,
+        gds_ptr: Pointer[Scalar[dtype], ...],
+        num_records: Int = Int(UInt32.max),
+    ):
+        """Constructs the descriptor for a buffer in global memory.
+
+        Parameters:
+            dtype: Data type of the buffer elements.
+
+        Args:
+            gds_ptr: Pointer to the buffer in global memory.
+            num_records: Number of records in the buffer.
+        """
+        self.resource = AMDBufferResource(gds_ptr, num_records)
+
+    @inline(.nodebug)
+    def __init__(out self, resource: AMDBufferResource):
+        """Reuses the descriptor of an existing buffer resource.
+
+        Args:
+            resource: The buffer resource to wrap.
+        """
+        self.resource = resource
+
+    @inline(.nodebug)
+    def load_to_lds[
+        dtype: DType,
+        *,
+        width: Int = 1,
+        cache_policy: CacheOperation = CacheOperation.ALWAYS,
+    ](
+        self,
+        vector_offset: Int32,
+        shared_ptr: Pointer[Scalar[dtype], address_space=.shared, ...],
+        *,
+        scalar_offset: Int32 = 0,
+    ):
+        """Issues an asynchronous DMA from global memory to shared memory (LDS).
+
+        Lowers to `llvm.amdgcn.raw.buffer.load.async.lds`. LLVM does not track
+        the LDS write, so it inserts no wait before later LDS accesses: the
+        caller closes each group of DMAs with `async_mark()` and waits with
+        `wait_async_mark[n]()` before it reads the data, plus a workgroup
+        barrier when other waves read it. LLVM then computes the `vmcnt`,
+        counting every other VMEM operation issued in between.
+
+        Lane `l`'s data lands at `shared_ptr + l * width`. `shared_ptr` lowers
+        to M0, so it must be wave-uniform.
+
+        Parameters:
+            dtype: The dtype of the data to be loaded.
+            width: The SIMD vector width.
+            cache_policy: Cache operation policy controlling cache behavior at all levels.
+
+        Args:
+            vector_offset: Vector memory offset in elements (per thread).
+            shared_ptr: Shared memory address.
+            scalar_offset: Scalar memory offset in elements (shared across wave).
+        """
+        comptime bytes = size_of[dtype]() * width
+        _check_async_lds_dma[bytes]()
+        comptime aux = _cache_operation_to_amd_aux[cache_policy]()
+
+        var vector_offset_bytes = vector_offset * Int32(size_of[dtype]())
+        var scalar_offset_bytes = scalar_offset * Int32(size_of[dtype]())
+
+        # The `<4 x i32>` form, not `.ptr.`: building the `ptr addrspace(8)`
+        # operand from `desc` needs a stack round trip (addrspace 8 is
+        # non-integral), which LLVM can promote to dead per-thread LDS stores.
+        # TODO(KERN-3893): use a `rocdl` op once one exists, so `aux` is an
+        # attribute and not an SSA value.
+        llvm_intrinsic[
+            "llvm.amdgcn.raw.buffer.load.async.lds",
+            NoneType,
+            has_side_effect=True,
+        ](
+            self.resource.desc,
+            shared_ptr,
+            Int32(bytes),
+            vector_offset_bytes,
+            scalar_offset_bytes,
+            Int32(0),
+            Int32(aux),
+        )
+
+
+@inline(.nodebug)
+def global_load_to_lds_async[
+    dtype: DType, //, width: Int
+](
+    global_ptr: Pointer[Scalar[dtype], address_space=.global, ...],
+    shared_ptr: Pointer[Scalar[dtype], address_space=.shared, ...],
+):
+    """Issues an asynchronous DMA of one vector per lane from global memory to
+    shared memory (LDS).
+
+    The per-lane-address counterpart of `AMDBufferResourceAsync.load_to_lds`,
+    lowering to `llvm.amdgcn.global.load.async.lds`. Completion is tracked the
+    same way, with `async_mark` and `wait_async_mark`. Lane `l`'s data lands at
+    `shared_ptr + l * width`; `shared_ptr` lowers to M0 and must be
+    wave-uniform.
+
+    Parameters:
+        dtype: Element type of the source and the LDS destination.
+        width: Number of elements loaded by each lane.
+
+    Args:
+        global_ptr: This lane's source address.
+        shared_ptr: Wave-uniform LDS base; hardware adds the lane stride.
+    """
+    comptime bytes = size_of[dtype]() * width
+    _check_async_lds_dma[bytes]()
+    llvm_intrinsic[
+        "llvm.amdgcn.global.load.async.lds", NoneType, has_side_effect=True
+    ](global_ptr, shared_ptr, Int32(bytes), Int32(0), Int32(0))
+
+
+@inline(.always)
+def _check_async_lds_dma[bytes: Int]():
+    # gfx1250 has no VMEM-to-LDS loads; its async LDS loads are separate
+    # intrinsics.
+    comptime assert _is_amd_cdna() and not _cdna_5_or_newer(), (
+        "async LDS DMA is only supported on gfx9 CDNA GPUs (MI250X, MI300X,"
+        " MI355X)"
+    )
+    comptime assert bytes in (1, 2, 4) or (
+        bytes in (12, 16) and _cdna_4_or_newer()
+    ), "async LDS DMA moves 1, 2 or 4 bytes per lane, or 12 or 16 on gfx950"
+
+
+def _cache_operation_to_amd_aux[cache_policy: CacheOperation]() -> Int:
     """Converts CacheOperation to AMD auxiliary parameter at compile time.
 
     Parameters:
@@ -907,26 +1046,9 @@ def _raw_ptr_buffer_load_lds[
     soffset: __mlir_type.i32,
     offset: __mlir_type.i32,
 ):
-    # The cache-policy `aux` slot is an `I32Attr`, i.e. a plain signless
-    # builtin `i32` IntegerAttr literal (`N : i32`). It cannot be fed a value
-    # expression (`to_i32(...)`) nor an `int_literal_convert` /
-    # `cast_to_builtin` attribute — both produce non-builtin attrs the
-    # `non-atomic AMDGPU buffer cache policy` verifier rejects. Splicing the
-    # comptime-constant `aux` with a builtin type annotation
-    # (`__mlir_attr[..., `: i32`]`) folds to the same builtin `N : i32`
-    # IntegerAttr literal the verifier accepts. `scopes` (the `alias_scopes`
-    # attribute) is threaded through unchanged so its identity is preserved.
-    comptime assert aux in (
-        0x00,
-        0x02,
-        0x03,
-        0x10,
-        0x11,
-        0x12,
-    ), "unsupported AMD buffer cache-policy aux bitmask"
     __mlir_op.`rocdl.raw.ptr.buffer.load.lds`[
         alias_scopes=scopes,
-        aux=__mlir_attr[aux.__mlir_index__(), `: i32`],
+        aux=__mlir_deferred_attr[+aux.__mlir_index__(), `: i32`],
         _type=None,
     ](desc_ptr_llvm, shared_ptr3, size, voffset, soffset, offset)
 
@@ -955,7 +1077,7 @@ def _get_buffer_intrinsic_simd_width[bytes: Int]() -> Int:
 def ds_read_tr16_b64[
     dtype: DType,
     //,
-](shared_ptr: Pointer[Scalar[dtype], address_space=.SHARED, ...]) -> SIMD[
+](shared_ptr: Pointer[Scalar[dtype], address_space=.shared, ...]) -> SIMD[
     dtype, 4
 ]:
     """Reads a 64-bit LDS transpose block using TR16 layout and returns SIMD[dtype, 4] of 16-bit types.
@@ -996,7 +1118,7 @@ def ds_read_tr16_b64[
 def ds_read_tr8_b64[
     dtype: DType,
     //,
-](shared_ptr: Pointer[Scalar[dtype], address_space=.SHARED, ...]) -> SIMD[
+](shared_ptr: Pointer[Scalar[dtype], address_space=.shared, ...]) -> SIMD[
     dtype, 8
 ]:
     """Reads a 64-bit LDS transpose block using TR8 layout and returns SIMD[dtype, 8] of 8-bit types.
@@ -1034,6 +1156,135 @@ def ds_read_tr8_b64[
     # Must use v2i32 return type; v8i8 crashes LLVM type legalizer.
     var raw = llvm_intrinsic[
         "llvm.amdgcn.ds.read.tr8.b64",
+        SIMD[.uint32, 2],
+        has_side_effect=True,
+    ](shared_ptr)
+    return bitcast[dtype, 8](raw)
+
+
+@inline(.always)
+def ds_load_tr16_b128[
+    dtype: DType,
+    //,
+](shared_ptr: Pointer[Scalar[dtype], address_space=.shared, ...]) -> SIMD[
+    dtype, 8
+]:
+    """Reads a 128-bit LDS block transposed over 16-bit elements.
+
+    One instruction reads 16 bytes per lane and gives back the transpose of
+    eight 8-element rows: lanes `8 g .. 8 g + 7` each read 8 contiguous
+    halfwords, and destination lane `8 g + j` receives halfword `j` of each of
+    those eight source lanes, in source-lane order. With `l = 16 y + x` the
+    wave32 map is therefore, for the 16-byte block lane `l` addresses
+    (`r = 8 y + (x % 8)`, `c = 8 * (x // 8)` blocks into the row):
+
+    - source: lane `16 y + x` reads 8 halfwords at columns
+      `c .. c + 7` of row `r`;
+    - result: element `e` of the returned vector is the halfword at column
+      `c + x % 8` of row `8 y + e`.
+
+    Every lane reads its own row, so the source rows of one instruction are
+    `0 .. 15` in steps of 8 per y half: the instruction transposes a 16 x 8
+    halfword block into 16 lanes x 8 halfwords. It is how a row-major tile is
+    read as its own transpose, e.g. `V^T` out of a `[keys, head_dim]` tile.
+
+    The lane map is a property of the instruction, not of this wrapper: it was
+    measured on the gfx1250 emulator against an identity-indexed LDS tile, and
+    agrees with the address arithmetic of the shipped AITER hd128 FMHA kernel,
+    which forms
+    `((lane & 7) + 8 * (lane >> 4)) * row_pitch + ((lane >> 3) & 1) * 16`.
+
+    Parameters:
+        dtype: Data type of the elements (must be a 16-bit type).
+
+    Args:
+        shared_ptr: Address of this lane's 16-byte block in LDS.
+
+    Returns:
+        The 8 halfwords this lane's row of the transposed block contributes.
+
+    Constraints:
+        AMD CDNA5 (gfx1250) or newer, and a 32-lane wave: the instruction takes
+        a wave32 VGPR block and has no wave64 form.
+
+    Safety:
+        `shared_ptr` must be 16-byte aligned, since the instruction reads 16
+        bytes, and every lane must address a block inside LDS.
+
+    Notes:
+        - Maps directly to `llvm.amdgcn.ds.load.tr16.b128`, one
+          `ds_load_tr16_b128` writing four VGPRs.
+        - The result width is fixed to 8 elements of `dtype`.
+    """
+
+    comptime assert (
+        is_amd_gpu()
+    ), "The ds_load_tr16_b128 function is only applicable on AMDGPU hardware."
+
+    comptime assert (
+        size_of[dtype]() == 2
+    ), "ds_load_tr16_b128 supports 16-bit dtypes."
+
+    comptime assert (
+        _cdna_5_or_newer()
+    ), "ds_load_tr16_b128 is only supported on CDNA5+"
+
+    return llvm_intrinsic[
+        "llvm.amdgcn.ds.load.tr16.b128", SIMD[dtype, 8], has_side_effect=True
+    ](shared_ptr)
+
+
+@inline(.always)
+def ds_load_tr8_b64[
+    dtype: DType,
+    //,
+](shared_ptr: Pointer[Scalar[dtype], address_space=.shared, ...]) -> SIMD[
+    dtype, 8
+]:
+    """Reads a 64-bit LDS block transposed over 8-bit elements (gfx1250).
+
+    The CDNA5 form of `ds_read_tr8_b64`: one instruction reads 8 bytes per lane
+    and writes two VGPRs. The wave32 lane map is measured on the gfx1250
+    emulator: with lane `l = 16 y + x` addressing element
+    `(8 y + x % 4 + 4 * (x // 8), 8 * ((x // 4) % 2))` of a row-major byte
+    tile, element `e` of the returned vector is the tile element
+    `(8 y + e, x)`.
+
+    Parameters:
+        dtype: Data type of the elements (must be an 8-bit type).
+
+    Args:
+        shared_ptr: Address of this lane's 8-byte block in LDS.
+
+    Returns:
+        The 8 bytes this lane's row of the transposed block contributes.
+
+    Constraints:
+        AMD CDNA5 (gfx1250) or newer, and a 32-lane wave.
+
+    Safety:
+        `shared_ptr` must be 8-byte aligned and inside LDS in every lane.
+
+    Notes:
+        - Maps directly to `llvm.amdgcn.ds.load.tr8.b64`, one `ds_load_tr8_b64`.
+        - The result goes through a `v2i32` value: `v8i8` crashes the LLVM type
+          legalizer, as for `ds_read_tr8_b64`.
+    """
+
+    comptime assert (
+        is_amd_gpu()
+    ), "The ds_load_tr8_b64 function is only applicable on AMDGPU hardware."
+
+    comptime assert (
+        size_of[dtype]() == 1
+    ), "ds_load_tr8_b64 supports 8-bit dtypes."
+
+    comptime assert (
+        _cdna_5_or_newer()
+    ), "ds_load_tr8_b64 is only supported on CDNA5+"
+
+    var raw = llvm_intrinsic[
+        "llvm.amdgcn.ds.load.tr8.b64",
         SIMD[.uint32, 2],
         has_side_effect=True,
     ](shared_ptr)
@@ -1128,7 +1379,7 @@ def permlane_swap[
     comptime assert bit_width_of[dtype]() == 32, "Unsupported dtype"
     comptime assert stride in (16, 32), "Unsupported stride"
 
-    comptime asm = "llvm.amdgcn.permlane" + String(stride) + ".swap"
+    comptime asm = String(t"llvm.amdgcn.permlane{stride}.swap")
     var result = llvm_intrinsic[
         asm,
         _RegisterPackType[Int32, Int32],

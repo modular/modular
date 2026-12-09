@@ -487,7 +487,7 @@ def testConditionalMut(cond: __mlir_type.`!kgen.scalar<bool>`):
 # address space.
 def bad_addr_space[
     addr_space: AddressSpace
-](ptr: UnsafePointer[MemExample, address_space=addr_space, ...]):
+](ptr: Pointer[MemExample, address_space=addr_space, ...]):
     # expected-error @+1 {{cannot destroy value in non-default address space}}
     _ = __get_address_as_owned_value(ptr._get_kgen_pointer())
 
@@ -722,7 +722,6 @@ struct ListPair:
 
 
 # This function coerces a ref to a subtree based on the specified base.
-@__unsafe_nested_origins_read_only
 def get_subtree_ref[T: AnyType, //, subtree_root: Origin](ref [subtree_root.subtree] x: T)
   -> ref[subtree_root.subtree] T:
     return x

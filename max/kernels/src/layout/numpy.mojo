@@ -20,14 +20,12 @@ from std.python import PythonObject
 from std.python.numpy import copy_to_numpy_tensor, from_numpy_tensor
 
 from .coord import DynamicCoord
-from .tile_layout import RowMajorLayout, TensorLayout, row_major
+from .layout import RowMajorLayout, TensorLayout, row_major
 from .tile_tensor import TileTensor
 from .tensor_engine import DefaultEngine, TensorEngine
 
 
-comptime _NumPyLayout[rank: Int] = RowMajorLayout[
-    *DynamicCoord[.int, rank].element_types
-]
+comptime _NumPyLayout[rank: Int] = RowMajorLayout[*DynamicCoord[.int, rank].Ts]
 """The layout of a `TileTensor` borrowed from a NumPy array: row-major with
 one runtime extent per axis."""
 
@@ -173,7 +171,10 @@ def to_numpy[
 
     if _is_row_major_contiguous(tensor):
         return copy_to_numpy_tensor(
-            Span[Scalar[dtype], origin](unsafe_ptr=tensor.ptr, length=n), shape
+            Span[Scalar[dtype], origin](
+                unsafe_ptr=tensor.unsafe_ptr(), length=n
+            ),
+            shape,
         )
 
     # Gather into a contiguous buffer in C order, following the strides, then

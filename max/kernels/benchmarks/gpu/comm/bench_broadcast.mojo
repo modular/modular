@@ -89,7 +89,7 @@ def bench_broadcast[
     use_vendor_ccl: Bool = False,
 ](
     mut b: Bench,
-    list_of_ctx: List[DeviceContext],
+    list_of_ctx: List[DeviceContext[]],
     num_bytes: Int,
     root: Int,
     max_num_blocks: Optional[Int],
@@ -213,11 +213,12 @@ def bench_broadcast[
         vendor_ccl.init_comms(ngpus)
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def bench_iter(
-        mut bencher: Bencher, ctx: DeviceContext, ctx_idx: Int
+        mut bencher: Bencher, ctx: DeviceContext[], ctx_idx: Int
     ) raises {imm}:
         @inline(.always)
-        def call_fn(ctx_inner: DeviceContext, cache_iter: Int) raises {imm}:
+        def call_fn(ctx_inner: DeviceContext[], cache_iter: Int) raises {imm}:
             var in_tile = TileTensor(
                 cb_in.offset_ptr(cache_iter), row_major(length)
             ).as_imm()
@@ -261,17 +262,8 @@ def bench_broadcast[
     # See: https://github.com/NVIDIA/nccl-tests/blob/master/doc/PERFORMANCE.md
     var busbw = gbps
     print(
-        "|",
-        name,
-        "| slowest mean time",
-        max_time,
-        "ms |",
-        "algbw:",
-        gbps,
-        "GB/s |",
-        "busbw:",
-        busbw,
-        "GB/s |",
+        t"| {name} | slowest mean time {max_time} ms | algbw: {gbps} GB/s |"
+        t" busbw: {busbw} GB/s |"
     )
 
     # Zero output and signal buffers, then run one more broadcast for verification.
@@ -357,7 +349,7 @@ def main() raises:
     assert_true(root >= 0 and root < num_gpus, "root must be in [0, num_gpus)")
 
     # Create GPU context.
-    var ctx = List[DeviceContext]()
+    var ctx = List[DeviceContext[]]()
     for i in range(num_gpus):
         ctx.append(DeviceContext(device_id=i))
 

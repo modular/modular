@@ -147,9 +147,9 @@ static void inlineGeneratorCall(GeneratorOp caller, CallOp call,
           : &topLevelGraph.nestedScopes.find(scopeRegion)->second;
 
   IRRewriter b{OpBuilder(call)};
-  AttrTypeMangler mangler(manglerCache);
-  bool needsMangling =
-      mangler.populate(b, nameUniquer, calleeDecls, topLevelGraph);
+  AttrTypeMangler mangler(manglerCache, b, nameUniquer, calleeDecls,
+                          topLevelGraph);
+  bool needsMangling = mangler.needsMangling();
 
   // Make sure to rebind the call operands based on the mangled types of the
   // callee's argument types.
@@ -719,4 +719,10 @@ void InlineParametricPass::runOnOperation() {
        llvm::make_second_range(graph.nodes))
     state.fork([&] { inlineReadyFn(caller); });
   state.join();
+
+  // Keep the workers' new cache entries for the passes that follow. No worker
+  // reads `paramCache` any more, so writing to it is safe.
+  graph.paramCaches.consolidate(
+      [](ParameterCollector::Analysis &base,
+         const ParameterCollector::Analysis &layer) { layer.mergeInto(base); });
 }

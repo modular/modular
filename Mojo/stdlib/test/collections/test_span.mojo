@@ -25,11 +25,12 @@ from test_utils import (
 from std.memory import MaybeUninit, forget_deinit
 from std.math import iota
 from std.hash import Hasher
+from std.collections.string._utf8 import _is_utf8_continuation_byte
 
 
 def test_span_list_int() raises:
     var l: List = [1, 2, 3, 4, 5, 6, 7]
-    var s = Span(list=l)
+    var s = Span(l)
     assert_equal(len(s), len(l))
     for i in range(len(s)):
         assert_equal(l[i], s[i])
@@ -76,7 +77,7 @@ def test_span_list_str() raises:
 
 def test_span_array_int() raises:
     var l: Array[Int, 7] = [1, 2, 3, 4, 5, 6, 7]
-    var s = Span(array=l)
+    var s = Span(l)
     assert_equal(len(s), len(l))
     for i in range(len(s)):
         assert_equal(l[i], s[i])
@@ -99,7 +100,7 @@ def test_span_array_int() raises:
 
 def test_span_array_str() raises:
     var l: Array[String, 7] = ["a", "b", "c", "d", "e", "f", "g"]
-    var s = Span(array=l)
+    var s = Span(l)
     assert_equal(len(s), len(l))
     for i in range(len(s)):
         assert_equal(l[i], s[i])
@@ -122,7 +123,7 @@ def test_span_array_str() raises:
 
 def test_indexing() raises:
     var l: Array[Int, 7] = [1, 2, 3, 4, 5, 6, 7]
-    var s = Span(array=l)
+    var s = Span(l)
     assert_equal(s[Int(0)], 1)
     assert_equal(s[3], 4)
 
@@ -190,12 +191,40 @@ def test_equality() raises:
     var sp3 = Span(l2)
     # same pointer
     assert_true(sp == sp2)
+    assert_false(sp != sp2)
     # different pointer
     assert_true(sp == sp3)
     # different length
     assert_true(sp != sp3[0 : len(l2) - 1])
     # empty
     assert_true(sp[0:0] == sp3[0:0])
+
+
+struct NotEquatable:
+    pass
+
+
+def test_span_conforms_to_equatable() raises:
+    assert_true(conforms_to(Span[Int, ImmStaticOrigin], Equatable))
+    assert_false(conforms_to(Span[NotEquatable, ImmStaticOrigin], Equatable))
+    assert_false(
+        conforms_to(
+            Span[Int, ImmStaticOrigin, address_space=.shared], Equatable
+        )
+    )
+
+    # This is purposefully not using `assert_equal` because there is currently
+    # an overload of `assert_equal` which does manual element-wise comparison
+    # instead of actually going through the `Equatable` trait as expected.
+    # This test catches cases were we rely on the default implementation of
+    # Equatable.__eq__ which only does field-wise comparison.
+    def do_eq[T: Equatable](a: T, b: T) -> Bool:
+        return a == b
+
+    var a: List = [1, 2, 3]
+    var b: List = [1, 2, 3]
+    comptime SpanT = ImmSpan[Int, origin_of(a, b)]
+    assert_true(do_eq(SpanT(a), SpanT(b)))
 
 
 def test_fill() raises:
@@ -213,7 +242,7 @@ def test_fill_bytes() raises:
     # Exercises the single-byte `memset` fast path in `Span.fill`: a non-zero
     # pattern, a length past the SIMD width (tail handling), and zeroing.
     var a = Array[Byte, 37](fill=0)
-    var s = Span(array=a)
+    var s = Span(a)
 
     s.fill(0xAB)
     for i in range(len(s)):
@@ -226,7 +255,7 @@ def test_fill_bytes() raises:
 
 def test_fill_empty() raises:
     var a = Array[Byte, 4](fill=0)
-    var s = Span(array=a)
+    var s = Span(a)
     var empty = s[0:0]
     # Filling a zero-length span is a no-op and must not touch memory.
     empty.fill(0xFF)
@@ -238,7 +267,7 @@ def test_fill_empty() raises:
 def test_fill_multibyte() raises:
     # Exercises the element-wise (non-`memset`) branch for a wider element type.
     var a = Array[Int32, 5](fill=0)
-    var s = Span(array=a)
+    var s = Span(a)
 
     s.fill(-1)
     for i in range(len(s)):
@@ -247,7 +276,7 @@ def test_fill_multibyte() raises:
 
 def test_ref() raises:
     var l: Array[Int, 3] = [1, 2, 3]
-    var s = Span(array=l)
+    var s = Span(l)
     assert_true(s.as_ref() == Pointer(to=l.unsafe_ptr()[]))
 
 
@@ -355,6 +384,16 @@ def test_reverse() raises:
     _test_dtype[.float64]()
 
 
+def test_reverse_all_lengths() raises:
+    for length in range(40):
+        var values = List[Int32](capacity=length)
+        for i in range(length):
+            values.append(Int32(i))
+        Span(values).reverse()
+        for i in range(length):
+            assert_equal(values[i], Int32(length - 1 - i))
+
+
 def test_apply() raises:
     def _test[D: DType]() raises:
         def _twice[w: SIMDLength](x: SIMD[D, w]) -> SIMD[D, w]:
@@ -435,7 +474,7 @@ def test_unsafe_subspan() raises:
 
 def test_binary_search() raises:
     def _test[dtype: DType]() raises:
-        comptime max_val = Int(Scalar[dtype].MAX)
+        comptime max_val = Int(Scalar[dtype].max)
         var data = List[Scalar[dtype]](unsafe_uninit_length=max_val + 1)
         iota(data)
 
@@ -471,16 +510,16 @@ def test_binary_search_by() raises:
     var data: List[Int] = [1, 3, 5, 7, 9, 11, 13]
     var span = Span(data)
 
-    var result = span.binary_search_by[lambda (x: Int) -> Int: x - 7]()
+    var result = span.binary_search_by(lambda (x: Int) -> Int: x - 7)
     assert_equal(Optional(3), result)
 
-    var result2 = span.binary_search_by[lambda (x: Int) -> Int: x - 6]()
+    var result2 = span.binary_search_by(lambda (x: Int) -> Int: x - 6)
     assert_true(not result2)
 
-    var result3 = span.binary_search_by[lambda (x: Int) -> Int: x - 1]()
+    var result3 = span.binary_search_by(lambda (x: Int) -> Int: x - 1)
     assert_equal(Optional(0), result3)
 
-    var result4 = span.binary_search_by[lambda (x: Int) -> Int: x - 13]()
+    var result4 = span.binary_search_by(lambda (x: Int) -> Int: x - 13)
     assert_equal(Optional(6), result4)
 
 
@@ -532,16 +571,16 @@ def test_iter() raises:
     assert_equal(next(it), 4)
     assert_equal(next(it), 5)
     assert_equal(len(it), 0)
-    with assert_raises():
-        _ = it.__next__()  # raises StopIteration
+    with assert_raises[StopIteration]():
+        _ = it.__next__()
 
 
 def test_iter_empty() raises:
     var data: List[Int] = []
     var span = Span(data)
     var it = iter(span)
-    with assert_raises():
-        _ = it.__next__()  # raises StopIteration
+    with assert_raises[StopIteration]():
+        _ = it.__next__()
 
 
 def test_mut_span_alias() raises:
@@ -783,7 +822,7 @@ def test_unsafe_init_move_from_non_trivial() raises:
 def test_span_niche() raises:
     var list: List = [1, 2, 3]
     comptime SpanType = Span[Int, origin_of(list)]
-    assert_equal(SpanType.niche_count(), Int.MAX)
+    assert_equal(SpanType.niche_count(), Int.max)
     assert_equal(size_of[Optional[SpanType]](), size_of[SpanType]())
     check_niches[SpanType]()
 
@@ -797,6 +836,64 @@ def test_span_niche() raises:
 
     var none = Optional[SpanType](None)
     assert_false(none)
+
+
+def test_map_reduce() raises:
+    def _count_utf8_continuation_bytes(span: Span[Byte, _]) -> Int:
+        return span.map_reduce(
+            _is_utf8_continuation_byte,
+            lambda (mask: SIMD[.bool, _]) -> Int: mask.reduce_bit_count(),
+        )
+
+    comptime c = UInt8(0b1000_0000)
+    comptime b1 = UInt8(0b0100_0000)
+    comptime b2 = UInt8(0b1100_0000)
+    comptime b3 = UInt8(0b1110_0000)
+    comptime b4 = UInt8(0b1111_0000)
+
+    def _test(amnt: Int, items: Span[Byte, _]) raises:
+        assert_equal(amnt, _count_utf8_continuation_bytes(items))
+
+    _test(5, Span([c, c, c, c, c]))
+    _test(2, Span([b2, c, b2, c, b1]))
+    _test(2, Span([b2, c, b1, b2, c]))
+    _test(2, Span([b2, c, b2, c, b1]))
+    _test(2, Span([b2, c, b1, b2, c]))
+    _test(2, Span([b1, b2, c, b2, c]))
+    _test(2, Span([b3, c, c, b1, b1]))
+    _test(2, Span([b1, b1, b3, c, c]))
+    _test(2, Span([b1, b3, c, c, b1]))
+    _test(3, Span([b1, b4, c, c, c]))
+    _test(3, Span([b4, c, c, c, b1]))
+    _test(3, Span([b3, c, c, b2, c]))
+    _test(3, Span([b2, c, b3, c, c]))
+
+    var data = Span([1, 2, 3, 4, 5])
+    var start = 10
+    assert_equal(
+        25,
+        Int(
+            data.map_reduce(
+                lambda [w: SIMDLength](value: SIMD[DType.int, w]) -> SIMD[
+                    DType.int, w
+                ]: value,
+                lambda (value: SIMD[DType.int, _]) -> Int: value.reduce_add(),
+                start=start,
+            )
+        ),
+    )
+    assert_equal(
+        start,
+        Int(
+            data[:0].map_reduce(
+                lambda [w: SIMDLength](value: SIMD[DType.int, w]) -> SIMD[
+                    DType.int, w
+                ]: value,
+                lambda (value: SIMD[DType.int, _]) -> Int: value.reduce_add(),
+                start=start,
+            )
+        ),
+    )
 
 
 def main() raises:

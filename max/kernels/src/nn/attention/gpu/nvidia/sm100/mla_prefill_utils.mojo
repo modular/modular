@@ -40,7 +40,7 @@ from nn.attention.mha_utils import OptionallyStaticInt, MHAPartitionScheme
 from layout import Coord, TileTensor
 from layout.tma_async import PipelineState
 from layout.swizzle import Swizzle
-from layout.tile_layout import row_major as tt_row_major
+from layout.layout import row_major as tt_row_major
 from layout.tensor_core_async import (
     tile_layout_k_major_typed,
     tile_layout_mn_major_typed,
@@ -58,8 +58,6 @@ from max.gpu.compute.arch.mma_nvidia_sm100 import (
 )
 import max.gpu.primitives.warp as warp
 from max.gpu.sync import named_barrier
-
-from std.utils.index import Index
 
 
 # rope_dtype is the dtype of the MMA!
@@ -428,18 +426,18 @@ def select_mla_prefill_config[
 @inline(.always)
 def split_smem[
     first_size: Int, second_size: Int, first_dtype: DType, second_dtype: DType
-](tensor: TileTensor[address_space=.SHARED, ...]) -> Tuple[
+](tensor: TileTensor[address_space=.shared, ...]) -> Tuple[
     TileTensor[
         first_dtype,
         type_of(tt_row_major[first_size]()),
         MutAnyOrigin,
-        address_space=.SHARED,
+        address_space=.shared,
     ],
     TileTensor[
         second_dtype,
         type_of(tt_row_major[second_size]()),
         MutAnyOrigin,
-        address_space=.SHARED,
+        address_space=.shared,
     ],
 ]:
     """Split a shared memory tensor into two TileTensors at the boundary
@@ -449,9 +447,9 @@ def split_smem[
     InternalLayout equivalents of swizzled layouts.
     """
     comptime SmemPtr[dt: DType] = MutPointer[
-        Scalar[dt], MutAnyOrigin, address_space=.SHARED
+        Scalar[dt], MutAnyOrigin, address_space=.shared
     ]
-    var ptr = rebind[SmemPtr[first_dtype]](tensor.ptr)
+    var ptr = rebind[SmemPtr[first_dtype]](tensor.unsafe_ptr())
     comptime first_layout = tt_row_major[first_size]()
     comptime second_layout = tt_row_major[second_size]()
     return {
@@ -459,13 +457,13 @@ def split_smem[
             first_dtype,
             type_of(first_layout),
             MutAnyOrigin,
-            address_space=.SHARED,
+            address_space=.shared,
         ](ptr, first_layout),
         TileTensor[
             second_dtype,
             type_of(second_layout),
             MutAnyOrigin,
-            address_space=.SHARED,
+            address_space=.shared,
         ](
             rebind[SmemPtr[second_dtype]](ptr.unsafe_offset(first_size)),
             second_layout,
@@ -562,7 +560,6 @@ struct MLAKVLayouts[
     ].static_product
 
     comptime KPairType = TMADestination[Self.k_nope_dtype, Self.k_tma_layout]
-    comptime VPairType = TMADestination[Self.k_nope_dtype, Self.v_tma_layout]
     comptime k_elements = Self.k_nope_tma_layout + Self.k_rope_tma_layout
     comptime v_elements = Self.v_tma_layout
     comptime k_nope_bytes = Self.k_nope_tma_layout * size_of[
@@ -699,9 +696,9 @@ def cvt_block_fp8_to_bf16_with_scale[
     swizzle_fp8: Swizzle,
     swizzle_bf16: Swizzle,
 ](
-    input: TileTensor[input_type, _, address_space=.SHARED, ...],
+    input: TileTensor[input_type, _, address_space=.shared, ...],
     mut output: TileTensor[
-        mut=True, output_dtype, _, address_space=.SHARED, ...
+        mut=True, output_dtype, _, address_space=.shared, ...
     ],
     k_rope_lut: KRopeType,
     seq_info: SeqInfo,
@@ -934,11 +931,8 @@ struct SM100MLA[
     ) -> TileMaskStatus:
         return mask.status(
             seq_id,
-            Index[dtype=DType.int32](
-                Int(score_row),
-                Int(kv_row),
-            ),
-            Index[dtype=DType.int32](Self.BM, Self.BN),
+            (Int(score_row), Int(kv_row)),
+            (Int(Self.BM), Int(Self.BN)),
         )
 
     @staticmethod

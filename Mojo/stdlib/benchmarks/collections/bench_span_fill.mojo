@@ -21,9 +21,9 @@
 # `keep` stops the stores from being dead-code eliminated.
 #
 # Each closure captures the `Allocation` and derives its view inside the body
-# rather than capturing a `Span`/`Pointer` from the enclosing scope: a capture
-# whose type names an interior origin (`origin_of(allocation._alloc)`) fails to
-# type check (MOCO-4433).
+# rather than capturing a `Span`/`Pointer` from the enclosing scope: a closure
+# can't pass a captured view with an interior origin to a generic function such
+# as `keep` (https://github.com/modular/modular/issues/7552).
 
 from std.benchmark import Bench, BenchConfig, Bencher, BenchId, black_box, keep
 from std.memory import Layout, alloc, dealloc, unsafe_memset
@@ -81,13 +81,13 @@ def main() raises:
     var m = Bench(BenchConfig(min_runtime_secs=0.01, max_iters=10_000_000))
     comptime for size in SIZES:
         m.bench_function(
-            bench_span_fill[size], BenchId("span_fill/" + String(size))
+            bench_span_fill[size], BenchId(String(t"span_fill/{size}"))
         )
         m.bench_function(
-            bench_unsafe_memset[size], BenchId("unsafe_memset/" + String(size))
+            bench_unsafe_memset[size], BenchId(String(t"unsafe_memset/{size}"))
         )
         m.bench_function(
             bench_span_fill_elementwise[size],
-            BenchId("span_fill_elementwise/" + String(size)),
+            BenchId(String(t"span_fill_elementwise/{size}")),
         )
     m.dump_report()

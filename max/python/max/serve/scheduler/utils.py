@@ -11,6 +11,8 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
+"""Helpers shared by the schedulers."""
+
 from __future__ import annotations
 
 import logging
@@ -19,9 +21,13 @@ import time
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, fields
-from typing import TypeVar
+from typing import NamedTuple, TypeVar
 
-from max.nn.kv_cache.metrics import dkv_tier_degraded
+from max.nn.kv_cache.metrics import (
+    ConnectorLookupAnswer,
+    ConnectorLookupDrop,
+    dkv_tier_degraded,
+)
 from max.pipelines.context import TextContext
 from max.pipelines.kv_cache import (
     JengaKVCacheManager,
@@ -136,6 +142,13 @@ def _moved(counts: Mapping[str, _Count]) -> Iterator[tuple[str, _Count]]:
     return ((label, count) for label, count in counts.items() if count)
 
 
+def _samples(times_by_value: Mapping[int, int]) -> Iterator[int]:
+    """Each histogram sample, as often as it occurred this window."""
+    for value, times in times_by_value.items():
+        for _ in range(times):
+            yield value
+
+
 def _format_spec_decode_clause(
     draft_tokens_generated: int,
     draft_tokens_accepted: int,
@@ -234,8 +247,18 @@ def _publish_jenga_occupancy(occupancy: Sequence[_PoolOccupancy]) -> None:
             )
 
 
+class _ScheduledBatch(NamedTuple):
+    """Executor service time and returned counts for one scheduler step."""
+
+    terminated_reqs: int
+    execution_time_s: float
+    output_tokens: int
+
+
 @dataclass
 class BatchMetrics:
+    """Measurements published for a completed batch."""
+
     batch_type: BatchType
     batch_size: int
     max_batch_size: int
@@ -307,6 +330,9 @@ class BatchMetrics:
     dkv_settle_queue_oldest_age_ms: float = 0.0
     dkv_settle_jobs_finished: int = 0
     dkv_owner_releases_halted: int = 0
+    # Offloads a page-managed dKV share refused for capacity: a per-window
+    # delta that publishes as a counter.
+    dkv_offloads_capacity_refused: int = 0
 
     # Cache blocks dKV landed in device memory this batch, credited from
     # transfer accounting: a block behind a hole in the request's hash chain is
@@ -339,6 +365,8 @@ class BatchMetrics:
     dkv_peer_metadata_refresh_failures: int = 0
     dkv_hints_rejected: int = 0
     dkv_hints_rejected_by_reason: dict[str, int] = field(default_factory=dict)
+    dkv_hints_unused: int = 0
+    dkv_hints_unused_by_reason: dict[str, int] = field(default_factory=dict)
     # Recency touches the dKV client dropped because a recent one covered
     # them. A per-window delta, 0 against an extension that predates it.
     dkv_touches_deduplicated: int = 0
@@ -348,6 +376,56 @@ class BatchMetrics:
     dkv_prepare_load_degraded: int = 0
     dkv_load_with_plan_degraded: int = 0
     dkv_load_with_plan_expired: int = 0
+    # Lookups a hinted peer served while the co-located dKV was down, which
+    # read against the fail-opens show how much of an outage peers covered.
+    dkv_peer_rounds_while_degraded: int = 0
+    # What lost cache hints and short peer pulls cost, in blocks (CLIN-2219):
+    # per-window counts published as counters on the same guard, 0 against an
+    # extension that predates them.
+    dkv_hints_received: int = 0
+    dkv_hint_blocks_forgone_by_reason: dict[str, int] = field(
+        default_factory=dict
+    )
+    dkv_own_run_blocks_short_of_hint: int = 0
+    dkv_peer_blocks_short_of_hint: int = 0
+    dkv_hint_blocks_unserved: int = 0
+    # The overlapped hinted lookup (CLIN-2163): per-window counts published
+    # as counters on the same guard, and the window's mean hinted lookup,
+    # published as a histogram the way the rpc latencies are.
+    dkv_own_runs_short_of_hint: int = 0
+    dkv_split_loads: int = 0
+    dkv_overlapped_peer_lookups: int = 0
+    dkv_overlap_reads_moved_by_probe: int = 0
+    dkv_overlap_blocks_moved_by_probe: int = 0
+    dkv_own_runs_short_of_probe: int = 0
+    dkv_own_run_blocks_short_of_probe: int = 0
+    # The peer-load write-back (MODULAR_DKV_OFFLOAD_PEER_LOADS): per-window
+    # counts published as counters on the same guard, and the mean hold
+    # behind a write-back, published as a histogram under its own > 0 guard
+    # like the hinted lookup's.
+    dkv_peer_writeback_blocks: int = 0
+    dkv_peer_writeback_blocks_evicted: int = 0
+    dkv_peer_writeback_blocks_dropped: int = 0
+    dkv_peer_writeback_hold_expired: int = 0
+    dkv_peer_writeback_hold_avg_ms: float = 0.0
+    dkv_peer_writeback_held_offloads: int = 0
+    dkv_hinted_lookups: int = 0
+    dkv_hinted_lookup_avg_ms: float = 0.0
+    # The peer attach wait: per-window counts published as counters on the
+    # same guard, and the window's mean wait, published as a histogram under
+    # its own > 0 guard like the hinted lookup's.
+    dkv_hinted_attach_waits: int = 0
+    dkv_hinted_attach_wait_avg_ms: float = 0.0
+    dkv_hinted_attach_wait_timeouts: int = 0
+    # The dKV orphan queue: per-window outcome counts that publish as counters
+    # and a depth level that publishes as a gauge, on the same guard. See
+    # KVCacheMetrics for what each counts.
+    dkv_orphan_cleanups_reissued: int = 0
+    dkv_orphan_cleanups_abandoned: int = 0
+    dkv_orphan_cleanups_dropped: int = 0
+    dkv_orphan_cleanups_refused: int = 0
+    dkv_orphan_cleanups_expired: int = 0
+    dkv_orphan_queue_depth: int = 0
 
     # Per-call dKV client counters this batch, keyed by RPC or by connector
     # entry point. Published as labeled counters, so a dashboard derives the
@@ -372,6 +450,27 @@ class BatchMetrics:
     # Connector loads whose copy failed, counted by the cache manager for any
     # connector. Each is served by recomputing the request's prefix.
     connector_load_failures: int = 0
+    # Device blocks the cache manager keeps out of use for good because a
+    # connector gave up on a load whose copy may still write them. A level.
+    connector_quarantined_blocks: int = 0
+
+    # Connector lookup answers the Jenga block manager dropped, for any
+    # connector. Empty, or 0, when none was dropped this window. See
+    # ``KVCacheMetrics`` for what each counts.
+    connector_lookup_drops: dict[
+        tuple[ConnectorLookupDrop, ConnectorLookupAnswer, bool], int
+    ] = field(default_factory=dict)
+    connector_lookup_dropped_blocks: dict[
+        tuple[ConnectorLookupDrop, bool], int
+    ] = field(default_factory=dict)
+    connector_lookup_shrink_depths: dict[int, int] = field(default_factory=dict)
+    connector_lookup_shrink_cap_blocks: int = 0
+    connector_lookup_reasks_per_request: dict[int, int] = field(
+        default_factory=dict
+    )
+    connector_lookup_hand_backs_per_request: dict[int, int] = field(
+        default_factory=dict
+    )
 
     # How many of ``cache_hit_tokens`` the KV connector served. The remainder
     # came from the device prefix cache, which is how ``cache_hits`` splits per
@@ -457,11 +556,21 @@ class BatchMetrics:
         batch_video_metrics: VideoEncoderMetrics | None = None,
         overlap_active: bool = False,
         completed_batch_stats: CompletedBatchStats | None = None,
+        num_output_tokens: int | None = None,
     ) -> BatchMetrics:
+        """Builds the measurements for a batch."""
         num_input_tokens = inputs.input_tokens
         batch_size = inputs.batch_size
-        prompt_throughput = num_input_tokens / batch_execution_time_s
-        if (
+        prompt_throughput = (
+            num_input_tokens / batch_execution_time_s
+            if batch_execution_time_s > 0.0
+            else 0.0
+        )
+        if batch_execution_time_s <= 0.0:
+            generation_throughput = 0.0
+        elif num_output_tokens is not None:
+            generation_throughput = num_output_tokens / batch_execution_time_s
+        elif (
             batch_spec_decode_metrics is not None
             and batch_spec_decode_metrics.num_verifications > 0
         ):
@@ -500,6 +609,7 @@ class BatchMetrics:
         dkv_settle_queue_oldest_age_ms = 0.0
         dkv_settle_jobs_finished = 0
         dkv_owner_releases_halted = 0
+        dkv_offloads_capacity_refused = 0
         dkv_read_blocks = 0
         dkv_read_bytes = 0
         dkv_peer_attaches = 0
@@ -512,10 +622,42 @@ class BatchMetrics:
         dkv_peer_metadata_refresh_failures = 0
         dkv_hints_rejected = 0
         dkv_hints_rejected_by_reason: dict[str, int] = {}
+        dkv_hints_unused = 0
+        dkv_hints_unused_by_reason: dict[str, int] = {}
+        dkv_hints_received = 0
+        dkv_hint_blocks_forgone_by_reason: dict[str, int] = {}
         dkv_touches_deduplicated = 0
         dkv_prepare_load_degraded = 0
         dkv_load_with_plan_degraded = 0
         dkv_load_with_plan_expired = 0
+        dkv_peer_rounds_while_degraded = 0
+        dkv_own_runs_short_of_hint = 0
+        dkv_own_run_blocks_short_of_hint = 0
+        dkv_peer_blocks_short_of_hint = 0
+        dkv_hint_blocks_unserved = 0
+        dkv_split_loads = 0
+        dkv_overlapped_peer_lookups = 0
+        dkv_overlap_reads_moved_by_probe = 0
+        dkv_overlap_blocks_moved_by_probe = 0
+        dkv_own_runs_short_of_probe = 0
+        dkv_own_run_blocks_short_of_probe = 0
+        dkv_peer_writeback_blocks = 0
+        dkv_peer_writeback_blocks_evicted = 0
+        dkv_peer_writeback_blocks_dropped = 0
+        dkv_peer_writeback_hold_expired = 0
+        dkv_peer_writeback_hold_avg_ms = 0.0
+        dkv_peer_writeback_held_offloads = 0
+        dkv_hinted_lookups = 0
+        dkv_hinted_lookup_avg_ms = 0.0
+        dkv_hinted_attach_waits = 0
+        dkv_hinted_attach_wait_avg_ms = 0.0
+        dkv_hinted_attach_wait_timeouts = 0
+        dkv_orphan_cleanups_reissued = 0
+        dkv_orphan_cleanups_abandoned = 0
+        dkv_orphan_cleanups_dropped = 0
+        dkv_orphan_cleanups_refused = 0
+        dkv_orphan_cleanups_expired = 0
+        dkv_orphan_queue_depth = 0
         dkv_rpc_calls: dict[str, int] = {}
         dkv_rpc_time_ms: dict[str, float] = {}
         dkv_rpc_socket_wait_ms: dict[str, float] = {}
@@ -526,6 +668,17 @@ class BatchMetrics:
         connector_loads_refused = 0
         connector_offload_blocks_dropped = 0
         connector_load_failures = 0
+        connector_quarantined_blocks = 0
+        connector_lookup_drops: dict[
+            tuple[ConnectorLookupDrop, ConnectorLookupAnswer, bool], int
+        ] = {}
+        connector_lookup_dropped_blocks: dict[
+            tuple[ConnectorLookupDrop, bool], int
+        ] = {}
+        connector_lookup_shrink_depths: dict[int, int] = {}
+        connector_lookup_shrink_cap_blocks = 0
+        connector_lookup_reasks_per_request: dict[int, int] = {}
+        connector_lookup_hand_backs_per_request: dict[int, int] = {}
         num_replicas = sch_config.data_parallel_degree
 
         # Data-parallel balance, along two axes: active tokens (compute load
@@ -598,6 +751,25 @@ class BatchMetrics:
                 metrics_agg.connector_offload_blocks_dropped
             )
             connector_load_failures = metrics_agg.connector_load_failures
+            connector_quarantined_blocks = (
+                metrics_agg.connector_quarantined_blocks
+            )
+            connector_lookup_drops = metrics_agg.connector_lookup_drops
+            connector_lookup_dropped_blocks = (
+                metrics_agg.connector_lookup_dropped_blocks
+            )
+            connector_lookup_shrink_depths = (
+                metrics_agg.connector_lookup_shrink_depths
+            )
+            connector_lookup_shrink_cap_blocks = (
+                metrics_agg.connector_lookup_shrink_cap_blocks
+            )
+            connector_lookup_reasks_per_request = (
+                metrics_agg.connector_lookup_reasks_per_request
+            )
+            connector_lookup_hand_backs_per_request = (
+                metrics_agg.connector_lookup_hand_backs_per_request
+            )
 
             disk_byte_count = kv_cache.disk_byte_count()
             total_disk_kv_bytes = disk_byte_count.total
@@ -629,6 +801,9 @@ class BatchMetrics:
             )
             dkv_settle_jobs_finished = metrics_agg.dkv_settle_jobs_finished
             dkv_owner_releases_halted = metrics_agg.dkv_owner_releases_halted
+            dkv_offloads_capacity_refused = (
+                metrics_agg.dkv_offloads_capacity_refused
+            )
             dkv_read_blocks = metrics_agg.nixl_read_blocks
             dkv_read_bytes = metrics_agg.nixl_read_bytes
 
@@ -650,12 +825,87 @@ class BatchMetrics:
             dkv_hints_rejected_by_reason = (
                 metrics_agg.dkv_hints_rejected_by_reason
             )
+            dkv_hints_unused = metrics_agg.dkv_hints_unused
+            dkv_hints_unused_by_reason = metrics_agg.dkv_hints_unused_by_reason
+            dkv_hints_received = metrics_agg.dkv_hints_received
+            dkv_hint_blocks_forgone_by_reason = (
+                metrics_agg.dkv_hint_blocks_forgone_by_reason
+            )
             dkv_touches_deduplicated = metrics_agg.dkv_touches_deduplicated
             dkv_prepare_load_degraded = metrics_agg.dkv_prepare_load_degraded
             dkv_load_with_plan_degraded = (
                 metrics_agg.dkv_load_with_plan_degraded
             )
             dkv_load_with_plan_expired = metrics_agg.dkv_load_with_plan_expired
+            dkv_peer_rounds_while_degraded = (
+                metrics_agg.dkv_peer_rounds_while_degraded
+            )
+            dkv_own_runs_short_of_hint = metrics_agg.dkv_own_runs_short_of_hint
+            dkv_own_run_blocks_short_of_hint = (
+                metrics_agg.dkv_own_run_blocks_short_of_hint
+            )
+            dkv_peer_blocks_short_of_hint = (
+                metrics_agg.dkv_peer_blocks_short_of_hint
+            )
+            dkv_hint_blocks_unserved = metrics_agg.dkv_hint_blocks_unserved
+            dkv_split_loads = metrics_agg.dkv_split_loads
+            dkv_overlapped_peer_lookups = (
+                metrics_agg.dkv_overlapped_peer_lookups
+            )
+            dkv_overlap_reads_moved_by_probe = (
+                metrics_agg.dkv_overlap_reads_moved_by_probe
+            )
+            dkv_overlap_blocks_moved_by_probe = (
+                metrics_agg.dkv_overlap_blocks_moved_by_probe
+            )
+            dkv_own_runs_short_of_probe = (
+                metrics_agg.dkv_own_runs_short_of_probe
+            )
+            dkv_own_run_blocks_short_of_probe = (
+                metrics_agg.dkv_own_run_blocks_short_of_probe
+            )
+            dkv_peer_writeback_blocks = metrics_agg.dkv_peer_writeback_blocks
+            dkv_peer_writeback_blocks_evicted = (
+                metrics_agg.dkv_peer_writeback_blocks_evicted
+            )
+            dkv_peer_writeback_blocks_dropped = (
+                metrics_agg.dkv_peer_writeback_blocks_dropped
+            )
+            dkv_peer_writeback_hold_expired = (
+                metrics_agg.dkv_peer_writeback_hold_expired
+            )
+            dkv_peer_writeback_hold_avg_ms = (
+                metrics_agg.dkv_peer_writeback_hold_avg_ms
+            )
+            dkv_peer_writeback_held_offloads = (
+                metrics_agg.dkv_peer_writeback_held_offloads
+            )
+            dkv_hinted_lookups = metrics_agg.dkv_hinted_lookups
+            # Summed across replicas then averaged, like the rpc latencies.
+            dkv_hinted_lookup_avg_ms = metrics_agg.dkv_hinted_lookup_avg_ms
+            dkv_hinted_attach_waits = metrics_agg.dkv_hinted_attach_waits
+            dkv_hinted_attach_wait_avg_ms = (
+                metrics_agg.dkv_hinted_attach_wait_avg_ms
+            )
+            dkv_hinted_attach_wait_timeouts = (
+                metrics_agg.dkv_hinted_attach_wait_timeouts
+            )
+            dkv_orphan_cleanups_reissued = (
+                metrics_agg.dkv_orphan_cleanups_reissued
+            )
+            dkv_orphan_cleanups_abandoned = (
+                metrics_agg.dkv_orphan_cleanups_abandoned
+            )
+            dkv_orphan_cleanups_dropped = (
+                metrics_agg.dkv_orphan_cleanups_dropped
+            )
+            dkv_orphan_cleanups_refused = (
+                metrics_agg.dkv_orphan_cleanups_refused
+            )
+            dkv_orphan_cleanups_expired = (
+                metrics_agg.dkv_orphan_cleanups_expired
+            )
+            dkv_orphan_queue_depth = metrics_agg.dkv_orphan_queue_depth
             dkv_rpc_calls = metrics_agg.dkv_rpc_calls
             dkv_rpc_time_ms = metrics_agg.dkv_rpc_time_ms
             dkv_rpc_socket_wait_ms = metrics_agg.dkv_rpc_socket_wait_ms
@@ -784,6 +1034,7 @@ class BatchMetrics:
             dkv_settle_queue_oldest_age_ms=dkv_settle_queue_oldest_age_ms,
             dkv_settle_jobs_finished=dkv_settle_jobs_finished,
             dkv_owner_releases_halted=dkv_owner_releases_halted,
+            dkv_offloads_capacity_refused=dkv_offloads_capacity_refused,
             dkv_read_blocks=dkv_read_blocks,
             dkv_read_bytes=dkv_read_bytes,
             dkv_peer_attaches=dkv_peer_attaches,
@@ -796,10 +1047,42 @@ class BatchMetrics:
             dkv_peer_metadata_refresh_failures=dkv_peer_metadata_refresh_failures,
             dkv_hints_rejected=dkv_hints_rejected,
             dkv_hints_rejected_by_reason=dkv_hints_rejected_by_reason,
+            dkv_hints_unused=dkv_hints_unused,
+            dkv_hints_unused_by_reason=dkv_hints_unused_by_reason,
+            dkv_hints_received=dkv_hints_received,
+            dkv_hint_blocks_forgone_by_reason=dkv_hint_blocks_forgone_by_reason,
             dkv_touches_deduplicated=dkv_touches_deduplicated,
             dkv_prepare_load_degraded=dkv_prepare_load_degraded,
             dkv_load_with_plan_degraded=dkv_load_with_plan_degraded,
             dkv_load_with_plan_expired=dkv_load_with_plan_expired,
+            dkv_peer_rounds_while_degraded=dkv_peer_rounds_while_degraded,
+            dkv_own_runs_short_of_hint=dkv_own_runs_short_of_hint,
+            dkv_own_run_blocks_short_of_hint=dkv_own_run_blocks_short_of_hint,
+            dkv_peer_blocks_short_of_hint=dkv_peer_blocks_short_of_hint,
+            dkv_hint_blocks_unserved=dkv_hint_blocks_unserved,
+            dkv_split_loads=dkv_split_loads,
+            dkv_overlapped_peer_lookups=dkv_overlapped_peer_lookups,
+            dkv_overlap_reads_moved_by_probe=dkv_overlap_reads_moved_by_probe,
+            dkv_overlap_blocks_moved_by_probe=dkv_overlap_blocks_moved_by_probe,
+            dkv_own_runs_short_of_probe=dkv_own_runs_short_of_probe,
+            dkv_own_run_blocks_short_of_probe=dkv_own_run_blocks_short_of_probe,
+            dkv_peer_writeback_blocks=dkv_peer_writeback_blocks,
+            dkv_peer_writeback_blocks_evicted=dkv_peer_writeback_blocks_evicted,
+            dkv_peer_writeback_blocks_dropped=dkv_peer_writeback_blocks_dropped,
+            dkv_peer_writeback_hold_expired=dkv_peer_writeback_hold_expired,
+            dkv_peer_writeback_hold_avg_ms=dkv_peer_writeback_hold_avg_ms,
+            dkv_peer_writeback_held_offloads=dkv_peer_writeback_held_offloads,
+            dkv_hinted_lookups=dkv_hinted_lookups,
+            dkv_hinted_lookup_avg_ms=dkv_hinted_lookup_avg_ms,
+            dkv_hinted_attach_waits=dkv_hinted_attach_waits,
+            dkv_hinted_attach_wait_avg_ms=dkv_hinted_attach_wait_avg_ms,
+            dkv_hinted_attach_wait_timeouts=dkv_hinted_attach_wait_timeouts,
+            dkv_orphan_cleanups_reissued=dkv_orphan_cleanups_reissued,
+            dkv_orphan_cleanups_abandoned=dkv_orphan_cleanups_abandoned,
+            dkv_orphan_cleanups_dropped=dkv_orphan_cleanups_dropped,
+            dkv_orphan_cleanups_refused=dkv_orphan_cleanups_refused,
+            dkv_orphan_cleanups_expired=dkv_orphan_cleanups_expired,
+            dkv_orphan_queue_depth=dkv_orphan_queue_depth,
             dkv_rpc_calls=dkv_rpc_calls,
             dkv_rpc_time_ms=dkv_rpc_time_ms,
             dkv_rpc_socket_wait_ms=dkv_rpc_socket_wait_ms,
@@ -810,6 +1093,13 @@ class BatchMetrics:
             connector_loads_refused=connector_loads_refused,
             connector_offload_blocks_dropped=connector_offload_blocks_dropped,
             connector_load_failures=connector_load_failures,
+            connector_quarantined_blocks=connector_quarantined_blocks,
+            connector_lookup_drops=connector_lookup_drops,
+            connector_lookup_dropped_blocks=connector_lookup_dropped_blocks,
+            connector_lookup_shrink_depths=connector_lookup_shrink_depths,
+            connector_lookup_shrink_cap_blocks=connector_lookup_shrink_cap_blocks,
+            connector_lookup_reasks_per_request=connector_lookup_reasks_per_request,
+            connector_lookup_hand_backs_per_request=connector_lookup_hand_backs_per_request,
             nixl_read_latency_max_ms=nixl_read_latency_max_ms,
             overlap_active=overlap_active,
             completed=completed_batch_stats,
@@ -845,6 +1135,7 @@ class BatchMetrics:
         )
 
     def pretty_format(self) -> str:
+        """Renders the measurements as a log line."""
         context_tokens_str = ""
         if self.max_batch_total_tokens != 0:
             context_tokens_str = f"Context Tokens: {self.num_context_tokens}/{self.max_batch_total_tokens} toks | "
@@ -1172,6 +1463,28 @@ class BatchMetrics:
         if self.connector_load_failures:
             extra["connector_load_failures"] = self.connector_load_failures
 
+        # A level that never falls, so it is logged wherever dKV is attached,
+        # zero included, and wherever any block is held.
+        if self.dkv_total_clients > 0 or self.connector_quarantined_blocks:
+            extra["connector_quarantined_blocks"] = (
+                self.connector_quarantined_blocks
+            )
+
+        # One scalar key per label, as publish_metrics sends. The block
+        # manager only keeps labels that moved.
+        for key, drops in self.connector_lookup_drops.items():
+            drop, answer, hinted = key
+            labels = f"{drop}_answer_{answer}_hinted_{str(hinted).lower()}"
+            extra[f"connector_lookup_drops_{labels}"] = drops
+        for blocks_key, blocks in self.connector_lookup_dropped_blocks.items():
+            drop, hinted = blocks_key
+            labels = f"{drop}_hinted_{str(hinted).lower()}"
+            extra[f"connector_lookup_dropped_blocks_{labels}"] = blocks
+        if self.connector_lookup_shrink_cap_blocks:
+            extra["connector_lookup_shrink_cap_blocks"] = (
+                self.connector_lookup_shrink_cap_blocks
+            )
+
         if self.total_disk_kv_bytes != 0:
             extra["total_disk_kv_bytes"] = self.total_disk_kv_bytes
             extra["used_disk_kv_pct"] = self.used_disk_kv_pct
@@ -1256,6 +1569,9 @@ class BatchMetrics:
             )
             extra["dkv_settle_jobs_finished"] = self.dkv_settle_jobs_finished
             extra["dkv_owner_releases_halted"] = self.dkv_owner_releases_halted
+            extra["dkv_offloads_capacity_refused"] = (
+                self.dkv_offloads_capacity_refused
+            )
             # Same guard as the health gauges above.
             extra["dkv_peer_attaches"] = self.dkv_peer_attaches
             extra["dkv_peer_attach_failures"] = self.dkv_peer_attach_failures
@@ -1272,6 +1588,8 @@ class BatchMetrics:
                 self.dkv_peer_metadata_refresh_failures
             )
             extra["dkv_hints_rejected"] = self.dkv_hints_rejected
+            extra["dkv_hints_unused"] = self.dkv_hints_unused
+            extra["dkv_hints_received"] = self.dkv_hints_received
             extra["dkv_touches_deduplicated"] = self.dkv_touches_deduplicated
             extra["dkv_prepare_load_degraded"] = self.dkv_prepare_load_degraded
             extra["dkv_load_with_plan_degraded"] = (
@@ -1280,9 +1598,84 @@ class BatchMetrics:
             extra["dkv_load_with_plan_expired"] = (
                 self.dkv_load_with_plan_expired
             )
+            extra["dkv_peer_rounds_while_degraded"] = (
+                self.dkv_peer_rounds_while_degraded
+            )
+            extra["dkv_own_runs_short_of_hint"] = (
+                self.dkv_own_runs_short_of_hint
+            )
+            extra["dkv_own_run_blocks_short_of_hint"] = (
+                self.dkv_own_run_blocks_short_of_hint
+            )
+            extra["dkv_peer_blocks_short_of_hint"] = (
+                self.dkv_peer_blocks_short_of_hint
+            )
+            extra["dkv_hint_blocks_unserved"] = self.dkv_hint_blocks_unserved
+            extra["dkv_split_loads"] = self.dkv_split_loads
+            extra["dkv_overlapped_peer_lookups"] = (
+                self.dkv_overlapped_peer_lookups
+            )
+            extra["dkv_overlap_reads_moved_by_probe"] = (
+                self.dkv_overlap_reads_moved_by_probe
+            )
+            extra["dkv_overlap_blocks_moved_by_probe"] = (
+                self.dkv_overlap_blocks_moved_by_probe
+            )
+            extra["dkv_own_runs_short_of_probe"] = (
+                self.dkv_own_runs_short_of_probe
+            )
+            extra["dkv_own_run_blocks_short_of_probe"] = (
+                self.dkv_own_run_blocks_short_of_probe
+            )
+            extra["dkv_peer_writeback_blocks"] = self.dkv_peer_writeback_blocks
+            extra["dkv_peer_writeback_blocks_evicted"] = (
+                self.dkv_peer_writeback_blocks_evicted
+            )
+            extra["dkv_peer_writeback_blocks_dropped"] = (
+                self.dkv_peer_writeback_blocks_dropped
+            )
+            extra["dkv_peer_writeback_hold_expired"] = (
+                self.dkv_peer_writeback_hold_expired
+            )
+            extra["dkv_peer_writeback_hold_avg_ms"] = (
+                self.dkv_peer_writeback_hold_avg_ms
+            )
+            extra["dkv_peer_writeback_held_offloads"] = (
+                self.dkv_peer_writeback_held_offloads
+            )
+            extra["dkv_hinted_lookups"] = self.dkv_hinted_lookups
+            extra["dkv_hinted_lookup_avg_ms"] = self.dkv_hinted_lookup_avg_ms
+            extra["dkv_hinted_attach_waits"] = self.dkv_hinted_attach_waits
+            extra["dkv_hinted_attach_wait_avg_ms"] = (
+                self.dkv_hinted_attach_wait_avg_ms
+            )
+            extra["dkv_hinted_attach_wait_timeouts"] = (
+                self.dkv_hinted_attach_wait_timeouts
+            )
+            extra["dkv_orphan_cleanups_reissued"] = (
+                self.dkv_orphan_cleanups_reissued
+            )
+            extra["dkv_orphan_cleanups_abandoned"] = (
+                self.dkv_orphan_cleanups_abandoned
+            )
+            extra["dkv_orphan_cleanups_dropped"] = (
+                self.dkv_orphan_cleanups_dropped
+            )
+            extra["dkv_orphan_cleanups_refused"] = (
+                self.dkv_orphan_cleanups_refused
+            )
+            extra["dkv_orphan_cleanups_expired"] = (
+                self.dkv_orphan_cleanups_expired
+            )
+            extra["dkv_orphan_queue_depth"] = self.dkv_orphan_queue_depth
             # One scalar key per label that moved, as publish_metrics sends.
             labeled: tuple[tuple[str, Mapping[str, float]], ...] = (
                 ("dkv_hints_rejected", self.dkv_hints_rejected_by_reason),
+                ("dkv_hints_unused", self.dkv_hints_unused_by_reason),
+                (
+                    "dkv_hint_blocks_forgone",
+                    self.dkv_hint_blocks_forgone_by_reason,
+                ),
                 ("dkv_rpc_calls", self.dkv_rpc_calls),
                 ("dkv_rpc_time_ms", self.dkv_rpc_time_ms),
                 ("dkv_rpc_socket_wait_ms", self.dkv_rpc_socket_wait_ms),
@@ -1332,15 +1725,16 @@ class BatchMetrics:
         METRICS.reqs_queued(self.num_pending_reqs)
 
         if not defer_execution_metrics:
-            METRICS.batch_prompt_throughput(
-                self.prompt_throughput, batch_type=bt
-            )
-            METRICS.batch_generation_throughput(
-                self.generation_throughput, batch_type=bt
-            )
             METRICS.batch_execution_time(
                 self.batch_execution_time_s * 1000, batch_type=bt
             )
+            if self.batch_execution_time_s > 0.0:
+                METRICS.batch_prompt_throughput(
+                    self.prompt_throughput, batch_type=bt
+                )
+                METRICS.batch_generation_throughput(
+                    self.generation_throughput, batch_type=bt
+                )
 
         METRICS.batch_creation_time(
             self.batch_creation_time_s * 1000, batch_type=bt
@@ -1421,6 +1815,41 @@ class BatchMetrics:
         if self.connector_load_failures:
             METRICS.cache_connector_load_failures(self.connector_load_failures)
 
+        # A level, so it is sent wherever dKV is attached, zero included, and
+        # a dashboard has the series before the first block is held.
+        if self.dkv_total_clients > 0 or self.connector_quarantined_blocks:
+            METRICS.cache_connector_quarantined_blocks(
+                self.connector_quarantined_blocks
+            )
+
+        # Per-window deltas the block manager only fills when something was
+        # dropped, so publishing what is there loses nothing, and a window
+        # with no drop sends nothing.
+        for key, drops in self.connector_lookup_drops.items():
+            drop, answer, hinted = key
+            METRICS.cache_connector_lookup_drops(
+                drops, reason=drop, answer=answer, hinted=hinted
+            )
+        for blocks_key, blocks in self.connector_lookup_dropped_blocks.items():
+            drop, hinted = blocks_key
+            METRICS.cache_connector_lookup_dropped_blocks(
+                blocks, reason=drop, hinted=hinted
+            )
+        if self.connector_lookup_shrink_cap_blocks:
+            METRICS.cache_connector_lookup_shrink_cap_blocks(
+                self.connector_lookup_shrink_cap_blocks
+            )
+        # Kept as counts by value, so each sample is recorded rather than
+        # averaged over the window.
+        for depth in _samples(self.connector_lookup_shrink_depths):
+            METRICS.cache_connector_lookup_shrink_depth(depth)
+        for reasks in _samples(self.connector_lookup_reasks_per_request):
+            METRICS.cache_connector_lookup_reasks_per_request(reasks)
+        for hand_backs in _samples(
+            self.connector_lookup_hand_backs_per_request
+        ):
+            METRICS.cache_connector_lookup_hand_backs_per_request(hand_backs)
+
         if self.total_disk_kv_bytes != 0:
             METRICS.cache_used_disk_kv_pct(self.used_disk_kv_pct * 100)
             METRICS.cache_disk_bytes_read(self.disk_bytes_read)
@@ -1440,6 +1869,16 @@ class BatchMetrics:
             METRICS.dkv_rpc_acquire_latency(self.rpc_acquire_latency_avg_ms)
         if self.rpc_read_latency_avg_ms > 0:
             METRICS.dkv_rpc_read_latency(self.rpc_read_latency_avg_ms)
+        if self.dkv_hinted_lookup_avg_ms > 0:
+            METRICS.dkv_hinted_lookup_latency(self.dkv_hinted_lookup_avg_ms)
+        if self.dkv_hinted_attach_wait_avg_ms > 0:
+            METRICS.dkv_hinted_attach_wait_latency(
+                self.dkv_hinted_attach_wait_avg_ms
+            )
+        if self.dkv_peer_writeback_hold_avg_ms > 0:
+            METRICS.dkv_peer_writeback_hold_latency(
+                self.dkv_peer_writeback_hold_avg_ms
+            )
         # Its own guard, not the cache-hit clause: this is a per-window delta
         # that ``take_metrics_aggregated`` clears after every batch, so a window
         # published under a different batch type would lose its count for good.
@@ -1463,6 +1902,9 @@ class BatchMetrics:
             # A per-window delta, so a window skipped here loses its count for
             # good, the same as the peer counters below.
             METRICS.dkv_settle_jobs_finished(self.dkv_settle_jobs_finished)
+            METRICS.dkv_offloads_capacity_refused(
+                self.dkv_offloads_capacity_refused
+            )
             # Same guard as the health gauges: per-window deltas, so a window
             # skipped here loses its count for good.
             METRICS.dkv_peer_attaches(self.dkv_peer_attaches)
@@ -1478,16 +1920,85 @@ class BatchMetrics:
                 self.dkv_peer_metadata_refresh_failures
             )
             METRICS.dkv_hints_rejected(self.dkv_hints_rejected)
+            METRICS.dkv_hints_unused(self.dkv_hints_unused)
+            METRICS.dkv_hints_received(self.dkv_hints_received)
             METRICS.dkv_touches_deduplicated(self.dkv_touches_deduplicated)
             METRICS.dkv_prepare_load_degraded(self.dkv_prepare_load_degraded)
             METRICS.dkv_load_with_plan_degraded(
                 self.dkv_load_with_plan_degraded
             )
             METRICS.dkv_load_with_plan_expired(self.dkv_load_with_plan_expired)
+            METRICS.dkv_peer_rounds_while_degraded(
+                self.dkv_peer_rounds_while_degraded
+            )
+            METRICS.dkv_own_runs_short_of_hint(self.dkv_own_runs_short_of_hint)
+            METRICS.dkv_own_run_blocks_short_of_hint(
+                self.dkv_own_run_blocks_short_of_hint
+            )
+            METRICS.dkv_peer_blocks_short_of_hint(
+                self.dkv_peer_blocks_short_of_hint
+            )
+            METRICS.dkv_hint_blocks_unserved(self.dkv_hint_blocks_unserved)
+            METRICS.dkv_split_loads(self.dkv_split_loads)
+            METRICS.dkv_overlapped_peer_lookups(
+                self.dkv_overlapped_peer_lookups
+            )
+            METRICS.dkv_overlap_reads_moved_by_probe(
+                self.dkv_overlap_reads_moved_by_probe
+            )
+            METRICS.dkv_overlap_blocks_moved_by_probe(
+                self.dkv_overlap_blocks_moved_by_probe
+            )
+            METRICS.dkv_own_runs_short_of_probe(
+                self.dkv_own_runs_short_of_probe
+            )
+            METRICS.dkv_own_run_blocks_short_of_probe(
+                self.dkv_own_run_blocks_short_of_probe
+            )
+            METRICS.dkv_peer_writeback_blocks(self.dkv_peer_writeback_blocks)
+            METRICS.dkv_peer_writeback_blocks_evicted(
+                self.dkv_peer_writeback_blocks_evicted
+            )
+            METRICS.dkv_peer_writeback_blocks_dropped(
+                self.dkv_peer_writeback_blocks_dropped
+            )
+            METRICS.dkv_peer_writeback_hold_expired(
+                self.dkv_peer_writeback_hold_expired
+            )
+            METRICS.dkv_peer_writeback_held_offloads(
+                self.dkv_peer_writeback_held_offloads
+            )
+            METRICS.dkv_hinted_lookups(self.dkv_hinted_lookups)
+            METRICS.dkv_hinted_attach_waits(self.dkv_hinted_attach_waits)
+            METRICS.dkv_hinted_attach_wait_timeouts(
+                self.dkv_hinted_attach_wait_timeouts
+            )
+            METRICS.dkv_orphan_cleanups_reissued(
+                self.dkv_orphan_cleanups_reissued
+            )
+            METRICS.dkv_orphan_cleanups_abandoned(
+                self.dkv_orphan_cleanups_abandoned
+            )
+            METRICS.dkv_orphan_cleanups_dropped(
+                self.dkv_orphan_cleanups_dropped
+            )
+            METRICS.dkv_orphan_cleanups_refused(
+                self.dkv_orphan_cleanups_refused
+            )
+            METRICS.dkv_orphan_cleanups_expired(
+                self.dkv_orphan_cleanups_expired
+            )
+            METRICS.dkv_orphan_queue_depth(self.dkv_orphan_queue_depth)
             # Labeled counters only move by their increment, so a zero would
             # cost a trip through the telemetry queue and change nothing.
             for reason, count in _moved(self.dkv_hints_rejected_by_reason):
                 METRICS.dkv_hints_rejected_by_reason(count, reason=reason)
+            for reason, count in _moved(self.dkv_hints_unused_by_reason):
+                METRICS.dkv_hints_unused_by_reason(count, reason=reason)
+            for reason, blocks in _moved(
+                self.dkv_hint_blocks_forgone_by_reason
+            ):
+                METRICS.dkv_hint_blocks_forgone_by_reason(blocks, reason=reason)
             for op, calls in _moved(self.dkv_rpc_calls):
                 METRICS.dkv_rpc_calls(calls, op=op)
             for op, ms in _moved(self.dkv_rpc_time_ms):
@@ -1535,13 +2046,12 @@ class BatchMetrics:
 def publish_completed_batch_metrics(
     stats: CompletedBatchStats, terminated_reqs: int
 ) -> None:
-    """Publishes execution-time, throughput and termination telemetry for a
-    completed batch.
+    """Publishes telemetry for a batch whose outputs were synchronized.
 
     Used with the overlap pipeline, where a batch's completion is observed one
-    scheduler iteration after it was enqueued: these metrics must be labeled
-    with the completed batch's type and computed from that same batch's token
-    counts, not the current iteration's.
+    scheduler iteration after it was enqueued: these metrics must be labeled with
+    the completed batch's type and computed from that same batch's token counts,
+    not the current iteration's.
 
     Args:
         stats: Stats for the batch whose outputs were synchronized this
@@ -1550,18 +2060,14 @@ def publish_completed_batch_metrics(
             Derived by the scheduler rather than the pipeline, but it
             describes ``stats``' batch.
     """
-    if stats.execution_time_s <= 0.0:
-        return
     bt = stats.batch_type.value
     METRICS.batch_terminated_reqs(terminated_reqs, batch_type=bt)
-    prompt_throughput = stats.num_input_tokens / stats.execution_time_s
-    if stats.num_output_tokens is not None and stats.batch_type == BatchType.TG:
-        generation_throughput = stats.num_output_tokens / stats.execution_time_s
-    else:
-        generation_throughput = stats.batch_size / stats.execution_time_s
-    METRICS.batch_prompt_throughput(prompt_throughput, batch_type=bt)
-    METRICS.batch_generation_throughput(generation_throughput, batch_type=bt)
     METRICS.batch_execution_time(stats.execution_time_s * 1000, batch_type=bt)
+    if stats.execution_time_s > 0.0:
+        METRICS.batch_prompt_throughput(stats.prompt_throughput, batch_type=bt)
+        METRICS.batch_generation_throughput(
+            stats.generation_throughput, batch_type=bt
+        )
     if stats.early_sync_duration_s is not None:
         METRICS.di_early_sync_time(stats.early_sync_duration_s * 1000)
 
@@ -1581,7 +2087,6 @@ class SchedulerLogger:
             leaf_dump_interval_s: How frequently to log every Jenga leaf's
                 occupancy, busy or idle, in seconds.
         """
-
         if log_interval_s is None:
             log_interval_s = float(
                 os.getenv("MAX_SERVE_SCHEDULER_STATS_LOG_INTERVAL_S", "3")
@@ -1648,6 +2153,7 @@ class SchedulerLogger:
         batch_video_metrics: VideoEncoderMetrics | None = None,
         overlap_active: bool = False,
         completed_batch_stats: CompletedBatchStats | None = None,
+        num_output_tokens: int | None = None,
         batch_id: int | None = None,
     ) -> None:
         """Periodically logs batch-level metrics to console.
@@ -1659,6 +2165,8 @@ class SchedulerLogger:
             batch_creation_time_s: The time it took to create the batch.
             batch_execution_time_s: The time it took to execute the batch.
             num_pending_reqs: The number of pending requests.
+            num_terminated_reqs: Requests terminated in this iteration,
+                published with ``completed_batch_stats``.
             total_preemption_count: The total number of preemptions.
             batch_spec_decode_metrics: Per-batch speculative decoding metrics
                 for the most recent batch.
@@ -1672,6 +2180,9 @@ class SchedulerLogger:
                 and termination telemetry for ``inputs`` is suppressed in
                 favor of ``completed_batch_stats``, and the log line describes
                 the enqueued and completed batches as separate clauses.
+            num_output_tokens: Tokens returned by the synchronous executor,
+                before filtering or advancing requests. Includes prefill outputs
+                and all accepted plus bonus speculative outputs.
             completed_batch_stats: Stats for the batch whose outputs were
                 synchronized this iteration (overlap scheduling), used with
                 ``num_terminated_reqs`` to publish execution-time, throughput
@@ -1698,6 +2209,7 @@ class SchedulerLogger:
             batch_video_metrics=batch_video_metrics,
             overlap_active=overlap_active,
             completed_batch_stats=completed_batch_stats,
+            num_output_tokens=num_output_tokens,
         )
 
         # Always publish metrics. Under overlap scheduling the wall-clock

@@ -11,7 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from std.hash import default_comp_time_hasher
+from std.hash import DefaultComptimeHasher, DefaultHashBuilder
 from std.math import align_up, ceildiv
 from std.math.uutils import udivmod
 from std.memory import bitcast
@@ -26,7 +26,7 @@ from max.gpu.primitives.cluster import (
     elect_one_sync,
     elect_one_sync_with_mask,
 )
-from max.gpu.host import DeviceContext, FuncAttribute
+from max.gpu.host import DeviceContext
 from max.gpu.host.nvidia.tma import TensorMapSwizzle
 from max.gpu.host.info import B200
 from max.gpu import block_id_in_cluster, lane_id
@@ -61,6 +61,7 @@ from layout.tma_async import (
 from linalg.arch.sm100 import MmaOpSM100_SS
 from linalg.matmul.gpu.sm100.tile_scheduler import TileScheduler
 
+from std.utils.coord import Coord
 from std.utils.index import Index, IndexList
 from std.utils.numerics import get_accum_type
 from std.utils.static_tuple import StaticTuple
@@ -130,16 +131,16 @@ def load_AB[
     num_pipeline_stages: Int,
     /,
     *,
-    block_tile_shape: IndexList[3],
-    mma_shape: IndexList[3],
+    block_tile_shape: Coord[Int, Int, Int],
+    mma_shape: Coord[Int, Int, Int],
     cta_group: Int = 1,
 ](
     a_tma_op: TMATensorTile[a_type, a_tile_shape, a_desc_shape],
     b_tma_op: TMATensorTile[b_type, b_tile_shape, b_desc_shape],
     a_smem: SMemTileArray[a_type, _, _, num_pipeline_stages],
     b_smem: SMemTileArray[b_type, _, _, num_pipeline_stages],
-    mma_mbar: MutPointer[SharedMemBarrier, address_space=.SHARED, _],
-    tma_mbar: MutPointer[SharedMemBarrier, address_space=.SHARED, _],
+    mma_mbar: MutPointer[SharedMemBarrier, address_space=.shared, _],
+    tma_mbar: MutPointer[SharedMemBarrier, address_space=.shared, _],
     producer_phase: PipelineState[num_pipeline_stages],
     peer_cta_coord: Tuple[Int, Int, Int],
     work_tile_coord: Tuple[Int, Int],
@@ -162,8 +163,8 @@ def load_AB[
 
     comptime a_tma_load_size = _idx_product[a_desc_shape]()
     comptime b_tma_load_size = _idx_product[b_desc_shape]()
-    comptime a_tma_rows = a_desc_shape.element_types[0].static_value
-    comptime b_tma_rows = b_desc_shape.element_types[0].static_value
+    comptime a_tma_rows = a_desc_shape.Ts[0].static_value
+    comptime b_tma_rows = b_desc_shape.Ts[0].static_value
 
     var stage = producer_phase.index()
     var phase = producer_phase.phase()
@@ -225,16 +226,16 @@ def consumer_main_loop[
     pipeline_stages: Int,
     /,
     *,
-    block_tile_shape: IndexList[3],
-    mma_shape: IndexList[3],
+    block_tile_shape: Coord[Int, Int, Int],
+    mma_shape: Coord[Int, Int, Int],
     cta_group: Int = 1,
-    cluster_shape: IndexList[3] = Index(1, 1, 1),
+    cluster_shape: Coord[Int, Int, Int] = Coord[Int, Int, Int](1, 1, 1),
 ](
     tmem_addr: UInt32,
     a_smem_iter: SMemTileArray[a_type, _, _, pipeline_stages],
     b_smem_iter: SMemTileArray[b_type, _, _, pipeline_stages],
-    mma_mbar: MutPointer[SharedMemBarrier, address_space=.SHARED, _],
-    tma_mbar: MutPointer[SharedMemBarrier, address_space=.SHARED, _],
+    mma_mbar: MutPointer[SharedMemBarrier, address_space=.shared, _],
+    tma_mbar: MutPointer[SharedMemBarrier, address_space=.shared, _],
     consumer_phase: PipelineState[pipeline_stages],
     mma_op: MmaOpSM100_SS[
         c_type,
@@ -278,7 +279,7 @@ def stsm_helper[
     vec_size: Int,
 ](
     vec: Array[Scalar[vec_dtype], vec_size],
-    dst: TileTensor[mut=True, address_space=.SHARED, ...],
+    dst: TileTensor[mut=True, address_space=.shared, ...],
 ):
     # Number of elements in one row per stsmx4 tile, a row is 32B.
     comptime stsmx4_row_size = 32 // size_of[dst.dtype]()
@@ -322,8 +323,8 @@ def multi_stage_store_C[
     /,
     *,
     accum_type: DType,
-    block_tile_shape: IndexList[3],
-    mma_shape: IndexList[3],
+    block_tile_shape: Coord[Int, Int, Int],
+    mma_shape: Coord[Int, Int, Int],
     stage_stride_cols: Int,
     c_swizzle: TensorMapSwizzle = TensorMapSwizzle.SWIZZLE_128B,
     cta_group: Int = 1,
@@ -333,8 +334,8 @@ def multi_stage_store_C[
     c_iter: SMemTileArray[c_type, _, _, _],
     c_tma_op: TMATensorTile[c_type, c_tile_shape, c_desc_shape],
     accum_pipeline_consumer_state: PipelineState[num_accum_pipeline_stages],
-    accum_full_mbar: MutPointer[SharedMemBarrier, address_space=.SHARED, _],
-    accum_empty_mbar: MutPointer[SharedMemBarrier, address_space=.SHARED, _],
+    accum_full_mbar: MutPointer[SharedMemBarrier, address_space=.shared, _],
+    accum_empty_mbar: MutPointer[SharedMemBarrier, address_space=.shared, _],
     tmem_addr: UInt32,
     work_tile_coord: Tuple[Int, Int],
     elect_one_warp: Bool,
@@ -451,7 +452,13 @@ def multi_stage_store_C[
             named_barrier[Int32(num_output_warps * WARP_SIZE)]()
 
 
-@__llvm_metadata(`nvvm.cluster_dim`=cluster_shape)
+@__llvm_metadata(
+    `nvvm.cluster_dim`=StaticTuple[Int32, 3](
+        Int32(cluster_shape[0]),
+        Int32(cluster_shape[1]),
+        Int32(cluster_shape[2]),
+    )
+)
 @__llvm_arg_metadata(a_tma_op, `nvvm.grid_constant`)
 @__llvm_arg_metadata(b_tma_op, `nvvm.grid_constant`)
 @__llvm_arg_metadata(c_tma_op, `nvvm.grid_constant`)
@@ -465,9 +472,9 @@ def kernel_8[
     a_desc_shape: Coord,
     b_desc_shape: Coord,
     c_desc_shape: Coord,
-    block_tile_shape: IndexList[3],
-    mma_shape: IndexList[3],
-    cluster_shape: StaticTuple[Int32, 3],
+    block_tile_shape: Coord[Int, Int, Int],
+    mma_shape: Coord[Int, Int, Int],
+    cluster_shape: Coord[Int, Int, Int],
     num_pipeline_stages: Int,
     num_clc_pipeline_stages: Int,
     num_accum_pipeline_stages: Int,
@@ -496,8 +503,7 @@ def kernel_8[
     comptime clc_producer_arv_count = 1
     comptime clc_consumer_arv_count = Int32(
         SCHEDULER_THREADS
-    ) + CLUSTER_SIZE * Int32(
-        (TMA_LOAD_THREADS + MMA_THREADS + EPILOGUE_THREADS)
+        + CLUSTER_SIZE * (TMA_LOAD_THREADS + MMA_THREADS + EPILOGUE_THREADS)
     )
 
     # For ld from TMEM, use same per-stage stride in column field.
@@ -526,8 +532,8 @@ def kernel_8[
 
     comptime a_tma_load_size = _idx_product[a_desc_shape]()
     comptime b_tma_load_size = _idx_product[b_desc_shape]()
-    comptime a_tma_rows = a_desc_shape.element_types[0].static_value
-    comptime b_tma_rows = b_desc_shape.element_types[0].static_value
+    comptime a_tma_rows = a_desc_shape.Ts[0].static_value
+    comptime b_tma_rows = b_desc_shape.Ts[0].static_value
     comptime assert transpose_b, "Only support transposed B"
     comptime a_smem_layout = tile_layout_k_major_typed[
         a_type, BM, BK, a_swizzle
@@ -548,8 +554,8 @@ def kernel_8[
         num_pipeline_stages,
     ]
     comptime c_stage_layout = row_major[
-        output_tile_shape.element_types[0].static_value,
-        output_tile_shape.element_types[1].static_value,
+        output_tile_shape.Ts[0].static_value,
+        output_tile_shape.Ts[1].static_value,
     ]()
     comptime CTileArray = SMemTileArray[
         c_type,
@@ -560,17 +566,15 @@ def kernel_8[
 
     var base_ptr_smem = external_memory[
         Scalar[a_type],
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=128,
     ]()
 
     comptime a_smem_size = BM * BK * num_pipeline_stages
     comptime b_smem_size = BN * BK * num_pipeline_stages
-    comptime c_smem_size = output_tile_shape.element_types[
+    comptime c_smem_size = output_tile_shape.Ts[
         0
-    ].static_value * output_tile_shape.element_types[
-        1
-    ].static_value * num_output_stages
+    ].static_value * output_tile_shape.Ts[1].static_value * num_output_stages
 
     var a_smem_base = base_ptr_smem
     var b_smem_base = a_smem_base.unsafe_offset(a_smem_size).unsafe_bitcast[
@@ -657,7 +661,7 @@ def kernel_8[
             tma_mbar[i].init()
             # we need to have 5 arrivals, 2 M, 4 N, top left M/N is shared
             mma_mbar[i].init(
-                cluster_shape[0] // Int32(cta_group) + cluster_shape[1] - 1
+                Int32(cluster_shape[0] // cta_group + cluster_shape[1] - 1)
             )
 
         comptime for i in range(num_accum_pipeline_stages):
@@ -703,8 +707,10 @@ def kernel_8[
         mma_shape,
         accum_type=accum_type,
         cta_group=cta_group,
-        cluster_shape=Index(
-            cluster_shape[0], cluster_shape[1], cluster_shape[2]
+        cluster_shape=(
+            Int(cluster_shape[0]),
+            Int(cluster_shape[1]),
+            Int(cluster_shape[2]),
         ),
         a_swizzle=a_swizzle,
         b_swizzle=b_swizzle,
@@ -713,8 +719,10 @@ def kernel_8[
 
     var scheduler = TileScheduler[
         num_stages=num_clc_pipeline_stages,
-        cluster_shape=Index[dtype=.uint32](
-            cluster_shape[0], cluster_shape[1], cluster_shape[2]
+        cluster_shape=(
+            Int(cluster_shape[0]),
+            Int(cluster_shape[1]),
+            Int(cluster_shape[2]),
         ),
         block_swizzle_size=1,
     ](cluster_dim, clc_response, clc_full_mbar, clc_empty_mbar)
@@ -859,8 +867,10 @@ def kernel_8[
                         block_tile_shape=block_tile_shape,
                         mma_shape=mma_shape,
                         cta_group=cta_group,
-                        cluster_shape=Index(
-                            cluster_shape[0], cluster_shape[1], cluster_shape[2]
+                        cluster_shape=(
+                            Int(cluster_shape[0]),
+                            Int(cluster_shape[1]),
+                            Int(cluster_shape[2]),
                         ),
                     ](
                         tmem_offset,
@@ -935,9 +945,9 @@ def blackwell_kernel_8[
     b_type: DType,
     *,
     transpose_b: Bool,
-    umma_shape: IndexList[3],
-    block_tile_shape: IndexList[3],
-    cluster_shape: StaticTuple[Int32, 3],
+    umma_shape: Coord[Int, Int, Int],
+    block_tile_shape: Coord[Int, Int, Int],
+    cluster_shape: Coord[Int, Int, Int],
     a_swizzle: TensorMapSwizzle = TensorMapSwizzle.SWIZZLE_128B,
     b_swizzle: TensorMapSwizzle = TensorMapSwizzle.SWIZZLE_128B,
     cta_group: Int = 1,
@@ -946,7 +956,7 @@ def blackwell_kernel_8[
     c: TileTensor[mut=True, c_type, ...],
     a: TileTensor[a_type, ...],
     b: TileTensor[b_type, ...],
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
 ) raises:
     var M = Int(c.dim[0]())
     var N = Int(c.dim[1]())
@@ -986,9 +996,9 @@ def blackwell_kernel_8[
     # Support double-buffer for output stages.
     comptime num_output_stages = 2
 
-    comptime c_smem_bytes = output_tile_shape.element_types[
+    comptime c_smem_bytes = output_tile_shape.Ts[
         0
-    ].static_value * output_tile_shape.element_types[
+    ].static_value * output_tile_shape.Ts[
         1
     ].static_value * num_output_stages * size_of[
         c_type
@@ -1076,8 +1086,8 @@ def blackwell_kernel_8[
     )
 
     var cluster_dim = StaticTuple[Int32, 3](
-        Int32(grid_dim[0]) // cluster_shape[0],
-        Int32(grid_dim[1]) // cluster_shape[1],
+        Int32(grid_dim[0] // cluster_shape[0]),
+        Int32(grid_dim[1] // cluster_shape[1]),
         1,
     )
 
@@ -1091,9 +1101,6 @@ def blackwell_kernel_8[
         # 1 TMA, 1 MMA, 1 Scheduler, 4 EPILOGUE warps
         block_dim=(32 * 7),
         shared_mem_bytes=smem_size,
-        func_attribute=FuncAttribute.MAX_DYNAMIC_SHARED_SIZE_BYTES(
-            UInt32(smem_size)
-        ),
     )
 
 
@@ -1101,9 +1108,9 @@ def test_blackwell_kernel_8[
     a_type: DType,
     b_type: DType,
     c_type: DType,
-    block_tile_shape: IndexList[3],
-    mma_shape: IndexList[3],
-    cluster_shape: StaticTuple[Int32, 3],
+    block_tile_shape: Coord[Int, Int, Int],
+    mma_shape: Coord[Int, Int, Int],
+    cluster_shape: Coord[Int, Int, Int],
     transpose_b: Bool = True,
     a_swizzle: TensorMapSwizzle = TensorMapSwizzle.SWIZZLE_128B,
     b_swizzle: TensorMapSwizzle = TensorMapSwizzle.SWIZZLE_128B,
@@ -1111,7 +1118,7 @@ def test_blackwell_kernel_8[
     M: Int = 4096,
     N: Int = 4096,
     K: Int = 4096,
-](ctx: DeviceContext) raises:
+](ctx: DeviceContext[]) raises:
     if not benchmark:
         print(
             t"in/out dtypes=({a_type}, {b_type}, {c_type})  problem shape=({M},"
@@ -1170,7 +1177,7 @@ def test_blackwell_kernel_8[
         comptime num_warmup = 100
 
         @inline(.always)
-        def run_kernel(ctx: DeviceContext) raises {mut c, imm}:
+        def run_kernel(ctx: DeviceContext[]) raises {mut c, imm}:
             blackwell_kernel_8[
                 transpose_b=transpose_b,
                 umma_shape=mma_shape,
@@ -1246,23 +1253,25 @@ def get_dic_of_shapes(
 
 
 def make_dic_of_shapes() -> (
-    Dict[Int, Tuple[Int, Int, Int], default_comp_time_hasher]
+    Dict[Int, Tuple[Int, Int, Int], DefaultHashBuilder[DefaultComptimeHasher]]
 ):
-    var dic = Dict[Int, Tuple[Int, Int, Int], default_comp_time_hasher]()
+    var dic = Dict[
+        Int, Tuple[Int, Int, Int], DefaultHashBuilder[DefaultComptimeHasher]
+    ]()
     dic[0] = (4096, 4096, 4096)
     return dic^
 
 
-def benchmark_blackwell_matmul(ctx: DeviceContext) raises:
+def benchmark_blackwell_matmul(ctx: DeviceContext[]) raises:
     comptime for swizzle in [TensorMapSwizzle.SWIZZLE_128B]:
         print("Benchmarking blackwell_matmul_tma_umma_kernel")
         print("============================================")
         print("dtype, M, N, K, time(ms), TFLOPS")
 
         comptime BK = 64
-        comptime block_tile_shape = Index(128, 64, BK)
+        comptime block_tile_shape = (128, 64, BK)
         comptime MMA_K = 16
-        comptime umma_shape = Index(
+        comptime umma_shape = (
             block_tile_shape[0] * 2,
             block_tile_shape[1] * 2,
             MMA_K,
@@ -1280,7 +1289,7 @@ def benchmark_blackwell_matmul(ctx: DeviceContext) raises:
                     c_type,
                     block_tile_shape,
                     umma_shape,
-                    cluster_shape=StaticTuple[Int32, 3](2, 1, 1),
+                    cluster_shape=(2, 1, 1),
                     a_swizzle=swizzle,
                     b_swizzle=swizzle,
                     benchmark=True,
@@ -1298,8 +1307,8 @@ def main() raises:
             benchmark_blackwell_matmul(ctx)
             return
 
-        comptime block_tile_shape = Index(128, 64, 64)
-        comptime umma_shape = Index(256, 128, 16)
+        comptime block_tile_shape = (128, 64, 64)
+        comptime umma_shape = (256, 128, 16)
 
         test_blackwell_kernel_8[
             .bfloat16,
@@ -1307,7 +1316,7 @@ def main() raises:
             .bfloat16,
             block_tile_shape,
             umma_shape,
-            cluster_shape=StaticTuple[Int32, 3](2, 1, 1),
+            cluster_shape=(2, 1, 1),
             a_swizzle=TensorMapSwizzle.SWIZZLE_128B,
             b_swizzle=TensorMapSwizzle.SWIZZLE_128B,
             M=4096,

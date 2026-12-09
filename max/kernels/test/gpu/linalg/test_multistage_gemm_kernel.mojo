@@ -80,6 +80,7 @@ def multistage_gemm_simple[
             UInt32(config.shared_mem_usage())
         ),
     )
+    _ = gemm_kernel^
 
 
 def multistage_gemm_run[
@@ -106,21 +107,9 @@ def multistage_gemm_run[
     comptime transpose_b = True
 
     print(
-        "M:",
-        M,
-        "N:",
-        N,
-        "K:",
-        K,
-        in_type,
-        "->",
-        out_type,
-        "use_epilogue:",
-        use_epilogue,
-        "num_k_partitions:",
-        num_k_partitions,
-        "runtime_k:",
-        runtime_k,
+        t"M: {M} N: {N} K: {K} {in_type} -> {out_type} use_epilogue:"
+        t" {use_epilogue} num_k_partitions: {num_k_partitions} runtime_k:"
+        t" {runtime_k}"
     )
 
     var a_shape = row_major(Idx[M], Idx[K])

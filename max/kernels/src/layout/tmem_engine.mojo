@@ -40,7 +40,7 @@ Access is warp-collective: `tcgen05.ld` and `tcgen05.st` take a collective
 base in the address and place each thread's registers relative to it, so a
 TMEM operand is always a base, never `base + lane`, and its layout says which
 cells this thread's registers hold. Two views exist. The row view of a warp's
-`(32, N)` tile is its row 0 (`tile.tile[1, N](coord[0, 0])`): the
+`(32, N)` tile is its row 0 (`tile[:1, :]`): the
 `32x32b` shape hands thread `t` lane `base + t`, so the copy means "these
 columns of the lane this thread owns". The `16x256b` view of a `(16, N)` half
 of that tile, `tmem_16x256b(block)`, has layout `TMem16x256bLayout[N]`, a
@@ -65,7 +65,7 @@ from max.gpu.compute.arch.tcgen05 import (
 )
 
 from layout import Coord, CoordLike, Idx, TensorLayout, coord
-from layout.tile_layout import Layout as TileLayout
+from layout.layout import Layout
 from max.gpu import lane_id
 from layout.tile_tensor import TileTensor
 from layout.tensor_engine import (
@@ -138,7 +138,7 @@ cells."""
 comptime _FRAGMENT_LANE_PAIR_STRIDE = 8
 """Lanes between the two rows of a thread's `16x256b` fragment."""
 
-comptime TMem16x256bLayout[num_cols: Int] = TileLayout(
+comptime TMem16x256bLayout[num_cols: Int] = Layout(
     shape=Coord(coord[2, 2], Idx[num_cols // _FRAGMENT_COLS_PER_REPEAT]),
     stride=Coord(
         coord[TMEM_NUM_LANES, _FRAGMENT_LANE_PAIR_STRIDE],
@@ -158,7 +158,7 @@ Parameters:
 """
 
 
-comptime TMem16x256bRegisters[num_cols: Int] = TileLayout(
+comptime TMem16x256bRegisters[num_cols: Int] = Layout(
     shape=Coord(coord[2, 2], Idx[num_cols // _FRAGMENT_COLS_PER_REPEAT]),
     stride=Coord(coord[1, 2], Idx[4]),
 )
@@ -185,12 +185,12 @@ struct TMemAccessShape(EnumLike, Equatable, TrivialRegisterPassable):
     comptime BLOCK_16X256B = Self(1)
     """Selects the 16x256b block access shape."""
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "ROW_32X32B".value,
         "BLOCK_16X256B".value,
     ].values
-    comptime _enum_case_types = TypeList.splat[
-        ParameterList[Self._enum_case_names].length, NoneType
+    comptime _enum_case_types = TypeList.Splat[
+        ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 
     @inline(.always)
@@ -1094,7 +1094,7 @@ def tmem_16x256b(
 
     Args:
         block: A `(16, N)` block of a warp's `(32, N)` TMEM tile, such as
-            `warp_tile.tile[16, N](coord[half, 0])`.
+            `warp_tile[Idx[16 * half] : Idx[16 * (half + 1)], :]`.
 
     Returns:
         The fragment view over the block's storage.

@@ -76,6 +76,7 @@ from layout.tile_tensor import ImmTileTensor, MutTileTensor
 from nn.attention.gpu.sparse_index_fp8_sm100 import (
     _BM_KEY,
     _INDEX_SWIZZLE,
+    KTMATileT,
     SPEC_DECODE_N_TOKENS_ALT,
     fp8_index_score_sm100,
 )
@@ -92,6 +93,7 @@ from nn.index_fp8 import (
 from std.math import ceildiv, clamp, log
 from std.memory import bitcast
 from std.utils.index import IndexList
+from std.utils.index import Index
 
 
 comptime _is_amd = _has_gfx950_accelerator()
@@ -122,7 +124,7 @@ def _launch_scorer[
     batch_size: Int,
     seq_len: Int,
     max_num_keys: Int,
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     chunk_begin: Int = 0,
 ) raises:
     var k_cache = k_collection.get_key_cache(0)
@@ -159,9 +161,13 @@ def _launch_scorer[
         comptime assert kpool == 1, "the SM100 scorer has no pooled keys"
         if chunk_begin != 0:
             raise Error("the SM100 scorer has no row windows")
-        var k_tma_tile = k_cache.create_paged_tma_tile[
-            _INDEX_SWIZZLE, BN=_BM_KEY, BK=depth
-        ](ctx)
+        var k_tma_tile = rebind[
+            KTMATileT[KCollectionT.CacheType.dtype, _BM_KEY, depth]
+        ](
+            k_cache.create_paged_tma_tile[_INDEX_SWIZZLE, BN=_BM_KEY, BK=depth](
+                ctx
+            )
+        )
         fp8_index_score_sm100[
             KCollectionT.CacheType.dtype,
             type_of(k_op),
@@ -247,7 +253,7 @@ def execute_fp8_index_prefill[
     out_dtype: DType = DType.float32,
     kpool: Int = 1,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut m: Bench,
     batch_size: Int,
     seq_len: Int,
@@ -338,7 +344,7 @@ def execute_fp8_index_prefill[
     )
     comptime num_layers = 1
     comptime score_bytes = bit_width_of[out_dtype]() // 8
-    comptime unwritten_score = -Scalar[out_dtype].MAX
+    comptime unwritten_score = -Scalar[out_dtype].max
 
     # The page pool, LUT width and cache-collection bound are all sized by the
     # deepest entry, as production's captured-graph metadata is. Score rows are
@@ -383,7 +389,7 @@ def execute_fp8_index_prefill[
         for i in range(batch_size):
             cl_host[i] = UInt32(cache_lens[i])
 
-    var k_shape = IndexList[6](
+    var k_shape = Index(
         num_blocks,
         1,
         num_layers,
@@ -398,7 +404,7 @@ def execute_fp8_index_prefill[
         rand(k_block_host.as_span())
 
     comptime head_dim_granularity = 1
-    var ks_shape = IndexList[6](
+    var ks_shape = Index(
         num_blocks,
         1,
         num_layers,
@@ -412,7 +418,7 @@ def execute_fp8_index_prefill[
     with ks_block_device.map_to_host() as ks_block_host:
         rand(ks_block_host.as_span())
 
-    var paged_lut_shape = IndexList[2](batch_size, pages_per_seq)
+    var paged_lut_shape = Index(batch_size, pages_per_seq)
     var k_lut_device = ctx.enqueue_create_buffer[.uint32](
         paged_lut_shape.flattened_length()
     )
@@ -428,8 +434,8 @@ def execute_fp8_index_prefill[
         kv_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
         scale_dtype_=DType.float32,
         quantization_granularity_=128,
@@ -509,7 +515,8 @@ def execute_fp8_index_prefill[
     ctx.enqueue_memset(o_device, unwritten_score)
 
     @inline(.always)
-    def kernel_launch(launch_ctx: DeviceContext) raises {mut o_device, imm}:
+    @__allow_legacy_any_origin_fields
+    def kernel_launch(launch_ctx: DeviceContext[]) raises {mut o_device, imm}:
         for chunk_begin in range(0, total_seq_len, rows_per_chunk):
             var chunk_rows = min(rows_per_chunk, total_seq_len - chunk_begin)
             var o_tile = TileTensor(
@@ -567,14 +574,7 @@ def execute_fp8_index_prefill[
                         ](v)
                     )
                 ) * 0x100000001B3
-        print(
-            "#digest",
-            name,
-            ":",
-            hex(h),
-            "written=",
-            written,
-        )
+        print(t"#digest {name} : {hex(h)} written= {written}")
     elif run_benchmark:
         comptime if _is_amd:
             # The gfx950 scorer loads every 128-key tile for every token;
@@ -738,14 +738,8 @@ def execute_fp8_index_prefill[
                             checked += 1
                     row_offset += seq_lens[bs]
             print(
-                "#verify naive checked=",
-                checked,
-                "max_abs=",
-                max_abs,
-                "max_rel=",
-                max_rel,
-                "mismatched=",
-                mismatched,
+                t"#verify naive checked= {checked} max_abs= {max_abs} max_rel="
+                t" {max_rel} mismatched= {mismatched}"
             )
             if mismatched > 0:
                 raise Error("scorer differs from fp8_index_naive")

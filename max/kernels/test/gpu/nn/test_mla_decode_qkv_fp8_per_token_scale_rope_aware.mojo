@@ -15,7 +15,7 @@
 production dispatch path (split-K + combine kernel).
 
 This test exercises the complete production dispatch path:
-  flare_mla_decoding[per_token_scale_rope_aware=True]
+  flare_mla_decoding[per_token_scale_rope_aware=True, kernels=SM100MLA]
     -> flare_mla_decoding_dispatch[per_token_scale_rope_aware=True]
       -> mla_decode_sm100_dispatch[per_token_scale_rope_aware=True]
         -> _mla_decode_sm100_dispatch_impl
@@ -48,7 +48,7 @@ from kv_cache.types import (
 from layout import Idx, TileTensor, row_major
 from nn.attention.gpu.mha import mha_gpu_naive
 from nn.attention.mha_mask import NullMask
-from nn.attention.gpu.mla import flare_mla_decoding
+from nn.attention.gpu.mla import SM100MLA, flare_mla_decoding
 from nn.attention.gpu.nvidia.sm100.mla_decode_dispatch import (
     MLADispatchScalarArgs,
 )
@@ -226,14 +226,7 @@ def run_test[
     var batch_size = len(cache_lengths)
     var total_q_tokens = batch_size  # seq_len=1 per batch
 
-    print(
-        "test:",
-        name,
-        " batch_size:",
-        batch_size,
-        " num_heads:",
-        num_heads,
-    )
+    print(t"test: {name}  batch_size: {batch_size}  num_heads: {num_heads}")
     for i in range(batch_size):
         print("  batch", i, ": cache_len=", cache_lengths[i])
 
@@ -463,8 +456,8 @@ def run_test[
         kv_params,
         PAGE_SIZE,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
         scale_dtype_=DType.float32,
         quantization_granularity_=PHYSICAL_DIM,
@@ -519,6 +512,7 @@ def run_test[
         config=MHAConfig[fp8_type](num_heads, LOGICAL_DEPTH),
         ragged=True,
         per_token_scale_rope_aware=True,
+        kernels=SM100MLA,
     ](
         out_tt,
         q_tt,
@@ -657,14 +651,8 @@ def run_test[
                         first_nan_h = h
                         first_nan_d = d
                         print(
-                            "  NaN at batch",
-                            b,
-                            "head",
-                            h,
-                            "depth",
-                            d,
-                            "expect",
-                            expect,
+                            t"  NaN at batch {b} head {h} depth {d} expect"
+                            t" {expect}"
                         )
                     continue
                 var abs_err = abs(actual - expect)
@@ -674,12 +662,8 @@ def run_test[
                     print(b, h, d, actual, expect)
         if nan_count > 0:
             print(
-                "  TOTAL NaNs for batch",
-                b,
-                ":",
-                nan_count,
-                "out of",
-                num_heads * V_DEPTH,
+                t"  TOTAL NaNs for batch {b} : {nan_count} out of"
+                t" {num_heads * V_DEPTH}"
             )
             print(
                 "  First NaN at h=",
@@ -773,13 +757,8 @@ def run_test_with_scales[
     var total_q_tokens = batch_size  # seq_len=1 per batch
 
     print(
-        "test:",
-        name,
-        " batch_size:",
-        batch_size,
-        " num_heads:",
-        num_heads,
-        " (with non-trivial scales)",
+        t"test: {name}  batch_size: {batch_size}  num_heads: {num_heads}  (with"
+        t" non-trivial scales)"
     )
     for i in range(batch_size):
         print("  batch", i, ": cache_len=", cache_lengths[i])
@@ -1095,8 +1074,8 @@ def run_test_with_scales[
         kv_params,
         PAGE_SIZE,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
         scale_dtype_=DType.float32,
         quantization_granularity_=PHYSICAL_DIM,
@@ -1152,6 +1131,7 @@ def run_test_with_scales[
         config=MHAConfig[fp8_type](num_heads, LOGICAL_DEPTH),
         ragged=True,
         per_token_scale_rope_aware=True,
+        kernels=SM100MLA,
     ](
         out_tt,
         q_tt,
@@ -1328,14 +1308,8 @@ def run_test_with_scales[
                         first_nan_h = h
                         first_nan_d = d
                         print(
-                            "  NaN at batch",
-                            b,
-                            "head",
-                            h,
-                            "depth",
-                            d,
-                            "expect",
-                            expect,
+                            t"  NaN at batch {b} head {h} depth {d} expect"
+                            t" {expect}"
                         )
                     continue
                 var abs_err = abs(actual - expect)
@@ -1345,12 +1319,8 @@ def run_test_with_scales[
                     print(b, h, d, actual, expect)
         if nan_count > 0:
             print(
-                "  TOTAL NaNs for batch",
-                b,
-                ":",
-                nan_count,
-                "out of",
-                num_heads * V_DEPTH,
+                t"  TOTAL NaNs for batch {b} : {nan_count} out of"
+                t" {num_heads * V_DEPTH}"
             )
             print(
                 "  First NaN at h=",

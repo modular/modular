@@ -34,14 +34,13 @@ Dispatch logic relevant to coverage (from mla_decode_dispatch.mojo):
 - Sliding-window caps effective_split_len at window_size + q_max_seq_len
 """
 
-from std.memory.alloc import unsafe_alloc
 from std.random import randn
 
 from max.gpu import *
 from max.gpu.host import DeviceContext
 from layout import Idx, TileTensor, row_major
 from nn.attention.gpu.mha import mha_gpu_naive
-from nn.attention.gpu.mla import flare_mla_decoding
+from nn.attention.gpu.mla import SM100MLA, flare_mla_decoding
 from nn.attention.mha_mask import SlidingWindowCausalMask
 from nn.attention.gpu.nvidia.sm100.mla_decode_dispatch import (
     MLADispatchScalarArgs,
@@ -90,17 +89,9 @@ def test[
     batch_size: Int = 1,
 ](seq_len: Int, num_keys: Int, ctx: DeviceContext,) raises:
     print(
-        "test_mla_decode_qkv_fp8_sliding_window",
-        "W:",
-        window_size,
-        "batch_size:",
-        batch_size,
-        "seq_len:",
-        seq_len,
-        "num_keys:",
-        num_keys,
-        "num_heads:",
-        num_heads,
+        t"test_mla_decode_qkv_fp8_sliding_window W: {window_size} batch_size:"
+        t" {batch_size} seq_len: {seq_len} num_keys: {num_keys} num_heads:"
+        t" {num_heads}"
     )
 
     comptime scale = Float32(0.125)
@@ -111,25 +102,24 @@ def test[
     var k_size = batch_size * kv_num_heads * num_keys * depth
     var o_size = batch_size * num_heads * seq_len * v_depth
 
-    var q_bf16_ptr = unsafe_alloc[Scalar[output_type]](q_size)
-    var q_fp8_ptr = unsafe_alloc[Scalar[q_type]](q_size)
-    var q_bf16_dequant_ptr = unsafe_alloc[Scalar[output_type]](q_size)
-    var k_fp8_ptr = unsafe_alloc[Scalar[kv_type]](k_size)
-    var k_bf16_ptr = unsafe_alloc[Scalar[output_type]](k_size)
-    var output_ptr = unsafe_alloc[Scalar[output_type]](o_size)
-    var flash_output_ptr = unsafe_alloc[Scalar[output_type]](o_size)
+    var q_bf16_ptr = List(length=q_size, fill=Scalar[output_type](0))
+    var q_fp8_ptr = List(length=q_size, fill=Scalar[q_type](0))
+    var q_bf16_dequant_ptr = List(length=q_size, fill=Scalar[output_type](0))
+    var k_fp8_ptr = List(length=k_size, fill=Scalar[kv_type](0))
+    var k_bf16_ptr = List(length=k_size, fill=Scalar[output_type](0))
+    var flash_output_ptr = List(length=o_size, fill=Scalar[output_type](0))
 
-    randn[output_type](q_bf16_ptr, q_size)
+    randn(q_bf16_ptr)
     host_quantize_bf16_to_fp8[bf16_t=output_type, fp8_t=q_type](
-        q_bf16_ptr, q_fp8_ptr, q_size
+        q_bf16_ptr.unsafe_ptr(), q_fp8_ptr.unsafe_ptr(), q_size
     )
     host_cast_fp8_to_bf16[fp8_t=q_type, bf16_t=output_type](
-        q_fp8_ptr, q_bf16_dequant_ptr, q_size
+        q_fp8_ptr.unsafe_ptr(), q_bf16_dequant_ptr.unsafe_ptr(), q_size
     )
 
-    randn[kv_type](k_fp8_ptr, k_size)
+    randn(k_fp8_ptr)
     host_cast_fp8_to_bf16[fp8_t=kv_type, bf16_t=output_type](
-        k_fp8_ptr, k_bf16_ptr, k_size
+        k_fp8_ptr.unsafe_ptr(), k_bf16_ptr.unsafe_ptr(), k_size
     )
 
     var q_fp8_device_ptr = ctx.enqueue_create_buffer[q_type](q_size)
@@ -199,13 +189,14 @@ def test[
     var scalar_args_buf_tt = mla_args.gpu_tile_tensor()
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def kernel_launch(
         ctx: DeviceContext,
     ) raises {
         var q_fp8_tt, var k_fp8_tt, var out_tt, var scalar_args_buf_tt, imm
     }:
         comptime config = MHAConfig[q_type](num_heads, depth)
-        flare_mla_decoding[config=config](
+        flare_mla_decoding[config=config, kernels=SM100MLA](
             out_tt.as_unsafe_any_origin(),
             q_fp8_tt,
             k_fp8_tt,
@@ -251,7 +242,9 @@ def test[
     ctx.synchronize()
     print("  Reference completed.")
 
-    var ref_full_output_ptr = unsafe_alloc[Scalar[output_type]](ref_full_o_size)
+    var ref_full_output_ptr = List(
+        length=ref_full_o_size, fill=Scalar[output_type](0)
+    )
     ctx.enqueue_copy(ref_full_output_ptr, output_ref_full_device_ptr)
     ctx.synchronize()
 
@@ -265,16 +258,16 @@ def test[
         for s in range(seq_len):
             for h in range(num_heads):
                 for d in range(v_depth):
-                    var expect = ref_full_output_ptr.unsafe_load(
+                    var expect = ref_full_output_ptr[
                         d
                         + depth * (h + s * num_heads)
                         + b * depth * num_heads * seq_len
-                    ).cast[.float64]()
-                    var actual = flash_output_ptr.unsafe_load(
+                    ].cast[.float64]()
+                    var actual = flash_output_ptr[
                         d
                         + v_depth * (h + s * num_heads)
                         + b * v_depth * num_heads * seq_len
-                    ).cast[.float64]()
+                    ].cast[.float64]()
                     if abs((actual - expect)) > 1e-1:
                         if num_mismatches < 10:
                             print(b, h, s, d, actual, expect)
@@ -298,14 +291,11 @@ def test[
     _ = output_ref_device_ptr
     _ = output_ref_full_device_ptr
 
-    q_bf16_ptr.unsafe_free()
-    q_fp8_ptr.unsafe_free()
-    q_bf16_dequant_ptr.unsafe_free()
-    k_fp8_ptr.unsafe_free()
-    k_bf16_ptr.unsafe_free()
-    output_ptr.unsafe_free()
-    flash_output_ptr.unsafe_free()
-    ref_full_output_ptr.unsafe_free()
+    # Keep these host lists alive until their async copies complete.
+    _ = q_fp8_ptr^
+    _ = q_bf16_dequant_ptr^
+    _ = k_fp8_ptr^
+    _ = k_bf16_ptr^
 
 
 def test_decoding[

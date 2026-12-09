@@ -15,11 +15,14 @@
 #include "AsyncRT/Runtime/Algorithms.h"
 #include "GraphCompiler/Driver/Device/DeviceExecution.h"
 #include "GraphCompiler/Support/ModelTensorSpec.h"
+#include "MLRT/Driver/CAPI/DriverCAPIHandles.h"
 #include "Support/DeviceSpecs.h"
+#include "Support/MArchTarget/MArchTargetMinimal.h"
 #include "Support/ML/TensorSpec.h"
 #include "max/c/common.h"
 #include "max/c/device.h"
 #include "max/max_license/API/c/EngineContext.h"
+#include "max/max_license/API/c/TensorDriverBuffer.h"
 #include "max/max_license/API/c/detail/helpers.h"
 #include "max/max_license/API/c/detail/types.h"
 #include "mlir/IR/BuiltinTypeInterfaces.h"
@@ -267,6 +270,59 @@ MODULAR_API_EXPORT const void *M_getTensorData(const M_AsyncTensor *tensor) {
   if (!tensor || !tensor->storage)
     return nullptr;
   return tensor->storage->buffer->ptr();
+}
+
+MODULAR_API_EXPORT M_DriverBuffer *
+M_getTensorDriverBuffer(const M_AsyncTensor *tensor) {
+  if (!tensor || !tensor->storage || !tensor->storage->buffer ||
+      tensor->storage->buffer->byteSize() == 0)
+    return nullptr;
+  return M::Driver::wrapDriverBuffer(tensor->storage->buffer);
+}
+
+MODULAR_API_EXPORT M_AsyncTensor *
+M_tensorFromDriverBuffer(const M_DriverBuffer *buffer, const M_TensorSpec *spec,
+                         M_Status *status) {
+  if (!buffer || !buffer->buffer || !spec) {
+    M::Detail::setError(status, "M_tensorFromDriverBuffer: buffer or spec is "
+                                "null");
+    return nullptr;
+  }
+  const M::Driver::DeviceBufferRef &memory = buffer->buffer;
+  const M::Driver::Device &device = memory->context().device();
+  const bool isHost = spec->device.label == kCPULabel;
+  if (isHost != (device.api() == M::Driver::Device::cpuAPI) ||
+      (!isHost && static_cast<int64_t>(spec->device.id) !=
+                      static_cast<int64_t>(device.id()))) {
+    M::Detail::setError(status, "M_tensorFromDriverBuffer: the spec's device "
+                                "is not the buffer's");
+    return nullptr;
+  }
+  const TensorSpec &shape = spec->spec.getSpec();
+  if (!shape.hasRank() || !shape.isStatic()) {
+    M::Detail::setError(status,
+                        "M_tensorFromDriverBuffer: the spec has dynamic dims");
+    return nullptr;
+  }
+  if (shape.getSizeInBytes() > memory->byteSize()) {
+    M::Detail::setError(status, "M_tensorFromDriverBuffer: the spec does not "
+                                "fit in the buffer");
+    return nullptr;
+  }
+  DeviceSpec deviceSpec;
+  deviceSpec.ref = spec->device;
+  if (isHost) {
+    auto target = M::getHostTargetInfo();
+    if (target.isError()) {
+      M::Detail::setError(status, target.takeError());
+      return nullptr;
+    }
+    deviceSpec.target = target.takeValue();
+  }
+  M::Detail::setOK(status);
+  return new M_AsyncTensor{std::make_shared<M_TensorStorage>(M_TensorStorage{
+      memory, shape,
+      std::make_shared<const DeviceSpec>(std::move(deviceSpec))})};
 }
 
 MODULAR_API_EXPORT M_TensorSpec *M_getTensorSpec(const M_AsyncTensor *tensor) {

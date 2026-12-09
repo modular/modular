@@ -13,6 +13,9 @@
 
 """Unit tests for benchmark_shared.distribution module."""
 
+from collections.abc import Callable
+from unittest.mock import Mock
+
 import numpy as np
 import pytest
 from max.benchmark.benchmark_shared.datasets.distribution import (
@@ -35,14 +38,15 @@ from max.benchmark.benchmark_shared.datasets.distribution import (
 # ---------------------------------------------------------------------------
 
 
-def test_float_returns_constant() -> None:
-    dist = BaseDistribution.from_distribution_parameter(42.0)
-    assert isinstance(dist, ConstantDistribution)
-    assert dist.value == 42.0
-
-
-def test_str_float_returns_constant() -> None:
-    dist = BaseDistribution.from_distribution_parameter("42.0")
+@pytest.mark.parametrize(
+    "param",
+    [
+        pytest.param(42.0, id="float"),
+        pytest.param("42.0", id="str_float"),
+    ],
+)
+def test_float_returns_constant(param: float | str) -> None:
+    dist = BaseDistribution.from_distribution_parameter(param)
     assert isinstance(dist, ConstantDistribution)
     assert dist.value == 42.0
 
@@ -144,14 +148,6 @@ def test_categorical_samples_only_given_values() -> None:
     assert samples <= {1.0, 2.0, 3.0}
 
 
-def test_categorical_sample_frequencies_match_weights() -> None:
-    np.random.seed(0)
-    dist = CategoricalDistribution(values=[10.0, 20.0], weights=[0.9, 0.1])
-    samples = [dist.sample_value() for _ in range(5000)]
-    frequency_of_10 = samples.count(10.0) / len(samples)
-    assert abs(frequency_of_10 - 0.9) < 0.03
-
-
 def test_categorical_weights_need_not_sum_to_one() -> None:
     np.random.seed(0)
     dist = CategoricalDistribution(values=[1.0, 2.0], weights=[9.0, 1.0])
@@ -173,13 +169,6 @@ def test_categorical_is_not_continuous_or_discrete() -> None:
 def test_negative_std_raises() -> None:
     with pytest.raises(ValueError, match="non-negative"):
         NormalDistribution(mean=100.0, std=-1.0)
-
-
-def test_normal_string() -> None:
-    dist = BaseDistribution.from_distribution_parameter("N(100, 1)")
-    assert isinstance(dist, NormalDistribution)
-    assert dist.mean == 100.0
-    assert dist.std == 1.0
 
 
 def test_samples_near_mean_std() -> None:
@@ -205,24 +194,11 @@ def test_equal_bounds_returns_that_value() -> None:
     assert dist.sample_value() == 3.0
 
 
-def test_uniform_string() -> None:
-    dist = BaseDistribution.from_distribution_parameter("U(1, 10)")
-    assert isinstance(dist, UniformDistribution)
-    assert dist.lower == 1.0
-    assert dist.upper == 10.0
-
-
 def test_get_value_within_bounds() -> None:
     dist = UniformDistribution(lower=1.0, upper=10.0)
     for _ in range(100):
         val = dist.sample_value()
         assert 1.0 <= val <= 10.0
-
-
-def test_uniform_is_continuous() -> None:
-    dist = UniformDistribution(lower=0.0, upper=1.0)
-    assert isinstance(dist, ContinuousDistribution)
-    assert isinstance(dist, BaseDistribution)
 
 
 # ---------------------------------------------------------------------------
@@ -240,25 +216,12 @@ def test_discrete_uniform_equal_bounds() -> None:
     assert dist.sample_value() == 5
 
 
-def test_discrete_uniform_string() -> None:
-    dist = BaseDistribution.from_distribution_parameter("DU(1, 10)")
-    assert isinstance(dist, DiscreteUniformDistribution)
-    assert dist.lower == 1
-    assert dist.upper == 10
-
-
 def test_discrete_uniform_returns_ints_within_bounds() -> None:
     dist = DiscreteUniformDistribution(lower=1, upper=10)
     for _ in range(200):
         val = dist.sample_value()
         assert isinstance(val, int)
         assert 1 <= val <= 10
-
-
-def test_discrete_uniform_is_discrete() -> None:
-    dist = DiscreteUniformDistribution(lower=0, upper=5)
-    assert isinstance(dist, DiscreteDistribution)
-    assert isinstance(dist, BaseDistribution)
 
 
 def test_discrete_uniform_non_int_raises() -> None:
@@ -278,13 +241,6 @@ def test_nb_non_positive_n_raises() -> None:
         NegativeBinomialDistribution(n=-1, p=0.5)
 
 
-def test_nb_string() -> None:
-    dist = BaseDistribution.from_distribution_parameter("NB(3, 0.4)")
-    assert isinstance(dist, NegativeBinomialDistribution)
-    assert dist.n == 3
-    assert dist.p == 0.4
-
-
 def test_nb_samples_always_at_least_one() -> None:
     dist = NegativeBinomialDistribution(n=1, p=0.99)
     for _ in range(500):
@@ -301,12 +257,6 @@ def test_nb_samples_near_expected_mean() -> None:
     expected_mean = 1 + n * (1 - p) / p
     samples = [dist.sample_value() for _ in range(2000)]
     assert abs(np.mean(samples) - expected_mean) < 0.5
-
-
-def test_nb_is_discrete() -> None:
-    dist = NegativeBinomialDistribution(n=1, p=0.5)
-    assert isinstance(dist, DiscreteDistribution)
-    assert isinstance(dist, BaseDistribution)
 
 
 # ---------------------------------------------------------------------------
@@ -352,13 +302,6 @@ def test_lognormal_negative_std_raises() -> None:
         LogNormalDistribution(mean=0.0, std=-1.0)
 
 
-def test_lognormal_string() -> None:
-    dist = BaseDistribution.from_distribution_parameter("LN(1, 0.5)")
-    assert isinstance(dist, LogNormalDistribution)
-    assert dist.mean == 1.0
-    assert dist.std == 0.5
-
-
 def test_lognormal_samples_positive() -> None:
     dist = LogNormalDistribution(mean=0.0, std=1.0)
     for _ in range(100):
@@ -379,6 +322,53 @@ def test_lognormal_samples_near_expected_mean() -> None:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize(
+    ("schema", "distribution_cls", "expected_fields"),
+    [
+        pytest.param(
+            "N(100, 1)",
+            NormalDistribution,
+            {"mean": 100.0, "std": 1.0},
+            id="normal",
+        ),
+        pytest.param(
+            "U(1, 10)",
+            UniformDistribution,
+            {"lower": 1.0, "upper": 10.0},
+            id="uniform",
+        ),
+        pytest.param(
+            "DU(1, 10)",
+            DiscreteUniformDistribution,
+            {"lower": 1, "upper": 10},
+            id="discrete_uniform",
+        ),
+        pytest.param(
+            "NB(3, 0.4)",
+            NegativeBinomialDistribution,
+            {"n": 3, "p": 0.4},
+            id="negative_binomial",
+        ),
+        pytest.param(
+            "LN(1, 0.5)",
+            LogNormalDistribution,
+            {"mean": 1.0, "std": 0.5},
+            id="lognormal",
+        ),
+    ],
+)
+def test_string_schema_parses_to_its_distribution(
+    schema: str,
+    distribution_cls: type[BaseDistribution],
+    expected_fields: dict[str, float],
+) -> None:
+    dist = BaseDistribution.from_distribution_parameter(schema)
+    assert isinstance(dist, distribution_cls)
+    assert {
+        name: getattr(dist, name) for name in expected_fields
+    } == expected_fields
+
+
 def test_unrecognized_string_raises() -> None:
     with pytest.raises(ValueError, match="Unrecognized distribution"):
         BaseDistribution.from_distribution_parameter("1,2,3,4,5")
@@ -396,19 +386,19 @@ def test_unrecognized_string_raises() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_burr12_non_positive_c_raises() -> None:
-    with pytest.raises(ValueError, match="c"):
-        Burr12Distribution(c=0.0, d=1.0, scale=1.0)
-
-
-def test_burr12_non_positive_d_raises() -> None:
-    with pytest.raises(ValueError, match="d"):
-        Burr12Distribution(c=1.0, d=-0.5, scale=1.0)
-
-
-def test_burr12_non_positive_scale_raises() -> None:
-    with pytest.raises(ValueError, match="scale"):
-        Burr12Distribution(c=1.0, d=1.0, scale=0.0)
+@pytest.mark.parametrize(
+    ("kwargs", "match"),
+    [
+        pytest.param(dict(c=0.0, d=1.0, scale=1.0), "c", id="c"),
+        pytest.param(dict(c=1.0, d=-0.5, scale=1.0), "d", id="d"),
+        pytest.param(dict(c=1.0, d=1.0, scale=0.0), "scale", id="scale"),
+    ],
+)
+def test_burr12_non_positive_param_raises(
+    kwargs: dict[str, float], match: str
+) -> None:
+    with pytest.raises(ValueError, match=match):
+        Burr12Distribution(**kwargs)
 
 
 def test_burr12_string() -> None:
@@ -431,21 +421,19 @@ def test_burr12_string_missing_param_raises() -> None:
         BaseDistribution.from_distribution_parameter("Burr12(1, 2)")
 
 
-def test_burr12_sample_is_stable_for_tiny_u(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_burr12_sample_is_stable_for_tiny_u() -> None:
     # For u below ~2^-53, (1 - u) rounds to 1.0 and the naive form
     # (1 - u)**(-1/d) - 1.0 collapses to 0.0. The expm1/log1p form preserves
     # precision: the true value is ~u/d for small u.
     tiny_u = 1e-18
     d = 0.569
-    monkeypatch.setattr(np.random, "uniform", lambda low=0.0, high=1.0: tiny_u)
+    rng = Mock(uniform=lambda low=0.0, high=1.0: tiny_u)
 
     # Sanity check: the naive form is broken at this u.
     assert (1.0 - tiny_u) ** (-1.0 / d) - 1.0 == 0.0
 
     dist = Burr12Distribution(c=2.389, d=d, scale=214.8)
-    sample = dist.sample_value()
+    sample = dist.sample_value(rng)
     assert sample > 0.0
     # Expected: scale * (u/d)**(1/c). Within 1% of the analytic small-u limit.
     expected = dist.scale * (tiny_u / d) ** (1.0 / dist.c)
@@ -479,3 +467,94 @@ def test_discrete_distributions_are_discrete() -> None:
         NegativeBinomialDistribution,
     ):
         assert issubclass(dist_cls, DiscreteDistribution)
+
+
+# ---------------------------------------------------------------------------
+# Random stream selection
+# ---------------------------------------------------------------------------
+
+
+def _burr12_from_global_uniform() -> float:
+    u = np.random.uniform(low=0.0, high=1.0)
+    return float(214.8 * np.expm1(-np.log1p(-u) / 0.569) ** (1.0 / 2.389))
+
+
+# Each distribution that draws, paired with the np.random call it must match
+# when it samples from the global stream.
+_DRAWING_DISTRIBUTIONS = [
+    pytest.param(
+        CategoricalDistribution(
+            values=[1.0, 2.0, 3.0], weights=[1.0, 1.0, 2.0]
+        ),
+        lambda: float(np.random.choice([1.0, 2.0, 3.0], p=[0.25, 0.25, 0.5])),
+        id="categorical",
+    ),
+    pytest.param(
+        NormalDistribution(mean=100.0, std=5.0),
+        lambda: float(np.random.normal(loc=100.0, scale=5.0)),
+        id="normal",
+    ),
+    pytest.param(
+        UniformDistribution(lower=1.0, upper=9.0),
+        lambda: float(np.random.uniform(low=1.0, high=9.0)),
+        id="uniform",
+    ),
+    pytest.param(
+        GammaDistribution(shape=2.0, scale=3.0),
+        lambda: float(np.random.gamma(shape=2.0, scale=3.0)),
+        id="gamma",
+    ),
+    pytest.param(
+        LogNormalDistribution(mean=1.0, std=0.5),
+        lambda: float(np.random.lognormal(mean=1.0, sigma=0.5)),
+        id="lognormal",
+    ),
+    pytest.param(
+        Burr12Distribution(c=2.389, d=0.569, scale=214.8),
+        _burr12_from_global_uniform,
+        id="burr12",
+    ),
+    pytest.param(
+        DiscreteUniformDistribution(lower=1, upper=1000),
+        lambda: int(np.random.randint(low=1, high=1001)),
+        id="discrete_uniform",
+    ),
+    pytest.param(
+        NegativeBinomialDistribution(n=3, p=0.2),
+        lambda: int(np.random.negative_binomial(n=3, p=0.2)) + 1,
+        id="negative_binomial",
+    ),
+]
+
+
+@pytest.mark.parametrize(("dist", "global_draw"), _DRAWING_DISTRIBUTIONS)
+def test_default_stream_matches_seeded_global_numpy_draws(
+    dist: BaseDistribution, global_draw: Callable[[], float]
+) -> None:
+    np.random.seed(1234)
+    expected = [global_draw() for _ in range(8)]
+
+    np.random.seed(1234)
+    assert [dist.sample_value() for _ in range(8)] == expected
+
+
+@pytest.mark.parametrize(
+    "dist",
+    [pytest.param(p.values[0], id=p.id) for p in _DRAWING_DISTRIBUTIONS],
+)
+def test_explicit_rng_is_seeded_and_independent_of_global_stream(
+    dist: BaseDistribution,
+) -> None:
+    np.random.seed(0)
+    rng = np.random.RandomState(7)
+    expected = [dist.sample_value(rng) for _ in range(8)]
+    # Draws from rng must not advance the global stream.
+    assert np.random.random() == np.random.RandomState(0).random()
+
+    np.random.seed(99)
+    rng = np.random.RandomState(7)
+    actual = []
+    for _ in range(8):
+        actual.append(dist.sample_value(rng))
+        np.random.random()
+    assert actual == expected

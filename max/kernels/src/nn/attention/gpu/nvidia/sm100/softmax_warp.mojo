@@ -19,7 +19,7 @@ from std.utils.numerics import min_or_neg_inf
 from std.sys import size_of, get_defined_int, get_defined_bool
 from std.sys.info import _accelerator_arch
 import max.gpu.primitives.warp as warp
-from max.gpu import block_idx
+from max.gpu import WARP_SIZE, block_idx, lane_id
 from max.gpu.globals import WARPGROUP_SIZE
 from max.gpu.memory import fence_async_view_proxy
 from max.gpu.sync import (
@@ -49,7 +49,6 @@ from nn.attention.gpu.nvidia.sm100.attention import (
     FA4Config,
     EnableForcedOrdering,
     EnableEarlyAdd,
-    ExplicitTMEMCrossP,
 )
 from nn.attention.gpu.nvidia.sm100.attention_utils import (
     add_ftz,
@@ -88,7 +87,6 @@ from nn.attention.mha_mask import MHAMask, TileMaskStatus, MaskStrategy
 from nn.attention.mha_operand import MHAOperand
 from nn.attention.gpu.nvidia.mha_tile_scheduler import SeqInfo
 from nn.attention.mha_utils import OptionallyStaticInt, _is_decoding
-from std.utils.index import Index
 from std.utils.static_tuple import StaticTuple
 from .smem import SM100AttentionSMem
 
@@ -162,8 +160,8 @@ def fa4_scale_write_output[
     comptime o_sw_blocks = align_up(ov_depth, o_sw_K) // o_sw_K
     comptime batched = tma_bpo > 0
     comptime if batched:
-        comptime assert (
-            tma_bpo == (o_sw_blocks + 1) // 2
+        comptime assert tma_bpo == ceildiv(
+            o_sw_blocks, 2
         ), "batched scale_write expects a half-depth (ceil(blocks/2)) box."
 
     var e = elect()
@@ -172,6 +170,7 @@ def fa4_scale_write_output[
             ragged_tma_store.prefetch_descriptor()
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def write_chunk[j: Int]() {imm}:
         var packed: SIMD[DType.uint32, chunk // 2]
         comptime if zero_fill:
@@ -207,6 +206,7 @@ def fa4_scale_write_output[
             write_chunk[j]()
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def store_blocks[lo: Int, hi: Int]() {imm}:
         comptime for blk in range(lo, hi):
             ragged_tma_store.async_copy_from_col[blk](
@@ -221,7 +221,7 @@ def fa4_scale_write_output[
     # smem and kick off its TMA, then write the second half (which overlaps the
     # first TMA's copy) and kick off its TMA. The two halves touch disjoint
     # smem blocks, so there is no read/write hazard.
-    comptime half_blocks = (o_sw_blocks + 1) // 2
+    comptime half_blocks = ceildiv(o_sw_blocks, 2)
     write_blocks[0, half_blocks]()
     named_barrier[Int32(WARPGROUP_SIZE)](Int32(warp_group_idx))
     if local_warp_idx == 0:
@@ -360,8 +360,8 @@ def fa4_lse_combine_write[
     comptime batched = tma_bpo > 0
     comptime if batched:
         comptime assert chunks_per_blk == 1 and not cross_wg
-        comptime assert (
-            tma_bpo == (o_sw_blocks + 1) // 2
+        comptime assert tma_bpo == ceildiv(
+            o_sw_blocks, 2
         ), "batched combine expects a half-depth (ceil(iters/2)) box."
         comptime assert (
             wg_j_offset == 0 or wg_j_offset == tma_bpo
@@ -443,6 +443,107 @@ def fa4_lse_combine_write[
 
     # Wait for all TMA stores to complete.
     cp_async_bulk_wait_group[0]()
+
+
+@inline(.always)
+def fa4_ws_store_o_f32[
+    config: FA4Config,
+    col_lo: Int,
+    col_hi: Int,
+    num_threads: Int,
+    barrier_id: Int,
+    single_source: Bool = False,
+](
+    tile_row: UInt32,
+    tid: UInt32,
+    scale_own: Float32,
+    scale_peer: Float32,
+    own_o_tmem_addr: UInt32,
+    peer_o_tmem_addr: UInt32,
+    stage: SharedMemPointer[Float32],
+    o_partial: MutPointer[Float32, MutAnyOrigin],
+    num_output_rows: Int32,
+    head_idx: UInt32,
+    out_row_idx: UInt32,
+):
+    """Stores O to an f32 workspace: `own * scale_own + peer * scale_peer`
+    (`own * scale_own` with `single_source`) for this thread's row, columns
+    `[col_lo, col_hi)`.
+
+    The f32 sibling of `fa4_lse_combine_write` / `fa4_scale_write_output` for
+    workspace split-K: the combine then reads unrounded partials, so the output
+    is rounded to its dtype once. Every one of the `num_threads` callers (`tid`
+    in `[0, num_threads)`) writes its columns to `stage`, which must be dead
+    smem of `BM * (ov_depth + 4)` f32; after `barrier_id` they copy it out a
+    row per warp to `[P * num_rows_q, num_q_heads, ov_depth]` rows, where the
+    O-store descriptor would place them. Storing straight from registers
+    instead puts a warp's 32 rows, `ov_depth` f32 apart, in one instruction,
+    which cost a verify step about 2 us per layer on B200.
+    """
+    comptime assert config.num_q == 1, "the f32 workspace store is 1Q-only"
+    comptime ov_depth = config.ov_depth
+    # The pad staggers rows across banks for the per-row 16 B stores.
+    comptime stage_ld = ov_depth + 4
+    comptime chunk = 8
+    comptime assert col_lo % chunk == 0 and col_hi % chunk == 0
+    comptime assert 0 <= col_lo and col_hi <= ov_depth
+    comptime assert ov_depth % (4 * WARP_SIZE) == 0
+    comptime assert num_threads % WARP_SIZE == 0
+
+    var stage_row = stage.unsafe_offset(Int(tile_row) * stage_ld)
+    comptime for col in range(col_lo, col_hi, chunk):
+        var own = tcgen05_ld[
+            datapaths=32,
+            bits=32,
+            repeat=chunk,
+            dtype=DType.float32,
+            pack=False,
+            width=chunk,
+        ](own_o_tmem_addr + UInt32(col))
+        var vals = SIMD[DType.float32, chunk]()
+        comptime if single_source:
+            comptime for c in range(chunk):
+                vals[c] = own[c] * scale_own
+        else:
+            var peer = tcgen05_ld[
+                datapaths=32,
+                bits=32,
+                repeat=chunk,
+                dtype=DType.float32,
+                pack=False,
+                width=chunk,
+            ](peer_o_tmem_addr + UInt32(col))
+            comptime for c in range(chunk):
+                vals[c] = peer[c].fma(scale_peer, own[c] * scale_own)
+        stage_row.unsafe_offset(col).unsafe_store[alignment=16](vals)
+    named_barrier[Int32(num_threads)](Int32(barrier_id))
+
+    comptime num_warps = num_threads // WARP_SIZE
+    comptime vecs_per_row = ov_depth // (4 * WARP_SIZE)
+    # Not `warp_id()`: its `tid.x` read merges with the kernel prologue's, and
+    # the hoisted math spills across `setmaxnreg` (see `llvm_opaque_tid`).
+    var warp_id = tid // UInt32(WARP_SIZE)
+    var lane = UInt32(lane_id())
+    for row in range(warp_id, UInt32(config.BM), UInt32(num_warps)):
+        var seq_off: UInt32 = (
+            row // UInt32(config.group)
+        ) if config.fuse_gqa else row
+        if Int32(seq_off) >= num_output_rows:
+            break
+        var q_head: UInt32 = (
+            UInt32(config.group) * head_idx + row % UInt32(config.group)
+        ) if config.fuse_gqa else head_idx
+        var dst = o_partial.unsafe_offset(
+            (Int(out_row_idx + seq_off) * config.num_q_heads + Int(q_head))
+            * ov_depth
+        )
+        comptime for v in range(vecs_per_row):
+            var col = Int(lane) * 4 + v * 4 * WARP_SIZE
+            dst.unsafe_offset(col).unsafe_store[alignment=16](
+                stage.unsafe_offset(Int(row) * stage_ld + col).unsafe_load[
+                    width=4, alignment=16
+                ]()
+            )
 
 
 @inline(.always)
@@ -817,6 +918,7 @@ def fa4_ws_intracta_combine[
         )
         m = max_ftz(m, maxsum_smem[(3 * rows + r) * 2])
 
+    @__allow_legacy_any_origin_fields
     def scale_at[p: Int]() {imm} -> Scalar[accum_dtype]:
         var mp = maxsum_smem[(p * rows + r) * 2]
         var d = mp - m
@@ -824,6 +926,7 @@ def fa4_ws_intracta_combine[
             d = mul_ftz(d, scale_log2e)
         return exp2(d)
 
+    @__allow_legacy_any_origin_fields
     def lps_at[p: Int]() {imm} -> Scalar[accum_dtype]:
         return maxsum_smem[(p * rows + r) * 2 + 1]
 
@@ -1017,6 +1120,7 @@ def fa4_ws_level1_combine[
         )
         m = max_ftz(m, maxsum_smem[(3 * rows + r) * 2])
 
+    @__allow_legacy_any_origin_fields
     def scale_at[p: Int]() {imm} -> Scalar[accum_dtype]:
         var mp = maxsum_smem[(p * rows + r) * 2]
         var d = mp - m
@@ -1024,6 +1128,7 @@ def fa4_ws_level1_combine[
             d = mul_ftz(d, scale_log2e)
         return exp2(d)
 
+    @__allow_legacy_any_origin_fields
     def lps_at[p: Int]() {imm} -> Scalar[accum_dtype]:
         return maxsum_smem[(p * rows + r) * 2 + 1]
 
@@ -1600,6 +1705,7 @@ def fa4_ws_splitk_reduce_scatter_write[
     named_barrier[Int32(WARPGROUP_SIZE)](Int32(0))
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def reduce_scatter_p[P_static: Int]() {imm}:
         comptime bpp = ceildiv(m_pack, P_static)
         var e = elect()
@@ -2338,6 +2444,7 @@ def fa4_splitk_reduce_scatter_write[
     # trailing bands, both of which are already handled below.
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def reduce_scatter_p[P_static: Int]() {imm}:
         comptime bpp = ceildiv(iters_total, P_static)
         comptime for p_static in range(P_static):
@@ -2460,15 +2567,20 @@ def fa4_softmax[
     QScaleType: OptionalPointer,
     KScaleType: OptionalPointer,
     WSLSEType: OptionalPointer,
+    WSOType: OptionalPointer,
     qkv_dtype: DType,
     rope_dtype_: Optional[DType],
     scale_dtype_: Optional[DType],
+    cross_p: Bool,
     output_type: DType,
     MaskType: MHAMask,
     //,
     KVLUTType: MHAOperand,
     config: FA4Config[
-        qkv_dtype, rope_dtype_=rope_dtype_, scale_dtype_=scale_dtype_
+        qkv_dtype,
+        rope_dtype_=rope_dtype_,
+        scale_dtype_=scale_dtype_,
+        cross_p=cross_p,
     ],
     ValidLengthType: OptionalPointer,
     SinkType: OptionalPointer,
@@ -2522,8 +2634,8 @@ def fa4_softmax[
         tma_blocks_per_op=_,
     ],
     sink_weights: SinkType,
-    q_scale: QScaleType = NullPointer[.float32, AddressSpace.SHARED](),
-    k_scale: KScaleType = NullPointer[.float32, AddressSpace.SHARED](),
+    q_scale: QScaleType = NullPointer[.float32, AddressSpace.shared](),
+    k_scale: KScaleType = NullPointer[.float32, AddressSpace.shared](),
     # Workspace (traditional/unfused) split-K egress. A non-null `ws_lse_ptr` is
     # what turns the egress on: the KV is windowed by `ws_num_partitions`, the O
     # store is redirected into this partition's slice of the workspace
@@ -2535,6 +2647,9 @@ def fa4_softmax[
     ws_num_partitions: UInt32 = 1,
     ws_lse_ptr: WSLSEType = NullPointer[.float32](),
     ws_num_rows_q: UInt32 = 0,
+    # When non-null, the 1Q egress stores O to this f32 buffer (same layout as
+    # `o_partial`) instead of through `ragged_tma_store`.
+    ws_o_ptr: WSOType = NullPointer[.float32](),
 ):
     # Local aliases matching SM100MHA2Q comptime members
     comptime qkv_type = KVLUTType.dtype
@@ -2555,6 +2670,14 @@ def fa4_softmax[
     comptime assert (
         WSLSEType.is_null or WSLSEType.dtype == .float32
     ), "the workspace split-K LSE buffer is f32"
+    comptime ws_o_f32 = not WSOType.is_null
+    comptime assert not ws_o_f32 or (
+        workspace_split
+        and WSOType.dtype == .float32
+        and config.num_q == 1
+        and not config.use_ws
+        and config.splitk_partitions == 1
+    ), "only the 1Q workspace split-K egress stores f32 O partials"
     # Warp-specialized packed-TMEM (1x4 / Layout-G) per-quarter score geometry.
     # `score_cols` is the physical S/P column extent one warp reads/writes;
     # `score_rows` is its query-row extent. Non-WS (m_pack == 1): score_cols ==
@@ -2715,12 +2838,16 @@ def fa4_softmax[
     # Fuse scale*log2e multiplication and row_max subtraction into a
     # single FMA in store_exp. Only valid on the default scaling path
     # where apply_log2e_after_mask is off.
-    # Disabled when sink weights are used because the sink logit lives
-    # in a different domain (scaled by log2e only, not scale*log2e).
+    # Disabled when sink weights or a per-token mask sink are used because
+    # the sink logit lives in a different domain (scaled by log2e only, not
+    # scale*log2e).
     # To disable for NaN debugging, set use_fma = False.
     comptime use_fma = (
-        not MaskType.apply_log2e_after_mask
-    ) and SinkType.is_null and QScaleType.is_null
+        (not MaskType.apply_log2e_after_mask)
+        and SinkType.is_null
+        and not MaskType.has_token_sink
+        and QScaleType.is_null
+    )
 
     # Fixed P scale for FP8-QKV only. The un-normalized softmax
     # probabilities P = exp2(score - row_max) sit in the e4m3 subnormal floor;
@@ -2767,6 +2894,12 @@ def fa4_softmax[
         get_defined_int["BLASST_LOG_THRESHOLD_MAG", 1_000_000_000]()
     ) * Float32(0.001)
 
+    var q_row: UInt32 = (
+        score_row
+        + cta_q_offset
+        + (thread_tile_row // UInt32(group) if fuse_gqa else thread_tile_row)
+    )
+
     @inline(.always)
     def mask_row[
         BN: Int, //, mask_strategy: MaskStrategy
@@ -2783,14 +2916,7 @@ def fa4_softmax[
             kv_tile_start_row=Int32(kv_row),
             max_seq_len=max_seq_len,
             num_keys=Int32(num_keys),
-            score_row=Int32(
-                score_row
-                + cta_q_offset
-                + (
-                    thread_tile_row
-                    // UInt32(group) if fuse_gqa else thread_tile_row
-                )
-            ),
+            score_row=Int32(q_row),
         )
 
     # while waiting, offset output
@@ -2834,6 +2960,23 @@ def fa4_softmax[
     comptime if workspace_split:
         ws_part_idx = splitk_partition_idx(ws_num_partitions)
         ws_o_row_off = ws_part_idx * ws_num_rows_q
+
+    @inline(.always)
+    def _ws_o_stage() {imm} -> SharedMemPointer[Float32]:
+        # At the egress every MMA has drained, so Q and the KV ring are dead.
+        comptime assert (
+            config.BM * (config.ov_depth + 4) * 4
+            <= type_of(smem).q_bytes + type_of(smem).kv_bytes
+        ), "the f32 O stage must fit in the dead Q+KV span"
+        return smem.o_smem[DType.float32]()
+
+    @inline(.always)
+    def _ws_o_ptr() {imm} -> MutPointer[Float32, MutAnyOrigin]:
+        # The egress is this buffer's only writer; `rebind` reconciles
+        # `WSOType.dtype` with the f32 the assert above pins.
+        return rebind[MutPointer[Float32, MutAnyOrigin]](
+            ws_o_ptr.value().unsafe_mut_cast[True]()
+        )
 
     @inline(.always)
     def _ws_write_lse(mx: Scalar[accum_dtype], sm: Scalar[accum_dtype]) {imm}:
@@ -2927,6 +3070,7 @@ def fa4_softmax[
                 s0[n + 1] = sn[1]
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def load_mask_max_impl[
         *, mask_strategy: MaskStrategy
     ](kv_row: UInt32) {
@@ -3046,6 +3190,7 @@ def fa4_softmax[
         return load_mask_max_impl[mask_strategy=mask_strategy](kv_row)
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def store_exp(
         max_term: Float32,
     ) {mut s, mut inplace_cons, mut pipeline_s, mut order_phase, imm} -> f32x2:
@@ -3194,15 +3339,8 @@ def fa4_softmax[
         # tree/pairings as the aliased path below => bit-exact, no reassociation.
         comptime if CrossP:
             comptime assert not EnableForcedOrdering, (
-                "FA4_TMEM_CROSS_P per-tile store is untested with"
+                "the cross-stage-P per-tile store is untested with"
                 " FA4ForcedSoftmaxOrdering"
-            )
-            comptime assert not (
-                ExplicitTMEMCrossP
-                and not (remainder == 0 and num_batch_iters == 4)
-            ), (
-                "FA4_TMEM_CROSS_P=true was requested but the per-tile store"
-                " assumes 4 full batches (headline shape)"
             )
 
             # single inplace consume (instant at this static position)
@@ -3434,6 +3572,7 @@ def fa4_softmax[
     # row-sum, but reproduces every barrier arrival so the MMA and correction
     # warps stay in lockstep.
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def store_exp_skip() {
         mut pipeline_s, mut inplace_cons, mut order_phase, imm
     }:
@@ -3908,17 +4047,24 @@ def fa4_softmax[
         else:
             return m
 
-    comptime if not SinkType.is_null:
-        var sink_weights_ptr = rebind[
-            ImmPointer[Scalar[qkv_type], ImmutAnyOrigin]
-        ](sink_weights.value())
+    comptime if MaskType.has_token_sink or not SinkType.is_null:
+        var sink_logit: Scalar[accum_dtype]
+        # The graph op also instantiates the per-head-weight variant, which
+        # never runs with a per-token mask sink.
+        comptime if MaskType.has_token_sink:
+            sink_logit = mask.token_sink(
+                seq_info.prompt_idx, q_head_idx, q_row
+            ).cast[accum_dtype]()
+        else:
+            var sink_weights_ptr = rebind[
+                ImmPointer[Scalar[qkv_type], ImmAnyOrigin]
+            ](sink_weights.value())
+            sink_logit = sink_weights_ptr[q_head_idx].cast[accum_dtype]()
 
         comptime if use_fma:
-            sink_weight = sink_weights_ptr[q_head_idx].cast[accum_dtype]()
+            sink_weight = sink_logit
         else:
-            sink_weight = (
-                sink_weights_ptr[q_head_idx].cast[accum_dtype]() * log2e
-            )
+            sink_weight = sink_logit * log2e
         if fold_sink:
             row_max = max(row_max, sink_weight)
     else:
@@ -3996,6 +4142,7 @@ def fa4_softmax[
     var blasst_lane0: Bool = (tid % UInt32(32)) == UInt32(0)
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def blasst_observe(tile_max: Float32) {mut m_true, imm} -> Bool:
         m_true = max_ftz(m_true, tile_max)
         var diff_true = sub_ftz(tile_max, m_true)
@@ -4039,7 +4186,7 @@ def fa4_softmax[
 
     var o_phase: UInt32 = 0  # initial wait is phase 0
 
-    comptime if not SinkType.is_null:
+    comptime if MaskType.has_token_sink or not SinkType.is_null:
         # The sink mass must land in `global_sum` exactly once per Q row.
         #
         # 2Q: each WG owns a disjoint set of Q rows, so adding the sink to
@@ -4219,8 +4366,8 @@ def fa4_softmax[
                 break
             var cur_mask_status = mask.status(
                 seq_info.prompt_idx,
-                Index[dtype=DType.int32](Int(score_row), Int(kv_row)),
-                Index[dtype=DType.int32](BM_mask, BN),
+                (Int(score_row), Int(kv_row)),
+                (Int(BM_mask), Int(BN)),
             )
             if cur_mask_status == TileMaskStatus.FULL_MASK:
                 continue
@@ -4299,8 +4446,20 @@ def fa4_softmax[
 
     # Cross-stage P JIT-P1 drain: WG0-only extra s0_p1 commit that balances
     # the WG1 seed above, consumed by WG1's final P store.
+    #
+    # WG1 stores P1(n) into the S0 columns that PV1(n-1) reads P1(n-1) from.
+    # For every block but the last, the peer token orders the two: it follows
+    # QK0(n+1), which follows PV1(n-1) on the MMA. The drain has no QK0 behind
+    # it, so hold it until PV1(n-1) has completed. Otherwise a late MMA warp
+    # reads P1(n) in place of P1(n-1), or waits on an S1 consumer phase that
+    # WG1 has already lapped.
     comptime if CrossP:
         if warp_group_idx == UInt32(0):
+            var main_iters: UInt32 = 0
+            comptime for i in range(num_sets):
+                main_iters += mask_iters[i]
+            if main_iters != 0:
+                o_prod_mbar[1].wait(o_phase ^ UInt32(1))
             inplace_prod.commit()
 
     # Do the final correction and write.
@@ -4324,6 +4483,7 @@ def fa4_softmax[
 
         # wait on the o_pipeline producer
         @inline(.always)
+        @__allow_legacy_any_origin_fields
         def wait_and_write_output() {imm}:
             o_prod_mbar[warp_group_idx].wait(o_phase)  # consumer wait
             tcgen05_fence_after()  # example 1
@@ -4561,6 +4721,7 @@ def fa4_softmax[
                 )
 
                 @inline(.always)
+                @__allow_legacy_any_origin_fields
                 def sk_epilogue[single_wg: Bool]() {imm}:
                     # (M, L) are depth-independent, so every tile computes the
                     # same pair; keep tile 0's. They are carried OUT of the loop
@@ -4997,6 +5158,29 @@ def fa4_softmax[
                     head_idx,
                     gmem_row + cta_q_offset,
                 )
+            elif ws_o_f32:
+                # WG1 has returned, so WG0 stages and stores every column.
+                fa4_ws_store_o_f32[
+                    config,
+                    0,
+                    config.ov_depth,
+                    num_threads=WARPGROUP_SIZE,
+                    barrier_id=0,
+                    single_source=True,
+                ](
+                    row,
+                    row,
+                    inv_row_sum,
+                    Float32(0),
+                    o_tile.tmem_addr,
+                    o_tile.tmem_addr,
+                    _ws_o_stage(),
+                    _ws_o_ptr(),
+                    num_output_rows,
+                    head_idx,
+                    gmem_row + cta_q_offset + ws_o_row_off,
+                )
+                _ws_write_lse(row_max, row_sum_total)
             else:
                 if is_writer:
                     fa4_scale_write_output[config](
@@ -5152,7 +5336,7 @@ def fa4_softmax[
             o_blk_cols > o_chunk_cols
             and config.ov_depth % (2 * o_blk_cols) != 0
         )
-        comptime iters_per_wg0 = (iters_total + 1) // 2
+        comptime iters_per_wg0 = ceildiv(iters_total, 2)
         comptime iters_per_wg1 = iters_total // 2
         # In 1Q both WGs write the same Q rows; no per-WG gmem-row
         # offset (the depth column j drives the gmem position). Workspace
@@ -5224,6 +5408,50 @@ def fa4_softmax[
                 head_idx,
                 out_row_idx,
             )
+        elif ws_o_f32:
+            # Both WGs hold every row; each stages half the depth columns.
+            comptime half_cols = align_up(config.ov_depth // 2, 8)
+            var writer_tid = warp_group_idx * UInt32(WARPGROUP_SIZE) + row
+            if warp_group_idx == UInt32(0):
+                fa4_ws_store_o_f32[
+                    config,
+                    0,
+                    half_cols,
+                    num_threads=2 * WARPGROUP_SIZE,
+                    barrier_id=5,
+                ](
+                    row,
+                    writer_tid,
+                    final_scale_local,
+                    final_scale_peer,
+                    own_o_tile.tmem_addr,
+                    peer_o_tile.tmem_addr,
+                    _ws_o_stage(),
+                    _ws_o_ptr(),
+                    num_output_rows,
+                    head_idx,
+                    out_row_idx,
+                )
+            else:
+                fa4_ws_store_o_f32[
+                    config,
+                    half_cols,
+                    config.ov_depth,
+                    num_threads=2 * WARPGROUP_SIZE,
+                    barrier_id=5,
+                ](
+                    row,
+                    writer_tid,
+                    final_scale_local,
+                    final_scale_peer,
+                    own_o_tile.tmem_addr,
+                    peer_o_tile.tmem_addr,
+                    _ws_o_stage(),
+                    _ws_o_ptr(),
+                    num_output_rows,
+                    head_idx,
+                    out_row_idx,
+                )
         else:
             if warp_group_idx == UInt32(0):
                 if is_writer:

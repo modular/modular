@@ -46,7 +46,7 @@ from max.gpu.memory import (
 
 from layout import Coord, Idx, TileTensor, row_major
 from layout.tile_io import ThreadScope
-from layout.tile_layout import Layout as TileLayout
+from layout.layout import Layout
 from layout.swizzle import Swizzle
 from layout.tile_io import (
     copy_dram_to_local,
@@ -75,9 +75,11 @@ comptime _V_COLS = 16
 comptime _V_WIDTH = 4
 
 
-def dram_to_sram_to_dram_kernel(
-    src_ptr: MutPointer[Float32, MutAnyOrigin],
-    dst_ptr: MutPointer[Float32, MutAnyOrigin],
+def dram_to_sram_to_dram_kernel[
+    src_origin: MutOrigin, dst_origin: MutOrigin
+](
+    src_ptr: MutPointer[Float32, src_origin],
+    dst_ptr: MutPointer[Float32, dst_origin],
 ):
     """Roundtrip a tile through shared memory using the free-function wrappers.
     """
@@ -85,7 +87,7 @@ def dram_to_sram_to_dram_kernel(
 
     var src = TileTensor(src_ptr, row_major[_N, _N]())
     var dst = TileTensor(dst_ptr, row_major[_N, _N]())
-    var smem = stack_allocation[dtype=DType.float32, address_space=.SHARED](
+    var smem = stack_allocation[dtype=DType.float32, address_space=.shared](
         row_major[_N, _N]()
     )
 
@@ -94,9 +96,11 @@ def dram_to_sram_to_dram_kernel(
     copy_sram_to_dram[thread_layout](dst, smem)
 
 
-def dram_to_local_to_dram_kernel(
-    src_ptr: MutPointer[Float32, MutAnyOrigin],
-    dst_ptr: MutPointer[Float32, MutAnyOrigin],
+def dram_to_local_to_dram_kernel[
+    src_origin: MutOrigin, dst_origin: MutOrigin
+](
+    src_ptr: MutPointer[Float32, src_origin],
+    dst_ptr: MutPointer[Float32, dst_origin],
 ):
     """Roundtrip a tile through registers using the free-function wrappers.
 
@@ -106,7 +110,7 @@ def dram_to_local_to_dram_kernel(
 
     var src = TileTensor(src_ptr, row_major[_N, _N]())
     var dst = TileTensor(dst_ptr, row_major[_N, _N]())
-    var local = stack_allocation[dtype=DType.float32, address_space=.LOCAL](
+    var local = stack_allocation[dtype=DType.float32, address_space=.local](
         row_major[2, 2]()
     )
 
@@ -114,9 +118,11 @@ def dram_to_local_to_dram_kernel(
     copy_local_to_dram[thread_layout](dst, local)
 
 
-def sram_local_sram_kernel(
-    src_ptr: MutPointer[Float32, MutAnyOrigin],
-    dst_ptr: MutPointer[Float32, MutAnyOrigin],
+def sram_local_sram_kernel[
+    src_origin: MutOrigin, dst_origin: MutOrigin
+](
+    src_ptr: MutPointer[Float32, src_origin],
+    dst_ptr: MutPointer[Float32, dst_origin],
 ):
     """Roundtrip a tile through shared -> local -> shared -> generic.
 
@@ -128,13 +134,13 @@ def sram_local_sram_kernel(
     var src = TileTensor(src_ptr, row_major[_N, _N]())
     var dst = TileTensor(dst_ptr, row_major[_N, _N]())
 
-    var smem_in = stack_allocation[dtype=DType.float32, address_space=.SHARED](
+    var smem_in = stack_allocation[dtype=DType.float32, address_space=.shared](
         row_major[_N, _N]()
     )
-    var smem_out = stack_allocation[dtype=DType.float32, address_space=.SHARED](
+    var smem_out = stack_allocation[dtype=DType.float32, address_space=.shared](
         row_major[_N, _N]()
     )
-    var local = stack_allocation[dtype=DType.float32, address_space=.LOCAL](
+    var local = stack_allocation[dtype=DType.float32, address_space=.local](
         row_major[2, 2]()
     )
 
@@ -146,9 +152,11 @@ def sram_local_sram_kernel(
     copy_sram_to_dram[thread_layout](dst, smem_out)
 
 
-def swizzled_local_to_shared_kernel(
-    src_ptr: MutPointer[Float32, MutAnyOrigin],
-    dst_ptr: MutPointer[Float32, MutAnyOrigin],
+def swizzled_local_to_shared_kernel[
+    src_origin: MutOrigin, dst_origin: MutOrigin
+](
+    src_ptr: MutPointer[Float32, src_origin],
+    dst_ptr: MutPointer[Float32, dst_origin],
 ):
     """Swizzled roundtrip via the wrappers: GENERIC -> LOCAL -> SHARED
     (swizzled) -> GENERIC (swizzled).
@@ -162,10 +170,10 @@ def swizzled_local_to_shared_kernel(
     var src = TileTensor(src_ptr, row_major[_N, _N]())
     var dst = TileTensor(dst_ptr, row_major[_N, _N]())
 
-    var smem = stack_allocation[dtype=DType.float32, address_space=.SHARED](
+    var smem = stack_allocation[dtype=DType.float32, address_space=.shared](
         row_major[_N, _N]()
     )
-    var local = stack_allocation[dtype=DType.float32, address_space=.LOCAL](
+    var local = stack_allocation[dtype=DType.float32, address_space=.local](
         row_major[2, 2]()
     )
 
@@ -175,9 +183,11 @@ def swizzled_local_to_shared_kernel(
     copy_sram_to_dram[thread_layout, swizzle=swizzle](dst, smem)
 
 
-def swizzled_vectorized_sram_to_dram_kernel(
-    src_ptr: MutPointer[Float32, MutAnyOrigin],
-    dst_ptr: MutPointer[Float32, MutAnyOrigin],
+def swizzled_vectorized_sram_to_dram_kernel[
+    src_origin: MutOrigin, dst_origin: MutOrigin
+](
+    src_ptr: MutPointer[Float32, src_origin],
+    dst_ptr: MutPointer[Float32, dst_origin],
 ):
     """SHARED (swizzled) -> GENERIC with vectorized tiles.
 
@@ -188,7 +198,7 @@ def swizzled_vectorized_sram_to_dram_kernel(
     comptime swizzle = Swizzle(1, 2, 3)
 
     var dst = TileTensor(dst_ptr, row_major[_V_ROWS, _V_COLS]())
-    var smem = stack_allocation[dtype=DType.float32, address_space=.SHARED](
+    var smem = stack_allocation[dtype=DType.float32, address_space=.shared](
         row_major[_V_ROWS, _V_COLS]()
     )
 
@@ -201,9 +211,11 @@ def swizzled_vectorized_sram_to_dram_kernel(
     )
 
 
-def swizzled_vectorized_local_to_shared_kernel(
-    src_ptr: MutPointer[Float32, MutAnyOrigin],
-    dst_ptr: MutPointer[Float32, MutAnyOrigin],
+def swizzled_vectorized_local_to_shared_kernel[
+    src_origin: MutOrigin, dst_origin: MutOrigin
+](
+    src_ptr: MutPointer[Float32, src_origin],
+    dst_ptr: MutPointer[Float32, dst_origin],
 ):
     """LOCAL -> SHARED (swizzled) with vectorized tiles.
 
@@ -216,10 +228,10 @@ def swizzled_vectorized_local_to_shared_kernel(
     comptime swizzle = Swizzle(1, 2, 3)
     comptime threads_per_row = _V_COLS // _V_WIDTH
 
-    var smem = stack_allocation[dtype=DType.float32, address_space=.SHARED](
+    var smem = stack_allocation[dtype=DType.float32, address_space=.shared](
         row_major[_V_ROWS, _V_COLS]()
     )
-    var local = stack_allocation[dtype=DType.float32, address_space=.LOCAL](
+    var local = stack_allocation[dtype=DType.float32, address_space=.local](
         row_major[1, _V_WIDTH]()
     )
 
@@ -243,9 +255,11 @@ def swizzled_vectorized_local_to_shared_kernel(
             dst_ptr[i] = smem.reshape[_V_ROWS * _V_COLS]()[swizzle(i)]
 
 
-def async_dram_to_sram_to_dram_kernel(
-    src_ptr: MutPointer[Float32, MutAnyOrigin],
-    dst_ptr: MutPointer[Float32, MutAnyOrigin],
+def async_dram_to_sram_to_dram_kernel[
+    src_origin: MutOrigin, dst_origin: MutOrigin
+](
+    src_ptr: MutPointer[Float32, src_origin],
+    dst_ptr: MutPointer[Float32, dst_origin],
 ):
     """Roundtrip through shared memory using `copy_dram_to_sram_async` for the
     DRAM->SMEM leg.
@@ -258,7 +272,7 @@ def async_dram_to_sram_to_dram_kernel(
 
     var src = TileTensor(src_ptr, row_major[_N, _N]())
     var dst = TileTensor(dst_ptr, row_major[_N, _N]())
-    var smem = stack_allocation[dtype=DType.float32, address_space=.SHARED](
+    var smem = stack_allocation[dtype=DType.float32, address_space=.shared](
         row_major[_N, _N]()
     )
 
@@ -270,9 +284,9 @@ def async_dram_to_sram_to_dram_kernel(
 
 
 def _run_roundtrip[
-    kernel_fn: def(
-        MutPointer[Float32, MutAnyOrigin],
-        MutPointer[Float32, MutAnyOrigin],
+    kernel_fn: def[src_origin: MutOrigin, dst_origin: MutOrigin](
+        MutPointer[Float32, src_origin],
+        MutPointer[Float32, dst_origin],
     ) thin -> None,
     num_elements: Int = _NUM_ELEMENTS,
     block_dim: Int = _BLOCK_DIM,
@@ -292,7 +306,7 @@ def _run_roundtrip[
     ctx.enqueue_copy(src_dev, src_host)
     ctx.enqueue_copy(dst_dev, dst_host)
 
-    ctx.enqueue_function[kernel_fn](
+    ctx.enqueue_function[kernel_fn[origin_of(src_dev), origin_of(dst_dev)]](
         src_dev, dst_dev, grid_dim=(1), block_dim=(block_dim)
     )
 
@@ -351,11 +365,13 @@ def test_async_dram_to_sram_to_dram(ctx: DeviceContext) raises:
 
 def _bounded_local_to_dram_kernel[
     ROWS: Int,
+    dst_origin: MutOrigin,
+    after_origin: MutOrigin,
     NUM_THREADS: Int = 32,
     SCOPE: ThreadScope = ThreadScope.BLOCK,
 ](
-    dst_ptr: MutPointer[Float32, MutAnyOrigin],
-    after_ptr: MutPointer[Float32, MutAnyOrigin],
+    dst_ptr: MutPointer[Float32, dst_origin],
+    after_ptr: MutPointer[Float32, after_origin],
     valid0: Int32,
     valid1: Int32,
     row_stride: Int32,
@@ -364,7 +380,7 @@ def _bounded_local_to_dram_kernel[
     var worker = thread_idx.x
     var warp = worker // 32
     var lane = worker % 32
-    var owner = stack_allocation[.float32, address_space=.LOCAL, alignment=16](
+    var owner = stack_allocation[.float32, address_space=.local, alignment=16](
         row_major[ROWS + 2]()
     )
     owner[0] = Float32(-7001)
@@ -372,9 +388,7 @@ def _bounded_local_to_dram_kernel[
     comptime for i in range(ROWS):
         owner[i + 1] = Float32(warp * 100000 + lane * 1000 + i)
     var local = owner.slice[1 : ROWS + 1]().reshape(row_major[ROWS // 4, 4]())
-    var layout = TileLayout(
-        Coord(Idx[ROWS], Idx[32]), Coord(row_stride, Idx[1])
-    )
+    var layout = Layout(Coord(Idx[ROWS], Idx[32]), Coord(row_stride, Idx[1]))
     var offset = 9 + (warp * (ROWS + 4) + 2) * Int(row_stride) + 32
     var dst = TileTensor[linear_idx_type=.int32](
         dst_ptr.unsafe_offset(offset), layout
@@ -423,7 +437,13 @@ def _check_bounded_local_to_dram[
     ctx.enqueue_copy(device, host)
     ctx.enqueue_copy(after_device, after_host)
     ctx.enqueue_function[
-        _bounded_local_to_dram_kernel[ROWS, NUM_THREADS, SCOPE]
+        _bounded_local_to_dram_kernel[
+            ROWS,
+            NUM_THREADS=NUM_THREADS,
+            SCOPE=SCOPE,
+            dst_origin=origin_of(device),
+            after_origin=origin_of(after_device),
+        ]
     ](
         device,
         after_device,

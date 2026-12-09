@@ -25,7 +25,6 @@
 #include "Support/ErrorOr.h"
 #include "Support/MDialect/MAttrs.h"
 #include "Support/MDialect/ParserUtils.h"
-#include "Support/ML/CompiledFrameworkLabel.h"
 #include "Support/ML/Permutation.h"
 #include "Support/ML/SizeUtils.h"
 #include "mlir/IR/BuiltinAttributeInterfaces.h"
@@ -83,11 +82,11 @@ static MOGG::MojoValue inlineArray(MOGG::EmitMojoState &state,
   auto mojoType = MOGG::MojoValue(std::move(type));
 
   if (isComptime)
-    return state.builder.comptime(state.builder.listLiteral(mojoValues),
-                                  /*type=*/&mojoType);
+    return state.file->comptime(state.file->listLiteral(mojoValues),
+                                /*type=*/&mojoType);
 
-  auto var = state.builder.varDecl(mojoType);
-  state.builder.assign(var, state.builder.listLiteral(mojoValues));
+  auto var = state.file->varDecl(mojoType);
+  state.file->assign(var, state.file->listLiteral(mojoValues));
   return var;
 }
 
@@ -197,7 +196,7 @@ std::optional<uint64_t> BufferConstantOp::getOptAlign() {
 //===----------------------------------------------------------------------===//
 // BufferAllocOp
 //===----------------------------------------------------------------------===//
-bool BufferAllocOp::isThrows() { return true; }
+bool BufferAllocOp::isThrows(mlir::SymbolTable &) { return true; }
 
 LogicalResult BufferAllocOp::emitMojo(MOGG::EmitMojoState &state) {
   using namespace MOGG;
@@ -208,8 +207,7 @@ LogicalResult BufferAllocOp::emitMojo(MOGG::EmitMojoState &state) {
   MojoValue byteSizeVar = state.getMojoValueFor(getRuntimeSize());
   MojoValue deviceCtxVar = state.getMojoValueFor(getDeviceContext());
 
-  MojoValue result =
-      state.builder.var(function({}, {byteSizeVar, deviceCtxVar}));
+  MojoValue result = state.file->var(function({byteSizeVar, deviceCtxVar}));
   state.setMojoValueFor(getResult(), result);
 
   return success();
@@ -243,7 +241,7 @@ void BufferAllocOp::setInChain(Value chain) {
 //===----------------------------------------------------------------------===//
 // BufferHostToDeviceOp
 //===----------------------------------------------------------------------===//
-bool BufferHostToDeviceOp::isThrows() { return true; }
+bool BufferHostToDeviceOp::isThrows(mlir::SymbolTable &) { return true; }
 
 LogicalResult BufferHostToDeviceOp::emitMojo(MOGG::EmitMojoState &state) {
   using namespace MOGG;
@@ -256,8 +254,8 @@ LogicalResult BufferHostToDeviceOp::emitMojo(MOGG::EmitMojoState &state) {
   MojoValue otherDeviceParam =
       MojoValue(getOtherDevice() ? getOtherDevice().getLabel() : "gpu").quote();
 
-  state.builder.call(function, {hostDeviceParam, otherDeviceParam},
-                     state.getMojoValuesFor(getOperands().drop_front()));
+  state.file->call(function, {hostDeviceParam, otherDeviceParam},
+                   state.getMojoValuesFor(getOperands().drop_front()));
 
   return success();
 }
@@ -283,7 +281,7 @@ BufferHostToDeviceOp::getInOutSemantics(size_t index) {
 //===----------------------------------------------------------------------===//
 // BufferMemsetOp
 //===----------------------------------------------------------------------===//
-bool BufferMemsetOp::isThrows() { return true; }
+bool BufferMemsetOp::isThrows(mlir::SymbolTable &) { return true; }
 
 LogicalResult BufferMemsetOp::emitMojo(MOGG::EmitMojoState &state) {
   using namespace MOGG;
@@ -294,12 +292,12 @@ LogicalResult BufferMemsetOp::emitMojo(MOGG::EmitMojoState &state) {
   MojoValue deviceParam =
       MojoValue(getBuffer().getType().getDevice().getLabel()).quote();
   MojoValue bufferVal = state.getMojoValueFor(getBuffer());
-  MojoValue valueBitsVal = MojoValue(getValueBits());
-  MojoValue elemSizeVal = MojoValue(getElemSize());
+  MojoValue valueBitsVal = getValueBits();
+  MojoValue elemSizeVal = getElemSize();
   MojoValue deviceCtxVal = state.getMojoValueFor(getDeviceContext());
 
-  state.builder.call(function, {deviceParam},
-                     {bufferVal, valueBitsVal, elemSizeVal, deviceCtxVal});
+  state.file->call(function, {deviceParam},
+                   {bufferVal, valueBitsVal, elemSizeVal, deviceCtxVal});
 
   return success();
 }
@@ -324,7 +322,7 @@ BufferMemsetOp::getInOutSemantics(size_t index) {
 // BufferDeviceToHostOp
 //===----------------------------------------------------------------------===//
 
-bool BufferDeviceToHostOp::isThrows() { return true; }
+bool BufferDeviceToHostOp::isThrows(mlir::SymbolTable &) { return true; }
 
 LogicalResult BufferDeviceToHostOp::emitMojo(MOGG::EmitMojoState &state) {
   using namespace MOGG;
@@ -337,8 +335,8 @@ LogicalResult BufferDeviceToHostOp::emitMojo(MOGG::EmitMojoState &state) {
   MojoValue hostDeviceParam =
       MojoValue(getHostDevice() ? getHostDevice().getLabel() : "cpu").quote();
 
-  state.builder.call(function, {otherDeviceParam, hostDeviceParam},
-                     state.getMojoValuesFor(getOperands().drop_front()));
+  state.file->call(function, {otherDeviceParam, hostDeviceParam},
+                   state.getMojoValuesFor(getOperands().drop_front()));
 
   return success();
 }
@@ -365,7 +363,7 @@ BufferDeviceToHostOp::getInOutSemantics(size_t index) {
 // BufferDeviceToDeviceOp
 //===----------------------------------------------------------------------===//
 
-bool BufferDeviceToDeviceOp::isThrows() { return true; }
+bool BufferDeviceToDeviceOp::isThrows(mlir::SymbolTable &) { return true; }
 
 LogicalResult BufferDeviceToDeviceOp::emitMojo(MOGG::EmitMojoState &state) {
   using namespace MOGG;
@@ -376,8 +374,8 @@ LogicalResult BufferDeviceToDeviceOp::emitMojo(MOGG::EmitMojoState &state) {
   MojoValue srcDeviceParam = MojoValue(getSrcDevice().getLabel()).quote();
   MojoValue destDeviceParam = MojoValue(getDstDevice().getLabel()).quote();
 
-  state.builder.call(function, {srcDeviceParam, destDeviceParam},
-                     state.getMojoValuesFor(getOperands().drop_front()));
+  state.file->call(function, {srcDeviceParam, destDeviceParam},
+                   state.getMojoValuesFor(getOperands().drop_front()));
 
   return success();
 }
@@ -428,7 +426,7 @@ BufferConcatOp::getInOutSemantics(size_t index) {
              : InOutSignatureAttr::kIn;
 }
 
-bool BufferConcatOp::isThrows() { return true; }
+bool BufferConcatOp::isThrows(mlir::SymbolTable &) { return true; }
 
 LogicalResult BufferConcatOp::emitMojo(MOGG::EmitMojoState &state) {
   using namespace MOGG;
@@ -448,7 +446,7 @@ LogicalResult BufferConcatOp::emitMojo(MOGG::EmitMojoState &state) {
   MojoValue inputBuffers =
       inlineArray<MojoValue>(state, inputValues, /*isComptime=*/false,
                              /*elementType=*/kStructOwnedByteBuffer);
-  state.builder.call(function, bDevice.quote(), {output, inputBuffers, ctx});
+  state.file->call(function, bDevice.quote(), {output, inputBuffers, ctx});
 
   return success();
 }
@@ -456,7 +454,7 @@ LogicalResult BufferConcatOp::emitMojo(MOGG::EmitMojoState &state) {
 //===----------------------------------------------------------------------===//
 // BufferSliceOp
 //===----------------------------------------------------------------------===//
-bool BufferSliceOp::isThrows() { return true; }
+bool BufferSliceOp::isThrows(mlir::SymbolTable &) { return true; }
 
 LogicalResult BufferSliceOp::emitMojo(MOGG::EmitMojoState &state) {
   using namespace MOGG;
@@ -465,7 +463,7 @@ LogicalResult BufferSliceOp::emitMojo(MOGG::EmitMojoState &state) {
   MojoValue function(primitiveMojoName(primDecl));
 
   MojoValue res =
-      state.builder.var(function({}, state.getMojoValuesFor(getOperands())));
+      state.file->var(function(state.getMojoValuesFor(getOperands())));
   state.setMojoValueFor(getOutBuffer(), res);
 
   return success();
@@ -534,7 +532,7 @@ bool BufferBulkSliceOp::mayAlias(size_t operandIndex, size_t /*resultIndex*/) {
   return operandIndex == getBaseBufferMutable().getOperandNumber();
 }
 
-bool BufferBulkSliceOp::isThrows() { return true; }
+bool BufferBulkSliceOp::isThrows(mlir::SymbolTable &) { return true; }
 
 LogicalResult BufferBulkSliceOp::emitMojo(MOGG::EmitMojoState &state) {
   using namespace MOGG;
@@ -556,13 +554,13 @@ LogicalResult BufferBulkSliceOp::emitMojo(MOGG::EmitMojoState &state) {
   MojoValue deviceCtxVar = state.getMojoValueFor(getDeviceContext());
 
   // Returns Array[MutByteBuffer, N].
-  MojoValue result = state.builder.var(
-      function({}, {baseArg, offsetsArray, sizesArray, deviceCtxVar}));
+  MojoValue result = state.file->var(
+      function({baseArg, offsetsArray, sizesArray, deviceCtxVar}));
 
   // Bind each slice to a named var: consumers may transfer it with `^`, which
   // needs an origin a subscript expression lacks.
   for (auto &&[i, outBuf] : llvm::enumerate(getOutBuffers()))
-    state.setMojoValueFor(outBuf, state.builder.var(result[i]));
+    state.setMojoValueFor(outBuf, state.file->var(result[i]));
 
   return success();
 }
@@ -570,7 +568,7 @@ LogicalResult BufferBulkSliceOp::emitMojo(MOGG::EmitMojoState &state) {
 //===----------------------------------------------------------------------===//
 // BufferToIndexOp
 //===----------------------------------------------------------------------===//
-bool BufferToIndexOp::isThrows() { return true; }
+bool BufferToIndexOp::isThrows(mlir::SymbolTable &) { return true; }
 
 LogicalResult BufferToIndexOp::emitMojo(MOGG::EmitMojoState &state) {
   using namespace MOGG;
@@ -580,7 +578,7 @@ LogicalResult BufferToIndexOp::emitMojo(MOGG::EmitMojoState &state) {
 
   MojoValue bufferVar = state.getMojoValueFor(getInBuffer());
 
-  MojoValue result = state.builder.var(function({}, {bufferVar}));
+  MojoValue result = state.file->var(function({bufferVar}));
 
   state.setMojoValueFor(getOut(), result);
 
@@ -598,9 +596,9 @@ LogicalResult BufferToBoolOp::emitMojo(MOGG::EmitMojoState &state) {
   DeviceBufferType bufferType = getBuffer().getType();
   MojoValue deviceParam = MojoValue(bufferType.getDevice().getLabel()).quote();
 
-  state.setMojoValueFor(
-      getResult(), state.builder.var(function(
-                       {deviceParam}, {state.getMojoValueFor(getBuffer())})));
+  state.setMojoValueFor(getResult(),
+                        state.file->var(function[{deviceParam}](
+                            {state.getMojoValueFor(getBuffer())})));
   return success();
 }
 
@@ -611,7 +609,7 @@ LogicalResult BufferToBoolOp::verify() {
 //===----------------------------------------------------------------------===//
 // BufferSetWithIndexOp
 //===----------------------------------------------------------------------===//
-bool BufferSetWithIndexOp::isThrows() { return true; }
+bool BufferSetWithIndexOp::isThrows(mlir::SymbolTable &) { return true; }
 
 LogicalResult BufferSetWithIndexOp::emitMojo(MOGG::EmitMojoState &state) {
   using namespace MOGG;
@@ -627,7 +625,7 @@ LogicalResult BufferSetWithIndexOp::emitMojo(MOGG::EmitMojoState &state) {
   args.emplace_back(state.getMojoValueFor(getBuffer()));
   args.append(state.getMojoValuesFor(getValues()));
 
-  state.builder.call(function, {deviceParam}, args);
+  state.file->call(function, {deviceParam}, args);
 
   return success();
 }
@@ -657,7 +655,15 @@ LogicalResult BufferPlanOp::emitMojo(MOGG::EmitMojoState &state) {
   size_t numRuntimeSizes = getRuntimeSizes().size();
 
   MojoValue alignmentsParam = inlineArray(state, getAlignments());
-  MojoValue canShareParam = inlineArray(state, getCanShare());
+
+  // One string literal of 0/1 digits instead of a list literal: the Mojo
+  // parser resolves an overload and implicit conversion per element, and
+  // elaboration unrolls the Array constructor once per element (GEX-4663).
+  std::string canShareDigits;
+  canShareDigits.reserve(getCanShare().size());
+  for (uint8_t value : getCanShare())
+    canShareDigits.push_back(static_cast<char>('0' + value));
+  MojoValue canShareParam = MojoValue(std::move(canShareDigits)).quote();
 
   MojoValue staticSizesParam;
   if (auto staticSizes = getStaticSizes()) {
@@ -673,7 +679,7 @@ LogicalResult BufferPlanOp::emitMojo(MOGG::EmitMojoState &state) {
   // var <name>: Array[Int, N] = [v0, v1, ...]
   MojoValue runtimeSizesArray;
   {
-    MojoValue name = state.builder.newVar("var");
+    MojoValue name = state.file->newVar("var");
     std::string str;
     llvm::raw_string_ostream stream(str);
     stream << "var " << name << ": " << kStructArray << "[Int, "
@@ -681,14 +687,15 @@ LogicalResult BufferPlanOp::emitMojo(MOGG::EmitMojoState &state) {
     llvm::interleaveComma(runtimeSizeArgs, stream,
                           [&](const MojoValue &v) { stream << v; });
     stream << "]";
-    state.builder.verbatim(MojoValue(str));
+    state.file->verbatim(MojoValue(str));
     runtimeSizesArray = name;
   }
 
   // [alignments, canShare, staticSizes](runtimeSizes) -> (highWatermark,
   // offsets: StaticTuple)
-  MojoValue result = state.builder.var(function(
-      {alignmentsParam, canShareParam, staticSizesParam}, {runtimeSizesArray}));
+  MojoValue result = state.file->var(
+      function[{alignmentsParam, canShareParam, staticSizesParam}](
+          {runtimeSizesArray}));
 
   state.setMojoValueFor(getHighWatermark(), result[0]);
 
@@ -820,6 +827,9 @@ LogicalResult BufferPlanOp::verify() {
                  "share with itself) at index ")
              << i;
     for (size_t j : llvm::seq(totalAllocs)) {
+      if (mat[i * totalAllocs + j] > 1)
+        return emitOpError("expected canShare values to be 0 or 1 at index ")
+               << i * totalAllocs + j;
       if (mat[i * totalAllocs + j] != mat[j * totalAllocs + i])
         return emitOpError("expected canShare to be symmetric: canShare[")
                << i << "][" << j << "]=" << mat[i * totalAllocs + j]
@@ -853,8 +863,9 @@ LogicalResult BufferPlanOp::inferReturnTypes(
 
 LogicalResult TensorCreateOp::verify() {
   auto expectedOutTensorType = DeviceTensorType::get(
-      getBuffer().getType().getDevice(), getTensorSpec().getType(),
-      static_cast<bool>(getMut()), static_cast<bool>(getStable()));
+      getContext(), getBuffer().getType().getDevice(),
+      getTensorSpec().getType(), static_cast<bool>(getMut()),
+      static_cast<bool>(getStable()), /*shapeOnly=*/false);
   if (expectedOutTensorType != getOutTensor().getType()) {
     return emitOpError("expected output tensor type does not match "
                        "actual output tensor type (")
@@ -877,8 +888,8 @@ LogicalResult TensorCreateOp::inferReturnTypes(
   DeviceRefAttr device =
       cast<DeviceBufferType>(adaptor.getBuffer().getType()).getDevice();
   inferredReturnTypes.emplace_back(DeviceTensorType::get(
-      device, tensorSpecType, static_cast<bool>(adaptor.getMut()),
-      static_cast<bool>(adaptor.getStable())));
+      context, device, tensorSpecType, static_cast<bool>(adaptor.getMut()),
+      static_cast<bool>(adaptor.getStable()), /*shapeOnly=*/false));
   return success();
 }
 
@@ -889,29 +900,28 @@ bool TensorCreateOp::mayAlias(size_t operandIndex, size_t resultIndex) {
 //===----------------------------------------------------------------------===//
 // DebugTensorPrintOp
 //===----------------------------------------------------------------------===//
-bool DebugTensorPrintOp::isThrows() { return true; }
+bool DebugTensorPrintOp::isThrows(mlir::SymbolTable &) { return true; }
 
 LogicalResult DebugTensorPrintOp::emitMojo(MOGG::EmitMojoState &state) {
   auto primDecl = state.registry.lookupPrimitive(getOperationName());
   MOGG::MojoValue function(primitiveMojoName(primDecl));
 
   auto tensorSpec = getSpec().getType();
-  MOGG::MojoValue specRankParam = MOGG::MojoValue(int(tensorSpec.getRank()));
+  MOGG::MojoValue specRankParam = int(tensorSpec.getRank());
   MOGG::MojoValue dtypeParam =
       state.mlirDTypeToMojoType(tensorSpec.getOptDType().value());
 
   MOGG::MojoValue tensorSpecAsyncVar = state.getMojoValueFor(getSpec());
   MOGG::MojoValue bufferVar = state.getMojoValueFor(getBuffer());
   MOGG::MojoValue labelLiteral = MOGG::MojoValue(getLabel()).quote();
-  MOGG::MojoValue labelString = state.builder.var(
-      MOGG::MojoValue(MOGG::kStructString)({}, {labelLiteral}));
+  MOGG::MojoValue labelString =
+      state.file->var(MOGG::kStructString({labelLiteral}));
   MOGG::MojoStringRef label(labelString);
   MOGG::MojoValue labelPtrVar = label.unsafePtr();
   MOGG::MojoValue labelSizeVar = label.byteLength();
 
-  state.builder.call(
-      function, {specRankParam, dtypeParam},
-      {bufferVar, tensorSpecAsyncVar, labelPtrVar, labelSizeVar});
+  state.file->call(function, {specRankParam, dtypeParam},
+                   {bufferVar, tensorSpecAsyncVar, labelPtrVar, labelSizeVar});
 
   return success();
 }
@@ -920,7 +930,7 @@ LogicalResult DebugTensorPrintOp::emitMojo(MOGG::EmitMojoState &state) {
 // SyncOp
 //===----------------------------------------------------------------------===//
 
-bool SyncOp::isThrows() { return true; }
+bool SyncOp::isThrows(mlir::SymbolTable &) { return true; }
 
 LogicalResult SyncOp::emitMojo(MOGG::EmitMojoState &state) {
   using namespace MOGG;
@@ -928,8 +938,8 @@ LogicalResult SyncOp::emitMojo(MOGG::EmitMojoState &state) {
   auto primDecl = state.registry.lookupPrimitive(getOperationName());
   MojoValue function(primitiveMojoName(primDecl));
 
-  state.builder.call(function, {},
-                     state.getMojoValuesFor(getOperands().drop_front()));
+  state.file->call(function, {},
+                   state.getMojoValuesFor(getOperands().drop_front()));
 
   return success();
 }
@@ -938,7 +948,7 @@ LogicalResult SyncOp::emitMojo(MOGG::EmitMojoState &state) {
 // DeviceWaitOp
 //===----------------------------------------------------------------------===//
 
-bool DeviceWaitOp::isThrows() { return true; }
+bool DeviceWaitOp::isThrows(mlir::SymbolTable &) { return true; }
 
 LogicalResult DeviceWaitOp::emitMojo(MOGG::EmitMojoState &state) {
   using namespace MOGG;
@@ -947,8 +957,8 @@ LogicalResult DeviceWaitOp::emitMojo(MOGG::EmitMojoState &state) {
   MojoValue function(primitiveMojoName(primDecl));
 
   // Everything but the in-chain.
-  state.builder.call(function, {},
-                     state.getMojoValuesFor(getOperands().drop_front()));
+  state.file->call(function, {},
+                   state.getMojoValuesFor(getOperands().drop_front()));
 
   return success();
 }

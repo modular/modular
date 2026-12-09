@@ -60,6 +60,9 @@ from max.pipelines.kv_cache.paged_kv_cache import (
 from max.pipelines.kv_cache.paged_kv_cache import (
     jenga_cache_manager as jenga_mod,
 )
+from max.pipelines.kv_cache.paged_kv_cache.jenga_block_pool import (
+    JengaBlockPool,
+)
 from max.pipelines.kv_cache.paged_kv_cache.jenga_cache_manager import (
     JengaKVCacheManager,
 )
@@ -72,9 +75,18 @@ SLIDING = "sliding"
 FULL = "full"
 
 
+@pytest.fixture(autouse=True)
+def require_memory_owner_allocations(monkeypatch: pytest.MonkeyPatch) -> None:
+    def raw_allocation(pool: JengaBlockPool, leaf_id: str) -> None:
+        raise AssertionError("device allocation bypassed its memory owner")
+
+    monkeypatch.setattr(JengaBlockPool, "alloc_block", raw_allocation)
+
+
 def make_leaf(
     *,
     n_kv_heads: int,
+    dtype: DType = DType.float32,
     window_size: int | None = None,
     page_size: int = 1,
     speculative_method: SpeculativeMethod | None = None,
@@ -84,7 +96,7 @@ def make_leaf(
 ) -> MHAKVCacheParams:
     device_count = data_parallel_degree if n_devices is None else n_devices
     return MHAKVCacheParams(
-        dtype=DType.float32,
+        dtype=dtype,
         num_layers=1,
         n_kv_heads=n_kv_heads,
         head_dim=1,
@@ -104,10 +116,9 @@ def create_manager(
     *,
     max_seq_len: int = 4,
 ) -> JengaKVCacheManager:
-    tp_degree = params.tensor_parallel_degree
     # A huge block is the least common multiple of the leaf page sizes.
     huge_page_bytes = lcm(
-        *(leaf.bytes_per_page // tp_degree for leaf in params.leaves().values())
+        *(leaf.bytes_per_page for leaf in params.leaves().values())
     )
     return JengaKVCacheManager.create(
         params=params,
@@ -350,9 +361,9 @@ def test_pressure_counts_free_pages_in_every_leaf_huge_block() -> None:
     params = MultiKVCacheParams.from_params(
         {f"leaf{heads}": make_leaf(n_kv_heads=heads) for heads in (3, 2, 1)}
     )
-    mgr = create_manager(params, num_huge_blocks=13, max_batch_size=64)
+    mgr = create_manager(params, num_huge_blocks=12, max_batch_size=64)
     held = []
-    for _ in range(12):
+    for _ in range(11):
         ctx = make_ctx(num_tokens=1)
         mgr.claim(ctx)
         mgr.alloc(ctx)
@@ -361,11 +372,11 @@ def test_pressure_counts_free_pages_in_every_leaf_huge_block() -> None:
         mgr.release(ctx)
 
     # Every huge block is still claimed, so the smallest leaf, owning 2 of
-    # 12, reads full by its own pages. Each leaf has room for 6 more pages
-    # of the 12 a pristine pool holds.
+    # 12, reads full by its own pages. Each leaf has room for 5 more pages
+    # of the 11 a pristine pool holds beside its null block.
     assert mgr.block_count().free == 0
     assert max(c.used_pct for c in mgr.little_block_count().values()) > 90.0
-    assert mgr.pressure_pct() == pytest.approx(50.0)
+    assert mgr.pressure_pct() == pytest.approx(100 * (1 - 5 / 11))
 
     while True:
         ctx = make_ctx(num_tokens=1)
@@ -434,7 +445,7 @@ def test_pressure_closes_the_gate_before_admission_fails(
     Released pages are reused in release order, so later passes touch more
     huge blocks.
     """
-    mgr = make_three_leaf_manager(num_huge_blocks=12)
+    mgr = make_three_leaf_manager(num_huge_blocks=11)
     for pass_idx in range(4):
         held = []
         for _ in range(31):
@@ -444,7 +455,7 @@ def test_pressure_closes_the_gate_before_admission_fails(
             held.append(ctx)
 
         assert mgr.pressure_pct() <= 90.0, f"pass {pass_idx}"
-        assert mgr.block_count().used_pct > 90.0, f"pass {pass_idx}"
+        assert mgr.block_count().free <= 1, f"pass {pass_idx}"
 
         # Interleave each leaf's free pages across its huge blocks.
         for ctx in held[::2] + held[1::2]:
@@ -489,6 +500,57 @@ def test_a_padding_dummy_runs_on_the_null_page() -> None:
     mgr.release(dummy)
 
     assert mgr.block_count(1).free == mgr.block_count(1).total
+
+
+def test_each_leaf_pins_its_own_null_block() -> None:
+    """Leaves of different page sizes must not read each other's null bytes,
+    so each pins a huge block whose first page is its null block. Dummy and
+    DP-padding rows point there, and no other leaf ever gets those bytes."""
+    params = MultiKVCacheParams.from_params(
+        {
+            SLIDING: make_leaf(
+                n_kv_heads=1, window_size=4, data_parallel_degree=2
+            ),
+            FULL: make_leaf(n_kv_heads=3, data_parallel_degree=2),
+        }
+    )
+    mgr = create_manager(params, num_huge_blocks=8, max_batch_size=8)
+    pool = mgr.pools[1]
+    ratios = pool.cache_ratios
+    sliding_id, full_id = ratios
+    nulls = {
+        leaf_id: block.bid for leaf_id, block in pool.null_little_blocks.items()
+    }
+    # Leaf i pins huge block i, from the low end.
+    assert nulls == {
+        leaf_id: i * ratios[leaf_id] for i, leaf_id in enumerate(ratios)
+    }
+
+    dummy = TextContext.new_padding_context(max_length=4096, model_name="test")
+    dummy.update(0)
+    mgr.alloc_dummy(dummy, replica_idx=1)
+    rows = mgr.get_req_blocks_per_leaf(dummy)
+    assert {leaf_id: set(row) for leaf_id, row in rows.items()} == {
+        leaf_id: {bid} for leaf_id, bid in nulls.items()
+    }
+    mgr.release(dummy)
+
+    # Exhausting one leaf never reaches the other's pinned huge block, and
+    # freeing everything parks neither pinned huge block.
+    held = []
+    with pytest.raises(InsufficientBlocksError):
+        while True:
+            held.append(mgr.allocate_block(1, full_id))
+    assert nulls[sliding_id] // ratios[sliding_id] not in {
+        block.bid // ratios[full_id] for block in held
+    }
+    for block in held:
+        pool.free_block(block)
+    assert pool.num_free_huge_blocks == pool.num_huge_blocks - 2
+    assert all(
+        block.is_null and block.ref_cnt == 1
+        for block in pool.null_little_blocks.values()
+    )
 
 
 def test_metrics_are_reported_and_reset() -> None:
@@ -632,7 +694,7 @@ def test_a_small_row_addressed_page_does_not_widen_the_paged_table() -> None:
     assert row_blocks > paged_blocks
 
     # Replica 0's staged page table, as the stager declares it.
-    declared = mgr._stager._slots[f"0/{attn_id}"].descriptor
+    declared = mgr._inputs._stager._slots[f"0/{attn_id}"].descriptor
     assert declared.max_shape == (
         max_batch_size,
         padded_lut_cols(1),
@@ -670,7 +732,7 @@ def test_quantized_lut_staging_uses_logical_sequence_pages(
     capture_length = max_seq_len + spec_decode_cache_slack(params)
     logical_pages = (capture_length + 127) // 128
     for leaf_id in params.leaves():
-        slot = manager._stager._slots[f"0/{leaf_id}"]
+        slot = manager._inputs._stager._slots[f"0/{leaf_id}"]
         assert slot.descriptor.max_shape == (32, padded_lut_cols(logical_pages))
         assert slot.descriptor.nbytes < 8192
     # The physical scale-page capacity must be much wider than a logical row.
@@ -684,7 +746,7 @@ def test_quantized_lut_staging_uses_logical_sequence_pages(
     manager.claim(ctx)
     manager.alloc(ctx)
     manager.runtime_inputs([[ctx]], max_cache_length=capture_length)
-    arenas = {slot.arena for slot in manager._stager._slots.values()}
+    arenas = {slot.arena for slot in manager._inputs._stager._slots.values()}
     buffers = {arena: arena._device for arena in arenas}
     manager.runtime_inputs([[ctx]], max_cache_length=capture_length)
     assert all(arena._device is buffers[arena] for arena in arenas)
@@ -1229,3 +1291,123 @@ def test_a_padded_leaf_binds_its_packed_alias_and_stride(
         strides[child] = device_inputs.page_stride.to_numpy().tolist()
     # 256 B of float32 between pages; -1 is the packed sentinel.
     assert strides == {"packed": [-1], "strided": [64]}
+
+
+@pytest.mark.parametrize("replicas,shards", [(1, 1), (2, 2)])
+def test_retyping_wipes_whole_huge_block_on_every_replica_shard(
+    replicas: int, shards: int
+) -> None:
+    params = MultiKVCacheParams.from_params(
+        {
+            name: make_leaf(
+                n_kv_heads=heads * shards,
+                dtype=DType.bfloat16 if name == FULL else DType.float8_e4m3fn,
+                data_parallel_degree=replicas,
+                n_devices=replicas * shards,
+            )
+            for name, heads in ((FULL, 3), (SLIDING, 1))
+        }
+    )
+    manager = create_manager(params, 3, 1, max_seq_len=1)
+    leaves = list(params.leaves())
+    old_leaf, new_leaf = leaves
+    # Occupy the rest of the new leaf's pinned huge block and the one huge
+    # block left, so the next new-leaf page must retype it.
+    for replica, pool in enumerate(manager.pools):
+        for _ in range(pool.cache_ratios[new_leaf] - 1):
+            manager.allocate_block(replica, new_leaf)
+        old = [manager.allocate_block(replica, old_leaf)]
+        buffers = (
+            manager.get_device_buffer(replica).to_memory()[old_leaf].buffers
+        )
+        for buf in buffers:
+            # 0x7F7F is finite BF16; its bytes are NaNs as FP8 e4m3fn.
+            buf.memset(0x7F)
+        for block in old:
+            pool.free_block(block)
+        new = manager.allocate_block(replica, new_leaf)
+        huge_bid = new.bid // pool.cache_ratios[new_leaf]
+        for buf in buffers:
+            raw = buf.view(DType.uint8)
+            huge_bytes = raw.num_elements // pool.num_huge_blocks
+            flat = raw.view(DType.uint8, (raw.num_elements,))
+            data = flat.to_numpy()
+            np.testing.assert_array_equal(
+                data[huge_bid * huge_bytes : (huge_bid + 1) * huge_bytes], 0
+            )
+            np.testing.assert_array_equal(data[:huge_bytes], 0x7F)
+            other_bid = 3 - huge_bid
+            np.testing.assert_array_equal(
+                data[other_bid * huge_bytes : (other_bid + 1) * huge_bytes],
+                0x7F,
+            )
+            # A same-type allocation must preserve the first little page.
+            flat[huge_bid * huge_bytes : (huge_bid + 1) * huge_bytes].memset(
+                0x55
+            )
+        manager.allocate_block(replica, new_leaf)
+        for buf in buffers:
+            data = (
+                buf.view(DType.uint8)
+                .to_numpy()
+                .reshape(pool.num_huge_blocks, -1)
+            )
+            np.testing.assert_array_equal(data[huge_bid], 0x55)
+
+
+@pytest.mark.parametrize("kind", ["full", "sliding", "recurrent", "scratch"])
+def test_every_coordinator_initializes_retyped_memory(kind: str) -> None:
+    if kind in ("full", "sliding"):
+        params = MultiKVCacheParams.from_params(
+            {
+                FULL: make_leaf(n_kv_heads=3),
+                SLIDING: make_leaf(n_kv_heads=1, window_size=4),
+            }
+        )
+        manager = create_manager(params, 4, 1, max_seq_len=1)
+        target = next(
+            g
+            for g in manager.groups.values()
+            if (
+                g.group_id.is_sliding_window()
+                if kind == "sliding"
+                else g.group_id.is_full()
+            )
+        )
+    else:
+        manager = create_manager(
+            make_budget_params(caching=True), 5, 1, max_seq_len=1
+        )
+        target = next(
+            g
+            for g in manager.groups.values()
+            if (
+                g.group_id.is_scratch()
+                if kind == "scratch"
+                else g.group_id.is_recurrent()
+            )
+        )
+    pool = manager.pools[0]
+    old_leaf = next(
+        leaf for leaf in pool.cache_ratios if leaf != target.leaf_id
+    )
+    # Hold the rest of the target's pinned huge block, so its next page has to
+    # come from a huge block the old leaf held.
+    for _ in range(pool.cache_ratios[target.leaf_id] - 1):
+        manager.allocate_block(0, target.leaf_id)
+    old = []
+    with pytest.raises(InsufficientBlocksError):
+        while True:
+            old.append(manager.allocate_block(0, old_leaf))
+    for slab in manager._replica_slabs[0]:
+        slab.memset(0x7F)
+    for block in old:
+        pool.free_block(block)
+    ctx = make_ctx(1)
+    target.claim(ctx.request_id)
+    target.grow(ctx.request_id, 1, 0, allocation_owner=manager)
+    for block in target.rows[ctx.request_id][target.leaf_id]:
+        if not block.is_null:
+            huge_bid = block.bid // pool.cache_ratios[target.leaf_id]
+            for slab in manager._replica_slabs[0]:
+                np.testing.assert_array_equal(slab[huge_bid, :].to_numpy(), 0)

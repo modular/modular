@@ -49,6 +49,7 @@ namespace nb = nanobind;
 // https://nanobind.readthedocs.io/en/stable/basics.html#keyword-and-default-arguments
 using namespace nanobind::literals;
 using namespace M;
+using namespace M::MLRT;
 
 template <typename T>
 static void setMojoDefine(M::Core::InferenceSession &self, const char *key,
@@ -62,6 +63,18 @@ void M::Graph::Python::bindEngineModule(nb::module_ m) {
   m.doc() = R"nbdoc(
         Modular framework Python bindings.
     )nbdoc";
+
+  // Also a `ValueError`, which these errors were before, so existing
+  // handlers keep catching them.
+  nb::tuple executionErrorBases = nb::make_tuple(nb::handle(PyExc_RuntimeError),
+                                                 nb::handle(PyExc_ValueError));
+  nb::exception<M::Core::ModelExecutionError> executionError(
+      m, "ModelExecutionError", executionErrorBases);
+  executionError.doc() =
+      "Raised when ``Model.execute`` fails, often in one of the model's "
+      "kernels. The message names the kernel and, with "
+      "``source_tracebacks``, the lines of your model it runs. It is a "
+      "``RuntimeError``, and a ``ValueError`` for code written before it.";
 
   nb::class_<ModelTensorSpec>(m, "TensorSpec", R"nbdoc(
         Defines the properties of a tensor, including its name, shape and data type.
@@ -117,10 +130,20 @@ void M::Graph::Python::bindEngineModule(nb::module_ m) {
                      return M::Core::getModelTensorSpecs(self.getInputNames(),
                                                          self.getInputSpecs());
                    })
-      .def_prop_ro("output_metadata", [](const M::Model &self) {
-        return M::Core::getModelTensorSpecs(self.getOutputNames(),
-                                            self.getOutputSpecs());
-      });
+      .def_prop_ro("output_metadata",
+                   [](const M::Model &self) {
+                     return M::Core::getModelTensorSpecs(self.getOutputNames(),
+                                                         self.getOutputSpecs());
+                   })
+      .def_prop_ro(
+          "kernel_summaries",
+          [](const M::Model &self) { return self.getKernelSummaries(); },
+          R"nbdoc(
+        Kernel fusion summaries, one per kernel in the compiled function.
+
+        The same as :attr:`Model.kernel_summaries`, read from the compiled
+        artifact rather than from an initialized model.
+      )nbdoc");
 
   nb::class_<M::CompiledModels>(m, "CompiledModels", R"nbdoc(
         A compiled model artifact containing one or more submodels.
@@ -678,6 +701,15 @@ void M::Graph::Python::bindEngineModule(nb::module_ m) {
                    "to user code. Takes effect at graph build time "
                    "and is typically set using "
                    "``Graph.debug.source_tracebacks``.")
+      .def_prop_rw("source_tracebacks_hide_internal",
+                   &M::Core::DebugConfig::getSourceTracebacksHideInternal,
+                   &M::Core::DebugConfig::setSourceTracebacksHideInternal,
+                   "A boolean that, when ``True`` (the default), cuts the "
+                   "tracebacks that :attr:`source_tracebacks` captures at "
+                   "the call into the graph API, leaving out MAX's "
+                   "implementation of each op, so errors show the code "
+                   "that created it. Set it to ``False`` to keep every "
+                   "frame. Takes effect at graph build time.")
       .def_prop_rw("pre_jit", &M::Core::DebugConfig::getPreJit,
                    &M::Core::DebugConfig::setPreJit,
                    "A boolean that, when ``True``, stops graph "
@@ -781,8 +813,8 @@ void M::Graph::Python::bindEngineModule(nb::module_ m) {
       Args:
           devices: The devices used for compilation and execution.
           custom_extensions: The paths to custom Mojo extension libraries.
-          num_threads: The number of execution threads. Defaults to 0,
-              which lets the runtime choose automatically.
+          num_threads: A nonzero value must match the process-wide
+              ``runtime.num_threads`` setting. Defaults to 0.
   )nbdoc")
       .def(nb::init<std::vector<Driver::Python::PyDeviceTy> &&,
                     std::vector<std::filesystem::path> &&, size_t>(),
@@ -856,6 +888,33 @@ void M::Graph::Python::bindEngineModule(nb::module_ m) {
 
       Consumes ``models``. The handle is allocated on this session's
       runtime and can be passed to :meth:`_load_all`.
+      )nbdoc")
+      .def(
+          "content_digest",
+          [](M::Core::InferenceSession &session, const nb::capsule &model,
+             std::vector<std::filesystem::path> &&customExtensions,
+             bool tileBasedFusion) {
+            return session.computeContentDigest(
+                model, std::move(customExtensions), tileBasedFusion);
+          },
+          "model"_a, "custom_extensions"_a, "tile_based_fusion"_a = false,
+          R"nbdoc(
+      Returns the portable digest of what a model would compile to.
+
+      The digest covers the graph and the codegen options, and nothing about the
+      machine that ran the compile. A caller holding an artifact compares it
+      against the digest recorded when the artifact was exported, with the
+      contents of its kernel libraries and the MAX release added on, since those
+      are a caller's to know rather than this call's.
+
+      Args:
+          model: A capsule containing the MAX graph.
+          custom_extensions: The paths to custom Mojo extension libraries.
+          tile_based_fusion: Whether the graph compiles under the tile-based
+              programming model.
+
+      Returns:
+          The digest, as base64 text.
       )nbdoc")
       .def(
           "set_debug_print_options",

@@ -121,39 +121,10 @@ def test_conv[
     comptime K_padded = align_up(K_real, 256)
 
     print(
-        "== ",
-        String(a_type),
-        label,
-        " N=",
-        N_batch,
-        " H=",
-        H,
-        " W=",
-        W,
-        " C_in=",
-        C_in,
-        " C_out=",
-        C_out,
-        " RxS=",
-        R,
-        "x",
-        S,
-        " stride=",
-        stride_h,
-        "x",
-        stride_w,
-        " pad=",
-        pad_h,
-        "x",
-        pad_w,
-        " H_out=",
-        H_out,
-        " W_out=",
-        W_out,
-        " M=",
-        M_total,
-        " K_padded=",
-        K_padded,
+        t"==  {String(a_type)} {label}  N= {N_batch}  H= {H}  W= {W}  C_in="
+        t" {C_in}  C_out= {C_out}  RxS= {R} x {S}  stride= {stride_h} x"
+        t" {stride_w}  pad= {pad_h} x {pad_w}  H_out= {H_out}  W_out= {W_out} "
+        t" M= {M_total}  K_padded= {K_padded}"
     )
 
     var input_dev = ctx.enqueue_create_buffer[a_type](N_batch * H * W * C_in)
@@ -232,10 +203,8 @@ def test_conv[
         if conv_host[i] != mm_host[i]:
             mismatches += 1
     if mismatches > 0:
-        print("  FAIL:", mismatches, "/", M_total * C_out, "differ")
-        raise Error(
-            String(a_type) + " amd_4wave_conv != structured_4wave_matmul"
-        )
+        print(t"  FAIL: {mismatches} / {M_total * C_out} differ")
+        raise Error(t"{a_type} amd_4wave_conv != structured_4wave_matmul")
     print("  PASS:", M_total * C_out, "elements byte-identical")
 
 
@@ -318,6 +287,22 @@ def main() raises:
             pad_h=1,
             pad_w=1,
             label="3x3-Cin64-perlane",
+        ](ctx)
+
+        # Exercise the C96/F96 3x3 arithmetic shape for every test dtype.
+        test_conv[
+            IN_DTYPE,
+            OUT_DTYPE,
+            N_batch=1,
+            H=16,
+            W=16,
+            C_in=96,
+            C_out=96,
+            R=3,
+            S=3,
+            pad_h=1,
+            pad_w=1,
+            label="3x3-Cin96-Cout96",
         ](ctx)
 
         # ----- 3×3 dilation=2 pad=2 (dilation > 1) -----

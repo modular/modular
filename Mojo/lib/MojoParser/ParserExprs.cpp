@@ -300,6 +300,11 @@ struct InfixInfo {
 /// no terminators.
 ParseResult ExprParser::parseExpression(ExprNode *&result, Precedence minPrec,
                                         ArrayRef<Token::Kind> terminators) {
+  llvm::SaveAndRestore depth(shared.exprNestingDepth,
+                             shared.exprNestingDepth + 1);
+  if (shared.checkExprTooDeep(getToken().getLoc()))
+    return failure();
+
   // Parse any prefix expression like -1.
   if (parsePrimaryExpr(result))
     return failure();
@@ -1308,34 +1313,17 @@ ParseResult ExprParser::checkOperands(ArrayRef<Operand> operands,
   // We keep a map of "name -> operand" so that we can emit better diagnostics.
   llvm::SmallDenseMap<StringAttr, const Operand *> kwOperandMap;
   bool hasUnpackedKw = false;
-  const Operand *unpackedPosOperand = nullptr;
   for (const Operand &operand : operands) {
     SMLoc loc = operand.getLoc();
     hasUnpackedKw |= operand.unpackStyle == ArgUnpackStyle::kStarStar;
 
-    if (isArgument && operand.unpackStyle == ArgUnpackStyle::kStar) {
-      if (unpackedPosOperand) {
-        auto diag =
-            emitError(loc, "unpack markers (*name syntax) must not appear more "
-                           "than once in a call; remove the second unpack");
-        diag.attachNote(unpackedPosOperand->getLoc())
-            << "previous unpacked positional argument specified here";
-        return std::move(diag);
-      }
-      if (hasUnpackedKw) {
-        return emitError(loc,
-                         "positional unpack must not follow keyword unpacking; "
-                         "move it before the '**' unpack");
-      }
-      unpackedPosOperand = &operand;
-    } else if (isArgument && unpackedPosOperand && !operand.isKeyword() &&
-               operand.unpackStyle != ArgUnpackStyle::kStarStar) {
-      auto diag =
-          emitError(loc, "positional argument must not follow an unpack; move "
-                         "it before or convert to a keyword argument");
-      diag.attachNote(unpackedPosOperand->getLoc())
-          << "unpacked positional argument specified here";
-      return std::move(diag);
+    // Positional operands and unpacks can be mixed. The callee decides if it
+    // accepts them.
+    if (isArgument && operand.unpackStyle == ArgUnpackStyle::kStar &&
+        hasUnpackedKw) {
+      return emitError(loc,
+                       "positional unpack must not follow keyword unpacking; "
+                       "move it before the '**' unpack");
     }
 
     if (operand.unpackStyle == ArgUnpackStyle::kPositional) {
@@ -1424,6 +1412,7 @@ ParseResult ExprParser::parseSubscriptSuffix(ExprNode *&result,
 
 /// function_type ::= ["__async"] "def" [parameter_list] argument_list [effects]
 ///                   [origin_set] ["->" result_type] [constraint_clauses]
+///                   ["__accesses" "(" access_specifier_list ")"]
 ParseResult ExprParser::parseFunctionType(ExprNode *&result) {
   SMLoc baseLoc = getToken().getLoc();
   ParsedParamList paramList;
@@ -1471,13 +1460,18 @@ ParseResult ExprParser::parseFunctionType(ExprNode *&result) {
     return failure();
   }
 
+  if (fnSignature.parseAccessesIfPresent(*this))
+    return failure();
+
   result = create<FunctionTypeNode>(
       baseLoc, internElements<ParsedArgument>(paramList.params),
       internElements<ParsedArgument>(fnSignature.parsedArgs),
       internElements<ParsedArgument>(fnSignature.resultArg)[0],
       fnSignature.effects, fnSignature.isThin, fnSignature.thrownTypeExpr,
-      originExpr, internElements<ParsedConstraint>(paramList.bodyConstraints),
-      endLoc);
+      fnSignature.abiExpr, fnSignature.nestedOriginAccess,
+      internElements<ParsedOriginAccess>(fnSignature.refinedAccesses),
+      originExpr, fnSignature.closureConvention,
+      internElements<ParsedConstraint>(paramList.bodyConstraints), endLoc);
   return success();
 }
 
@@ -1557,7 +1551,7 @@ ParseResult ExprParser::parseLambda(ExprNode *&result) {
       lambdaLoc, internElements<ParsedArgument>(paramList.params),
       internElements<ParsedArgument>(fnSignature.parsedArgs),
       internElements<ParsedArgument>(fnSignature.resultArg)[0],
-      fnSignature.effects, fnSignature.thrownTypeExpr,
+      fnSignature.effects, fnSignature.thrownTypeExpr, fnSignature.abiExpr,
       internElements<std::tuple<StringRef, CaptureConvention, SMLoc>>(
           captureList.parsedCaptures),
       captureList.hasExplicitCaptureList, captureList.captureAllByConvention,

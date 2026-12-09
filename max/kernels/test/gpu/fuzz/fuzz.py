@@ -64,9 +64,18 @@ class FuzzTarget:
     binary: str  # path under the repo root, relative to bazel-bin via symlink
     description: str
     default_oracle: str
+    min_gpus: int = 1
 
 
 _TARGETS: dict[str, FuzzTarget] = {
+    "allgather_rows_slice": FuzzTarget(
+        name="allgather_rows_slice",
+        bazel_target="//max/kernels/test/gpu/fuzz:fuzz_allgather_rows_slice.mojo.test",
+        binary="bazel-bin/max/kernels/test/gpu/fuzz/fuzz_allgather_rows_slice.mojo.test",
+        description="multi-GPU row windows, exact host-slice oracle and barrier reuse",
+        default_oracle="ref",
+        min_gpus=2,
+    ),
     "argsort": FuzzTarget(
         name="argsort",
         bazel_target="//max/kernels/test/gpu/fuzz:fuzz_argsort.mojo.test",
@@ -123,6 +132,16 @@ _TARGETS: dict[str, FuzzTarget] = {
         ),
         default_oracle="ref",
     ),
+    "megaffn_nvfp4": FuzzTarget(
+        name="megaffn_nvfp4",
+        bazel_target="//Kernels/test/fuzz:fuzz_mega_ffn_nvfp4.mojo.test",
+        binary="bazel-bin/Kernels/test/fuzz/fuzz_mega_ffn_nvfp4.mojo.test",
+        description=(
+            "standalone NVFP4 MegaFFN under SM contention: trap, arrival"
+            " audit and byte-exact compare vs the two-launch chain"
+        ),
+        default_oracle="diff",
+    ),
     "moe_indices": FuzzTarget(
         name="moe_indices",
         bazel_target=("//max/kernels/test/gpu/fuzz:fuzz_moe_indices.mojo.test"),
@@ -136,17 +155,6 @@ _TARGETS: dict[str, FuzzTarget] = {
         binary="bazel-bin/max/kernels/test/gpu/fuzz/fuzz_softmax.mojo.test",
         description="softmax _softmax_gpu boundary fuzz (memory-safety oracle)",
         default_oracle="memcheck",
-    ),
-    "reductions": FuzzTarget(
-        name="reductions",
-        bazel_target="//max/kernels/test/gpu/fuzz:fuzz_reductions.mojo.test",
-        binary="bazel-bin/max/kernels/test/gpu/fuzz/fuzz_reductions.mojo.test",
-        description=(
-            "builtin_kernels.rowwise_reductions argmax/argmin over the"
-            " rowwise GPU scaffolder; reduced axis drawn from 0, outputs"
-            " sentinel-checked for a missing write (ref oracle)"
-        ),
-        default_oracle="ref",
     ),
     "gated_group_rmsnorm": FuzzTarget(
         name="gated_group_rmsnorm",
@@ -169,15 +177,6 @@ _TARGETS: dict[str, FuzzTarget] = {
         bazel_target="//max/kernels/test/gpu/fuzz:fuzz_rms_norm.mojo.test",
         binary="bazel-bin/max/kernels/test/gpu/fuzz/fuzz_rms_norm.mojo.test",
         description="rms_norm rms_norm_gpu boundary fuzz (memory-safety oracle)",
-        default_oracle="memcheck",
-    ),
-    "layer_norm": FuzzTarget(
-        name="layer_norm",
-        bazel_target="//max/kernels/test/gpu/fuzz:fuzz_layer_norm.mojo.test",
-        binary="bazel-bin/max/kernels/test/gpu/fuzz/fuzz_layer_norm.mojo.test",
-        description=(
-            "layer_norm layer_norm boundary fuzz (memory-safety + ref)"
-        ),
         default_oracle="memcheck",
     ),
     "matmul": FuzzTarget(
@@ -374,6 +373,17 @@ _TARGETS: dict[str, FuzzTarget] = {
             " non-BN-aligned cache_length + 1e4 poison tail)"
         ),
         default_oracle="ref",
+    ),
+    "msa_mixed_split": FuzzTarget(
+        name="msa_mixed_split",
+        bazel_target="//Kernels/test/fuzz:fuzz_msa_mixed_split.mojo.test",
+        binary="bazel-bin/Kernels/test/fuzz/fuzz_msa_mixed_split.mojo.test",
+        description=(
+            "MiniMax-M3 MSA indexer + attention ops with a mixed-step split"
+            " record: each view equals its rows run alone, bit for bit (cut,"
+            " tail rebase, per-view caches); memcheck (view bounds)"
+        ),
+        default_oracle="memcheck",
     ),
     "msa_prefill": FuzzTarget(
         name="msa_prefill",
@@ -585,6 +595,20 @@ _TARGETS: dict[str, FuzzTarget] = {
         ),
         default_oracle="ref",
     ),
+    "sparse_indexer_decode_mtp": FuzzTarget(
+        name="sparse_indexer_decode_mtp",
+        bazel_target=(
+            "//Kernels/test/fuzz:fuzz_sparse_indexer_decode_mtp.mojo.test"
+        ),
+        binary=(
+            "bazel-bin/Kernels/test/fuzz/fuzz_sparse_indexer_decode_mtp.mojo.test"
+        ),
+        description=(
+            "MSA per-token decode indexer: ragged m16/m32 scoring, causal"
+            " horizons, init/local forcing and top-k; ref + validity + schedule"
+        ),
+        default_oracle="ref",
+    ),
     "sparse_indexer_prefill": FuzzTarget(
         name="sparse_indexer_prefill",
         bazel_target=(
@@ -680,7 +704,7 @@ def _compute_sanitizer_path() -> str:
 
 
 def _oracle_command_and_env(
-    oracle: str, base_cmd: list[str], gpu: int
+    oracle: str, base_cmd: list[str], gpu: str
 ) -> tuple[list[str], dict[str, str]]:
     """Return the (command, extra-env) for running one case under `oracle`.
 
@@ -913,7 +937,7 @@ def run_case(
     target: FuzzTarget,
     spec: dict[str, int],
     oracle: str,
-    gpu: int,
+    gpu: str,
     timeout_s: float,
 ) -> CaseResult:
     # Generic: pass each spec field as `--<key> <value>`; the Mojo target reads
@@ -1046,7 +1070,7 @@ def shrink(
     target: FuzzTarget,
     spec: dict[str, int],
     oracle: str,
-    gpu: int,
+    gpu: str,
     timeout_s: float,
     target_verdict: Verdict,
     target_kind: str,
@@ -1121,7 +1145,7 @@ def replay_corpus(
     root: Path,
     corpus_root: Path,
     only_target: str | None,
-    gpu: int,
+    gpu: str,
     timeout_s: float,
     do_build: bool,
 ) -> int:
@@ -1145,7 +1169,17 @@ def replay_corpus(
             continue
         # Targets for closed-source kernels are registered here too, but the
         # open-source repo omits their package, so their entries cannot run.
-        if not _package_present(root, _TARGETS[tname]):
+        target = _TARGETS[tname]
+        if len(gpu.split(",")) < target.min_gpus:
+            print(
+                f"[replay] SKIP     {tname}: requires at least"
+                f" {target.min_gpus} devices in --gpu"
+            )
+            skipped += 1
+            if only_target:
+                return 1
+            continue
+        if not _package_present(root, target):
             absent.add(tname)
             skipped += 1
             continue
@@ -1204,6 +1238,20 @@ def replay_corpus(
 # ===----------------------------------------------------------------------=== #
 
 
+def _gpu_devices(value: str) -> str:
+    devices = [device.strip() for device in value.split(",")]
+    if not all(device.isascii() and device.isdecimal() for device in devices):
+        raise argparse.ArgumentTypeError(
+            "--gpu requires comma-separated nonnegative device indices"
+        )
+    indices = [str(int(device)) for device in devices]
+    if len(indices) != len(set(indices)):
+        raise argparse.ArgumentTypeError(
+            "--gpu device indices must be distinct"
+        )
+    return ",".join(indices)
+
+
 def _parse_args(argv: list[str]) -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument(
@@ -1254,9 +1302,9 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     )
     p.add_argument(
         "--gpu",
-        type=int,
-        default=0,
-        help="GPU device index (NVIDIA or AMD).",
+        type=_gpu_devices,
+        default="0",
+        help="GPU device index or comma-separated indices for a collective (NVIDIA or AMD).",
     )
     p.add_argument(
         "--timeout",
@@ -1285,9 +1333,9 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
 
 def main(argv: list[str]) -> int:
     args = _parse_args(argv)
-    root = _repo_root()
 
     if args.replay_corpus:
+        root = _repo_root()
         return replay_corpus(
             root,
             root / args.corpus_dir,
@@ -1299,7 +1347,14 @@ def main(argv: list[str]) -> int:
 
     target = _TARGETS[args.target or "mha_causal"]
     oracle = args.oracle or target.default_oracle
+    if len(args.gpu.split(",")) < target.min_gpus:
+        print(
+            f"{target.name} requires at least {target.min_gpus} devices in --gpu",
+            file=sys.stderr,
+        )
+        return 1
 
+    root = _repo_root()
     if not args.no_build:
         build_target(
             root, target, line_info=(oracle in ("memcheck", "initcheck"))

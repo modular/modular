@@ -35,8 +35,8 @@ comptime _Collection[
     KVCacheStaticParams(num_heads=num_heads, head_size=head_dim),
     page_size,
     MutAnyOrigin,
-    ImmutAnyOrigin,
-    ImmutAnyOrigin,
+    ImmAnyOrigin,
+    ImmAnyOrigin,
     MutAnyOrigin,
 ]
 
@@ -45,11 +45,9 @@ def _create_kv_collection[
     dtype: DType, //, num_heads: Int, head_dim: Int, page_size: Int
 ](
     kv_block_paged: TileTensor[mut=True, dtype, _, _, linear_idx_type=_],
-    cache_lengths: ImmTileTensor[
-        .uint32, RowMajorLayout[Int64], ImmutAnyOrigin
-    ],
+    cache_lengths: ImmTileTensor[.uint32, RowMajorLayout[Int64], ImmAnyOrigin],
     paged_lut: ImmTileTensor[
-        .uint32, RowMajorLayout[Int64, Int64], ImmutAnyOrigin
+        .uint32, RowMajorLayout[Int64, Int64], ImmAnyOrigin
     ],
     max_prompt_length: Int,
     max_full_context_length: Int,
@@ -163,7 +161,7 @@ def _verify_kv_cache[
                             + ", got "
                             + String(v_val)
                             + " in v_cache at index "
-                            + String(IndexList[4](i, h, actual_len, d))
+                            + String((i, h, actual_len, d))
                         )
             slice_row_offset += 1
 
@@ -285,7 +283,7 @@ def test_kv_cache_2m_iadd_gpu[
     a.to_device()
 
     var layer_idx = 1
-    kv_cache_2m_iadd_dispatch[target="gpu"](
+    kv_cache_2m_iadd_dispatch(
         a.device_tensor(),
         kv_collection_device,
         input_row_offsets_slice.device_tensor(),
@@ -332,7 +330,7 @@ def test_kv_cache_2m_iadd_cpu[
     prompt_lens: IndexList[batch_size],
     cache_lens: IndexList[batch_size],
     num_active_loras: Int,
-    ctx: DeviceContext,
+    ctx: DeviceContext.CPU,
 ) raises:
     comptime num_layers = 2
     assert (
@@ -445,7 +443,7 @@ def test_kv_cache_2m_iadd_cpu[
         a_host_flat[i] = Scalar[dtype](i)
 
     var layer_idx = 1
-    kv_cache_2m_iadd_dispatch[target="cpu"](
+    kv_cache_2m_iadd_dispatch(
         a_host,
         kv_collection_host,
         input_row_offsets_slice_host,
@@ -472,22 +470,22 @@ def test_kv_cache_2m_iadd_cpu[
 
 def main() raises:
     # CPU tests
-    with DeviceContext(api="cpu") as cpu_ctx:
+    with DeviceContext.cpu() as cpu_ctx:
         test_kv_cache_2m_iadd_cpu[.float32, 8, 128, 128, 4](
-            IndexList[4](10, 20, 30, 40),
-            IndexList[4](40, 30, 20, 10),
+            (10, 20, 30, 40),
+            (40, 30, 20, 10),
             2,
             cpu_ctx,
         )
         test_kv_cache_2m_iadd_cpu[.float32, 8, 128, 128, 4](
-            IndexList[4](10, 20, 30, 40),
-            IndexList[4](40, 30, 20, 10),
+            (10, 20, 30, 40),
+            (40, 30, 20, 10),
             4,
             cpu_ctx,
         )
         test_kv_cache_2m_iadd_cpu[.float32, 8, 128, 128, 4](
-            IndexList[4](10, 20, 30, 40),
-            IndexList[4](40, 30, 20, 10),
+            (10, 20, 30, 40),
+            (40, 30, 20, 10),
             0,
             cpu_ctx,
         )
@@ -501,20 +499,20 @@ def main() raises:
     # GPU tests
     with DeviceContext() as ctx:
         test_kv_cache_2m_iadd_gpu[.float32, 8, 128, 128, 4](
-            IndexList[4](10, 20, 30, 40),
-            IndexList[4](40, 30, 20, 10),
+            (10, 20, 30, 40),
+            (40, 30, 20, 10),
             2,
             ctx,
         )
         test_kv_cache_2m_iadd_gpu[.float32, 8, 128, 128, 4](
-            IndexList[4](10, 20, 30, 40),
-            IndexList[4](40, 30, 20, 10),
+            (10, 20, 30, 40),
+            (40, 30, 20, 10),
             4,
             ctx,
         )
         test_kv_cache_2m_iadd_gpu[.float32, 8, 128, 128, 4](
-            IndexList[4](10, 20, 30, 40),
-            IndexList[4](40, 30, 20, 10),
+            (10, 20, 30, 40),
+            (40, 30, 20, 10),
             0,
             ctx,
         )

@@ -20,13 +20,13 @@ shared-memory broadcast read in a block reduce is not ordered against the
 next combine's first store, so a block that grid-strides several rows
 races its own shared-memory strip across row iterations.
 
-The three bodies here cover both cross-thread combine implementations
-every Row-routed op shares: layer_norm exercises `BlockReducer.generic`
-(Welford has no hardware reduce), rms_norm and softmax exercise
-`block.sum` / `block.max` (`_block_reduce_with_padding`). Other Row
-bodies (log_softmax, row_mean_of_squares, the fused rms_norm variants,
-reduce_min_and_max, arg_max/arg_min) combine through the same two
-primitives.
+The bodies here cover both cross-thread combine implementations every
+Row-routed op shares: a `Welford` fold, as a generated layer_norm's,
+exercises `BlockReducer.generic` (Welford has no hardware reduce),
+row_mean_of_squares exercises `block.sum` (`_block_reduce_with_padding`),
+and a small softmax body (`_rowwise_softmax`) runs two dependent combines
+per row (`block.max`, then `block.sum`). Other Row bodies (rms_norm,
+arg_max/arg_min) combine through the same two primitives.
 
 Failure polarity, measured on an Apple M5 before the fix (each probe =
 8 launches in one process): layer_norm fp32 4096x3072 diverged 8/8
@@ -44,15 +44,18 @@ Run locally on any GPU machine, including any Apple-silicon Mac:
     ./bazelw test //max/kernels/test/gpu/nn:test_rowwise_determinism.mojo.test
 """
 
-from std.math import isnan
+from std.math import isnan, rsqrt
 from std.sys import align_of, size_of
 
 from max.gpu.host import DeviceContext, HostBuffer
 from layout import Coord, TileTensor, row_major
 from nn.normalization import *
-from builtin_kernels.rowwise_normalization import layer_norm, rms_norm
-from builtin_kernels.rowwise_softmax import softmax
-from std.utils.coord import ComptimeInt
+from algorithm import rowwise
+from builtin_kernels.monoids import Welford
+from builtin_kernels.rowwise_normalization import row_mean_of_squares
+from builtin_primitives.primitives import _rowwise
+from _rowwise_softmax import softmax
+from std.utils.coord import ComptimeInt, DynamicCoord
 from std.utils.index import Index
 
 comptime _NUM_RUNS = 8
@@ -96,110 +99,125 @@ def _verdict(hashes: List[UInt64], nans: Int) -> Bool:
     return all_equal and nans == 0
 
 
-def _probe_layer_norm[
+def _probe_welford[
     dtype: DType, rows: Int, cols: Int
 ](ctx: DeviceContext) raises -> Bool:
-    """Runs layer_norm N times on identical input; returns True when all
-    N outputs are byte-identical and NaN-free."""
-    print("== layer_norm", dtype, rows, "x", cols)
+    """Runs a layer_norm-shaped body, a `Welford` fold and then a normalizing
+    write, N times on identical input; returns True when all N outputs are
+    byte-identical and NaN-free."""
+    print("== welford", dtype, rows, "x", cols)
+    comptime accum = DType.float32
 
     var in_h = ctx.enqueue_create_host_buffer[dtype](rows * cols)
     var out_h = ctx.enqueue_create_host_buffer[dtype](rows * cols)
-    var gamma_h = ctx.enqueue_create_host_buffer[dtype](cols)
-    var beta_h = ctx.enqueue_create_host_buffer[dtype](cols)
     ctx.synchronize()
 
     _fill_pseudorandom(in_h, rows * cols)
-    _fill_pseudorandom(gamma_h, cols)
-    _fill_pseudorandom(beta_h, cols)
 
     var in_d = ctx.enqueue_create_buffer[dtype](rows * cols)
     var out_d = ctx.enqueue_create_buffer[dtype](rows * cols)
-    var gamma_d = ctx.enqueue_create_buffer[dtype](cols)
-    var beta_d = ctx.enqueue_create_buffer[dtype](cols)
     ctx.enqueue_copy(in_d, in_h)
-    ctx.enqueue_copy(gamma_d, gamma_h)
-    ctx.enqueue_copy(beta_d, beta_h)
 
-    var shape = Index(rows, cols)
+    var shape = (rows, cols)
     var in_buf = TileTensor(in_d, row_major(Coord(shape)))
     var out_buf = TileTensor(out_d, row_major(Coord(shape)))
-    var gamma = TileTensor(gamma_d, row_major(cols))
-    var beta = TileTensor(beta_d, row_major(cols))
-    var epsilon = Scalar[dtype](1e-5)
 
-    @inline(.always)
-    def input_fn[
-        width: Int, alignment: Int
-    ](coords: Coord) {var in_buf} -> SIMD[dtype, width]:
-        return in_buf.load[
-            width=width, alignment=alignment * align_of[dtype]()
-        ](coords)
+    def body[
+        params: rowwise.ContextParams
+    ](row_coords: Coord, mut ctx_p: rowwise.Context[params]) {
+        var in_buf, var out_buf
+    }:
+        comptime row_rank = row_coords.rank
 
-    @inline(.always)
-    def output_fn[
-        width: SIMDLength, alignment: Int
-    ](coords: Coord, val: SIMD[dtype, width]) {var out_buf}:
-        out_buf.store[alignment=alignment * align_of[dtype]()](coords, val)
+        @inline(.always)
+        def load[
+            width: Int, alignment: Int
+        ](idx: DynamicCoord[DType.int, row_rank]) {var in_buf} -> SIMD[
+            dtype, width
+        ]:
+            return in_buf.load[
+                width=width, alignment=alignment * align_of[dtype]()
+            ](idx)
+
+        var row = rowwise.Row[
+            params, accum, dtype, 1, row_rank, keep_tile=True
+        ](row_coords, ComptimeInt[cols](), ctx_p, load)
+
+        @inline(.always)
+        def cast_to_accum[
+            width: Int
+        ](
+            tile: SIMD[dtype, width], idx: DynamicCoord[DType.int, row_rank]
+        ) {} -> SIMD[accum, width]:
+            return tile.cast[accum]()
+
+        var stats = row.reduce[Welford[accum, params.simd_width]](
+            cast_to_accum, load
+        )
+        var mean = stats.mean
+        var inv = rsqrt(stats.M2 / stats.count + 1e-5)
+
+        @inline(.always)
+        def write[
+            width: Int
+        ](tile: SIMD[dtype, width], idx: DynamicCoord[DType.int, row_rank]) {
+            var mean, var inv, var out_buf, var ctx_p
+        }:
+            comptime alignment = ctx_p.element_alignment[dtype, width]()
+            var normed = (tile.cast[accum]() - mean.slice[width]()) * inv.slice[
+                width
+            ]()
+            out_buf.store[alignment=alignment * align_of[dtype]()](
+                idx, normed.cast[dtype]()
+            )
+
+        row.elementwise(write, load)
 
     var hashes = List[UInt64]()
     var nans = 0
     for _run in range(_NUM_RUNS):
-        # Poison the output between runs so a skipped launch cannot fake
-        # byte-identical results.
         ctx.enqueue_memset(out_d, Scalar[dtype](0))
-        # Static cols (`ComptimeInt`) matches the graph op's static-shape
-        # branch, which is what models hit: it enables the Row register
-        # cache (`is_cached` fuse path).
-        layer_norm[dtype, 2, target="gpu"](
-            input_fn,
-            output_fn,
-            Coord(shape),
-            ComptimeInt[cols](),
-            gamma,
-            beta,
-            epsilon,
-            ctx,
-        )
+        _rowwise[
+            Welford[accum, 1],
+            dtype,
+            accum,
+            axis=1,
+            num_phases=2,
+            computationally_expensive=True,
+            dtype_size=0,
+        ](body, Coord(shape), ctx)
         ctx.enqueue_copy(out_h, out_d)
         ctx.synchronize()
         hashes.append(_fnv1a64(out_h, rows * cols))
         nans += _count_nans(out_h, rows * cols)
 
     _ = in_buf
+    _ = out_buf
     _ = in_d^
     _ = out_d^
-    _ = gamma_d^
-    _ = beta_d^
     return _verdict(hashes, nans)
 
 
-def _probe_rms_norm[
+def _probe_row_mean_of_squares[
     dtype: DType, rows: Int, cols: Int
 ](ctx: DeviceContext) raises -> Bool:
-    """Runs rms_norm N times on identical input; returns True when all
-    N outputs are byte-identical and NaN-free."""
-    print("== rms_norm", dtype, rows, "x", cols)
+    """Runs row_mean_of_squares N times on identical input; returns True when
+    all N outputs are byte-identical and NaN-free."""
+    print("== row_mean_of_squares", dtype, rows, "x", cols)
 
     var in_h = ctx.enqueue_create_host_buffer[dtype](rows * cols)
-    var out_h = ctx.enqueue_create_host_buffer[dtype](rows * cols)
-    var gamma_h = ctx.enqueue_create_host_buffer[dtype](cols)
+    var out_h = ctx.enqueue_create_host_buffer[dtype](rows)
     ctx.synchronize()
 
     _fill_pseudorandom(in_h, rows * cols)
-    _fill_pseudorandom(gamma_h, cols)
 
     var in_d = ctx.enqueue_create_buffer[dtype](rows * cols)
-    var out_d = ctx.enqueue_create_buffer[dtype](rows * cols)
-    var gamma_d = ctx.enqueue_create_buffer[dtype](cols)
+    var out_d = ctx.enqueue_create_buffer[dtype](rows)
     ctx.enqueue_copy(in_d, in_h)
-    ctx.enqueue_copy(gamma_d, gamma_h)
 
-    var shape = Index(rows, cols)
+    var shape = (rows, cols)
     var in_buf = TileTensor(in_d, row_major(Coord(shape)))
-    var out_buf = TileTensor(out_d, row_major(Coord(shape)))
-    var gamma = TileTensor(gamma_d, row_major(cols))
-    comptime epsilon = Float32(1e-5)
+    var out_buf = TileTensor(out_d, row_major(Coord(Index(rows, 1))))
 
     @inline(.always)
     def input_fn[
@@ -211,40 +229,32 @@ def _probe_rms_norm[
 
     @inline(.always)
     def output_fn[
-        width: SIMDLength, alignment: Int
-    ](coords: Coord, val: SIMD[dtype, width]) {var out_buf}:
-        out_buf.store[alignment=alignment * align_of[dtype]()](coords, val)
+        width: SIMDLength
+    ](coords: Coord, val: SIMD[dtype, width]) {var out_buf} -> None:
+        out_buf.store((Int(coords[0]), 0), val)
 
     var hashes = List[UInt64]()
     var nans = 0
     for _run in range(_NUM_RUNS):
         ctx.enqueue_memset(out_d, Scalar[dtype](0))
-        rms_norm[
-            dtype, 2, target="gpu", epsilon=epsilon, weight_offset=Float32(0)
-        ](
-            input_fn,
-            output_fn,
-            Coord(shape),
-            ComptimeInt[cols](),
-            gamma,
-            ctx,
+        row_mean_of_squares[dtype, dtype, 2](
+            input_fn, output_fn, Coord(shape), ctx
         )
         ctx.enqueue_copy(out_h, out_d)
         ctx.synchronize()
-        hashes.append(_fnv1a64(out_h, rows * cols))
-        nans += _count_nans(out_h, rows * cols)
+        hashes.append(_fnv1a64(out_h, rows))
+        nans += _count_nans(out_h, rows)
 
     _ = in_buf
     _ = in_d^
     _ = out_d^
-    _ = gamma_d^
     return _verdict(hashes, nans)
 
 
 def _probe_softmax[
     dtype: DType, rows: Int, cols: Int
 ](ctx: DeviceContext) raises -> Bool:
-    """Runs softmax N times on identical input; returns True when all
+    """Runs the softmax body N times on identical input; returns True when all
     N outputs are byte-identical and NaN-free."""
     print("== softmax", dtype, rows, "x", cols)
 
@@ -258,7 +268,7 @@ def _probe_softmax[
     var out_d = ctx.enqueue_create_buffer[dtype](rows * cols)
     ctx.enqueue_copy(in_d, in_h)
 
-    var shape = Index(rows, cols)
+    var shape = (rows, cols)
     var in_buf = TileTensor(in_d, row_major(Coord(shape)))
     var out_buf = TileTensor(out_d, row_major(Coord(shape)))
 
@@ -270,17 +280,18 @@ def _probe_softmax[
             width=width, alignment=alignment * align_of[dtype]()
         ](coords)
 
+    @inline(.always)
+    def output_fn[
+        width: SIMDLength, alignment: Int
+    ](coords: Coord, val: SIMD[dtype, width]) {var out_buf}:
+        out_buf.store[alignment=alignment * align_of[dtype]()](coords, val)
+
     var hashes = List[UInt64]()
     var nans = 0
     for _run in range(_NUM_RUNS):
         ctx.enqueue_memset(out_d, Scalar[dtype](0))
-        softmax[dtype, 2, target="gpu"](
-            input_fn,
-            Coord(shape),
-            ComptimeInt[cols](),
-            out_buf,
-            1,
-            ctx,
+        softmax[dtype](
+            input_fn, output_fn, Coord(shape), ComptimeInt[cols](), ctx
         )
         ctx.enqueue_copy(out_h, out_d)
         ctx.synchronize()
@@ -296,19 +307,20 @@ def _probe_softmax[
 def main() raises:
     with DeviceContext() as ctx:
         var ok = True
-        # Block tier through BlockReducer.generic (Welford). fp32 is the
-        # reliable canary on Metal; bf16's window is intermittent. The
-        # 4096-row shapes put ~13 rows on each block at a 320-block grid,
-        # which is where the pre-fix race manifested.
-        ok &= _probe_layer_norm[.float32, 4096, 3072](ctx)
-        ok &= _probe_layer_norm[.bfloat16, 4096, 3072](ctx)
+        # Block tier through BlockReducer.generic (Welford, as a generated
+        # layer_norm folds). fp32 is the reliable canary on Metal; bf16's
+        # window is intermittent. The 4096-row shapes put ~13 rows on each
+        # block at a 320-block grid, which is where the pre-fix race
+        # manifested.
+        ok &= _probe_welford[.float32, 4096, 3072](ctx)
+        ok &= _probe_welford[.bfloat16, 4096, 3072](ctx)
         # Warp tier (register-only combine, no shared memory): guards
         # tier-selection changes.
-        ok &= _probe_layer_norm[.bfloat16, 512, 1024](ctx)
-        # Block tier through block.sum (_block_reduce_with_padding).
-        ok &= _probe_rms_norm[.float32, 4096, 3072](ctx)
-        ok &= _probe_rms_norm[.bfloat16, 4096, 3072](ctx)
-        # Two dependent combines per row (block.max then block.sum).
+        ok &= _probe_welford[.bfloat16, 512, 1024](ctx)
+        # Block tier through the hardware reduce (block.sum).
+        ok &= _probe_row_mean_of_squares[.float32, 4096, 3072](ctx)
+        ok &= _probe_row_mean_of_squares[.bfloat16, 4096, 3072](ctx)
+        # Two dependent combines per row (block.max, then block.sum).
         ok &= _probe_softmax[.float32, 4096, 3072](ctx)
         ok &= _probe_softmax[.bfloat16, 4096, 3072](ctx)
         if not ok:

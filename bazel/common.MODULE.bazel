@@ -45,21 +45,10 @@ bazel_dep(name = "buildifier_prebuilt", version = "8.2.1", dev_dependency = True
 
 archive_override(
     module_name = "rules_mojo",
-    integrity = "sha256-wciBGAfb+aWWW6XuNiWqLtfiaLIE1evNzhS5q5gt0/w=",
-    patch_strip = 1,
-    patches = [
-        # Left as a patch for now since it may not worth upstreaming.
-        # Also includes a toolchain change which has to be done in lockstep to the current commit
-        # That piece can be removed after the 8/5 nightly.
-        "//bazel/public-patches:rules_mojo_toolchain.patch",
-        # TODO(SDLC-4732): Upstream this to `rules_mojo`.
-        # Adds `bitcode_libs` to `mojo_library` so a generated `.bc` can be embedded
-        # in a package; `--bitcode-libs` in copts breaks under path mapping.
-        "//bazel/public-patches:rules_mojo_bitcode_libs.patch",
-    ],
-    strip_prefix = "rules_mojo-47643a3b441c20c3a351b8807e37c547338557c8",
+    integrity = "sha256-01VgV5cGhicDIPon30trZi7wUl8czK/+/jUVew08zjI=",
+    strip_prefix = "rules_mojo-df703fad02bffd73d705c5747f2617f6fa890d50",
     urls = [
-        "https://github.com/modular/rules_mojo/archive/47643a3b441c20c3a351b8807e37c547338557c8.tar.gz",
+        "https://github.com/modular/rules_mojo/archive/df703fad02bffd73d705c5747f2617f6fa890d50.tar.gz",
     ],
 )
 
@@ -68,11 +57,26 @@ toolchains.toolchain(
     edition = "2024",
     # The intent here is to use our CC toolchain's linker, there may be
     # a better approach here though. The build fails without these flags.
-    extra_exec_rustc_flags = {"x86_64-unknown-linux-gnu": ["-Clink-self-contained=no"]},
-    extra_rustc_flags = {"x86_64-unknown-linux-gnu": ["-Clink-self-contained=no"]},
+    # On macOS, split-debuginfo=packed runs dsymutil after linking and opt-mode
+    # stripping runs rust-objcopy; neither is on the hermetic sandbox's PATH
+    # or on the Linux image that cross-compiles to macOS.
+    extra_exec_rustc_flags = {
+        "aarch64-apple-darwin": [
+            "-Csplit-debuginfo=off",
+            "-Cstrip=none",
+        ],
+        "x86_64-unknown-linux-gnu": ["-Clink-self-contained=no"],
+    },
+    extra_rustc_flags = {
+        "aarch64-apple-darwin": [
+            "-Csplit-debuginfo=off",
+            "-Cstrip=none",
+        ],
+        "x86_64-unknown-linux-gnu": ["-Clink-self-contained=no"],
+    },
     # rustfmt.toml relies on nightly-only options
     rustfmt_version = "nightly/2026-03-05",
-    version = "1.94.0",
+    version = "1.99.1",
 )
 use_repo(toolchains, "default_rust_toolchains")
 
@@ -80,23 +84,24 @@ use_repo(toolchains, "default_rust_toolchains")
 rules_rust = use_extension("@rules_rs//rs:rules_rust.bzl", "rules_rust")
 use_repo(rules_rust, "rules_rust")
 
+rules_rust.patch(
+    patches = [
+        # rules_rust prefers a cc dependency's interface library (.ifso) but
+        # links it as -ldylib=<name>, which the linker resolves only to
+        # lib<name>.so; this links the .ifso by its file name instead.
+        "//bazel/public-patches:rules_rust_link_interface_libraries.patch",
+        # The pyo3 rule attaches rustfmt_aspect, which pulls the nightly
+        # rustfmt toolchain into every cold build of a pyo3 extension. Nothing
+        # reads its output; //:format runs rustfmt directly.
+        "//bazel/public-patches:rules_rust_pyo3_no_rustfmt_aspect.patch",
+    ],
+    strip = 1,
+)
+
 register_toolchains(
     "@default_rust_toolchains//...",
     "@rules_rust//extensions/pyo3/toolchains:toolchain",
 )
-
-crate = use_extension("@rules_rs//rs:extensions.bzl", "crate")
-crate.from_cargo(
-    name = "rust_kv_crates",
-    cargo_lock = "//rust_kv:Cargo.lock",
-    cargo_toml = "//rust_kv:Cargo.toml",
-    platform_triples = [
-        "aarch64-apple-darwin",
-        "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu",
-    ],
-)
-use_repo(crate, "rust_kv_crates")
 
 bazel_dep(name = "rules_mypy", version = "0.41.0", dev_dependency = True)
 
@@ -130,7 +135,10 @@ single_version_override(
         # TODO (SDLC-2681): figure out why this is breaking our code.
         # reverts https://github.com/bazel-contrib/rules_python/pull/3242
         "//bazel/public-patches:rules_python_revert.patch",
+        # TODO: Remove when we bump enough
+        "//bazel/public-patches:rules_python_315.patch",
     ],
+    version = "1.8.5",
 )
 
 single_version_override(
@@ -139,7 +147,7 @@ single_version_override(
     patches = [
         # https://github.com/jvolkman/rules_pycross/pull/219
         "//bazel/public-patches:rules_pycross_exports.patch",
-        # TODO: Remove when 3.8 is no longer pulled in transitively
+        # TODO: Remove when 3.8 is no longer pulled in transitively. We also use this to add 3.15.
         "//bazel/public-patches:rules_pycross_versions.patch",
     ],
 )
@@ -150,6 +158,24 @@ single_version_override(
     patches = [
         # FIXME: `@system_python` is a dev dep, but used in non-dev code
         "//bazel/public-patches:protobuf-dev-dep.patch",
+    ],
+)
+
+single_version_override(
+    module_name = "jemalloc",
+    patch_strip = 1,
+    patches = [
+        # As part of building this, jemalloc expects an `nm` from the
+        # cc toolchain, but plumbing it through requires a rules_cc fix.
+        # Without it, the action just gives us "/bin/bash: line 1: -a: command not found"
+        # since `{nm}` expands to nothing. Unless/until we want to fix it,
+        # just disable the feature. This is not a flag but just a setting,
+        # so annoyingly we have to patch it.
+        "//bazel/public-patches:jemalloc-no-private-namespace.patch",
+        # The repository defaults to compilation_mode=dbg, which would otherwise
+        # enable jemalloc's assertions in every default build. Use
+        # --define=jemalloc_debug=1 to enable them.
+        "//bazel/public-patches:jemalloc-no-debug.patch",
     ],
 )
 
@@ -194,6 +220,7 @@ PYTHON_VERSIONS = [
     "3_12",
     "3_13",
     "3_14",
+    "3_15",
 ]
 
 python = use_extension("@rules_python//python/extensions:python.bzl", "python")
@@ -245,6 +272,8 @@ http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "ht
 
 http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
 
+libkineto_repository = use_repo_rule("//bazel/public-patches:libkineto.bzl", "libkineto_repository")
+
 # ......................... NIXL (KV transfer) ................................
 #
 # Upstream NIXL (github.com/ai-dynamo/nixl) plus its UCX / libfabric backends.
@@ -271,6 +300,10 @@ http_archive(
         "//bazel/public-patches:nixl-libfabric-vmm-cuda-ctx.patch",
         # TODO(GEX-4374): drop once the fix ships in a tagged NIXL release.
         "//bazel/public-patches:nixl-libfabric-src-addr-peer-limit.patch",
+        # TODO(CLIN-2277): drop once the fix ships in a tagged NIXL release.
+        "//bazel/public-patches:nixl-libfabric-reestablish-reply.patch",
+        # TODO(GEX-4552): drop once the fix ships in a tagged NIXL release.
+        "//bazel/public-patches:nixl-libfabric-parked-posts.patch",
     ],
     sha256 = "1dc9d1c070491ed8ed89942f14124c5d914b85be279cf694678203fd7a94c927",
     strip_prefix = "nixl-1.5.0",
@@ -293,6 +326,19 @@ http_archive(
     build_file = "//bazel/public-patches:uccl_prebuilt.BUILD",
     sha256 = "7e0075c406319230c94326a29cbd741d516cc783d61e48480c5c4ac27bb46a3a",
     url = "https://modular-bazel-artifacts-public.s3.amazonaws.com/artifacts/uccl_prebuilt/341835eb5894a437e785ef56ae0afc4d96e856f4/7e0075c406319230c94326a29cbd741d516cc783d61e48480c5c4ac27bb46a3a/uccl-prebuilt-rocm-linux-x86-64.tar.gz",
+)
+
+# The rocjitsu gfx1250 (MI455X) emulator, for `bazel test`-able CDNA5 runtime
+# checks: there is no gfx1250 hardware, so those run on the emulator with its
+# race detector on. Built by utils/build-rocjitsu.sh at the rocm-systems
+# revision in the URL's version segment, with the local emulator patches in
+# utils/rocjitsu/patches; rebuild, upload with the command it prints, and bump
+# the sha256 + url to update it.
+http_archive(
+    name = "rocjitsu_prebuilt",
+    build_file = "//bazel/public-patches:rocjitsu_prebuilt.BUILD",
+    sha256 = "6b69bf69a033e846ac14b5c55571a883ecffd8b98ff080ed5aaf80b8141d892f",
+    url = "https://modular-bazel-artifacts-public.s3.amazonaws.com/artifacts/rocjitsu_prebuilt/d52cbcd510e462abeccda3d93275996fb7ab1a25/6b69bf69a033e846ac14b5c55571a883ecffd8b98ff080ed5aaf80b8141d892f/rocjitsu-prebuilt-linux-x86-64.tar.gz",
 )
 
 http_archive(
@@ -512,16 +558,16 @@ http_archive(
 )
 
 # libkineto is the on-demand CPU+GPU profiler MAX uses to emit Chrome trace
-# JSON for HTA / Dynolog IPC capture (MXTOOLS-190). We pin to the exact SHA
-# bundled with torch==2.12.0+cu130 because the PyTorch/HTA/libkineto/Dynolog
-# compatibility chain at that pairing is empirically validated end-to-end
-# (see MXTOOLS-190 initial spike). The accompanying
-# bazel/public-patches/libkineto.BUILD wires up the CUPTI / CUDA Toolkit deps
-# and exposes the cc_library target.
-http_archive(
+# JSON for HTA / Dynolog IPC capture (MXTOOLS-190). github.com/pytorch/kineto
+# is archived; libkineto now lives in pytorch/pytorch (copied in by #198648,
+# moved to torch/csrc/profiler/kineto after the 2.15 branch cut). We pin the
+# v2.15.0 tag, the first torch release that ships libkineto in-tree, so the
+# libkineto we build is the one bundled with torch==2.15.0. The commit and the
+# per-file sha256 manifest live in bazel/public-patches/libkineto.bzl; bump
+# them with `update-libkineto <pytorch ref>`.
+libkineto_repository(
     name = "libkineto",
     build_file = "//bazel/public-patches:libkineto.BUILD",
-    patch_args = ["-p1"],
     patches = [
         # Emit "Record Window End" on the (-1, 0) overhead track with thread
         # scope so it stops spawning an Unnamed SliceTrack in Perfetto. Covers
@@ -529,14 +575,11 @@ http_archive(
         # in max/internal/profiler/lib/Range.cpp (MXTOOLS-266).
         "//bazel/public-patches:libkineto-record-window-end-track.patch",
     ],
-    sha256 = "7615b3c028b3148d046ba7a34b890d9bf90e5178024c7b749b5018366fc9e631",
-    strip_prefix = "kineto-b2103f78d13fde4937af010c0ef8e24313568bc5",
-    url = "https://github.com/pytorch/kineto/archive/b2103f78d13fde4937af010c0ef8e24313568bc5.tar.gz",
 )
 
 # dynolog supplies the IPC fabric headers libkineto includes under
-# ENABLE_IPC_FABRIC; bazel/public-patches/dynolog.BUILD explains why the kineto
-# tarball can't provide them. Pinned to b32376d, validated against Dynolog
+# ENABLE_IPC_FABRIC; bazel/public-patches/dynolog.BUILD explains why we don't
+# use libkineto's vendored copy. Pinned to b32376d, validated against Dynolog
 # 0.6.0 + libkineto's IPC protocol.
 http_archive(
     name = "dynolog",
@@ -745,11 +788,21 @@ genrule(
 )
 
 mojo = use_extension("@rules_mojo//mojo:extensions.bzl", "mojo")
+mojo.toolchain(
+    sha256s = {
+        "linux_aarch64": "963141d97bed5d7afc01eea54dcfc12143b345f02ee8ed91a2f08254da24604c",
+        "linux_x86_64": "6a74919264b34f19b5674587e4ef9b8105241897800316f8aa40c545533fca0f",
+        "macos_arm64": "1a24cdd221274ab7c6aa397c329f36c958ab5dd86a575a343e7963908efbb19f",
+        "mojo_compiler_mojo_libs": "32b44ec09bbe092715bc7e0333bdcf089e24ed74196f1ac62ab489c7977049fc",
+    },
+    version = "1.3.0.dev2026111601",
+)
 mojo.gpu_toolchains(
     # nvidia-smi / amd-smi output -> GPU name, empty string to ignore GPU
     gpu_mapping = {
         " A10G": "a10",
         "A100-": "a100",
+        "Tesla T4": "t4",
         " H100": "h100",
         " H200": "h200",
         " L4": "l4",
@@ -761,8 +814,9 @@ mojo.gpu_toolchains(
         " RTX 5090": "rtx5090",
         "Laptop GPU": "",
         "RTX 4070 Ti": "",
-        "RTX 4080 SUPER": "",
+        "RTX 4080 SUPER": "rtx4080super",
         "RTX 4090": "rtx4090",
+        "NVIDIA GeForce RTX 4060": "rtx4060",
         "NVIDIA GeForce RTX 5060 Ti": "rtx5060ti",
         "NVIDIA GeForce RTX 3090": "rtx3090",
         "NVIDIA GeForce GTX 1080 Ti": "gtx1080ti",
@@ -781,6 +835,8 @@ mojo.gpu_toolchains(
         "AMD Radeon Pro W7900": "W7900",
         "Phoenix3": "780M",
         "Strix Halo": "strixhalo",
+        # Matched against amd-smi's gfx target when the board reports no product name.
+        "gfx1151": "strixhalo",
         "VanGogh": "steamdeck",
         "Metal 1": "",  # M1. Officially is not supported
         "Metal 2": "metal2",  # M2 + macOS 15
@@ -800,6 +856,7 @@ mojo.gpu_toolchains(
         "h100": "nvidia:sm_90a",
         "h200": "nvidia:sm_90a",
         "l4": "nvidia:sm_89",
+        "t4": "nvidia:sm_75",
         "gfx90a": "amdgpu:gfx90a",
         "mi300a": "amdgpu:gfx942",
         "mi300x": "amdgpu:gfx942",
@@ -809,6 +866,8 @@ mojo.gpu_toolchains(
         "gtx970": "nvidia:sm_52",
         "gtx1080ti": "nvidia:sm_61",
         "gtx1060": "nvidia:sm_61",
+        "rtx4060": "nvidia:sm_89",
+        "rtx4080super": "nvidia:sm_89",
         "rtx4090": "nvidia:sm_89",
         "rtx5060ti": "nvidia:sm_120a",
         "rtx5090": "nvidia:sm_120a",
@@ -821,7 +880,14 @@ mojo.gpu_toolchains(
         "metal4": "metal:4",
     },
 )
-use_repo(mojo, "mojo_gpu_toolchains", "mojo_host_platform")
+use_repo(
+    mojo,
+    "mojo_gpu_toolchains",
+    "mojo_host_platform",
+    "mojo_toolchain_linux_aarch64",
+    "mojo_toolchain_linux_x86_64",
+    "mojo_toolchain_macos_arm64",
+)
 
 http_archive(
     name = "bazel_clang_tidy",
@@ -895,8 +961,8 @@ http_archive(
     # Override adds: include_dir (directory rule), resource_directory_filegroup,
     # and exports_files for direct file refs (bin/llvm-strip, libclang_rt.*).
     build_file = "//bazel/public-patches:clang.BUILD",
-    sha256 = "84003683b6574d9be56e92f6397a56c1c49ff14739277cb2f7ef3c3d1fb11ac3",
-    url = "https://modular-bazel-artifacts-public.s3.amazonaws.com/artifacts/llvm-macos/23.1.1/84003683b6574d9be56e92f6397a56c1c49ff14739277cb2f7ef3c3d1fb11ac3/llvm-macos.tar.xz",
+    sha256 = "52c8f5c2ccf68a146bfe4f719671e5aa4073c6306a4f96d2a06c8352a4555ec6",
+    url = "https://modular-bazel-artifacts-public.s3.amazonaws.com/artifacts/llvm-macos/23.1.5/52c8f5c2ccf68a146bfe4f719671e5aa4073c6306a4f96d2a06c8352a4555ec6/llvm-macos.tar.xz",
 )
 
 SHELLCHECK_VERSION = "v0.11.0"
@@ -930,6 +996,7 @@ http_archive(
         "//bazel/public-patches:mistral-evals-0001-Check-health-endpoint-with-and-without-v1.patch",
         "//bazel/public-patches:mistral-evals-0002-Increase-request-parallelism.patch",
         "//bazel/public-patches:mistral-evals-0003-Accept-any-200-from-the-health-endpoint.patch",
+        "//bazel/public-patches:mistral-evals-0004-Make-request-parallelism-configurable.patch",
     ],
     sha256 = "d34c715e7a625a7acb392ffebca23da30693a992979d7c58f3c13e6000e9adc5",
     strip_prefix = "mistral-evals-02bbf53fea669323010bba74f1b9874472d0d47c",
@@ -937,10 +1004,14 @@ http_archive(
     url = "https://modular-bazel-artifacts-public.s3.amazonaws.com/artifacts/mistral-evals/02bbf53fea669323010bba74f1b9874472d0d47c/d34c715e7a625a7acb392ffebca23da30693a992979d7c58f3c13e6000e9adc5/mistral-evals-02bbf53fea669323010bba74f1b9874472d0d47c.tar.gz",
 )
 
-# Blackwell (SM100) benchmark wheel dependencies for external baselines (DeepGEMM, FlashInfer, flash-attention).
-# These wheels are pre-built on a B200 machine and uploaded via:
+# Blackwell (SM100) benchmark wheel dependency for the DeepGEMM baseline.
+# FlashInfer and FlashAttention are no longer mirrored here: upstream publishes
+# both as pure-Python JIT wheels, so they come from the pip lock instead
+# (`flashinfer-python`, `flash-attn-4`).
+# This wheel is pre-built on a B200 machine and uploaded via:
 #   ./utils/upload-public-bazel-artifact.sh <name> sm100 <wheel_path>
-# To rebuild wheels, use: python Kernels/utils/setup_bench_env.py --build-wheels
+# To rebuild it, run --build-wheels on
+# max/kernels/benchmarks/misc/comparison/setup_bench_env.py
 # NOTE: Filename has '+' replaced with '_' to avoid S3 URL encoding issues.
 # The '+' in PEP 440 local versions (e.g., 2.2.0+38f8ef7) requires URL encoding
 # as %2B, but Bazel's http_file doesn't encode, causing 403 errors.
@@ -952,22 +1023,8 @@ http_file(
     urls = ["https://modular-bazel-artifacts-public.s3.amazonaws.com/artifacts/deep_gemm/sm100/91a898b8704b91726646e98403f6028b1e601603b2d34f8e4530370072e474cf/deep_gemm-2.2.0_38f8ef7-cp312-cp312-linux_x86_64.whl"],
 )
 
-http_file(
-    name = "flashinfer_sm100_wheel",
-    downloaded_file_path = "flashinfer_python-0.5.2-py3-none-any.whl",
-    sha256 = "0afdb8f536a3a101ac7f653d66a5f4f63991f820352daf64950dab89f9806c1c",
-    urls = ["https://modular-bazel-artifacts-public.s3.amazonaws.com/artifacts/flashinfer/sm100/0afdb8f536a3a101ac7f653d66a5f4f63991f820352daf64950dab89f9806c1c/flashinfer_python-0.5.2-py3-none-any.whl"],
-)
-
-http_file(
-    name = "flash_attn_sm100_wheel",
-    downloaded_file_path = "flash_attn-2.8.3-py3-none-any.whl",
-    sha256 = "3f4db99ab00437fb50c61da11d0647e5ab7aeab1b0b7337ae048dd8ee1b308b2",
-    urls = ["https://modular-bazel-artifacts-public.s3.amazonaws.com/artifacts/flash_attn/sm100/3f4db99ab00437fb50c61da11d0647e5ab7aeab1b0b7337ae048dd8ee1b308b2/flash_attn-2.8.3-py3-none-any.whl"],
-)
-
 # aiter (AMD AI Tensor Engine for ROCm) for AMD GPU benchmarks. Built from
-# AMD's aiter source (v0.1.12); not on PyPI, so hosted like flash_attn above.
+# AMD's aiter source (v0.1.12); not on PyPI, so hosted like deep_gemm above.
 # cp313 binary wheel with prebuilt gfx950 .so kernels; the excluded mha ops
 # JIT-compile at first use. Carries the MLA and MXFP4 ops the PyPI wheel lacks.
 http_file(
@@ -1131,6 +1188,32 @@ http_archive(
     ],
 )
 
+# The generate API accuracy tests read these from the build instead of
+# downloading them at run time, so they need no network on the test machine.
+# Keep the first two in step with GENERATE_API_DATA and FLUX2_GOLDEN_TAR in
+# max/tests/integration/generate_api/_generate_api.py.
+http_file(
+    name = "generate_api_references",
+    downloaded_file_path = "generate_api_references.tar.gz",
+    sha256 = "4a2db75d4be3e35c399ea229c3a9df5b166afccbc376e2a25d58dacc6873ef1c",
+    url = "https://modular-bazel-artifacts-public.s3.amazonaws.com/artifacts/generate_api_references/1/4a2db75d4be3e35c399ea229c3a9df5b166afccbc376e2a25d58dacc6873ef1c/generate_api_references.tar.gz",
+)
+
+http_file(
+    name = "generate_api_flux2_dev_golden",
+    downloaded_file_path = "torch_black-forest-labs_FLUX.2-dev-t2i_golden.tar.gz",
+    sha256 = "09e2330e3ea8016979b145072037df30ac8a7c6a425c00d64ae340cd52455295",
+    url = "https://modular-bazel-artifacts-public.s3.amazonaws.com/artifacts/torch_black-forest-labs_FLUX.2-dev-t2i_golden/1/09e2330e3ea8016979b145072037df30ac8a7c6a425c00d64ae340cd52455295/torch_black-forest-labs_FLUX.2-dev-t2i_golden.tar.gz",
+)
+
+# torchvision's SqueezeNet weights, which LPIPS loads as its backbone.
+http_file(
+    name = "lpips_squeezenet1_1",
+    downloaded_file_path = "squeezenet1_1-b8a52dc0.pth",
+    sha256 = "b8a52dc049b60e4b6ab68ad0df457362afab8b6304b2febdc1650a5dab4d7e7b",
+    url = "https://download.pytorch.org/models/squeezenet1_1-b8a52dc0.pth",
+)
+
 # BEGIN GENERATED LOGIT_VERIFICATION GOLDEN HTTP_FILES
 
 LOGIT_VERIFICATION_GOLDENS = [
@@ -1140,19 +1223,9 @@ LOGIT_VERIFICATION_GOLDENS = [
         "url": "https://modular-bazel-artifacts-public.s3.amazonaws.com/artifacts/torch_llama_golden/6/03d7f428e3fdd43f6436ff19c5c5f7245e7cb71deacd17e8b0d0bd8f35701daa/torch_llama_golden.tar.gz",
     },
     {
-        "name": "torch_mpnet_golden.tar.gz",
-        "sha256": "d93f10114938b5102f529f436170e2eb33a3d2c76889acf3406b54603cc1be97",
-        "url": "https://modular-bazel-artifacts-public.s3.amazonaws.com/artifacts/torch_mpnet_golden/1/d93f10114938b5102f529f436170e2eb33a3d2c76889acf3406b54603cc1be97/torch_mpnet_golden.tar.gz",
-    },
-    {
         "name": "torch_gpt-oss_golden.tar.gz",
         "sha256": "808b22644ad4c499e44408f2e80a14367f8c7cc16a16c7df60c0b2227a1812c3",
         "url": "https://modular-bazel-artifacts-public.s3.amazonaws.com/artifacts/torch_gpt-oss_golden/3/808b22644ad4c499e44408f2e80a14367f8c7cc16a16c7df60c0b2227a1812c3/torch_gpt-oss_golden.tar.gz",
-    },
-    {
-        "name": "torch_olmo-1b-hf_golden.tar.gz",
-        "sha256": "cdb42a9758e27374be0b410b8d38a2f9a66fc3662346702a5930730da2a50302",
-        "url": "https://modular-bazel-artifacts-public.s3.amazonaws.com/artifacts/torch_olmo-1b-hf_golden/1/cdb42a9758e27374be0b410b8d38a2f9a66fc3662346702a5930730da2a50302/torch_olmo-1b-hf_golden.tar.gz",
     },
     {
         "name": "torch_llama3-8b_q4_k_golden.tar.gz",
@@ -1195,61 +1268,6 @@ LOGIT_VERIFICATION_GOLDENS = [
         "url": "https://modular-bazel-artifacts-public.s3.amazonaws.com/artifacts/torch_llama3.3-70b-instruct_bfloat16_golden/1/e4a07947f7f23c0b1bc5d297bbe1575b637abb53270e99b284936bf6d2dc703f/torch_llama3.3-70b-instruct_bfloat16_golden.tar.gz",
     },
     {
-        "name": "torch_mistral_golden.tar.gz",
-        "sha256": "6f4718625a01e6e8b9f002a0bfdad8098cfe78ce50b9cd4175f27b1f020b405a",
-        "url": "https://modular-bazel-artifacts-public.s3.amazonaws.com/artifacts/torch_mistral_golden/1/6f4718625a01e6e8b9f002a0bfdad8098cfe78ce50b9cd4175f27b1f020b405a/torch_mistral_golden.tar.gz",
-    },
-    {
-        "name": "torch_internvl3-1b_golden.tar.gz",
-        "sha256": "c0cc901fe70ef9f90801a921aae56e6c8a3ce11e7173cdeed27c46f147f29463",
-        "url": "https://modular-bazel-artifacts-public.s3.amazonaws.com/artifacts/torch_internvl3-1b_golden/1/c0cc901fe70ef9f90801a921aae56e6c8a3ce11e7173cdeed27c46f147f29463/torch_internvl3-1b_golden.tar.gz",
-    },
-    {
-        "name": "torch_internvl3-8b_golden.tar.gz",
-        "sha256": "18c65a6f996008b7bb44ccb5369e862df5868a1d13b15165fe80bd8f9edc7415",
-        "url": "https://modular-bazel-artifacts-public.s3.amazonaws.com/artifacts/torch_internvl3-8b_golden/1/18c65a6f996008b7bb44ccb5369e862df5868a1d13b15165fe80bd8f9edc7415/torch_internvl3-8b_golden.tar.gz",
-    },
-    {
-        "name": "torch_internvl3-14b_golden.tar.gz",
-        "sha256": "b0b6be883a40a1f44d85abbf077edec5c768fee8302f0595147ce7197da8560f",
-        "url": "https://modular-bazel-artifacts-public.s3.amazonaws.com/artifacts/torch_internvl3-14b_golden/1/b0b6be883a40a1f44d85abbf077edec5c768fee8302f0595147ce7197da8560f/torch_internvl3-14b_golden.tar.gz",
-    },
-    {
-        "name": "torch_internvl3-38b_golden.tar.gz",
-        "sha256": "68ce8e1ca017a4b42b1a9f270345dd64e869c57c582d5ade12eb654a42893b21",
-        "url": "https://modular-bazel-artifacts-public.s3.amazonaws.com/artifacts/torch_internvl3-38b_golden/1/68ce8e1ca017a4b42b1a9f270345dd64e869c57c582d5ade12eb654a42893b21/torch_internvl3-38b_golden.tar.gz",
-    },
-    {
-        "name": "torch_internvl3_5_8b_golden.tar.gz",
-        "sha256": "c1e88d08b863bc4e5ad250bf91bbe9e6a371f1244f96dd37befb8c1a086afcea",
-        "url": "https://modular-bazel-artifacts-public.s3.amazonaws.com/artifacts/torch_internvl3_5_8b_golden/1/c1e88d08b863bc4e5ad250bf91bbe9e6a371f1244f96dd37befb8c1a086afcea/torch_internvl3_5_8b_golden.tar.gz",
-    },
-    {
-        "name": "torch_pixtral_golden.tar.gz",
-        "sha256": "e2ec8c3693bf758df21d5673a35847df88307fb6568a851be531c53e6b18f710",
-        "url": "https://modular-bazel-artifacts-public.s3.amazonaws.com/artifacts/torch_pixtral_golden/1/e2ec8c3693bf758df21d5673a35847df88307fb6568a851be531c53e6b18f710/torch_pixtral_golden.tar.gz",
-    },
-    {
-        "name": "torch_qwen2.5-7b-instruct_bfloat16_golden.tar.gz",
-        "sha256": "a18b2a5b0e4a63ba828fa956ffeed04feaf5501721dae0421670c94e93f445a0",
-        "url": "https://modular-bazel-artifacts-public.s3.amazonaws.com/artifacts/torch_qwen2.5-7b-instruct_bfloat16_golden/1/a18b2a5b0e4a63ba828fa956ffeed04feaf5501721dae0421670c94e93f445a0/torch_qwen2.5-7b-instruct_bfloat16_golden.tar.gz",
-    },
-    {
-        "name": "torch_qwen2.5-vl-3b-instruct_bfloat16_golden.tar.gz",
-        "sha256": "40a5c716c43ae003113b7a38eff4121619d4ca58bdf4d8b6f6b362529279ba5d",
-        "url": "https://modular-bazel-artifacts-public.s3.amazonaws.com/artifacts/torch_qwen2.5-vl-3b-instruct_bfloat16_golden/1/40a5c716c43ae003113b7a38eff4121619d4ca58bdf4d8b6f6b362529279ba5d/torch_qwen2.5-vl-3b-instruct_bfloat16_golden.tar.gz",
-    },
-    {
-        "name": "torch_qwen2.5-vl-7b-instruct_bfloat16_golden.tar.gz",
-        "sha256": "6c5aaac177ce9a8428b972667383621d2bb853a1ec3c44fdd63ca00661fff4e0",
-        "url": "https://modular-bazel-artifacts-public.s3.amazonaws.com/artifacts/torch_qwen2.5-vl-7b-instruct_bfloat16_golden/1/6c5aaac177ce9a8428b972667383621d2bb853a1ec3c44fdd63ca00661fff4e0/torch_qwen2.5-vl-7b-instruct_bfloat16_golden.tar.gz",
-    },
-    {
-        "name": "torch_qwen2.5-vl-32b-instruct_bfloat16_golden.tar.gz",
-        "sha256": "62db96f972e210adb18a6042441b49feb5a163bdb6f5592e8788dbb9f887dbe8",
-        "url": "https://modular-bazel-artifacts-public.s3.amazonaws.com/artifacts/torch_qwen2.5-vl-32b-instruct_bfloat16_golden/1/62db96f972e210adb18a6042441b49feb5a163bdb6f5592e8788dbb9f887dbe8/torch_qwen2.5-vl-32b-instruct_bfloat16_golden.tar.gz",
-    },
-    {
         "name": "torch_qwen3-vl-30b-a3b-instruct_bfloat16_golden.tar.gz",
         "sha256": "43b1500269067c2e25bed53fefc98c3973e2132fabdfb6923acbedc531636bc0",
         "url": "https://modular-bazel-artifacts-public.s3.amazonaws.com/artifacts/torch_qwen3-vl-30b-a3b-instruct_bfloat16_golden/1/43b1500269067c2e25bed53fefc98c3973e2132fabdfb6923acbedc531636bc0/torch_qwen3-vl-30b-a3b-instruct_bfloat16_golden.tar.gz",
@@ -1265,49 +1283,9 @@ LOGIT_VERIFICATION_GOLDENS = [
         "url": "https://modular-bazel-artifacts-public.s3.amazonaws.com/artifacts/torch_qwen3-vl-4b-instruct_fp8_golden/1/f1060a92f10622b249b900f03c64a81fe44111141b704b17125063e9da350dd3/torch_qwen3-vl-4b-instruct_fp8_golden.tar.gz",
     },
     {
-        "name": "torch_qwen3_8b_golden.tar.gz",
-        "sha256": "a952c1f1cae7dd647abbb01db7232b73d2cd084a561a7da5d3027e95acbeaf71",
-        "url": "https://modular-bazel-artifacts-public.s3.amazonaws.com/artifacts/torch_qwen3_8b_golden/1/a952c1f1cae7dd647abbb01db7232b73d2cd084a561a7da5d3027e95acbeaf71/torch_qwen3_8b_golden.tar.gz",
-    },
-    {
-        "name": "torch_qwen3-30b-a3b-instruct-2507_bfloat16_golden.tar.gz",
-        "sha256": "4427d3205be77073d7f0274d8fca0774974fe8677934a5b8dc60b3705aac9aaf",
-        "url": "https://modular-bazel-artifacts-public.s3.amazonaws.com/artifacts/torch_qwen3-30b-a3b-instruct-2507_bfloat16_golden/1/4427d3205be77073d7f0274d8fca0774974fe8677934a5b8dc60b3705aac9aaf/torch_qwen3-30b-a3b-instruct-2507_bfloat16_golden.tar.gz",
-    },
-    {
-        "name": "Qwen_Qwen3-30B-A3B-Instruct-2507-FP8_golden.tar.gz",
-        "sha256": "51490a4ac6612bf0a3af0f6953d5a1bff2b12683ca4c134dba9a13ea5c44f2bb",
-        "url": "https://modular-bazel-artifacts-public.s3.amazonaws.com/artifacts/Qwen_Qwen3-30B-A3B-Instruct-2507-FP8_golden/1/51490a4ac6612bf0a3af0f6953d5a1bff2b12683ca4c134dba9a13ea5c44f2bb/Qwen_Qwen3-30B-A3B-Instruct-2507-FP8_golden.tar.gz",
-    },
-    {
         "name": "torch_qwen3_embedding_0.6b_bfloat16_golden.tar.gz",
         "sha256": "98f263166b17cbc486f6709903c35ab1126f938efc0ea07289abd0419d6b9b48",
         "url": "https://modular-bazel-artifacts-public.s3.amazonaws.com/artifacts/torch_qwen3_embedding_0.6b_bfloat16_golden/1/98f263166b17cbc486f6709903c35ab1126f938efc0ea07289abd0419d6b9b48/torch_qwen3_embedding_0.6b_bfloat16_golden.tar.gz",
-    },
-    {
-        "name": "torch_olmocr_2_7b_fp8_golden.tar.gz",
-        "sha256": "7177335f99779ffdf6dd516a1c6082d75ce3d26b9a7dbe06ec88ebbd729a090e",
-        "url": "https://modular-bazel-artifacts-public.s3.amazonaws.com/artifacts/torch_olmocr_2_7b_fp8_golden/1/7177335f99779ffdf6dd516a1c6082d75ce3d26b9a7dbe06ec88ebbd729a090e/torch_olmocr_2_7b_fp8_golden.tar.gz",
-    },
-    {
-        "name": "torch_olmo2_1124_7b_float32_golden.tar.gz",
-        "sha256": "65d0d4860591ae05c7ae3cf062bc0bb5429733db08b49635f3deeeb7369eb122",
-        "url": "https://modular-bazel-artifacts-public.s3.amazonaws.com/artifacts/torch_olmo2_1124_7b_float32_golden/1/65d0d4860591ae05c7ae3cf062bc0bb5429733db08b49635f3deeeb7369eb122/torch_olmo2_1124_7b_float32_golden.tar.gz",
-    },
-    {
-        "name": "torch_idefics3_8b_llama3_golden.tar.gz",
-        "sha256": "996834f83014e543593c5a9ae283b16e33e05575720cce9ec4e175c0ad3a5283",
-        "url": "https://modular-bazel-artifacts-public.s3.amazonaws.com/artifacts/torch_idefics3_8b_llama3_golden/3/996834f83014e543593c5a9ae283b16e33e05575720cce9ec4e175c0ad3a5283/torch_idefics3_8b_llama3_golden.tar.gz",
-    },
-    {
-        "name": "torch_phi_3_5_mini_instruct_bfloat16_golden.tar.gz",
-        "sha256": "23beeadd54f6b299463a0bb5c8d2bdbe010ba27dabb686f942d33e56ec4d0870",
-        "url": "https://modular-bazel-artifacts-public.s3.amazonaws.com/artifacts/torch_phi_3_5_mini_instruct_bfloat16_golden/1/23beeadd54f6b299463a0bb5c8d2bdbe010ba27dabb686f942d33e56ec4d0870/torch_phi_3_5_mini_instruct_bfloat16_golden.tar.gz",
-    },
-    {
-        "name": "torch_phi_4_bfloat16_golden.tar.gz",
-        "sha256": "8634be2cd675ea0dbb8a2ce84692572dd003505fa86edd91f0d8b0659d09b6f0",
-        "url": "https://modular-bazel-artifacts-public.s3.amazonaws.com/artifacts/torch_phi_4_bfloat16_golden/0/8634be2cd675ea0dbb8a2ce84692572dd003505fa86edd91f0d8b0659d09b6f0/torch_phi_4_bfloat16_golden.tar.gz",
     },
     {
         "name": "torch_llama-gptq_golden.tar.gz",
@@ -1328,11 +1306,6 @@ LOGIT_VERIFICATION_GOLDENS = [
         "name": "vllm_deepseek-r1_golden.tar.gz",
         "sha256": "f4b3ce07362060a857724d8721aa008880b2f1da3a9f90aec667672c92f7e5e9",
         "url": "https://modular-bazel-artifacts-public.s3.amazonaws.com/artifacts/vllm_deepseek-r1_golden/1/f4b3ce07362060a857724d8721aa008880b2f1da3a9f90aec667672c92f7e5e9/vllm_deepseek-r1_golden.tar.gz",
-    },
-    {
-        "name": "vllm_kimik2_5_nvfp4_golden.tar.gz",
-        "sha256": "0b26362d7cc605bcc3925fa3d6aff4aeef4ed12fe0ed2f1684f3c8cfbf285822",
-        "url": "https://modular-bazel-artifacts-public.s3.amazonaws.com/artifacts/vllm_kimik2_5_nvfp4_golden/1/0b26362d7cc605bcc3925fa3d6aff4aeef4ed12fe0ed2f1684f3c8cfbf285822/vllm_kimik2_5_nvfp4_golden.tar.gz",
     },
     {
         "name": "torch_deepseek-ai_deepseek-v3_1-terminus_golden.tar.gz",

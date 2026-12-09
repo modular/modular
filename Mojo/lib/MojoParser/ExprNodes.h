@@ -38,6 +38,7 @@ class FuncTypeGeneratorType;
 namespace M::KGEN::LIT {
 struct ParsedArgument;
 struct ParsedConstraint;
+struct ParsedOriginAccess;
 enum class CaptureConvention : uint8_t;
 class SRValue;
 
@@ -526,6 +527,14 @@ struct TupleNode final : public LValueCapableExprNode {
                          bool isSpeculative) const override;
   LogicalResult emitDestructuringPValue(PValue value,
                                         IREmitter &emitter) const override;
+
+  /// Split an rvalue tuple into owned element references and disarm the tuple.
+  ///
+  /// For example, `var (a, b) = get_tuple()` moves each result element into
+  /// its binding without destroying it again through the aggregate.
+  static LogicalResult getConsumedElements(CValue tuple, const ExprNode *expr,
+                                           IREmitter &emitter,
+                                           SmallVectorImpl<CValue> &elements);
   LogicalResult
   buildCheckList(PatternMatchBuilder &builder, CValue subject,
                  const PatternPath *path,
@@ -724,11 +733,17 @@ private:
 };
 
 struct UnaryOpNode final : public ExprNode {
-  UnaryOpNode(Kind kind, SMLoc opLoc, ExprNode *subExpr)
-      : ExprNode(kind), opLoc(opLoc), subExpr(subExpr) {}
+  UnaryOpNode(Kind kind, SMLoc opLoc, ExprNode *subExpr,
+              ExprNode *addressSpace = nullptr)
+      : ExprNode(kind), opLoc(opLoc), subExpr(subExpr),
+        addressSpace(addressSpace) {}
 
   const SMLoc opLoc;
   ExprNode *const subExpr;
+
+  /// For a statement-level 'var' pattern, the operand of its
+  /// address-space decorator, if any.
+  ExprNode *addressSpace;
 
   static bool classof(const ExprNode *node) {
     return node->kind >= kFirstUnaryOp && node->kind <= kLastUnaryOp;
@@ -747,6 +762,7 @@ struct UnaryOpNode final : public ExprNode {
   ELVIITResult
   emitLValueIfImplicitlyTyped(IREmitter &emitter, PatternDeclKind kind,
                               bool hasInferrableRHS) const override;
+  llvm::StringRef getLiteralSpelling() const override;
   void print(mlir::raw_indented_ostream &os) const override;
   AnyValue emitTransfer(AnyValue argValue, ExprDest &dest,
                         IREmitter &emitter) const;
@@ -790,12 +806,18 @@ struct FunctionTypeNode final : public ExprNode {
                    ArrayRef<ParsedArgument> parsedArgs,
                    const ParsedArgument &resultArg, FnEffects effects,
                    bool isThin, const ExprNode *thrownTypeExpr,
+                   const ExprNode *abiExpr,
+                   NestedOriginAccess nestedOriginAccess,
+                   ArrayRef<ParsedOriginAccess> refinedAccesses,
                    const ExprNode *originExpr,
-
+                   std::optional<ArgConvention> closureConvention,
                    ArrayRef<ParsedConstraint> parsedConstraints, SMLoc endLoc)
       : ExprNode(kFunctionType), baseLoc(baseLoc), parsedParams(parsedParams),
         parsedArgs(parsedArgs), resultArg(resultArg), effects(effects),
-        isThin(isThin), thrownTypeExpr(thrownTypeExpr), originExpr(originExpr),
+        isThin(isThin), thrownTypeExpr(thrownTypeExpr), abiExpr(abiExpr),
+        nestedOriginAccess(nestedOriginAccess),
+        refinedAccesses(refinedAccesses), originExpr(originExpr),
+        closureConvention(closureConvention),
         parsedConstraints(parsedConstraints), endLoc(endLoc) {}
 
   SMLoc baseLoc;
@@ -805,7 +827,11 @@ struct FunctionTypeNode final : public ExprNode {
   FnEffects effects;
   bool isThin;
   const ExprNode *thrownTypeExpr;
+  const ExprNode *abiExpr; // `abi(x)` operand, else null
+  NestedOriginAccess nestedOriginAccess;
+  ArrayRef<ParsedOriginAccess> refinedAccesses;
   const ExprNode *originExpr;
+  std::optional<ArgConvention> closureConvention;
   ArrayRef<ParsedConstraint> parsedConstraints; // Trailing body constraints
   SMLoc endLoc;
 
@@ -849,14 +875,14 @@ struct LambdaNode final : public ExprNode {
   LambdaNode(SMLoc baseLoc, ArrayRef<ParsedArgument> parsedParams,
              ArrayRef<ParsedArgument> parsedArgs,
              const ParsedArgument &resultArg, FnEffects effects,
-             const ExprNode *thrownTypeExpr,
+             const ExprNode *thrownTypeExpr, const ExprNode *abiExpr,
              ArrayRef<std::tuple<StringRef, CaptureConvention, SMLoc>> captures,
              bool hasExplicitCaptureList,
              std::optional<CaptureConvention> captureAllByConvention,
              const ExprNode *body, SMLoc endLoc)
       : ExprNode(kLambda), baseLoc(baseLoc), parsedParams(parsedParams),
         parsedArgs(parsedArgs), resultArg(resultArg), effects(effects),
-        thrownTypeExpr(thrownTypeExpr), captures(captures),
+        thrownTypeExpr(thrownTypeExpr), abiExpr(abiExpr), captures(captures),
         hasExplicitCaptureList(hasExplicitCaptureList),
         captureAllByConvention(captureAllByConvention), body(body),
         endLoc(endLoc) {}
@@ -867,6 +893,7 @@ struct LambdaNode final : public ExprNode {
   const ParsedArgument &resultArg;       // -> result_type (default if elided)
   FnEffects effects;                     // raises, async, etc.
   const ExprNode *thrownTypeExpr;        // explicit `raises T`, else null
+  const ExprNode *abiExpr;               // `abi(x)` operand, else null
   // The capture list `{...}` decomposes into two parts that are NOT mutually
   // exclusive and may both be set by a single list (e.g. `{mut, x}`):
   //
@@ -928,11 +955,6 @@ struct MagicFunctionNode final : public ExprNode {
                                           IREmitter &emitter) const;
 
 private:
-  /// Helper to validate and extract the type argument for struct field
-  /// reflection magic functions. Returns the PValue if valid, or emits an
-  /// error and returns std::nullopt.
-  std::optional<PValue>
-  getValidatedStructTypeArg(IREmitter &emitter, StringRef publicApiName) const;
 };
 
 } // namespace M::KGEN::LIT

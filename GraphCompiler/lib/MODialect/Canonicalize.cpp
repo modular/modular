@@ -354,6 +354,21 @@ LogicalResult AllGatherOp::fold(FoldAdaptor adaptor,
 }
 
 //===----------------------------------------------------------------------===//
+// AllGatherConcatOp
+//===----------------------------------------------------------------------===//
+LogicalResult AllGatherConcatOp::fold(FoldAdaptor adaptor,
+                                      SmallVectorImpl<OpFoldResult> &results) {
+  // The verifier ensures that with 1 input, there is exactly 1 output.
+  if (getInputs().size() == 1 &&
+      getInputs()[0].getType() == getOutputs()[0].getType()) {
+    results.push_back(getInputs()[0]);
+    results.push_back(getInChain());
+    return success();
+  }
+  return failure();
+}
+
+//===----------------------------------------------------------------------===//
 // DistributedScatterOp
 //===----------------------------------------------------------------------===//
 LogicalResult
@@ -400,17 +415,50 @@ OpFoldResult AssertOp::fold(FoldAdaptor adaptor) {
 }
 
 //===----------------------------------------------------------------------===//
-// ArgMaxOp
+// ArgMaxOp / ArgMinOp
 //===----------------------------------------------------------------------===//
-LogicalResult ArgMaxOp::canonicalize(ArgMaxOp op, PatternRewriter &rewriter) {
-  return canonicalizeStaticNegativeIndicesInPlace(op, 1, rewriter);
+
+// An arg_max or arg_min over a length-1 axis is 0 everywhere:
+//   arg_max(x : [M, 1]) [axis = 1]  =>  static.broadcast_to(0 : [1]) : [M, 1]
+// Its reduced dimension stays 1, which a generated rowwise kernel can't
+// express as a per-row output. A static broadcast can't produce an unknown
+// (`?`) dimension, so those results keep the op.
+template <typename Op>
+LogicalResult replaceUnitAxisArgExtremumWithZeros(Op op,
+                                                  PatternRewriter &rewriter) {
+  std::optional<int64_t> axis = op.getReductionAxis();
+  TensorType inputTy = op.getInput().getType();
+  TensorType resultTy = op.getResult().getType();
+  MOSH::ShapeAttr resultShape = resultTy.getShape();
+  if (!axis || inputTy.getShape().getIntDim(*axis) != 1 ||
+      !op.getOutputParamDecls().empty() ||
+      !resultTy.getElementType().isInteger() ||
+      llvm::any_of(llvm::seq<int64_t>(0, resultShape.getRank()),
+                   [&](int64_t dim) {
+                     return isa<KGEN::UnknownAttr>(resultShape[dim]);
+                   }))
+    return failure();
+  Type elementType = resultTy.getElementType();
+  SmallVector<uint8_t> zeroBytes(elementType.getIntOrFloatBitWidth() / 8, 0);
+  auto zero = ConstantOp::create(
+      rewriter, op.getLoc(),
+      resultTy.cloneWith(
+          MOSH::ShapeAttr::get({1}, MOSH::ShapeType::get(op.getContext()))),
+      ArrayElementsAttr::get(zeroBytes, ArrayType::get(1, elementType)));
+  rewriter.replaceOpWithNewOp<Static::BroadcastToOp>(op, resultTy, zero);
+  return success();
 }
 
-//===----------------------------------------------------------------------===//
-// ArgMinOp
-//===----------------------------------------------------------------------===//
+LogicalResult ArgMaxOp::canonicalize(ArgMaxOp op, PatternRewriter &rewriter) {
+  if (succeeded(canonicalizeStaticNegativeIndicesInPlace(op, 1, rewriter)))
+    return success();
+  return replaceUnitAxisArgExtremumWithZeros(op, rewriter);
+}
+
 LogicalResult ArgMinOp::canonicalize(ArgMinOp op, PatternRewriter &rewriter) {
-  return canonicalizeStaticNegativeIndicesInPlace(op, 1, rewriter);
+  if (succeeded(canonicalizeStaticNegativeIndicesInPlace(op, 1, rewriter)))
+    return success();
+  return replaceUnitAxisArgExtremumWithZeros(op, rewriter);
 }
 
 //===----------------------------------------------------------------------===//
@@ -1239,14 +1287,6 @@ OpFoldResult RangeOp::fold(FoldAdaptor adaptor) {
 }
 
 //===----------------------------------------------------------------------===//
-// ReduceMulOp
-//===----------------------------------------------------------------------===//
-LogicalResult ReduceMulOp::canonicalize(ReduceMulOp op,
-                                        PatternRewriter &rewriter) {
-  return canonicalizeStaticNegativeIndicesInPlace(op, 1, rewriter);
-}
-
-//===----------------------------------------------------------------------===//
 // RebindOp
 //===----------------------------------------------------------------------===//
 LogicalResult RebindOp::canonicalize(RebindOp op,
@@ -1425,18 +1465,32 @@ LogicalResult Shape::ToTensorOp::canonicalize(Shape::ToTensorOp op,
 namespace {
 /// Moves ops that read only constants and weights out of a side-stream body,
 /// so exec-invariant code motion can lift them to init.
+///
+/// Only ops whose tensor results have static shapes move. A constant
+/// broadcast to a runtime shape cannot reach init, so moving it only leaves
+/// it as its own kernel on the main stream, in front of the fork, where it
+/// can no longer fuse into the body's elementwise consumer. An op whose
+/// operand such an op produces stays too, or it would precede its producer.
 struct HoistConstantDerivedOps : public OpRewritePattern<SequenceOp> {
   using OpRewritePattern<SequenceOp>::OpRewritePattern;
 
   LogicalResult matchAndRewrite(SequenceOp seq,
                                 PatternRewriter &rewriter) const override {
     bool changed = false;
-    Block &body = seq.getBodyRegion().front();
+    Region &region = seq.getBodyRegion();
+    Block &body = region.front();
     for (Operation &op :
          llvm::make_early_inc_range(body.without_terminator())) {
+      bool staticResults = llvm::all_of(op.getResultTypes(), [](Type type) {
+        auto tensorTy = dyn_cast<TensorType>(type);
+        return !tensorTy || tensorTy.hasStaticShape();
+      });
+      bool operandsOutside = llvm::none_of(op.getOperands(), [&](Value v) {
+        return region.isAncestor(v.getParentRegion());
+      });
       // An op with regions may read block arguments from inside them, which
       // the producer walk does not see.
-      if (op.getNumRegions() == 0 &&
+      if (op.getNumRegions() == 0 && staticResults && operandsOutside &&
           dataflowGraphFoldsToConstants<ConstantLike, ChainCreateOp>(&op)) {
         rewriter.moveOpBefore(&op, seq);
         changed = true;

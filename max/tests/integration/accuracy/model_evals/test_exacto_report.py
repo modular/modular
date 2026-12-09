@@ -546,6 +546,93 @@ def test_tau2_rows_index_tasks_by_id_and_trials_from_zero() -> None:
     assert [r["error"] for r in rows] == [None, "agent_error"]
 
 
+def _agent_turn(
+    completion_tokens: int | None, finish_reason: str = "stop"
+) -> dict[str, Any]:
+    usage = (
+        None
+        if completion_tokens is None
+        else {"completion_tokens": completion_tokens, "prompt_tokens": 1000}
+    )
+    return {
+        "role": "assistant",
+        "usage": usage,
+        "raw_data": {"finish_reason": finish_reason},
+    }
+
+
+# tau2 opens every conversation with this message; no model produced it.
+GREETING = {
+    "role": "assistant",
+    "content": "Hi! How can I help you today?",
+    "cost": 0.0,
+    "usage": None,
+    "raw_data": None,
+}
+
+
+def _tau2_log_with_messages(
+    *messages: list[dict[str, Any]],
+) -> dict[str, Any]:
+    log = json.loads(json.dumps(TAU2_LOG))
+    for sim, sim_messages in zip(log["simulations"], messages, strict=True):
+        sim["messages"] = sim_messages
+    return log
+
+
+def test_tau2_rows_count_agent_turns_and_their_output_tokens() -> None:
+    log = _tau2_log_with_messages(
+        [
+            GREETING,
+            {"role": "user", "content": "Cancel my booking."},
+            _agent_turn(120, "tool_calls"),
+            {"role": "tool", "content": "{}"},
+            _agent_turn(300),
+        ],
+        [GREETING, _agent_turn(50, "length")],
+    )
+    rows, summary = exacto_report.parse_tau2_log(log)
+    assert [
+        (
+            r["agent_turns"],
+            r["completion_tokens"],
+            r["max_turn_completion_tokens"],
+            r["length_capped_turns"],
+        )
+        for r in rows
+    ] == [(2, 420, 300, 0), (1, 50, 50, 1)]
+    assert summary["mean_output_tokens"] == 235.0
+    assert summary["p50_output_tokens"] == 235.0
+    assert summary["length_capped_turns"] == 1
+
+
+def test_tau2_rows_finish_on_the_termination_reason() -> None:
+    rows, _ = exacto_report.parse_tau2_log(TAU2_LOG)
+    assert [r["finish_reason"] for r in rows] == ["user_stop", "agent_error"]
+
+
+def test_tau2_tokens_are_unknown_when_a_turn_lacks_usage() -> None:
+    # A partial sum would read as a short conversation, so report none.
+    log = _tau2_log_with_messages(
+        [GREETING, _agent_turn(120), _agent_turn(None)],
+        [GREETING, _agent_turn(80)],
+    )
+    rows, summary = exacto_report.parse_tau2_log(log)
+    assert [r["completion_tokens"] for r in rows] == [None, 80]
+    assert [r["max_turn_completion_tokens"] for r in rows] == [None, 80]
+    assert [r["agent_turns"] for r in rows] == [2, 1]
+    assert summary["mean_output_tokens"] == 80.0
+
+
+def test_tau2_simulation_that_never_reached_the_agent_has_no_tokens() -> None:
+    rows, summary = exacto_report.parse_tau2_log(TAU2_LOG)
+    assert [(r["agent_turns"], r["completion_tokens"]) for r in rows] == [
+        (0, 0),
+        (0, 0),
+    ]
+    assert summary["mean_output_tokens"] == 0.0
+
+
 def test_gpqa_config_records_the_endpoint_and_parity_knobs() -> None:
     rows, summary = exacto_report.parse_openbench_log(OPENBENCH_LOG)
     assert exacto_report.eval_config("openbench", summary, rows) == {
@@ -572,12 +659,166 @@ def test_tau2_config_names_the_user_simulator_and_a_subset() -> None:
         "temperature": 0.0,
         "reasoning_effort": "high",
         "user_llm": "gemini/gemini-2.5-flash",
+        "user_api_base": None,
+        "user_max_tokens": None,
+        "reasoning_passback": None,
         "sample_size": 2,
     }
     summary["full_task_count"] = 2
     assert (
         exacto_report.eval_config("tau2", summary, rows)["sample_size"] is None
     )
+
+
+def _tau2_log_with_user(user_info: dict[str, Any]) -> dict[str, Any]:
+    log = json.loads(json.dumps(TAU2_LOG))
+    log["info"]["user_info"] = user_info
+    return log
+
+
+def test_a_third_party_simulator_has_no_endpoint_and_is_not_self() -> None:
+    _, summary = exacto_report.parse_tau2_log(TAU2_LOG)
+    assert summary["user_api_base"] is None
+    assert summary["self_simulated"] is False
+
+
+def test_a_pinned_simulator_records_its_own_endpoint() -> None:
+    log = _tau2_log_with_user(
+        {
+            "llm": "openai/google/gemma-4-31b-it",
+            "llm_args": {
+                "api_base": "https://sim.example/v1",
+                "api_key_env": "EXACTO_USER_API_KEY",
+                "max_tokens": 8192,
+            },
+        }
+    )
+    rows, summary = exacto_report.parse_tau2_log(log)
+    assert summary["user_api_base"] == "https://sim.example"
+    assert summary["self_simulated"] is False
+    # Same simulator name on another endpoint must not share a config hash.
+    config = exacto_report.eval_config("tau2", summary, rows)
+    assert config["user_api_base"] == "https://sim.example"
+    assert config["user_max_tokens"] == 8192
+
+
+def test_the_endpoint_under_test_playing_the_customer_is_self_simulation() -> (
+    None
+):
+    log = _tau2_log_with_user(
+        {
+            "llm": "openai/served-name",
+            "llm_args": {"api_base": "http://localhost:8000/v1"},
+        }
+    )
+    rows, summary = exacto_report.parse_tau2_log(log)
+    assert summary["self_simulated"] is True
+    # Already identified by base_url, so a self-simulated config is unchanged.
+    config = exacto_report.eval_config("tau2", summary, rows)
+    assert config["user_api_base"] is None
+    assert config["user_max_tokens"] is None
+
+
+def test_the_same_model_on_another_endpoint_is_not_self_simulation() -> None:
+    # A reference engine serving the model under test can play the customer
+    # for a comparison run; that is a pinned simulator, not self-simulation.
+    log = _tau2_log_with_user(
+        {
+            "llm": "openai/served-name",
+            "llm_args": {"api_base": "https://sim.example/v1"},
+        }
+    )
+    _, summary = exacto_report.parse_tau2_log(log)
+    assert summary["self_simulated"] is False
+
+
+def test_empty_simulator_attempts_are_counted_by_finish_reason() -> None:
+    log = json.loads(json.dumps(TAU2_LOG))
+    sims = log["simulations"]
+    # A retry recovered after one empty attempt.
+    sims[0]["messages"] = [
+        {"role": "assistant", "content": "How can I help?"},
+        {
+            "role": "user",
+            "content": "Cancel my booking.",
+            "raw_data": {"exacto_empty_turns": ["stop"]},
+        },
+        {"role": "user", "content": "Thanks.", "raw_data": {}},
+    ]
+    # Every attempt came back empty, so the task ended as a user_error.
+    sims[1]["messages"] = [
+        {
+            "role": "user",
+            "content": "",
+            "raw_data": {"exacto_empty_turns": ["stop", "length", "None"]},
+        },
+    ]
+    rows, summary = exacto_report.parse_tau2_log(log)
+    assert [r["empty_user_turns"] for r in rows] == [1, 3]
+    assert summary["empty_user_turns"] == 4
+    assert summary["empty_user_turn_finish_reasons"] == {
+        "stop": 2,
+        "length": 1,
+        "None": 1,
+    }
+
+
+def test_a_failed_request_is_an_error_with_its_message() -> None:
+    log = json.loads(json.dumps(TAU2_LOG))
+    sims = log["simulations"]
+    sims[0]["termination_reason"] = "agent_error"
+    sims[0]["reward_info"] = {
+        "reward": 0.0,
+        "info": {
+            "exacto_request_error": "BadRequestError: input length 131550 "
+            "leaves no generation position"
+        },
+    }
+    rows, summary = exacto_report.parse_tau2_log(log)
+    assert rows[0]["reward"] == 0.0
+    assert rows[0]["error"].startswith("BadRequestError: input length")
+    assert summary["request_errors"] == 1
+    assert summary["errors"] >= 1
+
+
+def test_a_run_without_empty_simulator_turns_records_zero() -> None:
+    _, summary = exacto_report.parse_tau2_log(TAU2_LOG)
+    assert summary["empty_user_turns"] == 0
+    assert summary["empty_user_turn_finish_reasons"] == {}
+
+
+def test_reasoning_passback_is_recorded_and_splits_the_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The fixture's one errored simulation is over the default budget.
+    monkeypatch.setenv("EVAL_MAX_ERROR_RATE", "0")
+    log_path = tmp_path / "tau2-results.json"
+    log_path.write_text(json.dumps(TAU2_LOG))
+
+    def run(passback: str) -> tuple[dict[str, Any], dict[str, Any]]:
+        out = tmp_path / passback
+        exacto_report.main(
+            [
+                "--harness=tau2",
+                f"--log={log_path}",
+                "--dataset=taubench_airline",
+                f"--out-dir={out}",
+                "--metric-prefix=EXACTO_TAUBENCH",
+                f"--reasoning-passback={passback}",
+            ]
+        )
+        return (
+            json.loads((out / "score.json").read_text()),
+            json.loads((out / "config.json").read_text()),
+        )
+
+    on_score, on_config = run("on")
+    off_score, off_config = run("off")
+    assert on_score["reasoning_passback"] is True
+    assert off_score["reasoning_passback"] is False
+    assert on_config["reasoning_passback"] is True
+    # Off is what every run before the switch did, so it keeps their config.
+    assert off_config["reasoning_passback"] is None
 
 
 def test_an_unknown_full_count_keeps_the_subset_size() -> None:
@@ -593,3 +834,203 @@ def test_config_json_is_written_beside_the_score(tmp_path: Path) -> None:
         str(tmp_path), "gpqa_diamond", rows, summary, "EXACTO_GPQA", config
     )
     assert json.loads((tmp_path / "config.json").read_text()) == config
+
+
+def test_a_vgi_log_records_its_media_manifest_and_rejected_requests() -> None:
+    log = json.loads(json.dumps(OPENBENCH_LOG))
+    log["eval"]["task"] = "vgi_bench"
+    log["eval"]["metadata"] = {
+        "harness": "OpenRouterTeam/benchmark-harness",
+        "media_manifest_hash": "8726" + "0" * 60,
+    }
+    log["samples"][2]["scores"]["mcq_scorer"] = {
+        "value": "I",
+        "answer": None,
+        "explanation": "Model error: HTTP 400: video fetch failed",
+    }
+    _, summary = exacto_report.parse_openbench_log(log)
+    assert summary["media_manifest_hash"] == "8726" + "0" * 60
+    assert summary["model_errors_scored_wrong"] == 1
+    # Scored 0 like the harness, so not an error against the budget.
+    assert summary["errors"] == 0
+
+
+def test_rejected_requests_past_the_budget_fail_the_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # They stay in the accuracy as 0, but a server that refuses most videos
+    # must not report that deflated score as a clean run.
+    monkeypatch.delenv("EVAL_MAX_ERROR_RATE", raising=False)
+    summary = {"total": 10, "errors": 0, "model_errors_scored_wrong": 2}
+    with pytest.raises(SystemExit):
+        exacto_report._enforce_error_budget(summary)
+
+
+def test_rejected_requests_within_the_budget_pass(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("EVAL_MAX_ERROR_RATE", raising=False)
+    exacto_report._enforce_error_budget(
+        {"total": 10, "errors": 0, "model_errors_scored_wrong": 1}
+    )
+
+
+def test_vgi_bench_is_a_known_dataset() -> None:
+    assert "vgi_bench" in exacto_report.DATASETS
+
+
+TAU2_REQUEST = {
+    "role": "user",
+    "content": "Cancel booking ABC.",
+    "usage": {"completion_tokens": 8, "prompt_tokens": 400},
+    "raw_data": {"finish_reason": "stop"},
+}
+TAU2_ANSWER = {
+    "role": "assistant",
+    "content": "That booking cannot be cancelled.",
+    "timestamp": "2026-11-04T22:05:20.369381",
+    "usage": {"completion_tokens": 9, "prompt_tokens": 1000},
+    "raw_data": {"finish_reason": "stop", "message": {}},
+}
+TAU2_MESSAGES: list[dict[str, Any]] = [
+    GREETING,
+    TAU2_REQUEST,
+    {
+        "role": "assistant",
+        "content": None,
+        "timestamp": "2026-11-04T22:05:13.128012",
+        "usage": {"completion_tokens": 40, "prompt_tokens": 900},
+        "tool_calls": [
+            {"id": "t1", "name": "get_reservation", "arguments": {"id": "ABC"}},
+            {"id": "t2", "name": "cancel", "arguments": {"id": "ABC"}},
+        ],
+        "raw_data": {
+            "finish_reason": "tool_calls",
+            "message": {"reasoning_content": "Look it up first."},
+        },
+    },
+    {
+        "role": "tool",
+        "id": "t1",
+        "content": '{"id": "ABC"}',
+        "requestor": "assistant",
+        "error": False,
+    },
+    {
+        "role": "tool",
+        "id": "t2",
+        "content": "Error: basic economy cannot be cancelled",
+        "requestor": "assistant",
+        "error": True,
+    },
+    TAU2_ANSWER,
+    {"role": "user", "content": "OK, thanks.\n\n###STOP###"},
+]
+
+
+def test_tau2_turns_are_the_agents_model_calls() -> None:
+    opening, turns = exacto_report.tau2_turns(TAU2_MESSAGES)
+
+    assert opening == [
+        {"role": "assistant", "content": "Hi! How can I help you today?"},
+        {"role": "user", "content": "Cancel booking ABC."},
+    ]
+    assert turns == [
+        {
+            "timestamp": "2026-11-04T22:05:13.128012",
+            "finish_reason": "tool_calls",
+            "prompt_tokens": 900,
+            "completion_tokens": 40,
+            "reasoning": "Look it up first.",
+            "response": None,
+            "tool_calls": [
+                {
+                    "id": "t1",
+                    "name": "get_reservation",
+                    "arguments": '{"id": "ABC"}',
+                    "output": '{"id": "ABC"}',
+                    "error": None,
+                },
+                {
+                    "id": "t2",
+                    "name": "cancel",
+                    "arguments": '{"id": "ABC"}',
+                    "output": "Error: basic economy cannot be cancelled",
+                    "error": "Error: basic economy cannot be cancelled",
+                },
+            ],
+            "reply": None,
+        },
+        {
+            "timestamp": "2026-11-04T22:05:20.369381",
+            "finish_reason": "stop",
+            "prompt_tokens": 1000,
+            "completion_tokens": 9,
+            "reasoning": None,
+            "response": "That booking cannot be cancelled.",
+            "tool_calls": [],
+            "reply": "OK, thanks.\n\n###STOP###",
+        },
+    ]
+
+
+def test_tau2_rows_carry_the_conversation_their_counts_describe() -> None:
+    log = _tau2_log_with_messages(
+        TAU2_MESSAGES,
+        # The simulated user can end the conversation before the agent answers.
+        [GREETING, {"role": "user", "content": "Cancel ABC.\n\n###STOP###"}],
+    )
+
+    rows, _ = exacto_report.parse_tau2_log(log)
+
+    opening, turns = exacto_report.tau2_turns(TAU2_MESSAGES)
+    assert (rows[0]["opening"], rows[0]["turns"]) == (opening, turns)
+    assert (
+        rows[0]["agent_turns"],
+        rows[0]["completion_tokens"],
+        rows[0]["max_turn_completion_tokens"],
+    ) == (len(turns), 49, 40)
+    assert len(rows[1]["opening"]) == 2
+    assert (rows[1]["turns"], rows[1]["agent_turns"]) == ([], 0)
+
+
+def test_tau2_tool_output_the_user_asked_for_is_a_reply() -> None:
+    _, turns = exacto_report.tau2_turns(
+        [
+            TAU2_ANSWER,
+            {"role": "user", "content": None, "tool_calls": [{"id": "u1"}]},
+            {
+                "role": "tool",
+                "id": "u1",
+                "content": "Airplane mode is off.",
+                "requestor": "user",
+                "error": False,
+            },
+        ]
+    )
+
+    assert turns[0]["tool_calls"] == []
+    assert turns[0]["reply"] == "Airplane mode is off."
+
+
+def test_tau2_outputs_with_no_matching_call_are_kept() -> None:
+    opening, turns = exacto_report.tau2_turns(
+        [
+            {"role": "tool", "id": "early", "content": "before any call"},
+            {
+                **TAU2_ANSWER,
+                # MAX names the field reasoning, other servers reasoning_content.
+                "raw_data": {
+                    "finish_reason": "stop",
+                    "message": {"reasoning": "Plan."},
+                },
+            },
+            {"role": "tool", "id": "stray", "content": "x", "error": False},
+        ]
+    )
+
+    assert opening == [{"role": "tool", "content": "before any call"}]
+    assert turns[0]["reasoning"] == "Plan."
+    assert turns[0]["tool_calls"] == [
+        {"id": "stray", "output": "x", "error": None}
+    ]

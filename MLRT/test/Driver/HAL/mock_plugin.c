@@ -16,14 +16,23 @@
 /// struct with deterministic stub behaviour:
 ///
 ///   - 2 mock devices, or 1 when MOCK_DEVICE_COUNT=1
+///   - implements the header's interface version, or the one that
+///     MOCK_VERSION_MAJOR and MOCK_VERSION_MINOR name
 ///   - status_message returns standard strings for all predefined codes
 ///   - no device pair is peer-accessible; enabling peer access is refused
+///   - trace capture is refused
 ///   - memory alloc returns malloc'd blocks; free calls free()
 ///   - queue/event/bundle/function operations succeed silently
+///   - MOCK_FAIL_CALL names an entry point to refuse with
+///     M_DRIVER_STATUS_UNSUPPORTED
+///   - MOCK_MAX_CONTEXTS_PER_DEVICE caps the live contexts on each device and
+///     reports the cap as `max_contexts_per_device`
 
 #include "HAL/M_driver_api.h"
 
+#include <stdatomic.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -38,7 +47,10 @@
 
 static int g_driver_sentinel;
 static int g_device_sentinels[MOCK_MAX_DEVICE_COUNT];
-static int g_context_sentinel;
+// One handle per device, so tests can tell contexts on different devices
+// apart and destroying one tells which device it belonged to.
+static int g_context_sentinels[MOCK_MAX_DEVICE_COUNT];
+static _Atomic int64_t g_live_contexts[MOCK_MAX_DEVICE_COUNT];
 static int g_queue_sentinel;
 static int g_event_sentinel;
 static int g_bundle_sentinel;
@@ -60,12 +72,22 @@ static int g_function_sentinel;
 
 static _Thread_local bool g_stall_armed = false;
 
+// One entry point a test counts the calls of, set by M_driver_mock_count_calls
+// rather than the environment, which a test cannot change safely while other
+// threads read it.
+static _Atomic(const char *) g_counted_call = NULL;
+static _Atomic int64_t g_call_count = 0;
+
 static long mock_stall_ms(void) {
   const char *env = getenv("MOCK_STALL_MS");
   return env != NULL ? atol(env) : 5000;
 }
 
+/// Called on entry by every entry point, so it also counts calls.
 static void mock_maybe_stall(const char *name) {
+  const char *counted = atomic_load(&g_counted_call);
+  if (counted != NULL && strcmp(counted, name) == 0)
+    atomic_fetch_add(&g_call_count, 1);
   if (!g_stall_armed)
     return;
   const char *target = getenv("MOCK_STALL_CALL");
@@ -82,6 +104,58 @@ static void mock_maybe_stall(const char *name) {
 /// to resolve out of this plugin; the runtime never calls it.
 M_DRIVER_API_EXPORT
 void M_driver_mock_arm_stall(void) { g_stall_armed = true; }
+
+/// Counts the calls to the entry point `name`, from zero, on every thread;
+/// null stops counting. `name` must outlive the count. Exported for tests.
+M_DRIVER_API_EXPORT
+void M_driver_mock_count_calls(const char *name) {
+  atomic_store(&g_counted_call, NULL);
+  atomic_store(&g_call_count, 0);
+  atomic_store(&g_counted_call, name);
+}
+
+/// The calls counted since the last M_driver_mock_count_calls.
+M_DRIVER_API_EXPORT
+int64_t M_driver_mock_call_count(void) { return atomic_load(&g_call_count); }
+
+/// Whether MOCK_FAIL_CALL names `name`, the entry point being called.
+static bool mock_refuses(const char *name) {
+  const char *target = getenv("MOCK_FAIL_CALL");
+  return target != NULL && strcmp(target, name) == 0;
+}
+
+/// The MOCK_MAX_CONTEXTS_PER_DEVICE cap, or 0 when there is none.
+static int64_t mock_max_contexts_per_device(void) {
+  const char *env = getenv("MOCK_MAX_CONTEXTS_PER_DEVICE");
+  return env != NULL ? atoll(env) : 0;
+}
+
+// ---------------------------------------------------------------------------
+// Version negotiation and create failure
+//
+// MOCK_VERSION_MAJOR and MOCK_VERSION_MINOR make the mock implement another
+// interface version, as a plugin built against another header would.
+// MOCK_VERSION_UNREPORTED=1 makes M_driver_create refuse the host's version
+// without writing back its own. MOCK_CREATE_FAIL=1 makes M_driver_create fail
+// and return a handle that only describes the failure, as the header allows.
+// ---------------------------------------------------------------------------
+
+#define MOCK_STATUS_CREATE_FAILED M_DRIVER_STATUS_CUSTOM_CODES_BASE
+
+static int g_failed_driver_sentinel;
+static int64_t g_live_failed_drivers;
+
+static uint32_t mock_version_part(const char *name, uint32_t fallback) {
+  const char *env = getenv(name);
+  return env != NULL ? (uint32_t)strtoul(env, NULL, 10) : fallback;
+}
+
+/// The number of failure handles M_driver_create returned that are not yet
+/// destroyed. Exported for tests; the runtime never calls it.
+M_DRIVER_API_EXPORT
+int64_t M_driver_mock_live_failed_drivers(void) {
+  return g_live_failed_drivers;
+}
 
 static int64_t mock_device_count(void) {
   const char *env = getenv("MOCK_DEVICE_COUNT");
@@ -163,6 +237,11 @@ M_driver_status_t M_driver_status_message(M_driver_driver_t driver,
   case M_DRIVER_STATUS_UNIMPLEMENTED:
     msg = "unimplemented";
     break;
+  case MOCK_STATUS_CREATE_FAILED:
+    if (driver != (M_driver_driver_t)&g_failed_driver_sentinel)
+      return M_DRIVER_STATUS_ARGUMENT_OUT_OF_RANGE;
+    msg = "mock create failed on request";
+    break;
   default:
     return M_DRIVER_STATUS_ARGUMENT_OUT_OF_RANGE;
   }
@@ -182,13 +261,25 @@ M_driver_status_t M_driver_create(M_driver_version *version,
   if (!version || !driver)
     return M_DRIVER_STATUS_INVALID_ARG;
 
-  if (version->major != M_DRIVER_INTERFACE_VERSION_MAJOR)
+  const char *unreported = getenv("MOCK_VERSION_UNREPORTED");
+  if (unreported != NULL && strcmp(unreported, "1") == 0)
     return M_DRIVER_STATUS_INCOMPATIBLE_VERSION;
 
-  // Write back the mock plugin's version.
-  version->major = M_DRIVER_INTERFACE_VERSION_MAJOR;
-  version->minor = M_DRIVER_INTERFACE_VERSION_MINOR;
+  uint32_t host_major = version->major;
+  version->major =
+      mock_version_part("MOCK_VERSION_MAJOR", M_DRIVER_INTERFACE_VERSION_MAJOR);
+  version->minor =
+      mock_version_part("MOCK_VERSION_MINOR", M_DRIVER_INTERFACE_VERSION_MINOR);
   version->patch = M_DRIVER_INTERFACE_VERSION_PATCH;
+  if (host_major != version->major)
+    return M_DRIVER_STATUS_INCOMPATIBLE_VERSION;
+
+  const char *fail = getenv("MOCK_CREATE_FAIL");
+  if (fail != NULL && strcmp(fail, "1") == 0) {
+    ++g_live_failed_drivers;
+    *driver = (M_driver_driver_t)&g_failed_driver_sentinel;
+    return MOCK_STATUS_CREATE_FAILED;
+  }
 
   *driver = (M_driver_driver_t)&g_driver_sentinel;
   return M_DRIVER_STATUS_SUCCESS;
@@ -197,7 +288,8 @@ M_driver_status_t M_driver_create(M_driver_version *version,
 M_DRIVER_API_EXPORT
 M_driver_status_t M_driver_destroy(M_driver_driver_t driver) {
   mock_maybe_stall(__func__);
-  (void)driver;
+  if (driver == (M_driver_driver_t)&g_failed_driver_sentinel)
+    --g_live_failed_drivers;
   return M_DRIVER_STATUS_SUCCESS;
 }
 
@@ -215,8 +307,10 @@ M_driver_status_t M_driver_property(M_driver_driver_t handle,
 
   if (strcmp(property_name, M_DRIVER_PROPERTY_VERSION) == 0) {
     M_driver_version *v = (M_driver_version *)value;
-    v->major = M_DRIVER_INTERFACE_VERSION_MAJOR;
-    v->minor = M_DRIVER_INTERFACE_VERSION_MINOR;
+    v->major = mock_version_part("MOCK_VERSION_MAJOR",
+                                 M_DRIVER_INTERFACE_VERSION_MAJOR);
+    v->minor = mock_version_part("MOCK_VERSION_MINOR",
+                                 M_DRIVER_INTERFACE_VERSION_MINOR);
     v->patch = M_DRIVER_INTERFACE_VERSION_PATCH;
     return M_DRIVER_STATUS_SUCCESS;
   }
@@ -260,8 +354,26 @@ M_driver_status_t M_driver_device_property(M_driver_device_t device,
   (void)device;
   if (!property_name || !value)
     return M_DRIVER_STATUS_INVALID_ARG;
+  if (strcmp(property_name, M_DRIVER_DEVICE_PROPERTY_NAME) == 0) {
+    strcpy((char *)value, "mock");
+    return M_DRIVER_STATUS_SUCCESS;
+  }
   if (strcmp(property_name, M_DRIVER_DEVICE_PROPERTY_HOST_UNIFIED) == 0) {
     *(int64_t *)value = 0;
+    return M_DRIVER_STATUS_SUCCESS;
+  }
+  int64_t max_contexts = mock_max_contexts_per_device();
+  if (max_contexts > 0 &&
+      strcmp(property_name, M_DRIVER_DEVICE_PROPERTY_MAX_CONTEXTS_PER_DEVICE) ==
+          0) {
+    *(int64_t *)value = max_contexts;
+    return M_DRIVER_STATUS_SUCCESS;
+  }
+  // Opt-in, so tests that expect no arch from the mock keep getting none.
+  const char *arch = getenv("MOCK_DEVICE_ARCH");
+  if (arch && strcmp(property_name, M_DRIVER_DEVICE_PROPERTY_ARCH) == 0 &&
+      strlen(arch) <= M_DRIVER_DEVICE_PROPERTY_MAX_LEN) {
+    strcpy((char *)value, arch);
     return M_DRIVER_STATUS_SUCCESS;
   }
   return M_DRIVER_STATUS_UNKNOWN_PROPERTY_NAME;
@@ -302,17 +414,27 @@ M_DRIVER_API_EXPORT
 M_driver_status_t M_driver_context_create(M_driver_device_t device,
                                           M_driver_context_t *context) {
   mock_maybe_stall(__func__);
-  (void)device;
   if (!context)
     return M_DRIVER_STATUS_INVALID_ARG;
-  *context = (M_driver_context_t)&g_context_sentinel;
+  ptrdiff_t device_id = (int *)device - g_device_sentinels;
+  if (device_id < 0 || device_id >= MOCK_MAX_DEVICE_COUNT)
+    return M_DRIVER_STATUS_BAD_DEVICE;
+  if (mock_refuses(__func__))
+    return M_DRIVER_STATUS_UNSUPPORTED;
+  int64_t max_contexts = mock_max_contexts_per_device();
+  if (max_contexts > 0 && g_live_contexts[device_id] >= max_contexts)
+    return M_DRIVER_STATUS_UNSUPPORTED;
+  ++g_live_contexts[device_id];
+  *context = (M_driver_context_t)&g_context_sentinels[device_id];
   return M_DRIVER_STATUS_SUCCESS;
 }
 
 M_DRIVER_API_EXPORT
 M_driver_status_t M_driver_context_destroy(M_driver_context_t context) {
   mock_maybe_stall(__func__);
-  (void)context;
+  if (!context)
+    return M_DRIVER_STATUS_BAD_CONTEXT;
+  --g_live_contexts[(int *)context - g_context_sentinels];
   return M_DRIVER_STATUS_SUCCESS;
 }
 
@@ -324,6 +446,28 @@ M_driver_context_enable_peer_access(M_driver_context_t context,
   if (!context || !peer)
     return M_DRIVER_STATUS_BAD_CONTEXT;
   return M_DRIVER_STATUS_INCOMPATIBLE;
+}
+
+// Apple builds load the Metal extension set, which binds trace capture,
+// against the mock, so exporting these lets tests reach the capture error
+// paths. The mock has no GPU to record, so every capture is refused.
+M_DRIVER_API_EXPORT
+M_driver_status_t M_driver_trace_capture_start(M_driver_context_t context,
+                                               const char *path) {
+  mock_maybe_stall(__func__);
+  if (!context)
+    return M_DRIVER_STATUS_BAD_CONTEXT;
+  if (!path)
+    return M_DRIVER_STATUS_INVALID_ARG;
+  return M_DRIVER_STATUS_UNSUPPORTED;
+}
+
+M_DRIVER_API_EXPORT
+M_driver_status_t M_driver_trace_capture_stop(M_driver_context_t context) {
+  mock_maybe_stall(__func__);
+  if (!context)
+    return M_DRIVER_STATUS_BAD_CONTEXT;
+  return M_DRIVER_STATUS_INVALID_ARG;
 }
 
 // Mock implements a single global "current driver context" so tests can
@@ -374,7 +518,9 @@ M_driver_status_t M_driver_context_memory_info(M_driver_context_t context,
     return M_DRIVER_STATUS_BAD_CONTEXT;
   if (!free || !total)
     return M_DRIVER_STATUS_INVALID_ARG;
-  *free = MOCK_MEMORY_INFO_FREE;
+  const char *unknown = getenv("MOCK_MEMORY_UNKNOWN");
+  *free = (unknown && strcmp(unknown, "1") == 0) ? M_DRIVER_MEMORY_UNKNOWN
+                                                 : MOCK_MEMORY_INFO_FREE;
   *total = MOCK_MEMORY_INFO_TOTAL;
   return M_DRIVER_STATUS_SUCCESS;
 }
@@ -468,6 +614,8 @@ M_driver_status_t M_driver_memory_wrap(M_driver_context_t context,
   (void)size;
   if (!memory || address == 0)
     return M_DRIVER_STATUS_INVALID_ARG;
+  if (mock_refuses(__func__))
+    return M_DRIVER_STATUS_UNSUPPORTED;
   M_driver_memory_t m = malloc(sizeof(*m));
   if (!m)
     return M_DRIVER_STATUS_OUT_OF_MEMORY;
@@ -487,6 +635,8 @@ M_driver_status_t M_driver_memory_unwrap(M_driver_context_t context,
   (void)context;
   if (!memory || !address)
     return M_DRIVER_STATUS_INVALID_ARG;
+  if (mock_refuses(__func__))
+    return M_DRIVER_STATUS_UNSUPPORTED;
   memory->owning = false;
   *address = (uint64_t)(uintptr_t)memory->ptr;
   return M_DRIVER_STATUS_SUCCESS;
@@ -792,20 +942,6 @@ M_driver_status_t M_driver_queue_launch_host_func(M_driver_queue_t queue,
     return M_DRIVER_STATUS_INVALID_ARG;
   // The mock queue is synchronous: run the callback inline.
   fn(user_data);
-  return M_DRIVER_STATUS_SUCCESS;
-}
-
-M_DRIVER_API_EXPORT
-M_driver_status_t M_driver_queue_wait_value64(M_driver_queue_t queue,
-                                              uint64_t device_address,
-                                              uint64_t value) {
-  mock_maybe_stall(__func__);
-  if (!queue)
-    return M_DRIVER_STATUS_BAD_QUEUE;
-  // The mock queue is synchronous, so the wait cannot be satisfied later:
-  // check once instead of blocking.
-  if (*(const uint64_t *)(uintptr_t)device_address != value)
-    return M_DRIVER_STATUS_UNKNOWN_ERROR;
   return M_DRIVER_STATUS_SUCCESS;
 }
 

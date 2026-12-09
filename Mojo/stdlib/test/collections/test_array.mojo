@@ -17,9 +17,9 @@ from std.compile import compile_info
 from std.hash import hash
 from std.memory import MaybeUninit
 from std.traits import (
-    IsTriviallyCopyable,
-    IsTriviallyDeinitable,
-    IsTriviallyMovable,
+    is_trivially_copyable,
+    is_trivially_deinitable,
+    is_trivially_movable,
 )
 from test_utils import (
     CopyCounter,
@@ -103,7 +103,7 @@ def test_array_int() raises:
         comptime for current_size in range(len(sizes)):
             comptime for current_type in range(dts.length):
                 test_init_fill[sizes[current_size]](
-                    Scalar[dts[current_type]].MAX
+                    Scalar[dts[current_type]].max
                 )
 
     # Both the full-unroll threshold and the batch below it are derived from
@@ -118,7 +118,7 @@ def test_array_int() raises:
         sizes=[1, 31, 32, 33, 63, 64, 65, 129, 256, 1000],
     ]()
 
-    test_init_fill[2048](Int64.MAX)
+    test_init_fill[2048](Int64.max)
 
 
 def test_array_getitem_slice() raises:
@@ -197,6 +197,43 @@ def test_array_fill_with_crosses_batch_boundary() raises:
     var arr = Array[Int, size](fill_with=lambda (i: Int) -> Int: i + 1)
     for i in range(size):
         assert_equal(arr[i], i + 1)
+
+
+def test_array_fill_with_non_raising_closure_constructs_in_place() raises:
+    var squares = Array[MoveCounter[Int], 3](
+        fill_with=lambda (i: Int) -> MoveCounter[Int]: MoveCounter(i * i)
+    )
+    for i in range(3):
+        assert_equal(squares[i].move_count, 0)
+
+
+def test_array_fill_with_raising_closure() raises:
+    var squares = Array[Int, 3](fill_with=lambda (i: Int) raises -> Int: i * i)
+    for i in range(3):
+        assert_equal(squares[i], i * i)
+
+
+def destroyed_by_fill_with(fail_at: Int) raises -> List[Int]:
+    var destructor_recorder = List[Int]()
+    var ptr = Pointer(to=destructor_recorder).as_imm()
+
+    def fill(i: Int) raises FillError {imm} -> DelRecorder[ptr.origin]:
+        if i == fail_at:
+            raise FillError(i)
+        return DelRecorder(i, ptr)
+
+    try:
+        _ = Array[DelRecorder[ptr.origin], 4](fill_with=fill)
+    except e:
+        assert_equal(e.index, fail_at)
+    return destructor_recorder^
+
+
+def test_array_fill_with_raises_destroys_written_elements() raises:
+    assert_equal(destroyed_by_fill_with(fail_at=0), List[Int]())
+    assert_equal(destroyed_by_fill_with(fail_at=2), [0, 1])
+    assert_equal(destroyed_by_fill_with(fail_at=3), [0, 1, 2])
+    assert_equal(destroyed_by_fill_with(fail_at=4), [0, 1, 2, 3])
 
 
 def test_array_String() raises:
@@ -466,13 +503,13 @@ def test_write_repr_to() raises:
 
 
 def test_array_triviality() raises:
-    assert_true(IsTriviallyDeinitable[Array[Int, 1]])
-    assert_true(IsTriviallyCopyable[Array[Int, 1]])
-    assert_true(IsTriviallyMovable[Array[Int, 1]])
+    assert_true(is_trivially_deinitable[Array[Int, 1]])
+    assert_true(is_trivially_copyable[Array[Int, 1]])
+    assert_true(is_trivially_movable[Array[Int, 1]])
 
-    assert_false(IsTriviallyDeinitable[Array[String, 1]])
-    assert_false(IsTriviallyCopyable[Array[String, 1]])
-    assert_true(IsTriviallyMovable[Array[String, 1]])
+    assert_false(is_trivially_deinitable[Array[String, 1]])
+    assert_false(is_trivially_copyable[Array[String, 1]])
+    assert_true(is_trivially_movable[Array[String, 1]])
 
 
 def _return_array[copy: Bool = False]() -> Array[Int32, 4]:
@@ -498,7 +535,7 @@ def test_array_batched_copy_and_move_llvm_ir() raises:
     # runtime loop, unlike the 4-element case above which unrolls at compile
     # time. A callsite marker is expected for the live loop, so this checks
     # only the range attribute.
-    def _test(ir: StringSlice) raises:
+    def _test(ir: StringSpan) raises:
         assert_true("initializes((0, 512))" in ir)
 
     var move_info = compile_info[
@@ -512,7 +549,7 @@ def test_array_batched_copy_and_move_llvm_ir() raises:
 
 
 def test_array_copy_and_move_llvm_ir() raises:
-    def _test(ir: StringSlice) raises:
+    def _test(ir: StringSpan) raises:
         assert_true("initializes((0, 16))" in ir)
         assert_false('asm sideeffect "nop"' in ir)
 
@@ -565,6 +602,11 @@ def _test_array_iter_bounds[
     var lower, upper = iter.bounds()
     assert_equal(0, lower)
     assert_equal(Optional(0), upper)
+
+
+@fieldwise_init
+struct FillError(Movable):
+    var index: Int
 
 
 struct NonWritable(Copyable):

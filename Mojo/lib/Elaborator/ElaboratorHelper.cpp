@@ -16,6 +16,7 @@
 #include "Mojo/KGENDialect/KGENAttrs.h"
 #include "Mojo/KGENDialect/KGENOps.h"
 #include "Mojo/Support/NameMangling.h"
+#include "Mojo/ToolCommon/CompilationOptions.h"
 #include "Mojo/TransformUtils/ManglingUtils.h"
 #include "Support/DebugInfoDialect/IR/DebugInfoAttrs.h"
 #include "mlir/IR/BuiltinAttributes.h"
@@ -33,11 +34,11 @@ replaceSymNames(Operation *op,
     return;
 
   mlir::AttrTypeReplacer replacer;
-  replacer.addReplacement([&symToRename](SymbolConstantAttr attr) {
+  replacer.addReplacement([&](FuncSymbolAttr attr) {
     auto iter = symToRename.find(attr.getSymbol());
     if (iter != symToRename.end())
-      return SymbolConstantAttr::get(iter->second, attr.getType(),
-                                     attr.getParamValues());
+      return FuncSymbolAttr::get(iter->second, attr.getType(),
+                                 attr.getParamValues());
     return attr;
   });
 
@@ -83,6 +84,10 @@ StringAttr KGEN::applyLinkageName(StringAttr resolved, LinkageNameAttr lna,
   llvm::raw_string_ostream os(funcTypeStr);
   funcType.print(os);
   return appendAutoMangledSuffix(resolved, symName, funcTypeStr);
+}
+
+bool KGEN::sanitizesSymbolNames(TargetInfoAttr target) {
+  return target.isGPU() || isGPUTriple(target.getTriple());
 }
 
 void KGEN::renameFunctions(mlir::ModuleOp theModule, bool isGPU, bool &failed) {
@@ -200,4 +205,10 @@ ErrorTreeOrSuccess KGEN::sortAndBundleOffloadOps(
   }
 
   return success();
+}
+
+int64_t M::KGEN::countOps(Region &region) {
+  int64_t count = 0;
+  region.walk([&](Operation *) { ++count; });
+  return count;
 }

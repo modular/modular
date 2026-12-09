@@ -66,23 +66,14 @@ def test_convtranspose_pads():
     var pad_w = Index(2, 2)
 
     conv_transpose_naive[type](
-        TileTensor(
-            output._storage,
-            row_major(Coord(IndexList[5](1, 1, 7, 3, 2))),
-        ),
-        TileTensor(
-            input._storage,
-            row_major(Coord(IndexList[5](1, 1, 3, 3, 1))),
-        ),
-        TileTensor(
-            filter._storage,
-            row_major(Coord(IndexList[5](1, 3, 3, 2, 1))),
-        ),
-        stride,
-        dilation,
-        pad_d,
-        pad_h,
-        pad_w,
+        output.reshape(row_major(Coord(IndexList[5](1, 1, 7, 3, 2)))),
+        input.reshape(row_major(Coord(IndexList[5](1, 1, 3, 3, 1)))),
+        filter.reshape(row_major(Coord(IndexList[5](1, 3, 3, 2, 1)))),
+        Coord(stride),
+        Coord(dilation),
+        Coord(pad_d),
+        Coord(pad_h),
+        Coord(pad_w),
     )
 
     print()
@@ -140,23 +131,14 @@ def test_convtranspose():
     var pad_w = Index(0, 0)
 
     conv_transpose_naive[type](
-        TileTensor(
-            output._storage,
-            row_major(Coord(IndexList[5](1, 1, 5, 5, 2))),
-        ),
-        TileTensor(
-            input._storage,
-            row_major(Coord(IndexList[5](1, 1, 3, 3, 1))),
-        ),
-        TileTensor(
-            filter._storage,
-            row_major(Coord(IndexList[5](1, 3, 3, 2, 1))),
-        ),
-        stride,
-        dilation,
-        pad_d,
-        pad_h,
-        pad_w,
+        output.reshape(row_major(Coord(IndexList[5](1, 1, 5, 5, 2)))),
+        input.reshape(row_major(Coord(IndexList[5](1, 1, 3, 3, 1)))),
+        filter.reshape(row_major(Coord(IndexList[5](1, 3, 3, 2, 1)))),
+        Coord(stride),
+        Coord(dilation),
+        Coord(pad_d),
+        Coord(pad_h),
+        Coord(pad_w),
     )
 
     print()
@@ -221,23 +203,14 @@ def test_convtranspose_dilation():
     var pad_w = Index(0, 0)
 
     conv_transpose_naive[type](
-        TileTensor(
-            output._storage,
-            row_major(Coord(IndexList[5](1, 1, 5, 5, 1))),
-        ),
-        TileTensor(
-            input._storage,
-            row_major(Coord(IndexList[5](1, 1, 3, 3, 1))),
-        ),
-        TileTensor(
-            filter._storage,
-            row_major(Coord(IndexList[5](1, 2, 2, 1, 1))),
-        ),
-        stride,
-        dilation,
-        pad_d,
-        pad_h,
-        pad_w,
+        output.reshape(row_major(Coord(IndexList[5](1, 1, 5, 5, 1)))),
+        input.reshape(row_major(Coord(IndexList[5](1, 1, 3, 3, 1)))),
+        filter.reshape(row_major(Coord(IndexList[5](1, 2, 2, 1, 1)))),
+        Coord(stride),
+        Coord(dilation),
+        Coord(pad_d),
+        Coord(pad_h),
+        Coord(pad_w),
     )
 
     print()
@@ -305,23 +278,14 @@ def test_convtranspose_attributes():
     var pad_w = Index(0, 0)
 
     conv_transpose_naive[type](
-        TileTensor(
-            output._storage,
-            row_major(Coord(IndexList[5](1, 1, 10, 8, 2))),
-        ),
-        TileTensor(
-            input._storage,
-            row_major(Coord(IndexList[5](1, 1, 3, 3, 1))),
-        ),
-        TileTensor(
-            filter._storage,
-            row_major(Coord(IndexList[5](1, 3, 3, 2, 1))),
-        ),
-        stride,
-        dilation,
-        pad_d,
-        pad_h,
-        pad_w,
+        output.reshape(row_major(Coord(IndexList[5](1, 1, 10, 8, 2)))),
+        input.reshape(row_major(Coord(IndexList[5](1, 1, 3, 3, 1)))),
+        filter.reshape(row_major(Coord(IndexList[5](1, 3, 3, 2, 1)))),
+        Coord(stride),
+        Coord(dilation),
+        Coord(pad_d),
+        Coord(pad_h),
+        Coord(pad_w),
     )
 
     print()

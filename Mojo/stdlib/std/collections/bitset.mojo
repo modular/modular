@@ -38,26 +38,27 @@ from std.bit import log2_floor, pop_count
 from std.format._utils import FormatStruct
 from std.memory import pack_bits, unsafe_memcpy, unsafe_memset_zero
 
+from std.collections import check_bounds
 from std.collections.array import Array
 
 # ===-----------------------------------------------------------------------===#
 # Utilities
 # ===-----------------------------------------------------------------------===#
 
-comptime _WORD_BITS = bit_width_of[DType.int64]()
-comptime _WORD_BITS_LOG2 = log2_floor(_WORD_BITS)
+comptime _word_bits = bit_width_of[DType.int64]()
+comptime _word_bits_log2 = log2_floor(_word_bits)
 
 
 @inline(.always)
 def _word_index(idx: Int) -> Int:
     """Computes the 0-based index of the 64-bit word containing bit `idx`."""
-    return idx >> _WORD_BITS_LOG2
+    return idx >> _word_bits_log2
 
 
 @inline(.always)
 def _bit_mask(idx: Int) -> Int:
     """Returns a Int64 mask with only the bit corresponding to `idx` set."""
-    return 1 << (idx & _WORD_BITS - 1)
+    return 1 << (idx & _word_bits - 1)
 
 
 @inline(.always)
@@ -66,37 +67,15 @@ def _range_mask(lo: Int, hi: Int) -> Int64:
 
     Args:
         lo: The low bit position, inclusive (`0 <= lo < hi`).
-        hi: The high bit position, exclusive (`lo < hi <= _WORD_BITS`).
+        hi: The high bit position, exclusive (`lo < hi <= _word_bits`).
 
     Returns:
         An Int64 mask with bits in `[lo, hi)` set within a single Int.
     """
-    # `1 << _WORD_BITS` overflows Int64, so special-case a full-width span.
-    var high = ~Int64(0) if hi == _WORD_BITS else (Int64(1) << Int64(hi)) - 1
+    # `1 << _word_bits` overflows Int64, so special-case a full-width span.
+    var high = ~Int64(0) if hi == _word_bits else (Int64(1) << Int64(hi)) - 1
     var low = (Int64(1) << Int64(lo)) - 1
     return high & ~low
-
-
-@inline(.always)
-def _check_index_bounds[operation_name: StaticString](idx: Int, max_size: Int):
-    """Checks if the index is within bounds for a BitSet operation.
-
-    Parameters:
-        operation_name: The name of the operation for error reporting.
-
-    Args:
-        idx: The index to check.
-        max_size: The maximum size of the BitSet.
-    """
-    debug_assert(
-        idx < max_size,
-        "BitSet index out of bounds when ",
-        operation_name,
-        " bit: ",
-        idx,
-        " >= ",
-        max_size,
-    )
 
 
 # ===-----------------------------------------------------------------------===#
@@ -122,7 +101,7 @@ struct BitSet[size: Int](Boolable, Copyable, Defaultable, Sized, Writable):
     lookup speed are critical.
     """
 
-    comptime _words_size = max(1, ceildiv(Self.size, _WORD_BITS))
+    comptime _words_size = max(1, ceildiv(Self.size, _word_bits))
     var _words: Array[Int64, Self._words_size]  # Payload storage.
 
     # --------------------------------------------------------------------- #
@@ -140,10 +119,10 @@ struct BitSet[size: Int](Boolable, Copyable, Defaultable, Sized, Writable):
             init: A SIMD vector of booleans to initialize the bitset with.
         """
         comptime assert (
-            max(Int(init.length), _WORD_BITS) // _WORD_BITS == Self._words_size
+            max(Int(init.length), _word_bits) // _word_bits == Self._words_size
         )
         self._words = type_of(self._words)(uninitialized=True)
-        comptime step = min(Int(init.length), _WORD_BITS)
+        comptime step = min(Int(init.length), _word_bits)
 
         comptime for i in range(Self._words_size):
             self._words.unsafe_get(i) = pack_bits(
@@ -284,7 +263,7 @@ struct BitSet[size: Int](Boolable, Copyable, Defaultable, Sized, Writable):
         remain correct. When `size` is an exact multiple of 64, this method
         compiles away entirely.
         """
-        comptime bits_in_last_word = Self.size % _WORD_BITS
+        comptime bits_in_last_word = Self.size % _word_bits
         comptime if bits_in_last_word != 0:
             comptime mask = Int64((1 << bits_in_last_word) - 1)
             self._words.unsafe_get(Self._words_size - 1) &= mask
@@ -304,7 +283,7 @@ struct BitSet[size: Int](Boolable, Copyable, Defaultable, Sized, Writable):
         Args:
             idx: The non-negative index of the bit to set (must be < `size`).
         """
-        _check_index_bounds["set"](idx, Self.size)
+        check_bounds(idx, length=Self.size)
         var w = _word_index(idx)
         self._words.unsafe_get(w) |= Int64(_bit_mask(idx))
 
@@ -318,7 +297,7 @@ struct BitSet[size: Int](Boolable, Copyable, Defaultable, Sized, Writable):
         Args:
             idx: The non-negative index of the bit to clear (must be < `size`).
         """
-        _check_index_bounds["clearing"](idx, Self.size)
+        check_bounds(idx, length=Self.size)
         var w = _word_index(idx)
         self._words.unsafe_get(w) &= Int64(~_bit_mask(idx))
 
@@ -333,7 +312,7 @@ struct BitSet[size: Int](Boolable, Copyable, Defaultable, Sized, Writable):
         Args:
             idx: The non-negative index of the bit to toggle (must be < `size`).
         """
-        _check_index_bounds["toggling"](idx, Self.size)
+        check_bounds(idx, length=Self.size)
         var w = _word_index(idx)
         self._words.unsafe_get(w) ^= Int64(_bit_mask(idx))
 
@@ -350,7 +329,7 @@ struct BitSet[size: Int](Boolable, Copyable, Defaultable, Sized, Writable):
         Returns:
             True if the bit at `idx` is set, False otherwise.
         """
-        _check_index_bounds["testing"](idx, Self.size)
+        check_bounds(idx, length=Self.size)
         var w = _word_index(idx)
         return (self._words.unsafe_get(w) & Int64(_bit_mask(idx))) != 0
 
@@ -396,8 +375,8 @@ struct BitSet[size: Int](Boolable, Copyable, Defaultable, Sized, Writable):
         else:
             comptime word_lo = _word_index(lo)
             comptime word_hi = _word_index(hi - 1)
-            comptime lo_off = lo & (_WORD_BITS - 1)
-            comptime hi_off = ((hi - 1) & (_WORD_BITS - 1)) + 1
+            comptime lo_off = lo & (_word_bits - 1)
+            comptime hi_off = ((hi - 1) & (_word_bits - 1)) + 1
 
             # A "violation" is a bit that disagrees with the expected value: a 0
             # bit when checking for all-set, or a 1 bit when checking all-unset.
@@ -416,7 +395,7 @@ struct BitSet[size: Int](Boolable, Copyable, Defaultable, Sized, Writable):
                     _violations[width=1](self._words.unsafe_get(word_lo)) & mask
                 ) == 0
             else:
-                comptime lead = _range_mask(lo_off, _WORD_BITS)
+                comptime lead = _range_mask(lo_off, _word_bits)
                 if (
                     _violations[width=1](self._words.unsafe_get(word_lo)) & lead
                 ) != 0:
@@ -659,7 +638,7 @@ struct BitSet[size: Int](Boolable, Copyable, Defaultable, Sized, Writable):
             if word == 0:
                 continue
 
-            var bit_idx_base = word_idx << _WORD_BITS_LOG2
+            var bit_idx_base = word_idx << _word_bits_log2
 
             # Process bits efficiently using bit manipulation
             while word != 0:

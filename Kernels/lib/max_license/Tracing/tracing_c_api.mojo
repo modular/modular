@@ -15,7 +15,7 @@ from std.collections.string import StaticString
 from std.os import abort
 
 from std.memory import OwnedPointer
-from std.memory.unsafe_pointer import unsafe_cast
+from std.memory.pointer import unsafe_cast
 
 from max.runtime.tracing import Color, Trace, TraceLevel
 
@@ -27,8 +27,10 @@ comptime OpTrace = Trace[TraceLevel.OP]
 # any structs that pass their pointers to the below functions. Don't
 # use UntrackedOrigin here or it will turn off extending the lifetime
 # of Mojo structs that are responsible for deallocating the pointer.
-comptime TracePointer = OptionalPointer[NoneType, AnyOrigin[mut=True]]
-comptime NestedTracePointer = OptionalPointer[TracePointer, AnyOrigin[mut=True]]
+comptime TracePointer = Optional[Pointer[NoneType, AnyOrigin[mut=True]]]
+comptime NestedTracePointer = Optional[
+    Pointer[TracePointer, AnyOrigin[mut=True]]
+]
 
 
 @fieldwise_init
@@ -44,7 +46,7 @@ def create_trace(
     trace: NestedTracePointer,
     message: StaticString,
     color: StaticString,
-) abi("C") -> Result:
+) abi(.c) -> Result:
     # Emplace a new trace object into the output pointer.
     # TODO(KERN-1052): amortize multiple calls with string registration.
     var ptr = OwnedPointer(OpTrace(message, color=Color(color)))
@@ -57,8 +59,8 @@ def create_trace(
 
 
 @export
-def destroy_trace(trace: TracePointer) abi("C"):
-    if case .Some(trace) = trace:
+def destroy_trace(trace: TracePointer) abi(.c):
+    if case .some(trace) = trace:
         _ = OwnedPointer[OpTrace](
             unsafe_from_opaque_pointer=trace.unsafe_origin_cast[
                 UntrackedOrigin[mut=True]
@@ -67,7 +69,7 @@ def destroy_trace(trace: TracePointer) abi("C"):
 
 
 @export
-def start_trace(trace: TracePointer) abi("C"):
+def start_trace(trace: TracePointer) abi(.c):
     var trace_ptr = unsafe_cast[Type=OpTrace](trace)
 
     # Start the profiling span.
@@ -78,7 +80,7 @@ def start_trace(trace: TracePointer) abi("C"):
 
 
 @export
-def end_trace(trace: TracePointer) abi("C"):
+def end_trace(trace: TracePointer) abi(.c):
     var trace_ptr = unsafe_cast[Type=OpTrace](trace)
 
     # End the profiling span.
@@ -89,7 +91,7 @@ def end_trace(trace: TracePointer) abi("C"):
 
 
 @export
-def mark_trace(trace: TracePointer) abi("C"):
+def mark_trace(trace: TracePointer) abi(.c):
     var trace_ptr = unsafe_cast[Type=OpTrace](trace)
 
     # Mark the profile span.

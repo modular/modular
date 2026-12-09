@@ -16,7 +16,6 @@ from std.random import rand
 from std.sys.info import align_of, simd_width_of
 
 from std.algorithm.functional import vectorize
-from std.memory.alloc import unsafe_alloc
 from layout import Coord, TileTensor, row_major
 from nn.conv.conv import (
     ConvDirectNHWC,
@@ -54,7 +53,7 @@ def test[
 
     var output_dims = IndexList[rank](1)
 
-    comptime for i in range(rank):
+    for i in range(rank):
         output_dims[i] = (
             input_dims[i]
             + pad[2 * i]
@@ -77,6 +76,8 @@ def test[
             pad_d = Index(pad[0], pad[1])
             pad_h = Index(pad[2], pad[3])
             pad_w = Index(pad[4], pad[5])
+        case _:
+            pass
 
     var conv_shape = ConvShape[rank](
         n=N,
@@ -107,10 +108,9 @@ def test[
     var output_ptr = List(length=output_size, fill=Scalar[dtype](0))
     var output_ref_ptr = List(length=output_size, fill=Scalar[dtype](0))
 
-    # Kept as raw alloc because it's captured by closure bodies, which
-    # require ImplicitlyCopyable.
-    var bias_ptr = unsafe_alloc[Scalar[dtype]](F)
-    rand(bias_ptr, F)
+    var bias = List(length=F, fill=Scalar[dtype](0))
+    rand(bias)
+    var bias_ptr = bias.unsafe_ptr()
 
     # Find the tile size used in packing.
     # alias micro_kernel_height = get_direct_conv_micro_kernel_height()
@@ -122,26 +122,24 @@ def test[
 
     # Input buffer.
 
-    var input_shape = extend_shape(input_dims, N, C)
-    var input = TileTensor(Span(input_ptr), row_major(Coord(input_shape)))
+    var input_shape = extend_shape(Coord(input_dims), N, C)
+    var input = TileTensor(Span(input_ptr), row_major(input_shape))
 
     # Filter buffer.
-    var filter_shape = append_shape(filter_dims, C_per_group, F)
-    var filter = TileTensor(Span(filter_ptr), row_major(Coord(filter_shape)))
+    var filter_shape = append_shape(Coord(filter_dims), C_per_group, F)
+    var filter = TileTensor(Span(filter_ptr), row_major(filter_shape))
 
     var packed_filter_shape = pack_conv_filter_shape(filter, num_groups)
     var packed_filter_ptr = List(
-        length=packed_filter_shape.flattened_length(), fill=Scalar[dtype](0)
+        length=packed_filter_shape.product(), fill=Scalar[dtype](0)
     )
     var packed_filter = TileTensor(
-        Span(packed_filter_ptr), row_major(Coord(packed_filter_shape))
+        Span(packed_filter_ptr), row_major(packed_filter_shape)
     )
 
-    var output_shape = extend_shape(output_dims, N, F)
-    var output = TileTensor(Span(output_ptr), row_major(Coord(output_shape)))
-    var output_ref = TileTensor(
-        Span(output_ref_ptr), row_major(Coord(output_shape))
-    )
+    var output_shape = extend_shape(Coord(output_dims), N, F)
+    var output = TileTensor(Span(output_ptr), row_major(output_shape))
+    var output_ref = TileTensor(Span(output_ref_ptr), row_major(output_shape))
 
     comptime if filter_packed:
         pack_filter(filter, packed_filter, num_groups)
@@ -198,6 +196,10 @@ def test[
             vectorize[simd_size](F, body0)
 
     # Test epilogue
+    # FIXME: The epilogue captures output while the convolution also takes it
+    # mutably; each row is read only after convolution writes it.
+    var output_untracked = output.unsafe_origin_cast[MutUntrackedOrigin]()
+
     @inline(.always)
     def epilogue(coords: Coord, f_size: Int) {imm}:
         @inline(.always)
@@ -206,9 +208,9 @@ def test[
             var curr_coords = coords
             curr_coords.replace_dynamic[rank + 1](f)
 
-            var vec = output.load[width=width](curr_coords)
+            var vec = output_untracked.load[width=width](curr_coords)
 
-            output.store(
+            output_untracked.store(
                 curr_coords, 10.0 * (vec + bias_ptr.unsafe_load[width=width](f))
             )
 
@@ -227,7 +229,7 @@ def test[
             True,
             type_of(epilogue),
         ].run(
-            output,
+            output_untracked,
             input.as_imm(),
             packed_filter.as_imm(),
             conv_shape,
@@ -245,9 +247,15 @@ def test[
             conv_attr,
             True,
             type_of(epilogue),
-        ].run(output, input.as_imm(), filter.as_imm(), conv_shape, epilogue)
+        ].run(
+            output_untracked,
+            input.as_imm(),
+            filter.as_imm(),
+            conv_shape,
+            epilogue,
+        )
 
-    # Check results, return on the first failed comparison.
+    # Check results, raise on the first failed comparison.
     var output_flat = output.reshape(row_major(output_size))
     var output_ref_flat = output_ref.reshape(row_major(output_size))
     for i in range(output_size):
@@ -264,12 +272,10 @@ def test[
             print("flat output index:", i)
             print("Golden value: ", output_ref_flat[i])
             print("Actual value: ", output_flat[i])
-            bias_ptr.unsafe_free()
-            return
+            raise Error("test_conv_epilogue: output mismatch")
 
     # CHECK: Succeed
     print("Succeed")
-    bias_ptr.unsafe_free()
     _ = output_ref_ptr^
     _ = output_ptr^
     _ = packed_filter_ptr^
@@ -312,6 +318,20 @@ def main() raises:
         Index(3),  # stride
         Index(1),  # dilation
         Index(0, 0),  # pad_w
+        1,  # num_groups
+    )
+
+    # Few output rows and filters but many input channels, so the kernel
+    # partitions C across threads and reduces the partitions afterwards.
+    test[2, .float32, False](
+        1,  # N
+        Index(9, 9),  # H, W
+        2048,  # C
+        Index(3, 3),  # R, S
+        16,  # F
+        Index(1, 1),  # stride
+        Index(1, 1),  # dilation
+        Index(0, 0, 0, 0),  # pad_h, pad_w
         1,  # num_groups
     )
 

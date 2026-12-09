@@ -65,13 +65,13 @@ def zero_based(data: Pointer[Float32, MutAnyOrigin], count: Int):
 
 
 def two_arg(data: Pointer[Float32, MutAnyOrigin], count: Int):
-    for i in range(Int(thread_idx.x), count):
+    for i in range(thread_idx.x, count):
         data[unsafe_offset=i] = data[unsafe_offset=i] + 1.0
 
 
 def grid_stride(data: Pointer[Float32, MutAnyOrigin], count: Int):
     """The spelling almost every kernel's outer loop has."""
-    for i in range(Int(thread_idx.x), count, Int(block_dim.x)):
+    for i in range(thread_idx.x, count, block_dim.x):
         data[unsafe_offset=i] = data[unsafe_offset=i] + 1.0
 
 
@@ -81,17 +81,17 @@ def grid_stride_unsigned(data: Pointer[Float32, MutAnyOrigin], count: UInt):
 
 
 def grid_stride_comptime_step(data: Pointer[Float32, MutAnyOrigin], count: Int):
-    for i in range(Int(thread_idx.x), count, 128):
+    for i in range(thread_idx.x, count, 128):
         data[unsafe_offset=i] = data[unsafe_offset=i] + 1.0
 
 
 def grid_stride_descending(data: Pointer[Float32, MutAnyOrigin], count: Int):
-    for i in range(count - 1 - Int(thread_idx.x), -1, -Int(block_dim.x)):
+    for i in range(count - 1 - thread_idx.x, -1, -block_dim.x):
         data[unsafe_offset=i] = data[unsafe_offset=i] + 1.0
 
 
 def grid_stride_reversed(data: Pointer[Float32, MutAnyOrigin], count: Int):
-    for i in reversed(range(Int(thread_idx.x), count, Int(block_dim.x))):
+    for i in reversed(range(thread_idx.x, count, block_dim.x)):
         data[unsafe_offset=i] = data[unsafe_offset=i] + 1.0
 
 
@@ -100,12 +100,11 @@ def _innermost_loop_body(asm: String) raises -> String:
     var lines = asm.split("\n")
     for i in range(len(lines)):
         var line = lines[i].strip()
-        var label_start = line.find("bra")
-        if label_start < 0:
+        guard case .some(branch) = line.find("bra") else:
             continue
-        label_start = line.find("$", label_start)
-        var label_end = line.find(";", label_start)
-        if label_start < 0 or label_end < 0:
+        guard case .some(label_start) = line.find("$", branch) else:
+            continue
+        guard case .some(label_end) = line.find(";", label_start) else:
             continue
         var label = String(line[byte=label_start:label_end].strip(), ":")
         for j in range(i):
@@ -202,7 +201,7 @@ def test_signed_ranges_never_divide[target: CompilationTarget]() raises:
 
     Only the signed forms are held to that, though the unsigned one also has
     none today. MSTDL-3128 terminates on a count instead, and an unsigned count
-    is the one it cannot derive without dividing — a span wider than `Int.MAX`
+    is the one it cannot derive without dividing — a span wider than `Int.max`
     can still hold few enough elements to count — so holding the unsigned form
     here would only have to be undone. `reversed()` is excluded for the reason
     that will apply: it counts, and divides once in its prologue to do it.
@@ -219,11 +218,13 @@ def test_signed_ranges_never_divide[target: CompilationTarget]() raises:
 
 
 def _amd_directive(asm: String, directive: String) raises -> Int:
-    var start = asm.find(directive)
-    assert_true(start >= 0, String("no `", directive, "` in:\n", asm))
-    var line_end = asm.find("\n", start)
+    guard case .some(start) = asm.find(directive) else:
+        raise Error(t"no `{directive}` in:\n{asm}")
+    var line_end = asm.find("\n", start).or_else(asm.byte_length())
     var line = asm[byte=start:line_end]
-    return Int(String(line[byte = line.find(":") + 1 :].strip()))
+    guard case .some(colon) = line.find(":") else:
+        raise Error(t"no value after `{directive}`")
+    return Int(String(line[byte = colon + 1 :].strip()))
 
 
 def test_amd_register_pressure() raises:

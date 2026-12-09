@@ -29,10 +29,10 @@ time (per the load-time-prep convention).
     (k_pack, mn_pack) order, feeding 4 sub-MMAs via the MFMA opsel byte
     selectors.
 
-`mo.block.scaled.preshuffle.b.5d` (graph op over `Shuffler.preshuffle_b_5d`):
+`quantization.block.scaled.preshuffle.b.5d` (graph op over `Shuffler.preshuffle_b_5d`):
     LDS-staged so both HBM
     reads and writes are wave-coalesced. Constant-folded by the graph
-    compiler when called via `mo.block.scaled.preshuffle.b.5d` on a `Constant`
+    compiler when called via `quantization.block.scaled.preshuffle.b.5d` on a `Constant`
     weight, so the shuffle runs once at session.load instead of every
     forward pass.
 
@@ -50,14 +50,14 @@ from max.gpu import (
     thread_idx,
 )
 from max.gpu.sync import barrier
-from max.gpu.host import DeviceContext, HostBuffer
+from max.gpu.host import DeviceContext, GridBlockLaunchConfig, HostBuffer
 from std.math import align_up, ceildiv
 from std.math.uutils import udivmod, uceildiv
 from std.memory import bitcast
 
 from layout import Coord, Idx, TensorEngine, TileTensor, row_major
 
-from layout.tile_layout import Layout, TensorLayout, col_major
+from layout.layout import Layout, TensorLayout, col_major
 from layout.tile_tensor import stack_allocation
 
 from std.utils import StaticTuple
@@ -372,7 +372,7 @@ struct Shuffler[E: Int]:
         RawEngine: TensorEngine,
         DstEngine: TensorEngine,
     ](
-        raw: TileTensor[.uint8, RawLayout, ImmutAnyOrigin, Engine=RawEngine],
+        raw: TileTensor[.uint8, RawLayout, ImmAnyOrigin, Engine=RawEngine],
         dst: TileTensor[.uint8, DstLayout, MutAnyOrigin, Engine=DstEngine],
     ):
         """LDS-staged per-tile B 5D preshuffle on AMD GPU.
@@ -431,7 +431,7 @@ struct Shuffler[E: Int]:
         ).vectorize[1, 1, Self.MFMA_LANE_BYTES]()
 
         # LDS staging: 16 NLane × 4 KLane atoms in their literal slot.
-        var smem = stack_allocation[DType.uint8, address_space=.SHARED](
+        var smem = stack_allocation[DType.uint8, address_space=.shared](
             row_major[Self.MFMA_MN_LANES, Self.MFMA_K_BYTES]()
         )
         var smem_atoms = smem.vectorize[1, Self.MFMA_LANE_BYTES]()
@@ -475,7 +475,7 @@ struct Shuffler[E: Int]:
         K_BYTES: Int,
         lane_bytes: Int,
     ](
-        raw: ImmPointer[UInt8, ImmutAnyOrigin],
+        raw: ImmPointer[UInt8, ImmAnyOrigin],
         dst: MutPointer[UInt8, MutAnyOrigin],
         num_frags: Int32,
     ):
@@ -493,9 +493,7 @@ struct Shuffler[E: Int]:
         comptime num_planes = Self.num_planes[lane_bytes]()
 
         var total = Int(num_frags)
-        for gid in range(
-            Int(global_idx.x), total, Int(grid_dim.x * block_dim.x)
-        ):
+        for gid in range(global_idx.x, total, Int(grid_dim.x * block_dim.x)):
             var e_n, frag = divmod(gid, frags_per_row)
             var e, n = divmod(e_n, N)
             var k_byte = frag * lane_bytes
@@ -520,8 +518,8 @@ struct Shuffler[E: Int]:
         K_BYTES: Int,
         lane_bytes: Int,
     ](
-        raw: TileTensor[mut=False, .uint8, address_space=.GENERIC, ...],
-        dst: TileTensor[mut=True, .uint8, address_space=.GENERIC, ...],
+        raw: TileTensor[mut=False, .uint8, address_space=.generic, ...],
+        dst: TileTensor[mut=True, .uint8, address_space=.generic, ...],
         ctx: DeviceContext,
     ) raises:
         """Launches the plane-split B preshuffle.
@@ -553,11 +551,13 @@ struct Shuffler[E: Int]:
                 N=N, K_BYTES=K_BYTES, lane_bytes=lane_bytes
             ]
         ](
-            raw.ptr.as_imm().unsafe_origin_cast[ImmutAnyOrigin](),
-            dst.ptr.unsafe_origin_cast[MutAnyOrigin](),
+            raw.unsafe_ptr().as_imm().unsafe_origin_cast[ImmAnyOrigin](),
+            dst.unsafe_ptr().unsafe_origin_cast[MutAnyOrigin](),
             Int32(num_frags),
-            grid_dim=grid,
-            block_dim=BLOCK,
+            execution_config=GridBlockLaunchConfig(
+                grid_dim=grid,
+                block_dim=BLOCK,
+            ),
         )
 
     @staticmethod
@@ -565,8 +565,8 @@ struct Shuffler[E: Int]:
         N: Int,
         K_BYTES: Int,
     ](
-        raw: TileTensor[mut=False, .uint8, address_space=.GENERIC, ...],
-        dst: TileTensor[mut=True, .uint8, address_space=.GENERIC, ...],
+        raw: TileTensor[mut=False, .uint8, address_space=.generic, ...],
+        dst: TileTensor[mut=True, .uint8, address_space=.generic, ...],
         ctx: DeviceContext,
     ) raises:
         """Launch the GPU MXFP4 B 5D preshuffle.
@@ -607,12 +607,14 @@ struct Shuffler[E: Int]:
         ctx.enqueue_function[kernel](
             raw_any,
             dst_any,
-            grid_dim=(
-                K_BYTES // Self.MFMA_K_BYTES,
-                N // Self.MFMA_MN_LANES,
-                Self.E,
+            execution_config=GridBlockLaunchConfig(
+                grid_dim=(
+                    K_BYTES // Self.MFMA_K_BYTES,
+                    N // Self.MFMA_MN_LANES,
+                    Self.E,
+                ),
+                block_dim=Self.NUM_THREADS,
             ),
-            block_dim=Self.NUM_THREADS,
         )
 
     # ---- Scale preshuffle (works for both A and B scales; same layout) ----
@@ -689,16 +691,14 @@ struct Shuffler[E: Int]:
         DstEngine: TensorEngine,
         AOffsetsEngine: TensorEngine,
     ](
-        sfa_raw: TileTensor[
-            .uint8, SrcLayout, ImmutAnyOrigin, Engine=SrcEngine
-        ],
+        sfa_raw: TileTensor[.uint8, SrcLayout, ImmAnyOrigin, Engine=SrcEngine],
         sfa_pre: TileTensor[
             mut=True, .uint8, DstLayout, MutAnyOrigin, Engine=DstEngine
         ],
         a_offsets: TileTensor[
             .uint32,
             AOffsetsLayout,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=AOffsetsEngine,
         ],
         num_active_experts: Int32,
@@ -794,9 +794,11 @@ struct Shuffler[E: Int]:
                 var cell_byte_off = Self.scale_4d_slot_byte_off[
                     K_SCALES=K_SCALES, packed_mode=True
                 ](expert_slot, cell_mn_base, cell_k_base, _max_padded_M)
-                var dst_ptr = sfa_pre.ptr.unsafe_offset(
-                    cell_byte_off
-                ).unsafe_bitcast[Int32]()
+                var dst_ptr = (
+                    sfa_pre.unsafe_ptr()
+                    .unsafe_offset(cell_byte_off)
+                    .unsafe_bitcast[Int32]()
+                )
                 dst_ptr[0] = bitcast[.int32, 1](cell_bytes)[0]
 
                 target_tile += _total_wg
@@ -811,13 +813,13 @@ struct Shuffler[E: Int]:
         AOffsetsLayout: TensorLayout,
     ](
         sfa_raw: TileTensor[
-            mut=False, .uint8, SfaRawLayout, address_space=.GENERIC, ...
+            mut=False, .uint8, SfaRawLayout, address_space=.generic, ...
         ],
         sfa_pre: TileTensor[
-            mut=True, .uint8, SfaPreLayout, address_space=.GENERIC, ...
+            mut=True, .uint8, SfaPreLayout, address_space=.generic, ...
         ],
         a_offsets: TileTensor[
-            mut=False, .uint32, AOffsetsLayout, address_space=.GENERIC, ...
+            mut=False, .uint32, AOffsetsLayout, address_space=.generic, ...
         ],
         num_active_experts: Int,
         max_num_tokens_per_expert: Int,
@@ -850,6 +852,8 @@ struct Shuffler[E: Int]:
             Int32(num_active_experts),
             Int32(max_padded_M),
             Int32(total_wg),
-            grid_dim=(total_wg,),
-            block_dim=Self.NUM_THREADS,
+            execution_config=GridBlockLaunchConfig(
+                grid_dim=(total_wg,),
+                block_dim=Self.NUM_THREADS,
+            ),
         )

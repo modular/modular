@@ -15,7 +15,6 @@
 #include "Mojo/LITDialect/LITOps.h"
 #include "Mojo/MojoParser/ASTDecl.h"
 #include "Mojo/MojoTooling/ParserDriver.h"
-#include "Mojo/MojoTooling/PublicASTDecl.h"
 #include "Mojo/POPDialect/POPTypes.h"
 
 using namespace M;
@@ -70,6 +69,11 @@ MojoTypeDataLayoutContext::Impl::calculateForStructLike(
   MojoTypeDataLayout layout;
 
   for (LIT::ASTType fieldType : fieldTypes) {
+    // A stored LIT reference is a pointer for layout and inspection. Unlike a
+    // REPL result reference, it must not be implicitly dereferenced.
+    if (auto refType = sugarDynCast<LIT::RefType>(fieldType.mlirType))
+      fieldType = LIT::ASTType(refType.getAsPointerType());
+
     auto &fieldLayout = getOrCalculate(fieldType);
     // If we cannot calculate the layout of a field, we bail because reporting
     // an incorrect size for this struct might result in miscalculating the
@@ -94,14 +98,7 @@ MojoTypeDataLayoutContext::Impl::calculateForStruct(
   auto refType = sugarCast<LIT::StructType>(typeRef.mlirType);
   return calculateForStructLike(llvm::map_to_vector(
       structOp.getFieldDecls(), [&](LIT::StructFieldOp field) {
-        LIT::ASTType fieldType(field.getTypeAttr().getValue());
-        // If the StructType has parameters, try to evaluate and substitute
-        // them into the type.
-        if (!refType.getParamValues().empty()) {
-          fieldType = context.concretizeType(typeRef, refType.getParamValues(),
-                                             fieldType);
-        }
-        return fieldType;
+        return LIT::ASTType(field.getReboundType(refType, /*ctx=*/nullptr));
       }));
 }
 

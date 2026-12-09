@@ -269,28 +269,6 @@ mo.graph @sole_reader(%a: !mo.tensor<[4, 8, 16], f32>, %b: !mo.tensor<[4, 8, 16]
   mo.output %y : !mo.tensor<[4, 4, 16], f32>
 }
 
-// The add moves into the matmul's epilogue and the relu follows it there
-// inside a select. Merged first (the second RUN line), the pair moves in together,
-// its select kept at the epilogue's index.
-// CHECK-LABEL: mo.graph @matmul_feeds_merge
-// CHECK:       %[[MM:[0-9]+]]:2 = map.iter.opaque
-// CHECK:       map.iter.epilogue
-// CHECK:       %[[ADD:[0-9]+]] = map.call.elementwise @{{.*}}.Add
-// CHECK:       map.index.slice.select<{{.*}}> (%idx) -> (%[[J:[a-z0-9]+]])
-// CHECK-NEXT:  map.call.elementwise @{{.*}}.ReLU(%[[J]], %[[ADD]])
-// CHECK-NOT:   map.iter.elementwise
-// CHECK:       mo.output %[[MM]]#0, %[[MM]]#1
-mo.graph @matmul_feeds_merge(%p: !mo.tensor<[8, 8], f32>, %q: !mo.tensor<[8, 16], f32>, %b: !mo.tensor<[8, 16], f32>) -> (!mo.tensor<[8, 16], f32>, !mo.tensor<[4, 16], f32>) {
-  %starts = mo.constant <#M.dense_array<1, 0> : tensor<2xsi64>> : !mo.tensor<[2], si64>
-  %stops = mo.constant <#M.dense_array<8, 16> : tensor<2xsi64>> : !mo.tensor<[2], si64>
-  %steps = mo.constant <#M.dense_array<2, 1> : tensor<2xsi64>> : !mo.tensor<[2], si64>
-  %mm = mo.matmul(%p, %q) : (!mo.tensor<[8, 8], f32>, !mo.tensor<[8, 16], f32>) -> !mo.tensor<[8, 16], f32>
-  %x = mo.add(%mm, %b) : !mo.tensor<[8, 16], f32>
-  %w = mo.slice(%x, %starts, %stops, %steps) : (!mo.tensor<[8, 16], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>) -> !mo.tensor<[4, 16], f32>
-  %y = mo.relu(%w) : !mo.tensor<[4, 16], f32>
-  mo.output %x, %y : !mo.tensor<[8, 16], f32>, !mo.tensor<[4, 16], f32>
-}
-
 // The adds pair as siblings and the relu joins them through a select before
 // output fusion sees the pair as the matmul's one reader; the whole kernel
 // still moves into the epilogue, so the matmul's result is never stored.
@@ -311,4 +289,66 @@ mo.graph @pair_and_slice(%p: !mo.tensor<[8, 8], f32>, %q: !mo.tensor<[8, 16], f3
   %w = mo.slice(%x, %starts, %stops, %steps) : (!mo.tensor<[8, 16], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>) -> !mo.tensor<[4, 16], f32>
   %y = mo.relu(%w) : !mo.tensor<[4, 16], f32>
   mo.output %x, %z, %y : !mo.tensor<[8, 16], f32>, !mo.tensor<[8, 16], f32>, !mo.tensor<[4, 16], f32>
+}
+
+// A concat lowers to a view foreach, so a window of a returned concat merges
+// like any other escaping consumer: the KV-cache window update is one kernel.
+// PIPE-LABEL:  mo.graph @concat_slice_window
+// PIPE:        %[[K:.*]]:2 = map.iter.elementwise<[B, T, 16]>
+// PIPE:        map.index.concat.select
+// PIPE:        map.index.slice.select<#map.index.slice.spec<[B, T, 16] -> [B, 8, 16], starts = [0, -8, 0]
+// PIPE-NOT:    map.iter.elementwise
+// PIPE:        mo.output<B, T> %[[K]]#0, %[[K]]#1
+mo.graph @concat_slice_window<B, S, T -> OB, OT>(
+  %cache: !mo.tensor<[B, 8, 16], f32>,
+  %new: !mo.tensor<[B, S, 16], f32>,
+  %stops: !mo.tensor<[3], si64>
+) -> (!mo.tensor<[OB, OT, 16], f32>, !mo.tensor<[OB, 8, 16], f32>) {
+  %starts = mo.constant <#M.dense_array<0, -8, 0> : tensor<3xsi64>> : !mo.tensor<[3], si64>
+  %steps = mo.constant <#M.dense_array<1, 1, 1> : tensor<3xsi64>> : !mo.tensor<[3], si64>
+  %concat = mo.concat[1] (%cache, %new) : (!mo.tensor<[B, 8, 16], f32>, !mo.tensor<[B, S, 16], f32>) -> !mo.tensor<[B, T, 16], f32>
+  %slice = mo.slice(%concat, %starts, %stops, %steps) : (!mo.tensor<[B, T, 16], f32>, !mo.tensor<[3], si64>, !mo.tensor<[3], si64>, !mo.tensor<[3], si64>) -> !mo.tensor<[B, 8, 16], f32>
+  mo.output<B, T> %concat, %slice : !mo.tensor<[B, T, 16], f32>, !mo.tensor<[B, 8, 16], f32>
+}
+
+// The window as the concat's sole reader: nothing escapes, so the concat and
+// the window stay two kernels, as with an opaque concat.
+// PIPE-LABEL:  mo.graph @concat_slice_single_use
+// PIPE:        %[[C:.*]] = map.iter.elementwise<[4, 9, 16]>
+// PIPE-NOT:    map.index.slice.select
+// PIPE:        map.iter.elementwise<[4, 8, 16]>
+// PIPE-NEXT:   inputs  (%[[C]]:
+mo.graph @concat_slice_single_use(
+  %arg0: !mo.tensor<[4, 8, 16], f32>,
+  %arg1: !mo.tensor<[4, 1, 16], f32>
+) -> !mo.tensor<[4, 8, 16], f32> {
+  %starts = mo.constant <#M.dense_array<0, -8, 0> : tensor<3xsi64>> : !mo.tensor<[3], si64>
+  %stops = mo.constant <#M.dense_array<4, 9, 16> : tensor<3xsi64>> : !mo.tensor<[3], si64>
+  %steps = mo.constant <#M.dense_array<1, 1, 1> : tensor<3xsi64>> : !mo.tensor<[3], si64>
+  %concat = mo.concat[1] (%arg0, %arg1) : (!mo.tensor<[4, 8, 16], f32>, !mo.tensor<[4, 1, 16], f32>) -> !mo.tensor<[4, 9, 16], f32>
+  %slice = mo.slice(%concat, %starts, %stops, %steps) : (!mo.tensor<[4, 9, 16], f32>, !mo.tensor<[3], si64>, !mo.tensor<[3], si64>, !mo.tensor<[3], si64>) -> !mo.tensor<[4, 8, 16], f32>
+  mo.output %slice : !mo.tensor<[4, 8, 16], f32>
+}
+
+// Two windows of one concat pair with each other first; the pair, one consumer
+// with two stores, is not one the select takes, so the concat stays alone.
+// PIPE-LABEL:  mo.graph @concat_slice_two_windows
+// PIPE:        %[[C:.*]] = map.iter.elementwise<[4, 16, 16]>
+// PIPE-NOT:    map.index.slice.select
+// PIPE:        %[[PAIR:.*]]:2 = map.iter.elementwise<[4, 8, 16]>
+// PIPE-NEXT:   inputs  (%[[C]]:
+// PIPE:        mo.output %[[C]], %[[PAIR]]#0, %[[PAIR]]#1
+mo.graph @concat_slice_two_windows(
+  %arg0: !mo.tensor<[4, 15, 16], f32>,
+  %arg1: !mo.tensor<[4, 1, 16], f32>
+) -> (!mo.tensor<[4, 16, 16], f32>, !mo.tensor<[4, 8, 16], f32>, !mo.tensor<[4, 8, 16], f32>) {
+  %tailStarts = mo.constant <#M.dense_array<0, -8, 0> : tensor<3xsi64>> : !mo.tensor<[3], si64>
+  %stepStarts = mo.constant <#M.dense_array<0, 0, 0> : tensor<3xsi64>> : !mo.tensor<[3], si64>
+  %stops = mo.constant <#M.dense_array<4, 16, 16> : tensor<3xsi64>> : !mo.tensor<[3], si64>
+  %unit = mo.constant <#M.dense_array<1, 1, 1> : tensor<3xsi64>> : !mo.tensor<[3], si64>
+  %step2 = mo.constant <#M.dense_array<1, 2, 1> : tensor<3xsi64>> : !mo.tensor<[3], si64>
+  %concat = mo.concat[1] (%arg0, %arg1) : (!mo.tensor<[4, 15, 16], f32>, !mo.tensor<[4, 1, 16], f32>) -> !mo.tensor<[4, 16, 16], f32>
+  %tail = mo.slice(%concat, %tailStarts, %stops, %unit) : (!mo.tensor<[4, 16, 16], f32>, !mo.tensor<[3], si64>, !mo.tensor<[3], si64>, !mo.tensor<[3], si64>) -> !mo.tensor<[4, 8, 16], f32>
+  %even = mo.slice(%concat, %stepStarts, %stops, %step2) : (!mo.tensor<[4, 16, 16], f32>, !mo.tensor<[3], si64>, !mo.tensor<[3], si64>, !mo.tensor<[3], si64>) -> !mo.tensor<[4, 8, 16], f32>
+  mo.output %concat, %tail, %even : !mo.tensor<[4, 16, 16], f32>, !mo.tensor<[4, 8, 16], f32>, !mo.tensor<[4, 8, 16], f32>
 }

@@ -33,7 +33,7 @@ struct AddressSpace(
     """Address space of the pointer.
 
     This type represents memory address spaces for both CPU and GPU targets.
-    On CPUs, typically only GENERIC is used. On GPUs (NVIDIA/AMD), various
+    On CPUs, typically only `generic` is used. On GPUs (NVIDIA/AMD), various
     address spaces provide access to different memory regions with different
     performance characteristics.
     """
@@ -41,7 +41,7 @@ struct AddressSpace(
     var _value: SIMDLength
 
     # CPU address space
-    comptime GENERIC = AddressSpace(
+    comptime generic = AddressSpace(
         __mlir_attr[`#lit.struct<{_mlir_value = 0}> : `, SIMDLength]
     )
     """Generic address space. Used for CPU memory and default GPU memory."""
@@ -49,33 +49,63 @@ struct AddressSpace(
     # GPU address spaces
     # See https://docs.nvidia.com/cuda/nvvm-ir-spec/#address-space
     # And https://llvm.org/docs/AMDGPUUsage.html#address-spaces
-    comptime GLOBAL = AddressSpace(
+    # `global` is a keyword, so this declaration needs backticks. Uses such
+    # as `AddressSpace.global` and `.global` do not.
+    comptime `global` = AddressSpace(
         __mlir_attr[`#lit.struct<{_mlir_value = 1}> : `, SIMDLength]
     )
     # Address space numbers are required to align with LLVM IR.
     """Global GPU memory address space."""
-    comptime SHARED = AddressSpace(3)
+    comptime shared = AddressSpace(3)
     """Shared GPU memory address space (per thread block/workgroup)."""
-    comptime CONSTANT = AddressSpace(4)
+    comptime constant = AddressSpace(4)
     """Constant GPU memory address space (read-only)."""
-    comptime LOCAL = AddressSpace(5)
+    comptime local = AddressSpace(5)
     """Local GPU memory address space (per thread, private)."""
-    comptime SHARED_CLUSTER = AddressSpace(7)
+    comptime shared_cluster = AddressSpace(7)
     """Shared cluster GPU memory address space (NVIDIA-specific)."""
-    comptime BUFFER_RESOURCE = AddressSpace(8)
+    comptime buffer_resource = AddressSpace(8)
     """Buffer resource GPU memory address space (AMD-specific)."""
 
-    comptime _enum_case_names = ParameterList.of[
-        "GENERIC".value,
-        "GLOBAL".value,
-        "SHARED".value,
-        "CONSTANT".value,
-        "LOCAL".value,
-        "SHARED_CLUSTER".value,
-        "BUFFER_RESOURCE".value,
+    @deprecated(use=generic)
+    comptime GENERIC = Self.generic
+    """Deprecated: The former name of `generic`."""
+
+    @deprecated(use=`global`)
+    comptime GLOBAL = Self.global
+    """Deprecated: The former name of `global`."""
+
+    @deprecated(use=shared)
+    comptime SHARED = Self.shared
+    """Deprecated: The former name of `shared`."""
+
+    @deprecated(use=constant)
+    comptime CONSTANT = Self.constant
+    """Deprecated: The former name of `constant`."""
+
+    @deprecated(use=local)
+    comptime LOCAL = Self.local
+    """Deprecated: The former name of `local`."""
+
+    @deprecated(use=shared_cluster)
+    comptime SHARED_CLUSTER = Self.shared_cluster
+    """Deprecated: The former name of `shared_cluster`."""
+
+    @deprecated(use=buffer_resource)
+    comptime BUFFER_RESOURCE = Self.buffer_resource
+    """Deprecated: The former name of `buffer_resource`."""
+
+    comptime _enum_case_names = ParameterList.Of[
+        "generic".value,
+        "global".value,
+        "shared".value,
+        "constant".value,
+        "local".value,
+        "shared_cluster".value,
+        "buffer_resource".value,
     ].values
-    comptime _enum_case_types = TypeList.splat[
-        ParameterList[Self._enum_case_names].length, NoneType
+    comptime _enum_case_types = TypeList.Splat[
+        ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
     comptime _enum_is_exhaustive = False
 
@@ -110,7 +140,7 @@ struct AddressSpace(
     def __getattr_param__[name: StaticString]() -> AddressSpace:
         """Resolves a target-specific named address space.
 
-        The address spaces above (`GENERIC`, `GLOBAL`, `SHARED`, ...) are the
+        The address spaces above (`generic`, `global`, `shared`, ...) are the
         built-in GPU set. Accessing any *other* name as `AddressSpace.<NAME>`
         routes here, which consults the active `PluginHooks` backend. This
         keeps the set of valid names open and target-extensible — for example
@@ -127,7 +157,7 @@ struct AddressSpace(
             `name` must be defined by the active `PluginHooks` backend;
             otherwise this is a compile-time error.
         """
-        comptime if case .Some(space) = CurrentPlugin.address_space_fn[name]:
+        comptime if case .some(space) = CurrentPlugin.address_space_fn[name]:
             return space
         else:
             comptime assert False, "unknown address space: '" + name + "'"
@@ -179,18 +209,18 @@ struct AddressSpace(
             writer: The object to write to.
         """
         match self:
-            case .GENERIC:
-                writer.write("AddressSpace.GENERIC")
-            case .GLOBAL:
-                writer.write("AddressSpace.GLOBAL")
-            case .SHARED:
-                writer.write("AddressSpace.SHARED")
-            case .CONSTANT:
-                writer.write("AddressSpace.CONSTANT")
-            case .LOCAL:
-                writer.write("AddressSpace.LOCAL")
-            case .SHARED_CLUSTER:
-                writer.write("AddressSpace.SHARED_CLUSTER")
+            case .generic:
+                writer.write("AddressSpace.generic")
+            case .global:
+                writer.write("AddressSpace.global")
+            case .shared:
+                writer.write("AddressSpace.shared")
+            case .constant:
+                writer.write("AddressSpace.constant")
+            case .local:
+                writer.write("AddressSpace.local")
+            case .shared_cluster:
+                writer.write("AddressSpace.shared_cluster")
             case _:
                 writer.write("AddressSpace(", Int(self.value()), ")")
 

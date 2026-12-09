@@ -20,12 +20,12 @@ from std.hash.hasher import Hasher
 from std.os import abort
 from std.sys import bit_width_of
 
-comptime _mIsSigned = __mlir_attr.`#kgen.simd<1> : !kgen.scalar<ui8>`
-comptime _mIsInteger = __mlir_attr.`#kgen.simd<128> : !kgen.scalar<ui8>`
-comptime _mIsNotInteger = __mlir_attr.`#kgen.simd<127> : !kgen.scalar<ui8>`
-comptime _mIsFloat = __mlir_attr.`#kgen.simd<64> : !kgen.scalar<ui8>`
+comptime _is_signed_mask = __mlir_attr.`#kgen.simd<1> : !kgen.scalar<ui8>`
+comptime _is_integer_mask = __mlir_attr.`#kgen.simd<128> : !kgen.scalar<ui8>`
+comptime _is_float_mask = __mlir_attr.`#kgen.simd<64> : !kgen.scalar<ui8>`
 
 
+@__transparent_wrapper
 struct DType(
     Equatable,
     Hashable,
@@ -340,7 +340,7 @@ struct DType(
         self._mlir_value = mlir_value
 
     @staticmethod
-    def _from_str(str: StringSlice) -> Optional[DType]:
+    def _from_str(str: StringSpan) -> Optional[DType]:
         """Construct a DType from a string.
 
         Args:
@@ -491,8 +491,8 @@ struct DType(
 
             case .float64:
                 return writer.write_string("float64")
-
-        return writer.write_string("<<unknown>>")
+            case _:
+                return writer.write_string("<<unknown>>")
 
     @inline(.nodebug)
     def write_repr_to(self, mut writer: Some[Writer]):
@@ -603,7 +603,7 @@ struct DType(
         return (
             self == DType.uint
             or self._is_non_index_integral()
-            and not self._match(_mIsSigned)
+            and not self._match(_is_signed_mask)
         )
 
     @always_inline("builtin")
@@ -614,7 +614,7 @@ struct DType(
             Returns True if the input type parameter is signed.
         """
         return self.is_floating_point() or (
-            self.is_integral() and self._match(_mIsSigned)
+            self.is_integral() and self._match(_is_signed_mask)
         )
 
     @always_inline("builtin")
@@ -624,7 +624,7 @@ struct DType(
         Returns:
             Returns True if the input type parameter is a non-index integer.
         """
-        return self._match(_mIsInteger)
+        return self._match(_is_integer_mask)
 
     @always_inline("builtin")
     def is_integral(self) -> Bool:
@@ -647,7 +647,7 @@ struct DType(
         Returns:
             Returns True if the input type parameter is a floating-point.
         """
-        return self._match(_mIsFloat)
+        return self._match(_is_float_mask)
 
     @always_inline("builtin")
     def is_float8(self) -> Bool:
@@ -1010,47 +1010,3 @@ def _uint_type_of_width[width: Int]() -> DType:
         DType.uint256
     )
     # fmt: on
-
-
-# ===-------------------------------------------------------------------===#
-# printf format
-# ===-------------------------------------------------------------------===#
-
-
-@inline(.always)
-def _index_printf_format() -> StaticString:
-    comptime if bit_width_of[Int]() == 32:
-        return "%d"
-    else:
-        return "%ld"
-
-
-@inline(.always)
-def _get_dtype_printf_format[dtype: DType]() -> StaticString:
-    comptime if dtype in (DType.bool, DType.int, DType.uint):
-        return _index_printf_format()
-
-    elif dtype == DType.uint8:
-        return "%hhu"
-    elif dtype == DType.int8:
-        return "%hhi"
-    elif dtype == DType.uint16:
-        return "%hu"
-    elif dtype == DType.int16:
-        return "%hi"
-    elif dtype == DType.uint32:
-        return "%u"
-    elif dtype == DType.int32:
-        return "%i"
-    elif dtype == DType.int64:
-        return "%ld"
-    elif dtype == DType.uint64:
-        return "%lu"
-
-    elif dtype.is_floating_point():
-        return "%.17g"
-
-    else:
-        comptime assert False, "invalid dtype"
-
-    return ""

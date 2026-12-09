@@ -24,7 +24,7 @@ from layout import (
     TileTensor,
     row_major,
 )
-from layout.tile_layout import Layout as TileLayout
+from layout.layout import Layout
 from std.memory import unsafe_memcpy
 from nn.fused_qk_rope import fused_qk_rope_ragged
 from testdata.fused_qk_rope_3d_goldens import (
@@ -37,11 +37,12 @@ from testdata.fused_qk_rope_3d_goldens import (
 )
 
 from std.utils import IndexList
+from std.utils.index import Index
 
 
 def test_fused_qk_rope[
     rope_dim: Int, dtype: DType
-](ctx: DeviceContext) raises -> None:
+](ctx: DeviceContext.CPU) raises -> None:
     """Verifies fused_qk_rope_ragged with 3D position_ids and mrope sections
     against golden values computed with PyTorch.
     """
@@ -78,8 +79,13 @@ def test_fused_qk_rope[
     comptime kv_params = KVCacheStaticParams(
         num_heads=num_heads, head_size=head_dim
     )
-    comptime block_shape = IndexList[6](
-        num_paged_blocks, 2, num_layers, page_size, num_heads, head_dim
+    comptime block_shape = Index(
+        num_paged_blocks,
+        2,
+        num_layers,
+        page_size,
+        num_heads,
+        head_dim,
     )
     # The testdata is generated with mrope_section = (16, 8, 8),
     # but the expected input for the kernel is the original mrope_section
@@ -89,30 +95,29 @@ def test_fused_qk_rope[
     var kv_cache_block_buffer = List[Scalar[dtype]](
         length=block_shape.flattened_length(), fill=0
     )
-    comptime Collection = PagedKVCacheCollection[
+    # The origins below are placeholders: only the origin-independent
+    # blocks_tt_layout is queried from this alias. The collection itself is
+    # built at its constructor call below, with origins inferred from the
+    # argument tensors.
+    comptime BlocksLayout = PagedKVCacheCollection[
         dtype,
         kv_params,
         page_size,
-        MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
-        MutAnyOrigin,
-    ]
-    comptime BlocksLayout = Collection.blocks_tt_layout
+        MutUntrackedOrigin,
+        ImmUntrackedOrigin,
+        ImmUntrackedOrigin,
+        MutUntrackedOrigin,
+    ].blocks_tt_layout
     var blocks_shape = Coord[*BlocksLayout.shape_types]()
     blocks_shape[0] = Int64(num_paged_blocks)
     blocks_shape[2] = Int64(num_layers)
     var blocks_strides = Coord[*BlocksLayout.stride_types]()
     blocks_strides[1] = blocks_shape[2] * Int64(blocks_strides[2].value())
     blocks_strides[0] = Int64(blocks_shape[1].value()) * blocks_strides[1]
-    var kv_cache_block = (
-        TileTensor(
-            Span(kv_cache_block_buffer),
-            row_major(len(kv_cache_block_buffer)),
-        )
-        .reshape(BlocksLayout(blocks_shape, blocks_strides))
-        .as_unsafe_any_origin()
-    )
+    var kv_cache_block = TileTensor(
+        Span(kv_cache_block_buffer),
+        row_major(len(kv_cache_block_buffer)),
+    ).reshape(BlocksLayout(blocks_shape, blocks_strides))
 
     var lookup_table_buffer = List[UInt32](
         length=batch_size * pages_per_seq, fill=0
@@ -138,7 +143,7 @@ def test_fused_qk_rope[
         for seq_idx in range(seq_len):
             var tok_idx = start_pos + seq_idx
             unsafe_memcpy(
-                dest=kv_cache_block.ptr.unsafe_offset(
+                dest=kv_cache_block.unsafe_ptr().unsafe_offset(
                     kv_cache_block.layout(
                         Coord(
                             Int(lookup_table[batch_idx, tok_idx // page_size]),
@@ -160,10 +165,15 @@ def test_fused_qk_rope[
     var cache_lengths = TileTensor(
         Span(start_positions_dyn), row_major(len(start_positions_dyn))
     ).reshape(Coord(Int64(len(start_positions_dyn))))
-    var kv_collection = Collection(
+    var kv_collection = PagedKVCacheCollection[
+        dtype,
+        kv_params,
+        page_size,
+        scales_origin=MutUntrackedOrigin,
+    ](
         blocks=kv_cache_block,
-        cache_lengths=cache_lengths.as_imm().as_unsafe_any_origin(),
-        lookup_table=lookup_table.as_imm().as_unsafe_any_origin(),
+        cache_lengths=cache_lengths.as_imm(),
+        lookup_table=lookup_table.as_imm(),
         max_seq_length=seq_len,
         max_cache_length=UInt32(max_cache_len_in_batch),
     )
@@ -189,16 +199,17 @@ def test_fused_qk_rope[
     )
 
     # Create position_ids tensor for testing explicit position encoding using TileTensor.
-    # The function expects TileTensor with Scalar layout and ImmutAnyOrigin.
+    # fused_qk_rope_ragged's position_ids parameter erases the tensor origin,
+    # so the origin is cast to match.
     var position_ids_input_buffer = position_ids_input[.uint32]()
     var position_ids_static = TileTensor(
         position_ids_input_buffer, position_ids_layout
     )
     var position_ids = TileTensor[
-        .uint32, type_of(position_ids_static).LayoutType, ImmutAnyOrigin
+        .uint32, type_of(position_ids_static).LayoutType, ImmAnyOrigin
     ](
         position_ids_static._storage.as_imm().unsafe_origin_cast[
-            ImmutAnyOrigin
+            ImmAnyOrigin
         ](),
         position_ids_static.layout,
     ).make_dynamic[
@@ -215,7 +226,7 @@ def test_fused_qk_rope[
     # Offset to last rope_dim elements.
     # Note: This tensor has non-row-major strides (head_dim, 1) to select every
     # rope_dim-th element from the original head_dim-strided buffer.
-    comptime freqs_cis_layout = TileLayout(
+    comptime freqs_cis_layout = Layout(
         Coord(Idx[max_seq_len], Idx[rope_dim]),
         Coord(Idx[head_dim], Idx[1]),
     )
@@ -245,8 +256,7 @@ def test_fused_qk_rope[
     fused_qk_rope_ragged[
         kv_collection.CacheType,
         interleaved=False,
-        target=StaticString("cpu"),
-        mrope_types=mrope_section.element_types,
+        mrope_types=mrope_section.Ts,
         mrope_section=mrope_section,
     ](
         q_proj=q,
@@ -291,7 +301,7 @@ def test_fused_qk_rope[
             for head_idx in range(num_heads):
                 # Calculate offsets for current position
                 var tok_idx = Int(start_positions_dyn[batch_idx]) + seq_idx
-                var cache_block_ptr = kv_cache_block.ptr.unsafe_offset(
+                var cache_block_ptr = kv_cache_block.unsafe_ptr().unsafe_offset(
                     kv_cache_block.layout(
                         Coord(
                             Int(lookup_table[batch_idx, tok_idx // page_size]),
@@ -335,6 +345,6 @@ def test_fused_qk_rope[
 
 
 def main() raises -> None:
-    with DeviceContext(api="cpu") as ctx:
+    with DeviceContext.cpu() as ctx:
         # Full head RoPE
         test_fused_qk_rope[64, .float32](ctx)

@@ -26,16 +26,21 @@ import logging
 import os
 import sys
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Any, TypeAlias
+from dataclasses import dataclass, field
+from enum import Enum
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Protocol, TypeAlias
 
-from max.experimental.nn import Module
+from max.nn import Module
+from max.nn.legacy.layer import Module as GraphApiModule
 from max.pipelines.modeling.types import InputModality, PipelineTask
-from max.pipelines.speculative.config import SpeculativeMethod
 
+from .graph_specs import GraphRole
 from .interfaces.pipeline_model import PipelineModel
 from .pipeline_executor import PipelineExecutor
+from .registration_graph_api import registered_pipeline_model
 from .tokenizer import TextTokenizer
+from .weight_transform import WeightRule, WeightTransform
 
 if TYPE_CHECKING:
     from max.graph.weights import WeightsAdapter, WeightsFormat
@@ -46,7 +51,6 @@ if TYPE_CHECKING:
         TextContext,
     )
     from max.pipelines.diffusion.config import TaylorSeerDefaults
-    from max.pipelines.kv_cache.memory_planner import MemoryPlanner
     from max.pipelines.modeling.config_enums import SupportedEncoding
     from max.pipelines.modeling.types import (
         EmbeddingsContext,
@@ -54,17 +58,19 @@ if TYPE_CHECKING:
     )
     from max.pipelines.speculative import SpeculativeConfig
     from max.pipelines.weights.hf_utils import HuggingFaceRepo
+    from transformers import PretrainedConfig
 
     from .config import PipelineConfig
     from .interfaces import ArchConfig
+    from .registration_draft import DraftRegistration
 
 logger = logging.getLogger("max.pipelines")
 
 __all__ = [
+    "ArchitectureTaskMismatch",
     "PipelineModelType",
-    "Speculator",
     "SupportedArchitecture",
-    "select_speculator",
+    "find_architecture_task",
 ]
 
 PipelineModelType: TypeAlias = type[
@@ -72,8 +78,101 @@ PipelineModelType: TypeAlias = type[
 ]
 """The class of a model implementation that an architecture registers. A
 :class:`PipelineModel`, a :class:`PipelineExecutor`, or a
-:class:`~max.experimental.nn.Module`.
+:class:`~max.nn.Module`.
 """
+
+
+class TokenizerModelConfig(Protocol):
+    """The identity fields a tokenizer's repo and revision come from.
+
+    ``MAXModelConfig`` satisfies this as written.
+    """
+
+    @property
+    def model_path(self) -> str:
+        """The Hugging Face repo id or local model directory."""
+
+    @property
+    def huggingface_model_revision(self) -> str:
+        """The revision the checkpoint was requested at."""
+
+
+class ServeEngine(str, Enum):
+    """Which engine ``max serve`` uses for an architecture by default."""
+
+    PYTHON = "python"
+    """The Python engine on the legacy server. Never picked for Mach."""
+
+    MACH = "mach"
+    """Mach on cascade when the config fits it, the Python engine otherwise."""
+
+    MACH_ONLY = "mach_only"
+    """Mach on cascade, or a startup error that names what doesn't fit."""
+
+
+_TOKENIZER_FILE_NAMES = ("tokenizer.json", "tokenizer_config.json")
+"""The files a checkpoint's own directory must hold to own its tokenizer."""
+
+_COMMUNITY_TEXT_ARCHITECTURES: dict[str, str] = {
+    "Gemma3ForCausalLM": "max[contrib]",
+    "Qwen3ForCausalLM": "max[contrib]",
+    "Qwen3MoeForCausalLM": "max[contrib]",
+}
+"""Architecture names whose text generation ships in an optional extra.
+
+The built-in tree may declare the same name for another task: Qwen3's
+embeddings architecture holds ``Qwen3ForCausalLM``. Resolving a text request to
+that declaration would serve the wrong pipeline, so a lookup that finds only
+another task's declaration says which extra provides the text one.
+"""
+
+
+class ArchitectureTaskMismatch(ValueError):
+    """A name is registered, but not for the requested task.
+
+    Raised by :meth:`ArchLookup.resolve` so a caller never runs another task's
+    implementation, such as a text-generation request answered by an
+    embeddings declaration that holds the same architecture name.
+    """
+
+    def __init__(
+        self,
+        name: str,
+        task: PipelineTask,
+        registered_task: PipelineTask,
+        *,
+        community_extra: str | None = None,
+    ) -> None:
+        """Records the requested name and task beside the registered task.
+
+        Args:
+            name: The architecture name the caller looked up.
+            task: The task the caller requested.
+            registered_task: The task the name is registered for.
+            community_extra: The extra that provides ``task`` for ``name`` when
+                it is not part of this installation.
+        """
+        message = (
+            f"Architecture '{name}' does not support the '{task.value}' task:"
+            f" it is registered for '{registered_task.value}'."
+        )
+        if community_extra is not None:
+            message += (
+                f" Its '{task.value}' implementation ships in the"
+                f" '{community_extra}' extra; install it with"
+                f' `pip install "{community_extra}"`.'
+                f" To serve the '{registered_task.value}' task instead,"
+                f" pass `--task {registered_task.value}`."
+            )
+        super().__init__(message)
+        self.name = name
+        """The architecture name the caller looked up."""
+        self.task = task
+        """The task the caller requested."""
+        self.registered_task = registered_task
+        """The task the name is registered for."""
+        self.community_extra = community_extra
+        """The extra providing ``task`` for ``name``, or ``None``."""
 
 
 @dataclass(frozen=False)
@@ -146,7 +245,7 @@ class SupportedArchitecture:
     supported_encodings: set[SupportedEncoding]
     """A dictionary of supported quantization encodings."""
 
-    pipeline_model: PipelineModelType | None
+    pipeline_model: PipelineModelType | None = field(default=None, kw_only=True)
     """The model class that defines the graph structure and execution logic.
 
     Accepts either a :class:`PipelineModel` subclass (for LLM and other
@@ -155,6 +254,32 @@ class SupportedArchitecture:
     ``None`` for a draft architecture that only runs beside a target, inside
     a unified spec-decode graph: it registers for config resolution, and
     builds its module through its config class.
+
+    An architecture that registers :attr:`modules` leaves this unset, and
+    the framework builds it from the registration.
+    """
+
+    modules: Mapping[str, type[Module[..., Any] | GraphApiModule]] = field(
+        default_factory=dict, kw_only=True
+    )
+    """The module class of each role the architecture fills, keyed by
+    :class:`~max.pipelines.lib.graph_specs.GraphRole`.
+
+    The framework constructs each as ``module_cls(config)`` from the
+    finalized :attr:`config`, and its ``forward`` (``__call__`` for a
+    graph-API :class:`~max.nn.legacy.Module`) takes and returns the role's
+    contract from :mod:`max.pipelines.lib.role_contracts`. A ``DRAFT`` is a
+    component of a speculative pairing, constructed through :attr:`draft`,
+    and has no standalone serving pipeline.
+    """
+
+    draft: DraftRegistration[Any, Any] | None = field(
+        default=None, kw_only=True
+    )
+    """The registered draft's construction and proposer contract.
+
+    A draft-only architecture has no standalone pipeline model. An architecture
+    with both roles serves its decoder normally until speculation is requested.
     """
 
     task: PipelineTask
@@ -192,6 +317,93 @@ class SupportedArchitecture:
     )
     """A dictionary of weight format adapters for converting checkpoints from different formats to the default format."""
 
+    weight_rules: Callable[[PretrainedConfig], Sequence[WeightRule]] | None = (
+        None
+    )
+    """Returns the rules that map a checkpoint in :attr:`default_weights_format`
+    onto the graph's weights, given the checkpoint's Hugging Face config.
+
+    The pipeline builds one :class:`~max.pipelines.lib.WeightTransform` from the
+    rules, loads the checkpoint through it, and exports it with the pipeline.
+    Checkpoints in other formats keep their :attr:`weight_adapters`.
+    """
+
+    tokenizer_artifacts: Callable[[], tuple[str, str | None]] | None = None
+    """The repo and revision this architecture's tokenizer files load from.
+
+    ``None``, the default, loads them from the checkpoint's own repo at the
+    configured revision. A release that ships weights and metadata only names
+    the sibling repo its ``tokenizer.json``, ``tokenizer_config.json`` and chat
+    template come from, at the revision they are pinned to: the returned
+    revision, or the configured one when it is empty, so a deployment boots
+    one tokenizer whatever the checkpoint's ``main`` moves to.
+    """
+
+    def tokenizer_source(
+        self, model_config: TokenizerModelConfig
+    ) -> tuple[str, str]:
+        """The ``(repo_id, revision)`` this architecture's tokenizer loads from.
+
+        Args:
+            model_config: The model config whose checkpoint is being served.
+
+        Returns:
+            The repo and revision to load ``tokenizer.json``,
+            ``tokenizer_config.json`` and the chat template from.
+        """
+        if self.tokenizer_artifacts is None:
+            return (
+                model_config.model_path,
+                model_config.huggingface_model_revision,
+            )
+        # A checkpoint served from a local directory keeps its own tokenizer
+        # files when it has them: the pinned sibling repo exists for a release
+        # that ships weights and metadata only, and a localized or patched
+        # tokenizer in that directory must not be overruled by it.
+        local = Path(model_config.model_path)
+        if local.is_dir() and any(
+            (local / name).is_file() for name in _TOKENIZER_FILE_NAMES
+        ):
+            return (
+                model_config.model_path,
+                model_config.huggingface_model_revision,
+            )
+        repo_id, revision = self.tokenizer_artifacts()
+        if not revision:
+            return repo_id, model_config.huggingface_model_revision
+        requested = model_config.huggingface_model_revision
+        # A pin is a deliberate answer, but a caller who asked for another
+        # revision of the tokenizer files should see that it was overruled
+        # rather than wonder why its flag did nothing. The default (`main`) is
+        # not a request for a revision, so it is not reported.
+        if requested and requested not in ("main", revision):
+            logger.info(
+                "%s pins its tokenizer artifacts to %s; the requested revision"
+                " %s is not used for them.",
+                repo_id,
+                revision,
+                requested,
+            )
+        return repo_id, revision
+
+    use_weight_rules: bool = False
+    """Whether the pipeline loads the checkpoint through :attr:`weight_rules`
+    rather than :attr:`weight_adapters`."""
+
+    weight_rules_for_artifacts_only: bool = False
+    """Whether :attr:`use_weight_rules` applies only to a pipeline artifact
+    export (``PipelineConfig.artifact_export``). Every other load, serving
+    and bare MEF exports included, keeps :attr:`weight_adapters` and the
+    weight and graph contract they produce, while an architecture migrates
+    to its artifact."""
+
+    prefix_caching_in_artifacts: bool = False
+    """Whether a pipeline artifact serves prefix caching that
+    :attr:`required_arguments` turns off for MAX Serve. Set by an
+    architecture whose request-private window caches
+    (:attr:`~max.nn.kv_cache.KVCacheParams.request_private`) only the
+    artifact's engine rebuilds on a prefix hit."""
+
     multi_gpu_supported: bool = False
     """Whether the architecture supports multi-GPU execution."""
 
@@ -215,6 +427,22 @@ class SupportedArchitecture:
 
     A prefix hit is safe only where the state that consumed exactly that
     prefix is restored with it."""
+
+    prefix_caching_under_spec: bool = True
+    """Whether a ModuleV3 pairing that speculates over this recurrent target
+    keeps prefix caching on.
+
+    Read only when :attr:`checkpoints_recurrent_state` is set: a graph-API
+    recurrent target always turns it off under speculation."""
+
+    plans_decoder_replay: bool = False
+    """Whether the architecture's decoder plans a host-planned kept-row
+    replay at all.
+
+    Only an architecture that plans one resolves a missing
+    ``decoder_replay`` key on under a pipeline artifact export; one
+    without the mechanism serves and exports with no replay, so its
+    per-row verify exports refuse on no replay ground."""
 
     context_validators: list[
         Callable[[TextContext | TextAndVisionContext | PixelContext], None]
@@ -274,6 +502,49 @@ class SupportedArchitecture:
 
     If None, no tool parser is enabled by default and the serving layer
     falls back to its baseline parser.
+    """
+
+    format_spec: Path | Callable[[HuggingFaceRepo], Path | None] | None = None
+    """Optional FormatSpec document for this architecture's checkpoints.
+
+    The path of the JSON document describing the tool-call and reasoning
+    format a checkpoint was trained with, or a callable that takes the
+    model's :class:`HuggingFaceRepo` handle and returns that path, or
+    ``None`` when the checkpoint has none. Use the callable form when one
+    architecture serves checkpoints with different formats. ``max export``
+    copies the document into the pipeline artifact.
+
+    If None, the artifact carries no FormatSpec and tool calls are served
+    unconstrained.
+    """
+
+    engine: ServeEngine = ServeEngine.PYTHON
+    """Which engine ``max serve`` uses for this architecture by default.
+
+    ``PYTHON`` keeps it on the Python engine. ``MACH`` serves it on Mach
+    through cascade when the config fits the Mach worker, and on the Python
+    engine otherwise. ``MACH_ONLY`` serves it only on Mach: ``max export``
+    builds its pipeline artifact for Mach, ``max serve --no-cascade`` refuses
+    it, and a config Mach can't serve fails at startup. See
+    :func:`max.pipelines.lib.serve_engine.select_engine`.
+    """
+
+    tokenizer_family: (
+        tuple[str, str | None]
+        | Callable[[HuggingFaceRepo], tuple[str, str | None] | None]
+        | None
+    ) = None
+    """Optional orchestrator tokenizer family for this architecture's checkpoints.
+
+    The family and flavor the orchestrator builds its fast-path tokenizer
+    from, such as ``("gemma4", "thinking")`` or ``("llama3", None)`` for a
+    family with one flavor, or a callable that takes the model's
+    :class:`HuggingFaceRepo` handle and returns them, or ``None`` for a
+    checkpoint with no family code. ``max export`` records them in the
+    pipeline artifact's ``tokenizer`` section.
+
+    If None, the artifact names no family, and the orchestrator picks it by
+    model name as it does without an artifact.
     """
 
     batching: type[Any] | None = None
@@ -388,11 +659,7 @@ class SupportedArchitecture:
     spec_decode_graph_names: Mapping[str, str] = field(default_factory=dict)
     """The names an engine looks the fused graph up by, under the draft's
     architecture name or the speculative method. A pairing not listed is named
-    ``unified_{method}``.
-
-    Kept for Mach, whose engine finds a fused graph in the compiled MEF by
-    these names; renaming one needs the matching change in Mach.
-    """
+    ``unified_{method}``."""
 
     supports_overlap_scheduler: bool = True
     """Whether this architecture supports auto-enabling the overlap scheduler.
@@ -427,46 +694,6 @@ class SupportedArchitecture:
     plain in-flight batching for this architecture.
     """
 
-    memory_planner: type[MemoryPlanner] | None = None
-    """Optional :class:`~max.pipelines.kv_cache.MemoryPlanner` subclass for
-    this architecture.
-
-    When set, ``PipelineConfig`` uses the planner to estimate weight size,
-    activation memory, and signal-buffer memory.
-    Autoregressive text-generation models should set this to
-    :class:`~max.pipelines.kv_cache.PagedMemoryPlanner` (or a subclass with
-    architecture-specific overrides).
-
-    ``None`` means the architecture manages its own memory estimation (for
-    example, diffusion pipelines that skip KV cache estimation entirely).
-    Without a planner, memory estimation budgets no activation memory and
-    does not infer ``max_batch_size``, so architectures that use a KV cache
-    should always set this field.
-
-    To reserve a fixed chunk of activation memory (vision headroom, for
-    example) without writing a planner subclass, register the class returned
-    by
-    :meth:`~max.pipelines.kv_cache.PagedMemoryPlanner.with_activation_reservation`.
-
-    .. code-block:: python
-
-        from max.pipelines.kv_cache.memory_planner import PagedMemoryPlanner
-
-        # Most architectures register the planner class directly:
-        #     SupportedArchitecture(..., memory_planner=PagedMemoryPlanner)
-        # A configured subclass reserves activation memory:
-        planner = PagedMemoryPlanner.with_activation_reservation(
-            15 * 1024**3  # 15 GiB
-        )
-
-    .. invisible-code-block: python
-
-        from max.pipelines.kv_cache.memory_planner import MemoryPlanner
-
-        assert issubclass(PagedMemoryPlanner, MemoryPlanner)
-        assert issubclass(planner, PagedMemoryPlanner)
-    """
-
     cascade_pipeline_factory: Callable[[PipelineConfig], object] | None = None
     """Optional cascade pipeline factory for this architecture.
 
@@ -498,6 +725,69 @@ class SupportedArchitecture:
     subclass (or compatible) selected in ``retrieve_factory``.
     """
 
+    def __post_init__(self) -> None:
+        draft_cls = self.modules.get(GraphRole.DRAFT)
+        if (draft_cls is None) != (self.draft is None):
+            raise ValueError(
+                "DRAFT modules and draft registration must be declared together"
+            )
+        if (
+            self.draft is not None
+            and self.draft.export_requires_checkpoint_width
+            and self.checkpoint_draft_width is None
+        ):
+            raise ValueError(
+                f"{self.name} sets export_requires_checkpoint_width "
+                "without checkpoint_draft_width; set checkpoint_draft_width"
+                " or drop the flag"
+            )
+        if draft_cls is not None and not issubclass(
+            draft_cls, (Module, GraphApiModule)
+        ):
+            raise TypeError("a registered draft must be a module class")
+        serving = tuple(
+            (role, module)
+            for role, module in self.modules.items()
+            if role != GraphRole.DRAFT
+        )
+        # A derived architecture, such as a speculative pairing, keeps the
+        # pipeline model it sets.
+        if serving and self.pipeline_model is None:
+            self.pipeline_model = registered_pipeline_model(
+                self.task,
+                self.config,
+                serving,
+                self.batching,
+            )
+
+    def checkpoint_adapters(
+        self, huggingface_config: PretrainedConfig, *, artifact_export: bool
+    ) -> dict[WeightsFormat, WeightsAdapter]:
+        """Returns the adapters a pipeline loads the checkpoint through.
+
+        Args:
+            huggingface_config: The checkpoint's config, which
+                :attr:`weight_rules` reads.
+            artifact_export: Whether the pipeline is built for a pipeline
+                artifact (``PipelineConfig.artifact_export``), which
+                :attr:`weight_rules_for_artifacts_only` reads.
+
+        Raises:
+            ValueError: If :attr:`use_weight_rules` is set without
+                :attr:`weight_rules`.
+        """
+        if not self.use_weight_rules or (
+            self.weight_rules_for_artifacts_only and not artifact_export
+        ):
+            return self.weight_adapters
+        if self.weight_rules is None:
+            raise ValueError(
+                f"{self.name} sets use_weight_rules but has no weight_rules"
+            )
+        transform = WeightTransform(self.weight_rules(huggingface_config))
+        # Checkpoints in other formats, such as GGUF, keep their adapters.
+        return {**self.weight_adapters, self.default_weights_format: transform}
+
     def draft_architecture(self, method: str, checkpoint_name: str) -> str:
         """Returns the registered draft architecture of a draft checkpoint.
 
@@ -518,140 +808,18 @@ class SupportedArchitecture:
         return TextTokenizer
 
 
-@dataclass(frozen=True)
-class Speculator:
-    """One speculative variant of a target architecture.
-
-    A speculator is a bounded delta on its :attr:`base`, not a separate
-    architecture: :meth:`derive` copies only the fields below, and everything
-    else -- tokenizer, encodings, tool and reasoning parsers, structured-output
-    defaults are inherited. The config class and memory planner are inherited
-    unless the drafter adds KV cache or weights of its own.
-    Declared in the speculator's own package, which already depends on the base.
-
-    A speculator is not registered as an architecture. It is indexed against
-    its target, and selection applies :meth:`derive` to the architecture the
-    checkpoint's own name already resolved to.
-    """
-
-    name: str
-    """Identifies the fused architecture in logs and generated docs."""
-
-    base: SupportedArchitecture
-    """The target architecture this speculator applies to."""
-
-    draft_arch: str | None
-    """The draft repo's ``huggingface_config.architectures[0]``.
-
-    ``None`` when the draft head ships inside the target checkpoint, as for
-    MTP/NextN: the ``draft`` manifest role stays empty and the draft weights
-    come out of the target's own state dict.
-    """
-
-    method: SpeculativeMethod
-    """The mechanism this speculator implements.
-
-    Matched against the configured ``speculative_method``, so naming a method
-    selects the mechanism that runs rather than whichever speculator the draft
-    checkpoint happens to fit.
-    """
-
-    pipeline_model: PipelineModelType
-    """The fused pipeline model, which runs target and draft in one graph."""
-
-    batching: type[Any] | None = None
-    weight_adapters: Mapping[WeightsFormat, WeightsAdapter] = field(
-        default_factory=dict
-    )
-    example_repo_ids: list[str] | None = None
-    """Replace the target's example repos.
-
-    Set it when the fused graph is exercised by a different checkpoint than
-    the target's own.
-    """
-
-    opt_out_cascade: bool = False
-    """Clear the base's ``cascade_pipeline_factory``.
-
-    The fused spec-decode graph has no cascade path, so inheriting the base's
-    factory would advertise one that does not exist.
-    """
-
-    supports_device_graph_capture: bool | None = None
-    """Override whether the fused graph can be captured; ``None`` inherits.
-
-    Set it ``False`` only for a fused graph that genuinely cannot be
-    captured. A multimodal speculator whose vision encoder runs eagerly
-    during prefill is the case that exists: it produces variable-shape image
-    embeddings from outside the captured region, so the target's own support
-    does not carry over.
-    """
-
-    config: type[ArchConfig] | None = None
-    """Replace the base's config class; ``None`` inherits.
-
-    Set it when the drafter keeps a KV cache of its own: the config's KV
-    params are what memory planning and cache allocation size, so a drafter
-    group missing from them is never budgeted.
-    """
-
-    memory_planner: type[MemoryPlanner] | None = None
-    """Replace the base's memory planner; ``None`` inherits.
-
-    Set it when the fused graph loads drafter weights the base planner does
-    not count.
-    """
-
-    checkpoint_draft_width: (
-        Callable[[SpeculativeConfig, Any, Any], int] | None
-    ) = None
-    """Returns the draft width the drafter was trained for; ``None`` inherits.
-    """
-
-    supports_spec_decode_mixed_batches: bool | None = None
-    """Override whether the fused graph is per-row correct on mixed
-    prefill+decode verify batches; ``None`` inherits."""
-
-    def derive(self) -> SupportedArchitecture:
-        """Returns the fused architecture for this speculator.
-
-        Applies this speculator's own fields on top of :attr:`base`. Every
-        field not named here is inherited, which is what keeps a speculator
-        from drifting away from its target.
-        """
-        inherited_unless_set = {
-            "batching": self.batching,
-            "example_repo_ids": self.example_repo_ids,
-            "supports_device_graph_capture": self.supports_device_graph_capture,
-            "config": self.config,
-            "memory_planner": self.memory_planner,
-            "checkpoint_draft_width": self.checkpoint_draft_width,
-            "supports_spec_decode_mixed_batches": (
-                self.supports_spec_decode_mixed_batches
-            ),
-        }
-        changes: dict[str, Any] = {
-            "name": self.name,
-            "pipeline_model": self.pipeline_model,
-            **{
-                name: value
-                for name, value in inherited_unless_set.items()
-                if value is not None
-            },
-        }
-        if self.weight_adapters:
-            changes["weight_adapters"] = dict(self.weight_adapters)
-        if self.opt_out_cascade:
-            changes["cascade_pipeline_factory"] = None
-        return replace(self.base, **changes)
+def _other_variant(name: str) -> str:
+    """Returns the other ``_ModuleV3`` variant name of ``name``."""
+    if name.endswith("_ModuleV3"):
+        return name.removesuffix("_ModuleV3")
+    return name + "_ModuleV3"
 
 
 class ArchLookup:
     """Architecture tables plus registration and selection logic.
 
     Owns the tables behind architecture lookup: the primary name table, the
-    ``(name, task)`` disambiguation table, the lazy-registration table, and
-    the speculator index :meth:`speculators_for` reads.
+    ``(name, task)`` disambiguation table, and the lazy-registration table.
     :class:`~max.pipelines.lib.registry.PipelineRegistry` delegates its
     architecture concerns here; the global registry shares :obj:`ARCH_LOOKUP`
     so config-layer lookups hit the same table.
@@ -672,14 +840,6 @@ class ArchLookup:
         self._lazy_architectures: dict[
             str, list[tuple[str, str, str | None]]
         ] = {}
-        # Deferred speculator registrations, keyed by the *target* they
-        # speculate on rather than by a name of their own: a speculator is not
-        # an architecture and never claims a slot in the table above.
-        self._lazy_speculators: dict[
-            str, list[tuple[str, str, str | None]]
-        ] = {}
-        # Imported speculators, keyed by target, in declaration order.
-        self._speculators: dict[str, list[Speculator]] = {}
         # Already-imported module specs; repeated calls must not re-register.
         self._imported_custom_arch_specs: set[str] = set()
 
@@ -704,7 +864,7 @@ class ArchLookup:
 
     def register(
         self,
-        architecture: SupportedArchitecture | Speculator,
+        architecture: SupportedArchitecture,
         *,
         allow_override: bool = False,
     ) -> None:
@@ -712,22 +872,7 @@ class ArchLookup:
 
         If multiple architectures share the same name but have different tasks,
         they are registered in a secondary lookup table keyed by (name, task).
-
-        A :class:`Speculator` is indexed against its target instead. It does
-        not enter the name table: the fused architecture it derives is reached
-        by selecting the speculator, never by looking up a name.
         """
-        if isinstance(architecture, Speculator):
-            speculators = self._speculators.setdefault(
-                architecture.base.name, []
-            )
-            if not any(known is architecture for known in speculators):
-                speculators.append(architecture)
-            # Against the derived architecture, so an inherited batch
-            # processor binds onto the fused pipeline model too.
-            self._bind_batch_processor(architecture.derive())
-            return
-
         self._bind_batch_processor(architecture)
 
         task_key = (architecture.name, architecture.task)
@@ -771,32 +916,18 @@ class ArchLookup:
         symbol: str,
         *,
         package: str | None = None,
-        speculates_on: str | None = None,
     ) -> None:
         """Records *how* to import an architecture without importing it yet.
 
         The real :class:`SupportedArchitecture` is imported and registered the
         first time ``name`` is looked up; see :meth:`materialize`.
 
-        With ``speculates_on`` the symbol is a :class:`Speculator`, which is
-        filed under its target rather than under ``name`` -- so the fused
-        architecture never becomes a name anyone can look up, and the target
-        can still offer its speculators without importing them.
-
         Args:
-            name: Architecture name to register under. Ignored for a
-                speculator, which is keyed by its target.
+            name: Architecture name to register under.
             module: Module the symbol lives in.
             symbol: Attribute on ``module`` holding the declaration.
             package: Anchor for a ``.``-relative ``module``.
-            speculates_on: For a :class:`Speculator`, the name of the target
-                it speculates on.
         """
-        if speculates_on is not None:
-            self._lazy_speculators.setdefault(speculates_on, []).append(
-                (module, symbol, package)
-            )
-            return
         self._lazy_architectures.setdefault(name, []).append(
             (module, symbol, package)
         )
@@ -827,55 +958,6 @@ class ArchLookup:
                 )
                 continue
             self.register(declaration)
-
-    def speculators_for(
-        self, target: str, prefer_module_v3: bool = False
-    ) -> list[Speculator]:
-        """Returns the speculators declared against ``target``.
-
-        Imports their packages, so it costs nothing until speculation is
-        actually being configured. An empty result means ``target`` offers no
-        speculator at all and the caller should leave the architecture alone.
-
-        ``prefer_module_v3`` mirrors :meth:`find`'s variant preference with
-        one difference the two-list case needs: the ``<target>_ModuleV3``
-        speculators are *offered first*, and the raw name's stay on the
-        list, rather than the first non-empty list shadowing the other. A
-        method or draft only the raw registration covers then still
-        selects; an unregistered in both, an out-of-tree speculator
-        registered against the raw name included, raises in
-        :func:`select_speculator` instead of silently switching builds.
-
-        Declaration order is preserved within each list, so it is also the
-        tie-break when two speculators would accept the same draft.
-        """
-        if prefer_module_v3:
-            collected: list[Speculator] = []
-            for name in (f"{target}_ModuleV3", target):
-                for module, symbol, package in self._lazy_speculators.pop(
-                    name, []
-                ):
-                    imported = importlib.import_module(module, package)
-                    self.register(getattr(imported, symbol))
-                collected.extend(self._speculators.get(name, ()))
-            return collected
-        names = [target]
-        if (
-            target not in self.architectures
-            and target not in self._lazy_architectures
-        ):
-            # Speculators are filed under their base's registered name,
-            # which for a ModuleV3-only target is "<target>_ModuleV3".
-            # Matched by name so that resolving it never imports the
-            # target.
-            names.append(f"{target}_ModuleV3")
-        for name in names:
-            for module, symbol, package in self._lazy_speculators.pop(name, []):
-                imported = importlib.import_module(module, package)
-                self.register(getattr(imported, symbol))
-            if speculators := self._speculators.get(name):
-                return list(speculators)
-        return []
 
     def import_custom_architectures(
         self, custom_architectures: list[str]
@@ -915,8 +997,6 @@ class ArchLookup:
                     f"Custom model imported, but did not expose an `ARCHITECTURES` list. Module: {module_spec}"
                 )
 
-            # An entry may be a Speculator, declaring a speculator of a built-in
-            # target the same way an in-tree speculator package does.
             for arch in module.ARCHITECTURES:
                 self.register(arch, allow_override=True)
             self._imported_custom_arch_specs.add(module_spec)
@@ -927,37 +1007,173 @@ class ArchLookup:
             self.materialize(name)
         return list(self.architectures.values())
 
+    def tasks_for(
+        self, name: str, *, other_variant: bool = False
+    ) -> list[PipelineTask]:
+        """Returns the tasks registered under ``name``.
+
+        Args:
+            name: The architecture name to look up.
+            other_variant: Read ``name``'s other ``_ModuleV3`` variant when
+                ``name`` registers no task. The other variant is only a
+                fallback: a name that registers a task answers for itself.
+        """
+        tasks = self._tasks_registered_as(name)
+        if tasks or not other_variant:
+            return tasks
+        return self._tasks_registered_as(_other_variant(name))
+
+    def _tasks_registered_as(self, name: str) -> list[PipelineTask]:
+        """Materializes ``name`` and returns the tasks registered under it."""
+        if name in self._lazy_architectures:
+            self.materialize(name)
+        return [
+            task
+            for arch_name, task in self._architectures_by_task
+            if arch_name == name
+        ]
+
+    def _community_extra_for_task(
+        self, name: str, task: PipelineTask
+    ) -> str | None:
+        """Returns the extra providing ``task`` for ``name``, when it is absent."""
+        if task is not PipelineTask.TEXT_GENERATION:
+            return None
+        extra = _COMMUNITY_TEXT_ARCHITECTURES.get(name)
+        if extra is None:
+            return None
+        if PipelineTask.TEXT_GENERATION in self._tasks_registered_as(name):
+            return None
+        return extra
+
+    def check_community_text_task(
+        self, name: str, tasks: Sequence[PipelineTask]
+    ) -> None:
+        """Raises when ``name``'s text model needs an extra to register.
+
+        An unset ``--task`` takes the task a checkpoint's architecture
+        registers. When a name in :data:`_COMMUNITY_TEXT_ARCHITECTURES` has
+        only another task's declaration in this installation, taking that task
+        would serve the other pipeline, so this reports the missing extra
+        instead.
+
+        Args:
+            name: The architecture name the caller asked for.
+            tasks: The tasks registered under ``name``.
+
+        Raises:
+            ArchitectureTaskMismatch: If ``name`` is a community text
+                architecture, ``tasks`` holds a registration, and none of them
+                is text generation.
+        """
+        if not tasks or PipelineTask.TEXT_GENERATION in tasks:
+            return
+        extra = _COMMUNITY_TEXT_ARCHITECTURES.get(name)
+        if extra is None:
+            return
+        raise ArchitectureTaskMismatch(
+            name,
+            PipelineTask.TEXT_GENERATION,
+            tasks[0],
+            community_extra=extra,
+        )
+
+    def find_architecture_task(self, name: str | None) -> PipelineTask | None:
+        """Returns the task an architecture name registers, and ``None`` if none.
+
+        Used when a caller did not state a task, such as ``--task`` left unset,
+        so architecture lookups constrain by the task the checkpoint actually
+        serves instead of guessing text generation. Reads ``name`` first and
+        then its other ``_ModuleV3`` variant.
+
+        Args:
+            name: The architecture name to look up.
+
+        Returns:
+            The task registered under ``name``, text generation when several
+            include it, or ``None`` when nothing is registered.
+
+        Raises:
+            ArchitectureTaskMismatch: If ``name``'s text-generation
+                implementation needs an extra that is not installed, and only
+                another task's declaration is registered.
+        """
+        if name is None:
+            return None
+        tasks = self.tasks_for(name, other_variant=True)
+        self.check_community_text_task(name, tasks)
+        if len(tasks) == 1:
+            return tasks[0]
+        if PipelineTask.TEXT_GENERATION in tasks:
+            return PipelineTask.TEXT_GENERATION
+        return None
+
     def resolve(
         self, name: str, task: PipelineTask | None = None
     ) -> SupportedArchitecture | None:
-        """Looks up an architecture by exact name, optionally disambiguating by task.
+        """Looks up an architecture by exact name, optionally by task.
 
-        When multiple architectures share the same name, the task parameter
-        allows selecting the correct one.
+        Args:
+            name: The architecture name to look up.
+            task: The task the caller needs, or ``None`` for any declaration
+                registered under ``name``.
+
+        Returns:
+            The matching architecture, or ``None`` when nothing is registered
+            under ``name``.
+
+        Raises:
+            ArchitectureTaskMismatch: If ``name`` is registered, but only for
+                another task.
         """
         # Import any architecture deferred under this name before looking it up.
         if name in self._lazy_architectures:
             self.materialize(name)
+        registered = self.architectures.get(name)
         if task is not None:
-            task_key = (name, task)
-            if task_key in self._architectures_by_task:
+            if (task_key := (name, task)) in self._architectures_by_task:
                 return self._architectures_by_task[task_key]
-        return self.architectures.get(name)
+            if registered is not None and registered.task != task:
+                raise ArchitectureTaskMismatch(
+                    name,
+                    task,
+                    registered.task,
+                    community_extra=self._community_extra_for_task(name, task),
+                )
+        return registered
 
     def find(
         self,
         architecture_name: str | None,
         prefer_module_v3: bool = False,
         task: PipelineTask | None = None,
+        *,
+        tolerate_other_task: bool = False,
     ) -> SupportedArchitecture | None:
         """Finds a registered architecture by name.
 
         Applies the full selection semantics: ``_ModuleV3`` suffix preference
-        via ``prefer_module_v3``, fallback to the only registered variant, and
-        task disambiguation.
+        via ``prefer_module_v3``, fallback to the other variant, and task
+        disambiguation. The variant that supports ``task`` wins; when neither
+        does, the mismatch names ``architecture_name``, the architecture the
+        caller asked for.
+
+        Args:
+            architecture_name: The architecture name to look up.
+            prefer_module_v3: Whether to try the ``_ModuleV3`` name first.
+            task: The task the caller needs, or ``None`` for any declaration.
+            tolerate_other_task: Return ``None`` instead of raising when only
+                another task's registration exists, without importing the
+                other variant. For a caller that probes whether a model serves
+                a task before requesting it.
 
         Returns:
             The matching SupportedArchitecture or None if no match found.
+
+        Raises:
+            ArchitectureTaskMismatch: If the registrations under
+                ``architecture_name`` and its other variant serve other tasks,
+                unless ``tolerate_other_task`` is set.
         """
         if architecture_name is None:
             return None
@@ -966,23 +1182,66 @@ class ArchLookup:
             if prefer_module_v3
             else architecture_name
         )
-
-        if arch := self.resolve(lookup_name, task):
-            return arch
-
-        # Fallback: if only one variant exists, use it
         fallback_name = (
             architecture_name + "_ModuleV3"
             if not prefer_module_v3
             else architecture_name
         )
-        if arch := self.resolve(fallback_name, task):
+
+        mismatch: ArchitectureTaskMismatch | None = None
+        try:
+            arch = self.resolve(lookup_name, task)
+        except ArchitectureTaskMismatch as error:
+            if tolerate_other_task:
+                # The preferred name is registered for another task, so the
+                # probe's answer is no. Importing the other variant only to
+                # reject it would cost the caller a model import.
+                return None
+            mismatch = error
+        else:
+            if arch:
+                return arch
+
+        try:
+            arch = self.resolve(fallback_name, task)
+        except ArchitectureTaskMismatch as error:
+            if tolerate_other_task:
+                return None
+            preferred = mismatch or error
+            raise ArchitectureTaskMismatch(
+                architecture_name,
+                preferred.task,
+                preferred.registered_task,
+                community_extra=(
+                    preferred.community_extra
+                    or self._community_extra_for_task(
+                        architecture_name, preferred.task
+                    )
+                ),
+            ) from error
+        if arch:
             logger.debug(
                 "Falling back from '%s' to '%s' (only one variant registered)",
                 lookup_name,
                 fallback_name,
             )
             return arch
+
+        if mismatch is not None:
+            # The preferred variant serves another task and the other variant
+            # is unregistered.
+            if not tolerate_other_task:
+                raise ArchitectureTaskMismatch(
+                    architecture_name,
+                    mismatch.task,
+                    mismatch.registered_task,
+                    community_extra=(
+                        mismatch.community_extra
+                        or self._community_extra_for_task(
+                            architecture_name, mismatch.task
+                        )
+                    ),
+                )
 
         logger.debug(
             "optimized architecture not available for '%s' in MAX REGISTRY",
@@ -995,8 +1254,6 @@ class ArchLookup:
         self.architectures.clear()
         self._architectures_by_task.clear()
         self._lazy_architectures.clear()
-        self._lazy_speculators.clear()
-        self._speculators.clear()
         self._imported_custom_arch_specs.clear()
 
 
@@ -1028,67 +1285,35 @@ def find_architecture(
 
     Returns:
         The matching SupportedArchitecture or None if no match found.
+
+    Raises:
+        ArchitectureTaskMismatch: If the architecture is registered, but only
+            for another task.
     """
     return ARCH_LOOKUP.find(name, prefer_module_v3=prefer_module_v3, task=task)
 
 
-def select_speculator(
-    target: str,
-    method: SpeculativeMethod | None,
-    draft_arch: str | None,
-    prefer_module_v3: bool = False,
-) -> Speculator | None:
-    """Returns the speculator ``target`` declares for ``method``/``draft_arch``.
+def find_architecture_task(name: str | None) -> PipelineTask | None:
+    """Returns the task an architecture name registers, and ``None`` if none.
 
-    ``None`` when ``target`` declares no speculators at all, which is every
-    target still routed by the legacy override chain -- so a caller that
-    applies the result leaves those untouched.
+    Used when a caller did not state a task, such as ``--task`` left unset, so
+    architecture lookups constrain by the task the checkpoint actually serves
+    instead of guessing text generation. Reads ``name`` first and then its
+    other ``_ModuleV3`` variant.
 
-    ``prefer_module_v3`` selects the speculator in lockstep with the
-    architecture variant the same flag selects elsewhere.
+    Args:
+        name: The architecture name to look up.
 
-    Both halves have to agree. Matching the draft alone runs whichever
-    mechanism the draft checkpoint happens to fit rather than the one asked
-    for; matching the method alone cannot separate two speculators that
-    implement it with different drafts.
+    Returns:
+        The task registered under ``name``, text generation when several
+        include it, or ``None`` when nothing is registered.
 
     Raises:
-        ValueError: If ``target`` declares speculators but none accepts this
-            method and draft together.
+        ArchitectureTaskMismatch: If ``name``'s text-generation implementation
+            needs an extra that is not installed, and only another task's
+            declaration is registered.
     """
-    declared = ARCH_LOOKUP.speculators_for(
-        target, prefer_module_v3=prefer_module_v3
-    )
-    if not declared:
-        return None
-    speculator = next(
-        (
-            s
-            for s in declared
-            if s.method == method and s.draft_arch == draft_arch
-        ),
-        None,
-    )
-    if speculator is None:
-        raise ValueError(
-            f"No speculator for {target} runs {method!r} with draft"
-            f" architecture {draft_arch!r}. Declared:"
-            f" {_declared_combinations(declared)}."
-        )
-    return speculator
-
-
-def _declared_combinations(speculators: Sequence[Speculator]) -> str:
-    """Renders the method and draft each of ``speculators`` accepts."""
-    return ", ".join(
-        f"{speculator.method!r} with "
-        + (
-            f"draft {speculator.draft_arch!r}"
-            if speculator.draft_arch is not None
-            else "no draft model"
-        )
-        for speculator in speculators
-    )
+    return ARCH_LOOKUP.find_architecture_task(name)
 
 
 def import_custom_architectures(custom_architectures: list[str]) -> None:

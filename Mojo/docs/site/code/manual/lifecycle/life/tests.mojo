@@ -32,9 +32,9 @@ from std.atomic import Atomic
 from std.memory import OwnedPointer
 from std.testing import assert_equal, assert_false, assert_true
 from std.traits import (
-    IsTriviallyCopyable,
-    IsTriviallyDeinitable,
-    IsTriviallyMovable,
+    is_trivially_copyable,
+    is_trivially_deinitable,
+    is_trivially_movable,
 )
 
 # --- Fieldwise initialization ---
@@ -133,8 +133,7 @@ def test_optional_implicit_conversion() raises:
     var greeting: Optional[String] = None
     assert_false(greeting)
     greeting = String("Salve!")
-    assert_true(greeting)
-    assert_equal(greeting.value(), "Salve!")
+    assert_equal(greeting, "Salve!")
 
 
 struct Complex:
@@ -298,13 +297,13 @@ struct MoveOnlyTrivialBits:
 
 
 def test_trivial_lifecycle_predicates() raises:
-    assert_true(IsTriviallyCopyable[Int])
-    assert_true(IsTriviallyMovable[Int])
-    assert_true(IsTriviallyDeinitable[Int])
+    assert_true(is_trivially_copyable[Int])
+    assert_true(is_trivially_movable[Int])
+    assert_true(is_trivially_deinitable[Int])
     # `String` disagrees across all three, so one type exercises each.
-    assert_false(IsTriviallyCopyable[String])
-    assert_true(IsTriviallyMovable[String])
-    assert_false(IsTriviallyDeinitable[String])
+    assert_false(is_trivially_copyable[String])
+    assert_true(is_trivially_movable[String])
+    assert_false(is_trivially_deinitable[String])
 
 
 def test_trivial_predicates_require_conformance() raises:
@@ -312,9 +311,9 @@ def test_trivial_predicates_require_conformance() raises:
     # trait, even when the bits themselves are trivial. This is what the page's
     # "is true when `T` is `Copyable` and ..." wording covers.
     assert_false(conforms_to(MoveOnlyTrivialBits, Copyable))
-    assert_false(IsTriviallyCopyable[MoveOnlyTrivialBits])
-    assert_true(IsTriviallyMovable[MoveOnlyTrivialBits])
-    assert_false(IsTriviallyMovable[Pinned])
+    assert_false(is_trivially_copyable[MoveOnlyTrivialBits])
+    assert_true(is_trivially_movable[MoveOnlyTrivialBits])
+    assert_false(is_trivially_movable[Pinned])
 
 
 def main() raises:

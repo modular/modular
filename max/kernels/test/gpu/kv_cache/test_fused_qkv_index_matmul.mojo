@@ -120,8 +120,8 @@ def execute_dual_cache_fused_bf16[
         main_kv_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     comptime IndexCollection = PagedKVCacheCollection[
@@ -129,8 +129,8 @@ def execute_dual_cache_fused_bf16[
         index_kv_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
 
@@ -210,11 +210,11 @@ def execute_dual_cache_fused_bf16[
     # spurious diffs. Writing the host buffer here, then calling
     # `to_device()` below, guarantees unwritten slots match.
     var main_n0 = main_blocks.host_tensor().num_elements()
-    unsafe_memset_zero(main_blocks.host_tensor().ptr, main_n0)
-    unsafe_memset_zero(main_blocks_ref.host_tensor().ptr, main_n0)
+    unsafe_memset_zero(main_blocks.host_tensor().unsafe_ptr(), main_n0)
+    unsafe_memset_zero(main_blocks_ref.host_tensor().unsafe_ptr(), main_n0)
     var index_n0 = index_blocks.host_tensor().num_elements()
-    unsafe_memset_zero(index_blocks.host_tensor().ptr, index_n0)
-    unsafe_memset_zero(index_blocks_ref.host_tensor().ptr, index_n0)
+    unsafe_memset_zero(index_blocks.host_tensor().unsafe_ptr(), index_n0)
+    unsafe_memset_zero(index_blocks_ref.host_tensor().unsafe_ptr(), index_n0)
 
     var main_lut = PagedLookupTable[page_size].build(
         prompt_lens, cache_sizes, max_ctx, num_paged_blocks, ctx
@@ -309,7 +309,7 @@ def execute_dual_cache_fused_bf16[
     index_blocks_ref.to_device()
     ctx.synchronize()
 
-    generic_fused_qkv_index_matmul_kv_cache_paged_ragged[target="gpu",](
+    generic_fused_qkv_index_matmul_kv_cache_paged_ragged(
         hs_dev,
         input_row_offsets_tensor,
         w_dev,
@@ -325,7 +325,7 @@ def execute_dual_cache_fused_bf16[
     # Sub-weight rows [0, qkv_n): [Wq|Wk|Wv].
     var w_qkv = w_dev.slice[0:qkv_n, 0:hidden]()
 
-    generic_fused_qkv_matmul_kv_cache_paged_ragged[target="gpu",](
+    generic_fused_qkv_matmul_kv_cache_paged_ragged(
         hs_dev,
         input_row_offsets_tensor,
         w_qkv,
@@ -342,7 +342,7 @@ def execute_dual_cache_fused_bf16[
     # kernel's IndexQ/IndexK bands.
     var w_idx = w_dev.slice[qkv_n:n_total, 0:hidden]()
 
-    generic_fused_qkv_matmul_kv_cache_paged_ragged[target="gpu",](
+    generic_fused_qkv_matmul_kv_cache_paged_ragged(
         hs_dev,
         input_row_offsets_tensor,
         w_idx,
@@ -449,56 +449,20 @@ def execute_dual_cache_fused_bf16[
             index_max_rel = max(index_max_rel, d / abs(b))
 
     print(
-        "  Q      : ",
-        q_mism,
-        "/",
-        total_length * q_dim,
-        " differ, ",
-        q_viol,
-        " beyond tol, max_abs=",
-        q_max_abs,
-        " max_rel=",
-        q_max_rel,
-        sep="",
+        t"  Q      : {q_mism}/{total_length * q_dim} differ, {q_viol} beyond"
+        t" tol, max_abs={q_max_abs} max_rel={q_max_rel}"
     )
     print(
-        "  IndexQ : ",
-        iq_mism,
-        "/",
-        total_length * iq_dim,
-        " differ, ",
-        iq_viol,
-        " beyond tol, max_abs=",
-        iq_max_abs,
-        " max_rel=",
-        iq_max_rel,
-        sep="",
+        t"  IndexQ : {iq_mism}/{total_length * iq_dim} differ, {iq_viol} beyond"
+        t" tol, max_abs={iq_max_abs} max_rel={iq_max_rel}"
     )
     print(
-        "  mainKV : ",
-        main_mism,
-        "/",
-        main_n,
-        " differ, ",
-        main_viol,
-        " beyond tol, max_abs=",
-        main_max_abs,
-        " max_rel=",
-        main_max_rel,
-        sep="",
+        t"  mainKV : {main_mism}/{main_n} differ, {main_viol} beyond tol,"
+        t" max_abs={main_max_abs} max_rel={main_max_rel}"
     )
     print(
-        "  indexK : ",
-        index_mism,
-        "/",
-        index_n,
-        " differ, ",
-        index_viol,
-        " beyond tol, max_abs=",
-        index_max_abs,
-        " max_rel=",
-        index_max_rel,
-        sep="",
+        t"  indexK : {index_mism}/{index_n} differ, {index_viol} beyond tol,"
+        t" max_abs={index_max_abs} max_rel={index_max_rel}"
     )
 
     # The accuracy check: no element may exceed |a-b| <= atol + rtol*|ref|.

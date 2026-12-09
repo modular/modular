@@ -260,6 +260,24 @@ def KGEN_ArgConvention : I32EnumAttr<"ArgConvention",
   /// This is used on the second-last argument of a function that may raise,
   /// returning a potentially initialized error value if the function throws.
   I32EnumAttrCase<"ByRefError", 9, "byref_error">,
+
+  /// These are used for a variadic pack argument like `def x(*args: *Ts)`.
+  /// Each element of the pack is the address of an argument of the caller,
+  /// passed as `imm_mem`, `mut` or `owned_in_mem`, respectively.
+  ///
+  /// Before LowerLIT, the MLIR type is a LIT::RefType to a `VariadicPack`. The
+  /// pack is read but not mutated, except with `pack_owned_in_mem`: the callee
+  /// then owns the pack and destroys it, as with `owned_in_mem`. After
+  /// LowerLIT, the MLIR type is a pointer to a parameter pack that is read but
+  /// not mutated. LowerArgConventions splits the pack into its elements, so
+  /// these conventions do not occur after it.
+  I32EnumAttrCase<"PackImmMem", 10, "pack_imm_mem">,
+  I32EnumAttrCase<"PackMut", 11, "pack_mut">,
+  I32EnumAttrCase<"PackOwnedMem", 12, "pack_owned_in_mem">,
+
+  // A special convention that ONLY exists in a partially resolved fn
+  // type.
+  I32EnumAttrCase<"Unresolved", 13, "unresolved">
 ]> {
   let cppNamespace = "M::KGEN";
 }
@@ -273,14 +291,16 @@ def KGEN_FnEffectsImpl : I16BitEnumAttr<"FnEffects", "Function effects", [
   I16BitEnumAttrCaseBit<"Throws", 0, "throws">,
   /// This is an async function.
   I16BitEnumAttrCaseBit<"Async", 1, "async">,
-  /// This function captures state.
-  I16BitEnumAttrCaseBit<"Capturing", 2, "capturing">,
   /// This function has a auto-derefed result of !lit.ref or !kgen.pointer type.
   I16BitEnumAttrCaseBit<"RefResult", 5, "refresult">,
   /// This function uses the C ABI for argument and return value passing.
   /// Lowering must apply platform C ABI coercion (via CABIInfo) rather than
   /// the default Mojo calling convention.
   I16BitEnumAttrCaseBit<"CABI", 9, "cabi">,
+  /// The effects of this function are not known yet. This is only valid in
+  /// the signature of a partially typed lambda expression, before its body is
+  /// checked.
+  I16BitEnumAttrCaseBit<"Unresolved", 10, "unresolved">,
 ]> {
   let cppNamespace = "M::KGEN::impl";
   let genSpecializedAttr = 0;

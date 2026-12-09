@@ -12,22 +12,33 @@
 # ===----------------------------------------------------------------------=== #
 """Correctness tests for the row-wise reduction ops (Row API).
 
-Covers every non-composite reduction routed through MAX's own Mojo Row API:
+Covers every reduction that runs as a Mojo Row API kernel:
 the pure reductions (``reduce_sum/max/min/mean/product``, ``argmax``,
-``argmin``, ``reduce_min_and_max``) and the last-axis norm-type ops
+``argmin``) and the last-axis norm-type ops
 (``softmax``, ``logsoftmax``, ``layer_norm``, ``rms_norm``,
-``row_mean_of_squares``). Each op is checked against a float32 torch reference
+``row_mean_of_squares``), plus graphs that fuse elementwise ops around a
+reduction into one generated kernel (``FUSED_OPS``). Each op is checked against
+a float32 torch reference
 across a few small column counts (even + odd), on the inner axis and -- for the
 pure arbitrary-axis reductions -- on a non-inner axis, in bfloat16, float16 and
 float32 where precision makes it meaningful, plus a CPU-only 8-byte-element
 group (see :data:`WIDE_CPU_SPECS`) for what only the widest element can reach.
+``rms_norm``, ``layer_norm``, ``softmax``, ``logsoftmax`` and the residual
+rms_norm pair (``rms_norm(rms_norm(x) + residual)``) also run on edge-case
+shapes (:data:`RMS_NORM_SPECS`, :data:`LAYER_NORM_SPECS`,
+:data:`SOFTMAX_SPECS`, :data:`RESIDUAL_RMS_NORM_SPECS`): no rows, odd, many and long
+rows (the GPU split-K and CPU split-axis tiers), and ranks 1 and 5; for
+``rms_norm``, static row widths and both ``multiply_before_cast`` orders with a
+weight offset.
 
 Every case runs on both the CPU and the GPU -- the GPU is where the cooperative
 tiers, the cross-thread combine and the split-K path live, so it is the priority
-target rather than an afterthought. Two further inner-axis groups are GPU-only:
-the ops whose monoid state is narrower than the 4-byte word that combine
-exchanges (:data:`GPU_SUBWORD_SPECS`) and the split-K cross-block join
-(:data:`GPU_SPLITK_SPECS`), neither of which any CPU case can reach.
+target rather than an afterthought. Four further inner-axis groups are
+GPU-only: the ops whose monoid state is narrower than the 4-byte word that
+combine exchanges (:data:`GPU_SUBWORD_SPECS`), the split-K cross-block join
+(:data:`GPU_SPLITK_SPECS`), static-shape argmax/argmin, whose 32-bit index
+runs each GPU tier at width 8 (:data:`GPU_STATIC_ARG_SPECS`), and static-shape
+short rows, which share a warp in lane groups (:data:`LANE_GROUP_SPECS`).
 
 These are small, fast CI shapes. The bandwidth-oriented perf grid for the same
 ops lives in the manual benchmark at
@@ -47,17 +58,38 @@ import numpy as np
 import pytest
 import torch
 from _rowwise_reduction_specs import (
+    FUSED_OPS,
     GPU_SPLITK_SPECS,
+    GPU_STATIC_ARG_SPECS,
     GPU_SUBWORD_SPECS,
     INNER_SPECS,
+    LANE_GROUP_SPECS,
+    LAYER_NORM_SPECS,
     NONINNER_SPECS,
+    RESIDUAL_RMS_NORM_EPS2,
+    RESIDUAL_RMS_NORM_SPECS,
+    RESIDUAL_RMS_NORM_WEIGHT_OFFSET2,
+    RMS_NORM_SPECS,
+    RMS_NORM_WEIGHT_OFFSET,
+    SOFTMAX_SPECS,
     WIDE_CPU_SPECS,
+    LaneGroupSpec,
+    LayerNormSpec,
+    ResidualRmsNormSpec,
+    RmsNormSpec,
     RowwiseSpec,
+    SoftmaxSpec,
     build_graph,
+    build_lane_group_graph,
+    build_layer_norm_graph,
+    build_residual_rms_norm_graph,
+    build_rms_norm_graph,
+    build_softmax_graph,
 )
 from max.driver import CPU, Buffer
 from max.dtype import DType
 from max.engine import InferenceSession, Model
+from max.graph import DeviceRef, Graph, TensorType, ops
 from test_common.reduction_graphs import LAYER_NORM_EPS, RMS_NORM_EPS
 
 # Ops whose output is integer indices.
@@ -68,8 +100,16 @@ _INNER_COLS = [32, 127, 128, 512]
 _INNER_ROWS = 8
 # Non-inner (reduce over axis 0): (reduce_len, cols). Even + odd reduce length,
 # even + odd cols, and short reduce axes crossed with SIMD-divisible and
-# non-SIMD-divisible cols at small and large output counts.
-_NONINNER_SHAPES = [(33, 16), (64, 33), (8, 8192), (8, 8193), (8, 9)]
+# non-SIMD-divisible cols at small and large output counts. The widest one is
+# one slice that the CPU tier splits into column blocks.
+_NONINNER_SHAPES = [
+    (33, 16),
+    (64, 33),
+    (8, 8192),
+    (8, 8193),
+    (8, 9),
+    (4, 65537),
+]
 
 
 def _torch_dtype(dtype: DType) -> torch.dtype:
@@ -140,20 +180,24 @@ def _tol(op: str, dtype: DType) -> tuple[float, float, float]:
         "reduce_min",
         "argmax",
         "argmin",
-        "reduce_min_and_max",
     ):
         # max/min and the selected argmax/argmin value are representable
         # exactly, so both dtypes match to a tight absolute tolerance.
         return 1e-3, 0.0, 0.0
-    if op == "reduce_sum":
+    if op in ("reduce_sum", "sum_plus_bias"):
         return (0.15, 5e-2, 2e-2) if half else (1e-2, 1e-3, 0.0)
     if op in ("reduce_mean", "row_mean_of_squares"):
         return (2e-2, 3e-2, 2e-2) if half else (1e-3, 1e-3, 0.0)
-    if op == "softmax":
+    if op in ("softmax", "softmax_spelled"):
         return (3e-3, 6e-2, 5e-3) if half else (1e-4, 1e-3, 0.0)
     if op == "logsoftmax":
         return (5e-2, 6e-2, 5e-3) if half else (1e-3, 1e-3, 0.0)
-    if op in ("layer_norm", "rms_norm"):
+    if op in (
+        "layer_norm",
+        "rms_norm",
+        "rms_norm_spelled",
+        "rms_norm_of_product",
+    ):
         return (4e-2, 6e-2, 1e-2) if half else (2e-3, 2e-3, 0.0)
     raise ValueError(f"no tolerance for {op!r}")
 
@@ -204,19 +248,6 @@ def _reference_and_check(
         )
         return
 
-    if op == "reduce_min_and_max":
-        got = _read_f32(outs[0])
-        norm_axis = axis + xf.dim() if axis < 0 else axis
-        got_min = np.take(got, 0, axis=norm_axis)
-        got_max = np.take(got, 1, axis=norm_axis)
-        _assert_close(
-            got_min, xf.amin(dim=axis).numpy(), op, dtype, f"{label}/min"
-        )
-        _assert_close(
-            got_max, xf.amax(dim=axis).numpy(), op, dtype, f"{label}/max"
-        )
-        return
-
     if op == "reduce_product":
         got = _read_f32(outs[0]).reshape(-1)
         ref = xf.prod(dim=axis).numpy().reshape(-1)
@@ -231,13 +262,16 @@ def _reference_and_check(
     got = _read_f32(outs[0])
     if op == "reduce_sum":
         ref = xf.sum(dim=axis).numpy()
+    elif op == "sum_plus_bias":
+        bias = weights[0].to(torch.float32)
+        ref = (xf.sum(dim=axis, keepdim=True) + bias).numpy()
     elif op == "reduce_max":
         ref = xf.amax(dim=axis).numpy()
     elif op == "reduce_min":
         ref = xf.amin(dim=axis).numpy()
     elif op == "reduce_mean":
         ref = xf.mean(dim=axis).numpy()
-    elif op == "softmax":
+    elif op in ("softmax", "softmax_spelled"):
         ref = torch.softmax(xf, dim=axis).numpy()
     elif op == "logsoftmax":
         ref = torch.log_softmax(xf, dim=axis).numpy()
@@ -252,6 +286,13 @@ def _reference_and_check(
         weight = weights[0].to(torch.float32)
         ms = xf.pow(2).mean(dim=-1, keepdim=True)
         ref = (xf * torch.rsqrt(ms + RMS_NORM_EPS) * weight).numpy()
+    elif op in ("rms_norm_spelled", "rms_norm_of_product"):
+        if op == "rms_norm_of_product":
+            # The product rounds to the input dtype before the norm.
+            xf = (x * weights[0]).to(torch.float32)
+        gamma = weights[-1].to(torch.float32)
+        ms = xf.pow(2).mean(dim=axis, keepdim=True)
+        ref = (xf * torch.rsqrt(ms + RMS_NORM_EPS) * gamma).numpy()
     else:
         raise ValueError(f"no reference for {op!r}")
     _assert_close(got, ref, op, dtype, label)
@@ -270,9 +311,34 @@ def test_rowwise_inner(session: InferenceSession, spec: RowwiseSpec) -> None:
             ]
         elif spec.op == "rms_norm":
             weights = [_make_weight(1, cols, spec.dtype)]
+        elif spec.op in FUSED_OPS:
+            weights = _fused_inputs(spec.op, _INNER_ROWS, cols, -1, spec.dtype)
         _reference_and_check(
             spec.op, spec.dtype, model, x, -1, weights, f"cols={cols}"
         )
+
+
+def _fused_inputs(
+    op: str, rows: int, cols: int, axis: int, dtype: DType
+) -> list[torch.Tensor]:
+    """The inputs a fused graph takes besides the reduced one."""
+    if op == "sum_plus_bias":
+        shape = (rows, 1) if axis == -1 else (1, cols)
+        torch.manual_seed(1)
+        return [torch.randn(shape).to(_torch_dtype(dtype))]
+    if op in ("rms_norm_spelled", "rms_norm_of_product"):
+        gamma = (
+            _make_weight(1, cols, dtype)
+            if axis == -1
+            else _make_weight(1, rows, dtype).reshape(rows, 1)
+        )
+        if op == "rms_norm_spelled":
+            return [gamma]
+        torch.manual_seed(2)
+        return [torch.randn(rows, cols).to(_torch_dtype(dtype)), gamma]
+    if op == "softmax_spelled":
+        return []
+    raise ValueError(f"no inputs for {op!r}")
 
 
 @pytest.mark.parametrize("spec", NONINNER_SPECS, ids=lambda s: s.name)
@@ -280,8 +346,13 @@ def test_rowwise_noninner(session: InferenceSession, spec: RowwiseSpec) -> None:
     model = session.load(build_graph(spec))
     for rows, cols in _NONINNER_SHAPES:
         x = _make_input(spec.op, rows, cols, spec.dtype)
+        inputs = (
+            _fused_inputs(spec.op, rows, cols, 0, spec.dtype)
+            if spec.op in FUSED_OPS
+            else []
+        )
         _reference_and_check(
-            spec.op, spec.dtype, model, x, 0, [], f"shape={rows}x{cols}"
+            spec.op, spec.dtype, model, x, 0, inputs, f"shape={rows}x{cols}"
         )
 
 
@@ -336,6 +407,234 @@ def test_rowwise_inner_gpu_splitk(
 ) -> None:
     model = session.load(build_graph(spec))
     x = _make_input(spec.op, _SPLITK_ROWS, _SPLITK_COLS, spec.dtype)
-    _reference_and_check(
-        spec.op, spec.dtype, model, x, -1, [], f"cols={_SPLITK_COLS}"
+    inputs = (
+        _fused_inputs(spec.op, _SPLITK_ROWS, _SPLITK_COLS, -1, spec.dtype)
+        if spec.op in FUSED_OPS
+        else []
     )
+    _reference_and_check(
+        spec.op, spec.dtype, model, x, -1, inputs, f"cols={_SPLITK_COLS}"
+    )
+
+
+@pytest.mark.parametrize("spec", GPU_STATIC_ARG_SPECS, ids=lambda s: s.name)
+def test_rowwise_inner_gpu_static_arg(
+    session: InferenceSession, spec: RowwiseSpec
+) -> None:
+    assert spec.shape is not None
+    rows, cols = spec.shape
+    model = session.load(build_graph(spec))
+    x = _make_input(spec.op, rows, cols, spec.dtype)
+    _reference_and_check(
+        spec.op, spec.dtype, model, x, -1, [], f"{rows}x{cols}"
+    )
+
+
+# Shapes for the rms_norm and softmax graphs, by input rank: no rows, short and
+# odd rows, widths on either side of powers of two, many rows, and few long
+# rows, which take the GPU split-K tier (rows of at least 224 KB) and the CPU
+# split-axis tier (rows of at least 262144 elements).
+_EDGE_SHAPES: dict[int, list[tuple[int, ...]]] = {
+    1: [(5,), (557,), (8193,)],
+    2: [
+        (0, 128),
+        (2, 5),
+        (2, 55),
+        (7, 557),
+        (2, 8191),
+        (2, 8192),
+        (2, 8193),
+        (2, 16384),
+        (2, 16385),
+        (3001, 128),
+        (24576, 256),
+        (1, 65536),
+        (3, 100003),
+        (16, 262144),
+        (1, 262147),
+        (2, 524288),
+    ],
+    5: [(3, 4, 10, 20, 8), (1, 5, 6, 10, 128)],
+}
+# Outer dims for a static row width: several rows per block, and a row count
+# that doesn't divide the block.
+_STATIC_OUTER = [(3, 41), (1, 513)]
+
+
+def _edge_case_shapes(
+    spec: RmsNormSpec | LayerNormSpec,
+) -> list[tuple[int, ...]]:
+    if spec.static_cols:
+        return [(*outer, spec.static_cols) for outer in _STATIC_OUTER]
+    return _EDGE_SHAPES[spec.rank]
+
+
+@pytest.mark.parametrize("spec", RMS_NORM_SPECS, ids=lambda s: s.name)
+def test_rms_norm_edges(session: InferenceSession, spec: RmsNormSpec) -> None:
+    model = session.load(build_rms_norm_graph(spec))
+    for shape in _edge_case_shapes(spec):
+        torch.manual_seed(0)
+        x = torch.randn(shape).to(_torch_dtype(spec.dtype))
+        weight = _make_weight(1, shape[-1], spec.dtype)
+        got = _read_f32(_feed(model, [x, weight])[0])
+        xf = x.to(torch.float32)
+        ms = xf.pow(2).mean(dim=-1, keepdim=True)
+        scale = weight.to(torch.float32) + RMS_NORM_WEIGHT_OFFSET
+        ref = (xf * torch.rsqrt(ms + RMS_NORM_EPS) * scale).numpy()
+        _assert_close(got, ref, "rms_norm", spec.dtype, f"shape={shape}")
+
+
+@pytest.mark.parametrize("spec", LAYER_NORM_SPECS, ids=lambda s: s.name)
+def test_layer_norm_edges(
+    session: InferenceSession, spec: LayerNormSpec
+) -> None:
+    model = session.load(build_layer_norm_graph(spec))
+    for shape in _edge_case_shapes(spec):
+        torch.manual_seed(0)
+        x = torch.randn(shape).to(_torch_dtype(spec.dtype))
+        gamma = _make_weight(1, shape[-1], spec.dtype)
+        beta = _make_weight(2, shape[-1], spec.dtype)
+        got = _read_f32(_feed(model, [x, gamma, beta])[0])
+        ref = torch.nn.functional.layer_norm(
+            x.to(torch.float32),
+            (shape[-1],),
+            gamma.to(torch.float32),
+            beta.to(torch.float32),
+            eps=LAYER_NORM_EPS,
+        ).numpy()
+        _assert_close(got, ref, "layer_norm", spec.dtype, f"shape={shape}")
+
+
+def _rms_norm_ref(
+    x: torch.Tensor,
+    w: torch.Tensor,
+    eps: float,
+    offset: float,
+    multiply_before_cast: bool,
+) -> torch.Tensor:
+    """rms_norm in ``x``'s dtype, rounding where the kernel does."""
+    xf = x.to(torch.float32)
+    normed = xf * torch.rsqrt(xf.pow(2).mean(dim=-1, keepdim=True) + eps)
+    if multiply_before_cast:
+        return (normed * (w.to(torch.float32) + offset)).to(x.dtype)
+    return normed.to(x.dtype) * (w + torch.tensor(offset, dtype=x.dtype))
+
+
+@pytest.mark.parametrize("spec", RESIDUAL_RMS_NORM_SPECS, ids=lambda s: s.name)
+def test_residual_rms_norm_edges(
+    session: InferenceSession, spec: ResidualRmsNormSpec
+) -> None:
+    model = session.load(build_residual_rms_norm_graph(spec))
+    # One generated kernel computes both norms, as the hand-written one did.
+    rowwise = [s for s in model.kernel_summaries if "Rowwise(" in s]
+    assert len(rowwise) == 1, model.kernel_summaries
+    shapes = (
+        [(rows, spec.static_cols) for rows in (3, 513)]
+        if spec.static_cols
+        else _EDGE_SHAPES[2]
+    )
+    for shape in shapes:
+        torch.manual_seed(0)
+        dtype = _torch_dtype(spec.dtype)
+        x = torch.randn(shape).to(dtype)
+        residual = torch.randn(shape).to(dtype)
+        w1 = _make_weight(1, shape[-1], spec.dtype)
+        w2 = _make_weight(2, shape[-1], spec.dtype)
+        outs = [_read_f32(b) for b in _feed(model, [x, residual, w1, w2])]
+        h = (
+            _rms_norm_ref(
+                x,
+                w1,
+                RMS_NORM_EPS,
+                RMS_NORM_WEIGHT_OFFSET,
+                spec.multiply_before_cast,
+            )
+            + residual
+        )
+        y = _rms_norm_ref(
+            h,
+            w2,
+            RESIDUAL_RMS_NORM_EPS2,
+            RESIDUAL_RMS_NORM_WEIGHT_OFFSET2,
+            spec.multiply_before_cast,
+        )
+        label = f"shape={shape}"
+        _assert_close(
+            outs[0], y.to(torch.float32).numpy(), "rms_norm", spec.dtype, label
+        )
+        if spec.sum_output:
+            _assert_close(
+                outs[1],
+                h.to(torch.float32).numpy(),
+                "rms_norm",
+                spec.dtype,
+                label,
+            )
+
+
+@pytest.mark.parametrize("spec", SOFTMAX_SPECS, ids=lambda s: s.name)
+def test_softmax_edges(session: InferenceSession, spec: SoftmaxSpec) -> None:
+    model = session.load(build_softmax_graph(spec))
+    shapes = (
+        [(*outer, spec.static_cols) for outer in _STATIC_OUTER]
+        if spec.static_cols
+        else _EDGE_SHAPES[spec.rank]
+    )
+    for shape in shapes:
+        torch.manual_seed(0)
+        x = torch.randn(shape).to(_torch_dtype(spec.dtype))
+        got = _read_f32(_feed(model, [x])[0])
+        xf = x.to(torch.float32)
+        ref = (
+            torch.softmax(xf, dim=-1)
+            if spec.op == "softmax"
+            else torch.log_softmax(xf, dim=-1)
+        ).numpy()
+        _assert_close(got, ref, spec.op, spec.dtype, f"shape={shape}")
+
+
+@pytest.mark.parametrize("spec", LANE_GROUP_SPECS, ids=lambda s: s.name)
+def test_lane_groups(session: InferenceSession, spec: LaneGroupSpec) -> None:
+    model = session.load(build_lane_group_graph(spec))
+    torch.manual_seed(0)
+    x = torch.randn(spec.shape).to(_torch_dtype(spec.dtype))
+    num_weights = {"rms_norm": 1, "layer_norm": 2}.get(spec.op, 0)
+    weights = [
+        _make_weight(seed, spec.shape[-1], spec.dtype)
+        for seed in range(1, num_weights + 1)
+    ]
+    _reference_and_check(spec.op, spec.dtype, model, x, -1, weights, spec.name)
+
+
+@pytest.mark.parametrize("device", ["cpu", "gpu"])
+def test_per_row_output_next_to_a_map_phase(
+    session: InferenceSession, device: str
+) -> None:
+    """A sum the graph outputs, also read by a per-element and a per-row
+    consumer, fuses into one rowwise kernel: the per-row outputs are written
+    once per row, next to the map phase that writes every element."""
+    dev = DeviceRef.CPU() if device == "cpu" else DeviceRef.GPU()
+    x_t = TensorType(DType.float32, ["r", "c"], device=dev)
+    with Graph(f"per_row_output_{device}", input_types=[x_t]) as graph:
+        x = graph.inputs[0].tensor
+        s = ops.sum(x, axis=-1)
+        graph.output(x / s, s, s * 2.0)
+    model = session.load(graph)
+    # Without the fusion, the division runs in a kernel of its own.
+    summaries = model.kernel_summaries
+    rowwise = [k for k in summaries if "Rowwise(" in k]
+    assert len(rowwise) == 1, summaries
+    assert "mo.div" in rowwise[0] and "mo.mul" in rowwise[0], rowwise
+    assert sum("mo.div" in k for k in summaries) == 1, summaries
+
+    for shape in ((3, 129), (64, 4096)):
+        torch.manual_seed(0)
+        x_in = torch.randn(shape) + 2.0
+        y, s_out, t = (_read_f32(b) for b in _feed(model, [x_in]))
+        s_ref = x_in.sum(-1, keepdim=True).numpy()
+        label = f"device={device} shape={shape}"
+        np.testing.assert_allclose(s_out, s_ref, rtol=1e-4, err_msg=label)
+        np.testing.assert_allclose(t, s_ref * 2.0, rtol=1e-4, err_msg=label)
+        np.testing.assert_allclose(
+            y, x_in.numpy() / s_ref, rtol=1e-4, atol=1e-6, err_msg=label
+        )

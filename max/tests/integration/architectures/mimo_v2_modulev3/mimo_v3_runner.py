@@ -32,43 +32,72 @@ import json
 import time
 from contextlib import ExitStack
 from pathlib import Path
+from typing import cast
 
 import numpy as np
 import numpy.typing as npt
+from max import functional as F
 from max import tree
 from max.driver import CPU, Accelerator, Buffer
 from max.dtype import DType
 from max.engine import InferenceSession
-from max.experimental import functional as F
-from max.experimental.sharding import DeviceMesh
-from max.experimental.tensor import default_device, default_dtype
 from max.graph import DeviceRef
 from max.graph.weights import SafetensorWeights
-from max.nn.kv_cache import (
-    MHAKVCacheParams,
-    MultiKVCacheParams,
+from max.nn.kv_cache import KVCacheInputsPerDevice, MultiKVCacheParams
+from max.nn.legacy.graph_groups import (
+    DecoderGraphInputs,
+    DecoderOutputs,
+    Logits,
 )
-from max.nn.transformer import ReturnLogits
-from max.pipelines.architectures.mimo_v2_modulev3.mimo_v2 import MiMoV2
+from max.nn.outputs import ReturnLogits
+from max.pipelines.architectures.mimo_v2_modulev3.mimo_v2 import MiMoV2Decoder
 from max.pipelines.architectures.mimo_v2_modulev3.model_config import (
-    FULL,
-    SLIDING,
     MiMoV2Config,
-    attention_head_dim,
-    layer_types,
 )
 from max.pipelines.architectures.mimo_v2_modulev3.weight_adapters import (
     convert_safetensor_state_dict,
 )
 from max.pipelines.context import TextContext, TokenBuffer
+from max.pipelines.kv_cache import KVCacheConfig
 from max.pipelines.kv_cache.paged_kv_cache.jenga_cache_manager import (
     JengaKVCacheManager,
 )
-from max.pipelines.lib.interfaces.batch_processor import (
-    modulev3_ragged_kv_symbolic_inputs,
+from max.pipelines.lib import (
+    MAXModelConfig,
+    ModelManifest,
+    PipelineConfig,
+)
+from max.pipelines.lib.module_registration import (
+    _DecoderGraph,
+    decoder_input_types,
 )
 from max.pipelines.modeling.types import RequestID
+from max.pipelines.speculative import SpeculativeConfig
+from max.tensor import Tensor, compilation, default_device, default_dtype
+from max.tensor.sharding import DeviceMesh
 from transformers.configuration_utils import PretrainedConfig
+
+SCHEDULES = {"chunked": (96, 4), "long_chunk": (160, 4), "verify": (8, 0)}
+"""The tests' teacher-forced schedules, each a :meth:`Runner.teacher_forced`
+``(chunk, decode)``. ``chunked`` prefills 96-token chunks, with and without
+cached keys, then decodes a token at a time; ``long_chunk`` prefills chunks
+longer than the 128-key sliding window, so the window's edge falls inside
+one chunk; ``verify`` runs 8-token steps over the growing cache, the shape
+of a DFlash verify step, which takes the split cache's decode tile."""
+
+
+def pipeline_config(
+    speculative: SpeculativeConfig | None = None,
+) -> PipelineConfig:
+    """Returns a pipeline config holding what ``construct_kv_params`` reads:
+    ``speculative``, and a default main model (one data-parallel replica).
+
+    Built without validation, so it names no checkpoint.
+    """
+    return PipelineConfig.model_construct(
+        models=ModelManifest({"main": MAXModelConfig()}),
+        speculative=speculative,
+    )
 
 
 def kv_params(
@@ -76,34 +105,18 @@ def kv_params(
 ) -> MultiKVCacheParams:
     """Returns the ``{sliding_attention, full_attention}`` KV tree.
 
-    Shared with the V2 runner's ``kv_params`` (the checkpoint format does not
-    differ between the ports), written here against this package's config
-    helpers.
+    Built by the model config, as serving builds it, so the tests run the
+    cache geometry the model serves with. Prefix caching is off and nothing
+    is speculative: the teacher-forced loop replays its prompts.
     """
-    groups = layer_types(hf)
-
-    def group(
-        n_kv_heads: int, num_layers: int, window: int | None
-    ) -> MHAKVCacheParams:
-        return MHAKVCacheParams(
-            dtype=DType.bfloat16,
-            n_kv_heads=n_kv_heads,
-            head_dim=attention_head_dim(hf),
-            num_layers=num_layers,
-            devices=devices,
-            page_size=page_size,
-            window_size=window,
-        )
-
-    return MultiKVCacheParams.from_params(
-        {
-            SLIDING: group(
-                hf.swa_num_key_value_heads,
-                groups.count(SLIDING),
-                hf.sliding_window,
-            ),
-            FULL: group(hf.num_key_value_heads, groups.count(FULL), None),
-        }
+    return MiMoV2Config.construct_kv_params(
+        hf,
+        pipeline_config(),
+        devices,
+        KVCacheConfig(
+            kv_cache_page_size=page_size, enable_prefix_caching=False
+        ),
+        DType.bfloat16,
     )
 
 
@@ -121,6 +134,8 @@ class Runner:
         num_devices: int,
         max_seq_len: int,
         kv_cache_bytes: int = 16 * 1024**3,
+        fused_sliding_qkv: bool = False,
+        fused_full_qkv: bool = False,
     ) -> None:
         """Adapts the checkpoint, then compiles and loads the model.
 
@@ -130,6 +145,9 @@ class Runner:
             num_devices: The GPUs to shard over.
             max_seq_len: The longest sequence to run.
             kv_cache_bytes: The paged KV cache's size per device.
+            fused_sliding_qkv: Whether sliding layers use fused QKV
+                preparation.
+            fused_full_qkv: Whether full layers use fused QKV preparation.
         """
         self.hf = PretrainedConfig(
             **json.loads((checkpoint / "config.json").read_text())
@@ -144,6 +162,8 @@ class Runner:
             max_seq_len=max_seq_len,
         )
         config.return_logits = ReturnLogits.ALL
+        config.fused_sliding_qkv = fused_sliding_qkv
+        config.fused_full_qkv = fused_full_qkv
 
         t0 = time.time()
         weights = SafetensorWeights(sorted(checkpoint.glob("*.safetensors")))
@@ -155,7 +175,7 @@ class Runner:
         # ``graph_specs`` gives it; ``compile`` runs outside them, as it does
         # there.
         with F.lazy(), default_device(mesh), default_dtype(config.dtype):
-            model = MiMoV2(config)
+            model = MiMoV2Decoder(config)
             # ``Module.compile`` silently ignores a checkpoint entry no
             # parameter matches, so pin the name contract the way the
             # graph-API runner's strict load does.
@@ -165,16 +185,27 @@ class Runner:
                 f"matches {sorted(names - set(state))[:8]}"
             )
 
-        input_types = modulev3_ragged_kv_symbolic_inputs(
-            kv_params=self.kv_params, device_refs=refs
+        inputs = decoder_input_types(
+            self.kv_params,
+            refs[0],
+            input_layout=MiMoV2Decoder.input_layout,
         )
         t0 = time.time()
         session = InferenceSession(devices=self.devices)
-        self.model = model.compile(
-            *input_types,
+        # ``Module.compile`` split in two, to count the fused QKV op sites in
+        # the staged graph before it compiles. The registered graph is the
+        # role's: staged through ``_DecoderGraph``, under the name the
+        # precompiled MEFs and Mach's registry keep.
+        staged, registry = _DecoderGraph(model).stage(
+            inputs,
             weights=state,
-            session=session,
-            name="mimo_v2_modulev3_fixture_check",
+            name=MiMoV2Decoder.graph_name,
+        )
+        self.fused_qkv_count = str(staged).count(
+            "kv_cache.chunked_qkv_rope_store.ragged.paged"
+        )
+        self.model = compilation.CompiledCallable(
+            staged, registry, session=session
         )
         print(f"compiled and loaded in {time.time() - t0:.0f} s")
         self.kv = JengaKVCacheManager.create(
@@ -183,12 +214,19 @@ class Runner:
             max_batch_size=16,
             max_seq_len=max_seq_len,
         )
+        self.kv_blocks: list[tuple[tuple[int, ...], bool]] = []
+        """Each cache input's ``kv_blocks`` shape, and whether it is marked
+        split, in tree order, as the last forward received them."""
 
     def _execute(self, batch: list[TextContext]) -> npt.NDArray[np.float32]:
         for ctx in batch:
             self.kv.alloc(ctx)
         sizes = [ctx.tokens.active_length for ctx in batch]
         kv_inputs = self.kv.runtime_inputs([batch])
+        self.kv_blocks = [
+            (tuple(leaf.kv_blocks.shape), leaf.split_head_dims is not None)
+            for leaf in tree.leaves(kv_inputs, leaf=KVCacheInputsPerDevice)
+        ]
         offsets = Buffer.from_numpy(
             np.cumsum([0] + sizes).astype(np.uint32)
         ).to(self.devices[0])
@@ -200,10 +238,21 @@ class Runner:
         # The graph deletes this input; ALL logits are always returned.
         return_n_logits = Buffer.from_numpy(np.array([1], dtype=np.int64))
         outputs = self.model(
-            tokens, return_n_logits, offsets, *tree.leaves(kv_inputs)
+            DecoderGraphInputs(
+                tokens=tokens,
+                return_n_logits=return_n_logits,
+                input_row_offsets=offsets,
+                kv=kv_inputs,
+            )
         )
-        assert outputs.logits is not None
-        return outputs.logits.driver_tensor.to(CPU()).to_numpy().copy()
+        # The role's grouped outputs: every row's logits under ``logits``.
+        # ``_DecoderGraph`` groups the decoder's outputs (``last_stage`` is
+        # its default True), so the compiled graph returns the group; its
+        # leaves are the driver buffers the graph wrote.
+        assert isinstance(outputs, DecoderOutputs), type(outputs)
+        logits = outputs.group("logits", Logits)
+        row_logits = cast(Tensor, logits["logits"])
+        return row_logits.driver_tensor.to(CPU()).to_numpy().copy()
 
     def teacher_forced(
         self,

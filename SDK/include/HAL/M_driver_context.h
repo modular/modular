@@ -29,6 +29,9 @@ extern "C" {
  * M_driver_context_get_current_driver_context and
  * M_driver_context_set_current_driver_context.
  *
+ * The three functions form the optional `current_context` group: a plugin
+ * whose backend has no thread-current context exports none of them.
+ *
  * @param[in] context The context to make current.
  * @return Standard Status Protocol.
  */
@@ -74,11 +77,18 @@ typedef M_driver_status_t (
     M_driver_context_t context, M_driver_native_handle_t driver_context);
 
 /**
+ * The free byte count M_driver_context_memory_info() reports when the device
+ * can't measure its free memory. 0 always means the device is full.
+ */
+#define M_DRIVER_MEMORY_UNKNOWN UINT64_MAX
+
+/**
  * Query the device memory visible to @p context: the current free byte count
  * and the device's total byte capacity.
  *
  * @param[in] context The context whose device memory to query.
- * @param[out] free Current free device memory, in bytes.
+ * @param[out] free Current free device memory, in bytes, or
+ *             M_DRIVER_MEMORY_UNKNOWN if the device can't measure it.
  * @param[out] total Total device memory, in bytes.
  * @return Standard Status Protocol or M_DRIVER_STATUS_BAD_CONTEXT if the
  *         `context` is not a valid handle.
@@ -165,8 +175,8 @@ typedef M_driver_status_t (*M_driver_copy_intra_device_sync_func_ptr_t)(
  * Copy `dst->size` bytes from a view on @p src_context's device into a view on
  * @p context's device (a peer copy). @p dst is on @p context's device.
  *
- * @return Standard Status Protocol, or M_DRIVER_STATUS_UNIMPLEMENTED on
- *         backends without peer-copy support.
+ * @return Standard Status Protocol, or M_DRIVER_STATUS_UNSUPPORTED on
+ *         backends that cannot copy between devices.
  */
 M_DRIVER_API_EXPORT
 M_driver_status_t M_driver_copy_inter_device_sync(

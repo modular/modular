@@ -16,8 +16,6 @@ from std.sys import align_of
 from max.gpu.intrinsics import AMDBufferResource, readfirstlane
 from layout import *
 
-from std.utils import IndexList
-
 
 @inline(.always)
 def load_to_simd(
@@ -71,16 +69,6 @@ def make_amd_buffer_resource(
     runtime register cost.
     """
     var size = _get_bounds(tensor)
-    return AMDBufferResource(readfirstlane(tensor.ptr), readfirstlane(size))
-
-
-@inline(.always)
-def idx2crd[layout: Layout](idx: Int) -> IndexList[layout.rank()]:
-    comptime assert layout.all_dims_known(), "Layout must be known for idx2crd"
-    var res = IndexList[layout.rank()]()
-
-    comptime for i in range(layout.rank()):
-        comptime stride = layout.stride[i].value()
-        comptime shape = layout.shape[i].value()
-        res[i] = (idx // stride) % shape
-    return res
+    return AMDBufferResource(
+        readfirstlane(tensor.unsafe_ptr()), readfirstlane(size)
+    )

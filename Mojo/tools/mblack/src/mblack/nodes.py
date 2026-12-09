@@ -64,6 +64,7 @@ STATEMENT: Final = {
     syms.funcdef,
     syms.classdef,
     syms.match_stmt,
+    syms.guard_stmt,
     syms.case_block,
     syms.var_stmt,
     syms.comptime_stmt,
@@ -576,8 +577,9 @@ def whitespace(
         if t in OPENING_BRACKETS:
             return NO
 
-    elif p.type == syms.named_effect:
-        # No space before ( in named effects (e.g., abi("C") not abi ("C"))
+    elif p.type in {syms.named_effect, syms.accesses_clause}:
+        # No space before ( in named effects and access sets
+        # (e.g., abi("C") and __accesses("...")).
         if t == token.LPAR:
             return NO
 
@@ -807,6 +809,7 @@ def is_one_sequence_between(
             commas += 1
             if leaf.parent and leaf.parent.type in {
                 syms.arglist,
+                syms.enum_case_payload,
                 syms.typedargslist,
             }:
                 commas += 1

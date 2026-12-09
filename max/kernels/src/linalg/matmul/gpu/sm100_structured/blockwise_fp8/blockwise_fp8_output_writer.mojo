@@ -38,9 +38,9 @@ from layout import (
     row_major,
 )
 from layout.swizzle import make_swizzle
-from layout.tile_layout import Layout, UpcastLayout, ZippedDivideLayout
+from layout.layout import Layout, UpcastLayout, ZippedDivideLayout
 from layout.tma_async import TMATensorTile
-from std.utils.index import IndexList
+from std.utils.coord import Coord
 
 from .blockwise_fp8_accumulator import BlockwiseFP8Accumulator
 from ..structured_kernels.epilogue_components import (
@@ -71,8 +71,8 @@ struct BlockwiseFP8TileWriter[
     accum_num_elements: Int,
     /,
     *,
-    block_tile_shape: IndexList[3],
-    mma_shape: IndexList[3],
+    block_tile_shape: Tuple[Int, Int, Int],
+    mma_shape: Tuple[Int, Int, Int],
     is_lower_frag_required: Bool,
     cta_group: Int,
     num_output_stages: Int,
@@ -473,7 +473,7 @@ struct BlockwiseFP8TileWriter[
             MutAnyOrigin,
             # Shared memory is raw-pointer addressed so pin DefaultEngine.
             Engine=DefaultEngine[element_width=1],
-            address_space=.SHARED,
+            address_space=.shared,
         ],
         c_tensor: TileTensor[
             mut=True, Self.c_type, LayoutType=c_tensor_layout, ...
@@ -515,11 +515,11 @@ struct BlockwiseFP8TileWriter[
             shape_types=Coord[
                 ComptimeInt[TMA_BM],
                 ComptimeInt[Self.stageN],
-            ].element_types,
+            ].Ts,
             stride_types=Coord[
                 ComptimeInt[Self.c_smem_dim1],
                 ComptimeInt[1],
-            ].element_types,
+            ].Ts,
         ]
 
         # Iterate over SMEM chunks
@@ -531,9 +531,7 @@ struct BlockwiseFP8TileWriter[
             ]()
             comptime split_layout_new = row_major[TMA_BM, Self.stageN]()
 
-            comptime for j in range(
-                zipped.shape_types[1].element_types[0].static_value
-            ):
+            comptime for j in range(zipped.shape_types[1].Ts[0].static_value):
                 var input_crd = Coord(UInt32(thread_idx.x), Idx[j])
                 var linear_idx = zipped[linear_idx_type=DType.uint32](
                     input_crd

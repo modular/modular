@@ -14,6 +14,7 @@
 
 from std.collections import Array
 from std.atomic import Atomic, Ordering
+from std.math import ceildiv
 from std.sys.intrinsics import llvm_intrinsic
 
 from std._gpu.primitives.id import lane_id
@@ -54,23 +55,21 @@ struct amd_signal_t(Copyable):
 @inline(.always)
 def update_mbox(sig: ImmPointer[amd_signal_t, ...]):
     var mb = sig[].event_mailbox_ptr
-    if Int(mb) != Int(_Null[address_space=.GLOBAL]()):
+    if Int(mb) != Int(_Null[address_space=.global]()):
         var mb_ptr = Pointer[
-            UInt64, UntrackedOrigin[mut=True], address_space=.GLOBAL
+            UInt64, UntrackedOrigin[mut=True], address_space=.global
         ](unsafe_from_address=Int(mb))
         var id = sig[].event_id.cast[.uint64]()
-        Atomic.store[ordering=Ordering.RELEASE](mb_ptr, id)
+        Atomic.store[ordering=.release](mb_ptr, id)
         sendmsg(1 | (0 << 4), readfirstlane(id.cast[.int32]()) & 0xFF)
 
 
 @inline(.always)
 def hsa_signal_add(sig: UInt64, value: UInt64):
     var s = Pointer(to=sig).unsafe_bitcast[
-        Pointer[amd_signal_t, MutUntrackedOrigin, address_space=.GLOBAL]
+        Pointer[amd_signal_t, MutUntrackedOrigin, address_space=.global]
     ]()[]
-    _ = Atomic.fetch_add[ordering=Ordering.RELEASE](
-        Pointer(to=s[].value), value
-    )
+    _ = Atomic.fetch_add[ordering=.release](Pointer(to=s[].value), value)
     update_mbox(s)
 
 
@@ -124,11 +123,6 @@ def msg_set_begin_flag(pd: UInt64) -> UInt64:
 
 
 @inline(.always)
-def msg_reset_begin_flag(pd: UInt64) -> UInt64:
-    return pd & (~(UInt64(1) << DescriptorOffset.flag_begin))
-
-
-@inline(.always)
 def msg_get_end_flag(pd: UInt64) -> UInt64:
     return pd & (UInt64(1) << DescriptorOffset.flag_end)
 
@@ -148,7 +142,7 @@ def append_bytes(
     msg_desc: UInt64,
     mut data: Span[UInt8, _],
 ) -> Tuple[UInt64, UInt64]:
-    var msg_desc_ = msg_set_len(msg_desc, UInt32((len(data) + 7) // 8))
+    var msg_desc_ = msg_set_len(msg_desc, UInt32(ceildiv(len(data), 8)))
 
     @inline(.always)
     def pack_uint64() {mut} -> UInt64:
@@ -335,17 +329,6 @@ def fprintf_stdout_begin() -> UInt64:
 
 
 @inline(.always)
-def fprintf_stderr_begin() -> UInt64:
-    """
-    Begin a new fprintf message for stderr.
-
-    Returns:
-        Message descriptor for a new printf invocation.
-    """
-    return begin_fprintf(FprintfCtrl.stderr)
-
-
-@inline(.always)
 def fprintf_append_args(
     msg_desc: UInt64,
     num_args: UInt32,
@@ -513,7 +496,7 @@ def printf_append_string_n(
 
 @fieldwise_init
 struct Header(TrivialRegisterPassable):
-    var _handle: Pointer[header_t, MutUntrackedOrigin, address_space=.GLOBAL]
+    var _handle: Pointer[header_t, MutUntrackedOrigin, address_space=.global]
 
     def fill_packet(
         mut self,
@@ -576,7 +559,7 @@ struct Header(TrivialRegisterPassable):
             var ready_flag = UInt32(1)
             if me == low:
                 var ptr = Pointer(to=self._handle[].control)
-                var control = Atomic.load[ordering=Ordering.ACQUIRE](ptr)
+                var control = Atomic.load[ordering=.acquire](ptr)
                 ready_flag = get_ready_flag(control)
 
             ready_flag = readfirstlane(ready_flag)
@@ -606,12 +589,12 @@ struct header_t(TrivialRegisterPassable):
 
 @fieldwise_init
 struct Payload(TrivialRegisterPassable):
-    var _handle: Pointer[payload_t, MutUntrackedOrigin, address_space=.GLOBAL]
+    var _handle: Pointer[payload_t, MutUntrackedOrigin, address_space=.global]
 
     @inline(.always)
     def slot(
         self, lane: UInt32
-    ) -> Pointer[UInt64, MutUntrackedOrigin, address_space=.GLOBAL]:
+    ) -> Pointer[UInt64, MutUntrackedOrigin, address_space=.global]:
         """Returns a pointer to a lane's eight-qword packet slot.
 
         Args:
@@ -636,7 +619,7 @@ struct payload_t(Copyable):
 
 @fieldwise_init
 struct Buffer(TrivialRegisterPassable):
-    var _handle: Pointer[buffer_t, MutUntrackedOrigin, address_space=.GLOBAL]
+    var _handle: Pointer[buffer_t, MutUntrackedOrigin, address_space=.global]
 
     # Snapshotted per hostcall. The host writes these four in
     # `HostcallBuffer::initialize`/`setDoorbell` before the buffer reaches a
@@ -646,8 +629,8 @@ struct Buffer(TrivialRegisterPassable):
     # field of a register-passable struct would target scratch, silently turning
     # the CAS into one on private memory. Upstream `hostcall_impl.cl`
     # re-dereferences at every site, so keep this in mind on the next re-sync.
-    var _headers: Pointer[header_t, MutUntrackedOrigin, address_space=.GLOBAL]
-    var _payloads: Pointer[payload_t, MutUntrackedOrigin, address_space=.GLOBAL]
+    var _headers: Pointer[header_t, MutUntrackedOrigin, address_space=.global]
+    var _payloads: Pointer[payload_t, MutUntrackedOrigin, address_space=.global]
     var _doorbell: UInt64
     var _index_mask: UInt64
 
@@ -660,18 +643,16 @@ struct Buffer(TrivialRegisterPassable):
         return Payload(self._payloads.unsafe_offset(ptr & self._index_mask))
 
     def pop(mut self, top: MutPointer[UInt64, ...]) -> UInt64:
-        var f = Atomic.load[ordering=Ordering.ACQUIRE](top)
+        var f = Atomic.load[ordering=.acquire](top)
         # F is guaranteed to be non-zero, since there are at least as
         # many packets as there are waves, and each wave can hold at most
         # one packet.
         while True:
             var p = self.get_header(f)
-            var n = Atomic.load[ordering=Ordering.RELAXED](
-                Pointer(to=p._handle[].next)
-            )
+            var n = Atomic.load[ordering=.relaxed](Pointer(to=p._handle[].next))
             if Atomic.compare_exchange[
-                success_ordering=Ordering.ACQUIRE,
-                failure_ordering=Ordering.RELAXED,
+                success_ordering=.acquire,
+                failure_ordering=.relaxed,
             ](top, f, n):
                 break
             llvm_intrinsic["llvm.amdgcn.s.sleep", NoneType](Int32(1))
@@ -692,13 +673,13 @@ struct Buffer(TrivialRegisterPassable):
         return readfirstlane(packet_ptr)
 
     def push(mut self, top: MutPointer[UInt64, ...], ptr: UInt64):
-        var f = Atomic.load[ordering=Ordering.RELAXED](top)
+        var f = Atomic.load[ordering=.relaxed](top)
         var p = self.get_header(ptr)
         while True:
             p._handle[].next = f
             if Atomic.compare_exchange[
-                success_ordering=Ordering.RELEASE,
-                failure_ordering=Ordering.RELAXED,
+                success_ordering=.release,
+                failure_ordering=.relaxed,
             ](top, f, ptr):
                 break
             llvm_intrinsic["llvm.amdgcn.s.sleep", NoneType](Int32(1))
@@ -731,8 +712,8 @@ struct Buffer(TrivialRegisterPassable):
 # this code tries to access.
 @fieldwise_init
 struct buffer_t(Copyable, TrivialRegisterPassable):
-    var headers: Pointer[header_t, MutUntrackedOrigin, address_space=.GLOBAL]
-    var payloads: Pointer[payload_t, MutUntrackedOrigin, address_space=.GLOBAL]
+    var headers: Pointer[header_t, MutUntrackedOrigin, address_space=.global]
+    var payloads: Pointer[payload_t, MutUntrackedOrigin, address_space=.global]
     var doorbell: UInt64
     var free_stack: UInt64
     var ready_stack: UInt64
@@ -767,12 +748,6 @@ struct ControlWidth(TrivialRegisterPassable):
     @inline(.always)
     def __eq__(self, rhs: Self) -> Bool:
         return self.value == rhs.value
-
-
-@inline(.always)
-def get_control_mask(control: UInt32, offset: UInt32, width: UInt32) -> UInt32:
-    var value: UInt32 = (control >> offset) & ((UInt32(1) << width) - UInt32(1))
-    return value
 
 
 @inline(.always)
@@ -868,7 +843,7 @@ def hostcall(
     compiled for, otherwise behaviour is undefined.
     """
     var handle = implicitarg_ptr().unsafe_bitcast[
-        Pointer[buffer_t, MutUntrackedOrigin, address_space=.GLOBAL]
+        Pointer[buffer_t, MutUntrackedOrigin, address_space=.global]
     ]()[unsafe_offset=10]
     var buffer = Buffer(
         handle,

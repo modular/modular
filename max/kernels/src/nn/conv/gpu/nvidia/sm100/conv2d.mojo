@@ -40,18 +40,19 @@ Note: This implementation currently supports:
 """
 
 from std.math import align_up, ceildiv
+from max.gpu.primitives.grid_controls import PDLLevel, pdl_launch_attributes
 
 from std.sys import size_of
 
-from max.gpu.host import DeviceContext, FuncAttribute
-from max.gpu.host.info import B200
+from max.gpu.host import DeviceContext
+from max.gpu.host.nvidia import GridBlockAttributeLaunchConfig
 from layout.tma_async import create_tensor_tile_im2col
 
 from structured_kernels.tile_types import (
     create_tma_tile,
 )
 from layout import Coord, TileTensor, coord
-from layout.tile_layout import row_major
+from layout.layout import row_major
 from linalg.utils import (
     ElementwiseComputeFn,
     ElementwiseEpilogueFn,
@@ -81,7 +82,7 @@ def conv2d_fprop[
 ](
     output: TileTensor[mut=True, out_type, ...],  # NHWC
     activation: TileTensor[
-        mut=True, act_type, address_space=.GENERIC, ...
+        mut=True, act_type, address_space=.generic, ...
     ],  # NHWC
     filter: TileTensor[filter_type, ...],  # KRSC (out_ch, R, S, in_ch)
     problem: Conv2dProblemShape,
@@ -154,7 +155,7 @@ def conv2d_fprop[
 ](
     output: TileTensor[mut=True, out_type, ...],  # NHWC
     activation: TileTensor[
-        mut=True, act_type, address_space=.GENERIC, ...
+        mut=True, act_type, address_space=.generic, ...
     ],  # NHWC
     filter: TileTensor[filter_type, ...],  # KRSC (out_ch, R, S, in_ch)
     problem: Conv2dProblemShape,
@@ -216,7 +217,7 @@ def conv2d_fprop[
 ](
     output: TileTensor[mut=True, out_type, ...],  # NHWC
     activation: TileTensor[
-        mut=True, act_type, address_space=.GENERIC, ...
+        mut=True, act_type, address_space=.generic, ...
     ],  # NHWC
     filter: TileTensor[filter_type, ...],  # KRSC (out_ch, R, S, in_ch)
     problem: Conv2dProblemShape,
@@ -270,7 +271,7 @@ def _conv2d_fprop_impl[
     has_epilogue_fn: Bool = False,
 ](
     output: TileTensor[mut=True, out_type, ...],
-    activation: TileTensor[mut=True, act_type, address_space=.GENERIC, ...],
+    activation: TileTensor[mut=True, act_type, address_space=.generic, ...],
     filter: TileTensor[filter_type, ...],
     problem: Conv2dProblemShape,
     compute_fn: ComputeFnType,
@@ -364,7 +365,6 @@ def _conv2d_fprop_impl[
         act_type, filter_type, out_type, config=config
     ]
     comptime smem_size = size_of[SmemType]()
-    comptime b200_smem = B200.shared_memory_per_multiprocessor - 1024
 
     # Instantiate kernel first -- TMA layouts computed from config
     comptime conv_kernel = Conv2dFpropKernel[
@@ -372,11 +372,7 @@ def _conv2d_fprop_impl[
         filter_type,
         out_type,
         config,
-        cluster_shape=StaticTuple[Int32, 3](
-            Int32(config.cluster_shape[0]),
-            Int32(config.cluster_shape[1]),
-            Int32(config.cluster_shape[2]),
-        ),
+        cluster_shape=config.cluster_shape,
         register_based_epilogue=register_based_epilogue,
     ]
     comptime KernelType = type_of(conv_kernel)
@@ -456,13 +452,13 @@ def _conv2d_fprop_impl[
             out_tma_op,
             cluster_dim,
             mnk,
-            host_args=(compute_fn,),
-            grid_dim=grid_dim,
-            block_dim=(conv_kernel.NUM_THREADS),
-            shared_mem_bytes=smem_size,
-            func_attribute=FuncAttribute.MAX_DYNAMIC_SHARED_SIZE_BYTES(
-                UInt32(b200_smem)
+            execution_config=GridBlockAttributeLaunchConfig(
+                grid_dim=grid_dim,
+                block_dim=(conv_kernel.NUM_THREADS),
+                shared_mem_bytes=smem_size,
+                attributes=pdl_launch_attributes(PDLLevel.ON),
             ),
+            host_args=(compute_fn,),
         )
     elif has_epilogue_fn:
         comptime kernel = conv_kernel.run_with_epilogue_fn[EpilogueFnType]
@@ -472,13 +468,13 @@ def _conv2d_fprop_impl[
             out_tma_op,
             cluster_dim,
             mnk,
-            host_args=(epilogue_fn,),
-            grid_dim=grid_dim,
-            block_dim=(conv_kernel.NUM_THREADS),
-            shared_mem_bytes=smem_size,
-            func_attribute=FuncAttribute.MAX_DYNAMIC_SHARED_SIZE_BYTES(
-                UInt32(b200_smem)
+            execution_config=GridBlockAttributeLaunchConfig(
+                grid_dim=grid_dim,
+                block_dim=(conv_kernel.NUM_THREADS),
+                shared_mem_bytes=smem_size,
+                attributes=pdl_launch_attributes(PDLLevel.ON),
             ),
+            host_args=(epilogue_fn,),
         )
     else:
         comptime kernel = conv_kernel.run
@@ -488,11 +484,11 @@ def _conv2d_fprop_impl[
             out_tma_op,
             cluster_dim,
             mnk,
-            grid_dim=grid_dim,
-            block_dim=(conv_kernel.NUM_THREADS),
-            shared_mem_bytes=smem_size,
-            func_attribute=FuncAttribute.MAX_DYNAMIC_SHARED_SIZE_BYTES(
-                UInt32(b200_smem)
+            execution_config=GridBlockAttributeLaunchConfig(
+                grid_dim=grid_dim,
+                block_dim=(conv_kernel.NUM_THREADS),
+                shared_mem_bytes=smem_size,
+                attributes=pdl_launch_attributes(PDLLevel.ON),
             ),
         )
 
@@ -520,7 +516,7 @@ def conv2d_fprop_with_residual[
         mut=True, out_type, ...
     ],  # NHWC - D = Conv(A,B) + beta*C
     activation: TileTensor[
-        mut=True, act_type, address_space=.GENERIC, ...
+        mut=True, act_type, address_space=.generic, ...
     ],  # NHWC - A
     filter: TileTensor[filter_type, ...],  # KRSC - B
     source: TileTensor[out_type, ...],  # NHWC - C (residual input)
@@ -645,7 +641,6 @@ def conv2d_fprop_with_residual[
         act_type, filter_type, out_type, config=config
     ]
     comptime smem_size = size_of[SmemType]()
-    comptime b200_smem = B200.shared_memory_per_multiprocessor - 1024
 
     # Instantiate kernel first -- TMA layouts computed from config
     comptime conv_kernel = Conv2dFpropKernel[
@@ -653,11 +648,7 @@ def conv2d_fprop_with_residual[
         filter_type,
         out_type,
         config,
-        cluster_shape=StaticTuple[Int32, 3](
-            Int32(config.cluster_shape[0]),
-            Int32(config.cluster_shape[1]),
-            Int32(config.cluster_shape[2]),
-        ),
+        cluster_shape=config.cluster_shape,
         register_based_epilogue=register_based_epilogue,
     ]
     comptime KernelType = type_of(conv_kernel)
@@ -745,13 +736,13 @@ def conv2d_fprop_with_residual[
             cluster_dim,
             mnk,
             beta,
-            host_args=(epilogue_fn,),
-            grid_dim=grid_dim,
-            block_dim=(conv_kernel.NUM_THREADS),
-            shared_mem_bytes=smem_size,
-            func_attribute=FuncAttribute.MAX_DYNAMIC_SHARED_SIZE_BYTES(
-                UInt32(b200_smem)
+            execution_config=GridBlockAttributeLaunchConfig(
+                grid_dim=grid_dim,
+                block_dim=(conv_kernel.NUM_THREADS),
+                shared_mem_bytes=smem_size,
+                attributes=pdl_launch_attributes(PDLLevel.ON),
             ),
+            host_args=(epilogue_fn,),
         )
     else:
         comptime kernel = conv_kernel.run_with_residual
@@ -763,11 +754,11 @@ def conv2d_fprop_with_residual[
             cluster_dim,
             mnk,
             beta,
-            grid_dim=grid_dim,
-            block_dim=(conv_kernel.NUM_THREADS),
-            shared_mem_bytes=smem_size,
-            func_attribute=FuncAttribute.MAX_DYNAMIC_SHARED_SIZE_BYTES(
-                UInt32(b200_smem)
+            execution_config=GridBlockAttributeLaunchConfig(
+                grid_dim=grid_dim,
+                block_dim=(conv_kernel.NUM_THREADS),
+                shared_mem_bytes=smem_size,
+                attributes=pdl_launch_attributes(PDLLevel.ON),
             ),
         )
 

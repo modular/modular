@@ -88,6 +88,11 @@ from max.gpu.memory import (
 from max.gpu.intrinsics import Scope, byte_permute
 from max.gpu.sync import barrier, named_barrier, syncwarp
 import max.gpu.primitives.warp as warp
+from max.gpu.primitives.grid_controls import (
+    PDL,
+    PDLLevel,
+    pdl_launch_attributes,
+)
 from max.gpu.primitives.cluster import (
     block_rank_in_cluster,
     cluster_arrive_relaxed,
@@ -140,11 +145,6 @@ comptime _CTOPK_SMEM_OPTIN: Int = (
     )
     - 1024
 )
-
-# Row-count gate, vLLM's `AUTO_COOPERATIVE_MAX_ROWS` prior. Beyond this the
-# rows fill the GPU on their own and clustering only adds DSMEM traffic; the
-# true crossover is M4's to measure.
-comptime _CTOPK_MAX_ROWS: Int = 64
 
 # Streaming-flavor pipeline slots the staging area is carved into. Two: the
 # double buffer with an epilogue prefetch is vLLM's `kStreamingStagesCS4`.
@@ -292,7 +292,6 @@ def _ctopk_nbar[in_dtype: DType]() -> Int:
 # so nothing may write it again, and every later round bins into `HIST`.
 # `WSUM` carries round 0's 32-bin group totals to the peers the same way
 # before it is threshold-scan scratch again.
-comptime _CTOPK_OFF_HIST = 0
 comptime _CTOPK_OFF_HIST0 = 4 * _CTOPK_BINS
 comptime _CTOPK_OFF_WSUM = 8 * _CTOPK_BINS
 comptime _CTOPK_OFF_MTCH = _CTOPK_OFF_WSUM + 4 * WARP_SIZE
@@ -349,7 +348,7 @@ def _ctopk_smem_bytes[in_dtype: DType, CS: Int]() -> Int:
 @inline(.always)
 def _ctopk_hist_reduce[
     CS: Int, nbins: Int, h_origin: MutOrigin
-](hist: Pointer[UInt32, h_origin, address_space=.SHARED]):
+](hist: Pointer[UInt32, h_origin, address_space=.shared]):
     """Sums the CS per-rank histograms into every rank's copy, over DSMEM.
 
     vLLM's `dsmem_hist_reduce`, generalized to any bin count and any `CS`:
@@ -372,7 +371,7 @@ def _ctopk_hist_reduce[
     (`_ctopk_gather_threshold`, or `_ctopk_hist_gather` at 2 and 3 ranks).
     """
     cluster_sync()
-    var tx = Int(thread_idx.x)
+    var tx = thread_idx.x
     comptime kLocal = ceildiv(nbins, CS)
     var b = kLocal * Int(block_rank_in_cluster()) + tx
     if tx < kLocal and b < nbins:
@@ -439,8 +438,8 @@ def _ctopk_opaque(x: UInt32) -> UInt32:
 
 @inline(.always)
 def _ctopk_st_async(
-    local_dst: Pointer[mut=True, UInt32, _, address_space=.SHARED],
-    local_bar: Pointer[mut=True, SharedMemBarrier, _, address_space=.SHARED],
+    local_dst: Pointer[mut=True, UInt32, _, address_space=.shared],
+    local_bar: Pointer[mut=True, SharedMemBarrier, _, address_space=.shared],
     peer: UInt32,
     val: SIMD[.uint32, 2],
 ):
@@ -473,7 +472,7 @@ def _ctopk_st_async(
 @inline(.always)
 def _ctopk_hist_gather[
     CS: Int, peer_prefix: Bool, h_origin: MutOrigin
-](hist: Pointer[UInt32, h_origin, address_space=.SHARED], rank: Int) -> Tuple[
+](hist: Pointer[UInt32, h_origin, address_space=.shared], rank: Int) -> Tuple[
     UInt32, UInt32
 ]:
     """Bin `thread_idx.x` of round 0's cluster-wide histogram, over DSMEM,
@@ -488,7 +487,7 @@ def _ctopk_hist_gather[
     The caller must have passed a cluster barrier after every rank finished
     binning `hist`, and no rank may write `hist` again: it is round 0's own.
     """
-    var tx = Int(thread_idx.x)
+    var tx = thread_idx.x
     var v = UInt32(0)
     var pre = UInt32(0)
     comptime for p in range(CS):
@@ -506,8 +505,8 @@ def _ctopk_hist_gather[
 def _ctopk_publish_sums[
     h_origin: MutOrigin, s_origin: MutOrigin
 ](
-    hist: Pointer[UInt32, h_origin, address_space=.SHARED],
-    sums: Pointer[UInt32, s_origin, address_space=.SHARED],
+    hist: Pointer[UInt32, h_origin, address_space=.shared],
+    sums: Pointer[UInt32, s_origin, address_space=.shared],
 ):
     """Writes `sums[w]`, the total of round 0's bins `[32w, 32w + 32)`, the
     bins warp `w`'s lanes own, for `_ctopk_gather_threshold`'s first level.
@@ -529,10 +528,10 @@ def _ctopk_gather_threshold[
     x_origin: MutOrigin,
     m_origin: MutOrigin,
 ](
-    hist: Pointer[UInt32, h_origin, address_space=.SHARED],
-    sums: Pointer[UInt32, s_origin, address_space=.SHARED],
-    scratch: Pointer[UInt32, x_origin, address_space=.SHARED],
-    mtch: Pointer[UInt32, m_origin, address_space=.SHARED],
+    hist: Pointer[UInt32, h_origin, address_space=.shared],
+    sums: Pointer[UInt32, s_origin, address_space=.shared],
+    scratch: Pointer[UInt32, x_origin, address_space=.shared],
+    mtch: Pointer[UInt32, m_origin, address_space=.shared],
     need: UInt32,
     rank: UInt32,
 ):
@@ -556,11 +555,10 @@ def _ctopk_gather_threshold[
     exit: the caller passes the refinement histogram, zeroed before round 0
     and next read by rank 0's first refinement round.
 
-    The caller must have passed a cluster barrier after every rank published
-    its `sums`, and no rank may write `hist` or `sums` again until every peer
-    is past this read (rank 0's refinement and the multi-round path reuse
-    `sums` only after a barrier or mbarrier wait that orders them so). The
-    trailing block barrier publishes `mtch`.
+    The caller must synchronize the cluster after every rank publishes
+    `sums` and again after every peer finishes reading `hist` and `sums`,
+    before either buffer is reused or a rank exits. The trailing block
+    barrier publishes `mtch`.
     """
     comptime NW = 1 if CS <= 8 else 2
     comptime PW = CS // NW
@@ -629,8 +627,8 @@ def _ctopk_find_threshold[
     m_origin: MutOrigin,
 ](
     value: UInt32,
-    wsum: Pointer[UInt32, m_origin, address_space=.SHARED],
-    mtch: Pointer[UInt32, m_origin, address_space=.SHARED],
+    wsum: Pointer[UInt32, m_origin, address_space=.shared],
+    mtch: Pointer[UInt32, m_origin, address_space=.shared],
     need: Int,
     pre: UInt32,
 ):
@@ -730,7 +728,7 @@ def _ctopk_staged_phi[
 def _ctopk_load[
     in_dtype: DType, //, scan_items: Int
 ](
-    src: Pointer[Scalar[in_dtype], ImmutAnyOrigin, address_space=.GLOBAL],
+    src: Pointer[Scalar[in_dtype], ImmAnyOrigin, address_space=.global],
     base: UInt32,
     my_len: UInt32,
     aligned: Bool,
@@ -747,7 +745,7 @@ def _ctopk_load[
         return bitcast[bits_dtype, scan_items](
             src.unsafe_load[width=scan_items, alignment=_V4_ALIGN](Int(base))
         )
-    var v = SIMD[bits_dtype, scan_items](Scalar[bits_dtype].MAX)
+    var v = SIMD[bits_dtype, scan_items](Scalar[bits_dtype].max)
     comptime for j in range(scan_items):
         if base + UInt32(j) < my_len:
             v[j] = bitcast[bits_dtype, 1](
@@ -776,7 +774,7 @@ def _ctopk_stage_halves(base: UInt32) -> Tuple[Int, Int]:
 def _ctopk_stage_load[
     bits_dtype: DType, //, scan_items: Int, st_origin: MutOrigin
 ](
-    stage: Pointer[Scalar[bits_dtype], st_origin, address_space=.SHARED],
+    stage: Pointer[Scalar[bits_dtype], st_origin, address_space=.shared],
     base: UInt32,
 ) -> SIMD[bits_dtype, scan_items]:
     """The staged group at slice position `base` (`_ctopk_stage_halves`)."""
@@ -798,7 +796,7 @@ def _ctopk_stage_load[
 def _ctopk_stage_store[
     bits_dtype: DType, scan_items: Int, st_origin: MutOrigin
 ](
-    stage: Pointer[Scalar[bits_dtype], st_origin, address_space=.SHARED],
+    stage: Pointer[Scalar[bits_dtype], st_origin, address_space=.shared],
     base: UInt32,
     v: SIMD[bits_dtype, scan_items],
 ):
@@ -821,7 +819,7 @@ def _ctopk_hist_group[
     masked: Bool,
     h_origin: MutOrigin,
 ](
-    hist: Pointer[UInt32, h_origin, address_space=.SHARED],
+    hist: Pointer[UInt32, h_origin, address_space=.shared],
     ph: SIMD[.uint32, scan_items],
     base: UInt32,
     my_len: UInt32,
@@ -851,12 +849,12 @@ def _ctopk_hist_group[
         comptime if count_all:
             if live:
                 _ = Atomic[UInt32, scope=BLOCK_SCOPE].fetch_add[
-                    ordering=Ordering.RELAXED
+                    ordering=.relaxed
                 ](hist.unsafe_offset(Int(ph[j])), UInt32(1))
         else:
             if live and ph[j] >= slo and ph[j] <= shi:
                 _ = Atomic[UInt32, scope=BLOCK_SCOPE].fetch_add[
-                    ordering=Ordering.RELAXED
+                    ordering=.relaxed
                 ](hist.unsafe_offset(Int((ph[j] >> sh) & dmask)), UInt32(1))
 
 
@@ -875,18 +873,18 @@ def _ctopk_tma_stream[
     sel_origin: MutOrigin,
     S: TopkSink,
 ](
-    in_scores: Pointer[Scalar[in_dtype], ImmutAnyOrigin],
+    in_scores: Pointer[Scalar[in_dtype], ImmAnyOrigin],
     row_base: Int,
     my_len: UInt32,
     col0: Int32,
-    hist: Pointer[UInt32, h_origin, address_space=.SHARED],
+    hist: Pointer[UInt32, h_origin, address_space=.shared],
     stage: Pointer[
-        Scalar[_score_bits[in_dtype]()], st_origin, address_space=.SHARED
+        Scalar[_score_bits[in_dtype]()], st_origin, address_space=.shared
     ],
-    tbar: Pointer[SharedMemBarrier, tb_origin, address_space=.SHARED],
+    tbar: Pointer[SharedMemBarrier, tb_origin, address_space=.shared],
     t_phi: UInt32,
-    ctl: Pointer[UInt32, ctl_origin, address_space=.SHARED],
-    selbuf: Pointer[Int32, sel_origin, address_space=.SHARED],
+    ctl: Pointer[UInt32, ctl_origin, address_space=.shared],
+    selbuf: Pointer[Int32, sel_origin, address_space=.shared],
     K: Int,
     slo: UInt32,
     shi: UInt32,
@@ -913,7 +911,7 @@ def _ctopk_tma_stream[
     `cand` is the candidate scatter (`_ctopk_scatter_group`), its bin floor
     in `slo`.
     """
-    var tid = Int(thread_idx.x)
+    var tid = thread_idx.x
     comptime step = UInt32(_CTOPK_BLOCK * scan_items)
     comptime stage_elems = _ctopk_tma_stage_elems[in_dtype]()
     comptime align_u = _elems_per_16b[in_dtype]()
@@ -925,7 +923,7 @@ def _ctopk_tma_stream[
     # the row.
     var la = align_up(Int(my_len), align_u)
     var ni = ceildiv(Int(my_len), stage_elems)
-    var gsrc = in_scores.unsafe_address_space_cast[.GLOBAL]()
+    var gsrc = in_scores.unsafe_address_space_cast[.global]()
     if tid == 0:
         var i = 0
         while i < min(_CTOPK_TMA_STAGES, ni):
@@ -1004,12 +1002,12 @@ def _ctopk_scan[
     h_origin: MutOrigin,
     st_origin: MutOrigin,
 ](
-    src: Pointer[Scalar[in_dtype], ImmutAnyOrigin, address_space=.GLOBAL],
+    src: Pointer[Scalar[in_dtype], ImmAnyOrigin, address_space=.global],
     my_len: UInt32,
     aligned: Bool,
-    hist: Pointer[UInt32, h_origin, address_space=.SHARED],
+    hist: Pointer[UInt32, h_origin, address_space=.shared],
     stage: Pointer[
-        Scalar[_score_bits[in_dtype]()], st_origin, address_space=.SHARED
+        Scalar[_score_bits[in_dtype]()], st_origin, address_space=.shared
     ],
     slo: UInt32,
     shi: UInt32,
@@ -1039,9 +1037,9 @@ def _ctopk_scan[
     comptime if count_all:
         var pads = (items - my_len % items) % items
         if tid == 0 and pads != 0:
-            _ = Atomic[UInt32, scope=BLOCK_SCOPE].fetch_add[
-                ordering=Ordering.RELAXED
-            ](hist, UInt32(0) - pads)
+            _ = Atomic[UInt32, scope=BLOCK_SCOPE].fetch_add[ordering=.relaxed](
+                hist, UInt32(0) - pads
+            )
     var base = tid * items
     var cur = SIMD[bits_dtype, scan_items](0)
     comptime if prefetch:
@@ -1079,8 +1077,8 @@ def _ctopk_scan[
 @inline(.always)
 def _ctopk_cand_list[
     o: MutOrigin
-](selbuf: Pointer[Int32, o, address_space=.SHARED], root: Bool) -> Pointer[
-    UInt32, o, address_space=.SHARED
+](selbuf: Pointer[Int32, o, address_space=.shared], root: Bool) -> Pointer[
+    UInt32, o, address_space=.shared
 ]:
     """A rank's `(column, phi)` candidate pairs: rank 0's are the whole of
     `selbuf`, which also takes every peer's; a peer's sit past its
@@ -1110,8 +1108,8 @@ def _ctopk_scatter_group[
     col0: Int32,
     t_phi: UInt32,
     t_lo: UInt32,
-    ctl: Pointer[UInt32, ctl_origin, address_space=.SHARED],
-    selbuf: Pointer[Int32, sel_origin, address_space=.SHARED],
+    ctl: Pointer[UInt32, ctl_origin, address_space=.shared],
+    selbuf: Pointer[Int32, sel_origin, address_space=.shared],
     K: Int,
     sink: S,
     out_base: Int,
@@ -1159,8 +1157,8 @@ def _ctopk_scatter_cols[
     gcol: Int32,
     t_phi: UInt32,
     t_lo: UInt32,
-    ctl: Pointer[UInt32, ctl_origin, address_space=.SHARED],
-    selbuf: Pointer[Int32, sel_origin, address_space=.SHARED],
+    ctl: Pointer[UInt32, ctl_origin, address_space=.shared],
+    selbuf: Pointer[Int32, sel_origin, address_space=.shared],
     K: Int,
     sink: S,
     out_base: Int,
@@ -1178,7 +1176,7 @@ def _ctopk_scatter_cols[
             var col = gcol + Int32(j)
             if p > t_phi:
                 var pos = Atomic[UInt32, scope=BLOCK_SCOPE].fetch_add[
-                    ordering=Ordering.RELAXED
+                    ordering=.relaxed
                 ](ctl, UInt32(1))
                 comptime if cand:
                     if root:
@@ -1190,7 +1188,7 @@ def _ctopk_scatter_cols[
                         selbuf[Int(pos)] = col
             elif p >= t_lo:
                 var pos = Atomic[UInt32, scope=BLOCK_SCOPE].fetch_add[
-                    ordering=Ordering.RELAXED
+                    ordering=.relaxed
                 ](ctl.unsafe_offset(1), UInt32(1))
                 comptime if cand:
                     if pos < UInt32(_ctopk_cand_cap(root)):
@@ -1215,17 +1213,17 @@ def _ctopk_scatter[
     sel_origin: MutOrigin,
     S: TopkSink,
 ](
-    src: Pointer[Scalar[in_dtype], ImmutAnyOrigin, address_space=.GLOBAL],
+    src: Pointer[Scalar[in_dtype], ImmAnyOrigin, address_space=.global],
     col0: Int32,
     my_len: UInt32,
     aligned: Bool,
     stage: Pointer[
-        Scalar[_score_bits[in_dtype]()], st_origin, address_space=.SHARED
+        Scalar[_score_bits[in_dtype]()], st_origin, address_space=.shared
     ],
     t_phi: UInt32,
     t_lo: UInt32,
-    ctl: Pointer[UInt32, ctl_origin, address_space=.SHARED],
-    selbuf: Pointer[Int32, sel_origin, address_space=.SHARED],
+    ctl: Pointer[UInt32, ctl_origin, address_space=.shared],
+    selbuf: Pointer[Int32, sel_origin, address_space=.shared],
     K: Int,
     sink: S,
     out_base: Int,
@@ -1421,7 +1419,7 @@ def _ctopk_solo_col[in_dtype: DType](tid: UInt32, b: UInt32) -> UInt32:
 def _ctopk_solo_phi[
     in_dtype: DType
 ](
-    in_scores: Pointer[Scalar[in_dtype], ImmutAnyOrigin, address_space=.GLOBAL],
+    in_scores: Pointer[Scalar[in_dtype], ImmAnyOrigin, address_space=.global],
     row_base: Int,
     c: UInt32,
 ) -> UInt32:
@@ -1435,7 +1433,7 @@ def _ctopk_solo_phi[
 def _ctopk_solo_load[
     in_dtype: DType
 ](
-    src: Pointer[Scalar[in_dtype], ImmutAnyOrigin, address_space=.GLOBAL],
+    src: Pointer[Scalar[in_dtype], ImmAnyOrigin, address_space=.global],
     c0: UInt32,
     count: UInt32,
     aligned: Bool,
@@ -1467,13 +1465,13 @@ def _ctopk_solo_load[
 def _ctopk_solo_select[
     in_dtype: DType, //, W: Int, S: TopkSink
 ](
-    in_scores: Pointer[Scalar[in_dtype], ImmutAnyOrigin, address_space=.GLOBAL],
+    in_scores: Pointer[Scalar[in_dtype], ImmAnyOrigin, address_space=.global],
     sink: S,
     row_base: Int,
     out_base: Int,
     count: UInt32,
     K: UInt32,
-    smem: Pointer[UInt8, MutUntrackedOrigin, address_space=.SHARED],
+    smem: Pointer[UInt8, MutUntrackedOrigin, address_space=.shared],
 ):
     """One CTA selects a row of at most `W` groups of live columns, in
     registers.
@@ -1579,10 +1577,10 @@ def _ctopk_solo_select[
         if whole or c0 < count:
             comptime for i in range(wpl):
                 _ = Atomic[UInt32, scope=BLOCK_SCOPE].fetch_add[
-                    ordering=Ordering.RELAXED
+                    ordering=.relaxed
                 ](hbase.unsafe_offset(Int(f[i] & 0xFFFF)), UInt32(1))
                 _ = Atomic[UInt32, scope=BLOCK_SCOPE].fetch_add[
-                    ordering=Ordering.RELAXED
+                    ordering=.relaxed
                 ](hbase.unsafe_offset(Int(f[i] >> 16)), UInt32(1))
     barrier()
 
@@ -1629,9 +1627,9 @@ def _ctopk_solo_select[
     var wpre = warp.prefix_sum[exclusive=True](packed)
     var wb = UInt32(0)
     if lane == UInt32(WARP_SIZE - 1):
-        wb = Atomic[UInt32, scope=BLOCK_SCOPE].fetch_add[
-            ordering=Ordering.RELAXED
-        ](ctl, wpre + packed)
+        wb = Atomic[UInt32, scope=BLOCK_SCOPE].fetch_add[ordering=.relaxed](
+            ctl, wpre + packed
+        )
     var pos = warp.shuffle_idx(wb, UInt32(WARP_SIZE - 1)) + wpre
     var gp = pos >> 16
     var ep = pos & UInt32(0xFFFF)
@@ -1698,9 +1696,9 @@ def _ctopk_solo_select[
             var c = _ctopk_solo_col[in_dtype](tid, count_trailing_zeros(m))
             m &= m - 1
             var p = _ctopk_solo_phi(in_scores, row_base, c)
-            _ = Atomic[UInt32, scope=BLOCK_SCOPE].fetch_add[
-                ordering=Ordering.RELAXED
-            ](hist.unsafe_offset(Int((p >> UInt32(sh)) & 0xFF)), UInt32(1))
+            _ = Atomic[UInt32, scope=BLOCK_SCOPE].fetch_add[ordering=.relaxed](
+                hist.unsafe_offset(Int((p >> UInt32(sh)) & 0xFF)), UInt32(1)
+            )
         barrier()
         _ctopk_find_threshold[256, with_pre=False](
             hist[Int(tid)] if tid < 256 else UInt32(0),
@@ -1725,7 +1723,7 @@ def _ctopk_solo_select[
             ) & 0xFF
             if d > dthr:
                 var p = Atomic[UInt32, scope=BLOCK_SCOPE].fetch_add[
-                    ordering=Ordering.RELAXED
+                    ordering=.relaxed
                 ](ctl.unsafe_offset(1).unsafe_offset(2 * r), UInt32(1))
                 sink.store(out_base + Int(base + p), c.cast[.int32]())
                 active &= ~(UInt32(1) << bit)
@@ -1733,7 +1731,7 @@ def _ctopk_solo_select[
                 active &= ~(UInt32(1) << bit)
             elif last:
                 var p = Atomic[UInt32, scope=BLOCK_SCOPE].fetch_add[
-                    ordering=Ordering.RELAXED
+                    ordering=.relaxed
                 ](ctl.unsafe_offset(2).unsafe_offset(2 * r), UInt32(1))
                 if p < remain - na:
                     sink.store(out_base + Int(base + na + p), c.cast[.int32]())
@@ -1747,13 +1745,13 @@ def _ctopk_solo_select[
 def _ctopk_solo_entry[
     in_dtype: DType, //, loads: Int, S: TopkSink
 ](
-    in_scores: Pointer[Scalar[in_dtype], ImmutAnyOrigin],
+    in_scores: Pointer[Scalar[in_dtype], ImmAnyOrigin],
     sink: S,
     row_base: Int,
     out_base: Int,
     count: Int,
     K: Int,
-    smem: Pointer[UInt8, MutUntrackedOrigin, address_space=.SHARED],
+    smem: Pointer[UInt8, MutUntrackedOrigin, address_space=.shared],
 ):
     """The single-CTA path's dispatch on payload width, kept out of line.
 
@@ -1766,7 +1764,7 @@ def _ctopk_solo_entry[
     width share one copy: a copy per size spilled the bounded f32 10-rank
     kernel under the driver JIT.
     """
-    var gscores = in_scores.unsafe_address_space_cast[.GLOBAL]()
+    var gscores = in_scores.unsafe_address_space_cast[.global]()
     comptime grp = _ctopk_solo_group[in_dtype]()
     # The payload width follows the row, since every pass tests all of a
     # thread's words.
@@ -1789,7 +1787,7 @@ def _ctopk_solo_entry[
 def _topk_cluster_impl[
     in_dtype: DType, CS: Int, TMA: Bool, S: TopkSink
 ](
-    in_scores: Pointer[Scalar[in_dtype], ImmutAnyOrigin],
+    in_scores: Pointer[Scalar[in_dtype], ImmAnyOrigin],
     sink: S,
     N: Int,
     K: Int,
@@ -1818,8 +1816,8 @@ def _topk_cluster_impl[
        bin's candidates as `(column, phi)` pairs, and each peer appends its
        pairs to rank 0's list over DSMEM. A prefix sum of the published
        above counts assigns each rank its slots in `[0, above)`; rank 0 runs
-       the remaining radix rounds over the candidates alone, with no
-       cluster barrier, and writes `[above, K)`.
+       the remaining radix rounds over the candidates alone and writes
+       `[above, K)`.
     4. If the split bin holds more than rank 0's list, or one peer more than
        `_CTOPK_CAND_CAP` (a tie-dense row), every rank instead refines the
        split bin over its whole slice: 10-bit rounds on `phi`, each with its
@@ -1833,15 +1831,15 @@ def _topk_cluster_impl[
     threshold is cut first-come, and nothing about the arrangement within a
     class is promised.
     """
-    var tid = Int(thread_idx.x)
-    var row = Int(block_idx.x)
+    var tid = thread_idx.x
+    var row = block_idx.x
     var rank = Int(block_rank_in_cluster())
 
     # One dynamic shared-memory block, carved by the offsets above. Everything
     # the kernel needs is here; static shared memory tops out at 48 KiB, and
     # the slice staging alone takes most of the opt-in.
     var smem = external_memory[
-        UInt8, address_space=.SHARED, alignment=_V4_ALIGN
+        UInt8, address_space=.shared, alignment=_V4_ALIGN
     ]()
     var hist = smem.unsafe_bitcast[UInt32]()
     var hist0 = (smem.unsafe_offset(_CTOPK_OFF_HIST0)).unsafe_bitcast[UInt32]()
@@ -1917,7 +1915,7 @@ def _topk_cluster_impl[
     var single_pass = my_len <= _ctopk_res_elems[in_dtype]()
     # Slice positions are 32-bit: a slice is at most one row, whose stride the
     # launch passes as `Int32`. The row column is `col0 + position`.
-    var src = in_scores.unsafe_address_space_cast[.GLOBAL]().unsafe_offset(
+    var src = in_scores.unsafe_address_space_cast[.global]().unsafe_offset(
         row_base
     )
     var len32 = UInt32(my_len)
@@ -1938,7 +1936,6 @@ def _topk_cluster_impl[
             mbar[tid].init()
     if tid == 0:
         cbar[].init()
-        cbar[].expect_bytes(Int32(4 * 2 * CS))
         pbar[].init()
     fence_mbarrier_init()
 
@@ -1957,6 +1954,10 @@ def _topk_cluster_impl[
     if tid < 8:
         ctl[tid] = 0
     barrier()
+    # `cbar`'s byte count registers once the barrier has published its init.
+    # Peers store into `counts` only after round 0's cluster barrier.
+    if tid == 0:
+        cbar[].expect_bytes(Int32(4 * 2 * CS))
     if single_pass:
         _ctopk_scan[
             scan_items,
@@ -1971,7 +1972,7 @@ def _topk_cluster_impl[
             hist0,
             stage,
             UInt32(0),
-            UInt32.MAX,
+            UInt32.max,
             UInt32(0),
             UInt32(0),
         )
@@ -1995,7 +1996,7 @@ def _topk_cluster_impl[
                 selbuf,
                 K,
                 UInt32(0),
-                UInt32.MAX,
+                UInt32.max,
                 UInt32(0),
                 UInt32(0),
                 sink,
@@ -2016,17 +2017,14 @@ def _topk_cluster_impl[
                 hist0,
                 stage,
                 UInt32(0),
-                UInt32.MAX,
+                UInt32.max,
                 UInt32(0),
                 UInt32(0),
             )
-    # One cluster barrier, then every rank reads the round's bins from its
-    # peers. Before it a rank has written only its own shared memory
-    # (`hist0`, its group totals, the zeroing, `ctl`, the staging) and read
-    # global, so its arrive releases only shared::cta writes. No rank exits
-    # before the counts exchange, which each sends after its read. From 4
-    # ranks the two-level read wins (1-1.5% at 4, 6-7% at 8 and 10, on
-    # B200); at 2 and 3 reading every bin is as fast or faster.
+    # Publish each rank's local histogram before reading the peers' bins.
+    # Only shared::cta writes precede this barrier, so its arrive need not
+    # release remote or global accesses. From 4 ranks, read group totals
+    # before the selected group's bins; at 2 and 3, read every bin.
     comptime if CS > 3:
         _ctopk_publish_sums(hist0, wsum)
         _ctopk_cluster_sync_cta_release()
@@ -2039,6 +2037,10 @@ def _topk_cluster_impl[
         _ctopk_find_threshold[_CTOPK_BINS, with_pre=(CS > 2)](
             v0, wsum, mtch, K, pre0
         )
+
+    # A rank may reuse its sums or exit only after every peer has finished
+    # reading its shared memory.
+    cluster_sync()
 
     # `[slo, shi]` brackets the K-th largest key's phi; `need` is how many of
     # the top K the bracket still owes after the columns above it.
@@ -2131,15 +2133,10 @@ def _topk_cluster_impl[
         # rank (itself included) `(counts, pairs pushed)` on that rank's
         # `cbar`, and each pair completes on rank 0's `pbar`, whose bytes
         # rank 0 registers once its counts say how many were pushed (an
-        # mbarrier's tx-count may run negative before that arrival). No
-        # cluster barrier closes the exchange. Exit safety: a CTA's shared
-        # memory is touched remotely only by peers' round-0 gathers (loads
-        # whose values a peer consumed before computing the counts it sends)
-        # and by the exchange's stores into it. A rank leaves only after its
-        # `cbar` wait, which completes once every rank's counts landed, and
-        # rank 0 also after its `pbar` wait, once every pair landed; so no
-        # peer reads or writes a CTA that has exited. Its own stores into a
-        # peer may still be in flight at exit; that peer waits for them.
+        # mbarrier's tx-count may run negative before that arrival). The
+        # cluster barrier above retired the round-0 peer reads. A rank waits
+        # on `cbar` for every peer's counts store, and rank 0 also waits on
+        # `pbar` for every pair store.
         var lc = Int(ctl[1])
         var pushed = UInt32(0)
         if not root and lc <= _CTOPK_CAND_CAP:
@@ -2225,7 +2222,7 @@ def _topk_cluster_impl[
                     var k = cl[2 * (g if g < lc else g + gap) + 1]
                     if k >= slo and k <= shi:
                         _ = Atomic[UInt32, scope=BLOCK_SCOPE].fetch_add[
-                            ordering=Ordering.RELAXED
+                            ordering=.relaxed
                         ](
                             hist.unsafe_offset(
                                 Int((k >> UInt32(w_out)) & dmask)
@@ -2260,14 +2257,14 @@ def _topk_cluster_impl[
                 if e[1] > shi:
                     var p = Int(
                         Atomic[UInt32, scope=BLOCK_SCOPE].fetch_add[
-                            ordering=Ordering.RELAXED
+                            ordering=.relaxed
                         ](ctl.unsafe_offset(5), UInt32(1))
                     )
                     sink.store(out_base + above0 + p, Int32(e[0]))
                 elif e[1] >= slo:
                     var p = Int(
                         Atomic[UInt32, scope=BLOCK_SCOPE].fetch_add[
-                            ordering=Ordering.RELAXED
+                            ordering=.relaxed
                         ](ctl.unsafe_offset(6), UInt32(1))
                     )
                     if few_ok and few:
@@ -2516,15 +2513,16 @@ def _topk_cluster_impl[
 def _topk_cluster_kernel[
     in_dtype: DType, CS: Int, TMA: Bool
 ](
-    in_scores: Pointer[Scalar[in_dtype], ImmutAnyOrigin],
+    in_scores: Pointer[Scalar[in_dtype], ImmAnyOrigin],
     out_idxs: Pointer[Int32, MutAnyOrigin],
     N: Int32,
     K: Int32,
 ):
     """`_topk_cluster_impl` over the full row width `N`."""
-    _topk_cluster_impl[in_dtype, CS, TMA, PlainSink](
-        in_scores, PlainSink(out_idxs), Int(N), Int(K), Int(N)
-    )
+    with PDL():
+        _topk_cluster_impl[in_dtype, CS, TMA, PlainSink](
+            in_scores, PlainSink(out_idxs), Int(N), Int(K), Int(N)
+        )
 
 
 @__llvm_metadata(
@@ -2535,7 +2533,7 @@ def _topk_cluster_kernel[
 def _topk_cluster_bounded_kernel[
     in_dtype: DType, CS: Int, TMA: Bool, RB: RowBound
 ](
-    in_scores: Pointer[Scalar[in_dtype], ImmutAnyOrigin],
+    in_scores: Pointer[Scalar[in_dtype], ImmAnyOrigin],
     out_idxs: Pointer[Int32, MutAnyOrigin],
     N: Int32,
     K: Int32,
@@ -2549,10 +2547,11 @@ def _topk_cluster_bounded_kernel[
     never read them, and the TMA streaming's 16 B copy rounding reads no
     further than the padded row's end.
     """
-    var bound, sink = row_bounds.row(Int(block_idx.x), out_idxs)
-    _topk_cluster_impl[in_dtype, CS, TMA, RB.Sink](
-        in_scores, sink, Int(N), Int(K), min(Int(N), max(0, bound))
-    )
+    with PDL():
+        var bound, sink = row_bounds.row(block_idx.x, out_idxs)
+        _topk_cluster_impl[in_dtype, CS, TMA, RB.Sink](
+            in_scores, sink, Int(N), Int(K), min(Int(N), max(0, bound))
+        )
 
 
 # ===----------------------------------------------------------------------=== #
@@ -2589,6 +2588,14 @@ def _ctopk_resident_clusters[sm_count: Int](cs: Int) -> Int:
         else:
             at_148 = 15
         return at_148 * sm_count // 148
+
+
+def _ctopk_max_rows[sm_count: Int]() -> Int:
+    """The most rows the launcher sends to the cluster kernel: as many as
+    clusters of two keep resident in one wave. Past it a row waits for a
+    second wave, and the selects that give each row one CTA, which then fill
+    the GPU, are faster."""
+    return _ctopk_resident_clusters[sm_count](2)
 
 
 def _ctopk_passes(N: Int, cs: Int) -> Int:
@@ -2640,7 +2647,7 @@ def topk_cluster_split[
     in_dtype: DType, //, RB: RowBound = RowBoundsPtr
 ](
     ctx: DeviceContext,
-    in_scores: Pointer[Scalar[in_dtype], ImmutAnyOrigin],
+    in_scores: Pointer[Scalar[in_dtype], ImmAnyOrigin],
     out_idxs: Pointer[Int32, MutAnyOrigin],
     N: Int,
     K: Int,
@@ -2722,6 +2729,7 @@ def topk_cluster_split[
     var want_tma = use_tma and N % _elems_per_16b[in_dtype]() == 0
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def launch[CS: Int, TMA: Bool]() raises {imm}:
         # A stride rank 0 selects alone sends every row down the mid-length
         # path (`count <= N`), whose idle ranks only exit: launched without
@@ -2735,7 +2743,7 @@ def topk_cluster_split[
             ranks = 1
             cluster = None
             smem_bytes = _CTOPK_SOLO_SMEM
-        if case .Some(rb) = row_bounds:
+        if case .some(rb) = row_bounds:
             ctx.enqueue_function[
                 _topk_cluster_bounded_kernel[in_dtype, CS, TMA, RB]
             ](
@@ -2751,6 +2759,7 @@ def topk_cluster_split[
                 func_attribute=FuncAttribute.MAX_DYNAMIC_SHARED_SIZE_BYTES(
                     UInt32(_ctopk_smem_bytes[in_dtype, CS]())
                 ),
+                attributes=pdl_launch_attributes(PDLLevel.ON),
             )
         else:
             ctx.enqueue_function[_topk_cluster_kernel[in_dtype, CS, TMA]](
@@ -2765,6 +2774,7 @@ def topk_cluster_split[
                 func_attribute=FuncAttribute.MAX_DYNAMIC_SHARED_SIZE_BYTES(
                     UInt32(_ctopk_smem_bytes[in_dtype, CS]())
                 ),
+                attributes=pdl_launch_attributes(PDLLevel.ON),
             )
 
     @inline(.always)

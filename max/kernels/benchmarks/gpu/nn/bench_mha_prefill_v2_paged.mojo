@@ -109,7 +109,7 @@ def run_mha_prefill_v2_paged[
     seq_len: Int,
     batch_size: Int,
     bench: Bool,
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
 ) raises:
     comptime scale = Float32(0.125)  # ~rsqrt(64); the kernel is depth-agnostic
     # for the scale param — caller supplies. Matches contiguous bench.
@@ -185,8 +185,8 @@ def run_mha_prefill_v2_paged[
         KVCacheStaticParams(num_heads=kv_num_heads, head_size=depth),
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     comptime BlocksLayout = Collection.blocks_tt_layout
@@ -234,11 +234,14 @@ def run_mha_prefill_v2_paged[
     if bench:
 
         @inline(.always)
+        @__allow_legacy_any_origin_fields
         def bench_func(
             mut b: Bencher,
         ) raises {var cb_q, var cb_o, var k_operand, var v_operand, imm}:
             @inline(.always)
-            def _kernel_launch(ctx: DeviceContext, iteration: Int) raises {imm}:
+            def _kernel_launch(
+                ctx: DeviceContext[], iteration: Int
+            ) raises {imm}:
                 var q_ptr = cb_q.offset_ptr(iteration).unsafe_bitcast[
                     Scalar[qkv_type]
                 ]()
@@ -324,7 +327,7 @@ def main() raises:
     print("Running MhaPrefillV2 (paged K/V) benchmark with config:")
     print("  qkv_type :", qkv_type)
     print("  depth    :", depth)
-    print("  num_heads:", num_heads, " group:", group)
+    print(t"  num_heads: {num_heads}  group: {group}")
     print("  page_size:", page_size)
     print("  seq_len  :", seq_len)
     print("  batch    :", batch_size)

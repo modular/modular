@@ -30,7 +30,7 @@ comptime MAX_PLUGINS = PluginSelector[Trait=MaxPlugin]
 
 # `DefaultTargets` must stay first: it holds the "no accelerator" placeholder
 # that target-list consumers skip by position.
-comptime TARGETS = TypeList.of[
+comptime TARGETS = TypeList.Of[
     Trait=TargetAcceleratorCollection,
     DefaultTargets,
     CudaTargets,

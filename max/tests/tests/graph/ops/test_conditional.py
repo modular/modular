@@ -12,6 +12,9 @@
 # ===----------------------------------------------------------------------=== #
 from typing import NoReturn
 
+import pytest
+from conftest import tensor_types
+from hypothesis import assume, given
 from max.dtype import DType
 from max.graph import BufferType, DeviceRef, Graph, TensorType, ops
 
@@ -225,3 +228,62 @@ def test_conditional_existing_device_in_branch_in_subgraph() -> None:
         x1 = main_graph.inputs[1].tensor
         ops.call(subgraph, x0, x1)
         main_graph.output()
+
+
+@given(pred_type=tensor_types())
+def test_conditional_predicate_must_be_scalar_bool(
+    pred_type: TensorType,
+) -> None:
+    assume(pred_type.dtype != DType.bool or pred_type.rank != 0)
+    with Graph("conditional_bad_predicate", input_types=[pred_type]) as graph:
+        with pytest.raises(ValueError, match="scalar bool tensor"):
+            ops.cond(graph.inputs[0].tensor, None, lambda: None, lambda: None)
+
+
+def test_conditional_infers_out_types() -> None:
+    """Tests that ops.cond takes its result types from the then branch."""
+    cpu = DeviceRef.CPU()
+    x_type = TensorType(DType.float32, [3], device=cpu)
+    with Graph("conditional_infers", input_types=[x_type]) as graph:
+        (x,) = graph.inputs
+        cond = ops.constant(True, dtype=DType.bool, device=cpu)
+
+        results = ops.cond(cond, None, lambda: x.tensor * 2, lambda: x)
+
+        assert [result.type for result in results] == [x_type]
+        graph.output(*results)
+
+    graph._mlir_op.verify()
+
+
+def test_conditional_checks_else_against_then_types() -> None:
+    """Tests that inferred result types still bind the else branch."""
+    cpu = DeviceRef.CPU()
+    with Graph("conditional_infers_mismatch", input_types=()) as graph:
+        cond = ops.constant(True, dtype=DType.bool, device=cpu)
+
+        with pytest.raises(TypeError, match="Results don't match"):
+            ops.cond(
+                cond,
+                None,
+                lambda: ops.constant(1.0, DType.float32, device=cpu),
+                lambda: ops.constant(0, DType.int32, device=cpu),
+            )
+        graph.output()
+
+
+def test_conditional_nested_branch_reads_graph_input() -> None:
+    """Tests a cond in another cond's branch that reads a graph input."""
+    cpu = DeviceRef.CPU()
+    x_type = TensorType(DType.float32, [3], device=cpu)
+    with Graph("conditional_nested", input_types=[x_type]) as graph:
+        (x,) = graph.inputs
+        cond = ops.constant(True, dtype=DType.bool, device=cpu)
+
+        def then_fn():  # noqa: ANN202
+            return ops.cond(cond, [x_type], lambda: x.tensor * 2, lambda: x)
+
+        results = ops.cond(cond, [x_type], then_fn, lambda: x)
+        graph.output(*results)
+
+    graph._mlir_op.verify()

@@ -10,22 +10,28 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Inkling architecture registration."""
+"""Inkling ModuleV3 architecture registration."""
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from max.graph.weights import WeightsFormat
 from max.pipelines.context import TextAndVisionContext
-from max.pipelines.lib import SupportedArchitecture
+from max.pipelines.lib import GraphRole, SupportedArchitecture
 from max.pipelines.modeling.types import InputModality, PipelineTask
 
-from .memory_planner import InklingMemoryPlanner
-from .model import InklingModel
 from .model_config import InklingConfig
-from .reasoning import InklingReasoningParser  # noqa: F401  registers "inkling"
+from .modules import InklingDecoder, InklingVision
+from .reasoning import (
+    InklingReasoningParser,  # noqa: F401  registers "inkling"
+)
+from .registered_batch_processor import InklingModuleV3BatchProcessor
 from .tokenizer import InklingTokenizer
-from .tool_parser import InklingToolParser  # noqa: F401  registers "inkling"
-from .weight_adapters import convert_safetensor_state_dict
+from .tool_parser import (
+    InklingToolParser,  # noqa: F401  registers "inkling"
+)
+from .weight_adapters import inkling_weight_rules
 
 inkling_arch = SupportedArchitecture(
     name="InklingForConditionalGeneration",
@@ -35,19 +41,23 @@ inkling_arch = SupportedArchitecture(
     default_weights_format=WeightsFormat.safetensors,
     default_encoding=InklingConfig.DEFAULT_ENCODING,
     supported_encodings=InklingConfig.SUPPORTED_ENCODINGS,
-    pipeline_model=InklingModel,
+    modules={
+        GraphRole.DECODER: InklingDecoder,
+        GraphRole.VISION: InklingVision,
+    },
+    batching=InklingModuleV3BatchProcessor,
     tokenizer=InklingTokenizer,
     context_type=TextAndVisionContext,
     config=InklingConfig,
     tool_parser="inkling",
-    weight_adapters={
-        WeightsFormat.safetensors: convert_safetensor_state_dict,
-    },
+    weight_rules=inkling_weight_rules,
+    use_weight_rules=True,
     multi_gpu_supported=True,
     supports_device_graph_capture=True,
     checkpoints_recurrent_state=True,
-    memory_planner=InklingMemoryPlanner,
     reasoning_parser="inkling",
+    format_spec=Path(__file__).parent / "formatspec.json",
     checkpoint_drafts={"mtp": "MTPInklingDraftModel"},
+    # Mach binds the fused graph by this name.
     spec_decode_graph_names={"mtp": "inkling_with_mtp_graph"},
 )

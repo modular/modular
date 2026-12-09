@@ -11,11 +11,13 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
+from std.collections.string import UTF8Error
 from std.collections.string.string import (
     _calc_initial_buffer_size_int32,
     _calc_initial_buffer_size_int64,
 )
 from std.collections.string.string_span import _to_string_list
+from std.compile import compile_info
 from std.math import isinf, isnan
 
 from std.memory import unsafe_memcpy
@@ -29,7 +31,11 @@ from std.testing import (
 )
 from std.testing import TestSuite
 from std.sys import size_of
-from test_utils import check_niches
+from test_utils import (
+    check_convertible_to_python,
+    check_niches,
+    check_python_object,
+)
 
 
 def test_constructors() raises:
@@ -54,11 +60,11 @@ def test_constructors() raises:
 
     # Construction with capacity
     var s4 = String(capacity_bytes=1)
-    assert_true(s4.capacity_bytes() <= String.INLINE_CAPACITY)
+    assert_true(s4.capacity_bytes() <= String._inline_capacity)
 
     # Construction from Codepoint
     var s5 = String(Codepoint(65))
-    assert_true(s5.capacity_bytes() <= String.INLINE_CAPACITY)
+    assert_true(s5.capacity_bytes() <= String._inline_capacity)
     assert_equal(s5, "A")
 
 
@@ -167,7 +173,7 @@ def test_add() raises:
 
 def test_add_string_slice() raises:
     var s1 = "123"
-    var s2 = StringSlice("abc")
+    var s2 = StringSpan("abc")
     var s3 = "abc"
     assert_equal("123abc", s1 + s2)
     assert_equal("123abc", s1 + s3)
@@ -227,19 +233,39 @@ def test_ord() raises:
     comptime single_byte2 = ord("!")
     assert_equal(single_byte2, 33)
 
-    # TODO: change these to parameter domain when it work.
-    var multi_byte = ord("α")
+    comptime multi_byte = ord("α")
     assert_equal(multi_byte, 945)
-    var multi_byte2 = ord("➿")
+    comptime multi_byte2 = ord("➿")
     assert_equal(multi_byte2, 10175)
-    var multi_byte3 = ord("🔥")
+    comptime multi_byte3 = ord("🔥")
     assert_equal(multi_byte3, 128293)
 
-    # Test StringSlice overload
-    assert_equal(ord(StringSlice("A")), 65)
-    assert_equal(ord(StringSlice("α")), 945)
-    assert_equal(ord(StringSlice("➿")), 10175)
-    assert_equal(ord(StringSlice("🔥")), 128293)
+    comptime literal = "α"
+    assert_equal(ord(literal), 945)
+
+    # Test StringSpan overload: 1, 2, 3, and 4 byte codepoints.
+    assert_equal(ord(StringSpan("A")), 65)
+    assert_equal(ord(StringSpan("α")), 945)
+    assert_equal(ord(StringSpan("➿")), 10175)
+    assert_equal(ord(StringSpan("🔥")), 128293)
+    assert_equal(ord(String("A")), 65)
+    assert_equal(ord(String("α")), 945)
+    assert_equal(ord(String("➿")), 10175)
+    assert_equal(ord(String("🔥")), 128293)
+
+    # Boundaries of each UTF-8 encoding length.
+    assert_equal(ord(String("\x00")), 0)  # 1 byte
+    assert_equal(ord(String("\x7f")), 0x7F)  # 1 byte
+    assert_equal(ord(String("\x80")), 0x80)  # 2 bytes
+    assert_equal(ord(String("߿")), 0x7FF)  # 2 bytes, U+07FF
+    assert_equal(ord(String("ࠀ")), 0x800)  # 3 bytes, U+0800
+    assert_equal(ord(String("￿")), 0xFFFF)  # 3 bytes, U+FFFF
+    assert_equal(ord(String("\U00010000")), 0x10000)  # 4 bytes
+    assert_equal(ord(String("\U0010ffff")), 0x10FFFF)  # 4 bytes
+
+    # A single codepoint sliced out of a longer string.
+    var text = String("a🔥b")
+    assert_equal(ord(text[byte=1:5]), 128293)
 
     # `\xhh` and `\ooo` escapes denote Unicode code points (not raw bytes),
     # so values >= 0x80 are encoded to UTF-8 and `ord` recovers the original
@@ -252,6 +278,74 @@ def test_ord() raises:
     assert_equal(ord("\xff"), 0xFF)
     assert_equal(ord("\205"), 0x85)  # octal form of U+0085 NEL
     assert_equal(ord("\377"), 0xFF)  # octal form of U+00FF
+
+
+def test_ord_raises() raises:
+    with assert_raises(
+        contains="ord() expected a single codepoint, but got an empty string"
+    ):
+        _ = ord(String())
+
+    with assert_raises(contains="but got an empty string"):
+        _ = ord(StringSpan(""))
+
+    with assert_raises(
+        contains=(
+            "ord() expected a single codepoint, but got a string of 2"
+            " codepoints: 'ab'"
+        )
+    ):
+        _ = ord(String("ab"))
+
+    # Each multi-byte case would decode to a valid first codepoint, so these
+    # catch an implementation that only checks the leading codepoint.
+    with assert_raises(contains="got a string of 2 codepoints: 'α!'"):
+        _ = ord(String("α!"))
+
+    with assert_raises(contains="got a string of 2 codepoints: '🔥🔥'"):
+        _ = ord(String("🔥🔥"))
+
+    with assert_raises(contains="got a string of 3 codepoints: 'a➿🔥'"):
+        _ = ord(String("a➿🔥"))
+
+    # "é" spelled as "e" + U+0301 is one grapheme but two codepoints.
+    with assert_raises(contains="got a string of 2 codepoints"):
+        _ = ord(String("é"))
+
+    # The error is recoverable, so execution continues after catching it.
+    var result: Int
+    try:
+        result = ord(String(""))
+    except:
+        result = ord(String("z"))
+    assert_equal(result, 122)
+
+
+def test_ord_string_literal_folds() raises:
+    # Unoptimized IR, so the constant must come from comptime evaluation of
+    # the `StringLiteral` overload rather than from LLVM folding the decoder.
+    def ord_ascii() -> Int:
+        return ord("A")
+
+    def ord_multi_byte() -> Int:
+        return ord("🔥")
+
+    def ord_slice() raises -> Int:
+        return ord(StringSpan("🔥"))
+
+    var ascii_ir = compile_info[ord_ascii, emission_kind="llvm"]()
+    assert_true("ret i64 65" in ascii_ir)
+    assert_false("call " in ascii_ir)
+
+    var multi_byte_ir = compile_info[ord_multi_byte, emission_kind="llvm"]()
+    assert_true("ret i64 128293" in multi_byte_ir)
+    assert_false("call " in multi_byte_ir)
+
+    # Guards against the check above passing vacuously: the `StringSpan`
+    # overload decodes at runtime.
+    var slice_ir = compile_info[ord_slice, emission_kind="llvm"]()
+    assert_false("ret i64 128293" in slice_ir)
+    assert_true("call " in slice_ir)
 
 
 def test_chr() raises:
@@ -340,6 +434,19 @@ def test_atol() raises:
     ):
         _ = atol("5_")
 
+    # A trailing underscore is invalid when whitespace follows it, too.
+    with assert_raises():
+        _ = atol("9_ ")
+    with assert_raises():
+        _ = atol("1_2_ ")
+    with assert_raises():
+        _ = atol(" 9_\n")
+    with assert_raises():
+        _ = atol("ff_ ", 16)
+    with assert_raises():
+        _ = atol("0x1_ ", 0)
+    assert_equal(atol("1_2 "), 12)
+
     with assert_raises(
         contains="String is not convertible to integer with base 5: '5'"
     ):
@@ -407,7 +514,7 @@ def test_atol() raises:
         _ = atol("9223372036854775832")
 
     # Overflow detection must be exact at the Int boundaries: values one past
-    # Int.MAX / Int.MIN raise instead of silently wrapping.
+    # Int.max / Int.min raise instead of silently wrapping.
     with assert_raises(
         contains="String expresses an integer too large to store in Int."
     ):
@@ -418,10 +525,10 @@ def test_atol() raises:
     ):
         _ = atol("-9223372036854775809")
 
-    assert_equal(Int.MAX, atol("9223372036854775807"))
-    assert_equal(Int.MIN, atol("-9223372036854775808"))
-    assert_equal(Int.MAX, atol("0x7FFF_FFFF_FFFF_FFFF", 16))
-    assert_equal(Int.MIN, atol("-0x8000_0000_0000_0000", 16))
+    assert_equal(Int.max, atol("9223372036854775807"))
+    assert_equal(Int.min, atol("-9223372036854775808"))
+    assert_equal(Int.max, atol("0x7FFF_FFFF_FFFF_FFFF", 16))
+    assert_equal(Int.min, atol("-0x8000_0000_0000_0000", 16))
 
 
 def test_atol_base_0() raises:
@@ -479,6 +586,12 @@ def test_atol_base_0() raises:
         contains="String is not convertible to integer with base 0: '0of_'"
     ):
         _ = atol("0of_", base=0)
+
+    # A non-ASCII byte after the `0` is not a prefix letter.
+    with assert_raises():
+        _ = atol("0²", base=0)
+    with assert_raises():
+        _ = atol("0²1", base=16)
 
 
 def test_atof() raises:
@@ -640,24 +753,30 @@ def test_contains() raises:
 def test_find() raises:
     var str = "Hello world"
 
-    assert_equal(0, str.find(""))
-    assert_equal(0, str.find("Hello"))
-    assert_equal(2, str.find("llo"))
-    assert_equal(6, str.find("world"))
-    assert_equal(-1, str.find("universe"))
+    assert_equal(str.find(""), 0)
+    assert_equal(str.find("Hello"), 0)
+    assert_equal(str.find("llo"), 2)
+    assert_equal(str.find("world"), 6)
+    assert_false(str.find("universe"))
 
     # Test find() offset is absolute, not relative (issue mojo/#1355)
     var str2 = "...a"
-    assert_equal(3, str2.find("a", 0))
-    assert_equal(3, str2.find("a", 1))
-    assert_equal(3, str2.find("a", 2))
-    assert_equal(3, str2.find("a", 3))
+    assert_equal(str2.find("a", 0), 3)
+    assert_equal(str2.find("a", 1), 3)
+    assert_equal(str2.find("a", 2), 3)
+    assert_equal(str2.find("a", 3), 3)
 
     # Test find() support for negative start positions
-    assert_equal(4, str.find("o", -10))
-    assert_equal(7, str.find("o", -5))
+    assert_equal(str.find("o", -10), 4)
+    assert_equal(str.find("o", -5), 7)
 
-    assert_equal(-1, String("abc").find("abcd"))
+    assert_false(String("abc").find("abcd"))
+
+    # An empty substring matches at `start`, if `start` is in bounds.
+    assert_equal(String("abc").find("", 2), 2)
+    assert_equal(String("abc").find("", 3), 3)
+    assert_equal(String("abc").find("", -1), 2)
+    assert_false(String("abc").find("", 4))
 
 
 def test_replace() raises:
@@ -684,23 +803,27 @@ def test_rfind() raises:
     var s1 = "hello world"
     # Basic usage.
     assert_equal(s1.rfind("world"), 6)
-    assert_equal(s1.rfind("bye"), -1)
+    assert_false(s1.rfind("bye"))
 
     # Repeated substrings.
     assert_equal(String("ababab").rfind("ab"), 4)
 
     # Empty string and substring.
-    assert_equal(String().rfind("ab"), -1)
+    assert_false(String().rfind("ab"))
     assert_equal(String("foo").rfind(""), 3)
 
     # Test that rfind(start) returned pos is absolute, not relative to specified
     # start. Also tests positive and negative start offsets.
     assert_equal(s1.rfind("l", 5), 9)
     assert_equal(s1.rfind("l", -5), 9)
-    assert_equal(s1.rfind("w", -3), -1)
+    assert_false(s1.rfind("w", -3))
     assert_equal(s1.rfind("w", -5), 6)
 
-    assert_equal(-1, String("abc").rfind("abcd"))
+    assert_false(String("abc").rfind("abcd"))
+
+    # An empty substring matches last at the end, if `start` is in bounds.
+    assert_equal(String("abc").rfind("", 3), 3)
+    assert_false(String("abc").rfind("", 4))
 
     # Special characters.
     # TODO(#26444): Support unicode strings.
@@ -733,7 +856,7 @@ def test_split() raises:
         String(unsafe_from_utf8=unicode_paragraph_sep),
     )
     var s = univ_sep_var + "hello" + univ_sep_var + "world" + univ_sep_var
-    assert_equal(StringSlice(s).split(), [StaticString("hello"), "world"])
+    assert_equal(StringSpan(s).split(), [StaticString("hello"), "world"])
 
     # should split into empty strings between separators
     assert_equal(S("1,,,3").split(","), [StaticString("1"), "", "", "3"])
@@ -818,6 +941,11 @@ def test_splitlines() raises:
 
     # Test with an empty string
     assert_equal(S("").splitlines(), L())
+    # \t is not a line break
+    assert_equal(
+        S("name\tage\nbob\t42\n").splitlines(),
+        [StaticString("name\tage"), "bob\t42"],
+    )
     # test \v \f \x1c \x1d
     var s2 = S("hello\vworld\fmojo\x1clanguage\x1d")
     assert_equal(s2.splitlines(), hello_mojo)
@@ -892,46 +1020,46 @@ def test_isspace() raises:
 
 
 def test_ascii_aliases() raises:
-    assert_true("a" in String.ASCII_LOWERCASE)
-    assert_true("b" in String.ASCII_LOWERCASE)
-    assert_true("y" in String.ASCII_LOWERCASE)
-    assert_true("z" in String.ASCII_LOWERCASE)
+    assert_true("a" in String.ascii_lowercase)
+    assert_true("b" in String.ascii_lowercase)
+    assert_true("y" in String.ascii_lowercase)
+    assert_true("z" in String.ascii_lowercase)
 
-    assert_true("A" in String.ASCII_UPPERCASE)
-    assert_true("B" in String.ASCII_UPPERCASE)
-    assert_true("Y" in String.ASCII_UPPERCASE)
-    assert_true("Z" in String.ASCII_UPPERCASE)
+    assert_true("A" in String.ascii_uppercase)
+    assert_true("B" in String.ascii_uppercase)
+    assert_true("Y" in String.ascii_uppercase)
+    assert_true("Z" in String.ascii_uppercase)
 
-    assert_true("a" in String.ASCII_LETTERS)
-    assert_true("b" in String.ASCII_LETTERS)
-    assert_true("y" in String.ASCII_LETTERS)
-    assert_true("z" in String.ASCII_LETTERS)
-    assert_true("A" in String.ASCII_LETTERS)
-    assert_true("B" in String.ASCII_LETTERS)
-    assert_true("Y" in String.ASCII_LETTERS)
-    assert_true("Z" in String.ASCII_LETTERS)
+    assert_true("a" in String.ascii_letters)
+    assert_true("b" in String.ascii_letters)
+    assert_true("y" in String.ascii_letters)
+    assert_true("z" in String.ascii_letters)
+    assert_true("A" in String.ascii_letters)
+    assert_true("B" in String.ascii_letters)
+    assert_true("Y" in String.ascii_letters)
+    assert_true("Z" in String.ascii_letters)
 
-    assert_true("0" in String.DIGITS)
-    assert_true("9" in String.DIGITS)
+    assert_true("0" in String.digits)
+    assert_true("9" in String.digits)
 
-    assert_true("0" in String.HEX_DIGITS)
-    assert_true("9" in String.HEX_DIGITS)
-    assert_true("A" in String.HEX_DIGITS)
-    assert_true("F" in String.HEX_DIGITS)
+    assert_true("0" in String.hex_digits)
+    assert_true("9" in String.hex_digits)
+    assert_true("A" in String.hex_digits)
+    assert_true("F" in String.hex_digits)
 
-    assert_true("7" in String.OCT_DIGITS)
-    assert_false("8" in String.OCT_DIGITS)
+    assert_true("7" in String.oct_digits)
+    assert_false("8" in String.oct_digits)
 
-    assert_true("," in String.PUNCTUATION)
-    assert_true("." in String.PUNCTUATION)
-    assert_true("\\" in String.PUNCTUATION)
-    assert_true("@" in String.PUNCTUATION)
-    assert_true('"' in String.PUNCTUATION)
-    assert_true("'" in String.PUNCTUATION)
+    assert_true("," in String.punctuation)
+    assert_true("." in String.punctuation)
+    assert_true("\\" in String.punctuation)
+    assert_true("@" in String.punctuation)
+    assert_true('"' in String.punctuation)
+    assert_true("'" in String.punctuation)
 
     var text = "I love my Mom and Dad so much!!!\n"
     for cp in text.codepoint_slices():
-        assert_true(cp in String.PRINTABLE)
+        assert_true(cp in String.printable)
 
 
 def test_rstrip() raises:
@@ -1123,6 +1251,28 @@ def test_removeprefix() raises:
     assert_equal(
         StaticString("hello world").removeprefix("llo wor"), "hello world"
     )
+    # Test with String type.
+    var s1 = String("hello world")
+    assert_equal(s1.removeprefix(""), "hello world")
+    assert_equal(s1.removeprefix("hello"), " world")
+    assert_equal(s1.removeprefix("world"), "hello world")
+    assert_equal(s1.removeprefix("hello world"), "")
+    # Prefix longer than string returns original unchanged.
+    var s2 = String("hi")
+    assert_equal(s2.removeprefix("hello world"), "hi")
+    # Only removes once, not recursively.
+    var s3 = String("aaaahello")
+    assert_equal(s3.removeprefix("aa"), "aahello")
+    # Unicode prefix.
+    var s4 = String("héllo")
+    assert_equal(s4.removeprefix("hé"), "llo")
+    assert_equal(s4.removeprefix("ll"), "héllo")
+    # Empty string with empty prefix.
+    var s5 = String("")
+    assert_equal(s5.removeprefix(""), "")
+    # Multi-byte codepoint prefix.
+    var s6 = String("🌍hello")
+    assert_equal(s6.removeprefix("🌍"), "hello")
 
 
 def test_removesuffix() raises:
@@ -1135,6 +1285,28 @@ def test_removesuffix() raises:
     assert_equal(
         StaticString("hello world").removesuffix("llo wor"), "hello world"
     )
+    # Test with String type.
+    var t1 = String("hello world")
+    assert_equal(t1.removesuffix(""), "hello world")
+    assert_equal(t1.removesuffix("world"), "hello ")
+    assert_equal(t1.removesuffix("hello"), "hello world")
+    assert_equal(t1.removesuffix("hello world"), "")
+    # Suffix longer than string returns original unchanged.
+    var t2 = String("hi")
+    assert_equal(t2.removesuffix("hello world"), "hi")
+    # Only removes once, not recursively.
+    var t3 = String("helloaaaa")
+    assert_equal(t3.removesuffix("aa"), "helloaa")
+    # Unicode suffix.
+    var t4 = String("hellé")
+    assert_equal(t4.removesuffix("lé"), "hel")
+    assert_equal(t4.removesuffix("ll"), "hellé")
+    # Empty string with empty suffix.
+    var t5 = String("")
+    assert_equal(t5.removesuffix(""), "")
+    # Multi-byte codepoint suffix.
+    var t6 = String("hello🌍")
+    assert_equal(t6.removesuffix("🌍"), "hello")
 
 
 def test_intable() raises:
@@ -1160,11 +1332,11 @@ def test_indexing() raises:
 def test_string_codepoints_iter() raises:
     var s = "abc"
     var iter = s.codepoints()
-    assert_equal(iter.__next__(), Codepoint.ord("a"))
-    assert_equal(iter.__next__(), Codepoint.ord("b"))
-    assert_equal(iter.__next__(), Codepoint.ord("c"))
-    with assert_raises():
-        _ = iter.__next__()  # raises StopIteration
+    assert_equal(iter.__next__(), Codepoint("a"))
+    assert_equal(iter.__next__(), Codepoint("b"))
+    assert_equal(iter.__next__(), Codepoint("c"))
+    with assert_raises[StopIteration]():
+        _ = iter.__next__()
 
 
 def test_string_char_slices_iter() raises:
@@ -1173,8 +1345,8 @@ def test_string_char_slices_iter() raises:
     assert_true(s0_iter.__next__() == "a")
     assert_true(s0_iter.__next__() == "b")
     assert_true(s0_iter.__next__() == "c")
-    with assert_raises():
-        _ = s0_iter.__next__()  # raises StopIteration
+    with assert_raises[StopIteration]():
+        _ = s0_iter.__next__()
 
     var vs = "123"
 
@@ -1330,6 +1502,8 @@ def test_format_args() raises:
     assert_equal("{{".format(), "{")
 
     assert_equal("{{}}{}{{}}".format("foo"), "{}foo{}")
+    # More entries than the entry list starts with room for.
+    assert_equal(("{{}}" * 20).format(), "{}" * 20)
 
     assert_equal("{{ {0}".format("foo"), "{ foo")
     assert_equal("{{{0}".format("foo"), "{foo")
@@ -1457,8 +1631,8 @@ def test_float_conversion() raises:
 
 
 def test_slice_contains() raises:
-    assert_true(StringSlice("hello world").__contains__("world"))
-    assert_false(StringSlice("hello world").__contains__("not-found"))
+    assert_true(StringSpan("hello world").__contains__("world"))
+    assert_false(StringSpan("hello world").__contains__("not-found"))
 
 
 def test_reserve() raises:
@@ -1466,6 +1640,64 @@ def test_reserve() raises:
     assert_equal(s.capacity_bytes(), 23)
     s.reserve_bytes(61)
     assert_equal(s.capacity_bytes(), 64)
+
+
+def test_copy_then_append_capacity() raises:
+    def appended_copy(text: String) -> String:
+        var copy = text.copy()
+        copy += "a"
+        return copy^
+
+    # The argument of `appended_copy` stays alive for the whole call, so each
+    # append writes to a buffer that the copy still shares with it. Inline,
+    # the original is destroyed after `copy()` and the buffer is never shared.
+    var text = String()
+    var iterations = 100
+    for _ in range(iterations):
+        var capacity = text.capacity_bytes()
+        text = appended_copy(text)
+        if text.byte_length() <= capacity:
+            assert_equal(text.capacity_bytes(), capacity)
+        else:
+            assert_true(
+                text.capacity_bytes() >= 2 * capacity,
+                "growth must at least double the capacity",
+            )
+    assert_equal(text, String("a") * iterations)
+
+
+def test_unshare_keeps_capacity() raises:
+    var length = 40
+    var original = String(capacity_bytes=64)
+    original += String("x") * length
+    var capacity = original.capacity_bytes()
+
+    # The copy shares the buffer, so each write below must un-share it.
+    var appended = original.copy()
+    assert_true(appended.unsafe_ptr() == original.unsafe_ptr())
+    appended += "y"
+    assert_equal(appended.capacity_bytes(), capacity)
+
+    var pushed = original.copy()
+    pushed.append(Codepoint("y"))
+    assert_equal(pushed.capacity_bytes(), capacity)
+
+    var edited = original.copy()
+    edited.unsafe_as_bytes_mut()[0] = Byte(ord("y"))
+    assert_equal(edited.capacity_bytes(), capacity)
+
+    # Reading `original` here also keeps its buffer shared until this point.
+    assert_equal(original, String("x") * length)
+    assert_equal(appended, String("x") * length + "y")
+    assert_equal(pushed, String("x") * length + "y")
+    assert_equal(edited, "y" + String("x") * (length - 1))
+
+    # A literal's capacity is its length. Writing to it copies the bytes to a
+    # heap buffer; nothing grew, so the capacity must not double.
+    var literal = String("abcdefghijklmnopqrstuvwxyz0123456789")
+    literal.unsafe_as_bytes_mut()[0] = Byte(ord("A"))
+    assert_true(literal.capacity_bytes() < 2 * literal.byte_length())
+    assert_equal(literal, "Abcdefghijklmnopqrstuvwxyz0123456789")
 
 
 def test_resize() raises:
@@ -1568,7 +1800,7 @@ def test_sso() raises:
     # Adding a single char should remove the nul terminator and inline it.
     s += "f"
     assert_equal(s.byte_length(), 6)
-    assert_equal(s.capacity_bytes(), String.INLINE_CAPACITY)
+    assert_equal(s.capacity_bytes(), String._inline_capacity)
     assert_equal(s._is_inline(), True)
     assert_equal(s._has_nul_terminator(), False)
     assert_equal(s, "hellof")
@@ -1592,20 +1824,20 @@ def test_sso() raises:
 
     # Empty strings are stored inline.
     s = String()
-    assert_equal(s.capacity_bytes(), String.INLINE_CAPACITY)
+    assert_equal(s.capacity_bytes(), String._inline_capacity)
     assert_equal(s._is_inline(), True)
     assert_equal(s._has_nul_terminator(), False)
 
-    s += "f" * String.INLINE_CAPACITY
-    assert_equal(s.byte_length(), String.INLINE_CAPACITY)
-    assert_equal(s.capacity_bytes(), String.INLINE_CAPACITY)
+    s += "f" * String._inline_capacity
+    assert_equal(s.byte_length(), String._inline_capacity)
+    assert_equal(s.capacity_bytes(), String._inline_capacity)
     assert_equal(s._is_inline(), True)
 
     # One more byte.
     s += "f"
 
     # The capacity should be 2x the previous amount, rounded up to 8.
-    comptime expected_capacity = (String.INLINE_CAPACITY * 2 + 7) & ~7
+    comptime expected_capacity = (String._inline_capacity * 2 + 7) & ~7
     assert_equal(s.capacity_bytes(), Int(expected_capacity))
     assert_equal(s._is_inline(), False)
 
@@ -1627,12 +1859,11 @@ def test_sso() raises:
 
 
 def test_copyinit() raises:
-    comptime sizes = (1, 2, 4, 8, 16, 32, 64, 128, 256, 512)
+    var sizes: List[Int] = [1, 2, 4, 8, 16, 32, 64, 128, 256, 512]
     assert_equal(len(sizes), 10)
     var test_current_size = 1
 
-    comptime for sizes_index in range(len(sizes)):
-        comptime current_size = sizes[sizes_index]
+    for current_size in sizes:
         var x = ""
         for i in range(current_size):
             x += String(i)[byte=0]
@@ -1821,35 +2052,70 @@ def test_from_utf8() raises:
         [Byte(0xC2), 0x00],  # Invalid continuation byte
     ]
 
-    for sequence in invalid_sequences:
-        with assert_raises():
-            _ = String(from_utf8=Span(sequence))
+    var expected_valid_up_to = [0, 4, 2, 1, 1, 1, 0, 1, 0]
+
+    for i in range(len(invalid_sequences)):
+        with assert_raises(
+            error=UTF8Error(valid_up_to=expected_valid_up_to[i])
+        ):
+            _ = String(from_utf8=Span(invalid_sequences[i]))
 
 
 def test_append_codepoint() raises:
     var s = String()
-    s.append(Codepoint.ord("a"))
+    s.append(Codepoint("a"))
     assert_equal(s, "a")
     assert_equal(s.byte_length(), 1)
 
-    s.append(Codepoint.ord("€"))
+    s.append(Codepoint("€"))
     assert_equal(s, "a€")
     assert_equal(s.byte_length(), 4)
 
-    s.append(Codepoint.ord("🔥"))
+    s.append(Codepoint("🔥"))
     assert_equal(s, "a€🔥")
     assert_equal(s.byte_length(), 8)
+
+    # A short static string moves inline.
+    var short = String("hi")
+    short.append(Codepoint("!"))
+    assert_equal(short, "hi!")
+    assert_true(short._is_inline())
+
+    # Appending to a shared buffer leaves the other owner untouched.
+    var heap = String("x") * 40
+    var shared = heap.copy()
+    shared.append(Codepoint("€"))
+    assert_equal(shared, "x" * 40 + "€")
+    assert_equal(heap, "x" * 40)
+
+    # Overflowing the inline buffer moves the string to the heap.
+    var full = String("a") * String._inline_capacity
+    assert_true(full._is_inline())
+    full.append(Codepoint("🔥"))
+    assert_equal(full, "a" * String._inline_capacity + "🔥")
+    assert_false(full._is_inline())
 
 
 def test_string_zero_init() raises:
     var s = String()
     assert_equal(Int(s._ptr_or_data), 0)
     assert_equal(s._len_or_data, 0)
-    assert_equal(s._capacity_or_data, String.FLAG_IS_INLINE)
+    assert_equal(s._capacity_or_data, String._flag_is_inline)
+
+
+def test_convertible_to_Python() raises:
+    check_convertible_to_python(StringSpan("Foo"), "Foo")
+    check_convertible_to_python(String("Bar"), "Bar")
+    check_convertible_to_python("Baz", "Baz")
+
+    # test implicit conversions
+    check_python_object(StringSpan("Foo"), "Foo")
+    check_python_object(String("Bar"), "Bar")
+    check_python_object("Baz", "Baz")
 
 
 def test_string_niche() raises:
-    assert_equal(String.niche_count(), String.FLAG_IS_REF_COUNTED)
+    assert_equal(String.niche_count(), String._flag_is_ref_counted)
     assert_equal(size_of[Optional[String]](), size_of[String]())
     check_niches[String]()
 
@@ -1860,7 +2126,7 @@ def test_string_niche() raises:
 
     # Every representation must read back as a live value.
     var empty = String()
-    assert_equal(empty.capacity_bytes(), String.INLINE_CAPACITY)
+    assert_equal(empty.capacity_bytes(), String._inline_capacity)
     assert_optional_keeps(empty)
 
     var literal = String("static literal")
@@ -1879,7 +2145,7 @@ def test_string_niche() raises:
 
     var inline = String("short")
     inline += "!"
-    assert_equal(inline.capacity_bytes(), String.INLINE_CAPACITY)
+    assert_equal(inline.capacity_bytes(), String._inline_capacity)
     assert_optional_keeps(inline)
     _ = inline.as_c_string_span()
     assert_optional_keeps(inline)
@@ -1895,7 +2161,7 @@ def test_string_niche() raises:
     var heap_copy = heap
     assert_optional_keeps(heap)
     assert_optional_keeps(heap_copy)
-
+    assert_false(Optional[String](None))
     assert_false(Optional[String](None))
 
 

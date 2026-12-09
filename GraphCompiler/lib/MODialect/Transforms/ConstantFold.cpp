@@ -220,11 +220,8 @@ static bool isMaybeConstantFoldable(Operation *op) {
       isa_and_nonnull<MO::MODialect, MOGG::MOGGDialect>(op->getDialect());
 
   bool isSupportedMOOrMOGG =
-      isMOOrMOGG &&
-      // TODO (#29484): Graphs with mo.list outputs can't be lowered to
-      // MGP.
-      llvm::all_of(op->getResultTypes(), [](Type ty) {
-        return isa<MO::TensorType, MOSH::ShapeType, MO::ListType>(ty);
+      isMOOrMOGG && llvm::all_of(op->getResultTypes(), [](Type ty) {
+        return isa<MO::TensorType, MOSH::ShapeType>(ty);
       });
 
   bool isNonMOOrMOGGParamOp =
@@ -578,10 +575,11 @@ static SubgraphsInfo cloneSubgraphs(OpBuilder builder, GraphOp orig,
     }
   }
 
-  SmallVector<Operation *, 8> opsSorted;
+  // Subgraphs can share a constant.
+  llvm::SetVector<Operation *> uniqueOps;
   for (const Subgraph &subgraph : subgraphs)
-    for (auto op : subgraph.ops)
-      opsSorted.push_back(op);
+    uniqueOps.insert(subgraph.ops.begin(), subgraph.ops.end());
+  SmallVector<Operation *, 8> opsSorted(uniqueOps.begin(), uniqueOps.end());
   // Param sorting alone doesn't keep definitions before uses.
   MLIRContext *ctx = module.getContext();
   Location loc = module.getLoc();
@@ -735,11 +733,10 @@ struct ConstantFoldPass
   ConstantFoldPass()
       : ConstantFoldBase(), policy(new FactorMemIncrease(2, 100)) {}
 
-  ConstantFoldPass(std::string_view label,
-                   std::optional<std::string> cacheDirArg,
+  ConstantFoldPass(std::optional<std::string> cacheDirArg,
                    llvm::ArrayRef<std::string> kernelLibraryPathsArg)
       : ConstantFoldBase(), policy(new FactorMemIncrease(2, 100)),
-        compiledFrameworkLabel(label), cacheDir(std::move(cacheDirArg)),
+        cacheDir(std::move(cacheDirArg)),
         kernelLibraryPaths(kernelLibraryPathsArg.vec()) {}
 
 private:
@@ -748,19 +745,17 @@ private:
   ErrorOr<ModelsWithBuffer> lowerSubgraphs(ModuleOp module);
 
   std::shared_ptr<const ConstantFoldPolicy> policy;
-  // Label used to load and handle buffers created by the framework.
-  std::string compiledFrameworkLabel;
   std::optional<std::string> cacheDir;
   std::optional<std::vector<std::string>> kernelLibraryPaths;
 };
 
 ErrorOr<ModelsWithBuffer> ConstantFoldPass::lowerSubgraphs(ModuleOp module) {
   // Seed the sub-module with the parent's kernel decls so the sub-pipeline
-  // skips re-importing the `kernels` / `primitives` packages. A standalone
-  // `mo-opt` run has no decls, so the sub-pipeline imports them itself.
-  bool parentHasDecls =
-      (*getOperation()).hasAttr(MOGG::kOpaqueTypeMappingAttrName);
-  if (parentHasDecls)
+  // skips re-importing the kernel packages. A parent that no import seeded
+  // has none to give, so the sub-pipeline imports them itself.
+  bool seedFromParent =
+      getOperation()->hasAttr(MOGG::kKernelDeclsSeededAttrName);
+  if (seedFromParent)
     MOGG::copyKernelDecls(getOperation(), module);
 
   mlir::PassManager pm = mlir::PassManager::on<ModuleOp>(
@@ -770,14 +765,12 @@ ErrorOr<ModelsWithBuffer> ConstantFoldPass::lowerSubgraphs(ModuleOp module) {
     moOpts.cacheDir = cacheDir.value();
   if (kernelLibraryPaths)
     moOpts.kernelLibraryPaths = kernelLibraryPaths.value();
-  // `copyKernelDecls` already provided the decls and opaque-type mapping.
-  moOpts.kernelDeclsPrePopulated = parentHasDecls;
+  // `copyKernelDecls` already provided the decls.
+  moOpts.kernelDeclsPrePopulated = seedFromParent;
   // Avoid infinite recursion.
   moOpts.constantFold = false;
   // Reduce Memory overhead by not fusing compiled-regions primitives.
   moOpts.enableCompiledRegionsFusion = false;
-  // Use MOF executor so we don't depend on a framework.
-  moOpts.compiledFrameworkLabel = "mof";
   // This will fold sequence of trivial kernels not on host, leading to huge
   // kernels (in terms of code size).
   moOpts.performTrivialKernelOpt = false;
@@ -803,7 +796,7 @@ ErrorOr<ModelsWithBuffer> ConstantFoldPass::lowerSubgraphs(ModuleOp module) {
     return bufOr.takeError();
   BufferRef buf = bufOr.takeValue();
 
-  auto mefFileOr = MEFFile::open(buf->getBuffer());
+  auto mefFileOr = MEFFile::open(buf.copy());
   if (mefFileOr.isError())
     return mefFileOr.takeError();
   auto modelsOr = M::loadMGPMEFFile(std::move(*mefFileOr));
@@ -914,9 +907,8 @@ void ConstantFoldPass::runOnOperation() {
 } // namespace M::MO
 
 std::unique_ptr<mlir::Pass>
-M::MO::createConstantFoldPass(std::string_view compiledFrameworkLabel,
-                              std::optional<std::string> cacheDir,
+M::MO::createConstantFoldPass(std::optional<std::string> cacheDir,
                               llvm::ArrayRef<std::string> kernelLibraryPaths) {
-  return std::make_unique<ConstantFoldPass>(
-      compiledFrameworkLabel, std::move(cacheDir), kernelLibraryPaths);
+  return std::make_unique<ConstantFoldPass>(std::move(cacheDir),
+                                            kernelLibraryPaths);
 }

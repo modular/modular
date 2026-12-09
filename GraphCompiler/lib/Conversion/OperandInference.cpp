@@ -40,8 +40,6 @@ MOTypeToKernelDeclOperand(Type type) {
     return KernelDeclTensorAdaptor{MOGG::IOSpec::MutableInputTensor};
   case MO::KernelOperandKind::Scalar:
     return KernelDeclScalarAdaptor{};
-  case MO::KernelOperandKind::Opaque:
-    return KernelDeclOpaqueAdaptor{iface.getKernelOperandOpaqueName()};
   }
   return std::nullopt;
 }
@@ -53,6 +51,14 @@ matchConvertedMOTypeToKernelDeclType(const KernelDeclOperandVariant &moType,
                                      bool allowMutToImmut) {
   if (moType == kernelType)
     return success();
+
+  if (const auto *unsupported =
+          std::get_if<KernelDeclUnsupportedAdaptor>(&kernelType)) {
+    if (unsupported->typeName)
+      return Error(llvm::formatv("unsupported kernel argument type '{}'",
+                                 unsupported->typeName.strref()));
+    return Error("unsupported kernel argument type");
+  }
 
   // Reading mutable storage as an immutable snapshot is sound (the converse
   // is not); see `allowMutToImmut`.
@@ -109,18 +115,23 @@ matchOperandsOrResultsKernelDecl(ValueRange values,
                                  StringRef opName,
                                  bool hasSameVariadicOperandSize,
                                  bool hasExtraOutputShapeArgument,
-                                 bool resultLeavesByValue,
-                                 bool allowMutToImmut) {
+                                 bool resultLeavesByValue, bool allowMutToImmut,
+                                 KernelArgBlame &blame) {
+  // Records the signature position of the kernel argument an error is about.
+  auto blameArg = [&](const KernelDeclOperandAdaptor &arg) {
+    if (arg.sourceDescriptor)
+      blame = arg.sourceDescriptor->position;
+  };
   static const char *argumentKind = matchOperands ? "input" : "output";
 
   // Launch arguments (the `execute` device context, the `build_graph` graph
-  // builder) have no MO operand; skipping them by kind lets one mapping serve
-  // every function variant of a kernel.
-  auto skipLaunchArgument =
+  // builder) and workspace buffers have no MO operand; skipping them by kind
+  // lets one mapping serve every function variant of a kernel.
+  auto skipNonOperand =
       [](const llvm::SmallVector<KernelDeclOperandAdaptor> &operands,
          uint64_t &idx) -> std::optional<KernelDeclOperandAdaptor> {
     while (idx < operands.size()) {
-      if (!operands[idx].isLaunchArgument())
+      if (operands[idx].isOperand())
         return operands[idx];
       ++idx;
     }
@@ -153,7 +164,7 @@ matchOperandsOrResultsKernelDecl(ValueRange values,
   }
 
   while (true) {
-    auto kernelType = skipLaunchArgument(kernelOperands, kernelIndex);
+    auto kernelType = skipNonOperand(kernelOperands, kernelIndex);
     if (!kernelType.has_value())
       break;
     if (kernelType->isVariadicTensorType())
@@ -187,6 +198,19 @@ matchOperandsOrResultsKernelDecl(ValueRange values,
     variadicSize = totalVariadicOperands / mojoVariadicsCount;
   }
 
+  // A `TensorTuple` may bind no operands; `ConformCallOperands` hands it an
+  // empty tuple.
+  auto skipNonOperandAndEmptyTensorTuple =
+      [&](uint64_t &idx) -> std::optional<KernelDeclOperandAdaptor> {
+    while (true) {
+      std::optional<KernelDeclOperandAdaptor> arg =
+          skipNonOperand(kernelOperands, idx);
+      if (!arg || variadicSize != 0 || !arg->isTraitTensorTupleType())
+        return arg;
+      ++idx;
+    }
+  };
+
   KernelDeclIndexToOperandAdaptorMapping mapping;
   moOpIndex = 0, kernelIndex = 0;
   uint64_t currVariadicSize = 0;
@@ -194,7 +218,7 @@ matchOperandsOrResultsKernelDecl(ValueRange values,
 
   while (true) {
     auto moType = skipChainType(values.getTypes(), moOpIndex);
-    auto kernelType = skipLaunchArgument(kernelOperands, kernelIndex);
+    auto kernelType = skipNonOperandAndEmptyTensorTuple(kernelIndex);
 
     if (!moType.has_value() || !kernelType.has_value())
       break;
@@ -210,6 +234,7 @@ matchOperandsOrResultsKernelDecl(ValueRange values,
         allowMutToImmut);
 
     if (errorOnMatch.isError()) {
+      blameArg(*kernelType);
       return Error(llvm::formatv(
           "Op '{}' {} at position {} does not match registered kernel operand "
           "at position {}: {} vs {}. Detail: {}",
@@ -233,7 +258,7 @@ matchOperandsOrResultsKernelDecl(ValueRange values,
   }
 
   if (matchingVariadicTensor)
-    skipLaunchArgument(kernelOperands, ++kernelIndex);
+    skipNonOperand(kernelOperands, ++kernelIndex);
 
   bool moOpEnd = moOpIndex == values.size();
   bool kernelEnd = kernelIndex == kernelOperands.size();
@@ -242,6 +267,7 @@ matchOperandsOrResultsKernelDecl(ValueRange values,
     return mapping;
 
   if (!kernelEnd) {
+    blameArg(kernelOperands[kernelIndex]);
     return Error(llvm::formatv(
         "Could not provide all {} arguments to op '{}': missing operands "
         "starting from argument named '{}'",
@@ -261,8 +287,22 @@ matchOperandsOrResultsKernelDecl(ValueRange values,
 
   auto moType = skipChainType(values.getTypes(), moOpIndex);
 
-  // A by-ref result of unrecognized type (KernelDeclUnsupported) is treated as
-  // absent. A by-value result has no entry in `values` to match.
+  // A kernel writes its results through its output arguments, so a function
+  // result of struct type has nowhere to go.
+  if (!resultLeavesByValue && adaptor.outputResult.has_value()) {
+    if (mlir::StringAttr typeName =
+            adaptor.outputResult->getUnsupportedTypeName()) {
+      blameArg(*adaptor.outputResult);
+      return Error(llvm::formatv(
+          "Op '{}': kernel returns unsupported type '{}'; a kernel must "
+          "write its results through output arguments",
+          opName, typeName.strref()));
+    }
+  }
+
+  // A by-ref result of another unrecognized type (e.g. the `None` of a
+  // raising function) is treated as absent. A by-value result has no entry in
+  // `values` to match.
   bool hasValidOutputResult =
       !resultLeavesByValue && adaptor.outputResult.has_value() &&
       !std::holds_alternative<KernelDeclUnsupportedAdaptor>(
@@ -295,6 +335,7 @@ matchOperandsOrResultsKernelDecl(ValueRange values,
       *moTypeToKernelDeclOperand, adaptor.outputResult->underlyingType, *moType,
       /*allowMutToImmut=*/false);
   if (errorOnMatch.isError()) {
+    blameArg(*adaptor.outputResult);
     return Error(llvm::formatv(
         "Op '{}' output at position {} does not match kernel function result; "
         "op has {} but kernel has {}. Detail: {}",
@@ -306,16 +347,15 @@ matchOperandsOrResultsKernelDecl(ValueRange values,
   return mapping;
 }
 
-ErrorOr<KernelDeclOperandMapping>
-mapToKernelImplementation(ValueRange operands, ValueRange results,
-                          const KernelDeclFunctionAdaptor &adaptor,
-                          StringRef opName, bool hasSameVariadicOperandSize,
-                          bool hasExtraOutputShapeArgument,
-                          bool resultLeavesByValue, bool allowMutToImmut) {
+ErrorOr<KernelDeclOperandMapping> mapToKernelImplementation(
+    ValueRange operands, ValueRange results,
+    const KernelDeclFunctionAdaptor &adaptor, StringRef opName,
+    bool hasSameVariadicOperandSize, bool hasExtraOutputShapeArgument,
+    bool resultLeavesByValue, bool allowMutToImmut, KernelArgBlame &blame) {
   auto matchedInputsOrError = matchOperandsOrResultsKernelDecl<true>(
       operands, adaptor, opName, hasSameVariadicOperandSize,
       hasExtraOutputShapeArgument, /*resultLeavesByValue=*/false,
-      allowMutToImmut);
+      allowMutToImmut, blame);
   if (matchedInputsOrError.isError())
     return matchedInputsOrError.takeError();
 
@@ -324,7 +364,7 @@ mapToKernelImplementation(ValueRange operands, ValueRange results,
   auto matchedOutputsOrError = matchOperandsOrResultsKernelDecl<false>(
       results, adaptor, opName, hasSameVariadicOperandSize,
       hasExtraOutputShapeArgument, resultLeavesByValue,
-      /*allowMutToImmut=*/false);
+      /*allowMutToImmut=*/false, blame);
   if (matchedOutputsOrError.isError())
     return matchedOutputsOrError.takeError();
 
@@ -333,12 +373,34 @@ mapToKernelImplementation(ValueRange operands, ValueRange results,
 }
 
 ErrorOr<KernelDeclOperandMapping>
+mapToKernelImplementation(ValueRange operands, ValueRange results,
+                          const KernelDeclFunctionAdaptor &adaptor,
+                          StringRef opName, bool hasSameVariadicOperandSize,
+                          bool hasExtraOutputShapeArgument,
+                          bool resultLeavesByValue, bool allowMutToImmut) {
+  KernelArgBlame unused;
+  return mapToKernelImplementation(
+      operands, results, adaptor, opName, hasSameVariadicOperandSize,
+      hasExtraOutputShapeArgument, resultLeavesByValue, allowMutToImmut,
+      unused);
+}
+
+ErrorOr<KernelDeclOperandMapping>
 mapMOOpToKernelImplementation(Operation *op,
-                              const KernelDeclFunctionAdaptor &adaptor) {
+                              const KernelDeclFunctionAdaptor &adaptor,
+                              KernelArgBlame &blame) {
   return mapToKernelImplementation(
       op->getOperands(), op->getResults(), adaptor, moOperationName(op),
       isa<MO::SameVariadicOperandSizeInterface>(op),
-      opHasExtraOutputShapeArgument(op), /*resultLeavesByValue=*/false);
+      opHasExtraOutputShapeArgument(op), /*resultLeavesByValue=*/false,
+      /*allowMutToImmut=*/false, blame);
+}
+
+ErrorOr<KernelDeclOperandMapping>
+mapMOOpToKernelImplementation(Operation *op,
+                              const KernelDeclFunctionAdaptor &adaptor) {
+  KernelArgBlame unused;
+  return mapMOOpToKernelImplementation(op, adaptor, unused);
 }
 
 } // namespace M::MOGG

@@ -68,12 +68,12 @@ def gemm_kernel[
 
     var a_tile_sram = stack_allocation[
         dtype=mat_a.dtype,
-        address_space=.SHARED,
+        address_space=.shared,
     ](row_major[BM, BK]())
 
     var b_tile_sram = stack_allocation[
         dtype=mat_b.dtype,
-        address_space=.SHARED,
+        address_space=.shared,
     ](row_major[BK, BN]())
 
     var n_warp_n = BN // WN
@@ -82,15 +82,15 @@ def gemm_kernel[
     # Register tiles: TM rows of A, TN columns of B, and the TMxTN accumulator.
     var a_reg = stack_allocation[
         dtype=mat_a.dtype,
-        address_space=.LOCAL,
+        address_space=.local,
     ](row_major[TM]())
     var b_reg = stack_allocation[
         dtype=mat_b.dtype,
-        address_space=.LOCAL,
+        address_space=.local,
     ](row_major[TN]())
     var c_reg = stack_allocation[
         dtype=mat_c.dtype,
-        address_space=.LOCAL,
+        address_space=.local,
     ](
         row_major[TM, TN]()
     ).fill(0)
@@ -141,7 +141,7 @@ def gemm_kernel[
     copy_local_to_dram[thread_layout=warp_layout](c_warp_tile, c_reg)
 
 
-def test_gemm_kernel_dynamic(ctx: DeviceContext) raises:
+def test_gemm_kernel_dynamic(ctx: DeviceContext[]) raises:
     comptime NUM_THREADS = 256
     comptime BM = 64
     comptime BN = 64
@@ -246,7 +246,7 @@ def test_gemm_kernel_dynamic(ctx: DeviceContext) raises:
         comptime nwarmup = 2
 
         @inline(.always)
-        def run_func(ctx: DeviceContext) raises {imm}:
+        def run_func(ctx: DeviceContext[]) raises {imm}:
             ctx.enqueue_function[kernel](
                 mat_c,
                 mat_a.as_imm(),
@@ -276,7 +276,7 @@ def test_gemm_kernel_dynamic(ctx: DeviceContext) raises:
     _ = b_device
 
 
-def test_gemm_kernel_minimal(ctx: DeviceContext) raises:
+def test_gemm_kernel_minimal(ctx: DeviceContext[]) raises:
     """Minimal debug test with small dimensions to isolate bugs.
 
     Uses single block (64x64) and single K-tile (16) for easier debugging.
@@ -383,16 +383,8 @@ def test_gemm_kernel_minimal(ctx: DeviceContext) raises:
             abs(diff / c_host_ref[i]) if c_host_ref[i] != 0 else 0.0
         )
         print(
-            "  [",
-            i,
-            "] optimized:",
-            c_host[i],
-            " reference:",
-            c_host_ref[i],
-            " diff:",
-            diff,
-            " rel_err:",
-            rel_err,
+            t"  [ {i} ] optimized: {c_host[i]}  reference: {c_host_ref[i]} "
+            t" diff: {diff}  rel_err: {rel_err}"
         )
 
     # Check element at row boundary (element 64 = position [1,0])
@@ -403,16 +395,8 @@ def test_gemm_kernel_minimal(ctx: DeviceContext) raises:
         abs(diff / c_host_ref[i]) if c_host_ref[i] != 0 else 0.0
     )
     print(
-        "  [",
-        i,
-        "] (row 1, col 0) optimized:",
-        c_host[i],
-        " reference:",
-        c_host_ref[i],
-        " diff:",
-        diff,
-        " rel_err:",
-        rel_err,
+        t"  [ {i} ] (row 1, col 0) optimized: {c_host[i]}  reference:"
+        t" {c_host_ref[i]}  diff: {diff}  rel_err: {rel_err}"
     )
 
     # Validate all elements
@@ -430,15 +414,8 @@ def test_gemm_kernel_minimal(ctx: DeviceContext) raises:
 
         if not isclose(c_host[i], c_host_ref[i], rtol=3e-4):
             print(
-                "MISMATCH at",
-                i,
-                ":",
-                c_host[i],
-                "vs",
-                c_host_ref[i],
-                "(rel_err:",
-                rel_err,
-                ")",
+                t"MISMATCH at {i} : {c_host[i]} vs {c_host_ref[i]} (rel_err:"
+                t" {rel_err} )"
             )
 
     print("Max relative error:", max_rel_err, "at index", max_err_idx)

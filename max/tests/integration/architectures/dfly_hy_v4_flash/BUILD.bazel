@@ -1,0 +1,42 @@
+load("//bazel:api.bzl", "modular_py_test", "requirement")
+
+package(default_visibility = [
+    "//:__pkg__",
+    "//max/tests:__subpackages__",
+    "//oss/modular/max/tests:__subpackages__",
+])
+
+filegroup(
+    name = "testdata",
+    srcs = glob(["testdata/**"]),
+)
+
+# The weight rules, the module's parameter names and the config read the
+# published checkpoint's names and config, so this catches a rename on
+# either side. The pairing goes through spec_decode_pipeline_model and the
+# spec adapter registry, and the trailing inputs through the target's spec
+# adapter.
+modular_py_test(
+    name = "test_dfly_draft",
+    size = "small",
+    srcs = ["test_dfly_draft.py"],
+    data = [
+        ":testdata",
+        "//max/tests/integration/architectures/hy_v4_flash:testdata",
+    ],
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max:tree",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn/kv_cache",
+        "//max/python/max/nn/legacy",
+        "//max/python/max/pipelines/architectures",
+        "//max/python/max/pipelines/architectures/dfly_hy_v4_flash",
+        "//max/python/max/pipelines/architectures/hy_v4_flash",
+        "//max/python/max/pipelines/lib",
+        requirement("numpy"),
+        requirement("transformers"),
+    ],
+)

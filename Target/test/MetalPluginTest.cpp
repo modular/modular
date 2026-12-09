@@ -11,11 +11,22 @@
 // limitations under the License.
 //===----------------------------------------------------------------------===//
 
+// The plugin's metal-cpp instantiation is not linked into the test.
+#define NS_PRIVATE_IMPLEMENTATION
+#define MTL_PRIVATE_IMPLEMENTATION
+#include "../lib/Metal/MetalCpp.h"
+
 #include "../lib/Metal/Common.h"
 #include "Fixture.h"
 #include "HAL/M_driver_bundle.h"
 #include "HAL/M_driver_common.h"
+#include "HAL/M_driver_trace_capture.h"
+#include "Target/lib/Support/HostMemory.h"
 #include <chrono>
+#include <cstdlib>
+#include <cstring>
+#include <dlfcn.h>
+#include <filesystem>
 #include <map>
 #include <string>
 #include <thread>
@@ -33,28 +44,6 @@ M_driver_slice M_driver_slice_from(const char *s) {
 M_driver_slice M_driver_slice_from(std::string &s) {
   return M_driver_slice{s.data(), s.size()};
 }
-
-static std::string vecAddMsl = R"MSL(
-#include <metal_stdlib>
-using namespace metal;
-
-struct FloatBufPtr      { device float*       ptr; };
-struct ConstFloatBufPtr { device const float* ptr; };
-
-kernel void vec_add_msl(
-    device FloatBufPtr&       out_ref [[buffer(0)]],
-    device ConstFloatBufPtr&  in0_ref [[buffer(1)]],
-    device ConstFloatBufPtr&  in1_ref [[buffer(2)]],
-    constant uint&            length  [[buffer(3)]],
-    uint tid [[thread_position_in_grid]])
-{
-    device float*       output = out_ref.ptr;
-    device const float* input0 = in0_ref.ptr;
-    device const float* input1 = in1_ref.ptr;
-    if (tid < length)
-        output[tid] = input0[tid] + input1[tid];
-}
-)MSL";
 
 // Duration-controlled marker store. The loop-carried fma chain cannot be
 // strength-reduced away, so `iters` really controls wall time; each thread
@@ -84,6 +73,25 @@ kernel void controlled_store(
 }
 )MSL";
 
+// One launch binds `big` (> 4 KB) via setBuffer and `length` via setBytes.
+static std::string largeArgMsl = R"MSL(
+#include <metal_stdlib>
+using namespace metal;
+
+struct UintBufPtr { device uint* ptr; };
+struct LargeArg   { uint vals[1100]; };
+
+kernel void large_arg_copy(
+    device UintBufPtr& out_ref [[buffer(0)]],
+    constant LargeArg& big     [[buffer(1)]],
+    constant uint&     length  [[buffer(2)]],
+    uint tid [[thread_position_in_grid]])
+{
+    if (tid < length)
+        out_ref.ptr[tid] = big.vals[tid];
+}
+)MSL";
+
 TEST_F(DriverPluginTest, CustomStatusMessage) {
   char errorMessage[1024];
   ASSERT_EQ(M_DRIVER_STATUS_SUCCESS,
@@ -106,21 +114,23 @@ TEST_F(DriverPluginDeviceTest, HostUnifiedPropertyIsTrue) {
   }
 }
 
-TEST_F(DriverPluginContextTest, FunctionLoad) {
-  for (M_driver_context_t context : contexts) {
-    M_driver_runtime_bundle_t library;
-    std::string fileType("msl");
-    M_driver_static_bundle staticBundle{.mapped_data =
-                                            M_driver_slice_from(vecAddMsl),
-                                        .file_type = fileType.c_str(),
-                                        .file_type_len = fileType.size()};
-    M_driver_bundle_compilation_options opts{"", 0, -1};
-    ASSERT_SUCCESS(bundle_load(context, &staticBundle, &opts, &library));
-    std::string funcName("vec_add_msl");
-    M_driver_function_t function;
-    ASSERT_SUCCESS(function_load(context, library, funcName.c_str(),
-                                 funcName.size(), &function));
-    ASSERT_SUCCESS(function_unload(context, function));
+// The shared cases accept a plugin without these optional properties; this
+// backend reports both.
+TEST_F(DriverPluginDeviceTest, ReportsArch) {
+  for (M_driver_device_t device : devices) {
+    char arch[M_DRIVER_DEVICE_PROPERTY_MAX_LEN] = {};
+    ASSERT_SUCCESS(
+        device_property(device, M_DRIVER_DEVICE_PROPERTY_ARCH, &arch));
+    EXPECT_NE(std::strlen(arch), 0u);
+  }
+}
+
+TEST_F(DriverPluginQueueTest, ReportsNativeHandle) {
+  for (M_driver_queue_t queue : queues) {
+    uint64_t handle = 0;
+    ASSERT_SUCCESS(
+        queue_property(queue, M_DRIVER_QUEUE_PROPERTY_NATIVE_HANDLE, &handle));
+    EXPECT_NE(handle, 0u);
   }
 }
 
@@ -168,6 +178,124 @@ TEST_F(DriverPluginContextTest, MaxAllocationSizeMatchesAllocGuard) {
   }
 }
 
+// A wrapped sub-range's host address and synchronous transfers start at the
+// sub-range, not at the base of the buffer that contains it.
+TEST_F(DriverPluginContextTest, WrappedSubRangeHostAccessHonorsOffset) {
+  constexpr uint64_t kSize = 256;
+  constexpr uint64_t kOffset = 64;
+  for (M_driver_context_t context : contexts) {
+    M_driver_memory_t base = nullptr;
+    ASSERT_SUCCESS(memory_alloc_sync(context, kSize, &base));
+    auto freeBase = llvm::scope_exit([&] { memory_free_sync(context, base); });
+    uint64_t address = 0;
+    ASSERT_SUCCESS(
+        memory_property(base, M_DRIVER_MEMORY_PROPERTY_ADDRESS, &address));
+    uint8_t *baseHost = nullptr;
+    ASSERT_SUCCESS(memory_property(base, M_DRIVER_MEMORY_PROPERTY_HOST_ADDRESS,
+                                   &baseHost));
+    std::memset(baseHost, 0, kSize);
+
+    M_driver_memory_t sub = nullptr;
+    ASSERT_SUCCESS(memory_wrap(context, address + kOffset, kSize - kOffset,
+                               /*owning=*/false, &sub));
+    auto freeSub = llvm::scope_exit([&] { memory_free_sync(context, sub); });
+    uint8_t *subHost = nullptr;
+    ASSERT_SUCCESS(
+        memory_property(sub, M_DRIVER_MEMORY_PROPERTY_HOST_ADDRESS, &subHost));
+    EXPECT_EQ(subHost, baseHost + kOffset);
+
+    M_driver_memory_view view{sub, /*offset=*/0, /*size=*/4};
+    uint8_t written[4] = {1, 2, 3, 4};
+    ASSERT_SUCCESS(copy_to_device_sync(context, &view, written));
+    EXPECT_EQ(baseHost[0], 0u);
+    EXPECT_EQ(baseHost[kOffset], 1u);
+    uint8_t read[4] = {};
+    ASSERT_SUCCESS(copy_from_device_sync(context, read, &view));
+    EXPECT_EQ(read[3], 4u);
+    ASSERT_SUCCESS(set_memory_sync(context, &view, uint8_t(9)));
+    EXPECT_EQ(baseHost[0], 0u);
+    EXPECT_EQ(baseHost[kOffset], 9u);
+  }
+}
+
+// The synchronous paths are host memcpy/memset, so a range past the end of the
+// buffer would touch host memory outside the allocation rather than fault.
+TEST_F(DriverPluginContextTest, SyncHostAccessRejectsOutOfRange) {
+  constexpr uint64_t kSize = 256;
+  constexpr uint64_t kOffset = 64;
+  for (M_driver_context_t context : contexts) {
+    M_driver_memory_t base = nullptr;
+    ASSERT_SUCCESS(memory_alloc_sync(context, kSize, &base));
+    auto freeBase = llvm::scope_exit([&] { memory_free_sync(context, base); });
+    uint64_t address = 0;
+    ASSERT_SUCCESS(
+        memory_property(base, M_DRIVER_MEMORY_PROPERTY_ADDRESS, &address));
+    M_driver_memory_t sub = nullptr;
+    ASSERT_SUCCESS(memory_wrap(context, address + kOffset, kSize - kOffset,
+                               /*owning=*/false, &sub));
+    auto freeSub = llvm::scope_exit([&] { memory_free_sync(context, sub); });
+
+    // In range for the base buffer, past its end once the sub-range offset is
+    // added.
+    M_driver_memory_view past{sub, /*offset=*/kSize - kOffset - 4,
+                              /*size=*/8};
+    M_driver_memory_view wrapping{sub, /*offset=*/UINT64_MAX - 3, /*size=*/8};
+    M_driver_memory_view inRange{base, /*offset=*/0, /*size=*/8};
+    uint8_t host[8] = {};
+    for (M_driver_memory_view *view : {&past, &wrapping}) {
+      EXPECT_NE(M_DRIVER_STATUS_SUCCESS,
+                copy_to_device_sync(context, view, host));
+      EXPECT_NE(M_DRIVER_STATUS_SUCCESS,
+                copy_from_device_sync(context, host, view));
+      EXPECT_NE(M_DRIVER_STATUS_SUCCESS,
+                copy_intra_device_sync(context, view, &inRange));
+      EXPECT_NE(M_DRIVER_STATUS_SUCCESS,
+                copy_intra_device_sync(context, &inRange, view));
+      EXPECT_NE(M_DRIVER_STATUS_SUCCESS,
+                set_memory_sync(context, view, uint8_t(1)));
+      EXPECT_NE(M_DRIVER_STATUS_SUCCESS,
+                fill_sync(context, view, uint32_t(1), sizeof(uint32_t)));
+    }
+
+    M_driver_memory_view last{sub, /*offset=*/kSize - kOffset - 8,
+                              /*size=*/8};
+    EXPECT_SUCCESS(copy_to_device_sync(context, &last, host));
+    EXPECT_SUCCESS(fill_sync(context, &last, uint32_t(1), sizeof(uint32_t)));
+  }
+}
+
+TEST_F(DriverPluginContextTest, MemoryInfoCappedAtHostAvailability) {
+  // The working-set budget ignores other processes, which share the unified
+  // memory, so free memory must not exceed what the host has left. Other
+  // processes can move the host figure between reads.
+  constexpr uint64_t drift = 1024ull * 1024 * 1024;
+  for (M_driver_context_t context : contexts) {
+    uint64_t freeBytes = 0;
+    uint64_t totalBytes = 0;
+    ASSERT_SUCCESS(context_memory_info(context, &freeBytes, &totalBytes));
+    auto host = M::Target::queryHostMemory();
+    ASSERT_TRUE(bool(host)) << llvm::toString(host.takeError());
+    EXPECT_LE(freeBytes, host->available + drift);
+  }
+}
+
+// Metal has no thread-current context, so the saved and active handles are
+// both null.
+TEST_F(DriverPluginContextTest, CurrentContextIsANullNoOp) {
+  for (M_driver_context_t context : contexts) {
+    M_driver_native_handle_t saved = 1;
+    ASSERT_SUCCESS(context_get_current_driver_context(context, &saved));
+    EXPECT_EQ(saved, 0u);
+    ASSERT_SUCCESS(context_set_current(context));
+    M_driver_native_handle_t active = 1;
+    ASSERT_SUCCESS(context_get_current_driver_context(context, &active));
+    EXPECT_EQ(active, 0u);
+    ASSERT_SUCCESS(context_set_current_driver_context(context, saved));
+    EXPECT_NE(M_DRIVER_STATUS_SUCCESS,
+              context_get_current_driver_context(context, nullptr));
+  }
+}
+
 struct DriverMetalPluginFunctionTest : DriverPluginQueueTest {
   void SetUp() override {
     DriverPluginQueueTest::SetUp();
@@ -175,26 +303,17 @@ struct DriverMetalPluginFunctionTest : DriverPluginQueueTest {
       return;
 
     for (size_t i = 0; i < contexts.size(); i++) {
-      M_driver_context_t context = contexts[i];
-      M_driver_runtime_bundle_t library;
-      std::string fileType("msl");
-      M_driver_static_bundle staticBundle{.mapped_data =
-                                              M_driver_slice_from(vecAddMsl),
-                                          .file_type = fileType.c_str(),
-                                          .file_type_len = fileType.size()};
-      M_driver_bundle_compilation_options opts{"", 0, -1};
-      ASSERT_SUCCESS(bundle_load(context, &staticBundle, &opts, &library));
+      M_driver_runtime_bundle_t library = nullptr;
+      M_driver_function_t function = nullptr;
+      ASSERT_NO_FATAL_FAILURE(loadTestKernel(contexts[i], &library, &function));
       libraries.push_back(library);
-      std::string funcName("vec_add_msl");
-      M_driver_function_t function;
-      ASSERT_SUCCESS(function_load(context, library, funcName.c_str(),
-                                   funcName.size(), &function));
       functions.push_back(function);
     }
   }
 
   void TearDown() override {
-    for (size_t i = 0; i < contexts.size(); i++) {
+    // `SetUp` may have stopped before loading into every context.
+    for (size_t i = 0; i < functions.size(); i++) {
       M_driver_context_t context = contexts[i];
       M_driver_function_t function = functions[i];
       M_driver_runtime_bundle_t library = libraries[i];
@@ -341,6 +460,41 @@ TEST_F(DriverMetalPluginFunctionTest, QueueExecuteRejectsInvalidArgs) {
   }
 }
 
+TEST_F(DriverMetalPluginFunctionTest, QueueExecuteRejectsLaunchAttributes) {
+  for (size_t i = 0; i < contexts.size(); i++) {
+    uint64_t attribute[8] = {};
+    M_driver_queue_execute_config_t config = {
+        .mode = M_DRIVER_QUEUE_EXECUTE_MODE_GPU,
+        .config = {.gpu = {
+                       .grid = {1, 1, 1},
+                       .block = {32, 1, 1},
+                       .shared_mem_bytes = 0,
+                       .attributes = attribute,
+                       .num_attributes = 1,
+                   }}};
+    EXPECT_EQ(
+        M_DRIVER_STATUS_UNSUPPORTED,
+        queue_execute(queues[i], functions[i], &config, nullptr, nullptr, 0));
+    EXPECT_EQ(
+        M_DRIVER_STATUS_INVALID_ARG,
+        queue_execute(queues[i], functions[i], nullptr, nullptr, nullptr, 0));
+  }
+}
+
+// Metal publishes no per-core residency limits, and from M3 on (Dynamic
+// Caching) residency depends on run-time register and memory use, so there is
+// no static occupancy answer. Metal has no TMA engine.
+TEST_F(DriverPluginTest, OptionalGroups) {
+  EXPECT_TRUE(memory_async_group.present());
+  EXPECT_FALSE(occupancy_group.present());
+  EXPECT_FALSE(tensor_map_group.present());
+  EXPECT_TRUE(current_context_group.present());
+  EXPECT_FALSE(host_func_group.present());
+  EXPECT_TRUE(completion_flag_group.present());
+  EXPECT_TRUE(completion_flag_reset_group.present());
+  EXPECT_FALSE(completion_flag_address_group.present());
+}
+
 // Requesting more dynamic threadgroup (shared) memory than the device supports
 // must be rejected. Prior to wiring up `shared_mem_bytes`, the field was
 // silently ignored, so an absurd request would "succeed" and the kernel would
@@ -470,6 +624,69 @@ TEST_F(DriverMetalPluginFunctionTest, QueueExecuteValidSharedMem) {
           << "Mismatch at index " << j << ": expected " << expected << ", got "
           << outHost[j];
     }
+  }
+}
+
+TEST_F(DriverPluginQueueTest, QueueExecuteBindsArgOverSetBytesLimit) {
+  constexpr uint32_t length = 1100;
+  struct LargeArg {
+    uint32_t vals[length];
+  };
+  static_assert(sizeof(LargeArg) > 4096);
+
+  for (size_t i = 0; i < contexts.size(); i++) {
+    M_driver_context_t context = contexts[i];
+    M_driver_queue_t queue = queues[i];
+
+    M_driver_runtime_bundle_t library;
+    std::string fileType("msl");
+    M_driver_static_bundle staticBundle{.mapped_data =
+                                            M_driver_slice_from(largeArgMsl),
+                                        .file_type = fileType.c_str(),
+                                        .file_type_len = fileType.size()};
+    M_driver_bundle_compilation_options opts{"", 0, -1};
+    ASSERT_SUCCESS(bundle_load(context, &staticBundle, &opts, &library));
+    std::string funcName("large_arg_copy");
+    M_driver_function_t function;
+    ASSERT_SUCCESS(function_load(context, library, funcName.c_str(),
+                                 funcName.size(), &function));
+
+    constexpr size_t memorySize = length * sizeof(uint32_t);
+    M_driver_memory_t outMemory;
+    ASSERT_SUCCESS(memory_alloc_sync(context, memorySize, &outMemory));
+    auto defer = llvm::scope_exit([&]() {
+      memory_free_sync(context, outMemory);
+      function_unload(context, function);
+      bundle_unload(context, library);
+    });
+
+    void *outPtr = nullptr;
+    ASSERT_SUCCESS(memory_property(outMemory, "address", &outPtr));
+    LargeArg big;
+    for (uint32_t j = 0; j < length; ++j)
+      big.vals[j] = 7 * j + 3;
+    uint32_t lengthValue = length;
+    void *args[] = {&outPtr, &big, &lengthValue};
+    uint64_t argSizes[] = {sizeof(outPtr), sizeof(big), sizeof(lengthValue)};
+
+    constexpr uint32_t blockDim = 100;
+    M_driver_queue_execute_config_t config = {
+        .mode = M_DRIVER_QUEUE_EXECUTE_MODE_GPU,
+        .config = {.gpu = {
+                       .grid = {length / blockDim, 1, 1},
+                       .block = {blockDim, 1, 1},
+                       .shared_mem_bytes = 0,
+                       .attributes = nullptr,
+                       .num_attributes = 0,
+                   }}};
+    ASSERT_SUCCESS(queue_execute(queue, function, &config, args, argSizes, 3));
+
+    std::vector<uint32_t> outHost(length, 0);
+    M_driver_memory_view fromView{outMemory, /*offset=*/0, memorySize};
+    ASSERT_SUCCESS(queue_copy_from_device(queue, outHost.data(), &fromView));
+    ASSERT_SUCCESS(queue_synchronize(queue));
+    for (uint32_t j = 0; j < length; ++j)
+      EXPECT_EQ(outHost[j], 7 * j + 3) << "Mismatch at index " << j;
   }
 }
 
@@ -788,6 +1005,208 @@ TEST_F(DriverMetalPluginEventTest, WaitForEventsGatesSecondQueue) {
   }
 }
 
+// Plain events signpost; the CPU-visible probe is the host-side oracle.
+TEST_F(DriverMetalPluginEventTest, SignpostRecordGatesSecondQueue) {
+  for (size_t i = 0; i < contexts.size(); i++) {
+    M_driver_context_t context = contexts[i];
+    M_driver_queue_t queueA = queues[i];
+
+    M_driver_queue_t queueB;
+    ASSERT_SUCCESS(queue_create(context, &queueB));
+    auto deferQ = llvm::scope_exit([&] { queue_destroy(context, queueB); });
+
+    M_driver_memory_t outLong, itersLong;
+    volatile uint32_t *outLongHost, *itersLongHost;
+    allocWords(context, &outLong, &outLongHost);
+    allocWords(context, &itersLong, &itersLongHost);
+    fillIters(itersLongHost, kLongIters);
+
+    launchStore(queueA, functions[i], outLong, itersLong, /*marker=*/1);
+    M_driver_event_t eventA;
+    ASSERT_SUCCESS(event_create(context, M_DRIVER_EVENT_FLAG_NONE, &eventA));
+    auto deferA = llvm::scope_exit([&] { event_destroy(context, eventA); });
+    ASSERT_SUCCESS(queue_record_event(queueA, eventA));
+
+    ASSERT_SUCCESS(queue_wait_for_events(queueB, &eventA, 1));
+    M_driver_event_t probeB;
+    ASSERT_SUCCESS(
+        event_create(context, M_DRIVER_EVENT_FLAG_CPU_VISIBLE, &probeB));
+    auto deferB = llvm::scope_exit([&] { event_destroy(context, probeB); });
+    ASSERT_SUCCESS(queue_record_event(queueB, probeB));
+
+    EXPECT_FALSE(eventReady(context, probeB));
+    ASSERT_SUCCESS(event_synchronize(context, probeB));
+    EXPECT_EQ(outLongHost[0], 1u);
+    EXPECT_EQ(outLongHost[kLength - 1], 1u);
+  }
+}
+
+// C waits on B's signpost; B's op waited on A's.
+TEST_F(DriverMetalPluginEventTest, SignpostChainsThroughCarriedWait) {
+  for (size_t i = 0; i < contexts.size(); i++) {
+    M_driver_context_t context = contexts[i];
+    M_driver_queue_t queueA = queues[i];
+
+    M_driver_queue_t queueB, queueC;
+    ASSERT_SUCCESS(queue_create(context, &queueB));
+    auto deferQB = llvm::scope_exit([&] { queue_destroy(context, queueB); });
+    ASSERT_SUCCESS(queue_create(context, &queueC));
+    auto deferQC = llvm::scope_exit([&] { queue_destroy(context, queueC); });
+
+    M_driver_memory_t outLong, itersLong, outB, itersB;
+    volatile uint32_t *outLongHost, *itersLongHost, *outBHost, *itersBHost;
+    allocWords(context, &outLong, &outLongHost);
+    allocWords(context, &itersLong, &itersLongHost);
+    allocWords(context, &outB, &outBHost);
+    allocWords(context, &itersB, &itersBHost);
+    fillIters(itersLongHost, kLongIters);
+    fillIters(itersBHost, 1);
+
+    launchStore(queueA, functions[i], outLong, itersLong, /*marker=*/1);
+    M_driver_event_t eventA, eventB, probeC;
+    ASSERT_SUCCESS(event_create(context, M_DRIVER_EVENT_FLAG_NONE, &eventA));
+    auto deferA = llvm::scope_exit([&] { event_destroy(context, eventA); });
+    ASSERT_SUCCESS(event_create(context, M_DRIVER_EVENT_FLAG_NONE, &eventB));
+    auto deferB = llvm::scope_exit([&] { event_destroy(context, eventB); });
+    ASSERT_SUCCESS(
+        event_create(context, M_DRIVER_EVENT_FLAG_CPU_VISIBLE, &probeC));
+    auto deferC = llvm::scope_exit([&] { event_destroy(context, probeC); });
+
+    ASSERT_SUCCESS(queue_record_event(queueA, eventA));
+    ASSERT_SUCCESS(queue_wait_for_events(queueB, &eventA, 1));
+    launchStore(queueB, functions[i], outB, itersB, /*marker=*/5);
+    ASSERT_SUCCESS(queue_record_event(queueB, eventB));
+    ASSERT_SUCCESS(queue_wait_for_events(queueC, &eventB, 1));
+    ASSERT_SUCCESS(queue_record_event(queueC, probeC));
+
+    EXPECT_FALSE(eventReady(context, probeC));
+    ASSERT_SUCCESS(event_synchronize(context, probeC));
+    EXPECT_EQ(outLongHost[kLength - 1], 1u);
+    EXPECT_EQ(outBHost[kLength - 1], 5u);
+  }
+}
+
+// Covers the fallback: a wait no command buffer carried is not on the timeline.
+TEST_F(DriverMetalPluginEventTest, RecordAfterUncarriedWaitIsNotEarly) {
+  for (size_t i = 0; i < contexts.size(); i++) {
+    M_driver_context_t context = contexts[i];
+    M_driver_queue_t queueA = queues[i];
+
+    M_driver_queue_t queueB, queueC;
+    ASSERT_SUCCESS(queue_create(context, &queueB));
+    auto deferQB = llvm::scope_exit([&] { queue_destroy(context, queueB); });
+    ASSERT_SUCCESS(queue_create(context, &queueC));
+    auto deferQC = llvm::scope_exit([&] { queue_destroy(context, queueC); });
+
+    M_driver_memory_t outLong, itersLong;
+    volatile uint32_t *outLongHost, *itersLongHost;
+    allocWords(context, &outLong, &outLongHost);
+    allocWords(context, &itersLong, &itersLongHost);
+    fillIters(itersLongHost, kLongIters);
+
+    launchStore(queueA, functions[i], outLong, itersLong, /*marker=*/1);
+    M_driver_event_t eventA, eventB, probeC;
+    ASSERT_SUCCESS(event_create(context, M_DRIVER_EVENT_FLAG_NONE, &eventA));
+    auto deferA = llvm::scope_exit([&] { event_destroy(context, eventA); });
+    ASSERT_SUCCESS(event_create(context, M_DRIVER_EVENT_FLAG_NONE, &eventB));
+    auto deferB = llvm::scope_exit([&] { event_destroy(context, eventB); });
+    ASSERT_SUCCESS(
+        event_create(context, M_DRIVER_EVENT_FLAG_CPU_VISIBLE, &probeC));
+    auto deferC = llvm::scope_exit([&] { event_destroy(context, probeC); });
+
+    ASSERT_SUCCESS(queue_record_event(queueA, eventA));
+    ASSERT_SUCCESS(queue_wait_for_events(queueB, &eventA, 1));
+    ASSERT_SUCCESS(queue_record_event(queueB, eventB));
+    ASSERT_SUCCESS(queue_wait_for_events(queueC, &eventB, 1));
+    ASSERT_SUCCESS(queue_record_event(queueC, probeC));
+
+    EXPECT_FALSE(eventReady(context, probeC));
+    ASSERT_SUCCESS(event_synchronize(context, probeC));
+    EXPECT_EQ(outLongHost[kLength - 1], 1u);
+  }
+}
+
+TEST_F(DriverMetalPluginEventTest, SignpostBeforeAnyWorkIsComplete) {
+  for (size_t i = 0; i < contexts.size(); i++) {
+    M_driver_context_t context = contexts[i];
+    M_driver_queue_t queueA = queues[i];
+
+    M_driver_queue_t queueB;
+    ASSERT_SUCCESS(queue_create(context, &queueB));
+    auto deferQ = llvm::scope_exit([&] { queue_destroy(context, queueB); });
+
+    M_driver_event_t eventB, probeA;
+    ASSERT_SUCCESS(event_create(context, M_DRIVER_EVENT_FLAG_NONE, &eventB));
+    auto deferB = llvm::scope_exit([&] { event_destroy(context, eventB); });
+    ASSERT_SUCCESS(
+        event_create(context, M_DRIVER_EVENT_FLAG_CPU_VISIBLE, &probeA));
+    auto deferA = llvm::scope_exit([&] { event_destroy(context, probeA); });
+
+    ASSERT_SUCCESS(queue_record_event(queueB, eventB));
+    ASSERT_SUCCESS(queue_wait_for_events(queueA, &eventB, 1));
+    ASSERT_SUCCESS(queue_record_event(queueA, probeA));
+    ASSERT_SUCCESS(event_synchronize(context, probeA));
+    EXPECT_TRUE(eventReady(context, probeA));
+  }
+}
+
+// Covers the fallback: foreign command buffers are not on the timeline.
+TEST_F(DriverMetalPluginEventTest, RecordAfterForeignWorkIsNotEarly) {
+  for (size_t i = 0; i < contexts.size(); i++) {
+    M_driver_context_t context = contexts[i];
+    M_driver_queue_t queueA = queues[i];
+
+    M_driver_queue_t queueB;
+    ASSERT_SUCCESS(queue_create(context, &queueB));
+    auto deferQ = llvm::scope_exit([&] { queue_destroy(context, queueB); });
+
+    uint64_t handle = 0;
+    ASSERT_SUCCESS(
+        queue_property(queueB, M_DRIVER_QUEUE_PROPERTY_NATIVE_HANDLE, &handle));
+    auto *native = reinterpret_cast<MTL::CommandQueue *>(handle);
+    NS::SharedPtr<MTL::SharedEvent> gate =
+        NS::TransferPtr(native->device()->newSharedEvent());
+    NS::SharedPtr<MTL::SharedEvent> parked =
+        NS::TransferPtr(native->device()->newSharedEvent());
+    ASSERT_TRUE(gate);
+    ASSERT_TRUE(parked);
+    // A still-gated queue would hang queue_destroy.
+    auto openGate = llvm::scope_exit([&] { gate->setSignaledValue(1); });
+    MTL::CommandBuffer *foreign = native->commandBuffer();
+    ASSERT_NE(foreign, nullptr);
+    foreign->encodeSignalEvent(parked.get(), 1);
+    foreign->encodeWait(gate.get(), 1);
+    foreign->commit();
+    // queueB's GPU timeline is now held at the gate.
+    ASSERT_TRUE(parked->waitUntilSignaledValue(1, /*milliseconds=*/10000));
+
+    M_driver_event_t eventB, reachedA, probeA;
+    ASSERT_SUCCESS(event_create(context, M_DRIVER_EVENT_FLAG_NONE, &eventB));
+    auto deferB = llvm::scope_exit([&] { event_destroy(context, eventB); });
+    ASSERT_SUCCESS(
+        event_create(context, M_DRIVER_EVENT_FLAG_CPU_VISIBLE, &reachedA));
+    auto deferReached =
+        llvm::scope_exit([&] { event_destroy(context, reachedA); });
+    ASSERT_SUCCESS(
+        event_create(context, M_DRIVER_EVENT_FLAG_CPU_VISIBLE, &probeA));
+    auto deferA = llvm::scope_exit([&] { event_destroy(context, probeA); });
+
+    ASSERT_SUCCESS(queue_record_event(queueB, eventB));
+    ASSERT_SUCCESS(queue_record_event(queueA, reachedA));
+    ASSERT_SUCCESS(queue_wait_for_events(queueA, &eventB, 1));
+    ASSERT_SUCCESS(queue_record_event(queueA, probeA));
+
+    // queueA has run up to its wait and the GPU cannot pass the gate, so
+    // `probeA` completes only if the plugin marked `eventB` complete early.
+    ASSERT_TRUE(completesWithin(context, reachedA))
+        << "queueA did not reach its wait";
+    EXPECT_TRUE(stillPendingAfter(context, probeA));
+    gate->setSignaledValue(1);
+    ASSERT_SUCCESS(event_synchronize(context, probeA));
+    EXPECT_TRUE(eventReady(context, probeA));
+  }
+}
+
 // A pinned-host copy is enqueued like cuMemcpyHtoDAsync: the call returns while
 // earlier work still runs, and the data lands once the queue drains.
 TEST_F(DriverMetalPluginEventTest, PinnedCopyToDeviceDoesNotBlock) {
@@ -911,5 +1330,232 @@ TEST_F(DriverMetalPluginEventTest, PageableCopiesWaitForPriorWork) {
     ASSERT_SUCCESS(queue_copy_from_device(queue, pageable.data(), &srcView));
     EXPECT_EQ(pageable[0], 2u);
     EXPECT_EQ(pageable[kLength - 1], 2u);
+  }
+}
+
+TEST_F(DriverPluginQueueTest, AsyncAllocNullArgs) {
+  EXPECT_SUCCESS(memory_free_async(queues[0], nullptr));
+  EXPECT_EQ(M_DRIVER_STATUS_BAD_QUEUE, memory_free_async(nullptr, nullptr));
+  M_driver_memory_t unused = nullptr;
+  EXPECT_EQ(M_DRIVER_STATUS_BAD_QUEUE, memory_alloc_async(nullptr, 8, &unused));
+}
+
+// free_async is queue-ordered: it returns while a launch that reads the buffer
+// is still running, and that launch still completes.
+TEST_F(DriverMetalPluginEventTest, FreeAsyncWaitsForPriorWork) {
+  for (size_t i = 0; i < contexts.size(); i++) {
+    M_driver_context_t context = contexts[i];
+    M_driver_queue_t queue = queues[i];
+
+    M_driver_memory_t out;
+    volatile uint32_t *outHost;
+    allocWords(context, &out, &outHost);
+
+    M_driver_memory_t iters = nullptr;
+    ASSERT_SUCCESS(
+        memory_alloc_async(queue, kLength * sizeof(uint32_t), &iters));
+    void *itersHost = nullptr;
+    ASSERT_SUCCESS(memory_property(iters, "host_address", &itersHost));
+    fillIters(static_cast<volatile uint32_t *>(itersHost), kLongIters);
+
+    launchStore(queue, functions[i], out, iters, /*marker=*/5);
+    ASSERT_SUCCESS(memory_free_async(queue, iters));
+    EXPECT_NE(outHost[0], 5u) << "free_async must not drain the queue";
+
+    ASSERT_SUCCESS(queue_synchronize(queue));
+    EXPECT_EQ(outHost[0], 5u);
+    EXPECT_EQ(outHost[kLength - 1], 5u);
+  }
+}
+
+// There is never a second Apple GPU to copy from.
+TEST_F(DriverPluginQueueTest, PeerCopyIsUnsupported) {
+  M_driver_memory_t memory = nullptr;
+  ASSERT_SUCCESS(memory_alloc_sync(contexts[0], 64, &memory));
+  auto defer = llvm::scope_exit([&] { memory_free_sync(contexts[0], memory); });
+  M_driver_memory_view view{memory, /*offset=*/0, 64};
+  EXPECT_EQ(M_DRIVER_STATUS_UNSUPPORTED,
+            copy_inter_device_sync(contexts[0], &view, &view, contexts[0]));
+  EXPECT_EQ(M_DRIVER_STATUS_UNSUPPORTED,
+            queue_copy_inter_device(queues[0], &view, &view, contexts[0]));
+  EXPECT_EQ(M_DRIVER_STATUS_BAD_QUEUE,
+            queue_copy_inter_device(nullptr, &view, &view, contexts[0]));
+  EXPECT_EQ(M_DRIVER_STATUS_BAD_CONTEXT,
+            copy_inter_device_sync(nullptr, &view, &view, contexts[0]));
+}
+
+namespace {
+struct TraceCapture {
+  M_driver_trace_capture_start_func_ptr_t start;
+  M_driver_trace_capture_stop_func_ptr_t stop;
+};
+
+TraceCapture lookupCapture(void *soHandle) {
+  return {(M_driver_trace_capture_start_func_ptr_t)dlsym(
+              soHandle, "M_driver_trace_capture_start"),
+          (M_driver_trace_capture_stop_func_ptr_t)dlsym(
+              soHandle, "M_driver_trace_capture_stop")};
+}
+
+// Metal reads MTL_CAPTURE_ENABLED when the process launches, so a test can
+// only check which mode it was started in.
+bool captureEnabled() {
+  const char *value = std::getenv("MTL_CAPTURE_ENABLED");
+  return value != nullptr && std::string(value) == "1";
+}
+
+std::string capturePath(const char *name) {
+  const char *dir = std::getenv("TEST_TMPDIR");
+  return std::string(dir ? dir : "/tmp") + "/" + name + ".gputrace";
+}
+} // namespace
+
+TEST_F(DriverPluginQueueTest, TraceCaptureUnsupportedWithoutEnv) {
+  if (captureEnabled())
+    GTEST_SKIP() << "MTL_CAPTURE_ENABLED=1 is set";
+  TraceCapture capture = lookupCapture(soHandle);
+  ASSERT_NE(capture.start, nullptr);
+  ASSERT_NE(capture.stop, nullptr);
+  EXPECT_EQ(M_DRIVER_STATUS_UNSUPPORTED,
+            capture.start(contexts[0], capturePath("unsupported").c_str()));
+  EXPECT_NE(M_DRIVER_STATUS_SUCCESS, capture.stop(contexts[0]));
+}
+
+// A capture around a synchronized copy writes a trace document, and only the
+// context that started it can stop it.
+TEST_F(DriverPluginQueueTest, TraceCaptureWritesTrace) {
+  if (!captureEnabled())
+    GTEST_SKIP() << "capture needs MTL_CAPTURE_ENABLED=1 at launch";
+  TraceCapture capture = lookupCapture(soHandle);
+  ASSERT_NE(capture.start, nullptr);
+
+  M_driver_context_t other = nullptr;
+  ASSERT_SUCCESS(context_create(devices[0], &other));
+  auto destroyOther = llvm::scope_exit([&] { context_destroy(other); });
+
+  std::string path = capturePath("round_trip");
+  std::filesystem::remove_all(path);
+  ASSERT_SUCCESS(capture.start(contexts[0], path.c_str()));
+  EXPECT_NE(M_DRIVER_STATUS_SUCCESS, capture.start(other, path.c_str()));
+
+  M_driver_memory_t src = nullptr, dst = nullptr;
+  ASSERT_SUCCESS(memory_alloc_sync(contexts[0], 256, &src));
+  ASSERT_SUCCESS(memory_alloc_sync(contexts[0], 256, &dst));
+  M_driver_memory_view srcView{src, /*offset=*/0, 256};
+  M_driver_memory_view dstView{dst, /*offset=*/0, 256};
+  ASSERT_SUCCESS(queue_copy_intra_device(queues[0], &dstView, &srcView));
+  ASSERT_SUCCESS(queue_synchronize(queues[0]));
+
+  EXPECT_NE(M_DRIVER_STATUS_SUCCESS, capture.stop(other));
+  ASSERT_SUCCESS(capture.stop(contexts[0]));
+  EXPECT_NE(M_DRIVER_STATUS_SUCCESS, capture.stop(contexts[0]));
+  EXPECT_TRUE(std::filesystem::exists(path)) << path;
+
+  memory_free_sync(contexts[0], src);
+  memory_free_sync(contexts[0], dst);
+}
+
+// Destroying the context that owns a capture ends it, so another context can
+// start the next one.
+TEST_F(DriverPluginQueueTest, TraceCaptureEndsWithOwnerContext) {
+  if (!captureEnabled())
+    GTEST_SKIP() << "capture needs MTL_CAPTURE_ENABLED=1 at launch";
+  TraceCapture capture = lookupCapture(soHandle);
+  ASSERT_NE(capture.start, nullptr);
+
+  M_driver_context_t owner = nullptr;
+  ASSERT_SUCCESS(context_create(devices[0], &owner));
+  std::string ownerPath = capturePath("destroyed_owner");
+  std::filesystem::remove_all(ownerPath);
+  ASSERT_SUCCESS(capture.start(owner, ownerPath.c_str()));
+  ASSERT_SUCCESS(context_destroy(owner));
+
+  std::string path = capturePath("after_owner");
+  std::filesystem::remove_all(path);
+  ASSERT_SUCCESS(capture.start(contexts[0], path.c_str()));
+  EXPECT_SUCCESS(capture.stop(contexts[0]));
+}
+
+TEST_F(DriverPluginDeviceTest, ReportsFlagConditions) {
+  auto conditions = reinterpret_cast<M_driver_flag_conditions_func_ptr_t>(
+      dlsym(soHandle, "M_driver_flag_conditions"));
+  ASSERT_NE(conditions, nullptr);
+  for (M_driver_device_t device : devices) {
+    uint32_t mask = 0;
+    ASSERT_SUCCESS(conditions(device, &mask));
+    EXPECT_EQ(mask, uint32_t{M_DRIVER_FLAG_CONDITION_GEQ});
+  }
+}
+
+// Flag behavior the HAL leaves undefined on other plugins.
+struct DriverMetalPluginFlagTest : DriverPluginQueueTest {
+  void SetUp() override {
+    DriverPluginQueueTest::SetUp();
+    if (this->HasFatalFailure())
+      return;
+    create = reinterpret_cast<M_driver_flag_create_func_ptr_t>(
+        dlsym(soHandle, "M_driver_flag_create"));
+    destroyFlag = reinterpret_cast<M_driver_flag_destroy_func_ptr_t>(
+        dlsym(soHandle, "M_driver_flag_destroy"));
+    signal = reinterpret_cast<M_driver_flag_signal_func_ptr_t>(
+        dlsym(soHandle, "M_driver_flag_signal"));
+    load = reinterpret_cast<M_driver_flag_load_func_ptr_t>(
+        dlsym(soHandle, "M_driver_flag_load"));
+    wait = reinterpret_cast<M_driver_queue_wait_flag_func_ptr_t>(
+        dlsym(soHandle, "M_driver_queue_wait_flag"));
+    ASSERT_TRUE(create && destroyFlag && signal && load && wait);
+  }
+
+  M_driver_flag_create_func_ptr_t create = nullptr;
+  M_driver_flag_destroy_func_ptr_t destroyFlag = nullptr;
+  M_driver_flag_signal_func_ptr_t signal = nullptr;
+  M_driver_flag_load_func_ptr_t load = nullptr;
+  M_driver_queue_wait_flag_func_ptr_t wait = nullptr;
+};
+
+// An `MTLSharedEvent` cannot decrease, so a lower signal is rejected.
+TEST_F(DriverMetalPluginFlagTest, FlagSignalLowerRejected) {
+  M_driver_flag_t flag = nullptr;
+  ASSERT_SUCCESS(create(contexts[0], &flag));
+  ASSERT_SUCCESS(signal(flag, 5));
+  EXPECT_EQ(signal(flag, 4), M_DRIVER_STATUS_INVALID_ARG);
+  uint64_t value = 0;
+  ASSERT_SUCCESS(load(flag, &value));
+  EXPECT_EQ(value, 5u);
+  EXPECT_SUCCESS(signal(flag, 5));
+  EXPECT_SUCCESS(destroyFlag(contexts[0], flag));
+}
+
+// The queue holds its own reference to the event, so a flag can go before the
+// wait on it drains.
+TEST_F(DriverMetalPluginFlagTest, FlagDestroyWithQueuedWait) {
+  for (int i = 0; i < 100; ++i) {
+    M_driver_flag_t flag = nullptr;
+    ASSERT_SUCCESS(create(contexts[0], &flag));
+    ASSERT_SUCCESS(wait(queues[0], flag, 1, M_DRIVER_FLAG_CONDITION_GEQ));
+    ASSERT_SUCCESS(signal(flag, 1));
+    ASSERT_SUCCESS(destroyFlag(contexts[0], flag));
+    ASSERT_SUCCESS(queue_synchronize(queues[0]));
+  }
+}
+
+// Which allocations the host can reach, which the shared case leaves to the
+// plugin.
+TEST_F(DriverPluginContextTest, HostReachableAllocations) {
+  for (M_driver_context_t context : contexts) {
+    M_driver_memory_t pinned = nullptr, device = nullptr;
+    ASSERT_SUCCESS(memory_alloc_pinned(context, 64, &pinned));
+    auto freePinned =
+        llvm::scope_exit([&] { memory_free_pinned(context, pinned); });
+    ASSERT_SUCCESS(memory_alloc_sync(context, 64, &device));
+    auto freeDevice =
+        llvm::scope_exit([&] { memory_free_sync(context, device); });
+    bool reachable = false;
+    ASSERT_SUCCESS(memory_property(
+        pinned, M_DRIVER_MEMORY_PROPERTY_HOST_REACHABLE, &reachable));
+    EXPECT_TRUE(reachable);
+    ASSERT_SUCCESS(memory_property(
+        device, M_DRIVER_MEMORY_PROPERTY_HOST_REACHABLE, &reachable));
+    EXPECT_EQ(reachable, true);
   }
 }

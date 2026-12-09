@@ -13,7 +13,7 @@
 
 """Numerical E2E test for the native-FP8 sparse MLA prefill kernel.
 
-Mirrors `test_mla_prefill_sparse_kv_fp8.mojo` (SAME fp64 reference, SAME
+Mirrors the deleted FP8-cache sibling test (SAME fp64 reference, SAME
 verification gates and LOCKED tolerances) but drives
 `mla_prefill_sparse_qkv_fp8`, where Q, K, V, and P are ALL FP8 e4m3 and QK^T /
 P*V run natively via `tcgen05.mma.kind::f8f6f4` (no FP8->BF16 dequant).
@@ -33,7 +33,6 @@ scale-fold are follow-ups.
 from std.math import ceildiv, exp2, sqrt
 from std.math.constants import log2e
 from std.memory import alloc
-from std.memory.alloc import unsafe_alloc
 from std.random import randn, seed
 
 from max.gpu import *
@@ -94,7 +93,7 @@ def _coprime_multiplier(n: Int) -> Int:
 
 
 # ===-----------------------------------------------------------------------===#
-# Host-side reference (identical algebra to test_mla_prefill_sparse_kv_fp8).
+# Host-side reference (identical algebra to the deleted sibling test).
 # ===-----------------------------------------------------------------------===#
 
 
@@ -123,7 +122,7 @@ def host_reference[
                 var q_base = bs * num_heads * qk_depth + h * qk_depth
 
                 var mi = Float64(min_or_neg_inf[.float32]())
-                var s_buf = unsafe_alloc[Float64](n_valid)
+                var s_buf = List(length=n_valid, fill=Float64(0))
 
                 for k in range(n_valid):
                     var kv_base = (bs * topk + k) * qk_depth
@@ -159,8 +158,6 @@ def host_reference[
                         )
                     output_ptr[o_base + d] = acc.cast[q_type]()
 
-                s_buf.unsafe_free()
-
 
 # ===-----------------------------------------------------------------------===#
 # Native-FP8 test driver.  scale_block_size is fixed to 0 (unit-scale).
@@ -190,18 +187,8 @@ def run_test_prefill_sparse_qkv_fp8[
 ) raises:
     comptime scale_block_size = 0
     print(
-        "test:",
-        name,
-        " batch_size:",
-        batch_size,
-        " seq_len:",
-        seq_len,
-        " num_heads:",
-        num_heads,
-        " num_kv_tokens:",
-        num_kv_tokens,
-        " topk:",
-        topk,
+        t"test: {name}  batch_size: {batch_size}  seq_len: {seq_len} "
+        t" num_heads: {num_heads}  num_kv_tokens: {num_kv_tokens}  topk: {topk}"
     )
 
     var scale = Float32(1.0) / sqrt(Float32(SOFTMAX_SCALE_BASE_DIM))
@@ -237,7 +224,7 @@ def run_test_prefill_sparse_qkv_fp8[
 
     # Page lookup table (coprime shuffle).
     var lut_size = batch_size * max_pages_per_batch
-    var lookup_table_host = unsafe_alloc[UInt32](lut_size)
+    var lookup_table_host = List(length=lut_size, fill=UInt32(0))
     var page_offset = 0
     for bi in range(batch_size):
         var np = ceildiv(num_kv_tokens, PAGE_SIZE)
@@ -252,23 +239,20 @@ def run_test_prefill_sparse_qkv_fp8[
     # Random BF16 KV, quantized to FP8 at unit scale (no-scale mode), then
     # dequantized for the fp64 oracle so quant noise is common-mode.
     var kv_total = batch_size * num_kv_tokens * row_depth
-    var kv_bf16_host = unsafe_alloc[BFloat16](kv_total)
-    randn[.bfloat16](kv_bf16_host, kv_total, mean=0.0, standard_deviation=0.5)
+    var kv_bf16_host = List(length=kv_total, fill=BFloat16(0))
+    randn(kv_bf16_host, mean=0.0, standard_deviation=0.5)
 
     comptime scales_per_token = 1
     var total_phys_rows = total_pages * num_layers * PAGE_SIZE
 
-    var blocks_fp8_host = unsafe_alloc[Float8_e4m3fn](block_elems)
+    var blocks_fp8_host = List(length=block_elems, fill=Float8_e4m3fn(0))
     if num_layers > 1:
         for i in range(block_elems):
             blocks_fp8_host[i] = Float8_e4m3fn(
                 Float32(Int(i % 17) - 8) * Float32(0.5)
             )
-    else:
-        for i in range(block_elems):
-            blocks_fp8_host[i] = Float8_e4m3fn(0)
 
-    var kv_dequant_host = unsafe_alloc[BFloat16](kv_total)
+    var kv_dequant_host = List(length=kv_total, fill=BFloat16(0))
 
     for bi in range(batch_size):
         for t in range(num_kv_tokens):
@@ -292,10 +276,10 @@ def run_test_prefill_sparse_qkv_fp8[
 
     # Q: BF16 randn -> FP8 (unit scale) -> dequantized BF16 for the oracle.
     var q_elems = total_q_tokens * num_heads * row_depth
-    var q_bf16_host = unsafe_alloc[BFloat16](q_elems)
-    randn[.bfloat16](q_bf16_host, q_elems, mean=0.0, standard_deviation=0.5)
-    var q_fp8_host = unsafe_alloc[Float8_e4m3fn](q_elems)
-    var q_dequant_host = unsafe_alloc[BFloat16](q_elems)
+    var q_bf16_host = List(length=q_elems, fill=BFloat16(0))
+    randn(q_bf16_host, mean=0.0, standard_deviation=0.5)
+    var q_fp8_host = List(length=q_elems, fill=Float8_e4m3fn(0))
+    var q_dequant_host = List(length=q_elems, fill=BFloat16(0))
     for i in range(q_elems):
         var v = q_bf16_host[i].cast[.float32]()
         var v_clamped = min(max(v, -FP8_E4M3_MAX), FP8_E4M3_MAX)
@@ -304,7 +288,7 @@ def run_test_prefill_sparse_qkv_fp8[
         q_dequant_host[i] = fp8_v.cast[.bfloat16]()
 
     # Per-query token selection (coprime rotation).
-    var selected_tokens = unsafe_alloc[Int](total_q_tokens * topk)
+    var selected_tokens = List(length=total_q_tokens * topk, fill=Int(0))
     var sel_mult = _coprime_multiplier(num_kv_tokens)
     for bi in range(batch_size):
         for s in range(seq_len):
@@ -317,7 +301,7 @@ def run_test_prefill_sparse_qkv_fp8[
 
     # Sparse KV ref from DEQUANTIZED values.
     var kv_sparse_size = total_q_tokens * topk * row_depth
-    var kv_sparse = unsafe_alloc[BFloat16](kv_sparse_size)
+    var kv_sparse = List(length=kv_sparse_size, fill=BFloat16(0))
     for bi in range(batch_size):
         for s in range(seq_len):
             var bs = bi * seq_len + s
@@ -330,11 +314,11 @@ def run_test_prefill_sparse_qkv_fp8[
 
     # Host reference (consumes FP8-dequantized Q and KV -> common-mode noise).
     var out_elems = total_q_tokens * num_heads * V_DEPTH
-    var ref_host = unsafe_alloc[BFloat16](out_elems)
+    var ref_host = List(length=out_elems, fill=BFloat16(0))
     host_reference[.bfloat16](
-        q_dequant_host,
-        kv_sparse,
-        ref_host,
+        q_dequant_host.unsafe_ptr(),
+        kv_sparse.unsafe_ptr(),
+        ref_host.unsafe_ptr(),
         batch_size,
         seq_len,
         num_heads,
@@ -350,9 +334,7 @@ def run_test_prefill_sparse_qkv_fp8[
     var blocks_device = ctx.enqueue_create_buffer[.float8_e4m3fn](block_elems)
     ctx.enqueue_copy(blocks_device, blocks_fp8_host)
 
-    var cache_lengths_host = unsafe_alloc[UInt32](batch_size)
-    for bi in range(batch_size):
-        cache_lengths_host[bi] = UInt32(num_kv_tokens)
+    var cache_lengths_host = List(length=batch_size, fill=UInt32(num_kv_tokens))
     var cache_lengths_device = ctx.enqueue_create_buffer[.uint32](batch_size)
     ctx.enqueue_copy(cache_lengths_device, cache_lengths_host)
 
@@ -368,7 +350,7 @@ def run_test_prefill_sparse_qkv_fp8[
 
     # Per-query gather4 indices (sentinel 0xFFFFFFFF for masked positions).
     var total_indices = total_q_tokens * topk
-    var h_indices = unsafe_alloc[UInt32](total_indices)
+    var h_indices = List(length=total_indices, fill=UInt32(0))
     for bi in range(batch_size):
         for s in range(seq_len):
             var bs = bi * seq_len + s
@@ -391,9 +373,7 @@ def run_test_prefill_sparse_qkv_fp8[
     var reported_len = (
         valid_topk if topk_lengths_override < 0 else topk_lengths_override
     )
-    var h_topk_lengths = unsafe_alloc[UInt32](total_q_tokens)
-    for i in range(total_q_tokens):
-        h_topk_lengths[i] = UInt32(reported_len)
+    var h_topk_lengths = List(length=total_q_tokens, fill=UInt32(reported_len))
     var topk_lengths_device = ctx.enqueue_create_buffer[.uint32](total_q_tokens)
     ctx.enqueue_copy(topk_lengths_device, h_topk_lengths)
 
@@ -426,8 +406,8 @@ def run_test_prefill_sparse_qkv_fp8[
         kv_params,
         PAGE_SIZE,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     var kv_collection = Collection(
@@ -492,17 +472,16 @@ def run_test_prefill_sparse_qkv_fp8[
         group=num_heads,
     )
 
-    var attn_sink_ptr = Optional[ImmPointer[Float32, ImmutAnyOrigin]](None)
+    var attn_sink_ptr = Optional[ImmPointer[Float32, ImmAnyOrigin]](None)
     var sink_len = len(sink_values) if len(sink_values) > 0 else 1
     var sink_device = ctx.enqueue_create_buffer[.float32](sink_len)
     if len(sink_values) > 0:
-        var sink_host = unsafe_alloc[Float32](len(sink_values))
-        for i in range(len(sink_values)):
-            sink_host[i] = sink_values[i]
+        var sink_host = sink_values.copy()
         ctx.enqueue_copy(sink_device, sink_host)
         ctx.synchronize()
-        sink_host.unsafe_free()
-        attn_sink_ptr = Optional[ImmPointer[Float32, ImmutAnyOrigin]](
+        # Keep `sink_host` alive until its async copy completes.
+        _ = sink_host^
+        attn_sink_ptr = Optional[ImmPointer[Float32, ImmAnyOrigin]](
             sink_device.unsafe_ptr()
             .unsafe_bitcast[Float32]()
             .as_unsafe_any_origin()
@@ -527,11 +506,11 @@ def run_test_prefill_sparse_qkv_fp8[
 
     ctx.synchronize()
 
-    var out_host = unsafe_alloc[BFloat16](out_elems)
+    var out_host = List(length=out_elems, fill=BFloat16(0))
     ctx.enqueue_copy(out_host, out_device)
     ctx.synchronize()
 
-    # Verification gates: IDENTICAL to test_mla_prefill_sparse_kv_fp8.mojo.
+    # Verification gates: identical to the deleted sibling test.
     # DO NOT loosen. Native FP8 adds Q and P quantization; some cases may
     # exceed these — report honestly rather than widen.
     var max_err = Float64(0)
@@ -586,14 +565,8 @@ def run_test_prefill_sparse_qkv_fp8[
                         inf_ref += 1
 
     print(
-        "  DIAG: max_err=",
-        max_err,
-        " max_abs_actual=",
-        max_actual,
-        " num_nonzero=",
-        num_nonzero,
-        "/",
-        total_checked,
+        t"  DIAG: max_err= {max_err}  max_abs_actual= {max_actual} "
+        t" num_nonzero= {num_nonzero} / {total_checked}"
     )
 
     if nan_actual != 0 or inf_actual != 0 or nan_ref != 0 or inf_ref != 0:
@@ -652,17 +625,9 @@ def run_test_prefill_sparse_qkv_fp8[
             + String(atol)
         )
     print(
-        "  PASSED: max_err=",
-        max_err,
-        " mean_abs_err=",
-        mean_abs_err,
-        " cosine=",
-        cosine,
-        " n_err_gt_1e-2=",
-        n_err_gt_1em2,
-        " checked=",
-        total_checked,
-        " elements",
+        t"  PASSED: max_err= {max_err}  mean_abs_err= {mean_abs_err}  cosine="
+        t" {cosine}  n_err_gt_1e-2= {n_err_gt_1em2}  checked= {total_checked} "
+        t" elements"
     )
 
     _ = blocks_device
@@ -674,20 +639,11 @@ def run_test_prefill_sparse_qkv_fp8[
     _ = topk_lengths_device
     _ = sink_device
 
-    blocks_fp8_host.unsafe_free()
-    kv_bf16_host.unsafe_free()
-    kv_dequant_host.unsafe_free()
-    lookup_table_host.unsafe_free()
-    cache_lengths_host.unsafe_free()
-    q_bf16_host.unsafe_free()
-    q_fp8_host.unsafe_free()
-    q_dequant_host.unsafe_free()
-    kv_sparse.unsafe_free()
-    selected_tokens.unsafe_free()
-    ref_host.unsafe_free()
-    out_host.unsafe_free()
-    h_indices.unsafe_free()
-    h_topk_lengths.unsafe_free()
+    _ = blocks_fp8_host^
+    _ = cache_lengths_host^
+    _ = q_fp8_host^
+    _ = h_indices^
+    _ = h_topk_lengths^
 
 
 # ===-----------------------------------------------------------------------===#
@@ -730,20 +686,9 @@ def run_nope_native_512_prefill_fp8[
     production-scale shapes below affordable.
     """
     print(
-        "NoPE native 512 prefill (QKV FP8): ",
-        name,
-        " batch_size=",
-        batch_size,
-        " seq_len=",
-        seq_len,
-        " num_kv_tokens=",
-        num_kv_tokens,
-        " num_heads=",
-        num_heads,
-        " topk=",
-        topk,
-        " valid_topk=",
-        valid_topk,
+        t"NoPE native 512 prefill (QKV FP8):  {name}  batch_size= {batch_size} "
+        t" seq_len= {seq_len}  num_kv_tokens= {num_kv_tokens}  num_heads="
+        t" {num_heads}  topk= {topk}  valid_topk= {valid_topk}"
     )
     seed(0x5EED19)
 
@@ -778,7 +723,7 @@ def run_nope_native_512_prefill_fp8[
     # Page lookup table (coprime shuffle) -- shared by both arms, it only
     # depends on num_kv_tokens/batch_size.
     var lut_size = batch_size * max_pages_per_batch
-    var lookup_table_host = unsafe_alloc[UInt32](lut_size)
+    var lookup_table_host = List(length=lut_size, fill=UInt32(0))
     var page_offset = 0
     for bi in range(batch_size):
         var np = ceildiv(num_kv_tokens, PAGE_SIZE)
@@ -790,23 +735,17 @@ def run_nope_native_512_prefill_fp8[
             )
         page_offset += np
 
-    var cache_lengths_host = unsafe_alloc[UInt32](batch_size)
-    for bi in range(batch_size):
-        cache_lengths_host[bi] = UInt32(num_kv_tokens)
+    var cache_lengths_host = List(length=batch_size, fill=UInt32(num_kv_tokens))
 
     # One latent KV, quantized once to FP8, laid out at both widths so the
     # two arms see exactly the same FP8 bytes over [0, 512). The 576 copy's
     # extra 64 columns per row are zero; the 512 copy has no tail at all.
     var kv_total = batch_size * num_kv_tokens * V_DEPTH
-    var kv_bf16_host = unsafe_alloc[BFloat16](kv_total)
-    randn[.bfloat16](kv_bf16_host, kv_total, mean=0.0, standard_deviation=0.5)
+    var kv_bf16_host = List(length=kv_total, fill=BFloat16(0))
+    randn(kv_bf16_host, mean=0.0, standard_deviation=0.5)
 
-    var blocks_576_host = unsafe_alloc[Float8_e4m3fn](block_elems_576)
-    var blocks_512_host = unsafe_alloc[Float8_e4m3fn](block_elems_512)
-    for i in range(block_elems_576):
-        blocks_576_host[i] = Float8_e4m3fn(0)
-    for i in range(block_elems_512):
-        blocks_512_host[i] = Float8_e4m3fn(0)
+    var blocks_576_host = List(length=block_elems_576, fill=Float8_e4m3fn(0))
+    var blocks_512_host = List(length=block_elems_512, fill=Float8_e4m3fn(0))
 
     for bi in range(batch_size):
         for t in range(num_kv_tokens):
@@ -831,10 +770,10 @@ def run_nope_native_512_prefill_fp8[
     # Q at both widths, same FP8 bytes over [0, 512); 576's tail is zero.
     var q_elems_512 = total_q_tokens * num_heads * V_DEPTH
     var q_elems_576 = total_q_tokens * num_heads * QK_DEPTH
-    var q_bf16_host = unsafe_alloc[BFloat16](q_elems_512)
-    randn[.bfloat16](q_bf16_host, q_elems_512, mean=0.0, standard_deviation=0.5)
-    var q_512_host = unsafe_alloc[Float8_e4m3fn](q_elems_512)
-    var q_576_host = unsafe_alloc[Float8_e4m3fn](q_elems_576)
+    var q_bf16_host = List(length=q_elems_512, fill=BFloat16(0))
+    randn(q_bf16_host, mean=0.0, standard_deviation=0.5)
+    var q_512_host = List(length=q_elems_512, fill=Float8_e4m3fn(0))
+    var q_576_host = List(length=q_elems_576, fill=Float8_e4m3fn(0))
     for row in range(total_q_tokens * num_heads):
         for d in range(V_DEPTH):
             var v = q_bf16_host[row * V_DEPTH + d].cast[.float32]()
@@ -842,12 +781,10 @@ def run_nope_native_512_prefill_fp8[
             var fp8_v = v_clamped.cast[.float8_e4m3fn]()
             q_512_host[row * V_DEPTH + d] = fp8_v
             q_576_host[row * QK_DEPTH + d] = fp8_v
-        for d in range(V_DEPTH, QK_DEPTH):
-            q_576_host[row * QK_DEPTH + d] = Float8_e4m3fn(0)
 
     # Per-query token selection (coprime rotation) -- identical for both arms,
     # so the same physical rows get selected regardless of row_depth.
-    var selected_tokens = unsafe_alloc[Int](total_q_tokens * topk)
+    var selected_tokens = List(length=total_q_tokens * topk, fill=Int(0))
     var sel_mult = _coprime_multiplier(num_kv_tokens)
     for bi in range(batch_size):
         for s in range(seq_len):
@@ -861,7 +798,7 @@ def run_nope_native_512_prefill_fp8[
     # Per-query gather4 indices (sentinel 0xFFFFFFFF for masked positions) --
     # shared by both arms.
     var total_indices = total_q_tokens * topk
-    var h_indices = unsafe_alloc[UInt32](total_indices)
+    var h_indices = List(length=total_indices, fill=UInt32(0))
     for bi in range(batch_size):
         for s in range(seq_len):
             var bs = bi * seq_len + s
@@ -881,9 +818,7 @@ def run_nope_native_512_prefill_fp8[
     var reported_len = (
         valid_topk if topk_lengths_override < 0 else topk_lengths_override
     )
-    var h_topk_lengths = unsafe_alloc[UInt32](total_q_tokens)
-    for i in range(total_q_tokens):
-        h_topk_lengths[i] = UInt32(reported_len)
+    var h_topk_lengths = List(length=total_q_tokens, fill=UInt32(reported_len))
 
     # Device buffers.
     var blocks_576_device = ctx.enqueue_create_buffer[.float8_e4m3fn](
@@ -954,8 +889,8 @@ def run_nope_native_512_prefill_fp8[
         kv_params_576,
         PAGE_SIZE,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     var kv_collection_576 = Collection576(
@@ -972,8 +907,8 @@ def run_nope_native_512_prefill_fp8[
         kv_params_512,
         PAGE_SIZE,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     var kv_collection_512 = Collection512(
@@ -1055,7 +990,7 @@ def run_nope_native_512_prefill_fp8[
         kv_cache_576,
         indices_tt,
         topk_lengths_tt,
-        Optional[ImmPointer[Float32, ImmutAnyOrigin]](None),
+        Optional[ImmPointer[Float32, ImmAnyOrigin]](None),
         scale,
         Int32(topk),
         ctx,
@@ -1073,15 +1008,15 @@ def run_nope_native_512_prefill_fp8[
         kv_cache_512,
         indices_tt,
         topk_lengths_tt,
-        Optional[ImmPointer[Float32, ImmutAnyOrigin]](None),
+        Optional[ImmPointer[Float32, ImmAnyOrigin]](None),
         scale,
         Int32(topk),
         ctx,
     )
     ctx.synchronize()
 
-    var h576 = unsafe_alloc[BFloat16](out_elems)
-    var h512 = unsafe_alloc[BFloat16](out_elems)
+    var h576 = List(length=out_elems, fill=BFloat16(0))
+    var h512 = List(length=out_elems, fill=BFloat16(0))
     ctx.enqueue_copy(h576, out_576_device)
     ctx.enqueue_copy(h512, out_512_device)
     ctx.synchronize()
@@ -1094,15 +1029,11 @@ def run_nope_native_512_prefill_fp8[
             mismatches += 1
             if mismatches <= 5:
                 print(
-                    "  mismatch idx=",
-                    i,
-                    " padded576=",
-                    h576[i],
-                    " native512=",
-                    h512[i],
+                    t"  mismatch idx= {i}  padded576= {h576[i]}  native512="
+                    t" {h512[i]}"
                 )
     if mismatches > 0:
-        print("  FAILED: ", mismatches, "of", out_elems, "outputs differ")
+        print(t"  FAILED:  {mismatches} of {out_elems} outputs differ")
         raise Error("native-512 prefill QKV-FP8 does not match padded 576")
     assert_equal(mismatches, 0)
     print("  PASSED: native 512 is bit-identical to zero-padded 576")
@@ -1118,19 +1049,14 @@ def run_nope_native_512_prefill_fp8[
     _ = out_576_device
     _ = out_512_device
 
-    blocks_576_host.unsafe_free()
-    blocks_512_host.unsafe_free()
-    kv_bf16_host.unsafe_free()
-    lookup_table_host.unsafe_free()
-    cache_lengths_host.unsafe_free()
-    q_bf16_host.unsafe_free()
-    q_512_host.unsafe_free()
-    q_576_host.unsafe_free()
-    selected_tokens.unsafe_free()
-    h_indices.unsafe_free()
-    h_topk_lengths.unsafe_free()
-    h576.unsafe_free()
-    h512.unsafe_free()
+    _ = blocks_576_host^
+    _ = blocks_512_host^
+    _ = lookup_table_host^
+    _ = cache_lengths_host^
+    _ = q_512_host^
+    _ = q_576_host^
+    _ = h_indices^
+    _ = h_topk_lengths^
 
 
 def main() raises:
@@ -1152,6 +1078,14 @@ def main() raises:
             # GLM TP8 head count at the native row.
             run_test_prefill_sparse_qkv_fp8[8, 64, row_depth=512](
                 "b1_s1_h8_kv256_topk64_qkv_fp8_nope512", 1, 1, 256, ctx
+            )
+            run_test_prefill_sparse_qkv_fp8[128, 256, row_depth=512](
+                "b1_s4_h128_kv512_valid129_qkv_fp8_nope512",
+                1,
+                4,
+                512,
+                ctx,
+                valid_topk=129,
             )
 
             # ---------------- head=64 (cta_group=1) ----------------

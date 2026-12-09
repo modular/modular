@@ -35,7 +35,8 @@ from std.math import align_up, ceildiv
 from std.sys import size_of
 
 from max.gpu.compute.arch.mma_nvidia_sm100 import UMMAKind
-from max.gpu.host import DeviceContext, Dim, FuncAttribute
+from max.gpu.host import DeviceContext, Dim
+from max.gpu.host.nvidia import ClusterAttributeLaunchConfig
 from max.gpu.host.info import B200
 from max.gpu.host.nvidia.tma import TensorMapSwizzle, TMADescriptor
 from max.gpu.primitives.grid_controls import PDLLevel, pdl_launch_attributes
@@ -91,7 +92,11 @@ def grouped_matmul_block_scaled[
     TraceBufT: TraceBuf = NullTrace,
     swiglu_use_inplace: Bool = False,
     swiglu_inplace_token_per_lane: Bool = False,
+    # Find each CTA's first tile with a warp scan of the group slots (decode
+    # calls with more groups than routed rows); False keeps lane 0's walk.
+    first_tile_scan: Bool = False,
     RowScalesT: RowScales = NullRowScales,
+    grid_scale: Int = 1,
 ](
     c_device: TileTensor,
     a_device: TileTensor,
@@ -150,8 +155,13 @@ def grouped_matmul_block_scaled[
             staging for NVFP4 when `swiglu_use_inplace=True`. Each lane
             quantizes and stores one token's scale-factor block. Ignored
             for MXFP8. Defaults to `False`.
+        first_tile_scan: When `True`, every warp finds its CTA's first
+            tile with a warp scan of the group slots; `False` keeps lane
+            0's walk over them.
         RowScalesT: Per-row output scales type. Defaults to the no-op
             `NullRowScales`.
+        grid_scale: CTAs launched per SM. The scheduler strides the tile list
+            by the grid, so this only decides how many CTAs share the walk.
 
     Args:
         c_device: Output tensor (total_tokens, N).
@@ -248,25 +258,21 @@ def grouped_matmul_block_scaled[
     )
     comptime K = type_of(a_device).static_shape[1] * (2 if a_packed_fp4 else 1)
     comptime K_WEIGHT_BYTES = type_of(_b_device).static_shape[2]
-    comptime assert K_WEIGHT_BYTES * (2 if b_packed_fp4 else 1) == K, (
-        "activations and weights must span the same number of K elements, but"
-        " got "
-        + String(K)
-        + " and "
-        + String(K_WEIGHT_BYTES * (2 if b_packed_fp4 else 1))
+    comptime assert K_WEIGHT_BYTES * (2 if b_packed_fp4 else 1) == K, String(
+        t"activations and weights must span the same number of K elements, "
+        t"but got {K} and {K_WEIGHT_BYTES * (2 if b_packed_fp4 else 1)}"
     )
-    comptime assert K % 16 == 0, (
-        "Due to TMA limitations, K must be a multiple of 16 elements"
-        + " but got K = "
-        + String(K)
+    comptime assert K % 16 == 0, String(
+        t"Due to TMA limitations, K must be a multiple of 16 elements but "
+        t"got K = {K}"
     )
     # `cuTensorMapEncodeTiled` rejects an ALIGN16B packed-FP4 descriptor whose
     # innermost extent is not a multiple of 128. The descriptor helper only
     # `debug_assert`s that, which is compiled out at the default assert level,
     # so gate it here where K is comptime.
-    comptime assert not (a_packed_fp4 or b_packed_fp4) or K % 128 == 0, (
-        "packed FP4 requires K to be a multiple of 128 elements but got K = "
-        + String(K)
+    comptime assert not (a_packed_fp4 or b_packed_fp4) or K % 128 == 0, String(
+        t"packed FP4 requires K to be a multiple of 128 elements but got K "
+        t"= {K}"
     )
 
     # Reshape B from (num_experts, N, K bytes) to (num_experts * N, K bytes)
@@ -315,11 +321,7 @@ def grouped_matmul_block_scaled[
         transpose_b,
         config=config,
         static_N=expert_n,
-        cluster_shape=StaticTuple[Int32, 3](
-            Int32(config.cluster_shape[0]),
-            Int32(config.cluster_shape[1]),
-            Int32(config.cluster_shape[2]),
-        ),
+        cluster_shape=config.cluster_shape,
         pdl_level=pdl_level,
         fuse_swiglu=fuse_swiglu,
         SwiGLUOutputT=SwiGLUOutputT,
@@ -329,6 +331,7 @@ def grouped_matmul_block_scaled[
         TraceBufT=TraceBufT,
         swiglu_use_inplace=swiglu_use_inplace,
         swiglu_inplace_token_per_lane=swiglu_inplace_token_per_lane,
+        first_tile_scan=first_tile_scan,
         c_device_engine=type_of(c_device).Engine,
         offsets_engine=type_of(a_offsets).Engine,
         a_scale_offsets_engine=type_of(a_scale_offsets).Engine,
@@ -341,9 +344,6 @@ def grouped_matmul_block_scaled[
     # Shared memory size calculation
     comptime SmemType = KernelType.SmemType
     comptime smem_size = size_of[SmemType]()
-
-    # B200 SMEM limit
-    comptime b200_smem = B200.shared_memory_per_multiprocessor - 1024
 
     comptime g1_m128_m = (
         64 if not config.AB_swapped else config.output_tile_shape[0]
@@ -364,7 +364,7 @@ def grouped_matmul_block_scaled[
     # The TMA descriptor dim1 must equal the tile dim1 in that case.
     comptime _c_swizzle_elems = config.c_swizzle.bytes() // size_of[c_type]()
     comptime c_tma_tile_shape_1 = (
-        c_tma_tile_shape.element_types[1].static_value if _c_swizzle_elems
+        c_tma_tile_shape.Ts[1].static_value if _c_swizzle_elems
         == 0 else _c_swizzle_elems
     )
 
@@ -451,7 +451,7 @@ def grouped_matmul_block_scaled[
     comptime kernel = matmul_kernel.run
 
     var grid_dim = (
-        B200.sm_count,
+        B200.sm_count * grid_scale,
         1,
         1,
     )
@@ -464,7 +464,7 @@ def grouped_matmul_block_scaled[
 
     # Re-wrap 1D TileTensors with GMEMLayout1D to match the kernel's
     # expected types. The caller's TileTensors may have a different symbolic
-    # LayoutType (from _IntTupleToCoordLike) than the kernel's GMEMLayout1D.
+    # LayoutType (from the shape types) than the kernel's GMEMLayout1D.
     from structured_kernels.tile_types import GMEMLayout1D
 
     def _to_1d[
@@ -522,7 +522,7 @@ def grouped_matmul_block_scaled[
                 KernelType.CTileLayout,
                 KernelType.CDescLayout,
                 coord[
-                    c_tma_tile_shape.element_types[0].static_value,
+                    c_tma_tile_shape.Ts[0].static_value,
                     c_tma_tile_shape_1,
                 ],
                 swizzle_mode=config.c_swizzle,
@@ -558,22 +558,23 @@ def grouped_matmul_block_scaled[
             Int32(num_active_experts),
             UInt32(K),
             # AB_swapped: SFB data comes from a_scales.
-            rebind[ImmPointer[Scalar[sfa_dtype], ImmutAnyOrigin]](a_scales.ptr),
+            rebind[ImmPointer[Scalar[sfa_dtype], ImmAnyOrigin]](
+                a_scales.unsafe_ptr()
+            ),
             Int32(Int(a_scales.dim[1]()) * _sfb_K_TILE_ELEMS),
             Int32(Int(a_scales.dim[1]())),
             swiglu_out,
             trace_buf,
             row_scales,
-            grid_dim=grid_dim,
-            block_dim=block_threads,
-            cluster_dim=Dim(
-                cluster_shape[0], cluster_shape[1], cluster_shape[2]
+            execution_config=ClusterAttributeLaunchConfig(
+                grid_dim=grid_dim,
+                block_dim=block_threads,
+                cluster_dim=Dim(
+                    cluster_shape[0], cluster_shape[1], cluster_shape[2]
+                ),
+                shared_mem_bytes=smem_size,
+                attributes=pdl_launch_attributes(pdl_level),
             ),
-            shared_mem_bytes=smem_size,
-            func_attribute=FuncAttribute.MAX_DYNAMIC_SHARED_SIZE_BYTES(
-                UInt32(b200_smem)
-            ),
-            attributes=pdl_launch_attributes(pdl_level),
         )
     else:
         var a_tma_op = create_tma_tile[
@@ -635,22 +636,21 @@ def grouped_matmul_block_scaled[
             Int32(num_active_experts),
             UInt32(K),
             # Non-swapped: SFB data comes from _b_scales.
-            rebind[ImmPointer[Scalar[sfb_dtype], ImmutAnyOrigin]](
-                _b_scales.ptr
+            rebind[ImmPointer[Scalar[sfb_dtype], ImmAnyOrigin]](
+                _b_scales.unsafe_ptr()
             ),
             Int32(Int(_b_scales.dim[2]()) * _sfb_K_TILE_ELEMS),
             Int32(Int(_b_scales.dim[2]())),
             swiglu_out,
             trace_buf,
             row_scales,
-            grid_dim=grid_dim,
-            block_dim=block_threads,
-            cluster_dim=Dim(
-                cluster_shape[0], cluster_shape[1], cluster_shape[2]
+            execution_config=ClusterAttributeLaunchConfig(
+                grid_dim=grid_dim,
+                block_dim=block_threads,
+                cluster_dim=Dim(
+                    cluster_shape[0], cluster_shape[1], cluster_shape[2]
+                ),
+                shared_mem_bytes=smem_size,
+                attributes=pdl_launch_attributes(pdl_level),
             ),
-            shared_mem_bytes=smem_size,
-            func_attribute=FuncAttribute.MAX_DYNAMIC_SHARED_SIZE_BYTES(
-                UInt32(b200_smem)
-            ),
-            attributes=pdl_launch_attributes(pdl_level),
         )

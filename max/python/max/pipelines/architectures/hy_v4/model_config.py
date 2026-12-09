@@ -10,33 +10,69 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Configuration for Hy4 (``HYV4ForCausalLM``) models."""
+"""Configuration for Hy4 (``HYV4ForCausalLM``) and Hy4 VL models."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import ClassVar
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass, fields, replace
+from types import MappingProxyType
+from typing import Any, ClassVar
 
 from max.dtype import DType
 from max.graph import DeviceRef
+from max.nn.common_layers.quant_ops import is_fp8_block_quantized
 from max.nn.kv_cache import (
     KVCacheParamInterface,
     KVCacheQuantizationConfig,
+    MLAKVCacheParams,
     MultiKVCacheParams,
 )
 from max.nn.quant_config import QuantConfig
 from max.pipelines.kv_cache import cache_dtype_for_encoding
-from max.pipelines.lib import KVCacheConfig, MAXModelConfig, PipelineConfig
+from max.pipelines.lib import (
+    GraphRole,
+    KVCacheConfig,
+    MAXModelConfig,
+    PipelineConfig,
+)
 from max.pipelines.lib.config.model_config import _select_quantization_encoding
-from max.pipelines.lib.interfaces.arch_config import ArchConfigWithKVCache
+from max.pipelines.lib.interfaces.arch_config import (
+    ArchConfigWithKVCache,
+    ModelOutputConfig,
+)
 from max.pipelines.lib.pipeline_variants.utils import get_rope_theta
+from max.pipelines.lib.registration_runtime import (
+    DeploymentConfig,
+    ModuleRuntime,
+)
 from max.pipelines.lib.utils import upper_bounded_default
 from max.pipelines.modeling.config_enums import (
     SupportedEncoding,
     supported_encoding_dtype,
 )
+from max.pipelines.weights.quant import parse_quant_config
 from transformers import AutoConfig
 from typing_extensions import Self, override
+
+
+def check_parallelism(pipeline_config: PipelineConfig, n_devices: int) -> None:
+    """Raises unless several devices run tensor-parallel attention.
+
+    The routed experts split over the devices either way: each device runs
+    its own on every token and the outputs are summed, with no expert
+    dispatch, so ``ep_size`` may be 1 or the device count.
+    """
+    dp_degree = pipeline_config.model.data_parallel_degree
+    ep_size = pipeline_config.runtime.ep_size
+    if n_devices > 1 and (dp_degree != 1 or ep_size not in (1, n_devices)):
+        raise ValueError(
+            f"Hy4 on {n_devices} devices runs tensor-parallel attention with"
+            " its experts split over the devices: it needs"
+            f" data_parallel_degree 1 and ep_size 1 or {n_devices}, got"
+            f" {dp_degree} and {ep_size}"
+        )
 
 
 def full_indexer_layers(indexer_types: list[str]) -> list[int]:
@@ -45,8 +81,11 @@ def full_indexer_layers(indexer_types: list[str]) -> list[int]:
 
 
 @dataclass(kw_only=True)
-class HYV4Config(ArchConfigWithKVCache):
+class HYV4Config(ArchConfigWithKVCache, DeploymentConfig):
     """Configuration for Hy4 models (ModuleV3)."""
+
+    takes_batch_context_lengths: ClassVar[bool] = True
+    expert_parallel_communication: ClassVar[bool] = False
 
     DEFAULT_ENCODING: ClassVar[SupportedEncoding] = "float8_e4m3fn"
     SUPPORTED_ENCODINGS: ClassVar[set[SupportedEncoding]] = {"float8_e4m3fn"}
@@ -56,7 +95,6 @@ class HYV4Config(ArchConfigWithKVCache):
     devices: list[DeviceRef]
     quantization_encoding: SupportedEncoding | None = None
     quant_config: QuantConfig | None = None
-    max_batch_context_length: int = 131072
     max_seq_len: int
 
     vocab_size: int
@@ -90,6 +128,39 @@ class HYV4Config(ArchConfigWithKVCache):
     rope_theta: float
     max_position_embeddings: int
     num_nextn_predict_layers: int
+    dfly_draft: bool = False
+    """Whether the layers are the DFly2 drafter's: each attends with its
+    target layer's top-k and has no indexer, and block FP8 covers every
+    projection."""
+
+    def finalize(
+        self,
+        huggingface_config: AutoConfig,
+        state_dict: Mapping[str, Any],
+        outputs: ModelOutputConfig,
+    ) -> Self:
+        """Completes checkpoint quantization before the decoder is built."""
+        del outputs
+        return replace(
+            self,
+            quant_config=parse_quant_config(
+                huggingface_config, dict(state_dict), self.dtype
+            ),
+        )
+
+    def apply_runtime(self, runtime: ModuleRuntime) -> Self:
+        """Validates local expert sharding."""
+        n_devices = runtime.mesh.num_devices
+        if runtime.data_parallel_degree != 1 or runtime.ep_size not in (
+            1,
+            n_devices,
+        ):
+            raise ValueError(
+                "Hy4 requires tensor-parallel attention and local expert "
+                "sharding: data_parallel_degree must be 1 and ep_size must "
+                "be 1 or the device count"
+            )
+        return self
 
     def __post_init__(self) -> None:
         n = self.num_hidden_layers
@@ -99,11 +170,23 @@ class HYV4Config(ArchConfigWithKVCache):
                 f" mlp_layer_types ({len(self.mlp_layer_types)}) must both"
                 f" have num_hidden_layers ({n}) entries"
             )
-        if self.indexer_types[0] != "full":
+        if self.indexer_types[0] != "full" and not self.dfly_draft:
             raise ValueError(
                 "indexer_types[0] must be 'full': a 'shared' layer reuses the"
                 f" most recent full layer's top-k, got {self.indexer_types[0]!r}"
             )
+
+    @property
+    def projection_quant_config(self) -> QuantConfig | None:
+        """The quant config of the MLA projections, indexer and dense MLPs.
+
+        A block-FP8 checkpoint (Hy4-FP8) quantizes only ``o_proj``,
+        ``linear_gate`` and the routed experts of its target layers, so they
+        stay BF16 there; its DFly2 drafter quantizes every projection.
+        """
+        if is_fp8_block_quantized(self.quant_config) and not self.dfly_draft:
+            return None
+        return self.quant_config
 
     @property
     def num_key_value_heads(self) -> int:
@@ -112,10 +195,12 @@ class HYV4Config(ArchConfigWithKVCache):
 
     @property
     def qk_head_dim(self) -> int:
+        """The query and key width per head."""
         return self.qk_nope_head_dim + self.qk_rope_head_dim
 
     @property
     def full_indexer_layers(self) -> list[int]:
+        """The layers whose indexer runs at full width."""
         return full_indexer_layers(self.indexer_types)
 
     def indexer_cache_layer(self, layer_idx: int) -> int:
@@ -127,9 +212,11 @@ class HYV4Config(ArchConfigWithKVCache):
         return self.full_indexer_layers.index(layer_idx)
 
     def get_kv_params(self) -> KVCacheParamInterface:
+        """The KV cache parameters the config declares."""
         return self.kv_params
 
     def get_max_seq_len(self) -> int:
+        """The maximum sequence length the config allows."""
         return self.max_seq_len
 
     @classmethod
@@ -138,8 +225,10 @@ class HYV4Config(ArchConfigWithKVCache):
         huggingface_config: AutoConfig,
         model_config: MAXModelConfig,
     ) -> int:
+        """The checkpoint's context length, bounded by the config's."""
+        text_config = huggingface_config.get_text_config()
         return upper_bounded_default(
-            upper_bound=huggingface_config.max_position_embeddings,
+            upper_bound=text_config.max_position_embeddings,
             default=model_config.max_length,
         )
 
@@ -151,6 +240,8 @@ class HYV4Config(ArchConfigWithKVCache):
         kv_cache_config: KVCacheConfig,
         cache_dtype: DType,
     ) -> MultiKVCacheParams:
+        """Builds the MLA and indexer cache params for the devices."""
+        huggingface_config = huggingface_config.get_text_config()
         dp_degree = pipeline_config.model.data_parallel_degree
         speculative = pipeline_config.speculative
         # Every leaf of a cache tree must agree on these.
@@ -192,6 +283,10 @@ class HYV4Config(ArchConfigWithKVCache):
             speculative_method=speculative_method,
             num_draft_tokens=num_draft_tokens,
         )
+        assert isinstance(indexer, MLAKVCacheParams)
+        # The indexer's top-k picks its select from the host cache bound, so
+        # a capture keys on the select.
+        indexer = replace(indexer, dispatch_kind="dsa_indexer")
         return MultiKVCacheParams.from_params({"mla": mla, "indexer": indexer})
 
     @override
@@ -203,13 +298,16 @@ class HYV4Config(ArchConfigWithKVCache):
         *,
         max_seq_len: int,
     ) -> Self:
+        check_parallelism(
+            pipeline_config, len(pipeline_config.model.device_specs)
+        )
         model_config = model_config or pipeline_config.model
-        config = model_config.huggingface_config
-        if config is None:
+        if model_config.huggingface_config is None:
             raise ValueError(
                 f"HuggingFace config is required for"
                 f" '{model_config.model_path}', but config could not be loaded."
             )
+        config = model_config.huggingface_config.get_text_config()
         quantization_encoding = _select_quantization_encoding(
             model_config, cls.DEFAULT_ENCODING
         )
@@ -265,4 +363,138 @@ class HYV4Config(ArchConfigWithKVCache):
             num_nextn_predict_layers=getattr(
                 config, "num_nextn_predict_layers", 0
             ),
+        )
+
+
+def _compressed_tensors_quantizes(scheme: Mapping[str, Any], name: str) -> bool:
+    """Returns whether a compressed-tensors scheme quantizes module ``name``.
+
+    A module is quantized when a group targets it and ``ignore`` does not
+    list it; a ``re:`` entry matches from the start of the name.
+    """
+
+    def listed(patterns: list[str]) -> bool:
+        return any(
+            re.match(p[3:], name) if p.startswith("re:") else p == name
+            for p in patterns
+        )
+
+    targets = [
+        t for g in scheme["config_groups"].values() for t in g["targets"]
+    ]
+    return listed(targets) and not listed(scheme.get("ignore", []))
+
+
+@dataclass(frozen=True, kw_only=True)
+class HYV4VLVisionConfig:
+    """The vision tower and projector fields of ``vision_config``."""
+
+    hidden_size: int
+    intermediate_size: int
+    num_hidden_layers: int
+    num_attention_heads: int
+    num_channels: int
+    patch_size: int
+    spatial_merge_size: int
+    out_hidden_size: int
+    max_image_size: int
+    interpolate_mode: str
+    hidden_act: str
+    rms_norm_eps: float
+
+    @classmethod
+    def from_hf(cls, vision_config: Any) -> Self:
+        """Reads each field from the same-named ``vision_config`` key."""
+        return cls(
+            **{f.name: getattr(vision_config, f.name) for f in fields(cls)}
+        )
+
+
+@dataclass(frozen=True, kw_only=True)
+class HYV4DFlyConfig:
+    """The DFly2 drafter fields, from the top-level ``dfly_*`` keys."""
+
+    num_hidden_layers: int
+    block_size: int
+    mask_token_id: int
+    target_index_topk: int
+    target_index_layer: list[int]
+    target_kv_layers: list[int]
+
+    @classmethod
+    def from_hf(cls, huggingface_config: Any) -> Self:
+        """Reads each field from the ``dfly_``-prefixed key."""
+        return cls(
+            **{
+                f.name: getattr(huggingface_config, f"dfly_{f.name}")
+                for f in fields(cls)
+            }
+        )
+
+
+@dataclass(kw_only=True)
+class HYV4VLConfig(HYV4Config):
+    """Configuration for Hy4 VL (``HYV4VLForConditionalGeneration``).
+
+    The text fields come from ``text_config``.
+    """
+
+    weight_prefixes: ClassVar[Mapping[str, str]] = MappingProxyType(
+        {GraphRole.VISION: "vision_encoder."}
+    )
+
+    mrope_section: list[int]
+    mrope_interleaved: bool
+    vision: HYV4VLVisionConfig
+    dfly: HYV4DFlyConfig
+
+    @override
+    def finalize(
+        self,
+        huggingface_config: AutoConfig,
+        state_dict: Mapping[str, Any],
+        outputs: ModelOutputConfig,
+    ) -> Self:
+        """Keeps block FP8 on the attention layers the checkpoint quantizes.
+
+        The parser marks every layer; the checkpoint's ``ignore`` list leaves
+        layer 0's attention BF16. ``linear_gate`` follows ``o_proj``: the
+        scheme targets and ignores both together.
+        """
+        config = super().finalize(huggingface_config, state_dict, outputs)
+        quant = config.quant_config
+        if quant is None or not is_fp8_block_quantized(quant):
+            return config
+        scheme = huggingface_config.quantization_config
+        layers = {
+            i
+            for i in range(config.num_hidden_layers)
+            if _compressed_tensors_quantizes(
+                scheme, f"model.layers.{i}.self_attn.o_proj"
+            )
+        }
+        return replace(
+            config, quant_config=replace(quant, attn_quantized_layers=layers)
+        )
+
+    @override
+    @classmethod
+    def initialize(
+        cls,
+        pipeline_config: PipelineConfig,
+        model_config: MAXModelConfig | None = None,
+        *,
+        max_seq_len: int,
+    ) -> Self:
+        text = HYV4Config.initialize(
+            pipeline_config, model_config, max_seq_len=max_seq_len
+        )
+        hf = (model_config or pipeline_config.model).huggingface_config
+        rope = hf.get_text_config().rope_parameters
+        return cls(
+            **{f.name: getattr(text, f.name) for f in fields(text)},
+            mrope_section=list(rope["mrope_section"]),
+            mrope_interleaved=rope["mrope_interleaved"],
+            vision=HYV4VLVisionConfig.from_hf(hf.vision_config),
+            dfly=HYV4DFlyConfig.from_hf(hf),
         )

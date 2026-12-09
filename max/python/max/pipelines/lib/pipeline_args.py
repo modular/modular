@@ -10,16 +10,16 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-
 """User-facing input arguments for a MAX pipeline."""
 
 from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
-from max.config import ConfigFileModel, deep_merge_max_configs
+from cyclopts import Parameter
+from max.config import ConfigFileModel, ConfigModel, deep_merge_max_configs
 from max.driver import DeviceSpec
 from max.pipelines.diffusion.config import DenoisingCacheSettings
 from max.pipelines.kv_cache.config import KVCacheConfig
@@ -56,7 +56,7 @@ _logger = logging.getLogger("max.pipelines")
 
 # Sub-configs whose CLI flags are flat but whose config-file form is nested,
 # mapped to their dotted path in the PipelineArgs schema.
-_FLAT_KWARG_SUBTREES: tuple[tuple[str, type[ConfigFileModel]], ...] = (
+_FLAT_KWARG_SUBTREES: tuple[tuple[str, type[ConfigModel]], ...] = (
     ("speculative", SpeculativeConfig),
     ("lora", LoRAConfig),
     ("profiling", ProfilingConfig),
@@ -66,8 +66,8 @@ _FLAT_KWARG_SUBTREES: tuple[tuple[str, type[ConfigFileModel]], ...] = (
     ("kv_cache", KVCacheConfig),
 )
 
-# Inherited from ConfigFileModel by every sub-config, so they identify no
-# subtree; both are consumed at the top level.
+# PipelineArgs' own config-file fields: consumed at the top level by
+# from_flat_kwargs, never part of a subtree.
 _SHARED_CONFIG_FIELDS = frozenset({"config_file", "section_name"})
 
 # ``denoising_cache`` is a PipelineArgs section and a runtime field name.
@@ -87,12 +87,16 @@ def _nest_flat_kwargs(kwargs: dict[str, Any]) -> dict[str, Any]:
     """
     nested = dict(kwargs)
     for path, config_class in _FLAT_KWARG_SUBTREES:
+        names = (
+            field.alias or name
+            for name, field in config_class.model_fields.items()
+        )
         popped = {
-            field: nested.pop(field)
-            for field in config_class.model_fields
-            if field in nested
-            and field not in _SHARED_CONFIG_FIELDS
-            and field not in _SECTION_NAMES
+            name: nested.pop(name)
+            for name in names
+            if name in nested
+            and name not in _SHARED_CONFIG_FIELDS
+            and name not in _SECTION_NAMES
         }
         # ``None`` means "flag not supplied", so dropping it lets the config
         # file (then the field default) win instead of a placeholder.
@@ -112,6 +116,51 @@ def _nest_flat_kwargs(kwargs: dict[str, Any]) -> dict[str, Any]:
             section = {**existing_leaf, **section}
         target[leaf] = section
     return nested
+
+
+# Draft-model fields whose max serve flag is spelled differently from the
+# field name, mirroring click's _RENAMED_FLAGS and the --draft-devices alias.
+_DRAFT_FLAG_RENAMES = {
+    "device_specs": "devices",
+    "header_only_weights": "use-dummy-weights",
+}
+
+
+def _draft_flag_name(field_name: str) -> str:
+    """Spells a draft-model field's flat flag as ``max serve`` does."""
+    return "draft-" + _DRAFT_FLAG_RENAMES.get(field_name, field_name).replace(
+        "_", "-"
+    )
+
+
+CASCADE_LOCAL_MODEL_PATHS: frozenset[str] = frozenset(
+    {"dummy_textgen", "dummy_imgen"}
+)
+"""Model paths Cascade serves from in-process fixtures.
+
+These have no Hugging Face repository, config, or weights, so the manifest
+probe in :meth:`PipelineArgs.from_flat_kwargs` must skip them. Every other
+model path is probed on both serve paths. The builders that claim these names
+live in ``max.experimental.cascade.pipelines.all_pipelines``.
+"""
+
+CASCADE_ECHO_PREFIX = "echo:"
+"""Prefix that makes Cascade serve a real tokenizer with no model forward pass.
+
+The rest of the path names the tokenizer's Hugging Face repository, so it is
+probed like any other model.
+"""
+
+
+def is_cascade_local_model_path(model_path: str) -> bool:
+    """Return whether *model_path* names a Cascade in-process fixture.
+
+    Args:
+        model_path: The model path exactly as the user supplied it.
+    """
+    return model_path in CASCADE_LOCAL_MODEL_PATHS or model_path.startswith(
+        CASCADE_ECHO_PREFIX
+    )
 
 
 class PipelineArgs(ConfigFileModel):
@@ -135,6 +184,15 @@ class PipelineArgs(ConfigFileModel):
     Instances are immutable: assigning to a field after construction raises
     a pydantic ``ValidationError``.
     """
+
+    # Re-declared from ConfigFileModel: the serve entrypoint takes these flags
+    # itself and passes them to from_flat_kwargs, which owns the merge. Routing
+    # them into this model's constructor would make the ConfigFileModel
+    # validator load the YAML there, and a PipelineConfig-shaped recipe (a
+    # ``model:`` section) fails pydantic as an extra field.
+    config_file: str | None = None
+
+    section_name: str | None = None
 
     model_config = ConfigDict(arbitrary_types_allowed=True, frozen=True)
 
@@ -170,19 +228,37 @@ class PipelineArgs(ConfigFileModel):
     tokenizer_impl: str | None = Field(
         default=None,
         description=(
-            "Import path of an alternative tokenizer implementation, as "
-            "``'module.path:ClassName'``. Left unset, uses the HuggingFace "
-            "tokenizer."
+            "Import path of an alternative tokenizer, as "
+            "``'module.path:ClassName'``. On cascade it names the tokenizer "
+            "worker; left unset, a model the Mach fast tokenizer serves gets "
+            "it and any other model the HuggingFace tokenizer. On the "
+            "standard server it names the chat encoder; left unset, the fast "
+            "encoder that declares the checkpoint's ``tokenizer.json`` is "
+            "used, and the HuggingFace tokenizer when none does."
         ),
     )
 
-    cascade: bool = Field(
-        default=False,
+    model_worker_impl: str | None = Field(
+        default=None,
         description=(
-            "Route ``max serve`` to the experimental Cascade server "
-            "(:func:`max.experimental.cascade.serve.main.serve`) "
-            "instead of the standard API server + model worker path. The "
-            "constructed ``PipelineArgs`` is forwarded verbatim."
+            "[--cascade] Import path of an alternative model worker "
+            "implementation, as ``'module.path:ClassName'``. When this and "
+            "``tokenizer_impl`` are both unset, a build that carries Mach "
+            "serves on the Mach model worker. A Mach-only architecture takes "
+            "the Mach model worker whenever this is unset. Otherwise an unset "
+            "value uses the MAX Serve model worker."
+        ),
+    )
+
+    cascade: bool | None = Field(
+        default=None,
+        description=(
+            "Which server ``max serve`` runs. ``None`` (the default) picks per "
+            "model with :func:`max.pipelines.lib.serve_engine.select_engine`: "
+            "cascade with Mach for a model that migrated to Mach, the standard "
+            "API server and model worker otherwise. ``True`` serves on "
+            "cascade, on Mach whenever the build carries it, and ``False`` "
+            "serves on the standard server."
         ),
     )
 
@@ -190,7 +266,7 @@ class PipelineArgs(ConfigFileModel):
     # Fields from MAXModelConfig
     # ------------------------------------------------------------------ #
 
-    model_path: str = Field(
+    model_path: Annotated[str, Parameter(alias="--model")] = Field(
         default="",
         description=(
             "Accepts either a Hugging Face repository ID "
@@ -251,9 +327,11 @@ class PipelineArgs(ConfigFileModel):
         ),
     )
 
-    device_specs: list[DeviceSpec] = Field(
-        default_factory=_default_device_specs,
-        description=("Devices to run inference upon."),
+    device_specs: Annotated[list[DeviceSpec], Parameter(alias="--devices")] = (
+        Field(
+            default_factory=_default_device_specs,
+            description=("Devices to run inference upon."),
+        )
     )
 
     @field_validator("device_specs", mode="before")
@@ -269,7 +347,9 @@ class PipelineArgs(ConfigFileModel):
         ),
     )
 
-    header_only_weights: bool = Field(
+    header_only_weights: Annotated[
+        bool, Parameter(name="--use-dummy-weights")
+    ] = Field(
         default=False,
         description=(
             "Stand in header-only, zero-filled sparse copies of the safetensors "
@@ -301,6 +381,24 @@ class PipelineArgs(ConfigFileModel):
         ),
     )
 
+    max_image_dimension: int = Field(
+        default=8192,
+        gt=0,
+        description=(
+            "Largest width or height, in pixels, accepted for a generated "
+            "image or video request. Larger requests are rejected as invalid."
+        ),
+    )
+
+    max_diffusion_steps: int = Field(
+        default=100,
+        gt=0,
+        description=(
+            "Largest denoising step count accepted for a generated image or "
+            "video request. Larger requests are rejected as invalid."
+        ),
+    )
+
     enable_echo: bool = Field(
         default=False,
         description="Whether the model should be built with echo capabilities.",
@@ -324,6 +422,28 @@ class PipelineArgs(ConfigFileModel):
         description=("Data-parallelism parameter."),
     )
 
+    decode_context_parallel_degree: int = Field(
+        default=1,
+        description=(
+            "Decode context parallel degree; only `max export` offers it."
+        ),
+    )
+
+    decode_context_parallel_interleave: int = Field(
+        default=1,
+        description=(
+            "Decode context parallel interleave; only `max export` offers it."
+        ),
+    )
+
+    prefill_context_parallel: bool | None = Field(
+        default=None,
+        description=(
+            "Whether prefill steps run prefill context parallelism; only "
+            "`max export` offers it."
+        ),
+    )
+
     pool_embeddings: bool = Field(
         default=True,
         description="Whether to pool embedding outputs.",
@@ -334,7 +454,7 @@ class PipelineArgs(ConfigFileModel):
         description=("Maximum sequence length the model can process."),
     )
 
-    kv_cache: KVCacheConfig = Field(
+    kv_cache: Annotated[KVCacheConfig, Parameter(name="*")] = Field(
         default_factory=KVCacheConfig,
         description="The ``KVCacheConfig`` instance.",
     )
@@ -343,27 +463,29 @@ class PipelineArgs(ConfigFileModel):
     # Sub-configs mirroring the PipelineConfig schema
     # ------------------------------------------------------------------ #
 
-    runtime: PipelineRuntimeConfig = Field(
+    runtime: Annotated[PipelineRuntimeConfig, Parameter(name="*")] = Field(
         default_factory=PipelineRuntimeConfig,
         description="Runtime and scheduling configuration.",
     )
 
-    denoising_cache: DenoisingCacheSettings = Field(
-        default_factory=DenoisingCacheSettings,
-        description=(
-            "Denoising-cache settings (TaylorSeer / FBCache) for diffusion "
-            "pipelines. Unset fields resolve against the architecture's "
-            "declared defaults when the PipelineConfig is constructed."
-        ),
+    denoising_cache: Annotated[DenoisingCacheSettings, Parameter(name="*")] = (
+        Field(
+            default_factory=DenoisingCacheSettings,
+            description=(
+                "Denoising-cache settings (TaylorSeer / FBCache) for diffusion "
+                "pipelines. Unset fields resolve against the architecture's "
+                "declared defaults when the PipelineConfig is constructed."
+            ),
+        )
     )
     """User denoising-cache settings. Construction fills unset fields."""
 
-    sampling: SamplingConfig = Field(
+    sampling: Annotated[SamplingConfig, Parameter(name="*")] = Field(
         default_factory=SamplingConfig,
         description="Token sampling configuration.",
     )
 
-    profiling: ProfilingConfig = Field(
+    profiling: Annotated[ProfilingConfig, Parameter(name="*")] = Field(
         default_factory=ProfilingConfig,
         description="Profiling configuration.",
     )
@@ -372,17 +494,81 @@ class PipelineArgs(ConfigFileModel):
     # Sub-config objects (kept cohesive)
     # ------------------------------------------------------------------ #
 
-    lora: LoRAConfig | None = Field(
+    lora: Annotated[LoRAConfig | None, Parameter(name="*")] = Field(
         default=None,
         description="The LoRA config.",
     )
 
-    speculative: SpeculativeConfig | None = Field(
+    # ------------------------------------------------------------------ #
+    # On-the-fly quantization (assembled into QuantConfig in from_args)
+    # ------------------------------------------------------------------ #
+
+    quantization_format: str | None = Field(
         default=None,
-        description="The SpeculativeConfig.",
+        description=(
+            "On-the-fly quantizer format, such as ``nvfp4``. When set with "
+            "``targets``, :class:`~max.pipelines.lib.PipelineConfig` carries "
+            "a :class:`~max.nn.quant_config.QuantConfig` with "
+            "``source=QUANTIZE``."
+        ),
     )
 
-    draft_model: MAXModelConfig | None = Field(
+    targets: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Regexes searched for in each linear layer's module path, such as "
+            "``language_model.layers.0.mlp.down_proj``. Matching layers are "
+            "quantized. Required when ``quantization_format`` is set."
+        ),
+    )
+
+    error_report_dir: Path | None = Field(
+        default=None,
+        description=(
+            "Directory for per-weight quantization error dumps from "
+            "on-the-fly quantizers."
+        ),
+    )
+
+    verbose: bool = Field(
+        default=False,
+        description="Print the patched module before the quantizer count.",
+    )
+
+    mse_sweep_scales: bool = Field(
+        default=False,
+        description=(
+            "For NVFP4 on-the-fly quantizers, search multipliers of each "
+            "block's abs-max and keep the scale with the smallest "
+            "quantization MSE. Other formats ignore it."
+        ),
+    )
+
+    source_format: str | None = Field(
+        default=None,
+        description=(
+            "Assert that every targeted weight is stored as ``bf16`` or "
+            "``fp8``. When unset, each weight's own format decides."
+        ),
+    )
+
+    speculative: Annotated[SpeculativeConfig | None, Parameter(name="*")] = (
+        Field(
+            default=None,
+            description="The SpeculativeConfig.",
+        )
+    )
+
+    draft_model: Annotated[
+        MAXModelConfig | None,
+        Parameter(
+            name="*",
+            # Renames the same fields click renames for --draft-* flags
+            # (see _RENAMED_FLAGS in max._entrypoints.cli.config), so the
+            # draft spellings match max serve exactly.
+            name_transform=_draft_flag_name,
+        ),
+    ] = Field(
         default=None,
         description=(
             "Draft model configuration for speculative decoding. "
@@ -590,41 +776,33 @@ class PipelineArgs(ConfigFileModel):
 
         if manifest is None and model_kwarg is None:
             model_path = kwargs.get("model_path")
-            if model_path:
-                # TODO(Cascade): unskip this probe when Cascade gets rid of dummy pipelines
-                if kwargs.get("cascade"):
-                    _logger.warning(
-                        "HuggingFace manifest probing is disabled under "
-                        "``--cascade``; multi-component model detection is skipped "
-                        "for %r.",
-                        kwargs["model_path"],
-                    )
-                else:
-                    # KV-cache CLI flags are excluded from the probe, matching
-                    # the flat path's historical behavior: they are merged into
-                    # the main model's kv_cache during from_args(), and diffusion
-                    # manifests forbid extra kwargs.
-                    probe_kwargs = _strip_default_model_kwargs(
-                        {
-                            field: value
-                            for field, value in kwargs.items()
-                            if field in MAXModelConfig.model_fields
-                            and field not in ("model_path", "kv_cache")
-                        }
-                    )
-                    if isinstance(kwargs.get("kv_cache"), KVCacheConfig):
-                        probe_kwargs["kv_cache"] = kwargs["kv_cache"]
-                        probe_kwargs = _strip_default_model_kwargs(probe_kwargs)
-                    revision = probe_kwargs.pop(
-                        "huggingface_model_revision", None
-                    )
-                    probe = ModelManifest.from_model_path(
-                        model_path,
-                        revision=revision,
-                        **probe_kwargs,
-                    )
-                    if "main" not in probe:
-                        manifest = probe
+            # Cascade's in-process fixtures have no Hugging Face config, so
+            # probing them would reach the network for a repository that does
+            # not exist. Every real model is probed, on both serve paths.
+            if model_path and not is_cascade_local_model_path(model_path):
+                # KV-cache CLI flags are excluded from the probe, matching
+                # the flat path's historical behavior: they are merged into
+                # the main model's kv_cache during from_args(), and diffusion
+                # manifests forbid extra kwargs.
+                probe_kwargs = _strip_default_model_kwargs(
+                    {
+                        field: value
+                        for field, value in kwargs.items()
+                        if field in MAXModelConfig.model_fields
+                        and field not in ("model_path", "kv_cache")
+                    }
+                )
+                if isinstance(kwargs.get("kv_cache"), KVCacheConfig):
+                    probe_kwargs["kv_cache"] = kwargs["kv_cache"]
+                    probe_kwargs = _strip_default_model_kwargs(probe_kwargs)
+                revision = probe_kwargs.pop("huggingface_model_revision", None)
+                probe = ModelManifest.from_model_path(
+                    model_path,
+                    revision=revision,
+                    **probe_kwargs,
+                )
+                if "main" not in probe:
+                    manifest = probe
         elif manifest is not None and "main" in manifest:
             # An explicitly passed manifest is the canonical model source, so
             # flat model kwargs and kv-cache flags must be merged into it --

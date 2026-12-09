@@ -19,7 +19,6 @@ from std.sys.info import align_of
 from layout import Coord, TileTensor, UNKNOWN_VALUE, row_major
 from nn.attention.cpu.mha import flash_attention
 
-from std.utils import IndexList
 from std.utils.index import Index
 
 
@@ -72,8 +71,14 @@ def bench_attention[dtype: DType](mut m: Bench, spec: AttentionSpec) raises:
     rand(v_alloc.unsafe_span())
     rand(mask_alloc.unsafe_span())
 
+    # TODO(https://github.com/modular/modular/issues/7552): Drop the origin
+    # casts once a closure can pass a captured interior-origin pointer to a
+    # generic function.
     var q = (
-        TileTensor(q_alloc.unsafe_span(), row_major(len(q_alloc)))
+        TileTensor(
+            q_alloc.unsafe_ptr().unsafe_origin_cast[origin_of(q_alloc)](),
+            row_major(len(q_alloc)),
+        )
         .reshape(Coord(q_shape))
         .as_imm()
     )
@@ -96,31 +101,31 @@ def bench_attention[dtype: DType](mut m: Bench, spec: AttentionSpec) raises:
         .as_unsafe_any_origin()
     )
     var output = TileTensor(
-        output_alloc.unsafe_span(), row_major(len(output_alloc))
+        output_alloc.unsafe_ptr().unsafe_origin_cast[origin_of(output_alloc)](),
+        row_major(len(output_alloc)),
     ).reshape(Coord(q_shape))
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def input_k_fn[
-        simd_width: Int, _rank: Int
-    ](idx: IndexList[_rank]) {imm} -> SIMD[dtype, simd_width]:
-        comptime assert _rank == 3
-        return k.load[width=simd_width, alignment=align_of[dtype]()](Coord(idx))
+        simd_width: Int
+    ](idx: Coord) {imm} -> SIMD[dtype, simd_width]:
+        comptime assert idx.rank == 3
+        return k.load[width=simd_width, alignment=align_of[dtype]()](idx)
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def input_v_fn[
-        simd_width: Int, _rank: Int
-    ](idx: IndexList[_rank]) {imm} -> SIMD[dtype, simd_width]:
-        comptime assert _rank == 3
-        return v.load[width=simd_width, alignment=align_of[dtype]()](Coord(idx))
+        simd_width: Int
+    ](idx: Coord) {imm} -> SIMD[dtype, simd_width]:
+        comptime assert idx.rank == 3
+        return v.load[width=simd_width, alignment=align_of[dtype]()](idx)
 
     @inline(.always)
-    def mask_fn[
-        simd_width: Int, _rank: Int
-    ](idx: IndexList[_rank]) {imm} -> SIMD[dtype, simd_width]:
-        comptime assert _rank == 3
-        return mask.load[width=simd_width, alignment=align_of[dtype]()](
-            Coord(idx)
-        )
+    @__allow_legacy_any_origin_fields
+    def mask_fn[simd_width: Int](idx: Coord) {imm} -> SIMD[dtype, simd_width]:
+        comptime assert idx.rank == 3
+        return mask.load[width=simd_width, alignment=align_of[dtype]()](idx)
 
     comptime scale = 0.25
 
@@ -133,9 +138,9 @@ def bench_attention[dtype: DType](mut m: Bench, spec: AttentionSpec) raises:
                 input_v_fn,
                 mask_fn,
                 q,
-                kv_shape,
-                kv_shape,
-                mask_shape,
+                Coord(kv_shape),
+                Coord(kv_shape),
+                Coord(mask_shape),
                 output,
                 scale=scale,
             )

@@ -25,11 +25,12 @@ a tuple led by its name.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
-from typing import Any
+from collections.abc import Callable, Mapping, Sequence
+from typing import Any, Literal
 
 import numpy as np
 import pytest
+from max._kv_core import JengaBlockPool
 from max.dtype import DType
 from max.graph import DeviceRef
 from max.nn.kv_cache import KVCacheGroupId, MHAKVCacheParams
@@ -38,6 +39,9 @@ from max.nn.kv_cache.metrics import KVCacheMetrics
 from max.pipelines.context import TextContext, TokenBuffer
 from max.pipelines.kv_cache.config import KVConnectorConfig
 from max.pipelines.kv_cache.connectors import tier_connector
+from max.pipelines.kv_cache.connectors.dkv.connector import (
+    _DkvBatchTransfer,
+)
 from max.pipelines.kv_cache.kv_connector import (
     ByteCount,
     CompletedLookup,
@@ -45,6 +49,7 @@ from max.pipelines.kv_cache.kv_connector import (
     KVLoadFailed,
     KVLoadRefused,
     KVLookup,
+    KVProbe,
     KVTransfer,
 )
 from max.pipelines.kv_cache.paged_kv_cache import (
@@ -94,6 +99,8 @@ class ScriptedConnector:
         self._loads: list[str] = []
         self._transfers: list[ScriptedTransfer] = []
         self._calls: list[tuple[Any, ...]] = []
+        # Each offload's placement key, in call order.
+        self.placement_keys: list[int] = []
 
     # -- What the test scripts ----------------------------------------------
 
@@ -133,6 +140,7 @@ class ScriptedConnector:
         block_hashes: Sequence[bytes],
         replica_idx: int = 0,
         hint: bytes | None = None,
+        chain_start: int | None = None,
     ) -> Mapping[str, Sequence[bool]]:
         self._calls.append(("lookup", list(block_hashes), replica_idx, hint))
         return {
@@ -147,12 +155,17 @@ class ScriptedConnector:
         block_hashes: Sequence[bytes],
         replica_idx: int = 0,
         hint: bytes | None = None,
+        chain_start: int | None = None,
+        colocated_runs: Mapping[str, int] | None = None,
     ) -> KVLookup:
         return CompletedLookup(
             self.lookup(block_hashes, replica_idx=replica_idx, hint=hint)
         )
 
     def defers_lookup(self, replica_idx: int = 0) -> bool:
+        return False
+
+    def probe_is_lookup(self) -> bool:
         return False
 
     def load_lookup(
@@ -176,6 +189,14 @@ class ScriptedConnector:
         replica_idxs: Sequence[int],
         hint: bytes | None = None,
     ) -> Sequence[Mapping[str, Sequence[bool]]] | None:
+        return None
+
+    def start_probe(
+        self,
+        block_hashes: Sequence[bytes],
+        replica_idxs: Sequence[int],
+        hint: bytes | None = None,
+    ) -> KVProbe | None:
         return None
 
     def load(
@@ -212,7 +233,10 @@ class ScriptedConnector:
         block_ids: Mapping[str, Sequence[int]],
         block_hashes: Mapping[str, Sequence[bytes]],
         replica_idx: int = 0,
+        *,
+        placement_key: int,
     ) -> KVConnectorTransfer:
+        self.placement_keys.append(placement_key)
         self._calls.append(
             (
                 "offload",
@@ -294,6 +318,14 @@ def create_manager(
         max_batch_size=4,
         max_seq_len=5 * PAGE,
     )
+
+
+@pytest.fixture(autouse=True)
+def require_memory_owner_allocations(monkeypatch: pytest.MonkeyPatch) -> None:
+    def raw_allocation(pool: JengaBlockPool, leaf_id: str) -> None:
+        raise AssertionError("connector allocation bypassed its memory owner")
+
+    monkeypatch.setattr(JengaBlockPool, "alloc_block", raw_allocation)
 
 
 def make_manager(
@@ -461,7 +493,8 @@ def test_a_host_only_hit_touches_once_after_the_load(
     Nothing is on the device, so the prefix is pulled from the connector. The
     touch carries the root-anchored run the request reused, not the uncached
     tail past it, and fires after the load so that no touch the load makes
-    itself can invert it (CLIN-1533).
+    itself can invert it (CLIN-1533). It waits for the step, once the forward
+    has launched, so the allocation does not pay for it.
     """
     mgr, connector = make_manager(monkeypatch)
     hashes = leave_prompt_in_the_connector(mgr, connector)
@@ -472,8 +505,34 @@ def test_a_host_only_hit_touches_once_after_the_load(
     mgr.alloc(ctx)
 
     assert ctx.cached_prefix_external_length == PROMPT_PAGES * PAGE
-    assert call_names(connector) == ["lookup", "load", "touch"]
+    assert call_names(connector) == ["lookup", "load"]
+
+    run(mgr, ctx)
+
     assert calls_named(connector, "touch") == [("touch", hashes, 0)]
+
+
+def test_a_release_sends_the_admission_touch_before_its_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A request released before its step still has its admission touched.
+
+    The queued touch goes out first, so the release's re-ranking stays the
+    most recent.
+    """
+    mgr, connector = make_manager(monkeypatch)
+    hashes = leave_prompt_in_the_connector(mgr, connector)
+    ctx = make_ctx(PROMPT)
+    mgr.claim(ctx)
+    mgr.alloc(ctx)
+    assert calls_named(connector, "touch") == []
+
+    mgr.release(ctx)
+
+    assert calls_named(connector, "touch") == [
+        ("touch", hashes, 0),
+        ("touch", hashes, 0),
+    ]
 
 
 # ===--------------------------------------------------------------------=== #
@@ -505,6 +564,7 @@ def test_a_peer_copy_touches_the_full_sequence_for_the_serving_replica(
 
     assert second.cached_prefix_length == PROMPT_PAGES * PAGE
     assert second.cached_prefix_external_length == 0
+    run(mgr, second, replica_idx=1)
     assert calls_named(connector, "touch") == [("touch", hashes, 1)]
     assert calls_named(connector, "load") == []
     metrics = mgr.take_metrics_aggregated()
@@ -536,7 +596,7 @@ def test_a_peer_page_is_served_by_the_connector_when_copies_are_off(
 
     assert second.cached_prefix_length == PROMPT_PAGES * PAGE
     assert second.cached_prefix_external_length == PROMPT_PAGES * PAGE
-    assert call_names(connector) == ["lookup", "load", "touch"]
+    assert call_names(connector) == ["lookup", "load"]
     assert mgr.take_metrics_aggregated().cross_replica_blocks_copied == 0
 
 
@@ -651,14 +711,14 @@ def test_a_failure_the_scheduler_already_saw_still_blocks_the_commit(
 # ===--------------------------------------------------------------------=== #
 
 
-def test_an_offload_stops_at_the_first_evicted_page(
+def test_a_release_offloads_its_pages_before_freeing_them(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Pages evicted before the offload ran are left out, with their tail.
+    """A release sends what the request committed while it still holds it.
 
     The first request's four pages are committed but not yet sent when it
-    releases them and a second request takes two of them back. What reaches
-    the connector is the run up to the first page that is gone.
+    releases them, and a second request then takes every page back. The pages
+    reached the connector before they were freed, so none is lost.
     """
     # Five allocable pages: the first request holds all five.
     reference, reference_connector = make_manager(
@@ -674,29 +734,145 @@ def test_an_offload_stops_at_the_first_evicted_page(
     first = make_ctx(PROMPT)
     forward(mgr, first)
     mgr.release(first)
-    # One free page, then the tails of the released prefix: two are evicted.
-    squatter = make_ctx(3 * PAGE, offset=1000)
-    mgr.claim(squatter)
-    mgr.alloc(squatter)
-    run(mgr, squatter)
-
-    assert len(calls_named(connector, "offload")) == 1
-    assert offloaded_hashes(connector) == hashes[:2]
-
-
-def test_an_offload_of_pages_that_are_all_evicted_sends_nothing(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    mgr, connector = make_manager(monkeypatch, num_huge_blocks=6)
-    first = make_ctx(PROMPT)
-    forward(mgr, first)
-    mgr.release(first)
     squatter = make_ctx(5 * PAGE, offset=1000)
     mgr.claim(squatter)
     mgr.alloc(squatter)
     mgr.runtime_inputs([[squatter]])
 
-    assert calls_named(connector, "offload") == []
+    assert len(calls_named(connector, "offload")) == 1
+    assert offloaded_hashes(connector) == hashes
+
+
+@pytest.mark.parametrize(
+    "immediate", [True, False], ids=["immediate", "deferred"]
+)
+@pytest.mark.parametrize("outcome", ["refused", "allocated", "dedup"])
+def test_dkv_offload_completion_uses_actual_external_residency(
+    monkeypatch: pytest.MonkeyPatch,
+    immediate: bool,
+    outcome: Literal["refused", "allocated", "dedup"],
+) -> None:
+    """A completed offload releases pins; only stored hashes yield a hit."""
+    mgr, connector = make_manager(monkeypatch)
+    (leaf_id,) = connector.leaves
+    pool = mgr.pools[0]
+    prefix_cache = pool.prefix_caches[leaf_id]
+    original_offload = connector.offload
+    handles: list[tuple[ScriptedTransfer, list[bytes]]] = []
+    events: list[_DkvBatchTransfer] = []
+
+    def offload(
+        block_ids: Mapping[str, Sequence[int]],
+        block_hashes: Mapping[str, Sequence[bytes]],
+        replica_idx: int = 0,
+        *,
+        placement_key: int,
+    ) -> KVConnectorTransfer:
+        handle = original_offload(
+            block_ids,
+            block_hashes,
+            replica_idx=replica_idx,
+            placement_key=placement_key,
+        )
+        assert isinstance(handle, ScriptedTransfer)
+        hashes = list(block_hashes[leaf_id])
+        if outcome == "dedup":
+            assert set(hashes) <= connector.held[leaf_id]
+        if immediate and outcome == "allocated":
+            connector.hold(hashes)
+        handle.done = immediate
+        handles.append((handle, hashes))
+        event = _DkvBatchTransfer([handle], block_ids)
+        events.append(event)
+        return event
+
+    def complete_offloads() -> None:
+        for handle, hashes in handles:
+            if not handle.done and outcome == "allocated":
+                connector.hold(hashes)
+            # PyO3's synchronize returns None even for a refused save; its
+            # terminal poll is True, never a failure-valued False.
+            synchronize: Callable[[], object] = handle.synchronize
+            assert synchronize() is None
+            assert handle.is_complete() is True
+        mgr.poll_transfers()
+        assert all(event.is_complete() for event in events)
+        assert not mgr.pending_transfers_exist(0)
+
+    monkeypatch.setattr(connector, "offload", offload)
+    # dKV owns its server-side lifetime; resetting G0 does not purge it.
+    monkeypatch.setattr(connector, "reset_prefix_cache", lambda: None)
+    prompt_pages = 2
+    prompt = prompt_pages * PAGE + 1
+    for _ in range(2 if outcome == "refused" else 1):
+        source = make_ctx(prompt)
+        forward(mgr, source)
+        assert len(prefix_cache) == prompt_pages
+        if outcome == "dedup":
+            connector.hold(prefix_cache.keys())
+        sources = prefix_cache.values()
+        refs = [block.ref_cnt for block in sources]
+        posted = len(events)
+
+        mgr.offload(0)
+
+        assert len(events) == posted + 1
+        assert mgr.pending_transfers_exist(0) is (not immediate)
+        assert [block.ref_cnt for block in sources] == [
+            ref + (not immediate) for ref in refs
+        ]
+        assert bool(connector.held[leaf_id]) is (
+            outcome == "dedup" or (immediate and outcome == "allocated")
+        )
+        complete_offloads()
+        assert [block.ref_cnt for block in sources] == refs
+
+        # Leave a new decode page queued for release to offload, so draining
+        # only the earlier save cannot make the empty-G0 check pass.
+        for _ in range(PAGE):
+            mgr.alloc(source)
+            run(mgr, source)
+            if len(prefix_cache) > prompt_pages:
+                break
+        assert len(prefix_cache) == prompt_pages + 1
+        if outcome == "dedup":
+            connector.hold(prefix_cache.keys())
+        sources = prefix_cache.values()
+        posted = len(events)
+        mgr.release(source)
+        assert len(events) == posted + 1
+        assert mgr.pending_transfers_exist(0) is (not immediate)
+        complete_offloads()
+        assert all(block.ref_cnt == 0 for block in sources)
+
+        stored = set(connector.held[leaf_id])
+        assert len(stored) == (0 if outcome == "refused" else prompt_pages + 1)
+        mgr.reset_prefix_cache()
+        assert not prefix_cache, "a device hit would hide a refused save"
+        assert mgr.block_count().free == mgr.block_count().total
+        assert connector.held[leaf_id] == stored
+        connector.take_calls()
+
+        fresh = make_ctx(prompt)
+        assert fresh.request_id != source.request_id
+        (hits,) = mgr.get_prefix_cache_hit_counts(fresh)
+        expected = 0 if outcome == "refused" else prompt_pages
+        assert (hits.device_blocks, hits.external_blocks) == (0, expected)
+        mgr.claim(fresh)
+        event = mgr.alloc(fresh)
+        assert event.is_complete()
+        assert fresh.cached_prefix_external_length == expected * PAGE
+        assert fresh.tokens.processed_length == expected * PAGE
+        assert fresh.tokens.active_length == prompt - expected * PAGE
+        assert bool(calls_named(connector, "load")) is (outcome != "refused")
+        run(mgr, fresh)
+        assert fresh.tokens.processed_length == prompt
+        mgr.release(fresh)
+        complete_offloads()
+        assert connector.held[leaf_id] == stored
+        mgr.reset_prefix_cache()
+        assert not prefix_cache
+        assert mgr.block_count().free == mgr.block_count().total
 
 
 def test_runs_reach_the_connector_in_commit_order(
@@ -723,6 +899,35 @@ def test_runs_reach_the_connector_in_commit_order(
         probe = make_ctx(2 * PAGE + 1, offset=0 if ctx is first else 1000)
         (hits,) = mgr.get_prefix_cache_hit_counts(probe)
         assert hits.device_blocks == 2
+
+
+def test_later_batches_of_one_request_keep_its_placement_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A request's prefill and decode commits offload under one key.
+
+    A second request that extends the first's prefix offloads only its own
+    pages, under a key of its own, so a connector keeps each request's blocks
+    together and spreads distinct requests.
+    """
+    mgr, connector = make_manager(monkeypatch)
+    first = make_ctx(2 * PAGE + 1)
+    forward(mgr, first)
+    settle(mgr)
+    for _ in range(PAGE):
+        mgr.alloc(first)
+        run(mgr, first)
+    settle(mgr)
+    second = make_ctx(4 * PAGE + 1)
+    forward(mgr, second)
+    settle(mgr)
+
+    runs = [len(call[2][0]) for call in calls_named(connector, "offload")]
+    assert runs == [2, 1, 2], "prefill, then a decode commit, then the suffix"
+    keys = connector.placement_keys
+    assert keys[0] == keys[1], "a decode commit keeps its request's key"
+    assert keys[2] != keys[0], "another request offloads under its own key"
+    assert all(0 <= key < 2**64 for key in keys)
 
 
 def test_paging_to_host_on_cpu_raises(

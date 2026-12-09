@@ -25,11 +25,11 @@ from std.collections.string.string_span import _get_kgen_string
 @inline(.nodebug)
 def inlined_assembly[
     asm: StaticString,
-    result_type: TrivialRegisterPassable,
-    *types: AnyType,
+    ResultType: TrivialRegisterPassable,
+    *Ts: AnyType,
     constraints: StaticString,
     has_side_effect: Bool = True,
-](*args: *types) -> result_type:
+](*args: *Ts) -> ResultType:
     """Generates inline assembly code with the given constraints and arguments.
 
     This function allows embedding raw assembly instructions directly into Mojo
@@ -68,9 +68,9 @@ def inlined_assembly[
         asm: The assembly instruction string. Use `$0`, `$1`, etc. to reference
             operands, where `$0` is the output (if any) and subsequent numbers
             are inputs in order.
-        result_type: The return type of the assembly operation. Use `NoneType`
+        ResultType: The return type of the assembly operation. Use `NoneType`
             for assembly that produces no result.
-        types: The types of the input arguments.
+        Ts: The types of the input arguments.
         constraints: LLVM-style constraint string specifying register allocation
             and operand placement. The output constraint comes first (prefixed
             with `=`), followed by input constraints separated by commas.
@@ -84,27 +84,29 @@ def inlined_assembly[
         args: The input arguments to pass to the assembly instruction.
 
     Returns:
-        The result of the assembly operation, or `None` if `result_type` is
+        The result of the assembly operation, or `None` if `ResultType` is
         `NoneType`."""
     var loaded_pack = args.get_loaded_kgen_pack()
 
     comptime asm_kgen_string = _get_kgen_string[asm]()
     comptime constraints_kgen_string = _get_kgen_string[constraints]()
 
-    comptime if result_type == NoneType:
+    comptime if ResultType == NoneType:
         __mlir_op.`pop.inline_asm`[
             _type=None,
             assembly=asm_kgen_string,
             constraints=constraints_kgen_string,
             hasSideEffects=has_side_effect.__mlir_i1__(),
             isStackAligned=False.__mlir_i1__(),
+            expandPackOperandIdx=__mlir_attr.`0 : index`,
         ](loaded_pack)
-        return rebind[result_type](None)
+        return rebind[ResultType](None)
     else:
         return __mlir_op.`pop.inline_asm`[
-            _type=result_type,
+            _type=ResultType,
             assembly=asm_kgen_string,
             constraints=constraints_kgen_string,
             hasSideEffects=has_side_effect.__mlir_i1__(),
             isStackAligned=False.__mlir_i1__(),
+            expandPackOperandIdx=__mlir_attr.`0 : index`,
         ](loaded_pack)

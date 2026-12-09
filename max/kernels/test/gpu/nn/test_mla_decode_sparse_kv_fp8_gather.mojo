@@ -44,7 +44,7 @@ covered by `test_mla_decode_sparse_kv_fp8.mojo` and friends.
 from std.math import ceildiv, exp, isnan
 from std.memory import bitcast
 
-from max.gpu.host import DeviceAttribute, DeviceContext, default_accelerator
+from max.gpu.host import DeviceContext, default_accelerator
 from internal_utils.fp8_utils import cast_saturating
 from kv_cache.types import KVCacheStaticParams, PagedKVCacheCollection
 from layout import (
@@ -53,11 +53,15 @@ from layout import (
     TileTensor,
     row_major,
 )
-from layout.tile_layout import Layout as TileLayout
+from layout.layout import Layout
 from nn.attention.gpu.mha_decode_partition_heuristic import (
     amd_sparse_mla_decode_num_partitions,
 )
-from nn.attention.gpu.mla import flare_mla_decoding, flare_mla_decoding_rows
+from nn.attention.gpu.mla import (
+    AMDMLA,
+    flare_mla_decoding,
+    flare_mla_decoding_rows,
+)
 from nn.attention.gpu.mla_graph import (
     _AMD_SPARSE_MLA_GATHER_VEC,
     _AMD_SPARSE_MLA_ROW_VALID_LENGTHS_THREADS,
@@ -65,12 +69,12 @@ from nn.attention.gpu.mla_graph import (
     _amd_sparse_mla_gather_kv_rows_and_lengths,
     _amd_sparse_mla_row_valid_lengths,
     mla_decode_branch_fp8,
+    AMDMLAGraph,
 )
 from nn.attention.mha_mask import NullMask, PaddingMask
 from nn.attention.mha_operand import KVCacheMHAOperand, SparseRowsMHAOperand
 from nn.attention.mha_utils import MHAConfig, NonNullPointer
 from std.testing import assert_raises, assert_true
-from std.utils import IndexList
 from std.utils.numerics import nan
 
 comptime KV_LATENT_DIM = 512
@@ -176,7 +180,7 @@ def _run_case[
     var max_pages_per_batch = ceildiv(num_keys, PAGE_SIZE)
     var total_pages = batch_size * max_pages_per_batch
 
-    var block_shape = IndexList[6](
+    var block_shape = (
         total_pages,
         1,
         NUM_LAYERS,
@@ -306,8 +310,8 @@ def _run_case[
         kv_params,
         PAGE_SIZE,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     var kv_collection = Collection(
@@ -321,7 +325,7 @@ def _run_case[
 
     var q_padded = TileTensor(
         q_device.unsafe_ptr(),
-        TileLayout(
+        Layout(
             (batch_size, Idx[1], Idx[num_heads], Idx[K_CACHE_DIM]),
             (
                 Idx[num_heads * K_CACHE_DIM],
@@ -333,7 +337,7 @@ def _run_case[
     )
     var out_padded = TileTensor(
         out_device.unsafe_ptr(),
-        TileLayout(
+        Layout(
             (batch_size, Idx[1], Idx[num_heads], Idx[KV_LATENT_DIM]),
             (
                 Idx[num_heads * KV_LATENT_DIM],
@@ -419,6 +423,7 @@ def _run_case[
         flare_mla_decoding[
             config=MHAConfig[dtype](num_heads, K_CACHE_DIM),
             decoding_warp_split_k=False,
+            kernels=AMDMLA,
         ](
             out_padded,
             q_padded,
@@ -439,6 +444,7 @@ def _run_case[
         flare_mla_decoding[
             config=MHAConfig[dtype](num_heads, K_CACHE_DIM),
             decoding_warp_split_k=False,
+            kernels=AMDMLA,
         ](
             out_padded,
             q_padded,
@@ -588,36 +594,14 @@ def _check[
                 if _mismatch(g, r):
                     num_bad += 1
         print(
-            "  [",
-            name,
-            "] batch=",
-            bi,
-            " topk_len=",
-            topk_lengths_list[bi],
-            " max_abs=",
-            b_max_abs,
-            " max_rel=",
-            b_max_rel,
+            t"  [ {name} ] batch= {bi}  topk_len= {topk_lengths_list[bi]} "
+            t" max_abs= {b_max_abs}  max_rel= {b_max_rel}"
         )
 
     print(
-        "[",
-        name,
-        "] sparse_mla=",
-        sparse_mla,
-        " overall max_abs=",
-        max_abs,
-        " max_rel=",
-        max_rel,
-        " mismatches=",
-        num_bad,
-        " / ",
-        out_size,
-        " (atol=",
-        ATOL,
-        " rtol=",
-        RTOL,
-        ")",
+        t"[ {name} ] sparse_mla= {sparse_mla}  overall max_abs= {max_abs} "
+        t" max_rel= {max_rel}  mismatches= {num_bad}  /  {out_size}  (atol="
+        t" {ATOL}  rtol= {RTOL} )"
     )
 
     # RED control for the comparison: a NaN-poisoned output must count.
@@ -681,7 +665,7 @@ def _check_s_gt_1_guard(ctx: DeviceContext) raises:
         num_heads=KV_NUM_HEADS, head_size=K_CACHE_DIM, is_mla=True
     )
 
-    var block_shape = IndexList[6](
+    var block_shape = (
         total_pages,
         1,
         NUM_LAYERS,
@@ -732,8 +716,8 @@ def _check_s_gt_1_guard(ctx: DeviceContext) raises:
         kv_params,
         PAGE_SIZE,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     var kv_collection = Collection(
@@ -843,9 +827,9 @@ def _check_s_gt_1_guard(ctx: DeviceContext) raises:
     @always_inline
     def kv_input_fn[
         width: Int
-    ](coords: IndexList[2]) {var kv_in_tt} -> SIMD[dtype, width]:
+    ](coords: Coord[Int, Int]) {var kv_in_tt} -> SIMD[dtype, width]:
         comptime assert type_of(kv_in_tt).flat_rank == 2
-        return kv_in_tt.load[width=width](Coord(coords))
+        return kv_in_tt.load[width=width](coords)
 
     with assert_raises(contains="one query token per sequence"):
         mla_decode_branch_fp8[
@@ -853,9 +837,9 @@ def _check_s_gt_1_guard(ctx: DeviceContext) raises:
             n_scale_granularity=n_scale_gran,
             k_scale_granularity=k_scale_gran,
             mask_str="causal",
-            target="gpu",
             sparse_mla=True,
             fp8_q=True,
+            kernels=AMDMLAGraph,
         ](
             out_tt,
             q_tt,
@@ -1066,8 +1050,8 @@ def _run_lagged_decode[
         kv_params,
         PAGE_SIZE,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     var kv_collection = Collection(
@@ -1121,9 +1105,9 @@ def _run_lagged_decode[
     @always_inline
     def kv_input_fn[
         width: Int
-    ](coords: IndexList[2]) {var kv_in_tt} -> SIMD[dtype, width]:
+    ](coords: Coord[Int, Int]) {var kv_in_tt} -> SIMD[dtype, width]:
         comptime assert type_of(kv_in_tt).flat_rank == 2
-        return kv_in_tt.load[width=width](Coord(coords))
+        return kv_in_tt.load[width=width](coords)
 
     comptime if with_topk_lengths:
         mla_decode_branch_fp8[
@@ -1131,9 +1115,9 @@ def _run_lagged_decode[
             n_scale_granularity=n_scale_gran,
             k_scale_granularity=k_scale_gran,
             mask_str="causal",
-            target="gpu",
             sparse_mla=True,
             fp8_q=True,
+            kernels=AMDMLAGraph,
         ](
             out_tt,
             q_tt,
@@ -1163,9 +1147,9 @@ def _run_lagged_decode[
             n_scale_granularity=n_scale_gran,
             k_scale_granularity=k_scale_gran,
             mask_str="causal",
-            target="gpu",
             sparse_mla=True,
             fp8_q=True,
+            kernels=AMDMLAGraph,
         ](
             out_tt,
             q_tt,
@@ -1286,12 +1270,9 @@ def _check_selection_lag_end_to_end(ctx: DeviceContext) raises:
                 ):
                     bad += 1
             print(
-                "  [selection_lag] in place (np=",
-                num_partitions,
-                " topk_lengths=",
-                with_topk_lengths,
-                ") vs gather mismatches:",
-                bad,
+                t"  [selection_lag] in place (np= {num_partitions} "
+                t" topk_lengths= {with_topk_lengths} ) vs gather mismatches:"
+                t" {bad}"
             )
             assert_true(
                 bad == 0, "the in-place decode arm differs from the gather"
@@ -1344,7 +1325,7 @@ def _run_sentinel_case[
     var max_pages_per_batch = ceildiv(num_keys, PAGE_SIZE)
     var total_pages = batch_size * max_pages_per_batch
 
-    var block_shape = IndexList[6](
+    var block_shape = (
         total_pages,
         1,
         NUM_LAYERS,
@@ -1490,8 +1471,8 @@ def _run_sentinel_case[
         kv_params,
         PAGE_SIZE,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     var kv_collection = Collection(
@@ -1505,7 +1486,7 @@ def _run_sentinel_case[
 
     var q_padded = TileTensor(
         q_device.unsafe_ptr(),
-        TileLayout(
+        Layout(
             (batch_size, Idx[1], Idx[num_heads], Idx[K_CACHE_DIM]),
             (
                 Idx[num_heads * K_CACHE_DIM],
@@ -1517,7 +1498,7 @@ def _run_sentinel_case[
     )
     var out_padded = TileTensor(
         out_device.unsafe_ptr(),
-        TileLayout(
+        Layout(
             (batch_size, Idx[1], Idx[num_heads], Idx[KV_LATENT_DIM]),
             (
                 Idx[num_heads * KV_LATENT_DIM],
@@ -1611,6 +1592,7 @@ def _run_sentinel_case[
         flare_mla_decoding[
             config=MHAConfig[dtype](num_heads, K_CACHE_DIM),
             decoding_warp_split_k=False,
+            kernels=AMDMLA,
         ](
             out_padded,
             q_padded,
@@ -1629,6 +1611,7 @@ def _run_sentinel_case[
         flare_mla_decoding[
             config=MHAConfig[dtype](num_heads, K_CACHE_DIM),
             decoding_warp_split_k=False,
+            kernels=AMDMLA,
         ](
             out_padded,
             q_padded,
@@ -1788,36 +1771,14 @@ def _check_sentinel[
                 if _mismatch(g, r):
                     num_bad += 1
         print(
-            "  [",
-            name,
-            "] batch=",
-            bi,
-            " sentinel=",
-            sentinel_positions[bi],
-            " max_abs=",
-            b_max_abs,
-            " max_rel=",
-            b_max_rel,
+            t"  [ {name} ] batch= {bi}  sentinel= {sentinel_positions[bi]} "
+            t" max_abs= {b_max_abs}  max_rel= {b_max_rel}"
         )
 
     print(
-        "[",
-        name,
-        "] use_derived_valid_lengths=",
-        use_derived_valid_lengths,
-        " overall max_abs=",
-        max_abs,
-        " max_rel=",
-        max_rel,
-        " mismatches=",
-        num_bad,
-        " / ",
-        out_size,
-        " (atol=",
-        ATOL,
-        " rtol=",
-        RTOL,
-        ")",
+        t"[ {name} ] use_derived_valid_lengths= {use_derived_valid_lengths} "
+        t" overall max_abs= {max_abs}  max_rel= {max_rel}  mismatches="
+        t" {num_bad}  /  {out_size}  (atol= {ATOL}  rtol= {RTOL} )"
     )
 
     if expect_pass:
@@ -1972,8 +1933,8 @@ def _check_closed_form_lengths[
         kv_params,
         PAGE_SIZE,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     var kv_collection = Collection(
@@ -2030,14 +1991,8 @@ def _check_closed_form_lengths[
                 first_negative = i
                 break
         print(
-            "closed_form_lengths lag=",
-            selection_lag,
-            " cache_len=",
-            cache_lens[b],
-            " got=",
-            got[b],
-            " expected=",
-            expected[b],
+            t"closed_form_lengths lag= {selection_lag}  cache_len="
+            t" {cache_lens[b]}  got= {got[b]}  expected= {expected[b]}"
         )
         assert_true(
             Int(got[b]) == expected[b] and expected[b] == first_negative,
@@ -2088,9 +2043,7 @@ def main() raises:
             # The production split, `amd_sparse_mla_decode_num_partitions`:
             # 16 splits of 128 rows, so the 1200- and 530-row tokens leave 6
             # and 11 splits wholly past their valid length.
-            var sm_count = ctx.get_attribute(
-                DeviceAttribute.MULTIPROCESSOR_COUNT
-            )
+            var sm_count = ctx.device().multiprocessor_count()
             var topk_split = amd_sparse_mla_decode_num_partitions(
                 3, 2048, 8, sm_count
             )

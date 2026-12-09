@@ -21,9 +21,9 @@ from max.gpu import (
     WARP_SIZE,
 )
 from max.gpu.sync import barrier
-from max.gpu.host import DeviceContext, DeviceBuffer, get_gpu_target
-from layout import Coord, Idx, stack_allocation, TileTensor
-from layout.tile_layout import row_major, blocked_product
+from max.gpu.host import DeviceContext, DeviceBuffer
+from layout import Coord, Idx, MutTileTensor, stack_allocation, TileTensor
+from layout.layout import row_major, blocked_product
 from std.sys import has_accelerator
 from std.sys.info import simd_width_of
 from std.testing import assert_equal, assert_false, assert_true
@@ -37,14 +37,16 @@ def shared_memory_alloc_example() raises:
     comptime num_blocks = in_size // block_size  # number of block in one dimension
     comptime input_layout = row_major[in_size, in_size]()
 
-    def kernel(tensor: TileTensor[dtype, type_of(input_layout), MutAnyOrigin]):
+    def kernel(
+        tensor: MutTileTensor[dtype, type_of(input_layout), MutUntrackedOrigin],
+    ):
         # extract a tile from the input tensor.
         var global_tile = tensor.tile[block_size, block_size](
             block_idx.y, block_idx.x
         )
         # start-shared-memory-alloc-example
         comptime tile_layout = row_major[block_size, block_size]()
-        var shared_tile = stack_allocation[dtype, address_space=.SHARED](
+        var shared_tile = stack_allocation[dtype, address_space=.shared](
             tile_layout
         )
         # end-shared-memory-alloc-example
@@ -80,6 +82,9 @@ def shared_memory_alloc_example() raises:
         )
         ctx.enqueue_copy(host_buf, dev_buf)
         ctx.synchronize()
+        # Mojo destroys a value after its last use. Using `dev_buf` here keeps
+        # it alive until the queued work no longer needs it.
+        _ = dev_buf^
         for i in range(in_size * in_size):
             if host_buf[i] != Float32(i):
                 raise Error(
@@ -118,7 +123,9 @@ def tile_tensor_distribute_example() raises:
     comptime layout = row_major[rows, columns]()
     comptime dtype = DType.int32
 
-    def kernel(tensor: TileTensor[dtype, type_of(layout), MutAnyOrigin]):
+    def kernel(
+        tensor: MutTileTensor[dtype, type_of(layout), MutUntrackedOrigin]
+    ):
         # start-vectorize-distribute-example
         comptime simd_size = 4
         var fragment = tensor.vectorize[1, simd_size]().distribute[
@@ -140,6 +147,10 @@ def tile_tensor_distribute_example() raises:
             grid_dim=(1, 1),
             block_dim=(8, 1),
         )
+        ctx.synchronize()
+        # Mojo destroys a value after its last use. Using `dev_buf` here keeps
+        # it alive until the queued work no longer needs it.
+        _ = dev_buf^
 
     except error:
         print(error)
@@ -155,13 +166,15 @@ def simple_copy_example():
     comptime num_col_blocks = cols // block_size
     comptime input_layout = row_major[rows, cols]()
 
-    def kernel(tensor: TileTensor[dtype, type_of(input_layout), MutAnyOrigin]):
+    def kernel(
+        tensor: MutTileTensor[dtype, type_of(input_layout), MutUntrackedOrigin],
+    ):
         # extract a tile from the input tensor.
         var global_tile = tensor.tile[block_size, block_size](
             block_idx.y, block_idx.x
         )
         comptime tile_layout = row_major[block_size, block_size]()
-        var shared_tile = stack_allocation[dtype, address_space=.SHARED](
+        var shared_tile = stack_allocation[dtype, address_space=.shared](
             tile_layout
         )
 
@@ -200,6 +213,9 @@ def simple_copy_example():
         )
         ctx.enqueue_copy(host_buf, dev_buf)
         ctx.synchronize()
+        # Mojo destroys a value after its last use. Using `dev_buf` here keeps
+        # it alive until the queued work no longer needs it.
+        _ = dev_buf^
         for i in range(rows * cols):
             if host_buf[i] != Float32(i * 2):
                 raise Error(

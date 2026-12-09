@@ -48,7 +48,7 @@ struct MXFormat(EnumLike, Equatable, TrivialRegisterPassable):
     # keep their `abort` catch-alls for them, so the enum is not exhaustive.
     comptime _enum_is_exhaustive = False
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "FP8_E4M3".value,
         "FP8_E5M2".value,
         "FP6_E2M3".value,
@@ -56,8 +56,8 @@ struct MXFormat(EnumLike, Equatable, TrivialRegisterPassable):
         "FP4_E2M1".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
-        ParameterList[Self._enum_case_names].length, NoneType
+    comptime _enum_case_types = TypeList.Splat[
+        ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 
     @inline(.always)
@@ -122,7 +122,7 @@ struct MXFormat(EnumLike, Equatable, TrivialRegisterPassable):
             return Self.FP8_E4M3
         if name == "mxfp8_e5m2":
             return Self.FP8_E5M2
-        abort("unknown MX format name: " + String(name))
+        abort(String(t"unknown MX format name: {name}"))
 
     def bits_per_element(self) -> Int:
         """Returns how many bits one element of this format occupies.

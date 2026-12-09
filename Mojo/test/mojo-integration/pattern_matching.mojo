@@ -13,25 +13,77 @@
 
 # RUN: %mojo %s | FileCheck %s
 
-"""End-to-end pattern matching: literals, tuples, structs, Optional, enums,
-and comptime match."""
+# Checks:
+# 1. Match literal, tuple, struct and EnumLike subjects.
+# 2. Borrow and consume payloads with linear lifecycle methods.
+# 3. Evaluate patterns and matches at compile time.
 
-from std.collections import List, Optional
+from std.collections import List, Optional, OptionalReg
 from std.os import abort
-
-
-__enum Token(ImplicitlyCopyable):
-    """A tiny lexer token for pattern matching."""
-
-    case eof
-    case identifier(String)
-    case integer(Int)
 
 
 @fieldwise_init
 struct Point(ImplicitlyCopyable):
     var x: Int
     var y: Int
+
+
+struct LinearPayload(Movable):
+    var value: Int
+
+    def __init__(out self, value: Int):
+        self.value = value
+
+    def take(deinit self) -> Int:
+        return self.value
+
+
+struct LifetimeTrackedPayload(Movable):
+    var value: Int
+
+    def __init__(out self, value: Int):
+        self.value = value
+        print("lifetime init", self.value)
+
+    def __init__(out self, *, deinit move: Self):
+        self.value = move.value
+        print("lifetime move", self.value)
+
+    def __deinit__(deinit self):
+        print("lifetime deinit", self.value)
+
+
+struct NestedTrackedPayload(ImplicitlyCopyable, Movable):
+    var value: String
+
+    def __init__(out self, value: String):
+        self.value = value
+
+    def __init__(out self, *, copy: Self):
+        self.value = copy.value + "'"
+        print("nested copy", copy.value)
+
+    def __init__(out self, *, deinit move: Self):
+        self.value = move.value
+
+    def __deinit__(deinit self):
+        print("nested deinit", self.value)
+
+
+@fieldwise_init
+struct NestedTrackedBox(ImplicitlyCopyable, Movable):
+    var first: NestedTrackedPayload
+    var second: NestedTrackedPayload
+
+
+struct FirstError(Writable):
+    def __init__(out self):
+        pass
+
+
+struct SecondError(Writable):
+    def __init__(out self):
+        pass
 
 
 # ===----------------------------------------------------------------------=== #
@@ -41,20 +93,211 @@ struct Point(ImplicitlyCopyable):
 
 def describe_optional(opt: Optional[Int]) -> String:
     match opt:
-        case .Some(value):
+        case .some(value):
             return String("some:", value)
-        case .None:
+        case .none:
             return "none"
 
 
-def describe_token(tok: Token) -> String:
-    match tok:
-        case .eof:
-            return "eof"
-        case .identifier(name):
-            return String("id:", name)
-        case .integer(value):
-            return String("int:", value)
+def make_optional_linear_payload() -> Optional[LinearPayload]:
+    return LinearPayload(42)
+
+
+def take_optional_linear_payload() -> Int:
+    match make_optional_linear_payload():
+        case .some(var payload):
+            return payload^.take()
+        case .none:
+            abort("unreachable")
+
+
+def make_lifetime_tracked_optional() -> Optional[LifetimeTrackedPayload]:
+    return LifetimeTrackedPayload(73)
+
+
+def take_lifetime_tracked_optional() -> LifetimeTrackedPayload:
+    match make_lifetime_tracked_optional():
+        case .some(var payload):
+            return payload^
+        case .none:
+            abort("unreachable")
+
+
+def check_optional_payload_lifetime():
+    print("== optional payload lifetime")
+    var payload = take_lifetime_tracked_optional()
+    print("got optional payload", payload.value)
+
+
+def describe_guard_optional(opt: Optional[Int]) -> String:
+    guard case .some(value) = opt else:
+        return "none"
+    return String("some:", value)
+
+
+def mutate_guard_ref() -> Int:
+    var maybe: Optional[List[Int]] = List[Int]()
+    guard case .some(ref value) = maybe else:
+        return -1
+    value.append(42)
+    return len(value)
+
+
+def take_guard_optional_linear_payload() -> Int:
+    guard case .some(var payload) = make_optional_linear_payload() else:
+        abort("unreachable")
+    return payload^.take()
+
+
+@no_inline
+def make_optional_reg(value: Int) -> OptionalReg[Int]:
+    return value
+
+
+struct RegisterHolder(TrivialRegisterPassable):
+    var optional: OptionalReg[Int]
+
+    def __init__(out self, value: Int):
+        self.optional = value
+
+    def get(self) -> Int:
+        guard case .some(var value) = self.optional else:
+            return -1
+        return value
+
+
+@no_inline
+def take_if_case_optional_reg() -> Int:
+    if case .some(var value) = make_optional_reg(7):
+        return value
+    return -1
+
+
+def classify_if_clauses(enabled: Bool, opt: Optional[Int]) -> String:
+    if enabled:
+        if case .some(value) = opt:
+            if value > 0:
+                return String("positive:", value)
+            return String("nonpositive:", value)
+    return "unavailable"
+
+
+def describe_guard_clauses(enabled: Bool, opt: Optional[Int]) -> String:
+    guard enabled else:
+        return "unavailable"
+    guard case .some(value) = opt else:
+        return "unavailable"
+    guard value > 0 else:
+        return "unavailable"
+    return String("positive:", value)
+
+
+def guard_irrefutable_later_clause(enabled: Bool, value: Int) -> Int:
+    guard enabled else:
+        return -1
+    var result = value
+    return result + 1
+
+
+def if_irrefutable_later_clause(enabled: Bool, value: Int) -> Int:
+    if enabled:
+        if case var result = value:
+            return result + 1
+    return -1
+
+
+def handle_multiple_errors(first: Bool) -> String:
+    try:
+        if first:
+            raise FirstError()
+        raise SecondError()
+    except FirstError as error:
+        _ = error
+        return "first"
+    except Error as error:
+        _ = error
+        return "second"
+
+
+def make_linear_payload_pair() -> Tuple[LinearPayload, LinearPayload]:
+    return (LinearPayload(17), LinearPayload(25))
+
+
+def make_lifetime_tracked_pair() -> (
+    Tuple[LifetimeTrackedPayload, LifetimeTrackedPayload]
+):
+    return LifetimeTrackedPayload(81), LifetimeTrackedPayload(82)
+
+
+def take_lifetime_tracked_tuple_element() -> LifetimeTrackedPayload:
+    match make_lifetime_tracked_pair():
+        case (var payload, _):
+            return payload^
+
+
+def check_tuple_element_lifetime():
+    print("== tuple element lifetime")
+    var payload = take_lifetime_tracked_tuple_element()
+    print("got tuple element", payload.value)
+
+
+# Regression test for MOCO-5269.
+def match_owned_tuple_across_cases(id: Int, selector: Int):
+    var subject = (LifetimeTrackedPayload(id), selector)
+    match subject^:
+        case (var payload, 0):
+            print("first tuple arm", payload.value)
+        case (var payload, var value):
+            print("second tuple arm", payload.value, value)
+
+
+# Regression test for MOCO-5462.
+def match_nested_binding_from_owned_tuple():
+    match (
+        NestedTrackedBox(NestedTrackedPayload("a"), NestedTrackedPayload("b")),
+        NestedTrackedPayload("c"),
+    ):
+        case (NestedTrackedBox(first=var value), var other):
+            print("nested arm", value.value, other.value)
+
+
+@no_inline
+def make_register_pair() -> Tuple[Int, Int]:
+    return 17, 25
+
+
+def take_tuple_linear_payload() -> Int:
+    match make_linear_payload_pair():
+        case (var payload, _):
+            return payload^.take()
+
+
+def take_destructured_linear_payload_pair() -> Int:
+    var (first, second) = make_linear_payload_pair()
+    return first^.take() + second^.take()
+
+
+def take_transferred_linear_payload_pair() -> Int:
+    var first = LinearPayload(31)
+    var second = LinearPayload(41)
+    var (left, right) = (first^, second^)
+    return left^.take() + right^.take()
+
+
+def make_string_pair() -> Tuple[String, String]:
+    return "a", "b"
+
+
+def exercise_mixed_tuple_bindings():
+    match make_string_pair():
+        case (var owned, ref reference):
+            print("mixed match:", owned, reference)
+
+    (ref reference, var owned) = make_string_pair()
+    print("mixed destructure:", reference, owned)
+
+    for (ref index), (var item) in enumerate([7, 8]):
+        print("mixed loop:", index, item)
 
 
 def classify_int(x: Int) -> String:
@@ -67,6 +310,28 @@ def classify_int(x: Int) -> String:
             return "negative"
         case n:
             return String("other:", n)
+
+
+# After clustering the leading tests, a failed guard must still leave the
+# owned subject available to the fallback case.
+def guarded_owned_tuple(text: String) -> String:
+    match (0, text.copy()):
+        case (0, var value) if value.byte_length() > 5:
+            return String("long:", value)
+        case (1, _):
+            return "one"
+        case (_, var value):
+            return String("other:", value)
+
+
+def guarded_owned_optional(text: String) -> String:
+    match Optional(text.copy()):
+        case .some(var value) if value.byte_length() > 5:
+            return String("long:", value)
+        case .none:
+            return "none"
+        case var remaining:
+            return remaining^.or_else(String("missing"))
 
 
 def classify_point(p: Point) -> String:
@@ -160,6 +425,21 @@ def classify_if_case_type[T: AnyType]() -> String:
         return "other"
 
 
+def classify_comptime_if_clauses[T: AnyType, enabled: Bool]() -> String:
+    comptime if enabled:
+        comptime if case == Int = T:
+            return "integer"
+    return "other"
+
+
+def classify_comptime_guard_clauses[T: AnyType, enabled: Bool]() -> String:
+    comptime guard enabled else:
+        return "other"
+    comptime guard case == Int = T else:
+        return "other"
+    return "integer"
+
+
 def classify_comptime_if_case_pair[pair: Tuple[Int, Int]]() -> String:
     comptime if case (0, value) = pair:
         return String("first:", value)
@@ -206,14 +486,72 @@ def classify_if_case_or(pair: Tuple[Int, Int]) -> String:
 
 
 def classify_if_case_nested(value: Optional[Point]) -> String:
-    if case .Some(Point(x=0, y=y)) = value:
+    if case .some(Point(x=0, y=y)) = value:
         return String("y-axis:", y)
-    elif case .Some(Point(x=x, y=0)) = value:
+    elif case .some(Point(x=x, y=0)) = value:
         return String("x-axis:", x)
-    elif case .None = value:
+    elif case .none = value:
         return "none"
     else:
         return "other"
+
+
+def take_if_case_optional_linear_payload() -> Int:
+    if case .some(var payload) = make_optional_linear_payload():
+        return payload^.take()
+    else:
+        abort("unreachable")
+
+
+def borrow_then_take_optional(value: Int) -> Int:
+    var optional = Optional(value)
+    var total = 0
+    if case .some(borrowed) = optional:
+        total = borrowed
+    if case .some(var owned) = optional^:
+        total += owned
+    return total
+
+
+def take_if_case_tuple_linear_payload() -> Int:
+    if case (var payload, _) = make_linear_payload_pair():
+        return payload^.take()
+
+
+def take_guard_tuple_linear_payload(enabled: Bool) -> Int:
+    guard enabled else:
+        abort("unreachable")
+    var (payload, _) = make_linear_payload_pair()
+    return payload^.take()
+
+
+@no_inline
+def take_guard_register_pair(enabled: Bool) -> Int:
+    guard enabled else:
+        return -1
+    var (value, _) = make_register_pair()
+    return value
+
+
+@no_inline
+def take_if_case_register_pair(enabled: Bool) -> Int:
+    if enabled:
+        var (value, _) = make_register_pair()
+        return value
+    return -1
+
+
+def pop_optional_linear_payload(mut count: Int) -> Optional[LinearPayload]:
+    if count == 0:
+        return None
+    count -= 1
+    return LinearPayload(count)
+
+
+def consume_while_case_optional_linear_payload():
+    var count = 2
+    while case .some(var payload) = pop_optional_linear_payload(count):
+        print("while-case-moved-linear:", payload^.take())
 
 
 def classify_while_case(var pair: Tuple[Int, Int]) -> String:
@@ -273,6 +611,23 @@ def classify_comptime_as[x: Int]() -> String:
             return "other"
 
 
+def classify_comptime_guard[pair: Tuple[Int, Int]]() -> String:
+    comptime guard case (0, value) = pair else:
+        return "miss"
+    return String("hit:", value)
+
+
+def comptime_guard_does_not_fall_through[condition: Bool]():
+    comptime guard case True = condition else:
+        return
+    comptime assert False, "shouldn't get instantiated"
+
+
+def comptime_guard_does_not_enter_else[condition: Bool]():
+    comptime guard case True = condition else:
+        comptime assert False, "shouldn't happen"
+
+
 # ===----------------------------------------------------------------------=== #
 # Tests
 # ===----------------------------------------------------------------------=== #
@@ -289,39 +644,130 @@ def test_optional():
 
     var mut_opt = Optional(7)
     match mut_opt:
-        case .Some(ref value):
+        case .some(ref value):
             # CHECK: mut-some: 7
             print("mut-some:", value)
-        case .None:
+        case .none:
             print("mut-none")
 
     match Optional[Int](None):
-        case .Some:
+        case .some:
             print("tag-some")
-        case .None:
+        case .none:
             # CHECK: tag-none
             print("tag-none")
 
+    # CHECK: moved-linear: 42
+    print("moved-linear:", take_optional_linear_payload())
+    # CHECK: moved-tuple-linear: 17
+    print("moved-tuple-linear:", take_tuple_linear_payload())
 
-def test_enum_like_token():
-    # CHECK-LABEL: == test_enum_like_token
-    print("== test_enum_like_token")
+    # CHECK-LABEL: == optional payload lifetime
+    # CHECK: lifetime init 73
+    # CHECK-NOT: lifetime deinit 73
+    # CHECK: got optional payload 73
+    # CHECK-NEXT: lifetime deinit 73
+    check_optional_payload_lifetime()
 
-    # CHECK: eof
-    print(describe_token(Token.eof))
-    # CHECK: id:main
-    print(describe_token(Token.identifier("main")))
-    # CHECK: int:99
-    print(describe_token(Token.integer(99)))
+    # CHECK-LABEL: == tuple element lifetime
+    # CHECK: lifetime init 81
+    # CHECK: lifetime init 82
+    # CHECK-NOT: lifetime deinit 81
+    # CHECK: got tuple element 81
+    # CHECK-NEXT: lifetime deinit 81
+    check_tuple_element_lifetime()
 
-    match Token.identifier("x"):
-        case Token.eof:
-            print("explicit-eof")
-        case .identifier(var name):
-            # CHECK: explicit-id: x
-            print("explicit-id:", name)
-        case Token.integer(_):
-            print("explicit-int")
+    # CHECK-LABEL: == multi-arm tuple lifetime
+    print("== multi-arm tuple lifetime")
+    # CHECK: lifetime init 91
+    # CHECK-NOT: lifetime deinit 91
+    # CHECK: first tuple arm 91
+    # CHECK-NEXT: lifetime deinit 91
+    match_owned_tuple_across_cases(91, 0)
+    # CHECK: lifetime init 92
+    # CHECK-NOT: lifetime deinit 92
+    # CHECK: second tuple arm 92 7
+    # CHECK-NEXT: lifetime deinit 92
+    match_owned_tuple_across_cases(92, 7)
+
+    # CHECK-LABEL: == nested tuple binding lifetime
+    print("== nested tuple binding lifetime")
+    # CHECK-NOT: nested deinit a
+    # CHECK: nested copy a
+    # CHECK: nested arm a' c
+    match_nested_binding_from_owned_tuple()
+
+    # CHECK: destructured-tuple-linear: 42
+    print("destructured-tuple-linear:", take_destructured_linear_payload_pair())
+    # CHECK: transferred-tuple-linear: 72
+    print("transferred-tuple-linear:", take_transferred_linear_payload_pair())
+
+
+def test_guard():
+    # CHECK-LABEL: == test_guard
+    print("== test_guard")
+
+    # CHECK: some:42
+    print(describe_guard_optional(Optional(42)))
+    # CHECK: none
+    print(describe_guard_optional(Optional[Int](None)))
+    # CHECK: 1
+    print(mutate_guard_ref())
+    # CHECK: guard-moved-linear: 42
+    print("guard-moved-linear:", take_guard_optional_linear_payload())
+    # CHECK: guard-register-payload: 7
+    print("guard-register-payload:", RegisterHolder(7).get())
+    # CHECK: guard-moved-tuple-linear: 17
+    print("guard-moved-tuple-linear:", take_guard_tuple_linear_payload(True))
+    # CHECK: guard-register-tuple: 17
+    print("guard-register-tuple:", take_guard_register_pair(True))
+
+
+def test_conditional_clauses():
+    # CHECK-LABEL: == test_conditional_clauses
+    print("== test_conditional_clauses")
+
+    # CHECK: positive:4
+    print(classify_if_clauses(True, Optional(4)))
+    # CHECK: nonpositive:0
+    print(classify_if_clauses(True, Optional(0)))
+    # CHECK: unavailable
+    print(classify_if_clauses(False, Optional(4)))
+
+    # CHECK: positive:4
+    print(describe_guard_clauses(True, Optional(4)))
+    # CHECK: unavailable
+    print(describe_guard_clauses(True, Optional(0)))
+    # CHECK: unavailable
+    print(describe_guard_clauses(False, Optional(4)))
+
+    # CHECK: 4
+    print(guard_irrefutable_later_clause(True, 3))
+    # CHECK: -1
+    print(guard_irrefutable_later_clause(False, 3))
+    # CHECK: 4
+    print(if_irrefutable_later_clause(True, 3))
+    # CHECK: -1
+    print(if_irrefutable_later_clause(False, 3))
+
+    # CHECK: integer
+    print(classify_comptime_if_clauses[Int, True]())
+    # CHECK: other
+    print(classify_comptime_if_clauses[Int, False]())
+    # CHECK: integer
+    print(classify_comptime_guard_clauses[Int, True]())
+    # CHECK: other
+    print(classify_comptime_guard_clauses[String, True]())
+
+
+def test_multiple_except():
+    # CHECK-LABEL: == test_multiple_except
+    print("== test_multiple_except")
+
+    # CHECK: first
+    print(handle_multiple_errors(True))
+    # CHECK: second
+    print(handle_multiple_errors(False))
 
 
 def test_literals_guards_or():
@@ -338,6 +784,15 @@ def test_literals_guards_or():
     print(classify_int(-3))
     # CHECK: other:10
     print(classify_int(10))
+
+    # CHECK: long:long enough
+    # CHECK-NEXT: other:short
+    # CHECK-NEXT: long:long enough
+    # CHECK-NEXT: short
+    print(guarded_owned_tuple("long enough"))
+    print(guarded_owned_tuple("short"))
+    print(guarded_owned_optional("long enough"))
+    print(guarded_owned_optional("short"))
 
 
 def test_tuples_and_structs():
@@ -361,6 +816,12 @@ def test_tuples_and_structs():
     print(classify_point(Point(0, 8)))
     # CHECK: point:9,1
     print(classify_point(Point(9, 1)))
+
+    # CHECK: mixed match: a b
+    # CHECK-NEXT: mixed destructure: a b
+    # CHECK-NEXT: mixed loop: 0 7
+    # CHECK-NEXT: mixed loop: 1 8
+    exercise_mixed_tuple_bindings()
 
 
 def test_lists():
@@ -487,6 +948,17 @@ def test_if_case():
     # CHECK: other
     print(classify_if_case_nested(Optional(Point(3, 4))))
 
+    # CHECK: if-case-moved-linear: 42
+    print("if-case-moved-linear:", take_if_case_optional_linear_payload())
+    # CHECK: if-case-borrow-then-take: 246
+    print("if-case-borrow-then-take:", borrow_then_take_optional(123))
+    # CHECK: if-case-register-payload: 7
+    print("if-case-register-payload:", take_if_case_optional_reg())
+    # CHECK: if-case-moved-tuple-linear: 17
+    print("if-case-moved-tuple-linear:", take_if_case_tuple_linear_payload())
+    # CHECK: if-case-register-tuple: 17
+    print("if-case-register-tuple:", take_if_case_register_pair(True))
+
 
 def test_while_case():
     # CHECK-LABEL: == test_while_case
@@ -507,6 +979,10 @@ def test_while_case():
     print(classify_while_case_break((0, 5)))
     # CHECK: miss:done
     print(classify_while_case_break((4, 4)))
+
+    # CHECK: while-case-moved-linear: 1
+    # CHECK-NEXT: while-case-moved-linear: 0
+    consume_while_case_optional_linear_payload()
 
 
 def test_comptime_match():
@@ -548,10 +1024,22 @@ def test_comptime_match():
     # CHECK: other
     print(classify_comptime_as[3]())
 
+    # Guard bindings remain available to the continuation selected by the
+    # compile-time condition.
+    # CHECK: hit:5
+    print(classify_comptime_guard[(0, 5)]())
+    # CHECK: miss
+    print(classify_comptime_guard[(4, 4)]())
+
+    comptime_guard_does_not_fall_through[False]()
+    comptime_guard_does_not_enter_else[True]()
+
 
 def main():
     test_optional()
-    test_enum_like_token()
+    test_guard()
+    test_conditional_clauses()
+    test_multiple_except()
     test_literals_guards_or()
     test_tuples_and_structs()
     test_lists()

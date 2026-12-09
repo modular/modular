@@ -24,7 +24,7 @@ def test_dec_min() raises:
     with assert_raises():
         # Assign the return value to the discard pattern to prevent the Mojo
         # compiler from warning that it is unused.
-        _ = dec(Int.MIN)
+        _ = dec(Int.min)
 
 
 def main() raises:

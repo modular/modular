@@ -50,10 +50,14 @@ class Triple;
 class raw_pwrite_stream;
 template <class C>
 struct object_creator;
+namespace cl {
+class LibraryOptionsContext;
+} // namespace cl
 } // namespace llvm
 
 namespace mlir {
 class Operation;
+class PassManager;
 } // namespace mlir
 
 namespace M::KGEN {
@@ -61,7 +65,7 @@ namespace M::KGEN {
 // pass-manager headers stay out of this widely-included header.
 struct PassManagerConfigOptions;
 class GeneratorOp;
-class SymbolConstantAttr;
+class FuncSymbolAttr;
 } // namespace M::KGEN
 
 namespace M::Cache {
@@ -78,19 +82,19 @@ namespace M::KGEN {
 
 class MCLinker;
 
+/// Returns the values that emission options set for the LLVM options declared
+/// in TableGen. LLVM reads such an option from the `LLVMContext` of the code
+/// and from the target machine, not from a process-wide value. So every
+/// context that holds code to compile copies these values, and every target
+/// machine that `defaultCreateTargetMachine` creates refers to them.
+llvm::cl::LibraryOptionsContext &getEmissionLibraryOptions();
+
 /// Creates an LLVM TargetMachine from already-effective `options`.
 /// Runs entirely in the host's LLVM instance (it uses the target registry,
 /// which is only initialized here). Callers that need target-specific tweaks
 /// should apply `TargetBackend::adjustOptionsForTargetMachine` first.
 ErrorOr<std::unique_ptr<llvm::TargetMachine>>
 defaultCreateTargetMachine(const CompilationOptions &options, bool isJIT);
-
-/// `defaultCreateTargetMachine`'s signature. Passed to a backend loaded from a
-/// separate shared library so `TargetMachine` creation runs against the host's
-/// LLVM target registry; a separately-loaded library has its own registry,
-/// which nothing initializes.
-using CreateTargetMachineFn = ErrorOr<std::unique_ptr<llvm::TargetMachine>> (*)(
-    const CompilationOptions &options, bool isJIT);
 
 /// Adds the AddressSanitizer / ThreadSanitizer passes when requested in
 /// `options`. Shared building blocks for `TargetBackend::addSanitizers` and the
@@ -176,8 +180,18 @@ public:
   /// `sourceFuncTypeGenerator` still carries the signature the offload ABI
   /// erased. The default does nothing.
   virtual void preprocessGenerator(GeneratorOp entry, GeneratorOp source,
-                                   SymbolConstantAttr symbol,
+                                   FuncSymbolAttr symbol,
                                    mlir::ModuleOp module) const;
+
+  /// Appends the target's whole post-elaboration pipeline to `pm` and returns
+  /// true. A target that returns false gets the default pipeline instead. A
+  /// target pipeline replaces the default entirely, so it must include the
+  /// generic optimizations.
+  virtual bool
+  buildPostElaborationPipeline(mlir::PassManager &pm,
+                               const CompilationOptions &options) const {
+    return false;
+  }
 
   virtual SplitStrategy
   splitStrategy(const CompilationOptions &options) const = 0;
@@ -195,14 +209,13 @@ public:
   /// never match.
   virtual bool isSharedMemoryGlobal(const llvm::GlobalVariable &global) const;
 
-protected:
   /// The target's shared/threadgroup-memory address space, or nullopt for
-  /// targets without one (e.g. host). Backing datum for
-  /// `isSharedMemoryGlobal`.
+  /// targets without one (e.g. host).
   virtual std::optional<unsigned> sharedMemoryAddressSpace() const {
     return std::nullopt;
   }
 
+protected:
   /// Check if the specific Target is a base target.
   /// This is needed to gate max only targets for now.
   virtual bool isBaseTarget() const = 0;

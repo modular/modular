@@ -3,6 +3,9 @@ load("//max/kernels/src:deprecations.bzl", "IGNORED_POINTER_DEPRECATIONS_COPTS")
 
 package(default_visibility = ["//max:consumers"])
 
+# Also run against the HAL `DeviceContext`, with its driver plugin staged.
+exports_files(["test_external_and_static_shared_mem.mojo"])
+
 _FILECHECK_TESTS = [
     "test_memory.mojo",
     "test_tma_ops.mojo",
@@ -24,8 +27,11 @@ _OTHER_TESTS = [
 ]
 
 _EXTRA_CONSTRAINTS = {
+    # 16-byte async buffer/global_load_lds is gfx950-only.
+    "test_async_load_to_lds.mojo": ["//:mi355_gpu"],
     "test_apple_edge_masked_load.mojo": ["//:apple_gpu"],
     "test_prefetch_nvidia.mojo": ["//:nvidia_gpu"],
+    "test_tma_cache_hint.mojo": ["//:nvidia_gpu"],
 }
 
 mojo_filecheck_test(

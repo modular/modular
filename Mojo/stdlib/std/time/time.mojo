@@ -29,18 +29,13 @@ from std.sys import CompilationTarget, is_gpu
 # ===-----------------------------------------------------------------------===#
 
 # Enums used in time.h 's glibc
-comptime _CLOCK_REALTIME = 0
-comptime _CLOCK_MONOTONIC = 1 if CompilationTarget.is_linux() else 6
-comptime _CLOCK_PROCESS_CPUTIME_ID = 2 if CompilationTarget.is_linux() else 12
-comptime _CLOCK_THREAD_CPUTIME_ID = 3 if CompilationTarget.is_linux() else 16
-comptime _CLOCK_MONOTONIC_RAW = 4
+comptime _clock_monotonic = 1 if CompilationTarget.is_linux() else 6
 
 # Constants
-comptime _NSEC_PER_USEC = 1000
-comptime _NSEC_PER_MSEC = 1_000_000
-comptime _USEC_PER_MSEC = 1000
-comptime _MSEC_PER_SEC = 1000
-comptime _NSEC_PER_SEC = _NSEC_PER_USEC * _USEC_PER_MSEC * _MSEC_PER_SEC
+comptime _nsec_per_usec = 1000
+comptime _usec_per_msec = 1000
+comptime _msec_per_sec = 1000
+comptime _nsec_per_sec = _nsec_per_usec * _usec_per_msec * _msec_per_sec
 
 
 @fieldwise_init
@@ -49,7 +44,7 @@ struct _CTimeSpec(Defaultable, TrivialRegisterPassable, Writable):
     var tv_nsec: Int  # Nanoseconds
 
     def as_nanoseconds(self) -> Int:
-        return self.tv_sec * _NSEC_PER_SEC + self.tv_nsec
+        return self.tv_sec * _nsec_per_sec + self.tv_nsec
 
     @inline(.never)
     def write_to(self, mut writer: Some[Writer]):
@@ -79,39 +74,13 @@ def _gettime_as_nsec_unix(clockid: Int) -> Int:
 
 
 @inline(.always)
-def _realtime_nanoseconds() -> Int:
-    """Returns the current realtime time in nanoseconds"""
-    return _gettime_as_nsec_unix(_CLOCK_REALTIME)
-
-
-@inline(.always)
 def _monotonic_nanoseconds() -> Int:
     """Returns the current monotonic time in nanoseconds"""
 
     comptime if is_gpu():
         return Int(global_perf_counter_ns())
     else:
-        return _gettime_as_nsec_unix(_CLOCK_MONOTONIC)
-
-
-@inline(.always)
-def _monotonic_raw_nanoseconds() -> Int:
-    """Returns the current monotonic time in nanoseconds"""
-    return _gettime_as_nsec_unix(_CLOCK_MONOTONIC_RAW)
-
-
-@inline(.always)
-def _process_cputime_nanoseconds() -> Int:
-    """Returns the high-resolution per-process timer from the CPU"""
-
-    return _gettime_as_nsec_unix(_CLOCK_PROCESS_CPUTIME_ID)
-
-
-@inline(.always)
-def _thread_cputime_nanoseconds() -> Int:
-    """Returns the thread-specific CPU-time clock"""
-
-    return _gettime_as_nsec_unix(_CLOCK_THREAD_CPUTIME_ID)
+        return _gettime_as_nsec_unix(_clock_monotonic)
 
 
 # ===-----------------------------------------------------------------------===#
@@ -130,7 +99,7 @@ def perf_counter() -> Float64:
     Returns:
         The current time in ns.
     """
-    return Float64(_monotonic_nanoseconds()) / _NSEC_PER_SEC
+    return Float64(_monotonic_nanoseconds()) / _nsec_per_sec
 
 
 # ===-----------------------------------------------------------------------===#
@@ -175,7 +144,7 @@ def global_perf_counter_ns() -> UInt64:
         The current time in ns.
     """
 
-    comptime if case .Some(_read) = CurrentPlugin.global_perf_counter_ns_fn:
+    comptime if case .some(_read) = CurrentPlugin.global_perf_counter_ns_fn:
         return _read()
     elif is_gpu():
         CompilationTarget.unsupported_target_error[
@@ -269,7 +238,7 @@ def sleep(sec: Float64):
     if sec <= 0.0:
         return
 
-    comptime if case .Some(_sleep) = CurrentPlugin.sleep_fn:
+    comptime if case .some(_sleep) = CurrentPlugin.sleep_fn:
         _sleep(sec)
         return
     elif is_gpu():
@@ -288,7 +257,7 @@ def sleep(sec: Float64):
         nsecs,
     )
     var req = Pointer(to=tv_spec)
-    var rem = OptionalPointer[_CTimeSpec, MutUntrackedOrigin]()
+    var rem = Optional[Pointer[_CTimeSpec, MutUntrackedOrigin]]()
     _ = external_call["nanosleep", Int32](req, rem)
 
 

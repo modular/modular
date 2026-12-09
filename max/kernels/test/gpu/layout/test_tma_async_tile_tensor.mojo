@@ -73,21 +73,22 @@ def tma_tile_tensor_load_kernel[
     dst_rows: Int,
     dst_cols: Int,
     tile_shape: Coord,
+    dst_origin: MutOrigin,
 ](
     dst: TileTensor[
         dtype,
         RowMajorLayout[ComptimeInt[dst_rows], ComptimeInt[dst_cols]],
-        MutAnyOrigin,
+        dst_origin,
     ],
     tma_tile: TMATensorTile[dtype, tile_shape],
 ):
-    comptime tileM = Int(tile_shape.element_types[0].static_value)
-    comptime tileN = Int(tile_shape.element_types[1].static_value)
+    comptime tileM = Int(tile_shape.Ts[0].static_value)
+    comptime tileN = Int(tile_shape.Ts[1].static_value)
     comptime expected_bytes = _idx_product[tile_shape]() * size_of[dtype]()
 
     var tile = TileTensor(
         unsafe_stack_allocation[
-            tileM * tileN, Scalar[dtype], address_space=.SHARED, alignment=128
+            tileM * tileN, Scalar[dtype], address_space=.shared, alignment=128
         ](),
         row_major[tileM, tileN](),
     )
@@ -95,7 +96,7 @@ def tma_tile_tensor_load_kernel[
     var mbar = unsafe_stack_allocation[
         1,
         SharedMemBarrier,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=8,
     ]()
 
@@ -157,7 +158,8 @@ def test_tma_load_tile_tensor[
         type_of(tma_tensor).dtype,
         M_roundup,
         N_roundup,
-        type_of(tma_tensor).tile_shape,  # tile shape
+        type_of(tma_tensor).tile_shape,  # tile shape,
+        dst_origin=origin_of(dst),
     ]
     ctx.enqueue_function[kernel](
         dst.device_tensor(),
@@ -195,7 +197,7 @@ def tma_store_rank_kernel[
     comptime rank = tile_shape.rank
     comptime size = _idx_product[tile_shape]()
     var ptr = unsafe_stack_allocation[
-        size, Float32, address_space=.SHARED, alignment=128
+        size, Float32, address_space=.shared, alignment=128
     ]()
     for i in range(thread_idx.x, size, 32):
         ptr[i] = Float32(i + 1)
@@ -231,7 +233,7 @@ def test_tma_store_rank[
 ](ctx: DeviceContext) raises:
     comptime rank = tile_shape.rank
     var dst = HostDeviceTileTensor[.float32](
-        row_major(Coord[*global_shape.element_types]()), ctx
+        row_major(Coord[*global_shape.Ts]()), ctx
     )
     var initial_host = dst.host_tensor()
     _ = initial_host.fill(-1)
@@ -278,12 +280,8 @@ def test_tma_store_rank[
         )
 
     print(
-        "TMA store passed: rank=",
-        rank,
-        " k_major=",
-        k_major,
-        " generic=",
-        generic,
+        t"TMA store passed: rank= {rank}  k_major= {k_major}  generic="
+        t" {generic}"
     )
 
 
@@ -326,11 +324,12 @@ def test_tma_store_ranks(ctx: DeviceContext) raises:
 def tma_prefetch_load_kernel[
     tile_shape: Coord,
     desc_shape: Coord,
+    dst_origin: MutOrigin,
 ](
     dst: TileTensor[
         .float32,
         RowMajorLayout[ComptimeInt[_idx_product[tile_shape]()]],
-        MutAnyOrigin,
+        dst_origin,
     ],
     tma_tile: TMATensorTile[.float32, tile_shape, desc_shape],
 ):
@@ -338,14 +337,14 @@ def tma_prefetch_load_kernel[
     comptime size = _idx_product[tile_shape]()
     var tile = TileTensor(
         unsafe_stack_allocation[
-            size, Float32, address_space=.SHARED, alignment=128
+            size, Float32, address_space=.shared, alignment=128
         ](),
         row_major[size](),
     )
     var mbar = unsafe_stack_allocation[
         1,
         SharedMemBarrier,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=8,
     ]()
 
@@ -374,7 +373,7 @@ def test_tma_prefetch_load[
     comptime size = _idx_product[tile_shape]()
     comptime global_size = _idx_product[global_shape]()
     var src = HostDeviceTileTensor[.float32](
-        row_major(Coord[*global_shape.element_types]()), ctx
+        row_major(Coord[*global_shape.Ts]()), ctx
     )
     var src_host = src.host_tensor().reshape(row_major[global_size]())
     for i in range(global_size):
@@ -384,9 +383,13 @@ def test_tma_prefetch_load[
         ctx, src.device_tensor()
     )
     var dst = HostDeviceTileTensor[.float32](row_major[size](), ctx)
-    ctx.enqueue_function[tma_prefetch_load_kernel[tile_shape, desc_shape]](
-        dst.device_tensor(), tma, grid_dim=1, block_dim=32
-    )
+    ctx.enqueue_function[
+        tma_prefetch_load_kernel[
+            tile_shape,
+            desc_shape,
+            dst_origin=origin_of(dst),
+        ]
+    ](dst.device_tensor(), tma, grid_dim=1, block_dim=32)
     dst.to_host()
     _ = src^
     var host = dst.host_tensor()

@@ -24,7 +24,7 @@ from std.builtin.sort import _heap_sort, _insertion_sort, _small_sort, sort
 @inline(.always)
 def randomize_list[
     dt: DType
-](mut list: List[Scalar[dt]], size: Int, max: Scalar[dt] = Scalar[dt].MAX):
+](mut list: List[Scalar[dt]], size: Int, max: Scalar[dt] = Scalar[dt].max):
     comptime if dt.is_integral():
         randint(list, 0, Int(max))
     else:

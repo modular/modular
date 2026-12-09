@@ -14,7 +14,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import FrozenInstanceError, dataclass
+from functools import partial
 from unittest.mock import MagicMock, NonCallableMock
 
 import pytest
@@ -32,6 +33,7 @@ from max.nn.kv_cache import (
     KVConnectorConfigInterface,
     KVConnectorType,
     MHAKVCacheParams,
+    NullKVConnectorConfig,
 )
 from max.pipelines.lib import (
     KVCacheConfig,
@@ -43,6 +45,7 @@ from max.pipelines.lib.interfaces.arch_config import (
     ArchConfig,
     ArchConfigWithAttentionKVCache,
     ArchConfigWithKVCache,
+    ModelOutputConfig,
 )
 from max.pipelines.modeling.config_enums import SupportedEncoding
 from pydantic import ValidationError
@@ -365,6 +368,36 @@ class TestArchConfigWithAttentionKVCache:
         assert config.cache_dtype == DType.bfloat16
 
 
+def test_model_output_config_is_frozen() -> None:
+    outputs = ModelOutputConfig()
+    field_name = "target_layer_ids"
+    with pytest.raises(FrozenInstanceError):
+        setattr(outputs, field_name, (1, 3))
+
+
+@pytest.mark.parametrize("heads,window", [(None, None), (32, 512)])
+def test_to_params_mha_graph_geometry(
+    heads: int | None, window: int | None
+) -> None:
+    make_params = partial(
+        KVCacheConfig().to_params,
+        dtype=DType.bfloat16,
+        n_kv_heads=4,
+        head_dim=64,
+        num_layers=1,
+        devices=[DeviceRef.CPU()],
+        num_q_heads=16,
+    )
+    if heads is None:
+        params = make_params()
+    else:
+        params = make_params(
+            mha_num_q_heads=heads, mha_attention_mask_window=window
+        )
+    assert isinstance(params, MHAKVCacheParams)
+    assert (params.num_q_heads, params.attention_mask_window) == (heads, window)
+
+
 def test_to_params_replication_disabled_by_default() -> None:
     """Without the config flag, wide TP still raises the strict error."""
     kv_cache_config = KVCacheConfig()
@@ -413,9 +446,14 @@ def test_kv_connector_config_is_frozen() -> None:
     assert connector.type is KVConnectorType.null
 
 
-def test_frozen_kv_connector_config_matches_interface() -> None:
-    connector = KVConnectorConfig()
+@pytest.mark.parametrize(
+    "connector", [KVConnectorConfig(), NullKVConnectorConfig()]
+)
+def test_frozen_kv_connector_config_matches_interface(
+    connector: KVConnectorConfigInterface,
+) -> None:
     assert isinstance(connector, KVConnectorConfigInterface)
+    assert connector.sequence_major_striping is False
 
 
 def test_kv_connector_config_disk_budget_bounds() -> None:

@@ -33,8 +33,7 @@ from max.gpu.sync import barrier
 from max.gpu.compute.mma import mma as _mma_intrinsic
 from layout import Coord, TensorEngine, TensorLayout, TileTensor
 from std.math import ceildiv
-from std.memory import unsafe_stack_allocation
-from std.utils import IndexList
+from std.sys.info import _is_amd_rdna4
 from std.utils.numerics import get_accum_type
 
 from linalg.utils import (
@@ -69,7 +68,7 @@ def _load_im2col_a_tile[
     SMEM_STRIDE: Int,
     NUM_THREADS: Int,
 ](
-    smem: MutPointer[Scalar[dtype], _, address_space=.SHARED],
+    smem: MutPointer[Scalar[dtype], _, address_space=.shared],
     input_ptr: ImmPointer[Scalar[dtype], _],
     block_m_offset: Int,
     k_offset: Int,
@@ -147,7 +146,7 @@ def _load_b_tile_to_smem[
     NUM_THREADS: Int,
     tile_engine: TensorEngine,
 ](
-    smem: MutPointer[Scalar[dtype], _, address_space=.SHARED],
+    smem: MutPointer[Scalar[dtype], _, address_space=.shared],
     tile: TileTensor[mut=True, dtype, tile_layout, _, Engine=tile_engine],
     block_n_offset: Int,
     k_offset: Int,
@@ -210,7 +209,7 @@ def conv2d_kernel_rdna[
     WARP_TILE_N: Int = 4,
 ](
     output: TileTensor[out_type, out_layout, MutAnyOrigin, Engine=out_engine],
-    input_ptr: ImmPointer[Scalar[in_type], ImmutAnyOrigin],
+    input_ptr: ImmPointer[Scalar[in_type], ImmAnyOrigin],
     filter_nk: TileTensor[
         filter_type, filter_nk_layout, MutAnyOrigin, Engine=filter_nk_engine
     ],
@@ -321,7 +320,7 @@ def conv2d_kernel_rdna[
     comptime NUM_C_TILES = WARP_TILE_M * WARP_TILE_N
 
     # Block coordinates with swizzle for L2 locality
-    var grid_dim = IndexList[2](ceildiv(_N, BLOCK_N), ceildiv(_M, BLOCK_M))
+    var grid_dim = (ceildiv(_N, BLOCK_N), ceildiv(_M, BLOCK_M))
     var swizzled = block_swizzle((block_idx.x, block_idx.y), grid_dim)
     var block_n = swizzled[0]
     var block_m = swizzled[1]
@@ -340,26 +339,26 @@ def conv2d_kernel_rdna[
     var SC = _S * _C_in
 
     # Double-buffered shared memory
-    var a_smem_0 = unsafe_stack_allocation[
-        BLOCK_M * SMEM_STRIDE,
-        in_type,
-        address_space=.SHARED,
-    ]()
-    var a_smem_1 = unsafe_stack_allocation[
-        BLOCK_M * SMEM_STRIDE,
-        in_type,
-        address_space=.SHARED,
-    ]()
-    var b_smem_0 = unsafe_stack_allocation[
-        BLOCK_N * SMEM_STRIDE,
-        filter_type,
-        address_space=.SHARED,
-    ]()
-    var b_smem_1 = unsafe_stack_allocation[
-        BLOCK_N * SMEM_STRIDE,
-        filter_type,
-        address_space=.SHARED,
-    ]()
+    @__address_space(.shared)
+    var a_smem_0_storage = Array[Scalar[in_type], BLOCK_M * SMEM_STRIDE](
+        uninitialized=True
+    )
+    var a_smem_0 = a_smem_0_storage.unsafe_ptr()
+    @__address_space(.shared)
+    var a_smem_1_storage = Array[Scalar[in_type], BLOCK_M * SMEM_STRIDE](
+        uninitialized=True
+    )
+    var a_smem_1 = a_smem_1_storage.unsafe_ptr()
+    @__address_space(.shared)
+    var b_smem_0_storage = Array[Scalar[filter_type], BLOCK_N * SMEM_STRIDE](
+        uninitialized=True
+    )
+    var b_smem_0 = b_smem_0_storage.unsafe_ptr()
+    @__address_space(.shared)
+    var b_smem_1_storage = Array[Scalar[filter_type], BLOCK_N * SMEM_STRIDE](
+        uninitialized=True
+    )
+    var b_smem_1 = b_smem_1_storage.unsafe_ptr()
 
     # Initialize C accumulators
     var c_accum = Array[SIMD[s_type, CD_FRAG_SIZE], NUM_C_TILES](
@@ -475,7 +474,11 @@ def conv2d_kernel_rdna[
         barrier()
 
     # --- Store C results to global memory ---
+    # WMMA output mapping: lane l, element v -> C[row, col=l%16], with
+    # row = v*2 + l//16 on RDNA3 and row = v + 8*(l//16) on RDNA4.
     var lane_row_offset, lane_col = divmod(lid, 16)
+    comptime v_row_stride = 1 if _is_amd_rdna4() else 2
+    comptime half_row_stride = 8 if _is_amd_rdna4() else 1
 
     comptime for wm in range(WARP_TILE_M):
         comptime for wn in range(WARP_TILE_N):
@@ -486,8 +489,8 @@ def conv2d_kernel_rdna[
                     block_m_offset
                     + warp_m * WARP_TILE_M * MMA_M
                     + wm * MMA_M
-                    + v * 2
-                    + lane_row_offset
+                    + v * v_row_stride
+                    + lane_row_offset * half_row_stride
                 )
                 var global_col = (
                     block_n_offset

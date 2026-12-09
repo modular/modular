@@ -24,22 +24,20 @@ the contract:
 from __future__ import annotations
 
 import numpy as np
+from max import functional as F
 from max.driver import CPU
 from max.dtype import DType
-from max.experimental import functional as F
-from max.experimental.nn.common_layers.rotary_embedding import RotaryEmbedding
-from max.experimental.tensor import Tensor, default_device, default_dtype
 from max.graph import DeviceRef
+from max.nn.common_layers.rotary_embedding import RotaryEmbedding
 from max.nn.kv_cache import MHAKVCacheParams
-from max.pipelines.architectures.gemma4.layers.rotary_embedding import (
-    ProportionalScalingParams,
-)
 from max.pipelines.architectures.gemma4_modulev3.layers.attention import (
     Gemma4Attention,
 )
 from max.pipelines.architectures.gemma4_modulev3.layers.rotary_embedding import (
     ProportionalRotaryEmbedding,
+    ProportionalScalingParams,
 )
+from max.tensor import Tensor, default_device, default_dtype
 
 # Tiny structural dims (the contract is layout, not scale).
 _HIDDEN = 32

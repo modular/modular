@@ -14,7 +14,11 @@
 #include "Mojo/MojoParser/EntryPoint.h"
 #include "Mojo/MojoParser/ASTDecl.h"
 #include "Mojo/MojoParser/DeclResolver.h"
+#include "Mojo/MojoParser/ModuleCache.h"
+#include "Mojo/MojoParser/ModuleLoader.h"
+#include "Mojo/MojoParser/ParserStats.h"
 #include "Mojo/MojoParser/SharedState.h"
+#include "ParserProfiler.h"
 
 #include "AsyncRT/Runtime/CPUDevice.h"
 #include "Mojo/KGENDialect/KGENOps.h"
@@ -29,6 +33,7 @@
 #include "mlir/IR/IRMapping.h"
 #include "mlir/IR/Verifier.h"
 #include "mlir/Support/Timing.h"
+#include "llvm/ADT/ScopeExit.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/SourceMgr.h"
 
@@ -305,6 +310,13 @@ importMojoImpl(ContextRef context, StringRef moduleIdentifier,
           ->createUInt64Timer<std::chrono::milliseconds>(
               "mojo.parser.compile.time", M::Telemetry::Level::L2, attrs);
 
+  // Report on every exit, so a parse that fails still shows where it spent
+  // its time.
+  auto reportStats = llvm::scope_exit([&] {
+    if (ParserProfiler *profiler = sharedState.declResolver->getProfiler())
+      reportParserStats(profiler->finish(moduleIdentifier));
+  });
+
   // This is the result module we are parsing into.
   mlir::OwningOpRef<ModuleOp> module(ModuleOp::create(fileLoc));
 
@@ -313,18 +325,34 @@ importMojoImpl(ContextRef context, StringRef moduleIdentifier,
 
   // Resolve everything within the main input module.
   sharedState.declResolver->resolveAllReferencedFrom(moduleDecl);
-  sharedState.declResolver->eraseUnparsedDecls();
+
+  if (!sharedState.isIncrParsingEnabled()) {
+    // Sweep everything the lazy parse left behind.
+    sharedState.declResolver->eraseUnparsedDecls();
+  }
 
   // Finalize the imported bytecode now that we've resolved everything. This
   // will drop bytecode operations that never got referenced.
   if (failed(sharedState.finalizeImportedBytecodeModules()))
     return {nullptr, nullptr};
 
-  // We fail either if we have a non-recoverable parse error, or if we emitted
-  // an error and then recovered.  In either case, the IR will not be valid and
-  // the caller should not verify it.
+  // We fail either if we have a non-recoverable parse error, or if we
+  // emitted an error and then recovered.  In either case, the IR will not be
+  // valid and the caller should not verify it. This must also precede the
+  // cache write below: erroneous IR must never reach the cache.
   if (sharedState.diags.isErrorEmitted())
     return {nullptr, nullptr};
+
+  if (sharedState.isIncrParsingEnabled()) {
+    // The write happens before the unparsed-decl sweep: the placeholders are
+    // exactly what gets marked for source resume, and cached sections must
+    // keep them to reconstruct name lookup when served.
+    writeIncrParsingCache(sharedState, *module, moduleDecl);
+
+    // Erase unparsed decls now that the cache has been written.
+    sharedState.declResolver->eraseUnparsedDecls();
+    eraseIncrParsingCacheResumeAttrs(*module);
+  }
 
 #ifndef MODULAR_PRODUCTION
   // Make sure the parse module has no other structural problems detected by
@@ -388,11 +416,12 @@ importMojoFileImpl(ContextRef context, SourceMgr &sourceMgr,
       });
 }
 
-std::pair<OwningOpRef<ModuleOp>, PackageOp>
-LIT::importMojoPackage(ContextRef context, StringRef path,
-                       StringRef packageName, llvm::SourceMgr &sourceMgr,
-                       ParserConfig &config, mlir::TimingScope &ts,
-                       SmallVectorImpl<std::string> *includedFiles) {
+std::pair<OwningOpRef<ModuleOp>, PackageOp> LIT::importMojoPackage(
+    ContextRef context, StringRef path, StringRef packageName,
+    const ImportPath &importPath, llvm::SourceMgr &sourceMgr,
+    MLIRContext *mlirContext, const CompilationOptions &options,
+    const FrontendOptions &frontendOptions, mlir::TimingScope &ts,
+    SmallVectorImpl<std::string> *includedFiles) {
   // Emit an error if the path doesn't actually correspond with a package.
   if (!Filesystem::isMojoSourcePackagePath(path.str())) {
     sourceMgr.PrintMessage({}, llvm::SourceMgr::DK_Error,
@@ -400,7 +429,7 @@ LIT::importMojoPackage(ContextRef context, StringRef path,
                                "' does not correspond to a package");
     return {};
   }
-  SharedState sharedState(sourceMgr, config);
+  SharedState sharedState(sourceMgr, mlirContext, options, frontendOptions);
   DebugInfo::DIBuilder::ScopeGuard fileGuard;
 
   auto [module, packageDecl] = importMojoImpl(
@@ -419,8 +448,16 @@ LIT::importMojoPackage(ContextRef context, StringRef path,
         if (sharedState.diBuilder)
           fileGuard = sharedState.diBuilder->pushFile(path);
 
-        // Build the package.
-        return sharedState.createPackage(path, packageName);
+        // Build the package, binding it at its import path before anything is
+        // parsed that could import it.
+        PackageASTDecl &package = sharedState.createPackage(path, packageName);
+        // A failure to bind is reported, which fails the import.
+        if (!importPath.components.empty()) {
+          ModuleLoader &loader = sharedState.getModuleLoader();
+          (void)loader.bindPrecompiledPackage(*loader.lookupState(&package),
+                                              importPath.components);
+        }
+        return package;
       });
   LLVM_DEBUG(
       llvm::dbgs()
@@ -434,11 +471,11 @@ LIT::importMojoPackage(ContextRef context, StringRef path,
   return {std::move(module), cast<PackageASTDecl>(packageDecl)->getOp()};
 }
 
-OwningOpRef<mlir::ModuleOp>
-LIT::importMojoFile(ContextRef context, llvm::SourceMgr &sourceMgr,
-                    ParserConfig &config, mlir::TimingScope &ts,
-                    SmallVectorImpl<std::string> *includedFiles) {
-  SharedState sharedState(sourceMgr, config);
+OwningOpRef<mlir::ModuleOp> LIT::importMojoFile(
+    ContextRef context, llvm::SourceMgr &sourceMgr, MLIRContext *mlirContext,
+    const CompilationOptions &options, const FrontendOptions &frontendOptions,
+    mlir::TimingScope &ts, SmallVectorImpl<std::string> *includedFiles) {
+  SharedState sharedState(sourceMgr, mlirContext, options, frontendOptions);
   auto [module, topLevelDecl] =
       importMojoFileImpl(context, sourceMgr, sharedState, ts, includedFiles);
   return std::move(module);

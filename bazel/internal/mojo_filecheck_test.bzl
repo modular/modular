@@ -71,6 +71,7 @@ def mojo_filecheck_test(
         fail("Only one of 'expect_crash' or 'expect_fail' can be True.")
 
     default_exec_properties = get_default_exec_properties(tags, target_compatible_with)
+    default_test_env = get_default_test_env(name, default_exec_properties | exec_properties, target_compatible_with)
     sh_test(
         name = name,
         srcs = ["//bazel/internal:mojo-filecheck-test"],
@@ -80,7 +81,7 @@ def mojo_filecheck_test(
             "@llvm-project//llvm:FileCheck",
             "@llvm-project//llvm:not",
         ],
-        env = env | GPU_TEST_ENV | runtime_sanitizer_env() | get_default_test_env(exec_properties) | {
+        env = env | GPU_TEST_ENV | runtime_sanitizer_env() | default_test_env.env | {
             "BINARY": "$(location :{}.binary)".format(name),
             "EXPECT_CRASH": "1" if expect_crash else "0",
             "EXPECT_FAIL": "1" if expect_fail else "0",
@@ -91,6 +92,6 @@ def mojo_filecheck_test(
         tags = ["filecheck"] + tags,
         target_compatible_with = target_compatible_with,
         exec_properties = default_exec_properties | exec_properties,
-        toolchains = toolchains + ["//bazel/internal:current_gpu_toolchain"],
+        toolchains = toolchains + ["//bazel/internal:current_gpu_toolchain"] + default_test_env.toolchains,
         **kwargs
     )

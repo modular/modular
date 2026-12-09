@@ -16,61 +16,6 @@
 
 namespace M::MOGG {
 
-MojoValue MojoValue::operator[](ArrayRef<MojoValue> values) const {
-  std::string str;
-  llvm::raw_string_ostream stream(str);
-  stream << text;
-  if (!values.empty()) {
-    stream << "[";
-    llvm::interleaveComma(values, stream);
-    stream << "]";
-  }
-
-  return str;
-}
-
-MojoValue MojoValue::operator()(ArrayRef<MojoValue> parameters,
-                                ArrayRef<MojoValue> operands) const {
-  std::string str;
-  llvm::raw_string_ostream stream(str);
-  stream << text;
-  if (!parameters.empty()) {
-    stream << "[";
-    llvm::interleaveComma(parameters, stream);
-    stream << "]";
-  }
-
-  stream << "(";
-  llvm::interleaveComma(operands, stream);
-  stream << ")";
-  return str;
-}
-
-MojoValue MojoValue::escape() const {
-  std::string res = "\"";
-  for (char c : text) {
-    switch (c) {
-    case '\\':
-      res += "\\\\";
-      break;
-    case '"':
-      res += "\\\"";
-      break;
-    case '\n':
-      res += "\\n";
-      break;
-    case '\r':
-      res += "\\r";
-      break;
-    default:
-      res += c;
-      break;
-    }
-  }
-  res += '"';
-  return MojoValue(res);
-}
-
 MojoValue createTypedVar(const MojoValue &name, const MojoValue &type) {
   return llvm::formatv("{}: {}", name.text, type.text).str();
 }
@@ -135,7 +80,7 @@ std::string MojoBuilder::funcDefBase(ArrayRef<NamedMojoDef> parameters,
   std::string str;
   llvm::raw_string_ostream stream(str);
   auto emitNamedDef = [&](const NamedMojoDef &def, StringRef typeSep,
-                          SmallVectorImpl<MojoValue> &out) {
+                          SmallVectorImpl<NamedMojoDef> &out) {
     MojoValue name =
         def.verbatim ? MojoValue(def.name.prefix) : newVar(def.name);
     if (!def.argConvention.empty())
@@ -145,7 +90,9 @@ std::string MojoBuilder::funcDefBase(ArrayRef<NamedMojoDef> parameters,
       stream << typeSep << def.type;
     if (def.defaultValue.has_value())
       stream << " = " << *def.defaultValue;
-    out.push_back(name);
+    NamedMojoDef emitted = def;
+    emitted.resolvedName = name;
+    out.push_back(std::move(emitted));
   };
   if (!parameters.empty()) {
     stream << "[";
@@ -207,7 +154,7 @@ void MojoBuilder::def(const MojoValue &name, ArrayRef<NamedMojoDef> parameters,
 }
 
 MojoValue
-MojoBuilder::lambda(StringLiteral lambdaName, ArrayRef<NamedMojoDef> parameters,
+MojoBuilder::lambda(StringRef lambdaName, ArrayRef<NamedMojoDef> parameters,
                     ArrayRef<NamedMojoDef> arguments,
                     std::optional<MojoValue> returnType,
                     LambdaInline inlineKind, bool isAsync, bool raises,
@@ -216,6 +163,11 @@ MojoBuilder::lambda(StringLiteral lambdaName, ArrayRef<NamedMojoDef> parameters,
   MojoValue lambdaParam = newVar(lambdaName.str());
   FunctionBody body;
 
+  // The Mojo parser warns on a capture whose type exposes AnyOrigin (e.g.
+  // Pointer[..., MutAnyOrigin]) unless the closure opts in with this
+  // decorator.
+  if (!captureConvention.empty())
+    statement("@__allow_legacy_any_origin_fields");
   if (inlineKind == LambdaInline::kAlways)
     statement(kDecoratorAlwaysInline);
   else if (inlineKind == LambdaInline::kNever)
@@ -342,10 +294,28 @@ MojoValue MojoBuilder::listLiteral(ArrayRef<MojoValue> values) {
 
   return MojoValue(std::move(str));
 }
+MojoValue MojoBuilder::tupleType(ArrayRef<MojoValue> elements) {
+  std::string str;
+  llvm::raw_string_ostream os(str);
+  os << "Tuple[";
+  llvm::interleaveComma(elements, os);
+  os << "]";
+
+  return MojoValue(std::move(str));
+}
+MojoValue MojoBuilder::tupleLiteral(ArrayRef<MojoValue> elements) {
+  std::string str;
+  llvm::raw_string_ostream os(str);
+  os << "(";
+  llvm::interleaveComma(elements, os);
+  os << ")";
+
+  return MojoValue(std::move(str));
+}
 void MojoBuilder::call(const MojoValue &funcName,
                        ArrayRef<MojoValue> parameters,
                        ArrayRef<MojoValue> operands) {
-  statement(funcName(parameters, operands));
+  statement(funcName[parameters](operands));
 }
 
 void MojoBuilder::verbatim(const MojoValue &text) { statement(text); }

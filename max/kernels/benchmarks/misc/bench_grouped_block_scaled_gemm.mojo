@@ -116,7 +116,7 @@ def bench_grouped_block_scaled_gemm[
     scaling_kind: UMMAKind = UMMAKind.KIND_MXF8F6F4,
     sf_vector_size: Int = MXFP8_SF_VECTOR_SIZE,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut bench: Bench,
     m: MType,
     n: NType,
@@ -140,12 +140,8 @@ def bench_grouped_block_scaled_gemm[
     comptime is_fp4 = (a_type == DType.uint8)
 
     # MMA shape and cluster shape
-    comptime mma_shape = Index(256, 256, 32) if cta_group == 2 else Index(
-        128, 128, 32
-    )
-    comptime cluster_shape = Index(2, 1, 1) if cta_group == 2 else Index(
-        1, 1, 1
-    )
+    comptime mma_shape = ((256, 256, 32) if cta_group == 2 else (128, 128, 32))
+    comptime cluster_shape = ((2, 1, 1) if cta_group == 2 else (1, 1, 1))
 
     # Use m_override if provided, otherwise Int(m) (compile-time)
     var M = m_override if m_override > 0 else Int(m)
@@ -353,7 +349,7 @@ def bench_grouped_block_scaled_gemm[
         imm,
     }:
         @inline(.always)
-        def kernel_launch(ctx: DeviceContext, iteration: Int) raises {imm}:
+        def kernel_launch(ctx: DeviceContext[], iteration: Int) raises {imm}:
             grouped_block_scaled_matmul[
                 transpose_b=transpose_b,
                 max_groups=max_groups,

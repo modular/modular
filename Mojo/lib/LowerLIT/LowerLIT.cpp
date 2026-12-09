@@ -29,6 +29,7 @@
 #include "Mojo/POPDialect/POPTypes.h"
 #include "Mojo/ToolCommon/KGENPasses.h"
 #include "Support/Compiler/OperationUtils.h"
+#include "Support/Compiler/Threading.h"
 #include "Support/DebugInfoDialect/IR/DIBuilder.h"
 #include "Support/DebugInfoDialect/IR/DebugInfoOps.h"
 #include "Support/DebugInfoDialect/IR/DebugInfoTypes.h"
@@ -44,6 +45,7 @@
 #include "llvm/ADT/PointerUnion.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/TypeSwitch.h"
+#include <atomic>
 #include <deque>
 
 #include "Config/Version.h"
@@ -216,9 +218,10 @@ void LITLowerer::lowerLITOps(FnOp func, bool &hadErrors) {
     } else if (auto loadConsume = dyn_cast<LoadConsumeOp>(op)) {
       b.replaceOpWithNewOp<RefLoadOp>(loadConsume, loadConsume.getRef());
     } else if (auto call = dyn_cast<LIT::CallOp>(op)) {
-      if (auto symbolCst = dyn_cast<SymbolConstantAttr>(call.getCallee())) {
-        b.replaceOpWithNewOp<KGEN::CallOp>(call, call.getResultTypes(),
-                                           symbolCst, call.getOperands(),
+      auto callee = FuncSymbolGenerator::dynCast(call.getCallee());
+      if (callee && callee.isFullyBound()) {
+        b.replaceOpWithNewOp<KGEN::CallOp>(call, call.getResultTypes(), callee,
+                                           call.getOperands(),
                                            call.getTailKindAttr());
       } else {
         b.replaceOpWithNewOp<KGEN::CallParamOp>(
@@ -410,6 +413,8 @@ LITLowerer::lowerStructDecl(StructDeclOp structDecl,
   else
     info.minAlignment =
         IntegerAttr::get(IndexType::get(structDecl.getContext()), 1);
+  info.isTransparentWrapper = structDecl.getTransparentWrapper();
+  info.isClosureStorage = structDecl.getSymName().ends_with("::__storage");
   info.loc = structDecl.getLoc();
 
   // Collect the struct fields.
@@ -733,23 +738,24 @@ template <typename GenKind>
 static std::conditional_t<std::is_base_of_v<Type, GenKind>, Type, Attribute>
 removeSingletonParams(SingletonTypeHelper &singletonTypeHelper,
                       GenKind generator) {
+  // Bind singleton parameters to their canonical value, and leave the others
+  // unbound.
   SmallVector<TypedAttr> paramsToBind;
   bool hasRemovals = false;
-
   for (Type paramType : generator.getInputParamTypes()) {
+    TypedAttr value;
     if (singletonTypeHelper.isSingletonType(paramType)) {
-      // Bind singleton parameters to their canonical value.
-      paramsToBind.push_back(singletonTypeHelper.getSingletonValue(paramType));
+      value = singletonTypeHelper.getSingletonValue(paramType);
       hasRemovals = true;
-    } else {
-      // Keep non-singleton parameters unbound.
-      paramsToBind.push_back(UnboundAttr::get(paramType));
     }
+    paramsToBind.push_back(value);
   }
 
   // Update the generator if we dropped anything.
   if (hasRemovals) {
-    generator = getSpecializedWithConcreteBindings(generator, paramsToBind);
+    generator = getSpecializedWithConcreteBindings(
+        generator,
+        ParamsBindingArrayAttr::get(generator.getContext(), paramsToBind));
     assert(generator && "didn't replace singletons correctly");
     if (generator.isFullyBound()) {
       // By back-compat, we never eliminate the empty generator type wrapper on
@@ -790,229 +796,260 @@ static LogicalResult lowerAttributesAndTypes(
     DenseMap<StringAttr, ParamDeclDropMask> &symbolDroppedParamDecls,
     StructDecls &structDecls) {
 
-  bool hadErrors = false;
-  // This is the location of the current op that we're working on, updated as
-  // we traverse the Module hierarchy.
-  Location curOpLoc = op->getLoc();
-
-  mlir::AttrTypeReplacer replacer;
-
-  // OriginEqAttr may not survive to lowering.
-  replacer.addReplacement(
-      [&](OriginEqAttr attr)
-          -> std::optional<std::pair<TypedAttr, WalkResult>> {
-        mlir::emitError(curOpLoc)
-            << "origin equality may only be tested in 'where' clauses";
-        hadErrors = true;
-        return std::make_pair(
-            IntegerAttr::get(IntegerType::get(op->getContext(), 1), 0),
-            WalkResult::skip());
-      });
-
-  // Member functions are reference with nested symbol references. After
-  // lowering, the symbol tree will be flat. Concatenate all nested symbol
-  // references in symbol constants. If something was renamed, perform the
-  // renaming.
-  replacer.addReplacement([&renamedSymbols](SymbolRefAttr ref) {
-    auto flat = flattenSymbolRefAttr(ref);
-    if (StringAttr renamed = renamedSymbols.lookup(flat.getAttr()))
-      return SymbolRefAttr::get(renamed);
-    return flat;
-  });
-
-  // Remove signature metadata.
-  replacer.addReplacement([&](FuncType sig) {
-    return std::make_pair(
-        FuncType::get(cast<FunctionType>(replacer.replace(sig.getValues())),
-                      sig.getArgConventions(), sig.getFnEffects()),
-        WalkResult::skip());
-  });
-
-  replacer.addReplacement([&](GeneratorType gen) {
-    // Remove uses of any singleton attributes.
-    SmallVector<Type> paramTypes;
-    for (auto ty : gen.getInputParamTypes())
-      paramTypes.push_back(replacer.replace(ty));
-
-    // Remove metadata & remove singleton input param decls.
-    gen = GeneratorType::get(paramTypes, replacer.replace(gen.getBody()));
-    auto result = removeSingletonParams(singletonTypeHelper, gen);
-    return std::make_pair(result, WalkResult::skip());
-  });
-
-  replacer.addReplacement([&](GeneratorAttr gen) {
-    return replaceGeneratorAttrType(singletonTypeHelper, replacer, gen);
-  });
-
-  replacer.addReplacement(
-      [&](BindParamsAttr attr)
-          -> std::optional<std::pair<TypedAttr, WalkResult>> {
-        DenseBoolArrayAttr discharged = attr.getDischarged();
-        if (!discharged || discharged.empty())
-          return std::nullopt;
-
-        // Remove discharge mask since it goes together with the generator
-        // metadata's body constraints.
-        TypedAttr generator =
-            cast<TypedAttr>(replacer.replace(attr.getGenerator()));
-        SmallVector<TypedAttr> paramValues;
-        for (TypedAttr value : attr.getParamValues())
-          paramValues.push_back(cast<TypedAttr>(replacer.replace(value)));
-        return std::make_pair(
-            BindParamsAttr::get(generator.getContext(), generator, paramValues,
-                                /*evaluationContext=*/nullptr),
-            WalkResult::skip());
-      });
-
-  replacer.addReplacement([&](StructInstanceType structInstType) {
-    auto it = symbolDroppedParamDecls.find(structInstType.getName());
-    if (it == symbolDroppedParamDecls.end() ||
-        it->second.size() != structInstType.getParamValues().size())
-      return std::make_pair(Type(structInstType), WalkResult::advance());
-
-    SmallVector<StringAttr> remainingParamNames;
-    SmallVector<TypedAttr> remainingParamValues;
-    for (auto [idx, nameAndValue] :
-         llvm::enumerate(llvm::zip(structInstType.getParamNames(),
-                                   structInstType.getParamValues()))) {
-      if (it->second[idx])
-        continue;
-      auto [name, value] = nameAndValue;
-      remainingParamNames.push_back(name);
-      remainingParamValues.push_back(cast<TypedAttr>(replacer.replace(value)));
-    }
-
-    SmallVector<StructDefFieldAttr> fields;
-    fields.reserve(structInstType.getFields().size());
-    for (StructDefFieldAttr field : structInstType.getFields()) {
-      ArrayAttr replacedAnnotations;
-      if (ArrayAttr annotations = field.getAnnotations()) {
-        SmallVector<Attribute> replaced;
-        for (AnnotationAttr annotation :
-             annotations.getAsRange<AnnotationAttr>()) {
-          replaced.push_back(AnnotationAttr::get(
-              cast<TypedAttr>(replacer.replace(annotation.getValue())),
-              cast<TypedAttr>(replacer.replace(annotation.getTypeValue()))));
-        }
-        replacedAnnotations =
-            ArrayAttr::get(annotations.getContext(), replaced);
-      }
-
-      fields.push_back(StructDefFieldAttr::get(
-          field.getName(),
-          cast<TypedAttr>(replacer.replace(field.getTypeValue())),
-          replacedAnnotations));
-    }
-
-    return std::make_pair(
-        Type(StructInstanceType::get(structInstType.getName(),
-                                     remainingParamNames, remainingParamValues,
-                                     fields, structInstType.getIsMemoryOnly())),
-        WalkResult::skip());
-  });
-
-  // Sugar attr is turned into canonical form.
-  replacer.addReplacement(
-      [&](SugarAttr sugar) { return replacer.replace(sugar.getCanonical()); });
-
+  std::atomic<bool> hadErrors{false};
   auto *debugInfoDialect =
       op->getContext()->getLoadedDialect<DebugInfo::DebugInfoDialect>();
 
-  auto removeSingletonParams = [&](auto attr) -> decltype(attr) {
-    SymbolRefAttr flatRef =
-        cast<SymbolRefAttr>(replacer.replace(attr.getSymbol()));
-    // Check the name & the number of params to ensure we don't operate on
-    // SymbolConstantAttrs/FuncSymbolAttr that have already been processed.
-    if (auto it = symbolDroppedParamDecls.find(flatRef.getLeafReference());
-        it != symbolDroppedParamDecls.end() &&
-        it->second.size() == attr.getParamValues().size()) {
-      SmallVector<TypedAttr> remainingParams;
-      for (auto [idx, value] : llvm::enumerate(attr.getParamValues()))
-        if (!it->second[idx])
-          remainingParams.push_back(cast<TypedAttr>(replacer.replace(value)));
-      return decltype(attr)::get(
-          flatRef,
-          cast<decltype(attr.getType())>(replacer.replace(attr.getType())),
-          remainingParams);
-    }
-    return nullptr;
+  // Each worker gets its own replacer, and `curOpLoc` tracks that worker's
+  // current op for diagnostics.
+  auto configure = [&](mlir::AttrTypeReplacer &replacer, Location &curOpLoc) {
+    // OriginEqAttr may not survive to lowering.
+    replacer.addReplacement(
+        [&](OriginEqAttr attr)
+            -> std::optional<std::pair<TypedAttr, WalkResult>> {
+          mlir::emitError(curOpLoc)
+              << "origin equality may only be tested in 'where' clauses";
+          hadErrors = true;
+          return std::make_pair(
+              IntegerAttr::get(IntegerType::get(op->getContext(), 1), 0),
+              WalkResult::skip());
+        });
+
+    // Member functions are reference with nested symbol references. After
+    // lowering, the symbol tree will be flat. Concatenate all nested symbol
+    // references in symbol constants. If something was renamed, perform the
+    // renaming.
+    replacer.addReplacement([&renamedSymbols](SymbolRefAttr ref) {
+      auto flat = flattenSymbolRefAttr(ref);
+      if (StringAttr renamed = renamedSymbols.lookup(flat.getAttr()))
+        return SymbolRefAttr::get(renamed);
+      return flat;
+    });
+
+    // Remove signature metadata.
+    replacer.addReplacement([&](FuncType sig) {
+      return std::make_pair(
+          FuncType::get(cast<FunctionType>(replacer.replace(sig.getValues())),
+                        sig.getArgConventions(), sig.getFnEffects()),
+          WalkResult::skip());
+    });
+
+    replacer.addReplacement([&](GeneratorType gen) {
+      // Remove uses of any singleton attributes.
+      SmallVector<Type> paramTypes;
+      for (auto ty : gen.getInputParamTypes())
+        paramTypes.push_back(replacer.replace(ty));
+
+      // Remove metadata & remove singleton input param decls.
+      gen = GeneratorType::get(paramTypes, replacer.replace(gen.getBody()));
+      auto result = removeSingletonParams(singletonTypeHelper, gen);
+      return std::make_pair(result, WalkResult::skip());
+    });
+
+    replacer.addReplacement([&](GeneratorAttr gen) {
+      return replaceGeneratorAttrType(singletonTypeHelper, replacer, gen);
+    });
+
+    replacer.addReplacement(
+        [&](BindParamsAttr attr)
+            -> std::optional<std::pair<TypedAttr, WalkResult>> {
+          DenseBoolArrayAttr discharged = attr.getDischarged();
+          if (!discharged || discharged.empty())
+            return std::nullopt;
+
+          // Remove discharge mask since it goes together with the generator
+          // metadata's body constraints.
+          TypedAttr generator =
+              cast<TypedAttr>(replacer.replace(attr.getGenerator()));
+          SmallVector<TypedAttr> boundValues;
+          ParamsBindingArrayAttr params = attr.getParams();
+          for (TypedAttr value : params.getBoundValues())
+            boundValues.push_back(cast<TypedAttr>(replacer.replace(value)));
+          return std::make_pair(
+              BindParamsAttr::get(generator.getContext(), generator,
+                                  ParamsBindingArrayAttr::get(
+                                      generator.getContext(),
+                                      params.getBoundMask(), boundValues),
+                                  /*discharged=*/{}),
+              WalkResult::skip());
+        });
+
+    replacer.addReplacement([&](StructInstanceType structInstType) {
+      auto it = symbolDroppedParamDecls.find(structInstType.getName());
+      if (it == symbolDroppedParamDecls.end() ||
+          it->second.size() != structInstType.getParamValues().size())
+        return std::make_pair(Type(structInstType), WalkResult::advance());
+
+      SmallVector<StringAttr> remainingParamNames;
+      SmallVector<TypedAttr> remainingParamValues;
+      for (auto [idx, nameAndValue] :
+           llvm::enumerate(llvm::zip(structInstType.getParamNames(),
+                                     structInstType.getParamValues()))) {
+        if (it->second[idx])
+          continue;
+        auto [name, value] = nameAndValue;
+        remainingParamNames.push_back(name);
+        remainingParamValues.push_back(
+            cast<TypedAttr>(replacer.replace(value)));
+      }
+
+      SmallVector<StructDefFieldAttr> fields;
+      fields.reserve(structInstType.getFields().size());
+      for (StructDefFieldAttr field : structInstType.getFields()) {
+        ArrayAttr replacedAnnotations;
+        if (ArrayAttr annotations = field.getAnnotations()) {
+          SmallVector<Attribute> replaced;
+          for (AnnotationAttr annotation :
+               annotations.getAsRange<AnnotationAttr>()) {
+            replaced.push_back(AnnotationAttr::get(
+                cast<TypedAttr>(replacer.replace(annotation.getValue())),
+                cast<TypedAttr>(replacer.replace(annotation.getTypeValue()))));
+          }
+          replacedAnnotations =
+              ArrayAttr::get(annotations.getContext(), replaced);
+        }
+
+        fields.push_back(StructDefFieldAttr::get(
+            field.getName(),
+            cast<TypedAttr>(replacer.replace(field.getTypeValue())),
+            replacedAnnotations));
+      }
+
+      return std::make_pair(
+          Type(StructInstanceType::get(
+              structInstType.getName(), remainingParamNames,
+              remainingParamValues, fields, structInstType.getIsMemoryOnly())),
+          WalkResult::skip());
+    });
+
+    // Sugar attr is turned into canonical form.
+    replacer.addReplacement([&](SugarAttr sugar) {
+      return replacer.replace(sugar.getCanonical());
+    });
+
+    auto removeSingletonParams = [&](FuncSymbolAttr attr) -> FuncSymbolAttr {
+      SymbolRefAttr flatRef =
+          cast<SymbolRefAttr>(replacer.replace(attr.getSymbol()));
+      // Check the name & the number of params to ensure we don't operate on
+      // FuncSymbolAttrs that have already been processed.
+      if (auto it = symbolDroppedParamDecls.find(flatRef.getLeafReference());
+          it != symbolDroppedParamDecls.end() &&
+          it->second.size() == attr.getParamValues().size()) {
+        SmallVector<TypedAttr> remainingParams;
+        for (auto [idx, value] : llvm::enumerate(attr.getParamValues()))
+          if (!it->second[idx])
+            remainingParams.push_back(cast<TypedAttr>(replacer.replace(value)));
+        return FuncSymbolAttr::get(
+            flatRef, cast<FuncType>(replacer.replace(attr.getType())),
+            remainingParams);
+      }
+      return nullptr;
+    };
+
+    replacer.addReplacement(
+        [&, removeSingletonParams](
+            TypedAttr attr) -> std::optional<std::pair<TypedAttr, WalkResult>> {
+          if (&attr.getDialect() == debugInfoDialect)
+            return std::nullopt;
+
+          // Canonicalize all values of singleton types.
+          if (TypedAttr value =
+                  singletonTypeHelper.getSingletonValue(attr.getType()))
+            return std::make_pair(value, WalkResult::advance());
+
+          // Remove singleton parameter values from FuncSymbolAttr.
+          if (auto funcSym = dyn_cast<FuncSymbolAttr>(attr))
+            if (auto newFuncSym = removeSingletonParams(funcSym))
+              return std::make_pair(newFuncSym, WalkResult::skip());
+
+          // Remove singleton parameter values from TypeGeneratorRefAttr.
+          if (auto genRef = dyn_cast<TypeGeneratorRefAttr>(attr)) {
+            SymbolRefAttr flatRef =
+                cast<SymbolRefAttr>(replacer.replace(genRef.getSymbol()));
+            if (auto it =
+                    symbolDroppedParamDecls.find(flatRef.getLeafReference());
+                it != symbolDroppedParamDecls.end() &&
+                it->second.size() == genRef.getParamValues().size()) {
+              SmallVector<TypedAttr> remainingParams;
+              for (auto [idx, value] : llvm::enumerate(genRef.getParamValues()))
+                if (!it->second[idx])
+                  remainingParams.push_back(
+                      cast<TypedAttr>(replacer.replace(value)));
+              return std::make_pair(
+                  TypeGeneratorRefAttr::get(attr.getContext(), flatRef,
+                                            remainingParams, genRef.getType()),
+                  WalkResult::skip());
+            }
+          }
+
+          // Remove singleton parameter values from BindParamsAttr.
+          if (auto bindParams = dyn_cast<BindParamsAttr>(attr)) {
+            SmallVector<TypedAttr> paramValues =
+                bindParams.getDenseBindingArray();
+            SmallVector<TypedAttr> newOperands;
+            for (auto [declType, param] :
+                 llvm::zip_equal(sugarCast<GeneratorType>(
+                                     bindParams.getGenerator().getType())
+                                     .getInputParamTypes(),
+                                 paramValues)) {
+              // Check for singleton type using the declared type on the
+              // signature, instead of the concrete type of the param. This
+              // prevents parametrically-singleton types from getting erased
+              // (only always singleton params can be removed in general).
+              if (singletonTypeHelper.isSingletonType(
+                      replacer.replace(declType)))
+                continue;
+              newOperands.push_back(
+                  param ? cast<TypedAttr>(replacer.replace(param))
+                        : TypedAttr());
+            }
+            if (newOperands.size() != paramValues.size()) {
+              TypedAttr generator =
+                  cast<TypedAttr>(replacer.replace(bindParams.getGenerator()));
+              // If all params were singletons, there's nothing left to bind.
+              if (!sugarIsa<GeneratorType>(generator.getType()))
+                return std::make_pair(generator, WalkResult::skip());
+              return std::make_pair(
+                  BindParamsAttr::get(generator.getContext(), generator,
+                                      newOperands,
+                                      /*evaluationContext=*/nullptr),
+                  WalkResult::skip());
+            }
+          }
+
+          return std::nullopt;
+        });
   };
 
-  replacer.addReplacement(
-      [&](TypedAttr attr) -> std::optional<std::pair<TypedAttr, WalkResult>> {
-        if (&attr.getDialect() == debugInfoDialect)
-          return std::nullopt;
-
-        // Canonicalize all values of singleton types.
-        if (TypedAttr value =
-                singletonTypeHelper.getSingletonValue(attr.getType()))
-          return std::make_pair(value, WalkResult::advance());
-
-        // Remove singleton parameter values from SymbolConstantAttr.
-        if (auto symCst = dyn_cast<SymbolConstantAttr>(attr))
-          if (auto newSymCst = removeSingletonParams(symCst))
-            return std::make_pair(newSymCst, WalkResult::skip());
-
-        // Remove singleton parameter values from FuncSymbolAttr.
-        if (auto funcSym = dyn_cast<FuncSymbolAttr>(attr))
-          if (auto newFuncSym = removeSingletonParams(funcSym))
-            return std::make_pair(newFuncSym, WalkResult::skip());
-
-        // Remove singleton parameter values from TypeGeneratorRefAttr.
-        if (auto genRef = dyn_cast<TypeGeneratorRefAttr>(attr)) {
-          SymbolRefAttr flatRef =
-              cast<SymbolRefAttr>(replacer.replace(genRef.getSymbol()));
-          if (auto it =
-                  symbolDroppedParamDecls.find(flatRef.getLeafReference());
-              it != symbolDroppedParamDecls.end() &&
-              it->second.size() == genRef.getParamValues().size()) {
-            SmallVector<TypedAttr> remainingParams;
-            for (auto [idx, value] : llvm::enumerate(genRef.getParamValues()))
-              if (!it->second[idx])
-                remainingParams.push_back(
-                    cast<TypedAttr>(replacer.replace(value)));
-            return std::make_pair(
-                TypeGeneratorRefAttr::get(attr.getContext(), flatRef,
-                                          remainingParams, genRef.getType()),
-                WalkResult::skip());
-          }
-        }
-
-        // Remove singleton parameter values from BindParamsAttr.
-        if (auto bindParams = dyn_cast<BindParamsAttr>(attr)) {
-          SmallVector<TypedAttr> newOperands;
-          for (auto [declType, param] : llvm::zip(
-                   sugarCast<GeneratorType>(bindParams.getGenerator().getType())
-                       .getInputParamTypes(),
-                   bindParams.getParamValues())) {
-            // Check for singleton type using the declared type on the
-            // signature, instead of the concrete type of the param. This
-            // prevents parametrically-singleton types from getting erased (only
-            // always singleton params can be removed in general).
-            if (!singletonTypeHelper.isSingletonType(
-                    replacer.replace(declType)))
-              newOperands.push_back(cast<TypedAttr>(replacer.replace(param)));
-          }
-          if (newOperands.size() != bindParams.getParamValues().size()) {
-            TypedAttr generator =
-                cast<TypedAttr>(replacer.replace(bindParams.getGenerator()));
-            return std::make_pair(
-                BindParamsAttr::get(generator.getContext(), generator,
-                                    newOperands,
-                                    /*evaluationContext=*/nullptr),
-                WalkResult::skip());
-          }
-        }
-
-        return std::nullopt;
+  // Replacement reads no other op, so the top-level ops are rewritten in
+  // parallel. The singleton caches must not grow while workers read them.
+  singletonTypeHelper.populateAll();
+  singletonTypeHelper.setFrozen(true);
+  SmallVector<Operation *> topLevelOps;
+  for (Region &region : op->getRegions()) {
+    for (Operation &child : region.getOps())
+      topLevelOps.push_back(&child);
+  }
+  MLIRContext *ctx = op->getContext();
+  parallelForEachChunk(ctx, topLevelOps, [&](ArrayRef<Operation *> ops) {
+    mlir::AttrTypeReplacer replacer;
+    Location curOpLoc = op->getLoc();
+    configure(replacer, curOpLoc);
+    for (Operation *topLevelOp : ops) {
+      topLevelOp->walk([&](Operation *nestedOp) {
+        curOpLoc = nestedOp->getLoc();
+        replacer.replaceElementsIn(nestedOp, /*replaceAttrs=*/true,
+                                   /*replaceLocs=*/true, /*replaceTypes=*/true);
       });
-
-  // Walk the entire Module updating everything.
-  op->walk([&](Operation *nestedOp) {
-    curOpLoc = nestedOp->getLoc();
-    replacer.replaceElementsIn(nestedOp, /*replaceAttrs=*/true,
-                               /*replaceLocs=*/true, /*replaceTypes=*/true);
+    }
   });
+  singletonTypeHelper.setFrozen(false);
+
+  mlir::AttrTypeReplacer replacer;
+  Location curOpLoc = op->getLoc();
+  configure(replacer, curOpLoc);
+  replacer.replaceElementsIn(op, /*replaceAttrs=*/true, /*replaceLocs=*/true,
+                             /*replaceTypes=*/true);
 
   // Update saved types in struct decls.
   for (auto &decl : structDecls.structDecls) {
@@ -1027,7 +1064,7 @@ static LogicalResult lowerAttributesAndTypes(
         cast<TypedAttr>(replacer.replace(decl.second.isMemoryOnlyAttr));
   }
 
-  return failure(hadErrors);
+  return failure(hadErrors.load());
 }
 
 // What follows lowers the remaining high-level `lit` types to KGEN. Notably,
@@ -1096,6 +1133,12 @@ public:
     if (auto ptr = dyn_cast<PointerType>(type)) {
       walk(ptr.getElementType(), /*indirect=*/true);
       walk(ptr.getAddressSpace(), indirect);
+      return;
+    }
+    // A stored reference lowers to a pointer, not an inline pointee.
+    if (auto ref = dyn_cast<RefType>(type)) {
+      walk(ref.getElementType(), /*indirect=*/true);
+      walk(ref.getAddressSpace(), indirect);
       return;
     }
     // A function-typed field also lowers to a pointer.
@@ -1195,18 +1238,25 @@ public:
         return;
       reported.insert(cycle.begin(), cycle.end());
       auto diag = mlir::emitError(decls.get(node.name).loc)
-                  << "'" << node.name.getValue()
+                  << "'" << getSourceName(node.name)
                   << "' must not contain itself by value; store the recursive "
                      "field behind a pointer";
       for (StringAttr hop : cycle.drop_front()) {
         diag.attachNote(decls.get(hop).loc)
-            << "'" << hop.getValue() << "' holds its parameter by value";
+            << "'" << getSourceName(hop) << "' holds its parameter by value";
       }
     }
   }
 
 private:
   enum class State { Visiting, Done };
+
+  /// The struct's name as the source spells it; a struct written directly in
+  /// `lit` has only its symbol name.
+  StringRef getSourceName(StringAttr name) {
+    DebugInfo::SourceNameAttr sourceName = decls.get(name).sourceName;
+    return sourceName ? sourceName.getName().getValue() : name.getValue();
+  }
 
   void visit(StructRefNode &node) {
     state[node.name] = State::Visiting;
@@ -1228,7 +1278,9 @@ private:
 };
 
 void StructDependencyWalker::walkStructRef(LIT::StructType ref, bool indirect) {
-  StructRefNode *target = graph.lookup(ref.getName());
+  // CheckLifetimes runs this before the symbols are flattened.
+  StructRefNode *target =
+      graph.lookup(flattenSymbolRefAttr(ref.getSymbol()).getAttr());
   assert(target && "Reference to unknown struct");
 
   // Under an indirection nothing constrains the layout, so which positions the
@@ -1251,9 +1303,7 @@ void StructDependencyWalker::walkStructRef(LIT::StructType ref, bool indirect) {
 
 } // namespace
 
-/// Rejects struct layouts that contain themselves by value, which have no
-/// finite size.
-static LogicalResult analyzeStructRefs(StructDecls &decls) {
+LogicalResult LIT::checkNoByValueStructCycles(StructDecls &decls) {
   StructRefGraph graph(decls);
   return StructDependencyAnalysis(decls, graph).run();
 }
@@ -1477,10 +1527,20 @@ static FailureOr<Type> lowerStructType(StructDecls &decls,
 
   SmallVector<Type> fieldTypes;
   for (Type type : llvm::make_second_range(decl.fields)) {
+    // Neither kind of indirection needs the pointee's layout. Lower field
+    // accesses to the typed pointer separately.
     if (auto ptrType = dyn_cast<PointerType>(type)) {
       fieldTypes.push_back(PointerType::get(
           noneType, evaluator.getReboundAttribute(ptrType.getAddressSpace()),
           ptrType.getIsNonNull()));
+      continue;
+    }
+    // Kernel argument decomposition follows the pointee types of borrowed
+    // closure captures to recover the ABI's leaf arguments.
+    if (auto refType = dyn_cast<RefType>(type);
+        refType && !decl.isClosureStorage) {
+      fieldTypes.push_back(PointerType::get(
+          noneType, evaluator.getReboundAttribute(refType.getAddressSpace())));
       continue;
     }
 
@@ -1489,7 +1549,7 @@ static FailureOr<Type> lowerStructType(StructDecls &decls,
       return failure();
     fieldTypes.push_back(reboundType);
   }
-  if (decl.isSingleElement())
+  if (decl.isTransparentWrapper)
     return replacer.asType.replace(fieldTypes.front());
   // Replace each field type individually, then create the struct.
   SmallVector<Type> replacedTypes;
@@ -1586,7 +1646,8 @@ static void populateTypeDomainRules(StructDecls &decls,
           BindParamsAttr bindParams) -> FailureOr<Attribute> {
         // We always simplify BindParamsAttr against a evaluation context.
         SmallVector<TypedAttr> loweredParams;
-        for (TypedAttr param : bindParams.getParamValues()) {
+        ParamsBindingArrayAttr params = bindParams.getParams();
+        for (TypedAttr param : params.getBoundValues()) {
           auto replaced = replacer.asType.replace(param);
           if (failed(replaced))
             return failure();
@@ -1600,7 +1661,9 @@ static void populateTypeDomainRules(StructDecls &decls,
         // fold properly.
         TypedAttr evaluated = BindParamsAttr::get(
             bindParams.getContext(), cast<TypedAttr>(*generatorOr),
-            loweredParams, bindParams.getDischarged(), evalCtxPtr);
+            ParamsBindingArrayAttr::get(bindParams.getContext(),
+                                        params.getBoundMask(), loweredParams),
+            bindParams.getDischarged(), /*resultType=*/{}, evalCtxPtr);
         return evaluated;
       });
 
@@ -1640,8 +1703,7 @@ static void populateTypeDomainRules(StructDecls &decls,
                               ? StructDomain::Layout
                               : type.getDomain();
     return KGEN::StructType::get(type.getContext(), *variadicOr,
-                                 *isMemoryOnlyOr, *minAlignmentOr,
-                                 type.getIsParamPack(), domain);
+                                 *isMemoryOnlyOr, *minAlignmentOr, domain);
   });
 
   // NOTE: Downcast becomes an no-op after lower-lit. However, we should
@@ -1705,10 +1767,7 @@ static void populateTypeDomainRules(StructDecls &decls,
       return failure();
     auto mapped =
         ParamOperatorAttr::get(POC::VariadicPtrMap, *variadicOr, *addrSpaceOr);
-    return KGEN::StructType::getLayoutDomain(ref.getContext(), mapped,
-                                             /*isMemoryOnly=*/{},
-                                             /*minAlignment=*/{},
-                                             /*isParamPack=*/true);
+    return KGEN::StructType::getLayoutDomain(ref.getContext(), mapped);
   });
 
   // !lit.ref -> !kgen.pointer
@@ -1778,7 +1837,7 @@ static void populateTypeDomainRules(StructDecls &decls,
           values.push_back(value);
         }
 
-        if (decl.isSingleElement())
+        if (decl.isTransparentWrapper)
           return values.front();
 
         auto refOr = replacer.asType.replace(ref);
@@ -1797,7 +1856,7 @@ static void populateTypeDomainRules(StructDecls &decls,
         auto valueOr = replacer.asType.replaceParameter(attr.getStructValue());
         if (failed(valueOr))
           return failure();
-        if (decls.get(ref.getName()).isSingleElement())
+        if (decls.get(ref.getName()).isTransparentWrapper)
           return *valueOr;
         return KGEN::StructExtractAttr::get(*valueOr, idx);
       });
@@ -1814,8 +1873,7 @@ static void populateTypeDomainRules(StructDecls &decls,
       [=](TraitType) -> FailureOr<Type> { return typeType; });
 
   replacer.asType.addRule([&](TraitSymbolAttr attr) -> FailureOr<Attribute> {
-    if (attr.getSymbol().getLeafReference().strref().ends_with(
-            UNI_CLOSURE_TRAIT_NAME)) {
+    if (isClosureTraitName(attr.getSymbol().getLeafReference().strref())) {
       SmallVector<TypedAttr> params;
       for (auto param : attr.getParamValues()) {
         // Pog lists are irrelevant after lower-lit.
@@ -1896,7 +1954,7 @@ static void populateValueDomainRules(StructDecls &decls,
       return type;
     return KGEN::StructType::getValueDomain(
         type.getContext(), type.getElementTypesVariadic(),
-        type.getIsMemoryOnly(), type.getMinAlignment(), type.getIsParamPack());
+        type.getIsMemoryOnly(), type.getMinAlignment());
   });
 
   // A struct reference becomes a generator reference over the same parameter
@@ -1924,9 +1982,8 @@ struct LITTypeLowerer : public IRRewriter, LowerLITReplacer {
   int getField(StringAttr name, LIT::StructType ref) {
     return structDecls.fieldIndices.lookup({ref.getName(), name});
   }
-  /// Return true if the struct is single element.
-  bool isSingleElement(LIT::StructType ref) {
-    return structDecls.get(ref.getName()).isSingleElement();
+  bool isTransparentWrapper(LIT::StructType ref) {
+    return structDecls.get(ref.getName()).isTransparentWrapper;
   }
   Value getCastedToType(Location loc, Value value, Type type);
 
@@ -2043,7 +2100,7 @@ LITTypeLowerer::LITTypeLowerer(ModuleOp module, StructDecls &structDecls,
 static Value lowerOp(StructInsertOp op, StructInsertOpAdaptor adaptor,
                      LITTypeLowerer &b) {
   LIT::StructType ref = op.getContainer().getType();
-  if (b.isSingleElement(ref))
+  if (b.isTransparentWrapper(ref))
     return adaptor.getValue();
 
   int index = b.getField(op.getFieldAttr(), ref);
@@ -2054,7 +2111,7 @@ static Value lowerOp(StructInsertOp op, StructInsertOpAdaptor adaptor,
 static Value lowerOp(LIT::StructExtractOp op,
                      LIT::StructExtractOpAdaptor adaptor, LITTypeLowerer &b) {
   LIT::StructType ref = op.getContainer().getType();
-  if (b.isSingleElement(ref))
+  if (b.isTransparentWrapper(ref))
     return adaptor.getContainer();
 
   int index = b.getField(op.getFieldAttr(), ref);
@@ -2079,25 +2136,46 @@ static TypedAttr getAlignmentFromType(Type type, LITTypeLowerer &b) {
 
 static Value lowerOp(VarDeclOp op, VarDeclOpAdaptor adaptor,
                      LITTypeLowerer &b) {
-  // Lower a lit.var.decl to pop.stack_allocation.
   // Check if the element type is a struct with explicit alignment.
   TypedAttr alignment = getAlignmentFromType(op.getType().getElementType(), b);
+
+  // Where a variable outside the default address space lives depends on the
+  // target, which is only known after elaboration.
+  if (!op.getType().isDefaultAddrSpace()) {
+    return POP::VarAllocOp::create(b, op.getLoc(),
+                                   op.getType().getAsPointerType(),
+                                   op.getName(), alignment);
+  }
+
+  // Lower a lit.var.decl to pop.stack_allocation.
   return POP::StackAllocationOp::create(
       b, op.getLoc(), op.getType().getAsPointerType(),
       /*count=*/1, alignment, /*markedLifetimes=*/true);
 }
 
+/// Return the stack slot that the lit.var.decl producing `var` was lowered
+/// to, or null if it was lowered to a `pop.var_alloc`, which has no lifetime
+/// markers.
+static Value getLoweredStackSlot(Value var) {
+  Value ptr = var.getDefiningOp()->getOperand(0);
+  return ptr.getDefiningOp<POP::StackAllocationOp>() ? ptr : Value();
+}
+
 static Value lowerOp(VarLifetimeStartOp op, VarLifetimeStartOpAdaptor adaptor,
                      LITTypeLowerer &b) {
-  b.replaceOpWithNewOp<POP::StackAllocLifetimeStartOp>(
-      op, op.getArg().getDefiningOp()->getOperand(0));
+  if (Value slot = getLoweredStackSlot(op.getArg()))
+    b.replaceOpWithNewOp<POP::StackAllocLifetimeStartOp>(op, slot);
+  else
+    b.eraseOp(op);
   return {};
 }
 
 static Value lowerOp(VarLifetimeEndOp op, VarLifetimeEndOpAdaptor adaptor,
                      LITTypeLowerer &b) {
-  b.replaceOpWithNewOp<POP::StackAllocLifetimeEndOp>(
-      op, op.getArg().getDefiningOp()->getOperand(0));
+  if (Value slot = getLoweredStackSlot(op.getArg()))
+    b.replaceOpWithNewOp<POP::StackAllocLifetimeEndOp>(op, slot);
+  else
+    b.eraseOp(op);
   return {};
 }
 
@@ -2116,6 +2194,15 @@ static Value lowerOp(RefToPointerOp op, RefToPointerOpAdaptor adaptor,
   return adaptor.getRef();
 }
 
+static Value lowerOp(RefUnionCastOp op, RefUnionCastOpAdaptor adaptor,
+                     LITTypeLowerer &b) {
+  auto resultType = b.asType.replace(op.getType());
+  if (failed(resultType))
+    return {};
+  return POP::PointerBitcastOp::create(b, op.getLoc(), *resultType,
+                                       adaptor.getContainer());
+}
+
 static Value lowerOp(RefFromPointerOp op, RefFromPointerOpAdaptor adaptor,
                      LITTypeLowerer &b) {
   return adaptor.getPtr();
@@ -2124,11 +2211,6 @@ static Value lowerOp(RefFromPointerOp op, RefFromPointerOpAdaptor adaptor,
 static Value lowerOp(RefFromPointerREPLOp op,
                      RefFromPointerREPLOpAdaptor adaptor, LITTypeLowerer &b) {
   return adaptor.getPtr();
-}
-
-static Value lowerOp(RefToKgenPtrOp op, RefToKgenPtrOpAdaptor adaptor,
-                     LITTypeLowerer &b) {
-  return adaptor.getRef();
 }
 
 static Value lowerOp(RefFromKgenPtrOp op, RefFromKgenPtrOpAdaptor adaptor,
@@ -2176,7 +2258,7 @@ static Value lowerOp(RefStructGEROp op, RefStructGEROpAdaptor adaptor,
     // Field name access: lower to kgen.struct.gep with computed index
     auto ref =
         cast<LIT::StructType>(op.getContainer().getType().getElementType());
-    if (b.isSingleElement(ref))
+    if (b.isTransparentWrapper(ref))
       return adaptor.getContainer();
 
     int index = b.getField(op.getFieldAttr(), ref);
@@ -2189,7 +2271,7 @@ static Value lowerOp(RefStructGEROp op, RefStructGEROpAdaptor adaptor,
     // return it directly instead of creating a GEP.
     auto elementType = op.getContainer().getType().getElementType();
     if (auto ref = dyn_cast<LIT::StructType>(elementType)) {
-      if (b.isSingleElement(ref))
+      if (b.isTransparentWrapper(ref))
         return adaptor.getContainer();
     }
 
@@ -2212,14 +2294,10 @@ static Value lowerOp(RefStructGEROp op, RefStructGEROpAdaptor adaptor,
     // This catches cases where parametric types have resolved identically.
     bool isIdentity = adaptor.getContainer().getType() == resultType;
 
-    auto isNonPackStruct =
-        isa<KGEN::StructType>(containerElemType) &&
-        !cast<KGEN::StructType>(containerElemType).getIsParamPack();
-
     // Detection method 2: Container already flattened to a concrete scalar.
     // This catches cases where the struct was flattened before this point.
     bool isFlattenedNonStruct =
-        !isNonPackStruct && !isa<KGEN::ParamType>(containerElemType);
+        !isa<KGEN::StructType, KGEN::ParamType>(containerElemType);
 
     if (isIdentity || isFlattenedNonStruct)
       return adaptor.getContainer();
@@ -2266,6 +2344,15 @@ static Value lowerOp(RefPackFromPointerPackOp op,
                      RefPackFromPointerPackOpAdaptor adaptor,
                      LITTypeLowerer &b) {
   return adaptor.getPack();
+}
+
+// lit.ref.pack.concat => kgen.struct.concat
+static Value lowerOp(RefPackConcatOp op, RefPackConcatOpAdaptor adaptor,
+                     LITTypeLowerer &b) {
+  auto typeOr = b.asType.replace(op.getType());
+  if (failed(typeOr))
+    return nullptr;
+  return StructConcatOp::create(b, op.getLoc(), *typeOr, adaptor.getPacks());
 }
 
 static Value lowerVersionOp(Operation *op, int64_t number, LITTypeLowerer &b) {
@@ -2357,7 +2444,7 @@ LogicalResult LITTypeLowerer::materializeLowering(OpT op) {
 static LogicalResult lowerLITTypes(ModuleOp module, StructDecls &state,
                                    mlir::LockedSymbolTableCollection &symtab) {
   // Reject the layouts that contain themselves by value.
-  if (failed(analyzeStructRefs(state)))
+  if (failed(checkNoByValueStructCycles(state)))
     return failure();
   LITTypeLowerer b(module, state, symtab);
 
@@ -2366,10 +2453,10 @@ static LogicalResult lowerLITTypes(ModuleOp module, StructDecls &state,
     return llvm::TypeSwitch<Operation *, LogicalResult>(op)
         .Case<MaterializeIntoOp, StructInsertOp, LIT::StructExtractOp,
               RefImmutOp, RefUpcastOp, RefToPointerOp, RefFromPointerOp,
-              RefFromPointerREPLOp, RefToKgenPtrOp, RefFromKgenPtrOp,
-              RefStructGEROp, RefLoadOp, RefStoreOp, MemcpyOp, RebindOp,
+              RefFromPointerREPLOp, RefFromKgenPtrOp, RefStructGEROp,
+              RefUnionCastOp, RefLoadOp, RefStoreOp, MemcpyOp, RebindOp,
               RefPackCreateOp, RefPackExtractOp, RefPackFromPointerPackOp,
-              VarDeclOp, VarLifetimeStartOp, VarLifetimeEndOp,
+              RefPackConcatOp, VarDeclOp, VarLifetimeStartOp, VarLifetimeEndOp,
               MojoVersionMajorOp, MojoVersionMinorOp, MojoVersionPatchOp>(
             [&](auto op) { return b.materializeLowering(op); })
         .Default([&](auto op) { return success(); });

@@ -29,7 +29,7 @@ from max.algorithm.functional import elementwise
 from max.gpu import global_idx, thread_idx
 from max.gpu.sync import barrier
 from max.gpu.primitives.grid_controls import PDLLevel
-from max.gpu.host import DeviceContext, FuncAttribute
+from max.gpu.host import DeviceContext, GridBlockLaunchConfig
 from max.gpu.host.info import A100, B200, H100, MI355X, get_gpu_info
 from layout import (
     Coord,
@@ -38,21 +38,19 @@ from layout import (
     TensorLayout,
     TensorEngine,
     TileTensor,
-    coord_to_index_list,
     row_major,
 )
-from layout.layout import *
 from layout.tensor_core import get_mma_shape
+from std.utils.coord import Coord
 from std.logger import Logger
-from std.memory import unsafe_stack_allocation
-from std.utils import Index, IndexList
 from std.utils.numerics import get_accum_type
 from ...gemv import (
     GEMVAlgorithm,
     gemm_mma_cpasync,
     gemv_gpu,
     gemv_gpu_dispatch,
-    is_minimax_router_gemm,
+    _amd_small_m_gemv_route,
+    _is_amd_small_m_gemv,
 )
 from ...utils import (
     ElementwiseComputeFn,
@@ -112,8 +110,8 @@ def matmul_kernel[
     s_type: DType = get_accum_type[c_type](),
 ](
     c_ptr: MutPointer[Scalar[c_type], MutAnyOrigin],
-    a_ptr: ImmPointer[Scalar[a_type], ImmutAnyOrigin],
-    b_ptr: ImmPointer[Scalar[b_type], ImmutAnyOrigin],
+    a_ptr: ImmPointer[Scalar[a_type], ImmAnyOrigin],
+    b_ptr: ImmPointer[Scalar[b_type], ImmAnyOrigin],
     m_dev: Int32,
     n_dev: Int32,
     k_dev: Int32,
@@ -161,16 +159,16 @@ def matmul_kernel[
     )
 
     # Allocate A, B tile in shared memory.
-    var a_shared = unsafe_stack_allocation[
-        tile_size * tile_size,
-        a_type,
-        address_space=.SHARED,
-    ]()
-    var b_shared = unsafe_stack_allocation[
-        tile_size * tile_size,
-        b_type,
-        address_space=.SHARED,
-    ]()
+    @__address_space(.shared)
+    var a_shared_storage = Array[Scalar[a_type], tile_size * tile_size](
+        uninitialized=True
+    )
+    var a_shared = a_shared_storage.unsafe_ptr()
+    @__address_space(.shared)
+    var b_shared_storage = Array[Scalar[b_type], tile_size * tile_size](
+        uninitialized=True
+    )
+    var b_shared = b_shared_storage.unsafe_ptr()
 
     # Global index in C.
     # These are the same indices in A and B when loading to SRAM.
@@ -190,6 +188,7 @@ def matmul_kernel[
     var K_remainder = k - K_roundbytile if k - K_roundbytile > 0 else 1
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def update_tile[
         full_tile: Bool
     ](offset: Int, end: Int, tile_size: Int) {
@@ -266,8 +265,8 @@ def matmul_kernel_naive[
     b_engine: TensorEngine = DefaultEngine[element_width=1],
 ](
     c: TileTensor[c_type, c_layout_type, MutAnyOrigin, Engine=c_engine],
-    a: TileTensor[a_type, a_layout_type, ImmutAnyOrigin, Engine=a_engine],
-    b: TileTensor[b_type, b_layout_type, ImmutAnyOrigin, Engine=b_engine],
+    a: TileTensor[a_type, a_layout_type, ImmAnyOrigin, Engine=a_engine],
+    b: TileTensor[b_type, b_layout_type, ImmAnyOrigin, Engine=b_engine],
     m: Int32,
     n: Int32,
     k: Int32,
@@ -300,8 +299,8 @@ def matmul_kernel_naive_epilogue_fn[
     b_engine: TensorEngine = DefaultEngine[element_width=1],
 ](
     c: TileTensor[c_type, c_layout_type, MutAnyOrigin, Engine=c_engine],
-    a: TileTensor[a_type, a_layout_type, ImmutAnyOrigin, Engine=a_engine],
-    b: TileTensor[b_type, b_layout_type, ImmutAnyOrigin, Engine=b_engine],
+    a: TileTensor[a_type, a_layout_type, ImmAnyOrigin, Engine=a_engine],
+    b: TileTensor[b_type, b_layout_type, ImmAnyOrigin, Engine=b_engine],
     m: Int32,
     n: Int32,
     k: Int32,
@@ -335,8 +334,8 @@ def matmul_kernel_naive_compute_fn[
     b_engine: TensorEngine = DefaultEngine[element_width=1],
 ](
     c: TileTensor[c_type, c_layout_type, MutAnyOrigin, Engine=c_engine],
-    a: TileTensor[a_type, a_layout_type, ImmutAnyOrigin, Engine=a_engine],
-    b: TileTensor[b_type, b_layout_type, ImmutAnyOrigin, Engine=b_engine],
+    a: TileTensor[a_type, a_layout_type, ImmAnyOrigin, Engine=a_engine],
+    b: TileTensor[b_type, b_layout_type, ImmAnyOrigin, Engine=b_engine],
     m: Int32,
     n: Int32,
     k: Int32,
@@ -373,8 +372,8 @@ def _matmul_kernel_naive_impl[
     s_type: DType,
 ](
     c: TileTensor[c_type, c_layout_type, MutAnyOrigin, Engine=c_engine],
-    a: TileTensor[a_type, a_layout_type, ImmutAnyOrigin, Engine=a_engine],
-    b: TileTensor[b_type, b_layout_type, ImmutAnyOrigin, Engine=b_engine],
+    a: TileTensor[a_type, a_layout_type, ImmAnyOrigin, Engine=a_engine],
+    b: TileTensor[b_type, b_layout_type, ImmAnyOrigin, Engine=b_engine],
     m: Int32,
     n: Int32,
     k: Int32,
@@ -484,9 +483,11 @@ def enqueue_matmul_kernel_naive[
             Int32(m),
             Int32(n),
             Int32(k),
+            execution_config=GridBlockLaunchConfig(
+                grid_dim=(ceildiv(m, BLOCK_DIM), ceildiv(n, BLOCK_DIM)),
+                block_dim=(BLOCK_DIM, BLOCK_DIM),
+            ),
             host_args=(epilogue_fn,),
-            grid_dim=(ceildiv(m, BLOCK_DIM), ceildiv(n, BLOCK_DIM)),
-            block_dim=(BLOCK_DIM, BLOCK_DIM),
         )
     elif has_compute_fn:
         comptime kernel = matmul_kernel_naive_compute_fn[
@@ -510,9 +511,11 @@ def enqueue_matmul_kernel_naive[
             Int32(m),
             Int32(n),
             Int32(k),
+            execution_config=GridBlockLaunchConfig(
+                grid_dim=(ceildiv(m, BLOCK_DIM), ceildiv(n, BLOCK_DIM)),
+                block_dim=(BLOCK_DIM, BLOCK_DIM),
+            ),
             host_args=(compute_fn,),
-            grid_dim=(ceildiv(m, BLOCK_DIM), ceildiv(n, BLOCK_DIM)),
-            block_dim=(BLOCK_DIM, BLOCK_DIM),
         )
     else:
         comptime kernel = matmul_kernel_naive[
@@ -535,15 +538,19 @@ def enqueue_matmul_kernel_naive[
             Int32(m),
             Int32(n),
             Int32(k),
-            grid_dim=(ceildiv(m, BLOCK_DIM), ceildiv(n, BLOCK_DIM)),
-            block_dim=(BLOCK_DIM, BLOCK_DIM),
+            execution_config=GridBlockLaunchConfig(
+                grid_dim=(ceildiv(m, BLOCK_DIM), ceildiv(n, BLOCK_DIM)),
+                block_dim=(BLOCK_DIM, BLOCK_DIM),
+            ),
         )
 
 
-def _amdgpu_get_mma_shape[dtype: DType, transpose_b: Bool]() -> IndexList[3]:
+def _amdgpu_get_mma_shape[
+    dtype: DType, transpose_b: Bool
+]() -> Tuple[Int, Int, Int]:
     comptime if transpose_b and _accelerator_arch() == "amdgpu:gfx950":
         comptime if dtype.is_half_float():
-            return Index(16, 16, 32)
+            return (16, 16, 32)
 
     return get_mma_shape[dtype, DType.float32]()
 
@@ -555,7 +562,7 @@ def _amdgpu_matmul_config_from_block_shape[
     transpose_b: Bool,
     K: Int,
     pdl_level: PDLLevel = PDLLevel(),
-](block_shape: IndexList[2]) -> MatmulConfig[
+](block_shape: Tuple[Int, Int]) -> MatmulConfig[
     a_type, b_type, c_type, transpose_b
 ]:
     comptime max_num_warps: Int = 4
@@ -571,8 +578,8 @@ def _amdgpu_matmul_config_from_block_shape[
     if block_m == 16 and a_type.is_float8() and transpose_b:
         if block_n == 32 and K >= 2 * 256:
             return MatmulConfig[a_type, b_type, c_type, transpose_b](
-                block_tile_shape=Index(16, 32, 256),
-                warp_tile_shape=Index(16, 32, 256),
+                block_tile_shape=(16, 32, 256),
+                warp_tile_shape=(16, 32, 256),
                 mma_shape=_amdgpu_get_mma_shape[a_type, transpose_b](),
                 num_pipeline_stages=1,
                 num_warp_k_partitions=4,
@@ -580,8 +587,8 @@ def _amdgpu_matmul_config_from_block_shape[
             )
         if block_n == 64 and K >= 2 * 1024:
             return MatmulConfig[a_type, b_type, c_type, transpose_b](
-                block_tile_shape=Index(16, 64, 1024),
-                warp_tile_shape=Index(16, 16, 1024),
+                block_tile_shape=(16, 64, 1024),
+                warp_tile_shape=(16, 16, 1024),
                 mma_shape=_amdgpu_get_mma_shape[a_type, transpose_b](),
                 num_pipeline_stages=1,
                 num_warp_k_partitions=1,
@@ -607,11 +614,11 @@ def _amdgpu_matmul_config_from_block_shape[
             if smem_a + smem_b <= 32 * 1024:
                 block_k *= 2
 
-    var block_tile_shape = Index(block_m, block_n, block_k)
+    var block_tile_shape = (block_m, block_n, block_k)
     var warp_tile_shape = block_tile_shape
 
     # Warp partition block_m and block_n.
-    for i in reversed(range(2)):
+    comptime for i in reversed(range(2)):
         if (
             block_tile_shape[i] >= 32
             and block_tile_shape[i] % 32 == 0
@@ -630,7 +637,7 @@ def _amdgpu_matmul_config_from_block_shape[
     )
 
 
-def _amdgpu_matmul_build_block_shape_list[N: Int]() -> List[IndexList[2]]:
+def _amdgpu_matmul_build_block_shape_list[N: Int]() -> List[Tuple[Int, Int]]:
     comptime sm_count = get_gpu_info().sm_count
 
     comptime block_sizes_alias = [16, 32, 64, 96, 128, 160, 192, 224, 256]
@@ -643,7 +650,7 @@ def _amdgpu_matmul_build_block_shape_list[N: Int]() -> List[IndexList[2]]:
 
     @inline(.always)
     def process_m(m: Int) {mut emit_block_shape, imm}:
-        var best_score = Int.MAX
+        var best_score = Int.max
         var best_idx = 0
         var idx = 0
 
@@ -672,7 +679,7 @@ def _amdgpu_matmul_build_block_shape_list[N: Int]() -> List[IndexList[2]]:
     for m in range(1024, 8192, 32):
         process_m(m)
 
-    var block_shape_list = List[IndexList[2]]()
+    var block_shape_list = List[Tuple[Int, Int]]()
 
     for idx in range(len(emit_block_shape)):
         if not emit_block_shape[idx]:
@@ -680,9 +687,76 @@ def _amdgpu_matmul_build_block_shape_list[N: Int]() -> List[IndexList[2]]:
 
         var idx_m, idx_n = divmod(idx, len_block_sizes)
 
-        block_shape_list.append(Index(block_sizes[idx_m], block_sizes[idx_n]))
+        block_shape_list.append((block_sizes[idx_m], block_sizes[idx_n]))
 
     return block_shape_list^
+
+
+def _amd_bm16_small_m_block_n[
+    c_type: DType,
+    a_type: DType,
+    b_type: DType,
+    static_N: Int,
+    static_K: Int,
+](m: Int) -> Int:
+    """Returns the block_n width of the unsplit BM16 small-M bf16 band on
+    gfx950, or 0 when the dispatch keeps its default arm.
+
+    At decode M the wide-N split-K plus reduce launch (N/64 * num_splits
+    CTAs) and the auto-scored BN64+ tile leave the GPU underfilled; a
+    single BM16 x BN16/BN32 `AMDMatmul` launch covers N in one pass of
+    N/BN * ceil(M/16) CTAs and measures 5-35% faster in the bands below
+    (MI355X bf16 re-measure, cold medians; the warm median wins at
+    every routed edge too). Outside them the default arm wins, ties
+    within noise, or the warm ordering flips, so the default arm is
+    kept:
+
+    - 8192 < N < 16384, K >= 4096 (K % 1024 == 0): 2 <= m <= 16 -> BN16
+      (the 8448x7168 dense MLP gate). Both edges keep the default arm:
+      the N cap is the CTA-fill point, where the auto-scored BN64 tile
+      already issues a full 256-CTA wave and runs at the HBM floor, and
+      past it the band arm measured slower cold and warm (the 20480x7168
+      LM head); at N = 8192 the 4-wave gate below still fires, so the
+      base launch there is split-K(2), which the band never measured
+      against.
+    - 4096 <= N < 8192, K >= 4096 (K % 1024 == 0): 4 <= m <= 16 -> BN16
+      (the 4608x7168 KDA qkv; m = 2..3 and m >= 17 keep the split-K arm:
+      BN32 wins cold by ~4% at m = 17..24 but loses warm by +24%, and
+      the split-K arm wins warm at m = 32).
+    - N == 7168, 3584 <= K < 4096: 24 <= m <= 48 -> BN32 (the 7168x3584
+      MoE exit, which carries the residual-add epilogue).
+    - N == 7168, K == 1536: m == 48 -> BN32 (the 7168x1536 o_proj row;
+      m = 24..32 wins cold by ~13% but the warm ordering flips, and the
+      shallower 7168x768 row also flips warm at m = 48 (+7.7%), so both
+      keep the default arm). K outside {3584, 1536} in (0, 4096) was
+      never measured and keeps the default arm. N is pinned to the
+      measured family: a wider N range here would admit shapes the
+      probe never measured.
+
+    bf16 output only; other c_type keep the default arm.
+    """
+    comptime if _accelerator_arch() != "amdgpu:gfx950":
+        return 0
+    comptime if not (
+        a_type == .bfloat16 and b_type == .bfloat16 and c_type == .bfloat16
+    ):
+        return 0
+
+    comptime wide_k = static_K >= 4096 and static_K % 1024 == 0
+
+    if wide_k and 8192 < static_N < 16384 and 2 <= m <= 16:
+        return 16
+
+    if wide_k and 4096 <= static_N < 8192 and 4 <= m <= 16:
+        return 16
+
+    if static_N == 7168 and static_K < 4096:
+        if 3584 <= static_K and 24 <= m <= 48:
+            return 32
+        if static_K == 1536 and m == 48:
+            return 32
+
+    return 0
 
 
 @inline(.always)
@@ -692,6 +766,7 @@ def _matmul_gpu[
     transpose_b: Bool = False,
     use_tf32: Bool = True,
     pdl_level: PDLLevel = PDLLevel(),
+    row_invariant: Bool = False,
 ](
     c: TileTensor[mut=True, ...],
     a: TileTensor[mut=False, ...],
@@ -705,6 +780,12 @@ def _matmul_gpu[
     of TF32 tensor-core truncation; it is implemented for the SM100 dispatch
     only, and only for shapes the fp32 split-K GEMV supports (compile-time
     error otherwise).
+
+    `row_invariant=True` keeps a one-row BF16 `transpose_b` matmul off the
+    GEMV and on the multi-row dispatch; it applies to the SM100 dispatch only.
+    It removes that one arm: the heuristic below still picks its kernel and its
+    `num_split_k` from tables bucketed in `m`, so rows in different buckets
+    reduce K in a different order. See `mo.matmul.row_invariant`.
     """
     _matmul_gpu_impl[
         use_tensor_core=use_tensor_core,
@@ -713,6 +794,7 @@ def _matmul_gpu[
         pdl_level=pdl_level,
         has_epilogue_fn=False,
         has_compute_fn=False,
+        row_invariant=row_invariant,
     ](c, a, b, no_epilogue_fn, no_compute_fn, ctx)
 
 
@@ -812,6 +894,7 @@ def _matmul_gpu_impl[
     pdl_level: PDLLevel,
     has_epilogue_fn: Bool,
     has_compute_fn: Bool,
+    row_invariant: Bool = False,
 ](
     c: TileTensor[mut=True, ...],
     a: TileTensor[mut=False, ...],
@@ -820,6 +903,9 @@ def _matmul_gpu_impl[
     compute_fn: ComputeFnType,
     ctx: DeviceContext,
 ) raises:
+    comptime assert not row_invariant or not (
+        has_epilogue_fn or has_compute_fn
+    ), "row_invariant covers the plain matmul only"
     comptime assert not (
         has_epilogue_fn and has_compute_fn
     ), "pass either epilogue_fn or compute_fn, not both"
@@ -848,7 +934,7 @@ def _matmul_gpu_impl[
     logger.info("---- MATMUL GPU execution started ----")
     logger.info("MxNxK: ", m, "x", n, "x", k, sep="")
     logger.info("Data types: A=", a_type, " B=", b_type, " C=", c_type)
-    logger.info("Device: ", ctx.name())
+    logger.info("Device: ", ctx.device().get_name())
     logger.info(
         "Transpose B: ",
         transpose_b,
@@ -1059,6 +1145,7 @@ def _matmul_gpu_impl[
                 transpose_b=transpose_b,
                 use_tf32=use_tf32,
                 pdl_level=PDLLevel.OVERLAP_AT_BEGINNING,
+                row_invariant=row_invariant,
             ](c, a, b, ctx)
 
     comptime if ctx.default_device_info == H100:
@@ -1067,7 +1154,6 @@ def _matmul_gpu_impl[
             a_type,
             b_type,
             transpose_b,
-            pdl_level=pdl_level,
             has_epilogue_fn=has_epilogue_fn,
             has_compute_fn=has_compute_fn,
         ](c, a, b, ctx, epilogue_fn=epilogue_fn, compute_fn=compute_fn)
@@ -1150,11 +1236,15 @@ def _matmul_gpu_impl[
                     comptime config = MatmulConfig[
                         a_type, b_type, c_type, transpose_b
                     ](
-                        block_tile_shape=Index(
-                            block_m, block_n, _bk_base[a_type, True]()
+                        block_tile_shape=(
+                            block_m,
+                            block_n,
+                            _bk_base[a_type, True](),
                         ),
-                        warp_tile_shape=Index(
-                            block_m // 2, block_n // 2, _bk_base[a_type, True]()
+                        warp_tile_shape=(
+                            block_m // 2,
+                            block_n // 2,
+                            _bk_base[a_type, True](),
                         ),
                         mma_shape=_amdgpu_get_mma_shape[a_type, transpose_b](),
                         num_pipeline_stages=num_pipeline_stages,
@@ -1165,11 +1255,13 @@ def _matmul_gpu_impl[
 
                 comptime if (
                     transpose_b
-                    and is_minimax_router_gemm[
+                    and _is_amd_small_m_gemv[
                         c_type, a_type, b_type, static_N, static_K
                     ]()
                 ):
-                    if m <= 16:
+                    if _amd_small_m_gemv_route[
+                        c_type, a_type, b_type, static_N, static_K
+                    ](m)[0] and (m != 1 or not has_compute_fn):
                         comptime if has_epilogue_fn:
                             return gemv_gpu_dispatch[
                                 transpose_b=True,
@@ -1360,6 +1452,67 @@ def _matmul_gpu_impl[
                                 block_k_override=block_k,
                             ](a, b, c, ctx)
 
+                    # Small-M bf16 bands: one unsplit BM16
+                    # `AMDMatmul` launch replaces the split-K + reduce arm
+                    # (4096 <= N < 8192, K >= 4096) or the auto-scored tile
+                    # (N > 8192, or N = 7168 with K < 4096) in the measured
+                    # bands. N = 8192 is excluded: the 4-wave split-K arm
+                    # covers it and the band was never measured against it.
+                    # `_amd_bm16_small_m_block_n` is the single source of
+                    # truth for the band table; `test_matmul_dispatching_amd`
+                    # asserts its edges. The comptime shape gate keeps the
+                    # two band configs from instantiating for shapes that
+                    # can never route. Autotuning builds keep authority
+                    # over the launch, so the band steps aside there:
+                    # `TUNE_4WAVE_KERNEL` and `AUTOTUNING_MODE` sweeps
+                    # would otherwise measure this arm instead of the
+                    # kernel they ask for.
+                    comptime if (
+                        a_type == .bfloat16
+                        and b_type == .bfloat16
+                        and c_type == .bfloat16
+                        and 4096 <= static_N < 16384
+                        and not get_defined_bool["AUTOTUNING_MODE", False]()
+                        and get_defined_int["TUNE_4WAVE_KERNEL", 0]() == 0
+                        and (
+                            (static_K >= 4096 and static_K % 1024 == 0)
+                            or static_N == 7168
+                        )
+                    ):
+                        var bm16_block_n = _amd_bm16_small_m_block_n[
+                            c_type, a_type, b_type, static_N, static_K
+                        ](m)
+                        if bm16_block_n == 16:
+                            comptime config = (
+                                _amdgpu_matmul_config_from_block_shape[
+                                    c_type,
+                                    a_type,
+                                    b_type,
+                                    transpose_b,
+                                    static_K,
+                                    pdl_level,
+                                ]((16, 16))
+                            )
+                            logger.info(
+                                "Executing: AMD BM16 x BN16 small-M bf16 matmul"
+                            )
+                            return _multistage_gemm[config]()
+                        elif bm16_block_n == 32:
+                            comptime config = (
+                                _amdgpu_matmul_config_from_block_shape[
+                                    c_type,
+                                    a_type,
+                                    b_type,
+                                    transpose_b,
+                                    static_K,
+                                    pdl_level,
+                                ]((16, 32))
+                            )
+                            logger.info(
+                                "Executing: AMD BM16 x BN32 small-M bf16 matmul"
+                            )
+                            return _multistage_gemm[config]()
+
                     comptime if (
                         static_N >= 1024
                         and static_N <= 8192
@@ -1477,8 +1630,19 @@ def _matmul_gpu_impl[
                             # wide-N wants split-K(2) (autotune: +4.8%
                             # at M=64 N=K=8192) because bf16's higher
                             # arithmetic intensity makes split-K(4)
-                            # over-split the K-dim at wide N.
+                            # over-split the K-dim at wide N. At decode
+                            # M <= 16 that intensity is gone and wide-N
+                            # bf16 wants split-K(4) too (-11% at M=2..3
+                            # N=6416 K=4096, GLM-5.3-Flash's fused KDA
+                            # input projection, MI355X); the BM16 band
+                            # above takes over at 4 <= M <= 16 for the N
+                            # it measured.
                             comptime if a_type.is_float8() or is_skinny_n:
+                                logger.info(
+                                    "Executing: AMD 4-wave + split-K(4) matmul"
+                                )
+                                return _launch_4wave_split_k[4]()
+                            if m <= 16:
                                 logger.info(
                                     "Executing: AMD 4-wave + split-K(4) matmul"
                                 )
@@ -1575,10 +1739,8 @@ def _matmul_gpu_impl[
                     comptime config = MatmulConfig[
                         a_type, b_type, c_type, transpose_b
                     ](
-                        block_tile_shape=Index(block_m, block_n, block_k),
-                        warp_tile_shape=Index(
-                            block_m // 2, block_n // 2, block_k
-                        ),
+                        block_tile_shape=(block_m, block_n, block_k),
+                        warp_tile_shape=(block_m // 2, block_n // 2, block_k),
                         mma_shape=_amdgpu_get_mma_shape[a_type, transpose_b](),
                         num_pipeline_stages=1,
                         num_k_partitions=num_k_partitions,
@@ -1604,8 +1766,8 @@ def _matmul_gpu_impl[
                             comptime config = MatmulConfig[
                                 a_type, b_type, c_type, transpose_b
                             ](
-                                block_tile_shape=Index(_bm, _bn, _bk),
-                                warp_tile_shape=Index(_bm // 2, _bn // 2, _bk),
+                                block_tile_shape=(_bm, _bn, _bk),
+                                warp_tile_shape=(_bm // 2, _bn // 2, _bk),
                                 mma_shape=_amdgpu_get_mma_shape[
                                     a_type, transpose_b
                                 ](),
@@ -1635,32 +1797,54 @@ def _matmul_gpu_impl[
                                 if k >= 256:
                                     return _small_m_gemm[128, 128, 256]()
 
-                # Skinny-deep fp32 (MoE router gate: N=128, K=6144) leaves
-                # the machine idle, so split the K reduction. Config is built
-                # directly because kernel_helper's warp=block//2 degenerates
-                # at BM=16.
-                comptime split_k_p = 16
+                # Skinny-deep fp32 (MoE router gate: N=128, K=6144; the
+                # GLM-5.3-Flash indexer's weights_proj: N=32, K=4096) leaves
+                # the machine idle, so split the K reduction. On gfx950 up to
+                # M=64 the unsplit tiles still launch only a handful of CTAs
+                # (6 at M=48, N=32: 19 us against 9 us split on MI355X), and
+                # past it the MI355X sweep of the router gate keeps splitting
+                # (13-15 us instead of 45 us at 64-256 rows, 61 us instead of
+                # 117 us at 2048); other AMD targets were never measured past
+                # M=32 and keep that reach. Config is built directly because
+                # kernel_helper's warp=block//2 degenerates at BM=16.
                 comptime if (
                     a_type == .float32
                     and transpose_b
                     and static_N <= 256
                     and static_K >= 2048
-                    and static_K % (split_k_p * 64) == 0
+                    and static_K % (16 * 64) == 0
                 ):
-                    if m > 1 and m <= 32:
+
+                    @inline(.always)
+                    def _split_k_gemm[
+                        block_m: Int, num_k_partitions: Int
+                    ]() raises {imm}:
                         comptime config = MatmulConfig[
                             a_type, b_type, c_type, transpose_b
                         ](
-                            block_tile_shape=Index(16, 16, 64),
-                            warp_tile_shape=Index(16, 16, 64),
+                            block_tile_shape=(block_m, 16, 64),
+                            warp_tile_shape=(block_m, 16, 64),
                             mma_shape=_amdgpu_get_mma_shape[
                                 a_type, transpose_b
                             ](),
                             num_pipeline_stages=1,
-                            num_k_partitions=split_k_p,
+                            num_k_partitions=num_k_partitions,
                             pdl_level=pdl_level,
                         )
                         return _multistage_gemm[config]()
+
+                    comptime split_k_max_m = (
+                        64 if _accelerator_arch() == "amdgpu:gfx950" else 32
+                    )
+                    if m > 1 and m <= split_k_max_m:
+                        return _split_k_gemm[16, 16]()
+                    comptime if _accelerator_arch() == "amdgpu:gfx950":
+                        if m > split_k_max_m and m <= 256:
+                            return _split_k_gemm[16, 8]()
+                        elif m > 256 and m <= 512:
+                            return _split_k_gemm[16, 4]()
+                        elif m > 512:
+                            return _split_k_gemm[32, 4]()
 
                 comptime sm_count = ctx.default_device_info.sm_count
                 comptime block_shape_list = _amdgpu_matmul_build_block_shape_list[
@@ -1671,7 +1855,7 @@ def _matmul_gpu_impl[
                 # SM idle time by scoring how evenly work distributes across all SMs.
                 # Lower score = better load balance (fewer idle SMs in the last wave).
                 var best_idx = 0
-                var best_score = Int.MAX
+                var best_score = Int.max
 
                 comptime for i in range(len(block_shape_list)):
                     comptime block_shape = block_shape_list[i]
@@ -1842,9 +2026,11 @@ def _matmul_gpu_impl[
                     Int32(m),
                     Int32(n),
                     Int32(k),
+                    execution_config=GridBlockLaunchConfig(
+                        grid_dim=(ceildiv(n, BLOCK_N), ceildiv(m, BLOCK_M)),
+                        block_dim=(NUM_WARPS * warp_size,),
+                    ),
                     host_args=(epilogue_fn,),
-                    grid_dim=(ceildiv(n, BLOCK_N), ceildiv(m, BLOCK_M)),
-                    block_dim=(NUM_WARPS * warp_size,),
                 )
             elif has_compute_fn:
                 comptime rdna_kernel = gemm_kernel_rdna_compute_fn[
@@ -1874,9 +2060,11 @@ def _matmul_gpu_impl[
                     Int32(m),
                     Int32(n),
                     Int32(k),
+                    execution_config=GridBlockLaunchConfig(
+                        grid_dim=(ceildiv(n, BLOCK_N), ceildiv(m, BLOCK_M)),
+                        block_dim=(NUM_WARPS * warp_size,),
+                    ),
                     host_args=(compute_fn,),
-                    grid_dim=(ceildiv(n, BLOCK_N), ceildiv(m, BLOCK_M)),
-                    block_dim=(NUM_WARPS * warp_size,),
                 )
             else:
                 comptime rdna_kernel = gemm_kernel_rdna[
@@ -1905,8 +2093,10 @@ def _matmul_gpu_impl[
                     Int32(m),
                     Int32(n),
                     Int32(k),
-                    grid_dim=(ceildiv(n, BLOCK_N), ceildiv(m, BLOCK_M)),
-                    block_dim=(NUM_WARPS * warp_size,),
+                    execution_config=GridBlockLaunchConfig(
+                        grid_dim=(ceildiv(n, BLOCK_N), ceildiv(m, BLOCK_M)),
+                        block_dim=(NUM_WARPS * warp_size,),
+                    ),
                 )
 
         # Large transpose_b shapes with BK=64. Two A+B tiles don't fit LDS at
@@ -2104,7 +2294,6 @@ def _split_k_reduce_impl[
 
     elementwise[
         simd_width,
-        target="gpu",
         _trace_description="matmul_split_k_reduce",
     ](_reduce, (M, N), ctx)
 
@@ -2166,9 +2355,11 @@ def _multistage_gemm_amd[
                 a,
                 b,
                 c,
+                execution_config=GridBlockLaunchConfig(
+                    grid_dim=grid,
+                    block_dim=kernel_config.num_threads(),
+                ),
                 host_args=(epilogue_fn,),
-                grid_dim=grid,
-                block_dim=kernel_config.num_threads(),
             )
         elif has_compute_fn:
             comptime k = kernel_type.run_with_compute_fn[
@@ -2184,9 +2375,11 @@ def _multistage_gemm_amd[
                 a,
                 b,
                 c,
+                execution_config=GridBlockLaunchConfig(
+                    grid_dim=grid,
+                    block_dim=kernel_config.num_threads(),
+                ),
                 host_args=(compute_fn,),
-                grid_dim=grid,
-                block_dim=kernel_config.num_threads(),
             )
         else:
             comptime k = kernel_type.run[
@@ -2201,8 +2394,10 @@ def _multistage_gemm_amd[
                 a,
                 b,
                 c,
-                grid_dim=grid,
-                block_dim=kernel_config.num_threads(),
+                execution_config=GridBlockLaunchConfig(
+                    grid_dim=grid,
+                    block_dim=kernel_config.num_threads(),
+                ),
             )
 
     @inline(.always)
@@ -2230,9 +2425,11 @@ def _multistage_gemm_amd[
                 c,
                 a,
                 b,
+                execution_config=GridBlockLaunchConfig(
+                    grid_dim=matmul_config.grid_dim(M, N),
+                    block_dim=matmul_config.block_dim(),
+                ),
                 host_args=(epilogue_fn,),
-                grid_dim=matmul_config.grid_dim(M, N),
-                block_dim=matmul_config.block_dim(),
             )
         elif has_compute_fn:
             comptime k = kernel_type.run_with_compute_fn[
@@ -2248,9 +2445,11 @@ def _multistage_gemm_amd[
                 c,
                 a,
                 b,
+                execution_config=GridBlockLaunchConfig(
+                    grid_dim=matmul_config.grid_dim(M, N),
+                    block_dim=matmul_config.block_dim(),
+                ),
                 host_args=(compute_fn,),
-                grid_dim=matmul_config.grid_dim(M, N),
-                block_dim=matmul_config.block_dim(),
             )
         else:
             comptime k = kernel_type.run[
@@ -2265,21 +2464,23 @@ def _multistage_gemm_amd[
                 c,
                 a,
                 b,
-                grid_dim=matmul_config.grid_dim(M, N),
-                block_dim=matmul_config.block_dim(),
+                execution_config=GridBlockLaunchConfig(
+                    grid_dim=matmul_config.grid_dim(M, N),
+                    block_dim=matmul_config.block_dim(),
+                ),
             )
 
     comptime if a_type.is_float8():
         # FP8 dispatch: ping-pong for large shapes, standard for small.
         comptime pingpong_config = KernelConfig(
-            block_shape=Index(256, 256, 128),
-            warp_shape=Index(128, 64, 128),
-            mma_shape=Index(16, 16, 128),
+            block_shape=(256, 256, 128),
+            warp_shape=(128, 64, 128),
+            mma_shape=(16, 16, 128),
         )
         comptime skinny_config = KernelConfig(
-            block_shape=Index(128, 256, 128),
-            warp_shape=Index(64, 64, 128),
-            mma_shape=Index(16, 16, 128),
+            block_shape=(128, 256, 128),
+            warp_shape=(64, 64, 128),
+            mma_shape=(16, 16, 128),
         )
         comptime std_config = MatmulConfig[a_type, b_type, c_type, True](
             block_tile_shape=config.block_tile_shape,
@@ -2381,11 +2582,10 @@ def multistage_gemm[
             c,
             a,
             b,
-            grid_dim=config.grid_dim(M, N),
-            block_dim=config.block_dim(),
-            shared_mem_bytes=config.shared_mem_usage(),
-            func_attribute=FuncAttribute.MAX_DYNAMIC_SHARED_SIZE_BYTES(
-                UInt32(config.shared_mem_usage())
+            execution_config=GridBlockLaunchConfig(
+                grid_dim=config.grid_dim(M, N),
+                block_dim=config.block_dim(),
+                shared_mem_bytes=config.shared_mem_usage(),
             ),
         )
 
@@ -2461,13 +2661,12 @@ def multistage_gemm[
             c,
             a,
             b,
-            host_args=(epilogue_fn,),
-            grid_dim=config.grid_dim(M, N),
-            block_dim=config.block_dim(),
-            shared_mem_bytes=config.shared_mem_usage(),
-            func_attribute=FuncAttribute.MAX_DYNAMIC_SHARED_SIZE_BYTES(
-                UInt32(config.shared_mem_usage())
+            execution_config=GridBlockLaunchConfig(
+                grid_dim=config.grid_dim(M, N),
+                block_dim=config.block_dim(),
+                shared_mem_bytes=config.shared_mem_usage(),
             ),
+            host_args=(epilogue_fn,),
         )
 
 
@@ -2541,13 +2740,12 @@ def multistage_gemm[
             c,
             a,
             b,
-            host_args=(compute_fn,),
-            grid_dim=config.grid_dim(M, N),
-            block_dim=config.block_dim(),
-            shared_mem_bytes=config.shared_mem_usage(),
-            func_attribute=FuncAttribute.MAX_DYNAMIC_SHARED_SIZE_BYTES(
-                UInt32(config.shared_mem_usage())
+            execution_config=GridBlockLaunchConfig(
+                grid_dim=config.grid_dim(M, N),
+                block_dim=config.block_dim(),
+                shared_mem_bytes=config.shared_mem_usage(),
             ),
+            host_args=(compute_fn,),
         )
 
 
@@ -2761,8 +2959,10 @@ def _multistage_gemm_runtime_impl[
                 b,
                 tensor_work_space,
                 Int32(runtime_config.num_k_partitions),
-                grid_dim=runtime_config.grid_dim(M, N),
-                block_dim=runtime_config.block_dim(),
+                execution_config=GridBlockLaunchConfig(
+                    grid_dim=runtime_config.grid_dim(M, N),
+                    block_dim=runtime_config.block_dim(),
+                ),
             )
         else:
             ctx.enqueue_function[gemm_kernel_type](
@@ -2771,11 +2971,10 @@ def _multistage_gemm_runtime_impl[
                 b,
                 tensor_work_space,
                 Int32(runtime_config.num_k_partitions),
-                grid_dim=runtime_config.grid_dim(M, N),
-                block_dim=runtime_config.block_dim(),
-                shared_mem_bytes=runtime_config.shared_mem_usage(),
-                func_attribute=FuncAttribute.MAX_DYNAMIC_SHARED_SIZE_BYTES(
-                    UInt32(runtime_config.shared_mem_usage())
+                execution_config=GridBlockLaunchConfig(
+                    grid_dim=runtime_config.grid_dim(M, N),
+                    block_dim=runtime_config.block_dim(),
+                    shared_mem_bytes=runtime_config.shared_mem_usage(),
                 ),
             )
 
@@ -2819,13 +3018,12 @@ def _multistage_gemm_runtime_impl[
                 c,
                 a,
                 b,
-                host_args=(epilogue_fn,),
-                grid_dim=runtime_config.grid_dim(M, N),
-                block_dim=runtime_config.block_dim(),
-                shared_mem_bytes=runtime_config.shared_mem_usage(),
-                func_attribute=FuncAttribute.MAX_DYNAMIC_SHARED_SIZE_BYTES(
-                    UInt32(config.shared_mem_usage())
+                execution_config=GridBlockLaunchConfig(
+                    grid_dim=runtime_config.grid_dim(M, N),
+                    block_dim=runtime_config.block_dim(),
+                    shared_mem_bytes=runtime_config.shared_mem_usage(),
                 ),
+                host_args=(epilogue_fn,),
             )
         elif has_compute_fn:
             comptime gemm_kernel_type = multistage_gemm_kernel_compute_fn[
@@ -2845,13 +3043,12 @@ def _multistage_gemm_runtime_impl[
                 c,
                 a,
                 b,
-                host_args=(compute_fn,),
-                grid_dim=runtime_config.grid_dim(M, N),
-                block_dim=runtime_config.block_dim(),
-                shared_mem_bytes=runtime_config.shared_mem_usage(),
-                func_attribute=FuncAttribute.MAX_DYNAMIC_SHARED_SIZE_BYTES(
-                    UInt32(config.shared_mem_usage())
+                execution_config=GridBlockLaunchConfig(
+                    grid_dim=runtime_config.grid_dim(M, N),
+                    block_dim=runtime_config.block_dim(),
+                    shared_mem_bytes=runtime_config.shared_mem_usage(),
                 ),
+                host_args=(compute_fn,),
             )
         else:
             comptime gemm_kernel_type = multistage_gemm_kernel[
@@ -2870,10 +3067,9 @@ def _multistage_gemm_runtime_impl[
                 c,
                 a,
                 b,
-                grid_dim=runtime_config.grid_dim(M, N),
-                block_dim=runtime_config.block_dim(),
-                shared_mem_bytes=runtime_config.shared_mem_usage(),
-                func_attribute=FuncAttribute.MAX_DYNAMIC_SHARED_SIZE_BYTES(
-                    UInt32(config.shared_mem_usage())
+                execution_config=GridBlockLaunchConfig(
+                    grid_dim=runtime_config.grid_dim(M, N),
+                    block_dim=runtime_config.block_dim(),
+                    shared_mem_bytes=runtime_config.shared_mem_usage(),
                 ),
             )

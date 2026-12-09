@@ -21,7 +21,8 @@
 #include "MLRT/Driver/DeviceContext/KernelLoadGate.h"
 #include "Support/ErrorOr.h"
 #include "Support/Preprocessor.h"
-#include "Support/max_license/Tracy/Tracy.h"
+#include "Support/SymbolExport.h"
+#include "Support/max_license/Profiling/ProfileRange.h"
 #include "llvm/Support/Format.h"
 #include "llvm/Support/Process.h"
 #include "llvm/Support/raw_ostream.h"
@@ -32,6 +33,10 @@ namespace M::Driver {
 
 using CUcontext = struct CUctx_st *;
 using CUdevice = int;
+/// The 16 byte device identity `cuDeviceGetUuid_v2` fills in.
+struct CUuuid {
+  char bytes[16];
+};
 using CUdeviceptr = void *;
 using CUfunction = struct CUfunc_st *;
 using CUmemGenericAllocationHandle = unsigned long long;
@@ -65,8 +70,11 @@ enum class CUdevice_attribute {
   PCI_DOMAIN_ID = 50,
   COMPUTE_CAPABILITY_MAJOR = 75,
   COMPUTE_CAPABILITY_MINOR = 76,
+  MAX_SHARED_MEMORY_PER_BLOCK_OPTIN = 97,
+  PAGEABLE_MEMORY_ACCESS_USES_HOST_PAGE_TABLES = 100,
   HANDLE_TYPE_POSIX_FILE_DESCRIPTOR_SUPPORTED = 103,
   GPU_DIRECT_RDMA_WITH_CUDA_VMM_SUPPORTED = 110,
+  DMA_BUF_SUPPORTED = 124,
   MULTICAST_SUPPORTED = 132,
 };
 
@@ -211,6 +219,7 @@ enum class CUjit_option {
 };
 
 enum class CUfunction_attribute {
+  FUNC_ATTRIBUTE_SHARED_SIZE_BYTES = 1,
   FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES = 8,
   FUNC_ATTRIBUTE_NON_PORTABLE_CLUSTER_SIZE_ALLOWED = 14
 };
@@ -506,7 +515,7 @@ inline bool isCUDADebugLoggingEnabled() {
     llvm::errs() << "[CUDA] " << __FUNCTION__ << "\n";                         \
   }
 
-class CUDADriver {
+class MODULAR_CXX_EXPORT CUDADriver {
 
 public:
   enum Result : unsigned int {
@@ -523,7 +532,7 @@ public:
 #define CUDA_FUNC(name, ret, ...)                                              \
   ret name(EXPAND_PARAMS(__VA_ARGS__)) const {                                 \
     CUDA_DRIVER_CALL_LOG();                                                    \
-    TRACY_ZONE_SCOPED_NC(#name, TRACY_COLOR_GREEN);                            \
+    M_PROFILE_TRACY_ZONE(#name, M_PROFILE_COLOR_GREEN);                        \
     ret result = name##_(EXPAND_ARGS(__VA_ARGS__));                            \
     if (isCUDADebugLoggingEnabled()) {                                         \
       llvm::errs() << "[CUDA] " << #name << " -> " << result << "\n";          \
@@ -545,6 +554,10 @@ public:
   /// loaded from the driver library at initialization time. Callers should
   /// check this before invoking cuMemcpyBatchAsync directly.
   bool hasCuMemcpyBatchAsync() const { return cuMemcpyBatchAsync_ != nullptr; }
+
+  /// Returns true when cuDeviceGetUuid_v2 (CUDA 11.4+) was loaded, so a
+  /// device can report the UUID that tells MIG instances apart.
+  bool hasCuDeviceGetUuidV2() const { return cuDeviceGetUuid_v2_ != nullptr; }
 
   /// Returns true when cuGraphAddDependencies_v2 (CUDA 12.3+) was loaded, so
   /// device graphs can carry programmatic edges.

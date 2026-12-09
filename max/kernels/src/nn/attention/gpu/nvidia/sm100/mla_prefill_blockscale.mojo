@@ -20,7 +20,7 @@ memory before the MMA stage.
 from std.sys import size_of
 from std.math import ceildiv, align_up
 from nn.attention.mha_operand import MHAOperand
-from nn.attention.mha_mask import MHAMask, TileMaskStatus
+from nn.attention.mha_mask import CausalMask, MHAMask, TileMaskStatus
 from nn.attention.gpu.nvidia.mha_tile_scheduler import (
     SeqInfo,
     TransientScheduler,
@@ -55,16 +55,22 @@ from layout.tma_async import (
     RaggedTMA3DTile,
 )
 from layout import TileTensor
-from layout.tile_layout import row_major as tt_row_major
+from layout.layout import row_major as tt_row_major
 from layout.swizzle import make_swizzle
 from linalg.arch.sm100.mma import smem_descriptor
 
 from max.gpu.globals import WARP_SIZE
 from max.gpu.host.nvidia.tma import TensorMapSwizzle
-from max.gpu.host import DeviceContext, FuncAttribute
+from max.gpu.host import DeviceContext
+from max.gpu.host.nvidia import GridBlockAttributeLaunchConfig
 from max.gpu.intrinsics import warpgroup_reg_alloc, warpgroup_reg_dealloc
 from max.gpu import MAX_THREADS_PER_BLOCK_METADATA, thread_idx, warp_id
 from max.gpu.sync import barrier
+from max.gpu.primitives.grid_controls import (
+    PDL,
+    PDLLevel,
+    pdl_launch_attributes,
+)
 from nn.attention.mha_utils import (
     MHAConfig,
     NoPartition,
@@ -108,7 +114,7 @@ struct WarpRole(EnumLike, Equatable, TrivialRegisterPassable):
     # cases, so the enum is not exhaustive.
     comptime _enum_is_exhaustive = False
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "Softmax0".value,
         "Softmax1".value,
         "Correction".value,
@@ -118,8 +124,8 @@ struct WarpRole(EnumLike, Equatable, TrivialRegisterPassable):
         "Empty".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
-        ParameterList[Self._enum_case_names].length, NoneType
+    comptime _enum_case_types = TypeList.Splat[
+        ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 
     @inline(.always)
@@ -247,24 +253,14 @@ __extension SM100MLA:
         comptime assert Self.KRopeType.dtype == config.rope_gmem_dtype
         comptime assert Self.KVLUTType.dtype == config.rope_mma_dtype
         comptime assert Self.MMA_M == 64 or Self.MMA_M == 128
-        comptime assert Self.config.supported(), (
-            "\nqk_depth = "
-            + String(Self.config.qk_depth)
-            + "\nBN = "
-            + String(Self.config.BN)
-            + "\nnum_kv_stages = "
-            + String(Self.config.num_kv_stages)
-            + "\ntmem_used = "
-            + String(Self.config.tmem_used)
-            + "\nsmem_used = "
-            + String(Self.config.smem_used)
-            + "\n% smem_used = "
-            + String(
-                Float64(Self.config.smem_used)
-                / Float64(Self.config.sm100_smem_carveout)
-            )
-            + "\nsmem_total = "
-            + String(Self.config.sm100_smem_carveout)
+        comptime assert Self.config.supported(), String(
+            t"\nqk_depth = {Self.config.qk_depth}\nBN ="
+            t" {Self.config.BN}\nnum_kv_stages ="
+            t" {Self.config.num_kv_stages}\ntmem_used ="
+            t" {Self.config.tmem_used}\nsmem_used = {Self.config.smem_used}\n%"
+            t" smem_used ="
+            t" {Float64(Self.config.smem_used) / Float64(Self.config.sm100_smem_carveout)}\nsmem_total"
+            t" = {Self.config.sm100_smem_carveout}"
         )
         comptime assert (
             not Self.SchedulerType.may_advance
@@ -372,171 +368,174 @@ __extension SM100MLA:
 
         var role = warp_idx_to_role(warp_idx)
 
-        # warp group partitioning
-        # Two QO:
-        match role:
-            case .Softmax0 | .Softmax1:
-                # softmax $warp_group_idx
-                warpgroup_reg_alloc[num_reg_softmax]()
-                var seq_info: SeqInfo = get_seq_info[
-                    Self.BM,
-                    Self.num_q_heads,
-                    Self.MaskType.get_type_name() == "CausalMask",
-                ](batch_size, max_seq_len, valid_length, partition)
+        with PDL():
+            # warp group partitioning
+            # Two QO:
+            match role:
+                case .Softmax0 | .Softmax1:
+                    # softmax $warp_group_idx
+                    warpgroup_reg_alloc[num_reg_softmax]()
+                    var seq_info: SeqInfo = get_seq_info[
+                        Self.BM,
+                        Self.num_q_heads,
+                        Self.MaskType == CausalMask,
+                    ](batch_size, max_seq_len, valid_length, partition)
 
-                if not seq_info.is_valid():
-                    return
+                    if not seq_info.is_valid():
+                        return
 
-                var pos: MLAPositionSummary = MLAPositionSummary.create[
-                    _ndbuffer_mha_operand=Self._ndbuffer_mha_operand,
-                ](k_rope_lut, seq_info)
+                    var pos: MLAPositionSummary = MLAPositionSummary.create[
+                        _ndbuffer_mha_operand=Self._ndbuffer_mha_operand,
+                    ](k_rope_lut, seq_info)
 
-                fa4_softmax[
-                    Self.KVLUTType,
-                    Self.config.fa4_config,
-                    Self.ValidLengthType,
-                    NullPointer[Self.output_dtype],
-                    False,
-                    Self.MaxSeqLenType,
-                ](
-                    attn_smem,
-                    tmem_addr,
-                    pos.score_row,
-                    seq_info,
-                    mask,
-                    pos.num_keys,
-                    scale.cast[Self.accum_dtype](),
-                    max_seq_len.as_uint32(),
-                    ragged_tma_store,
-                    NullPointer[Self.output_dtype](),
-                )
-
-            case .Correction:
-                # correction
-                warpgroup_reg_dealloc[num_reg_correction]()
-
-                var seq_info: SeqInfo = get_seq_info[
-                    Self.BM,
-                    Self.num_q_heads,
-                    Self.MaskType.get_type_name() == "CausalMask",
-                ](batch_size, max_seq_len, valid_length, partition)
-                if not seq_info.is_valid():
-                    return
-                var pos: MLAPositionSummary = MLAPositionSummary.create[
-                    _ndbuffer_mha_operand=Self._ndbuffer_mha_operand,
-                ](k_rope_lut, seq_info)
-                fa4_correction[
-                    Self.config.fa4_config,
-                    Self.page_size,
-                ](
-                    attn_smem,
-                    tmem_addr,
-                    seq_info.prompt_idx,
-                    pos.score_row,
-                    pos.num_keys,
-                    mask,
-                )
-            case .Load:
-                warpgroup_reg_dealloc[num_reg_other]()
-                var seq_info: SeqInfo = get_seq_info[
-                    Self.BM,
-                    Self.num_q_heads,
-                    Self.MaskType.get_type_name() == "CausalMask",
-                ](batch_size, max_seq_len, valid_length, partition)
-
-                if not seq_info.is_valid():
-                    return
-                var pos: MLAPositionSummary = MLAPositionSummary.create[
-                    _ndbuffer_mha_operand=Self._ndbuffer_mha_operand,
-                ](k_rope_lut, seq_info)
-
-                Self.load(
-                    tma_to_cvt_pipeline,
-                    pos.score_row,
-                    pos.num_keys,
-                    seq_info,
-                    max_seq_len,
-                    mask,
-                    q_tma_op,
-                    k_nope_tma_op,
-                    k_rope_tma_op,
-                    v_tma_op,
-                    kv_lut,
-                    k_rope_lut,
-                    q_smem,
-                    k_smem,
-                    v_smem,
-                    rope_smem,
-                )
-
-            case .MMA:
-                warpgroup_reg_dealloc[num_reg_other]()
-                var seq_info: SeqInfo = get_seq_info[
-                    Self.BM,
-                    Self.num_q_heads,
-                    Self.MaskType.get_type_name() == "CausalMask",
-                ](batch_size, max_seq_len, valid_length, partition)
-
-                if not seq_info.is_valid():
-                    tcgen05_release_allocation_lock[Self.cta_group]()
-                    tcgen05_dealloc[Self.cta_group](
-                        tmem_addr, Self.config.sm100_tmem_cols
+                    fa4_softmax[
+                        Self.KVLUTType,
+                        Self.config.fa4_config,
+                        Self.ValidLengthType,
+                        NullPointer[Self.output_dtype],
+                        False,
+                        Self.MaxSeqLenType,
+                    ](
+                        attn_smem,
+                        tmem_addr,
+                        pos.score_row,
+                        seq_info,
+                        mask,
+                        pos.num_keys,
+                        scale.cast[Self.accum_dtype](),
+                        max_seq_len.as_uint32(),
+                        ragged_tma_store,
+                        NullPointer[Self.output_dtype](),
                     )
-                    return
-                var pos: MLAPositionSummary = MLAPositionSummary.create[
-                    _ndbuffer_mha_operand=Self._ndbuffer_mha_operand,
-                ](k_rope_lut, seq_info)
-                Self.mma(
-                    tmem_addr,
-                    cvt_to_mma_pipeline,
-                    seq_info.prompt_idx,
-                    pos.score_row,
-                    pos.num_keys,
-                    mask,
-                    q_smem,
-                    k_smem,
-                    v_smem,
-                    rope_smem,
-                )
-            case .CVTToBF16:
-                warpgroup_reg_dealloc[num_reg_other]()
 
-                var seq_info: SeqInfo = get_seq_info[
-                    Self.BM,
-                    Self.num_q_heads,
-                    Self.MaskType.get_type_name() == "CausalMask",
-                ](batch_size, max_seq_len, valid_length, partition)
+                case .Correction:
+                    # correction
+                    warpgroup_reg_dealloc[num_reg_correction]()
 
-                if not seq_info.is_valid():
-                    return
-
-                var pos: MLAPositionSummary = MLAPositionSummary.create[
-                    _ndbuffer_mha_operand=Self._ndbuffer_mha_operand,
-                ](k_rope_lut, seq_info)
-
-                var iter_count: UInt32 = (
-                    mask.last_masked_set_end[Self.BM, Self.BN, Self.page_size](
-                        seq_info.prompt_idx, pos.score_row, pos.num_keys
+                    var seq_info: SeqInfo = get_seq_info[
+                        Self.BM,
+                        Self.num_q_heads,
+                        Self.MaskType == CausalMask,
+                    ](batch_size, max_seq_len, valid_length, partition)
+                    if not seq_info.is_valid():
+                        return
+                    var pos: MLAPositionSummary = MLAPositionSummary.create[
+                        _ndbuffer_mha_operand=Self._ndbuffer_mha_operand,
+                    ](k_rope_lut, seq_info)
+                    fa4_correction[
+                        Self.config.fa4_config,
+                        Self.page_size,
+                    ](
+                        attn_smem,
+                        tmem_addr,
+                        seq_info.prompt_idx,
+                        pos.score_row,
+                        pos.num_keys,
+                        mask,
                     )
-                    - 1
-                )
+                case .Load:
+                    warpgroup_reg_dealloc[num_reg_other]()
+                    var seq_info: SeqInfo = get_seq_info[
+                        Self.BM,
+                        Self.num_q_heads,
+                        Self.MaskType == CausalMask,
+                    ](batch_size, max_seq_len, valid_length, partition)
 
-                var local_thread_idx = UInt32(thread_idx.x - 14 * WARP_SIZE)
+                    if not seq_info.is_valid():
+                        return
+                    var pos: MLAPositionSummary = MLAPositionSummary.create[
+                        _ndbuffer_mha_operand=Self._ndbuffer_mha_operand,
+                    ](k_rope_lut, seq_info)
 
-                Self.convert_fp8_to_bf16(
-                    iter_count,
-                    tma_to_cvt_pipeline,
-                    cvt_to_mma_pipeline,
-                    k_rope_lut,
-                    k_smem,
-                    rope_smem,
-                    seq_info,
-                    pos.num_keys,
-                    local_thread_idx,
-                )
+                    Self.load(
+                        tma_to_cvt_pipeline,
+                        pos.score_row,
+                        pos.num_keys,
+                        seq_info,
+                        max_seq_len,
+                        mask,
+                        q_tma_op,
+                        k_nope_tma_op,
+                        k_rope_tma_op,
+                        v_tma_op,
+                        kv_lut,
+                        k_rope_lut,
+                        q_smem,
+                        k_smem,
+                        v_smem,
+                        rope_smem,
+                    )
 
-            case .Empty:
-                warpgroup_reg_dealloc[num_reg_empty]()
+                case .MMA:
+                    warpgroup_reg_dealloc[num_reg_other]()
+                    var seq_info: SeqInfo = get_seq_info[
+                        Self.BM,
+                        Self.num_q_heads,
+                        Self.MaskType == CausalMask,
+                    ](batch_size, max_seq_len, valid_length, partition)
+
+                    if not seq_info.is_valid():
+                        tcgen05_release_allocation_lock[Self.cta_group]()
+                        tcgen05_dealloc[Self.cta_group](
+                            tmem_addr, Self.config.sm100_tmem_cols
+                        )
+                        return
+                    var pos: MLAPositionSummary = MLAPositionSummary.create[
+                        _ndbuffer_mha_operand=Self._ndbuffer_mha_operand,
+                    ](k_rope_lut, seq_info)
+                    Self.mma(
+                        tmem_addr,
+                        cvt_to_mma_pipeline,
+                        seq_info.prompt_idx,
+                        pos.score_row,
+                        pos.num_keys,
+                        mask,
+                        q_smem,
+                        k_smem,
+                        v_smem,
+                        rope_smem,
+                    )
+                case .CVTToBF16:
+                    warpgroup_reg_dealloc[num_reg_other]()
+
+                    var seq_info: SeqInfo = get_seq_info[
+                        Self.BM,
+                        Self.num_q_heads,
+                        Self.MaskType == CausalMask,
+                    ](batch_size, max_seq_len, valid_length, partition)
+
+                    if not seq_info.is_valid():
+                        return
+
+                    var pos: MLAPositionSummary = MLAPositionSummary.create[
+                        _ndbuffer_mha_operand=Self._ndbuffer_mha_operand,
+                    ](k_rope_lut, seq_info)
+
+                    var iter_count: UInt32 = (
+                        mask.last_masked_set_end[
+                            Self.BM, Self.BN, Self.page_size
+                        ](seq_info.prompt_idx, pos.score_row, pos.num_keys)
+                        - 1
+                    )
+
+                    var local_thread_idx = UInt32(thread_idx.x - 14 * WARP_SIZE)
+
+                    Self.convert_fp8_to_bf16(
+                        iter_count,
+                        tma_to_cvt_pipeline,
+                        cvt_to_mma_pipeline,
+                        k_rope_lut,
+                        k_smem,
+                        rope_smem,
+                        seq_info,
+                        pos.num_keys,
+                        local_thread_idx,
+                    )
+
+                case .Empty:
+                    warpgroup_reg_dealloc[num_reg_empty]()
+                case _:
+                    pass
 
     @staticmethod
     @inline(.always)
@@ -596,15 +595,15 @@ __extension SM100MLA:
             Self.KVLUTType.dtype,
             type_of(tt_row_major[elems]()),
             MutAnyOrigin,
-            address_space=.SHARED,
+            address_space=.shared,
         ]
-        comptime q_elems = type_of(q_tma_op).tile_shape.element_types[
+        comptime q_elems = type_of(q_tma_op).tile_shape.Ts[
             0
-        ].static_value * type_of(q_tma_op).tile_shape.element_types[
+        ].static_value * type_of(q_tma_op).tile_shape.Ts[
             1
         ].static_value * type_of(
             q_tma_op
-        ).tile_shape.element_types[
+        ).tile_shape.Ts[
             2
         ].static_value
         comptime QType = SMemTensorLT[q_elems]
@@ -725,7 +724,7 @@ __extension SM100MLA:
             Self.KRopeType.dtype,
             type_of(tt_row_major[k_rope_sub_elems]()),
             MutAnyOrigin,
-            address_space=.SHARED,
+            address_space=.shared,
         ]
         # Full-tile byte counts (when no partial bound applies).
         comptime k_rope_full_bytes = (
@@ -865,6 +864,7 @@ __extension SM100MLA:
             kv_pipeline.state._phase = 1  # producer starts at phase 1
 
             @inline(.always)
+            @__allow_legacy_any_origin_fields
             def _fused_rope_smem_ptr() {
                 imm
             } -> SharedMemPointer[Scalar[Self.KRopeType.dtype]]:
@@ -890,6 +890,7 @@ __extension SM100MLA:
             )
 
             @inline(.always)
+            @__allow_legacy_any_origin_fields
             def _produce_k_fused[
                 partial: Bool,
                 with_q: Bool = False,
@@ -944,6 +945,7 @@ __extension SM100MLA:
                 )
 
             @inline(.always)
+            @__allow_legacy_any_origin_fields
             def _fused_v_smem_ptr() {
                 imm
             } -> SharedMemPointer[Scalar[Self.KVLUTType.dtype]]:
@@ -1117,6 +1119,7 @@ __extension SM100MLA:
             comptime produce_k_split_mbar_type = type_of(k0_mbar)
 
             @inline(.always)
+            @__allow_legacy_any_origin_fields
             def _produce_k_split[
                 partial: Bool,
                 with_q: Bool = False,
@@ -1171,7 +1174,7 @@ __extension SM100MLA:
                 paged.tma_copy_k[needs_partial=partial](
                     k_nope_tma_op,
                     rebind[SharedMemPointer[Scalar[Self.KVLUTType.dtype]]](
-                        k_nope_smem_local.ptr
+                        k_nope_smem_local.unsafe_ptr()
                     ),
                     mbar[],
                     kv_head_idx=kv_head_idx,
@@ -1182,7 +1185,7 @@ __extension SM100MLA:
                     rope_paged,
                     kv_row_local,
                     rebind[SharedMemPointer[Scalar[Self.KRopeType.dtype]]](
-                        k_rope_smem_local.ptr
+                        k_rope_smem_local.unsafe_ptr()
                     ),
                     rope_nvp,
                 )
@@ -1204,7 +1207,7 @@ __extension SM100MLA:
                 `expect_bytes_pred` itself.
                 """
                 return rebind[SharedMemPointer[Scalar[Self.KVLUTType.dtype]]](
-                    pair.smem.ptr
+                    pair.smem.unsafe_ptr()
                 )
 
             # ---- K0 + Q0 (combined K barrier; K_rope on CVT mbar) ----
@@ -1388,13 +1391,13 @@ __extension SM100MLA:
                 Self.KRopeType.dtype,
                 type_of(tile_layout),
                 MutAnyOrigin,
-                address_space=.SHARED,
+                address_space=.shared,
             ]
             comptime SmemBF16 = TileTensor[
                 Self.KVLUTType.dtype,
                 type_of(tile_layout),
                 MutAnyOrigin,
-                address_space=.SHARED,
+                address_space=.shared,
             ]
             var tile_offset = Int(local_warp_idx) * tile_rows * Self.rope_depth
             var fp8_base = k_rope_smem_ptr.unsafe_bitcast[
@@ -1769,13 +1772,13 @@ def mla_sm100_prefill_blockscale[
     blockwise_scale: Int = 0,
     v_depth: Int = -1,
 ](
-    output: TileTensor[output_dtype, address_space=.GENERIC, ...],
-    q: TileTensor[q_type, address_space=.GENERIC, ...],
+    output: TileTensor[output_dtype, address_space=.generic, ...],
+    q: TileTensor[q_type, address_space=.generic, ...],
     k: KVType,
     v: VType,
     k_rope: KRopeType,
     mask_functor: MaskType,
-    valid_length: TileTensor[.uint32, address_space=.GENERIC, ...],
+    valid_length: TileTensor[.uint32, address_space=.generic, ...],
     max_prompt_len: MaxPromptLenType,
     scale: Float32,
     batch_size: Int,
@@ -1880,7 +1883,7 @@ def mla_sm100_prefill_blockscale[
     ]
 
     var ragged_tma_store = RaggedStoreType.create(
-        ctx, output.ptr, rows=num_rows_q
+        ctx, output.unsafe_ptr(), rows=num_rows_q
     )
 
     var q_tma_op = q_tma_prefill[
@@ -1890,7 +1893,7 @@ def mla_sm100_prefill_blockscale[
         q_num_heads=fa4_config.num_q_heads,
     ](
         ctx,
-        q.ptr,
+        q.unsafe_ptr(),
         num_rows_q,
     )
 
@@ -2005,7 +2008,7 @@ def _mla_prefill_sm100_valid_length_dispatch[
     kv_lut: KVType,
     k_rope_lut: KRopeType,
     mask_functor: MaskType,
-    valid_length: TileTensor[.uint32, address_space=.GENERIC, ...],
+    valid_length: TileTensor[.uint32, address_space=.generic, ...],
     max_prompt_len: MaxPromptLenType,
     scale: Float32,
     batch_size: Int,
@@ -2014,7 +2017,7 @@ def _mla_prefill_sm100_valid_length_dispatch[
     comptime SchedulerType = TransientScheduler[
         UInt32(fa4_config.BM),
         UInt32(fa4_config.num_q_heads),
-        flip_prompt_idx=MaskType.get_type_name() == "CausalMask",
+        flip_prompt_idx=MaskType == CausalMask,
     ]
     comptime ValidLengthType = NonNullPointer[.uint32]
     comptime SinkType = NullPointer[output_dtype]
@@ -2097,10 +2100,10 @@ def _mla_prefill_sm100_valid_length_dispatch[
         scale,
         UInt32(batch_size),
         pack,
-        grid_dim=SchedulerType.grid_dim(UInt32(batch_size), num_blocks),
-        block_dim=(num_threads, 1, 1),
-        shared_mem_bytes=smem_use,
-        func_attribute=FuncAttribute.MAX_DYNAMIC_SHARED_SIZE_BYTES(
-            UInt32(smem_use)
+        execution_config=GridBlockAttributeLaunchConfig(
+            grid_dim=SchedulerType.grid_dim(UInt32(batch_size), num_blocks),
+            block_dim=(num_threads, 1, 1),
+            shared_mem_bytes=smem_use,
+            attributes=pdl_launch_attributes(PDLLevel.ON),
         ),
     )

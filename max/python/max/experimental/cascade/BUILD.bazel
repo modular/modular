@@ -1,3 +1,4 @@
+load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
 load("//bazel:api.bzl", "modular_py_library")
 
 package(default_visibility = ["//max:consumers"])
@@ -24,4 +25,19 @@ modular_py_library(
         "//max/python/max/experimental/cascade/pipelines:all_pipelines",
         "//max/python/max/experimental/cascade/serve",
     ],
+)
+
+# Whether the build carries the Mach engine in the cascade Rust runtime, which
+# `max serve --cascade` then serves on. The open-source build turns it off,
+# because the Mach crates are not exported.
+bool_flag(
+    name = "with_mach",
+    build_setting_default = True,
+)
+
+# The Mach crates build only on Linux, so the flag alone is not enough.
+config_setting(
+    name = "with_mach_enabled",
+    constraint_values = ["@platforms//os:linux"],
+    flag_values = {":with_mach": "true"},
 )

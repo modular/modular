@@ -25,11 +25,12 @@ There are a few main tools in this module:
 """
 
 from std.builtin.constrained import _field_conforms_to_error
-from std.builtin._enum import __Enum
-from std.collections import Span
+from std.builtin.enum_like import EnumLike
+from std.builtin.variadics import ParameterList, TypeList
+from std.os import abort
 from std.reflection import reflect
 
-from .hasher import Hasher, default_hasher
+from .hasher import DefaultHasher, Hasher
 
 # ===----------------------------------------------------------------------=== #
 # Implementation
@@ -84,32 +85,65 @@ trait Hashable:
         Args:
             hasher: The hasher instance to contribute to.
         """
+        # An `EnumLike` type hashes its active case and that case's payload.
+        # Its fields are storage: an `__enum` has one field that holds the
+        # payload of whichever case is active.
+        comptime if conforms_to(Self, EnumLike):
+            _enum_reflection_hash(self, hasher)
+            return
+
         comptime r = reflect[Self]
         comptime names = r.field_names()
         comptime types = r.field_types()
-
-        # Just so we have a better error message: the assert on `Hashable`
-        # below also rejects an enum's hidden storage field, but reports that
-        # field instead of the enum itself.
-        comptime assert not conforms_to(Self, __Enum), (
-            "deriving `__hash__` is not yet supported for enums; write"
-            " `__hash__`"
-        )
 
         comptime for i in range(names.length):
             comptime T = types[i]
             comptime assert conforms_to(T, Hashable), _field_conforms_to_error[
                 Parent=Self,
-                FieldIndex=i,
-                ParentConformsTo="Hashable",
+                field_index=i,
+                parent_conforms_to="Hashable",
             ]()
             r.field_ref[i](self).__hash__(hasher)
+
+
+@inline(.always)
+def _enum_reflection_hash[
+    T: EnumLike & Hashable
+](this: T, mut hasher: Some[Hasher]):
+    """Hashes the index of the active case, then the payload of that case."""
+    var discriminant = this._get_enum_discriminant()
+    discriminant.__hash__(hasher)
+    comptime if not T._enum_has_no_payloads:
+        _enum_payload_hash(this, hasher, discriminant)
+
+
+# Not always-inline: the case loop unrolls to one branch per case, which would
+# otherwise be copied into every hash of the type.
+def _enum_payload_hash[
+    T: EnumLike & Hashable
+](this: T, mut hasher: Some[Hasher], discriminant: Int):
+    """Hashes the payload of case `discriminant`, if that case has one."""
+    comptime names = ParameterList[T._enum_case_names]()
+    comptime types = TypeList[Trait=AnyType, T._enum_case_types]()
+    comptime for i in range(names.length):
+        if discriminant == i:
+            comptime PayloadType = types[i]
+            comptime if PayloadType != Tuple[]:
+                comptime assert conforms_to(PayloadType, Hashable), (
+                    "the payload of every case must conform to `Hashable` to"
+                    " use the default `Hashable` implementation for an"
+                    " `EnumLike` type"
+                )
+                this._unsafe_get_enum_payload[i]().__hash__(hasher)
+            return
+    comptime if T._enum_is_exhaustive:
+        abort("`_get_enum_discriminant` returned an index that names no case")
 
 
 def hash[
     T: Hashable,
     //,
-    HasherType: Hasher & Defaultable & Deinitable = default_hasher,
+    HasherType: Hasher & Defaultable & Deinitable = DefaultHasher,
 ](hashable: T) -> UInt64:
     """Hash a Hashable type using its underlying hash implementation.
 
@@ -130,7 +164,7 @@ def hash[
 
 
 def hash_bytes[
-    HasherType: Hasher & Defaultable & Deinitable = default_hasher
+    HasherType: Hasher & Defaultable & Deinitable = DefaultHasher
 ](bytes: ImmSpan[Byte, _]) -> UInt64:
     """Hash a sequence of bytes using the specified hasher.
 
@@ -152,22 +186,3 @@ def hash_bytes[
     hasher.update(bytes)
     var value = hasher.finish()
     return value
-
-
-@deprecated("Use `hash_bytes()` instead")
-def hash[
-    HasherType: Hasher & Defaultable & Deinitable = default_hasher
-](bytes: ImmPointer[UInt8, _], n: Int) -> UInt64:
-    """Hash a sequence of bytes using the specified hasher.
-
-    Parameters:
-        HasherType: Type of the hasher to use for hashing (default: `AHasher`).
-
-    Args:
-        bytes: Pointer to the byte sequence to hash.
-        n: The number of bytes to hash.
-
-    Returns:
-        A 64-bit integer hash value.
-    """
-    return hash_bytes[HasherType](Span(unsafe_ptr=bytes, length=n))

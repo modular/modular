@@ -14,7 +14,6 @@
 # `test_prefetch.mojo` checks which instruction each address space lowers to.
 # This runs them on the GPU, so `ptxas` and the hardware accept every form.
 
-from std.memory import stack_allocation
 from std.sys import prefetch
 from std.testing import assert_equal
 
@@ -23,18 +22,24 @@ from max.gpu.host import DeviceContext
 comptime _N = 4
 
 
-def _kernel(
-    data: MutPointer[Float32, MutAnyOrigin],
-    output: MutPointer[Float32, MutAnyOrigin],
+def _kernel[
+    data_origin: MutOrigin, output_origin: MutOrigin
+](
+    data: MutPointer[Float32, data_origin],
+    output: MutPointer[Float32, output_origin],
 ):
-    var shared = stack_allocation[_N, Float32, address_space=.SHARED]()
-    var local = stack_allocation[_N, Float32, address_space=.LOCAL]()
+    @__address_space(.shared)
+    var shared_storage = Array[Float32, _N](uninitialized=True)
+    var shared = shared_storage.unsafe_ptr()
+    @__address_space(.local)
+    var local_storage = Array[Float32, _N](uninitialized=True)
+    var local = local_storage.unsafe_ptr()
     for i in range(_N):
         shared[i] = data[i]
         local[i] = data[i] * 2
 
     prefetch(data)
-    prefetch(data.unsafe_address_space_cast[.GLOBAL]())
+    prefetch(data.unsafe_address_space_cast[.global]())
     prefetch(shared)
     prefetch(local)
 
@@ -49,7 +54,9 @@ def main() raises:
             for i in range(_N):
                 host[i] = Float32(i + 1)
         var output = ctx.enqueue_create_buffer[DType.float32](_N)
-        ctx.enqueue_function[_kernel](data, output, grid_dim=1, block_dim=1)
+        ctx.enqueue_function[_kernel[origin_of(data), origin_of(output)]](
+            data, output, grid_dim=1, block_dim=1
+        )
         with output.map_to_host() as host:
             for i in range(_N):
                 assert_equal(host[i], Float32(3 * (i + 1)))

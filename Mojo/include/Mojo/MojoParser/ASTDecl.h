@@ -28,6 +28,7 @@
 #include <string>
 
 namespace M::KGEN::LIT {
+class ConformanceASTDecl;
 class DocString;
 class TypeScopeASTDecl;
 
@@ -78,6 +79,7 @@ public:
     StructField,
     Trait,
     Witness,
+    ConformanceMember,
   };
 
   virtual ~ASTDecl();
@@ -102,6 +104,7 @@ public:
 
   /// Return tooling information for this declaration.
   ASTType getToolingType();
+  StringRef getToolingKindName();
   std::optional<StringRef> getName();
   std::optional<StringRef> getDeprecationWarning();
 
@@ -113,9 +116,31 @@ public:
   /// Returns this parameter's number, or -1 for a non-parameter.
   virtual ssize_t getParamNumber() const { return -1; }
 
-  /// Returns this argument's ABI convention. Asserts if this is not an
-  /// argument declaration.
+  /// Return true if this declaration represents a function argument.
+  bool isArgumentDecl() const;
+
+  /// Return true if this declaration represents a compile-time parameter
+  /// declaration on a function or struct.
+  bool isParameterDecl() const;
+
+  /// Return true if this parameter appears in the user-visible signature.
+  bool isUserParameterDecl() const;
+
+  /// Return true if this declaration represents a variable.
+  bool isVariableDecl() const;
+
+  /// Returns this argument's effective ABI convention, including any variadic
+  /// convention. Asserts if this is not an argument declaration.
   ArgConvention getArgConvention() const;
+
+  /// Return the POG metadata for this argument or parameter declaration.
+  PogMetadataAttr getPogMetadata() const;
+
+  /// Return the variadic kind for this argument or parameter declaration.
+  VariadicKind getPogVariadicKind() const;
+
+  /// Return the default value for this argument or parameter, if present.
+  std::optional<TypedAttr> getPogDefault() const;
 
   /// Returns whether this argument appears in the user-visible signature.  This
   /// filters out implicitly declared error slots and result slots, but keeps
@@ -178,9 +203,14 @@ public:
   /// the colon.
   LexerCursor &getCursor() { return cursor; }
 
+  /// Return the position where this declaration's signature parsing begins.
+  LexerCursor getDeclStartCursor() const { return declStartCursor; }
+
   /// Set the parse cursor and matching end-cursor together. Used when a decl's
   /// source is materialized after the decl is created.
   void setParseCursor(const LexerCursor &cursor, const LexerCursor &endCursor) {
+    if (this->declStartCursor.isInvalid())
+      this->declStartCursor = cursor;
     this->cursor = cursor;
     this->endCursorState = endCursor.getState();
   }
@@ -190,6 +220,9 @@ public:
   bool isMatchingEndCursor(const LexerCursor &cursor) const {
     return endCursorState == cursor.getState();
   }
+
+  /// Return the raw end-cursor position recorded by `setParseCursor`.
+  const char *getEndCursorState() const { return endCursorState; }
 
   /// Return the SymbolRefAttr for a declaration, including all scoping that may
   /// be needed, making it unique for every declaration.  This returns null for
@@ -240,16 +273,16 @@ public:
   ///   evaluated statically (e.g., generic parameters)
   ///
   /// If concreteType is provided, its parameter bindings are used to evaluate
-  /// conditional trait conformances. If callerAssumptions is non-empty, those
-  /// where-clause assumptions are used to prove unfoldable constraints.
+  /// conditional trait conformances. The `callerAssumptions` set is used to
+  /// prove unfoldable constraints.
   TriBool doesNominalTypeConformTo(TraitType trait, ASTType concreteType,
-                                   ArrayRef<ConstraintAttr> callerAssumptions);
+                                   TypedAttr callerAssumptions);
 
   /// Same, additionally collecting the problematic constraints so a diagnosing
   /// caller can name them.
-  ConstraintResult doesNominalTypeConformToWithDetails(
-      TraitType trait, ASTType concreteType,
-      ArrayRef<ConstraintAttr> callerAssumptions);
+  ConstraintResult
+  doesNominalTypeConformToWithDetails(TraitType trait, ASTType concreteType,
+                                      TypedAttr callerAssumptions);
 
   /// Find all extensions in this scope that target a specific struct.
   /// If filterTrait is provided, only returns extensions that implement that
@@ -344,11 +377,6 @@ public:
   /// resolved.
   void takeDecls(ASTDecl &src);
 
-  /// Append the children decls of `src` into this scope (updating their
-  /// `parentDecl`), without replacing existing names already in this scope.
-  /// Used when promoting temporary pattern-binding scopes into a case scope.
-  void mergeDeclsFrom(ASTDecl &src);
-
   /// Anonymous origins, closure impl structs, and potentially other names are
   /// uniqued to avoid collisions. This returns an ID that is unique to this
   /// ASTDecl instance and help generate such names.
@@ -359,14 +387,9 @@ public:
   void setExplicitParamScope() { isExplicitParamScope = true; }
   bool getIsExplicitParamScope() const { return isExplicitParamScope; }
 
-  /// Get the set of assumptions for this decl and all its parent decls.
-  void getKnownAssumptionsIncludingParents(
-      SmallVectorImpl<ConstraintAttr> &assumptions) const;
-
-  /// If scope is non-null, returns its assumptions (including parents);
-  /// otherwise returns an empty vector.
-  static llvm::SmallVector<ConstraintAttr>
-  getAssumptionsFromScope(const ASTDecl *scope);
+  /// Returns the assumption set (see `LIT::buildAssumptions`) of this decl and
+  /// all its parent decls.
+  TypedAttr getScopeAssumptions() const;
 
   /// Insert a set of assumptions into this decl.
   void insertKnownAssumptions(ArrayRef<ConstraintAttr> assumptions);
@@ -409,6 +432,10 @@ protected:
   /// This is the cursor that points to the next part of declaration to continue
   /// parsing as the declaration is progressively resolved.
   LexerCursor cursor;
+
+  /// Snapshot of `cursor` when first established: where this decl's signature
+  /// parsing begins.
+  LexerCursor declStartCursor;
 
   /// This is the lexer cursor state for the first token /after/ the
   /// declaration.  This is used to make sure that bits of a declaration are not
@@ -507,10 +534,9 @@ private:
   /// @__doc_inline.
   std::unique_ptr<llvm::DenseSet<mlir::StringAttr>> docInlineNames;
 
-  /// This is the set of constraints that can be assumed to be true inside
-  /// this declaration. It may reference parameter declarations from this
-  /// ASTDecl or its parent ASTDecls.
-  std::unique_ptr<llvm::SetVector<ConstraintAttr>> knownAssumptions;
+  /// The conjunction of facts assumed inside this decl, including those of
+  /// all parent decls. Null means the same as the parent's.
+  TypedAttr scopeAssumptions;
 };
 
 /// An AST declaration backed by an MLIR operation through shared storage.
@@ -750,11 +776,24 @@ public:
   LogicalResult resolveBody(Lexer &lexer) override;
   LogicalResult resolveSyntheticBody() override;
 
+  /// The namespace components, outermost first, that this package is bound
+  /// under while it is parsed as a source package that gets precompiled
+  /// under `--namespace`. Empty otherwise: a loaded precompiled package
+  /// carries its namespace as parent decls instead.
+  ArrayRef<std::string> getNamespaceComponents() const {
+    return namespaceComponents;
+  }
+  void setNamespaceComponents(ArrayRef<StringRef> components) {
+    namespaceComponents.assign(components.begin(), components.end());
+  }
+
 private:
   friend class M::BumpAllocator;
   friend class DeclResolver;
 
   LogicalResult resolvePackage();
+
+  std::vector<std::string> namespaceComponents;
 
   PackageASTDecl(SharedState &shared, PackageOp packageOp, llvm::SMLoc loc,
                  ASTDecl *parentDecl, LexerCursor cursor, LexerCursor endCursor,
@@ -773,6 +812,9 @@ public:
 
   ArrayRef<ASTDecl *> getParamDecls() const { return paramDecls; }
   ArrayRef<ASTDecl *> getArgDecls() const { return argDecls; }
+
+  /// Return the source-visible parameter declarations in signature order.
+  SmallVector<ASTDecl *> getUserParamDecls() const;
 
   /// Return a list of user-declared argument declarations that we'd want to
   /// show in document generation, for example.  This filters out implicitly
@@ -828,6 +870,20 @@ public:
   /// only by this function's IR signature.
   void createIRSignatureDecls(DeclResolver &resolver);
 
+  void setAllowLegacyAnyOriginCaptures() {
+    allowLegacyAnyOriginCaptures = true;
+  }
+
+  /// Returns true if `@__allow_legacy_any_origin_fields` is on this function
+  /// or on a function that encloses it.
+  bool allowsLegacyAnyOriginCaptures() const {
+    for (const ASTDecl *cur = this; cur; cur = cur->getParentDecl())
+      if (auto *def = dyn_cast<DefASTDecl>(cur))
+        if (def->allowLegacyAnyOriginCaptures)
+          return true;
+    return false;
+  }
+
 private:
   friend class M::BumpAllocator;
   friend class DeclResolver;
@@ -838,6 +894,7 @@ private:
              ssize_t indentation);
 
   FnOp operation;
+  bool allowLegacyAnyOriginCaptures = false;
 };
 
 /// The AST representation of an anonymous function type.
@@ -949,14 +1006,21 @@ public:
   LogicalResult resolveSignature(Lexer &lexer) override;
   LogicalResult resolveBody(Lexer &lexer) override;
 
-  /// Compute the `Self` type represented by a struct declaration operation.
-  static Type computeSelfType(StructDeclOp structOp);
+  /// Compute the `Self` type represented by this struct declaration.
+  Type computeSelfType() const;
 
   /// Return this struct's parameter declarations in signature order.
   ArrayRef<ASTDecl *> getParamDecls() const { return paramDecls; }
 
+  /// Return the source-visible parameter declarations in signature order.
+  SmallVector<ASTDecl *> getUserParamDecls() const;
+
   /// Return the parameter declaration with the given internal name, if any.
   ASTDecl *getParamByName(StringAttr name) const;
+
+  /// Return this struct's conformance to `traitSymbol`, or null when it
+  /// declares none.
+  ConformanceASTDecl *lookupConformance(TraitSymbolAttr traitSymbol) const;
 
 private:
   friend class M::BumpAllocator;
@@ -1006,6 +1070,11 @@ public:
   /// Return the alias operation represented by this declaration.
   AliasDeclOp getOp() const { return cast<AliasDeclOp>(getOperation()); }
   void setOp(AliasDeclOp op) { setOperation(*op.getOperation()); }
+  std::string getToolingValue();
+
+  /// Return the source-visible parameter declarations in signature order.
+  SmallVector<ASTDecl *> getUserParamDecls() const;
+
   LogicalResult resolveSignature(Lexer &lexer) override;
   LogicalResult resolveSyntheticSignature() override;
   LogicalResult resolveBody(Lexer &lexer) override;
@@ -1029,14 +1098,23 @@ public:
 
   ConformanceOp getOp() const { return cast<ConformanceOp>(getOperation()); }
   StructASTDecl &getStructDecl() const;
+  TraitASTDecl &getTraitDecl() const;
   LogicalResult resolveBody(Lexer &lexer) override;
   LogicalResult resolveSyntheticBody() override;
+
+  /// Extensions that may provide witnesses, found when the conformance is body
+  /// resolved.
+  ArrayRef<ASTDecl *> getRelevantExtensions() const {
+    return relevantExtensions;
+  }
 
 private:
   friend class M::BumpAllocator;
   friend class DeclResolver;
 
   LogicalResult resolveConformance();
+
+  SmallVector<ASTDecl *, 2> relevantExtensions;
 
   ConformanceASTDecl(SharedState &shared, ConformanceOp conformanceOp,
                      llvm::SMLoc loc, ASTDecl *parentDecl, LexerCursor cursor,
@@ -1169,6 +1247,41 @@ private:
                  TraitSymbolAttr traitSymbol, llvm::SMLoc loc,
                  ASTDecl *parentDecl, LexerCursor cursor, LexerCursor endCursor,
                  ssize_t indentation);
+};
+
+/// One witness of a conformance declaration.
+class ConformanceWitnessASTDecl final : public ASTDecl {
+public:
+  static bool classof(const ASTDecl *decl) {
+    return decl->getKind() == Kind::ConformanceMember;
+  }
+
+  ConformanceASTDecl &getConformanceDecl() const {
+    return cast<ConformanceASTDecl>(*getParentDecl());
+  }
+  /// The trait requirement this witness satisfies.
+  ASTDecl &getTraitMember() const { return traitMember; }
+  /// The name of the `WitnessOp` this member installs: the mangled symbol of
+  /// a method requirement, the declared name of an alias requirement.
+  StringAttr getWitnessName() const { return witnessName; }
+  /// The installed `WitnessOp`, null until the requirement is checked.
+  WitnessOp getWitness() const { return witness; }
+  void setWitness(WitnessOp op) { witness = op; }
+
+  LogicalResult resolveSyntheticSignature() override { return success(); }
+  LogicalResult resolveSyntheticBody() override;
+
+private:
+  friend class M::BumpAllocator;
+  friend class DeclResolver;
+
+  ConformanceWitnessASTDecl(SharedState &shared, ASTDecl &traitMember,
+                            StringAttr witnessName,
+                            ConformanceASTDecl &conformanceDecl);
+
+  ASTDecl &traitMember;
+  StringAttr witnessName;
+  WitnessOp witness;
 };
 
 } // namespace M::KGEN::LIT

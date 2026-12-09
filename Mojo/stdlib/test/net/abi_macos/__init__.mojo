@@ -18,34 +18,39 @@ from std.net._sys.macos import (
     AF_INET,
     AF_INET6,
     SO_NOSIGPIPE,
+    msghdr,
     sa_family_t,
     sockaddr,
     sockaddr_in,
     sockaddr_in6,
     sockaddr_storage,
     sockaddr_un,
+    socklen_t,
 )
 
 comptime CABI_INCLUDES: List[StaticString] = [
     "<netinet/in.h>",
     "<sys/socket.h>",
+    "<sys/uio.h>",
     "<sys/un.h>",
 ]
 """The headers that declare the C side."""
 
-comptime CABI_STRUCTS = TypeList.of[
+comptime CABI_STRUCTS = TypeList.Of[
     Trait=AnyType,
     sockaddr,
     sockaddr_in,
     sockaddr_in6,
     sockaddr_un,
     sockaddr_storage,
+    msghdr,
 ]()
 """The struct mirrors to check."""
 
-comptime CABI_TYPEDEFS = TypeList.of[
+comptime CABI_TYPEDEFS = TypeList.Of[
     Trait=AbiTypedefLike,
     AbiTypedef["sa_family_t", sa_family_t],
+    AbiTypedef["socklen_t", socklen_t],
 ]()
 """The type aliases to check."""
 

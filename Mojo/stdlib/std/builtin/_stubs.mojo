@@ -18,13 +18,19 @@ from std.os.os import _abort_base
 # ===-----------------------------------------------------------------------===#
 
 
+# WARNING: Do NOT rename or move this struct, or change its parameters. The
+# compiler matches its fully qualified name, `std::builtin::_stubs::__MLIRType`.
+# Changing it might silently breaks compiler.
+#
+# TODO: the long-term goal is to remove this struct.
+@__transparent_wrapper
 struct __MLIRType[T: __mlir_type.`!kgen.non_struct_type`](
     TrivialRegisterPassable
 ):
     var value: Self.T
-    comptime __del__is_trivial = True
-    comptime __move_ctor_is_trivial = True
-    comptime __copy_ctor_is_trivial = True
+    comptime __unsafe_is_trivially_deinitable = True
+    comptime __unsafe_is_trivially_movable = True
+    comptime __unsafe_is_trivially_copyable = True
 
 
 # ===-----------------------------------------------------------------------===#
@@ -49,7 +55,7 @@ def check_list_length[
 
 
 # ===-----------------------------------------------------------------------===#
-# comptime for (was @parameter for) implementation details
+# comptime for implementation details
 # ===-----------------------------------------------------------------------===#
 
 

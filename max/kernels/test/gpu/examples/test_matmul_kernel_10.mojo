@@ -22,7 +22,6 @@ from std.benchmark import (
     BenchMetric,
     ThroughputMeasure,
 )
-from std.memory.alloc import unsafe_alloc
 from layout import (
     Coord,
     TileTensor,
@@ -82,10 +81,13 @@ def sgemm_warp_tiling_kernel[
     CEngine: TensorEngine,
     AEngine: TensorEngine,
     BEngine: TensorEngine,
+    c_origin: MutOrigin,
+    a_origin: MutOrigin,
+    b_origin: MutOrigin,
 ](
-    mat_c: TileTensor[c_type, CLayoutType, MutAnyOrigin, Engine=CEngine],
-    mat_a: TileTensor[a_type, ALayoutType, MutAnyOrigin, Engine=AEngine],
-    mat_b: TileTensor[b_type, BLayoutType, MutAnyOrigin, Engine=BEngine],
+    mat_c: TileTensor[c_type, CLayoutType, c_origin, Engine=CEngine],
+    mat_a: TileTensor[a_type, ALayoutType, a_origin, Engine=AEngine],
+    mat_b: TileTensor[b_type, BLayoutType, b_origin, Engine=BEngine],
     alpha: Scalar[c_type],
     beta: Scalar[c_type],
 ) where (a_type.is_numeric() and b_type.is_numeric()):
@@ -114,21 +116,23 @@ def sgemm_warp_tiling_kernel[
     # Use 4 to comply with f4 alignment used in accumulation.
     comptime sram_bank_padding_size = 4
     comptime BM_padded = BM + sram_bank_padding_size
-    var a_sram = stack_allocation[a_type, address_space=.SHARED](
+    var a_sram = stack_allocation[a_type, address_space=.shared](
         row_major[BK * BM_padded]()
     )
-    var b_sram = stack_allocation[b_type, address_space=.SHARED](
+    var b_sram = stack_allocation[b_type, address_space=.shared](
         row_major[BK * BN]()
     )
 
     # Move blocktile to beginning of A's row and B's column.
-    var aa_ptr = mat_a.ptr.unsafe_offset(c_row * BM * K)
-    var bb_ptr = mat_b.ptr.unsafe_offset(c_col * BN)
+    var aa_ptr = mat_a.unsafe_ptr().unsafe_offset(c_row * BM * K)
+    var bb_ptr = mat_b.unsafe_ptr().unsafe_offset(c_col * BN)
     # Move C_ptr to warp's output tile
     var M_offset_warp = c_row * BM + warp_row * WM
     var N_offset_warp = c_col * BN + warp_col * WN
-    var cc_ptr = mat_c.ptr.unsafe_offset(M_offset_warp * N).unsafe_offset(
-        N_offset_warp
+    var cc_ptr = (
+        mat_c.unsafe_ptr()
+        .unsafe_offset(M_offset_warp * N)
+        .unsafe_offset(N_offset_warp)
     )
 
     # Calculate the indices that this thread will load into SMEM.
@@ -254,10 +258,12 @@ def sgemm_warp_tiling_kernel[
                     C_interim.unsafe_store[alignment=16](c_idx, vec)
 
 
-def matmul_naive(
-    a_ptr: MutPointer[Float32, MutAnyOrigin],
-    b_ptr: MutPointer[Float32, MutAnyOrigin],
-    c_ptr: MutPointer[Float32, MutAnyOrigin],
+def matmul_naive[
+    a_origin: MutOrigin, b_origin: MutOrigin, c_origin: MutOrigin
+](
+    a_ptr: MutPointer[Float32, a_origin],
+    b_ptr: MutPointer[Float32, b_origin],
+    c_ptr: MutPointer[Float32, c_origin],
     m_dev: Int32,
     n_dev: Int32,
     k_dev: Int32,
@@ -278,7 +284,7 @@ def matmul_naive(
     c_ptr[x * n + y] = accum
 
 
-def bench_matmuls(mut m: Bench, ctx: DeviceContext) raises:
+def bench_matmuls(mut m: Bench, ctx: DeviceContext[]) raises:
     print("== run_matmul_kernel_10")
 
     comptime M = 4096
@@ -346,22 +352,14 @@ def bench_matmuls(mut m: Bench, ctx: DeviceContext) raises:
 
     comptime assert K10_TN % 4 == 0, "TN must be a multiple of 4"
 
-    var a_host = unsafe_alloc[Float32](M * K)
-    var b_host = unsafe_alloc[Float32](K * N)
-    var c_host = unsafe_alloc[Float32](M * N)
-    var c_host_naive = unsafe_alloc[Float32](M * N)
-
-    for i in range(M * K):
-        a_host[i] = Float32(i)
-
-    for i in range(K * N):
-        b_host[i] = Float32(i + 1)
-
-    for i in range(M * N):
-        c_host[i] = 0
-
-    for i in range(M * N):
-        c_host_naive[i] = 0
+    var a_host = List(
+        length=M * K, fill_with=lambda (i: Int) -> Float32: Float32(i)
+    )
+    var b_host = List(
+        length=K * N, fill_with=lambda (i: Int) -> Float32: Float32(i + 1)
+    )
+    var c_host = List(length=M * N, fill=Float32(0))
+    var c_host_naive = List(length=M * N, fill=Float32(0))
 
     var a_device = ctx.enqueue_create_buffer[.float32](M * K)
     var b_device = ctx.enqueue_create_buffer[.float32](K * N)
@@ -399,12 +397,15 @@ def bench_matmuls(mut m: Bench, ctx: DeviceContext) raises:
         CEngine=type_of(c_buffer).Engine,
         AEngine=type_of(a_buffer).Engine,
         BEngine=type_of(b_buffer).Engine,
+        c_origin=type_of(c_buffer).origin,
+        a_origin=type_of(a_buffer).origin,
+        b_origin=type_of(b_buffer).origin,
     ]
 
     @inline(.always)
     def bench_matmul_10(mut b: Bencher) {imm}:
         @inline(.always)
-        def run_func(ctx: DeviceContext) raises {imm}:
+        def run_func(ctx: DeviceContext[]) raises {imm}:
             ctx.enqueue_function[sgemm_type](
                 c_buffer,
                 a_buffer,
@@ -431,14 +432,23 @@ def bench_matmuls(mut m: Bench, ctx: DeviceContext) raises:
     ctx.enqueue_copy(b_device, b_host)
     ctx.enqueue_copy(c_device, c_host_naive)
 
+    var a_dev_ptr = a_device.unsafe_ptr()
+    var b_dev_ptr = b_device.unsafe_ptr()
+    var c_dev_ptr = c_device.unsafe_ptr()
+    comptime naive_type = matmul_naive[
+        type_of(a_dev_ptr).origin,
+        type_of(b_dev_ptr).origin,
+        type_of(c_dev_ptr).origin,
+    ]
+
     @inline(.always)
     def bench_naive(mut b: Bencher) {imm}:
         @inline(.always)
-        def run_func_naive(ctx: DeviceContext) raises {imm}:
-            ctx.enqueue_function[matmul_naive](
-                a_device,
-                b_device,
-                c_device,
+        def run_func_naive(ctx: DeviceContext[]) raises {imm}:
+            ctx.enqueue_function[naive_type](
+                a_dev_ptr,
+                b_dev_ptr,
+                c_dev_ptr,
                 Int32(M),
                 Int32(N),
                 Int32(K),
@@ -457,6 +467,9 @@ def bench_matmuls(mut m: Bench, ctx: DeviceContext) raises:
 
     ctx.enqueue_copy(c_host_naive, c_device)
     ctx.synchronize()
+    # Keep these host lists alive until their async copies complete.
+    _ = a_host^
+    _ = b_host^
 
     for i in range(M * N):
         if (

@@ -14,17 +14,19 @@
 
 # RUN: kgen %s -emit=header | FileCheck %s
 
+from std.utils.coord import Coord
+
 
 # CHECK: extern float bar();
 @export("bar")
-def foo() abi("C") -> Float32:
+def foo() abi(.c) -> Float32:
     # OK to alias, not proper main
     return 0.0
 
 
 # CHECK: extern float call_me();
 @export
-def call_me() abi("C") -> Float32:
+def call_me() abi(.c) -> Float32:
     return 1.0
 
 
@@ -36,7 +38,7 @@ struct RegIntPair(TrivialRegisterPassable):
 
 # CHECK: extern ssize_t first_reg(ssize_t, ssize_t);
 @export
-def first_reg(pair: RegIntPair) abi("C") -> Int:
+def first_reg(pair: RegIntPair) abi(.c) -> Int:
     return pair.first
 
 
@@ -53,8 +55,15 @@ struct MemIntPair:
 
 # CHECK: extern ssize_t first_mem(ssize_t, ssize_t);
 @export
-def first_mem(pair: MemIntPair) abi("C") -> Int:
+def first_mem(pair: MemIntPair) abi(.c) -> Int:
     return pair.first
+
+
+# A value pack is passed like any struct of the same layout.
+# CHECK: extern ssize_t first_coord(ssize_t, ssize_t);
+@export
+def first_coord(c: Coord[Int, Int]) abi(.c) -> Int:
+    return c[0].value()
 
 
 # CHECK: extern int32_t main(int32_t, void *);

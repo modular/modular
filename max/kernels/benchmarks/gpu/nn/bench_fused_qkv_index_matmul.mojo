@@ -75,6 +75,7 @@ from internal_utils._utils import InitializationType
 from std.math import align_up, ceildiv
 from std.sys import size_of
 from std.utils import IndexList
+from std.utils.index import Index
 
 # ---- M3 per-device (TP=4) BF16 shapes (match the differential test) ----
 comptime DATA_DTYPE = DType.bfloat16
@@ -111,8 +112,8 @@ comptime MainCollection = PagedKVCacheCollection[
     main_kv_params,
     page_size,
     MutAnyOrigin,
-    ImmutAnyOrigin,
-    ImmutAnyOrigin,
+    ImmAnyOrigin,
+    ImmAnyOrigin,
     MutAnyOrigin,
 ]
 comptime IndexCollection = PagedKVCacheCollection[
@@ -120,14 +121,14 @@ comptime IndexCollection = PagedKVCacheCollection[
     index_kv_params,
     page_size,
     MutAnyOrigin,
-    ImmutAnyOrigin,
-    ImmutAnyOrigin,
+    ImmAnyOrigin,
+    ImmAnyOrigin,
     MutAnyOrigin,
 ]
 
 
 def bench_shape(
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut m: Bench,
     prompt_lens: List[Int],
     regime: String,
@@ -201,8 +202,13 @@ def bench_shape(
     var iq_out = TileTensor(iq_out_dev, row_major(total_seq, Idx[iq_dim]))
 
     # ---- KV cache blocks (main: K+V, 1 head; index: K-only MLA, 1 head) ----
-    var main_block_shape = IndexList[6](
-        num_pages, 2, num_layers, page_size, MAIN_KV_HEADS, HEAD_SIZE
+    var main_block_shape = Index(
+        num_pages,
+        2,
+        num_layers,
+        page_size,
+        MAIN_KV_HEADS,
+        HEAD_SIZE,
     )
     var main_blocks_dev = ctx.enqueue_create_buffer[DATA_DTYPE](
         main_block_shape.flattened_length()
@@ -225,7 +231,7 @@ def bench_shape(
     var main_blocks = TileTensor(
         main_blocks_dev, main_layout(main_shape, main_strides)
     )
-    var index_block_shape = IndexList[6](
+    var index_block_shape = Index(
         num_pages, 2, num_layers, page_size, 1, HEAD_SIZE
     )
     var index_blocks_dev = ctx.enqueue_create_buffer[DATA_DTYPE](
@@ -288,8 +294,9 @@ def bench_shape(
 
     # ============ FUSED: one GEMM over the stacked weight ============
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def fused_launch(
-        ctx: DeviceContext, iteration: Int
+        ctx: DeviceContext[], iteration: Int
     ) raises {mut cb_hs, mut cb_w, mut fused_out, imm,}:
         var hs_tensor = (
             TileTensor(
@@ -307,7 +314,7 @@ def bench_shape(
             .as_imm()
             .as_unsafe_any_origin()
         )
-        generic_fused_qkv_index_matmul_kv_cache_paged_ragged[target="gpu"](
+        generic_fused_qkv_index_matmul_kv_cache_paged_ragged(
             hs_tensor,
             iro_tensor,
             w_full,
@@ -334,8 +341,9 @@ def bench_shape(
 
     # ============ UNFUSED: main QKV then indexer QKV (2 calls) ============
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def unfused_launch(
-        ctx: DeviceContext, iteration: Int
+        ctx: DeviceContext[], iteration: Int
     ) raises {mut cb_hs, mut cb_w, mut q_out, mut iq_out, imm,}:
         var hs_tensor = (
             TileTensor(
@@ -361,7 +369,7 @@ def bench_shape(
             .as_imm()
             .as_unsafe_any_origin()
         )
-        generic_fused_qkv_matmul_kv_cache_paged_ragged[target="gpu"](
+        generic_fused_qkv_matmul_kv_cache_paged_ragged(
             hs_tensor,
             iro_tensor,
             w_qkv,
@@ -370,7 +378,7 @@ def bench_shape(
             q_out,
             ctx,
         )
-        generic_fused_qkv_matmul_kv_cache_paged_ragged[target="gpu"](
+        generic_fused_qkv_matmul_kv_cache_paged_ragged(
             hs_tensor,
             iro_tensor,
             w_idx,

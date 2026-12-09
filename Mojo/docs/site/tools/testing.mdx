@@ -1,6 +1,5 @@
 ---
 title: Testing
-sidebar_position: 5
 description: Testing Mojo programs.
 github_url: https://github.com/modular/modular/tree/main/Mojo/examples/testing
 ---
@@ -162,17 +161,17 @@ a given code block correctly raises an expected error.
 
 ```mojo
 def inc(n: Int) raises -> Int:
-    if n == Int.MAX:
-         raise Error("inc overflow")
+    if n == Int.max:
+        raise Error("inc overflow")
     return n + 1
 
 print("Test passes because the error is raised")
 with assert_raises():
-    _ = inc(Int.MAX)
+    _ = inc(Int.max)
 
 print("Test fails because the error isn't raised")
 with assert_raises():
-    _ = inc(Int.MIN)
+    _ = inc(Int.min)
 ```
 
 ```output

@@ -22,11 +22,39 @@ from std.math import align_down, ceildiv, sqrt
 from std.sys._build import is_debug_build
 from std.sys.info import CompilationTarget, simd_width_of, size_of
 
-from layout import IntTuple, TileTensor, UNKNOWN_VALUE
-from layout.coord import Coord, DynamicCoord, coord, coord_to_index_list
+from layout import TileTensor, UNKNOWN_VALUE
+from layout.coord import Coord, CoordLike, DynamicCoord, _Flattened, coord
 from linalg.utils import partition_work
 
-from std.utils.index import Index, IndexList
+
+@inline(.always)
+def _int_coord[
+    rank: Int, dtype: DType = DType.int
+](values: Coord) -> DynamicCoord[dtype, rank]:
+    """Converts a flat `Coord` of any element types to runtime integers.
+
+    Conv entry points accept stride, dilation, and padding as any flat `Coord`,
+    so callers can pass tuples, static values, or values of another integer
+    type. The backends take runtime `Scalar[dtype]` elements. Unlike
+    `Coord.make_dynamic`, the result type is spelled with `rank`, so this also
+    narrows a coordinate whose rank is a parameter, such as `conv_rank`, to
+    the fixed-rank `Coord` a backend takes inside a `comptime if` on the rank.
+
+    Parameters:
+        rank: The number of elements in `values`.
+        dtype: The integer type of the result elements.
+
+    Args:
+        values: The coordinate to convert.
+
+    Returns:
+        A `Coord` that holds each element of `values` as a `Scalar[dtype]`.
+    """
+    comptime assert values.rank == rank, "values must have `rank` elements"
+    var result = DynamicCoord[dtype, rank]()
+    comptime for i in range(rank):
+        result.replace_dynamic[i](Scalar[dtype](Int(values[i])))
+    return result
 
 
 # ===----------------------------------------------------------------------=== #
@@ -320,12 +348,9 @@ struct ConvShape[rank: Int](TrivialRegisterPassable):
         return Int(self.output_dims.product())
 
     @inline(.always)
-    def output_space_dims(self) -> IndexList[Self.rank]:
-        # The compiler types the result as `IndexList[Int(len(tabulate(rank)))]`
-        # and cannot prove that length equals `rank`, so reconcile the two.
-        return rebind[IndexList[Self.rank]](
-            coord_to_index_list(self.output_dims)
-        )
+    def output_space_dims(self) -> DynamicCoord[.int64, Self.rank]:
+        """Output spatial dimensions in the output's own (NHWC) space."""
+        return self.output_dims
 
     @inline(.always)
     def output_flat_coord_to_input_offset(
@@ -448,11 +473,11 @@ def get_conv_shape[
     output: TileTensor,
     input: TileTensor[mut=False, ...],
     filter: TileTensor[mut=False, ...],
-    stride: IndexList[rank],
-    dilation: IndexList[rank],
-    pad_d: IndexList[2],
-    pad_h: IndexList[2],
-    pad_w: IndexList[2],
+    stride: DynamicCoord[.int64, rank],
+    dilation: DynamicCoord[.int64, rank],
+    pad_d: DynamicCoord[.int64, 2],
+    pad_h: DynamicCoord[.int64, 2],
+    pad_w: DynamicCoord[.int64, 2],
     num_groups: Int,
 ) -> ConvShape[rank]:
     """Builds a `ConvShape` from the output, input, and filter tile tensors.
@@ -481,21 +506,15 @@ def get_conv_shape[
     var filter_dims = DynamicCoord[.int64, rank]()
 
     comptime for i in range(rank):
-        output_dims[i] = rebind[output_dims.element_types[i]](
-            Int64(output.dim[i + 1]())
-        )
-        input_dims[i] = rebind[input_dims.element_types[i]](
-            Int64(input.dim[i + 1]())
-        )
+        output_dims[i] = rebind[output_dims.Ts[i]](Int64(output.dim[i + 1]()))
+        input_dims[i] = rebind[input_dims.Ts[i]](Int64(input.dim[i + 1]()))
 
         comptime if filter_packed:
-            filter_dims[i] = rebind[filter_dims.element_types[i]](
+            filter_dims[i] = rebind[filter_dims.Ts[i]](
                 Int64(filter.dim[i + 1]())
             )
         else:
-            filter_dims[i] = rebind[filter_dims.element_types[i]](
-                Int64(filter.dim[i]())
-            )
+            filter_dims[i] = rebind[filter_dims.Ts[i]](Int64(filter.dim[i]()))
 
     return ConvShape[rank](
         n=Int(input.dim[0]()),
@@ -504,11 +523,11 @@ def get_conv_shape[
         filter_dims=filter_dims,
         c=Int(input.dim[rank + 1]()),
         f=Int(output.dim[rank + 1]()),
-        stride=Coord(stride),
-        dilation=Coord(dilation),
-        pad_d=Coord(pad_d),
-        pad_h=Coord(pad_h),
-        pad_w=Coord(pad_w),
+        stride=stride,
+        dilation=dilation,
+        pad_d=pad_d,
+        pad_h=pad_h,
+        pad_w=pad_w,
         num_groups=num_groups,
     )
 
@@ -545,7 +564,7 @@ def get_conv_tile_size[dtype: DType]() -> Int:
 @inline(.always)
 def get_conv_tile_shape[
     dtype: DType,
-](c: Int, filter_window_size: Int, micro_kernel_width: Int,) -> IndexList[2]:
+](c: Int, filter_window_size: Int, micro_kernel_width: Int,) -> Coord[Int, Int]:
     """Compute the (c, f) tile shape in L2.
 
     Assume NHWC layout, the tile shape is (R, S, c_tile, f_tile). R and S are
@@ -584,123 +603,210 @@ def get_conv_tile_shape[
         max(CF_tile_size // c_tile_size // micro_kernel_f, 1) * micro_kernel_f
     )
 
-    return Index(c_tile_size, f_tile_size)
+    return (c_tile_size, f_tile_size)
 
 
 @inline(.always)
-def extend_shape[
-    rank: Int
-](in_shape: IndexList[rank], first: Int, last: Int) -> IndexList[rank + 2]:
+def extend_shape(
+    in_shape: Coord, first: Int, last: Int
+) -> DynamicCoord[.int64, in_shape.rank + 2]:
     """Extend input shape by inserting `first` and `last` at both ends.
-
-    Parameters:
-        rank: Spatial rank of the input shape.
 
     Args:
         in_shape: Input shape to extend.
         first: Value inserted at the front of the shape.
         last: Value inserted at the back of the shape.
     """
-    var out_shape = IndexList[rank + 2](0)
-    out_shape[0] = first
-    out_shape[rank + 1] = last
+    comptime rank = in_shape.rank
+    var out_shape = DynamicCoord[.int64, rank + 2]()
+    out_shape.replace_dynamic[0](Int64(first))
+    out_shape.replace_dynamic[rank + 1](Int64(last))
 
     comptime for i in range(rank):
-        out_shape[i + 1] = in_shape[i]
+        out_shape.replace_dynamic[i + 1](Int64(in_shape[i]))
 
     return out_shape
 
 
 @inline(.always)
-def append_shape[
-    rank: Int
-](in_shape: IndexList[rank], last2nd: Int, last: Int) -> IndexList[rank + 2]:
+def append_shape(
+    in_shape: Coord, last2nd: Int, last: Int
+) -> DynamicCoord[.int64, in_shape.rank + 2]:
     """Append input shape by inserting `last2nd` and `last` at the end.
-
-    Parameters:
-        rank: Spatial rank of the input shape.
 
     Args:
         in_shape: Input shape to extend.
         last2nd: Value inserted at the second-to-last position.
         last: Value inserted at the last position.
     """
-    var out_shape = IndexList[rank + 2](0)
-    out_shape[rank] = last2nd
-    out_shape[rank + 1] = last
+    comptime rank = in_shape.rank
+    var out_shape = DynamicCoord[.int64, rank + 2]()
+    out_shape.replace_dynamic[rank](Int64(last2nd))
+    out_shape.replace_dynamic[rank + 1](Int64(last))
 
     comptime for i in range(rank):
-        out_shape[i] = in_shape[i]
+        out_shape.replace_dynamic[i](Int64(in_shape[i]))
 
     return out_shape
 
 
 @inline(.always)
-def reorder_padding[rank: Int](pad: IntTuple) -> IntTuple:
-    """Reorders padding entries into `(lower, upper)` pairs per dimension.
+def _empty_dynamic_coord[size: Int]() -> DynamicCoord[.int64, size]:
+    """Returns a `Coord` of `size` runtime entries, all `UNKNOWN_VALUE`.
 
     Parameters:
-        rank: Spatial rank of the convolution (1, 2, or 3), selecting the
-            reordering pattern applied to the flattened padding tuple.
-
-    Args:
-        pad: Padding values in the original layout.
+        size: Number of entries.
 
     Returns:
-        Flattened padding tuple ordered as per-dimension `(lower, upper)` pairs.
+        The coordinate with every leaf set to the unknown-dim sentinel.
     """
-    comptime match rank:
-        case 1:
-            return IntTuple(pad).flatten()
-        case 2:
-            return IntTuple(pad[0], pad[2], pad[1], pad[3])
-        case _:
-            return IntTuple(pad[0], pad[2], pad[4], pad[1], pad[3], pad[5])
+    var result = DynamicCoord[.int64, size]()
+    comptime for i in range(size):
+        result.replace_dynamic[i](Int64(UNKNOWN_VALUE))
+    return result
+
+
+@inline(.always)
+def _pad_reorder_source[rank: Int, i: Int]() -> Int:
+    """Returns the flat padding entry that moves to output position `i`.
+
+    Graph-op padding is one `(before, after)` pair per spatial dimension. The
+    attributes store per-dimension `(lower, upper)` pairs instead, which
+    interleaves the two halves: position `i` takes `i % rank` from the first
+    half and `i // rank` from the second.
+
+    Parameters:
+        rank: Spatial rank of the convolution (1, 2, or 3).
+        i: Output position within the flattened padding.
+
+    Returns:
+        The source position of the entry that lands at `i`.
+    """
+    comptime if rank == 1:
+        return i
+    else:
+        return (i % rank) * 2 + (i // rank)
+
+
+@inline(.always)
+def _runtime_coord[rank: Int, t: CoordLike]() -> DynamicCoord[.int64, rank]:
+    """Returns `t`'s compile-time extents as a runtime `Coord`.
+
+    A leaf whose type is statically known (a `ComptimeInt`) contributes its
+    value; a runtime leaf (`Scalar`) contributes `UNKNOWN_VALUE`, so a caller
+    never specializes on a value the kernel does not have at compile time.
+
+    Parameters:
+        rank: Number of entries in the resulting coordinate.
+        t: The `CoordLike` type to flatten.
+
+    Returns:
+        The runtime coordinate with `UNKNOWN_VALUE` for runtime leaves.
+    """
+    comptime flat_types = _Flattened[*t.ParamListType]
+    comptime assert flat_types.length == rank, "flat rank mismatch"
+
+    var result = DynamicCoord[.int64, rank]()
+    comptime for i in range(rank):
+        comptime T = flat_types[i]
+        comptime value = (
+            Int64(T.static_value) if T.is_static_value else Int64(UNKNOWN_VALUE)
+        )
+        result.replace_dynamic[i](value)
+    return result
+
+
+@inline(.always)
+def _runtime_padded_coord[
+    rank: Int, t: CoordLike
+]() -> DynamicCoord[.int64, rank * 2]:
+    """Returns `t`'s extents in stored padding order as a runtime `Coord`.
+
+    Parameters:
+        rank: Spatial rank of the convolution (1, 2, or 3).
+        t: The `CoordLike` type of the padding, in graph-op order.
+
+    Returns:
+        The runtime padding coordinate ordered as per-dimension
+        `(lower, upper)` pairs.
+    """
+    comptime flat_types = _Flattened[*t.ParamListType]
+    comptime assert flat_types.length == rank * 2, "flat rank mismatch"
+
+    var result = DynamicCoord[.int64, rank * 2]()
+    comptime for i in range(rank * 2):
+        comptime src = _pad_reorder_source[rank, i]()
+        comptime T = flat_types[src]
+        comptime value = (
+            Int64(T.static_value) if T.is_static_value else Int64(UNKNOWN_VALUE)
+        )
+        result.replace_dynamic[i](value)
+    return result
 
 
 struct ConvInfoStatic[rank: Int](Defaultable):
     """Holds statically known convolution attributes (padding, stride, dilation, groups).
 
-    Stores the attributes in flattened form and reports whether every field is
-    known at compile time, enabling micro-kernel shape specialization.
+    Stores the attributes as runtime coordinates, with `UNKNOWN_VALUE` for a
+    dimension the kernel cannot know at compile time, and reports whether every
+    field is known, enabling micro-kernel shape specialization.
 
     Parameters:
         rank: Spatial rank of the convolution (1, 2, or 3).
     """
 
-    var pad: IntTuple
-    var stride: IntTuple
-    var dilation: IntTuple
+    var pad: DynamicCoord[.int64, Self.rank * 2]
+    var stride: DynamicCoord[.int64, Self.rank]
+    var dilation: DynamicCoord[.int64, Self.rank]
     var num_groups: Int
 
-    def __init__(
+    def __init__[
+        pad_t: CoordLike, stride_t: CoordLike, dilation_t: CoordLike
+    ](
         out self,
-        pad: IntTuple,
-        stride: IntTuple,
-        dilation: IntTuple,
+        pad: pad_t,
+        stride: stride_t,
+        dilation: dilation_t,
         num_groups: Int,
     ):
-        self.pad = IntTuple(pad).flatten()
-        self.stride = IntTuple(stride).flatten()
-        self.dilation = IntTuple(dilation).flatten()
+        """Builds the attributes from `Coord` padding, stride, and dilation.
+
+        Static extents come from the coordinates' `ComptimeInt` leaves; a
+        runtime (`Scalar`) leaf stays `UNKNOWN_VALUE`, so the attributes only
+        claim an extent the kernel knows at compile time.
+
+        Parameters:
+            pad_t: The `CoordLike` type of the padding.
+            stride_t: The `CoordLike` type of the stride.
+            dilation_t: The `CoordLike` type of the dilation.
+
+        Args:
+            pad: Padding in graph-op order, reordered to per-dimension
+                `(lower, upper)` pairs.
+            stride: Stride along each spatial dimension.
+            dilation: Dilation along each spatial dimension.
+            num_groups: Number of convolution groups.
+        """
+        self.pad = _runtime_padded_coord[Self.rank, pad_t]()
+        self.stride = _runtime_coord[Self.rank, stride_t]()
+        self.dilation = _runtime_coord[Self.rank, dilation_t]()
         self.num_groups = num_groups
 
     @inline(.always)
     def __init__(out self):
-        self.pad = IntTuple(num_elems=Self.rank * 2)
-        _ = self.pad._fill(UNKNOWN_VALUE)
-        self.stride = IntTuple(num_elems=Self.rank)
-        _ = self.stride._fill(UNKNOWN_VALUE)
-        self.dilation = IntTuple(num_elems=Self.rank)
-        _ = self.dilation._fill(UNKNOWN_VALUE)
+        self.pad = _empty_dynamic_coord[Self.rank * 2]()
+        self.stride = _empty_dynamic_coord[Self.rank]()
+        self.dilation = _empty_dynamic_coord[Self.rank]()
         self.num_groups = UNKNOWN_VALUE
 
     @inline(.always)
-    def __init__(
+    def __init__[
+        pad_t: CoordLike, stride_t: CoordLike, dilation_t: CoordLike
+    ](
         out self,
-        pad: IntTuple,
-        stride: IntTuple,
-        dilation: IntTuple,
+        pad: pad_t,
+        stride: stride_t,
+        dilation: dilation_t,
         input_c: Int,
         filter_c: Int,
     ):
@@ -712,19 +818,22 @@ struct ConvInfoStatic[rank: Int](Defaultable):
         if input_c != UNKNOWN_VALUE and filter_c != UNKNOWN_VALUE:
             num_groups = input_c // filter_c
 
-        self.pad = reorder_padding[Self.rank](pad)
-        self.stride = IntTuple(stride).flatten()
-        self.dilation = IntTuple(dilation).flatten()
+        self.pad = _runtime_padded_coord[Self.rank, pad_t]()
+        self.stride = _runtime_coord[Self.rank, stride_t]()
+        self.dilation = _runtime_coord[Self.rank, dilation_t]()
         self.num_groups = num_groups
 
     @inline(.always)
     def all_known(self) -> Bool:
-        return (
-            self.pad.all_known()
-            and self.stride.all_known()
-            and self.dilation.all_known()
-            and self.num_groups != UNKNOWN_VALUE
-        )
+        comptime for i in range(Self.rank * 2):
+            if Int(self.pad[i]) == UNKNOWN_VALUE:
+                return False
+        comptime for i in range(Self.rank):
+            if Int(self.stride[i]) == UNKNOWN_VALUE:
+                return False
+            if Int(self.dilation[i]) == UNKNOWN_VALUE:
+                return False
+        return self.num_groups != UNKNOWN_VALUE
 
     @inline(.always)
     def pad_left(self) -> Int:
@@ -737,12 +846,12 @@ struct ConvInfoStatic[rank: Int](Defaultable):
         return Int(self.pad[0])
 
     @inline(.always)
-    def strides(self) -> IndexList[2]:
-        return Index(self.stride[0], self.stride[1])
+    def strides(self) -> Coord[Int, Int]:
+        return (Int(self.stride[0]), Int(self.stride[1]))
 
     @inline(.always)
-    def dilations(self) -> IndexList[2]:
-        return Index(self.dilation[0], self.dilation[1])
+    def dilations(self) -> Coord[Int, Int]:
+        return (Int(self.dilation[0]), Int(self.dilation[1]))
 
 
 def get_direct_conv_micro_kernel_height() -> Int:
@@ -771,7 +880,7 @@ def get_direct_conv_micro_kernel_width() -> Int:
 
 def get_micro_kernel_shape[
     rank: Int, WO: Int, F: Int, conv_attr: ConvInfoStatic[rank], simd_size: Int
-]() -> IndexList[2]:
+]() -> Coord[Int, Int]:
     """Selects the `(height, width)` micro-kernel tile shape for the target.
 
     When the output width, filter count, and convolution attributes are all
@@ -789,7 +898,7 @@ def get_micro_kernel_shape[
     Args:
 
     Returns:
-        A two-element `IndexList` of `(micro_kernel_height, micro_kernel_width)`.
+        A two-element `Coord` of `(micro_kernel_height, micro_kernel_width)`.
     """
     comptime optimize_static_shapes = WO != UNKNOWN_VALUE and F != UNKNOWN_VALUE and conv_attr.all_known()
 
@@ -800,10 +909,11 @@ def get_micro_kernel_shape[
 
     comptime if optimize_static_shapes:
         # TODO: extend to 1d/3d.
-        comptime pad_h_val = Index(conv_attr.pad[0], conv_attr.pad[2])
-        comptime pad_w_val = Index(conv_attr.pad[1], conv_attr.pad[3])
-        comptime has_padding = pad_h_val != Index(0, 0) or pad_w_val != Index(
-            0, 0
+        comptime has_padding = (
+            Int(conv_attr.pad[0]) != 0
+            or Int(conv_attr.pad[1]) != 0
+            or Int(conv_attr.pad[2]) != 0
+            or Int(conv_attr.pad[3]) != 0
         )
 
         comptime if CompilationTarget.has_avx512f():
@@ -828,9 +938,9 @@ def get_micro_kernel_shape[
                     # E.x. for WO=7 and F=512, 7x2 can be a better micro kernel than 7x3
                     # for multi-threading due to partition granularity (kernel width) in F.
                     if F % (n * simd_size) == 0 and WO <= m:
-                        return Index(WO, n)
+                        return (WO, n)
             # Use 6x4 by default as it achieves the best performance for most shapes.
-            return Index(6, 4)
+            return (6, 4)
 
         comptime if CompilationTarget.has_avx2():
             if has_padding:
@@ -851,26 +961,26 @@ def get_micro_kernel_shape[
                         micro_kernel_height = m
                         micro_kernel_width = n
                         min_num_residual = num_residual
-                return Index(micro_kernel_height, micro_kernel_width)
-            return Index(4, 3)
+                return (micro_kernel_height, micro_kernel_width)
+            return (4, 3)
 
         comptime if CompilationTarget.is_neoverse_n1():
-            return Index(8, 2)
+            return (8, 2)
         elif CompilationTarget.has_neon():  # neon other than neoverse-N1
-            return Index(6, 4)
+            return (6, 4)
 
-        return Index(6, 2)
+        return (6, 2)
 
     else:  # Default options for dynamic shapes.
         comptime if CompilationTarget.has_avx512f():
-            return Index(6, 4)
+            return (6, 4)
         elif CompilationTarget.is_neoverse_n1():
-            return Index(8, 2)
+            return (8, 2)
         elif CompilationTarget.has_neon():  # neon other than neoverse-N1
-            return Index(6, 4)
+            return (6, 4)
         # default, including AVX2
         else:
-            return Index(4, 3)
+            return (4, 3)
 
 
 # ===-----------------------------------------------------------------------===#
@@ -937,7 +1047,7 @@ def get_conv_num_tasks(num_threads: Int, conv_shape: ConvShape) -> Int:
 
 def get_conv_num_partitions[
     micro_kernel_w: Int, micro_kernel_f: Int
-](num_threads: Int, conv_shape: ConvShape) -> IndexList[4]:
+](num_threads: Int, conv_shape: ConvShape) -> Coord[Int, Int, Int, Int]:
     """Partition the workload in (batch, C, F, HOWO) dimensions.
     HOWO is the combination of HO and WO dimensions.
     The actual number of tasks are the product of return num_partitions.
@@ -1028,15 +1138,18 @@ def get_conv_num_partitions[
 
     num_row_tasks = num_row_tasks // num_batch_group_tasks
 
-    return Index(
-        num_batch_group_tasks, num_channel_tasks, num_col_tasks, num_row_tasks
+    return (
+        num_batch_group_tasks,
+        num_channel_tasks,
+        num_col_tasks,
+        num_row_tasks,
     )
 
 
 @inline(.always)
 def get_partition(
     task_id: Int,
-    num_partitions: IndexList[4],
+    num_partitions: Coord[Int, Int, Int, Int],
     conv_shape: ConvShape,
     micro_kernel_height: Int,
     micro_kernel_f_size: Int,

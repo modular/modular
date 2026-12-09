@@ -49,7 +49,7 @@ comptime _TraceType_MAX = 4
 
 @inline(.always)
 def _setup_category(
-    name_category: def(UInt32, CStringSpan[_]) thin abi("C") -> NoneType,
+    name_category: def(UInt32, CStringSpan[_]) thin abi(.c) -> NoneType,
     value: Int,
     name: StaticString,
 ):
@@ -57,7 +57,7 @@ def _setup_category(
 
 
 def _setup_categories(
-    name_category: def(UInt32, CStringSpan[_]) thin abi("C") -> NoneType
+    name_category: def(UInt32, CStringSpan[_]) thin abi(.c) -> NoneType
 ):
     _setup_category(name_category, _TraceType_OTHER, "Other")
     _setup_category(name_category, _TraceType_ASYNCRT, "AsyncRT")
@@ -113,7 +113,7 @@ def _init_dylib() -> OwnedDLHandle:
         if dylib:
             _setup_categories(
                 dylib._handle.get_function[
-                    def(UInt32, CStringSpan[_]) thin abi("C") -> NoneType
+                    def(UInt32, CStringSpan[_]) thin abi(.c) -> NoneType
                 ]("nvtxNameCategoryA")
             )
 
@@ -251,7 +251,7 @@ struct EventAttributes[message_origin: ImmOrigin](TrivialRegisterPassable):
     ):
         comptime ASCII = 1
         var resolved_color: Color
-        if case .Some(color) = color:
+        if case .some(color) = color:
             resolved_color = color
         else:
             resolved_color = color_from_category(category)
@@ -285,7 +285,7 @@ struct _dylib_function[fn_name: StaticString, fn_type: TrivialRegisterPassable](
 comptime _nvtxMarkEx = _dylib_function[
     "nvtxMarkEx",
     def(
-        Pointer[_C_EventAttributes[ImmUntrackedOrigin], ImmutAnyOrigin]
+        Pointer[_C_EventAttributes[ImmUntrackedOrigin], ImmAnyOrigin]
     ) thin -> NoneType,
 ]
 
@@ -293,7 +293,7 @@ comptime _nvtxMarkEx = _dylib_function[
 comptime _nvtxRangeStartEx = _dylib_function[
     "nvtxRangeStartEx",
     def(
-        Pointer[_C_EventAttributes[ImmUntrackedOrigin], ImmutAnyOrigin]
+        Pointer[_C_EventAttributes[ImmUntrackedOrigin], ImmAnyOrigin]
     ) thin -> RangeID,
 ]
 
@@ -302,17 +302,6 @@ comptime _nvtxRangeEnd = _dylib_function[
     "nvtxRangeEnd", def(RangeID) thin -> NoneType
 ]
 
-# NVTX_DECLSPEC int NVTX_API nvtxRangePushEx(const nvtxEventAttributes_t* eventAttrib);
-comptime _nvtxRangePushEx = _dylib_function[
-    "nvtxRangePushEx",
-    def(
-        Pointer[_C_EventAttributes[ImmUntrackedOrigin], ImmutAnyOrigin]
-    ) thin -> Int32,
-]
-
-# NVTX_DECLSPEC int NVTX_API nvtxRangePop(void);
-comptime _nvtxRangePop = _dylib_function["nvtxRangePop", def() thin -> Int32]
-
 
 # ===-----------------------------------------------------------------------===#
 # ROCTX Bindings
@@ -320,20 +309,13 @@ comptime _nvtxRangePop = _dylib_function["nvtxRangePop", def() thin -> Int32]
 
 # ROCTX_API void roctxMarkA(const char* message) ROCTX_VERSION_4_1;
 comptime _roctxMarkA = _dylib_function[
-    "roctxMarkA", def(CStringSpan[ImmutAnyOrigin]) thin -> NoneType
+    "roctxMarkA", def(CStringSpan[ImmAnyOrigin]) thin -> NoneType
 ]
 
-# ROCTX_API int roctxRangePushA(const char* message) ROCTX_VERSION_4_1;
-comptime _roctxRangePushA = _dylib_function[
-    "roctxRangePushA", def(CStringSpan[ImmutAnyOrigin]) thin -> Int32
-]
-
-# ROCTX_API int roctxRangePop() ROCTX_VERSION_4_1;
-comptime _roctxRangePop = _dylib_function["roctxRangePop", def() thin -> Int32]
 # ROCTX_API roctx_range_id_t roctxRangeStartA(const char* message)
 comptime _roctxRangeStartA = _dylib_function[
     "roctxRangeStartA",
-    def(CStringSpan[ImmutAnyOrigin]) thin -> RangeID,
+    def(CStringSpan[ImmAnyOrigin]) thin -> RangeID,
 ]
 
 # ROCTX_API void roctxRangeStop(roctx_range_id_t id) ROCTX_VERSION_4_1;
@@ -400,40 +382,6 @@ struct _RangeEnd:
 
     def __call__(self, val: RangeID):
         self._fn(val)
-
-
-struct _RangePush:
-    var _fn: Variant[_nvtxRangePushEx.fn_type, _roctxRangePushA.fn_type]
-
-    def __init__(out self) raises:
-        comptime if default_accelerator().is_nvidia_gpu():
-            self._fn = _nvtxRangePushEx.load()
-        else:
-            self._fn = _roctxRangePushA.load()
-
-    def __call__(self, val: _C_EventAttributes[_]) -> Int32:
-        comptime assert default_accelerator().is_nvidia_gpu()
-        var attrs = c_event_attrs_ffi(val)
-        return self._fn[_nvtxRangePushEx.fn_type](
-            Pointer(to=attrs).as_unsafe_any_origin()
-        )
-
-    def __call__(self, val: CStringSpan[_]) -> Int32:
-        comptime assert default_accelerator().is_amd_gpu()
-        return self._fn[_roctxRangePushA.fn_type](val.as_unsafe_any_origin())
-
-
-struct _RangePop:
-    var _fn: _nvtxRangePop.fn_type
-
-    def __init__(out self) raises:
-        comptime if default_accelerator().is_nvidia_gpu():
-            self._fn = _nvtxRangePop.load()
-        else:
-            self._fn = _roctxRangePop.load()
-
-    def __call__(self) -> Int32:
-        return self._fn()
 
 
 # ===-----------------------------------------------------------------------===#

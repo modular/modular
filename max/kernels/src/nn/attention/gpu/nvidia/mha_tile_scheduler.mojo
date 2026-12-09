@@ -114,7 +114,7 @@ struct SeqInfo(TrivialRegisterPassable):
 
         comptime if not ValidLengthType.is_null:
             # treat valid_lengths as a input_row_offsets
-            var ptr = rebind[ImmPointer[UInt32, ImmutAnyOrigin]](
+            var ptr = rebind[ImmPointer[UInt32, ImmAnyOrigin]](
                 valid_length.value()
             )
             var seq = ptr.unsafe_load[width=2](batch_idx)
@@ -166,14 +166,14 @@ struct MHATileState(TrivialRegisterPassable):
     var idx: UInt32
 
     @__allow_legacy_any_origin_fields
-    var sidx_ptr: MutPointer[UInt32, MutAnyOrigin, address_space=.SHARED]
+    var sidx_ptr: MutPointer[UInt32, MutAnyOrigin, address_space=.shared]
     var max_idx: UInt32
 
     @inline(.always)
     def __init__(
         out self,
         idx: UInt32,
-        sidx_ptr: MutPointer[UInt32, MutAnyOrigin, address_space=.SHARED],
+        sidx_ptr: MutPointer[UInt32, MutAnyOrigin, address_space=.shared],
         max_idx: UInt32,
     ):
         self.idx = idx
@@ -449,7 +449,7 @@ trait MHATileScheduler(Copyable, DevicePassable, TrivialRegisterPassable):
         //,
     ](
         self,
-        ptr: MutPointer[UInt32, MutAnyOrigin, address_space=.SHARED],
+        ptr: MutPointer[UInt32, MutAnyOrigin, address_space=.shared],
         tile_summary: MHATileSummary[ValidLengthType],
     ) -> MHATileState:
         """Create the initial state object.
@@ -490,13 +490,13 @@ struct MHASchedule(EnumLike, TrivialRegisterPassable):
     comptime DEFAULT = Self(0)
     comptime PROMPT_ROTATE = Self(1)
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "DEFAULT".value,
         "PROMPT_ROTATE".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
-        ParameterList[Self._enum_case_names].length, NoneType
+    comptime _enum_case_types = TypeList.Splat[
+        ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 
     @inline(.always)
@@ -580,18 +580,11 @@ struct TransientScheduler[
 
     @staticmethod
     def get_type_name() -> String:
-        return (
-            "TransientScheduler[tile_shape = "
-            + String(Self.tile_shape)
-            + ", num_heads = "
-            + String(Self.num_heads)
-            + ", flip_prompt_idx = "
-            + String(Self.flip_prompt_idx)
-            + ", pair_cta = "
-            + String(Self.pair_cta)
-            + ", splitk_partitions = "
-            + String(Self.splitk_partitions)
-            + "]"
+        return String(
+            t"TransientScheduler[tile_shape = {Self.tile_shape}, num_heads "
+            t"= {Self.num_heads}, flip_prompt_idx = "
+            t"{Self.flip_prompt_idx}, pair_cta = {Self.pair_cta}, "
+            t"splitk_partitions = {Self.splitk_partitions}]"
         )
 
     @inline(.always)
@@ -712,7 +705,7 @@ struct TransientScheduler[
         //,
     ](
         self,
-        ptr: MutPointer[UInt32, MutAnyOrigin, address_space=.SHARED],
+        ptr: MutPointer[UInt32, MutAnyOrigin, address_space=.shared],
         tile_summary: MHATileSummary[ValidLengthType],
     ) -> MHATileState:
         return MHATileState(0, ptr, 1)
@@ -768,16 +761,10 @@ struct TileScheduler[
 
     @staticmethod
     def get_type_name() -> String:
-        return (
-            "TileScheduler[tile_shape = "
-            + String(Self.tile_shape)
-            + ", num_heads = "
-            + String(Self.num_heads)
-            + ", num_ctas = "
-            + String(Self.num_ctas)
-            + ", schedule = "
-            + String(Self.schedule._value)
-            + "]"
+        return String(
+            t"TileScheduler[tile_shape = {Self.tile_shape}, num_heads = "
+            t"{Self.num_heads}, num_ctas = {Self.num_ctas}, schedule = "
+            t"{Self.schedule._value}]"
         )
 
     @inline(.always)
@@ -845,7 +832,7 @@ struct TileScheduler[
         //,
     ](
         self,
-        ptr: MutPointer[UInt32, MutAnyOrigin, address_space=.SHARED],
+        ptr: MutPointer[UInt32, MutAnyOrigin, address_space=.shared],
         tile_summary: MHATileSummary[ValidLengthType],
     ) -> MHATileState:
         return MHATileState(
@@ -889,7 +876,7 @@ struct QueuedTileScheduler[
 
     # Linear work tile index i.e. idx-th work among all possible workload.
     @__allow_legacy_any_origin_fields
-    var gidx_ptr: MutPointer[UInt32, MutAnyOrigin, address_space=.GLOBAL]
+    var gidx_ptr: MutPointer[UInt32, MutAnyOrigin, address_space=.global]
 
     comptime may_advance: Bool = True
     comptime mha_schedule: MHASchedule = Self.schedule
@@ -899,7 +886,7 @@ struct QueuedTileScheduler[
         out self,
         gidx_ptr: MutPointer[UInt32, MutAnyOrigin],
     ):
-        self.gidx_ptr = gidx_ptr.unsafe_address_space_cast[.GLOBAL]()
+        self.gidx_ptr = gidx_ptr.unsafe_address_space_cast[.global]()
 
     @inline(.always)
     def get_current_work_info[
@@ -1011,7 +998,7 @@ struct QueuedTileScheduler[
         //,
     ](
         self,
-        ptr: MutPointer[UInt32, MutAnyOrigin, address_space=.SHARED],
+        ptr: MutPointer[UInt32, MutAnyOrigin, address_space=.shared],
         tile_summary: MHATileSummary[ValidLengthType],
     ) -> MHATileState:
         var state = MHATileState(

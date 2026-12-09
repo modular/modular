@@ -31,10 +31,10 @@ from __future__ import annotations
 
 import math
 
+from max import functional as F
 from max.dtype import DType
-from max.experimental import functional as F
-from max.experimental.nn import Embedding, Linear, Module, ModuleList, RMSNorm
-from max.experimental.tensor import Tensor
+from max.nn import Embedding, Linear, Module, ModuleList, RMSNorm
+from max.tensor import Tensor
 
 from ..model_config import DepthDecoderConfig
 
@@ -60,17 +60,17 @@ class Attention(Module[[Tensor], Tensor]):
         self.to_out = Linear(dim, dim, bias=False)
 
     def forward(self, x: Tensor) -> Tensor:
+        """Runs the decoder block's self-attention."""
         batch, seq = int(x.shape[0]), int(x.shape[1])
         shape = [batch, seq, self.heads, self.head_dim]
 
-        def heads_first(projection: Tensor) -> Tensor:
-            return projection.reshape(shape).transpose(1, 2)
+        query = self.to_q(x).reshape(shape).cast(DType.float32)
+        key = self.to_k(x).reshape(shape).cast(DType.float32)
+        value = self.to_v(x).reshape(shape)
 
-        query = heads_first(self.to_q(x)).cast(DType.float32)
-        key = heads_first(self.to_k(x)).cast(DType.float32)
-        value = heads_first(self.to_v(x))
-
-        scores = query @ F.transpose(key, -1, -2) / math.sqrt(self.head_dim)
+        scores = F.einsum("bqhd,bkhd->bhqk", query, key) / math.sqrt(
+            self.head_dim
+        )
         # Additive rather than a select, so the softmax's own max subtraction
         # handles the masked positions. `exclude` inverts the band, so the
         # infinities land strictly above the diagonal and the rest is zero.
@@ -87,7 +87,7 @@ class Attention(Module[[Tensor], Tensor]):
         scores = scores + mask
         weights = F.softmax(scores).cast(x.dtype)
 
-        attended = F.transpose(weights @ value, 1, 2)
+        attended = F.einsum("bhqk,bkhd->bqhd", weights, value)
         return self.to_out(
             F.reshape(attended, [batch, seq, self.heads * self.head_dim])
         )
@@ -105,6 +105,7 @@ class DecoderBlock(Module[[Tensor], Tensor]):
         self.down_proj = Linear(intermediate_size, dim, bias=False)
 
     def forward(self, x: Tensor) -> Tensor:
+        """Runs the block's attention, then its feed-forward."""
         x = x + self.attn(self.input_layernorm(x))
         normed = self.post_attention_layernorm(x)
         gated = F.silu(self.gate_proj(normed)) * self.up_proj(normed)

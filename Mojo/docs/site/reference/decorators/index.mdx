@@ -5,6 +5,9 @@ description: A reference of Mojo's built-in decorators
 hide_table_of_contents: true
 ---
 
+import ListingCard from '@site/src/components/Listing/ListingCard';
+import ListingCards from '@site/src/components/Listing/ListingCards';
+
 A Mojo decorator modifies or extends the behavior of a struct, function, or
 other declaration at compile time. You place the decorator on the line
 above the declaration it applies to, prefixed with `@`.
@@ -39,9 +42,38 @@ are built into the compiler.
 
 The following pages describe each built-in decorator with examples.
 
-import DocCardList from '@theme/DocCardList';
-
-<DocCardList />
+<ListingCards>
+  <ListingCard title="@align"
+    url="/docs/reference/decorators/align"
+    description="Specifies a minimum alignment for a struct." />
+  <ListingCard title="@always_inline"
+    url="/docs/reference/decorators/always-inline"
+    description="Copies the body of a function directly into the body of the calling function (in new code, use `@inline` instead)." />
+  <ListingCard title="@deprecated"
+    url="/docs/reference/decorators/deprecated"
+    description="Marks outdated APIs for removal and optionally suggests a replacement." />
+  <ListingCard title="@doc_hidden"
+    url="/docs/reference/decorators/doc-hidden"
+    description="Hides declarations from generated documentation." />
+  <ListingCard title="@export"
+    url="/docs/reference/decorators/export"
+    description="Marks a function for export." />
+  <ListingCard title="@fieldwise_init"
+    url="/docs/reference/decorators/fieldwise-init"
+    description="Generates fieldwise initializer for a struct." />
+  <ListingCard title="@implicit"
+    url="/docs/reference/decorators/implicit"
+    description="Marks an initializer as eligible for implicit conversion." />
+  <ListingCard title="@inline"
+    url="/docs/reference/decorators/inline"
+    description="Sets a function's inline level." />
+  <ListingCard title="@no_inline"
+    url="/docs/reference/decorators/no-inline"
+    description="Prevents a function from being inlined (in new code, use `@inline` instead)." />
+  <ListingCard title="@staticmethod"
+    url="/docs/reference/decorators/staticmethod"
+    description="Declares a struct method as static." />
+</ListingCards>
 
 ## Decorator targets
 

@@ -21,6 +21,7 @@
 include "GraphCompiler/MAPDialect/Dialect/MAPDialect.td"
 include "GraphCompiler/MOSHDialect/MOSHAttrs.td"
 include "mlir/IR/AttrTypeBase.td"
+include "mlir/IR/BuiltinAttributeInterfaces.td"
 
 // Base class for attributes in this dialect.
 class MAP_Attr<string attrName, string attrMnemonic, list<Trait> traits = []>
@@ -97,6 +98,31 @@ def MAP_SliceSpecAttr : MAP_Attr<"SliceSpec", "index.slice.spec"> {
   ];
 }
 
+def MAP_ConcatSpecAttr : MAP_Attr<"ConcatSpec", "index.concat.spec"> {
+  let summary = "Input and output shapes and the axis of a concat view";
+  let description = [{
+    Static shape metadata for a `mo.concat` view: the shape of each input,
+    the output's, and the concat axis, normalized to `[0, rank)`. Every dim
+    but the axis matches the output's, and the axis extents sum to the
+    output's where all are static.
+
+    Example:
+    ```mlir
+    #cspec = #map.index.concat.spec<[?, 512], [?, 768] -> [?, 1280], axis = 1>
+    ```
+  }];
+
+  let parameters = (ins
+    ArrayRefParameter<"MOSH::ShapeAttr">:$inputShapes,
+    "MOSH::ShapeAttr":$resultShape,
+    "int64_t":$axis
+  );
+
+  let hasCustomAssemblyFormat = 1;
+
+  let genVerifyDecl = 1;
+}
+
 def MAP_BroadcastSpecAttr : MAP_Attr<"BroadcastSpec", "index.broadcast.spec"> {
   let summary = "Static input/output shape signature for a broadcast view";
   let description = [{
@@ -163,6 +189,72 @@ def MAP_TransposeSpecAttr : MAP_Attr<"TransposeSpec", "index.transpose.spec"> {
   let hasCustomAssemblyFormat = 1;
 
   let genVerifyDecl = 1;
+}
+
+def MAP_GCDAttr : MAP_Attr<"GCD", "gcd",
+                          [DeclareAttrInterfaceMethods<TypedAttrInterface>]> {
+  let summary = "The GCD of SIMD widths";
+  let description = [{
+    A SIMD width is a number every width of the enclosing kernel must divide.
+    It is a dim: a constant, a parameter known only at run time, or this
+    attribute, the GCD of other widths. Its type is the MOSH dim type, so a
+    GCD nests:
+
+    ```mlir
+    #map.gcd<[6, 10]>
+    #map.gcd<[N0, N1]>
+    #map.gcd<[#map.gcd<[N0, 6]>, 10]>
+    ```
+
+    `getSimplified` puts the GCD of some widths in normal form, which it also
+    gives a single width: nested GCDs are flattened, constants folded,
+    duplicate dims dropped, a 1 absorbs the rest, and a GCD of one element is
+    that element, so the result is a constant, a parameter or a GCD. A
+    parameter must be declared, not an expression: the lowering hands each one
+    to the kernel by name (`buildShape`).
+  }];
+
+  let parameters = (ins ArrayRefParameter<"::mlir::TypedAttr">:$widths);
+
+  let hasCustomAssemblyFormat = 1;
+  let genVerifyDecl = 1;
+
+  let extraClassDeclaration = [{
+    /// Whether `attr` is a SIMD width: a constant dim, a parameter dim, or a
+    /// `#map.gcd` of them.
+    static bool isSimdWidth(::mlir::Attribute attr);
+
+    /// Puts `widths` in normal form (see above), ignoring null widths; null
+    /// when none is left.
+    static ::mlir::TypedAttr getSimplified(
+        ::mlir::MLIRContext *ctx,
+        ::llvm::ArrayRef<::mlir::TypedAttr> widths);
+
+    /// `width` in normal form (see above); null for null.
+    static ::mlir::TypedAttr getSimplified(::mlir::TypedAttr width);
+
+    /// Appends the constant and parameter dims `width` is the GCD of, nested
+    /// GCDs flattened.
+    static void collectDims(::mlir::TypedAttr width,
+                            ::llvm::SmallVectorImpl<::mlir::TypedAttr> &dims);
+
+    /// Parses a width: a dim (`2`, `N0`) or a `#map.gcd`.
+    static ::mlir::ParseResult parseSimdWidth(::mlir::AsmParser &parser,
+                                              ::mlir::TypedAttr &width);
+
+    /// Prints a width as `parseSimdWidth` reads it.
+    static void printSimdWidth(::mlir::AsmPrinter &printer,
+                               ::mlir::TypedAttr width);
+  }];
+}
+
+// A SIMD width, as a kernel body's `max_simd_width`: a constant or a parameter
+// dim, or a `#map.gcd` of them (`GCDAttr::isSimdWidth`).
+def MAP_SimdWidthAttr : Attr<CPred<"::M::MAP::GCDAttr::isSimdWidth($_self)">,
+    "a constant or parameter dim, or a #map.gcd of them"> {
+  let storageType = "::mlir::TypedAttr";
+  let returnType = "::mlir::TypedAttr";
+  let convertFromStorage = "$_self";
 }
 
 #endif // GENERICML_GRAPHCOMPILER_MAPDIALECT_MAPATTRS_TD

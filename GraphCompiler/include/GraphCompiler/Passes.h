@@ -24,10 +24,6 @@ namespace M::MO {
 /// MLIR options for `buildGCPipeline` and `buildGCPipelineThroughEmitMojo`.
 /// See GraphCompilerCLOptions for the mt equivalents.
 struct GCPipelineOptions : public mlir::PassPipelineOptions<GCPipelineOptions> {
-  Option<std::string> compiledFrameworkLabel{
-      *this, "compiled-framework-label",
-      llvm::cl::desc(
-          "Framework label to compile to (used in mgp.model framework tag).")};
   Option<size_t> minimumCpuAlignment{
       *this, "minimum-cpu-alignment",
       llvm::cl::desc("Alignment for all CPU-allocated buffers."),
@@ -61,6 +57,13 @@ struct GCPipelineOptions : public mlir::PassPipelineOptions<GCPipelineOptions> {
       llvm::cl::desc("Emit ranges for regions carrying no profile scope."
                      " Useful for visualizing compiler output."),
       llvm::cl::init(false)};
+  Option<unsigned> graphBlobMaxCalls{
+      *this, "graph-blob-max-calls",
+      llvm::cl::desc("Enables the formation of graph blobs, to launch "
+                     "sequences of declarative kernels as a single device "
+                     "kernel. When non-zero, sets the maximum number of calls "
+                     "in a single blob."),
+      llvm::cl::init(0)};
   // In-process `gc-pipeline-pre-jit`, for callers that want only the emitted
   // Mojo (see `ir-output-dir`).
   Option<bool> preJit{
@@ -92,13 +95,9 @@ struct GCPipelineOptions : public mlir::PassPipelineOptions<GCPipelineOptions> {
       *this, "kernel-decls-pre-populated",
       llvm::cl::desc(
           "If true, the input module has already been seeded with "
-          "`mogg.kernel.decl` / `mogg.primitive.decl` ops and a "
-          "`mogg.opaque_type_mapping` attribute (typically copied from "
-          "another module via `MOGG::copyKernelDecls`). Skips the "
-          "`mogg-import-packages` pass entirely. `mogg-rewrite-opaque-types` "
-          "still runs and consumes the prebuilt mapping to rewrite any "
-          "`!mo.opaque<\"simple\">` references on the input ops to their "
-          "fully-qualified form."),
+          "`mogg.kernel.decl` / `mogg.primitive.decl` ops (typically copied "
+          "from another module via `MOGG::copyKernelDecls`). Skips the "
+          "`mogg-import-packages` pass entirely."),
       llvm::cl::init(false)};
   Option<bool> useShapeInference{
       *this, "mo-shape-inference",
@@ -183,20 +182,6 @@ struct GCPipelineOptions : public mlir::PassPipelineOptions<GCPipelineOptions> {
       *this, "time-mogg-compile",
       llvm::cl::desc("Turns on timing for the KGEN passes invoked by mogg"),
       llvm::cl::init(false)};
-  Option<bool> patternFusionMHAEnable{
-      *this, "mha-enable",
-      llvm::cl::desc("Enables multi-head attention (mha) pattern fusion."),
-      llvm::cl::init(true)};
-  Option<bool> patternFusionMHAAllowUnsafeBCasts{
-      *this, "mha-allow-unsafe-bcast",
-      llvm::cl::desc("If the mha pattern is enabled, allows fusing potentially "
-                     "unsafe bcasts with a runtime guard."),
-      llvm::cl::init(true)};
-  Option<bool> patternFusionMHAAllowInternalReshape{
-      *this, "mha-allow-internal-reshape",
-      llvm::cl::desc("If the mha pattern is enabled, allows fusing potentially "
-                     "unsafe bcasts with a runtime guard."),
-      llvm::cl::init(true)};
   Option<bool> forceSync{*this, "force-sync",
                          llvm::cl::desc("Make all kernels synchronous."),
                          llvm::cl::init(false)};
@@ -310,10 +295,6 @@ struct MoPipelineOptions : public mlir::PassPipelineOptions<MoPipelineOptions> {
       llvm::cl::desc("Evaluate parts of the program that can be evaluated at "
                      "compile time."),
       llvm::cl::init(true)};
-  Option<std::string> compiledFrameworkLabel{
-      *this, "compiled-framework-label",
-      llvm::cl::desc(
-          "Framework label to compile to (used in mgp.model framework tag).")};
   Option<std::string> cacheDir{
       *this, "cache-dir",
       llvm::cl::desc("Path used by the CAS subsystem to establish its backing "
@@ -341,31 +322,13 @@ struct MoPipelineOptions : public mlir::PassPipelineOptions<MoPipelineOptions> {
       *this, "kernel-decls-pre-populated",
       llvm::cl::desc(
           "If true, the input module has already been seeded with "
-          "`mogg.kernel.decl` / `mogg.primitive.decl` ops and a "
-          "`mogg.opaque_type_mapping` attribute (typically copied from "
-          "another module via `MOGG::copyKernelDecls`). Skips the "
-          "`mogg-import-packages` pass entirely. `mogg-rewrite-opaque-types` "
-          "still runs and consumes the prebuilt mapping to rewrite any "
-          "`!mo.opaque<\"simple\">` references on the input ops to their "
-          "fully-qualified form."),
+          "`mogg.kernel.decl` / `mogg.primitive.decl` ops (typically copied "
+          "from another module via `MOGG::copyKernelDecls`). Skips the "
+          "`mogg-import-packages` pass entirely."),
       llvm::cl::init(false)};
   Option<bool> usePatterns{
       *this, "use-patterns",
       llvm::cl::desc("Lower to hand-fused kernels using pattern matching."),
-      llvm::cl::init(true)};
-  Option<bool> patternFusionMHAEnable{
-      *this, "mha-enable",
-      llvm::cl::desc("Enables multi-head attention (mha) pattern fusion."),
-      llvm::cl::init(true)};
-  Option<bool> patternFusionMHAAllowUnsafeBCasts{
-      *this, "mha-allow-unsafe-bcast",
-      llvm::cl::desc("If the mha pattern is enabled, allows fusing potentially "
-                     "unsafe bcasts with a runtime guard."),
-      llvm::cl::init(true)};
-  Option<bool> patternFusionMHAAllowInternalReshape{
-      *this, "mha-allow-internal-reshape",
-      llvm::cl::desc("If the mha pattern is enabled, allows fusing potentially "
-                     "unsafe bcasts with a runtime guard."),
       llvm::cl::init(true)};
   Option<bool> sanityCheckShapeFuncs{
       *this, "sanity-check-shape-funcs",
@@ -416,7 +379,15 @@ struct MapPipelineOptions
 
 /// Options for `mogg-pipeline`.
 struct MoggPipelineOptions
-    : public mlir::PassPipelineOptions<MoggPipelineOptions> {};
+    : public mlir::PassPipelineOptions<MoggPipelineOptions> {
+  Option<unsigned> graphBlobMaxCalls{
+      *this, "graph-blob-max-calls",
+      llvm::cl::desc("Enables the formation of graph blobs, to launch "
+                     "sequences of declarative kernels as a single device "
+                     "kernel. When non-zero, sets the maximum number of calls "
+                     "in a single blob."),
+      llvm::cl::init(0)};
+};
 
 /// Options for `mgp-pipeline`.
 struct MgpPipelineOptions

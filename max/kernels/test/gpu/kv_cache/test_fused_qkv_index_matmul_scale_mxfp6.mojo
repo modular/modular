@@ -143,8 +143,8 @@ def execute_dual_cache_fused_mxfp6[
         main_kv_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     comptime IndexCollection = PagedKVCacheCollection[
@@ -152,8 +152,8 @@ def execute_dual_cache_fused_mxfp6[
         index_kv_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
 
@@ -233,11 +233,11 @@ def execute_dual_cache_fused_mxfp6[
     )
 
     var main_n0 = main_blocks.host_tensor().num_elements()
-    unsafe_memset_zero(main_blocks.host_tensor().ptr, main_n0)
-    unsafe_memset_zero(main_blocks_ref.host_tensor().ptr, main_n0)
+    unsafe_memset_zero(main_blocks.host_tensor().unsafe_ptr(), main_n0)
+    unsafe_memset_zero(main_blocks_ref.host_tensor().unsafe_ptr(), main_n0)
     var index_n0 = index_blocks.host_tensor().num_elements()
-    unsafe_memset_zero(index_blocks.host_tensor().ptr, index_n0)
-    unsafe_memset_zero(index_blocks_ref.host_tensor().ptr, index_n0)
+    unsafe_memset_zero(index_blocks.host_tensor().unsafe_ptr(), index_n0)
+    unsafe_memset_zero(index_blocks_ref.host_tensor().unsafe_ptr(), index_n0)
 
     var main_lut = PagedLookupTable[page_size].build(
         prompt_lens, cache_sizes, max_ctx, num_paged_blocks, ctx
@@ -337,7 +337,6 @@ def execute_dual_cache_fused_mxfp6[
 
     generic_fused_qkv_index_matmul_kv_cache_paged_ragged_scale_float4[
         SF_VECTOR_SIZE=SF_VECTOR_SIZE,
-        target="gpu",
         mx_format=fmt,
     ](
         hs_dev.as_imm().as_unsafe_any_origin(),
@@ -360,7 +359,6 @@ def execute_dual_cache_fused_mxfp6[
 
     generic_fused_qkv_matmul_kv_cache_paged_ragged_scale_float4[
         SF_VECTOR_SIZE=SF_VECTOR_SIZE,
-        target="gpu",
         mx_format=fmt,
     ](
         hs_dev.as_imm().as_unsafe_any_origin(),
@@ -380,7 +378,6 @@ def execute_dual_cache_fused_mxfp6[
 
     generic_fused_qkv_matmul_kv_cache_paged_ragged_scale_float4[
         SF_VECTOR_SIZE=SF_VECTOR_SIZE,
-        target="gpu",
         mx_format=fmt,
     ](
         hs_dev.as_imm().as_unsafe_any_origin(),
@@ -437,19 +434,9 @@ def execute_dual_cache_fused_mxfp6[
                 iq_mm += 1
             iq_maxdiff = max(iq_maxdiff, abs(a - b))
     print(
-        "Q out: ",
-        q_mm,
-        " over-tol / ",
-        total_length * q_dim,
-        ", max_abs_diff=",
-        q_maxdiff,
-        "  IndexQ out: ",
-        iq_mm,
-        " over-tol / ",
-        total_length * iq_dim,
-        ", max_abs_diff=",
-        iq_maxdiff,
-        sep="",
+        t"Q out: {q_mm} over-tol / {total_length * q_dim},"
+        t" max_abs_diff={q_maxdiff}  IndexQ out: {iq_mm} over-tol /"
+        t" {total_length * iq_dim}, max_abs_diff={iq_maxdiff}"
     )
     assert_equal(q_mm, 0)
     assert_equal(iq_mm, 0)
@@ -479,22 +466,12 @@ def execute_dual_cache_fused_mxfp6[
         index_max_diff = max(index_max_diff, abs(a - b))
 
     print(
-        "main cache: ",
-        main_mismatches,
-        " over-tol / ",
-        main_n,
-        " slots, max_abs_diff=",
-        main_max_diff,
-        sep="",
+        t"main cache: {main_mismatches} over-tol / {main_n} slots,"
+        t" max_abs_diff={main_max_diff}"
     )
     print(
-        "index cache: ",
-        index_mismatches,
-        " over-tol / ",
-        index_n,
-        " slots, max_abs_diff=",
-        index_max_diff,
-        sep="",
+        t"index cache: {index_mismatches} over-tol / {index_n} slots,"
+        t" max_abs_diff={index_max_diff}"
     )
 
     assert_equal(main_mismatches, 0)

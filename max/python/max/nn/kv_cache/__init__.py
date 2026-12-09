@@ -26,6 +26,7 @@ from .cache_params import (
     KVCacheAssignments,
     KVCacheBuffer,
     KVCacheBufferInterface,
+    KVCacheContextParallel,
     KVCacheGroupId,
     KVCacheMemory,
     KVCacheParamInterface,
@@ -37,6 +38,7 @@ from .cache_params import (
     KVLeafRegion,
     MHAKVCacheParams,
     MLAKVCacheParams,
+    MSAIndexKVCacheParams,
     MSAKVCacheParams,
     MultiKVCacheBuffer,
     MultiKVCacheParams,
@@ -57,11 +59,13 @@ from .cache_params import (
     spec_decode_cache_slack,
 )
 from .input_types import (
+    MIXED_STEP_SPLIT_SIZE,
     KVCacheInputs,
     KVCacheInputsPerDevice,
     PagedCacheValues,
     RecurrentLeafInputs,
     RecurrentStateInputsPerDevice,
+    SplitKVHeadDims,
 )
 from .metrics import KVCacheMetrics
 from .utils import (
@@ -70,11 +74,13 @@ from .utils import (
     MHAAttnKey,
     MLAAttnKey,
     MSAAttnKey,
+    MSAIndexAttnKey,
     build_max_lengths_tensors,
     padded_lut_cols,
 )
 
 __all__ = [
+    "MIXED_STEP_SPLIT_SIZE",
     "PACKED_PAGE_STRIDE",
     "AttnKey",
     "AttnKeyInterface",
@@ -85,6 +91,7 @@ __all__ = [
     "KVCacheAssignments",
     "KVCacheBuffer",
     "KVCacheBufferInterface",
+    "KVCacheContextParallel",
     "KVCacheGroupId",
     "KVCacheInputs",
     "KVCacheInputsPerDevice",
@@ -102,6 +109,8 @@ __all__ = [
     "MLAAttnKey",
     "MLAKVCacheParams",
     "MSAAttnKey",
+    "MSAIndexAttnKey",
+    "MSAIndexKVCacheParams",
     "MSAKVCacheParams",
     "MultiKVCacheBuffer",
     "MultiKVCacheParams",
@@ -115,6 +124,7 @@ __all__ = [
     "RecurrentStateParams",
     "RecurrentStateRegion",
     "ScratchRecurrentKVLeafRegion",
+    "SplitKVHeadDims",
     "build_max_lengths_tensors",
     "compute_max_seq_len_fitting_in_cache",
     "compute_num_device_blocks",

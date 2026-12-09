@@ -18,18 +18,24 @@
 #include "Mojo/MojoParser/DeclResolver.h"
 #include "IREmitter.h"
 #include "Mojo/MojoParser/ASTDecl.h"
+#include "Mojo/MojoParser/ASTType.h"
 #include "Mojo/MojoParser/DocString.h"
 #include "Mojo/MojoParser/ModuleLoader.h"
 #include "Mojo/Support/CompilerProfiling.h"
 #include "MojoUtils.h"
 #include "ParserBase.h"
+#include "ParserEvaluationContext.h"
+#include "ParserProfiler.h"
+#include "Support/LogicalResult.h"
 #include "Traits.h"
 
 #include "Mojo/KGENDialect/KGENOps.h"
+#include "Mojo/KGENDialect/KGENUtils.h"
 #include "Mojo/LITDialect/LITOps.h"
 
 #include "mlir/IR/ImplicitLocOpBuilder.h"
 #include "llvm/ADT/TypeSwitch.h"
+#include "llvm/Support/SaveAndRestore.h"
 
 #include <deque>
 
@@ -75,7 +81,10 @@ DeclResolver::DiagnosticDeclContextChanger::~DiagnosticDeclContextChanger() {
 //     bar()
 //   foo()
 
-DeclResolver::DeclResolver(SharedState &state) : SharedStateUser(state) {}
+DeclResolver::DeclResolver(SharedState &state) : SharedStateUser(state) {
+  if (isParserStatsEnabled())
+    profiler = std::make_unique<ParserProfiler>(state);
+}
 
 DeclResolver::~DeclResolver() {
   // Run the destructors on all the ASTDecl objects to make sure any
@@ -248,19 +257,34 @@ IRASTDecl &DeclResolver::createUnlistedDecl(CValue value, SMLoc loc,
   return *decl;
 }
 
+template <typename DeclT, typename... Args>
+DeclT &DeclResolver::createChildDecl(ASTDecl &parent, StringAttr name,
+                                     Args &&...args) {
+  if (!parent.declsInScope)
+    parent.declsInScope.reset(new ASTDecl::DeclInScopeType());
+
+  auto *decl = shared.persistentAllocator.create<DeclT>(
+      shared, std::forward<Args>(args)...);
+  parsedDeclList.push_back(decl);
+  (*parent.declsInScope)[name].push_back(decl);
+  return *decl;
+}
+
 WitnessASTDecl &
 DeclResolver::createWitnessDecl(WitnessASTDecl::UnresolvedDecls unresolvedDecls,
                                 TraitSymbolAttr traitSymbol, SMLoc loc,
                                 ASTDecl &traitDecl, StringAttr name) {
-  if (!traitDecl.declsInScope)
-    traitDecl.declsInScope.reset(new ASTDecl::DeclInScopeType());
-
-  auto *decl = shared.persistentAllocator.create<WitnessASTDecl>(
-      shared, std::move(unresolvedDecls), traitSymbol, loc, &traitDecl,
+  return createChildDecl<WitnessASTDecl>(
+      traitDecl, name, std::move(unresolvedDecls), traitSymbol, loc, &traitDecl,
       LexerCursor(), LexerCursor(), /*indentation=*/-1);
-  parsedDeclList.push_back(decl);
-  (*traitDecl.declsInScope)[name].push_back(decl);
-  return *decl;
+}
+
+ConformanceWitnessASTDecl &
+DeclResolver::createConformanceMemberDecl(ConformanceASTDecl &conformanceDecl,
+                                          ASTDecl &traitMember,
+                                          StringAttr witnessName) {
+  return createChildDecl<ConformanceWitnessASTDecl>(
+      conformanceDecl, witnessName, traitMember, witnessName, conformanceDecl);
 }
 
 // Check whether we're merging in a bunch of ASTDecls that could all contribute
@@ -543,8 +567,11 @@ void DeclResolver::eraseDecls(llvm::ArrayRef<ASTDecl *> seeds) {
   eraseMappings(declForFuncSymbol);
   eraseMappings(canonicalTraitCompositionDecls);
 
-  llvm::erase_if(parsedDeclList,
-                 [&](ASTDecl *decl) { return toErase.contains(decl); });
+  // During the sweep, erasing would shift entries the walk has not reached
+  // yet, so retired entries stay in place until it finishes.
+  if (!sweepingParsedDecls)
+    llvm::erase_if(parsedDeclList,
+                   [&](ASTDecl *decl) { return toErase.contains(decl); });
   for (ASTDecl *decl : toErase) {
     decl->retired = true;
     retiredDeclList.push_back(decl);
@@ -1562,6 +1589,12 @@ LogicalResult DeclResolver::resolve(ASTDecl &decl, DeclResolvedness howResolved,
   // If we are currently name binding this operation, we found a cycle, reject
   // it with an error.
   if (failed(declsCurrentlyProcessing.insert(&decl, loc))) {
+    // If this is a decl loaded from bytecode, just return, since we just need
+    // to deserialize the bytecode, the recursion is not a true parser cycle (as
+    // we already parsed the bytecode once).
+    if (decl.loadedFromBytecode)
+      return success();
+
     auto diag =
         emitError(decl.getLoc(),
                   "attempt to resolve a recursive reference to declaration");
@@ -1595,9 +1628,16 @@ LogicalResult DeclResolver::resolve(ASTDecl &decl, DeclResolvedness howResolved,
     return failure();
   }
 
+  // Lazily resolved declarations, such as stdlib methods, need a fresh budget.
+  // Otherwise an expression just under the limit makes them report the error.
+  llvm::SaveAndRestore depth(shared.exprNestingDepth, 0u);
+  llvm::SaveAndRestore diagnosed(shared.exprTooDeepDiagnosed, false);
+
   // Handle decls that are loaded from bytecode. These decls are not parsed like
   // decls originating from source files.
   if (decl.loadedFromBytecode) {
+    ParserProfiler::Scope profile(profiler.get(), decl,
+                                  ParserActivity::Bytecode);
     if (failed(shared.resolveDeclFromBytecode(decl, howResolved)))
       decl.setErroneous();
     else if (howResolved == DeclResolvedness::body)
@@ -1609,6 +1649,10 @@ LogicalResult DeclResolver::resolve(ASTDecl &decl, DeclResolvedness howResolved,
 
   // If the signature hasn't been parsed, do so.
   if (decl.resolvedness < DeclResolvedness::signature) {
+    ParserProfiler::Scope profile(profiler.get(), decl,
+                                  decl.getCursor().isInvalid()
+                                      ? ParserActivity::SyntheticSignature
+                                      : ParserActivity::Signature);
     if (decl.getCursor().isInvalid()) {
       if (failed(decl.resolveSyntheticSignature()))
         decl.setErroneous();
@@ -1631,14 +1675,22 @@ LogicalResult DeclResolver::resolve(ASTDecl &decl, DeclResolvedness howResolved,
   // If the declaration hasn't been fully parsed and we need to, do so.
   if (decl.resolvedness < DeclResolvedness::body &&
       howResolved == DeclResolvedness::body) {
+    // A deferred source module has no cursor until it materializes, but its
+    // body still comes from source.
+    ParserProfiler::Scope profile(profiler.get(), decl,
+                                  decl.getCursor().isInvalid() &&
+                                          !isa<FileModuleASTDecl>(decl)
+                                      ? ParserActivity::SyntheticBody
+                                      : ParserActivity::Body);
     auto checkEndOfBodyCursor = [&](Lexer &lexer) {
       // If the final parse of the declaration didn't match the initial
       // parse, report an error about unrecognized tokens at end of
       // declaration.
       if (!decl.isMatchingEndCursor(lexer.getCursor()) && !decl.isErroneous()) {
         if (lexer.getToken().isAny(Token::kw_def, Token::kw_struct,
-                                   Token::kw___enum, Token::kw_trait,
-                                   Token::kw_class, Token::kw_var)) {
+                                   Token::kw___enum, Token::kw___union,
+                                   Token::kw_trait, Token::kw_class,
+                                   Token::kw_var)) {
           lexer.emitTokenError(
               "definition isn't on its own line at the correct "
               "indentation");
@@ -1681,8 +1733,19 @@ LogicalResult DeclResolver::resolve(ASTDecl &decl, DeclResolvedness howResolved,
       completeModuleScope(decl);
   }
 
-  // If decl is busted, then return failure.
   declsCurrentlyProcessing.pop();
+  // A check can resolve more structs, which can hold back more checks, so each
+  // check leaves the queue before it runs.
+  while (!checksWaitingForStructs.empty() &&
+         llvm::none_of(declsCurrentlyProcessing.stack,
+                       llvm::IsaPred<StructASTDecl>)) {
+    llvm::unique_function<void()> check =
+        std::move(checksWaitingForStructs.front());
+    checksWaitingForStructs.pop_front();
+    check();
+  }
+
+  // If decl is busted, then return failure.
   return success(!decl.isErroneous());
 }
 
@@ -1716,10 +1779,14 @@ void DeclResolver::resolveReferencedDecls() {
   // the main container (typically stdlib/library declarations).
   llvm::SetVector<ASTDecl *> deferredDecls;
   size_t parsedDeclIt = 0;
+  sweepingParsedDecls = true;
   do {
     // Resolve all of the newly parsed decls that got referenced.
     for (; parsedDeclIt != parsedDeclList.size(); ++parsedDeclIt) {
       ASTDecl &decl = *parsedDeclList[parsedDeclIt];
+      // See `eraseDecls`.
+      if (decl.isRetired())
+        continue;
 
       // If the decl was never touched and we pulled it in from bytecode, treat
       // it as unreachable and don't resolve it now.
@@ -1751,6 +1818,9 @@ void DeclResolver::resolveReferencedDecls() {
       }
     } while (resolvedAnything);
   } while (parsedDeclIt != parsedDeclList.size());
+  sweepingParsedDecls = false;
+  llvm::erase_if(parsedDeclList,
+                 [](ASTDecl *decl) { return decl->isRetired(); });
 }
 
 void DeclResolver::resolveAllReferencedFrom(ASTDecl &decl) {
@@ -2158,24 +2228,10 @@ void DeclResolver::exportMain(DefASTDecl &funcDecl) {
 
   // Generate a reference to the main wrapper function, which expects the user
   // main to be provided via an parameter.
-  FuncType mainWrapperSig = mainWrapperSigGen.getBody();
-  FnMetaOriginDataAttr mainWrapperFnMeta =
-      cast<FnMetaOriginDataAttr>(mainWrapperSig.getMetadata());
-  auto strippedMainWrapperFnMeta = FnMetaOriginDataAttr::get(
-      getContext(), mainWrapperFnMeta.getNumImplicitOriginDecls(),
-      mainWrapperFnMeta.getCaptureOrigins(),
-      mainWrapperFnMeta.getIsNestedOriginsReadOnly(),
-      mainWrapperFnMeta.getDefinesInteriorOrigins());
-  auto strippedMainWrapperSig = FuncType::get(
-      mainWrapperSig.getValues(), mainWrapperSig.getArgConventions(),
-      mainWrapperSig.getFnEffects(), strippedMainWrapperFnMeta,
-      mainWrapperSig.getArgListAttrs());
-  SymbolConstantAttr wrapperFnRef = SymbolConstantAttr::get(
-      getFullyResolvedSymbolRef(mainWrapperFn),
-      GeneratorType::get(/*inputParamTypes=*/{}, strippedMainWrapperSig,
-                         /*metadata=*/PogListAttr::get(getContext())),
-      {SymbolConstantAttr::get(getFullyResolvedSymbolRef(userMainFn),
-                               userMainSignature)});
+  ParameterEvaluationContext &evalCtx = shared.getEvaluationContext();
+  TypedAttr userMainFnRef = userMainFn.getBoundSymbolRef(evalCtx);
+  FuncSymbolGenerator wrapperFnRef =
+      mainWrapperFn.getBoundSymbolRef(evalCtx, ArrayRef(userMainFnRef));
 
   auto shimBodyBuilder = ImplicitLocOpBuilder::atBlockBegin(
       shimMainFn->getLoc(), shimMainFn.getBody());
@@ -2204,14 +2260,15 @@ void DeclResolver::exportMain(DefASTDecl &funcDecl) {
 // Decl Helpers
 
 static void printConstraints(llvm::raw_ostream &os,
-                             ArrayRef<ConstraintAttr> constraints) {
+                             ArrayRef<ConstraintAttr> constraints,
+                             ASTTypePrinterContext ctx) {
   if (constraints.empty())
     return;
   os << '{';
   llvm::interleave(
       constraints, os,
       [&](ConstraintAttr constraint) {
-        ASTType::printParam(os, constraint.getProposition(), /*diags=*/{});
+        ASTType::printParam(os, constraint.getProposition(), ctx);
       },
       ",");
   os << '}';
@@ -2219,6 +2276,13 @@ static void printConstraints(llvm::raw_ostream &os,
 
 StringAttr DeclResolver::getMangledName(StringAttr baseName, ASTDecl &container,
                                         FnTypeGeneratorType signatureGen) {
+  // Mangled names are opaque symbol names, so repeated subexpressions in a
+  // shared DAG of parameter expressions can be deduplicated to keep the name
+  // (and the time to build it) linear rather than exponential in DAG depth.
+  DedupContext dedup;
+  ASTTypePrinterContext mangleCtx;
+  mangleCtx.dedup = &dedup;
+
   // Compute the full signature of the decl to ensure dependent parameters from
   // a parent decl are name-erased in the mangled name.
   FnTypeGeneratorType fullSig =
@@ -2242,7 +2306,7 @@ StringAttr DeclResolver::getMangledName(StringAttr baseName, ASTDecl &container,
             os << "*";
             type = type.getParameterListInfo().elementType;
           }
-          os << type.getAsString(/*diags=*/{});
+          os << type.getAsString(mangleCtx);
         },
         ",");
     os << ']';
@@ -2280,7 +2344,7 @@ StringAttr DeclResolver::getMangledName(StringAttr baseName, ASTDecl &container,
                                    .getVariadicPackInfo()
                                    .typeList;
       mangledName += '*';
-      ASTType::printParam(os, packVariadic, /*diags=*/{});
+      ASTType::printParam(os, packVariadic, mangleCtx);
       continue;
     } else if (fullSig.isKwVarArg(argNo)) {
       // TODO: Propagate convention correctly.
@@ -2290,12 +2354,18 @@ StringAttr DeclResolver::getMangledName(StringAttr baseName, ASTDecl &container,
     } else {
       argType = RefType::stripRefConvention(argType, convention);
     }
-    mangledName += argType.getAsString(/*ctx=*/{nullptr});
+    mangledName += argType.getAsString(mangleCtx);
 
     // Add suffix to disambiguate overloadable conventions.
     switch (convention) {
+    case ArgConvention::Unresolved:
+      llvm_unreachable("unresolved convention in a resolved signature");
     case ArgConvention::OwnedReg:
       llvm_unreachable("not used by the parser");
+    case ArgConvention::PackImmMem:
+    case ArgConvention::PackMut:
+    case ArgConvention::PackOwnedMem:
+      llvm_unreachable("pack arguments are mangled above");
     case ArgConvention::OwnedMem:
     case ArgConvention::DeinitMem:
       mangledName += '$';
@@ -2319,10 +2389,12 @@ StringAttr DeclResolver::getMangledName(StringAttr baseName, ASTDecl &container,
   mangledName += ')';
 
   // Add def constraints to the mangled name.
-  printConstraints(os, fullSig.getParamListAttrs().getBodyConstraints());
+  printConstraints(os, fullSig.getParamListAttrs().getBodyConstraints(),
+                   mangleCtx);
 
+  std::string finalName = dedup.finalize(mangledName);
   // Having "@" in mangled names confuses gnu ld and triggers error at linking
   // stage. See issue #6918. So replacing "@" with "_".
-  std::replace(mangledName.begin(), mangledName.end(), '@', '_');
-  return StringAttr::get(baseName.getContext(), mangledName);
+  std::replace(finalName.begin(), finalName.end(), '@', '_');
+  return StringAttr::get(baseName.getContext(), finalName);
 }

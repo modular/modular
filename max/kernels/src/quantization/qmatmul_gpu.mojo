@@ -41,8 +41,14 @@ from max.gpu import (
     thread_idx,
 )
 from max.gpu.sync import barrier
-from max.gpu.host import DeviceContext, FuncAttribute
+from max.gpu.host import DeviceContext, GridBlockLaunchConfig
 from max.gpu.host.info import is_gpu
+from max.gpu.primitives.grid_controls import (
+    PDLLevel,
+    launch_dependent_grids,
+    pdl_launch_attributes,
+    wait_on_dependent_grids,
+)
 from max.gpu.memory import (
     async_copy_commit_group,
     async_copy_wait_group,
@@ -82,8 +88,8 @@ def _quantized_scale_stage(stage: Int, ahead: Int, count: Int) -> Int:
 @inline(.always)
 @doc_hidden
 def _copy_quantized_scale_tile(
-    dst: TileTensor[mut=True, address_space=.SHARED, ...],
-    src: TileTensor[address_space=.GENERIC, ...],
+    dst: TileTensor[mut=True, address_space=.shared, ...],
+    src: TileTensor[address_space=.generic, ...],
 ):
     comptime assert dst.dtype == DType.bfloat16 and src.dtype == DType.bfloat16
     comptime assert dst.static_shape[0] == 1 and src.static_shape[0] == 1
@@ -105,8 +111,8 @@ def _copy_quantized_scale_tile(
 def _load_quantized_scale_registers[
     dtype: DType
 ](
-    dst: TileTensor[mut=True, dtype, address_space=.LOCAL, ...],
-    src: TileTensor[dtype, address_space=.SHARED, ...],
+    dst: TileTensor[mut=True, dtype, address_space=.local, ...],
+    src: TileTensor[dtype, address_space=.shared, ...],
     lane: Int,
 ):
     comptime assert dst.dtype == DType.bfloat16 and src.dtype == DType.bfloat16
@@ -179,40 +185,40 @@ def multistage_mma_q[
     prefetch_init: Bool = True,
     native_scale_stream: Bool = False,
 ](
-    c: TileTensor[mut=True, c_type, c_layout, address_space=.LOCAL, ...],
+    c: TileTensor[mut=True, c_type, c_layout, address_space=.local, ...],
     a_iter_arg: TileTensorIter[
-        a_type, a_layout, _, address_space=.GENERIC, ...
+        a_type, a_layout, _, address_space=.generic, ...
     ],
     b_iter_arg: TileTensorIter[
-        b_type, b_layout, _, address_space=.GENERIC, ...
+        b_type, b_layout, _, address_space=.generic, ...
     ],
     a_smem_iter_arg: TileTensorIter[
         mut=True,
         a_type,
         a_smem_layout,
-        address_space=.SHARED,
+        address_space=.shared,
         ...,
     ],
     mut b_smem_iter: TileTensorIter[
         mut=True,
         b_type,
         b_smem_layout,
-        address_space=.SHARED,
+        address_space=.shared,
         ...,
     ],
     scales_smem_iter_arg: TileTensorIter[
         mut=True,
         scales_type,
         scales_smem_layout,
-        address_space=.SHARED,
+        address_space=.shared,
         ...,
     ],
     scales_iter_arg: TileTensorIter[
-        scales_type, scales_layout, _, address_space=.GENERIC, ...
+        scales_type, scales_layout, _, address_space=.generic, ...
     ],
-    scales_native_src: TileTensor[scales_type, address_space=.GENERIC, ...],
+    scales_native_src: TileTensor[scales_type, address_space=.generic, ...],
     scales_native_ring: TileTensor[
-        mut=True, scales_type, address_space=.SHARED, ...
+        mut=True, scales_type, address_space=.shared, ...
     ],
     num_iters: Int,
 ):
@@ -307,8 +313,8 @@ def multistage_mma_q[
     # degrade performance on B200.
     @inline(.always)
     def _async_copy_a_tile(
-        dst: TileTensor[mut=True, a_type, address_space=.SHARED, ...],
-        src: TileTensor[a_type, address_space=.GENERIC, ...],
+        dst: TileTensor[mut=True, a_type, address_space=.shared, ...],
+        src: TileTensor[a_type, address_space=.generic, ...],
     ):
         comptime assert dst.linear_idx_type == src.linear_idx_type
         comptime assert dst.rank == dst.flat_rank == 2
@@ -324,8 +330,8 @@ def multistage_mma_q[
 
     @inline(.always)
     def _async_copy_b_tile(
-        dst: TileTensor[mut=True, b_type, address_space=.SHARED, ...],
-        src: TileTensor[b_type, address_space=.GENERIC, ...],
+        dst: TileTensor[mut=True, b_type, address_space=.shared, ...],
+        src: TileTensor[b_type, address_space=.generic, ...],
     ):
         comptime assert dst.linear_idx_type == src.linear_idx_type
         comptime assert dst.rank == dst.flat_rank == 2
@@ -394,13 +400,13 @@ def multistage_mma_q[
     comptime assert c.static_shape[0] == num_m_mmas * num_n_mmas
     comptime assert c.static_shape[1] == c_frag_size
 
-    var a_reg_buffer = stack_allocation[a_type, address_space=.LOCAL](
+    var a_reg_buffer = stack_allocation[a_type, address_space=.local](
         row_major[2 * num_m_mmas, a_frag_size]()
     )
-    var b_reg_buffer = stack_allocation[a_type, address_space=.LOCAL](
+    var b_reg_buffer = stack_allocation[a_type, address_space=.local](
         row_major[2 * num_n_mmas, b_frag_size]()
     )
-    var scales_reg_tiles = stack_allocation[scales_type, address_space=.LOCAL](
+    var scales_reg_tiles = stack_allocation[scales_type, address_space=.local](
         row_major[num_n_mmas, 1]()
     )
 
@@ -595,10 +601,11 @@ def multistage_qgemm_kernel[
     config: MatmulConfig[a_type, b_packed_type, c_type, transpose_b],
     EpilogueFnType: ElementwiseEpilogueFn,
     has_epilogue_fn: Bool,
+    pdl_level: PDLLevel = PDLLevel(),
 ](
     c_tt: TileTensor[mut=True, c_type, c_layout, MutAnyOrigin],
-    a_tt: TileTensor[mut=False, a_type, a_layout, ImmutAnyOrigin],
-    b_packed: TileTensor[mut=False, b_packed_type, b_layout, ImmutAnyOrigin],
+    a_tt: TileTensor[mut=False, a_type, a_layout, ImmAnyOrigin],
+    b_packed: TileTensor[mut=False, b_packed_type, b_layout, ImmAnyOrigin],
     epilogue_fn: EpilogueFnType,
 ):
     """Implements the GPU kernel for a multi-stage quantized GEMM with per-group scales.
@@ -622,6 +629,13 @@ def multistage_qgemm_kernel[
         EpilogueFnType: Type of `epilogue_fn`.
         has_epilogue_fn: Whether `epilogue_fn` stores the output instead of
             the kernel.
+        pdl_level: Programmatic dependent launch level. Above `OFF` the kernel
+            waits for its predecessor grids before its first read of the
+            activations or packed weights. `OVERLAP_AT_BEGINNING` then releases
+            its own dependents right after that wait, on entry, as
+            `PDL[overlap_at_beginning=True]` does; `OVERLAP_AT_END` releases
+            them once the MMA loop has consumed the inputs, so the epilogue
+            store overlaps the next kernel's prologue.
 
     Args:
         c_tt: The output accumulator matrix in global memory.
@@ -633,6 +647,8 @@ def multistage_qgemm_kernel[
     comptime assert (
         is_nvidia_gpu()
     ), "Quantized gemm only supports NVIDIA hardwares for now."
+    comptime assert a_type == .bfloat16, "activations (A) must be bfloat16"
+    comptime assert c_type == .bfloat16, "output (C) must be bfloat16"
     comptime simd_size = simd_width_of[c_type]()
 
     comptime repack_tile = (64, 16)
@@ -685,7 +701,7 @@ def multistage_qgemm_kernel[
     var block_idx = block_swizzle(
         (block_idx.x, block_idx.y),
         (grid_dim.x, grid_dim.y),
-    ) if swizzle_block else Index(block_idx.x, block_idx.y)
+    ) if swizzle_block else (block_idx.x, block_idx.y)
 
     # Coordinates of the current warp.
     var warp_y, warp_x = udivmod(warp_id, num_warps_n)
@@ -695,7 +711,7 @@ def multistage_qgemm_kernel[
     comptime alignment = align_of[SIMD[a_type, simd_size]]()
     var a_smem = external_memory[
         Scalar[a_type],
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=alignment,
     ]()
     comptime a_smem_size = num_pipeline_stages * BM * BK
@@ -708,7 +724,7 @@ def multistage_qgemm_kernel[
         a_type,
         type_of(a_smem_layout),
         _,
-        address_space=.SHARED,
+        address_space=.shared,
         circular=True,
         linear_idx_type=a_tt.linear_idx_type,
     ](
@@ -730,7 +746,7 @@ def multistage_qgemm_kernel[
         b_type,
         type_of(b_smem_layout),
         _,
-        address_space=.SHARED,
+        address_space=.shared,
         circular=True,
         linear_idx_type=b.linear_idx_type,
     ](
@@ -753,7 +769,7 @@ def multistage_qgemm_kernel[
         scales_type,
         type_of(scales_smem_layout),
         _,
-        address_space=.SHARED,
+        address_space=.shared,
         circular=True,
         linear_idx_type=scales.linear_idx_type,
     ](
@@ -763,7 +779,7 @@ def multistage_qgemm_kernel[
     )
 
     var scales_native_ring = TileTensor[
-        linear_idx_type=scales.linear_idx_type, address_space=.SHARED
+        linear_idx_type=scales.linear_idx_type, address_space=.shared
     ](
         scales_smem.unsafe_offset(warp_k_part_id * scales_smem_size),
         row_major[num_scales_stages * ceildiv(BK, group_size), BN](),
@@ -816,7 +832,7 @@ def multistage_qgemm_kernel[
         stride=groups_per_iter * N,
     )
 
-    var scales_native_src = scales_gmem_tile.address_space_cast[.GENERIC]()
+    var scales_native_src = scales_gmem_tile.address_space_cast[.generic]()
     # The native stream handles complete aligned scale groups. Keep the
     # original iterator path for tails and other group geometries.
     comptime native_scale_stream = (
@@ -845,9 +861,26 @@ def multistage_qgemm_kernel[
     comptime frag_size = get_fragment_size[mma_shape]()
     comptime c_frag_size = frag_size[2]
 
-    var c_reg_tile = stack_allocation[accum_type, address_space=.LOCAL](
+    var c_reg_tile = stack_allocation[accum_type, address_space=.local](
         row_major[num_m_mmas * num_n_mmas, c_frag_size]()
     ).fill(0)
+
+    # Programmatic dependent launch: everything above only touches indices and
+    # local storage, so the predecessor grids get this long to finish before
+    # the first cp.async reads the activations and the packed weights.
+    comptime if pdl_level > PDLLevel.OFF and (
+        pdl_level != PDLLevel.NO_WAIT_OVERLAP_AT_END
+    ):
+        wait_on_dependent_grids()
+
+    # `OVERLAP_AT_BEGINNING` releases its dependents here, as
+    # `PDL[overlap_at_beginning=True]` does on entry: this grid's own inputs are
+    # committed, and it only writes `c` below, so a dependent that reads `c`
+    # must still pass its own wait. The dependents therefore turn resident and
+    # overlap their prologue with the whole of this kernel, not just with the
+    # epilogue.
+    comptime if pdl_level == PDLLevel.OVERLAP_AT_BEGINNING:
+        launch_dependent_grids()
 
     multistage_mma_q[
         BM,
@@ -873,6 +906,16 @@ def multistage_qgemm_kernel[
         scales_native_ring,
         ceildiv(K // num_warp_k_partitions, BK),
     )
+
+    # The MMA loop consumed the last prefetched tiles, so nothing below reads
+    # this grid's inputs any more: release the dependent grids now rather than
+    # at exit, and let the with-in-threadblock reduction and the epilogue
+    # overlap with their prologue. Every thread reaches this point.
+    # `OVERLAP_AT_BEGINNING` already released at entry, above.
+    comptime if pdl_level > PDLLevel.OFF and (
+        pdl_level != PDLLevel.OVERLAP_AT_BEGINNING
+    ):
+        launch_dependent_grids()
 
     # reduce within the threadblock
     comptime if num_warp_k_partitions > 1:
@@ -900,6 +943,7 @@ def multistage_qgemm_kernel[
     var c_rows_left = M - block_idx[1] * BM - Int(warp_y) * WM
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def apply_epilogue() {imm}:
         # This block is identical to the one used for f32 case
         # but putting this in a lambda function leads to test failures
@@ -955,11 +999,11 @@ def multistage_qgemm_kernel[
         comptime if has_epilogue_fn:
             var c_gmem_frag, _, c_frag_offset = c_gmem_warp_tile.vectorize[
                 1, simd_size
-            ]().distribute_with_offset[warp_layout](Int(thread_idx.x))
+            ]().distribute_with_offset[warp_layout](thread_idx.x)
             var c_smem_frag, _, c_smem_frag_offset = (
                 accum_smem_warp_tile.vectorize[
                     1, simd_size
-                ]().distribute_with_offset[warp_layout](Int(thread_idx.x))
+                ]().distribute_with_offset[warp_layout](thread_idx.x)
             )
             var thread_offset = c_tile_offset + c_warp_offset + c_frag_offset
             comptime num_stores_per_thread = type_of(
@@ -1105,7 +1149,7 @@ def repack_Q4_0_for_sm8x[
     repack_layout: TensorLayout,
     scales_type: DType,
 ](
-    q_weight: TileTensor[mut=False, .uint8, q_layout, ImmutAnyOrigin],
+    q_weight: TileTensor[mut=False, .uint8, q_layout, ImmAnyOrigin],
     q_packed_weight: TileTensor[mut=True, .uint8, repack_layout, MutAnyOrigin],
 ):
     """Repacks Q4_0 quantized weights into the tiled layout expected by the SM8x quantized GEMM kernel.
@@ -1164,7 +1208,7 @@ def repack_Q4_0_for_sm8x[
     # We keep 128x2 Q4_0 GGUF blocks in smem
     var smem = external_memory[
         UInt8,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=align_of[UInt8](),
     ]()
     var qb_smem = TileTensor(smem, row_major[BN, 2 * group_bytes]())
@@ -1240,7 +1284,7 @@ def repack_Q4_0_for_sm8x[
 # [K_groups, N]. The input is a uint8 tensor of shape
 # [K_groups * group_bytes, N].
 comptime _PermutationTensor = TileTensor[
-    .int32, type_of(row_major(Int(0))), ImmutAnyOrigin
+    .int32, type_of(row_major(Int(0))), ImmAnyOrigin
 ]
 
 
@@ -1254,7 +1298,7 @@ def repack_GPTQ_for_sm8x[
     group_size: Int,
     has_perm: Bool,
 ](
-    in_tensor: TileTensor[mut=False, .uint8, in_layout, ImmutAnyOrigin],
+    in_tensor: TileTensor[mut=False, .uint8, in_layout, ImmAnyOrigin],
     out_tensor: TileTensor[mut=True, .uint8, out_layout, MutAnyOrigin],
     perm_idx: _PermutationTensor,
 ):
@@ -1329,7 +1373,7 @@ def repack_GPTQ_for_sm8x[
     # We keep 128x2 GPTQ blocks in smem
     var smem = external_memory[
         UInt8,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=align_of[UInt8](),
     ]()
     var weights_smem = TileTensor(
@@ -1479,10 +1523,11 @@ def multistage_gemm_q[
     pack_factor: Int,
     config: MatmulConfig[a_type, b_type, c_type, True],
     has_epilogue_fn: Bool = False,
+    pdl_level: PDLLevel = config.pdl_level(),
 ](
-    c: TileTensor[mut=True, c_type, address_space=.GENERIC, ...],
-    a: TileTensor[mut=False, a_type, address_space=.GENERIC, ...],
-    b: TileTensor[mut=False, b_type, address_space=.GENERIC, ...],
+    c: TileTensor[mut=True, c_type, address_space=.generic, ...],
+    a: TileTensor[mut=False, a_type, address_space=.generic, ...],
+    b: TileTensor[mut=False, b_type, address_space=.generic, ...],
     runtime_config: MatmulConfig[a_type, b_type, c_type, True],
     ctx: DeviceContext,
     epilogue_fn: EpilogueFnType = no_epilogue_fn,
@@ -1499,6 +1544,9 @@ def multistage_gemm_q[
         config: The matmul configuration describing tile and warp shapes.
         has_epilogue_fn: Whether `epilogue_fn` stores the output instead of
             the kernel.
+        pdl_level: Programmatic dependent launch level for the kernel; see
+            `multistage_qgemm_kernel`. Defaults to the level the `config`
+            carries, so a tuned configuration can pin it per shape.
 
     Args:
         c: The output matrix in global memory.
@@ -1561,6 +1609,7 @@ def multistage_gemm_q[
                         adjusted_config,
                         EpilogueFnType,
                         has_epilogue_fn,
+                        pdl_level,
                     ]
 
                     ctx.enqueue_function[gemm_kernel_type](
@@ -1571,9 +1620,7 @@ def multistage_gemm_q[
                         grid_dim=adjusted_config.grid_dim(M, N),
                         block_dim=adjusted_config.block_dim(),
                         shared_mem_bytes=adjusted_smem,
-                        func_attribute=FuncAttribute.MAX_DYNAMIC_SHARED_SIZE_BYTES(
-                            UInt32(adjusted_smem),
-                        ),
+                        attributes=pdl_launch_attributes(pdl_level),
                     )
 
                     return
@@ -1591,6 +1638,7 @@ def multistage_gemm_q[
         config,
         EpilogueFnType,
         has_epilogue_fn,
+        pdl_level,
     ]
 
     ctx.enqueue_function[gemm_kernel_type](
@@ -1601,9 +1649,7 @@ def multistage_gemm_q[
         grid_dim=runtime_config.grid_dim(M, N),
         block_dim=runtime_config.block_dim(),
         shared_mem_bytes=smem_usage,
-        func_attribute=FuncAttribute.MAX_DYNAMIC_SHARED_SIZE_BYTES(
-            UInt32(smem_usage),
-        ),
+        attributes=pdl_launch_attributes(pdl_level),
     )
 
 
@@ -1613,20 +1659,18 @@ def matmul_gpu_qint4[
     a_type: DType,
     //,
     group_size: Int,
-    target: StaticString,
 ](
-    c_tt: TileTensor[mut=True, c_type, address_space=.GENERIC, ...],
-    a_tt: TileTensor[mut=False, a_type, address_space=.GENERIC, ...],
-    b_tt: TileTensor[mut=False, .uint8, address_space=.GENERIC, ...],
-    ctx: Optional[DeviceContext] = None,
-) raises:
+    c_tt: TileTensor[mut=True, c_type, address_space=.generic, ...],
+    a_tt: TileTensor[mut=False, a_type, address_space=.generic, ...],
+    b_tt: TileTensor[mut=False, .uint8, address_space=.generic, ...],
+    ctx: DeviceContext,
+) raises where (a_type == .bfloat16 and c_type == .bfloat16):
     """Launches a GPU int4 quantized matrix multiplication for the given tile tensors.
 
     Parameters:
         c_type: The dtype of the output matrix.
         a_type: The dtype of the A matrix elements.
         group_size: The number of K elements sharing a single scale.
-        target: The target platform string, which must identify a GPU.
 
     Args:
         c_tt: The output tile tensor in global memory.
@@ -1644,10 +1688,9 @@ def matmul_gpu_qint4[
     comptime assert c_tt.rank == 2
     comptime assert a_tt.rank == 2
     comptime assert b_tt.rank == 2
-    comptime assert is_gpu[target](), "unsupported target"
-    var cuda_ctx = ctx.value()
+    comptime assert ctx.target.is_gpu(), "unsupported target"
 
-    matmul_gpu_qint4_impl[group_size, target](c_tt, a_tt, b_tt, cuda_ctx)
+    matmul_gpu_qint4_impl[group_size](c_tt, a_tt, b_tt, ctx)
 
 
 @inline(.always)
@@ -1657,14 +1700,13 @@ def matmul_gpu_qint4[
     EpilogueFnType: ElementwiseEpilogueFn,
     //,
     group_size: Int,
-    target: StaticString,
 ](
-    c_tt: TileTensor[mut=True, c_type, address_space=.GENERIC, ...],
-    a_tt: TileTensor[mut=False, a_type, address_space=.GENERIC, ...],
-    b_tt: TileTensor[mut=False, .uint8, address_space=.GENERIC, ...],
+    c_tt: TileTensor[mut=True, c_type, address_space=.generic, ...],
+    a_tt: TileTensor[mut=False, a_type, address_space=.generic, ...],
+    b_tt: TileTensor[mut=False, .uint8, address_space=.generic, ...],
     epilogue_fn: EpilogueFnType,
-    ctx: Optional[DeviceContext] = None,
-) raises:
+    ctx: DeviceContext,
+) raises where (a_type == .bfloat16 and c_type == .bfloat16):
     """Same as the plain overload, storing the output through `epilogue_fn`.
 
     Parameters:
@@ -1672,7 +1714,6 @@ def matmul_gpu_qint4[
         a_type: The dtype of the A matrix elements.
         EpilogueFnType: Type of `epilogue_fn` (inferred).
         group_size: The number of K elements sharing a single scale.
-        target: The target platform string, which must identify a GPU.
 
     Args:
         c_tt: The output tile tensor; the kernel does not write it.
@@ -1691,11 +1732,10 @@ def matmul_gpu_qint4[
     comptime assert c_tt.rank == 2
     comptime assert a_tt.rank == 2
     comptime assert b_tt.rank == 2
-    comptime assert is_gpu[target](), "unsupported target"
-    var cuda_ctx = ctx.value()
+    comptime assert ctx.target.is_gpu(), "unsupported target"
 
-    matmul_gpu_qint4_impl[group_size, target, has_epilogue_fn=True](
-        c_tt, a_tt, b_tt, cuda_ctx, epilogue_fn
+    matmul_gpu_qint4_impl[group_size, has_epilogue_fn=True](
+        c_tt, a_tt, b_tt, ctx, epilogue_fn
     )
 
 
@@ -1706,14 +1746,13 @@ def matmul_gpu_qint4_impl[
     EpilogueFnType: ElementwiseEpilogueFn = type_of(no_epilogue_fn),
     //,
     group_size: Int,
-    target: StaticString,
     *,
     has_epilogue_fn: Bool = False,
 ](
-    c: TileTensor[mut=True, c_type, address_space=.GENERIC, ...],
-    a: TileTensor[mut=False, a_type, address_space=.GENERIC, ...],
-    b: TileTensor[mut=False, .uint8, address_space=.GENERIC, ...],
-    ctx: Optional[DeviceContext],
+    c: TileTensor[mut=True, c_type, address_space=.generic, ...],
+    a: TileTensor[mut=False, a_type, address_space=.generic, ...],
+    b: TileTensor[mut=False, .uint8, address_space=.generic, ...],
+    ctx: DeviceContext,
     epilogue_fn: EpilogueFnType = no_epilogue_fn,
 ) raises:
     """Dispatches a GPU int4 quantized matrix multiplication to the tuned kernel configuration for the runtime M dimension.
@@ -1726,7 +1765,6 @@ def matmul_gpu_qint4_impl[
         a_type: The dtype of the A matrix elements.
         EpilogueFnType: Type of `epilogue_fn` (inferred).
         group_size: The number of K elements sharing a single scale.
-        target: The target platform string, which must identify a GPU.
         has_epilogue_fn: Whether `epilogue_fn` stores the output instead of
             the kernel.
 
@@ -1745,7 +1783,6 @@ def matmul_gpu_qint4_impl[
     comptime assert a.rank == 2
     comptime assert b.rank == 2
     # comptime assert is_gpu[target](), "unsupported target"
-    var cuda_ctx = ctx.value()
 
     comptime pack_factor = 8
 
@@ -1776,7 +1813,7 @@ def matmul_gpu_qint4_impl[
                 a,
                 b,
                 M16_config,
-                cuda_ctx,
+                ctx,
                 epilogue_fn,
             )
             return
@@ -1800,7 +1837,7 @@ def matmul_gpu_qint4_impl[
                 a,
                 b,
                 M32_config,
-                cuda_ctx,
+                ctx,
                 epilogue_fn,
             )
             return
@@ -1824,7 +1861,7 @@ def matmul_gpu_qint4_impl[
                 a,
                 b,
                 M64_config,
-                cuda_ctx,
+                ctx,
                 epilogue_fn,
             )
             return
@@ -1848,7 +1885,7 @@ def matmul_gpu_qint4_impl[
                 a,
                 b,
                 M128_config,
-                cuda_ctx,
+                ctx,
                 epilogue_fn,
             )
             return
@@ -1872,7 +1909,7 @@ def matmul_gpu_qint4_impl[
                 a,
                 b,
                 M512_config,
-                cuda_ctx,
+                ctx,
                 epilogue_fn,
             )
             return
@@ -1898,7 +1935,7 @@ def matmul_gpu_qint4_impl[
                 a,
                 b,
                 M16_config,
-                cuda_ctx,
+                ctx,
                 epilogue_fn,
             )
             return
@@ -1922,7 +1959,7 @@ def matmul_gpu_qint4_impl[
                 a,
                 b,
                 M32_config,
-                cuda_ctx,
+                ctx,
                 epilogue_fn,
             )
             return
@@ -1946,7 +1983,7 @@ def matmul_gpu_qint4_impl[
                 a,
                 b,
                 M64_config,
-                cuda_ctx,
+                ctx,
                 epilogue_fn,
             )
             return
@@ -1970,7 +2007,7 @@ def matmul_gpu_qint4_impl[
                 a,
                 b,
                 M128_config,
-                cuda_ctx,
+                ctx,
                 epilogue_fn,
             )
             return
@@ -1994,7 +2031,7 @@ def matmul_gpu_qint4_impl[
                 a,
                 b,
                 M256_config,
-                cuda_ctx,
+                ctx,
                 epilogue_fn,
             )
             return
@@ -2020,7 +2057,7 @@ def matmul_gpu_qint4_impl[
                 a,
                 b,
                 M16_config,
-                cuda_ctx,
+                ctx,
                 epilogue_fn,
             )
             return
@@ -2044,7 +2081,7 @@ def matmul_gpu_qint4_impl[
                 a,
                 b,
                 M32_config,
-                cuda_ctx,
+                ctx,
                 epilogue_fn,
             )
             return
@@ -2068,7 +2105,7 @@ def matmul_gpu_qint4_impl[
                 a,
                 b,
                 M64_config,
-                cuda_ctx,
+                ctx,
                 epilogue_fn,
             )
             return
@@ -2092,7 +2129,7 @@ def matmul_gpu_qint4_impl[
                 a,
                 b,
                 M128_config,
-                cuda_ctx,
+                ctx,
                 epilogue_fn,
             )
             return
@@ -2118,7 +2155,7 @@ def matmul_gpu_qint4_impl[
                 a,
                 b,
                 M16_config,
-                cuda_ctx,
+                ctx,
                 epilogue_fn,
             )
             return
@@ -2142,7 +2179,7 @@ def matmul_gpu_qint4_impl[
                 a,
                 b,
                 M32_config,
-                cuda_ctx,
+                ctx,
                 epilogue_fn,
             )
             return
@@ -2166,7 +2203,7 @@ def matmul_gpu_qint4_impl[
                 a,
                 b,
                 M64_config,
-                cuda_ctx,
+                ctx,
                 epilogue_fn,
             )
             return
@@ -2190,7 +2227,7 @@ def matmul_gpu_qint4_impl[
                 a,
                 b,
                 M128_config,
-                cuda_ctx,
+                ctx,
                 epilogue_fn,
             )
             return
@@ -2214,7 +2251,7 @@ def matmul_gpu_qint4_impl[
                 a,
                 b,
                 M512_config,
-                cuda_ctx,
+                ctx,
                 epilogue_fn,
             )
             return
@@ -2237,23 +2274,18 @@ def matmul_gpu_qint4_impl[
         a,
         b,
         default_config,
-        cuda_ctx,
+        ctx,
         epilogue_fn,
     )
 
 
 @inline(.always)
-def gpu_qint4_repack_Q4_0[
-    target: StaticString,
-](
-    b_tt: TileTensor[mut=False, .uint8, address_space=.GENERIC, ...],
-    b_packed_tt: TileTensor[mut=True, .uint8, address_space=.GENERIC, ...],
-    ctx: Optional[DeviceContext] = None,
+def gpu_qint4_repack_Q4_0(
+    b_tt: TileTensor[mut=False, .uint8, address_space=.generic, ...],
+    b_packed_tt: TileTensor[mut=True, .uint8, address_space=.generic, ...],
+    ctx: DeviceContext,
 ) raises:
     """Launches the GPU kernel that repacks Q4_0 weights into the packed GEMM layout.
-
-    Parameters:
-        target: The target platform string, which must identify a GPU.
 
     Args:
         b_tt: The input Q4_0 quantized weight tile tensor in global memory.
@@ -2265,8 +2297,7 @@ def gpu_qint4_repack_Q4_0[
     """
     comptime assert b_tt.rank == 2
     comptime assert b_packed_tt.rank == 2
-    comptime assert is_gpu[target](), "unsupported target"
-    var cuda_ctx = ctx.value()
+    comptime assert ctx.target.is_gpu(), "unsupported target"
 
     comptime pack_factor = 8
     comptime group_size = 32
@@ -2279,20 +2310,24 @@ def gpu_qint4_repack_Q4_0[
 
     var smem_usage: Int = BN * 2 * group_bytes
 
-    var b = TileTensor(b_tt.ptr, b_tt.layout)
-    var b_packed = TileTensor(b_packed_tt.ptr, b_packed_tt.layout)
+    var b = rebind[TileTensor[.uint8, type_of(b_tt).LayoutType, ImmAnyOrigin]](
+        b_tt.reshape(b_tt.layout)
+    )
+    var b_packed = rebind[
+        TileTensor[.uint8, type_of(b_packed_tt).LayoutType, MutAnyOrigin]
+    ](b_packed_tt.reshape(b_packed_tt.layout))
+
     comptime repack = repack_Q4_0_for_sm8x[
         b.LayoutType, b_packed.LayoutType, DType.bfloat16
     ]
 
-    cuda_ctx.enqueue_function[repack](
+    ctx.enqueue_function[repack](
         b,
         b_packed,
-        grid_dim=(ceildiv(N, BN), ceildiv(K, BK), 1),
-        block_dim=(128, 1, 1),
-        shared_mem_bytes=smem_usage,
-        func_attribute=FuncAttribute.MAX_DYNAMIC_SHARED_SIZE_BYTES(
-            UInt32(smem_usage)
+        execution_config=GridBlockLaunchConfig(
+            grid_dim=(ceildiv(N, BN), ceildiv(K, BK), 1),
+            block_dim=(128, 1, 1),
+            shared_mem_bytes=smem_usage,
         ),
     )
 
@@ -2300,18 +2335,17 @@ def gpu_qint4_repack_Q4_0[
 @inline(.always)
 def gpu_qint4_repack_GPTQ[
     group_size: Int,
-    target: StaticString,
 ](
-    b_tt: TileTensor[mut=False, .uint8, address_space=.GENERIC, ...],
-    b_packed_tt: TileTensor[mut=True, .uint8, address_space=.GENERIC, ...],
+    b_tt: TileTensor[mut=False, .uint8, address_space=.generic, ...],
+    b_packed_tt: TileTensor[mut=True, .uint8, address_space=.generic, ...],
     perm_idx: OptionalReg[_PermutationTensor] = None,
-    ctx: Optional[DeviceContext] = None,
+    *,
+    ctx: DeviceContext,
 ) raises:
     """Launches the GPU kernel that repacks GPTQ weights into the packed GEMM layout.
 
     Parameters:
         group_size: The number of K elements sharing a single scale.
-        target: The target platform string, which must identify a GPU.
 
     Args:
         b_tt: The input GPTQ quantized weight tile tensor in global memory.
@@ -2322,12 +2356,16 @@ def gpu_qint4_repack_GPTQ[
     Raises:
         An error if the input tensors are not rank-2, the target is not a GPU, or the input and output dimensions are mismatched.
     """
-    var b = TileTensor(b_tt.ptr, b_tt.layout)
-    var b_packed = TileTensor(b_packed_tt.ptr, b_packed_tt.layout)
+    var b = rebind[TileTensor[.uint8, type_of(b_tt).LayoutType, ImmAnyOrigin]](
+        b_tt.reshape(b_tt.layout)
+    )
+    var b_packed = rebind[
+        TileTensor[.uint8, type_of(b_packed_tt).LayoutType, MutAnyOrigin]
+    ](b_packed_tt.reshape(b_packed_tt.layout))
+
     comptime assert b.rank == 2
     comptime assert b_packed.rank == 2
-    comptime assert is_gpu[target](), "unsupported target"
-    var cuda_ctx = ctx.value()
+    comptime assert ctx.target.is_gpu(), "unsupported target"
 
     comptime pack_factor = 8
     comptime group_bytes = 2 + (group_size // 2)
@@ -2346,7 +2384,7 @@ def gpu_qint4_repack_GPTQ[
 
     var smem_usage: Int = BN * 2 * group_bytes
 
-    if case .Some(perm_idx) = perm_idx:
+    if case .some(perm_idx) = perm_idx:
         comptime repack = repack_GPTQ_for_sm8x[
             b.LayoutType,
             b_packed.LayoutType,
@@ -2355,12 +2393,14 @@ def gpu_qint4_repack_GPTQ[
             True,
         ]
 
-        cuda_ctx.enqueue_function[repack](
+        ctx.enqueue_function[repack](
             b,
             b_packed,
             perm_idx,
-            grid_dim=(ceildiv(N, BN), ceildiv(K, BK), 1),
-            block_dim=(128, 1, 1),
+            execution_config=GridBlockLaunchConfig(
+                grid_dim=(ceildiv(N, BN), ceildiv(K, BK), 1),
+                block_dim=(128, 1, 1),
+            ),
         )
 
     else:
@@ -2374,14 +2414,13 @@ def gpu_qint4_repack_GPTQ[
 
         var empty_permutation = b.bitcast[.int32]().reshape(row_major(Int(0)))
 
-        cuda_ctx.enqueue_function[repack](
+        ctx.enqueue_function[repack](
             b,
             b_packed,
             empty_permutation,
-            grid_dim=(ceildiv(N, BN), ceildiv(K, BK), 1),
-            block_dim=(128, 1, 1),
-            shared_mem_bytes=smem_usage,
-            func_attribute=FuncAttribute.MAX_DYNAMIC_SHARED_SIZE_BYTES(
-                UInt32(smem_usage)
+            execution_config=GridBlockLaunchConfig(
+                grid_dim=(ceildiv(N, BN), ceildiv(K, BK), 1),
+                block_dim=(128, 1, 1),
+                shared_mem_bytes=smem_usage,
             ),
         )

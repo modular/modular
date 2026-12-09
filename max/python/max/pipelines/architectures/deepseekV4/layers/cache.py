@@ -10,7 +10,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-
 """DeepSeek-V4's KV state as paged cache leaves.
 
 The reference keeps, per compressed layer, a two-zone flat buffer (a 128-slot
@@ -29,15 +28,15 @@ by token with one shared lookup table:
   tokens (K and V of an MHA leaf). The pooled entry is recomputed from those
   rows, so no per-request state machine survives a forward.
 
-Writes go through the stock ``mo.kv_cache.store.paged.ragged`` kernel. It
+Writes go through the stock ``kv_cache.store.paged.ragged`` kernel. It
 takes the page size from the buffer's static slot dimension, so a compressed
 leaf is written by handing it ``cache_lengths // ratio``: entry ``j`` lands on
 page ``j // slots_per_page``, slot ``j % slots_per_page``, which is the same
 page the token page table already names.
 
 Attention reads the window leaf and the zone leaf through the fused
-``mo.latent_sparse_attention.ragged.paged`` kernel, and the indexer scores its
-zone leaf through ``mo.indexer_score.ragged.paged``. The remaining graph-side
+``attention.latent_sparse.ragged.paged`` kernel, and the indexer scores its
+zone leaf through ``attention.indexer_score.ragged.paged``. The remaining graph-side
 read -- the compressor's open state -- gathers rows out of the block buffer by
 ``(lookup_table[b, slot // slots_per_page], slot % slots_per_page)``; it
 copies the leaf (``buffer_load``), which is fine at bringup sizes and nowhere
@@ -53,7 +52,7 @@ from typing import Any
 from max import tree
 from max.dtype import DType
 from max.graph import DeviceRef, TensorValue, ops
-from max.nn.kernels import store_k_cache_ragged, store_v_cache_ragged
+from max.nn._graph_ops import store_k_cache_ragged, store_v_cache_ragged
 from max.nn.kv_cache import PagedCacheValues
 from max.support.math import ceildiv as ceildiv
 
@@ -64,10 +63,12 @@ VALUE = 1
 
 
 def arange(n: int, device: DeviceRef) -> TensorValue:
+    """Returns an int32 range tensor on the device."""
     return ops.range(0, n, 1, out_dim=n, device=device, dtype=DType.int32)
 
 
 def scalar(value: int, device: DeviceRef) -> TensorValue:
+    """Returns a scalar constant as a tensor on the device."""
     return ops.constant(value, DType.int32, device)
 
 
@@ -237,9 +238,11 @@ class DeepseekV4Cache:
         groups: Sequence[Sequence[PagedCacheValues]],
         device_idx: int = 0,
     ) -> DeepseekV4Cache:
-        """Bundle the leaves ``MultiKVCacheParams.unflatten_basic_kv_tree``
-        returned, which are in ``config.kv_leaf_specs()`` order, one list per
-        leaf holding one entry per device.
+        """Bundles ``unflatten_basic_kv_tree``'s leaves into a cache.
+
+        The leaves come from ``MultiKVCacheParams.unflatten_basic_kv_tree``, in
+        ``config.kv_leaf_specs()`` order, one list per leaf holding one entry
+        per device.
         """
         page_size = config.kv_params.page_size
         specs = config.kv_leaf_specs()

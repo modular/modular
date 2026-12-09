@@ -82,7 +82,7 @@ def run_one_case(
 ) raises:
     var rows = spec.rows
     var cols = spec.cols
-    var shape = Index(rows, cols)
+    var shape = (rows, cols)
 
     var data_h = ctx.enqueue_create_host_buffer[rn_type](rows * cols)
     var gamma_h = ctx.enqueue_create_host_buffer[rn_type](cols)
@@ -99,11 +99,15 @@ def run_one_case(
     comptime epsilon = Float32(0.001)
     comptime weight_offset = Float32(0.0)
 
+    # FIXME: RMS normalization reads and writes this buffer in phases that
+    # origin tracking cannot express, so hide the input closure's alias.
+    var data_buf_untracked = data_buf.unsafe_origin_cast[MutUntrackedOrigin]()
+
     @inline(.always)
     def input_fn[
         width: Int
-    ](coords: Coord) {var data_buf} -> SIMD[rn_type, width]:
-        return data_buf.load[width=width](coords)
+    ](coords: Coord) {var data_buf_untracked} -> SIMD[rn_type, width]:
+        return data_buf_untracked.load[width=width](coords)
 
     @inline(.always)
     def identity_output_fn[
@@ -153,12 +157,8 @@ def main() raises:
         var specs = gen_specs(the_budget)
         for i in range(len(specs)):
             print(
-                "FUZZ_SPEC idx=",
-                i,
-                "rows=",
-                specs[i].rows,
-                "cols=",
-                specs[i].cols,
+                t"FUZZ_SPEC idx= {i} rows= {specs[i].rows} cols="
+                t" {specs[i].cols}"
             )
         return
 
@@ -171,7 +171,7 @@ def main() raises:
         print("FUZZ_RESULT verdict=PASS")
         return
 
-    print("=== fuzz_rms_norm seed=", the_seed, "budget=", the_budget, "===")
+    print(t"=== fuzz_rms_norm seed= {the_seed} budget= {the_budget} ===")
     var specs = gen_specs(the_budget)
     with DeviceContext() as ctx:
         for i in range(len(specs)):

@@ -10,7 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Model inputs for the Gemma3 ModuleV3 pipeline."""
+"""Model inputs for the Gemma3 multimodal ModuleV3 pipeline."""
 
 from __future__ import annotations
 
@@ -21,19 +21,16 @@ from max.pipelines.lib import ModelInputs
 
 
 @dataclass
-class Gemma3Inputs(ModelInputs):
-    """A class representing inputs for the Gemma3 model (ModuleV3).
-
-    This class encapsulates the input tensors required for the Gemma3 model
-    execution.
-    """
+class Gemma3MultiModalModelInputs(ModelInputs):
+    """Inputs for the Gemma3 multimodal model (V3)."""
 
     tokens: Buffer
-    """Tensor containing the input token IDs."""
-
     input_row_offsets: Buffer
-    """Tensor containing the offsets for each row in the ragged input
-    sequence."""
-
     return_n_logits: Buffer
-    """Number of logits to return."""
+    pixel_values: Buffer | None = None
+    image_token_indices: Buffer | None = None
+
+    @property
+    def has_vision_inputs(self) -> bool:
+        """Whether this batch carries images the vision tower should encode."""
+        return self.pixel_values is not None

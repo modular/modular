@@ -18,7 +18,6 @@ from std.math import ceildiv
 from max.gpu import global_idx
 from max.gpu.host import DeviceContext
 from std.itertools import product
-from std.memory.alloc import unsafe_alloc
 
 # ========================== KERNEL CODE ==========================
 
@@ -72,7 +71,7 @@ def blur_kernel(
 
 def cpu_blur(
     h_in: ImmPointer[UInt8, _],
-    h_ref: MutPointer[UInt8, MutUntrackedOrigin],
+    h_ref: MutPointer[UInt8, _],
     n: Int,
     m: Int,
 ):
@@ -109,7 +108,7 @@ def cpu_blur(
         h_ref[curr_idx] = avg
 
 
-def initialize(h_in: MutPointer[UInt8, MutUntrackedOrigin], size: Int):
+def initialize(h_in: MutPointer[UInt8, _], size: Int):
     """Initialize input array with test data.
 
     Args:
@@ -127,12 +126,12 @@ def main() raises:
     var total_pixels = m * n
 
     # Allocate host memory
-    var h_in = unsafe_alloc[UInt8](total_pixels)
-    var h_out = unsafe_alloc[UInt8](total_pixels)
-    var h_ref = unsafe_alloc[UInt8](total_pixels)
+    var h_in = List(length=total_pixels, fill=UInt8(0))
+    var h_out = List(length=total_pixels, fill=UInt8(0))
+    var h_ref = List(length=total_pixels, fill=UInt8(0))
 
     # Initialize input
-    initialize(h_in, total_pixels)
+    initialize(h_in.unsafe_ptr(), total_pixels)
 
     # Run GPU blur
     with DeviceContext() as ctx:
@@ -168,7 +167,7 @@ def main() raises:
         ctx.synchronize()
 
     # Run CPU blur
-    cpu_blur(h_in, h_ref, n, m)
+    cpu_blur(h_in.unsafe_ptr(), h_ref.unsafe_ptr(), n, m)
 
     # Verify results
     var errors = 0
@@ -182,8 +181,3 @@ def main() raises:
         print("Total errors:", errors)
     else:
         print("Success")
-
-    # Cleanup
-    h_in.unsafe_free()
-    h_out.unsafe_free()
-    h_ref.unsafe_free()

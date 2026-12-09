@@ -39,7 +39,7 @@ deallocates its storage in its destructor, which Mojo runs automatically after
 the value's last use (ASAP destruction), so no explicit `dealloc` is needed.
 Like `dealloc`, this frees the storage without running the destructors of any
 elements written into it. Because of that, `into_managed()` requires `T` to be
-`IsTriviallyDeinitable`: for any other `T`, the skipped destructor call could
+`is_trivially_deinitable`: for any other `T`, the skipped destructor call could
 silently leak resources owned by elements left in the storage.
 
 Examples:
@@ -131,11 +131,11 @@ from std.memory.memory import _free, _malloc
 from std.os import abort
 from std.sys import align_of, size_of
 from std.sys.intrinsics import unlikely
-from std.traits import IsTriviallyDeinitable
+from std.traits import is_trivially_deinitable
 from std.utils._nicheable import (
     NicheIndex,
     UnsafeNicheable,
-    _FieldNiche,
+    _FieldNicheable,
     _NonNegativeScalarNiche,
 )
 
@@ -205,8 +205,8 @@ struct Allocation[T: AnyType, *, alignment: Alignment = .of[T]()](
     ),
     RegisterPassable,
     Sized,
-    UnsafeNicheable,
     Writable,
+    _FieldNicheable,
 ):
     """An owning handle to a heap allocation of `T` together with its `Layout`.
 
@@ -240,6 +240,10 @@ struct Allocation[T: AnyType, *, alignment: Alignment = .of[T]()](
     dealloc(allocation^)
     ```
     """
+
+    comptime _InteriorOrigin[origin: Origin] = origin._get_owned_interior[
+        "element"
+    ]
 
     var _alloc: ThinAllocation[Self.T]
     """The owning pointer to the allocated storage."""
@@ -317,7 +321,11 @@ struct Allocation[T: AnyType, *, alignment: Alignment = .of[T]()](
         """
         return self._alloc^.unsafe_leak()
 
-    def unsafe_ptr(ref self) -> Pointer[Self.T, origin_of(self._alloc)]:
+    # Forming a view does not change the allocation, so a call through a
+    # mutable `ref self` must not invalidate views that already exist.
+    def unsafe_ptr(
+        ref self,
+    ) -> Pointer[Self.T, Self._InteriorOrigin[origin_of(self)]]:
         """Returns a pointer to the allocated storage without consuming `self`.
 
         The returned pointer borrows from `self`, so the `Allocation` retains
@@ -332,9 +340,17 @@ struct Allocation[T: AnyType, *, alignment: Alignment = .of[T]()](
         to uninitialized memory. Initialize an element (for example with
         `unsafe_write`) before reading it.
         """
-        return self._alloc.unsafe_ptr()
+        return Pointer(
+            to=self._alloc.unsafe_ptr()._get_ref_with_unsafe_interior_origin[
+                "element", origin_of(self)
+            ]()
+        )
 
-    def unsafe_span(ref self) -> Span[Self.T, origin_of(self._alloc)]:
+    # Forming a view does not change the allocation, so a call through a
+    # mutable `ref self` must not invalidate views that already exist.
+    def unsafe_span(
+        ref self,
+    ) -> Span[Self.T, Self._InteriorOrigin[origin_of(self)]]:
         """Returns a span over the allocated storage without consuming `self`.
 
         The returned span borrows from `self`, so the `Allocation` retains
@@ -370,9 +386,11 @@ struct Allocation[T: AnyType, *, alignment: Alignment = .of[T]()](
         """
         return len(self._layout)
 
+    # Forming a view does not change the allocation, so a call through a
+    # mutable `ref self` must not invalidate views that already exist.
     def storage(
         ref self,
-    ) -> Span[MaybeUninit[Self.T], origin_of(self._alloc)]:
+    ) -> Span[MaybeUninit[Self.T], Self._InteriorOrigin[origin_of(self)]]:
         """Returns a span over the allocated storage as possibly uninitialized
         elements.
 
@@ -402,7 +420,7 @@ struct Allocation[T: AnyType, *, alignment: Alignment = .of[T]()](
     def into_managed(
         deinit self,
     ) -> ManagedAllocation[Self.T, alignment=Self.alignment] where (
-        IsTriviallyDeinitable[Self.T]
+        is_trivially_deinitable[Self.T]
     ) else (
         "T must be trivially deinitable, since a `ManagedAllocation` deallocs"
         " its storage without ever running T's `__deinit__`, which would"
@@ -425,7 +443,7 @@ struct Allocation[T: AnyType, *, alignment: Alignment = .of[T]()](
         `ManagedAllocation` is destroyed.
 
         Constraints:
-            `T` must be `IsTriviallyDeinitable`. Because a `ManagedAllocation`
+            `T` must be `is_trivially_deinitable`. Because a `ManagedAllocation`
             never runs `T`'s `__deinit__`, allowing a non-trivial `T` here would
             let its deinitializer be silently skipped, potentially leaking
             resources.
@@ -471,29 +489,11 @@ struct Allocation[T: AnyType, *, alignment: Alignment = .of[T]()](
         """
         self.write_to(writer)
 
-    comptime _Niche = _FieldNiche[Self, "_layout"]
-
-    @staticmethod
-    @inline(.always)
-    @doc_hidden
-    def niche_count() -> Int:
-        return Self._Niche.niche_count()
-
-    @staticmethod
-    @inline(.always)
-    @doc_hidden
-    def write_niche[index: Int](memory: MutPointer[MaybeUninit[Self], _]):
-        Self._Niche.write_niche[index](memory)
-
-    @staticmethod
-    @inline(.always)
-    @doc_hidden
-    def classify_niche(memory: ImmPointer[MaybeUninit[Self], _]) -> NicheIndex:
-        return Self._Niche.classify_niche(memory)
+    comptime _kgen_niched_field_name = "_layout".value
 
 
 struct ManagedAllocation[T: AnyType, *, alignment: Alignment = .of[T]()](
-    RegisterPassable, Sized, UnsafeNicheable, Writable
+    RegisterPassable, Sized, Writable, _FieldNicheable
 ):
     """An owning handle to a heap allocation of `T` that frees itself.
 
@@ -517,7 +517,7 @@ struct ManagedAllocation[T: AnyType, *, alignment: Alignment = .of[T]()](
     destructors run, destroy them yourself (for example with
     `unsafe_destroy_n`) before the `ManagedAllocation` is destroyed. Because of
     that, constructing a `ManagedAllocation` requires `T` to be
-    `IsTriviallyDeinitable`: for any other `T`, the skipped destructor call
+    `is_trivially_deinitable`: for any other `T`, the skipped destructor call
     could silently leak resources owned by elements left in the storage.
 
     Parameters:
@@ -538,6 +538,10 @@ struct ManagedAllocation[T: AnyType, *, alignment: Alignment = .of[T]()](
     ```
     """
 
+    comptime _InteriorOrigin[origin: Origin] = origin._get_owned_interior[
+        "element"
+    ]
+
     var _alloc: Allocation[Self.T, alignment=Self.alignment]
     """The wrapped `Allocation` that owns the storage."""
 
@@ -545,7 +549,7 @@ struct ManagedAllocation[T: AnyType, *, alignment: Alignment = .of[T]()](
         out self,
         var allocation: Allocation[Self.T, alignment=Self.alignment],
         /,
-    ) where IsTriviallyDeinitable[Self.T] else (
+    ) where is_trivially_deinitable[Self.T] else (
         "T must be trivially deinitable, since a `ManagedAllocation` deallocs"
         " its storage without ever running T's `__deinit__`, which would"
         " leak resources owned by any initialized elements"
@@ -558,7 +562,7 @@ struct ManagedAllocation[T: AnyType, *, alignment: Alignment = .of[T]()](
         use.
 
         Constraints:
-            `T` must be `IsTriviallyDeinitable`. Because a `ManagedAllocation`
+            `T` must be `is_trivially_deinitable`. Because a `ManagedAllocation`
             never runs `T`'s deinitializer, allowing a non-trivial `T` here would
             let its deinitializer be silently skipped, leaking any resources
             (heap memory, file handles, and so on) `T`'s elements own.
@@ -585,9 +589,11 @@ struct ManagedAllocation[T: AnyType, *, alignment: Alignment = .of[T]()](
         """Return the underlying `Allocation`."""
         return self._alloc^
 
+    # Forming a view does not change the allocation, so a call through a
+    # mutable `ref self` must not invalidate views that already exist.
     def unsafe_ptr(
         ref self,
-    ) -> Pointer[Self.T, origin_of(self)]:
+    ) -> Pointer[Self.T, Self._InteriorOrigin[origin_of(self)]]:
         """Returns a pointer to the allocated storage without consuming `self`.
 
         The returned pointer borrows from `self`, so the `ManagedAllocation`
@@ -603,9 +609,17 @@ struct ManagedAllocation[T: AnyType, *, alignment: Alignment = .of[T]()](
         to uninitialized memory. Initialize an element (for example with
         `unsafe_write`) before reading it.
         """
-        return self._alloc.unsafe_ptr().unsafe_origin_cast[origin_of(self)]()
+        return Pointer(
+            to=self._alloc.unsafe_ptr()._get_ref_with_unsafe_interior_origin[
+                "element", origin_of(self)
+            ]()
+        )
 
-    def unsafe_span(ref self) -> Span[Self.T, origin_of(self._alloc._alloc)]:
+    # Forming a view does not change the allocation, so a call through a
+    # mutable `ref self` must not invalidate views that already exist.
+    def unsafe_span(
+        ref self,
+    ) -> Span[Self.T, Self._InteriorOrigin[origin_of(self)]]:
         """Returns a span over the allocated storage without consuming `self`.
 
         The returned span borrows from `self`, so the `ManagedAllocation`
@@ -619,7 +633,7 @@ struct ManagedAllocation[T: AnyType, *, alignment: Alignment = .of[T]()](
         `alloc` returns uninitialized storage, so the returned span may cover
         uninitialized memory. Initialize the elements before reading them.
         """
-        return self._alloc.unsafe_span()
+        return {unsafe_ptr = self.unsafe_ptr(), length = len(self)}
 
     def layout(self) -> Layout[Self.T, alignment=Self.alignment]:
         """Returns the `Layout` the storage was allocated with.
@@ -641,25 +655,7 @@ struct ManagedAllocation[T: AnyType, *, alignment: Alignment = .of[T]()](
         """
         return len(self._alloc)
 
-    comptime _Niche = _FieldNiche[Self, "_alloc"]
-
-    @staticmethod
-    @inline(.always)
-    @doc_hidden
-    def niche_count() -> Int:
-        return Self._Niche.niche_count()
-
-    @staticmethod
-    @inline(.always)
-    @doc_hidden
-    def write_niche[index: Int](memory: MutPointer[MaybeUninit[Self], _]):
-        Self._Niche.write_niche[index](memory)
-
-    @staticmethod
-    @inline(.always)
-    @doc_hidden
-    def classify_niche(memory: ImmPointer[MaybeUninit[Self], _]) -> NicheIndex:
-        return Self._Niche.classify_niche(memory)
+    comptime _kgen_niched_field_name = "_alloc".value
 
 
 struct ThinAllocation[T: AnyType](
@@ -671,8 +667,8 @@ struct ThinAllocation[T: AnyType](
         " `unsafe_leak()` to take ownership of the underlying pointer."
     ),
     RegisterPassable,
-    UnsafeNicheable,
     Writable,
+    _FieldNicheable,
 ):
     """An owning handle to a heap allocation of `T`, without its `Layout`.
 
@@ -694,6 +690,10 @@ struct ThinAllocation[T: AnyType](
     Parameters:
         T: The type of the elements stored in the allocation.
     """
+
+    comptime _InteriorOrigin[origin: Origin] = origin._get_owned_interior[
+        "element"
+    ]
 
     var _ptr: Pointer[Self.T, MutUntrackedOrigin]
     """The owning pointer to the allocated storage."""
@@ -767,31 +767,34 @@ struct ThinAllocation[T: AnyType](
         """
         return self._ptr
 
+    # Forming a view does not change the allocation, so a call through a
+    # mutable `ref self` must not invalidate views that already exist.
     def unsafe_ptr[
         origin: Origin,
         address_space: AddressSpace,
         //,
     ](ref[origin, address_space] self) -> Pointer[
-        Self.T, origin, address_space=address_space
+        Self.T, Self._InteriorOrigin[origin], address_space=address_space
     ]:
         """Returns a pointer to the allocated storage without consuming `self`.
 
-        The returned pointer borrows from `self` with the same origin and
-        address space, so the `ThinAllocation` retains ownership of the storage.
+        The returned pointer borrows from `self` and is in the same address
+        space as `self`, so the `ThinAllocation` retains ownership of the
+        storage.
 
         Parameters:
-            origin: The origin of `self`, propagated to the returned pointer.
+            origin: The origin of `self`. The returned pointer carries an
+                interior origin derived from it.
             address_space: The address space of `self`, propagated to the
                 returned pointer.
 
         Returns:
-            A pointer to the allocated storage in the given origin and address
-            space.
+            A pointer to the allocated storage in the given address space.
         """
-        return (
-            self._ptr.unsafe_mut_cast[origin.mut]()
-            .unsafe_origin_cast[origin]()
-            .unsafe_address_space_cast[address_space]()
+        return Pointer(
+            to=self._ptr.unsafe_address_space_cast[
+                address_space
+            ]()._get_ref_with_unsafe_interior_origin["element", origin]()
         )
 
     def write_to(self, mut writer: Some[Writer]):
@@ -812,25 +815,7 @@ struct ThinAllocation[T: AnyType](
         """
         self.write_to(writer)
 
-    comptime _Niche = _FieldNiche[Self, "_ptr"]
-
-    @staticmethod
-    @inline(.always)
-    @doc_hidden
-    def niche_count() -> Int:
-        return Self._Niche.niche_count()
-
-    @staticmethod
-    @inline(.always)
-    @doc_hidden
-    def write_niche[index: Int](memory: MutPointer[MaybeUninit[Self], _]):
-        Self._Niche.write_niche[index](memory)
-
-    @staticmethod
-    @inline(.always)
-    @doc_hidden
-    def classify_niche(memory: ImmPointer[MaybeUninit[Self], _]) -> NicheIndex:
-        return Self._Niche.classify_niche(memory)
+    comptime _kgen_niched_field_name = "_ptr".value
 
 
 def _alloc_bytes(
@@ -842,43 +827,17 @@ def _alloc_bytes(
     return pointer.unsafe_value()
 
 
-@deprecated(
-    "`alloc` without a `Layout` is deprecated, use the `Layout`-based `alloc`"
-    " instead; as a temporary migration step, use `unsafe_alloc`"
-)
-@inline(.always)
-def alloc[
-    type: AnyType, /
-](count: Int, *, alignment: Int = align_of[type]()) -> Pointer[
-    type, MutUntrackedOrigin
-]:
-    """Allocates contiguous storage for `count` elements of `type` with
-    alignment `alignment`.
-
-    Parameters:
-        type: The type of the elements to allocate storage for.
-
-    Args:
-        count: Number of elements to allocate.
-        alignment: The alignment of the allocation.
-
-    Returns:
-        A pointer to the newly allocated uninitialized array.
-    """
-    return unsafe_alloc[type](count, alignment=alignment)
-
-
 @inline(.always)
 def unsafe_alloc[
-    type: AnyType, /
-](count: Int, *, alignment: Int = align_of[type]()) -> Pointer[
-    type, MutUntrackedOrigin
+    T: AnyType, /
+](count: Int, *, alignment: Int = align_of[T]()) -> Pointer[
+    T, MutUntrackedOrigin
 ]:
-    """Allocates contiguous storage for `count` elements of `type` with
+    """Allocates contiguous storage for `count` elements of `T` with
     alignment `alignment`.
 
     Parameters:
-        type: The type of the elements to allocate storage for.
+        T: The type of the elements to allocate storage for.
 
     Args:
         count: Number of elements to allocate.
@@ -888,28 +847,29 @@ def unsafe_alloc[
         A pointer to the newly allocated uninitialized array.
 
     Constraints:
-        `count` must be positive and `size_of[type]()` must be > 0.
+        `count` must be positive and `size_of[T]()` must be > 0.
 
     Safety:
 
     - The returned memory is uninitialized; reading before writing is undefined.
-    - The returned pointer has an empty mutable origin; you must call `free()`
-      to release it.
+    - The returned pointer has an empty mutable origin; you must call
+      `unsafe_free()` to release it. Do not pass it to `dealloc()`.
 
     Example:
 
     ```mojo
+    from std.memory.alloc import unsafe_alloc
+
     var ptr = unsafe_alloc[Int32](4)
-    ptr.store(0, Int32(42))
-    ptr.store(1, Int32(7))
-    ptr.store(2, Int32(9))
-    var a = ptr.load(0)
-    print(a[0], ptr.load(1)[0], ptr.load(2)[0])
+    ptr.unsafe_store(0, Int32(42))
+    ptr.unsafe_store(1, Int32(7))
+    ptr.unsafe_store(2, Int32(9))
+    print(ptr.unsafe_load(0), ptr.unsafe_load(1), ptr.unsafe_load(2))
     ptr.unsafe_free()
     ```
     """
-    comptime size_of_t = size_of[type]()
-    comptime type_name = reflect[type].name()
+    comptime size_of_t = size_of[T]()
+    comptime type_name = reflect[T].name()
     debug_assert(
         count >= 0,
         "alloc[",
@@ -917,7 +877,7 @@ def unsafe_alloc[
         "]() count must be non-negative: ",
         Int(count),
     )
-    var pointer = _malloc[type](size_of_t * count, alignment=alignment)
+    var pointer = _malloc[T](size_of_t * count, alignment=alignment)
     if unlikely(not pointer):
         abort("alloc failed: returned a null pointer")
     return pointer.unsafe_value()

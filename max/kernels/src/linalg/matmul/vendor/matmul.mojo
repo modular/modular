@@ -13,7 +13,7 @@
 
 """Vendor-backed matrix multiplication dispatch for TileTensor operands."""
 
-from std.sys import simd_width_of, size_of
+from std.sys import get_defined_bool, simd_width_of, size_of
 
 from max.algorithm import elementwise
 from max.gpu.host import DeviceContext, get_gpu_target
@@ -27,13 +27,25 @@ from ...utils import (
 )
 from .blas import matmul as vendor_matmul
 
+comptime _VENDOR_BLAS_ZERO_OUTPUT = get_defined_bool[
+    "VENDOR_BLAS_ZERO_OUTPUT", False
+]()
+"""Whether to zero the vendor matmul's output before the epilogue reads it.
+
+The initcheck lane sets this: compute-sanitizer does not instrument cuBLAS's
+Blackwell GEMM kernels, so their writes leave no shadow and the epilogue
+reports every output byte as uninitialized. Zeroing the output starts the
+shadow initialized, so the lane still gates on the reads MAX performs. Other
+builds skip it, since it costs the output in traffic. Precedent:
+`VENDOR_BLAS_ZERO_WORKSPACE` in `linalg/matmul/vendor/blas.mojo`."""
+
 
 def _epilogue_simd_size[c_type: DType]() -> Int:
     # We hardcode simd width to 16B for Nvidia GPUs but >= sm_100
     # arch support 32B load/store to global memory, see KERN-2037.
     comptime use_32b_simd = (
-        DeviceContext.target.is_nvidia_gpu()
-        and DeviceContext.default_device_info.compute >= B200.compute
+        DeviceContext[].target.is_nvidia_gpu()
+        and DeviceContext[].default_device_info.compute >= B200.compute
     )
     return 32 // size_of[c_type]() if use_32b_simd else (
         simd_width_of[c_type, target=get_gpu_target()]()
@@ -89,10 +101,12 @@ def matmul[
     epilogue_fn: EpilogueFnType,
     ctx: DeviceContext,
 ) raises:
-    """Vendor matmul into `c`, followed by a pass that hands each output
-    chunk to an epilogue closure value.
+    """Vendor matmul into a scratch buffer, followed by a pass that hands
+    each output chunk to an epilogue closure value.
 
-    `c` holds the raw matmul result; `epilogue_fn` stores the final output.
+    `epilogue_fn` stores the final output, so `c` supplies only the output
+    shape and is neither read nor written. Callers may pass a `c` over a
+    null pointer.
 
     Parameters:
         EpilogueFnType: Type of `epilogue_fn` (inferred).
@@ -100,8 +114,8 @@ def matmul[
             `a @ b.T` instead of `a @ b` (defaults to `False`).
 
     Args:
-        c: Output matrix of shape `(m, n)` and rank 2 that receives the
-            raw matmul result. Caller-allocated and mutable.
+        c: Rank-2 matrix giving the output shape `(m, n)`. Its storage is
+            not accessed.
         a: Left-hand input matrix of rank 2.
         b: Right-hand input matrix of rank 2, transposed when
             `transpose_b` is `True`.
@@ -116,7 +130,10 @@ def matmul[
     comptime c_type = c.dtype
     comptime simd_size = _epilogue_simd_size[c_type]()
 
-    var c_tt = c
+    var scratch = ctx.enqueue_create_buffer[c_type](c.num_elements())
+    comptime if _VENDOR_BLAS_ZERO_OUTPUT:
+        ctx.enqueue_memset(scratch, Scalar[c_type](0))
+    var c_tt = TileTensor(scratch, row_major(c.layout.shape_coord()))
 
     def epilogue_wrapper[
         simd_width: Int, alignment: Int = 1
@@ -133,7 +150,7 @@ def matmul[
 
     vendor_matmul[use_tf32=True](
         ctx,
-        c,
+        c_tt,
         a,
         b,
         c_row_major=True,
@@ -141,9 +158,10 @@ def matmul[
     )
     elementwise[
         simd_size,
-        target="gpu",
         _trace_description="elementwise_vendor_matmul_epilogue",
     ](epilogue_wrapper, (m, n), ctx)
+
+    _ = scratch^
 
 
 def matmul[
@@ -229,6 +247,5 @@ def apply_compute_fn_in_place[
 
     elementwise[
         simd_size,
-        target="gpu",
         _trace_description="apply_compute_fn_in_place",
     ](compute_wrapper, (Int(c.dim[0]()), Int(c.dim[1]())), ctx)

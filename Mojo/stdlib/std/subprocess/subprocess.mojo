@@ -19,8 +19,8 @@ process creation, output capture, and resource cleanup automatically.
 
 import std.sys._libc as libc
 from std.ffi import external_call
-from std.memory.unsafe_pointer import unsafe_cast
-from std.sys._libc import FILE_ptr, pclose, popen
+from std.memory.pointer import unsafe_cast
+from std.sys._libc import FilePtr, pclose, popen
 from std.ffi import c_char
 
 from std.collections import Span
@@ -29,7 +29,7 @@ from std.collections import Span
 struct _POpenHandle:
     """Handle to an open file descriptor opened via popen."""
 
-    var _handle: FILE_ptr
+    var _handle: FilePtr
 
     def __init__(out self, var cmd: String, var mode: String = "r") raises:
         """Construct the _POpenHandle using the command and mode provided.
@@ -65,7 +65,7 @@ struct _POpenHandle:
             * The data written by the subprocess is not valid UTF-8.
         """
         var len: Int = 0
-        var line = OptionalPointer[c_char, MutUntrackedOrigin]()
+        var line = Optional[Pointer[c_char, MutUntrackedOrigin]]()
         var res = String()
 
         while True:
@@ -76,13 +76,13 @@ struct _POpenHandle:
                 break
 
             # Note: This will raise if the subprocess yields non-UTF-8 bytes.
-            res += StringSlice(
+            res += StringSpan(
                 from_utf8=Span(
                     unsafe_ptr=line.value().unsafe_bitcast[Byte](), length=read
                 )
             )
 
-        libc.free(unsafe_cast[Type=NoneType, origin=MutAnyOrigin](line))
+        libc.free(unsafe_cast[Type=NoneType](line))
         return String(res.rstrip())
 
 

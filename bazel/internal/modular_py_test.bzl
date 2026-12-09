@@ -69,7 +69,8 @@ def _wire_precompile(
         mojo_deps,
         imports,
         gpu_constraints,
-        target_compatible_with):
+        target_compatible_with,
+        exec_compatible_with):
     """Emits the record half of one per-file test, on CPU.
 
     The producer is the test's own pytest invocation as a `py_binary`, and the
@@ -91,12 +92,18 @@ def _wire_precompile(
         pytest_args: The arguments the consumer passes to pytest.
         deps: The consumer's deps.
         data: The consumer's data.
-        env: The consumer's env.
+        env: The consumer's env, including whether it reads the shared
+            HuggingFace cache. A test that resolves a model by name has to
+            find it in the same cache while recording, or the record run
+            looks in an empty one.
         mojo_deps: The consumer's `mojo_deps`.
         imports: The consumer's import paths.
         gpu_constraints: The consumer's GPU requirements, which say which arch
             to record for.
         target_compatible_with: The consumer's own constraints.
+        exec_compatible_with: Constraints on the executor the record action
+            runs on. The producer is built for that executor, so a lane whose
+            mojo packages depend on a platform constraint names it here.
 
     Returns:
         A struct of what to add to the consumer test so it replays.
@@ -138,6 +145,9 @@ def _wire_precompile(
         # own environment above.
         env = env_for_available_tools() | runtime_sanitizer_env() | {
             "PYTHONUNBUFFERED": "set",
+            # A lane whose virtual device comes from a driver plugin needs it
+            # while recording too.
+            "MODULAR_DRIVER_PLUGINS": "$(MODULAR_DRIVER_PLUGINS)",
             "MODULAR_MOJO_MAX_COMPILERRT_PATH": "$(COMPILER_RT_PATH)",
             "MODULAR_MOJO_MAX_DRIVER_PATH": "$(MOJO_BINARY_PATH)",
             "MODULAR_MOJO_MAX_IMPORT_PATH": "$(COMPUTED_IMPORT_PATH)",
@@ -177,7 +187,7 @@ def _wire_precompile(
         strip_env = _RECORD_STRIP_ENV,
         test_label = "//{}:{}".format(native.package_name(), test_name),
         expansion_targets = data,
-        exec_properties = get_resources_exec_properties(test_name, test = False),
+        exec_compatible_with = exec_compatible_with,
         tags = ["manual"],
         testonly = True,
         target_compatible_with = gpu_constraints + target_compatible_with + _NO_RECORD,
@@ -227,6 +237,7 @@ def modular_py_test(
         precompile_mefs = False,
         precompile_shards = None,
         precompile_device_count = 1,
+        precompile_exec_compatible_with = [],
         **kwargs):
     """Creates a pytest based python test target.
 
@@ -263,6 +274,8 @@ def modular_py_test(
             nothing correlates a record shard with a test shard.
         precompile_device_count: How many virtual accelerators to present while
             recording. Defaults to 1.
+        precompile_exec_compatible_with: Constraints on the CPU executor that
+            records. Defaults to none, which is any CPU executor.
         **kwargs: Extra arguments passed through to py_test
     """
 
@@ -320,6 +333,7 @@ def modular_py_test(
     toolchains.append(env_name)
     extra_data += [env_name]  # buildifier: disable=list-append
     extra_env |= {
+        "MODULAR_DRIVER_PLUGINS": "$(MODULAR_DRIVER_PLUGINS)",
         "MODULAR_MOJO_MAX_COMPILERRT_PATH": "$(COMPILER_RT_PATH)",
         "MODULAR_MOJO_MAX_DRIVER_PATH": "$(MOJO_BINARY_PATH)",
         "MODULAR_MOJO_MAX_IMPORT_PATH": "$(COMPUTED_IMPORT_PATH)",
@@ -335,11 +349,13 @@ def modular_py_test(
     )
 
     default_exec_properties = get_default_exec_properties(tags, gpu_constraints)
-    extra_env |= get_default_test_env(exec_properties)
+    default_test_env = get_default_test_env(name, default_exec_properties | exec_properties, gpu_constraints + target_compatible_with)
+    extra_env |= default_test_env.env
+    toolchains += default_test_env.toolchains
 
-    if "requires-network" in tags:
-        # Assume networking is used for huggingface and add the cache
-        extra_env |= {"HF_ESCAPES_SANDBOX": "1"}
+    # Assume networking is used for huggingface and add the cache
+    hf_env = {"HF_ESCAPES_SANDBOX": "1"} if "requires-network" in tags else {}
+    extra_env |= hf_env
 
     test_srcs = [src for src in srcs if src.split("/")[-1].startswith("test_")]
     non_test_srcs = [src for src in srcs if not src.split("/")[-1].startswith("test_")]
@@ -428,11 +444,12 @@ def modular_py_test(
                     pytest_args = final_args,
                     deps = deps,
                     data = data,
-                    env = env,
+                    env = hf_env | env,
                     mojo_deps = mojo_deps,
                     imports = imports,
                     gpu_constraints = gpu_constraints,
                     target_compatible_with = target_compatible_with + per_test_target_compatible_with.get(src, []),
+                    exec_compatible_with = precompile_exec_compatible_with,
                 )
             py_test(
                 name = test_name,
@@ -447,7 +464,7 @@ def modular_py_test(
                 ] + (["//bazel/internal:pytest-shard"] if use_shard_plugin else []) + replay.deps,
                 shard_count = n_shards,
                 srcs = test_srcs_with_runner,
-                exec_properties = default_exec_properties | get_resources_exec_properties(test_name, test = True) | exec_properties,
+                exec_properties = default_exec_properties | get_resources_exec_properties(test_name) | exec_properties,
                 target_compatible_with = gpu_constraints + target_compatible_with + per_test_target_compatible_with.get(src, []),
                 tags = tags + get_resources_tags(test_name) + per_test_tags.get(src, []) + replay.tags,
                 imports = imports,
@@ -484,11 +501,12 @@ def modular_py_test(
                 pytest_args = final_args,
                 deps = deps,
                 data = data,
-                env = env,
+                env = hf_env | env,
                 mojo_deps = mojo_deps,
                 imports = imports,
                 gpu_constraints = gpu_constraints,
                 target_compatible_with = target_compatible_with,
+                exec_compatible_with = precompile_exec_compatible_with,
             )
 
         # test_name_prefix intentionally doesn't apply here: single-source
@@ -506,7 +524,7 @@ def modular_py_test(
             ] + (["//bazel/internal:pytest-shard"] if use_shard_plugin else []) + replay.deps,
             shard_count = shard_count,
             srcs = srcs + ["//bazel/internal:pytest_runner"],
-            exec_properties = default_exec_properties | get_resources_exec_properties(name, test = True) | exec_properties,
+            exec_properties = default_exec_properties | get_resources_exec_properties(name) | exec_properties,
             target_compatible_with = gpu_constraints + target_compatible_with,
             tags = tags + get_resources_tags(name) + replay.tags,
             imports = imports,
@@ -526,7 +544,7 @@ def modular_py_test(
                 "@rules_python//python/runfiles",
             ] + ([_PLUGIN] if precompile_mefs else []),
             ignore_unresolved_imports = ignore_unresolved_imports,
-            target_compatible_with = select({
+            target_compatible_with = target_compatible_with + select({
                 # No point in running these, causes "error replanting symlinks" failures
                 "//:asan": ["@platforms//:incompatible"],
                 "//:ubsan": ["@platforms//:incompatible"],

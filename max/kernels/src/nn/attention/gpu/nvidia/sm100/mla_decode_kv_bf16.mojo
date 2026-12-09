@@ -24,7 +24,7 @@ methods invoked by the individual warps.
 
 from std.math import ceildiv
 from std.sys import size_of
-from max.gpu import MAX_THREADS_PER_BLOCK_METADATA, block_idx, warp_id
+from max.gpu import MAX_THREADS_PER_BLOCK_METADATA, warp_id
 from max.gpu.sync import barrier
 from max.gpu.globals import WARPGROUP_SIZE
 from max.gpu.primitives.grid_controls import launch_dependent_grids
@@ -48,7 +48,7 @@ from layout import (
 from nn.attention.gpu.nvidia.common import (
     OptionalPointer,
 )
-from nn.attention.mha_mask import MHAMask
+from nn.attention.mha_mask import CausalMask, MHAMask, NullMask
 from nn.attention.mha_operand import MHAOperand
 from std.utils.numerics import get_accum_type
 from std.utils.static_tuple import StaticTuple
@@ -62,6 +62,8 @@ from nn.attention.gpu.nvidia.sm100.attention_utils import (
 from nn.attention.gpu.nvidia.common import KVTMATile
 
 from nn.attention.gpu.nvidia.sm100.mla_decode_utils import (
+    decode_pdl_wait,
+    _MLA_PDL_ALWAYS,
     MLA_SM100_Decode_Config,
     MLA_SM100_Decode_Common,
     QOTMATile,
@@ -252,9 +254,8 @@ struct MLA_SM100_Decode_KV_BF16[
     ):
         # SlidingWindowCausalMask is supported ONLY by the native FP8 backend
         # (MLA_SM100_Decode_QKV_FP8). Reject it here at comptime.
-        comptime _mask_type_name: String = Self.MaskType.get_type_name()
         comptime assert (
-            _mask_type_name == "NullMask" or _mask_type_name == "CausalMask"
+            Self.MaskType == NullMask or Self.MaskType == CausalMask
         ), (
             "MLA_SM100_Decode_KV_BF16 only supports NullMask and CausalMask."
             " Sliding window is supported only by MLA_SM100_Decode_QKV_FP8"
@@ -263,12 +264,14 @@ struct MLA_SM100_Decode_KV_BF16[
         comptime num_reg_softmax = 192
         comptime num_reg_correction = 184
         comptime num_reg_other = 112
+        comptime _pdl_on = Self.config.decoding_warp_split_k or _MLA_PDL_ALWAYS
         var batch_size = Int(scalar_args[0])
         var q_max_seq_len = Int(scalar_args[1])
         var num_partitions = Int(mla_decode_pack.num_partitions)
         var mask = mla_decode_pack.mask
         var valid_length = mla_decode_pack.valid_length
         var lse_accum_split_ptr = mla_decode_pack.lse_accum_split_ptr
+        decode_pdl_wait[_pdl_on]()
         var offset_position = OffsetPosition[
             Self.config,
             Self.KVLUTType,
@@ -281,8 +284,8 @@ struct MLA_SM100_Decode_KV_BF16[
             rebind[
                 ImmPointer[
                     Scalar[Self.ValidLengthType.dtype],
-                    ImmutAnyOrigin,
-                    address_space=.GENERIC,
+                    ImmAnyOrigin,
+                    address_space=.generic,
                 ]
             ](valid_length.value()),
             q_max_seq_len,
@@ -291,10 +294,9 @@ struct MLA_SM100_Decode_KV_BF16[
         )
 
         # Early exit for split-K: CTAs with no work (num_keys_this_split == 0)
-        # must still write -inf LSE and call launch_dependent_grids()
-        # to fulfill the PDL contract with the combine kernel. Skipping
-        # launch_dependent_grids() causes the combine kernel to hang,
-        # leading to CUDA_ERROR_ILLEGAL_ADDRESS.
+        # must still write -inf LSE for the combine. The explicit
+        # launch_dependent_grids() only releases the combine earlier; an
+        # exit without it releases at grid completion.
         comptime if Self.config.decoding_warp_split_k:
             if offset_position.num_keys_this_split == 0:
                 Self.Common_MLA_Op.pdl_early_exit(
@@ -308,14 +310,14 @@ struct MLA_SM100_Decode_KV_BF16[
 
         # EARLY EXIT: Skip blocks beyond actual sequence length for this batch
         # In ragged mode with split-K, q_max_seq_len can be > 1 (up to 8).
-        # block_idx.y ranges from 0 to q_max_seq_len-1, but some sequences
-        # may have fewer tokens. CTAs with block_idx.y >= seq_len must still
+        # seq_idx ranges from 0 to q_max_seq_len-1, but some sequences
+        # may have fewer tokens. CTAs with seq_idx >= seq_len must still
         # fulfill the PDL contract (write -inf LSE and call
         # launch_dependent_grids) or the combine kernel will hang.
         comptime if Self.ragged:
-            # In ragged mode, block_idx.y is the query token index (0 to q_max_seq_len-1)
+            # In ragged mode, seq_idx is the query token index (0 to q_max_seq_len-1)
             # But this batch might have fewer tokens than q_max_seq_len
-            if block_idx.y >= offset_position.seq_len:
+            if offset_position.seq_idx >= offset_position.seq_len:
                 comptime if Self.config.decoding_warp_split_k:
                     Self.Common_MLA_Op.pdl_early_exit(
                         offset_position.split_idx,
@@ -328,7 +330,7 @@ struct MLA_SM100_Decode_KV_BF16[
                 return  # This query position doesn't exist for this batch
         var q_smem = external_memory[
             Scalar[Self.q_type],
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=128,
             name="mha_dynamic_shared_memory",
         ]()
@@ -431,6 +433,7 @@ struct MLA_SM100_Decode_KV_BF16[
             num_out_stages=OutPipeType.num_out_stages,
             num_producer=WARPGROUP_SIZE,
             num_consumer=1,
+            cta_group=Self.config.cta_group,
         ](
             mbar_base
         )  # Write uses 23 + (num_out_stages)*2
@@ -455,7 +458,7 @@ struct MLA_SM100_Decode_KV_BF16[
                 k_tma.prefetch_descriptor()
                 o_tma.prefetch_descriptor()
         elif warp_idx == 9:
-            tcgen05_alloc[Self.config.cta_group](
+            tcgen05_alloc[Int32(Self.config.cta_group)](
                 ptr_tmem_addr, Self.config.sm100_tmem_cols
             )
         barrier()
@@ -538,12 +541,12 @@ struct MLA_SM100_Decode_KV_BF16[
 
         # PDL: Signal that this CTA is done so dependent grids (combine kernel) can start.
         # This must be called by all threads in the CTA after all work is complete.
-        comptime if Self.config.decoding_warp_split_k:
+        comptime if _pdl_on:
             launch_dependent_grids()
 
         if warp_idx == 9:
-            tcgen05_release_allocation_lock[Self.config.cta_group]()
-            tcgen05_dealloc[Self.config.cta_group](
+            tcgen05_release_allocation_lock[Int32(Self.config.cta_group)]()
+            tcgen05_dealloc[Int32(Self.config.cta_group)](
                 ptr_tmem_addr[0], Self.config.sm100_tmem_cols
             )
 

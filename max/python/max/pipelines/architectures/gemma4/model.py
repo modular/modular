@@ -10,6 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
+"""The Gemma 4 multimodal model."""
 
 from __future__ import annotations
 
@@ -22,6 +23,7 @@ from typing import Any, ClassVar, cast
 import numpy as np
 import numpy.typing as npt
 from max import tree
+from max._artifact.vision import VisionMetadata
 from max.driver import Buffer, Device, DLPackArray
 from max.engine import InferenceSession, Model
 from max.graph import (
@@ -31,7 +33,7 @@ from max.graph import (
 )
 from max.graph.weights import WeightData, Weights, WeightsAdapter
 from max.nn.kv_cache import MultiKVCacheParams
-from max.nn.transformer import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import ReturnHiddenStates, ReturnLogits
 from max.pipelines.context import ImageMetadata
 from max.pipelines.lib import (
     AlwaysSignalBuffersMixin,
@@ -40,10 +42,12 @@ from max.pipelines.lib import (
     ModelOutputs,
     PipelineConfig,
     PipelineModelWithKVCache,
+    WeightEntry,
 )
 from max.pipelines.lib.graph_specs import GraphRole, GraphSpec
 from max.pipelines.lib.interfaces.pipeline_model import ModelLoadContext
-from max.pipelines.lib.memory_estimation import MemoryPlan
+from max.pipelines.lib.log_probabilities import LogProbabilitiesMixin
+from max.pipelines.lib.memory_plan import MemoryPlan
 from max.pipelines.lib.pipeline_parallel import (
     PipelinedModel,
     PipelineStage,
@@ -59,15 +63,30 @@ from .context import Gemma4Context
 from .gemma4 import Gemma4TextModel, language_input_tree
 from .model_config import Gemma4ForConditionalGenerationConfig
 from .vision_model.vision_model import Gemma4VisionModel
-from .weight_adapters import (
-    convert_safetensor_language_state_dict,
-    convert_safetensor_vision_state_dict,
+from .vision_model.vision_spec import (
+    gemma4_checkpoint_vision_metadata,
+    gemma4_vision_preprocess_spec,
 )
+from .weight_adapters import adapt_gemma4_checkpoint, gemma4_weight_entry
 
 logger = logging.getLogger("max.pipelines")
 
 # The language and vision graphs compile into one artifact.
 _COMPILE_GROUP = "gemma4"
+
+
+def _declared_weights(
+    language_model: Gemma4TextModel, state_dict: Mapping[str, WeightData]
+) -> dict[str, WeightData]:
+    """Returns the weights ``language_model`` declares.
+
+    A pipeline stage declares only its own layers, so it loads only their
+    weights, strictly, and a misnamed one still fails.
+    """
+    declared = language_model.raw_state_dict()
+    return {
+        name: weight for name, weight in state_dict.items() if name in declared
+    }
 
 
 def language_spec(
@@ -93,14 +112,7 @@ def language_spec(
     """
     language_model = Gemma4TextModel(config)
     if stage is not None:
-        # A pipeline stage declares only its own layers, so it loads only
-        # their weights, strictly, and a misnamed one still fails.
-        declared = language_model.raw_state_dict()
-        state_dict = {
-            name: weight
-            for name, weight in state_dict.items()
-            if name in declared
-        }
+        state_dict = _declared_weights(language_model, state_dict)
     language_model.load_state_dict(
         state_dict, weight_alignment=1, strict=strict
     )
@@ -156,6 +168,7 @@ class Gemma3MultiModalModelInputs(ModelInputs):
 
 
 class Gemma3_MultiModalModel(
+    LogProbabilitiesMixin,
     AlwaysSignalBuffersMixin,
     PipelinedModel[Gemma4Context],
     PipelineModelWithKVCache[
@@ -178,8 +191,9 @@ class Gemma3_MultiModalModel(
         kv_cache_config: Configuration settings for the Key-Value cache
             (:obj:`max.pipelines.max_config.KVCacheConfig`).
         weights: The model weights (:obj:`max.graph.weights.Weights`).
-        adapter: An optional adapter to modify weights before loading
-            (:obj:`max.graph.weights.WeightsAdapter`).
+        adapter: The :obj:`max.pipelines.lib.WeightTransform` built from the
+            architecture's weight rules, which maps the checkpoint onto the
+            language and vision graphs.
         return_logits: The number of top logits to return from the model
             execution.
     """
@@ -247,9 +261,11 @@ class Gemma3_MultiModalModel(
 
     @property
     def vision_model(self) -> Model | None:
-        """The compiled vision model, or None for text-only
-        ("gemma4_unified") checkpoints whose vision embedder is not
-        implemented yet."""
+        """The compiled vision model, or None when the checkpoint is text-only.
+
+        ``gemma4_unified`` checkpoints carry no vision embedder, so they build
+        no vision graph.
+        """
         return self._models.get(GraphRole.VISION)
 
     @property
@@ -284,15 +300,17 @@ class Gemma3_MultiModalModel(
         return self._batching.vision_execute(selection, devices, packed)
 
     def empty_vision_embeddings(self, devices: list[Device]) -> list[Buffer]:
-        """Returns the batch processor's embeddings for a batch with no new
-        images."""
+        """Returns the batch processor's embeddings for a batch with no new images."""
         return self._batching.empty_vision_embeddings(devices)
 
     def graph_specs(
         self, model_config: Gemma4ForConditionalGenerationConfig
     ) -> dict[str, GraphSpec]:
-        """Returns the decoder, and the vision encoder unless the checkpoint
-        is text-only, in one compile group."""
+        """Returns the graphs to compile, keyed by role.
+
+        The decoder is always there. The vision encoder joins it in the same
+        compile group unless the checkpoint is text-only.
+        """
         specs: dict[str, GraphSpec] = {
             GraphRole.DECODER: self._language_spec(
                 model_config, self._language_weights_dict
@@ -307,14 +325,15 @@ class Gemma3_MultiModalModel(
     def _load_state_dict(self) -> dict[str, Any]:
         assert self.max_batch_size, "Expected max_batch_size to be set"
 
-        # Get processed state dict for language and vision models
         weights_dict = dict(self.weights.items())
-        self._language_weights_dict = convert_safetensor_language_state_dict(
-            weights_dict
+        self._language_weights_dict, self._vision_weights_dict = (
+            adapt_gemma4_checkpoint(self.adapter, weights_dict)
         )
-        self._vision_weights_dict = convert_safetensor_vision_state_dict(
-            weights_dict
-        )
+        entry = gemma4_weight_entry(self.adapter)
+        self.weight_naming = {
+            GraphRole.DECODER: (entry,),
+            GraphRole.VISION: (entry,),
+        }
         return {k: v.data() for k, v in weights_dict.items()}
 
     @classmethod
@@ -329,14 +348,26 @@ class Gemma3_MultiModalModel(
         config = cls._finalized_config(
             context, {name: value.data() for name, value in weights.items()}
         )
-        language_weights = convert_safetensor_language_state_dict(weights)
+        language_weights, _ = adapt_gemma4_checkpoint(context.adapter, weights)
         return cls._language_module(config, language_weights), config
 
     @classmethod
-    def build_vision_graph(
-        cls, context: ModelLoadContext
-    ) -> tuple[Graph, dict[str, DLPackArray]]:
-        """Builds the vision tower's graph.
+    def weight_entries(
+        cls,
+        context: ModelLoadContext,
+        config: Gemma4ForConditionalGenerationConfig,
+    ) -> list[WeightEntry]:
+        """Returns the entry that names the built language model's weights.
+
+        Its rules name the whole checkpoint, and the model takes the
+        language weights.
+        """
+        del config
+        return [gemma4_weight_entry(context.adapter)]
+
+    @classmethod
+    def build_vision_spec(cls, context: ModelLoadContext) -> GraphSpec:
+        """Returns the vision tower's graph spec.
 
         Raises:
             ValueError: If the checkpoint has no vision tower.
@@ -347,9 +378,19 @@ class Gemma3_MultiModalModel(
         )
         if config.vision_config is None:
             raise ValueError("This Gemma 4 checkpoint has no vision tower.")
-        spec = cls._vision_spec(
-            config, convert_safetensor_vision_state_dict(weights)
-        )
+        _, vision_weights = adapt_gemma4_checkpoint(context.adapter, weights)
+        return cls._vision_spec(config, vision_weights)
+
+    @classmethod
+    def build_vision_graph(
+        cls, context: ModelLoadContext
+    ) -> tuple[Graph, dict[str, DLPackArray]]:
+        """Builds the vision tower's graph.
+
+        Raises:
+            ValueError: If the checkpoint has no vision tower.
+        """
+        spec = cls.build_vision_spec(context)
         return spec.trace(), dict(spec.weights_registry())
 
     @classmethod
@@ -381,6 +422,8 @@ class Gemma3_MultiModalModel(
         state_dict: dict[str, WeightData],
     ) -> Gemma4TextModel:
         language_model = Gemma4TextModel(config)
+        if config.layer_ids is not None:
+            state_dict = _declared_weights(language_model, state_dict)
         language_model.load_state_dict(
             state_dict,
             weight_alignment=1,
@@ -396,6 +439,36 @@ class Gemma3_MultiModalModel(
         )
         self.config = model_config
         return model_config
+
+    def vision_preprocess_spec(self) -> GraphSpec | None:
+        """Returns the graph that preprocesses one image for the tower.
+
+        It reads the config the model was finalized with, whose unquantized
+        dtype is the checkpoint's.
+        """
+        return self.vision_preprocess_spec_for(
+            self.pipeline_config, self.config
+        )
+
+    @classmethod
+    def vision_metadata_for(
+        cls, pipeline_config: PipelineConfig, config: object
+    ) -> VisionMetadata | None:
+        """Returns the media layout the checkpoint is served with."""
+        del config
+        return gemma4_checkpoint_vision_metadata(pipeline_config)
+
+    @classmethod
+    def vision_preprocess_spec_for(
+        cls, pipeline_config: PipelineConfig, config: object
+    ) -> GraphSpec | None:
+        """Returns the graph that preprocesses one image for the tower."""
+        assert isinstance(config, Gemma4ForConditionalGenerationConfig)
+        if config.vision_config is None:
+            return None
+        return gemma4_vision_preprocess_spec(
+            pipeline_config, config.unquantized_dtype
+        )
 
     def _include_vision_graph(
         self, model_config: Gemma4ForConditionalGenerationConfig
@@ -447,7 +520,7 @@ class Gemma3_MultiModalModel(
         return GraphSpec(
             vision_model,
             "gemma4_vision",
-            vision_model.input_types(),
+            vision_model.input_tree(),
             weights=vision_model.state_dict(),
             group=_COMPILE_GROUP,
         )
@@ -458,7 +531,7 @@ class Gemma3_MultiModalModel(
         state_dict: dict[str, WeightData],
         module: Module | None = None,
     ) -> tuple[Graph, Mapping[str, DLPackArray]]:
-        """Build the vision model with our input types and graph"""
+        """Build the vision model with our input types and graph."""
         spec = self._vision_spec(config, state_dict)
         return spec.trace(module), spec.weights_registry()
 

@@ -55,10 +55,10 @@ static Type inferInitializerType(ASTDecl &declScope, InitializerUValue &init,
   if (!defaultType)
     return {};
   ASTType inferredType =
-      defaultType.getWithUnknownParametersReplaced(declScope.getShared());
+      defaultType.extractAndRelinkParamRef(declScope.getShared());
 
   CallOperands operands =
-      init.getOperandsForInferredType(inferredType, EC_CallArgValue, emitter);
+      init.getOperandsForInferredType(defaultType, EC_CallArgValue, emitter);
 
   // We expect the initializer to return the constructed type.
   // Infer the parameters of this overload candidate against the computed
@@ -71,17 +71,24 @@ static Type inferInitializerType(ASTDecl &declScope, InitializerUValue &init,
       .getUserResultType();
 }
 
-static void assertLegalForwardedOperandOrigins(
-    [[maybe_unused]] const OperandsNeedingOriginsList &needingOrigins) {
+/// Returns the convention a spilled operand for `argIdx` of `signature` is
+/// bound with. A variadic argument binds each element with its variadic
+/// convention.
+static ArgConvention getSpillConvention(FnTypeGeneratorType signature,
+                                        size_t argIdx) {
+  if (signature.isPosVarArg(argIdx) || signature.isPack(argIdx))
+    return signature.getVariadicConvention(argIdx);
+  return signature.getArgConvention(argIdx);
+}
+
+static void assertLegalForwardedReEmission(
+    [[maybe_unused]] const OperandsNeedingReEmissionList &needingReEmission) {
   // Since we must have picked a single argument implicit conversion, make sure
   // nothing surprising happened...
-  assert(needingOrigins.size() == 1 &&
+  assert(needingReEmission.size() == 1 &&
          "implicit conversion must spill exactly one operand");
-  // must be an __init__(ref ..., out self).
-  assert(needingOrigins.front().argIdx == 0 &&
-         "the spilled operand must be the ctor's first argument");
-  assert(needingOrigins.front().operandIdx !=
-             OperandNeedingOrigin::kExprDestOperandIdx &&
+  assert(needingReEmission.front().operandIdx !=
+             OperandNeedingReEmission::kExprDestOperandIdx &&
          "the spilled operand must be a real operand, not the ExprDest");
 }
 
@@ -106,11 +113,11 @@ ParamInf::ParamInf(const ParamBindings &paramBinding,
                    ArrayRef<Type> declaredParamTypes,
                    PogListAttr declaredParamPogs, bool allowImplicitConversions,
                    ASTDecl *declIfDirect, bool discardError,
-                   DeferredTypingContext *deferredTypingContext,
-                   ArrayRef<ConstraintAttr> additionalAssumptions)
+                   TypedAttr additionalAssumptions,
+                   DeferredTypingContext *deferredTypingContext)
     : InferenceState(paramBinding.declScope, declaredParamTypes,
                      declaredParamPogs, paramBinding.getExprLoc(), discardError,
-                     deferredTypingContext, additionalAssumptions),
+                     additionalAssumptions, deferredTypingContext),
       paramBindings(paramBinding), declIfKnown(declIfDirect),
       deferredGivenParams(declaredParamTypes.size(), false),
       explicitlyUnboundParams(declaredParamTypes.size(), false),
@@ -132,11 +139,10 @@ void emitWrongTypeDiag(MojoInflightDiag &diag, ASTExprAnd<AnyValue> operand,
 /// do so if that would require generating dynamic logic (e.g. creating an
 /// instance of a value due to an initializer list).  In that case it returns
 /// the inferred type of the result.
-FailureOr<SmartVariant<CValue, ASTType>>
-ParamInf::inferCValue(ASTExprAnd<AnyValue> operand, size_t argIdx,
-                      PogListAttr argPogs, CallSyntax syntax,
-                      ASTType expectedType,
-                      OperandsNeedingOriginsList *forwardedNeedingOrigins) {
+FailureOr<SmartVariant<CValue, ASTType>> ParamInf::inferCValue(
+    ASTExprAnd<AnyValue> operand, size_t argIdx, PogListAttr argPogs,
+    CallSyntax syntax, ASTType expectedType,
+    OperandsNeedingReEmissionList *forwardedNeedingReEmission) {
   // If this is already a CValue then we're done.
   if (auto cv = operand.ir.getIfCValue())
     return SmartVariant<CValue, ASTType>(cv);
@@ -191,8 +197,8 @@ ParamInf::inferCValue(ASTExprAnd<AnyValue> operand, size_t argIdx,
       CallOperands callOperands(CallSyntax::kImplicitConvert, operand.expr,
                                 EC_OverloadResolution, {operand});
       FailureOr<CalleeResult> pValue = OverloadSet::canConstructType(
-          expectedType.getWithUnknownParametersReplaced(getShared()),
-          callOperands, getDeclScope(), forwardedNeedingOrigins);
+          expectedType.extractAndRelinkParamRef(getShared()), callOperands,
+          getDeclScope(), forwardedNeedingReEmission);
 
       // If we found one, we succeed if the returned type is compatible with the
       // expected type.  Infer the parameters of this overload candidate against
@@ -223,6 +229,91 @@ ParamInf::inferCValue(ASTExprAnd<AnyValue> operand, size_t argIdx,
     return SmartVariant<CValue, ASTType>(expectedType);
   }
 
+  if (auto lambdaUVal = operand.ir.getIfLambda()) {
+    auto ctxSig = [&]() -> std::optional<std::pair<FnTypeGeneratorType, bool>> {
+      if (auto trait = dyn_cast<TraitType>(expectedType.extractMetaType())) {
+        if (auto expected = extractClosureSymbol(shared, trait))
+          return std::make_pair(shared.getClosureFnSigWithoutSelf(expected),
+                                /*isThin=*/false);
+      } else if (auto sig = dyn_cast<FnTypeGeneratorType>(expectedType)) {
+        return std::make_pair(sig, /*isThin=*/true);
+      }
+      return std::nullopt;
+    }();
+
+    if (!ctxSig) {
+      // TODO: we should try implicit conversion before concluding unmatchable.
+      emitWrongTypeDiag(expectedType);
+      // TODO: better message.
+      return failure();
+    }
+
+    // If this contextual type is thin, but lambda has a explicit capture
+    // list, we can not match.
+    if (ctxSig->second && !lambdaUVal.mightBeThin()) {
+      auto &diag = emitWrongTypeDiag(expectedType);
+      diag << ", lambda operand has captures but expected type requires no "
+              "captures.";
+      return failure();
+    }
+
+    // We don't allow implicit conversion when matching against a partially
+    // typed lambda.
+    ParamMatcher matcher(operand.expr, *this,
+                         /*allowImplicitConversion=*/false);
+    ParamMatcher::FailableScope lambdaMatchingScope(matcher);
+    // This is the contextual type.
+    auto expectedSig = ctxSig->first;
+    auto partialSig = lambdaUVal.getPartialSignature();
+    if (failed(matcher.matchFunctionTypes(partialSig, expectedSig, true))) {
+      auto &diag = emitWrongTypeDiag(expectedType);
+      matcher.failureReason->addExplanation(diag);
+      lambdaMatchingScope.revert();
+      return failure();
+    }
+
+    // Matching above might have made progress on inference, at this point if
+    // contextual sig is still not concrete, emit a error.
+    expectedSig =
+        cast<FnTypeGeneratorType>(evaluator.getReboundType(expectedSig));
+    if (auto unresolved = findOneReference(expectedSig)) {
+      auto &diag = emitWrongTypeDiag(expectedType);
+      MatchFailure(MatchFailure::DependsOnUnresolved(*unresolved))
+          .addExplanation(diag);
+      return failure();
+    }
+    expectedType = evaluator.getReboundType(expectedType);
+    // Similar to how we handle operands that need origins, we need to lazily
+    // emit a closure struct for the lambda since we are uncertain that the
+    // candidate being inferences here will be selected. Given it a
+    // `UnknownAttr` as a place holder at the moment but register the lambda in
+    // the re-emission list s.t. the UValue will be turned into a CValue only
+    // when the candidate is picked.
+    SmartVariant<CValue, ASTType> ret;
+    if (ctxSig->second) {
+      // Thin, we are inferring a function pointer value
+      ret = CValue(UnknownAttr::get(expectedSig));
+    } else {
+      // else we are inferring a anonymous struct type that implements the
+      // closure trait.
+      auto fakeTypeVal = UnknownAttr::get(expectedType.extractMetaType());
+      if (failed(matcher.matchParams(fakeTypeVal, PValue(expectedType)))) {
+        auto &diag = emitWrongTypeDiag(expectedType);
+        matcher.failureReason->addExplanation(diag);
+        lambdaMatchingScope.revert();
+        return failure();
+      }
+      ret = ASTType(fakeTypeVal);
+    }
+
+    assert(forwardedNeedingReEmission &&
+           "set up re-emission list to emit lambda");
+    forwardedNeedingReEmission->push_back(OperandNeedingReEmission::getLambda(
+        argIdx, expectedSig, /*isThin=*/ctxSig->second));
+    // The shape matches; the closure value itself is emitted on re-emission.
+    return ret;
+  }
+
   auto orValue = operand.ir.getIfOverloadSet();
   assert(orValue && "Unknown UValue!");
 
@@ -241,7 +332,7 @@ ParamInf::inferCValue(ASTExprAnd<AnyValue> operand, size_t argIdx,
 
   // If the expected type is concrete, then we can filter the overload set down
   // to a single entry and emit errors if not.
-  if (!paramFinder.hasReferences(expectedType)) {
+  if (!hasReferences(expectedType)) {
     auto emitError = [&](SMLoc loc) -> MojoInflightDiag & {
       return getMojoDiag(loc);
     };
@@ -262,6 +353,21 @@ ParamInf::inferCValue(ASTExprAnd<AnyValue> operand, size_t argIdx,
   return failure(); // TODO: Improve this.
 }
 
+/// Returns true if argument `argIdx` of a call to `declIfKnown` is the
+/// receiver of a struct method, typed as the method's own struct.
+static bool isSelfArg(ASTDecl *declIfKnown, size_t argIdx, CallSyntax syntax,
+                      ASTType expectedType, SharedState &shared) {
+  if (syntax == CallSyntax::kParamBindings || argIdx != 0)
+    return false;
+  auto *fnDecl = dyn_cast_if_present<DefASTDecl>(declIfKnown);
+  if (!fnDecl)
+    return false;
+  FnOp fnOp = fnDecl->getOp();
+  if (fnOp.getIsStatic() || !isa<StructDeclOp>(fnOp->getParentOp()))
+    return false;
+  return expectedType.getDecl(shared) == fnDecl->getParentDecl();
+}
+
 /// Core type matching logic for parameter inference, handling the expected
 /// type without convention-specific processing. This function is called after
 /// the expected type has been adjusted for calling conventions.
@@ -270,11 +376,10 @@ ParamInf::inferCValue(ASTExprAnd<AnyValue> operand, size_t argIdx,
 /// while 'OverloadFitness::scoreOperandFitness' computes fitness metrics
 /// after inference is complete. They serve different phases of overload
 /// resolution and should remain separate.
-LogicalResult
-ParamInf::inferFromRVType(ASTExprAnd<AnyValue> operand, size_t argIdx,
-                          ASTType expectedType, PogListAttr argPogs,
-                          CallSyntax syntax,
-                          OperandsNeedingOriginsList *forwardedNeedingOrigins) {
+LogicalResult ParamInf::inferFromRVType(
+    ASTExprAnd<AnyValue> operand, size_t argIdx, ASTType expectedType,
+    PogListAttr argPogs, CallSyntax syntax,
+    OperandsNeedingReEmissionList *forwardedNeedingReEmission) {
   // Make sure the diagnostic machinery knows about our getDeclScope() so
   // parameter names get emitted correctly.
   DeclResolver::DiagnosticDeclContextChanger x(declIfKnown);
@@ -291,8 +396,9 @@ ParamInf::inferFromRVType(ASTExprAnd<AnyValue> operand, size_t argIdx,
   // Okay, we got a normal value argument convention and stripped off any
   // ArgConvention-related !lit.ref from the expected type.  See if we can
   // resolve the argument to a CValue.
-  FailureOr<SmartVariant<CValue, ASTType>> argValOr = inferCValue(
-      operand, argIdx, argPogs, syntax, expectedType, forwardedNeedingOrigins);
+  FailureOr<SmartVariant<CValue, ASTType>> argValOr =
+      inferCValue(operand, argIdx, argPogs, syntax, expectedType,
+                  forwardedNeedingReEmission);
   if (failed(argValOr))
     return failure();
   CValue argVal = dyn_cast<CValue>(*argValOr);
@@ -307,7 +413,7 @@ ParamInf::inferFromRVType(ASTExprAnd<AnyValue> operand, size_t argIdx,
   // We have a non-parametric expected type, and a wildcard type, we can
   // match any operand.
   if (sugarIsa<NameLookupArgWildcardType>(argType) &&
-      !paramFinder.hasReferences(expectedType))
+      !hasReferences(expectedType))
     return success();
 
   // TODO: Optionally compute fitness metrics (# implicit conversions,
@@ -340,7 +446,19 @@ ParamInf::inferFromRVType(ASTExprAnd<AnyValue> operand, size_t argIdx,
       // as much of a mismatch as a normal implicit conversion.  This enables
       // exact matches to be more specific, and literals to be more compatible
       // than an actual conversion.
-      ++numImplicitConversions;
+      //
+      // FIXME: We +2 on the counter when the current arg is self purely for
+      // backward compatibility reason: To support custom self type, we used to
+      // enter the function twice for self argument, so the extra count is to
+      // compensate for the old behavior.
+      // We should really instead have two separate overload sets for
+      // non-materializable and always evaluate the overloads collected from the
+      // type itself before evaluating the set collected from the nmtarget type.
+      // See `OverloadSet::lookup`.
+      if (isSelfArg(declIfKnown, argIdx, syntax, expectedType, getShared()))
+        numImplicitConversions += 2;
+      else
+        numImplicitConversions += 1;
       return success();
     }
 
@@ -366,10 +484,10 @@ ParamInf::inferFromRVType(ASTExprAnd<AnyValue> operand, size_t argIdx,
   // If the expected type has been fully resolved, check it for implicit
   // conversions using the normal type machinery.  This will handle things like
   // function pointer conversions that the code below doesn't.
-  if (!paramFinder.hasReferences(expectedType)) {
+  if (!hasReferences(expectedType)) {
     auto conversion = IREmitter::classifyImplicitConversionWithDetails(
         {argVal, operand.expr}, expectedType, getDeclScope(),
-        /*additionalAssumptions=*/{}, /*deferralCtx=*/nullptr);
+        shared.noAssumptions, /*deferralCtx=*/nullptr);
     if (conversion.isYes())
       return success();
 
@@ -393,7 +511,7 @@ ParamInf::inferFromRVType(ASTExprAnd<AnyValue> operand, size_t argIdx,
   /// we inferred a value for the parameter from previous arguments, substitute
   /// it into the expected types of subsequent arguments.  This allows us to
   /// handle dependent argument types like:
-  ///     def foo[dt: DType](p: UnsafePointer[Scalar[dt]], v:
+  ///     def foo[dt: DType](p: Pointer[Scalar[dt]], v:
   ///     Scalar[p.type.type]):
   /// where the type of 'v' depends on 'dt' being inferred.
 
@@ -409,17 +527,17 @@ ParamInf::inferFromRVType(ASTExprAnd<AnyValue> operand, size_t argIdx,
     //
     // On the other hand, if expectedType is something like 'SIMD[?, 1]' and the
     // argument is an Int8, then we need the implicit conversion to infer the
-    // base element.  Our solution to this is to rip and replace parameters that
-    // contain unbound parameters, replacing them with UnboundAttr so inference
-    // can find them.
+    // base element.  Our solution to this is to turn the parameters that
+    // contain unbound parameters into inputs of a generator, so inference can
+    // find them.
     auto getImplicitConvertTarget =
-        [&](CValue argVal, OperandsNeedingOriginsList *needingOrigins) -> Type {
+        [&](CValue argVal,
+            OperandsNeedingReEmissionList *needingReEmission) -> Type {
       CallOperands ctorOperands(CallSyntax::kImplicitConvert, operand.expr,
                                 EC_TypeParamValue, {{argVal, operand.expr}});
-      auto nonParamType =
-          expectedType.getWithUnknownParametersReplaced(getShared());
+      auto nonParamType = expectedType.extractAndRelinkParamRef(getShared());
       FailureOr<CalleeResult> pValue = OverloadSet::canConstructType(
-          nonParamType, ctorOperands, getDeclScope(), needingOrigins);
+          nonParamType, ctorOperands, getDeclScope(), needingReEmission);
       if (failed(pValue) || !pValue->isYes())
         return {};
 
@@ -431,21 +549,23 @@ ParamInf::inferFromRVType(ASTExprAnd<AnyValue> operand, size_t argIdx,
       return initSig.getUserResultType();
     };
 
-    Type targetType = getImplicitConvertTarget(argVal, forwardedNeedingOrigins);
+    Type targetType =
+        getImplicitConvertTarget(argVal, forwardedNeedingReEmission);
     if (syntax == CallSyntax::kParamBindings && targetType &&
-        forwardedNeedingOrigins && !forwardedNeedingOrigins->empty()) {
+        forwardedNeedingReEmission && !forwardedNeedingReEmission->empty()) {
       // The implicit ctor picked during `inferFromRVType` must only take one
       // argument, so the spill can only be for its first argument.
-      assertLegalForwardedOperandOrigins(*forwardedNeedingOrigins);
-      OperandNeedingOrigin forwarded = forwardedNeedingOrigins->front();
+      assertLegalForwardedReEmission(*forwardedNeedingReEmission);
+      OperandNeedingReEmission forwarded = forwardedNeedingReEmission->front();
       // Do the inference with a comptime.origin right away, we don't have to
       // wait till emission time for origin refinement PValues.
       CValue newVal;
-      if (forwarded.getArgConvention() != ArgConvention::OwnedMem)
+      if (forwarded.getNeedingOrigins().argConvention !=
+          ArgConvention::OwnedMem)
         newVal = PMBValue::getFromPValue(argVal.getIfPValue());
       else
         newVal = PMRValue::getFromPValue(argVal.getIfPValue());
-      targetType = getImplicitConvertTarget(newVal, forwardedNeedingOrigins);
+      targetType = getImplicitConvertTarget(newVal, forwardedNeedingReEmission);
       // Must succeed because the target type is already checked in the previous
       // call to `getImplicitConvertTarget`.
       assert(targetType);
@@ -486,7 +606,7 @@ ParamInf::inferFromRVType(ASTExprAnd<AnyValue> operand, size_t argIdx,
     //     dtype: DType
     //     width: Int = 1,
     // ](
-    //     self: UnsafePointer[Scalar[dtype], ...],
+    //     self: Pointer[Scalar[dtype], ...],
     //     val: SIMD[dtype, width],
     // )
     //
@@ -557,7 +677,7 @@ ParamInf::inferAndEmitOneParam(ASTExprAnd<AnyValue> binding,
   //
   // NOTE: in a non-partial binding context, `_` can be also used as a place
   // holder, in this case we don't infer it to `_`
-  if (isa_and_nonnull<UnboundAttr>(binding.ir.getIfPValue().get())) {
+  if (!binding.ir) {
     // `_` means different things when used in struct binding or call bindings,
     // for struct binding, it is a concrete unknown value; for call binding, it
     // means something to be inferred.
@@ -570,13 +690,37 @@ ParamInf::inferAndEmitOneParam(ASTExprAnd<AnyValue> binding,
     return TypedAttr(); // Deferred
   }
 
-  // If we have a UValue or something else, convert it to a PValue.
+  // If the parameter emission need to be deferred (i.e., Refining a
+  // LambdaUValue would require synthesizing a closure struct), we only want to
+  // do it if we are sure that the parameter binding is going to be used.
+  auto deferReEmissions = [&](OperandsNeedingReEmissionList &forwarded,
+                              Type expectedType) -> TypedAttr {
+    if (forwarded.empty()) // nothing to be re-emit.
+      return TypedAttr();
+
+    assertLegalForwardedReEmission(forwarded);
+    auto &toReEmitted = forwarded.front();
+    toReEmitted.operandIdx = paramIdx;
+
+    this->paramsNeedReEmissionList.emplace_back(toReEmitted, binding);
+    expectedType = evaluator.getReboundType(expectedType);
+    assert(!hasReferences(expectedType));
+    return UnknownAttr::get(expectedType);
+  };
+
+  // If we have a UValue or something else, convert it to a PValue.  We don't
+  // eagerly convert lambda to a concrete PValue, since that would require
+  // synthesizing a closure struct.
   if (!binding.ir.getIfPValue()) {
-    FailureOr<SmartVariant<CValue, ASTType>> cvOr =
-        inferCValue(binding, paramIdx, declaredParamPogs,
-                    CallSyntax::kParamBindings, expectedType);
+    OperandsNeedingReEmissionList paramNeedingReEmission;
+    FailureOr<SmartVariant<CValue, ASTType>> cvOr = inferCValue(
+        binding, paramIdx, declaredParamPogs, CallSyntax::kParamBindings,
+        expectedType, &paramNeedingReEmission);
     if (failed(cvOr))
       return failure();
+
+    if (auto deferred = deferReEmissions(paramNeedingReEmission, expectedType))
+      return deferred;
 
     CValue argVal = dyn_cast<CValue>(*cvOr);
     // If we had an initializer list this will succeed but not actually create
@@ -606,36 +750,20 @@ ParamInf::inferAndEmitOneParam(ASTExprAnd<AnyValue> binding,
   // argument.  This is a non-trivial operation because we support inferring
   // from the value directly, but also inferring as a result of implicit
   // conversions.
-  if (paramFinder.hasReferences(expectedType)) {
-    OperandsNeedingOriginsList paramOrigins;
+  if (hasReferences(expectedType)) {
+    OperandsNeedingReEmissionList paramNeedingReEmission;
     if (failed(inferFromRVType(binding, paramIdx, expectedType,
                                declaredParamPogs, CallSyntax::kParamBindings,
-                               &paramOrigins)))
+                               &paramNeedingReEmission)))
       return failure();
 
-    // inferFromRVType above might have refined the expected type.
     expectedType = evaluator.getReboundType(expectedType);
-    if (!paramOrigins.empty()) {
-      assertLegalForwardedOperandOrigins(paramOrigins);
-      // If we take the implicit conversion path and need to turn the value into
-      // a reference. The expected type must have be fully concretized in order
-      // for conversion to be successful.
-      assert(!paramFinder.hasReferences(expectedType));
 
-      if (paramOrigins.front().getArgConvention() != ArgConvention::OwnedMem)
-        binding.ir = PMBValue::getFromPValue(binding.ir.getIfPValue());
-      else
-        binding.ir = PMRValue::getFromPValue(binding.ir.getIfPValue());
-
-      // Eagerly issue the conversion right away with a comptime.origin ref.
-      return emitter
-          .emitPValue({binding.ir, binding.expr}, EC_ParameterList,
-                      expectedType)
-          .get();
-    }
+    if (auto deferred = deferReEmissions(paramNeedingReEmission, expectedType))
+      return deferred;
   }
 
-  if (paramFinder.hasReferences(expectedType)) {
+  if (hasReferences(expectedType)) {
     deferredGivenParams.set(paramIdx);
     return TypedAttr(); // Deferred.
   }
@@ -661,7 +789,7 @@ ParamInf::inferAndEmitOneParam(ASTExprAnd<AnyValue> binding,
 
     if (!IREmitter::canImplicitlyConvertToType(
             {candidate, binding.expr}, expectedType, emitter.getDeclScope(),
-            /*additionalAssumptions=*/{}, emitter.deferredTypingContext))
+            shared.noAssumptions, emitter.deferredTypingContext))
       return {};
 
     return emitter
@@ -809,7 +937,7 @@ LogicalResult ParamInf::inferFromParamList() {
       }
 
       Type mergedTypeBound;
-      if (paramFinder.hasReferences(varArgsEltType) &&
+      if (hasReferences(varArgsEltType) &&
           sugarIsa<AnyTraitType>(ASTType(varArgsEltType).extractMetaType())) {
         if (pogAssignment.posVariadicIdxs.empty()) {
           // TODO: The correct thing is to infer to `NeverTrait` such that an
@@ -851,7 +979,7 @@ LogicalResult ParamInf::inferFromParamList() {
 
         // Passing `_` to a variadic is not allowed. Users should pass `*_` to
         // unbind a variadic parameter.
-        if (isa_and_nonnull<UnboundAttr>(operand.ir.getIfPValue().get())) {
+        if (!operand.ir) {
           auto &diag = getMojoDiag(operand.expr->getLoc());
           diag << "unbound syntax (i.e. `_`) cannot be passed as a variadic "
                   "parameter";
@@ -907,6 +1035,17 @@ VerifiedParamBindings ParamInf::inferForStruct() {
   CrashReporter handler(paramBindings.getExprLoc(), "ParamInf::inferForStruct",
                         getShared());
 
+  // A failed binding drops everything it deferred. Declared first so it runs
+  // after `attachNoteOnError`.
+  DeferredTypingContext::Checkpoint deferralCheckpoint;
+  if (deferredTypingContext)
+    deferralCheckpoint = deferredTypingContext->getCheckpoint();
+  bool succeeded = false;
+  auto rollbackOnFailure = llvm::scope_exit([&]() {
+    if (!succeeded && deferredTypingContext)
+      deferredTypingContext->rollback(deferralCheckpoint);
+  });
+
   auto attachNoteOnError = llvm::scope_exit([&]() {
     if (diag.hasErrorEmitted() && declIfKnown) {
       auto *defDecl = llvm::dyn_cast<DefASTDecl>(declIfKnown);
@@ -916,25 +1055,6 @@ VerifiedParamBindings ParamInf::inferForStruct() {
         diag.attachNote(*declIfKnown)
             << "'" << *declIfKnown->getUserNameIfOperation()
             << "' declared here";
-      }
-    }
-
-    // Skip the unprovable-constraint diagnostic when the caller has asked
-    // the inference state to discard errors (i.e. it's filtering candidates,
-    // not committing to this binding).
-    if (!diag.isDiscarding() && !bodyUnprovableConstraints.empty()) {
-      // If the caller installed a deferred typing context, record
-      // the body-unprovable constraints there and suppress the error.
-      // Otherwise, fall back to the existing hard-error path.
-      if (deferredTypingContext) {
-        SMLoc deferralLoc = paramBindings.getExprLoc();
-        for (ConstraintAttr c : bodyUnprovableConstraints)
-          deferredTypingContext->deferredConstraints.push_back(
-              {c, deferralLoc});
-      } else {
-        emitUnprovableConstraintsFromFitness(
-            bodyUnprovableConstraints, paramBindings.shared,
-            paramBindings.getExprLoc(), declIfKnown);
       }
     }
   });
@@ -958,11 +1078,33 @@ VerifiedParamBindings ParamInf::inferForStruct() {
   if (failed(checkBodyConstraints()))
     return {};
 
-  ParameterExprArrayAttr rawBindings = ParameterExprArrayAttr::get(
-      getShared().getContext(), evaluator.getIndexBindings());
+  // Skip the unprovable-constraint diagnostic when the caller has asked
+  // the inference state to discard errors (i.e. it's filtering candidates,
+  // not committing to this binding).
+  if (!diag.isDiscarding() && !bodyUnprovableConstraints.empty()) {
+    // If the caller installed a deferred typing context, record
+    // the body-unprovable constraints there and suppress the error.
+    // Otherwise, fall back to the existing hard-error path.
+    if (deferredTypingContext) {
+      // if we have a deferred type context, all unprovable constraints will
+      // be passed over, for the current inference, mark them as discharged.
+      dischargedBodyConstraints.set();
+      for (ConstraintAttr c : bodyUnprovableConstraints)
+        deferredTypingContext->addInconclusive(c, paramBindings.getExprLoc());
+    } else {
+      emitUnprovableConstraintsFromFitness(
+          bodyUnprovableConstraints, paramBindings.shared,
+          paramBindings.getExprLoc(), declIfKnown);
+    }
+  }
+
+  succeeded = true;
+  auto rawBindings = ParamsBindingArrayAttr::get(getShared().getContext(),
+                                                 evaluator.getIndexBindings());
   return VerifiedParamBindings(rawBindings,
                                std::move(dischargedBodyConstraints),
-                               evaluator.getEvaluationContext());
+                               shared.getEvaluationContext(), getDeclScope(),
+                               std::move(paramsNeedReEmissionList));
 }
 
 // Infer any missing parameter from defaulted value (this is supposed to be
@@ -976,13 +1118,10 @@ LogicalResult ParamInf::inferFromDefaults() {
 
     value = evaluator.getReboundAttribute(value);
 
-    // Don't try to infer from default values that have unresolved references
-    // to other parameters.
-    //
-    // TODO: If the references points to a `_` parameter, we might still want to
-    // install it without erasing the index reference.
-    if (paramFinder.hasReferences(value))
-      return success();
+    // A default value can refer to other parameters of the current parameter
+    // scope; quote it before pulling it out.
+    if (hasReferences(value))
+      value = QuoteAttr::get(value);
 
     ASTType argType = evaluator.getReboundType(declaredParamTypes[idx]);
     FailureOr<TypedAttr> paramVal = inferAndEmitOneParam(
@@ -1069,6 +1208,14 @@ LogicalResult ParamInf::inferFromDefaults() {
           ASTType(evaluator.getReboundType(declaredParamTypes[idx]))
               .getParameterListInfo();
 
+      // If the element type still refers to an uninferred parameter, we cannot
+      // synthesize an empty list for it: the list binding would refer to a
+      // parameter that ends up unbound, which specialization cannot handle.
+      // Leave the variadic uninferred so it reports the normal inference
+      // failure instead.
+      if (hasReferences(varArgsEltType))
+        continue;
+
       // If there are no values, default to an empty list.
       if (isa<ParamIndexRefAttr>(expectedValueList)) {
         auto paramVA = ParamListAttr::get(
@@ -1147,25 +1294,16 @@ void ParamInf::inferOriginParams() {
     // type is fully resolved, we can go ahead and instantiate it.
     if (auto paramType =
             sugarDynCast<LIT::StructType>(declaredParamTypes[idx])) {
-      if (paramType.getSymbol().getLeafReference().strref() == "Origin" &&
-          paramType.getParamValues().size() == 2 &&
-          isa<OriginType>(paramType.getParamValues()[1].getType())) {
+      if (ASTType(paramType).isOriginStruct()) {
         IREmitter emitter(getDeclScope(), EC_TypeParamValue);
 
         paramType = cast<LIT::StructType>(evaluator.getReboundType(paramType));
         // Make sure the origin type is fully resolved before instantiating it.
-        if (paramFinder.hasReferences(paramType))
+        if (hasReferences(paramType))
           continue;
 
         auto origin = // Get the Origin value.
             evaluator.getReboundAttribute(paramType.getParamValues()[1]);
-
-        // If the !lit.origin is unbound, then we have a partial binding - don't
-        // bind a concrete Origin around an unbound Origin, just let other
-        // things leave it unbound also.  We don't want things like
-        // Span[mut=False] to bind the Origin.
-        if (isa<UnboundAttr>(origin))
-          continue;
 
         TypedAttr paramVal =
             emitter.getStdlibOriginOf(origin, getDeclScope().getLoc());
@@ -1225,8 +1363,8 @@ LogicalResult ParamInf::inferFromBodyConstraints() {
     // has unbound parameters.
     TypedAttr lhs = evaluator.getReboundAttribute(eq.first);
     TypedAttr rhs = evaluator.getReboundAttribute(eq.second);
-    bool lhsOpen = paramFinder.hasReferences(lhs);
-    bool rhsOpen = paramFinder.hasReferences(rhs);
+    bool lhsOpen = hasReferences(lhs);
+    bool rhsOpen = hasReferences(rhs);
     if (lhsOpen == rhsOpen)
       continue;
 
@@ -1307,10 +1445,8 @@ LogicalResult ParamInf::finalizeWithUnbound() {
   // to unboundAttr.
   for (auto [idx, pog] : llvm::enumerate(declaredParamPogs.getPogs())) {
     TypedAttr inferred = evaluator.getIndexBindings()[idx];
-    if (inferred) {
-      assert(!sugarIsa<UnboundAttr>(inferred));
+    if (inferred)
       continue;
-    }
 
     bool installUnbound = [&]() -> bool {
       // Call must produce a concrete type
@@ -1337,7 +1473,17 @@ LogicalResult ParamInf::finalizeWithUnbound() {
     if (installUnbound) {
       Type targetType =
           evaluator.getReboundType(getCanonicalType(declaredParamTypes[idx]));
-      evaluator.overwriteIndexBinding(idx, UnboundAttr::get(targetType));
+      // Declare an implicit parameter for the hole if supported.
+      if (deferredTypingContext &&
+          deferredTypingContext->canDeclareImplicitParams()) {
+        ParamDeclAttr implicitParam =
+            deferredTypingContext->declareImplicitParam(
+                targetType, pog.getName(), paramBindings.getExprLoc());
+        evaluator.overwriteIndexBinding(idx,
+                                        ParamDeclRefAttr::get(implicitParam));
+        continue;
+      }
+      evaluator.overwriteIndexBinding(idx, TypedAttr());
       continue;
     }
 
@@ -1362,22 +1508,30 @@ LogicalResult ParamInf::finalizeWithUnbound() {
 // CallParamInf Implementation
 //===----------------------------------------------------------------------===//
 
-CallParamInf::CallParamInf(const ParamBindings &paramBinding,
-                           ArrayRef<Type> declaredParamTypes,
-                           PogListAttr declaredParamPogs,
-                           bool allowImplicitConversions, ASTDecl *declIfDirect,
-                           bool discardError,
-                           FnTypeGeneratorType calleeSignature,
-                           const CallOperands &callOperands,
-                           const CallOperands::PogAssignment &pogAssignment,
-                           OperandsNeedingOriginsList &operandsNeedingOrigins,
-                           ArrayRef<ConstraintAttr> additionalAssumptions)
+CallParamInf::CallParamInf(
+    const ParamBindings &paramBinding, ArrayRef<Type> declaredParamTypes,
+    PogListAttr declaredParamPogs, bool allowImplicitConversions,
+    ASTDecl *declIfDirect, bool discardError,
+    FnTypeGeneratorType calleeSignature, const CallOperands &callOperands,
+    const CallOperands::PogAssignment &pogAssignment,
+    OperandsNeedingReEmissionList &operandsNeedingReEmission,
+    TypedAttr additionalAssumptions)
     : ParamInf(paramBinding, declaredParamTypes, declaredParamPogs,
                allowImplicitConversions, declIfDirect, discardError,
-               /*deferredTypingContext=*/nullptr, additionalAssumptions),
+               additionalAssumptions),
       calleeSignature(calleeSignature), callOperands(callOperands),
       pogAssignment(pogAssignment),
-      operandsNeedingOrigins(operandsNeedingOrigins) {}
+      operandsNeedingReEmission(operandsNeedingReEmission) {}
+
+/// Returns true if binding the value that `refType` refers to an argument with
+/// `convention` copies the value out of its address space.
+static bool copiesOutOfAddressSpace(RefType refType, ArgConvention convention) {
+  // Only a 'ref' argument can take a value outside the default address space in
+  // place.
+  if (convention == ArgConvention::Ref || convention == ArgConvention::MutRef)
+    return false;
+  return !refType.isDefaultAddrSpace();
+}
 
 /// Check the expected type against the provided operand. This identifies any
 /// problems with the operand type, which it handled by emitting a diagnostic
@@ -1421,10 +1575,16 @@ LogicalResult CallParamInf::inferOneOperand(ASTExprAnd<AnyValue> operand,
 
   // We'll bind the next provided value.
   switch (expectedConvention) {
+  case ArgConvention::Unresolved:
+    llvm_unreachable("unresolved convention in a resolved signature");
   case ArgConvention::OwnedReg:
   case ArgConvention::ByRefResult:
   case ArgConvention::ByRefError:
     llvm_unreachable("not used by the mojo parser");
+  case ArgConvention::PackImmMem:
+  case ArgConvention::PackMut:
+  case ArgConvention::PackOwnedMem:
+    llvm_unreachable("operands of a pack argument are matched as variadics");
   case ArgConvention::Mut: {
     // The actual value must be an lvalue if callee takes things by-ref.
     auto argVal = operand.ir.getIfLValue();
@@ -1491,9 +1651,10 @@ LogicalResult CallParamInf::inferOneOperand(ASTExprAnd<AnyValue> operand,
       // here (instead of in matchTypes) because function arguments can be
       // rebound when origins disagree, but this isn't correct/possible in
       // arbitrary nested positions.
-      if (!paramFinder.hasReferences(expectedType)) {
+      if (!hasReferences(expectedType)) {
         if (!IREmitter::canZeroCostConvert(valueRefType, expectedType,
-                                           getShared(), getDeclScope())
+                                           getShared(), getDeclScope(),
+                                           getShared().noAssumptions)
                  .isTrue()) {
           emitWrongTypeDiag(expectedType);
           return failure();
@@ -1568,23 +1729,23 @@ LogicalResult CallParamInf::inferOneOperand(ASTExprAnd<AnyValue> operand,
   }
 
   // Call the core matching logic after handling the convention.
-  OperandsNeedingOriginsList forwardedNeedingOrigins;
+  OperandsNeedingReEmissionList forwardedNeedingReEmission;
   if (failed(inferFromRVType(operand, argIdx, expectedRVType, argPogs,
-                             callOperands.syntax, &forwardedNeedingOrigins)))
+                             callOperands.syntax, &forwardedNeedingReEmission)))
     return failure();
 
   // TODO: We can potentially generalize beyond `operand.ir.getIfCValue()`?
-  if (!needsArgInMemory && !forwardedNeedingOrigins.empty()) {
+  if (!needsArgInMemory && !forwardedNeedingReEmission.empty()) {
     // In order to construct the current argument, we need to to invoke a
     // implicit conversion that turns the argument into a memory value.  Keep
     // the conversion's signature and argument index, since the spill has to
     // satisfy the constructor rather than this call.
-    OperandNeedingOrigin forwarded = forwardedNeedingOrigins.front();
-    assertLegalForwardedOperandOrigins(forwardedNeedingOrigins);
+    OperandNeedingReEmission forwarded = forwardedNeedingReEmission.front();
+    assertLegalForwardedReEmission(forwardedNeedingReEmission);
 
     // Adjust the operand idx.
     forwarded.operandIdx = operandIdx;
-    operandsNeedingOrigins.push_back(forwarded);
+    operandsNeedingReEmission.push_back(forwarded);
   }
 
   // We may have refined expectedRVType.
@@ -1595,13 +1756,22 @@ LogicalResult CallParamInf::inferOneOperand(ASTExprAnd<AnyValue> operand,
   // selected from the overload set, but with the argument in a temporary
   // vardecl.
   if (needsArgInMemory)
-    operandsNeedingOrigins.push_back(
-        {operandIdx, argIdx, expectedRVType, calleeSignature});
+    operandsNeedingReEmission.push_back(
+        OperandNeedingReEmission::getNeedingOrigin(
+            operandIdx, expectedRVType,
+            getSpillConvention(calleeSignature, argIdx)));
 
   // If a register-passable type is being passed in-memory, remember this.
   if (expectedConvention != ArgConvention::ImmReg &&
       expectedRVType.isRegisterPassable(operand.expr->getLoc(), getShared()))
     ++numMismatchedConventions;
+
+  // Penalize a copy out of the operand's address space as much as an implicit
+  // copy, so an overload that takes the operand by 'ref' in its own address
+  // space is preferred.
+  if (operand.ir.isMValue() &&
+      copiesOutOfAddressSpace(operand.ir.getMValueType(), expectedConvention))
+    numMismatchedConventions += 2;
 
   // Allow overloading on "owned" vs "by-ref" arguments.
   // If the argument convention is owned but the operand is not an RValue then
@@ -1631,10 +1801,10 @@ LogicalResult CallParamInf::inferOneOperand(ASTExprAnd<AnyValue> operand,
 
 /// This method is called for ByRefResult arguments of the callee.  It checks to
 /// see if the callee has a parametric address space or origin. If so, it looks
-/// at the ExprDest the call is being emitted into and infers the desired
-/// values, or marks it as needing to be spilled if not.
+/// at the result slot or the ExprDest the call is being emitted into and infers
+/// the desired values, or marks it as needing to be spilled if not.
 LogicalResult CallParamInf::inferResultSlot(RefType expectedRef, size_t argIdx,
-                                            const ExprDest &dest) {
+                                            const CallOperands &operands) {
 
   // Penalize generic code slightly.
   if (ASTType(expectedRef.getElementType())
@@ -1642,24 +1812,29 @@ LogicalResult CallParamInf::inferResultSlot(RefType expectedRef, size_t argIdx,
                               getShared()))
     ++numMismatchedConventions;
 
-  bool needsAddrSpace =
-      paramFinder.hasReferences(expectedRef.getAddressSpace());
-  bool needsOrigin = paramFinder.hasReferences(expectedRef.getOrigin());
+  bool needsAddrSpace = hasReferences(expectedRef.getAddressSpace());
+  bool needsOrigin = hasReferences(expectedRef.getOrigin());
   if (!needsAddrSpace && !needsOrigin)
     return success(); // Nothing to do.
 
   RefType actualRef;
+  MLValue mlDest = operands.resultSlot;
+  if (!mlDest)
+    mlDest = operands.dest.getDirectMLValueIfPresent();
+
   // If we have a concrete MLValue, we can use it to infer the desired values.
-  if (MLValue mlDest = dest.getDirectMLValueIfPresent()) {
+  if (mlDest) {
     actualRef = mlDest.getRefType();
   } else {
     // If the ExprDest lacks a concrete MLValue, we can't infer anything. We
-    // need the caller to spill the result into a buffer and reinfer us. Until
-    // then, bind it as AnyOrigin to avoid failing to infer the parameters.
-
-    operandsNeedingOrigins.push_back({OperandNeedingOrigin::kExprDestOperandIdx,
-                                      argIdx, expectedRef.getElementType(),
-                                      calleeSignature});
+    // need the caller to spill the result into a temporary (the result slot)
+    // and reinfer us. Until then, bind it as AnyOrigin to avoid failing to
+    // infer the parameters.
+    operandsNeedingReEmission.push_back(
+        OperandNeedingReEmission::getNeedingOrigin(
+            OperandNeedingReEmission::kExprDestOperandIdx,
+            expectedRef.getElementType(),
+            getSpillConvention(calleeSignature, argIdx)));
 
     if (needsOrigin)
       actualRef = expectedRef.getWithOrigin(
@@ -1672,69 +1847,26 @@ LogicalResult CallParamInf::inferResultSlot(RefType expectedRef, size_t argIdx,
   ParamMatcher matcher(getGivenBindings().callExpr, *this,
                        /*allowImplicitConversions=*/false);
 
+  SMLoc loc = getGivenBindings().callExpr->getLoc();
   if (failed(matcher.matchSingleEltStruct(actualRef.getAddressSpace(),
-                                          expectedRef.getAddressSpace())) ||
-      failed(matcher.matchSingleEltStruct(actualRef.getOrigin(),
-                                          expectedRef.getOrigin())))
+                                          expectedRef.getAddressSpace()))) {
+    auto &diag = getMojoDiag(loc);
+    diag << "cannot initialize a value in address space "
+         << ASTType::getAddressSpaceForDisplay(actualRef.getAddressSpace())
+         << " with an initializer for address space "
+         << ASTType::getAddressSpaceForDisplay(expectedRef.getAddressSpace());
+    matcher.failureReason->addExplanation(diag);
     return failure();
+  }
+  if (failed(matcher.matchSingleEltStruct(actualRef.getOrigin(),
+                                          expectedRef.getOrigin()))) {
+    auto &diag = getMojoDiag(loc);
+    diag << "cannot initialize a value with origin " << actualRef.getOrigin()
+         << " with an initializer for origin " << expectedRef.getOrigin();
+    matcher.failureReason->addExplanation(diag);
+    return failure();
+  }
   return success();
-}
-
-/// Given an incomplete parameter binding set, try to infer parameters on Self
-/// of a method from the first argument.
-LogicalResult CallParamInf::inferCTADParams() {
-  // Consider "conditional conformance" cases like:
-  //     struct X[A: AnyType]:
-  //       def foo[B: Movable](self: X[B]): ...
-  //
-  // When resolving a function call like `someX.foo()`, we install the
-  // bindings for 'A' from the typeof(someX) when resolving the
-  // AttributeRefExpr and then infer 'B' from someX again.
-  //
-  // However, when we have something like `X.foo(someX)` we cannot install the
-  // bindings for 'A' at AttributeRef resolution time, and 'someX' is only
-  // bound by parameter inference to 'B'.  Notice this and infer the parameter
-  // directly from A.  This is also important for operator resolution, which
-  // works effectively the same way.
-  //
-  // TODO: Provide a first class representation for conditional conformance
-  // that doesn't have us shadowing parameters like this!
-
-  // We can only do this if we have an argument.
-  assert(!callOperands.empty() && !callOperands[0].keyword &&
-         "init should have positional self argument");
-
-  auto selfConvention = calleeSignature.getArgConventions()[0];
-  ASTType declaredSelfType = RefType::stripRefConvention(
-      calleeSignature.getArgument(0), selfConvention);
-
-  // Get the ASTDecl for the declared self type.  This will give us the struct
-  // that we are referring to without bound parameters.
-  auto *decl =
-      cast_or_null<StructASTDecl>(declaredSelfType.getDecl(getShared()));
-  if (!decl)
-    return success();
-
-  // Get the Self type, with parameters bound to the structs CTAD parameters.
-  ASTType selfType = decl->getSelfType();
-  if (!selfType)
-    return success();
-
-  // We need to convert named parameters like "T", which are ParamDeclRefAttr
-  // into ParamIndexRefAttr(0) style of representation.
-  IndexRefRemapper remapper(decl->getOp().getParams(), /*resultParams*/ {});
-  selfType = remapper.replace(selfType.mlirType);
-
-  // If passing self by reference, wrap the Self type with the RefType
-  // paraphernalia like origins.
-  if (hasAddress(selfConvention))
-    selfType = sugarCast<RefType>(calleeSignature.getArgument(0))
-                   .getWithElement(selfType);
-
-  // Infer the first operand against this type - it was presumably already
-  // inferred against the methods declared type of 'self' as well.
-  return inferOneOperand(callOperands[0], /*operandIdx*/ 0, /*argIdx*/ 0,
-                         selfType, selfConvention);
 }
 
 LogicalResult CallParamInf::inferOptionalLiteralSize() {
@@ -1771,6 +1903,51 @@ LogicalResult CallParamInf::inferOptionalLiteralSize() {
   return success();
 }
 
+RefPackType CallParamInf::checkUnpackedPack(const OperandValue &operand,
+                                            ASTType expectedPackType) {
+  // The user can try to unpack a value that is not a pack, such as a List.
+  // FIXME: This is wrong for UValues.
+  ASTType actualPackType = operand.ir.getRValueTypeIfResolvable();
+  ASTDecl *actualDecl =
+      actualPackType ? actualPackType.getDecl(getShared()) : nullptr;
+  if (!actualDecl || actualDecl != expectedPackType.getDecl(getShared())) {
+    auto &diag = getMojoDiag(operand.expr->getLoc());
+    diag << "cannot unpack value";
+    if (actualPackType)
+      diag << " of type " << actualPackType;
+    diag << " into a variadic pack argument; expected a VariadicPack";
+    return {};
+  }
+
+  ASTType::VariadicPackInfo actualInfo = actualPackType.getVariadicPackInfo();
+  ASTType::VariadicPackInfo expectedInfo =
+      expectedPackType.getVariadicPackInfo();
+  if (actualInfo.isOwned != expectedInfo.isOwned) {
+    auto &diag = getMojoDiag(operand.expr->getLoc());
+    diag << "cannot unpack a variadic pack into a call that requires a "
+            "different ownership. Expected "
+         << expectedInfo.isOwned << ", got " << actualInfo.isOwned;
+    return {};
+  }
+
+  RefPackType actualRefPackType =
+      actualPackType.getVariadicPackInfo(getShared());
+  RefPackType expectedRefPackType =
+      expectedPackType.getVariadicPackInfo(getShared());
+  auto actualMutable = actualRefPackType.getOriginType().getIsMutable();
+  auto expectedMutable = expectedRefPackType.getOriginType().getIsMutable();
+  auto bothMutable =
+      ParamOperatorAttr::get(POC::And, actualMutable, expectedMutable);
+  if (!isEqualCanon(bothMutable, expectedMutable)) {
+    auto &diag = getMojoDiag(operand.expr->getLoc());
+    diag << "cannot unpack a variadic pack into a call that requires a "
+            "stricter mutability. Expected "
+         << expectedMutable << ", got " << actualMutable;
+    return {};
+  }
+  return actualRefPackType;
+}
+
 VerifiedParamBindings CallParamInf::inferForCall() {
   isInferForStruct = false;
 
@@ -1803,8 +1980,7 @@ VerifiedParamBindings CallParamInf::inferForCall() {
       // infer result origin/address space from it.
       if (expectedConvention == ArgConvention::ByRefResult) {
         auto expectedRef = sugarCast<RefType>(expectedType);
-        if (failed(inferResultSlot(expectedRef, expectedArgIdx,
-                                   callOperands.dest)))
+        if (failed(inferResultSlot(expectedRef, expectedArgIdx, callOperands)))
           return {};
       } else {
         assert(expectedConvention == ArgConvention::ByRefError &&
@@ -1936,9 +2112,10 @@ VerifiedParamBindings CallParamInf::inferForCall() {
       // The value isn't in memory (or isn't usable in memory) yet.  We will
       // tell call emission that it needs to dump it in memory and try again
       // to use this callee.  Until then, we use AnyOrigin as a placeholder.
-      operandsNeedingOrigins.push_back({operandIdx, argIdx,
-                                        evaluator.getReboundType(expectedType),
-                                        calleeSignature});
+      operandsNeedingReEmission.push_back(
+          OperandNeedingReEmission::getNeedingOrigin(
+              operandIdx, evaluator.getReboundType(expectedType),
+              getSpillConvention(calleeSignature, argIdx)));
       return AnyOriginAttr::get(expectedOriginType);
     };
 
@@ -1982,9 +2159,10 @@ VerifiedParamBindings CallParamInf::inferForCall() {
       SmallVector<TypedAttr> argOrigins;
       for (auto operandIdx : pogAssignment.posVariadicIdxs) {
         auto &operand = callOperands[operandIdx];
+        assert(operand.unpackStyle != ArgUnpackStyle::kStarStar &&
+               "`assignToPogs` never assigns a '**' unpack to a variadic");
 
-        if (operand.unpackStyle == ArgUnpackStyle::kStar ||
-            operand.unpackStyle == ArgUnpackStyle::kStarStar) {
+        if (operand.unpackStyle == ArgUnpackStyle::kStar) {
           getMojoDiag(operand.expr->getLoc())
               << "cannot unpack a value into a variadic argument";
           return {};
@@ -2028,52 +2206,16 @@ VerifiedParamBindings CallParamInf::inferForCall() {
       size_t operandIdx = pogAssignment.posVariadicIdxs[0];
       auto &operand = callOperands[operandIdx];
 
-      ASTType actualPackType = // FIXME: This is wrong for UValues.
-          operand.ir.getRValueTypeIfResolvable();
-      assert(actualPackType &&
-             "unpacked positional operand must have a resolvable type");
-
-      // Check that the actual type is the same struct type as the expected
-      // VariadicPack. If not, the user tried to unpack a non-pack type
-      // (e.g., a List) which is not allowed.
-      ASTDecl *actualDecl = actualPackType.getDecl(getShared());
-      ASTDecl *expectedDecl = variadicPackType.getDecl(getShared());
-      if (!actualDecl || actualDecl != expectedDecl) {
-        auto &diag = getMojoDiag(operand.expr->getLoc());
-        diag << "cannot unpack value of type " << actualPackType
-             << " into a variadic pack argument; expected a VariadicPack";
+      RefPackType actualRefPackType =
+          checkUnpackedPack(operand, variadicPackType);
+      if (!actualRefPackType)
         return {};
-      }
-
-      ASTType::VariadicPackInfo actualInfo =
-          actualPackType.getVariadicPackInfo();
-      if (actualInfo.isOwned != expectedInfo.isOwned) {
-        auto &diag = getMojoDiag(operand.expr->getLoc());
-        diag << "cannot unpack a variadic pack into a call that requires a "
-                "different ownership. Expected "
-             << expectedInfo.isOwned << ", got " << actualInfo.isOwned;
-        return {};
-      }
 
       // Skip matching the origin, since the expected origin is an implicit
       // origin that will be filled in during call emission. Just make sure
       // that the element types match.
-      RefPackType actualRefPackType =
-          actualPackType.getVariadicPackInfo(getShared());
       RefPackType expectedRefPackType =
           variadicPackType.getVariadicPackInfo(getShared());
-
-      auto actualMutable = actualRefPackType.getOriginType().getIsMutable();
-      auto expectedMutable = expectedRefPackType.getOriginType().getIsMutable();
-      auto bothMutable =
-          ParamOperatorAttr::get(POC::And, actualMutable, expectedMutable);
-      if (!isEqualCanon(bothMutable, expectedMutable)) {
-        auto &diag = getMojoDiag(operand.expr->getLoc());
-        diag << "cannot unpack a variadic pack into a call that requires a "
-                "stricter mutability. Expected "
-             << expectedMutable << ", got " << actualMutable;
-        return {};
-      }
 
       ParamMatcher matcher(operand.expr, *this, allowImplicitConversions);
       // Helper to format a diagnostic. `actualSide` and `expectedSide` get
@@ -2123,6 +2265,17 @@ VerifiedParamBindings CallParamInf::inferForCall() {
     ParamListAttr eltsTypesIfResolved =
         dyn_cast<ParamListAttr>(packType.getVariadic());
 
+    // A call such as `f(a, *p, b)` concatenates. Each run of plain operands is
+    // one segment, and each unpacked pack is its own segment. The list of the
+    // pack is the concatenation of the lists of the segments. The number of
+    // elements in an unpacked pack can be unknown at this time.
+    bool hasUnpackedOperand =
+        llvm::any_of(pogAssignment.posVariadicIdxs, [&](size_t operandIdx) {
+          return callOperands[operandIdx].unpackStyle == ArgUnpackStyle::kStar;
+        });
+    if (hasUnpackedOperand)
+      eltsTypesIfResolved = {};
+
     // Verify that the number of elements in the pack matches the arguments.
     if (eltsTypesIfResolved && eltsTypesIfResolved.getValues().size() !=
                                    pogAssignment.posVariadicIdxs.size()) {
@@ -2138,23 +2291,73 @@ VerifiedParamBindings CallParamInf::inferForCall() {
       return {};
     }
 
+    auto variadicType =
+        sugarCast<ParamListType>(packType.getVariadic().getType());
+
     SmallVector<TypedAttr> types;
     SmallVector<TypedAttr> argOrigins;
+    SmallVector<TypedAttr> segmentLists;
+    size_t runStart = 0;
+    auto flushRun = [&] {
+      if (types.size() == runStart)
+        return;
+      segmentLists.push_back(ParamListAttr::get(
+          ArrayRef(types).drop_front(runStart), variadicType));
+      runStart = types.size();
+    };
+
     IREmitter emitter(getDeclScope(), EC_TypeParamValue);
     const ExprNode *packArgExpr = nullptr;
     for (auto operandIdx : pogAssignment.posVariadicIdxs) {
       const auto &operand = callOperands[operandIdx];
-
-      if (operand.unpackStyle == ArgUnpackStyle::kStar ||
-          operand.unpackStyle == ArgUnpackStyle::kStarStar) {
-        getMojoDiag(operand.expr->getLoc())
-            << "concatenating unpacked positional arguments is not supported";
-        return {};
-      }
+      assert(operand.unpackStyle != ArgUnpackStyle::kStarStar &&
+             "`assignToPogs` never assigns a '**' unpack to a pack");
 
       // Remember the first argument expression for the pack.
       if (packArgExpr == nullptr)
         packArgExpr = operand.expr;
+
+      if (operand.unpackStyle == ArgUnpackStyle::kStar) {
+        if (calleeSignature.getVariadicConvention(expectedArgIdx) ==
+            ArgConvention::OwnedMem) {
+          getMojoDiag(operand.expr->getLoc())
+              << "cannot concatenate an unpacked pack into an owned variadic "
+                 "pack";
+          return {};
+        }
+        RefPackType actualRefPackType =
+            checkUnpackedPack(operand, variadicPackType);
+        if (!actualRefPackType)
+          return {};
+
+        // A pack of a refining trait gets an upcast. ParamMatcher does the
+        // same when it forwards a complete pack.
+        TypedAttr segmentList = actualRefPackType.getVariadic();
+        ASTType actualTrait = actualRefPackType.getParamListElementType();
+        if (!actualTrait.isEqualCanon(elementType)) {
+          FailureOr<ConstraintResult> upcastable =
+              IREmitter::canMetaTypeUpCastToWithDetails(
+                  getShared(), operand.expr->getLoc(), actualTrait,
+                  ASTType(elementType), &getDeclScope(),
+                  /*scopeDependent=*/nullptr);
+          if (failed(upcastable) || !upcastable->isYes()) {
+            auto &diag = getMojoDiag(operand.expr->getLoc());
+            diag << "cannot unpack a pack of " << actualTrait
+                 << " into a pack of " << elementType;
+            return {};
+          }
+        }
+        // The concatenated lists must have the same type. A trait that is
+        // only a different spelling of the same trait also gets an upcast.
+        if (segmentList.getType() != variadicType)
+          segmentList = UpcastAttr::get(variadicType, segmentList);
+
+        flushRun();
+        segmentLists.push_back(segmentList);
+        argOrigins.push_back(OriginMutCastAttr::get(
+            actualRefPackType.getOrigin(), expectedOriginType));
+        continue;
+      }
 
       // If the element types for the pack were specified, convert the value
       // to that type.
@@ -2195,7 +2398,7 @@ VerifiedParamBindings CallParamInf::inferForCall() {
         // into matchType at some point!
         auto conversion = IREmitter::classifyImplicitConversionWithDetails(
             {eltTypeValue, operand.expr}, elementType, emitter.getDeclScope(),
-            /*additionalAssumptions=*/{},
+            shared.noAssumptions,
             /*deferralCtx=*/nullptr);
         if (!conversion.isYes()) {
           // Packs cannot be constrained by concrete types so elementType is
@@ -2261,14 +2464,20 @@ VerifiedParamBindings CallParamInf::inferForCall() {
     if (failed(matcher.matchParams(commonOrigin, packType.getOrigin())))
       return {};
 
-    // Infer the value of type list from the types we have.
-    auto variadicType =
-        sugarCast<ParamListType>(packType.getVariadic().getType());
-
     // If there are no arguments for the pack, use the location of the call.
     if (!packArgExpr)
       packArgExpr = getGivenBindings().getExpr();
-    auto actualVA = ParamListAttr::get(types, variadicType);
+
+    // Infer the value of type list from the types we have.
+    TypedAttr actualVA;
+    if (hasUnpackedOperand) {
+      flushRun();
+      actualVA = segmentLists.size() == 1
+                     ? segmentLists.front()
+                     : ParamListConcatAttr::get(segmentLists);
+    } else {
+      actualVA = ParamListAttr::get(types, variadicType);
+    }
     if (succeeded(matcher.matchParams(actualVA, packType.getVariadic()))) {
       // Now that we bound the elements of the TypeList, we can infer the
       // value of the TypeList struct.
@@ -2279,38 +2488,25 @@ VerifiedParamBindings CallParamInf::inferForCall() {
       continue;
     }
 
+    // The position of a plain operand in a resolved list can depend on the
+    // length of an unpacked pack. Thus, plain operands do not get an implicit
+    // conversion to the resolved element types.
+    if (hasUnpackedOperand && isa<ParamListAttr>(packType.getVariadic())) {
+      getMojoDiag({packArgExpr->getLoc()})
+          << "element types " << actualVA
+          << " of the concatenated pack do not match the specified element "
+             "types "
+          << packType.getVariadic()
+          << "; operands are not converted when a pack is unpacked";
+      return {};
+    }
+
     // FIXME: This is a bad error, we could improve it.
     size_t numOperands = pogAssignment.posVariadicIdxs.size();
     MojoInflightDiag &diag = getMojoDiag({packArgExpr->getLoc()});
     diag << "assigning " << numOperands << " operand" << plural(numOperands)
          << " to an unresolvable variadic pack argument";
     return {};
-  }
-
-  // Check to see if this is a CTAD parameter - a parameter on the struct
-  // that encloses the method.  Consider "conditional conformance" cases like:
-  //     struct X[A: AnyType]:
-  //       def foo[B: Movable](self: X[B]): ...
-  // When resolving a function call like `someX.foo()`, we install the
-  // bindings for 'A' from the typeof(someX) when resolving the
-  // AttributeRefExpr and then infer 'B' from someX again.
-  //
-  // However, when we have something like `X.foo(someX)` we cannot install the
-  // bindings for 'A' at AttributeRef resolution time, and 'someX' is only
-  // bound by parameter inference to 'B'.  Notice this and infer the parameter
-  // directly from A.  This is also important for operator resolution, which
-  // works effectively the same way.
-  //
-  // TODO: Provide a first class representation for conditional conformance
-  // that doesn't have us shadowing parameters like this!
-  // A trait member's enclosing declaration is a trait rather than a struct, so
-  // the struct-shaped CTAD inference never applies to one.
-  if (auto *fnDecl = dyn_cast_if_present<DefASTDecl>(declIfKnown)) {
-    auto fnOp = fnDecl->getOp();
-    if (!fnOp.getIsStatic() && isa<StructDeclOp>(fnOp->getParentOp())) {
-      if (failed(inferCTADParams()))
-        return {};
-    }
   }
 
   // Fills in any inferrable origin parameters.
@@ -2341,9 +2537,10 @@ VerifiedParamBindings CallParamInf::inferForCall() {
   if (failed(checkBodyConstraints(paramBindings.additionalConstraints)))
     return {};
 
-  ParameterExprArrayAttr rawBindings = ParameterExprArrayAttr::get(
-      getShared().getContext(), evaluator.getIndexBindings());
+  auto rawBindings = ParamsBindingArrayAttr::get(getShared().getContext(),
+                                                 evaluator.getIndexBindings());
   return VerifiedParamBindings(rawBindings,
                                std::move(dischargedBodyConstraints),
-                               evaluator.getEvaluationContext());
+                               shared.getEvaluationContext(), getDeclScope(),
+                               std::move(paramsNeedReEmissionList));
 }

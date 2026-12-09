@@ -12,7 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 #
 # Per-kernel fuzz target: fused_qk_rope_ragged
-# (the MiniMax-M3 ragged paged-KV RoPE op `mo.fused_qk_rope.ragged.paged`;
+# (the MiniMax-M3 ragged paged-KV RoPE op `kv_cache.fused_qk_rope.ragged.paged`;
 #  kernel in nn/fused_qk_rope.mojo). Distinct from the MLA combined
 #  `fused_rope_rmsnorm` kernel: this applies *only* RoPE to Q (-> output) and to
 #  the newly-written K rows of a standard MHA-style paged cache, in place.
@@ -335,7 +335,7 @@ def run_one_case(
     )
     comptime KV_DIM = 2  # standard MHA paged cache: dim[1] = {K, V}
 
-    var block_shape = IndexList[6](
+    var block_shape = (
         total_pages,
         KV_DIM,
         NUM_LAYERS,
@@ -451,10 +451,10 @@ def run_one_case(
         dtype,
         kv_params,
         PAGE_SIZE,
-        MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
-        MutAnyOrigin,
+        origin_of(blocks_device),
+        ImmOrigin(origin_of(cache_lengths_device)),
+        ImmOrigin(origin_of(lookup_table_device)),
+        MutUntrackedOrigin,
     ]
     comptime BlocksLayout = Collection.blocks_tt_layout
     var blocks_shape = Coord[*BlocksLayout.shape_types]()
@@ -482,9 +482,9 @@ def run_one_case(
         row_major(Int64(batch_size), Int64(max_pages_per_batch)),
     )
     var kv_collection = Collection(
-        blocks.as_unsafe_any_origin(),
-        cache_lengths_tensor.as_imm().as_unsafe_any_origin(),
-        lookup_table.as_imm().as_unsafe_any_origin(),
+        blocks,
+        cache_lengths_tensor.as_imm(),
+        lookup_table.as_imm(),
         UInt32(q_max_seq_len),
         UInt32(max_cache_len),
     )
@@ -504,7 +504,8 @@ def run_one_case(
 
     # === Kernel under test ===================================================
     fused_qk_rope_ragged[
-        kv_collection.CacheType, interleaved=INTERLEAVED, target="gpu"
+        kv_collection.CacheType,
+        interleaved=INTERLEAVED,
     ](
         q_proj=q_proj,
         input_row_offsets=row_offsets.as_imm(),
@@ -698,24 +699,13 @@ def main() raises:
         var specs = gen_specs(the_budget)
         for i in range(len(specs)):
             print(
-                "FUZZ_SPEC idx=",
-                i,
-                "batch_size=",
-                specs[i].batch_size,
-                "max_cache_len=",
-                specs[i].max_cache_len,
-                "min_cache_len=",
-                specs[i].min_cache_len,
-                "seq_len=",
-                specs[i].seq_len,
-                "pattern=",
-                specs[i].pattern,
-                "ragged_q=",
-                specs[i].ragged_q,
-                "seed=",
-                specs[i].seed,
-                "dist=",
-                specs[i].dist,
+                t"FUZZ_SPEC idx= {i} batch_size="
+                t" {specs[i].batch_size} max_cache_len="
+                t" {specs[i].max_cache_len} min_cache_len="
+                t" {specs[i].min_cache_len} seq_len="
+                t" {specs[i].seq_len} pattern= {specs[i].pattern} ragged_q="
+                t" {specs[i].ragged_q} seed= {specs[i].seed} dist="
+                t" {specs[i].dist}"
             )
         return
 
@@ -738,15 +728,8 @@ def main() raises:
 
     # Default: standalone in-process fuzz.
     print(
-        "=== fuzz_fused_qk_rope num_q_heads=",
-        num_q_heads,
-        "num_kv_heads=",
-        num_kv_heads,
-        "seed=",
-        the_seed,
-        "budget=",
-        the_budget,
-        "===",
+        t"=== fuzz_fused_qk_rope num_q_heads= {num_q_heads} num_kv_heads="
+        t" {num_kv_heads} seed= {the_seed} budget= {the_budget} ==="
     )
     var specs = gen_specs(the_budget)
     with DeviceContext() as ctx:

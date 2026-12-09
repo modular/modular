@@ -47,6 +47,7 @@ from nn.topk import (
 from std.testing import assert_almost_equal, assert_equal, assert_true
 
 from std.utils import IndexList
+from std.utils.index import Index
 
 comptime DEBUG_BENCH = False
 comptime PRINT_OUTPUT = False
@@ -54,14 +55,14 @@ comptime PRINT_OUTPUT = False
 
 def time_kernel(
     mut m: Bench,
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     kernel_name: String,
-    func: Some[def(DeviceContext) raises -> None],
+    func: Some[def(DeviceContext[]) raises -> None],
 ) raises:
     @inline(.always)
     def bench_func(mut m: Bencher) {imm}:
         @inline(.always)
-        def kernel_launch(ctx: DeviceContext, iteration: Int) raises {imm}:
+        def kernel_launch(ctx: DeviceContext[], iteration: Int) raises {imm}:
             func(ctx)
 
         bencher_iter_custom(m, kernel_launch, ctx)
@@ -79,7 +80,7 @@ def test_case_batched[
     out_idx_type: DType = .int,
     rank: Int = 2,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     test_case: TestCase,
     fill_fn: Some[
         def[
@@ -104,9 +105,9 @@ def test_case_batched[
     var out_idx_len = 1 if sampling else K
 
     # Allocate host memory
-    var in_shape = IndexList[2](batch_size, N)
-    var out_vals_shape = IndexList[2](batch_size, K)
-    var out_idxs_shape = IndexList[2](batch_size, out_idx_len)
+    var in_shape = Index(batch_size, N)
+    var out_vals_shape = Index(batch_size, K)
+    var out_idxs_shape = Index(batch_size, out_idx_len)
 
     var in_host_ptr = ctx.enqueue_create_host_buffer[dtype](
         in_shape.flattened_length()
@@ -138,7 +139,7 @@ def test_case_batched[
     var num_blocks_per_input_: Int = num_blocks_per_input.or_else(
         ceildiv(N, block_size)
     )
-    var local_topk_shape = IndexList[2](batch_size, num_blocks_per_input_ * K)
+    var local_topk_shape = Index(batch_size, num_blocks_per_input_ * K)
     var device_local_topk_vals = ctx.enqueue_create_buffer[dtype](
         local_topk_shape.flattened_length()
     )
@@ -199,7 +200,7 @@ def test_case_batched[
     comptime if DEBUG_BENCH:
 
         @inline(.always)
-        def run_func(ctx: DeviceContext) raises {var}:
+        def run_func(ctx: DeviceContext[]) raises {var}:
             _topk_gpu[sampling=sampling, largest=largest](
                 ctx,
                 max_k,
@@ -278,7 +279,7 @@ def test_case_batched[
         comptime if DEBUG_BENCH:
 
             @inline(.always)
-            def run_func_cpu(ctx: DeviceContext) raises {var}:
+            def run_func_cpu(ctx: DeviceContext[]) raises {var}:
                 _top_k_cpu[
                     dtype=dtype,
                     out_idx_type=DType.int64,
@@ -336,7 +337,7 @@ def test_case_multi_rank[
     rank: Int,
     out_idx_type: DType = .int,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     test_case: TestCaseMultiRank[rank=rank, ...],
     fill_fn: Some[
         def[
@@ -612,48 +613,32 @@ struct TestCaseMultiRank[_sampling: Bool, rank: Int, _largest: Bool = True](
 
 def print_test_case(test_case: TestCase):
     var num_blocks_per_in_msg = "auto"
-    if case .Some(num_blocks_per_input) = test_case.num_blocks_per_input:
+    if case .some(num_blocks_per_input) = test_case.num_blocks_per_input:
         num_blocks_per_in_msg = String(num_blocks_per_input)
+    var name_prefix = test_case.name + " " if test_case.name else ""
     print(
-        "==== Running Top-K "
-        + (test_case.name + " " if test_case.name else "")
-        + "sampling=",
-        test_case.sampling,
-        ", N=",
-        test_case.N,
-        ", K=",
-        test_case.K,
-        ", block_size=",
-        test_case.block_size,
-        ", batch_size=",
-        test_case.batch_size,
-        ", num_blocks_per_input=",
-        num_blocks_per_in_msg,
+        t"==== Running Top-K {name_prefix}sampling= {test_case.sampling} , N="
+        t" {test_case.N} , K= {test_case.K} , block_size="
+        t" {test_case.block_size} , batch_size= {test_case.batch_size} ,"
+        t" num_blocks_per_input= {num_blocks_per_in_msg}"
     )
 
 
 def print_test_case(test_case: TestCaseMultiRank):
     var num_blocks_per_in_msg = "auto"
-    if case .Some(num_blocks_per_input) = test_case.num_blocks_per_input:
+    if case .some(num_blocks_per_input) = test_case.num_blocks_per_input:
         num_blocks_per_in_msg = String(num_blocks_per_input)
     var block_size_msg = "auto"
-    if case .Some(block_size) = test_case.block_size:
+    if case .some(block_size) = test_case.block_size:
         block_size_msg = String(block_size)
     print(
-        "==== Running Top-K sampling=",
-        test_case.sampling,
-        ", input_shape=",
-        test_case.input_shape,
-        ", K=",
-        test_case.K,
-        ", block_size=",
-        block_size_msg,
-        ", num_blocks_per_input=",
-        num_blocks_per_in_msg,
+        t"==== Running Top-K sampling= {test_case.sampling} , input_shape="
+        t" {test_case.input_shape} , K= {test_case.K} , block_size="
+        t" {block_size_msg} , num_blocks_per_input= {num_blocks_per_in_msg}"
     )
 
 
-def test_min_topk[dtype: DType](ctx: DeviceContext) raises:
+def test_min_topk[dtype: DType](ctx: DeviceContext[]) raises:
     comptime llama3_vocab_size = 128256
 
     comptime test_case0 = TestCase[_sampling=False, _largest=False](
@@ -692,7 +677,7 @@ def test_min_topk[dtype: DType](ctx: DeviceContext) raises:
     test_case_batched[dtype,](ctx, test_case2, fill_iota)
 
 
-def test_multi_rank[dtype: DType, sampling: Bool](ctx: DeviceContext) raises:
+def test_multi_rank[dtype: DType, sampling: Bool](ctx: DeviceContext[]) raises:
     comptime llama3_vocab_size = 128256
 
     comptime test_case_multi_rank1 = TestCaseMultiRank[
@@ -726,7 +711,7 @@ def test_multi_rank[dtype: DType, sampling: Bool](ctx: DeviceContext) raises:
     test_case_multi_rank[dtype](ctx, test_case_multi_rank3, fill_iota)
 
 
-def test_gumbel_zero_temperature[dtype: DType](ctx: DeviceContext) raises:
+def test_gumbel_zero_temperature[dtype: DType](ctx: DeviceContext[]) raises:
     """Regression: temperature == 0 must not cause NaN or an out-of-range token.
 
     Without the clamp, 0.0 / 0.0 = NaN (all-zero logits at temp=0), causing
@@ -776,7 +761,7 @@ def test_gumbel_zero_temperature[dtype: DType](ctx: DeviceContext) raises:
 
 def test_gumbel_fused_matches_two_kernel[
     dtype: DType
-](ctx: DeviceContext, N: Int, batch_size: Int) raises:
+](ctx: DeviceContext[], N: Int, batch_size: Int) raises:
     """Bit-identity: fused Gumbel-argmax must match the two-kernel path.
 
     Both paths use the same Philox RNG seeded identically per vocab element, so
@@ -849,7 +834,7 @@ def test_gumbel_fused_matches_two_kernel[
     _ = out_fused^
 
 
-def test_topk_zero_k_row[dtype: DType](ctx: DeviceContext) raises:
+def test_topk_zero_k_row[dtype: DType](ctx: DeviceContext[]) raises:
     """Regression: a per-row ``k == 0`` must emit the skip-token sentinel, not garbage.
 
     A per-row ``k == 0`` makes ``_topk_stage2`` take the sampling skip branch
@@ -1283,7 +1268,7 @@ def main() raises:
         # the device budget, and the first K past it, which the clamp must
         # reduce by one partition. Both launch with the budget as the stage-2
         # ceiling and must match the CPU reference.
-        var budget = _topk_stage2_smem_budget(ctx)
+        var budget = _topk_stage2_smem_budget[dtype](ctx)
         var k_edge = 1
         while (
             _topk_stage2_smem_bytes[dtype](

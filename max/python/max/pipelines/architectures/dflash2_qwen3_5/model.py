@@ -23,24 +23,32 @@ from __future__ import annotations
 from max.dtype import DType
 from max.graph import DeviceRef
 from max.nn.kv_cache import KVCacheParams
-from max.nn.transformer import ReturnHiddenStates, ReturnLogits
-from max.pipelines.lib import KVCacheConfig, PipelineConfig
+from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.pipelines.lib import (
+    CheckpointRole,
+    KVCacheConfig,
+    PipelineConfig,
+    WeightEntry,
+    WeightTransform,
+)
 from max.pipelines.lib.interfaces.pipeline_model import ModelLoadContext
 from max.pipelines.lib.utils import parse_state_dict_from_weights
 from transformers import AutoConfig
 
-from ..llama3.model_config import Llama3Config
 from .dflash2_qwen3_5 import DFlash2Qwen3_5
 from .model_config import (
     DRAFT_SLIDING_WINDOW,
     DFlash2Qwen3_5Config,
+    Llama3Config,
     parse_dflash2_draft_hf_config,
 )
 
 
 class DFlash2Qwen3_5ArchConfig(Llama3Config):
-    """The draft's Llama 3 config, sizing its own windowed KV leaf and
-    building the draft's module."""
+    """The draft's Llama 3 config.
+
+    It sizes its own windowed KV leaf and builds the draft's module.
+    """
 
     @classmethod
     def construct_kv_params(
@@ -81,8 +89,12 @@ class DFlash2Qwen3_5ArchConfig(Llama3Config):
     def build_module(
         cls, context: ModelLoadContext
     ) -> tuple[DFlash2Qwen3_5, DFlash2Qwen3_5Config]:
-        """Builds the DFlash2 draft from the draft checkpoint ``context``
-        names.
+        """Builds the DFlash2 draft from the checkpoint ``context`` names.
+
+        The draft computes in its checkpoint's own precision and loads strictly:
+        a mis-named tensor would load as nothing and show only as collapsed
+        acceptance.
+
 
         The draft computes in its checkpoint's own precision and loads
         strictly: a mis-named tensor would load as nothing and show only as
@@ -153,3 +165,15 @@ class DFlash2Qwen3_5ArchConfig(Llama3Config):
             strict=True,
         )
         return draft, DFlash2Qwen3_5Config(llama, dflash)
+
+    @classmethod
+    def weight_entries(
+        cls, context: ModelLoadContext, config: DFlash2Qwen3_5Config
+    ) -> list[WeightEntry]:
+        """Returns the entry that names the draft's weights.
+
+        They come from its own checkpoint, named by its weight transform.
+        """
+        del config
+        assert isinstance(context.adapter, WeightTransform)
+        return [WeightEntry(CheckpointRole.DRAFT, context.adapter)]

@@ -5,10 +5,23 @@ code in this repository.
 
 ## Overview
 
-This is the Mojo programming language repository, containing the Mojo standard
-library, examples, and documentation. Mojo is a programming language that
-bridges the gap between research and production by combining Python syntax and
-ecosystem with systems programming and metaprogramming features.
+This is the Mojo programming language repository, containing the Mojo compiler,
+the Mojo standard library, examples, and documentation. Mojo is a programming
+language that bridges the gap between research and production by combining
+Python syntax and ecosystem with systems programming and metaprogramming
+features.
+
+## Mojo compiler
+
+The compiler source is in `lib/`, `include/` and `tools/`, and its tests are in
+`test/`. The [compiler docs index](docs/compiler/README.md) lists the docs to
+read first.
+
+Before you add or change a compiler test, read the
+[compiler testing guide](docs/compiler/testing.md).
+
+Follow the [compiler style guide](docs/contributing/compiler/code-style.md) for
+every compiler change.
 
 ## Essential Commands
 
@@ -86,6 +99,8 @@ mojo doc --diagnose-missing-doc-strings -Werror -o /dev/null stdlib/std/
 
 ### Repository Structure
 
+- `lib/`, `include/`, `tools/`: Mojo compiler source
+- `test/`: Mojo compiler tests
 - `stdlib/`: Mojo standard library implementation
   - `stdlib/std/`: Source code organized by module (builtin, collections,
     memory, etc.)
@@ -117,7 +132,6 @@ MODULAR_MOJO_MAX_IMPORT_PATH=bazel-bin/Mojo/stdlib/std mojo main.mojo
 
 - Follow value semantics and ownership conventions
 - Use `Origin` parameters (`ImmOrigin`/`MutOrigin`) with `Pointer` in APIs
-- Prefer `Pointer` to the deprecated `UnsafePointer` alias
 - Prefer `AnyType` over `__TypeOfAllTypes` (except for MLIR interactions)
 
 ## Development Workflow
@@ -193,5 +207,8 @@ For complete Mojo docstring style guidelines, see
 - Bug fixes should include reproducing tests
 - New features should align with the roadmap
 - All code must have corresponding tests
-- Follow the coding style guide strictly
+- Follow the
+  [stdlib coding style guide](docs/contributing/stdlib/stdlib-code-style.md)
+  strictly for stdlib code; compiler changes follow the
+  [compiler style guide](docs/contributing/compiler/code-style.md)
 - Use pre-commit hooks for automatic formatting

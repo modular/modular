@@ -29,7 +29,7 @@ from max.gpu.host import DeviceContext
 from max.gpu.primitives.grid_controls import PDLLevel
 from std.memory import Pointer
 from internal_utils import assert_almost_equal
-from std.testing import assert_equal, assert_false
+from std.testing import assert_equal, assert_false, assert_true
 from linalg.matmul.gpu.sm100_structured.grouped_block_scaled_1d1d.dispatch import (
     DECODE_AVG_M,
     DECODE_DEFAULT_STAGES,
@@ -37,7 +37,11 @@ from linalg.matmul.gpu.sm100_structured.grouped_block_scaled_1d1d.dispatch impor
     DECODE_K_GROUP_STAGES,
     SMALL_PREFILL_AVG_M,
     _k_group,
+    M_TILE_ROWS,
+    _large_prefill_bn_for_tokens,
+    _large_prefill_mma_bn,
     _tuned_stages,
+    _wide_tile_fills,
 )
 from linalg.matmul.gpu.sm100_structured.grouped_block_scaled_1d1d import (
     grouped_matmul_nvfp4_dispatch,
@@ -46,7 +50,6 @@ from linalg.matmul.gpu.sm100_structured.structured_kernels.row_scales import (
     RealRowScales,
 )
 from std.random import random_float64, random_ui64, seed, rand
-from std.simd import _convert_f32_to_float8_scalar
 from layout import Coord, Idx, TileTensor, row_major
 from linalg.fp4_utils import (
     SF_MN_GROUP_SIZE,
@@ -76,8 +79,7 @@ def _test_dispatch[
     test_grouped_matmul_sm100_block_fp4.mojo but calls the dispatch function
     which selects all config parameters based on (N, K).
 
-    `pdl_level` selects the kernel's PDL mode; `OVERLAP_AT_BEGINNING` runs
-    the path that loads weights before the PDL wait.
+    `pdl_level` selects the kernel's PDL mode.
 
     With `check_row_scales`, also runs the dispatch with bf16 per-row input
     scales twice. Power-of-two scales commute with every rounding step, so
@@ -100,16 +102,7 @@ def _test_dispatch[
     var M = total_num_tokens
 
     print(
-        "  N=",
-        N,
-        " K=",
-        K,
-        " M=",
-        M,
-        " experts=",
-        num_active_experts,
-        "/",
-        num_experts,
+        t"  N={N} K={K} M={M} experts={num_active_experts}/{num_experts}",
         sep="",
     )
 
@@ -163,10 +156,6 @@ def _test_dispatch[
         row_major(num_active_experts),
     )
     var expert_scales_device = ctx.enqueue_create_buffer[.float32](num_experts)
-    var expert_scales_tensor = TileTensor(
-        expert_scales_device,
-        row_major(Idx[num_experts]),
-    )
 
     # --- Offsets & expert IDs ---
     var a_offsets_host_ptr = ctx.enqueue_create_host_buffer[.uint32](
@@ -244,7 +233,6 @@ def _test_dispatch[
     rand(b_host.as_span(), min=0, max=255)
 
     var a_scales_tensor_host = TileTensor(a_scales_host_ptr, a_scales_shape)
-    var b_scales_tensor_host = TileTensor(b_scales_host_ptr, b_scales_shape)
 
     # Initialize a_scales to 0, then set valid regions to power-of-2 values
     for i in range(a_scales_host.num_elements()):
@@ -267,9 +255,11 @@ def _test_dispatch[
                 SF_VECTOR_SIZE,
             ):
                 if idx1 < K:
-                    var scale_value = _convert_f32_to_float8_scalar[
-                        scales_dtype
-                    ]((1 << random_ui64(0, 2)).cast[.float32]())
+                    var scale_value = (
+                        (1 << random_ui64(0, 2))
+                        .cast[.float32]()
+                        .cast[scales_dtype]()
+                    )
                     set_scale_factor[SF_VECTOR_SIZE=SF_VECTOR_SIZE](
                         a_scales_tensor_host, idx0, idx1, scale_value
                     )
@@ -327,7 +317,7 @@ def _test_dispatch[
             Idx[SF_ATOM_M[1]],
             Idx[SF_ATOM_K],
         ),
-    ).as_unsafe_any_origin()
+    )
     var b_scales_tt = TileTensor(
         b_scales_device,
         row_major(
@@ -338,11 +328,11 @@ def _test_dispatch[
             Idx[SF_ATOM_M[1]],
             Idx[SF_ATOM_K],
         ),
-    ).as_unsafe_any_origin()
+    )
     var expert_scales_tt = TileTensor(
         expert_scales_device,
         row_major(Int64(num_experts)),
-    ).as_unsafe_any_origin()
+    )
 
     # --- Call dispatch function (MOGG argument order) ---
     grouped_matmul_nvfp4_dispatch[transpose_b=transpose_b, pdl_level=pdl_level](
@@ -452,11 +442,7 @@ def _test_dispatch[
         var row_scales_device = ctx.enqueue_create_buffer[.bfloat16](M)
         var c_rs_host = ctx.enqueue_create_host_buffer[c_type](c_size)
         var c_expected = ctx.enqueue_create_host_buffer[c_type](c_size)
-        var row_scales = RealRowScales(
-            rebind[Pointer[BFloat16, ImmutAnyOrigin]](
-                row_scales_device.unsafe_ptr()
-            )
-        )
+        var row_scales = RealRowScales(row_scales_device.unsafe_ptr().as_imm())
         comptime for pass_idx in range(2):
             comptime pow2 = pass_idx == 0
             for m in range(M):
@@ -518,14 +504,9 @@ def _test_dispatch[
                     if c_rs_host[idx] != c_expected[idx]:
                         if mismatches < 8:
                             print(
-                                "    row-scale mismatch at row",
-                                idx // N,
-                                "col",
-                                idx % N,
-                                ":",
-                                c_rs_host[idx],
-                                "vs",
-                                c_expected[idx],
+                                t"    row-scale mismatch at row {idx // N} col"
+                                t" {idx % N} : {c_rs_host[idx]} vs"
+                                t" {c_expected[idx]}"
                             )
                         mismatches += 1
                 if mismatches != 0:
@@ -572,15 +553,15 @@ def test_tuned_stages() raises:
         Optional(DECODE_DEFAULT_STAGES),
     )
     assert_equal(
-        _tuned_stages[4096, 7168, DECODE_AVG_M]().value(),
+        _tuned_stages[4096, 7168, DECODE_AVG_M](),
         DECODE_K_GROUP_STAGES,
     )
     assert_equal(
-        _tuned_stages[7168, 2048, DECODE_AVG_M]().value(),
+        _tuned_stages[7168, 2048, DECODE_AVG_M](),
         DECODE_K_GROUP_STAGES,
     )
     assert_equal(
-        _tuned_stages[2048, 4096, DECODE_AVG_M]().value(),
+        _tuned_stages[2048, 4096, DECODE_AVG_M](),
         DECODE_K_GROUP_STAGES,
     )
     # Tuned prefill rows, and auto stages for untuned prefill.
@@ -589,8 +570,82 @@ def test_tuned_stages() raises:
     assert_false(Bool(_tuned_stages[2048, 4096, -1]()))
 
 
+def test_large_prefill_mma_bn() raises:
+    """Pins the large-prefill N tile rule: wide only where it is legal and
+    unmetered, and never for a shape whose pipeline depth was measured for the
+    narrow tile."""
+    # A shape with no measured stage row takes the wide tile above 64 rows an
+    # expert, with or without the fused SwiGLU epilogue: that epilogue pays one
+    # pipeline stage for the wider tile's C scratch, and still wins.
+    assert_equal(_large_prefill_mma_bn[3072, 4096, False](), 256)
+    assert_equal(_large_prefill_mma_bn[2304, 3072, False](), 256)
+    assert_equal(_large_prefill_mma_bn[3072, 4096, True](), 256)
+    assert_equal(_large_prefill_mma_bn[2304, 3072, True](), 256)
+    # N must hold a whole number of 256-wide tiles.
+    assert_equal(_large_prefill_mma_bn[1856, 2688, False](), 128)
+    assert_equal(_large_prefill_mma_bn[2048 + 128, 4096, False](), 128)
+    # A measured stage row keeps its narrow tile; its depth was ablated for
+    # that tile's per-stage shared memory. The same holds for the fused
+    # epilogue.
+    assert_equal(_large_prefill_mma_bn[4096, 7168, False](), 128)
+    assert_equal(_large_prefill_mma_bn[7168, 2048, False](), 128)
+    assert_equal(_large_prefill_mma_bn[7168, 256, False](), 128)
+    assert_equal(_large_prefill_mma_bn[4096, 7168, True](), 128)
+
+
+def test_wide_tile_fills() raises:
+    """Pins the fill test: the wide tile needs M tiles that are mostly live rows.
+
+    The narrow tile's cost tracks rows and the wide tile's tracks tiles, so they
+    cross where the last M tile is about a third full. Measured rows an expert:
+    the wide tile wins at 256, 448, 512, 640 and 683 and loses at 341 and 384.
+    """
+    # Zero padding takes the wide tile, whatever the multiple.
+    assert_true(_wide_tile_fills(256))
+    assert_true(_wide_tile_fills(512))
+    # A last tile two thirds empty does not.
+    assert_false(_wide_tile_fills(341))
+    assert_false(_wide_tile_fills(384))
+    # A last tile a quarter empty does.
+    assert_true(_wide_tile_fills(448))
+    assert_true(_wide_tile_fills(640))
+    assert_true(_wide_tile_fills(683))
+    # Degenerate counts keep the narrow tile rather than divide by zero.
+    assert_false(_wide_tile_fills(0))
+    assert_false(_wide_tile_fills(1))
+    assert_true(_wide_tile_fills(M_TILE_ROWS))
+
+
+def test_large_prefill_tile() raises:
+    """Pins the tile the dispatch launches for one large-prefill batch.
+
+    The fill rule is a runtime quantity, so this asserts the combined
+    legality-and-fill helper with the same `(total_m, num_active_experts)` the
+    dispatch passes, not just the legality rule.
+    """
+    # 448 rows an expert leaves a 64-row tail in the last 256-row M tile, so
+    # the dispatch launches the wide tile there.
+    assert_equal(
+        _large_prefill_bn_for_tokens[2304, 3072, False](6 * 448, 6), 256
+    )
+    # 96 rows leaves a 160-row tail; the same shape falls back to 128.
+    assert_equal(
+        _large_prefill_bn_for_tokens[2304, 3072, False](6 * 96, 6), 128
+    )
+    # A shape with a measured stage row stays at 128 even when its fill is
+    # wide enough.
+    assert_equal(
+        _large_prefill_bn_for_tokens[4096, 7168, False](6 * 448, 6), 128
+    )
+    # No active expert floors to one rather than dividing by zero.
+    assert_equal(_large_prefill_bn_for_tokens[2304, 3072, False](448, 0), 256)
+
+
 def main() raises:
     test_tuned_stages()
+    test_wide_tile_fills()
+    test_large_prefill_mma_bn()
+    test_large_prefill_tile()
     with DeviceContext() as ctx:
         # ============================================================
         # 1. Dispatch-tuned shape: N=4096, K=7168 (DeepSeek V3 up-proj)
@@ -1087,6 +1142,26 @@ def main() raises:
             ctx,
         )
 
+        # 9c: The wide large-prefill N tile (256): 448 rows an expert leaves a
+        # 64-row tail in the last 256-row M tile, inside the fill bound, so the
+        # dispatch launches the wide tile. Nine N tiles of 256, one expert
+        # skipped by id. Assert the tile here so a later fill change cannot
+        # silently drop this coverage.
+        var case_9c_tile = _large_prefill_bn_for_tokens[2304, 3072, False](
+            6 * 448, 6
+        )
+        assert_equal(case_9c_tile, 256)
+        print(
+            "  9c: N=2304, K=3072, large prefill 6 experts @ 448 tok, tile=",
+            case_9c_tile,
+        )
+        _test_dispatch[6, 2304, 3072](
+            6,
+            [448, 448, 448, 448, 448, 448],
+            [0, 2, -1, 1, 3, 4],
+            ctx,
+        )
+
         # ============================================================
         # 10. Per-row input scales: prime and ragged token counts in each
         #     regime. The regime is picked at runtime, so one shape covers
@@ -1136,20 +1211,12 @@ def main() raises:
         )
 
         # ============================================================
-        # 11. Weights before the PDL wait (OVERLAP_AT_BEGINNING)
+        # 11. The OVERLAP_AT_BEGINNING level takes the same fence as ON
         # ============================================================
         print("\n=== PDL overlap at beginning ===")
 
         comptime early = PDLLevel.OVERLAP_AT_BEGINNING
-        print("  11a: decode, more k iterations than stages")
-        _test_dispatch[8, 4096, 7168, True, early](
-            4,
-            [3, 1, 5, 2],
-            [0, 3, 5, 7],
-            ctx,
-        )
-
-        print("  11b: decode, the prefill covers every k iteration")
+        print("  11a: decode")
         _test_dispatch[4, 2048, 1024, False, early](
             3,
             [2, 7, 1],
@@ -1157,23 +1224,7 @@ def main() raises:
             ctx,
         )
 
-        print("  11c: decode, odd k-tile count (one tile per stage)")
-        _test_dispatch[8, 1856, 2688, False, early](
-            4,
-            [3, 1, 5, 2],
-            [0, 3, 5, 7],
-            ctx,
-        )
-
-        print("  11d: prefill, 2-CTA tiles with -1 IDs")
-        _test_dispatch[6, 4096, 7168, True, early](
-            5,
-            [97, 13, 211, 5, 131],
-            [3, 0, -1, 1, 4],
-            ctx,
-        )
-
-        print("  11e: all -1 expert IDs")
+        print("  11b: all -1 expert IDs")
         _test_dispatch[4, 2048, 1024, False, early](
             3,
             [128, 256, 512],

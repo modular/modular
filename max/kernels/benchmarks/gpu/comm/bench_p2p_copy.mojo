@@ -65,7 +65,7 @@ comptime store_width = get_defined_int["store_width", 0]()
 # direction: 0 = unidir push, 1 = unidir pull, 2 = bidir push, 3 = bidir pull
 comptime direction = get_defined_int["direction", 0]()
 comptime _target_address_space = (
-    AddressSpace.GLOBAL if is_amd_gpu() else AddressSpace.GENERIC
+    AddressSpace.global if is_amd_gpu() else AddressSpace.generic
 )
 
 
@@ -89,7 +89,7 @@ def p2p_copy_kernel[
     width: Int,
 ](
     dst: MutPointer[Scalar[dtype], MutAnyOrigin],
-    src: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    src: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     num_elements: Int32,
 ):
     var global_tid = global_idx.x
@@ -147,7 +147,7 @@ def bench_p2p[
 
     # bench_multicontext requires >= 2 contexts, so always pass both.
     # For unidir only GPU 0 does work; GPU 1 is idle (see bench_iter).
-    var ctxs = List[DeviceContext]()
+    var ctxs = List[DeviceContext[]]()
     ctxs.append(DeviceContext(device_id=0))
     ctxs.append(DeviceContext(device_id=1))
 
@@ -164,11 +164,11 @@ def bench_p2p[
 
     @inline(.always)
     def bench_iter(
-        mut bencher: Bencher, ctx: DeviceContext, ctx_idx: Int
+        mut bencher: Bencher, ctx: DeviceContext[], ctx_idx: Int
     ) raises {mut buf0_write, mut buf1_write, imm}:
         @inline(.always)
         def call_fn(
-            ctx_inner: DeviceContext, cache_iter: Int
+            ctx_inner: DeviceContext[], cache_iter: Int
         ) raises {mut buf0_write, mut buf1_write, imm}:
             # In unidir mode only GPU 0 does work; GPU 1 is idle.
             comptime if not is_bidir:
@@ -179,7 +179,7 @@ def bench_p2p[
             # Push: each GPU reads local, writes remote.
             # Pull: each GPU reads remote, writes local.
             var dst: MutPointer[Scalar[dtype], MutAnyOrigin]
-            var src: ImmPointer[Scalar[dtype], ImmutAnyOrigin]
+            var src: ImmPointer[Scalar[dtype], ImmAnyOrigin]
 
             comptime if is_bidir:
                 comptime if is_push:

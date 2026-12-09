@@ -51,7 +51,7 @@ from std.collections.string import (
 from std.format import Writable, Writer, repr
 from std.hash.hash import Hashable, hash, hash_bytes
 from std.io.file import FileHandle, open
-from std.io.file_descriptor import RawFileDescriptor
+from std.io.file_descriptor import BorrowedFileDescriptor, RawFileDescriptor
 from std.io.io import input, print
 
 from std.builtin.anytype import (
@@ -61,6 +61,7 @@ from std.builtin.anytype import (
 from std.builtin.bool import Bool, Boolable, all, any
 from std.builtin.breakpoint import breakpoint
 from std.builtin.builtin_slice import Slice, slice
+from std.builtin.calling_convention import CallingConvention
 from std.builtin.comparable import Comparable, Equatable
 from std.builtin.debug_assert import debug_assert
 from std.builtin.dtype import DType
@@ -81,7 +82,6 @@ from std.builtin.int_literal import IntLiteral
 from std.builtin.len import Sized, SizedRaising, len
 from std.math.math import (
     Absable,
-    Powable,
     Roundable,
     abs,
     divmod,
@@ -148,6 +148,7 @@ from std.iter import (
     Iterator,
     StopIteration,
     enumerate,
+    filter,
     iter,
     map,
     next,
@@ -165,10 +166,10 @@ from std.memory import (
     ImmPointer,
     MutPointer,
     Pointer,
-    UnsafePointer,
 )
 from std.origin import (
     AnyOrigin,
+    ImmAnyOrigin,
     ImmutAnyOrigin,
     ImmOrigin,
     MutAnyOrigin,

@@ -53,7 +53,8 @@ from std.builtin.dtype import _uint_type_of_width
 from std.memory.address_space import AddressSpace
 from std.memory.unsafe import bitcast
 
-from std.utils import IndexList, StaticTuple
+from std.utils import StaticTuple
+from std.utils.coord import Coord, CoordLike
 from std.utils.numerics import get_accum_type
 
 from max._plugin import CurrentMaxPlugin
@@ -132,7 +133,7 @@ struct CacheEviction(EnumLike, Equatable, TrivialRegisterPassable):
     - Streaming operations with no data reuse
     """
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "EVICT_NORMAL".value,
         "EVICT_FIRST".value,
         "EVICT_LAST".value,
@@ -140,8 +141,8 @@ struct CacheEviction(EnumLike, Equatable, TrivialRegisterPassable):
         "NO_ALLOCATE".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
-        ParameterList[Self._enum_case_names].length, NoneType
+    comptime _enum_case_types = TypeList.Splat[
+        ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 
     @inline(.always)
@@ -215,14 +216,14 @@ struct Fill(EnumLike, Equatable, TrivialRegisterPassable, Writable):
     comptime NAN = Self(2)
     """Fill memory with NaN values. Useful for debugging floating point computations."""
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "NONE".value,
         "ZERO".value,
         "NAN".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
-        ParameterList[Self._enum_case_names].length, NoneType
+    comptime _enum_case_types = TypeList.Splat[
+        ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 
     @inline(.always)
@@ -307,15 +308,15 @@ struct Consistency(EnumLike, Equatable, TrivialRegisterPassable, Writable):
     Ensures all previous memory operations are ordered before this operation.
     Paired with acquire operations for synchronization."""
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "WEAK".value,
         "RELAXED".value,
         "ACQUIRE".value,
         "RELEASE".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
-        ParameterList[Self._enum_case_names].length, NoneType
+    comptime _enum_case_types = TypeList.Splat[
+        ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 
     @inline(.always)
@@ -422,7 +423,7 @@ struct ReduceOp(EnumLike, Equatable, TrivialRegisterPassable, Writable):
 
     Performs bitwise XOR across all inputs."""
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "ADD".value,
         "MIN".value,
         "MAX".value,
@@ -431,8 +432,8 @@ struct ReduceOp(EnumLike, Equatable, TrivialRegisterPassable, Writable):
         "XOR".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
-        ParameterList[Self._enum_case_names].length, NoneType
+    comptime _enum_case_types = TypeList.Splat[
+        ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 
     @inline(.always)
@@ -573,6 +574,32 @@ def _mark_eviction[
             ]()
 
 
+@always_inline
+def _tma_cache_hint[eviction_policy: CacheEviction]() -> Int64:
+    """Returns the L2 cache-policy word a TMA copy's `.L2::cache_hint`
+    operand takes for `eviction_policy`.
+
+    The operand is the opaque value `createpolicy.fractional` returns, not the
+    enum's discriminant. These are its values for a fraction of 1.0, as
+    immediates so they cost no instruction.
+
+    Parameters:
+        eviction_policy: The cache eviction policy to encode.
+
+    Returns:
+        The 64-bit cache-policy word.
+    """
+    comptime match eviction_policy:
+        case == CacheEviction.EVICT_FIRST:
+            return 0x12F0000000000000
+        case == CacheEviction.EVICT_LAST:
+            return 0x14F0000000000000
+        case == CacheEviction.EVICT_UNCHANGED:
+            return 0x10F0000000000000
+        case _:
+            return 0x16F0000000000000
+
+
 @inline(.nodebug)
 def async_copy[
     dtype: DType,
@@ -584,8 +611,8 @@ def async_copy[
     l2_prefetch: Optional[Int] = None,
     eviction_policy: CacheEviction = CacheEviction.EVICT_NORMAL,
 ](
-    src: Pointer[Scalar[dtype], _, address_space=.GLOBAL],
-    dst: Pointer[mut=True, Scalar[dtype], _, address_space=.SHARED],
+    src: Pointer[Scalar[dtype], _, address_space=.global],
+    dst: Pointer[mut=True, Scalar[dtype], _, address_space=.shared],
     src_size: Int32 = Int32(size),
     predicate: Bool = False,
 ):
@@ -619,11 +646,12 @@ def async_copy[
         not fill or size_of[dtype]() <= size_of[Int32]()
     ), "if the fill value is specified, then the dtype must be 32bit or less"
     comptime assert size in (4, 8, 16)
-    comptime assert not l2_prefetch or l2_prefetch.value() in (
-        64,
-        128,
-        256,
-    ), "the l2 prefetch size must be in bounds"
+    comptime if case .some(prefetch_size) = l2_prefetch:
+        comptime assert prefetch_size in (
+            64,
+            128,
+            256,
+        ), "the l2 prefetch size must be in bounds"
 
     comptime if is_amd_gpu() or is_apple_gpu():
         # Use sync load and stores for now
@@ -631,7 +659,7 @@ def async_copy[
         comptime n_scalars = size // size_of[dtype]()
         var n_src_scalars = src_size // Int32(size_of[dtype]())
 
-        comptime if case .Some(fill_value) = fill:
+        comptime if case .some(fill_value) = fill:
             for i in range(n_src_scalars):
                 dst.unsafe_store(i, src.unsafe_load(i))
             for i in range(Int(n_src_scalars), n_scalars):
@@ -673,7 +701,7 @@ def async_copy[
             inlined_assembly[asm + ", $4;", NoneType, constraints="r,l,n,r,l"](
                 Int32(Int(dst)), src, Int32(size), Int32(src_size), cache_policy
             )
-    elif fill:
+    elif case .some(fill_value) = fill:
         comptime assert (
             size == 16
         ), "Non zero filling is supported only for 16B access."
@@ -692,7 +720,7 @@ def async_copy[
 
             return 0
 
-        var fill_val = _i32_repr[fill.value()]()
+        var fill_val = _i32_repr[fill_value]()
         comptime header_asm = "{\n.reg .pred p;\nsetp.ne.b32 p, $0, 0;\n"
         comptime footer_asm = (
             "@!p st.shared.v4.b32 [$1], {$4, $5, $6, $7};\n}\n"
@@ -771,7 +799,7 @@ def async_copy_commit_group():
     - Should be paired with async_copy_wait_group() or async_copy_wait_all()
     """
 
-    comptime if case .Some(
+    comptime if case .some(
         _async_copy_commit_group
     ) = CurrentMaxPlugin.async_copy_commit_group_fn:
         _async_copy_commit_group()
@@ -795,7 +823,7 @@ def async_copy_wait_group(n: Int32):
     - Can be used to implement a pipeline of asynchronous transfers.
     """
 
-    comptime if case .Some(
+    comptime if case .some(
         _async_copy_wait_group
     ) = CurrentMaxPlugin.async_copy_wait_group_fn:
         _async_copy_wait_group(n)
@@ -817,7 +845,7 @@ def async_copy_wait_all():
     - More coarse-grained than `async_copy_wait_group()`.
     """
 
-    comptime if case .Some(
+    comptime if case .some(
         _async_copy_wait_all
     ) = CurrentMaxPlugin.async_copy_wait_all_fn:
         _async_copy_wait_all()
@@ -860,7 +888,7 @@ def external_memory[
     ]
     var extern_ptr_symbol = PtrTy(
         _mlir_value=__mlir_op.`pop.extern_ptr_symbol`[
-            _type=PtrTy._mlir_type,
+            _type=PtrTy._mlir_kgen_pointer_type,
             name=_get_kgen_string[name](),
             alignment=alignment.__mlir_index__(),
         ]()
@@ -876,7 +904,7 @@ def external_memory[
 @inline(.always)
 def fence_proxy_tensormap_generic_sys_acquire[
     dtype: AnyType,
-](ptr: Pointer[mut=True, dtype, _, address_space=.GENERIC], size: Int32,):
+](ptr: Pointer[mut=True, dtype, _, address_space=.generic], size: Int32,):
     """Acquires a system-wide memory fence for tensor map operations.
 
     This function establishes a memory fence that ensures proper synchronization
@@ -967,10 +995,10 @@ def cp_async_bulk_shared_cluster_global[
     *,
     eviction_policy: CacheEviction = CacheEviction.EVICT_NORMAL,
 ](
-    dst_mem: Pointer[mut=True, dst_type, _, address_space=.SHARED],
+    dst_mem: Pointer[mut=True, dst_type, _, address_space=.shared],
     src_mem: Pointer[src_type, ...],
     size: Int32,
-    mem_bar: Pointer[mut=True, mbr_type, _, address_space=.SHARED],
+    mem_bar: Pointer[mut=True, mbr_type, _, address_space=.shared],
 ):
     """Initiates an asynchronous bulk copy from global memory to shared CTA
     memory.
@@ -1000,11 +1028,11 @@ def cp_async_bulk_shared_cluster_global[
         _is_sm_100x_or_newer()
     ), "1D TMA copies are currently only supported on SM100+ GPUs"
     comptime assert src_mem.address_space in (
-        AddressSpace.GLOBAL,
-        AddressSpace.GENERIC,
+        AddressSpace.global,
+        AddressSpace.generic,
     ), "src_mem must be in GLOBAL or GENERIC address space"
 
-    var src_global = src_mem.unsafe_address_space_cast[.GLOBAL]()
+    var src_global = src_mem.unsafe_address_space_cast[.global]()
     comptime cache_hint: Bool = eviction_policy != CacheEviction.EVICT_NORMAL
 
     comptime if cache_hint:
@@ -1037,7 +1065,7 @@ def cp_async_bulk_global_shared_cta[
     eviction_policy: CacheEviction = CacheEviction.EVICT_NORMAL,
 ](
     dst_mem: Pointer[mut=True, dst_type, ...],
-    src_mem: Pointer[src_type, _, address_space=.SHARED],
+    src_mem: Pointer[src_type, _, address_space=.shared],
     size: Int32,
 ):
     """Initiates an asynchronous bulk copy from shared CTA memory to global
@@ -1067,11 +1095,11 @@ def cp_async_bulk_global_shared_cta[
         _is_sm_100x_or_newer()
     ), "1D TMA copies are currently only supported on SM100+ GPUs"
     comptime assert dst_mem.address_space in (
-        AddressSpace.GLOBAL,
-        AddressSpace.GENERIC,
+        AddressSpace.global,
+        AddressSpace.generic,
     ), "dst_mem must be in GLOBAL or GENERIC address space"
 
-    var dst_global = dst_mem.unsafe_address_space_cast[.GLOBAL]()
+    var dst_global = dst_mem.unsafe_address_space_cast[.global]()
     comptime cache_hint: Bool = eviction_policy != CacheEviction.EVICT_NORMAL
 
     comptime if cache_hint:
@@ -1122,11 +1150,11 @@ def cp_async_bulk_prefetch[
         _is_sm_100x_or_newer()
     ), "1D TMA copies are currently only supported on SM100+ GPUs"
     comptime assert src_mem.address_space in (
-        AddressSpace.GLOBAL,
-        AddressSpace.GENERIC,
+        AddressSpace.global,
+        AddressSpace.generic,
     ), "src_mem must be in GLOBAL or GENERIC address space"
 
-    var src_global = src_mem.unsafe_address_space_cast[.GLOBAL]()
+    var src_global = src_mem.unsafe_address_space_cast[.global]()
     comptime cache_hint: Bool = eviction_policy != CacheEviction.EVICT_NORMAL
 
     comptime if cache_hint:
@@ -1144,8 +1172,8 @@ def cp_async_bulk_prefetch[
 
 @inline(.nodebug)
 def cp_async_bulk_prefetch_tensor[
-    rank: Int
-](tma_descriptor: OpaquePointer[mut=False, _], coords: IndexList[rank]):
+    coord_types: TypeList[Trait=CoordLike, ...]
+](tma_descriptor: OpaquePointer[mut=False, _], coords: Coord[*coord_types]):
     """Initiates an asynchronous prefetch of a tensor tile into the L2 cache.
 
     Reads the box that the TMA descriptor places at `coords` from global
@@ -1156,13 +1184,14 @@ def cp_async_bulk_prefetch_tensor[
     Requires sm_90 or higher.
 
     Parameters:
-        rank: The dimensionality of the tensor (1 to 5).
+        coord_types: The element types of the coordinates (1 to 5 elements).
 
     Args:
         tma_descriptor: Pointer to the TMA descriptor of the tensor.
         coords: The coordinates of the box, innermost dimension first.
     """
     comptime assert _is_sm_9x_or_newer(), "TMA prefetch requires sm_90 or newer"
+    comptime rank = Coord[*coord_types].rank
     comptime assert rank >= 1 and rank <= 5, "rank must be 1 to 5"
     comptime asm = String(
         "cp.async.bulk.prefetch.tensor.", rank, "d.L2.global.tile [$0, {"
@@ -1219,7 +1248,7 @@ def cp_async_bulk_reduce_global_shared_cta[
     eviction_policy: CacheEviction = CacheEviction.EVICT_NORMAL,
 ](
     dst_mem: Pointer[mut=True, Scalar[dtype], ...],
-    src_mem: Pointer[Scalar[dtype], _, address_space=.SHARED],
+    src_mem: Pointer[Scalar[dtype], _, address_space=.shared],
     size: Int32,
 ):
     """Initiates an asynchronous bulk reduction from shared CTA memory into
@@ -1251,8 +1280,8 @@ def cp_async_bulk_reduce_global_shared_cta[
         _is_sm_100x_or_newer()
     ), "1D TMA copies are currently only supported on SM100+ GPUs"
     comptime assert dst_mem.address_space in (
-        AddressSpace.GLOBAL,
-        AddressSpace.GENERIC,
+        AddressSpace.global,
+        AddressSpace.generic,
     ), "dst_mem must be in GLOBAL or GENERIC address space"
     comptime assert dtype in (
         DType.float16,
@@ -1267,7 +1296,7 @@ def cp_async_bulk_reduce_global_shared_cta[
         reduction_kind == ReduceOp.ADD
     ), "cp_async_bulk_reduce_global_shared_cta currently supports ADD only"
 
-    var dst_global = dst_mem.unsafe_address_space_cast[.GLOBAL]()
+    var dst_global = dst_mem.unsafe_address_space_cast[.global]()
     comptime cache_hint: Bool = eviction_policy != CacheEviction.EVICT_NORMAL
 
     comptime cache_hint_mnemonic = ".L2::cache_hint" if cache_hint else ""
@@ -1304,16 +1333,16 @@ def cp_async_bulk_reduce_global_shared_cta[
 def cp_async_bulk_tensor_shared_cluster_global[
     dst_type: AnyType,  # Type of the destination memory
     mbr_type: AnyType,  # Type of the memory barrier
-    rank: Int,  # Dimensionality of the tensor (1, 2, or 3)
+    coord_types: TypeList[Trait=CoordLike, ...],
     /,
     *,
     cta_group: Int = 1,
     eviction_policy: CacheEviction = CacheEviction.EVICT_NORMAL,
 ](
-    dst_mem: Pointer[mut=True, dst_type, _, address_space=.SHARED],
+    dst_mem: Pointer[mut=True, dst_type, _, address_space=.shared],
     tma_descriptor: OpaquePointer[mut=False, _],
-    mem_bar: Pointer[mut=False, mbr_type, _, address_space=.SHARED],
-    coords: IndexList[rank],
+    mem_bar: Pointer[mut=False, mbr_type, _, address_space=.shared],
+    coords: Coord[*coord_types],
 ):
     """Initiates an asynchronous bulk copy operation of tensor data from global memory to shared memory.
 
@@ -1324,7 +1353,7 @@ def cp_async_bulk_tensor_shared_cluster_global[
     Parameters:
         dst_type: The data type of the destination memory.
         mbr_type: The data type of the memory barrier.
-        rank: The dimensionality of the tensor (1, 2, or 3).
+        coord_types: The element types of the coordinates (1 to 5 elements).
         cta_group: The CTA group to use for the copy operation. Must be 1 or 2.
         eviction_policy: Optional cache eviction policy that controls how the data is handled
                         in the cache hierarchy. Defaults to EVICT_NORMAL.
@@ -1348,6 +1377,7 @@ def cp_async_bulk_tensor_shared_cluster_global[
     - Requires NVIDIA GPU with TMA support.
     - The memory barrier should be properly initialized before use.
     """
+    comptime rank = Coord[*coord_types].rank
     comptime assert (
         rank <= 5
     ), "Expecting rank-1, rank-2, rank-3, rank-4, or rank-5 tensors"
@@ -1377,7 +1407,7 @@ def cp_async_bulk_tensor_shared_cluster_global[
                 Int32(coords[0]),
                 Int32(coords[1]),
                 Int32(coords[2]),
-                Int64(eviction_policy._value),
+                _tma_cache_hint[eviction_policy](),
             )
         elif rank == 2:
             inlined_assembly[
@@ -1390,7 +1420,7 @@ def cp_async_bulk_tensor_shared_cluster_global[
                 Int32(Int(mem_bar)) & 0xFEFFFFFF,
                 Int32(coords[0]),
                 Int32(coords[1]),
-                Int64(eviction_policy._value),
+                _tma_cache_hint[eviction_policy](),
             )
         elif rank == 1:
             inlined_assembly[
@@ -1402,7 +1432,7 @@ def cp_async_bulk_tensor_shared_cluster_global[
                 tma_descriptor,
                 Int32(Int(mem_bar)) & 0xFEFFFFFF,
                 Int32(coords[0]),
-                Int64(eviction_policy._value),
+                _tma_cache_hint[eviction_policy](),
             )
         elif rank == 4:
             inlined_assembly[
@@ -1417,7 +1447,7 @@ def cp_async_bulk_tensor_shared_cluster_global[
                 Int32(coords[1]),
                 Int32(coords[2]),
                 Int32(coords[3]),
-                Int64(eviction_policy._value),
+                _tma_cache_hint[eviction_policy](),
             )
         else:  # rank == 5
             inlined_assembly[
@@ -1433,7 +1463,7 @@ def cp_async_bulk_tensor_shared_cluster_global[
                 Int32(coords[2]),
                 Int32(coords[3]),
                 Int32(coords[4]),
-                Int64(eviction_policy._value),
+                _tma_cache_hint[eviction_policy](),
             )
     else:
         comptime if rank == 3:
@@ -1507,16 +1537,16 @@ def cp_async_bulk_tensor_shared_cluster_global[
 def cp_async_bulk_tensor_shared_cluster_global_elect[
     dst_type: AnyType,
     mbr_type: AnyType,
-    rank: Int,
+    coord_types: TypeList[Trait=CoordLike, ...],
     /,
     *,
     cta_group: Int = 1,
     eviction_policy: CacheEviction = CacheEviction.EVICT_NORMAL,
 ](
-    dst_mem: Pointer[mut=True, dst_type, _, address_space=.SHARED],
+    dst_mem: Pointer[mut=True, dst_type, _, address_space=.shared],
     tma_descriptor: OpaquePointer[mut=False, _],
-    mem_bar: Pointer[mut=False, mbr_type, _, address_space=.SHARED],
-    coords: IndexList[rank],
+    mem_bar: Pointer[mut=False, mbr_type, _, address_space=.shared],
+    coords: Coord[*coord_types],
     elect: Int32,
 ):
     """Elect-predicated variant of `cp_async_bulk_tensor_shared_cluster_global`.
@@ -1530,7 +1560,7 @@ def cp_async_bulk_tensor_shared_cluster_global_elect[
     Parameters:
         dst_type: The data type of the destination memory.
         mbr_type: The data type of the memory barrier.
-        rank: The dimensionality of the tensor (1, 2, 3, 4, or 5).
+        coord_types: The element types of the coordinates (1 to 5 elements).
         cta_group: The CTA group to use for the copy operation. Must be 1 or 2.
         eviction_policy: Optional cache eviction policy. Defaults to
             `EVICT_NORMAL`.
@@ -1544,6 +1574,7 @@ def cp_async_bulk_tensor_shared_cluster_global_elect[
             single elected lane (issue the TMA). Typically the `Int32`
             returned by `elect()` from `nn.attention.gpu.nvidia.sm100.attention_utils`.
     """
+    comptime rank = Coord[*coord_types].rank
     comptime assert (
         rank <= 5
     ), "Expecting rank-1, rank-2, rank-3, rank-4, or rank-5 tensors"
@@ -1586,7 +1617,7 @@ def cp_async_bulk_tensor_shared_cluster_global_elect[
                 Int32(coords[0]),
                 Int32(coords[1]),
                 Int32(coords[2]),
-                Int64(eviction_policy._value),
+                _tma_cache_hint[eviction_policy](),
                 elect,
             )
         elif rank == 2:
@@ -1600,7 +1631,7 @@ def cp_async_bulk_tensor_shared_cluster_global_elect[
                 Int32(Int(mem_bar)) & 0xFEFFFFFF,
                 Int32(coords[0]),
                 Int32(coords[1]),
-                Int64(eviction_policy._value),
+                _tma_cache_hint[eviction_policy](),
                 elect,
             )
         elif rank == 1:
@@ -1613,7 +1644,7 @@ def cp_async_bulk_tensor_shared_cluster_global_elect[
                 tma_descriptor,
                 Int32(Int(mem_bar)) & 0xFEFFFFFF,
                 Int32(coords[0]),
-                Int64(eviction_policy._value),
+                _tma_cache_hint[eviction_policy](),
                 elect,
             )
         elif rank == 4:
@@ -1631,7 +1662,7 @@ def cp_async_bulk_tensor_shared_cluster_global_elect[
                 Int32(coords[1]),
                 Int32(coords[2]),
                 Int32(coords[3]),
-                Int64(eviction_policy._value),
+                _tma_cache_hint[eviction_policy](),
                 elect,
             )
         else:  # rank == 5
@@ -1650,7 +1681,7 @@ def cp_async_bulk_tensor_shared_cluster_global_elect[
                 Int32(coords[2]),
                 Int32(coords[3]),
                 Int32(coords[4]),
-                Int64(eviction_policy._value),
+                _tma_cache_hint[eviction_policy](),
                 elect,
             )
     else:
@@ -1739,9 +1770,9 @@ def cp_async_bulk_tensor_2d_gather4[
     cta_group: Int = 1,
     eviction_policy: CacheEviction = CacheEviction.EVICT_NORMAL,
 ](
-    dst_mem: Pointer[mut=True, dst_type, _, address_space=.SHARED],
+    dst_mem: Pointer[mut=True, dst_type, _, address_space=.shared],
     tma_descriptor: OpaquePointer[mut=False, _],
-    mem_bar: Pointer[mut=False, mbr_type, _, address_space=.SHARED],
+    mem_bar: Pointer[mut=False, mbr_type, _, address_space=.shared],
     col_idx: Int32,
     row0: Int32,
     row1: Int32,
@@ -1805,7 +1836,7 @@ def cp_async_bulk_tensor_2d_gather4[
             row1,
             row2,
             row3,
-            Int64(eviction_policy._value),
+            _tma_cache_hint[eviction_policy](),
         )
     else:
         inlined_assembly[
@@ -1828,16 +1859,17 @@ def cp_async_bulk_tensor_2d_gather4[
 def cp_async_bulk_tensor_shared_cluster_global_im2col[
     dst_type: AnyType,
     mbr_type: AnyType,
-    tensor_rank: Int,
+    coord_types: TypeList[Trait=CoordLike, ...],
+    filter_types: TypeList[Trait=CoordLike, ...],
     /,
     *,
     cta_group: Int = 1,
 ](
-    dst_mem: Pointer[mut=True, dst_type, _, address_space=.SHARED],
+    dst_mem: Pointer[mut=True, dst_type, _, address_space=.shared],
     tma_descriptor: OpaquePointer[mut=False, _],
-    mem_bar: Pointer[mut=False, mbr_type, _, address_space=.SHARED],
-    coords: IndexList[tensor_rank],
-    filter_offsets: IndexList[tensor_rank - 2],
+    mem_bar: Pointer[mut=False, mbr_type, _, address_space=.shared],
+    coords: Coord[*coord_types],
+    filter_offsets: Coord[*filter_types],
 ):
     """Initiates an asynchronous TMA load with im2col addressing for convolution.
 
@@ -1858,7 +1890,8 @@ def cp_async_bulk_tensor_shared_cluster_global_im2col[
     Parameters:
         dst_type: The data type of the destination memory.
         mbr_type: The data type of the memory barrier.
-        tensor_rank: The rank of the tensor (3, 4, or 5).
+        coord_types: The element types of the coordinates (3, 4, or 5 elements).
+        filter_types: The element types of the filter offsets.
         cta_group: The CTA group to use for the copy operation. Must be 1 or 2.
 
     Args:
@@ -1868,6 +1901,10 @@ def cp_async_bulk_tensor_shared_cluster_global_im2col[
         coords: Tensor coordinates (c, w, h, n for 4D).
         filter_offsets: Filter window offsets (offset_w, offset_h for 4D).
     """
+    comptime tensor_rank = Coord[*coord_types].rank
+    comptime assert (
+        Coord[*filter_types].rank == tensor_rank - 2
+    ), "im2col filter offsets must have two fewer dimensions than coords"
     comptime assert tensor_rank in (
         3,
         4,
@@ -2008,16 +2045,17 @@ def cp_async_bulk_tensor_shared_cluster_global_im2col[
 def cp_async_bulk_tensor_shared_cluster_global_im2col_multicast[
     dst_type: AnyType,
     mbr_type: AnyType,
-    tensor_rank: Int,
+    coord_types: TypeList[Trait=CoordLike, ...],
+    filter_types: TypeList[Trait=CoordLike, ...],
     /,
     *,
     cta_group: Int = 1,
 ](
-    dst_mem: Pointer[mut=True, dst_type, _, address_space=.SHARED],
+    dst_mem: Pointer[mut=True, dst_type, _, address_space=.shared],
     tma_descriptor: OpaquePointer[mut=False, _],
-    mem_bar: Pointer[mut=False, mbr_type, _, address_space=.SHARED],
-    coords: IndexList[tensor_rank],
-    filter_offsets: IndexList[tensor_rank - 2],
+    mem_bar: Pointer[mut=False, mbr_type, _, address_space=.shared],
+    coords: Coord[*coord_types],
+    filter_offsets: Coord[*filter_types],
     multicast_mask: UInt16,
 ):
     """Initiates an asynchronous multicast TMA load with im2col addressing.
@@ -2038,7 +2076,8 @@ def cp_async_bulk_tensor_shared_cluster_global_im2col_multicast[
     Parameters:
         dst_type: The data type of the destination memory.
         mbr_type: The data type of the memory barrier.
-        tensor_rank: The rank of the tensor (3, 4, or 5).
+        coord_types: The element types of the coordinates (3, 4, or 5 elements).
+        filter_types: The element types of the filter offsets.
         cta_group: The CTA group to use for the copy operation. Must be 1 or 2.
 
     Args:
@@ -2049,6 +2088,10 @@ def cp_async_bulk_tensor_shared_cluster_global_im2col_multicast[
         filter_offsets: Filter window offsets (offset_w, offset_h for 4D).
         multicast_mask: Bitmask specifying target CTAs for multicast.
     """
+    comptime tensor_rank = Coord[*coord_types].rank
+    comptime assert (
+        Coord[*filter_types].rank == tensor_rank - 2
+    ), "im2col filter offsets must have two fewer dimensions than coords"
     comptime assert tensor_rank in (
         3,
         4,
@@ -2197,15 +2240,15 @@ def cp_async_bulk_tensor_shared_cluster_global_im2col_multicast[
 def cp_async_bulk_tensor_shared_cluster_global_multicast[
     dst_type: AnyType,
     mbr_type: AnyType,
-    rank: Int,
+    coord_types: TypeList[Trait=CoordLike, ...],
     /,
     *,
     cta_group: Int = 1,
 ](
-    dst_mem: Pointer[mut=True, dst_type, _, address_space=.SHARED],
+    dst_mem: Pointer[mut=True, dst_type, _, address_space=.shared],
     tma_descriptor: OpaquePointer[mut=False, _],
-    mem_bar: Pointer[mut=False, mbr_type, _, address_space=.SHARED],
-    coords: IndexList[rank],
+    mem_bar: Pointer[mut=False, mbr_type, _, address_space=.shared],
+    coords: Coord[*coord_types],
     multicast_mask: UInt16,
 ):
     """Initiates an asynchronous multicast load operation using NVIDIA's Tensor Memory Access (TMA)
@@ -2218,7 +2261,7 @@ def cp_async_bulk_tensor_shared_cluster_global_multicast[
     Parameters:
         dst_type: The data type of the destination tensor elements.
         mbr_type: The data type of the memory barrier.
-        rank: The dimensionality of the tensor (must be 1 or 2).
+        coord_types: The element types of the coordinates (1 to 4 elements).
         cta_group: The CTA group to use for the copy operation. Must be 1 or 2.
 
     Args:
@@ -2243,6 +2286,7 @@ def cp_async_bulk_tensor_shared_cluster_global_multicast[
     - The memory barrier should be properly initialized before use.
     - The multicast_mask must be properly configured based on cluster size and desired distribution.
     """
+    comptime rank = Coord[*coord_types].rank
     comptime assert rank in (
         1,
         2,
@@ -2263,7 +2307,7 @@ def cp_async_bulk_tensor_shared_cluster_global_multicast[
     comptime if rank == 4:
         comptime if cta_group == 1:
             var dst_mem_cluster = dst_mem.unsafe_address_space_cast[
-                .SHARED_CLUSTER
+                .shared_cluster
             ]()
             __mlir_op.`nvvm.cp.async.bulk.tensor.shared.cluster.global`[
                 _properties=__mlir_attr.`{operandSegmentSizes = array<i32: 1,1,4,1,0,1,0,0>}`
@@ -2296,7 +2340,7 @@ def cp_async_bulk_tensor_shared_cluster_global_multicast[
     elif rank == 3:
         comptime if cta_group == 1:
             var dst_mem_cluster = dst_mem.unsafe_address_space_cast[
-                .SHARED_CLUSTER
+                .shared_cluster
             ]()
             __mlir_op.`nvvm.cp.async.bulk.tensor.shared.cluster.global`[
                 _properties=__mlir_attr.`{operandSegmentSizes = array<i32: 1,1,3,1,0,1,0,0>}`
@@ -2327,7 +2371,7 @@ def cp_async_bulk_tensor_shared_cluster_global_multicast[
     elif rank == 2:
         comptime if cta_group == 1:
             var dst_mem_cluster = dst_mem.unsafe_address_space_cast[
-                .SHARED_CLUSTER
+                .shared_cluster
             ]()
             __mlir_op.`nvvm.cp.async.bulk.tensor.shared.cluster.global`[
                 _properties=__mlir_attr.`{operandSegmentSizes = array<i32: 1,1,2,1,0,1,0,0>}`
@@ -2355,7 +2399,7 @@ def cp_async_bulk_tensor_shared_cluster_global_multicast[
     else:
         comptime if cta_group == 1:
             var dst_mem_cluster = dst_mem.unsafe_address_space_cast[
-                .SHARED_CLUSTER
+                .shared_cluster
             ]()
             __mlir_op.`nvvm.cp.async.bulk.tensor.shared.cluster.global`[
                 _properties=__mlir_attr.`{operandSegmentSizes = array<i32: 1,1,1,1,0,1,0,0>}`
@@ -2383,13 +2427,13 @@ def cp_async_bulk_tensor_shared_cluster_global_multicast[
 @inline(.always)
 def cp_async_bulk_tensor_global_shared_cta[
     src_type: AnyType,
-    rank: Int,
+    coord_types: TypeList[Trait=CoordLike, ...],
     /,
     eviction_policy: CacheEviction = CacheEviction.EVICT_NORMAL,
 ](
-    src_mem: Pointer[src_type, _, address_space=.SHARED],
+    src_mem: Pointer[src_type, _, address_space=.shared],
     tma_descriptor: OpaquePointer[mut=False, _],
-    coords: IndexList[rank],
+    coords: Coord[*coord_types],
 ):
     """Initiates an asynchronous copy operation to transfer tensor data from shared CTA
     memory to global memory using NVIDIA's Tensor Memory Access (TMA) mechanism.
@@ -2400,7 +2444,7 @@ def cp_async_bulk_tensor_global_shared_cta[
 
     Parameters:
         src_type: The data type of the source tensor elements.
-        rank: The dimensionality of the tensor (must be 1, 2, or 3).
+        coord_types: The element types of the coordinates (1 to 5 elements).
         eviction_policy: Optional cache eviction policy that controls how the data is handled
                         in the cache hierarchy. Defaults to EVICT_NORMAL.
 
@@ -2421,6 +2465,7 @@ def cp_async_bulk_tensor_global_shared_cta[
     - The source memory must be properly aligned for TMA operations.
     - The TMA descriptor must be properly initialized before use.
     """
+    comptime rank = Coord[*coord_types].rank
     comptime assert rank in (
         1,
         2,
@@ -2440,7 +2485,7 @@ def cp_async_bulk_tensor_global_shared_cta[
             Int32(coords[2]),
             Int32(coords[3]),
             Int32(coords[4]),
-            eviction_policy._value,
+            _tma_cache_hint[eviction_policy](),
             cache_hint,
         )
     elif rank == 4:
@@ -2451,7 +2496,7 @@ def cp_async_bulk_tensor_global_shared_cta[
             Int32(coords[1]),
             Int32(coords[2]),
             Int32(coords[3]),
-            eviction_policy._value,
+            _tma_cache_hint[eviction_policy](),
             cache_hint,
         )
 
@@ -2462,7 +2507,7 @@ def cp_async_bulk_tensor_global_shared_cta[
             Int32(coords[0]),
             Int32(coords[1]),
             Int32(coords[2]),
-            eviction_policy._value,
+            _tma_cache_hint[eviction_policy](),
             cache_hint,
         )
     elif rank == 2:
@@ -2471,7 +2516,7 @@ def cp_async_bulk_tensor_global_shared_cta[
             tma_descriptor,
             Int32(coords[0]),
             Int32(coords[1]),
-            eviction_policy._value,
+            _tma_cache_hint[eviction_policy](),
             cache_hint,
         )
     else:
@@ -2479,7 +2524,7 @@ def cp_async_bulk_tensor_global_shared_cta[
             src_mem,
             tma_descriptor,
             Int32(coords[0]),
-            eviction_policy._value,
+            _tma_cache_hint[eviction_policy](),
             cache_hint,
         )
 
@@ -2487,13 +2532,13 @@ def cp_async_bulk_tensor_global_shared_cta[
 @inline(.always)
 def cp_async_bulk_tensor_global_shared_cta_elect[
     src_type: AnyType,
-    rank: Int,
+    coord_types: TypeList[Trait=CoordLike, ...],
     /,
     eviction_policy: CacheEviction = CacheEviction.EVICT_NORMAL,
 ](
-    src_mem: Pointer[src_type, _, address_space=.SHARED],
+    src_mem: Pointer[src_type, _, address_space=.shared],
     tma_descriptor: OpaquePointer[mut=False, _],
-    coords: IndexList[rank],
+    coords: Coord[*coord_types],
     elect: Int32,
 ):
     """Elect-predicated variant of `cp_async_bulk_tensor_global_shared_cta`.
@@ -2506,7 +2551,7 @@ def cp_async_bulk_tensor_global_shared_cta_elect[
 
     Parameters:
         src_type: The data type of the source tensor elements.
-        rank: The dimensionality of the tensor (1, 2, 3, 4, or 5).
+        coord_types: The element types of the coordinates (1 to 5 elements).
         eviction_policy: Optional cache eviction policy. Defaults to
             `EVICT_NORMAL`.
 
@@ -2518,6 +2563,7 @@ def cp_async_bulk_tensor_global_shared_cta_elect[
             elected lane (issue the TMA). Typically the `Int32` returned by
             `elect()` from `nn.attention.gpu.nvidia.common`.
     """
+    comptime rank = Coord[*coord_types].rank
     comptime assert rank in (
         1,
         2,
@@ -2558,7 +2604,7 @@ def cp_async_bulk_tensor_global_shared_cta_elect[
                 tma_descriptor,
                 Int32(coords[0]),
                 Int32(Int(src_mem)),
-                Int64(eviction_policy._value),
+                _tma_cache_hint[eviction_policy](),
                 elect,
             )
         elif rank == 2:
@@ -2571,7 +2617,7 @@ def cp_async_bulk_tensor_global_shared_cta_elect[
                 Int32(coords[0]),
                 Int32(coords[1]),
                 Int32(Int(src_mem)),
-                Int64(eviction_policy._value),
+                _tma_cache_hint[eviction_policy](),
                 elect,
             )
         elif rank == 3:
@@ -2585,7 +2631,7 @@ def cp_async_bulk_tensor_global_shared_cta_elect[
                 Int32(coords[1]),
                 Int32(coords[2]),
                 Int32(Int(src_mem)),
-                Int64(eviction_policy._value),
+                _tma_cache_hint[eviction_policy](),
                 elect,
             )
         elif rank == 4:
@@ -2600,7 +2646,7 @@ def cp_async_bulk_tensor_global_shared_cta_elect[
                 Int32(coords[2]),
                 Int32(coords[3]),
                 Int32(Int(src_mem)),
-                Int64(eviction_policy._value),
+                _tma_cache_hint[eviction_policy](),
                 elect,
             )
         else:  # rank == 5
@@ -2618,7 +2664,7 @@ def cp_async_bulk_tensor_global_shared_cta_elect[
                 Int32(coords[3]),
                 Int32(coords[4]),
                 Int32(Int(src_mem)),
-                Int64(eviction_policy._value),
+                _tma_cache_hint[eviction_policy](),
                 elect,
             )
     else:
@@ -2692,15 +2738,15 @@ def cp_async_bulk_tensor_global_shared_cta_elect[
 @inline(.always)
 def cp_async_bulk_tensor_reduce_global_shared_cta[
     src_type: AnyType,
-    rank: Int,
+    coord_types: TypeList[Trait=CoordLike, ...],
     /,
     *,
     reduction_kind: ReduceOp,
     eviction_policy: CacheEviction = CacheEviction.EVICT_NORMAL,
 ](
-    src_mem: Pointer[src_type, _, address_space=.SHARED],
+    src_mem: Pointer[src_type, _, address_space=.shared],
     tma_descriptor: OpaquePointer[mut=False, _],
-    coords: IndexList[rank],
+    coords: Coord[*coord_types],
 ):
     """Initiates an asynchronous reduction operation between shared CTA memory and global memory
     using NVIDIA's Tensor Memory Access (TMA) mechanism.
@@ -2711,7 +2757,7 @@ def cp_async_bulk_tensor_reduce_global_shared_cta[
 
     Parameters:
         src_type: The data type of the source tensor elements.
-        rank: The dimensionality of the tensor (must be 1 or 2).
+        coord_types: The element types of the coordinates (1 to 3 elements).
         reduction_kind: The dtype of reduction operation to perform. Supported operations are:
                        "add", "min", "max", "inc", "dec", "and", "or", "xor".
         eviction_policy: Optional cache eviction policy that controls how the data is handled
@@ -2735,6 +2781,7 @@ def cp_async_bulk_tensor_reduce_global_shared_cta[
     - The TMA descriptor must be properly initialized before use.
     - The reduction operation is performed atomically to ensure correctness.
     """
+    comptime rank = Coord[*coord_types].rank
     comptime assert rank in (
         1,
         2,
@@ -2753,7 +2800,7 @@ def cp_async_bulk_tensor_reduce_global_shared_cta[
             Int32(coords[0]),
             Int32(coords[1]),
             Int32(coords[2]),
-            UInt64(eviction_policy._value),
+            UInt64(_tma_cache_hint[eviction_policy]()),
             red_op,
             cache_hint,
         )
@@ -2766,7 +2813,7 @@ def cp_async_bulk_tensor_reduce_global_shared_cta[
             tma_descriptor,
             Int32(coords[0]),
             Int32(coords[1]),
-            UInt64(eviction_policy._value),
+            UInt64(_tma_cache_hint[eviction_policy]()),
             red_op,
             cache_hint,
         )
@@ -2778,7 +2825,7 @@ def cp_async_bulk_tensor_reduce_global_shared_cta[
             src_mem,
             tma_descriptor,
             Int32(coords[0]),
-            UInt64(eviction_policy._value),
+            UInt64(_tma_cache_hint[eviction_policy]()),
             red_op,
             cache_hint,
         )
@@ -2800,7 +2847,7 @@ def _load_impl[
     cache_policy: CacheOperation = CacheOperation.ALWAYS,
     eviction_policy: CacheEviction = CacheEviction.EVICT_NORMAL,
     alignment: Int = align_of[Scalar[dtype]](),
-](ptr: Pointer[Scalar[dtype], _, address_space=.GENERIC]) -> SIMD[dtype, width]:
+](ptr: Pointer[Scalar[dtype], _, address_space=.generic]) -> SIMD[dtype, width]:
     """Internal implementation of vectorized memory loads from global memory.
 
     This function provides low-level control over cache behavior and memory access patterns
@@ -2834,7 +2881,7 @@ def _load_impl[
         comptime assert read_only == False
         return ptr.unsafe_load[width=width]()
 
-    comptime if case .Some(prefetch_bytes) = prefetch_size:
+    comptime if case .some(prefetch_bytes) = prefetch_size:
         comptime assert prefetch_bytes in (64, 128, 256)
 
     comptime bytes_to_load = size_of[dtype]() * width
@@ -2982,7 +3029,7 @@ def load[
     cache_policy: CacheOperation = CacheOperation.ALWAYS,
     eviction_policy: CacheEviction = CacheEviction.EVICT_NORMAL,
     alignment: Int = align_of[Scalar[dtype]]() if is_nvidia_gpu() else 1,
-](ptr: Pointer[Scalar[dtype], _, address_space=.GENERIC]) -> SIMD[dtype, width]:
+](ptr: Pointer[Scalar[dtype], _, address_space=.generic]) -> SIMD[dtype, width]:
     """Loads data from global memory into a SIMD vector.
 
     Provides a high-level interface for vectorized memory loads with configurable
@@ -3026,7 +3073,7 @@ def load[
     eviction_policy: CacheEviction = CacheEviction.EVICT_NORMAL,
     alignment: Int = align_of[Scalar[dtype]]() if is_nvidia_gpu() else 1,
 ](
-    ptr: Pointer[Scalar[dtype], _, address_space=.GENERIC],
+    ptr: Pointer[Scalar[dtype], _, address_space=.generic],
     offset: OffsetType,
 ) -> SIMD[dtype, width]:
     """Loads data from global memory with an offset into a SIMD vector.
@@ -3145,7 +3192,7 @@ def multimem_ld_reduce[
     accum_type: DType = get_accum_type[dtype](),
     output_width: Int = 1,
 ](
-    addr: Pointer[mut=False, Scalar[dtype], _, address_space=.GLOBAL],
+    addr: Pointer[mut=False, Scalar[dtype], _, address_space=.global],
 ) -> StaticTuple[SIMD[dtype, output_width], count]:
     """Performs a vectorized load-reduce operation using NVIDIA's multimem feature.
 
@@ -3264,7 +3311,7 @@ def multimem_ld_reduce[
     consistency: Consistency,
     accum_type: DType = get_accum_type[dtype](),
 ](
-    addr: Pointer[mut=False, Scalar[dtype], _, address_space=.GLOBAL],
+    addr: Pointer[mut=False, Scalar[dtype], _, address_space=.global],
 ) -> SIMD[
     dtype, simd_width
 ]:
@@ -3380,7 +3427,7 @@ def multimem_st[
     consistency: Consistency,
     width: Int = 1,
 ](
-    addr: Pointer[mut=True, Scalar[dtype], _, address_space=.GLOBAL],
+    addr: Pointer[mut=True, Scalar[dtype], _, address_space=.global],
     values: StaticTuple[SIMD[dtype, width], count],
 ) -> None:
     """Stages an inline multimem.st instruction.
@@ -3417,7 +3464,7 @@ def multimem_st[
     from max.gpu.memory.memory import multimem_st, Consistency
     from max.gpu.intrinsics import Scope
     from std.utils import StaticTuple
-    var addr = Pointer[Float32, MutAnyOrigin, address_space=.GLOBAL].unsafe_dangling()
+    var addr = Pointer[Float32, MutAnyOrigin, address_space=.global].unsafe_dangling()
     %# val1, val2 = Float32(0), Float32(0)
     %# vec1, vec2, vec3, vec4 = Float16(0), Float16(0), Float16(0), Float16(0)
 
@@ -3506,7 +3553,7 @@ def multimem_st[
     scope: Scope,
     consistency: Consistency,
 ](
-    addr: Pointer[mut=True, Scalar[dtype], _, address_space=.GLOBAL],
+    addr: Pointer[mut=True, Scalar[dtype], _, address_space=.global],
     value: SIMD[dtype, simd_width],
 ):
     """Simplified multimem_st that automatically calculates optimal packing.
@@ -3595,8 +3642,8 @@ def _get_type_mnemonic[dtype: DType]() -> StaticString:
             return "e4m3"
         case .float8_e5m2:
             return "e5m2"
-
-    return "unknown dtype mnemonic"
+        case _:
+            return "unknown dtype mnemonic"
 
 
 def _int_to_str[val: Int]() -> StaticString:

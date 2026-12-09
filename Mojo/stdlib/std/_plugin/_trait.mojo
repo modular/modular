@@ -15,8 +15,7 @@ from std.atomic import Ordering
 from std.collections import OptionalReg
 from std.reflection.location import SourceLocation
 
-from std.utils.coord import Coord
-from std.utils.index import IndexList
+from std.utils.coord import Coord, CoordLike
 from std.math.math import (
     _BinaryMathOp,
     _BinaryMathPluginHookFnType,
@@ -25,7 +24,6 @@ from std.math.math import (
 )
 from std.memory.stack_allocation import _StackAllocationPluginHookFnType
 from std.simd import _CastPluginHookFnType
-from std.memory.unsafe_pointer import _UnsafeDanglingPluginHookFnType
 from std.sys.intrinsics import PrefetchOptions, _PrefetchPluginHookFnType
 from std._gpu.primitives.id import _GPUIdPluginHookFnType
 from std.io.io import _PrintEmitPluginHookFnType, _PrintfEmitPluginHookFnType
@@ -58,8 +56,9 @@ comptime _ReduceGeneratorPluginHookFnType = (
         & def[ty: DType, width: SIMDLength, reduction_idx: Int](
             SIMD[ty, width], SIMD[ty, width]
         ) -> SIMD[ty, width],
+        shape_types: TypeList[Trait=CoordLike, ...],
     ](
-        shape: IndexList[_, element_type=DType.int64],
+        shape: Coord[*shape_types],
         init: StaticTuple[Scalar[init_type], num_reductions],
         reduce_dim: Int,
         input_0_fn: InputFnType,
@@ -70,7 +69,7 @@ comptime _ReduceGeneratorPluginHookFnType = (
 """Plugin-hook signature for `PluginHooks.reduce_generator_fn`; keep in sync with `_reduce_generator`."""
 
 
-__enum TargetDeviceKind(ImplicitlyCopyable):
+__union TargetDeviceKind(ImplicitlyCopyable):
     """The kind of device a compilation target is.
 
     `CompilationTarget.is_gpu()` and `is_accelerator()` are derived from it.
@@ -79,9 +78,9 @@ __enum TargetDeviceKind(ImplicitlyCopyable):
     diagnostics.
     """
 
-    case cpu
+    case cpu()
     """A host CPU."""
-    case gpu
+    case gpu()
     """A SIMT GPU, where the thread, block and warp primitives apply."""
     case other(StaticString, Bool)
     """Any other device, such as an NPU: its name, then whether it is an
@@ -121,6 +120,16 @@ trait PluginHooks:
     targets of different kinds.
     """
 
+    # TODO(DRIV-154): Remove once such a target has a `DeviceTypeEncoder` for
+    # its own layout.
+    comptime encode_device_types_with_host_layout: Bool = False
+    """Whether a `DeviceTypeEncoder` encodes this target's arguments with the
+    host's data layout instead of the target's own.
+
+    A stopgap for a target whose layout differs from the host's, such as a
+    device with narrower pointers, that has no encoder for its own layout yet.
+    """
+
     # ===------------------------------------------------------------------=== #
     # Math & Algorithm Operations
     # ===------------------------------------------------------------------=== #
@@ -131,12 +140,12 @@ trait PluginHooks:
     """Elementwise override for the `std.math` function `op`.
 
     Consulted by `exp`, `exp2`, `log`, `log2`, `sqrt`, `rsqrt`, `recip`,
-    `sin`, `cos`, and `tanh` for floating-point inputs, before the stdlib
-    converts the input to another `dtype`, so the hook sees the caller's
-    `dtype`. Returning `None` for an `op`, `dtype`, and `width` keeps the
-    stdlib's own lowering for that case. The hook is not called when the
-    function is evaluated at compile time, because the compile-time
-    interpreter cannot run backend intrinsics.
+    `sin`, `cos`, and `tanh` for floating-point inputs, and by `round` for
+    every `dtype`, before the stdlib converts the input to another `dtype`, so
+    the hook sees the caller's `dtype`. Returning `None` for an `op`, `dtype`,
+    and `width` keeps the stdlib's own lowering for that case. The hook is not
+    called when the function is evaluated at compile time, because the
+    compile-time interpreter cannot run backend intrinsics.
 
     An implementation matches on `op` without a wildcard case, naming the
     functions it leaves to the stdlib, so that adding a function to
@@ -260,7 +269,7 @@ trait PluginHooks:
     # ===------------------------------------------------------------------=== #
 
     comptime has_generic_address_space: Bool = True
-    """Whether a `GENERIC` pointer can reach memory in every address space.
+    """Whether a `generic` pointer can reach memory in every address space.
 
     NVIDIA and AMD GPUs resolve a generic pointer's address space at run time.
     A target without a generic address space, such as Metal, cannot: a pointer
@@ -286,13 +295,13 @@ trait PluginHooks:
         addr: The address to prefetch.
     """
 
-    comptime default_atomic_ordering: Ordering = Ordering.SEQUENTIAL
+    comptime default_atomic_ordering: Ordering = Ordering.sequential
     """The ordering `Atomic` read-modify-write and compare-exchange
     operations use when the caller does not name one.
 
     A target whose backend rejects sequentially consistent atomics, such as
     Metal, sets this to the strongest ordering it lowers. Loads, stores, and
-    fences default to `Ordering.SEQUENTIAL` regardless.
+    fences default to `Ordering.sequential` regardless.
     """
 
     comptime atomic_float_minmax_via_int: Bool = False
@@ -324,7 +333,7 @@ trait PluginHooks:
     """Target-specific named address-space lookup.
 
     Resolves an address-space *name* that has no built-in constant on
-    `AddressSpace` (the GPU spaces `GENERIC`/`GLOBAL`/`SHARED`/...) to its
+    `AddressSpace` (the GPU spaces `generic`/`global`/`shared`/...) to its
     target-specific value — for example an accelerator-specific scratchpad
     space. `AddressSpace.<NAME>` consults this hook for any such name; leaving it
     `None` (the default) makes the name a compile-time error. This keeps the
@@ -337,19 +346,6 @@ trait PluginHooks:
     Returns:
         The backend's `AddressSpace` for `name`, or `None` if the backend does
         not define it.
-    """
-
-    comptime unsafe_dangling_fn: OptionalReg[
-        _UnsafeDanglingPluginHookFnType
-    ] = None
-    """`Pointer.unsafe_dangling()` address override.
-
-    Parameters:
-        alignment: The natural alignment of the pointee type, which the
-            stdlib default uses as the dangling address.
-
-    Returns:
-        The raw integer address used to construct the dangling pointer.
     """
 
     # ===------------------------------------------------------------------=== #
@@ -382,18 +378,19 @@ trait PluginHooks:
     """Plugin hook for emitting a `print()` UTF-8 byte buffer to a file
     descriptor."""
 
-    comptime printf_emit_fn[fmt: StaticString, *types: AnyType]: OptionalReg[
-        _PrintfEmitPluginHookFnType[*types]
+    comptime printf_emit_fn[fmt: StaticString, *Ts: AnyType]: OptionalReg[
+        _PrintfEmitPluginHookFnType[*Ts]
     ] = None
     """Override for `_printf`, which formats its arguments into `fmt` with the
     target's own `printf`.
 
-    Where this is `None`, `_printf` calls the C `fprintf` on a CPU and writes
-    `fmt` through `print_emit_fn` on a GPU.
+    Where this is `None`, `_printf` writes `fmt` alone, without its
+    arguments, through `print_emit_fn` when the target sets it, and otherwise
+    calls the C `fprintf` on a target that is not a GPU.
 
     Parameters:
         fmt: The C `printf` format string.
-        types: The types of the values to format.
+        Ts: The types of the values to format.
 
     Args:
         args: The values to format into `fmt`.
@@ -436,8 +433,8 @@ trait PluginHooks:
 
     @staticmethod
     def debug_assert_emit_fn[
-        O: Origin
-    ](message: Pointer[Byte, O], length: Int, loc: SourceLocation):
+        origin: Origin
+    ](message: Pointer[Byte, origin], length: Int, loc: SourceLocation):
         """Emits a failed assertion's message in the target's own format.
 
         GPU targets use it to add the failing block and thread ids, and
@@ -445,7 +442,7 @@ trait PluginHooks:
         `_printf` fallback.
 
         Parameters:
-            O: The origin of the message pointer.
+            origin: The origin of the message pointer.
 
         Args:
             message: Pointer to the nul-terminated message bytes.
@@ -465,6 +462,11 @@ trait PluginHooks:
     `_debug_assert_msg` and deadlocks instantiation when assertions are
     enabled."""
 
+    comptime supports_assertions: Bool = True
+    """If `False`, `debug_assert` compiles to nothing on this target in every
+    `ASSERT` mode. For a target that cannot run the failed-assertion path,
+    such as one with no way to report the failure or stop the program."""
+
 
 # ===-----------------------------------------------------------------------===#
 # DefaultPlugin
@@ -479,8 +481,8 @@ struct DefaultPlugin(StdPlugin):
     """
 
     comptime name: __mlir_type.`!kgen.string` = _get_kgen_string["default"]()
-    comptime HookFor[target: CompilationTarget] = DefaultPluginHooks[target]
+    comptime HookFor = DefaultPluginHooks[_]
 
 
 struct DefaultPluginHooks[target: CompilationTarget](PluginHooks):
-    comptime device_kind = TargetDeviceKind.cpu
+    comptime device_kind = TargetDeviceKind.cpu()

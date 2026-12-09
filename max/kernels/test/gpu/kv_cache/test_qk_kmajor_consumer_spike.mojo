@@ -24,7 +24,7 @@ Q@K' consumer) against a host `S = Q @ Kᵀ` reference, validating that
   * the production `tile_layout_k_major[page_dense=True]` (Slice 1),
   * `smem_descriptor[is_k_major=True, page_dense=True]` (Slice 2), and
   * the accumulator's layout-DERIVED per-MMA_K advance (`b_layout` /
-    `build_mma`'s `b_offset = layout_b(IntTuple(0, mma_k*jj))`, Slice 3)
+    `build_mma`'s `b_offset = layout_b(Coord(0, mma_k*jj))`, Slice 3)
 
 agree end-to-end. `MMA_M = 128 > 64` so the struct auto-selects the NON-ws
 `bulk_mma` path — the same path real single-CTA Q@K' uses (use_ws is False for
@@ -47,7 +47,6 @@ from max.gpu.sync import barrier
 from max.gpu.host import (
     DeviceBuffer,
     DeviceContext,
-    FuncAttribute,
     default_accelerator,
 )
 from max.gpu.memory import external_memory
@@ -72,6 +71,7 @@ from layout import (
     TileTensor,
     coord,
     row_major,
+    coord,
 )
 from layout._fillers import arange
 from layout._host_device_tile_tensor import HostDeviceTileTensor
@@ -90,6 +90,7 @@ from nn.attention.gpu.nvidia.sm100.attention_utils import (
 
 from max.gpu.compute.arch.mma_nvidia_sm100 import UMMAKind
 from std.testing import assert_almost_equal
+from std.utils.coord import Coord
 from std.utils.index import Index, IndexList
 from std.utils.numerics import get_accum_type
 
@@ -132,7 +133,7 @@ def qk_consumer_kernel[
     q_desc_shape: Coord,
     k_tile_shape: Coord,
     k_desc_shape: Coord,
-    block_tile_shape: IndexList[3],
+    block_tile_shape: Coord[Int, Int, Int],
     swizzle_mode: TensorMapSwizzle,
     use_pagedense: Bool,
     num_threads: Int = 128,
@@ -165,12 +166,12 @@ def qk_consumer_kernel[
 
     var q_smem = rebind[
         MutPointer[
-            Scalar[ab_type], address_space=.SHARED, UntrackedOrigin[mut=True]
+            Scalar[ab_type], address_space=.shared, UntrackedOrigin[mut=True]
         ]
     ](
         external_memory[
             Scalar[ab_type],
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=128,
             name="qk_consumer_dynamic_smem",
         ]()
@@ -294,23 +295,13 @@ def run_qk_consumer[
 ](ctx: DeviceContext) raises:
     comptime ab_type = DType.bfloat16
     comptime c_type = DType.float32
-    comptime block_tile_shape = Index(M, N, K)
+    comptime block_tile_shape = (M, N, K)
     comptime gran = swizzle_mode.bytes() // size_of[ab_type]()
     comptime block_dim = 128
 
     print(
-        "qk_kmajor_consumer pagedense="
-        + String(use_pagedense)
-        + " MNK="
-        + String(M)
-        + "x"
-        + String(N)
-        + "x"
-        + String(K)
-        + " gran="
-        + String(gran)
-        + " num_chunks(BK/gran)="
-        + String(K // gran)
+        t"qk_kmajor_consumer"
+        t" pagedense={use_pagedense} MNK={M}x{N}x{K} gran={gran} num_chunks(BK/gran)={K // gran}"
     )
 
     var q = HostDeviceTileTensor[ab_type](row_major[M, K](), ctx)
@@ -331,9 +322,6 @@ def run_qk_consumer[
     )
     comptime smem_use = (M + N) * size_of[ab_type]() * K + 64
     comptime native_box = coord[_CM_NUM_ROWS, gran]
-    # `create_tma_descriptor` still takes IndexList for shared_mem_shape (low-level
-    # TMA-builder API); only the high-level TMATensorTile uses Coord.
-    comptime native_box_idx = Index(_CM_NUM_ROWS, gran)
 
     comptime if use_pagedense:
         # Page-dense arm: box (_CM_NUM_ROWS, gran) so each 8-row atom is one
@@ -341,16 +329,16 @@ def run_qk_consumer[
         # the box override (same finding as the K/V spikes), so build the
         # descriptor low-level and wrap via TMATensorTile's @implicit ctor.
         var k_ptr = k.device_tensor().unsafe_ptr()
-        var k_desc = create_tma_descriptor[ab_type, 2, swizzle_mode](
+        var k_desc = create_tma_descriptor[ab_type, swizzle_mode=swizzle_mode](
             DeviceBuffer(
                 ctx,
                 k_ptr,
                 1,
                 owning=False,
             ),
-            Index(N, K),  # gmem [seq_k, head_size], row-major
-            Index(K, 1),  # head_size contiguous
-            native_box_idx,  # (_CM_NUM_ROWS, gran) core-matrix box
+            coord[N, K],  # gmem [seq_k, head_size], row-major
+            (K, 1),  # head_size contiguous
+            native_box,  # (_CM_NUM_ROWS, gran) core-matrix box
         )
         var k_tma_op = TMATensorTile[
             ab_type, coord[N, K], native_box, is_k_major=True
@@ -374,9 +362,6 @@ def run_qk_consumer[
             grid_dim=(1, 1),
             block_dim=(block_dim),
             shared_mem_bytes=smem_use,
-            func_attribute=FuncAttribute.MAX_DYNAMIC_SHARED_SIZE_BYTES(
-                UInt32(smem_use)
-            ),
         )
     else:
         # Baseline arm: default box (BN, gran) -> chunk-outer.
@@ -402,9 +387,6 @@ def run_qk_consumer[
             grid_dim=(1, 1),
             block_dim=(block_dim),
             shared_mem_bytes=smem_use,
-            func_attribute=FuncAttribute.MAX_DYNAMIC_SHARED_SIZE_BYTES(
-                UInt32(smem_use)
-            ),
         )
 
     cpu_qk_naive(o_ref.host_tensor(), q.host_tensor(), k.host_tensor())
@@ -427,14 +409,8 @@ def run_qk_consumer[
             except e:
                 if mismatches < 8:
                     print(
-                        "  MISMATCH ["
-                        + String(m)
-                        + ","
-                        + String(n)
-                        + "] got="
-                        + String(o_host[m, n])
-                        + " ref="
-                        + String(o_host_ref[m, n])
+                        t"  MISMATCH [{m},{n}]"
+                        t" got={o_host[m, n]} ref={o_host_ref[m, n]}"
                     )
                 mismatches += 1
     if mismatches == 0:

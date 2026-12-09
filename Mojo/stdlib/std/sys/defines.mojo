@@ -216,8 +216,9 @@ def get_defined_dtype[name: StaticString, default: DType]() -> DType:
 
     comptime if is_defined[name]():
         comptime parsed = DType._from_str(get_defined_string[name]())
-        comptime assert parsed, "invalid DType define for '" + name + "'"
-        return parsed.value()
+        comptime guard case .some(dtype) = parsed else:
+            comptime assert False, "invalid DType define for '" + name + "'"
+        return dtype
     else:
         return default
 
@@ -241,5 +242,11 @@ struct MojoVersion(ImplicitlyCopyable, TrivialRegisterPassable):
         self.patch = Int(mlir_value=__mlir_op.`lit.mojo.version.patch`())
 
 
-comptime MOJO_VERSION = MojoVersion()
+comptime mojo_version = MojoVersion()
 """The version of the Mojo language used for the current compilation, available at compile time."""
+
+
+@doc_hidden
+@deprecated(use=mojo_version)
+comptime MOJO_VERSION = mojo_version
+"""Alias for `mojo_version`."""

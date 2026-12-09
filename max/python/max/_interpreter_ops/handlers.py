@@ -64,7 +64,7 @@ from max.driver import (
     float32_to_bfloat16_as_uint16,
 )
 from max.dtype import DType
-from max.experimental import custom
+from max.functional import custom_op as custom
 from max.graph.ops.rms_norm import _float32_attr_value
 
 
@@ -1017,7 +1017,8 @@ def _handle_transpose(
             second is the permutation tensor (int64 on CPU).
 
     Returns:
-        List containing the transposed tensor buffer.
+        List containing the transposed tensor buffer. An identity
+        permutation returns the input buffer itself.
     """
     target_device = _get_target_device(op)
 
@@ -1025,6 +1026,10 @@ def _handle_transpose(
     assert isinstance(inputs[1], Buffer)
 
     perm = [int(p) for p in inputs[1].to_numpy()]
+    # The model takes the permutation as a runtime input, so the compiler
+    # cannot fold an identity permutation and the model would copy.
+    if all(index == axis for index, axis in enumerate(perm)):
+        return [inputs[0]]
     return [data_movement_gc.transpose(inputs[0], perm, target_device)]
 
 
@@ -1032,7 +1037,7 @@ def _handle_transpose(
 def _handle_slice(
     op: mo.SliceOp, inputs: Sequence[Buffer | None]
 ) -> Sequence[Buffer]:
-    """Handle mo.slice via rmo.MoSliceOp with runtime starts/stops/steps.
+    """Handle mo.slice via mo.SliceOp with runtime starts/stops/steps.
 
     Inputs: (input, starts, stops, steps); the latter three are rank-1 int64
     tensors with one entry per dimension. Negative starts/stops are normalized
@@ -1271,9 +1276,11 @@ def _handle_reduce_axis(
 def _reduction_axis(
     op: _core.Operation, in_shape: Sequence[int], out_shape: Sequence[Any]
 ) -> int | None:
-    """Returns ``op``'s ``axis``, or for an op without one, the dimension that
-    becomes 1 in the result, or ``None`` when none does: the op is then the
-    identity."""
+    """Returns ``op``'s ``axis``, or the dimension reduced to 1.
+
+    For an op without an ``axis``, the result is the dimension that becomes 1
+    in the output, or ``None`` when none does: the op is then the identity.
+    """
     if hasattr(op, "axis"):
         return cast(_HasAxis, op).axis
     for axis, (in_dim, out_dim) in enumerate(
@@ -1297,9 +1304,9 @@ _register_reduce_axis_handlers()
 # Layer norm operations
 
 
-@register_op_handler(mo.ReduceLayerNormOp)
+@register_op_handler(mo.CompositeReduceLayerNormOp)
 def _handle_layer_norm(
-    op: mo.ReduceLayerNormOp, inputs: Sequence[Buffer | None]
+    op: mo.CompositeReduceLayerNormOp, inputs: Sequence[Buffer | None]
 ) -> Sequence[Buffer]:
     """Routes eager layer_norm through a GC model.
 
@@ -1335,9 +1342,9 @@ def _handle_layer_norm(
 # RMS norm operations
 
 
-@register_op_handler(mo.ReduceRmsNormOp)
+@register_op_handler(mo.CompositeReduceRmsNormOp)
 def _handle_rms_norm(
-    op: mo.ReduceRmsNormOp, inputs: Sequence[Buffer | None]
+    op: mo.CompositeReduceRmsNormOp, inputs: Sequence[Buffer | None]
 ) -> Sequence[Buffer]:
     """Routes eager rms_norm through a GC model.
 
@@ -1752,8 +1759,7 @@ def _handle_gather_nd(
 def _handle_scatter_nd_family(
     op: _core.Operation, inputs: Sequence[Buffer | None]
 ) -> Sequence[Buffer]:
-    """Dispatches an eager scatter-nd op via scatter_nd_gc's single fused
-    model.
+    """Dispatches an eager scatter-nd op through scatter_nd_gc's fused model.
 
     Args:
         op: The scatter-nd / scatter-nd-reduce operation being handled.
@@ -2010,7 +2016,7 @@ def _handle_max_pool(
 def _handle_tile(
     op: mo.TileOp, inputs: Sequence[Buffer | None]
 ) -> Sequence[Buffer]:
-    """Handle mo.tile via rmo.MoTileOp with runtime repeats.
+    """Handle mo.tile via mo.TileOp with runtime repeats.
 
     Operands: input (any device), repeats (host int64 rank-1;
     ``to_numpy`` syncs a device-resident repeats to the host). Output
@@ -2330,7 +2336,7 @@ def _handle_pad_via_gc(
 def _handle_pad_constant(
     op: mo.PadConstantOp, inputs: Sequence[Buffer | None]
 ) -> Sequence[Buffer]:
-    """Handle mo.pad.constant via rmo.MoPadConstantOp (CPU + GPU)."""
+    """Handle mo.pad.constant via mo.PadConstantOp (CPU + GPU)."""
     return _handle_pad_via_gc(op, inputs, mo.PadConstantOp)
 
 
@@ -2338,7 +2344,7 @@ def _handle_pad_constant(
 def _handle_pad_reflect(
     op: mo.PadReflectOp, inputs: Sequence[Buffer | None]
 ) -> Sequence[Buffer]:
-    """Handle mo.pad.reflect via rmo.MoPadReflectOp (CPU + GPU)."""
+    """Handle mo.pad.reflect via mo.PadReflectOp (CPU + GPU)."""
     return _handle_pad_via_gc(op, inputs, mo.PadReflectOp)
 
 
@@ -2346,7 +2352,7 @@ def _handle_pad_reflect(
 def _handle_pad_repeat(
     op: mo.PadRepeatOp, inputs: Sequence[Buffer | None]
 ) -> Sequence[Buffer]:
-    """Handle mo.pad.repeat (edge pad) via rmo.MoPadRepeatOp (CPU + GPU)."""
+    """Handle mo.pad.repeat (edge pad) via mo.PadRepeatOp (CPU + GPU)."""
     return _handle_pad_via_gc(op, inputs, mo.PadRepeatOp)
 
 
@@ -2417,8 +2423,8 @@ def _handle_resize_bicubic(
     """Handle mo.resize.bicubic.
 
     Runs on the input's device like nearest (single-device MO op with a
-    host ``size`` operand); the kernel is rank-4 only. Bicubic has no
-    variant attrs, so the cache key carries the empty variant.
+    host ``size`` operand); the kernel is rank-4 only. The cache key carries
+    ``antialias`` as its variant.
     """
     input_buffer, size_buffer = inputs
     assert isinstance(input_buffer, Buffer)
@@ -2430,7 +2436,7 @@ def _handle_resize_bicubic(
         input_buffer.device,
         input_buffer.dtype,
         rank,
-        resize_gc._NO_VARIANT,
+        (int(op.antialias),),
     )
     return model(input_buffer, size_buffer)
 
@@ -2534,7 +2540,21 @@ def _handle_distributed_allgather(
         input_idx = group_start + local_input_idx
         result_type: mo.TensorType = result.type  # type: ignore[assignment]
         device = graph.DeviceRef.from_mlir(result_type.device_ref).to_device()
-        output_buffers.append(bufs[input_idx].to(device))
+        source = bufs[input_idx]
+        if op.slice_rows:
+            rows = source.shape[0]
+            if rows % num_inputs != 0:
+                raise ValueError(
+                    "allgather_rows_slice requires the row count to be a "
+                    "multiple of the device count"
+                )
+            rows_per_device = rows // num_inputs
+            start = device_idx * rows_per_device
+            indices = (slice(start, start + rows_per_device),) + (
+                slice(None),
+            ) * (len(source.shape) - 1)
+            source = source[indices]
+        output_buffers.append(source.to(device))
 
     output_buffers.append(None)
     return output_buffers
@@ -2777,6 +2797,71 @@ def _handle_distributed_reducescatter_sum(
     return output_buffers
 
 
+@register_op_handler(mo.DistributedAllToAllOp)
+def _handle_distributed_all_to_all(
+    op: mo.DistributedAllToAllOp,
+    inputs: Sequence[Buffer | None],
+) -> Sequence[Buffer | None]:
+    """Handle mo.distributed.all_to_all by exchanging one chunk per peer.
+
+    Operands (flat): N input tensors, N signal buffers, 1 input chain.
+    Results: N output tensors, 1 output chain.
+
+    Each input splits into ``group_size`` equal chunks along ``split_axis``.
+    Output ``d`` concatenates, along ``concat_axis`` and in source rank
+    order, chunk ``r`` of every input in its group, where ``r`` is ``d``'s
+    rank within the group.
+
+    The interpreter executes sequentially on the host, so signal buffers
+    and chains are unused.
+
+    Args:
+        op: The all-to-all operation.
+        inputs: Flat operand buffers from the interpreter dispatcher.
+
+    Returns:
+        N output buffers followed by None for the chain.
+    """
+    num_inputs = len(op.inputs)
+    bufs: list[Buffer] = []
+    for i in range(num_inputs):
+        b = inputs[i]
+        assert isinstance(b, Buffer), f"all_to_all input {i} is not a Buffer"
+        bufs.append(b)
+
+    # The exchange only moves values, so it moves their bits: an unsigned
+    # integer view of the same width holds any dtype, FP8 included.
+    bits = {1: DType.uint8, 2: DType.uint16, 4: DType.uint32, 8: DType.uint64}[
+        bufs[0].dtype.size_in_bytes
+    ]
+    group_size = op.group_size
+    chunks = [
+        np.split(
+            buf.to(CPU()).view(bits).to_numpy(), group_size, axis=op.split_axis
+        )
+        for buf in bufs
+    ]
+
+    output_buffers: list[Buffer | None] = []
+    for idx, result in enumerate(list(op.results)[:-1]):
+        group_start = idx - idx % group_size
+        received = [
+            chunks[source][idx - group_start]
+            for source in range(group_start, group_start + group_size)
+        ]
+        result_type: mo.TensorType = result.type  # type: ignore[assignment]
+        device = graph.DeviceRef.from_mlir(result_type.device_ref).to_device()
+        output_buffers.append(
+            Buffer.from_numpy(np.concatenate(received, axis=op.concat_axis))
+            .view(bufs[idx].dtype)
+            .to(device)
+        )
+
+    # Trailing None for the output chain.
+    output_buffers.append(None)
+    return output_buffers
+
+
 # User custom operations (MXF-353)
 
 
@@ -2820,8 +2905,9 @@ def _resolve_spec(op: mo.CustomOp) -> custom.CustomOp | None:
 
 
 def _check_realized_shape(out: Buffer, result: _core.Value[Any]) -> None:
-    """Raises ``RuntimeError`` when *out*'s realized rank, dtype, device, or
-    a statically-known dim disagrees with *result*'s staged type.
+    """Raises when *out* disagrees with *result*'s staged type.
+
+    Checks realized rank, dtype, device, and any statically-known dim.
 
     A binding compiled from a ``CustomOp`` (:mod:`custom_gc`) is
     rank-polymorphic: only rank, dtype, and device key the compiled model,

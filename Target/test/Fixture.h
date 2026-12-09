@@ -12,15 +12,23 @@
 //===----------------------------------------------------------------------===//
 
 #include "HAL/M_driver_api.h"
+#include "HALSymbolGroup.h"
+#include "MLRT/Driver/DeviceContext/DriverPluginSpec.h"
 
+#include "llvm/ADT/StringRef.h"
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <dlfcn.h>
+#include <fstream>
 #include <iostream>
+#include <iterator>
+#include <limits>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 using std::cerr;
@@ -111,28 +119,93 @@ struct SharedPluginSession {
   }
 };
 
+// Returns the path of the plugin under test, or an empty string and `error`.
+//
+// `spec` is a `MODULAR_DRIVER_PLUGINS` value, parsed as the runtime parses it,
+// so one value serves both this suite and the runtime. The suite certifies one
+// plugin per run, so a spec that names no plugin or several is a
+// configuration error.
+inline std::string pluginUnderTestPath(const char *spec, std::string &error) {
+  if (spec == nullptr || *spec == '\0') {
+    error =
+        "MODULAR_DRIVER_PLUGINS is unset or empty; set it to the plugin under "
+        "test";
+    return {};
+  }
+  auto plugins = M::Driver::parseDriverPluginSpec(spec);
+  if (plugins.size() != 1) {
+    error = "MODULAR_DRIVER_PLUGINS=\"" + std::string(spec) + "\" names " +
+            std::to_string(plugins.size()) +
+            " plugins; the suite tests exactly one";
+    return {};
+  }
+  return plugins.front().path.str();
+}
+
+// The code bundle the code-loading cases load: a small one the plugin under
+// test loads, named by `MODULAR_DRIVER_TEST_KERNEL` (its path),
+// `MODULAR_DRIVER_TEST_KERNEL_FILE_TYPE` (the bundle's `file_type`) and
+// `MODULAR_DRIVER_TEST_KERNEL_FUNCTION` (a function in it).
+struct TestKernel {
+  std::string data;
+  std::string fileType;
+  std::string function;
+
+  // `data` stays null-terminated, as a text format such as PTX needs.
+  M_driver_static_bundle staticBundle() const {
+    return M_driver_static_bundle{
+        .mapped_data = {.data = data.c_str(), .size = data.size()},
+        .file_type = fileType.c_str(),
+        .file_type_len = fileType.size()};
+  }
+
+  // Returns the configured kernel, or null and `error`.
+  static const TestKernel *get(std::string &error) {
+    static TestKernel kernel;
+    static const std::string loadError = [] {
+      const char *path = std::getenv("MODULAR_DRIVER_TEST_KERNEL");
+      const char *fileType =
+          std::getenv("MODULAR_DRIVER_TEST_KERNEL_FILE_TYPE");
+      const char *function = std::getenv("MODULAR_DRIVER_TEST_KERNEL_FUNCTION");
+      if (path == nullptr || fileType == nullptr || function == nullptr)
+        return std::string(
+            "set MODULAR_DRIVER_TEST_KERNEL, "
+            "MODULAR_DRIVER_TEST_KERNEL_FILE_TYPE and "
+            "MODULAR_DRIVER_TEST_KERNEL_FUNCTION to a code bundle the plugin "
+            "loads");
+      std::ifstream file(path, std::ios::binary);
+      kernel.data.assign(std::istreambuf_iterator<char>(file), {});
+      if (!file.good() && !file.eof())
+        return "cannot read MODULAR_DRIVER_TEST_KERNEL=" + std::string(path);
+      if (kernel.data.empty())
+        return "MODULAR_DRIVER_TEST_KERNEL=" + std::string(path) +
+               " is missing or empty";
+      kernel.fileType = fileType;
+      kernel.function = function;
+      return std::string();
+    }();
+    error = loadError;
+    return loadError.empty() ? &kernel : nullptr;
+  }
+};
+
 struct DriverPluginTest : ::testing::Test {
   void SetUp() override {
-    const char *pluginSpec = std::getenv("MODULAR_DRIVER_PLUGINS");
-    if (pluginSpec == nullptr) {
-      GTEST_SKIP() << "MODULAR_DRIVER_PLUGINS environment variable is not set";
-      return;
-    }
-    llvm::StringRef soPath(pluginSpec);
-    if (soPath.empty()) {
-      GTEST_SKIP() << "MODULAR_DRIVER_PLUGINS environment variable is not set";
-      return;
-    }
-    soHandle = dlopen(pluginSpec, RTLD_NOW);
-    ASSERT_TRUE(soHandle != nullptr);
+    std::string specError;
+    std::string soPath =
+        pluginUnderTestPath(std::getenv("MODULAR_DRIVER_PLUGINS"), specError);
+    ASSERT_FALSE(soPath.empty()) << specError;
+    soHandle = dlopen(soPath.c_str(), RTLD_NOW);
+    ASSERT_TRUE(soHandle != nullptr)
+        << "Failed to load " << soPath << ": " << dlerror();
 
-#define M_DRIVER_HAL_SYMBOL(name)                                              \
-  name = (M_driver_##name##_func_ptr_t)dlsym(                                  \
-      soHandle, ("M_driver_" + std::string(#name)).c_str());                   \
-  ASSERT_TRUE(name != nullptr) << "Failed to resolve M_driver_" #name;
-
+#define M_DRIVER_HAL_SYMBOL(group, name)                                       \
+  name = (M_driver_##name##_func_ptr_t)dlsym(soHandle, "M_driver_" #name);     \
+  group##_group.add(name != nullptr, "M_driver_" #name);
 #include "HAL/M_driver_hal_symbols.inc"
-#undef M_DRIVER_HAL_SYMBOL
+#define M_DRIVER_HAL_GROUP(group, required)                                    \
+  ASSERT_NO_FATAL_FAILURE(group##_group.check());
+#include "HAL/M_driver_hal_symbols.inc"
     M_driver_version version = {.major = M_DRIVER_INTERFACE_VERSION_MAJOR,
                                 .minor = M_DRIVER_INTERFACE_VERSION_MINOR,
                                 .patch = M_DRIVER_INTERFACE_VERSION_PATCH};
@@ -142,8 +215,8 @@ struct DriverPluginTest : ::testing::Test {
       if (!session) {
         session = std::make_unique<SharedPluginSession>();
         // Its own reference keeps the plugin loaded between tests.
-        session->soHandle = dlopen(pluginSpec, RTLD_NOW);
-        ASSERT_TRUE(session->soHandle != nullptr);
+        session->soHandle = dlopen(soPath.c_str(), RTLD_NOW);
+        ASSERT_TRUE(session->soHandle != nullptr) << dlerror();
         session->destroy = destroy;
         session->context_destroy = context_destroy;
         DO_TEST(create(&version, &session->driver));
@@ -156,11 +229,6 @@ struct DriverPluginTest : ::testing::Test {
     }
     ASSERT_EQ(version.major, M_DRIVER_INTERFACE_VERSION_MAJOR);
     ASSERT_EQ(version.minor, M_DRIVER_INTERFACE_VERSION_MINOR);
-
-    const char *apiStr = nullptr;
-    M_driver_status_t status = property(driver, M_DRIVER_PROPERTY_API, &apiStr);
-    if (status == M_DRIVER_STATUS_SUCCESS && apiStr)
-      api = apiStr;
   }
 
   void TearDown() override {
@@ -168,9 +236,8 @@ struct DriverPluginTest : ::testing::Test {
       return;
     if (!usingSharedSession)
       DO_TEST(destroy(driver));
-#define M_DRIVER_HAL_SYMBOL(name) name = nullptr;
+#define M_DRIVER_HAL_SYMBOL(group, name) name = nullptr;
 #include "HAL/M_driver_hal_symbols.inc"
-#undef M_DRIVER_HAL_SYMBOL
     dlclose(soHandle);
   }
 
@@ -201,12 +268,12 @@ struct DriverPluginTest : ::testing::Test {
   }
 
   void *soHandle = nullptr;
-#define M_DRIVER_HAL_SYMBOL(name) M_driver_##name##_func_ptr_t name = nullptr;
+#define M_DRIVER_HAL_SYMBOL(group, name)                                       \
+  M_driver_##name##_func_ptr_t name = nullptr;
+#define M_DRIVER_HAL_GROUP(group, required)                                    \
+  HALSymbolGroup group##_group{#group, (required) != 0};
 #include "HAL/M_driver_hal_symbols.inc"
-#undef M_DRIVER_HAL_SYMBOL
   M_driver_driver_t driver = nullptr;
-
-  llvm::StringRef api;
 
   // Set by the context-level fixtures, whose tests may borrow the shared
   // session.
@@ -238,6 +305,18 @@ struct DriverPluginDeviceTest : DriverPluginTest {
       session->devices = devices;
       session->hasDevices = true;
     }
+  }
+
+  // The plugin's `max_queues_per_context` property, or `INT64_MAX` when it
+  // sets no limit.
+  int64_t maxQueuesPerContext(M_driver_device_t device) {
+    int64_t maxQueues = 0;
+    M_driver_status_t queryStatus = device_property(
+        device, M_DRIVER_DEVICE_PROPERTY_MAX_QUEUES_PER_CONTEXT, &maxQueues);
+    if (queryStatus == M_DRIVER_STATUS_UNKNOWN_PROPERTY_NAME)
+      return std::numeric_limits<int64_t>::max();
+    EXPECT_SUCCESS(queryStatus);
+    return maxQueues;
   }
 
   std::vector<M_driver_device_t> devices;
@@ -279,6 +358,64 @@ struct DriverPluginContextTest : DriverPluginDeviceTest {
       }
     }
     DriverPluginTest::TearDown();
+  }
+
+  // Whether `event` is still pending after `window`. No test can show that
+  // work behind a wait never runs, only that it has not run yet. So a case
+  // first shows its queue reached the wait, then gives the work behind it
+  // `window` to complete: a wait that does not hold lets it complete, and a
+  // correct plugin passes at any window.
+  bool stillPendingAfter(
+      M_driver_context_t context, M_driver_event_t event,
+      std::chrono::milliseconds window = std::chrono::milliseconds(50)) {
+    std::this_thread::sleep_for(window);
+    bool ready = true;
+    EXPECT_SUCCESS(is_event_ready(context, event, &ready));
+    return !ready;
+  }
+
+  // Whether `event` completes within `timeout`. A wait case polls instead of
+  // calling `event_synchronize`, so a queue stuck at a wait fails the case
+  // instead of hanging the suite.
+  bool completesWithin(
+      M_driver_context_t context, M_driver_event_t event,
+      std::chrono::milliseconds timeout = std::chrono::seconds(10)) {
+    auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (true) {
+      bool ready = false;
+      M_driver_status_t readyStatus = is_event_ready(context, event, &ready);
+      if (readyStatus != M_DRIVER_STATUS_SUCCESS) {
+        EXPECT_SUCCESS(readyStatus);
+        return false;
+      }
+      if (ready)
+        return true;
+      if (std::chrono::steady_clock::now() >= deadline)
+        return false;
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+  }
+
+  // Loads the configured test kernel's bundle, and its function, into
+  // `context`. On success the caller unloads both; on failure neither stays
+  // loaded.
+  void loadTestKernel(M_driver_context_t context,
+                      M_driver_runtime_bundle_t *bundle,
+                      M_driver_function_t *function) {
+    std::string error;
+    const TestKernel *kernel = TestKernel::get(error);
+    ASSERT_NE(kernel, nullptr) << error;
+    M_driver_static_bundle staticBundle = kernel->staticBundle();
+    M_driver_bundle_compilation_options opts{"", 0, -1};
+    ASSERT_SUCCESS(bundle_load(context, &staticBundle, &opts, bundle));
+    M_driver_status_t functionStatus =
+        function_load(context, *bundle, kernel->function.c_str(),
+                      kernel->function.size(), function);
+    if (functionStatus != M_DRIVER_STATUS_SUCCESS) {
+      EXPECT_SUCCESS(bundle_unload(context, *bundle));
+      *bundle = nullptr;
+      ASSERT_SUCCESS(functionStatus);
+    }
   }
 
   std::vector<M_driver_context_t> contexts;

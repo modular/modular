@@ -41,11 +41,15 @@ from std.sys import size_of
 from max.gpu import WARP_SIZE
 from max.gpu.sync import barrier
 from max.gpu.primitives.cluster import cluster_sync, elect_one_sync
+from max.gpu.primitives.grid_controls import (
+    PDL,
+)
 from max.gpu.memory import external_memory, fence_mbarrier_init
 from max.gpu.compute.arch.mma_nvidia_sm100 import *
 from max.gpu.sync import syncwarp
 from max.gpu.compute.arch.tcgen05 import *
-from layout import Coord, Layout as LegacyLayout
+from layout import Coord
+from layout.layout import row_major as tt_row_major
 from layout.tma_async import TMATensorTile
 from structured_kernels.tile_types import (
     TmaOpType,
@@ -53,7 +57,6 @@ from structured_kernels.tile_types import (
     static_row_major,
 )
 
-from std.utils.index import Index, IndexList
 from std.utils.static_tuple import StaticTuple
 
 from linalg.arch.sm100 import MmaOpSM100_SS
@@ -123,7 +126,7 @@ struct Conv2dFpropKernel[
     # Configuration
     config: Conv2dConfig[act_type, filter_type, out_type],
     # Cluster shape
-    cluster_shape: StaticTuple[Int32, 3] = StaticTuple[Int32, 3](1),
+    cluster_shape: Coord[Int, Int, Int] = Coord[Int, Int, Int](1, 1, 1),
     register_based_epilogue: Bool = True,
 ]:
     """SM100 Conv2D forward propagation kernel.
@@ -245,11 +248,7 @@ struct Conv2dFpropKernel[
     # ========== Tile Scheduler Type ==========
     comptime Scheduler = TileScheduler[
         num_stages=Self.num_clc_pipeline_stages,
-        cluster_shape=Index[dtype=DType.uint32](
-            Self.config.cluster_shape[0],
-            Self.config.cluster_shape[1],
-            Self.config.cluster_shape[2],
-        ),
+        cluster_shape=Self.config.cluster_shape,
         block_swizzle_size=Self.config.block_swizzle_size,
     ]
 
@@ -257,8 +256,8 @@ struct Conv2dFpropKernel[
     comptime TilePayload = StandardTilePayload[
         Self.act_type,
         Self.filter_type,
-        IndexList[2](Self.BM, Self.BK),
-        IndexList[2](Self.BN, Self.BK),
+        (Self.BM, Self.BK),
+        (Self.BN, Self.BK),
         Self.SmemType.num_pipeline_stages,
     ]
     comptime InputTilePipelineType = InputTilePipeline[
@@ -273,7 +272,6 @@ struct Conv2dFpropKernel[
     ]
     comptime FilterTileLoaderType = TileLoaderTMA[..., cta_group=Self.cta_group]
     # Source C tile loader for residual (same structure as output)
-    comptime SrcTileLoaderType = TileLoaderTMA[..., cta_group=1]
 
     # TMA expected bytes
     comptime act_expected_bytes = Self.SmemType.act_smem_elements * size_of[
@@ -361,9 +359,12 @@ struct Conv2dFpropKernel[
 
     # ========== Tensor Memory Type ==========
     comptime Tmem = TmemAllocation[Self.opc.cta_group]
-    comptime accum_layout = LegacyLayout.row_major(Self.MMA_M, Self.MMA_N)
+    comptime accum_layout = tt_row_major[Self.MMA_M, Self.MMA_N]()
     comptime AccumTensor = TmemTensor[
-        Self.accum_type, Self.accum_layout, cta_group=Self.cta_group
+        Self.accum_type,
+        type_of(Self.accum_layout),
+        Self.accum_layout,
+        cta_group=Self.cta_group,
     ]
 
     # ========== Output Pipeline Type ==========
@@ -402,8 +403,8 @@ struct Conv2dFpropKernel[
     comptime TileWriterType = TileWriter[
         a_type=Self.act_type,
         accum_type=Self.accum_type,
-        block_tile_shape=Self.config.block_tile_shape,
-        mma_shape=Self.config.mma_shape,
+        block_tile_shape=(Self.BM, Self.BN, Self.BK),
+        mma_shape=(Self.MMA_M, Self.MMA_N, Self.MMA_K),
         opc=Self.opc,
         c_swizzle=Self.config.c_swizzle,
         transpose_c=False,
@@ -473,7 +474,9 @@ struct Conv2dFpropKernel[
             k_start: K-dimension tile index at which accumulation begins,
                 used to initialize the accumulator on the first tile.
         """
-        var accum = tmem_stage.tensor[Self.accum_type, Self.accum_layout]()
+        var accum = tmem_stage.tensor[
+            Self.accum_type, type_of(Self.accum_layout), Self.accum_layout
+        ]()
 
         if elect_one_sync():
             comptime for j in range(Self.config.k_group_size):
@@ -672,13 +675,13 @@ struct Conv2dFpropKernel[
 
                 # Peer CTA slicing
                 var act_peer_tile = type_of(act_tile)(
-                    act_tile.ptr.unsafe_offset(
+                    act_tile.unsafe_ptr().unsafe_offset(
                         peer_m_rank * Self.act_tma_load_size
                     ),
                     act_tile.layout,
                 )
                 var filter_peer_tile = type_of(filter_tile)(
-                    filter_tile.ptr.unsafe_offset(
+                    filter_tile.unsafe_ptr().unsafe_offset(
                         peer_rank_m * Self.filter_tma_load_size
                     ),
                     filter_tile.layout,
@@ -702,7 +705,13 @@ struct Conv2dFpropKernel[
 
     @staticmethod
     @inline(.always)
-    @__llvm_metadata(`nvvm.cluster_dim`=Self.cluster_shape)
+    @__llvm_metadata(
+        `nvvm.cluster_dim`=StaticTuple[Int32, 3](
+            Int32(Self.cluster_shape[0]),
+            Int32(Self.cluster_shape[1]),
+            Int32(Self.cluster_shape[2]),
+        )
+    )
     @__llvm_arg_metadata(act_tma_op, `nvvm.grid_constant`)
     @__llvm_arg_metadata(filter_tma_op, `nvvm.grid_constant`)
     @__llvm_arg_metadata(out_tma_op, `nvvm.grid_constant`)
@@ -725,25 +734,32 @@ struct Conv2dFpropKernel[
             cluster_dim: Cluster dimensions.
             mnk: GEMM dimensions (M, N, K).
         """
-        Self._run_impl[
-            has_residual=False,
-            _src_tile_shape=Self.OutTmaOp.tile_shape,
-            _src_desc_shape=Self.OutTmaOp.desc_shape,
-        ](
-            act_tma_op,
-            filter_tma_op,
-            out_tma_op,
-            out_tma_op,  # Unused dummy for src_tma_op
-            cluster_dim,
-            mnk,
-            Float32(0.0),
-            identity_compute_fn,
-            no_epilogue_fn,
-        )
+        with PDL():
+            Self._run_impl[
+                has_residual=False,
+                _src_tile_shape=Self.OutTmaOp.tile_shape,
+                _src_desc_shape=Self.OutTmaOp.desc_shape,
+            ](
+                act_tma_op,
+                filter_tma_op,
+                out_tma_op,
+                out_tma_op,  # Unused dummy for src_tma_op
+                cluster_dim,
+                mnk,
+                Float32(0.0),
+                identity_compute_fn,
+                no_epilogue_fn,
+            )
 
     @staticmethod
     @inline(.always)
-    @__llvm_metadata(`nvvm.cluster_dim`=Self.cluster_shape)
+    @__llvm_metadata(
+        `nvvm.cluster_dim`=StaticTuple[Int32, 3](
+            Int32(Self.cluster_shape[0]),
+            Int32(Self.cluster_shape[1]),
+            Int32(Self.cluster_shape[2]),
+        )
+    )
     @__llvm_arg_metadata(act_tma_op, `nvvm.grid_constant`)
     @__llvm_arg_metadata(filter_tma_op, `nvvm.grid_constant`)
     @__llvm_arg_metadata(out_tma_op, `nvvm.grid_constant`)
@@ -773,26 +789,33 @@ struct Conv2dFpropKernel[
             mnk: GEMM dimensions (M, N, K).
             compute_fn: Element-wise epilogue applied to each output value.
         """
-        Self._run_impl[
-            has_residual=False,
-            has_compute_fn=True,
-            _src_tile_shape=Self.OutTmaOp.tile_shape,
-            _src_desc_shape=Self.OutTmaOp.desc_shape,
-        ](
-            act_tma_op,
-            filter_tma_op,
-            out_tma_op,
-            out_tma_op,  # Unused dummy for src_tma_op
-            cluster_dim,
-            mnk,
-            Float32(0.0),
-            compute_fn,
-            no_epilogue_fn,
-        )
+        with PDL():
+            Self._run_impl[
+                has_residual=False,
+                has_compute_fn=True,
+                _src_tile_shape=Self.OutTmaOp.tile_shape,
+                _src_desc_shape=Self.OutTmaOp.desc_shape,
+            ](
+                act_tma_op,
+                filter_tma_op,
+                out_tma_op,
+                out_tma_op,  # Unused dummy for src_tma_op
+                cluster_dim,
+                mnk,
+                Float32(0.0),
+                compute_fn,
+                no_epilogue_fn,
+            )
 
     @staticmethod
     @inline(.always)
-    @__llvm_metadata(`nvvm.cluster_dim`=Self.cluster_shape)
+    @__llvm_metadata(
+        `nvvm.cluster_dim`=StaticTuple[Int32, 3](
+            Int32(Self.cluster_shape[0]),
+            Int32(Self.cluster_shape[1]),
+            Int32(Self.cluster_shape[2]),
+        )
+    )
     @__llvm_arg_metadata(act_tma_op, `nvvm.grid_constant`)
     @__llvm_arg_metadata(filter_tma_op, `nvvm.grid_constant`)
     @__llvm_arg_metadata(out_tma_op, `nvvm.grid_constant`)
@@ -822,26 +845,33 @@ struct Conv2dFpropKernel[
             mnk: GEMM dimensions (M, N, K).
             epilogue_fn: Elementwise epilogue that stores each output value.
         """
-        Self._run_impl[
-            has_residual=False,
-            has_epilogue_fn=True,
-            _src_tile_shape=Self.OutTmaOp.tile_shape,
-            _src_desc_shape=Self.OutTmaOp.desc_shape,
-        ](
-            act_tma_op,
-            filter_tma_op,
-            out_tma_op,
-            out_tma_op,  # Unused dummy for src_tma_op
-            cluster_dim,
-            mnk,
-            Float32(0.0),
-            identity_compute_fn,
-            epilogue_fn,
-        )
+        with PDL():
+            Self._run_impl[
+                has_residual=False,
+                has_epilogue_fn=True,
+                _src_tile_shape=Self.OutTmaOp.tile_shape,
+                _src_desc_shape=Self.OutTmaOp.desc_shape,
+            ](
+                act_tma_op,
+                filter_tma_op,
+                out_tma_op,
+                out_tma_op,  # Unused dummy for src_tma_op
+                cluster_dim,
+                mnk,
+                Float32(0.0),
+                identity_compute_fn,
+                epilogue_fn,
+            )
 
     @staticmethod
     @inline(.always)
-    @__llvm_metadata(`nvvm.cluster_dim`=Self.cluster_shape)
+    @__llvm_metadata(
+        `nvvm.cluster_dim`=StaticTuple[Int32, 3](
+            Int32(Self.cluster_shape[0]),
+            Int32(Self.cluster_shape[1]),
+            Int32(Self.cluster_shape[2]),
+        )
+    )
     @__llvm_arg_metadata(act_tma_op, `nvvm.grid_constant`)
     @__llvm_arg_metadata(filter_tma_op, `nvvm.grid_constant`)
     @__llvm_arg_metadata(out_tma_op, `nvvm.grid_constant`)
@@ -869,25 +899,32 @@ struct Conv2dFpropKernel[
             mnk: GEMM dimensions (M, N, K).
             beta: Residual scale factor.
         """
-        Self._run_impl[
-            has_residual=True,
-            _src_tile_shape=Self.SrcTmaOp.tile_shape,
-            _src_desc_shape=Self.SrcTmaOp.desc_shape,
-        ](
-            act_tma_op,
-            filter_tma_op,
-            out_tma_op,
-            src_tma_op,
-            cluster_dim,
-            mnk,
-            beta,
-            identity_compute_fn,
-            no_epilogue_fn,
-        )
+        with PDL():
+            Self._run_impl[
+                has_residual=True,
+                _src_tile_shape=Self.SrcTmaOp.tile_shape,
+                _src_desc_shape=Self.SrcTmaOp.desc_shape,
+            ](
+                act_tma_op,
+                filter_tma_op,
+                out_tma_op,
+                src_tma_op,
+                cluster_dim,
+                mnk,
+                beta,
+                identity_compute_fn,
+                no_epilogue_fn,
+            )
 
     @staticmethod
     @inline(.always)
-    @__llvm_metadata(`nvvm.cluster_dim`=Self.cluster_shape)
+    @__llvm_metadata(
+        `nvvm.cluster_dim`=StaticTuple[Int32, 3](
+            Int32(Self.cluster_shape[0]),
+            Int32(Self.cluster_shape[1]),
+            Int32(Self.cluster_shape[2]),
+        )
+    )
     @__llvm_arg_metadata(act_tma_op, `nvvm.grid_constant`)
     @__llvm_arg_metadata(filter_tma_op, `nvvm.grid_constant`)
     @__llvm_arg_metadata(out_tma_op, `nvvm.grid_constant`)
@@ -923,22 +960,23 @@ struct Conv2dFpropKernel[
             epilogue_fn: Elementwise epilogue that stores each output value
                 after the residual add.
         """
-        Self._run_impl[
-            has_residual=True,
-            has_epilogue_fn=True,
-            _src_tile_shape=Self.SrcTmaOp.tile_shape,
-            _src_desc_shape=Self.SrcTmaOp.desc_shape,
-        ](
-            act_tma_op,
-            filter_tma_op,
-            out_tma_op,
-            src_tma_op,
-            cluster_dim,
-            mnk,
-            beta,
-            identity_compute_fn,
-            epilogue_fn,
-        )
+        with PDL():
+            Self._run_impl[
+                has_residual=True,
+                has_epilogue_fn=True,
+                _src_tile_shape=Self.SrcTmaOp.tile_shape,
+                _src_desc_shape=Self.SrcTmaOp.desc_shape,
+            ](
+                act_tma_op,
+                filter_tma_op,
+                out_tma_op,
+                src_tma_op,
+                cluster_dim,
+                mnk,
+                beta,
+                identity_compute_fn,
+                epilogue_fn,
+            )
 
     # ========== Unified Kernel Implementation ==========
 
@@ -1005,7 +1043,7 @@ struct Conv2dFpropKernel[
         # Access shared memory
         ref smem = external_memory[
             UInt8,
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=128,
         ]().unsafe_bitcast[Self.SmemType]()[]
 

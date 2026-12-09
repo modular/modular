@@ -49,8 +49,8 @@ query interval data, particularly for finding overlaps.
 """
 
 
-from std.builtin.string_literal import StaticString
 from std.memory.alloc import alloc, dealloc, ThinAllocation, Layout
+from std.os import abort
 
 import std.format._utils as fmt
 
@@ -413,8 +413,12 @@ struct _IntervalNode[
         Returns:
             The depth of this interval node.
         """
-        var left_depth = self.left().value()[].depth() if self.left() else 0
-        var right_depth = self.right().value()[].depth() if self.right() else 0
+        var left_depth = 0
+        if case .some(left) = self.left():
+            left_depth = left[].depth()
+        var right_depth = 0
+        if case .some(right) = self.right():
+            right_depth = right[].depth()
         return 1 + max(left_depth, right_depth)
 
     def __bool__(self) -> Bool:
@@ -473,16 +477,16 @@ struct IntervalTree[
 
     def __deinit__(deinit self):
         """Destructor that frees the interval tree's memory."""
-        if case .Some(root) = self._root:
+        if case .some(root) = self._root:
             Self._del_helper(root)
 
     @staticmethod
     def _del_helper(
         node: Pointer[_IntervalNode[Self.T, Self.U], MutUntrackedOrigin],
     ):
-        if case .Some(left) = node[].left():
+        if case .some(left) = node[].left():
             Self._del_helper(left)
-        if case .Some(right) = node[].right():
+        if case .some(right) = node[].right():
             Self._del_helper(right)
         node.unsafe_deinit_pointee()
         dealloc(
@@ -515,32 +519,33 @@ struct IntervalTree[
         assert Bool(self._root), "node is not set"
         var rotation_node_nn = rotation_node.value()
         var rotation_right_child = rotation_node_nn[].right()
-        assert Bool(rotation_right_child), "right child is not set"
-        var rotation_right_child_nn = rotation_right_child.value()
+        guard case .some(rotation_right_child_nn) = rotation_right_child else:
+            abort("right child is not set")
         rotation_node_nn[].right() = rotation_right_child_nn[].left()
 
-        if case .Some(left) = rotation_right_child_nn[].left():
+        if case .some(left) = rotation_right_child_nn[].left():
             left[].parent() = rotation_node
 
         rotation_right_child_nn[].parent() = rotation_node_nn[].parent()
 
-        if not rotation_node_nn[].parent():
-            self._root = rotation_right_child
-        elif rotation_node == rotation_node_nn[].parent().value()[].left():
-            rotation_node_nn[].parent().value()[].left() = rotation_right_child
+        if case .some(parent) = rotation_node_nn[].parent():
+            if rotation_node == parent[].left():
+                parent[].left() = rotation_right_child
+            else:
+                parent[].right() = rotation_right_child
         else:
-            rotation_node_nn[].parent().value()[].right() = rotation_right_child
+            self._root = rotation_right_child
 
         rotation_right_child_nn[].left() = rotation_node
         rotation_node_nn[].parent() = rotation_right_child
 
         rotation_node_nn[].max_end = rotation_node_nn[].interval.end.copy()
-        if case .Some(left) = rotation_node_nn[].left():
+        if case .some(left) = rotation_node_nn[].left():
             rotation_node_nn[].max_end = max(
                 rotation_node_nn[].max_end,
                 left[].max_end,
             )
-        if case .Some(right) = rotation_node_nn[].right():
+        if case .some(right) = rotation_node_nn[].right():
             rotation_node_nn[].max_end = max(
                 rotation_node_nn[].max_end,
                 right[].max_end,
@@ -549,12 +554,12 @@ struct IntervalTree[
         rotation_right_child_nn[].max_end = (
             rotation_right_child_nn[].interval.end.copy()
         )
-        if case .Some(left) = rotation_right_child_nn[].left():
+        if case .some(left) = rotation_right_child_nn[].left():
             rotation_right_child_nn[].max_end = max(
                 rotation_right_child_nn[].max_end,
                 left[].max_end,
             )
-        if case .Some(right) = rotation_right_child_nn[].right():
+        if case .some(right) = rotation_right_child_nn[].right():
             rotation_right_child_nn[].max_end = max(
                 rotation_right_child_nn[].max_end,
                 right[].max_end,
@@ -584,32 +589,33 @@ struct IntervalTree[
         assert Bool(self._root), "root node is not set"
         var rotation_node_nn = rotation_node.value()
         var rotation_left_child = rotation_node_nn[].left()
-        assert Bool(rotation_left_child), "left child node is not set"
-        var rotation_left_child_nn = rotation_left_child.value()
+        guard case .some(rotation_left_child_nn) = rotation_left_child else:
+            abort("left child node is not set")
         rotation_node_nn[].left() = rotation_left_child_nn[].right()
 
-        if case .Some(right) = rotation_left_child_nn[].right():
+        if case .some(right) = rotation_left_child_nn[].right():
             right[].parent() = rotation_node
 
         rotation_left_child_nn[].parent() = rotation_node_nn[].parent()
 
-        if not rotation_node_nn[].parent():
-            self._root = rotation_left_child
-        elif rotation_node == rotation_node_nn[].parent().value()[].right():
-            rotation_node_nn[].parent().value()[].right() = rotation_left_child
+        if case .some(parent) = rotation_node_nn[].parent():
+            if rotation_node == parent[].right():
+                parent[].right() = rotation_left_child
+            else:
+                parent[].left() = rotation_left_child
         else:
-            rotation_node_nn[].parent().value()[].left() = rotation_left_child
+            self._root = rotation_left_child
 
         rotation_left_child_nn[].right() = rotation_node
         rotation_node_nn[].parent() = rotation_left_child
 
         rotation_node_nn[].max_end = rotation_node_nn[].interval.end.copy()
-        if case .Some(left) = rotation_node_nn[].left():
+        if case .some(left) = rotation_node_nn[].left():
             rotation_node_nn[].max_end = max(
                 rotation_node_nn[].max_end,
                 left[].max_end,
             )
-        if case .Some(right) = rotation_node_nn[].right():
+        if case .some(right) = rotation_node_nn[].right():
             rotation_node_nn[].max_end = max(
                 rotation_node_nn[].max_end,
                 right[].max_end,
@@ -618,10 +624,16 @@ struct IntervalTree[
         rotation_left_child_nn[].max_end = (
             rotation_left_child_nn[].interval.end.copy()
         )
-        if case .Some(left) = rotation_left_child_nn[].left():
+        if case .some(left) = rotation_left_child_nn[].left():
             rotation_left_child_nn[].max_end = max(
                 rotation_left_child_nn[].max_end,
                 left[].max_end,
+            )
+
+        if case .some(right) = rotation_left_child_nn[].right():
+            rotation_left_child_nn[].max_end = max(
+                rotation_left_child_nn[].max_end,
+                right[].max_end,
             )
 
     def insert(mut self, interval: Tuple[Self.T, Self.T], data: Self.U):
@@ -663,7 +675,7 @@ struct IntervalTree[
         var parent_node = Self._IntervalNodePointer()
         # current_node traverses down the tree until we find an empty spot
         var current_node = self._root
-        while case .Some(var cur) = current_node:
+        while case .some(var cur) = current_node:
             parent_node = current_node
             if new_node[] < cur[]:
                 current_node = cur[].left()
@@ -675,12 +687,13 @@ struct IntervalTree[
             )
 
         new_node[].parent() = parent_node
-        if not parent_node:
-            self._root = new_node
-        elif new_node[] < parent_node.value()[]:
-            parent_node.value()[].left() = new_node
+        if case .some(parent) = parent_node:
+            if new_node[] < parent[]:
+                parent[].left() = new_node
+            else:
+                parent[].right() = new_node
         else:
-            parent_node.value()[].right() = new_node
+            self._root = new_node
 
         self._insert_fixup(new_node)
 
@@ -708,45 +721,47 @@ struct IntervalTree[
             if node[].parent() == grandparent[].left():
                 # Get uncle node (parent's sibling)
                 var uncle_node = grandparent[].right()
-                if uncle_node and uncle_node.value()[]._is_red:
-                    # Case 1: Uncle is red - recolor parent, uncle and grandparent
-                    parent[]._is_red = False
-                    uncle_node.value()[]._is_red = False
-                    grandparent[]._is_red = True
-                    current_node = parent[].parent()
-                else:
-                    # Case 2: Uncle is black and node is a right child
-                    if current_node == parent[].right():
-                        current_node = node[].parent()
-                        self._left_rotate(current_node)
-                        node = current_node.value()
-                        parent = node[].parent().value()
-                        grandparent = parent[].parent().value()
-                    # Case 3: Uncle is black and node is a left child
-                    parent[]._is_red = False
-                    grandparent[]._is_red = True
-                    self._right_rotate(parent[].parent())
+                match uncle_node:
+                    case .some(uncle) if uncle[]._is_red:
+                        # Case 1: Uncle is red - recolor parent, uncle and grandparent
+                        parent[]._is_red = False
+                        uncle[]._is_red = False
+                        grandparent[]._is_red = True
+                        current_node = parent[].parent()
+                    case _:
+                        # Case 2: Uncle is black and node is a right child
+                        if current_node == parent[].right():
+                            current_node = parent
+                            self._left_rotate(current_node)
+                            node = parent
+                            parent = node[].parent().value()
+                            grandparent = parent[].parent().value()
+                        # Case 3: Uncle is black and node is a left child
+                        parent[]._is_red = False
+                        grandparent[]._is_red = True
+                        self._right_rotate(parent[].parent())
             else:
                 # Mirror case - parent is right child of grandparent
                 var uncle_node = grandparent[].left()
-                if uncle_node and uncle_node.value()[]._is_red:
-                    # Case 1: Uncle is red - recolor
-                    parent[]._is_red = False
-                    uncle_node.value()[]._is_red = False
-                    grandparent[]._is_red = True
-                    current_node = parent[].parent()
-                else:
-                    # Case 2: Uncle is black and node is a left child
-                    if current_node == parent[].left():
-                        current_node = node[].parent()
-                        self._right_rotate(current_node)
-                        node = current_node.value()
-                        parent = node[].parent().value()
-                        grandparent = parent[].parent().value()
-                    # Case 3: Uncle is black and node is a right child
-                    parent[]._is_red = False
-                    grandparent[]._is_red = True
-                    self._left_rotate(parent[].parent())
+                match uncle_node:
+                    case .some(uncle) if uncle[]._is_red:
+                        # Case 1: Uncle is red - recolor
+                        parent[]._is_red = False
+                        uncle[]._is_red = False
+                        grandparent[]._is_red = True
+                        current_node = parent[].parent()
+                    case _:
+                        # Case 2: Uncle is black and node is a left child
+                        if current_node == parent[].left():
+                            current_node = parent
+                            self._right_rotate(current_node)
+                            node = parent
+                            parent = node[].parent().value()
+                            grandparent = parent[].parent().value()
+                        # Case 3: Uncle is black and node is a right child
+                        parent[]._is_red = False
+                        grandparent[]._is_red = True
+                        self._left_rotate(parent[].parent())
 
         # Ensure root is black to maintain red-black tree properties
         self._root.value()[]._is_red = False
@@ -777,7 +792,7 @@ struct IntervalTree[
         ).fields(write_fields)
 
     @inline(.never)
-    def _draw[w: Writer](self, mut writer: w):
+    def _draw[W: Writer](self, mut writer: W):
         """Draws the interval tree in a simple ASCII tree format.
 
         Creates a text representation of the tree using ASCII characters, with each node
@@ -785,7 +800,7 @@ struct IntervalTree[
         structure.
 
         Parameters:
-            w: The writer type that implements the Writer trait.
+            W: The writer type that implements the Writer trait.
 
         Args:
             writer: The writer to output the tree visualization to.
@@ -794,10 +809,10 @@ struct IntervalTree[
 
     @inline(.never)
     def _draw_helper[
-        w: Writer
+        W: Writer
     ](
         self,
-        mut writer: w,
+        mut writer: W,
         node: Self._IntervalNodePointer,
         indent: String,
         is_last: Bool,
@@ -808,7 +823,7 @@ struct IntervalTree[
         and branch characters to show the tree structure.
 
         Parameters:
-            w: The writer type that implements the Writer trait.
+            W: The writer type that implements the Writer trait.
 
         Args:
             writer: The writer to output the tree visualization to.
@@ -816,133 +831,19 @@ struct IntervalTree[
             indent: The current indentation string.
             is_last: Whether this node is the last child of its parent.
         """
-        # Handle empty tree case
-        if not node:
-            return
-
-        writer.write(indent)
-        var next_indent = indent
-        if is_last:
-            writer.write("├─")
-            next_indent += "  "
-        else:
-            writer.write("└─")
-            next_indent += "| "
-        writer.write(node.value()[], "\n")
-        # Recursively draw left and right subtrees
-        self._draw_helper(writer, node.value()[].left(), next_indent, False)
-        self._draw_helper(writer, node.value()[].right(), next_indent, True)
-
-    @inline(.never)
-    def _draw3[w: Writer](self, mut writer: w) raises:
-        """Draws the interval tree in a simple ASCII tree format.
-
-        Creates a text representation of the tree using ASCII characters, with each node
-        indented according to its depth. Uses '├─' and '└─' characters to show the tree
-        structure.
-
-        Parameters:
-            w: The writer type that implements the Writer trait.
-
-        Args:
-            writer: The writer to output the tree visualization to.
-        """
-        # Handle empty tree case
-        if not self._root:
-            return writer.write("Empty")
-
-        var work_list = Deque[Tuple[Self._IntervalNodePointer, String, Bool]]()
-        work_list.append((self._root, String(), True))
-
-        while work_list:
-            var node, indent, is_last = work_list.pop()
-            if not node:
-                continue
+        if case .some(node) = node:
             writer.write(indent)
+            var next_indent = indent
             if is_last:
-                writer.write("├─ ")
-                indent += "   "
+                writer.write("├─")
+                next_indent += "  "
             else:
-                writer.write("└─ ")
-                indent += "|  "
-            writer.write(node.value()[], "\n")
-            work_list.append((node.value()[].left(), indent, False))
-            work_list.append((node.value()[].right(), indent, True))
-
-    @inline(.never)
-    def _draw2[w: Writer](self, mut writer: w) raises:
-        """Draws the interval tree in a visual ASCII art format.
-
-        Creates a grid representation of the tree with nodes and connecting branches.
-        Each level of the tree is separated by 3 rows vertically.
-        Nodes are connected by '/' and '\' characters for left and right children.
-
-        Parameters:
-            w: The writer type that implements the Writer trait.
-
-        Args:
-            writer: The writer to output the tree visualization to.
-        """
-        # Handle empty tree case
-        if not self._root:
-            return writer.write("Empty")
-
-        # Calculate dimensions needed for the grid
-        var height = self._root.value()[].depth()
-        var width = 2**height - 1
-
-        # Create 2D grid of spaces to hold the tree visualization
-        # Each row is a list of single character strings
-        var grid = List[List[String]]()
-        for _ in range(3 * height):
-            var row = List[String]()
-            for _ in range(4 * width):
-                row.append(" ")  # Initialize with spaces
-            grid.append(row^)
-
-        var work_list = Deque[Tuple[Self._IntervalNodePointer, Int, Int, Int]]()
-        work_list.append((self._root, 0, 0, width))
-
-        while work_list:
-            # Recursively fills the grid with node values and connecting branches.
-            var node, level, left, right = work_list.pop()
-            if not node:
-                continue
-
-            # Calculate position for current node
-            var mid = (left + right) // 2  # Center point between boundaries
-            var pos_x = mid * 4  # Scale x position for readability
-            var pos_y = level * 3  # Scale y position for branch drawing
-
-            # Draw the current node's value
-            var node_str = String(node.value()[])
-            var start_pos = max(
-                0, pos_x - node_str.byte_length() // 2
-            )  # Center the node text
-            var i = 0
-            for char in node_str.codepoints():
-                grid[pos_y][start_pos + i] = String(char)
-                i += 1
-
-            # Add drawing left branch to the worklist.
-            if node.value()[].left():
-                for y in range(1, 3):
-                    grid[pos_y + y][pos_x - 2 * y + 1] = "/"  # Draw left branch
-                work_list.append((node.value()[].left(), level + 1, left, mid))
-
-            # Add drawing right branch to the worklist.
-            if node.value()[].right():
-                for y in range(1, 3):
-                    grid[pos_y + y][pos_x + 2 * y] = "\\"  # Draw right branch
-                work_list.append(
-                    (node.value()[].right(), level + 1, mid, right)
-                )
-
-        # Output the completed grid row by row
-        for row in grid:
-            var row_str = String(StaticString("").join(row).rstrip())
-            if row_str:
-                writer.write(row_str, "\n")
+                writer.write("└─")
+                next_indent += "| "
+            writer.write(node[], "\n")
+            # Recursively draw left and right subtrees
+            self._draw_helper(writer, node[].left(), next_indent, False)
+            self._draw_helper(writer, node[].right(), next_indent, True)
 
     def depth(self) -> Int:
         """Returns the depth of the interval tree.
@@ -950,10 +851,9 @@ struct IntervalTree[
         Returns:
             The depth of the interval tree.
         """
-        if not self._root:
-            return 0
-
-        return self._root.value()[].depth()
+        if case .some(root) = self._root:
+            return root[].depth()
+        return 0
 
     def transplant(
         mut self,
@@ -966,14 +866,15 @@ struct IntervalTree[
             u: The node to transplant.
             v: The node to transplant to.
         """
-        if not u.value()[].parent():
-            self._root = v
-        elif u == u.value()[].parent().value()[].left():
-            u.value()[].parent().value()[].left() = v
+        if case .some(parent) = u.value()[].parent():
+            if u == parent[].left():
+                parent[].left() = v
+            else:
+                parent[].right() = v
         else:
-            u.value()[].parent().value()[].right() = v
+            self._root = v
 
-        if case .Some(v) = v:
+        if case .some(v) = v:
             v[].parent() = u.value()[].parent()
 
     def search(self, interval: Tuple[Self.T, Self.T]) raises -> List[Self.U]:
@@ -1013,21 +914,17 @@ struct IntervalTree[
 
         while work_list:
             var current_node = work_list.pop()
-            if not current_node:
-                continue
-            if current_node.value()[].interval.overlaps(interval):
-                result.append(current_node.value()[].data.copy())
-            if (
-                current_node.value()[].left()
-                and current_node.value()[].left().value()[].interval.start
-                <= interval.end
-            ):
-                work_list.append(current_node.value()[].left())
-            if (
-                current_node.value()[].right()
-                and current_node.value()[].right().value()[].max_end
-                >= interval.start
-            ):
-                work_list.append(current_node.value()[].right())
+            if case .some(node) = current_node:
+                if node[].interval.overlaps(interval):
+                    result.append(node[].data.copy())
+                if case .some(left) = node[].left():
+                    if left[].max_end > interval.start:
+                        work_list.append(left)
+                if case .some(right) = node[].right():
+                    if (
+                        node[].interval.start < interval.end
+                        and right[].max_end > interval.start
+                    ):
+                        work_list.append(right)
 
         return result^

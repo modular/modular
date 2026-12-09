@@ -50,10 +50,10 @@ from max.gpu import (
     block_idx,
     grid_dim,
 )
-from max.gpu.host import DeviceContext
+from max.gpu.host import DeviceContext, GridBlockLaunchConfig
 
 from layout import Coord, Idx, TensorEngine, TensorLayout, TileTensor
-from layout.tile_layout import row_major
+from layout.layout import row_major
 
 from std.utils import StaticTuple
 from std.utils.numerics import get_accum_type
@@ -105,26 +105,26 @@ def blockwise_scaled_fp8_grouped_matmul_amd_kernel[
     K_SCALE: Int,
 ](
     c: TileTensor[mut=True, c_type, c_layout, MutAnyOrigin, Engine=c_engine],
-    a: TileTensor[a_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-    b: TileTensor[b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+    a: TileTensor[a_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+    b: TileTensor[b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
     a_scales: TileTensor[
-        a_scales_type, a_scale_layout, ImmutAnyOrigin, Engine=a_scale_engine
+        a_scales_type, a_scale_layout, ImmAnyOrigin, Engine=a_scale_engine
     ],
     b_scales: TileTensor[
-        b_scales_type, b_scale_layout, ImmutAnyOrigin, Engine=b_scale_engine
+        b_scales_type, b_scale_layout, ImmAnyOrigin, Engine=b_scale_engine
     ],
     a_offsets: TileTensor[
         mut=False,
         .uint32,
         a_offsets_layout,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=a_offsets_engine,
     ],
     expert_ids: TileTensor[
         mut=False,
         .int32,
         expert_ids_layout,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=expert_ids_engine,
     ],
 ):
@@ -288,13 +288,13 @@ def blockwise_scaled_fp8_grouped_matmul_amd[
     accum_type: DType = get_accum_type[c_type](),
     static_grid_z: Bool = False,
 ](
-    c: TileTensor[mut=True, c_type, address_space=.GENERIC, ...],
-    a: TileTensor[mut=False, a_type, address_space=.GENERIC, ...],
-    b: TileTensor[mut=False, b_type, address_space=.GENERIC, ...],
-    a_scales: TileTensor[mut=False, a_scales_type, address_space=.GENERIC, ...],
-    b_scales: TileTensor[mut=False, b_scales_type, address_space=.GENERIC, ...],
-    a_offsets: TileTensor[mut=False, .uint32, address_space=.GENERIC, ...],
-    expert_ids: TileTensor[mut=False, .int32, address_space=.GENERIC, ...],
+    c: TileTensor[mut=True, c_type, address_space=.generic, ...],
+    a: TileTensor[mut=False, a_type, address_space=.generic, ...],
+    b: TileTensor[mut=False, b_type, address_space=.generic, ...],
+    a_scales: TileTensor[mut=False, a_scales_type, address_space=.generic, ...],
+    b_scales: TileTensor[mut=False, b_scales_type, address_space=.generic, ...],
+    a_offsets: TileTensor[mut=False, .uint32, address_space=.generic, ...],
+    expert_ids: TileTensor[mut=False, .int32, address_space=.generic, ...],
     max_num_tokens_per_expert: Int,
     num_active_experts: Int,
     ctx: DeviceContext,
@@ -372,7 +372,7 @@ def blockwise_scaled_fp8_grouped_matmul_amd[
             unchanged: a caller wiring this up passes the cap device
             graph capture is bounded to (e.g. the recipe's max decode batch
             size), mirroring `decode_grid_m_cap` on the AMD MXFP4 grouped
-            path (`max/python/max/nn/kernels.py`).
+            path (`max/python/max/nn/_graph_ops/__init__.py`).
     """
     comptime assert transpose_b, "transpose_b must be True"
     comptime assert b.flat_rank == 3, "b must be [num_experts, N, K]"
@@ -465,10 +465,12 @@ def blockwise_scaled_fp8_grouped_matmul_amd[
         b_scales,
         a_offsets,
         expert_ids,
-        grid_dim=(
-            ceildiv(N, BN),
-            ceildiv(m_cap, BM),
-            grid_z,
+        execution_config=GridBlockLaunchConfig(
+            grid_dim=(
+                ceildiv(N, BN),
+                ceildiv(m_cap, BM),
+                grid_z,
+            ),
+            block_dim=(num_threads, 1, 1),
         ),
-        block_dim=(num_threads, 1, 1),
     )

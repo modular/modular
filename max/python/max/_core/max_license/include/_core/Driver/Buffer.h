@@ -139,6 +139,10 @@ struct Buffer {
   /// iterate with negative strides.
   bool isContiguous() const;
 
+  /// Whether the buffer starts and ends on byte boundaries. Only a slice of a
+  /// sub-byte dtype can fail this, and then it shares bytes with neighbours.
+  bool isByteAligned() const;
+
   // Returns whether the memory is aligned.
   bool aligned(int alignment) const;
 
@@ -186,6 +190,12 @@ struct Buffer {
   /// Sets item in buffer. Currently supports only single-element setting.
   void set(const nb::object &pyIdx, nb::object &value);
 
+  /// Converts a Python number to `dtype` and stores it as element `idx` of the
+  /// host array at `storageData`. This is the conversion `set` applies, exposed
+  /// so that other bindings fill raw host memory with identical rounding.
+  static void storeItem(void *storageData, size_t idx, DType dtype,
+                        nb::object &value);
+
   /// Gets slice of buffer. Does not currently support slicing with indexes
   /// lower than the buffer rank.
   Buffer get(const nb::object &pyIdx);
@@ -220,6 +230,15 @@ struct Buffer {
   /// skipped.
   static void batchInplaceCopy(const std::vector<Buffer *> &dsts,
                                const std::vector<Buffer *> &srcs);
+
+  /// `batchInplaceCopy` of row ``srcRows[i]`` of ``srcs[i]`` into row
+  /// ``dstRows[i]`` of ``dsts[i]``, where a row is one index of the leading
+  /// axis. Buffers must be contiguous and not host-hazard tracked. Saves the
+  /// caller a Python view per row.
+  static void batchCopyRows(const std::vector<Buffer *> &dsts,
+                            const std::vector<Buffer *> &srcs,
+                            const std::vector<int> &dstRows,
+                            const std::vector<int> &srcRows);
 
   /// Converts owning buffers into non-owning wrappers over the same storage.
   ///

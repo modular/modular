@@ -19,6 +19,7 @@ selected by the build.
 from __future__ import annotations
 
 import ctypes
+import os
 import sys
 from pathlib import Path
 
@@ -28,17 +29,15 @@ import pytest
 from max_private.sys._hal import (
     Array,
     Buffer,
-    Bundle,
     Context,
+    Device,
     Driver,
     DType,
     Event,
-    Function,
     copy,
     fill,
     set_memory,
 )
-from vec_add import vec_add  # type: ignore[import-not-found]
 
 # ----------------------------------------------------------------------
 # Helpers
@@ -79,13 +78,37 @@ def driver() -> Driver:
 
 
 @pytest.fixture(scope="module")
-def ctx(driver: Driver) -> Context:
-    return driver.get_device(0).get_context()
+def device(driver: Driver) -> Device:
+    return driver.get_device(0)
+
+
+@pytest.fixture(scope="module")
+def ctx(device: Device) -> Context:
+    return device.get_context()
+
+
+@pytest.fixture
+def two_queues(device: Device) -> None:
+    limit = device.max_queues_per_context
+    if limit is not None and limit < 2:
+        pytest.skip("the context holds one queue at a time")
 
 
 def test_driver_load(driver: Driver) -> None:
     assert isinstance(driver.name, str) and driver.name != ""
     assert driver.device_count >= 1
+
+
+def test_driver_skips_cpu_plugin_entry(
+    driver: Driver, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A toolchain lists the CPU plugin next to the accelerator's. `Driver`
+    # loads the accelerator's entry, so the CPU path is never opened.
+    spec = os.environ["MODULAR_DRIVER_PLUGINS"]
+    monkeypatch.setenv(
+        "MODULAR_DRIVER_PLUGINS", f"CPU@/nonexistent/CPUPlugin.so;{spec}"
+    )
+    assert Driver().name == driver.name
 
 
 def test_queue_record_event_and_synchronize(ctx: Context) -> None:
@@ -408,6 +431,7 @@ def test_stream_partial_copy_roundtrip(ctx: Context) -> None:
 # ----------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("two_queues")
 def test_queue_wait_for_events_single(ctx: Context) -> None:
     producer = ctx.create_queue()
     consumer = ctx.create_queue()
@@ -416,178 +440,13 @@ def test_queue_wait_for_events_single(ctx: Context) -> None:
     consumer.synchronize()
 
 
+@pytest.mark.usefixtures("two_queues")
 def test_stream_wait_for_events_single(ctx: Context) -> None:
     producer = ctx.create_stream()
     consumer = ctx.create_stream()
     event = producer.record_event()
     consumer.wait_for_events(event)
     consumer.synchronize()
-
-
-# ----------------------------------------------------------------------
-# Mojo kernel -> Python compile path
-# ----------------------------------------------------------------------
-
-
-def test_compile_returns_bundle_with_name(ctx: Context) -> None:
-    bundle = ctx.compile(vec_add)
-    assert isinstance(bundle, Bundle)
-    assert isinstance(bundle.function_name, str)
-    assert len(bundle.function_name) > 0
-
-
-def test_load_function_returns_function(ctx: Context) -> None:
-    bundle = ctx.compile(vec_add)
-    func = ctx.load_function(bundle, bundle.function_name)
-    assert isinstance(func, Function)
-
-
-# ----------------------------------------------------------------------
-# Kernel launch via Queue / Stream
-# ----------------------------------------------------------------------
-
-
-def _expected_vec_add(i: int) -> float:
-    return float((i % 2) * -i * 2 + i)
-
-
-def _prepare_vec_add_inputs(
-    ctx: Context,
-    length: int,
-) -> tuple[
-    Buffer,
-    Buffer,
-    Buffer,
-    ctypes.Array[ctypes.c_float],
-    ctypes.Array[ctypes.c_float],
-    int,
-]:
-    buf_size = length * ctypes.sizeof(ctypes.c_float)
-    a_host = (ctypes.c_float * length)(*(float(i) for i in range(length)))
-    b_host = (ctypes.c_float * length)(
-        *(float((i % 2) * -i * 2) for i in range(length))
-    )
-    a_dev = ctx.alloc_sync(buf_size)
-    b_dev = ctx.alloc_sync(buf_size)
-    out_dev = ctx.alloc_sync(buf_size)
-    return a_dev, b_dev, out_dev, a_host, b_host, buf_size
-
-
-def _vec_add_kernel_args(
-    ctx: Context,
-    a_dev: Buffer,
-    b_dev: Buffer,
-    out_dev: Buffer,
-    length: int,
-) -> tuple[list[int], list[int], list[object]]:
-    a_ptr = ctypes.c_uint64(ctx.memory_get_address(a_dev))
-    b_ptr = ctypes.c_uint64(ctx.memory_get_address(b_dev))
-    out_ptr = ctypes.c_uint64(ctx.memory_get_address(out_dev))
-    n_val = ctypes.c_int64(length)
-    addrs = [
-        ctypes.addressof(a_ptr),
-        ctypes.addressof(b_ptr),
-        ctypes.addressof(out_ptr),
-        ctypes.addressof(n_val),
-    ]
-    sizes = [
-        ctypes.sizeof(a_ptr),
-        ctypes.sizeof(b_ptr),
-        ctypes.sizeof(out_ptr),
-        ctypes.sizeof(n_val),
-    ]
-    return addrs, sizes, [a_ptr, b_ptr, out_ptr, n_val]
-
-
-def test_queue_execute_vec_add(ctx: Context) -> None:
-    bundle = ctx.compile(vec_add)
-    func = ctx.load_function(bundle, bundle.function_name)
-    queue = ctx.create_queue()
-
-    length = 1024
-    a_dev, b_dev, out_dev, a_host, b_host, _buf_size = _prepare_vec_add_inputs(
-        ctx, length
-    )
-    out_host = (ctypes.c_float * length)()
-
-    queue.copy_to_device(a_dev.view(), ctypes.addressof(a_host))
-    queue.copy_to_device(b_dev.view(), ctypes.addressof(b_host))
-    queue.synchronize()
-
-    args, arg_sizes, _keepalive = _vec_add_kernel_args(
-        ctx, a_dev, b_dev, out_dev, length
-    )
-
-    block_dim = 256
-    grid_dim = length // block_dim
-    queue.execute(
-        func,
-        grid=(grid_dim, 1, 1),
-        block=(block_dim, 1, 1),
-        args=args,
-        arg_sizes=arg_sizes,
-    )
-    queue.synchronize()
-
-    queue.copy_from_device(ctypes.addressof(out_host), out_dev.view())
-    queue.synchronize()
-
-    for i in range(length):
-        assert out_host[i] == _expected_vec_add(i), (
-            f"out_host[{i}] = {out_host[i]} != {_expected_vec_add(i)}"
-        )
-
-
-def test_stream_execute_vec_add(ctx: Context) -> None:
-    bundle = ctx.compile(vec_add)
-    func = ctx.load_function(bundle, bundle.function_name)
-    stream = ctx.create_stream()
-
-    length = 1024
-    a_dev, b_dev, out_dev, a_host, b_host, _buf_size = _prepare_vec_add_inputs(
-        ctx, length
-    )
-    out_host = (ctypes.c_float * length)()
-
-    stream.copy_to_device(a_dev.view(), ctypes.addressof(a_host))
-    stream.copy_to_device(b_dev.view(), ctypes.addressof(b_host))
-
-    args, arg_sizes, _keepalive = _vec_add_kernel_args(
-        ctx, a_dev, b_dev, out_dev, length
-    )
-
-    block_dim = 256
-    grid_dim = length // block_dim
-    stream.execute(
-        func,
-        grid=(grid_dim, 1, 1),
-        block=(block_dim, 1, 1),
-        args=args,
-        arg_sizes=arg_sizes,
-    )
-
-    stream.copy_from_device(ctypes.addressof(out_host), out_dev.view())
-    stream.synchronize()
-
-    for i in range(length):
-        assert out_host[i] == _expected_vec_add(i), (
-            f"out_host[{i}] = {out_host[i]} != {_expected_vec_add(i)}"
-        )
-
-
-def test_queue_execute_validates_shapes(ctx: Context) -> None:
-    bundle = ctx.compile(vec_add)
-    func = ctx.load_function(bundle, bundle.function_name)
-    queue = ctx.create_queue()
-
-    with pytest.raises(ValueError, match="grid"):
-        queue.execute(func, grid=(1, 1), block=(1, 1, 1), args=[], arg_sizes=[])  # type: ignore[arg-type]
-    with pytest.raises(ValueError, match="block"):
-        queue.execute(func, grid=(1, 1, 1), block=(1, 1), args=[], arg_sizes=[])  # type: ignore[arg-type]
-    with pytest.raises(ValueError, match="same length"):
-        queue.execute(
-            func, grid=(1, 1, 1), block=(1, 1, 1), args=[0], arg_sizes=[]
-        )
 
 
 # ----------------------------------------------------------------------
@@ -871,6 +730,9 @@ def test_array_async_ops(ctx: Context) -> None:
     with pytest.raises(ValueError, match="contiguous"):
         stream.array_from_numpy(host[:, ::2])
 
+
+# A separate test so the stream above is gone before the queue is created.
+def test_array_async_ops_on_queue(ctx: Context) -> None:
     # The same async ops are available on a Queue (identical primitive surface
     # to Stream). Keep the numpy source alive until synchronize().
     queue = ctx.create_queue()

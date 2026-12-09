@@ -44,7 +44,6 @@
 #include "Support/FileSystemExtras.h"
 #include "Support/Filesystem/Paths.h"
 #include "Support/MDialect/MAttrs.h"
-#include "Support/ML/CompiledFrameworkLabel.h"
 #include "max/max_license/MOF/Driver/DriverImpl.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/Diagnostics.h"
@@ -58,6 +57,7 @@
 #include <utility>
 
 using namespace M;
+using namespace M::MLRT;
 using namespace M::AsyncRT;
 using namespace M::MOF;
 
@@ -75,9 +75,6 @@ struct MOFConfig {
   bool tileBasedFusion = false;
 
   void overrideLoweringOptions(MO::GCPipelineOptions &gcPipelineOptions) const {
-    gcPipelineOptions.compiledFrameworkLabel =
-        CompiledFrameworkLabel::asLabelString(
-            CompiledFrameworkLabel::kModularModel);
     gcPipelineOptions.kernelLibraryPaths = kernelLibraryPaths;
     if (defaultDeviceLabel) {
       gcPipelineOptions.defaultDeviceLabel = *defaultDeviceLabel;
@@ -90,6 +87,56 @@ struct MOFConfig {
         deviceSpec ? deviceSpec.value().target.arch : "";
   }
 };
+
+static void enableTileBasedFusion(ModuleOp moduleOp);
+
+/// Applies the lowering options a compile uses and the module transforms that
+/// change the key, so a digest taken here describes what a compile produces.
+void prepareCompile(MOFContext &ctx, const MOFConfig *mofConfig,
+                    mlir::ModuleOp module, MO::GCPipelineOptions &opts) {
+  ctx.overrideLoweringOptions(opts);
+
+  // Set iff Python `Analysis::seed_kernel_decls` already seeded kernel decls,
+  // so mogg-import-packages can be skipped.
+  if (module->hasAttr(MOGG::kKernelDeclsSeededAttrName))
+    opts.kernelDeclsPrePopulated = true;
+
+  // Before the key, so tile and non-tile compiles never collide.
+  if (mofConfig && mofConfig->tileBasedFusion)
+    enableTileBasedFusion(module);
+}
+
+/// Sinks the `tile_based_fusion` compile option into every
+/// `mo.device_info_mapping` entry, CPU included, so SIMD can later become a
+/// subset of TileTensor.
+static void enableTileBasedFusion(ModuleOp moduleOp) {
+  MLIRContext *ctx = moduleOp.getContext();
+  auto dict =
+      moduleOp->getAttrOfType<DictionaryAttr>(MO::DeviceInfoMapping::kAttrName);
+  if (!dict)
+    return;
+
+  SmallVector<NamedAttribute> entries;
+  entries.reserve(dict.size());
+  bool changed = false;
+  for (NamedAttribute entry : dict) {
+    auto info = dyn_cast<DeviceInfoAttr>(entry.getValue());
+    if (info && !info.getTileBasedFusion()) {
+      entries.emplace_back(entry.getName(),
+                           DeviceInfoAttr::get(ctx, info.getLabel(),
+                                               info.getApi(), info.getArch(),
+                                               info.getModel(),
+                                               /*tile_based_fusion=*/true));
+      changed = true;
+    } else {
+      entries.push_back(entry);
+    }
+  }
+
+  if (changed)
+    moduleOp->setAttr(MO::DeviceInfoMapping::kAttrName,
+                      DictionaryAttr::get(ctx, entries));
+}
 
 } // namespace
 
@@ -130,6 +177,28 @@ MOFContext::MOFContext(ContextRef maxContext) : impl(std::make_unique<Impl>()) {
 }
 
 MOFContext::~MOFContext() = default;
+
+ErrorOr<std::string> MOFContext::computeContentDigest(void *source,
+                                                      FileFormat format) {
+  if (format != FileFormat::kMODialect)
+    return Error("a compile digest is only defined for MAX graphs");
+
+  // A clone: the caller's graph is not the compiler's to transform.
+  OwningOpRef<ModuleOp> moduleOp =
+      ModuleOp::getFromOpaquePointer(source).clone();
+
+  MLIRContext *mlirCtx = moduleOp->getContext();
+  registerContext(*mlirCtx, impl->maxContext);
+
+  llvm::SourceMgr sourceMgr;
+  mlir::SourceMgrDiagnosticHandler diagHandler(sourceMgr, mlirCtx);
+
+  MO::GCPipelineOptions gcPipelineOptions;
+  prepareCompile(*this, impl->mofConfig.get(), *moduleOp, gcPipelineOptions);
+
+  return computeMefContentDigest(*moduleOp, gcPipelineOptions,
+                                 impl->maxContext);
+}
 
 const ExecutorDriverOptions *MOFContext::getExecutorDriverOptions() const {
   return impl->driverOptions
@@ -193,9 +262,6 @@ void MOFContext::overrideLoweringOptions(
   if (impl->clOptions)
     static_cast<const MO::GraphCompilerOptions &>(*impl->clOptions)
         .overrideLoweringOptions(gcPipelineOptions);
-  gcPipelineOptions.compiledFrameworkLabel =
-      CompiledFrameworkLabel::asLabelString(
-          CompiledFrameworkLabel::kModularModel);
   if (impl->mofConfig)
     impl->mofConfig->overrideLoweringOptions(gcPipelineOptions);
 
@@ -217,6 +283,14 @@ void MOFContext::overrideLoweringOptions(
 
     if (configOr->getValueAsBool("max-debug.pre-jit", false))
       gcPipelineOptions.preJit = true;
+
+    StringRef blobMaxCallsStr =
+        configOr->getValue("max-debug.graph-blob-max-calls");
+    if (!blobMaxCallsStr.empty()) {
+      unsigned maxCalls = 0;
+      if (!blobMaxCallsStr.getAsInteger(/*radix=*/10, maxCalls))
+        gcPipelineOptions.graphBlobMaxCalls = maxCalls;
+    }
 
     // mo-opt's flag doesn't reach the in-process Python compile path.
     StringRef timingOutDir =
@@ -320,38 +394,6 @@ private:
   }
 };
 
-/// Sinks the `tile_based_fusion` compile option into every
-/// `mo.device_info_mapping` entry, CPU included, so SIMD can later become a
-/// subset of TileTensor.
-static void enableTileBasedFusion(ModuleOp moduleOp) {
-  MLIRContext *ctx = moduleOp.getContext();
-  auto dict =
-      moduleOp->getAttrOfType<DictionaryAttr>(MO::DeviceInfoMapping::kAttrName);
-  if (!dict)
-    return;
-
-  SmallVector<NamedAttribute> entries;
-  entries.reserve(dict.size());
-  bool changed = false;
-  for (NamedAttribute entry : dict) {
-    auto info = dyn_cast<DeviceInfoAttr>(entry.getValue());
-    if (info && !info.getTileBasedFusion()) {
-      entries.emplace_back(entry.getName(),
-                           DeviceInfoAttr::get(ctx, info.getLabel(),
-                                               info.getApi(), info.getArch(),
-                                               info.getModel(),
-                                               /*tile_based_fusion=*/true));
-      changed = true;
-    } else {
-      entries.push_back(entry);
-    }
-  }
-
-  if (changed)
-    moduleOp->setAttr(MO::DeviceInfoMapping::kAttrName,
-                      DictionaryAttr::get(ctx, entries));
-}
-
 /// Lowers a module op to MGP then exports to MEF.
 static ErrorOr<BufferRef> convertMOToMEF(ModuleOp moduleOp,
                                          const MO::GCPipelineOptions &options,
@@ -395,16 +437,7 @@ M::ErrorOr<M::BufferRef> MOFContext::compileToBinary(void *source,
 
   // Gather all the options from all the sources.
   MO::GCPipelineOptions gcPipelineOptions;
-  overrideLoweringOptions(gcPipelineOptions);
-
-  // Set iff Python `Analysis::seed_kernel_decls` already seeded kernel decls,
-  // so mogg-import-packages can be skipped.
-  if ((*moduleOp)->hasAttr(MOGG::kOpaqueTypeMappingAttrName))
-    gcPipelineOptions.kernelDeclsPrePopulated = true;
-
-  // Before the cache key, so tile and non-tile compiles never collide.
-  if (impl->mofConfig && impl->mofConfig->tileBasedFusion)
-    enableTileBasedFusion(*moduleOp);
+  prepareCompile(*this, impl->mofConfig.get(), *moduleOp, gcPipelineOptions);
 
   bool enableMEFMetadata = impl->getEnableMEFMetadata();
 

@@ -70,12 +70,11 @@ struct PingPongOps(EnumLike, ScheduleOps):
     comptime MMA_LOAD_B = Self(4)
     comptime MMA = Self(5)
 
-    # Op tags are open-ended Ints (`OpDesc.tag` interchange): schedules can
-    # carry tags this struct does not name, so the enum is not exhaustive
-    # and unknown tags map to discriminant -1 (never a valid case index).
+    # Op tags are open-ended Ints (`OpDesc.tag` interchange), so the enum is
+    # not exhaustive. An unknown tag maps past the case indices.
     comptime _enum_is_exhaustive = False
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "LOAD_A".value,
         "LOAD_B".value,
         "COMPUTE".value,
@@ -89,8 +88,8 @@ struct PingPongOps(EnumLike, ScheduleOps):
         "SCHEDULE_BARRIER".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
-        ParameterList[Self._enum_case_names].length, NoneType
+    comptime _enum_case_types = TypeList.Splat[
+        ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 
     @inline(.always)
@@ -119,7 +118,7 @@ struct PingPongOps(EnumLike, ScheduleOps):
             case Self.SCHEDULE_BARRIER.value:
                 return 10
             case _:
-                return -1
+                return self.value + ParameterList[Self._enum_case_names].length
 
     @inline(.always)
     def _unsafe_get_enum_payload[

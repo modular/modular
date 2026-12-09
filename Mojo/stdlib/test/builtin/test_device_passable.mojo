@@ -13,11 +13,27 @@
 
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
 from std.collections import OptionalReg
+from std.sys import CompilationTarget, align_of, size_of
+from std.sys.info import _accelerator_arch, _current_target
 from std.testing import assert_equal, assert_false, assert_true, TestSuite
 from std.utils import StaticTuple
 from std.utils.coord import ComptimeInt, Coord, Idx
 
-from max.gpu.host._legacy.device_context import DefaultDeviceTypeEncoder
+from max.gpu.host import DefaultDeviceTypeEncoder, default_accelerator
+from max.gpu.host._launch_args import (
+    DeviceArgAcceptor,
+    SlotLayout,
+    _acceptor_slot,
+    _declared_slot,
+)
+
+
+comptime _test_target = CompilationTarget[
+    _mlir_value=(
+        _current_target() if _accelerator_arch()
+        == "" else default_accelerator()._mlir_value
+    )
+]()
 
 
 # A DevicePassable type whose `_to_device_type` scales the encoded value, so a
@@ -33,10 +49,6 @@ struct ScaledInt(DevicePassable, ImplicitlyCopyable, TrivialRegisterPassable):
         self, mut encoder: Some[DeviceTypeEncoder], target: MutOpaquePointer[_]
     ):
         encoder.encode(self.raw * 2, target)
-
-    @staticmethod
-    def get_type_name() -> String:
-        return "ScaledInt"
 
 
 # A register-passable aggregate that is NOT itself `DevicePassable` but holds a
@@ -72,7 +84,7 @@ struct TupleBox(ImplicitlyCopyable, TrivialRegisterPassable):
 
 # A register-passable aggregate holding a `DevicePassable` member (`ScaledInt`,
 # which doubles on encode) next to a `Coord` field. `Coord`'s storage is the
-# reflection-opaque `_RegTuple` (`!kgen.struct<... isParamPack>`), which
+# reflection-opaque `_RegTuple` (`!kgen.struct<...>`), which
 # `_contains_device_passable_field` must not try to field-walk. `Coord` carries
 # only plain integer data, so it is bit-copied unchanged.
 @fieldwise_init
@@ -107,19 +119,15 @@ struct DevicePassableCoordBox(
     ):
         encoder.encode_fields(self, target)
 
-    @staticmethod
-    def get_type_name() -> String:
-        return "DevicePassableCoordBox"
 
-
-# `DefaultDeviceTypeEncoder.target()` is the current (host) target, so the
-# device field layout matches the host layout and the encoded buffer can be
-# read back through the host struct type.
+# The encoder's target is the host's, or the default accelerator's where one is
+# configured. These types have the same layout on both, so the encoded buffer
+# can be read back through the host struct type.
 def test_encode_fields_dispatches_device_passable_field() raises:
     var box = ScaledIntBox(scaled=ScaledInt(raw=7), tag=99)
     var allocation = alloc[ScaledIntBox]({length = 1}).into_managed()
     var buf = allocation.unsafe_ptr()
-    var encoder = DefaultDeviceTypeEncoder()
+    var encoder = DefaultDeviceTypeEncoder[_test_target]()
     encoder.encode_fields(box, buf.unsafe_bitcast[NoneType]())
     # `scaled` is `DevicePassable`, so `ScaledInt._to_device_type` runs and
     # doubles `raw`; the plain `tag` field is bit-copied unchanged.
@@ -133,7 +141,7 @@ def test_encode_fields_recurses_into_nested_composite() raises:
     )
     var allocation = alloc[ScaledIntBoxBox]({length = 1}).into_managed()
     var buf = allocation.unsafe_ptr()
-    var encoder = DefaultDeviceTypeEncoder()
+    var encoder = DefaultDeviceTypeEncoder[_test_target]()
     encoder.encode_fields(boxbox, buf.unsafe_bitcast[NoneType]())
     # `box` is not `DevicePassable` but transitively contains one, so the
     # recursion reaches `scaled` and doubles `raw`; the plain fields are
@@ -147,7 +155,7 @@ def test_encode_fields_bit_copies_plain_fields() raises:
     var pair = PlainPair(a=11, b=22)
     var allocation = alloc[PlainPair]({length = 1}).into_managed()
     var buf = allocation.unsafe_ptr()
-    var encoder = DefaultDeviceTypeEncoder()
+    var encoder = DefaultDeviceTypeEncoder[_test_target]()
     encoder.encode_fields(pair, buf.unsafe_bitcast[NoneType]())
     # No field is `DevicePassable`, so every field is bit-copied unchanged.
     assert_equal(buf[].a, 11)
@@ -160,7 +168,7 @@ def test_encode_static_tuple_dispatches_device_passable_element() raises:
     var tup = StaticTuple[ScaledInt, 2](ScaledInt(raw=4), ScaledInt(raw=5))
     var allocation = alloc[StaticTuple[Int32, 2]]({length = 1}).into_managed()
     var buf = allocation.unsafe_ptr()
-    var encoder = DefaultDeviceTypeEncoder()
+    var encoder = DefaultDeviceTypeEncoder[_test_target]()
     encoder.encode_static_tuple(tup, buf.unsafe_bitcast[NoneType]())
     # Each element is `DevicePassable`, so `ScaledInt._to_device_type` runs and
     # doubles every `raw`.
@@ -172,7 +180,7 @@ def test_static_tuple_to_device_type_dispatches_elements() raises:
     var tup = StaticTuple[ScaledInt, 2](ScaledInt(raw=6), ScaledInt(raw=7))
     var allocation = alloc[StaticTuple[Int32, 2]]({length = 1}).into_managed()
     var buf = allocation.unsafe_ptr()
-    var encoder = DefaultDeviceTypeEncoder()
+    var encoder = DefaultDeviceTypeEncoder[_test_target]()
     # `_to_device_type` now encodes element-wise instead of bit-copying.
     tup._to_device_type(encoder, buf.unsafe_bitcast[NoneType]())
     assert_equal(buf[].get[0](), 12)
@@ -183,7 +191,7 @@ def test_encode_static_tuple_identity_scalar() raises:
     var tup = StaticTuple[Int32, 3](10, 20, 30)
     var allocation = alloc[StaticTuple[Int32, 3]]({length = 1}).into_managed()
     var buf = allocation.unsafe_ptr()
-    var encoder = DefaultDeviceTypeEncoder()
+    var encoder = DefaultDeviceTypeEncoder[_test_target]()
     # `Int32` is `DevicePassable` with an identity `device_type`, so
     # element-wise encoding reproduces the values unchanged.
     encoder.encode_static_tuple(tup, buf.unsafe_bitcast[NoneType]())
@@ -200,7 +208,7 @@ def test_encode_static_tuple_bit_copies_plain_element() raises:
         {length = 1}
     ).into_managed()
     var buf = allocation.unsafe_ptr()
-    var encoder = DefaultDeviceTypeEncoder()
+    var encoder = DefaultDeviceTypeEncoder[_test_target]()
     # `PlainPair` is register-passable with no `DevicePassable` member, so each
     # element is bit-copied unchanged.
     encoder.encode_static_tuple(tup, buf.unsafe_bitcast[NoneType]())
@@ -219,7 +227,7 @@ def test_encode_static_tuple_recurses_into_composite_element() raises:
         {length = 1}
     ).into_managed()
     var buf = allocation.unsafe_ptr()
-    var encoder = DefaultDeviceTypeEncoder()
+    var encoder = DefaultDeviceTypeEncoder[_test_target]()
     # `ScaledIntBox` is not `DevicePassable` but transitively contains one, so
     # each element recurses through `encode_fields`, doubling `scaled.raw`; the
     # plain `tag` is bit-copied.
@@ -234,7 +242,7 @@ def test_encode_fields_delegates_static_tuple() raises:
     var tup = StaticTuple[ScaledInt, 2](ScaledInt(raw=4), ScaledInt(raw=5))
     var allocation = alloc[StaticTuple[Int32, 2]]({length = 1}).into_managed()
     var buf = allocation.unsafe_ptr()
-    var encoder = DefaultDeviceTypeEncoder()
+    var encoder = DefaultDeviceTypeEncoder[_test_target]()
     # `encode_fields` used to `abort` on `StaticTuple`; it now delegates to
     # `_to_device_type`, encoding element-wise.
     encoder.encode_fields(tup, buf.unsafe_bitcast[NoneType]())
@@ -249,7 +257,7 @@ def test_encode_fields_dispatches_static_tuple_field() raises:
     )
     var allocation = alloc[TupleBox]({length = 1}).into_managed()
     var buf = allocation.unsafe_ptr()
-    var encoder = DefaultDeviceTypeEncoder()
+    var encoder = DefaultDeviceTypeEncoder[_test_target]()
     encoder.encode_fields(box, buf.unsafe_bitcast[NoneType]())
     # The `StaticTuple` field is `DevicePassable`, so each element is doubled;
     # the plain `tag` is bit-copied. `ScaledInt` is layout-identical to its
@@ -265,7 +273,7 @@ def test_encode_array_dispatches_device_passable_element() raises:
     var arr: Array[ScaledInt, 2] = [ScaledInt(raw=4), ScaledInt(raw=5)]
     var allocation = alloc[Array[Int32, 2]]({length = 1}).into_managed()
     var buf = allocation.unsafe_ptr()
-    var encoder = DefaultDeviceTypeEncoder()
+    var encoder = DefaultDeviceTypeEncoder[_test_target]()
     encoder.encode_array(arr, buf.unsafe_bitcast[NoneType]())
     # Each element is `DevicePassable`, so `ScaledInt._to_device_type` runs and
     # doubles every `raw`.
@@ -277,7 +285,7 @@ def test_inline_array_to_device_type_dispatches_elements() raises:
     var arr: Array[ScaledInt, 2] = [ScaledInt(raw=6), ScaledInt(raw=7)]
     var allocation = alloc[Array[Int32, 2]]({length = 1}).into_managed()
     var buf = allocation.unsafe_ptr()
-    var encoder = DefaultDeviceTypeEncoder()
+    var encoder = DefaultDeviceTypeEncoder[_test_target]()
     # `_to_device_type` now encodes element-wise instead of bit-copying.
     arr._to_device_type(encoder, buf.unsafe_bitcast[NoneType]())
     assert_equal(buf[][0], 12)
@@ -288,7 +296,7 @@ def test_encode_array_identity_scalar() raises:
     var arr: Array[Int32, 3] = [10, 20, 30]
     var allocation = alloc[Array[Int32, 3]]({length = 1}).into_managed()
     var buf = allocation.unsafe_ptr()
-    var encoder = DefaultDeviceTypeEncoder()
+    var encoder = DefaultDeviceTypeEncoder[_test_target]()
     # `Int32` is `DevicePassable` with an identity `device_type`, so
     # element-wise encoding reproduces the values unchanged.
     encoder.encode_array(arr, buf.unsafe_bitcast[NoneType]())
@@ -303,7 +311,7 @@ def test_encode_fields_bit_copies_coord_field() raises:
     )
     var allocation = alloc[ScaledIntCoordBox]({length = 1}).into_managed()
     var buf = allocation.unsafe_ptr()
-    var encoder = DefaultDeviceTypeEncoder()
+    var encoder = DefaultDeviceTypeEncoder[_test_target]()
     # Without the `_RegTuple` guard in `_contains_device_passable_field`,
     # elaborating this call is a compile error (`struct_field_types requires a
     # struct type`) from walking `Coord`'s opaque `_RegTuple` storage.
@@ -320,7 +328,7 @@ def test_encode_fields_bit_copies_bool_field() raises:
     var box = ScaledIntBoolBox(scaled=ScaledInt(raw=9), flag=True)
     var allocation = alloc[ScaledIntBoolBox]({length = 1}).into_managed()
     var buf = allocation.unsafe_ptr()
-    var encoder = DefaultDeviceTypeEncoder()
+    var encoder = DefaultDeviceTypeEncoder[_test_target]()
     # Without the `Bool` guard in `_contains_device_passable_field`,
     # elaborating this call is a compile error (`struct_field_types requires a
     # struct type`) from walking `Bool`'s `!kgen.scalar<bool>` storage.
@@ -337,7 +345,7 @@ def test_to_device_type_encodes_fields_with_coord() raises:
     )
     var allocation = alloc[DevicePassableCoordBox]({length = 1}).into_managed()
     var buf = allocation.unsafe_ptr()
-    var encoder = DefaultDeviceTypeEncoder()
+    var encoder = DefaultDeviceTypeEncoder[_test_target]()
     # Drives the same path through `_to_device_type` -> `encode_fields`, the way
     # a real composite would encode itself to the device.
     box._to_device_type(encoder, buf.unsafe_bitcast[NoneType]())
@@ -357,7 +365,7 @@ def test_coord_to_device_type_bit_copies() raises:
     var c = Coord[Int, Int](Int(3), Int(4))
     var allocation = alloc[Coord[Int, Int]]({length = 1}).into_managed()
     var buf = allocation.unsafe_ptr()
-    var encoder = DefaultDeviceTypeEncoder()
+    var encoder = DefaultDeviceTypeEncoder[_test_target]()
     c._to_device_type(encoder, buf.unsafe_bitcast[NoneType]())
     assert_equal(Int(buf[][0]), 3)
     assert_equal(Int(buf[][1]), 4)
@@ -369,7 +377,7 @@ def test_coord_to_device_type_mixed_static_dynamic() raises:
     var c = Coord[ComptimeInt[7], Int64](Idx[7], Int64(9))
     var allocation = alloc[type_of(c)]({length = 1}).into_managed()
     var buf = allocation.unsafe_ptr()
-    var encoder = DefaultDeviceTypeEncoder()
+    var encoder = DefaultDeviceTypeEncoder[_test_target]()
     c._to_device_type(encoder, buf.unsafe_bitcast[NoneType]())
     assert_equal(Int(buf[][0]), 7)
     assert_equal(Int(buf[][1]), 9)
@@ -385,7 +393,7 @@ def test_unsafe_device_type_converts_to_safe_pointer_param() raises:
         Pointer[Int, MutAnyOrigin]
     ]()
     comptime assert Pointer[Int, MutAnyOrigin]._is_convertible_to_device_type[
-        Pointer[Int, ImmutAnyOrigin]
+        Pointer[Int, ImmAnyOrigin]
     ]()
     comptime assert Pointer[Int, MutAnyOrigin]._is_convertible_to_device_type[
         Pointer[Int, MutAnyOrigin]
@@ -407,10 +415,10 @@ def test_optional_encodes_engaged_payload() raises:
     var opt = Optional[ScaledInt](ScaledInt(21))
     var allocation = alloc[Optional[Int32]]({length = 1}).into_managed()
     var buf = allocation.unsafe_ptr()
-    var encoder = DefaultDeviceTypeEncoder()
+    var encoder = DefaultDeviceTypeEncoder[_test_target]()
     opt._to_device_type(encoder, buf.unsafe_bitcast[NoneType]())
     assert_true(Bool(buf[]))
-    assert_equal(buf[], Optional[Int32](42))
+    assert_equal(buf[], 42)
 
 
 def test_optional_encodes_none() raises:
@@ -418,7 +426,7 @@ def test_optional_encodes_none() raises:
     var allocation = alloc[Optional[Int32]]({length = 1}).into_managed()
     var buf = allocation.unsafe_ptr()
     buf.unsafe_write(Optional[Int32](Int32(7)))
-    var encoder = DefaultDeviceTypeEncoder()
+    var encoder = DefaultDeviceTypeEncoder[_test_target]()
     opt._to_device_type(encoder, buf.unsafe_bitcast[NoneType]())
     assert_false(Bool(buf[]))
 
@@ -427,10 +435,11 @@ def test_optional_reg_encodes_engaged_payload() raises:
     var opt = OptionalReg[ScaledInt](ScaledInt(21))
     var allocation = alloc[OptionalReg[Int32]]({length = 1}).into_managed()
     var buf = allocation.unsafe_ptr()
-    var encoder = DefaultDeviceTypeEncoder()
+    var encoder = DefaultDeviceTypeEncoder[_test_target]()
     opt._to_device_type(encoder, buf.unsafe_bitcast[NoneType]())
-    assert_true(Bool(buf[]))
-    assert_equal(buf[].value(), 42)
+    guard case .some(value) = buf[] else:
+        raise Error("expected an engaged OptionalReg")
+    assert_equal(value, 42)
 
 
 def test_optional_reg_encodes_none() raises:
@@ -438,7 +447,7 @@ def test_optional_reg_encodes_none() raises:
     var allocation = alloc[OptionalReg[Int32]]({length = 1}).into_managed()
     var buf = allocation.unsafe_ptr()
     buf.unsafe_write(OptionalReg[Int32](Int32(7)))
-    var encoder = DefaultDeviceTypeEncoder()
+    var encoder = DefaultDeviceTypeEncoder[_test_target]()
     opt._to_device_type(encoder, buf.unsafe_bitcast[NoneType]())
     assert_false(Bool(buf[]))
 
@@ -448,10 +457,11 @@ def test_optional_reg_identity_payload_round_trips() raises:
     var opt = OptionalReg[Int32](Int32(7))
     var allocation = alloc[OptionalReg[Int32]]({length = 1}).into_managed()
     var buf = allocation.unsafe_ptr()
-    var encoder = DefaultDeviceTypeEncoder()
+    var encoder = DefaultDeviceTypeEncoder[_test_target]()
     opt._to_device_type(encoder, buf.unsafe_bitcast[NoneType]())
-    assert_true(Bool(buf[]))
-    assert_equal(buf[].value(), 7)
+    guard case .some(value) = buf[] else:
+        raise Error("expected an engaged OptionalReg")
+    assert_equal(value, 7)
 
 
 # A niche-optimized optional (a pointer payload) keeps its layout on both
@@ -463,10 +473,9 @@ def test_optional_niche_payload_round_trips() raises:
     comptime assert Optional[P].device_type == Optional[P]
     var allocation = alloc[Optional[P]]({length = 1}).into_managed()
     var buf = allocation.unsafe_ptr()
-    var encoder = DefaultDeviceTypeEncoder()
+    var encoder = DefaultDeviceTypeEncoder[_test_target]()
     Optional[P](ptr)._to_device_type(encoder, buf.unsafe_bitcast[NoneType]())
-    assert_true(Bool(buf[]))
-    assert_equal(buf[].value()[], 3)
+    assert_equal(buf[].copied(), 3)
     Optional[P]()._to_device_type(encoder, buf.unsafe_bitcast[NoneType]())
     assert_false(Bool(buf[]))
 
@@ -514,10 +523,6 @@ struct OptionalScaledIntBox(
     ):
         encoder.encode_fields[Self.device_type](self, target)
 
-    @staticmethod
-    def get_type_name() -> String:
-        return "OptionalScaledIntBox"
-
 
 def test_optional_reg_field_encodes_payload() raises:
     var box = OptionalScaledIntBox(OptionalReg[ScaledInt](ScaledInt(5)), 9)
@@ -525,11 +530,109 @@ def test_optional_reg_field_encodes_payload() raises:
         {length = 1}
     ).into_managed()
     var buf = allocation.unsafe_ptr()
-    var encoder = DefaultDeviceTypeEncoder()
+    var encoder = DefaultDeviceTypeEncoder[_test_target]()
     box._to_device_type(encoder, buf.unsafe_bitcast[NoneType]())
-    assert_true(Bool(buf[].maybe))
-    assert_equal(buf[].maybe.value(), 10)
+    guard case .some(value) = buf[].maybe else:
+        raise Error("expected an engaged OptionalReg")
+    assert_equal(value, 10)
     assert_equal(buf[].tag, 9)
+
+
+struct _AcceptsInt32(DeviceArgAcceptor, TrivialRegisterPassable):
+    """Stands in for a device-only argument type the host can't build, which
+    takes an `Int32` host value."""
+
+    @staticmethod
+    def _accepts_device_arg[ActualT: DevicePassable]() -> Bool:
+        return TypeList.Of[Int32]().contains[ActualT]()
+
+    @staticmethod
+    def _device_arg_slot[
+        ActualT: DevicePassable, target: CompilationTarget
+    ]() -> SlotLayout:
+        return SlotLayout.of[Int32, target]()
+
+
+# A register-passable aggregate that is not `DevicePassable`; the validator
+# reaches its fields through the `RegisterPassable` walk.
+@fieldwise_init
+struct _Holder[T: TrivialRegisterPassable](TrivialRegisterPassable):
+    var pad: Int8
+    var held: Self.T
+
+
+# A `DevicePassable` aggregate that encodes field by field; the validator
+# walks its `device_type`.
+@fieldwise_init
+struct _Wrapper[T: TrivialRegisterPassable](
+    DevicePassable, TrivialRegisterPassable
+):
+    comptime device_type: AnyType = Self
+    var inner: Self.T
+
+    def _to_device_type(
+        self, mut encoder: Some[DeviceTypeEncoder], target: MutOpaquePointer[_]
+    ):
+        encoder.encode_fields(self, target)
+
+
+comptime _target = CompilationTarget.current()
+
+
+def _assert_slot_matches[Host: AnyType, Declared: AnyType]():
+    """Asserts `Host` may fill `Declared` and the slot is `Host`'s own layout.
+    """
+    comptime slot = _declared_slot[Host, Declared, _target]()
+    comptime guard case .some(layout) = slot else:
+        comptime assert False, "expected a declared slot"
+    comptime assert layout.size == size_of[Host]()
+    comptime assert layout.align == align_of[Host]()
+
+
+def test_acceptor_slot_asks_the_declared_type() raises:
+    comptime assert _acceptor_slot[_AcceptsInt32, Int32, _target]()
+    comptime assert not _acceptor_slot[_AcceptsInt32, Float32, _target]()
+    # A declared type that is not a `DeviceArgAcceptor` accepts nothing extra.
+    comptime assert not _acceptor_slot[Int32, Int32, _target]()
+
+
+def test_declared_slot_of_same_or_encodable_type() raises:
+    _assert_slot_matches[Int32, Int32]()
+    # `ScaledInt` encodes to `Int32`, so the slot is the declared type's.
+    comptime slot = _declared_slot[ScaledInt, Int32, _target]()
+    comptime guard case .some(layout) = slot else:
+        comptime assert False, "expected a declared slot"
+    comptime assert layout.size == size_of[Int32]()
+    comptime assert not _declared_slot[Int32, Float32, _target]()
+
+
+def test_declared_slot_of_accepted_argument() raises:
+    comptime assert not Int32._is_implicitly_encodable_to[_AcceptsInt32]()
+    _assert_slot_matches[Int32, _AcceptsInt32]()
+    comptime assert not _declared_slot[Float32, _AcceptsInt32, _target]()
+
+
+def test_declared_slot_walks_register_passable_fields() raises:
+    # `_Holder[Int32]` neither encodes to nor is accepted by
+    # `_Holder[_AcceptsInt32]`; its fields pair up under the acceptor rule, and
+    # the slot carries the padding between them.
+    _assert_slot_matches[_Holder[Int32], _Holder[_AcceptsInt32]]()
+    comptime assert not _declared_slot[
+        _Holder[Float32], _Holder[_AcceptsInt32], _target
+    ]()
+
+
+def test_declared_slot_walks_device_passable_fields() raises:
+    comptime assert not _Wrapper[Int32]._is_implicitly_encodable_to[
+        _Wrapper[_AcceptsInt32]
+    ]()
+    _assert_slot_matches[_Wrapper[Int32], _Wrapper[_AcceptsInt32]]()
+    _assert_slot_matches[
+        _Wrapper[_Wrapper[Int32]], _Wrapper[_Wrapper[_AcceptsInt32]]
+    ]()
+    comptime assert not _declared_slot[
+        _Wrapper[Float32], _Wrapper[_AcceptsInt32], _target
+    ]()
 
 
 def main() raises:

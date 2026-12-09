@@ -15,21 +15,20 @@ from std.math import iota
 
 from shmem import SHMEMContext, shmem_launch
 from std.memory import alloc
-from std.memory.alloc import unsafe_alloc
 from std.testing import assert_equal
 
 
 def test_buffer_copy(ctx: SHMEMContext) raises:
     comptime length = 1024
 
-    var host_buffer = unsafe_alloc[Float32](length)
-    var host_buffer_2 = unsafe_alloc[Float32](length)
+    var host_buffer = List(length=length, fill=Float32(0))
+    var host_buffer_2 = List(length=length, fill=Float32(0))
     var shmem_buffer = ctx.enqueue_create_buffer[.float32](length)
 
-    iota(host_buffer, length)
+    iota(host_buffer)
 
-    shmem_buffer.enqueue_copy_from(host_buffer)
-    shmem_buffer.enqueue_copy_to(host_buffer_2)
+    shmem_buffer.enqueue_copy_from(host_buffer.unsafe_ptr())
+    shmem_buffer.enqueue_copy_to(host_buffer_2.unsafe_ptr())
 
     ctx.synchronize()
 

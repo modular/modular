@@ -16,16 +16,16 @@ from std.math import ceildiv
 from max.gpu import global_idx, thread_idx
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
-from std.memory import unsafe_stack_allocation
-from std.memory.alloc import unsafe_alloc
 from layout import TileTensor, Idx, row_major
 
 comptime BLOCK_DIM = 4
 
 
-def stencil2d(
-    a_ptr: MutPointer[Float32, MutAnyOrigin],
-    b_ptr: MutPointer[Float32, MutAnyOrigin],
+def stencil2d[
+    a_origin: MutOrigin, b_origin: MutOrigin
+](
+    a_ptr: MutPointer[Float32, a_origin],
+    b_ptr: MutPointer[Float32, b_origin],
     arr_size_dev: Int32,
     num_rows_dev: Int32,
     num_cols_dev: Int32,
@@ -62,9 +62,11 @@ def stencil2d(
         )
 
 
-def stencil2d_smem(
-    a_ptr: MutPointer[Float32, MutAnyOrigin],
-    b_ptr: MutPointer[Float32, MutAnyOrigin],
+def stencil2d_smem[
+    a_origin: MutOrigin, b_origin: MutOrigin
+](
+    a_ptr: MutPointer[Float32, a_origin],
+    b_ptr: MutPointer[Float32, b_origin],
     arr_size_dev: Int32,
     num_rows_dev: Int32,
     num_cols_dev: Int32,
@@ -91,11 +93,11 @@ def stencil2d_smem(
     var a = TileTensor(a_ptr, row_major(arr_size))
     var b = TileTensor(b_ptr, row_major(arr_size))
 
-    var a_shared_ptr = unsafe_stack_allocation[
-        (BLOCK_DIM + 2) * (BLOCK_DIM + 2),
-        DType.float32,
-        address_space=.SHARED,
-    ]()
+    @__address_space(.shared)
+    var a_shared_storage = Array[Float32, (BLOCK_DIM + 2) * (BLOCK_DIM + 2)](
+        uninitialized=True
+    )
+    var a_shared_ptr = a_shared_storage.unsafe_ptr()
     var a_shared = TileTensor(
         a_shared_ptr, row_major[BLOCK_DIM + 2, BLOCK_DIM + 2]()
     )
@@ -162,12 +164,10 @@ def run_stencil2d[smem: Bool](ctx: DeviceContext) raises:
     comptime num_rows = 8
     comptime num_cols = 8
 
-    var a_host = unsafe_alloc[Float32](m)
-    var b_host = unsafe_alloc[Float32](m)
-
-    for i in range(m):
-        a_host[i] = Float32(i)
-        b_host[i] = 0
+    var a_host = List(
+        length=m, fill_with=lambda (i: Int) -> Float32: Float32(i)
+    )
+    var b_host = List(length=m, fill=Float32(0))
 
     var a_device = ctx.enqueue_create_buffer[.float32](m)
     var b_device = ctx.enqueue_create_buffer[.float32](m)
@@ -175,7 +175,11 @@ def run_stencil2d[smem: Bool](ctx: DeviceContext) raises:
     ctx.enqueue_copy(a_device, a_host)
     ctx.enqueue_copy(b_device, b_host)
 
-    comptime func_select = stencil2d_smem if smem == True else stencil2d
+    comptime a_origin = origin_of(a_device)
+    comptime b_origin = origin_of(b_device)
+    comptime func_select = stencil2d_smem[
+        a_origin, b_origin
+    ] if smem == True else stencil2d[a_origin, b_origin]
 
     for _ in range(iterations):
         ctx.enqueue_function[func_select](
@@ -202,6 +206,8 @@ def run_stencil2d[smem: Bool](ctx: DeviceContext) raises:
 
     ctx.enqueue_copy(b_host, b_device)
     ctx.synchronize()
+    # Keep `a_host` alive until its async copy completes.
+    _ = a_host^
 
     # CHECK: 37729.0 ,52628.0 ,57021.0 ,60037.0 ,58925.0 ,39597.0 ,
     # CHECK: 57888.0 ,80505.0 ,86322.0 ,89682.0 ,86994.0 ,57818.0 ,

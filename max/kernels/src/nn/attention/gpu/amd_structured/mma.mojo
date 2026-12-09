@@ -26,12 +26,11 @@ from max.gpu import lane_id, WARP_SIZE
 from max.gpu.intrinsics import ds_read_tr16_b64
 from std.math.uutils import ufloordiv, umod
 from std.sys import simd_width_of
-from std.utils import IndexList
 from std.utils.numerics import get_accum_type
 from layout import TileTensor
 from layout.swizzle import Swizzle
 from layout.tensor_core import num_matrix_reg
-from layout.tile_layout import row_major, col_major
+from layout.layout import row_major, col_major
 from layout.tile_tensor import stack_allocation
 from layout import Coord, ComptimeInt, MixedLayout
 from structured_kernels.amd_tile_io import (
@@ -43,7 +42,7 @@ from structured_kernels.amd_tile_io import (
 struct TiledMmaOp[
     out_type: DType,
     in_type: DType,
-    shape: IndexList[3],
+    shape: Tuple[Int, Int, Int],
     transpose_b: Bool = False,
 ]:
     """TileTensor-native MMA operation for AMD attention kernels.
@@ -67,9 +66,9 @@ struct TiledMmaOp[
     def mma[
         swap_a_b: Bool = False
     ](
-        a: TileTensor[_, _, address_space=.LOCAL, ...],
-        b: TileTensor[_, _, address_space=.LOCAL, ...],
-        c: TileTensor[mut=True, _, _, address_space=.LOCAL, ...],
+        a: TileTensor[_, _, address_space=.local, ...],
+        b: TileTensor[_, _, address_space=.local, ...],
+        c: TileTensor[mut=True, _, _, address_space=.local, ...],
     ):
         """Perform MMA on TileTensor operands.
 
@@ -127,9 +126,9 @@ struct TiledMmaOp[
     def load_b[
         swizzle: Optional[Swizzle] = None,
     ](
-        warp_tile: TileTensor[Self.in_type, _, _, address_space=.SHARED, ...],
+        warp_tile: TileTensor[Self.in_type, _, _, address_space=.shared, ...],
         reg_tile: TileTensor[
-            mut=True, Self.in_type, _, _, address_space=.LOCAL, ...
+            mut=True, Self.in_type, _, _, address_space=.local, ...
         ],
         k_group_idx: Int = 0,
     ):
@@ -179,9 +178,9 @@ struct TiledMmaOp[
     def load_a[
         swizzle: Optional[Swizzle] = None,
     ](
-        warp_tile: TileTensor[Self.in_type, _, _, address_space=.SHARED, ...],
+        warp_tile: TileTensor[Self.in_type, _, _, address_space=.shared, ...],
         reg_tile: TileTensor[
-            mut=True, Self.in_type, _, _, address_space=.LOCAL, ...
+            mut=True, Self.in_type, _, _, address_space=.local, ...
         ],
         k_group_idx: Int = 0,
     ):
@@ -218,7 +217,7 @@ struct TiledMmaOp[
 
 struct KVMmaOp[
     in_type: DType,
-    mma_shape: IndexList[3],
+    mma_shape: Tuple[Int, Int, Int],
     num_mmas: Int,
     num_k_mmas: Int,
     num_k_tiles: Int,
@@ -266,12 +265,12 @@ struct KVMmaOp[
         Self.in_type,
         type_of(Self._reg_layout),
         MutUntrackedOrigin,
-        address_space=.LOCAL,
+        address_space=.local,
     ]
 
     @inline(.always)
     def __init__(out self):
-        self.reg_tile = stack_allocation[Self.in_type, address_space=.LOCAL](
+        self.reg_tile = stack_allocation[Self.in_type, address_space=.local](
             Self._reg_layout
         )
 
@@ -280,7 +279,7 @@ struct KVMmaOp[
         bk_tile: Int
     ](
         self,
-        warp_smem: TileTensor[Self.in_type, _, _, address_space=.SHARED, ...],
+        warp_smem: TileTensor[Self.in_type, _, _, address_space=.shared, ...],
     ):
         """Load the `bk_tile`-th BK strip of K fragments from SMEM.
 
@@ -316,10 +315,10 @@ struct KVMmaOp[
     ](
         self,
         warp_smem_lo: TileTensor[
-            Self.in_type, _, _, address_space=.SHARED, ...
+            Self.in_type, _, _, address_space=.shared, ...
         ],
         warp_smem_hi: TileTensor[
-            Self.in_type, _, _, address_space=.SHARED, ...
+            Self.in_type, _, _, address_space=.shared, ...
         ],
     ):
         """Load the `bk_tile`-th MMA K=128 strip composed of two
@@ -354,9 +353,7 @@ struct KVMmaOp[
 
         # Half-K MMA tile shape: 16 × 16 × 64 (matches load_b's
         # `num_packs == 2` half).
-        comptime half_k_shape = IndexList[3](
-            Self.MMA_M, Self.mma_shape[1], Self.MMA_K // 2
-        )
+        comptime half_k_shape = (Self.MMA_M, Self.mma_shape[1], Self.MMA_K // 2)
         # Half-K per-lane fragment width. Bound symbolically to the
         # MMA shape so `lo.join(hi)` stays correct if MMA_K ever
         # changes. For FP8 16x16x128 this equals 16, matching
@@ -406,7 +403,7 @@ struct KVMmaOp[
         Self.in_type,
         type_of(row_major[Self.num_mmas, Self.input_frag_size]()),
         MutUntrackedOrigin,
-        address_space=.LOCAL,
+        address_space=.local,
     ]:
         """Sub-view of the reg tile for a given (bk_tile, k-group) pair.
 
@@ -428,7 +425,7 @@ struct KVMmaOp[
     ](
         self,
         smem_base: MutPointer[
-            Scalar[Self.in_type], MutAnyOrigin, address_space=.SHARED
+            Scalar[Self.in_type], MutAnyOrigin, address_space=.shared
         ],
     ):
         """Load the `bk_tile`-th BK strip of BF16 V fragments from SMEM.
@@ -454,10 +451,8 @@ struct KVMmaOp[
         comptime assert Self.in_type == .bfloat16, "load_v_bf16 is bf16 only"
 
         comptime _MmaTileLayout = MixedLayout[
-            Coord[
-                ComptimeInt[Self.MMA_K], ComptimeInt[Self.MMA_M]
-            ].element_types,
-            Coord[ComptimeInt[Self.BK], ComptimeInt[1]].element_types,
+            Coord[ComptimeInt[Self.MMA_K], ComptimeInt[Self.MMA_M]].Ts,
+            Coord[ComptimeInt[Self.BK], ComptimeInt[1]].Ts,
         ]
 
         # mla_kv_alias mode: V reads from K's swizzled SMEM, so V's
@@ -469,7 +464,7 @@ struct KVMmaOp[
         # `ds_read_tr16_b64` intrinsic with a swizzled per-lane address.
         # Mirrors `load_v_fp8_strip`'s swizzle path. No-swizzle case
         # keeps the original helper-based load.
-        comptime if case .Some(swizzle) = Self.swizzle:
+        comptime if case .some(swizzle) = Self.swizzle:
             # Per-lane element offset within a (4, 16) shared_b_tile
             # (inside a (16, 16) half of the (MMA_K, MMA_N) sub-tile).
             # Stride along the K-dim of the tile is `BK` elements.
@@ -493,6 +488,7 @@ struct KVMmaOp[
                         Self.MMA_K, Self.MMA_M, Self.BN, Self.BK
                     ](bk_tile, Int(k), Int(i))
 
+                    @__allow_legacy_any_origin_fields
                     def _read_half[
                         half_idx: Int
                     ]() {imm} -> SIMD[Self.in_type, 4]:
@@ -534,7 +530,7 @@ struct KVMmaOp[
                         Self.in_type,
                         _MmaTileLayout,
                         MutAnyOrigin,
-                        address_space=.SHARED,
+                        address_space=.shared,
                     ](smem_base.unsafe_offset(offset), _MmaTileLayout())
                     var frag = TiledMmaLoader[
                         Self.in_type, Self.mma_shape
@@ -553,7 +549,7 @@ struct KVMmaOp[
     ](
         self,
         smem_base: MutPointer[
-            Scalar[Self.in_type], MutAnyOrigin, address_space=.SHARED
+            Scalar[Self.in_type], MutAnyOrigin, address_space=.shared
         ],
         rel_key: Int,
         hw_key_shift: Int,
@@ -610,8 +606,8 @@ struct KVMmaOp[
         swap_a_b: Bool = False,
     ](
         self,
-        a: TileTensor[_, _, address_space=.LOCAL, ...],
-        c: TileTensor[mut=True, _, _, address_space=.LOCAL, ...],
+        a: TileTensor[_, _, address_space=.local, ...],
+        c: TileTensor[mut=True, _, _, address_space=.local, ...],
         bk_tile: Int,
         kg: Int,
     ):

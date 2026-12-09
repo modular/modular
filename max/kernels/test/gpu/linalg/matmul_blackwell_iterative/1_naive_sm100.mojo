@@ -15,7 +15,7 @@ from std.math import ceildiv
 from std.sys import argv
 
 import linalg.matmul.vendor.blas as vendor_blas
-from max.gpu import block_dim, block_idx, thread_idx
+from max.gpu import global_idx
 from max.gpu.host import DeviceContext
 from layout import ComptimeInt, RowMajorLayout, TileTensor, row_major
 from layout._fillers import random
@@ -36,21 +36,22 @@ def kernel_1[
     M: Int,
     N: Int,
     K: Int,
-    transpose_b: Bool = True,
-    BLOCKSIZE: Int = 32,
+    c_origin: MutOrigin,
+    a_origin: ImmOrigin,
+    b_origin: ImmOrigin,
 ](
     c: TileTensor[
-        .bfloat16, RowMajorLayout[ComptimeInt[M], ComptimeInt[N]], MutAnyOrigin
+        .bfloat16, RowMajorLayout[ComptimeInt[M], ComptimeInt[N]], c_origin
     ],
     a: TileTensor[
-        .bfloat16, RowMajorLayout[ComptimeInt[M], ComptimeInt[K]], MutAnyOrigin
+        .bfloat16, RowMajorLayout[ComptimeInt[M], ComptimeInt[K]], a_origin
     ],
     b: TileTensor[
-        .bfloat16, RowMajorLayout[ComptimeInt[K], ComptimeInt[N]], MutAnyOrigin
+        .bfloat16, RowMajorLayout[ComptimeInt[K], ComptimeInt[N]], b_origin
     ],
 ):
-    var row = block_dim.y * block_idx.y + thread_idx.y
-    var col = block_dim.x * block_idx.x + thread_idx.x
+    var row = global_idx.y
+    var col = global_idx.x
 
     if row < M and col < N:
         # Still accumulate in float32 for precision
@@ -71,7 +72,7 @@ def test_kernel_1[
     transpose_b: Bool = True,
     benchmark: Bool = False,
     prob_shape: IndexList[3] = (1, 1, 1),
-](ctx: DeviceContext) raises:
+](ctx: DeviceContext[]) raises:
     comptime M = prob_shape[0]
     comptime N = prob_shape[1]
     comptime K = prob_shape[2]
@@ -102,15 +103,15 @@ def test_kernel_1[
     b_vendor.to_device()
 
     comptime kernel = kernel_1[
-        M, N, K, transpose_b=transpose_b, BLOCKSIZE=BLOCKSIZE
+        M, N, K, origin_of(c), ImmOrigin(origin_of(a)), ImmOrigin(origin_of(b))
     ]
-    # Use 1D thread block for memory coalescing
+    # Use 2D thread block for memory coalescing
     comptime BLOCKSIZE = 32
 
     ctx.enqueue_function[kernel](
         c.device_tensor(),
-        a.device_tensor(),
-        b.device_tensor(),
+        a.device_tensor().as_imm(),
+        b.device_tensor().as_imm(),
         grid_dim=(ceildiv(N, BLOCKSIZE), ceildiv(M, BLOCKSIZE)),
         block_dim=(BLOCKSIZE, BLOCKSIZE),
     )
@@ -122,11 +123,11 @@ def test_kernel_1[
         comptime num_warmup = 20
 
         @inline(.always)
-        def run_kernel(ctx: DeviceContext) raises {mut a, mut b, mut c, imm}:
+        def run_kernel(ctx: DeviceContext[]) raises {mut a, mut b, mut c, imm}:
             ctx.enqueue_function[kernel](
                 c.device_tensor(),
-                a.device_tensor(),
-                b.device_tensor(),
+                a.device_tensor().as_imm(),
+                b.device_tensor().as_imm(),
                 grid_dim=(ceildiv(N, BLOCKSIZE), ceildiv(M, BLOCKSIZE)),
                 block_dim=(BLOCKSIZE, BLOCKSIZE),
             )
@@ -182,7 +183,7 @@ def main() raises:
                 .bfloat16,
                 .bfloat16,
                 transpose_b=True,
-                prob_shape=IndexList[3](4096, 4096, 4096),
+                prob_shape=(4096, 4096, 4096),
                 benchmark=True,
             ](ctx)
             return
@@ -194,5 +195,5 @@ def main() raises:
             .bfloat16,
             .bfloat16,
             transpose_b=True,
-            prob_shape=IndexList[3](4096, 4096, 4096),
+            prob_shape=(4096, 4096, 4096),
         ](ctx)

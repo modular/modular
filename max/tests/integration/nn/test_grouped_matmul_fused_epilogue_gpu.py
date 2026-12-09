@@ -22,7 +22,7 @@ from max.driver import Accelerator, Buffer
 from max.dtype import DType
 from max.engine import InferenceSession, Model
 from max.graph import DeviceRef, Graph, TensorType, ops
-from max.nn.kernels import grouped_matmul_ragged, moe_create_indices
+from max.nn._graph_ops import grouped_matmul_ragged, moe_create_indices
 from torch.utils.dlpack import from_dlpack
 
 NUM_EXPERTS = 8
@@ -33,8 +33,8 @@ N = 192
 def _build(epilogue: str, escaping: bool) -> Graph:
     """Builds the routed up projection followed by an elementwise epilogue.
 
-    With ``escaping`` the matmul output is also a graph output, so the fused
-    epilogue stores it beside the epilogue's result.
+    With ``escaping`` the matmul output is also a graph output, so the
+    epilogue runs as a kernel of its own.
     """
     with Graph(
         f"grouped_matmul_{epilogue}",
@@ -92,10 +92,10 @@ def _fuses_whole_epilogue(model: Model, epilogue: str) -> bool:
     no other kernel runs any of them."""
     ops = _EPILOGUE_OPS[epilogue]
     chain = re.compile(
-        r"mo\.grouped\.matmul\.ragged.*" + ".*".join(map(re.escape, ops))
+        r"matmul\.grouped\.ragged.*" + ".*".join(map(re.escape, ops))
     )
     summaries = model.kernel_summaries
-    others = [s for s in summaries if "mo.grouped.matmul.ragged" not in s]
+    others = [s for s in summaries if "matmul.grouped.ragged" not in s]
     return any(chain.search(s) for s in summaries) and not any(
         op in s for s in others for op in ops
     )
@@ -111,7 +111,9 @@ def test_grouped_matmul_fused_epilogue(epilogue: str, num_tokens: int) -> None:
     # The comparisons below pass even if fusion stops happening, so check the
     # compiled kernels too.
     assert _fuses_whole_epilogue(fused, epilogue), fused.kernel_summaries
-    assert _fuses_whole_epilogue(escaping, epilogue), escaping.kernel_summaries
+    assert not _fuses_whole_epilogue(escaping, epilogue), (
+        escaping.kernel_summaries
+    )
 
     # Unseeded data occasionally put an output on the relu boundary, where
     # bf16 rounding flips it past the tolerance.
@@ -161,7 +163,7 @@ def test_grouped_matmul_fused_epilogue(epilogue: str, num_tokens: int) -> None:
         ref = torch.relu(up + bias.float()) * row_scale.float()[order_np]
     torch.testing.assert_close(out_t.float(), ref, rtol=2e-2, atol=2e-2)
 
-    # The matmul output the epilogue stores, in the escaping run's row order.
+    # The returned matmul output, in the escaping run's row order.
     escaping_rows = x.float()[escaping_order_np]
     escaping_experts = weight.float()[topk_ids[escaping_order_np]]
     escaping_ref = torch.einsum("rk,rnk->rn", escaping_rows, escaping_experts)

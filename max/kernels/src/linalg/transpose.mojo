@@ -30,7 +30,7 @@ from layout import TileTensor
 from std.memory import unsafe_memcpy
 from max.runtime.asyncrt import parallelism_level
 
-from std.utils.index import IndexList, StaticTuple
+from std.utils.index import StaticTuple
 
 
 def _transpose_inplace_4x4[
@@ -420,8 +420,8 @@ def _fill_strides[
 def _collapse_unpermuted_dims[
     rank: Int, tuple_size: Int
 ](
-    mut simplified_shape: IndexList[tuple_size],
-    mut simplified_perms: IndexList[tuple_size],
+    mut simplified_shape: Array[Int, tuple_size],
+    mut simplified_perms: Array[Int, tuple_size],
     dim: Int,
 ):
     var merged_dim = simplified_perms[dim]
@@ -445,8 +445,8 @@ def _collapse_unpermuted_dims[
 def _devare_size_1_dim[
     rank: Int, tuple_size: Int
 ](
-    mut simplified_shape: IndexList[tuple_size],
-    mut simplified_perms: IndexList[tuple_size],
+    mut simplified_shape: Array[Int, tuple_size],
+    mut simplified_perms: Array[Int, tuple_size],
     dim: Int,
 ):
     for i in range(dim, rank - 1):
@@ -470,15 +470,18 @@ def _simplify_transpose_perms_impl[
     rank: Int, tuple_size: Int
 ](
     mut simplified_rank: Int,
-    mut simplified_shape: IndexList[tuple_size],
-    mut simplified_perms: IndexList[tuple_size],
+    mut simplified_shape: Array[Int, tuple_size],
+    mut simplified_perms: Array[Int, tuple_size],
 ):
     comptime if rank < 2:
         return
 
     else:
-        for i in range(rank - 1):
-            if simplified_perms[i] + 1 == simplified_perms[i + 1]:
+        for i in range(rank):
+            if (
+                i + 1 < rank
+                and simplified_perms[i] + 1 == simplified_perms[i + 1]
+            ):
                 _collapse_unpermuted_dims[rank](
                     simplified_shape, simplified_perms, i
                 )
@@ -501,8 +504,8 @@ def _simplify_transpose_perms[
     rank: Int
 ](
     mut simplified_rank: Int,
-    mut simplified_shape: IndexList[rank],
-    mut simplified_perms: IndexList[rank],
+    mut simplified_shape: Array[Int, rank],
+    mut simplified_perms: Array[Int, rank],
 ):
     """Simplify the given permutation pattern.
 
@@ -525,12 +528,12 @@ def _simplify_transpose_perms[
 @inline(.always)
 def _convert_transpose_perms_to_static_int_tuple[
     rank: Int
-](perms: ImmPointer[Int, _]) -> IndexList[rank]:
-    var simplified_perms = IndexList[rank]()
+](perms: ImmPointer[Int, _]) -> Array[Int, rank]:
+    var simplified_perms = Array[Int, rank](fill=0)
     # TODO: unroll
     for j in range(rank):
         simplified_perms[j] = Int(perms.unsafe_load(j)[0])
-    return simplified_perms
+    return simplified_perms^
 
 
 # ===------------------------------------------------------------------=== #
@@ -569,10 +572,10 @@ def _process_tile[
 def _transpose_2d_serial_tiled[
     rank: Int, dtype: DType, //
 ](
-    output: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
-    input: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, dtype, address_space=.generic, ...],
+    input: TileTensor[mut=False, dtype, address_space=.generic, ...],
     perms: Pointer[Int, _],
-    simplified_input_shape: IndexList[rank],
+    simplified_input_shape: Array[Int, rank],
     simplified_rank: Int,
     offset: Int,
 ):
@@ -599,8 +602,8 @@ def _transpose_2d_serial_tiled[
             n,
             M,
             N,
-            output.ptr.unsafe_offset(offset),
-            input.ptr.unsafe_offset(offset),
+            output.unsafe_ptr().unsafe_offset(offset),
+            input.unsafe_ptr().unsafe_offset(offset),
         )
 
     comptime tile_size = simd_width if simd_width <= 16 else 1
@@ -633,10 +636,10 @@ def _should_run_parallel(
 def _transpose_2d_parallel_tiled[
     rank: Int, dtype: DType, //
 ](
-    output: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
-    input: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, dtype, address_space=.generic, ...],
+    input: TileTensor[mut=False, dtype, address_space=.generic, ...],
     perms: Pointer[Int, _],
-    simplified_input_shape: IndexList[rank],
+    simplified_input_shape: Array[Int, rank],
     simplified_rank: Int,
     offset: Int,
     ctx: Optional[DeviceContext.CPU] = None,
@@ -687,8 +690,8 @@ def _transpose_2d_parallel_tiled[
                     n,
                     M,
                     N,
-                    output.ptr.unsafe_offset(offset),
-                    input.ptr.unsafe_offset(offset),
+                    output.unsafe_ptr().unsafe_offset(offset),
+                    input.unsafe_ptr().unsafe_offset(offset),
                 )
 
     sync_parallelize(_parallel_tile, num_tasks, ctx)
@@ -697,10 +700,10 @@ def _transpose_2d_parallel_tiled[
 def transpose_2d[
     rank: Int, dtype: DType, //
 ](
-    output: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
-    input: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, dtype, address_space=.generic, ...],
+    input: TileTensor[mut=False, dtype, address_space=.generic, ...],
     perms: Pointer[Int, _],
-    simplified_input_shape: IndexList[rank],
+    simplified_input_shape: Array[Int, rank],
     simplified_rank: Int,
     offset: Int,
     ctx: Optional[DeviceContext.CPU] = None,
@@ -822,10 +825,10 @@ def _transpose_4d_swap_middle_helper[
 def transpose_4d_swap_middle[
     rank: Int, dtype: DType, //
 ](
-    output: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
-    input: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, dtype, address_space=.generic, ...],
+    input: TileTensor[mut=False, dtype, address_space=.generic, ...],
     perms: Pointer[Int, _],
-    simplified_input_shape: IndexList[rank],
+    simplified_input_shape: Array[Int, rank],
     simplified_rank: Int,
     ctx: Optional[DeviceContext.CPU] = None,
 ):
@@ -856,18 +859,18 @@ def transpose_4d_swap_middle[
     var M = simplified_input_shape[simplified_rank - 3]
     var N = simplified_input_shape[simplified_rank - 2]
     var K = simplified_input_shape[simplified_rank - 1]
-    var src_ptr = input.ptr
-    var dst_ptr = output.ptr
+    var src_ptr = input.unsafe_ptr()
+    var dst_ptr = output.unsafe_ptr()
     _transpose_4d_swap_middle_helper(dst_ptr, src_ptr, L, M, N, K, ctx)
 
 
 def transpose_3d_swap_outer[
     rank: Int, dtype: DType, //
 ](
-    output: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
-    input: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, dtype, address_space=.generic, ...],
+    input: TileTensor[mut=False, dtype, address_space=.generic, ...],
     perms: Pointer[Int, _],
-    simplified_input_shape: IndexList[rank],
+    simplified_input_shape: Array[Int, rank],
     simplified_rank: Int,
 ):
     """Transposes the outer two axes of a rank-3 tensor.
@@ -897,18 +900,18 @@ def transpose_3d_swap_outer[
     var M = simplified_input_shape[simplified_rank - 3]
     var N = simplified_input_shape[simplified_rank - 2]
     var K = simplified_input_shape[simplified_rank - 1]
-    var src_ptr = input.ptr
-    var dst_ptr = output.ptr
+    var src_ptr = input.unsafe_ptr()
+    var dst_ptr = output.unsafe_ptr()
     _transpose_4d_swap_middle_helper(dst_ptr, src_ptr, 1, M, N, K)
 
 
 def transpose_3d_swap_inner[
     rank: Int, dtype: DType, //
 ](
-    output: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
-    input: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, dtype, address_space=.generic, ...],
+    input: TileTensor[mut=False, dtype, address_space=.generic, ...],
     perms: Pointer[Int, _],
-    simplified_input_shape: IndexList[rank],
+    simplified_input_shape: Array[Int, rank],
     simplified_rank: Int,
 ):
     """Transposes the inner two axes of a batched rank-3 tensor.
@@ -953,8 +956,8 @@ def transpose_3d_swap_inner[
 def transpose_trivial_memcpy[
     dtype: DType, //
 ](
-    output: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
-    input: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, dtype, address_space=.generic, ...],
+    input: TileTensor[mut=False, dtype, address_space=.generic, ...],
     ctx: Optional[DeviceContext.CPU] = None,
 ):
     """Copies the input buffer to the output buffer as a trivial transpose.
@@ -970,8 +973,8 @@ def transpose_trivial_memcpy[
         input: The input buffer.
         ctx: The context to execute the work on.
     """
-    var src_ptr = input.ptr
-    var dst_ptr = output.ptr
+    var src_ptr = input.unsafe_ptr()
+    var dst_ptr = output.unsafe_ptr()
 
     comptime KB = 1024
     comptime min_work_per_task = 1 * KB
@@ -1004,7 +1007,7 @@ def _copy_with_strides[
 ](
     axis: Int,
     output_ptr: MutPointer[Scalar[dtype], _],
-    output_shape: IndexList[rank],
+    output_shape: Array[Int, rank],
     output_bytecount: Int,
     input_ptr: ImmPointer[Scalar[dtype], _],
     input_strides: ImmPointer[Int, _],
@@ -1146,8 +1149,8 @@ def transpose_strided[
     rank: Int,
     dtype: DType,
 ](
-    output: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
-    input: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, dtype, address_space=.generic, ...],
+    input: TileTensor[mut=False, dtype, address_space=.generic, ...],
     perms: Pointer[Int, _],
     ctx: Optional[DeviceContext.CPU] = None,
 ) raises:
@@ -1193,7 +1196,7 @@ def transpose_strided[
         ](Int(output.dim[axis + 1]()))
 
     # Build output shape for _copy_with_strides.
-    var output_shape = IndexList[rank]()
+    var output_shape = Array[Int, rank](fill=0)
     comptime for i in range(rank):
         output_shape[i] = Int(output.dim[i]())
 
@@ -1207,10 +1210,10 @@ def transpose_strided[
     # NOTE: Synchronous, so the stack allocated strides are safe to use.
     _copy_with_strides(
         init_axis,
-        output.ptr,
+        output.unsafe_ptr(),
         output_shape,
         output_bytecount,
-        input.ptr,
+        input.unsafe_ptr(),
         permuted_strides_arr.unsafe_ptr(),
         output_strides_arr.unsafe_ptr(),
         0,  # input_offset
@@ -1225,8 +1228,8 @@ def transpose_strided[
 def transpose[
     dtype: DType, //
 ](
-    output: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
-    input: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, dtype, address_space=.generic, ...],
+    input: TileTensor[mut=False, dtype, address_space=.generic, ...],
     perms: Pointer[Int, _],
     ctx: Optional[DeviceContext.CPU] = None,
 ) raises:
@@ -1261,10 +1264,9 @@ def transpose[
 
     comptime rank = output.rank
 
-    # Build the input shape as an IndexList for simplification logic.
-    var input_shape = IndexList[rank]()
+    var simplified_shape = Array[Int, rank](fill=0)
     comptime for i in range(rank):
-        input_shape[i] = Int(input.dim[i]())
+        simplified_shape[i] = Int(input.dim[i]())
 
     # Try to recognize common special cases in the desired permutation.
     # E.g.
@@ -1276,7 +1278,6 @@ def transpose[
     var simplified_perms = _convert_transpose_perms_to_static_int_tuple[rank](
         perms
     )
-    var simplified_shape = input_shape
     var simplified_rank = rank
     _simplify_transpose_perms[rank](
         simplified_rank, simplified_shape, simplified_perms
@@ -1296,47 +1297,49 @@ def transpose[
     #         simplified_rank,
     #         0,
     #     )
-    elif rank >= 3 and simplified_rank == 3:
-        if (
-            simplified_perms[0] == 0
-            and simplified_perms[1] == 2
-            and simplified_perms[2] == 1
-        ):
-            # batched tiled transpose
-            return transpose_3d_swap_inner(
-                output,
-                input,
-                perms,
-                simplified_shape,
-                simplified_rank,
-            )
-        elif (
-            simplified_perms[0] == 1
-            and simplified_perms[1] == 0
-            and simplified_perms[2] == 2
-        ):
-            return transpose_3d_swap_outer(
-                output,
-                input,
-                perms,
-                simplified_shape,
-                simplified_rank,
-            )
-    elif rank >= 4 and simplified_rank == 4:
-        if (
-            simplified_perms[0] == 0
-            and simplified_perms[1] == 2
-            and simplified_perms[2] == 1
-            and simplified_perms[3] == 3
-        ):
-            return transpose_4d_swap_middle(
-                output,
-                input,
-                perms,
-                simplified_shape,
-                simplified_rank,
-                ctx,
-            )
+    elif simplified_rank == 3:
+        comptime if rank >= 3:
+            if (
+                simplified_perms[0] == 0
+                and simplified_perms[1] == 2
+                and simplified_perms[2] == 1
+            ):
+                # batched tiled transpose
+                return transpose_3d_swap_inner(
+                    output,
+                    input,
+                    perms,
+                    simplified_shape,
+                    simplified_rank,
+                )
+            elif (
+                simplified_perms[0] == 1
+                and simplified_perms[1] == 0
+                and simplified_perms[2] == 2
+            ):
+                return transpose_3d_swap_outer(
+                    output,
+                    input,
+                    perms,
+                    simplified_shape,
+                    simplified_rank,
+                )
+    elif simplified_rank == 4:
+        comptime if rank >= 4:
+            if (
+                simplified_perms[0] == 0
+                and simplified_perms[1] == 2
+                and simplified_perms[2] == 1
+                and simplified_perms[3] == 3
+            ):
+                return transpose_4d_swap_middle(
+                    output,
+                    input,
+                    perms,
+                    simplified_shape,
+                    simplified_rank,
+                    ctx,
+                )
 
     # Fall back to the generic strided implementation.
     transpose_strided[rank](output, input, perms, ctx)

@@ -20,7 +20,7 @@ import linalg.matmul.vendor.blas as vendor_blas
 from max.gpu import WARP_SIZE
 from max.gpu.sync import barrier
 from max.gpu.primitives.cluster import block_rank_in_cluster
-from max.gpu.host import DeviceContext, FuncAttribute
+from max.gpu.host import DeviceContext
 from max.gpu.host.nvidia.tma import TensorMapSwizzle
 from max.gpu import block_idx, lane_id, thread_idx, warp_id as get_warp_id
 from max.gpu.memory import external_memory
@@ -46,11 +46,13 @@ from layout.tma_async import (
     TMATensorTile,
     create_tensor_tile,
 )
+from std.utils.coord import DynamicCoord
 from std.testing import assert_almost_equal
 
 from std.utils.index import Index, IndexList
 from std.utils.numerics import get_accum_type, max_finite
 from std.utils.static_tuple import StaticTuple
+from std.utils.coord import Coord
 
 
 def cpu_matmul_naive[
@@ -71,7 +73,13 @@ def cpu_matmul_naive[
             C.store((m, n), acc.cast[C.dtype]())
 
 
-@__llvm_metadata(`nvvm.cluster_dim`=cluster_shape)
+@__llvm_metadata(
+    `nvvm.cluster_dim`=StaticTuple[Int32, 3](
+        Int32(cluster_shape[0]),
+        Int32(cluster_shape[1]),
+        Int32(cluster_shape[2]),
+    )
+)
 @__llvm_arg_metadata(a_tma_op, `nvvm.grid_constant`)
 @__llvm_arg_metadata(b_tma_op, `nvvm.grid_constant`)
 def tma_umma_kernel_ss[
@@ -83,18 +91,19 @@ def tma_umma_kernel_ss[
     b_tile_shape: Coord,
     b_desc_shape: Coord,
     c_layout: TensorLayout,
-    block_tile_shape: IndexList[3],
-    mma_shape: IndexList[3],
+    c_origin: MutOrigin,
+    block_tile_shape: Coord[Int, Int, Int],
+    mma_shape: DynamicCoord[.int, 3],
     transpose_a: Bool = False,
     transpose_b: Bool = True,
-    cluster_shape: StaticTuple[Int32, 3] = StaticTuple[Int32, 3](1, 1, 1),
+    cluster_shape: Coord[Int, Int, Int] = Coord[Int, Int, Int](1, 1, 1),
     a_swizzle: TensorMapSwizzle = TensorMapSwizzle.SWIZZLE_NONE,
     b_swizzle: TensorMapSwizzle = TensorMapSwizzle.SWIZZLE_NONE,
     num_threads: Int = 128,
 ](
     a_tma_op: TMATensorTile[a_type, a_tile_shape, a_desc_shape],
     b_tma_op: TMATensorTile[b_type, b_tile_shape, b_desc_shape],
-    c: TileTensor[c_type, c_layout, MutAnyOrigin],
+    c: TileTensor[c_type, c_layout, c_origin],
     num_iters_dev: Int32,
 ):
     var num_iters = Int(num_iters_dev)
@@ -135,11 +144,11 @@ def tma_umma_kernel_ss[
     ]()
 
     var a_smem = rebind[
-        MutPointer[Scalar[a_type], address_space=.SHARED, MutUntrackedOrigin]
+        MutPointer[Scalar[a_type], address_space=.shared, MutUntrackedOrigin]
     ](
         external_memory[
             Scalar[a_type],
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=128,
             name="tmem_test_dynamic_shared_memory",
         ]()
@@ -185,7 +194,6 @@ def tma_umma_kernel_ss[
 
     var elect_one_warp = get_warp_id() == 0
     var elect_one_thread = thread_idx.x == 0
-    var elect_one_cta = block_rank_in_cluster() % 2 == 0
     comptime max_tmem_cols = 512
 
     if elect_one_warp:
@@ -236,7 +244,7 @@ def tma_umma_kernel_ss[
         accum_type,
         a_type,
         b_type,
-        Index[dtype=.uint32](mma_shape[0], mma_shape[1]),
+        (UInt32(mma_shape[0]), UInt32(mma_shape[1])),
         transpose_a=transpose_a,
         transpose_b=transpose_b,
     ]()
@@ -351,18 +359,20 @@ def tma_umma_kernel_ts[
     b_type: DType,
     c_type: DType,
     a_layout: TensorLayout,
+    a_origin: ImmOrigin,
     b_tile_shape: Coord,
     b_desc_shape: Coord,
     c_layout: TensorLayout,
-    block_tile_shape: IndexList[3],
-    mma_shape: IndexList[3],
+    c_origin: MutOrigin,
+    block_tile_shape: Coord[Int, Int, Int],
+    mma_shape: DynamicCoord[.int, 3],
     transpose_b: Bool = True,
     b_swizzle: TensorMapSwizzle = TensorMapSwizzle.SWIZZLE_NONE,
     num_threads: Int = 128,
 ](
-    a: TileTensor[a_type, a_layout, ImmutAnyOrigin],
+    a: TileTensor[a_type, a_layout, a_origin],
     b_tma_op: TMATensorTile[b_type, b_tile_shape, b_desc_shape],
-    c: TileTensor[c_type, c_layout, MutAnyOrigin],
+    c: TileTensor[c_type, c_layout, c_origin],
     num_iters_dev: Int32,
 ):
     var num_iters = Int(num_iters_dev)
@@ -393,11 +403,11 @@ def tma_umma_kernel_ts[
     ]()
 
     var b_smem = rebind[
-        MutPointer[Scalar[b_type], address_space=.SHARED, MutUntrackedOrigin]
+        MutPointer[Scalar[b_type], address_space=.shared, MutUntrackedOrigin]
     ](
         external_memory[
             Scalar[b_type],
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=128,
             name="tmem_test_dynamic_shared_memory",
         ]()
@@ -468,7 +478,7 @@ def tma_umma_kernel_ts[
         accum_type,
         a_type,
         b_type,
-        Index[dtype=.uint32](mma_shape[0], mma_shape[1]),
+        (UInt32(mma_shape[0]), UInt32(mma_shape[1])),
         transpose_b=transpose_b,
     ]()
 
@@ -617,11 +627,11 @@ def test_tma_umma[
     b_type: DType,
     c_type: DType,
     prob_shape: IndexList[3],
-    block_tile_shape: IndexList[3],
-    mma_shape: IndexList[3],
+    block_tile_shape: Coord[Int, Int, Int],
+    mma_shape: DynamicCoord[.int, 3],
     transpose_a: Bool = False,
     transpose_b: Bool = True,
-    cluster_shape: StaticTuple[Int32, 3] = StaticTuple[Int32, 3](1, 1, 1),
+    cluster_shape: Coord[Int, Int, Int] = Coord[Int, Int, Int](1, 1, 1),
     a_swizzle: TensorMapSwizzle = TensorMapSwizzle.SWIZZLE_NONE,
     b_swizzle: TensorMapSwizzle = TensorMapSwizzle.SWIZZLE_NONE,
     a_smem: Bool = True,
@@ -697,7 +707,7 @@ def test_tma_umma[
 
     # Int-folded dims: selecting between two distinct Coord types does not
     # fold at comptime; selecting Ints does. Matches the pre-migration
-    # `Index(BK, BM) if transpose_a else Index(BM, BK)` semantics.
+    # `(BK, BM) if transpose_a else (BM, BK)` semantics.
     comptime a_rows = BK if transpose_a else BM
     comptime a_cols = BM if transpose_a else BK
     var a_tma_op = create_tensor_tile[
@@ -724,6 +734,7 @@ def test_tma_umma[
             type_of(b_tma_op).tile_shape,
             type_of(b_tma_op).desc_shape,
             type_of(c_dev).LayoutType,
+            c_dev.origin,
             block_tile_shape,
             mma_shape,
             transpose_a=transpose_a,
@@ -741,9 +752,6 @@ def test_tma_umma[
             grid_dim=(N // BN, M // BM),
             block_dim=(block_dim),
             shared_mem_bytes=smem_use,
-            func_attribute=FuncAttribute.MAX_DYNAMIC_SHARED_SIZE_BYTES(
-                UInt32(smem_use)
-            ),
         )
 
     else:
@@ -753,9 +761,11 @@ def test_tma_umma[
             b_type,
             c_type,
             type_of(a_dev).LayoutType,
+            ImmOrigin(a_dev.origin),
             type_of(b_tma_op).tile_shape,
             type_of(b_tma_op).desc_shape,
             type_of(c_dev).LayoutType,
+            c_dev.origin,
             block_tile_shape,
             mma_shape,
             transpose_b=transpose_b,
@@ -771,9 +781,6 @@ def test_tma_umma[
             grid_dim=(N // BN, M // BM),
             block_dim=(block_dim),
             shared_mem_bytes=smem_use,
-            func_attribute=FuncAttribute.MAX_DYNAMIC_SHARED_SIZE_BYTES(
-                UInt32(smem_use)
-            ),
         )
 
     comptime if M >= 64 and N >= 64 and K >= 64:
@@ -836,13 +843,13 @@ def main() raises:
                                 dtype,
                                 dtype,
                                 .bfloat16,
-                                Index(
+                                (
                                     MMA_M * size_scale,
                                     128 * size_scale,
                                     BK * size_scale,
                                 ),
-                                Index(MMA_M, 128, BK),
-                                Index(MMA_M, 128, MMA_K),
+                                (MMA_M, 128, BK),
+                                (MMA_M, 128, MMA_K),
                                 a_swizzle=swizzle,
                                 b_swizzle=swizzle,
                                 transpose_b=Bool(transpose_b),
@@ -852,13 +859,13 @@ def main() raises:
                                 dtype,
                                 dtype,
                                 .bfloat16,
-                                Index(
+                                (
                                     MMA_M * size_scale,
                                     128 * size_scale,
                                     BK * size_scale,
                                 ),
-                                Index(MMA_M, 128, BK),
-                                Index(MMA_M, 128, MMA_K),
+                                (MMA_M, 128, BK),
+                                (MMA_M, 128, MMA_K),
                                 b_swizzle=swizzle,
                                 transpose_b=Bool(transpose_b),
                                 a_smem=False,
@@ -868,13 +875,13 @@ def main() raises:
                                 dtype,
                                 dtype,
                                 .bfloat16,
-                                Index(
+                                (
                                     MMA_M * size_scale,
                                     128 * size_scale,
                                     BK * size_scale,
                                 ),
-                                Index(MMA_M, 128, BK),
-                                Index(MMA_M, 128, MMA_K),
+                                (MMA_M, 128, BK),
+                                (MMA_M, 128, MMA_K),
                                 a_swizzle=swizzle,
                                 b_swizzle=swizzle,
                                 transpose_a=True,
@@ -885,13 +892,13 @@ def main() raises:
                                 dtype,
                                 dtype,
                                 .bfloat16,
-                                Index(
+                                (
                                     MMA_M * size_scale,
                                     128 * size_scale,
                                     BK * size_scale,
                                 ),
-                                Index(MMA_M, 128, BK),
-                                Index(MMA_M, 128, MMA_K),
+                                (MMA_M, 128, BK),
+                                (MMA_M, 128, MMA_K),
                                 a_swizzle=swizzle,
                                 b_swizzle=TensorMapSwizzle.SWIZZLE_NONE,
                                 transpose_a=True,
@@ -901,13 +908,13 @@ def main() raises:
                                 dtype,
                                 dtype,
                                 .bfloat16,
-                                Index(
+                                (
                                     MMA_M * size_scale,
                                     128 * size_scale,
                                     BK * size_scale,
                                 ),
-                                Index(MMA_M, 128, BK),
-                                Index(MMA_M, 128, MMA_K),
+                                (MMA_M, 128, BK),
+                                (MMA_M, 128, MMA_K),
                                 a_swizzle=TensorMapSwizzle.SWIZZLE_NONE,
                                 b_swizzle=TensorMapSwizzle.SWIZZLE_NONE,
                                 transpose_a=True,
@@ -921,9 +928,9 @@ def main() raises:
                         .bfloat16,
                         .bfloat16,
                         .bfloat16,
-                        Index(size_scale * 64, 8, 16),
-                        Index(size_scale * 64, 8, 16),
-                        Index(size_scale * 64, 8, 16),
+                        (size_scale * 64, 8, 16),
+                        (size_scale * 64, 8, 16),
+                        (size_scale * 64, 8, 16),
                         a_swizzle=TensorMapSwizzle.SWIZZLE_NONE,
                         b_swizzle=TensorMapSwizzle.SWIZZLE_NONE,
                         transpose_a=Bool(transpose_a),

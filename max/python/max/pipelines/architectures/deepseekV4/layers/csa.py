@@ -10,9 +10,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
+"""Compresses one attention stream over the batch's closed windows.
 
-"""One compressed stream: its state leaf, its zone leaf, and the windows that
-close in the current batch.
+One compressed stream: its state leaf, its zone leaf, and the windows that close
+in the current batch.
 
 Both the attention's compressor and the indexer's run this, each against its
 own pair of leaves. Given a ragged batch (:class:`~.ragged.RaggedRows`) and
@@ -22,11 +23,13 @@ shared by the two streams of a layer), it
 1. stores the tokens' raw ``wkv`` / ``wgate`` projections into the state leaf;
 2. pools every window's ``coff * ratio`` source rows, from the state leaf
    for positions before the request's ``P`` and from the fresh projections at
-   or after it, into one candidate entry per window -- in one op that reads
-   the leaf in place (:meth:`~.compressor.DeepseekV4Compressor.pool_paged`),
-   or without a cache from per-window tables;
+   or after it, into one candidate entry per window;
 3. stores the candidates into the zone leaf at entry slots ``P // ratio ...``
    of their request;
+
+-- with a cache all three in one op that reads the state leaf in place
+(:func:`~max.nn._graph_ops.compress_windows_ragged`), without one by
+pooling per-window tables, with nothing stored;
 4. hands back the candidates and where the closed entries live, so a reader
    can address the zone leaf by entry (:meth:`CompressedStream.entries`, the
    fused attention and indexer kernels) or, without a cache, build a
@@ -55,8 +58,9 @@ from dataclasses import dataclass
 
 from max.dtype import DType
 from max.graph import Dim, TensorValue, ops
+from max.nn._graph_ops import compress_windows_ragged
 
-from .cache import KEY, VALUE, CacheLeaf, LayerIndex, arange, ceildiv, scalar
+from .cache import CacheLeaf, LayerIndex, arange, ceildiv, scalar
 from .compressor import DeepseekV4Compressor
 from .ragged import RaggedRows, WindowRows
 
@@ -173,10 +177,26 @@ class CompressedStream:
         ) < ops.reshape(cutoff, [t, 1])
         return ops.concat([cached, fresh], axis=-1)
 
+    def live(self, cutoff: TensorValue) -> TensorValue:
+        """``[T]`` int64 count of :meth:`valid`'s true columns, in closed form.
+
+        A row-sum of the ``[T, n_cand]`` mask launches one warp per token,
+        a handful of CTAs in decode.
+
+        Args:
+            cutoff: As in :meth:`valid`.
+        """
+        device = cutoff.device
+        cap = scalar(self.cap, device)
+        base = self.token_base
+        cached = ops.min(base, cap)
+        fresh = ops.min(ops.max(cutoff - base, scalar(0, device)), cap)
+        return ops.cast(cached + fresh, DType.int64)
+
 
 def compressed_stream(
     compressor: DeepseekV4Compressor,
-    x32: TensorValue,
+    x: TensorValue,
     rows: RaggedRows,
     windows: WindowRows,
     freqs_table: TensorValue,
@@ -189,7 +209,7 @@ def compressed_stream(
 
     Args:
         compressor: The stream's compressor (attention's or the indexer's).
-        x32: ``[T, hidden]`` float32 block input.
+        x: ``[T, hidden]`` block input in the activation dtype.
         rows: The batch's token bookkeeping.
         windows: The candidate windows for ``compressor.compress_ratio``.
         freqs_table: The layer's full rotary table.
@@ -204,7 +224,7 @@ def compressed_stream(
     assert windows.ratio == ratio
     assert layer.zone is not None
 
-    kv_proj, score_proj = compressor.projections(x32)
+    kv_proj, score_proj = compressor.projections(x)
     cap = ceildiv(max_seq_len, ratio)
     if state_leaf is None:
         # Every position is in the chunk. Rows past a request's end are
@@ -226,26 +246,23 @@ def compressed_stream(
         fresh = ops.reshape(fresh, [w, compressor.head_dim])
     else:
         assert zone_leaf is not None
-        state_leaf.store(layer.zone, KEY, kv_proj, rows.offsets)
-        state_leaf.store(layer.zone, VALUE, score_proj, rows.offsets)
-        woff = ops.cast(windows.woff, DType.uint32)
-        fresh = compressor.pool_paged(
+        fresh = compress_windows_ragged(
             kv_proj,
             score_proj,
-            rows,
-            woff,
+            compressor.ape,
+            # As :class:`RMSNorm` applies it: the weight in the input's dtype.
+            compressor.norm.weight.cast(compressor.activation_dtype).to(
+                kv_proj.device
+            ),
             freqs_table,
+            rows.offsets,
+            ops.cast(windows.woff, DType.uint32),
+            rows.starts,
             state_leaf.values,
+            zone_leaf.values,
             layer.zone,
-        )
-        zone_leaf.store(
-            layer.zone,
-            KEY,
-            fresh,
-            woff,
-            cache_lengths=windows.base,
-            rows_per_seq=cap,
-            ratio=ratio,
+            epsilon=compressor.norm.eps,
+            rotate=compressor.rotate,
         )
     return CompressedStream(
         fresh=fresh,

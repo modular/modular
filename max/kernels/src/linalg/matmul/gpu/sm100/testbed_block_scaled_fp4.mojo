@@ -12,9 +12,8 @@
 # ===----------------------------------------------------------------------=== #
 """Shared test harness for SM100 block-scaled FP4 matmul tests.
 
-Supports both small_bn (1SM / 2SM cooperative) and structured 2SM kernels
-via the `is_small_bn` compile-time parameter, and both NVFP4 and MXFP4
-scaling formats via the `scales_dtype` parameter.
+Supports the small_bn (1SM / 2SM cooperative) kernel and both NVFP4 and
+MXFP4 scaling formats via the `scales_dtype` parameter.
 """
 from std.math import align_up, ceildiv
 from std.sys import argv
@@ -38,13 +37,8 @@ from .block_scaled_matmul import (
 from .block_scaled_matmul_small_bn import (
     blackwell_block_scaled_matmul_tma_umma_warp_specialized as _small_bn_kernel,
 )
-from ..sm100_structured.block_scaled.block_scaled_matmul import (
-    blackwell_block_scaled_matmul_tma_umma_warp_specialized as _structured_kernel,
-)
 from .config import BlockScaledMatmulConfig
 from std.sys import size_of
-from std.utils.index import Index, IndexList
-from std.utils.static_tuple import StaticTuple
 from linalg.utils import _as_compute_fn
 from linalg.fp4_utils import (
     NVFP4_SF_DTYPE,
@@ -93,9 +87,9 @@ def test_blackwell_block_scaled_matmul_tma_umma_warp_specialized[
     b_type: DType,
     c_type: DType,
     scales_dtype: DType,
-    block_tile_shape: IndexList[3],
-    mma_shape: IndexList[3],
-    cluster_shape: StaticTuple[Int32, 3],
+    block_tile_shape: Tuple[Int, Int, Int],
+    mma_shape: Tuple[Int, Int, Int],
+    cluster_shape: Tuple[Int, Int, Int],
     cta_group: Int,
     transpose_b: Bool = True,
     a_swizzle: TensorMapSwizzle = TensorMapSwizzle.SWIZZLE_128B,
@@ -107,7 +101,6 @@ def test_blackwell_block_scaled_matmul_tma_umma_warp_specialized[
     k_group_size: Int = 1,
     num_clc_pipeline_stages: Int = 2,
     SF_VECTOR_SIZE: Int = NVFP4_SF_VECTOR_SIZE,
-    is_small_bn: Bool = False,
     value_epilogue: Bool = False,
     value_compute: Bool = False,
 ](
@@ -120,8 +113,8 @@ def test_blackwell_block_scaled_matmul_tma_umma_warp_specialized[
     """Runs a block-scaled FP4 matmul on SM100 and checks it against a reference.
 
     Allocates and initializes the FP4 operands and their scale-factor tensors,
-    dispatches either the small-BN or structured 2SM kernel based on
-    `is_small_bn`, computes a reference output via `naive_block_scaled_matmul`
+    dispatches the small-BN kernel, computes a reference output via
+    `naive_block_scaled_matmul`
     (MXFP4) or a vendor BLAS matmul (NVFP4), and asserts the kernel output
     matches the reference within tolerance.
 
@@ -147,7 +140,6 @@ def test_blackwell_block_scaled_matmul_tma_umma_warp_specialized[
         k_group_size: Number of K tiles grouped together for accumulation.
         num_clc_pipeline_stages: Number of CLC pipeline stages to use.
         SF_VECTOR_SIZE: Number of FP4 elements covered by one scale factor.
-        is_small_bn: Selects the small-BN (1SM/2SM cooperative) kernel variant.
         value_epilogue: Applies the 2x epilogue as an epilogue closure.
         value_compute: Applies the 2x epilogue as a compute closure.
 
@@ -166,7 +158,7 @@ def test_blackwell_block_scaled_matmul_tma_umma_warp_specialized[
         t" cta_group={cta_group} cluster_shape=({cluster_shape[0]},"
         t" {cluster_shape[1]}, {cluster_shape[2]})"
         t" swapAB={swapAB} k_group_size={k_group_size}"
-        t" SF_VECTOR_SIZE={SF_VECTOR_SIZE} is_small_bn={is_small_bn}"
+        t" SF_VECTOR_SIZE={SF_VECTOR_SIZE}"
         t" alpha={alpha}"
     )
 
@@ -186,16 +178,12 @@ def test_blackwell_block_scaled_matmul_tma_umma_warp_specialized[
     var a_host_alloc = alloc(
         AllocLayout[Scalar[a_type]](length=a_size)
     ).into_managed()
-    var a_host_ptr: MutPointer[
-        Scalar[a_type], origin_of(a_host_alloc)
-    ] = a_host_alloc.unsafe_ptr()
+    var a_host_ptr = a_host_alloc.unsafe_ptr()
     var a_host = TileTensor(a_host_ptr, a_shape)
     var b_host_alloc = alloc(
         AllocLayout[Scalar[b_type]](length=b_size)
     ).into_managed()
-    var b_host_ptr: MutPointer[
-        Scalar[b_type], origin_of(b_host_alloc)
-    ] = b_host_alloc.unsafe_ptr()
+    var b_host_ptr = b_host_alloc.unsafe_ptr()
     var b_host = TileTensor(b_host_ptr, b_shape)
     var c_host_alloc = alloc(
         AllocLayout[Scalar[c_type]](length=c_size)
@@ -204,9 +192,7 @@ def test_blackwell_block_scaled_matmul_tma_umma_warp_specialized[
     var c_host_ref_alloc = alloc(
         AllocLayout[Scalar[c_type]](length=c_size)
     ).into_managed()
-    var c_host_ref_ptr: MutPointer[
-        Scalar[c_type], origin_of(c_host_ref_alloc)
-    ] = c_host_ref_alloc.unsafe_ptr()
+    var c_host_ref_ptr = c_host_ref_alloc.unsafe_ptr()
     var c_host_ref = TileTensor(c_host_ref_ptr, c_shape)
 
     var a_device = ctx.enqueue_create_buffer[a_type](a_size)
@@ -252,16 +238,12 @@ def test_blackwell_block_scaled_matmul_tma_umma_warp_specialized[
     var a_scales_host_alloc = alloc(
         AllocLayout[Scalar[scales_dtype]](length=a_scales_total)
     ).into_managed()
-    var a_scales_host_ptr: MutPointer[
-        Scalar[scales_dtype], origin_of(a_scales_host_alloc)
-    ] = a_scales_host_alloc.unsafe_ptr()
+    var a_scales_host_ptr = a_scales_host_alloc.unsafe_ptr()
     var a_scales_host = TileTensor(a_scales_host_ptr, a_scales_shape)
     var b_scales_host_alloc = alloc(
         AllocLayout[Scalar[scales_dtype]](length=b_scales_total)
     ).into_managed()
-    var b_scales_host_ptr: MutPointer[
-        Scalar[scales_dtype], origin_of(b_scales_host_alloc)
-    ] = b_scales_host_alloc.unsafe_ptr()
+    var b_scales_host_ptr = b_scales_host_alloc.unsafe_ptr()
     var b_scales_host = TileTensor(b_scales_host_ptr, b_scales_shape)
 
     var a_scales_device = ctx.enqueue_create_buffer[scales_dtype](
@@ -330,9 +312,7 @@ def test_blackwell_block_scaled_matmul_tma_umma_warp_specialized[
         a_type, b_type, c_type, scales_dtype, scales_dtype, transpose_b
     ](
         scaling_kind=scaling_kind,
-        cluster_shape=Index(
-            cluster_shape[0], cluster_shape[1], cluster_shape[2]
-        ),
+        cluster_shape=cluster_shape,
         mma_shape=mma_shape,
         block_swizzle_size=block_swizzle_size,
         cta_group=cta_group,
@@ -340,7 +320,7 @@ def test_blackwell_block_scaled_matmul_tma_umma_warp_specialized[
         k_group_size=k_group_size,
         num_accum_pipeline_stages=1 if mma_shape[1] in (192, 256) else 2,
         num_clc_pipeline_stages=num_clc_pipeline_stages,
-        is_small_bn=is_small_bn,
+        is_small_bn=True,
     )
 
     def store_doubled[
@@ -385,7 +365,7 @@ def test_blackwell_block_scaled_matmul_tma_umma_warp_specialized[
             ctx,
             alpha,
         )
-    elif is_small_bn:
+    else:
         _small_bn_kernel[
             transpose_b=transpose_b,
             config=matmul_config,
@@ -398,19 +378,6 @@ def test_blackwell_block_scaled_matmul_tma_umma_warp_specialized[
             b_scales_tensor,
             ctx,
             alpha,
-        )
-    else:
-        _structured_kernel[
-            transpose_b=transpose_b,
-            config=matmul_config,
-        ](
-            c_tensor,
-            a_tensor,
-            b_tensor,
-            a_scales_tensor,
-            b_scales_tensor,
-            ctx,
-            alpha=alpha,
         )
 
     comptime if scales_dtype == MXFP4_SF_DTYPE:

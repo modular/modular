@@ -18,8 +18,10 @@
 #include "Device.h"
 #include "Driver.h"
 #include "Event.h"
+#include "Flag.h"
 #include "Function.h"
 #include "Memory.h"
+#include "llvm/ADT/SmallVector.h"
 #include <algorithm>
 
 DriverResult<M_driver_queue_t>
@@ -45,9 +47,14 @@ M_driver_queue::create(M_driver_context_t context) {
   blit->endEncoding();
   primer->commit();
 
+  NS::SharedPtr<MTL::Event> timeline =
+      NS::TransferPtr(context->device->mDevice->newEvent());
+  if (!timeline)
+    return tl::unexpected(M_DRIVER_STATUS_OUT_OF_MEMORY);
+
   M_driver_queue_t queue = new (std::nothrow) M_driver_queue{
-      context,          commandQueue,      orderFence,   /*mDonatedWaits=*/{},
-      /*mCommitSeq=*/0, /*mDrainedSeq=*/0, /*mMutex=*/{}};
+      context,          commandQueue,      orderFence,    /*mDonatedWaits=*/{},
+      /*mCommitSeq=*/0, /*mDrainedSeq=*/0, /*mMutex=*/{}, timeline};
   if (!queue)
     return tl::unexpected(M_DRIVER_STATUS_OUT_OF_MEMORY);
   return queue;
@@ -80,6 +87,19 @@ void M_driver_queue::encodeDonatedWaits(MTL::CommandBuffer *cb) {
   }
 }
 
+bool M_driver_queue::allDonatedWaitsCarried() const {
+  return std::all_of(mDonatedWaits.begin(), mDonatedWaits.end(),
+                     [](const DonatedWait &w) { return w.carried; });
+}
+
+void M_driver_queue::commitWithTimeline(MTL::CommandBuffer *cb) {
+  cb->encodeSignalEvent(mTimeline.get(), ++mTimelineSeq);
+  cb->commit();
+  // Every caller encodes all pending waits into cb first.
+  for (DonatedWait &wait : mDonatedWaits)
+    wait.carried = true;
+}
+
 M_driver_status_t M_driver_queue::drainPriorWork() {
   NS::SharedPtr<NS::AutoreleasePool> autoreleasePool =
       NS::TransferPtr(NS::AutoreleasePool::alloc()->init());
@@ -102,7 +122,7 @@ M_driver_status_t M_driver_queue::drainPriorWork() {
           "Failed to create blit encoder for drain");
     blit->waitForFence(mOrderingFence.get());
     blit->endEncoding();
-    cmdBuffer->commit();
+    commitWithTimeline(cmdBuffer);
   }
   cmdBuffer->waitUntilCompleted();
   {
@@ -115,9 +135,6 @@ M_driver_status_t M_driver_queue::drainPriorWork() {
 M_driver_status_t M_driver_queue::copyToDevice(M_driver_memory_t dst,
                                                uint64_t dstOffset,
                                                const void *src, uint64_t size) {
-  // TRACY_ZONE_SCOPED_NC("MetalDeviceContext::enqueueCopyToDevice",
-  //                      TRACY_COLOR_PURPLE);
-
   if (src == nullptr)
     return context->device->driver->status.create("Source pointer is null");
   if (size == 0)
@@ -165,8 +182,6 @@ M_driver_status_t M_driver_queue::copyFromDevice(void *dst,
                                                  M_driver_memory_t src,
                                                  uint64_t srcOffset,
                                                  uint64_t size) {
-  // TRACY_ZONE_SCOPED_NC("MetalDeviceContext::enqueueCopyFromDevice",
-  //                      TRACY_COLOR_PURPLE);
   if (dst == nullptr)
     return context->device->driver->status.create(
         "Destination pointer cannot be null");
@@ -248,123 +263,194 @@ M_driver_status_t M_driver_queue::enqueueBlit(MTL::Buffer *dst,
   encoder->updateFence(mOrderingFence.get());
   encoder->endEncoding();
 
-  cmdBuffer->commit();
+  commitWithTimeline(cmdBuffer);
   mCommitSeq += 1;
   return M_DRIVER_STATUS_SUCCESS;
 }
 
-M_driver_status_t M_driver_queue::setMemory(M_driver_memory_t dst,
-                                            uint64_t dstOffset, uint64_t size,
-                                            uint8_t value) {
-  // TRACY_ZONE_SCOPED_NC("MetalDeviceContext::enqueueSetMemory",
-  //                      TRACY_COLOR_PURPLE);
+namespace {
+// TODO(DRIV-712): copy of the legacy kernel in MetalDeviceContext.cpp; fix
+// both until the legacy one is removed. Edge blocks are written byte by byte
+// so bytes outside [begin, end) survive.
+constexpr const char kPatternFillSource[] = R"(
+#include <metal_stdlib>
+using namespace metal;
 
-  NS::SharedPtr<NS::AutoreleasePool> autoreleasePool =
-      NS::TransferPtr(NS::AutoreleasePool::alloc()->init());
+struct PatternFillArgs {
+  uint4 pattern;
+  ulong begin;
+  ulong end;
+  ulong blocks;
+};
 
-  if (size == 0)
-    return M_DRIVER_STATUS_SUCCESS; // no-op
-
-  dstOffset += dst->offset;
-
-  if (dstOffset + size > dst->mBuffer->length())
-    return context->device->driver->status.create(
-        "Set size exceeds Metal buffer length");
-
-  void *dstContents = dst->mBuffer->contents();
-  if (dstContents == nullptr)
-    return context->device->driver->status.create(
-        "Shared buffer contents() returned null");
-
-  // Apply offset to get actual destination pointer
-  void *dstPtr = static_cast<char *>(dstContents) + dstOffset;
-
-  // A host memset into shared memory (see copyToDevice): drain, then write.
-  if (M_driver_status_t status = drainPriorWork();
-      status != M_DRIVER_STATUS_SUCCESS)
-    return status;
-  std::memset(dstPtr, value, size);
-  return M_DRIVER_STATUS_SUCCESS;
+kernel void pattern_fill(device uint4 *dst [[buffer(0)]],
+                         constant PatternFillArgs &args [[buffer(1)]],
+                         uint tid [[thread_position_in_grid]],
+                         uint threads [[threads_per_grid]]) {
+  for (ulong i = tid; i < args.blocks; i += threads) {
+    ulong lo = i * 16;
+    if (lo >= args.begin && lo + 16 <= args.end) {
+      dst[i] = args.pattern;
+      continue;
+    }
+    device uchar *out = reinterpret_cast<device uchar *>(dst + i);
+    constant uchar *pat = reinterpret_cast<constant uchar *>(&args.pattern);
+    for (uint b = 0; b < 16; ++b)
+      if (lo + b >= args.begin && lo + b < args.end)
+        out[b] = pat[b];
+  }
 }
+)";
+
+// Must match `PatternFillArgs` in kPatternFillSource.
+struct PatternFillArgs {
+  alignas(16) uint8_t pattern[16];
+  uint64_t begin;
+  uint64_t end;
+  uint64_t blocks;
+};
+static_assert(sizeof(PatternFillArgs) == 48, "layout of the MSL struct");
+
+DriverResult<MTL::ComputePipelineState *>
+getPatternFillPipeline(M_driver_context_t context) {
+  std::lock_guard<std::mutex> lock(context->patternFillMutex);
+  if (context->patternFill)
+    return context->patternFill.get();
+
+  MTL::Device *device = context->device->mDevice;
+  auto fail = [&](llvm::StringRef what, NS::Error *error) {
+    std::string message = "Failed to " + what.str();
+    if (error)
+      message += std::string(": ") +
+                 error->localizedDescription()->cString(NS::UTF8StringEncoding);
+    return tl::unexpected(context->device->driver->status.create(message));
+  };
+  NS::Error *error = nullptr;
+  NS::SharedPtr<MTL::Library> library = NS::TransferPtr(device->newLibrary(
+      NS::String::string(kPatternFillSource, NS::UTF8StringEncoding),
+      /*options=*/nullptr, &error));
+  if (!library)
+    return fail("compile the pattern fill kernel", error);
+  NS::SharedPtr<MTL::Function> function = NS::TransferPtr(library->newFunction(
+      NS::String::string("pattern_fill", NS::UTF8StringEncoding)));
+  if (!function)
+    return fail("find the pattern fill kernel", nullptr);
+  NS::SharedPtr<MTL::ComputePipelineState> pipeline =
+      NS::TransferPtr(device->newComputePipelineState(function.get(), &error));
+  if (!pipeline)
+    return fail("create the pattern fill pipeline", error);
+  context->patternFill = pipeline;
+  return pipeline.get();
+}
+
+void encodePatternFill(MTL::ComputeCommandEncoder *encoder,
+                       MTL::ComputePipelineState *pipeline, MTL::Buffer *dst,
+                       uint64_t dstOffset, uint64_t size, uint64_t value,
+                       uint64_t valueSize) {
+  // Aligned for the kernel's 16-byte stores. valueSize divides both 16 and
+  // dstOffset, so the pattern stays in phase.
+  const uint64_t bindOffset = dstOffset & ~uint64_t(15);
+  PatternFillArgs fillArgs;
+  for (size_t i = 0; i < sizeof(fillArgs.pattern); ++i)
+    fillArgs.pattern[i] = static_cast<uint8_t>(value >> (8 * (i % valueSize)));
+  fillArgs.begin = dstOffset - bindOffset;
+  fillArgs.end = fillArgs.begin + size;
+  fillArgs.blocks = (fillArgs.end + 15) / 16;
+
+  // The kernel loops over the range, so the grid only has to fill the GPU.
+  constexpr uint64_t kMaxThreadgroups = 1 << 16;
+  const NS::UInteger threadgroupSize =
+      std::min<NS::UInteger>(256, pipeline->maxTotalThreadsPerThreadgroup());
+  const NS::UInteger threadgroups = std::min<uint64_t>(
+      (fillArgs.blocks + threadgroupSize - 1) / threadgroupSize,
+      kMaxThreadgroups);
+
+  encoder->setComputePipelineState(pipeline);
+  encoder->setBuffer(dst, bindOffset, 0);
+  encoder->setBytes(&fillArgs, sizeof(fillArgs), 1);
+  encoder->dispatchThreadgroups(MTL::Size{threadgroups, 1, 1},
+                                MTL::Size{threadgroupSize, 1, 1});
+}
+} // namespace
 
 M_driver_status_t M_driver_queue::fillMemory(M_driver_memory_t dst,
                                              uint64_t dstOffset, uint64_t size,
                                              uint64_t value,
                                              uint64_t valueSize) {
-  if (valueSize == 1)
-    return setMemory(dst, dstOffset, size, static_cast<uint8_t>(value));
-
-  if (valueSize != 2 && valueSize != 4 && valueSize != 8)
+  if (valueSize != 1 && valueSize != 2 && valueSize != 4 && valueSize != 8)
+    return M_DRIVER_STATUS_INVALID_ARG;
+  if (size == 0)
+    return M_DRIVER_STATUS_SUCCESS;
+  if (size % valueSize != 0)
     return M_DRIVER_STATUS_INVALID_ARG;
 
   NS::SharedPtr<NS::AutoreleasePool> autoreleasePool =
       NS::TransferPtr(NS::AutoreleasePool::alloc()->init());
 
-  if (size == 0)
-    return M_DRIVER_STATUS_SUCCESS; // no-op
-
-  if ((size % valueSize) != 0)
-    return M_DRIVER_STATUS_INVALID_ARG;
-
   dstOffset += dst->offset;
-
   if (dstOffset + size > dst->mBuffer->length())
     return context->device->driver->status.create(
         "Fill size exceeds Metal buffer length");
-
-  void *dstContents = dst->mBuffer->contents();
-  if (dstContents == nullptr)
-    return context->device->driver->status.create(
-        "Shared buffer contents() returned null");
-
-  // Apply offset to get actual destination pointer
-  void *dstPtr = static_cast<char *>(dstContents) + dstOffset;
-
-  size_t count = size / valueSize;
-  if (reinterpret_cast<uintptr_t>(dstPtr) % valueSize != 0)
+  if (dstOffset % valueSize != 0)
     return context->device->driver->status.create(
         "destination buffer not properly aligned");
 
-  // A host fill into shared memory (see copyToDevice): drain, then write.
-  if (M_driver_status_t status = drainPriorWork();
-      status != M_DRIVER_STATUS_SUCCESS)
-    return status;
-  switch (valueSize) {
-  case 2: {
-    uint16_t v16 = static_cast<uint16_t>(value);
-    uint16_t *p16 = static_cast<uint16_t *>(dstPtr);
-    for (size_t i = 0; i < count; ++i)
-      p16[i] = v16;
-    break;
+  // Encoded on the queue, like cuMemsetD*Async, so it orders behind pending
+  // waits without blocking the host. `fillBuffer` takes only one byte.
+  const auto fillByte = static_cast<uint8_t>(value);
+  bool byteUniform = true;
+  for (uint64_t i = 1; i < valueSize; ++i)
+    byteUniform &= static_cast<uint8_t>(value >> (8 * i)) == fillByte;
+
+  // Outside mMutex so a first-use compile does not stall other callers.
+  MTL::ComputePipelineState *pipeline = nullptr;
+  if (!byteUniform) {
+    DriverResult<MTL::ComputePipelineState *> compiled =
+        getPatternFillPipeline(context);
+    if (!compiled)
+      return compiled.error();
+    pipeline = *compiled;
   }
-  case 4: {
-    uint32_t v32 = static_cast<uint32_t>(value);
-    uint32_t *p32 = static_cast<uint32_t *>(dstPtr);
-    for (size_t i = 0; i < count; ++i)
-      p32[i] = v32;
-    break;
+
+  std::lock_guard<std::mutex> lock(mMutex);
+  MTL::CommandBuffer *cmdBuffer = mCommandQueue->commandBuffer();
+  if (cmdBuffer == nullptr)
+    return context->device->driver->status.create(
+        "Failed to create command buffer for fill");
+  encodeDonatedWaits(cmdBuffer);
+  if (byteUniform) {
+    MTL::BlitCommandEncoder *encoder = cmdBuffer->blitCommandEncoder();
+    if (encoder == nullptr)
+      return context->device->driver->status.create(
+          "Failed to create blit encoder for fill");
+    encoder->fillBuffer(dst->mBuffer, NS::Range(dstOffset, size), fillByte);
+    encoder->updateFence(mOrderingFence.get());
+    encoder->endEncoding();
+  } else {
+    MTL::ComputeCommandEncoder *encoder = cmdBuffer->computeCommandEncoder();
+    if (encoder == nullptr)
+      return context->device->driver->status.create(
+          "Failed to create compute encoder for fill");
+    encodePatternFill(encoder, pipeline, dst->mBuffer, dstOffset, size, value,
+                      valueSize);
+    encoder->updateFence(mOrderingFence.get());
+    encoder->endEncoding();
   }
-  case 8: {
-    uint64_t *p64 = static_cast<uint64_t *>(dstPtr);
-    for (size_t i = 0; i < count; ++i)
-      p64[i] = value;
-    break;
-  }
-  }
+  commitWithTimeline(cmdBuffer);
+  mCommitSeq += 1;
   return M_DRIVER_STATUS_SUCCESS;
 }
 
 namespace {
 MTL::Size toSize(M_driver_dim_t dim) { return {dim.x, dim.y, dim.z}; }
+
+constexpr uint64_t kSetBytesLimit = 4096;
 } // namespace
 
 M_driver_status_t
 M_driver_queue::execute(M_driver_function_t function,
                         M_driver_queue_execute_config_t *config, void **args,
                         uint64_t *argSizes, uint32_t numArgs) {
-  // TRACY_ZONE_SCOPED_NC("MetalDeviceContext::enqueueFunctionExecDirect",
-  //                      TRACY_COLOR_PURPLE);
-
   if (config->mode != M_DRIVER_QUEUE_EXECUTE_MODE_GPU)
     return M_DRIVER_STATUS_EXECUTE_MODE_NOT_SUPPORTED;
 
@@ -383,10 +469,6 @@ M_driver_queue::execute(M_driver_function_t function,
     if (argSizes[i] == 0)
       return context->device->driver->status.create(
           "Unknown argument size at index " + std::to_string(i));
-    // Reject per-argument buffers at or above the device's per-buffer size
-    // limit, mirroring the guard on context allocations. Checked here, before
-    // the encoder is opened, so the per-arg newBuffer() below cannot return
-    // null mid-encode.
     if (argSizes[i] >= maxBufferLength)
       return context->device->driver->status.create(
           "Failed to allocate MTL Buffer of a size " +
@@ -407,6 +489,22 @@ M_driver_queue::execute(M_driver_function_t function,
           " exceeds device limit of " + std::to_string(maxSharedMemBytes));
   }
 
+  // Allocated before the encoder opens so a failure cannot leave one open.
+  llvm::SmallVector<NS::SharedPtr<MTL::Buffer>, 8> oversizedArgBuffers(
+      function->argumentCount);
+  for (uint32_t i = 0; i < function->argumentCount; ++i) {
+    if (argSizes[i] <= kSetBytesLimit)
+      continue;
+    oversizedArgBuffers[i] =
+        NS::TransferPtr(context->device->mDevice->newBuffer(
+            args[i], argSizes[i],
+            MTL::ResourceOptions(MTL::StorageModeShared) |
+                MTL::ResourceOptions(MTL::CPUCacheModeWriteCombined)));
+    if (!oversizedArgBuffers[i])
+      return context->device->driver->status.create(
+          "Failed to allocate MTL Buffer for argument " + std::to_string(i));
+  }
+
   std::lock_guard<std::mutex> lock(mMutex);
 
   MTL::CommandBuffer *cmdBuffer = mCommandQueue->commandBuffer();
@@ -421,23 +519,21 @@ M_driver_queue::execute(M_driver_function_t function,
         "Failed to create compute command encoder");
   encoder->setComputePipelineState(function->pipelineState.get());
 
-  // Bind all buffer arguments. Arguments were validated above, before the
-  // encoder was opened.
   for (uint32_t i = 0; i < function->argumentCount; ++i) {
-    // We have more complex argument, such as pointer to a struct. Allocate
-    // new MTLBuffer and set it.
-    NS::SharedPtr<MTL::Buffer> buf =
-        NS::TransferPtr(context->device->mDevice->newBuffer(
-            args[i], argSizes[i],
-            MTL::ResourceOptions(MTL::StorageModeShared) |
-                MTL::ResourceOptions(MTL::CPUCacheModeWriteCombined)));
-    encoder->setBuffer(buf.get(), 0, i);
+    if (oversizedArgBuffers[i])
+      encoder->setBuffer(oversizedArgBuffers[i].get(), 0, i);
+    else
+      encoder->setBytes(args[i], argSizes[i], i);
   }
 
   // Set resources that might be used by the kernel
   // FIXME: only set resources that are used by the kernel
-  for (const auto &it : context->allocations)
-    encoder->useResource(it.second.get(), MTL::ResourceUsageWrite);
+  {
+    // Another thread may alloc or free on this context mid-walk.
+    std::lock_guard<std::mutex> allocationsLock(context->mutex);
+    for (const auto &it : context->allocations)
+      encoder->useResource(it.second.get(), MTL::ResourceUsageWrite);
+  }
 
   // Bind dynamic threadgroup (shared) memory if the kernel requested it.
   if (sharedMemBytes > 0)
@@ -451,18 +547,65 @@ M_driver_queue::execute(M_driver_function_t function,
   encoder->updateFence(mOrderingFence.get());
   encoder->endEncoding();
 
-  cmdBuffer->commit();
+  commitWithTimeline(cmdBuffer);
   mCommitSeq += 1;
   return M_DRIVER_STATUS_SUCCESS;
 }
 
 M_driver_status_t M_driver_queue::synchronize() { return drainPriorWork(); }
 
+M_driver_status_t M_driver_queue::freeAsync(M_driver_memory_t memory) {
+  // A non-owning handle wraps a buffer something else frees.
+  if (!memory->owning)
+    return context->free(memory);
+
+  NS::SharedPtr<NS::AutoreleasePool> autoreleasePool =
+      NS::TransferPtr(NS::AutoreleasePool::alloc()->init());
+
+  std::lock_guard<std::mutex> lock(mMutex);
+
+  MTL::CommandBuffer *cmdBuffer = mCommandQueue->commandBuffer();
+  if (cmdBuffer == nullptr)
+    return context->device->driver->status.create(
+        "Failed to create command buffer for free_async");
+  encodeDonatedWaits(cmdBuffer);
+  MTL::BlitCommandEncoder *blit = cmdBuffer->blitCommandEncoder();
+  if (blit == nullptr)
+    return context->device->driver->status.create(
+        "Failed to create blit encoder for free_async");
+  blit->waitForFence(mOrderingFence.get());
+  blit->endEncoding();
+
+  // Untracking drops the context's reference, so later launches stop making
+  // the buffer resident; this one keeps it alive until the work queued ahead
+  // of the free, which may still read it, has completed.
+  MTL::Buffer *buffer = memory->mBuffer;
+  buffer->retain();
+  cmdBuffer->addCompletedHandler(^(MTL::CommandBuffer *) {
+    buffer->release();
+  });
+  M_driver_status_t status = context->free(memory);
+  commitWithTimeline(cmdBuffer);
+  mCommitSeq += 1;
+  return status;
+}
+
 M_driver_status_t M_driver_queue::recordEvent(M_driver_event_t event) {
   NS::SharedPtr<NS::AutoreleasePool> autoreleasePool =
       NS::TransferPtr(NS::AutoreleasePool::alloc()->init());
 
   std::lock_guard<std::mutex> lock(mMutex);
+
+  // Signpost unless a wait is not on the timeline yet, or the host must wait.
+  if (!event->sharedEvent && !mNativeHandleExported &&
+      allDonatedWaitsCarried()) {
+    std::lock_guard<std::mutex> eventLock(event->mutex);
+    event->signpostTimeline.emplace(mTimeline);
+    event->signpostValue = mTimelineSeq;
+    return M_DRIVER_STATUS_SUCCESS;
+  }
+  if (!event->ensureDeviceEvent())
+    return M_DRIVER_STATUS_OUT_OF_MEMORY;
 
   MTL::CommandBuffer *cmdBuffer = mCommandQueue->commandBuffer();
   if (cmdBuffer == nullptr)
@@ -486,7 +629,11 @@ M_driver_status_t M_driver_queue::recordEvent(M_driver_event_t event) {
   if (previous > 0)
     cmdBuffer->encodeWait(event->getEvent(), previous);
   cmdBuffer->encodeSignalEvent(event->getEvent(), reserved);
-  cmdBuffer->commit();
+  {
+    std::lock_guard<std::mutex> eventLock(event->mutex);
+    event->signpostTimeline.reset();
+  }
+  commitWithTimeline(cmdBuffer);
   mCommitSeq += 1;
   return M_DRIVER_STATUS_SUCCESS;
 }
@@ -503,6 +650,19 @@ M_driver_status_t M_driver_queue::waitForEvents(M_driver_event_t *events,
 
   // Capture each external's value now (CUDA capture-at-call semantics).
   for (uint32_t i = 0; i < numEvents; ++i) {
+    {
+      std::lock_guard<std::mutex> eventLock(events[i]->mutex);
+      if (events[i]->signpostTimeline) {
+        if (events[i]->signpostValue == 0)
+          continue;
+        mDonatedWaits.push_back(
+            DonatedWait{*events[i]->signpostTimeline, /*sharedView=*/nullptr,
+                        events[i]->signpostValue,
+                        std::make_shared<std::atomic<bool>>(false)});
+        mCommitSeq += 1;
+        continue;
+      }
+    }
     uint64_t target = events[i]->targetValue.load(std::memory_order_acquire);
     // A never-recorded event is complete (CUDA semantics).
     if (target == 0)
@@ -519,6 +679,29 @@ M_driver_status_t M_driver_queue::waitForEvents(M_driver_event_t *events,
     mDonatedWaits.push_back(std::move(wait));
     mCommitSeq += 1;
   }
+  return M_DRIVER_STATUS_SUCCESS;
+}
+
+M_driver_status_t
+M_driver_queue::waitFlag(M_driver_flag_t flag, uint64_t value,
+                         M_driver_flag_condition_t condition) {
+  if (condition != M_DRIVER_FLAG_CONDITION_GEQ)
+    return M_DRIVER_STATUS_UNSUPPORTED;
+  NS::SharedPtr<MTL::SharedEvent> event = flag->currentEvent();
+  // An event's value only rises, so a satisfied wait can never gate again.
+  if (event->signaledValue() >= value)
+    return M_DRIVER_STATUS_SUCCESS;
+
+  std::lock_guard<std::mutex> lock(mMutex);
+  // Every later command buffer encodes the wait until a signal satisfies it.
+  // The entry's reference keeps the event alive past M_driver_flag_destroy
+  // and M_driver_flag_reset.
+  DonatedWait wait;
+  wait.event = NS::SharedPtr<MTL::Event>(event);
+  wait.sharedView = event.get();
+  wait.value = value;
+  mDonatedWaits.push_back(std::move(wait));
+  mCommitSeq += 1;
   return M_DRIVER_STATUS_SUCCESS;
 }
 
@@ -574,12 +757,17 @@ M_driver_status_t M_driver_queue_copy_intra_device(M_driver_queue_t queue,
                                 src->offset, dst->size);
 }
 
-M_driver_status_t M_driver_queue_copy_inter_device(
-    [[maybe_unused]] M_driver_queue_t queue,
-    [[maybe_unused]] M_driver_memory_view_t dst,
-    [[maybe_unused]] M_driver_memory_view_t src,
-    [[maybe_unused]] M_driver_context_t src_context) {
-  return M_DRIVER_STATUS_UNIMPLEMENTED;
+// Apple silicon exposes a single GPU, so there is no peer to copy from.
+M_driver_status_t
+M_driver_queue_copy_inter_device(M_driver_queue_t queue,
+                                 [[maybe_unused]] M_driver_memory_view_t dst,
+                                 [[maybe_unused]] M_driver_memory_view_t src,
+                                 M_driver_context_t src_context) {
+  if (queue == nullptr)
+    return M_DRIVER_STATUS_BAD_QUEUE;
+  if (src_context == nullptr)
+    return M_DRIVER_STATUS_BAD_CONTEXT;
+  return M_DRIVER_STATUS_UNSUPPORTED;
 }
 
 M_driver_status_t M_driver_queue_set_memory(M_driver_queue_t queue,
@@ -589,7 +777,8 @@ M_driver_status_t M_driver_queue_set_memory(M_driver_queue_t queue,
     return M_DRIVER_STATUS_BAD_QUEUE;
   if (dst == nullptr)
     return M_DRIVER_STATUS_BAD_MEMORY;
-  return queue->setMemory(dst->memory, dst->offset, dst->size, value);
+  return queue->fillMemory(dst->memory, dst->offset, dst->size, value,
+                           /*valueSize=*/1);
 }
 
 M_driver_status_t M_driver_queue_fill(M_driver_queue_t queue,
@@ -611,8 +800,13 @@ M_driver_queue_execute(M_driver_queue_t queue, M_driver_function_t function,
     return M_DRIVER_STATUS_BAD_QUEUE;
   if (function == nullptr)
     return M_DRIVER_STATUS_BAD_FUNCTION;
-  if (config != nullptr && config->config.gpu.num_attributes > 0)
-    return M_DRIVER_STATUS_UNIMPLEMENTED;
+  if (config == nullptr)
+    return M_DRIVER_STATUS_INVALID_ARG;
+  // Launch attributes are a `CUlaunchAttribute` passthrough (clusters,
+  // programmatic dependent launch, ...), none of which Metal can express.
+  if (config->mode == M_DRIVER_QUEUE_EXECUTE_MODE_GPU &&
+      config->config.gpu.num_attributes > 0)
+    return M_DRIVER_STATUS_UNSUPPORTED;
   return queue->execute(function, config, args, arg_sizes, num_args);
 }
 
@@ -635,6 +829,17 @@ M_driver_status_t M_driver_queue_wait_for_events(M_driver_queue_t queue,
   return queue->waitForEvents(events, num_events);
 }
 
+M_driver_status_t
+M_driver_queue_wait_flag(M_driver_queue_t queue, M_driver_flag_t flag,
+                         uint64_t value, M_driver_flag_condition_t condition) {
+  if (queue == nullptr)
+    return M_DRIVER_STATUS_BAD_QUEUE;
+  // A condition is exactly one bit; 0 or several bits name none.
+  if (flag == nullptr || condition == 0 || (condition & (condition - 1)) != 0)
+    return M_DRIVER_STATUS_INVALID_ARG;
+  return queue->waitFlag(flag, value, condition);
+}
+
 M_driver_status_t M_driver_queue_synchronize(M_driver_queue_t queue) {
   if (queue == nullptr)
     return M_DRIVER_STATUS_BAD_QUEUE;
@@ -649,6 +854,7 @@ M_driver_status_t M_driver_queue_property(M_driver_queue_t queue,
   if (property_name == nullptr || value == nullptr)
     return M_DRIVER_STATUS_INVALID_ARG;
   if (llvm::StringRef(property_name) == M_DRIVER_QUEUE_PROPERTY_NATIVE_HANDLE) {
+    queue->mNativeHandleExported = true;
     *static_cast<uint64_t *>(value) =
         reinterpret_cast<uint64_t>(queue->mCommandQueue.get());
     return M_DRIVER_STATUS_SUCCESS;
@@ -664,18 +870,4 @@ M_driver_status_t M_driver_queue_is_stream(M_driver_queue_t queue,
     return M_DRIVER_STATUS_INVALID_ARG;
   *is_stream = false;
   return M_DRIVER_STATUS_SUCCESS;
-}
-
-M_driver_status_t
-M_driver_queue_launch_host_func([[maybe_unused]] M_driver_queue_t queue,
-                                [[maybe_unused]] void (*fn)(void *),
-                                [[maybe_unused]] void *user_data) {
-  return M_DRIVER_STATUS_UNIMPLEMENTED;
-}
-
-M_driver_status_t
-M_driver_queue_wait_value64([[maybe_unused]] M_driver_queue_t queue,
-                            [[maybe_unused]] uint64_t device_address,
-                            [[maybe_unused]] uint64_t value) {
-  return M_DRIVER_STATUS_UNIMPLEMENTED;
 }

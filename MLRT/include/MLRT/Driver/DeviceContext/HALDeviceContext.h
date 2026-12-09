@@ -57,8 +57,8 @@
 #include <vector>
 
 // Opaque handles to the heap allocated wrapped Mojo values the MojoHAL_*
-// exports create and release. The Mojo side types the same handles as
-// `_DeviceContextBoxPtr` etc. in hal_device_context_exports.mojo.
+// exports create and release; the exports are declared in
+// MLRT/lib/Driver/DeviceContext/HAL/MojoHALExports.h.
 struct MojoHALContextBox;
 struct MojoHALBufferBox;
 struct MojoHALScopeBox;
@@ -94,9 +94,10 @@ using AsyncDeviceGraphRef = AsyncValueRef<DeviceGraphRef>;
 /// Device enumeration and identity.
 class MODULAR_CXX_EXPORT Device final : public ReferenceCounted<Device> {
 public:
-  // API is a constexpr StringLiteral for fast comparison, while being
-  // printable as a string.
-  using API = StringLiteral;
+  // A StringRef rather than the legacy driver's StringLiteral: a plugin names
+  // its own API at runtime, and `api()` reports that name as the legacy
+  // driver's backends report theirs.
+  using API = StringRef;
   static constexpr API cpuAPI = "cpu";     // Generic CPU device
   static constexpr API gpuAPI = "gpu";     // Generic GPU device
   static constexpr API cudaAPI = "cuda";   // NVIDIA CUDA device
@@ -104,9 +105,10 @@ public:
   static constexpr API metalAPI = "metal"; // Apple Metal device
 
   struct MemInfo {
-    MemInfo() : total(0), free(0) {}
+    MemInfo() : total(0) {}
     size_t total;
-    size_t free;
+    // Unset when the driver cannot measure free memory.
+    std::optional<size_t> free;
   };
 
   struct GraphMemInfo {
@@ -120,6 +122,9 @@ public:
 
   /// Returns the number of devices available that support `api`.
   static int numberOfDevices(StringRef api);
+  /// Unlike legacy, skips devices whose plugin lacks the peer extension.
+  static ErrorOrSuccess enableAllPeerAccess();
+  static ErrorOr<bool> allPeerAccessEnabled();
 
   /// Creates a device handle for device `id` of `api`.
   static ErrorOr<DeviceRef> create(StringRef api, int id = 0);
@@ -146,7 +151,7 @@ public:
   API api() const { return api_; }
   int id() const { return id_; }
   /// Whether this is a virtual (compile-only) device.
-  bool isVirtual() const { return compilationDevice_ != nullptr; }
+  bool isVirtual() const { return virtualArch_.has_value(); }
   ErrorOr<const char *> getArchName() const;
   const std::string &name() const { return name_; }
   ErrorOrSuccess isCompatible() const;
@@ -168,16 +173,20 @@ public:
   ErrorOr<AllocationRange> allocationRange(void *ptr) const;
   /// Whether this device can directly access `other`'s memory.
   ErrorOr<bool> canAccess(const Device &other) const;
+  ErrorOrSuccess enablePeerAccess(const Device &peer);
   /// Answered by the plugin's `host_unified` property; virtual devices
   /// report false.
   ErrorOr<bool> isHostUnified() const;
 
-  /// Creates a new context (with its own stream) on this device.
+  /// Creates a new context (with its own stream) on this device. A device
+  /// whose plugin reports `max_contexts_per_device` of 1 shares this Device's
+  /// own context instead.
   ErrorOr<DeviceContextRef> createContext();
 
   /// DLPack device descriptor for this device. Mirrors the legacy
   /// per-backend mappings; APIs without a DLPack code (for example the mock
-  /// test plugin's generic gpu) report `kDLExtDev`.
+  /// test plugin's generic gpu) report `kDLExtDev`, and their pinned buffers,
+  /// which are plain host memory, report `kDLCPU`.
   DLDevice getDLDevice(bool pinned) const {
     if (api_ == cudaAPI)
       return pinned ? DLDevice{kDLCUDAHost, 0} : DLDevice{kDLCUDA, id_};
@@ -185,31 +194,27 @@ public:
       return pinned ? DLDevice{kDLROCMHost, 0} : DLDevice{kDLROCM, id_};
     if (api_ == metalAPI)
       return pinned ? DLDevice{kDLCPU, 0} : DLDevice{kDLMetal, id_};
-    return DLDevice{kDLExtDev, id_};
+    return pinned ? DLDevice{kDLCPU, 0} : DLDevice{kDLExtDev, id_};
   }
 
 private:
   friend class DeviceContext;
-  Device(MojoHALContextBox *mojoCtx, API api, std::string apiStr, int id,
-         std::string name)
-      : mojoCtx_(mojoCtx), api_(api), apiStr_(std::move(apiStr)), id_(id),
-        name_(std::move(name)) {}
+  Device(MojoHALContextBox *mojoCtx, API api, int id, std::string name)
+      : mojoCtx_(mojoCtx), api_(api), id_(id), name_(std::move(name)) {}
 
   /// Virtual (compile-only) device: no Mojo HAL box, every device query
-  /// answered from `compilationDevice` or a constant.
-  Device(std::unique_ptr<CompilationDevice> compilationDevice, API api,
-         std::string apiStr, int id, std::string name)
-      : mojoCtx_(nullptr), api_(api), apiStr_(std::move(apiStr)), id_(id),
-        name_(std::move(name)),
-        compilationDevice_(std::move(compilationDevice)) {}
+  /// answered from `virtualArch` or a constant.
+  Device(std::string virtualArch, API api, int id, std::string name)
+      : mojoCtx_(nullptr), api_(api), id_(id), name_(std::move(name)),
+        virtualArch_(std::move(virtualArch)) {}
 
   MojoHALContextBox *mojoCtx_; // DeviceContext owned by this Device.
   API api_;
-  std::string apiStr_; // Plugin api string as passed to create().
   int id_;
   std::string name_;
   mutable std::string archName_;
-  std::unique_ptr<CompilationDevice> compilationDevice_;
+  /// The target arch of a virtual device; empty for a real one.
+  std::optional<std::string> virtualArch_;
 };
 
 // Numeric device attributes, by CUDA-style `CUdevice_attribute` code. Mirrors
@@ -283,7 +288,8 @@ public:
 
   void *ptr() const { return ptr_; }
   /// Relinquishes ownership of the underlying allocation to the caller and
-  /// returns its pointer; destroying the buffer then frees nothing.
+  /// returns its pointer; destroying the buffer then frees nothing. Returns
+  /// null, and keeps ownership, if the driver plugin refuses to release it.
   void *releasePtr();
 
   /// Wraps a heap-boxed Mojo `DeviceBuffer` surrendered by the Mojo side (the
@@ -326,6 +332,9 @@ public:
   ErrorOrSuccess copyTo(DeviceBuffer &dst, size_t srcByteOffset,
                         size_t srcByteSize);
 
+  /// Copies `byteSize()` bytes from host memory at `src`.
+  ErrorOrSuccess copyFrom(const void *src);
+
   /// Either do a blocking synchronize or set up events with an external
   /// stream. The HAL backend does not support external streams, so passing
   /// one fails.
@@ -360,6 +369,10 @@ private:
   /// When set, runs in place of the default free (legacy semantics); the
   /// Mojo box is then released without freeing the wrapped memory.
   llvm::unique_function<void()> destructorFn_;
+  /// Set by `createBufferOwning(owning=true)`, whose Mojo box wraps the memory
+  /// non-owning: frees through the driver on destruction unless a destructor
+  /// was set or the pointer was released.
+  bool freeOnDestroy_ = false;
 };
 
 /// RAII guard that makes a context's driver context current on the calling
@@ -382,8 +395,11 @@ private:
   ErrorOrSuccess err_;
 };
 
-/// A host-signalable, device-waitable 64-bit slot in device-mapped pinned
-/// host memory (allocated by `DeviceContext::allocateCompletionFlag`).
+/// A 64-bit flag the host signals and a device waits on, backed by the
+/// plugin's completion-flag extension.
+///
+/// `reset`, `signal` and `load` abort if the plugin fails: their legacy
+/// signatures have no error channel.
 class MODULAR_CXX_EXPORT CompletionFlag final
     : public ReferenceCounted<CompletionFlag> {
 public:
@@ -392,23 +408,23 @@ public:
   CompletionFlag(const CompletionFlag &) = delete;
   CompletionFlag &operator=(const CompletionFlag &) = delete;
 
-  uint64_t devicePtr() const { return devicePtr_; }
-
+  /// Stores 0, keeping this object so a graph payload holding it stays valid.
+  ///
+  /// Don't reset while a wait on the flag is pending; doing so is undefined
+  /// behavior.
   void reset();
+  /// Don't signal a lower value than the last one without a reset in between.
   void signal(uint64_t value);
   uint64_t load() const;
 
 private:
   friend class DeviceContext;
   friend class DeviceStream;
-  CompletionFlag(MojoHALCompletionFlagBox *mojoFlag, void *hostPtr,
-                 uint64_t devicePtr)
-      : mojoFlag_(mojoFlag), hostPtr_(hostPtr), devicePtr_(devicePtr) {}
+  friend struct CompletionFlagMojoAccess;
+  explicit CompletionFlag(MojoHALCompletionFlagBox *mojoFlag)
+      : mojoFlag_(mojoFlag) {}
 
-  MojoHALCompletionFlagBox
-      *mojoFlag_; // Heap-boxed Mojo-side flag (owns the pinned slot).
-  void *hostPtr_;
-  uint64_t devicePtr_;
+  MojoHALCompletionFlagBox *mojoFlag_; // Owns the plugin flag.
 };
 
 /// An in-order command stream on one device.
@@ -429,15 +445,18 @@ public:
   /// Stalls this stream until `event` has been reached.
   ErrorOrSuccess enqueueWaitForEvent(DeviceEvent &event);
 
-  /// Stalls the stream until the flag's slot holds `value`.
-  ErrorOrSuccess enqueueWaitOnHostValue(const CompletionFlag &flag,
-                                        uint64_t value) const;
+  /// Stalls the stream until the flag's slot is at least `value`.
+  ///
+  /// While the wait is pending, the thread that will signal the flag must not
+  /// make a call that waits for the stream or the device: `synchronize`, a
+  /// copy to or from pageable host memory (small host-to-device copies may
+  /// return on CUDA and HIP), freeing pinned or device memory, or destroying a
+  /// flag. On Metal, memset and fill also wait.
+  ErrorOrSuccess enqueueWaitOnFlag(const CompletionFlag &flag,
+                                   uint64_t value) const;
 
-  /// Enqueues a host callback on this stream. Like the non-CUDA legacy
-  /// implementation's backends, the HAL backend does not support it.
-  ErrorOrSuccess enqueueHostFunc(void (*fn)(void *), void *userData) const {
-    return Error("enqueueHostFunc is not supported on this device");
-  }
+  /// CUDA and HIP only, as in legacy.
+  ErrorOrSuccess enqueueHostFunc(void (*fn)(void *), void *userData) const;
 
   /// Raw device driver stream handle, to enable passing to PyTorch and
   /// similar APIs. Null if the handle cannot be queried.
@@ -581,6 +600,14 @@ public:
   /// The HAL backend never creates instances, so this is unreachable.
   DeviceContext &context() const;
 
+  /// Profiler identity and manifest, as on the legacy DeviceGraph. Unreachable
+  /// at runtime, since no instance exists; empty so replay tracing is a no-op.
+  uint64_t profilerId() const { return 0; }
+  const std::string &profilerManifest() const {
+    static const std::string empty;
+    return empty;
+  }
+
 private:
   llvm::SmallVector<DeviceBufferRef> inputs_;
   llvm::SmallVector<AsyncRT::AnyAsyncValueRef> outputs_;
@@ -622,6 +649,12 @@ public:
   /// an error.
   ErrorOr<DeviceContextRef> selectStream(unsigned streamId);
 
+  /// Always false: the HAL backend has no stream capture.
+  bool isGraphCapturing() const {
+    // TODO(DRIV-687): answer from the queue once the HAL has stream capture.
+    return false;
+  }
+
   /// Creates an event recorded on this context's stream.
   ErrorOr<DeviceEventRef> enqueueEvent();
   /// Records an existing event on this context's stream.
@@ -646,9 +679,12 @@ public:
 
   // ===-- Completion flags ---------------------------------------------=== //
 
-  /// Allocates a zero-initialized 64-bit completion flag in device-mapped
-  /// pinned host memory.
+  /// Allocates a completion flag whose value is 0.
   ErrorOr<CompletionFlagRef> allocateCompletionFlag();
+
+  /// Returns whether this is a non-CPU device whose plugin exports the
+  /// completion-flag extension with reset.
+  bool supportsCompletionFlags() const;
 
   // ===-- Error helpers -------------------------------------------------=== //
 
@@ -697,6 +733,19 @@ public:
     }
     return success();
   }
+
+  // `crossStreamSync` orders the copy against `src`'s stream both ways. The
+  // graph compiler passes false because it orders its streams itself.
+  inline ErrorOrSuccess enqueueCopyDeviceToDevice(DeviceBuffer &dst,
+                                                  DeviceBuffer &src,
+                                                  bool crossStreamSync = true) {
+    return enqueueCopyDeviceToDevice(dst, src, 0, dst.byteSize(),
+                                     crossStreamSync);
+  }
+  ErrorOrSuccess enqueueCopyDeviceToDevice(DeviceBuffer &dst, DeviceBuffer &src,
+                                           size_t srcByteOffset,
+                                           size_t srcByteSize,
+                                           bool crossStreamSync = true);
 
   ErrorOrSuccess enqueueCopyFromDevice(void *dst, const void *src,
                                        size_t byteSize);
@@ -769,13 +818,6 @@ public:
       reportNoMojoHandle();
     return mojoCtx_;
   }
-
-  /// Adopts a heap-boxed Mojo `DeviceContext` produced by the Mojo
-  /// a boxed Mojo `DeviceContext` (the reverse of `mojoHandle()`): the returned
-  /// C++ context takes ownership of `mojoBox` and releases it when its
-  /// refcount reaches zero. Used by the graph runtime to materialize a C++
-  /// `DeviceContext` from the opaque handle a kernel hands back.
-  static ErrorOr<DeviceContextRef> adoptMojoBox(void *mojoBox);
 
 private:
   friend class Device;

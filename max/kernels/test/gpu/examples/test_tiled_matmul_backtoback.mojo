@@ -25,7 +25,7 @@ from max.gpu import (
     thread_idx,
 )
 from max.gpu.sync import barrier
-from max.gpu.host import DeviceContext, FuncAttribute
+from max.gpu.host import DeviceContext
 from max.gpu.memory import external_memory
 from layout import (
     Coord,
@@ -45,14 +45,14 @@ from layout.tile_io import (
     copy_sram_to_dram,
 )
 from layout.tile_iterator import TileTensorIter
-from layout.tile_layout import Layout as TileLayout
+from layout.layout import Layout
 from layout.tensor_core import get_fragment_size, get_mma_shape
 from linalg.matmul.gpu._multistage_gemm_gpu import multistage_mma
 from linalg.utils_gpu import block_swizzle
 from std.testing import assert_almost_equal
 
 from std.utils import StaticTuple
-from std.utils.index import Index, IndexList
+from std.utils.coord import DynamicCoord
 from std.utils.numerics import get_accum_type
 
 
@@ -61,17 +61,17 @@ struct BackToBackMatmulConfig[
     src_type: DType,
     transpose_b: Bool = False,
     transpose_c: Bool = False,
-](TrivialRegisterPassable):
+](ImplicitlyCopyable, RegisterPassable):
     # A is MxK
     # B is KxL
     # C is LxN
     # D is MxN
     # We block over M and L, yielding BM and BL.
     # BM x BN x BK
-    var block_tile_shape: IndexList[3, element_type=.uint64]
+    var block_tile_shape: Tuple[Int, Int, Int]
 
     # WM x WN x WK
-    var warp_tile_shape: IndexList[3, element_type=.uint64]
+    var warp_tile_shape: Tuple[Int, Int, Int]
 
     var num_pipeline_stages: Int
 
@@ -94,16 +94,16 @@ struct BackToBackMatmulConfig[
             )
         ) * size_of[Self.src_type]()
 
-    def grid_dim(self, M: Int) -> IndexList[3]:
-        return Index(1, uceildiv(M, self.block_tile_shape[0]), 1)
+    def grid_dim(self, M: Int) -> DynamicCoord[.int, 3]:
+        return (1, uceildiv(M, self.block_tile_shape[0]), 1)
 
-    def block_dim(self) -> IndexList[3]:
-        return Index(self.num_threads(), 1, 1)
+    def block_dim(self) -> DynamicCoord[.int, 3]:
+        return (self.num_threads(), 1, 1)
 
     def __init__(
         out self,
-        block_tile_shape: IndexList[3, element_type=.uint64],
-        warp_tile_shape: IndexList[3, element_type=.uint64],
+        block_tile_shape: Tuple[Int, Int, Int],
+        warp_tile_shape: Tuple[Int, Int, Int],
         num_pipeline_stages: Int = 2,
     ):
         self.block_tile_shape = block_tile_shape
@@ -158,11 +158,15 @@ def b2b_gemm[
     a_engine: TensorEngine,
     b_engine: TensorEngine,
     c_engine: TensorEngine,
+    d_origin: MutOrigin,
+    a_origin: ImmOrigin,
+    b_origin: ImmOrigin,
+    c_origin: ImmOrigin,
 ](
-    D: TileTensor[d_type, d_layout, MutAnyOrigin, Engine=d_engine],
-    A: TileTensor[in_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-    B: TileTensor[in_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
-    C: TileTensor[in_type, c_layout, ImmutAnyOrigin, Engine=c_engine],
+    D: TileTensor[d_type, d_layout, d_origin, Engine=d_engine],
+    A: TileTensor[in_type, a_layout, a_origin, Engine=a_engine],
+    B: TileTensor[in_type, b_layout, b_origin, Engine=b_engine],
+    C: TileTensor[in_type, c_layout, c_origin, Engine=c_engine],
 ):
     comptime assert (
         A.dtype in (DType.float32, DType.bfloat16)
@@ -225,7 +229,7 @@ def b2b_gemm[
     var block_idx = block_swizzle(
         (block_idx.x, block_idx.y),
         (grid_dim.x, grid_dim.y),
-    ) if swizzle_block else Index(block_idx.x, block_idx.y)
+    ) if swizzle_block else (block_idx.x, block_idx.y)
 
     # Coordinates of the current warp.
     var warp_y, warp_x = udivmod(warp_id, num_warps_n)
@@ -235,13 +239,13 @@ def b2b_gemm[
     # memory and reuse it on each iteration.
     var a_smem = external_memory[
         Scalar[in_type],
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=align_of[SIMD[in_type, simd_size]](),
     ]()
     comptime a_smem_size = BM * K  # single block
     comptime a_smem_layout = row_major[BM, BK]()
     var a_smem_iter = TileTensorIter[
-        in_type, type_of(a_smem_layout), _, address_space=.SHARED
+        in_type, type_of(a_smem_layout), _, address_space=.shared
     ](a_smem, a_smem_layout, bound=a_smem_size)
 
     # Each pipeline stage has its own buffer.
@@ -257,7 +261,7 @@ def b2b_gemm[
         in_type,
         type_of(b_smem_layout),
         _,
-        address_space=.SHARED,
+        address_space=.shared,
         circular=True,
     ](b_smem, b_smem_layout, bound=b_smem_size)
     # C may not have the same layout
@@ -268,7 +272,7 @@ def b2b_gemm[
 
     # Global-memory tile iterators along K. Their layouts are static, so a
     # tile is masked only when its dimension does not divide the matrix.
-    comptime a_gmem_layout = TileLayout(
+    comptime a_gmem_layout = Layout(
         Coord(Idx[BM], Idx[BK]), Coord(Idx[A.static_stride[0]], Idx[1])
     )
     var a_gmem_iter = TileTensorIter[
@@ -284,10 +288,10 @@ def b2b_gemm[
     )
     comptime b_tile_axis = 1 if transpose_b else 0
     comptime c_tile_axis = 1 if transpose_c else 0
-    comptime b_gmem_layout = TileLayout(
+    comptime b_gmem_layout = Layout(
         Coord(Idx[BD_0], Idx[BD_1]), Coord(Idx[B.static_stride[0]], Idx[1])
     )
-    comptime c_gmem_layout = TileLayout(
+    comptime c_gmem_layout = Layout(
         Coord(Idx[CD_0], Idx[CD_1]), Coord(Idx[C.static_stride[0]], Idx[1])
     )
     comptime b_gmem_masked = (
@@ -312,11 +316,11 @@ def b2b_gemm[
     comptime b_frag_size = frag_size[1]
     comptime d_frag_size = frag_size[2]
     comptime accum_layout = row_major[num_m_mmas * num_n_mmas, d_frag_size]()
-    var d_reg_tile = stack_allocation[accum_type, address_space=.LOCAL](
+    var d_reg_tile = stack_allocation[accum_type, address_space=.local](
         accum_layout
     ).fill(0)
 
-    var ab_reg_tile = stack_allocation[accum_type, address_space=.LOCAL](
+    var ab_reg_tile = stack_allocation[accum_type, address_space=.local](
         accum_layout
     )
     for l in range(num_l_iter):
@@ -414,7 +418,7 @@ def b2b_gemm[
             MMA_K // MMA_N * num_m_mmas, d_frag_size
         ]()
         var ab_iter = TileTensorIter[
-            accum_type, type_of(ab_layout), _, address_space=.LOCAL
+            accum_type, type_of(ab_layout), _, address_space=.local
         ](ab_reg_tile, ab_layout, bound=accum_layout.static_product)
         var c_smem_iter = b_smem_iter.reshape(c_smem_layout)
         # Compensate for prefetch
@@ -526,20 +530,21 @@ def multistage_b2b_gemm[
             a_engine=A.Engine,
             b_engine=B.Engine,
             c_engine=C.Engine,
+            d_origin=D.origin,
+            a_origin=ImmOrigin(A.origin),
+            b_origin=ImmOrigin(B.origin),
+            c_origin=ImmOrigin(C.origin),
         ]
         var smem_use = config.shared_mem_usage(Int(A.dim[1]()))
         print("smem_use =", smem_use)
         ctx.enqueue_function[b2b_fn](
-            D.as_unsafe_any_origin(),
-            A.as_imm().as_unsafe_any_origin(),
-            B.as_imm().as_unsafe_any_origin(),
-            C.as_imm().as_unsafe_any_origin(),
+            D,
+            A.as_imm(),
+            B.as_imm(),
+            C.as_imm(),
             grid_dim=config.grid_dim(Int(D.dim[0]())),
             block_dim=config.block_dim(),
             shared_mem_bytes=smem_use,
-            func_attribute=FuncAttribute.MAX_DYNAMIC_SHARED_SIZE_BYTES(
-                UInt32(smem_use)
-            ),
         )
     except e:
         abort(String(e))
@@ -618,8 +623,8 @@ def test_b2b_matmul(ctx: DeviceContext) raises:
     matmul_naive(host_d_ref, host_ab_downcast.as_imm(), mat_c_tensor.as_imm())
 
     comptime config = BackToBackMatmulConfig[dst_type, src_type](
-        IndexList[3, element_type=.uint64](32, 64, 64),
-        IndexList[3, element_type=.uint64](16, 64, 16),
+        (32, 64, 64),
+        (16, 64, 16),
         num_pipeline_stages=2,
     )
     mat_a.to_device()

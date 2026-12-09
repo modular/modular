@@ -46,7 +46,9 @@ from .hip_math import _amdgcn_unary_math_fn
 from .hip_time import _global_perf_counter_ns, _sleep
 
 
-def _print_emit[O: Origin](cstr: CStringSpan[O], file: RawFileDescriptor):
+def _print_emit[
+    origin: Origin
+](cstr: CStringSpan[origin], file: RawFileDescriptor):
     """Writes `print()` output from an AMD kernel through the hostcall
     fprintf service.
 
@@ -58,8 +60,8 @@ def _print_emit[O: Origin](cstr: CStringSpan[O], file: RawFileDescriptor):
 
 @inline(.always)
 def _printf_emit[
-    fmt: StaticString, *types: AnyType
-](*args: *types, file: RawFileDescriptor):
+    fmt: StaticString, *Ts: AnyType
+](*args: *Ts, file: RawFileDescriptor):
     """Writes `_printf` output from an AMD kernel through the hostcall
     fprintf service.
 
@@ -98,7 +100,7 @@ def _printf_emit[
             return UInt64(rebind[UInt](value))
         return 0
 
-    comptime args_len = types.length
+    comptime args_len = Ts.length
 
     var message = printf_begin()
     # `get_static_string` guarantees a trailing nul in static memory (just
@@ -142,8 +144,8 @@ def _printf_emit[
 # AMD GPUs.
 @inline(.always)
 def _debug_assert_emit[
-    O: Origin
-](message: Pointer[Byte, O], length: Int, loc: SourceLocation):
+    origin: Origin
+](message: Pointer[Byte, origin], length: Int, loc: SourceLocation):
     """Writes a failed `debug_assert` message, with the failing block and
     thread, through the hostcall fprintf service.
 
@@ -211,11 +213,11 @@ struct HIPPlugin(StdPlugin):
     """`PluginHooks` implementation for AMD HIP backends."""
 
     comptime name: __mlir_type.`!kgen.string` = _get_kgen_string["hip"]()
-    comptime HookFor[target: CompilationTarget] = HIPPluginHooks[target]
+    comptime HookFor = HIPPluginHooks[_]
 
 
 struct HIPPluginHooks[target: CompilationTarget](PluginHooks):
-    comptime device_kind = TargetDeviceKind.gpu
+    comptime device_kind = TargetDeviceKind.gpu()
 
     comptime print_emit_fn: OptionalReg[
         _PrintEmitPluginHookFnType
@@ -230,15 +232,15 @@ struct HIPPluginHooks[target: CompilationTarget](PluginHooks):
     @staticmethod
     @inline(.always)
     def debug_assert_emit_fn[
-        O: Origin
-    ](message: Pointer[Byte, O], length: Int, loc: SourceLocation):
+        origin: Origin
+    ](message: Pointer[Byte, origin], length: Int, loc: SourceLocation):
         _debug_assert_emit(message, length, loc)
 
     comptime _handles_debug_assert: Bool = True
 
-    comptime printf_emit_fn[fmt: StaticString, *types: AnyType]: OptionalReg[
-        _PrintfEmitPluginHookFnType[*types]
-    ] = _printf_emit[fmt, *types]
+    comptime printf_emit_fn[fmt: StaticString, *Ts: AnyType]: OptionalReg[
+        _PrintfEmitPluginHookFnType[*Ts]
+    ] = _printf_emit[fmt, *Ts]
 
     comptime unary_math_fn[
         op: _UnaryMathOp, dtype: DType, width: Int

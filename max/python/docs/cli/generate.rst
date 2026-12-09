@@ -9,7 +9,7 @@ For example, generate a short completion from a prompt:
 .. code-block:: bash
 
     max generate \
-      --model google/gemma-3-12b-it \
+      --model Qwen/Qwen3.8-27B \
       --max-length 1024 \
       --max-new-tokens 500 \
       --top-k 40 \

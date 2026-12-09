@@ -14,9 +14,9 @@
 from std.ffi import _Global
 from std.os import abort
 from std.traits import (
-    IsTriviallyCopyable,
-    IsTriviallyDeinitable,
-    IsTriviallyMovable,
+    is_trivially_copyable,
+    is_trivially_deinitable,
+    is_trivially_movable,
 )
 from std.sys import size_of
 
@@ -191,6 +191,13 @@ def test_get_returns_mutable_reference() raises:
     assert_equal(v2[String], "something else")
 
 
+def test_unsafe_get_references_coexist() raises:
+    var v = Variant[Int, String](String("hello"))
+    ref a = v.unsafe_get[String]()
+    ref b = v.unsafe_get[String]()
+    assert_equal(a, b)
+
+
 def test_is_type_supported() raises:
     var _x: Variant[Float64, Int32]
     assert_equal(_x.is_type_supported[Float64](), True)
@@ -264,41 +271,41 @@ def test_variant_trivial_del() raises:
     comptime yes = ConfigureTrivial[del_is_trivial=True]
     comptime no = ConfigureTrivial[del_is_trivial=False]
 
-    assert_true(IsTriviallyDeinitable[Variant[yes]])
-    assert_false(IsTriviallyDeinitable[Variant[no]])
-    assert_false(IsTriviallyDeinitable[Variant[yes, no]])
+    assert_true(is_trivially_deinitable[Variant[yes]])
+    assert_false(is_trivially_deinitable[Variant[no]])
+    assert_false(is_trivially_deinitable[Variant[yes, no]])
 
     # TODO (MOCO-3016):
     # check variant of linear type
-    # assert_false(IsTriviallyDeinitable[Variant[LinearType]])
+    # assert_false(is_trivially_deinitable[Variant[LinearType]])
 
 
 def test_variant_trivial_copyinit() raises:
     comptime yes = ConfigureTrivial[copyinit_is_trivial=True]
     comptime no = ConfigureTrivial[copyinit_is_trivial=False]
 
-    assert_true(IsTriviallyCopyable[Variant[yes]])
-    assert_false(IsTriviallyCopyable[Variant[no]])
-    assert_false(IsTriviallyCopyable[Variant[yes, no]])
+    assert_true(is_trivially_copyable[Variant[yes]])
+    assert_false(is_trivially_copyable[Variant[no]])
+    assert_false(is_trivially_copyable[Variant[yes, no]])
 
     # check variant of move-only type. `Variant[MoveOnly[Int]]` does not
     # conform to `Copyable`, so we read the trivial-flag field directly
-    # rather than calling `IsTriviallyCopyable`, which constrains its
+    # rather than calling `is_trivially_copyable`, which constrains its
     # type parameter to `Copyable`.
-    assert_false(Variant[MoveOnly[Int]].__copy_ctor_is_trivial)
+    assert_false(Variant[MoveOnly[Int]].__unsafe_is_trivially_copyable)
 
 
 def test_variant_trivial_moveinit() raises:
     comptime yes = ConfigureTrivial[moveinit_is_trivial=True]
     comptime no = ConfigureTrivial[moveinit_is_trivial=False]
 
-    assert_true(IsTriviallyMovable[Variant[yes]])
-    assert_false(IsTriviallyMovable[Variant[no]])
-    assert_false(IsTriviallyMovable[Variant[yes, no]])
+    assert_true(is_trivially_movable[Variant[yes]])
+    assert_false(is_trivially_movable[Variant[no]])
+    assert_false(is_trivially_movable[Variant[yes, no]])
 
     # check variant of non-movable type
     # # TODO(MOCO-3383): Compiler issue with folding non-struct types
-    # assert_false(IsTriviallyMovable[Variant[NonMovable]])
+    # assert_false(is_trivially_movable[Variant[NonMovable]])
 
 
 def test_variant_trivial_move_is_bitwise() raises:

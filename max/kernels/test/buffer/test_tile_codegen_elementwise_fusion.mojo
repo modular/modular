@@ -25,10 +25,10 @@ from extensibility import ElementwiseFusionTile, get_kernel_tile_shape
 
 from layout import ComptimeInt, RowMajorLayout, TileTensor, row_major
 from layout.tile_io import TileCopier
-from layout.tile_layout import TensorLayout
+from layout.layout import TensorLayout
 
 from std.testing import TestSuite, assert_equal
-from std.utils.index import IndexList
+from std.utils.coord import DynamicCoord
 
 # 4x4 row-major float32 tile layout used by the numeric add test.
 comptime _4x4 = RowMajorLayout[ComptimeInt[4], ComptimeInt[4]]
@@ -108,7 +108,7 @@ struct _TileElemFusionProbe(ElementwiseFusionTile):
         Copier: TileCopier,
     ](
         self,
-        tile_coords: IndexList[rank],
+        tile_coords: DynamicCoord[DType.int, rank],
         copier: Copier,
         dst: TileTensor[dtype, LayoutType, MutAnyOrigin],
     ) -> TileTensor[dtype, LayoutType, MutAnyOrigin]:

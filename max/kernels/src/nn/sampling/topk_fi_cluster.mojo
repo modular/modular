@@ -49,22 +49,24 @@ from layout import (
     TensorLayout,
     TensorEngine,
     TileTensor,
-    coord_to_index_list,
     row_major,
 )
-from layout.tile_layout import Layout
-from std.math import ceildiv, exp, gcd
+from layout.layout import Layout
+from std.math import ceildiv, exp, gcd, isfinite
 from std.memory import bitcast, unsafe_stack_allocation
 from max.runtime.tracing import Trace, TraceLevel, trace_arg
 from std.sys import size_of
 from std.utils.static_tuple import StaticTuple
 from std.random import Random
+from ..argmaxmin_gpu import _argmax_block_partial
+from ..topk import _block_reduce_topk
 from .topk_fi import (
     TopKTopPMaskedProbsKernel,
     TopKTopPSamplingFromProbKernel,
     ValueCount,
     device_sampling_from_prob,
     _block_reduce_value_count,
+    _coop_first_argmax,
     _topp_budget,
 )
 
@@ -72,6 +74,15 @@ from .topk_fi import (
 # at the same time on one GPC. Above four CTAs the scheduler gives back more
 # than the added parallelism supplies.
 comptime _MAX_CUTOFF_CLUSTER = 4
+
+# Whether a row whose constraints cannot bind skips the cutoff search, which
+# is the fast path the single-block kernels already take (`topk_fi.mojo:2487`
+# in the sampler and the mask-disabled guard of the masked-probs kernel at
+# `:3519`). A row qualifies when `k == d` (no top-k), `p >= 1` (no top-p,
+# so `_topp_budget` returns `Float32.max`) and nothing zeroed its weights.
+# The search reaches the same cutoff -- it walks its bracket down to the
+# smallest staged weight -- so skipping it is a pure work saving and the
+# row's own scalars decide it.
 
 # The largest shared-memory request that a CTA makes to stage its part of a
 # row. B200 supplies 228 KiB per SM. Keep some for the reduction scratch and
@@ -165,8 +176,8 @@ def _block_reduce_cutoff_stats[
             return warp.sum(v)
 
     var initial = StaticTuple[Float32, n](0)
-    initial[0] = Float32.MAX_FINITE
-    initial[1] = Float32.MIN_FINITE
+    initial[0] = Float32.max_finite
+    initial[1] = Float32.min_finite
 
     return block._block_reduce[block_size, broadcast=broadcast](
         vals, initial_vals=initial, warp_reduce_fn=_reduce_fn
@@ -185,7 +196,7 @@ def _cluster_cutoff_search[
     low_init: Float32,
     high_init: Float32,
     mass_above_low_init: Float32,
-    staged: MutPointer[Float32, _, address_space=.SHARED],
+    staged: MutPointer[Float32, _, address_space=.shared],
     vec_begin: Int,
     vec_end: Int,
 ) -> Tuple[Float32, Float32]:
@@ -230,7 +241,7 @@ def _cluster_cutoff_search[
         2 * _CLUSTER_SLOT_FLOATS,
         Float32,
         alignment=16,
-        address_space=.SHARED,
+        address_space=.shared,
     ]()
     var phase = 0
 
@@ -355,11 +366,11 @@ def TopKTopPMaskedProbsClusterKernel[
     probs: TileTensor[
         .float32, ProbsLayoutType, MutAnyOrigin, Engine=ProbsEngine
     ],
-    top_k_arr: Optional[ImmPointer[Int64, ImmutAnyOrigin]],
+    top_k_arr: Optional[ImmPointer[Int64, ImmAnyOrigin]],
     top_k_val: Int32,
-    top_p_arr: Optional[ImmPointer[Float32, ImmutAnyOrigin]],
+    top_p_arr: Optional[ImmPointer[Float32, ImmAnyOrigin]],
     top_p_val: Float32,
-    temperature: Optional[ImmPointer[Float32, ImmutAnyOrigin]],
+    temperature: Optional[ImmPointer[Float32, ImmAnyOrigin]],
     d: Int32,
 ):
     """`TopKTopPMaskedProbsKernel` with one row spread over a cluster.
@@ -370,7 +381,10 @@ def TopKTopPMaskedProbsClusterKernel[
     `e / kept_mass`. The output row is that masked renormalized distribution
     -- the same tensor `TopKTopPSamplingFromProbKernel` emits under
     `emit_dist`, so a verifier's target-side probabilities and a draft's
-    proposal distribution are described identically.
+    proposal distribution are described identically. A row whose total mass
+    is not finite has no distribution to report and comes out all-zero, as it
+    does for the draft side. A k == 1 row is a one-hot at its first maximum
+    whatever its mass, as in `TopKTopPMaskedProbsKernel`.
 
     One block per row uses only as many SMs as there are rows, which leaves
     most of the GPU idle at decode batch sizes. Here the CTAs of one cluster
@@ -405,7 +419,7 @@ def TopKTopPMaskedProbsClusterKernel[
     # re-reads them from the SM rather than from L2 on every iteration. The
     # host guarantees the slice fits before choosing this kernel; a row too
     # wide for the budget goes to the single-block kernel instead.
-    var smem = external_memory[Float32, address_space=.SHARED, alignment=16]()
+    var smem = external_memory[Float32, address_space=.shared, alignment=16]()
 
     # Publish slots for this kernel's own cross-CTA combines, used in turn so
     # neither needs a sync to retire it. The cutoff search brings its own
@@ -414,37 +428,65 @@ def TopKTopPMaskedProbsClusterKernel[
         2 * _CLUSTER_SLOT_FLOATS,
         Float32,
         alignment=16,
-        address_space=.SHARED,
+        address_space=.shared,
     ]()
 
     wait_on_dependent_grids()
     launch_dependent_grids()
 
     var k = Int(top_k_val)
-    if case .Some(top_k_arr) = top_k_arr:
+    if case .some(top_k_arr) = top_k_arr:
         k = Int(top_k_arr.unsafe_load(bx))
     if k <= 0 or k > _d:
         k = _d
 
     var p = top_p_val
-    if case .Some(top_p_arr) = top_p_arr:
+    if case .some(top_p_arr) = top_p_arr:
         p = top_p_arr[bx]
     p = p.clamp(Float32(0.0), Float32(1.0))
 
     var temp_val = Float32(1.0)
-    if case .Some(temperature) = temperature:
+    if case .some(temperature) = temperature:
         temp_val = temperature[bx]
     # Clamp so a greedy (T=0) row cannot divide by zero.
     var inv_temp = 1.0 / max(temp_val, Float32(1e-6))
 
     var logits_row = logits[bx : bx + 1, :]
 
+    if k == 1:
+        var best = _block_reduce_topk[ascending=True](
+            _argmax_block_partial[dtype, vec_size, 1](
+                logits_row.unsafe_ptr().as_unsafe_any_origin(),
+                vec_begin * vec_size,
+                (vec_end - vec_begin) * vec_size,
+                False,
+                Int(tx),
+                block_size,
+            )
+        )
+        var combined = cluster_allreduce[
+            _coop_first_argmax, cluster_size, need_tail_sync=False
+        ](
+            cluster_slot,
+            SIMD[.float32, 2](best.u.cast[.float32](), Float32(best.p)),
+        )
+        var first = Int(combined[1])
+        var top1_row = probs[bx : bx + 1, :]
+        for i in range(vec_begin + tx, vec_end, block_size):
+            var one_hot = SIMD[.float32, vec_size](0)
+            comptime for j in range(vec_size):
+                if i * vec_size + j == first:
+                    one_hot[j] = 1.0
+            top1_row.store((Idx[0], i * vec_size), one_hot)
+        cluster_sync()
+        return
+
     # Row max, combined across the cluster in rank order so every CTA holds
     # the same bits. Every value below derives from it, so one disagreeing
     # CTA would branch differently through the search. The block reduction
     # does not broadcast: thread 0 publishes to the peers, and the cluster
     # combine supplies the result to the rest of the block.
-    var thread_max = Float32.MIN
+    var thread_max = Float32.min
     for i in range(vec_begin + tx, vec_end, block_size):
         var v = logits_row.load[width=vec_size]((Idx[0], i * vec_size)).cast[
             .float32
@@ -494,9 +536,35 @@ def TopKTopPMaskedProbsClusterKernel[
     var total_count = Int32(totals[1])
     var p_eff = _topp_budget(p, z)
 
+    # A row whose total mass is not finite has no distribution to report:
+    # `e / NaN` is NaN wherever the predicate holds, and the verifier reads
+    # these slots as the target's probabilities. Zero the row outright and
+    # skip the search, whose bracket walk has no meaning on a NaN mass.
+    # `z` is cluster-uniform (the rank-ordered fold), so every CTA agrees and
+    # the collective below stays legal.
+    var has_dist = isfinite(z)
+
     var cut = Float32(0)
     var mass_s = z
-    if total_count >= Int32(k) or z > p_eff:
+
+    # Does this row need the search at all? A constraint that cannot bind
+    # leaves every positive weight above a zero cutoff and the plain softmax
+    # mass behind it -- the answer the single-block kernel short-circuits to
+    # rather than searching for. `k` and `p` are row scalars that every CTA
+    # of the cluster holds identically, so the extra test is cluster-uniform
+    # and the branch below still takes the search on the same rows on every
+    # CTA.
+    var search = has_dist and (total_count >= Int32(k) or z > p_eff)
+    # `k == _d` keeps every token and `p >= 1` puts the budget at
+    # `Float32.max` (`_topp_budget`), so nothing can fail the predicate the
+    # search exists to invert: the answer is a zero cutoff over the whole
+    # row. Walking the bracket down to it costs a staged read of the slice
+    # plus a cluster combine per round, and the API defaults (`top_k` unset,
+    # `top_p` 1) land here on every decode step.
+    if k == _d and p >= 1.0:
+        search = False
+
+    if search:
         # The search reads elements other lanes staged, so order the writes
         # against it -- cluster-wide, since the search's own combines assume
         # every CTA has arrived.
@@ -523,6 +591,8 @@ def TopKTopPMaskedProbsClusterKernel[
     for i in range(vec_begin + tx, vec_end, block_size):
         var e = smem.unsafe_load[width=vec_size]((i - vec_begin) * vec_size)
         var masked = (e.gt(cut)).select(e / mass_s, SIMD[.float32, vec_size](0))
+        if not has_dist:
+            masked = SIMD[.float32, vec_size](0)
         probs_row.store((Idx[0], i * vec_size), masked)
 
     # Terminal keep-alive. Peers read this CTA's shared memory through `mapa`,
@@ -535,20 +605,20 @@ def topk_topp_masked_probs_cluster[
     dtype: DType,
     block_size: Int = 1024,
     TopKArrLayoutType: TensorLayout = Layout[
-        shape_types=Coord[Int64].element_types,
-        stride_types=Coord[ComptimeInt[1]].element_types,
+        shape_types=Coord[Int64].Ts,
+        stride_types=Coord[ComptimeInt[1]].Ts,
     ],
     TopPArrLayoutType: TensorLayout = Layout[
-        shape_types=Coord[Int64].element_types,
-        stride_types=Coord[ComptimeInt[1]].element_types,
+        shape_types=Coord[Int64].Ts,
+        stride_types=Coord[ComptimeInt[1]].Ts,
     ],
     TemperatureLayoutType: TensorLayout = Layout[
-        shape_types=Coord[Int64].element_types,
-        stride_types=Coord[ComptimeInt[1]].element_types,
+        shape_types=Coord[Int64].Ts,
+        stride_types=Coord[ComptimeInt[1]].Ts,
     ],
     ProbsLayoutType: TensorLayout = Layout[
-        shape_types=Coord[Int64, Int64].element_types,
-        stride_types=Coord[Int64, ComptimeInt[1]].element_types,
+        shape_types=Coord[Int64, Int64].Ts,
+        stride_types=Coord[Int64, ComptimeInt[1]].Ts,
     ],
     TopKArrEngine: TensorEngine = DefaultEngine[element_width=1],
     TopPArrEngine: TensorEngine = DefaultEngine[element_width=1],
@@ -565,19 +635,19 @@ def topk_topp_masked_probs_cluster[
     top_p_val: Float32 = 1.0,
     top_k_arr: Optional[
         TileTensor[
-            .int64, TopKArrLayoutType, ImmutAnyOrigin, Engine=TopKArrEngine
+            .int64, TopKArrLayoutType, ImmAnyOrigin, Engine=TopKArrEngine
         ]
     ] = None,
     top_p_arr: Optional[
         TileTensor[
-            .float32, TopPArrLayoutType, ImmutAnyOrigin, Engine=TopPArrEngine
+            .float32, TopPArrLayoutType, ImmAnyOrigin, Engine=TopPArrEngine
         ]
     ] = None,
     temperature: Optional[
         TileTensor[
             .float32,
             TemperatureLayoutType,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=TemperatureEngine,
         ]
     ] = None,
@@ -616,16 +686,16 @@ def topk_topp_masked_probs_cluster[
     """
     comptime assert logits.rank == 2, "logits rank must be 2"
 
-    var shape = coord_to_index_list(logits.layout.shape_coord())
-    var batch_size = shape[0]
-    var d = shape[1]
+    var shape = logits.layout.shape_coord()
+    var batch_size = Int(shape[0])
+    var d = Int(shape[1])
 
     def trace_information() {imm} -> String:
         return String(";").join(
             Span(
                 [
                     trace_arg("logits", shape, dtype),
-                    "top_k=" + String(top_k_val),
+                    String(t"top_k={top_k_val}"),
                 ]
             )
         )
@@ -633,10 +703,10 @@ def topk_topp_masked_probs_cluster[
     with Trace[TraceLevel.OP, target=StaticString("gpu")](
         "topk_topp_masked_probs",
         Trace[TraceLevel.OP]._get_detail_str(trace_information),
-        task_id=Int(ctx.id()),
+        task_id=Int(ctx.device().id),
     ):
-        var probs_shape = coord_to_index_list(probs.layout.shape_coord())
-        if probs_shape[0] != batch_size or probs_shape[1] != d:
+        var probs_shape = probs.layout.shape_coord()
+        if Int(probs_shape[0]) != batch_size or Int(probs_shape[1]) != d:
             raise Error("probs shape must match the logits shape")
 
         # Speculative decoding runs this with zero rows on every step that has
@@ -646,19 +716,17 @@ def topk_topp_masked_probs_cluster[
 
         var vec_size = gcd(8, d)
 
-        var top_k_ptr: Optional[ImmPointer[Int64, ImmutAnyOrigin]] = None
-        if case .Some(top_k_arr) = top_k_arr:
-            top_k_ptr = top_k_arr.ptr
+        var top_k_ptr: Optional[ImmPointer[Int64, ImmAnyOrigin]] = None
+        if case .some(top_k_arr) = top_k_arr:
+            top_k_ptr = top_k_arr.unsafe_ptr()
 
-        var top_p_ptr: Optional[ImmPointer[Float32, ImmutAnyOrigin]] = None
-        if case .Some(top_p_arr) = top_p_arr:
-            top_p_ptr = top_p_arr.ptr
+        var top_p_ptr: Optional[ImmPointer[Float32, ImmAnyOrigin]] = None
+        if case .some(top_p_arr) = top_p_arr:
+            top_p_ptr = top_p_arr.unsafe_ptr()
 
-        var temperature_ptr: Optional[
-            ImmPointer[Float32, ImmutAnyOrigin]
-        ] = None
-        if case .Some(temperature) = temperature:
-            temperature_ptr = temperature.ptr
+        var temperature_ptr: Optional[ImmPointer[Float32, ImmAnyOrigin]] = None
+        if case .some(temperature) = temperature:
+            temperature_ptr = temperature.unsafe_ptr()
 
         # A row takes the narrowest cluster whose slice fits the staging
         # budget: one CTA for small vocabularies (staged, no cluster
@@ -674,6 +742,7 @@ def topk_topp_masked_probs_cluster[
             ):
                 cluster_size = c
 
+        @__allow_legacy_any_origin_fields
         def launch_cluster[vec_size: Int, cluster_size: Int]() raises {imm}:
             comptime kernel = TopKTopPMaskedProbsClusterKernel[
                 block_size,
@@ -706,6 +775,7 @@ def topk_topp_masked_probs_cluster[
                 attributes=pdl_launch_attributes(PDLLevel.ON),
             )
 
+        @__allow_legacy_any_origin_fields
         def launch_single[vec_size: Int]() raises {imm}:
             comptime kernel = TopKTopPMaskedProbsKernel[
                 block_size,
@@ -727,6 +797,7 @@ def topk_topp_masked_probs_cluster[
                 temperature_ptr,
                 Int32(d),
                 Optional[MutPointer[Int32, MutAnyOrigin]](None),
+                Optional[MutPointer[UInt64, MutAnyOrigin]](None),
                 grid_dim=batch_size,
                 block_dim=block_size,
                 attributes=pdl_launch_attributes(PDLLevel.ON),
@@ -775,7 +846,7 @@ def _sampling_rejection_loop_cluster[
     p_eff: Float32,
     z: Float32,
     mut generator: Random,
-    smem: MutPointer[Float32, _, address_space=.SHARED],
+    smem: MutPointer[Float32, _, address_space=.shared],
     rank: Int,
     vec_begin: Int,
     vec_end: Int,
@@ -824,9 +895,9 @@ def _sampling_rejection_loop_cluster[
         vec_end: One past the last vector of the slice.
     """
     var tx = thread_idx.x
-    var sampled_id_sram = unsafe_stack_allocation[
-        1, Int, address_space=.SHARED
-    ]()
+    @__address_space(.shared)
+    var sampled_id_sram_storage = Array[Int, 1](uninitialized=True)
+    var sampled_id_sram = sampled_id_sram_storage.unsafe_ptr()
 
     # Publish slots for this loop's combines, sized for the widest (the
     # rank gather) and used in turn: three combines per trial, so consecutive
@@ -836,7 +907,7 @@ def _sampling_rejection_loop_cluster[
         2 * slot_floats,
         Float32,
         alignment=16,
-        address_space=.SHARED,
+        address_space=.shared,
     ]()
     var phase = 0
 
@@ -865,7 +936,7 @@ def _sampling_rejection_loop_cluster[
         # lets the cutoff-stats reduce serve unchanged.
         var slice_stats = _block_reduce_cutoff_stats[
             block_size, 3, broadcast=False
-        ](StaticTuple[Float32, 3](Float32.MAX_FINITE, thread_last, thread_sum))
+        ](StaticTuple[Float32, 3](Float32.max_finite, thread_last, thread_sum))
         var slice_last = slice_stats[1]
         var slice_last_val = Float32(0)
         if tx == 0 and slice_last >= 0:
@@ -1031,16 +1102,16 @@ def TopKTopPSamplingEmitDistClusterKernel[
         out_idx_type, OutputLayoutType, output_origin, Engine=OutputEngine
     ],
     out_dist: MutPointer[Scalar[dist_dtype], MutAnyOrigin],
-    indices: Optional[ImmPointer[Scalar[out_idx_type], ImmutAnyOrigin]],
-    top_k_arr: Optional[ImmPointer[Scalar[out_idx_type], ImmutAnyOrigin]],
+    indices: Optional[ImmPointer[Scalar[out_idx_type], ImmAnyOrigin]],
+    top_k_arr: Optional[ImmPointer[Scalar[out_idx_type], ImmAnyOrigin]],
     top_k_val: Int32,
-    top_p_arr: Optional[ImmPointer[Float32, ImmutAnyOrigin]],
+    top_p_arr: Optional[ImmPointer[Float32, ImmAnyOrigin]],
     top_p_val: Float32,
     d: Int32,
-    rng_seed: Optional[ImmPointer[UInt64, ImmutAnyOrigin]],
+    rng_seed: Optional[ImmPointer[UInt64, ImmAnyOrigin]],
     rng_offset: UInt64,
-    temperature: Optional[ImmPointer[Float32, ImmutAnyOrigin]],
-    min_p: Optional[ImmPointer[Float32, ImmutAnyOrigin]],
+    temperature: Optional[ImmPointer[Float32, ImmAnyOrigin]],
+    min_p: Optional[ImmPointer[Float32, ImmAnyOrigin]],
 ):
     """`TopKTopPSamplingFromProbKernel` with `from_logits` and `emit_dist`,
     spread over a cluster.
@@ -1116,7 +1187,7 @@ def TopKTopPSamplingEmitDistClusterKernel[
     # memory, so the sampling trials and the search re-read them from the SM
     # rather than from L2. The host guarantees the slice fits before choosing
     # this kernel.
-    var smem = external_memory[Float32, address_space=.SHARED, alignment=16]()
+    var smem = external_memory[Float32, address_space=.shared, alignment=16]()
 
     # Publish slots for this kernel's own cross-CTA combines; the loop and
     # the search bring their own pairs.
@@ -1124,18 +1195,18 @@ def TopKTopPSamplingEmitDistClusterKernel[
         2 * _CLUSTER_SLOT_FLOATS,
         Float32,
         alignment=16,
-        address_space=.SHARED,
+        address_space=.shared,
     ]()
 
     wait_on_dependent_grids()
     launch_dependent_grids()
 
     var row_idx = bx
-    if case .Some(indices) = indices:
+    if case .some(indices) = indices:
         row_idx = Int(indices.unsafe_load(bx))
 
     var seed_val = UInt64(0)
-    if case .Some(rng_seed) = rng_seed:
+    if case .some(rng_seed) = rng_seed:
         seed_val = rng_seed[row_idx]
 
     # The per-row seed is the only thing that separates rows: it carries a
@@ -1144,7 +1215,7 @@ def TopKTopPSamplingEmitDistClusterKernel[
     var generator = Random(seed=seed_val, offset=rng_offset)
 
     var k = Int(top_k_val)
-    if case .Some(top_k_arr) = top_k_arr:
+    if case .some(top_k_arr) = top_k_arr:
         k = Int(top_k_arr.unsafe_load(row_idx))
     if k == -1:
         k = Int(top_k_val)
@@ -1152,17 +1223,17 @@ def TopKTopPSamplingEmitDistClusterKernel[
         k = _d
 
     var p = top_p_val
-    if case .Some(top_p_arr) = top_p_arr:
+    if case .some(top_p_arr) = top_p_arr:
         p = top_p_arr[row_idx]
 
     var temp_val = Float32(1.0)
-    if case .Some(temperature) = temperature:
+    if case .some(temperature) = temperature:
         temp_val = temperature[row_idx]
     # Clamp so a greedy (T=0) row cannot divide by zero.
     var inv_temp = 1.0 / max(temp_val, Float32(1e-6))
 
     var min_p_thresh = Float32(0.0)
-    if case .Some(min_p) = min_p:
+    if case .some(min_p) = min_p:
         min_p_thresh = min_p[row_idx]
 
     var probs_row = probs[row_idx : row_idx + 1, :]
@@ -1170,7 +1241,7 @@ def TopKTopPSamplingEmitDistClusterKernel[
     # Row max, combined across the cluster in rank order so every CTA holds
     # the same bits. Every value below derives from it, so one disagreeing
     # CTA would branch differently through the loop and the search.
-    var thread_max = Float32.MIN
+    var thread_max = Float32.min
     for i in range(vec_begin + tx, vec_end, block_size):
         var v = probs_row.load[width=vec_size]((Idx[0], i * vec_size)).cast[
             .float32
@@ -1239,34 +1310,64 @@ def TopKTopPSamplingEmitDistClusterKernel[
     # A row that never accepted (non-finite logits, or the bracket collapsing)
     # has no constraint set to report, so its distribution stays zero --
     # callers read that as "no distribution for this row".
-    var cutoff = Float32.MAX_FINITE
+    var cutoff = Float32.max_finite
     var kept_mass = Float32(1)
-    if accepted_e >= 0:
-        # The search reads elements other lanes staged, so order the staging
-        # writes against it -- cluster-wide, since the search's own combines
-        # assume every CTA has arrived.
-        cluster_sync()
 
-        # The search needs `mass(> low)` over the staged (masked) weights. A
-        # refined `q` came from staged sums and is exactly that; the initial
-        # budget is the unmasked `z`, which overstates it whenever min-p
-        # zeroed weight.
-        var mass_above_low = q if low > 0 else masked_z
-        var refined = _cluster_cutoff_search[
-            vec_size, block_size, cluster_size
-        ](
-            _d,
-            Int32(k),
-            p_eff,
-            low,
-            accepted_e,
-            mass_above_low,
-            smem,
-            vec_begin,
-            vec_end,
-        )
-        cutoff = refined[0]
-        kept_mass = refined[1]
+    # So does a row with a non-finite total mass. The row max ignores a NaN
+    # logit (that is the point of `test_topk_nan_contract`), so a lone NaN
+    # leaves one weight NaN and every other one usable: the loop can still
+    # accept, and normalizing by `z` would emit NaN -- the one value callers
+    # cannot read as "no distribution" (`speculative/driver.py` reads `q == 0`
+    # as none and never divides by it). `z` is what flags such a row, and it
+    # comes out of the rank-ordered fold, so every CTA agrees on it.
+    var has_dist = isfinite(z)
+
+    # Whether this row needs the search for its reported distribution. A row
+    # whose constraints cannot bind emits the staged weights whole: a zero
+    # cutoff keeps every positive weight and `z` -- the unmasked total this
+    # CTA's staging pass already produced -- normalizes them. That is the
+    # answer the single-block kernel short-circuits to (`topk_fi.mojo:2487`),
+    # and the one the search walks its bracket down to, so skipping it is a
+    # pure work saving on exactly the rows the API defaults produce.
+    var search_for_dist = has_dist
+    # `k == _d` keeps every token and `p >= 1` puts the budget at
+    # `Float32.max` (`_topp_budget`); `min_p_thresh > 0` is exactly when the
+    # staging pass zeroed weights, so with no threshold the staged row is the
+    # whole softmax and `masked_z == z`. All three are row scalars held
+    # identically by every CTA of the cluster, so the test is cluster-uniform
+    # and the branch below still searches on the same rows on every CTA.
+    if has_dist and k == _d and p >= 1.0 and min_p_thresh <= 0:
+        cutoff = 0
+        kept_mass = z
+        search_for_dist = False
+
+    if accepted_e >= 0 and has_dist:
+        if search_for_dist:
+            # The search reads elements other lanes staged, so order the
+            # staging writes against it -- cluster-wide, since the search's
+            # own combines assume every CTA has arrived.
+            cluster_sync()
+
+            # The search needs `mass(> low)` over the staged (masked) weights.
+            # A refined `q` came from staged sums and is exactly that; the
+            # initial budget is the unmasked `z`, which overstates it whenever
+            # min-p zeroed weight.
+            var mass_above_low = q if low > 0 else masked_z
+            var refined = _cluster_cutoff_search[
+                vec_size, block_size, cluster_size
+            ](
+                _d,
+                Int32(k),
+                p_eff,
+                low,
+                accepted_e,
+                mass_above_low,
+                smem,
+                vec_begin,
+                vec_end,
+            )
+            cutoff = refined[0]
+            kept_mass = refined[1]
 
     # Masks the staged weights; each lane owns the elements it wrote (the
     # same partition as the staging pass), so this needs no barrier against
@@ -1279,6 +1380,12 @@ def TopKTopPSamplingEmitDistClusterKernel[
         var masked = (e.gt(cutoff)).select(
             e / kept_mass, SIMD[.float32, vec_size](0)
         )
+        # Neither the predicate nor the division is trustworthy for a row
+        # with no distribution: `e / NaN` is NaN wherever the predicate
+        # holds, and both `NaN > cutoff` and an unreachable `+Inf` weight
+        # depend on the compare the backend picks. Zero the row outright.
+        if not has_dist:
+            masked = SIMD[.float32, vec_size](0)
         dist_row.store((Idx[0], i * vec_size), masked.cast[dist_dtype]())
 
     if rank == 0 and tx == 0:
@@ -1297,32 +1404,32 @@ def topk_topp_sampling_from_prob_cluster[
     emit_dist: Bool = False,
     dist_dtype: DType = .float32,
     DistLayoutType: TensorLayout = Layout[
-        shape_types=Coord[Int64, Int64].element_types,
-        stride_types=Coord[Int64, ComptimeInt[1]].element_types,
+        shape_types=Coord[Int64, Int64].Ts,
+        stride_types=Coord[Int64, ComptimeInt[1]].Ts,
     ],
     TopKArrLayoutType: TensorLayout = Layout[
-        shape_types=Coord[Int64].element_types,
-        stride_types=Coord[ComptimeInt[1]].element_types,
+        shape_types=Coord[Int64].Ts,
+        stride_types=Coord[ComptimeInt[1]].Ts,
     ],
     IndicesLayoutType: TensorLayout = Layout[
-        shape_types=Coord[Int64].element_types,
-        stride_types=Coord[ComptimeInt[1]].element_types,
+        shape_types=Coord[Int64].Ts,
+        stride_types=Coord[ComptimeInt[1]].Ts,
     ],
     TopPArrLayoutType: TensorLayout = Layout[
-        shape_types=Coord[Int64].element_types,
-        stride_types=Coord[ComptimeInt[1]].element_types,
+        shape_types=Coord[Int64].Ts,
+        stride_types=Coord[ComptimeInt[1]].Ts,
     ],
     SeedLayoutType: TensorLayout = Layout[
-        shape_types=Coord[Int64].element_types,
-        stride_types=Coord[ComptimeInt[1]].element_types,
+        shape_types=Coord[Int64].Ts,
+        stride_types=Coord[ComptimeInt[1]].Ts,
     ],
     TemperatureLayoutType: TensorLayout = Layout[
-        shape_types=Coord[Int64].element_types,
-        stride_types=Coord[ComptimeInt[1]].element_types,
+        shape_types=Coord[Int64].Ts,
+        stride_types=Coord[ComptimeInt[1]].Ts,
     ],
     MinPLayoutType: TensorLayout = Layout[
-        shape_types=Coord[Int64].element_types,
-        stride_types=Coord[ComptimeInt[1]].element_types,
+        shape_types=Coord[Int64].Ts,
+        stride_types=Coord[ComptimeInt[1]].Ts,
     ],
     TopKArrEngine: TensorEngine = DefaultEngine[element_width=1],
     IndicesEngine: TensorEngine = DefaultEngine[element_width=1],
@@ -1341,14 +1448,14 @@ def topk_topp_sampling_from_prob_cluster[
     top_p_val: Float32 = 1.0,
     deterministic: Bool = False,
     rng_seed: Optional[
-        TileTensor[.uint64, SeedLayoutType, ImmutAnyOrigin, Engine=SeedEngine]
+        TileTensor[.uint64, SeedLayoutType, ImmAnyOrigin, Engine=SeedEngine]
     ] = None,
     rng_offset: UInt64 = 0,
     indices: Optional[
         TileTensor[
             out_idx_type,
             IndicesLayoutType,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=IndicesEngine,
         ]
     ] = None,
@@ -1356,7 +1463,7 @@ def topk_topp_sampling_from_prob_cluster[
         TileTensor[
             out_idx_type,
             TopKArrLayoutType,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=TopKArrEngine,
         ]
     ] = None,
@@ -1364,7 +1471,7 @@ def topk_topp_sampling_from_prob_cluster[
         TileTensor[
             .float32,
             TopPArrLayoutType,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=TopPArrEngine,
         ]
     ] = None,
@@ -1372,12 +1479,12 @@ def topk_topp_sampling_from_prob_cluster[
         TileTensor[
             .float32,
             TemperatureLayoutType,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=TemperatureEngine,
         ]
     ] = None,
     min_p: Optional[
-        TileTensor[.float32, MinPLayoutType, ImmutAnyOrigin, Engine=MinPEngine]
+        TileTensor[.float32, MinPLayoutType, ImmAnyOrigin, Engine=MinPEngine]
     ] = None,
     out_dist: Optional[
         TileTensor[
@@ -1389,7 +1496,7 @@ def topk_topp_sampling_from_prob_cluster[
 
     Performs stochastic sampling considering only tokens that satisfy both the
     top-k count constraint AND the top-p nucleus constraint. When top_p_val is
-    1.0 (default) this behaves identically to topk_sampling_from_prob.
+    1.0 (default) this behaves identically to top-k sampling alone.
 
     When `emit_dist` is set, the masked renormalized distribution is written
     to `out_dist` as well; see the kernel docstring. A batch too small to
@@ -1458,17 +1565,17 @@ def topk_topp_sampling_from_prob_cluster[
     comptime assert probs.rank == 2, "probs rank must be 2"
     comptime assert output.rank == 1, "output rank must be 1"
 
-    var shape = coord_to_index_list(probs.layout.shape_coord())
-    var batch_size = shape[0]
-    var d = shape[1]
+    var shape = probs.layout.shape_coord()
+    var batch_size = Int(shape[0])
+    var d = Int(shape[1])
 
     def trace_information() {imm} -> String:
         return String(";").join(
             Span(
                 [
                     trace_arg("probs", shape, dtype),
-                    "top_k_val=" + String(top_k_val),
-                    "top_p_val=" + String(top_p_val),
+                    String(t"top_k_val={top_k_val}"),
+                    String(t"top_p_val={top_p_val}"),
                 ]
             )
         )
@@ -1476,10 +1583,10 @@ def topk_topp_sampling_from_prob_cluster[
     with Trace[TraceLevel.OP, target=StaticString("gpu")](
         "topk_topp_sampling_from_prob",
         Trace[TraceLevel.OP]._get_detail_str(trace_information),
-        task_id=Int(ctx.id()),
+        task_id=Int(ctx.device().id),
     ):
-        var out_shape = coord_to_index_list(output.layout.shape_coord())
-        if out_shape[0] != batch_size:
+        var out_shape = output.layout.shape_coord()
+        if Int(out_shape[0]) != batch_size:
             raise Error("output batch size must match probs batch size")
 
         # Use up to 8 elements per vector to minimize the number of chunks
@@ -1489,48 +1596,44 @@ def topk_topp_sampling_from_prob_cluster[
         var vec_size = gcd(8, d)
 
         var indices_ptr: Optional[
-            ImmPointer[Scalar[out_idx_type], ImmutAnyOrigin]
+            ImmPointer[Scalar[out_idx_type], ImmAnyOrigin]
         ] = None
-        if case .Some(indices) = indices:
-            indices_ptr = indices.ptr
+        if case .some(indices) = indices:
+            indices_ptr = indices.unsafe_ptr()
 
         var top_k_ptr: Optional[
-            ImmPointer[Scalar[out_idx_type], ImmutAnyOrigin]
+            ImmPointer[Scalar[out_idx_type], ImmAnyOrigin]
         ] = None
-        if case .Some(top_k_arr) = top_k_arr:
-            top_k_ptr = top_k_arr.ptr
+        if case .some(top_k_arr) = top_k_arr:
+            top_k_ptr = top_k_arr.unsafe_ptr()
 
-        var top_p_ptr: Optional[ImmPointer[Float32, ImmutAnyOrigin]] = None
-        if case .Some(top_p_arr) = top_p_arr:
-            top_p_ptr = top_p_arr.ptr
+        var top_p_ptr: Optional[ImmPointer[Float32, ImmAnyOrigin]] = None
+        if case .some(top_p_arr) = top_p_arr:
+            top_p_ptr = top_p_arr.unsafe_ptr()
 
-        var seed_ptr: Optional[ImmPointer[UInt64, ImmutAnyOrigin]] = None
-        if case .Some(rng_seed) = rng_seed:
-            seed_ptr = rng_seed.ptr
+        var seed_ptr: Optional[ImmPointer[UInt64, ImmAnyOrigin]] = None
+        if case .some(rng_seed) = rng_seed:
+            seed_ptr = rng_seed.unsafe_ptr()
 
-        var temperature_ptr: Optional[
-            ImmPointer[Float32, ImmutAnyOrigin]
-        ] = None
-        if case .Some(temperature) = temperature:
-            temperature_ptr = temperature.ptr
+        var temperature_ptr: Optional[ImmPointer[Float32, ImmAnyOrigin]] = None
+        if case .some(temperature) = temperature:
+            temperature_ptr = temperature.unsafe_ptr()
 
-        var min_p_ptr: Optional[ImmPointer[Float32, ImmutAnyOrigin]] = None
-        if case .Some(min_p) = min_p:
-            min_p_ptr = min_p.ptr
+        var min_p_ptr: Optional[ImmPointer[Float32, ImmAnyOrigin]] = None
+        if case .some(min_p) = min_p:
+            min_p_ptr = min_p.unsafe_ptr()
 
         var dist_ptr: Optional[
             MutPointer[Scalar[dist_dtype], MutAnyOrigin]
         ] = None
 
         comptime if emit_dist:
-            if not out_dist:
+            guard case .some(dist) = out_dist else:
                 raise Error("out_dist is required when emit_dist is set")
-            var dist_shape = coord_to_index_list(
-                out_dist.unsafe_value().layout.shape_coord()
-            )
-            if dist_shape[0] != batch_size or dist_shape[1] != d:
+            var dist_shape = dist.layout.shape_coord()
+            if Int(dist_shape[0]) != batch_size or Int(dist_shape[1]) != d:
                 raise Error("out_dist shape must match probs shape")
-            dist_ptr = out_dist.unsafe_value().ptr
+            dist_ptr = dist.unsafe_ptr()
 
         # A speculative-decoding step that skips its drafter samples zero
         # draft rows, and a zero grid is rejected by `enqueue_function`.
@@ -1552,6 +1655,7 @@ def topk_topp_sampling_from_prob_cluster[
                 ):
                     cluster_size = c
 
+        @__allow_legacy_any_origin_fields
         def launch_cluster[
             vec_size: Int, deterministic: Bool, cluster_size: Int
         ]() raises {imm}:
@@ -1596,6 +1700,7 @@ def topk_topp_sampling_from_prob_cluster[
                     attributes=pdl_launch_attributes(PDLLevel.ON),
                 )
 
+        @__allow_legacy_any_origin_fields
         def launch_single[vec_size: Int, deterministic: Bool]() raises {imm}:
             comptime kernel = TopKTopPSamplingFromProbKernel[
                 probs.LayoutType,
@@ -1628,6 +1733,7 @@ def topk_topp_sampling_from_prob_cluster[
                 temperature_ptr,
                 min_p_ptr,
                 Optional[MutPointer[Int32, MutAnyOrigin]](None),
+                Optional[MutPointer[UInt64, MutAnyOrigin]](None),
                 grid_dim=batch_size,
                 block_dim=block_size,
                 attributes=pdl_launch_attributes(PDLLevel.ON),

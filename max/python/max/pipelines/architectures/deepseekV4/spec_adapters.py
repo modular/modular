@@ -23,12 +23,12 @@ makes.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from max.graph import DeviceRef, TensorValue, ops
 from max.nn.kv_cache import PagedCacheValues
-from max.nn.layer import Module
-from max.nn.transformer import ReturnHiddenStates
+from max.nn.legacy.layer import Module
+from max.nn.outputs import ReturnHiddenStates
 from max.pipelines.speculative.block_driver import (
     Accepted,
     BlockBatch,
@@ -85,7 +85,12 @@ def _leaves(
     batch: BlockBatch, window: list[PagedCacheValues]
 ) -> dict[str, list[PagedCacheValues]]:
     """The trunk's leaves by key, the window leaf as given."""
-    return {PRIMARY_KV: window, **batch.passthrough_kv}
+    return {
+        PRIMARY_KV: window,
+        # The passthrough field's union is wider than the paged leaves the
+        # trunk stores; the cast names the leaf type the merge keeps.
+        **cast("dict[str, list[PagedCacheValues]]", batch.passthrough_kv),
+    }
 
 
 class _Verify:

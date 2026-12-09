@@ -98,13 +98,7 @@ struct _Clock(ImplicitlyCopyable, Movable):
 
     def mark(self, label: StaticString):
         """Prints `label` stamped with the time since the run began."""
-        print(
-            "[",
-            Float64(monotonic() - self._start_ns) / 1.0e6,
-            "ms ] ",
-            label,
-            sep="",
-        )
+        print(t"[{Float64(monotonic() - self._start_ns) / 1.0e6}ms ] {label}")
 
     def elapsed_sec(self) -> Float64:
         """Seconds since the run began."""
@@ -189,8 +183,8 @@ def _make_call[
 
 
 def _spin_and_release(
-    ctx0: DeviceContext,
-    ctx1: DeviceContext,
+    ctx0: DeviceContext[],
+    ctx1: DeviceContext[],
     flag: MutPointer[Int32, MutAnyOrigin],
     clock: _Clock,
 ) -> Optional[Error]:
@@ -202,6 +196,7 @@ def _spin_and_release(
     """
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def launch[index: Int]() raises {imm ctx0, imm ctx1, imm flag, imm clock}:
         comptime if index == 0:
             _enqueue_spinner(ctx0, flag, clock)
@@ -247,7 +242,7 @@ def _assert_no_stall(clock: _Clock) raises:
     )
 
 
-def _run_round[call: Int](ctx0: DeviceContext, ctx1: DeviceContext) raises:
+def _run_round[call: Int](ctx0: DeviceContext[], ctx1: DeviceContext[]) raises:
     """Lands the round's call in the collective's launch window.
 
     Parameters:
@@ -271,7 +266,7 @@ def _run_round[call: Int](ctx0: DeviceContext, ctx1: DeviceContext) raises:
     var tg = TaskGroup()
     # Resolved before the coroutine exists: a raise between the two would
     # abandon it, and Coroutine is not implicitly destroyable.
-    var caller_worker = task_id_for_device(Int(ctx1.id()))
+    var caller_worker = task_id_for_device(Int(ctx1.device().id))
 
     @inline(.always)
     __async def lane() {var} -> None:
@@ -285,6 +280,10 @@ def _run_round[call: Int](ctx0: DeviceContext, ctx1: DeviceContext) raises:
 
     var collective_error = _spin_and_release(ctx0, ctx1, flag, clock)
     tg.wait()
+    # The coroutine reads the closure's captures, but `TaskGroup` drops the
+    # coroutine's origins (MOCO-771), so nothing else keeps `lane` alive
+    # until the task finishes.
+    _ = lane
     clock.mark("lane: joined")
     if collective_error:
         raise collective_error.take()

@@ -65,10 +65,18 @@ typedef M_driver_status_t (*M_driver_device_get_func_ptr_t)(
  * - "name": null-terminated device name string. The value parameter is a
  *   `char *` buffer; the plugin writes up to 256 bytes including the
  *   terminator.
+ * - "arch": null-terminated compile-target architecture name, written like
+ *   "name". Optional; a plugin whose target the host derives omits it.
  * - "host_unified": write an `int64_t`, 1 when the device and the host draw
  *   from one physical memory pool. Hardware topology, not addressability.
  * - "max_allocation_size": write a `uint64_t`, the largest single allocation
  *   in bytes. Optional; without it, callers assume the context's total memory.
+ * - "max_queues_per_context": write an `int64_t`, the most queues one context
+ *   can hold at once; `M_driver_queue_create` fails past it. Optional; without
+ *   it, callers assume no fixed limit.
+ * - "max_contexts_per_device": write an `int64_t`, the most contexts the device
+ *   can hold at once; `M_driver_context_create` fails past it. Optional;
+ *   without it, callers assume no fixed limit.
  */
 #define M_DRIVER_DEVICE_PROPERTY_MAX_LEN 256
 #define M_DRIVER_DEVICE_PROPERTY_DLPACK_DEVICE "dlpack_device"
@@ -77,6 +85,9 @@ typedef M_driver_status_t (*M_driver_device_get_func_ptr_t)(
 #define M_DRIVER_DEVICE_PROPERTY_ARCH "arch"
 #define M_DRIVER_DEVICE_PROPERTY_HOST_UNIFIED "host_unified"
 #define M_DRIVER_DEVICE_PROPERTY_MAX_ALLOCATION_SIZE "max_allocation_size"
+#define M_DRIVER_DEVICE_PROPERTY_MAX_QUEUES_PER_CONTEXT "max_queues_per_context"
+#define M_DRIVER_DEVICE_PROPERTY_MAX_CONTEXTS_PER_DEVICE                       \
+  "max_contexts_per_device"
 
 /**
  * Retrieve an integer-valued property of a device, as 64-bit integer.

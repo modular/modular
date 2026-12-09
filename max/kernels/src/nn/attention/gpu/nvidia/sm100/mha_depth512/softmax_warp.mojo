@@ -54,7 +54,6 @@ from linalg.matmul.gpu.sm100_structured.structured_kernels.tmem import (
     TmemAddress,
 )
 from layout.swizzle import make_swizzle
-from layout.tensor_core_async import tile_layout_k_major
 from layout.tma_async import RaggedTMA3DTile
 from max.gpu.host.nvidia.tma import TensorMapSwizzle
 from nn.attention.gpu.nvidia.sm100.attention_utils import (
@@ -74,7 +73,6 @@ from nn.attention.gpu.nvidia.sm100.attention_utils import (
 )
 from nn.attention.mha_mask import MHAMask, TileMaskStatus, MaskStrategy
 from nn.attention.gpu.nvidia.common import OptionalPointer
-from std.utils.index import Index
 from std.utils.static_tuple import StaticTuple
 from .barriers import Depth512MBars
 from .config import Depth512SM100Config
@@ -178,6 +176,7 @@ def depth512_scale_write_output[
 
     # ---- Helper: load from TMEM, scale, write to SMEM --------------------
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def read_scale_write(
         o_tmem: TmemAddress,
         col_base: Int,
@@ -436,7 +435,7 @@ def depth512_softmax[
     # ---- SMEM pointers ---------------------------------------------------
     var p_smem = smem.p_smem()
     var correction_smem = smem.correction_smem()
-    # P SMEM must match tile_layout_k_major[BM, BN] for the MMA descriptor.
+    # P SMEM must match tile_layout_k_major_typed for the MMA descriptor.
     # The layout is hierarchical: BN/sw_K outer blocks of [BM, sw_K] each.
     # Decompose col into k_block + inner, swizzle only the inner part.
     comptime p_swizzle = make_swizzle[qkv_dtype, config.swizzle_mode]()
@@ -499,6 +498,7 @@ def depth512_softmax[
         )
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def exchange_reduce[
         op: StringLiteral,  # "max" or "add"
     ](partial_val: Float32) {imm} -> Float32:
@@ -630,6 +630,7 @@ def depth512_softmax[
     # score_to_logit_ratio, then write P to SMEM in batches.
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def store_exp(row_max: Float32) {imm} -> f32x2:
         comptime exp_simd = 2
         comptime vs_len = effective_bn // exp_simd
@@ -796,6 +797,7 @@ def depth512_softmax[
     var s_nxt_tmem = s_even_tmem
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def main_loop_body[
         mask_strategy: MaskStrategy
     ]() {
@@ -893,8 +895,8 @@ def depth512_softmax[
                 break
             var cur_mask_status = mask.status(
                 seq_id,
-                Index[dtype=.int32](Int(score_row), Int(kv_row)),
-                Index[dtype=.int32](PairBM_mask, BN),
+                (Int(score_row), Int(kv_row)),
+                (Int(PairBM_mask), Int(BN)),
             )
             if cur_mask_status == TileMaskStatus.FULL_MASK:
                 continue

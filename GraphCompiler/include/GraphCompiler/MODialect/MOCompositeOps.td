@@ -31,52 +31,134 @@ class MO_CompositeOp<string mnemonic, list<Trait> traits = []>
 }
 
 //===----------------------------------------------------------------------===//
-// ReduceRMSNormRoPEOp
+// ReduceRMSNormOp
 //===----------------------------------------------------------------------===//
 
-def MOComposite_ReduceRMSNormRoPEOp : MO_CompositeOp<"rms_norm_rope", [
-  Pure,
+def MOComposite_ReduceRMSNormOp : MO_CompositeOp<"reduce.rms_norm", [
+  AllDTypesMatch<["input", "result"]>,
+  AllShapeAttrsMatch<["input", "result"]>,
   MO_SingleDevice,
-  MO_ParamDeclaration,
+  Pure,
 ]> {
-  let hasVerifier = 1;
-  let summary = "Fused RMS normalization with Rotary Position Embedding";
+  let summary = "RMS normalization operation";
   let description = [{
-      normed = rms_norm(input, weight, epsilon, weight_offset)
-      x1, x2 = split(normed, axis=-1)
-      rotated = concat(-x2, x1, axis=-1)
-      result = normed * cos_vals + rotated * sin_vals
+    Computes `input / sqrt(mean(input^2) + epsilon) * (weight + weight_offset)`.
+
+    A composite: MO patterns fuse it with its neighbors (a residual add,
+    RoPE, an allreduce, a quantize). A target that registers a kernel for it
+    runs that kernel; elsewhere `mo-decompose-composites` replaces it with
+    the ops it is made of.
+
+    `epsilon` and `weight_offset` are compile-time constants: targets that
+    need scalar constants as attributes cannot take them as operands.
+
+    `multiply_before_cast` false (Llama-style) casts to the output dtype
+    before multiplying by the weight; true (Gemma-style) multiplies first.
 
     Example:
 
     ```mlir
-      %result = mo.composite.rms_norm_rope(%input, %weight, %cos_vals,
-                                           %sin_vals)
+      %res = mo.composite.reduce.rms_norm(%input, %weight)
         {epsilon = #M.dense_array<9.99999997E-7> : tensor<f32>,
          weight_offset = #M.dense_array<0.0> : tensor<f32>,
          multiply_before_cast = false} :
-        (!mo.tensor<[2, 3, 128], bf16, gpu:0>, !mo.tensor<[128], bf16, gpu:0>,
-         !mo.tensor<[2, 3, 128], f32, gpu:0>, !mo.tensor<[2, 3, 128], f32, gpu:0>)
-        -> !mo.tensor<[2, 3, 128], bf16, gpu:0>
+        (!mo.tensor<[2, 3], bf16, gpu:0>, !mo.tensor<[3], bf16, gpu:0>)
+        -> !mo.tensor<[2, 3], bf16, gpu:0>
     ```
   }];
 
   let arguments = (ins
     MO_Tensor:$input,
     MO_Tensor:$weight,
-    MO_Tensor:$cosVals,
-    MO_Tensor:$sinVals,
     MO_F32ScalarAttr:$epsilon,
     MO_F32ScalarAttr:$weight_offset,
-    BoolAttr:$multiply_before_cast,
-    MO_ParamDecls:$outputParamDecls
+    BoolAttr:$multiply_before_cast
   );
   let results = (outs MO_Tensor:$result);
+  let hasVerifier = 1;
   let assemblyFormat = [{
-    `` custom<ParamDecls>($outputParamDecls) `(` operands `)`
+    `(` operands `)`
     `{` `epsilon` `=` $epsilon `,` `weight_offset` `=` $weight_offset `,`
     `multiply_before_cast` `=` $multiply_before_cast `}` attr-dict `:`
     functional-type(operands, results)
+  }];
+}
+
+//===----------------------------------------------------------------------===//
+// ReduceLayerNormOp
+//===----------------------------------------------------------------------===//
+
+def MOComposite_ReduceLayerNormOp : MO_CompositeOp<"reduce.layer_norm", [
+  AllDTypesMatch<["input", "result"]>,
+  AllShapeAttrsMatch<["input", "result"]>,
+  MO_SingleDeviceWithHostOperands<["epsilon"]>,
+  Pure,
+]> {
+  let summary = "Layer normalization operation";
+  let description = [{
+    Normalizes over the last dimension of `input`; `gamma` and `beta` have
+    shape [channels], the size of that dimension:
+
+      result = (input - mean(input)) / sqrt(var(input) + epsilon) * gamma + beta
+
+    A composite: MO patterns fuse it with its neighbors (RoPE). A target that
+    registers a kernel for it runs that kernel; elsewhere
+    `mo-decompose-composites` replaces it with the ops it is made of.
+
+    Example:
+
+    ```mlir
+      %res = mo.composite.reduce.layer_norm(%input, %gamma, %beta, %epsilon) :
+        (!mo.tensor<[2, 3], f32>, !mo.tensor<[3], f32>, !mo.tensor<[3], f32>,
+         !mo.tensor<[], f32>) -> !mo.tensor<[2, 3], f32>
+    ```
+  }];
+
+  let arguments = (ins
+    MO_Tensor:$input,
+    MO_Tensor:$gamma,
+    MO_Tensor:$beta,
+    MO_Tensor:$epsilon
+  );
+  let results = (outs MO_Tensor:$result);
+  let hasVerifier = 1;
+  let assemblyFormat = [{
+    `(` operands `)` attr-dict `:`
+    functional-type(operands, results)
+  }];
+}
+
+//===----------------------------------------------------------------------===//
+// ReduceSoftmaxOp
+//===----------------------------------------------------------------------===//
+
+def MOComposite_ReduceSoftmaxOp : MO_CompositeOp<"reduce.softmax", [
+  AllDTypesMatch<["input", "result"]>,
+  AllShapeAttrsMatch<["input", "result"]>,
+  MO_SingleDevice,
+  Pure,
+]> {
+  let summary = "Softmax operation";
+  let description = [{
+    Returns `exp(x) / sum(exp(x))`, summing along `axis`.
+
+    A composite: a target that registers a kernel for it runs that kernel;
+    elsewhere `mo-decompose-composites` replaces it with the ops it is
+    made of.
+
+    Example:
+
+    ```mlir
+      %res = mo.composite.reduce.softmax(%arg) [axis = 1] :
+        (!mo.tensor<[2, 3], f32>) -> !mo.tensor<[2, 3], f32>
+    ```
+  }];
+
+  let arguments = (ins MO_Tensor:$input, IndexAttr:$axis);
+  let results = (outs MO_Tensor:$result);
+  let assemblyFormat = [{
+    `(` $input `)` `[` `axis` `=` $axis `]` attr-dict `:`
+    functional-type($input, results)
   }];
 }
 
@@ -135,7 +217,6 @@ def MOComposite_RopeRaggedOp : MO_CompositeOp<"rope.ragged", [
 def MOComposite_LayerNormRopeRaggedOp : MO_CompositeOp<"layer_norm_rope_ragged", [
   Pure,
   MO_SingleDeviceWithHostOperands<["epsilon"]>,
-  MO_ParamDeclaration,
 ]> {
   let summary = "Fused LayerNorm with partial ragged Rotary Position Embedding";
   let description = [{
@@ -169,61 +250,12 @@ def MOComposite_LayerNormRopeRaggedOp : MO_CompositeOp<"layer_norm_rope_ragged",
     MO_Tensor:$inputRowOffsets,
     MO_Tensor:$startPos,
     MO_Tensor:$freqsCis,
-    BoolAttr:$interleaved,
-    MO_ParamDecls:$outputParamDecls
+    BoolAttr:$interleaved
   );
   let results = (outs MO_Tensor:$result);
   let assemblyFormat = [{
-    `` custom<ParamDecls>($outputParamDecls) `(` operands `)`
+    `(` operands `)`
     `{` `interleaved` `=` $interleaved `}` attr-dict `:`
-    functional-type(operands, results)
-  }];
-}
-
-//===----------------------------------------------------------------------===//
-// ReduceRMSNormFusedResidualAddOp
-//===----------------------------------------------------------------------===//
-
-def MOComposite_ReduceRMSNormFusedResidualAddOp : MO_CompositeOp<"rms_norm_fused_residual_add", [
-  Pure,
-  MO_SingleDevice,
-  MO_ParamDeclaration,
-]> {
-  let summary = "Fused RMS norm with residual add operation";
-  let description = [{
-      intermediate = rms_norm(input, gamma1, epsilon1, weight_offset1) + residual_input
-      output = rms_norm(intermediate, gamma2, epsilon2, weight_offset2)
-
-    Example:
-
-    ```mlir
-      %output, %intermediate = mo.composite.rms_norm_fused_residual_add(
-          %input, %residual, %gamma1, %gamma2) {
-          epsilon1 = #M.dense_array<9.99999997E-7> : tensor<f32>, ...,
-          multiply_before_cast = false} :
-        (...) -> (!mo.tensor<[3, 2], f32>, !mo.tensor<[3, 2], f32>)
-    ```
-  }];
-
-  let arguments = (ins
-    MO_Tensor:$input,
-    MO_Tensor:$residualInput,
-    MO_Tensor:$gamma1,
-    MO_Tensor:$gamma2,
-    MO_F32ScalarAttr:$epsilon1,
-    MO_F32ScalarAttr:$epsilon2,
-    MO_F32ScalarAttr:$weight_offset1,
-    MO_F32ScalarAttr:$weight_offset2,
-    BoolAttr:$multiply_before_cast,
-    MO_ParamDecls:$outputParamDecls
-  );
-  let results = (outs MO_Tensor:$output, MO_Tensor:$intermediate);
-  let assemblyFormat = [{
-    `` custom<ParamDecls>($outputParamDecls) `(` operands `)`
-    `{` `epsilon1` `=` $epsilon1 `,` `epsilon2` `=` $epsilon2 `,`
-    `weight_offset1` `=` $weight_offset1 `,`
-    `weight_offset2` `=` $weight_offset2 `,`
-    `multiply_before_cast` `=` $multiply_before_cast `}` attr-dict `:`
     functional-type(operands, results)
   }];
 }
@@ -235,7 +267,6 @@ def MOComposite_ReduceRMSNormFusedResidualAddOp : MO_CompositeOp<"rms_norm_fused
 def MOComposite_RMSNormResidualAddOp : MO_CompositeOp<"rms_norm_residual_add", [
   Pure,
   MO_SingleDevice,
-  MO_ParamDeclaration,
 ]> {
   let summary = "Fused single-norm residual add + RMS norm operation";
   let description = [{
@@ -243,8 +274,7 @@ def MOComposite_RMSNormResidualAddOp : MO_CompositeOp<"rms_norm_residual_add", [
       output = rms_norm(intermediate, gamma, epsilon, weight_offset)
 
     The transformer/mamba pre-norm boundary, where `intermediate` is the next
-    block's residual. Unlike `rms_norm_fused_residual_add`, `input` is not
-    normalized first.
+    block's residual.
 
     Example:
 
@@ -264,12 +294,11 @@ def MOComposite_RMSNormResidualAddOp : MO_CompositeOp<"rms_norm_residual_add", [
     MO_Tensor:$gamma,
     MO_F32ScalarAttr:$epsilon,
     MO_F32ScalarAttr:$weight_offset,
-    BoolAttr:$multiply_before_cast,
-    MO_ParamDecls:$outputParamDecls
+    BoolAttr:$multiply_before_cast
   );
   let results = (outs MO_Tensor:$output, MO_Tensor:$intermediate);
   let assemblyFormat = [{
-    `` custom<ParamDecls>($outputParamDecls) `(` operands `)`
+    `(` operands `)`
     `{` `epsilon` `=` $epsilon `,` `weight_offset` `=` $weight_offset `,`
     `multiply_before_cast` `=` $multiply_before_cast `}` attr-dict `:`
     functional-type(operands, results)
@@ -324,6 +353,57 @@ def MOComposite_FusedMatmulAddOp : MO_DotBase<"composite.matmul_add", [MO_Compos
 }
 
 //===----------------------------------------------------------------------===//
+// MatmulSwiGLUOp and MatmulSwiGLUBiasOp
+//===----------------------------------------------------------------------===//
+
+def MOComposite_Rank1BF16Tensor : MO_ConfinedTensor<
+  [MO_HasAnyRankOfPred<[1]>,
+   CPred<"cast<::M::MO::TensorType>($_self).getElementType().isBF16()">],
+  "rank-1 tensor with bf16 elements">;
+def MOComposite_Rank2BF16Tensor : MO_ConfinedTensor<
+  [MO_HasAnyRankOfPred<[2]>,
+   CPred<"cast<::M::MO::TensorType>($_self).getElementType().isBF16()">],
+  "rank-2 tensor with bf16 elements">;
+
+def MOComposite_MatmulSwiGLUOp : MO_CompositeOp<"matmul_swiglu", [
+  Pure,
+  MO_SingleDevice,
+]> {
+  let summary = "Fused matrix multiplication and SwiGLU";
+  let description = [{
+    Multiplies `a` of shape [M, K] by the transpose of `permuted_b` of
+    shape [2H, K], then applies SwiGLU to produce a tensor of shape [M, H].
+    The rows of `permuted_b` are interleaved for the fused kernel.
+  }];
+  let arguments = (ins MOComposite_Rank2BF16Tensor:$a,
+                       MOComposite_Rank2BF16Tensor:$permuted_b);
+  let results = (outs MOComposite_Rank2BF16Tensor:$output);
+  let assemblyFormat = [{
+    `(` operands `)` attr-dict `:` functional-type(operands, results)
+  }];
+}
+
+def MOComposite_MatmulSwiGLUBiasOp : MO_CompositeOp<"matmul_swiglu_bias", [
+  Pure,
+  MO_SingleDevice,
+]> {
+  let summary = "Fused matrix multiplication, bias, and SwiGLU";
+  let description = [{
+    Multiplies `a` of shape [M, K] by the transpose of `permuted_b` of
+    shape [2H, K], adds `permuted_bias` of shape [2H], then applies SwiGLU
+    to produce a tensor of shape [M, H]. The weight rows and bias elements
+    are interleaved for the fused kernel.
+  }];
+  let arguments = (ins MOComposite_Rank2BF16Tensor:$a,
+                       MOComposite_Rank2BF16Tensor:$permuted_b,
+                       MOComposite_Rank1BF16Tensor:$permuted_bias);
+  let results = (outs MOComposite_Rank2BF16Tensor:$output);
+  let assemblyFormat = [{
+    `(` operands `)` attr-dict `:` functional-type(operands, results)
+  }];
+}
+
+//===----------------------------------------------------------------------===//
 // AllReduceAddRMSNormQuantFP8Op
 //===----------------------------------------------------------------------===//
 
@@ -336,7 +416,11 @@ def MOComposite_AllReduceAddRMSNormQuantFP8Op : MO_DistributedOp<"composite.dist
   let description = [{
     Sum-reduces same-shaped per-device inputs, adds the residual, then applies
     RMSNorm and dynamic FP8 quantization. Returns the quantized output, its
-    scale, and the post-add residual.
+    scale, and the post-add residual. The scale is one per row; a quantize
+    with a narrower scale group stays unfused.
+
+    `multiply_before_cast` is the fused `mo.composite.reduce.rms_norm`'s cast order. It
+    may be false only when the output is not quantized.
   }];
   let arguments = (ins
     Variadic<MO_Tensor>:$inputs,
@@ -346,7 +430,8 @@ def MOComposite_AllReduceAddRMSNormQuantFP8Op : MO_DistributedOp<"composite.dist
     Variadic<MO_RankedScalarFloatTensor>: $scaleUb,
     MO_Chain:$inChain,
     MO_F32ScalarAttr:$epsilon,
-    MO_F32ScalarAttr:$weight_offset
+    MO_F32ScalarAttr:$weight_offset,
+    BoolAttr:$multiply_before_cast
   );
   let results = (outs
     Variadic<MO_Tensor>:$output,
@@ -356,8 +441,107 @@ def MOComposite_AllReduceAddRMSNormQuantFP8Op : MO_DistributedOp<"composite.dist
   );
   let assemblyFormat = [{
     `(` operands `)`
-    `{` `epsilon` `=` $epsilon `,` `weight_offset` `=` $weight_offset `}`
+    `{` `epsilon` `=` $epsilon `,` `weight_offset` `=` $weight_offset `,`
+    `multiply_before_cast` `=` $multiply_before_cast `}`
     attr-dict `:` functional-type(operands, results)
+  }];
+}
+
+//===----------------------------------------------------------------------===//
+// AllReduceRMSNormFusedScaledResidualAddOp
+//===----------------------------------------------------------------------===//
+
+def MOComposite_AllReduceRMSNormFusedScaledResidualAddOp : MO_DistributedOp<"composite.distributed.allreduce_rms_norm_fused_scaled_residual_add", [
+  MO_MultiDevice,
+  MO_CompositeOpTrait
+]> {
+  string cppNamespace = MODialect.cppNamespace # "::Composite";
+  let summary = "Fused AllreduceSum + scaled sandwich norm across N devices.";
+  let description = [{
+    Sum-reduces same-shaped per-device inputs, then on every device:
+
+      intermediate = (rms_norm(summed, gamma1) + residual) * scale
+      output       = rms_norm(intermediate, gamma2)
+
+    `scale` holds one element, broadcast over `intermediate`. Returns `output`
+    and, as `outResidual`, `intermediate`.
+
+    The first norm takes `epsilon1` and the second `epsilon2`.
+    Both take `weight_offset` and `multiply_before_cast`.
+    All four are as `mo.composite.reduce.rms_norm` defines them.
+  }];
+  let arguments = (ins
+    Variadic<MO_Tensor>:$inputs,
+    Variadic<MO_Buffer>:$signalBuffers,
+    Variadic<MO_Tensor>:$residual,
+    Variadic<MO_Tensor>:$gamma1,
+    Variadic<MO_Tensor>:$gamma2,
+    Variadic<MO_Tensor>:$scale,
+    F32Attr:$epsilon1,
+    F32Attr:$epsilon2,
+    F32Attr:$weight_offset,
+    BoolAttr:$multiply_before_cast,
+    MO_Chain:$inChain
+  );
+  let results = (outs
+    Variadic<MO_Tensor>:$output,
+    Variadic<MO_Tensor>:$outResidual,
+    MO_Chain:$outChain
+  );
+  let assemblyFormat = [{
+    `(` operands `)`
+    `{` `epsilon1` `=` $epsilon1 `,` `epsilon2` `=` $epsilon2 `,`
+    `weight_offset` `=` $weight_offset `,`
+    `multiply_before_cast` `=` $multiply_before_cast `}` attr-dict `:`
+    functional-type(operands, results)
+  }];
+}
+
+//===----------------------------------------------------------------------===//
+// AllReduceRMSNormFusedResidualAddOp
+//===----------------------------------------------------------------------===//
+
+def MOComposite_AllReduceRMSNormFusedResidualAddOp : MO_DistributedOp<"composite.distributed.allreduce_rms_norm_fused_residual_add", [
+  MO_MultiDevice,
+  MO_CompositeOpTrait
+]> {
+  string cppNamespace = MODialect.cppNamespace # "::Composite";
+  let summary = "Fused AllreduceSum + sandwich norm across N devices.";
+  let description = [{
+    Sum-reduces same-shaped per-device inputs, then on every device:
+
+      intermediate = rms_norm(summed, gamma1) + residual
+      output       = rms_norm(intermediate, gamma2)
+
+    Returns `output` and, as `outResidual`, `intermediate`.
+
+    The first norm takes `epsilon1` and the second `epsilon2`.
+    Both take `weight_offset` and `multiply_before_cast`.
+    All four are as `mo.composite.reduce.rms_norm` defines them.
+  }];
+  let arguments = (ins
+    Variadic<MO_Tensor>:$inputs,
+    Variadic<MO_Buffer>:$signalBuffers,
+    Variadic<MO_Tensor>:$residual,
+    Variadic<MO_Tensor>:$gamma1,
+    Variadic<MO_Tensor>:$gamma2,
+    F32Attr:$epsilon1,
+    F32Attr:$epsilon2,
+    F32Attr:$weight_offset,
+    BoolAttr:$multiply_before_cast,
+    MO_Chain:$inChain
+  );
+  let results = (outs
+    Variadic<MO_Tensor>:$output,
+    Variadic<MO_Tensor>:$outResidual,
+    MO_Chain:$outChain
+  );
+  let assemblyFormat = [{
+    `(` operands `)`
+    `{` `epsilon1` `=` $epsilon1 `,` `epsilon2` `=` $epsilon2 `,`
+    `weight_offset` `=` $weight_offset `,`
+    `multiply_before_cast` `=` $multiply_before_cast `}` attr-dict `:`
+    functional-type(operands, results)
   }];
 }
 
@@ -405,79 +589,41 @@ def MOComposite_BundledAllReduceAddRMSNormQuantFP8Op : MO_CompositeOp<
 }
 
 //===----------------------------------------------------------------------===//
-// Flash attention ops
+// QuantizeDynamicScaledFP8Op
 //===----------------------------------------------------------------------===//
-//
-// Each is a 1:1 wrapper around an existing flash-attention kernel. Splitting
-// per (device, mask) keeps each kernel's signature and avoids dispatch in the
-// graph compiler.
 
-def MOComposite_NoMaskFlashAttentionCPUOp
-    : MO_CompositeOp<"no_mask_flash_attention_cpu", [
-  MO_SingleDeviceWithHostOperands<["scale"]>,
+def MOComposite_QuantizeDynamicScaledFP8Op
+    : MO_CompositeOp<"quantize_dynamic_scaled_fp8", [
+  Pure,
+  MO_SingleDeviceWithHostOperands<["scaleUb"]>,
 ]> {
-  let summary = "Fused multi-head (flash) attention on CPU, without a mask";
+  let summary = "Dynamic-scaled FP8 quantize";
   let description = [{
-    Fused scaled-dot-product attention (`softmax(Q @ K^T * scale) @ V`) on CPU
-    with no attention mask. `scale` is a host scalar (`f32`). Lowers 1:1 to the
-    `no_mask_flash_attention_cpu` kernel.
-  }];
-  let arguments = (ins
-    MO_Tensor:$query,
-    MO_Tensor:$key,
-    MO_Tensor:$value,
-    MO_Tensor:$scale
-  );
-  let results = (outs MO_Tensor:$result);
-  let assemblyFormat = [{
-    `(` operands `)` attr-dict `:` functional-type(operands, results)
-  }];
-}
+      output, scales = quantize_dynamic_scaled_float8(input, scale_ub)
 
-def MOComposite_MaskedFlashAttentionCPUOp
-    : MO_CompositeOp<"masked_flash_attention_cpu", [
-  MO_SingleDeviceWithHostOperands<["scale"]>,
-]> {
-  let summary = "Fused multi-head (flash) attention on CPU, with a mask";
-  let description = [{
-    Fused scaled-dot-product attention (`softmax(Q @ K^T * scale + mask) @ V`)
-    on CPU. `scale` is a host scalar (`f32`). Lowers 1:1 to the
-    `with_mask_flash_attention_cpu` kernel.
-  }];
-  let arguments = (ins
-    MO_Tensor:$query,
-    MO_Tensor:$key,
-    MO_Tensor:$value,
-    MO_Tensor:$mask,
-    MO_Tensor:$scale
-  );
-  let results = (outs MO_Tensor:$result);
-  let assemblyFormat = [{
-    `(` operands `)` attr-dict `:` functional-type(operands, results)
-  }];
-}
+    `input` is `[rows, cols]`. Each group of `group_size_or_per_token`
+    columns of a row gets one scale, its max-abs over the FP8 maximum,
+    capped at `scale_ub`; `-1` gives one scale per row. When set,
+    `amax_floor` floors each group's max-abs first. GPU only.
 
-def MOComposite_MaskedFlashAttentionGPUOp
-    : MO_CompositeOp<"masked_flash_attention_gpu", [
-  MO_SingleDeviceWithHostOperands<["scale"]>,
-]> {
-  let summary = "Fused multi-head (flash) attention on GPU, with a mask";
-  let description = [{
-    Fused scaled-dot-product attention (`softmax(Q @ K^T * scale + mask) @ V`)
-    on GPU. `scale` is a host scalar (`f32`). Lowers 1:1 to the
-    `masked_flash_attention_gpu` kernel.
+    The fusion patterns that fold an `mo.composite.reduce.rms_norm` (and an
+    allreduce and add) into the quantize match this op.
   }];
+
   let arguments = (ins
-    MO_Tensor:$query,
-    MO_Tensor:$key,
-    MO_Tensor:$value,
-    MO_Tensor:$mask,
-    MO_Tensor:$scale
+    MO_Tensor:$input,
+    MO_Tensor:$scaleUb,
+    IndexAttr:$group_size_or_per_token,
+    OptionalAttr<MO_F32ScalarAttr>:$amax_floor
   );
-  let results = (outs MO_Tensor:$result);
+  let results = (outs MO_Tensor:$output, MO_Tensor:$scales);
   let assemblyFormat = [{
-    `(` operands `)` attr-dict `:` functional-type(operands, results)
+    `(` operands `)`
+    `{` `group_size_or_per_token` `=` $group_size_or_per_token
+    (`,` `amax_floor` `=` $amax_floor^)? `}`
+    attr-dict `:` functional-type(operands, results)
   }];
+  let hasVerifier = 1;
 }
 
 //===----------------------------------------------------------------------===//
@@ -495,7 +641,9 @@ def MOComposite_RMSNormFusedQuantizeDynamicScaledFP8Op
                  {multiply_before_cast = true}
       output, scale = quantize_dynamic_scaled_float8(normed, scale_ub)
 
-    `scale` is per-token. GPU only.
+    `scale` is per-token. GPU only. A target that registers a kernel for it
+    runs that kernel; elsewhere `mo-decompose-composites` replaces it
+    with the ops it is made of.
   }];
 
   let arguments = (ins
@@ -620,6 +768,13 @@ def MOComposite_DistributedReduceScatterRMSNormOp : MO_DistributedOp<"composite.
     into contiguous groups that reduce independently (TP-within-DP). It must
     be at least 2 and divide the device count. The builder always sets it;
     the `0` default is not usable.
+
+    A nonzero `quant_bits` (4 or 8) makes the reduce-scatter of shards too
+    large to fuse send each device's contribution to its peers quantized, in
+    groups of 32 elements: symmetric INT4 with a bf16 scale, or MXFP8. That is
+    lossy. Each device's own contribution and the residual stay exact. It
+    applies only to a full-world reduce-scatter (`group_size` equal to the
+    device count); the fused small-shard path never quantizes.
   }];
   let arguments = (ins
     Variadic<MO_Tensor>:$inputs,
@@ -630,7 +785,8 @@ def MOComposite_DistributedReduceScatterRMSNormOp : MO_DistributedOp<"composite.
     MO_F32ScalarAttr:$epsilon,
     MO_F32ScalarAttr:$weight_offset,
     DefaultValuedAttr<I64Attr, "0">:$group_size,
-    DefaultValuedAttr<BoolAttr, "false">:$has_residual
+    DefaultValuedAttr<BoolAttr, "false">:$has_residual,
+    DefaultValuedAttr<I64Attr, "0">:$quant_bits
   );
   let results = (outs
     Variadic<MO_Tensor>:$output,
@@ -640,7 +796,8 @@ def MOComposite_DistributedReduceScatterRMSNormOp : MO_DistributedOp<"composite.
   let assemblyFormat = [{
     `(` operands `)`
     `{` `epsilon` `=` $epsilon `,` `weight_offset` `=` $weight_offset `}`
-    `` custom<ReduceScatterRMSNormAttrs>($group_size, $has_residual)
+    `` custom<ReduceScatterRMSNormAttrs>($group_size, $has_residual,
+        $quant_bits)
     attr-dict `:` functional-type(operands, results)
   }];
 }
@@ -665,6 +822,12 @@ def MOComposite_DistributedAllGatherRMSNormOp : MO_DistributedOp<"composite.dist
     contiguous groups that gather independently (TP-within-DP), so each output
     is its group's tensor. It must be at least 2 and divide the device count.
     The builder always sets it; the `0` default is not usable.
+
+    `gather_axis` 1 gathers column shards (`[rows, cols / group_size]` each,
+    in rank order) instead of row shards. `round_offset_gamma` rounds
+    `gamma + weight_offset` to the input dtype before the f32 multiply, as a
+    norm that scales by a stored `1 + w` does. Either one always runs the
+    fused kernel.
   }];
   let arguments = (ins
     Variadic<MO_Tensor>:$inputs,
@@ -673,7 +836,9 @@ def MOComposite_DistributedAllGatherRMSNormOp : MO_DistributedOp<"composite.dist
     MO_Chain:$inChain,
     MO_F32ScalarAttr:$epsilon,
     MO_F32ScalarAttr:$weight_offset,
-    DefaultValuedAttr<I64Attr, "0">:$group_size
+    DefaultValuedAttr<I64Attr, "0">:$group_size,
+    DefaultValuedAttr<I64Attr, "0">:$gather_axis,
+    DefaultValuedAttr<BoolAttr, "false">:$round_offset_gamma
   );
   let results = (outs
     Variadic<MO_Tensor>:$output,
@@ -683,7 +848,52 @@ def MOComposite_DistributedAllGatherRMSNormOp : MO_DistributedOp<"composite.dist
   let assemblyFormat = [{
     `(` operands `)`
     `{` `epsilon` `=` $epsilon `,` `weight_offset` `=` $weight_offset `}`
-    (` ` `[` `group_size` `=` $group_size^ `]`)? attr-dict `:`
+    (` ` `[` `group_size` `=` $group_size^ `]`)?
+    (` ` `[` `gather_axis` `=` $gather_axis^ `]`)?
+    (` ` `[` `round_offset_gamma` `=` $round_offset_gamma^ `]`)? attr-dict `:`
+    functional-type(operands, results)
+  }];
+}
+
+def MOComposite_DistributedAllGatherGatedResidualRMSNormOp : MO_DistributedOp<"composite.distributed.allgather_gated_residual_rms_norm", [
+  MO_MultiDevice,
+  MO_CompositeOpTrait
+]> {
+  string cppNamespace = MODialect.cppNamespace # "::Composite";
+  let summary = "Fused column AllGather + gated residual boundary across N devices.";
+  let description = [{
+    Gathers each device's column shard of a branch (`[rows, cols / N]`, in
+    rank order) and joins it to that device's residual stream in the same
+    launch, as `gated_residual_rms_norm` does with a whole branch: the
+    branch's weightless norm (after scaling by `1 + postWeight` when
+    `scale_branch`), the gate's mix, and the next pre-norm, scaled by
+    `1 + normWeight`. Returns the new stream (`output`) and its norm
+    (`outNormed`), replicated. One full-world group, bf16 activations.
+  }];
+  let arguments = (ins
+    Variadic<MO_Tensor>:$inputs,
+    Variadic<MO_Buffer>:$signalBuffers,
+    Variadic<MO_Tensor>:$residual,
+    Variadic<MO_Tensor>:$postWeight,
+    Variadic<MO_Tensor>:$gate,
+    Variadic<MO_Tensor>:$normWeight,
+    MO_Chain:$inChain,
+    MO_F32ScalarAttr:$post_eps,
+    MO_F32ScalarAttr:$norm_eps,
+    MO_F32ScalarAttr:$temperature,
+    MO_F32ScalarAttr:$gate_eps,
+    BoolAttr:$scale_branch
+  );
+  let results = (outs
+    Variadic<MO_Tensor>:$output,
+    Variadic<MO_Tensor>:$outNormed,
+    MO_Chain:$outChain
+  );
+  let assemblyFormat = [{
+    `(` operands `)`
+    `{` `post_eps` `=` $post_eps `,` `norm_eps` `=` $norm_eps `,`
+    `temperature` `=` $temperature `,` `gate_eps` `=` $gate_eps `,`
+    `scale_branch` `=` $scale_branch `}` attr-dict `:`
     functional-type(operands, results)
   }];
 }
@@ -702,6 +912,13 @@ def MOComposite_DistributedAllGatherRMSNormQuantMXFP8Op : MO_DistributedOp<"comp
     interleave and NOT the preshuffled atom order `block_scaled_matmul_amd_preb`
     requires). Quantized from the bf16 written to `output`, so byte-identical
     to a standalone quantize. Same `group_size` contract.
+
+    When `gather_quant_only` is true and every group gathers at least ~1024
+    rows, each device norms and quantizes only its own row shard with its own
+    `gamma`, and the group gathers just `outQuant` and `outScale`; this
+    matches the default only when every device in a group holds the same
+    `gamma`. `output` and `outResidual` then hold valid values only in the
+    device's own rows, so consumers may read nothing else of them.
   }];
   let arguments = (ins
     Variadic<MO_Tensor>:$inputs,
@@ -710,7 +927,8 @@ def MOComposite_DistributedAllGatherRMSNormQuantMXFP8Op : MO_DistributedOp<"comp
     MO_Chain:$inChain,
     MO_F32ScalarAttr:$epsilon,
     MO_F32ScalarAttr:$weight_offset,
-    DefaultValuedAttr<I64Attr, "0">:$group_size
+    DefaultValuedAttr<I64Attr, "0">:$group_size,
+    DefaultValuedAttr<BoolAttr, "false">:$gather_quant_only
   );
   let results = (outs
     Variadic<MO_Tensor>:$output,
@@ -722,7 +940,8 @@ def MOComposite_DistributedAllGatherRMSNormQuantMXFP8Op : MO_DistributedOp<"comp
   let assemblyFormat = [{
     `(` operands `)`
     `{` `epsilon` `=` $epsilon `,` `weight_offset` `=` $weight_offset `}`
-    (` ` `[` `group_size` `=` $group_size^ `]`)? attr-dict `:`
+    (` ` `[` `group_size` `=` $group_size^ `]`)?
+    (` ` `[` `gather_quant_only` `=` $gather_quant_only^ `]`)? attr-dict `:`
     functional-type(operands, results)
   }];
 }
@@ -768,6 +987,154 @@ def MOComposite_DistributedAllGatherRMSNormQuantMXFP6Op : MO_DistributedOp<"comp
   }];
 }
 
+//===----------------------------------------------------------------------===//
+// DistributedAllReducePostNormResidualRMSNormOp
+//===----------------------------------------------------------------------===//
+
+def MOComposite_DistributedAllReducePostNormResidualRMSNormOp : MO_DistributedOp<"composite.distributed.allreduce_post_norm_residual_rms_norm", [
+  MO_MultiDevice,
+  MO_CompositeOpTrait
+]> {
+  string cppNamespace = MODialect.cppNamespace # "::Composite";
+  let summary = "Fused AllreduceSum + post-norm residual join across N devices.";
+  let description = [{
+    Sum-reduces same-shaped per-device inputs, norms the sum with `gamma`,
+    joins it to the replicated `residual` stream as
+    `mix[0] * normed + mix[1] * residual`, and norms the join with `gamma2`,
+    in one launch per device: a transformer block's post-norm, scaled
+    residual join and next pre-norm. Each product and the sum round to the
+    input dtype on their own, as the unfused ops do, and both norms multiply
+    by their weight in float32 before the cast. Returns the join (`joined`)
+    and its norm (`normed`), replicated.
+
+    `mix` is one `[2]` float32 tensor per device. bf16 in/out. A Lamport
+    kernel runs it with one block per row, in row chunks that each fit its
+    1 MiB workspace.
+  }];
+  let arguments = (ins
+    Variadic<MO_Tensor>:$inputs,
+    Variadic<MO_Buffer>:$signalBuffers,
+    Variadic<MO_Tensor>:$residual,
+    Variadic<MO_Tensor>:$gamma,
+    Variadic<MO_Tensor>:$gamma2,
+    Variadic<MO_Tensor>:$mix,
+    MO_Chain:$inChain,
+    MO_F32ScalarAttr:$epsilon
+  );
+  let results = (outs
+    Variadic<MO_Tensor>:$joined,
+    Variadic<MO_Tensor>:$normed,
+    MO_Chain:$outChain
+  );
+  let assemblyFormat = [{
+    `(` operands `)` `{` `epsilon` `=` $epsilon `}` attr-dict `:`
+    functional-type(operands, results)
+  }];
+}
+
+//===----------------------------------------------------------------------===//
+// DistributedAllReduceRMSNormOp
+//===----------------------------------------------------------------------===//
+
+def MOComposite_DistributedAllReduceRMSNormOp : MO_DistributedOp<"composite.distributed.allreduce_rms_norm", [
+  MO_MultiDevice,
+  MO_CompositeOpTrait
+]> {
+  string cppNamespace = MODialect.cppNamespace # "::Composite";
+  let summary = "Fused AllreduceSum + RMSNorm across N devices for a single device.";
+  let description = [{
+    Sum-reduces same-shaped per-device inputs and RMSNorm-normalizes the
+    reduced rows in the same launch, so the peer sum never takes a
+    global-memory round-trip through the collective's output. The norm runs
+    on the unrounded float32 sum, so it is not bit-identical to a standalone
+    allreduce (which rounds the sum to the input dtype) followed by a norm.
+
+    `multiply_before_cast` is the norm's gamma cast order, matching
+    `mo.composite.reduce.rms_norm`. bf16 or float32 in/out; no residual and
+    no quantization.
+    `gamma` is one operand per device, but every device must pass the same
+    replicated weight: the 2-stage dispatch arm normalizes each row shard
+    on its owner rank, so a gamma that differed per device would leak the
+    owner's into the other devices' outputs.
+
+    The op is shape-dispatched: small payloads take the fused kernel, and
+    large ones (where the fabric-bound plain allreduce wins) fall back to a
+    standalone allreduce into `summed` followed by a separate norm. Only
+    that arm writes `summed`; the fused arm's peer sum never materializes,
+    so callers that need the raw sum must use `allreduce.sum` instead.
+  }];
+  let arguments = (ins
+    Variadic<MO_Tensor>:$inputs,
+    Variadic<MO_Buffer>:$signalBuffers,
+    Variadic<MO_Tensor>:$gamma,
+    MO_Chain:$inChain,
+    MO_F32ScalarAttr:$epsilon,
+    MO_F32ScalarAttr:$weight_offset,
+    BoolAttr:$multiply_before_cast
+  );
+  let results = (outs
+    Variadic<MO_Tensor>:$output,
+    Variadic<MO_Tensor>:$summed,
+    MO_Chain:$outChain
+  );
+  let assemblyFormat = [{
+    `(` operands `)`
+    `{` `epsilon` `=` $epsilon `,` `weight_offset` `=` $weight_offset `,`
+    `multiply_before_cast` `=` $multiply_before_cast `}`
+    attr-dict `:` functional-type(operands, results)
+  }];
+}
+
+//===----------------------------------------------------------------------===//
+// DistributedAllReduceRMSNormExitConcatOp
+//===----------------------------------------------------------------------===//
+
+def MOComposite_DistributedAllReduceRMSNormExitConcatOp : MO_DistributedOp<"composite.distributed.allreduce_rms_norm_exit_concat", [
+  MO_MultiDevice,
+  MO_CompositeOpTrait
+]> {
+  string cppNamespace = MODialect.cppNamespace # "::Composite";
+  let summary = "Fused AllreduceSum + RMSNorm + exit SiTU-and-mul concat across N devices.";
+  let description = [{
+    Sum-reduces each device's float32 or bf16 `[rows, cols]` partial across the
+    devices, RMSNorm-normalizes every reduced row over all `cols` columns,
+    keeps that device's column shard of the normed row (`cols / N` columns,
+    rank `r` taking the `r`-th shard) rounded to bf16, and writes it beside
+    the SiTU-and-mul of the device's own `[rows, 2 * half]` gated projection
+    -- the activation a tensor-parallel latent MoE's exit GEMM reads. The
+    output is `[rows, cols / N + half]` per device, column-sharded.
+
+    The norm reads the peer sum rounded to the input dtype, as
+    `mo.distributed.allreduce.sum` writes it, and mirrors
+    `mo.composite.reduce.rms_norm`'s Llama form: `weight_offset` 0 and
+    `multiply_before_cast` False, i.e. `x * rsqrt(mean(x^2) + epsilon)` in
+    float32, rounded to the input dtype, times `gamma`, cast to bf16 last.
+
+    Every device must pass the same replicated `gamma`, since one device
+    normalizes the columns it holds for every other device's rows.
+  }];
+  let arguments = (ins
+    Variadic<MO_Tensor>:$inputs,
+    Variadic<MO_Buffer>:$signalBuffers,
+    Variadic<MO_Tensor>:$gammas,
+    Variadic<MO_Tensor>:$gateUp,
+    MO_Chain:$inChain,
+    MO_F32ScalarAttr:$epsilon,
+    MO_F32ScalarAttr:$beta,
+    MO_F32ScalarAttr:$linear_beta
+  );
+  let results = (outs
+    Variadic<MO_Tensor>:$output,
+    MO_Chain:$outChain
+  );
+  let assemblyFormat = [{
+    `(` operands `)`
+    `{` `epsilon` `=` $epsilon `,` `beta` `=` $beta `,`
+    `linear_beta` `=` $linear_beta `}`
+    attr-dict `:` functional-type(operands, results)
+  }];
+}
+
 // Grouped-matmul MoE FFN composite ops (NVFP4 expert-parallel path)
 //===----------------------------------------------------------------------===//
 //
@@ -798,6 +1165,12 @@ def MOComposite_GroupedMatmulSwigluNvfp4Op
     When `has_a_row_scales` is set, `a_row_scales` holds one bf16 scale per
     `hidden_states` row, applied with its expert scale before the SwiGLU.
     Otherwise it is an unread placeholder.
+
+    `max_total_m` is an upper bound on the `hidden_states` row count that the
+    MegaFFN fusion sizes its arrival buffer from when that count is dynamic;
+    0 means unknown. `prefill_dynamic_claim` asks a MegaFFN that this op fuses
+    into to claim its 2-CTA prefill tiles from a shared counter; see
+    `mo.composite.mega_ffn_nvfp4`. The kernel itself ignores both.
   }];
 
   let arguments = (ins
@@ -816,13 +1189,17 @@ def MOComposite_GroupedMatmulSwigluNvfp4Op
     DefaultValuedAttr<StrAttr, "\"silu\"">:$activation,
     MO_F32ScalarAttr:$swiglu_alpha,
     MO_F32ScalarAttr:$swiglu_limit,
-    DefaultValuedAttr<BoolAttr, "false">:$has_a_row_scales
+    DefaultValuedAttr<BoolAttr, "false">:$has_a_row_scales,
+    DefaultValuedAttr<I64Attr, "0">:$max_total_m,
+    DefaultValuedAttr<BoolAttr, "false">:$prefill_dynamic_claim
   );
   let results = (outs MO_Tensor:$c_packed, MO_Tensor:$c_swiglu_scales);
   let assemblyFormat = [{
     `(` operands `)`
     `` custom<GroupedMatmulSwigluNvfp4Attrs>($activation, $swiglu_alpha,
-                                             $swiglu_limit, $has_a_row_scales)
+                                             $swiglu_limit, $has_a_row_scales,
+                                             $max_total_m,
+                                             $prefill_dynamic_claim)
     attr-dict `:` functional-type(operands, results)
   }];
 }
@@ -870,7 +1247,7 @@ def MOComposite_GroupedMatmulBlockScaledOp
 
 def MOComposite_MegaFFNNvfp4Op : MO_CompositeOp<"mega_ffn_nvfp4", [
   // Not `Pure`: writes `arrival_count` in place. `getEffects` is hand-written
-  // in MOOps.cpp.
+  // in MOOpsTraits.cpp.
   DeclareOpInterfaceMethods<MO_MutableOpInterface>,
   DeclareOpInterfaceMethods<MemoryEffectsOpInterface>,
   MO_SingleDeviceWithHostOperands<[
@@ -901,6 +1278,12 @@ def MOComposite_MegaFFNNvfp4Op : MO_CompositeOp<"mega_ffn_nvfp4", [
 
     `gate_up_a_row_scales`/`has_gate_up_a_row_scales` are the gate-up leg's
     per-row input scales (see `mo.composite.grouped_matmul_swiglu_nvfp4`).
+
+    `prefill_dynamic_claim`, copied from the gate-up leg, makes the 2-CTA
+    prefill walk claim every tile from a shared counter instead of a
+    round-robin share. It is for a layer that runs beside a kernel holding
+    SMs, such as a pipeline stage's NCCL send: the round-robin walk stalls
+    until that kernel ends, the claimed walk does not.
   }];
 
   let arguments = (ins
@@ -922,12 +1305,14 @@ def MOComposite_MegaFFNNvfp4Op : MO_CompositeOp<"mega_ffn_nvfp4", [
     MO_Tensor:$down_num_active_experts,
     MO_Buffer:$arrival_count,
     MO_Chain:$inChain,
-    DefaultValuedAttr<BoolAttr, "false">:$has_gate_up_a_row_scales
+    DefaultValuedAttr<BoolAttr, "false">:$has_gate_up_a_row_scales,
+    DefaultValuedAttr<BoolAttr, "false">:$prefill_dynamic_claim
   );
   let results = (outs MO_Tensor:$output, MO_Chain:$outChain);
   let assemblyFormat = [{
     `(` operands `)`
     (` ` `[` `has_gate_up_a_row_scales` `=` $has_gate_up_a_row_scales^ `]`)?
+    (`prefill_dynamic_claim` `=` $prefill_dynamic_claim^)?
     attr-dict `:` functional-type(operands, results)
   }];
 }

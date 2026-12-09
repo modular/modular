@@ -24,6 +24,7 @@
 #include <filesystem>
 #include <memory>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -67,6 +68,7 @@ void bindGraphModule(nanobind::module_);
 void bindProfilerModule(nanobind::module_);
 void bindNIXLModule(nanobind::module_);
 void bindSafetensorsModule(nanobind::module_);
+void bindGGUFModule(nanobind::module_);
 void bindXXHashModule(nanobind::module_);
 void bindXGrammarModule(nanobind::module_);
 void bindMetricsModule(nanobind::module_);
@@ -80,6 +82,14 @@ void bindDLPackModule(nanobind::module_);
 // side-table.
 //===----------------------------------------------------------------------===//
 
+/// A custom op package failed to load or check, or a kernel doesn't match its
+/// call. Raised in Python as `max.graph.KernelRegistrationError`, a
+/// `ValueError`.
+class KernelRegistrationError : public std::runtime_error {
+public:
+  using std::runtime_error::runtime_error;
+};
+
 class Analysis : std::enable_shared_from_this<Analysis> {
 public:
   Analysis(nanobind::object context, std::vector<std::filesystem::path> paths);
@@ -89,7 +99,7 @@ public:
   void verifyCustomOp(MlirOperation op);
   void addPath(std::filesystem::path path);
   // Copy `mogg.kernel.decl` / `mogg.primitive.decl` ops and the
-  // `mogg.opaque_type_mapping` attribute from the analysis's standalone
+  // `mogg.kernel_decls_seeded` attribute from the analysis's standalone
   // module into `target`. Called by the compile path on a model's MLIR
   // module (a `ModuleOp` Operation) just before invoking the graph
   // compiler.
@@ -102,6 +112,10 @@ public:
   KernelTorchInfo kernelTorchInfo(const std::string &name);
   /// Whether the op bound to `name` has a registered `mogg.shape_func.decl`.
   bool hasShapeFunction(const std::string &name);
+  /// Whether a kernel registered as `name` applies to the device
+  /// `label`:`id`, by the device info of the module that holds `op`.
+  bool resolvesKernel(const std::string &name, MlirOperation op,
+                      const std::string &label, int64_t id);
 
 private:
   // Keep the Python MLIR context alive at least as long as the standalone

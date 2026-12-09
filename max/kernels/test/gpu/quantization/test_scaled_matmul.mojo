@@ -13,6 +13,7 @@
 
 from max.gpu.host import DeviceContext
 from layout import (
+    Coord,
     CoordLike,
     Idx,
     TileTensor,
@@ -21,7 +22,6 @@ from layout import (
 from layout._fillers import random
 from linalg.fp8_quantization import matmul_dynamic_scaled_fp8
 from linalg.fp8_quantization import naive_blockwise_scaled_fp8_matmul
-from std.memory.alloc import unsafe_alloc
 from std.testing import assert_almost_equal
 from std.utils.index import Index
 
@@ -43,12 +43,16 @@ def test_matmul_dynamic_scaled_fp8[
     var b_scales_size = Int(n) * 1 if transpose_b else 1 * Int(n)
 
     # Host allocations
-    var a_host_ptr = unsafe_alloc[Scalar[in_dtype]](a_size)
-    var b_host_ptr = unsafe_alloc[Scalar[in_dtype]](b_size)
-    var c_host_ptr = unsafe_alloc[Scalar[out_dtype]](c_size)
-    var a_scales_host_ptr = unsafe_alloc[Scalar[scales_dtype]](a_scales_size)
-    var b_scales_host_ptr = unsafe_alloc[Scalar[scales_dtype]](b_scales_size)
-    var c_host_ref_ptr = unsafe_alloc[Float32](c_size)
+    var a_host_ptr = List(length=a_size, fill=Scalar[in_dtype](0))
+    var b_host_ptr = List(length=b_size, fill=Scalar[in_dtype](0))
+    var c_host_ptr = List(length=c_size, fill=Scalar[out_dtype](0))
+    var a_scales_host_ptr = List(
+        length=a_scales_size, fill=Scalar[scales_dtype](0)
+    )
+    var b_scales_host_ptr = List(
+        length=b_scales_size, fill=Scalar[scales_dtype](0)
+    )
+    var c_host_ref_ptr = List(length=c_size, fill=Float32(0))
 
     var a_layout = row_major(m, k)
     var b_layout = row_major(
@@ -79,6 +83,11 @@ def test_matmul_dynamic_scaled_fp8[
 
     comptime k_dim = KType.static_value
 
+    random(a_host)
+    random(b_host)
+    random(a_scales_host)
+    random(b_scales_host)
+
     ctx.enqueue_copy(a_device, a_host_ptr)
     ctx.enqueue_copy(b_device, b_host_ptr)
     ctx.enqueue_copy(a_scales_device, a_scales_host_ptr)
@@ -91,11 +100,6 @@ def test_matmul_dynamic_scaled_fp8[
     var b_scales_tile = TileTensor(b_scales_device, b_scales_layout)
     var c_ref_tile = TileTensor(c_device_ref, row_major(m, n))
 
-    random(a_host)
-    random(b_host)
-    random(a_scales_host)
-    random(b_scales_host)
-
     matmul_dynamic_scaled_fp8[
         input_scale_granularity="colwise",
         weight_scale_granularity="rowwise",
@@ -103,7 +107,6 @@ def test_matmul_dynamic_scaled_fp8[
         n_scale_granularity=1,
         k_scale_granularity=k_dim,
         transpose_b=transpose_b,
-        target="gpu",
     ](
         c_tile,
         a_tile,
@@ -118,7 +121,7 @@ def test_matmul_dynamic_scaled_fp8[
     naive_blockwise_scaled_fp8_matmul[
         BLOCK_DIM=16,
         transpose_b=transpose_b,
-        scales_granularity_mnk=Index(1, 1, k_dim),
+        scales_granularity_mnk=Coord[Int, Int, Int](1, 1, k_dim),
     ](
         c_ref_tile,
         a_tile,
@@ -143,13 +146,11 @@ def test_matmul_dynamic_scaled_fp8[
                 rtol=1.5e-2,
             )
 
-    # Cleanup
-    a_host_ptr.unsafe_free()
-    b_host_ptr.unsafe_free()
-    c_host_ptr.unsafe_free()
-    a_scales_host_ptr.unsafe_free()
-    b_scales_host_ptr.unsafe_free()
-    c_host_ref_ptr.unsafe_free()
+    # Keep the host inputs alive until their async copies complete.
+    _ = a_host_ptr^
+    _ = b_host_ptr^
+    _ = a_scales_host_ptr^
+    _ = b_scales_host_ptr^
 
 
 def test_matmul_dynamic_scaled_fp8_tensor[
@@ -169,12 +170,12 @@ def test_matmul_dynamic_scaled_fp8_tensor[
     var c_size = Int(m) * Int(n)
 
     # Host allocations
-    var a_host_ptr = unsafe_alloc[Scalar[in_dtype]](a_size)
-    var b_host_ptr = unsafe_alloc[Scalar[in_dtype]](b_size)
-    var c_host_ptr = unsafe_alloc[Scalar[out_dtype]](c_size)
-    var a_scales_host_ptr = unsafe_alloc[Scalar[scales_dtype]](1)
-    var b_scales_host_ptr = unsafe_alloc[Scalar[scales_dtype]](1)
-    var c_host_ref_ptr = unsafe_alloc[Float32](c_size)
+    var a_host_ptr = List(length=a_size, fill=Scalar[in_dtype](0))
+    var b_host_ptr = List(length=b_size, fill=Scalar[in_dtype](0))
+    var c_host_ptr = List(length=c_size, fill=Scalar[out_dtype](0))
+    var a_scales_host_ptr = List(length=1, fill=Scalar[scales_dtype](0))
+    var b_scales_host_ptr = List(length=1, fill=Scalar[scales_dtype](0))
+    var c_host_ref_ptr = List(length=c_size, fill=Float32(0))
 
     var a_layout = row_major(m, k)
     var b_layout = row_major(
@@ -226,7 +227,6 @@ def test_matmul_dynamic_scaled_fp8_tensor[
         n_scale_granularity=1,
         k_scale_granularity=k_dim,
         transpose_b=transpose_b,
-        target="gpu",
     ](
         c_tile,
         a_tile,
@@ -242,19 +242,10 @@ def test_matmul_dynamic_scaled_fp8_tensor[
     # a_ref_scales shape [1, M], b_ref_scales shape [N, 1] (when transpose_b).
     var a_ref_scales_size = 1 * Int(m)
     var b_ref_scales_size = Int(n) * 1 if transpose_b else 1 * Int(n)
-    var a_ref_scales_host_ptr = unsafe_alloc[Scalar[scales_dtype]](
-        a_ref_scales_size
-    )
-    var b_ref_scales_host_ptr = unsafe_alloc[Scalar[scales_dtype]](
-        b_ref_scales_size
-    )
-
     var a_scalar = a_scales_host_ptr[0]
     var b_scalar = b_scales_host_ptr[0]
-    for i in range(a_ref_scales_size):
-        a_ref_scales_host_ptr[i] = a_scalar
-    for i in range(b_ref_scales_size):
-        b_ref_scales_host_ptr[i] = b_scalar
+    var a_ref_scales_host_ptr = List(length=a_ref_scales_size, fill=a_scalar)
+    var b_ref_scales_host_ptr = List(length=b_ref_scales_size, fill=b_scalar)
 
     var a_ref_scales_layout = row_major(Idx[1], m)
     var b_ref_scales_layout = row_major(
@@ -277,7 +268,7 @@ def test_matmul_dynamic_scaled_fp8_tensor[
     naive_blockwise_scaled_fp8_matmul[
         BLOCK_DIM=16,
         transpose_b=transpose_b,
-        scales_granularity_mnk=Index(1, 1, k_dim),
+        scales_granularity_mnk=Coord[Int, Int, Int](1, 1, k_dim),
     ](
         c_ref_tile,
         a_tile,
@@ -302,15 +293,11 @@ def test_matmul_dynamic_scaled_fp8_tensor[
                 rtol=1.5e-2,
             )
 
-    # Cleanup
-    a_host_ptr.unsafe_free()
-    b_host_ptr.unsafe_free()
-    c_host_ptr.unsafe_free()
-    a_scales_host_ptr.unsafe_free()
-    b_scales_host_ptr.unsafe_free()
-    c_host_ref_ptr.unsafe_free()
-    a_ref_scales_host_ptr.unsafe_free()
-    b_ref_scales_host_ptr.unsafe_free()
+    # Keep the host inputs alive until their async copies complete.
+    _ = a_host_ptr^
+    _ = b_host_ptr^
+    _ = a_ref_scales_host_ptr^
+    _ = b_ref_scales_host_ptr^
 
 
 def main() raises:

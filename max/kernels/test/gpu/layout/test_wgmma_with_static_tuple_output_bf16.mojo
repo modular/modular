@@ -23,7 +23,7 @@ from max.gpu.compute.mma import (
     wgmma_wait_group_sync,
 )
 from layout import TensorLayout, Coord, TileTensor, row_major
-from layout.tile_layout import Layout as TileLayout
+from layout.layout import Layout
 from layout.tile_tensor import stack_allocation
 from layout._fillers import arange
 from layout._host_device_tile_tensor import HostDeviceTileTensor
@@ -42,19 +42,22 @@ def wgmma_kernel_ss[
     a_type: DType,
     b_type: DType,
     c_type: DType,
-    a_layout: TileLayout,
-    b_layout: TileLayout,
-    c_layout: TileLayout,
+    a_layout: Layout,
+    b_layout: Layout,
+    c_layout: Layout,
     WMMA_M: Int,
     WMMA_N: Int,
     WMMA_K: Int,
     a_smem_layout: ASmemLayout,
     b_smem_layout: BSmemLayout,
+    a_gmem_origin: MutOrigin,
+    b_gmem_origin: MutOrigin,
+    c_gmem_origin: MutOrigin,
     transpose_b: Bool = False,
 ](
-    a_gmem: TileTensor[a_type, type_of(a_layout), MutAnyOrigin],
-    b_gmem: TileTensor[b_type, type_of(b_layout), MutAnyOrigin],
-    c_gmem: TileTensor[c_type, type_of(c_layout), MutAnyOrigin],
+    a_gmem: TileTensor[a_type, type_of(a_layout), a_gmem_origin],
+    b_gmem: TileTensor[b_type, type_of(b_layout), b_gmem_origin],
+    c_gmem: TileTensor[c_type, type_of(c_layout), c_gmem_origin],
 ):
     comptime assert ASmemLayout.all_dims_known
     comptime assert BSmemLayout.all_dims_known
@@ -64,11 +67,11 @@ def wgmma_kernel_ss[
     comptime assert type_of(b_gmem).LayoutType.shape_known
     comptime assert c_gmem.rank == c_gmem.flat_rank == 2
     var a_smem_tile = stack_allocation[
-        dtype=.bfloat16, address_space=.SHARED, alignment=128
+        dtype=.bfloat16, address_space=.shared, alignment=128
     ](a_smem_layout)
 
     var b_smem_tile = stack_allocation[
-        dtype=.bfloat16, address_space=.SHARED, alignment=128
+        dtype=.bfloat16, address_space=.shared, alignment=128
     ](b_smem_layout)
 
     comptime num_output_regs = WMMA_M * WMMA_N // 128
@@ -126,12 +129,8 @@ def wgmma_kernel_ss[
 def wgmma_bf16_bf16_f32[
     M: Int, N: Int, K: Int, transpose_b: Bool = False, a_reg: Bool = False
 ](ctx: DeviceContext) raises:
-    print(
-        "== wgmma_bf16_bf16_f32_64xNx16(N, r/s) => ",
-        N,
-        ", r" if a_reg else ", s",
-        sep="",
-    )
+    var operand = ", r" if a_reg else ", s"
+    print(t"== wgmma_bf16_bf16_f32_64xNx16(N, r/s) => {N}{operand}")
 
     var a = HostDeviceTileTensor[.bfloat16, type_of(row_major[M, K]())](
         row_major[M, K](), ctx
@@ -169,14 +168,17 @@ def wgmma_bf16_bf16_f32[
         a_smem_layout,
         b_smem_layout,
         transpose_b=transpose_b,
+        a_gmem_origin=origin_of(a),
+        b_gmem_origin=origin_of(b),
+        c_gmem_origin=origin_of(c),
     ]
 
     a.to_device()
     b.to_device()
     ctx.enqueue_function[kernel](
-        a.device_tensor().as_unsafe_any_origin(),
-        b.device_tensor().as_unsafe_any_origin(),
-        c.device_tensor().as_unsafe_any_origin(),
+        a.device_tensor(),
+        b.device_tensor(),
+        c.device_tensor(),
         grid_dim=(1, 1),
         block_dim=(128),
     )

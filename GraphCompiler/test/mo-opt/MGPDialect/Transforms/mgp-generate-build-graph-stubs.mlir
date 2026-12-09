@@ -1,9 +1,12 @@
-// RUN: mo-opt %s --mgp-generate-build-graph-stubs --canonicalize --allow-unregistered-dialect --split-input-file | FileCheck %s
+// RUN: mo-opt %s --mgp-generate-build-graph-stubs --canonicalize --mogg-strip-kernel-decls --allow-unregistered-dialect --split-input-file | FileCheck %s
 
 // `--canonicalize` runs after the pass so the builder->device-context->builder
 // round-trip (this pass bridges the launch operand to a builder; Stage 2 left
 // the inverse cast) folds away, leaving the recording call threading the
 // dependencies builder block arg directly -- which is what we match below.
+//
+// `--mogg-strip-kernel-decls` runs last: the generated recording stub still
+// names `@k`, so the decl it references must survive the strip.
 
 // Stage 4 of device-graph synthesis. Input IR mirrors the shape produced by
 // `mgp-compute-device-graph-dependencies`: the execute block holds an
@@ -22,19 +25,20 @@
 
 #kf = #mogg.kernel_function<!lit.generator<() -> i1>, [], [], []>
 
-mogg.kernel.decl @k registration = "test.k" device_info = <"", "", "", ""> execute = #kf build_graph = #kf struct_params = [] is_user_defined = false
+mogg.kernel.decl @k registration = "test.k" execute = #kf build_graph = #kf struct_params = [] is_user_defined = false
 
 // The original stub is retained (still used by the direct-execution / init path),
 // keeping its `!mogg.context` launch arg and `mogg.call.opaque` dispatch.
+// CHECK: mogg.kernel.decl @k
 // CHECK: mogg.func @stub_1 private {{(dispatch\([a-z]+\) )?}}(%{{.*}}: !mogg.tensor, %{{.*}}: !mogg.tensor, %{{.*}}: !mogg.context)
 // CHECK: mogg.call.opaque @k
 //
 // The recording sibling is generated immediately after the original stub (so it
 // precedes the model): builder launch arg, void result (node-free), producer
-// recorded via `mogg.call.build_graph`, and the producer's `moOpName` carried
-// over.
+// recorded via `mogg.call.build_graph`, and the producer's kernel params
+// carried over.
 // CHECK: mogg.func @stub_1_build_graph private {{(dispatch\([a-z]+\) )?}}(%{{.*}}: !mogg.tensor, %{{.*}}: !mogg.tensor, %[[B:[a-zA-Z0-9_]+]]: !mgp.device_graph.builder)
-// CHECK-NEXT: mogg.call.build_graph["k"] inputs(%{{.*}}) outputs(%{{.*}}) builder(%[[B]]) {{.*}}moOpName = "test.k"
+// CHECK-NEXT: mogg.call.build_graph @k inputs(%{{.*}}) outputs(%{{.*}}) builder(%[[B]])
 // CHECK-NEXT: mogg.output
 // CHECK-NEXT: }
 mogg.func @stub_1 private dispatch(deferred) (%in: !mogg.tensor, %out: !mogg.tensor, %ctx: !mogg.context) attributes {abi = #mogg.abi<MOGG>, constantResources = [], device = "gpu", fusionInfo = #mogg.fusion<#mogg.fusion_leaf<"test.k">>} {
@@ -53,7 +57,7 @@ mogg.func @stub_1 private dispatch(deferred) (%in: !mogg.tensor, %out: !mogg.ten
 // CHECK-NOT: unrealized_conversion_cast
 // CHECK: mogg.call @stub_1_build_graph %{{.*}}, %{{.*}}, %[[DEPB]] : {{.*}}, !mgp.device_graph.builder
 // CHECK-NOT: -> !mgp.device_graph.node
-mgp.model @dg device_graph : mof devices [#M.device_ref<"gpu", 0>] init (%weights: !mgp.opaque<"weights_registry">, %gpu: !mgp.device_context<<"gpu", 0>>) {
+mgp.model @dg device_graph devices [#M.device_ref<"gpu", 0>] init (%weights: !mgp.opaque<"weights_registry">, %gpu: !mgp.device_context<<"gpu", 0>>) {
   %ch0 = grt.chain.create ()
   %ctx = mgp.context.create 1
   mef.output %ch0, %ctx, %weights, %gpu : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"gpu", 0>>
@@ -83,7 +87,7 @@ mgp.model @dg device_graph : mof devices [#M.device_ref<"gpu", 0>] init (%weight
 #kf = #mogg.kernel_function<!lit.generator<() -> i1>, [], [], []>
 
 // CHECK-NOT: @stub_1_build_graph
-mogg.kernel.decl @k registration = "test.k" device_info = <"", "", "", ""> execute = #kf build_graph = #kf struct_params = [] is_user_defined = false
+mogg.kernel.decl @k registration = "test.k" execute = #kf build_graph = #kf struct_params = [] is_user_defined = false
 
 mogg.func @stub_1 private dispatch(deferred) (%in: !mogg.tensor, %out: !mogg.tensor, %ctx: !mogg.context) attributes {abi = #mogg.abi<MOGG>, constantResources = [], device = "gpu", fusionInfo = #mogg.fusion<#mogg.fusion_leaf<"test.k">>} {
   mogg.call.opaque @k inputs(%in : !mogg.tensor) outputs(%out : !mogg.tensor) context(%ctx : !mogg.context)
@@ -95,7 +99,7 @@ mogg.func @stub_1 private dispatch(deferred) (%in: !mogg.tensor, %out: !mogg.ten
 // `@stub_1` with its rebound launch operand.
 // CHECK: builtin.unrealized_conversion_cast
 // CHECK: mogg.call @stub_1 %{{.*}}, %{{.*}}, %{{.*}} : !mogg.tensor, !mogg.tensor, !mogg.context
-mgp.model @not_dg : mof devices [#M.device_ref<"gpu", 0>] init (%weights: !mgp.opaque<"weights_registry">, %gpu: !mgp.device_context<<"gpu", 0>>) {
+mgp.model @not_dg devices [#M.device_ref<"gpu", 0>] init (%weights: !mgp.opaque<"weights_registry">, %gpu: !mgp.device_context<<"gpu", 0>>) {
   %ch0 = grt.chain.create ()
   %ctx = mgp.context.create 1
   mef.output %ch0, %ctx, %weights, %gpu : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"gpu", 0>>
@@ -126,7 +130,7 @@ mgp.model @not_dg : mof devices [#M.device_ref<"gpu", 0>] init (%weights: !mgp.o
 
 #kf = #mogg.kernel_function<!lit.generator<() -> i1>, [], [], []>
 
-mogg.kernel.decl @k registration = "test.k" device_info = <"", "", "", ""> execute = #kf struct_params = [] is_user_defined = false
+mogg.kernel.decl @k registration = "test.k" execute = #kf struct_params = [] is_user_defined = false
 
 // CHECK: mogg.func @stub_1_build_graph private {{(dispatch\([a-z]+\) )?}}(%{{.*}}: !mogg.tensor, %{{.*}}: !mogg.tensor, %[[B:[a-zA-Z0-9_]+]]: !mgp.device_graph.builder)
 // CHECK-NEXT: %[[REC:[a-zA-Z0-9_]+]] = mgp.device_graph.recording_context %[[B]] : !mogg.context
@@ -142,7 +146,7 @@ mogg.func @stub_1 private dispatch(deferred) (%in: !mogg.tensor, %out: !mogg.ten
 // enclosing dependencies builder block arg as the launch operand.
 // CHECK: mgp.device_graph.dependencies builder(%{{.*}}) dependencies() {
 // CHECK: mogg.call @stub_1_build_graph %{{.*}}, %{{.*}}, %{{.*}} : {{.*}}, !mgp.device_graph.builder
-mgp.model @dg_execute_only device_graph : mof devices [#M.device_ref<"gpu", 0>] init (%weights: !mgp.opaque<"weights_registry">, %gpu: !mgp.device_context<<"gpu", 0>>) {
+mgp.model @dg_execute_only device_graph devices [#M.device_ref<"gpu", 0>] init (%weights: !mgp.opaque<"weights_registry">, %gpu: !mgp.device_context<<"gpu", 0>>) {
   %ch0 = grt.chain.create ()
   %ctx = mgp.context.create 1
   mef.output %ch0, %ctx, %weights, %gpu : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"gpu", 0>>
@@ -181,7 +185,7 @@ mgp.model @dg_execute_only device_graph : mof devices [#M.device_ref<"gpu", 0>] 
 // CHECK-NOT: mgp.buffer.alloc
 // CHECK: %[[DEV:[a-zA-Z0-9_]+]] = mgp.device_graph.alloc %{{.*}}, %{{.*}}, %[[B]], align 16 : !mgp.buffer<<"gpu", 0>>
 // CHECK: "test.sink"(%[[HOST]], %[[DEV]])
-mgp.model @dg_host_alloc device_graph : mof devices [#M.device_ref<"gpu", 0>] init (%weights: !mgp.opaque<"weights_registry">, %gpu: !mgp.device_context<<"gpu", 0>>) {
+mgp.model @dg_host_alloc device_graph devices [#M.device_ref<"gpu", 0>] init (%weights: !mgp.opaque<"weights_registry">, %gpu: !mgp.device_context<<"gpu", 0>>) {
   %ch0 = grt.chain.create ()
   %ctx = mgp.context.create 1
   mef.output %ch0, %ctx, %weights, %gpu : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"gpu", 0>>
@@ -211,7 +215,7 @@ mgp.model @dg_host_alloc device_graph : mof devices [#M.device_ref<"gpu", 0>] in
 // CHECK-NEXT: ^bb0(%[[DB:[a-zA-Z0-9_]+]]: !mgp.device_graph.builder):
 // CHECK: %[[BUF:[a-zA-Z0-9_]+]] = mgp.device_graph.alloc %{{.*}}, %{{.*}}, %[[DB]], align 16 : !mgp.buffer{{$}}
 // CHECK: "test.sink"(%[[BUF]])
-mgp.model @dg_alloc_in_dependencies device_graph : mof devices [#M.device_ref<"gpu", 0>] init (%weights: !mgp.opaque<"weights_registry">, %gpu: !mgp.device_context<<"gpu", 0>>) {
+mgp.model @dg_alloc_in_dependencies device_graph devices [#M.device_ref<"gpu", 0>] init (%weights: !mgp.opaque<"weights_registry">, %gpu: !mgp.device_context<<"gpu", 0>>) {
   %ch0 = grt.chain.create ()
   %ctx = mgp.context.create 1
   mef.output %ch0, %ctx, %weights, %gpu : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"gpu", 0>>
@@ -240,10 +244,10 @@ mgp.model @dg_alloc_in_dependencies device_graph : mof devices [#M.device_ref<"g
 
 #kf = #mogg.kernel_function<!lit.generator<() -> i1>, [], [], []>
 
-mogg.kernel.decl @k registration = "test.k" device_info = <"", "", "", ""> execute = #kf build_graph = #kf struct_params = [] is_user_defined = false
+mogg.kernel.decl @k registration = "test.k" execute = #kf build_graph = #kf struct_params = [] is_user_defined = false
 
 // CHECK: mogg.func @stub_1_build_graph private {{(dispatch\([a-z]+\) )?}}(%{{.*}}: !mogg.tensor, %{{.*}}: !mgp.device_graph.builder, %{{.*}}: !mogg.tensor)
-// CHECK-NEXT: mogg.call.build_graph["k"]
+// CHECK-NEXT: mogg.call.build_graph @k
 mogg.func @stub_1 private dispatch(deferred) (%in: !mogg.tensor, %ctx: !mogg.context, %out: !mogg.tensor) attributes {abi = #mogg.abi<MOGG>, constantResources = [], device = "gpu", fusionInfo = #mogg.fusion<#mogg.fusion_leaf<"test.k">>} {
   mogg.call.opaque @k inputs(%in : !mogg.tensor) outputs(%out : !mogg.tensor) context(%ctx : !mogg.context)
   mogg.output
@@ -255,7 +259,7 @@ mogg.func @stub_1 private dispatch(deferred) (%in: !mogg.tensor, %ctx: !mogg.con
 // CHECK-NEXT: ^bb0(%[[DEPB:[a-zA-Z0-9_]+]]: !mgp.device_graph.builder):
 // CHECK-NOT: unrealized_conversion_cast
 // CHECK: mogg.call @stub_1_build_graph %{{.*}}, %[[DEPB]], %{{.*}} : !mogg.tensor, !mgp.device_graph.builder, !mogg.tensor
-mgp.model @dg_ctx_mid device_graph : mof devices [#M.device_ref<"gpu", 0>] init (%weights: !mgp.opaque<"weights_registry">, %gpu: !mgp.device_context<<"gpu", 0>>) {
+mgp.model @dg_ctx_mid device_graph devices [#M.device_ref<"gpu", 0>] init (%weights: !mgp.opaque<"weights_registry">, %gpu: !mgp.device_context<<"gpu", 0>>) {
   %ch0 = grt.chain.create ()
   %ctx = mgp.context.create 1
   mef.output %ch0, %ctx, %weights, %gpu : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"gpu", 0>>
@@ -285,7 +289,7 @@ mgp.model @dg_ctx_mid device_graph : mof devices [#M.device_ref<"gpu", 0>] init 
 
 #kf = #mogg.kernel_function<!lit.generator<() -> i1>, [], [], []>
 
-mogg.kernel.decl @k registration = "test.k" device_info = <"", "", "", ""> execute = #kf struct_params = [] is_user_defined = false
+mogg.kernel.decl @k registration = "test.k" execute = #kf struct_params = [] is_user_defined = false
 
 // CHECK: mogg.func @stub_1_build_graph private {{(dispatch\([a-z]+\) )?}}(%{{.*}}: !mogg.context, %{{.*}}: !mogg.tensor, %{{.*}}: !mogg.tensor, %[[B:[a-zA-Z0-9_]+]]: !mgp.device_graph.builder)
 // CHECK-NEXT: %[[REC:[a-zA-Z0-9_]+]] = mgp.device_graph.recording_context %[[B]] : !mogg.context
@@ -299,7 +303,7 @@ mogg.func @stub_1 private dispatch(deferred) (%aux: !mogg.context, %in: !mogg.te
 // CHECK: mgp.device_graph.collective builder(%{{.*}}) stable() <"gpu", 0> {
 // CHECK: %[[AUX:[a-zA-Z0-9_]+]] = "test.aux_ctx"()
 // CHECK: mogg.call @stub_1_build_graph %[[AUX]], %{{.*}}, %{{.*}}, %{{.*}} : !mgp.device_context<<"gpu", 0>>, !mogg.tensor, !mogg.tensor, !mgp.device_graph.builder
-mgp.model @dg_two_ctx device_graph : mof devices [#M.device_ref<"gpu", 0>] init (%weights: !mgp.opaque<"weights_registry">, %gpu: !mgp.device_context<<"gpu", 0>>) {
+mgp.model @dg_two_ctx device_graph devices [#M.device_ref<"gpu", 0>] init (%weights: !mgp.opaque<"weights_registry">, %gpu: !mgp.device_context<<"gpu", 0>>) {
   %ch0 = grt.chain.create ()
   %ctx = mgp.context.create 1
   mef.output %ch0, %ctx, %weights, %gpu : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"gpu", 0>>
@@ -347,7 +351,53 @@ mogg.func @stub_1 private dispatch(deferred) (%p: !mogg.pointer, %ctx: !mogg.con
 // CHECK-NEXT: ^bb0(%[[DB:[a-zA-Z0-9_]+]]: !mgp.device_graph.builder):
 // CHECK-NEXT: mogg.call @stub_1_build_graph %{{.*}}, %[[DB]] : !mogg.pointer, !mgp.device_graph.builder
 // CHECK-NOT: mogg.rebind
-mgp.model @dg_map_foreach device_graph : mof devices [#M.device_ref<"gpu", 0>] init (%weights: !mgp.opaque<"weights_registry">, %gpu: !mgp.device_context<<"gpu", 0>>) {
+mgp.model @dg_map_foreach device_graph devices [#M.device_ref<"gpu", 0>] init (%weights: !mgp.opaque<"weights_registry">, %gpu: !mgp.device_context<<"gpu", 0>>) {
+  %ch0 = grt.chain.create ()
+  %ctx = mgp.context.create 1
+  mef.output %ch0, %ctx, %weights, %gpu : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"gpu", 0>>
+} execute (%ch0: !mef.chain, %ctx: !mgp.context, %weights: !mgp.opaque<"weights_registry">, %gpu: !mgp.device_context<<"gpu", 0>>) -> (!mef.chain) {
+  mgp.device_graph.collective builder(%b) stable() <"gpu", 0> {
+    %node = mgp.device_graph.dependencies builder(%b) dependencies() {
+    ^bb0(%dep_builder: !mgp.device_graph.builder):
+      %ctx_cast = builtin.unrealized_conversion_cast %dep_builder : !mgp.device_graph.builder to !mgp.device_context<<"gpu", 0>>
+      %ctx_h = mogg.rebind %ctx_cast : !mgp.device_context<<"gpu", 0>> to !mogg.context
+      %p = "test.pointer"() : () -> !mogg.pointer
+      mogg.call @stub_1 %p, %ctx_h : !mogg.pointer, !mogg.context
+      mgp.device_graph.dependencies.yield
+    }
+    mgp.device_graph.collective.yield
+  }
+  mef.output %ch0 : !mef.chain
+}
+
+// -----
+
+// A generated rowwise kernel (`mogg.call.rowwise`) records like a foreach: the
+// producer is repointed at a recording context.
+
+// CHECK: mogg.func @stub_1_build_graph private {{(dispatch\([a-z]+\) )?}}(%{{.*}}: !mogg.pointer, %[[B:[a-zA-Z0-9_]+]]: !mgp.device_graph.builder)
+// CHECK-NEXT: %[[REC:[a-zA-Z0-9_]+]] = mgp.device_graph.recording_context %[[B]] : !mogg.context
+// CHECK-NOT: mogg.call.build_graph
+// CHECK: mogg.call.rowwise shape(%{{.*}}) axis(1) context(%[[REC]])
+mogg.func @stub_1 private dispatch(deferred) (%p: !mogg.pointer, %ctx: !mogg.context) attributes {abi = #mogg.abi<MOGG>, constantResources = [], device = "gpu", fusionInfo = #mogg.fusion<#mogg.fusion_leaf<"test.k">>} {
+  %shape = "test.shape"() : () -> !mogg.shape
+  %x = "test.tensor"() : () -> !mogg.tensor
+  %out = "test.tensor"() : () -> !mogg.tensor
+  mogg.call.rowwise shape(%shape) axis(1) context(%ctx) (%row : !map.index<2>) capturing {%cx = %x : !mogg.tensor, %co = %out : !mogg.tensor} device = "gpu" {
+    %acc = mogg.rowwise.reduce @builtin_kernels.monoids.ReduceSum (%i : !map.index<2>) -> !mogg.simd<f32> {
+      %v = mogg.tensor.load %cx[%i] : !mogg.tensor, !map.index<2> -> !mogg.simd<f32>
+      mogg.yield %v : !mogg.simd<f32>
+    }
+    mogg.tensor.store %co[%row] = %acc : !mogg.tensor, !map.index<2>, !mogg.simd<f32>
+  }
+  mogg.output
+}
+
+// CHECK-LABEL: mgp.model @dg_map_rowwise
+// CHECK: mgp.device_graph.dependencies builder(%{{.*}}) dependencies() {
+// CHECK-NEXT: ^bb0(%[[DB:[a-zA-Z0-9_]+]]: !mgp.device_graph.builder):
+// CHECK-NEXT: mogg.call @stub_1_build_graph %{{.*}}, %[[DB]] : !mogg.pointer, !mgp.device_graph.builder
+mgp.model @dg_map_rowwise device_graph devices [#M.device_ref<"gpu", 0>] init (%weights: !mgp.opaque<"weights_registry">, %gpu: !mgp.device_context<<"gpu", 0>>) {
   %ch0 = grt.chain.create ()
   %ctx = mgp.context.create 1
   mef.output %ch0, %ctx, %weights, %gpu : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"gpu", 0>>
@@ -374,10 +424,10 @@ mgp.model @dg_map_foreach device_graph : mof devices [#M.device_ref<"gpu", 0>] i
 
 #kf = #mogg.kernel_function<!lit.generator<() -> i1>, [], [], []>
 
-mogg.kernel.decl @k registration = "test.k" device_info = <"", "", "", ""> execute = #kf build_graph = #kf struct_params = [] is_user_defined = false
+mogg.kernel.decl @k registration = "test.k" execute = #kf build_graph = #kf struct_params = [] is_user_defined = false
 
 // CHECK: mogg.func @stub_1_build_graph private {{(dispatch\([a-z]+\) )?}}(%{{.*}}: !mogg.tensor, %{{.*}}: !mogg.tensor, %[[B:[a-zA-Z0-9_]+]]: !mgp.device_graph.builder)
-// CHECK: mogg.call.build_graph["k"]
+// CHECK: mogg.call.build_graph @k
 // CHECK-NOT: mogg.call.opaque
 mogg.func @stub_1 private dispatch(deferred) (%in: !mogg.tensor, %out: !mogg.tensor, %ctx: !mogg.context) attributes {abi = #mogg.abi<MOGG>, constantResources = [], device = "gpu", fusionInfo = #mogg.fusion<#mogg.fusion_leaf<"test.k">>} {
   mogg.call.opaque @k inputs(%in : !mogg.tensor) outputs(%out : !mogg.tensor) context(%ctx : !mogg.context)
@@ -388,7 +438,7 @@ mogg.func @stub_1 private dispatch(deferred) (%in: !mogg.tensor, %out: !mogg.ten
 // CHECK: mgp.device_graph.dependencies builder(%{{.*}}) dependencies() {
 // CHECK-NEXT: ^bb0(%[[DB:[a-zA-Z0-9_]+]]: !mgp.device_graph.builder):
 // CHECK-NEXT: mogg.call @stub_1_build_graph %{{.*}}, %{{.*}}, %[[DB]] : {{.*}}!mgp.device_graph.builder
-mgp.model @dg_map_opaque device_graph : mof devices [#M.device_ref<"gpu", 0>] init (%weights: !mgp.opaque<"weights_registry">, %gpu: !mgp.device_context<<"gpu", 0>>) {
+mgp.model @dg_map_opaque device_graph devices [#M.device_ref<"gpu", 0>] init (%weights: !mgp.opaque<"weights_registry">, %gpu: !mgp.device_context<<"gpu", 0>>) {
   %ch0 = grt.chain.create ()
   %ctx = mgp.context.create 1
   mef.output %ch0, %ctx, %weights, %gpu : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"gpu", 0>>
@@ -419,13 +469,13 @@ mgp.model @dg_map_opaque device_graph : mof devices [#M.device_ref<"gpu", 0>] in
 
 #kf = #mogg.kernel_function<!lit.generator<() -> i1>, [], [], []>
 
-mogg.kernel.decl @k registration = "test.k" device_info = <"", "", "", ""> execute = #kf build_graph = #kf struct_params = [] is_user_defined = false
+mogg.kernel.decl @k registration = "test.k" execute = #kf build_graph = #kf struct_params = [] is_user_defined = false
 
 // The recording sibling is generated once and shared across both collective
 // regions.
 // CHECK: mogg.func @stub_1 private {{(dispatch\([a-z]+\) )?}}(%{{.*}}: !mogg.tensor, %{{.*}}: !mogg.tensor, %{{.*}}: !mogg.context)
 // CHECK: mogg.func @stub_1_build_graph private {{(dispatch\([a-z]+\) )?}}(%{{.*}}: !mogg.tensor, %{{.*}}: !mogg.tensor, %[[B:[a-zA-Z0-9_]+]]: !mgp.device_graph.builder)
-// CHECK-NEXT: mogg.call.build_graph["k"] inputs(%{{.*}}) outputs(%{{.*}}) builder(%[[B]]) {{.*}}moOpName = "test.k"
+// CHECK-NEXT: mogg.call.build_graph @k inputs(%{{.*}}) outputs(%{{.*}}) builder(%[[B]])
 mogg.func @stub_1 private dispatch(deferred) (%in: !mogg.tensor, %out: !mogg.tensor, %ctx: !mogg.context) attributes {abi = #mogg.abi<MOGG>, constantResources = [], device = "gpu", fusionInfo = #mogg.fusion<#mogg.fusion_leaf<"test.k">>} {
   mogg.call.opaque @k inputs(%in : !mogg.tensor) outputs(%out : !mogg.tensor) context(%ctx : !mogg.context)
   mogg.output
@@ -445,7 +495,7 @@ mogg.func @stub_1 private dispatch(deferred) (%in: !mogg.tensor, %out: !mogg.ten
 // CHECK: mogg.call @stub_1_build_graph %{{.*}}, %{{.*}}, %[[DEPB1]] : {{.*}}, !mgp.device_graph.builder
 // CHECK: mgp.device_graph.collective.yield
 // CHECK: }
-mgp.model @dg_collective device_graph : mof devices [#M.device_ref<"gpu", 0>, #M.device_ref<"gpu", 1>] init (%weights: !mgp.opaque<"weights_registry">, %gpu0: !mgp.device_context<<"gpu", 0>>, %gpu1: !mgp.device_context<<"gpu", 1>>) {
+mgp.model @dg_collective device_graph devices [#M.device_ref<"gpu", 0>, #M.device_ref<"gpu", 1>] init (%weights: !mgp.opaque<"weights_registry">, %gpu0: !mgp.device_context<<"gpu", 0>>, %gpu1: !mgp.device_context<<"gpu", 1>>) {
   %ch0 = grt.chain.create ()
   %ctx = mgp.context.create 2
   mef.output %ch0, %ctx, %weights, %gpu0, %gpu1 : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"gpu", 0>>, !mgp.device_context<<"gpu", 1>>
@@ -484,10 +534,10 @@ mgp.model @dg_collective device_graph : mof devices [#M.device_ref<"gpu", 0>, #M
 
 #kf = #mogg.kernel_function<!lit.generator<() -> i1>, [], [], []>
 
-mogg.kernel.decl @k registration = "test.k" device_info = <"", "", "", ""> execute = #kf build_graph = #kf struct_params = [] is_user_defined = false
+mogg.kernel.decl @k registration = "test.k" execute = #kf build_graph = #kf struct_params = [] is_user_defined = false
 
 // CHECK: mogg.func @stub_1_build_graph
-// CHECK-NEXT: mogg.call.build_graph["k"] inputs(%{{.*}}) outputs(%{{.*}}) builder(%{{.*}}) {{.*}}moOpName = "test.k" {{.*}}hasEpilogueFusion = true
+// CHECK-NEXT: mogg.call.build_graph @k inputs(%{{.*}}) outputs(%{{.*}}) builder(%{{.*}}) {{.*}}hasEpilogueFusion = true
 mogg.func @stub_1 private dispatch(deferred) (%in: !mogg.tensor, %out: !mogg.tensor, %ctx: !mogg.context) attributes {abi = #mogg.abi<MOGG>, constantResources = [], device = "gpu", fusionInfo = #mogg.fusion<#mogg.fusion_leaf<"test.k">>} {
   mogg.call.opaque @k inputs(%in : !mogg.tensor) outputs(%out : !mogg.tensor) context(%ctx : !mogg.context) hasEpilogueFusion = true
   mogg.output
@@ -495,7 +545,7 @@ mogg.func @stub_1 private dispatch(deferred) (%in: !mogg.tensor, %out: !mogg.ten
 
 // CHECK-LABEL: mgp.model @dg_fused
 // CHECK: mogg.call @stub_1_build_graph
-mgp.model @dg_fused device_graph : mof devices [#M.device_ref<"gpu", 0>] init (%weights: !mgp.opaque<"weights_registry">, %gpu: !mgp.device_context<<"gpu", 0>>) {
+mgp.model @dg_fused device_graph devices [#M.device_ref<"gpu", 0>] init (%weights: !mgp.opaque<"weights_registry">, %gpu: !mgp.device_context<<"gpu", 0>>) {
   %ch0 = grt.chain.create ()
   %ctx = mgp.context.create 1
   mef.output %ch0, %ctx, %weights, %gpu : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"gpu", 0>>

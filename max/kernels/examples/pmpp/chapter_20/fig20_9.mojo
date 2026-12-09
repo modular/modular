@@ -17,8 +17,6 @@ from std.collections import Array
 from max.gpu import block_idx, thread_idx, block_dim, grid_dim
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
-from std.memory import unsafe_stack_allocation
-from std.memory.alloc import unsafe_alloc
 from max.gpu.primitives.warp import (
     shuffle_idx,
     lane_group_max,
@@ -47,34 +45,28 @@ comptime d_size = D_MODEL // WARP_SIZE  # 4
 
 
 def flashattention_forward_kernel(
-    Q: MutPointer[Float32, MutAnyOrigin],
-    K: MutPointer[Float32, MutAnyOrigin],
-    V: MutPointer[Float32, MutAnyOrigin],
+    Q: ImmPointer[Float32, ImmUntrackedOrigin],
+    K: ImmPointer[Float32, ImmUntrackedOrigin],
+    V: ImmPointer[Float32, ImmUntrackedOrigin],
     N_dev: Int32,
     scaling: Float32,
-    out_D: MutPointer[Float32, MutAnyOrigin],
-    out_O: MutPointer[Float32, MutAnyOrigin],
+    out_D: MutPointer[Float32, MutUntrackedOrigin],
+    out_O: MutPointer[Float32, MutUntrackedOrigin],
 ):
     # Int is not device-passable; widen the fixed-width arg.
     var N = Int(N_dev)
     var T_r = N // B_r
     var T_c = N // B_c
 
-    var KT_j = unsafe_stack_allocation[
-        B_c * D_MODEL,
-        Float32,
-        address_space=.SHARED,
-    ]()
-    var S_i = unsafe_stack_allocation[
-        B_r * B_c,
-        Float32,
-        address_space=.SHARED,
-    ]()
-    var V_j = unsafe_stack_allocation[
-        B_c * D_MODEL,
-        Float32,
-        address_space=.SHARED,
-    ]()
+    @__address_space(.shared)
+    var KT_j_storage = Array[Float32, B_c * D_MODEL](uninitialized=True)
+    var KT_j = KT_j_storage.unsafe_ptr()
+    @__address_space(.shared)
+    var S_i_storage = Array[Float32, B_r * B_c](uninitialized=True)
+    var S_i = S_i_storage.unsafe_ptr()
+    @__address_space(.shared)
+    var V_j_storage = Array[Float32, B_c * D_MODEL](uninitialized=True)
+    var V_j = V_j_storage.unsafe_ptr()
 
     # Per-thread register storage (like CUDA)
     var O_i = Array[Float32, B_r_warp * d_size](fill=0.0)  # 2 * 4 = 8
@@ -239,7 +231,7 @@ def cpu_attention(
     var neg_inf = Float32(-3.40282e38)
 
     for i in range(N):
-        var scores = unsafe_alloc[Float32](N)
+        var scores = List(length=N, fill=Float32(0))
         var max_val = neg_inf
 
         for j in range(N):
@@ -269,8 +261,6 @@ def cpu_attention(
                 out_val += (scores[j] / sum_exp) * h_V[j * D + k]
             h_O[i * D + k] = out_val
 
-        scores.unsafe_free()
-
 
 def main() raises:
     print("Running FlashAttention Test (Mojo with Warp Shuffles)")
@@ -280,16 +270,15 @@ def main() raises:
     print("Initializing data N=", N, "d=", D_MODEL, "...")
 
     var size_mat = N * D_MODEL
-    var h_Q = unsafe_alloc[Float32](size_mat)
-    var h_K = unsafe_alloc[Float32](size_mat)
-    var h_V = unsafe_alloc[Float32](size_mat)
-    var h_O = unsafe_alloc[Float32](size_mat)
-    var h_O_ref = unsafe_alloc[Float32](size_mat)
-    var h_D = unsafe_alloc[Float32](N)
+    var h_Q = List(length=size_mat, fill=Float32(0))
+    var h_K = List(length=size_mat, fill=Float32(0))
+    var h_V = List(length=size_mat, fill=Float32(0))
+    var h_O = List(length=size_mat, fill=Float32(0))
+    var h_O_ref = List(length=size_mat, fill=Float32(0))
 
-    rand(h_Q, size_mat)
-    rand(h_K, size_mat)
-    rand(h_V, size_mat)
+    rand(h_Q)
+    rand(h_K)
+    rand(h_V)
 
     for k in range(size_mat):
         h_Q[k] -= 0.5
@@ -327,7 +316,14 @@ def main() raises:
     device.synchronize()
 
     print("Running CPU verification...")
-    cpu_attention(h_Q, h_K, h_V, h_O_ref, N, D_MODEL)
+    cpu_attention(
+        h_Q.unsafe_ptr(),
+        h_K.unsafe_ptr(),
+        h_V.unsafe_ptr(),
+        h_O_ref.unsafe_ptr(),
+        N,
+        D_MODEL,
+    )
 
     var max_diff = Float32(0.0)
     var err_count = 0
@@ -345,10 +341,3 @@ def main() raises:
         print("TEST PASSED")
     else:
         print("TEST FAILED with", err_count, "errors")
-
-    h_Q.unsafe_free()
-    h_K.unsafe_free()
-    h_V.unsafe_free()
-    h_O.unsafe_free()
-    h_O_ref.unsafe_free()
-    h_D.unsafe_free()

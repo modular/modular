@@ -32,6 +32,11 @@ from max._core_types.driver import DLPackArray
 
 InputType: TypeAlias = DLPackArray | Buffer | int | float | bool
 
+class ModelExecutionError(RuntimeError, ValueError):
+    """
+    Raised when ``Model.execute`` fails, often in one of the model's kernels. The message names the kernel and, with ``source_tracebacks``, the lines of your model it runs. It is a ``RuntimeError``, and a ``ValueError`` for code written before it.
+    """
+
 class TensorSpec:
     """
     Defines the properties of a tensor, including its name, shape and data type.
@@ -65,6 +70,14 @@ class ModelMetadata:
     def input_metadata(self) -> list[TensorSpec]: ...
     @property
     def output_metadata(self) -> list[TensorSpec]: ...
+    @property
+    def kernel_summaries(self) -> list[str]:
+        """
+        Kernel fusion summaries, one per kernel in the compiled function.
+
+        The same as :attr:`Model.kernel_summaries`, read from the compiled
+        artifact rather than from an initialized model.
+        """
 
 class CompiledModels:
     """A compiled model artifact containing one or more submodels."""
@@ -538,6 +551,14 @@ class DebugConfig:
     @source_tracebacks.setter
     def source_tracebacks(self, arg: bool, /) -> None: ...
     @property
+    def source_tracebacks_hide_internal(self) -> bool:
+        """
+        A boolean that, when ``True`` (the default), cuts the tracebacks that :attr:`source_tracebacks` captures at the call into the graph API, leaving out MAX's implementation of each op, so errors show the code that created it. Set it to ``False`` to keep every frame. Takes effect at graph build time.
+        """
+
+    @source_tracebacks_hide_internal.setter
+    def source_tracebacks_hide_internal(self, arg: bool, /) -> None: ...
+    @property
     def pre_jit(self) -> bool:
         """
         A boolean that, when ``True``, stops graph compilation once the Mojo for the graph has been emitted (see ``ir_output_dir``), skipping the kernel JIT. ``InferenceSession.compile`` then raises :class:`~max.engine.CompilationStopped`. Takes effect at model build time.
@@ -607,8 +628,8 @@ class InferenceSession:
     Args:
         devices: The devices used for compilation and execution.
         custom_extensions: The paths to custom Mojo extension libraries.
-        num_threads: The number of execution threads. Defaults to 0,
-            which lets the runtime choose automatically.
+        num_threads: A nonzero value must match the process-wide
+            ``runtime.num_threads`` setting. Defaults to 0.
     """
 
     def __init__(
@@ -673,6 +694,31 @@ class InferenceSession:
 
         Consumes ``models``. The handle is allocated on this session's
         runtime and can be passed to :meth:`_load_all`.
+        """
+
+    def content_digest(
+        self,
+        model: types.CapsuleType,
+        custom_extensions: Sequence[str | os.PathLike],
+        tile_based_fusion: bool = False,
+    ) -> str:
+        """
+        Returns the portable digest of what a model would compile to.
+
+        The digest covers the graph and the codegen options, and nothing about the
+        machine that ran the compile. A caller holding an artifact compares it
+        against the digest recorded when the artifact was exported, with the
+        contents of its kernel libraries and the MAX release added on, since those
+        are a caller's to know rather than this call's.
+
+        Args:
+            model: A capsule containing the MAX graph.
+            custom_extensions: The paths to custom Mojo extension libraries.
+            tile_based_fusion: Whether the graph compiles under the tile-based
+                programming model.
+
+        Returns:
+            The digest, as base64 text.
         """
 
     def set_debug_print_options(

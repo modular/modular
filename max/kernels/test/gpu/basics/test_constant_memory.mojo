@@ -22,8 +22,8 @@ from std.testing import assert_equal, assert_true
 def test_constant_memory_compile(ctx: DeviceContext) raises:
     def _alloc[
         n: Int
-    ]() -> MutPointer[Float32, MutUntrackedOrigin, address_space=.CONSTANT]:
-        return unsafe_stack_allocation[n, Float32, address_space=.CONSTANT]()
+    ]() -> MutPointer[Float32, MutUntrackedOrigin, address_space=.constant]:
+        return unsafe_stack_allocation[n, Float32, address_space=.constant]()
 
     assert_true(".const .align 4 .b8 " in _compile_code[_alloc[20]]())
     assert_true(
@@ -37,21 +37,23 @@ def test_constant_mem(ctx: DeviceContext) raises:
 
     def _fill_impl[
         n: Int
-    ]() -> MutPointer[Float32, MutUntrackedOrigin, address_space=.CONSTANT]:
-        var ptr = unsafe_stack_allocation[n, Float32, address_space=.CONSTANT]()
+    ]() -> MutPointer[Float32, MutUntrackedOrigin, address_space=.constant]:
+        var ptr = unsafe_stack_allocation[n, Float32, address_space=.constant]()
 
         comptime for i in range(n):
             ptr[i] = Float32(i)
         return ptr
 
-    def static_constant_kernel[n: Int](data: MutPointer[Float32, MutAnyOrigin]):
+    def static_constant_kernel[
+        n: Int, data_origin: MutOrigin
+    ](data: MutPointer[Float32, data_origin]):
         comptime val = _fill_impl[n]()
         data[thread_idx.x] = val[thread_idx.x]
 
     var res_device = ctx.enqueue_create_buffer[.float32](16)
     res_device.enqueue_fill(0)
 
-    comptime kernel = static_constant_kernel[16]
+    comptime kernel = static_constant_kernel[16, origin_of(res_device)]
     ctx.enqueue_function[kernel](res_device, grid_dim=1, block_dim=16)
 
     with res_device.map_to_host() as res_host:
@@ -64,8 +66,8 @@ def test_constant_mem_via_func(ctx: DeviceContext) raises:
 
     def _fill_impl[
         n: Int
-    ]() -> MutPointer[Float32, MutUntrackedOrigin, address_space=.CONSTANT]:
-        var ptr = unsafe_stack_allocation[n, Float32, address_space=.CONSTANT]()
+    ]() -> MutPointer[Float32, MutUntrackedOrigin, address_space=.constant]:
+        var ptr = unsafe_stack_allocation[n, Float32, address_space=.constant]()
 
         comptime for i in range(n):
             ptr[i] = Float32(i)
@@ -73,16 +75,19 @@ def test_constant_mem_via_func(ctx: DeviceContext) raises:
 
     def static_constant_kernel[
         get_constant_memory: def() thin -> MutPointer[
-            Float32, MutUntrackedOrigin, address_space=.CONSTANT
-        ]
-    ](data: MutPointer[Float32, MutAnyOrigin]):
+            Float32, MutUntrackedOrigin, address_space=.constant
+        ],
+        data_origin: MutOrigin,
+    ](data: MutPointer[Float32, data_origin]):
         comptime val = get_constant_memory()
         data[thread_idx.x] = val[thread_idx.x]
 
     var res_device = ctx.enqueue_create_buffer[.float32](16)
     res_device.enqueue_fill(0)
 
-    comptime kernel = static_constant_kernel[_fill_impl[20]]
+    comptime kernel = static_constant_kernel[
+        _fill_impl[20], origin_of(res_device)
+    ]
     ctx.enqueue_function[kernel](res_device, grid_dim=1, block_dim=16)
 
     with res_device.map_to_host() as res_host:
@@ -93,12 +98,14 @@ def test_constant_mem_via_func(ctx: DeviceContext) raises:
 def test_external_constant_mem(ctx: DeviceContext) raises:
     print("== test_external_constant_mem")
 
-    def static_constant_kernel(data: MutPointer[Float32, MutAnyOrigin]):
+    def static_constant_kernel[
+        data_origin: MutOrigin
+    ](data: MutPointer[Float32, data_origin]):
         var static_constant = unsafe_stack_allocation[
             16,
             Float32,
             name=StaticString("static_constant"),
-            address_space=.CONSTANT,
+            address_space=.constant,
             alignment=8,
         ]()
         data[thread_idx.x] = static_constant[thread_idx.x]
@@ -125,11 +132,9 @@ def test_external_constant_mem(ctx: DeviceContext) raises:
     var res_device = ctx.enqueue_create_buffer[.float32](16)
     res_device.enqueue_fill(0)
 
-    var constant_memory_ptr: Pointer[
-        constant_memory.T, origin_of(constant_memory)
-    ] = constant_memory.unsafe_ptr()
+    var constant_memory_ptr = constant_memory.unsafe_ptr()
 
-    comptime kernel = static_constant_kernel
+    comptime kernel = static_constant_kernel[origin_of(res_device)]
     ctx.enqueue_function[kernel](
         res_device,
         grid_dim=1,

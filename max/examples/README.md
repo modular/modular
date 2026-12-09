@@ -53,11 +53,11 @@ A tiled matrix multiplication that demonstrates block-level and warp-level
 synchronization, accompanying [GPU block and warp operations and
 synchronization](https://max.modular.com/gpu/block-and-warp/).
 
-## [Layouts](layouts/)
+## [GPU tensor cores](gpu-tensor-cores/)
 
-Using the `Layout` type to describe how multidimensional data is arranged in
-memory, accompanying [Introduction to
-layouts](https://max.modular.com/layout/layouts/).
+A weight-only int4 matrix multiplication that dequantizes 4-bit weights in
+registers and multiplies them on NVIDIA tensor cores, accompanying [Tensor cores
+and matrix engines](https://max.modular.com/gpu/tensor-cores/).
 
 ## [Music generation](music_generation/)
 
@@ -90,7 +90,7 @@ modular_py_binary(
         "//max/python/max/dtype",
         "//max/python/max/engine",
         "//max/python/max/graph",
-        "//max/python/max/nn",
+        "//max/python/max/nn/legacy",
         requirement("numpy"),
     ],
 )

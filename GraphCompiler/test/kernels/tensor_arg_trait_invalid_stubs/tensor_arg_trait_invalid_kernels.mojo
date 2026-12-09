@@ -18,10 +18,10 @@
 # because an invalid composition fails the package import.
 #
 from std.collections.string import StaticString
-from max.gpu.host import DeviceContext
+from max.gpu.host import DeviceContext, DeviceGraphBuilder
 from std.utils import IndexList
+from std.utils.coord import DynamicCoord
 
-from layout import coord_to_index_list
 
 import extensibility
 from extensibility import (
@@ -30,8 +30,6 @@ from extensibility import (
     InputTensor,
     InputVariadicTensors,
     ManagedTensorSlice,
-    StableInputTensor,
-    StableInputVariadicTensors,
     VariadicTensors,
     _FusedInputVariadicTensors as FusedInputVariadicTensors,
     _FusedOutputVariadicTensors as FusedOutputVariadicTensors,
@@ -42,20 +40,21 @@ from extensibility import (
     Stable,
     StoreAccess,
     Storable,
+    Tensor,
     TensorTuple,
     TileTensorable,
+    Workspace,
     _LegacyComputable,
     _LegacyComputeOutput,
 )
+from extensibility.tensor_arg_traits import _Typed
 
 
 # No role trait (none of Input / Output / MutableInput).
 @extensibility.register("trait_no_role")
 struct TraitNoRole:
     @staticmethod
-    def execute[
-        target: StaticString,
-    ](z: Some[TileTensorable], ctx: DeviceContext) raises:
+    def execute(z: Some[TileTensorable], ctx: DeviceContext) raises:
         pass
 
 
@@ -64,7 +63,6 @@ struct TraitNoRole:
 struct TraitTwoRoles:
     @staticmethod
     def execute[
-        target: StaticString,
         Z: Input & Output & TileTensorable,
     ](z: Z, ctx: DeviceContext) raises:
         pass
@@ -74,9 +72,9 @@ struct TraitTwoRoles:
 @extensibility.register("trait_fused_no_access")
 struct TraitFusedNoAccess:
     @staticmethod
-    def execute[
-        target: StaticString,
-    ](z: Some[Output & Fused & TileTensorable], ctx: DeviceContext) raises:
+    def execute(
+        z: Some[Output & Fused & TileTensorable], ctx: DeviceContext
+    ) raises:
         pass
 
 
@@ -86,9 +84,25 @@ struct TraitFusedNoAccess:
 struct TraitForeign:
     @staticmethod
     def execute[
-        target: StaticString,
         Z: Output & TileTensorable & Copyable,
     ](z: Z, ctx: DeviceContext) raises:
+        pass
+
+
+# `Workspace` is an argument kind of its own, and no tensor-argument trait.
+@extensibility.register("trait_workspace_tensor")
+struct TraitWorkspaceTensor:
+    @staticmethod
+    def workspace_size(x: Some[Tensor]) -> Int:
+        return 0
+
+    @staticmethod
+    def execute(
+        z: Some[Output & TileTensorable],
+        x: Some[Input & TileTensorable],
+        workspace: Some[Workspace & TileTensorable],
+        ctx: DeviceContext,
+    ) raises:
         pass
 
 
@@ -100,7 +114,6 @@ struct TraitTensorTupleMovable:
     def execute[
         Ts: TypeList[Trait=Input & TileTensorable & Movable, ...],
         //,
-        target: StaticString,
     ](
         z: Some[Output & TileTensorable],
         xs: TensorTuple[*Ts],
@@ -114,7 +127,6 @@ struct TraitTensorTupleMovable:
 struct TraitVariadicPack:
     @staticmethod
     def execute[
-        target: StaticString,
         *Ts: Input & TileTensorable,
     ](z: Some[Output & TileTensorable], *xs: *Ts, ctx: DeviceContext) raises:
         pass
@@ -124,9 +136,7 @@ struct TraitVariadicPack:
 @extensibility.register("trait_store_on_input")
 struct TraitStoreOnInput:
     @staticmethod
-    def execute[
-        target: StaticString,
-    ](z: Some[Input & Fused & Storable], ctx: DeviceContext) raises:
+    def execute(z: Some[Input & Fused & Storable], ctx: DeviceContext) raises:
         pass
 
 
@@ -136,7 +146,6 @@ struct TraitStoreOnInput:
 struct TraitInputAndMutableInput:
     @staticmethod
     def execute[
-        target: StaticString,
         Z: Input & MutableInput & TileTensorable,
     ](z: Z, ctx: DeviceContext) raises:
         pass
@@ -149,9 +158,7 @@ struct TraitInputAndMutableInput:
 @extensibility.register("trait_multi_access_forms")
 struct TraitMultiAccessForms:
     @staticmethod
-    def execute[
-        target: StaticString,
-    ](
+    def execute(
         z: Some[MutableInput & Fused & Loadable & Storable],
         ctx: DeviceContext,
     ) raises:
@@ -164,9 +171,9 @@ struct TraitMultiAccessForms:
 @extensibility.register("trait_multi_access_markers_nonfused")
 struct TraitMultiAccessMarkersNonFused:
     @staticmethod
-    def execute[
-        target: StaticString,
-    ](z: Some[Input & LoadAccess & StoreAccess], ctx: DeviceContext) raises:
+    def execute(
+        z: Some[Input & LoadAccess & StoreAccess], ctx: DeviceContext
+    ) raises:
         pass
 
 
@@ -175,32 +182,28 @@ struct TraitMultiAccessMarkersNonFused:
 @extensibility.register("trait_load_on_output")
 struct TraitLoadOnOutput:
     @staticmethod
-    def execute[
-        target: StaticString,
-    ](z: Some[Output & Fused & Loadable], ctx: DeviceContext) raises:
+    def execute(z: Some[Output & Fused & Loadable], ctx: DeviceContext) raises:
         pass
 
 
-# Transform access on a read-only Input: `Input & Fused & _LegacyComputeOutput`
-# -- transform requires an Output.
-@extensibility.register("trait_transform_on_input")
-struct TraitTransformOnInput:
+# Legacy compute access on a read-only Input: `Input & Fused &
+# _LegacyComputeOutput` -- legacy compute requires an Output.
+@extensibility.register("trait_legacy_compute_on_input")
+struct TraitLegacyComputeOnInput:
     @staticmethod
-    def execute[
-        target: StaticString,
-    ](z: Some[Input & Fused & _LegacyComputeOutput], ctx: DeviceContext) raises:
+    def execute(
+        z: Some[Input & Fused & _LegacyComputeOutput], ctx: DeviceContext
+    ) raises:
         pass
 
 
-# Transform access on a MutableInput: `MutableInput & Fused &
-# _LegacyComputeOutput` -- transform requires an Output, so a mutable input is
-# also rejected.
-@extensibility.register("trait_transform_on_mutable_input")
-struct TraitTransformOnMutableInput:
+# Legacy compute access on a MutableInput: `MutableInput & Fused &
+# _LegacyComputeOutput` -- legacy compute requires an Output, so a mutable
+# input is also rejected.
+@extensibility.register("trait_legacy_compute_on_mutable_input")
+struct TraitLegacyComputeOnMutableInput:
     @staticmethod
-    def execute[
-        target: StaticString,
-    ](
+    def execute(
         z: Some[MutableInput & Fused & _LegacyComputeOutput],
         ctx: DeviceContext,
     ) raises:
@@ -214,9 +217,9 @@ struct TraitTransformOnMutableInput:
 @extensibility.register("trait_computable_on_signature")
 struct TraitComputableOnSignature:
     @staticmethod
-    def execute[
-        target: StaticString,
-    ](z: Some[Output & Fused & _LegacyComputable], ctx: DeviceContext) raises:
+    def execute(
+        z: Some[Output & Fused & _LegacyComputable], ctx: DeviceContext
+    ) raises:
         pass
 
 
@@ -227,10 +230,21 @@ struct TraitComputableOnSignature:
 @extensibility.register("trait_compute_output_tile_on_signature")
 struct TraitComputeOutputTileOnSignature:
     @staticmethod
-    def execute[
-        target: StaticString,
-    ](
+    def execute(
         z: Some[Output & Fused & _LegacyComputeOutput & TileTensorable],
+        ctx: DeviceContext,
+    ) raises:
+        pass
+
+
+# `Input & _Typed`: the private parent that declares `dtype` names no
+# capability on its own.
+@extensibility.register("trait_private_parent_only")
+struct TraitPrivateParentOnly:
+    @staticmethod
+    def execute(
+        z: Some[Output & TileTensorable],
+        x: Some[Input & _Typed],
         ctx: DeviceContext,
     ) raises:
         pass
@@ -243,15 +257,15 @@ struct TraitComputeOutputTileOnSignature:
 @extensibility.register_shape_function("trait_shape_fn_with_role")
 def trait_shape_fn_with_role[
     T: Input & TileTensorable
-](x: T) -> IndexList[T.rank]:
-    return rebind[IndexList[T.rank]](coord_to_index_list(x.shape()))
+](x: T) -> type_of(x.shape()):
+    return x.shape()
 
 
 # A shape-function tensor argument carrying `Fused`. Fusion is an `execute`-only
 # concept; rejected on a shape-fn arg.
 @extensibility.register_shape_function("trait_shape_fn_fused")
-def trait_shape_fn_fused[T: Fused & TileTensorable](x: T) -> IndexList[T.rank]:
-    return rebind[IndexList[T.rank]](coord_to_index_list(x.shape()))
+def trait_shape_fn_fused[T: Fused & TileTensorable](x: T) -> type_of(x.shape()):
+    return x.shape()
 
 
 # A shape-function tensor argument carrying `Loadable` (a fusion access
@@ -260,8 +274,16 @@ def trait_shape_fn_fused[T: Fused & TileTensorable](x: T) -> IndexList[T.rank]:
 @extensibility.register_shape_function("trait_shape_fn_loadable")
 def trait_shape_fn_loadable[
     T: Loadable & TileTensorable
-](x: T) -> IndexList[T.rank]:
-    return rebind[IndexList[T.rank]](coord_to_index_list(x.shape()))
+](x: T) -> type_of(x.shape()):
+    return x.shape()
+
+
+# A shape-function tensor argument bound only by the private parent `_Typed`.
+@extensibility.register_shape_function("trait_shape_fn_private_parent_only")
+def trait_shape_fn_private_parent_only(
+    x: Some[_Typed],
+) -> DynamicCoord[.int, 1]:
+    return DynamicCoord[.int, 1]()
 
 
 # ========================================================================== #
@@ -274,9 +296,24 @@ def trait_shape_fn_loadable[
 @extensibility.register("trait_stable_output")
 struct TraitStableOutput:
     @staticmethod
-    def execute[
-        target: StaticString,
-    ](z: Some[Output & TileTensorable & Stable], ctx: DeviceContext) raises:
+    def execute(
+        z: Some[Output & TileTensorable & Stable], ctx: DeviceContext
+    ) raises:
+        pass
+
+
+# The same on `build_graph`, the one entry point that may take `Stable`
+# inputs: a device graph still writes its outputs through live addresses.
+@extensibility.register("trait_stable_output_on_build_graph")
+struct TraitStableOutputOnBuildGraph:
+    @staticmethod
+    def execute(z: Some[Output & Tensor], ctx: DeviceContext) raises:
+        pass
+
+    @staticmethod
+    def build_graph(
+        z: Some[Output & Tensor & Stable], builder: DeviceGraphBuilder
+    ) raises:
         pass
 
 
@@ -285,9 +322,7 @@ struct TraitStableOutput:
 @extensibility.register("trait_stable_fused")
 struct TraitStableFused:
     @staticmethod
-    def execute[
-        target: StaticString,
-    ](
+    def execute(
         z: Some[Output & TileTensorable],
         x: Some[Input & Fused & Loadable & Stable],
         ctx: DeviceContext,
@@ -300,32 +335,44 @@ struct TraitStableFused:
 @extensibility.register_shape_function("trait_shape_fn_stable")
 def trait_shape_fn_stable[
     T: Stable & TileTensorable
-](x: T) -> IndexList[T.rank]:
-    return rebind[IndexList[T.rank]](coord_to_index_list(x.shape()))
+](x: T) -> type_of(x.shape()):
+    return x.shape()
+
+
+# Shape functions that return a type other than `Coord`: the graph compiler
+# holds a shape function's result as a `Coord`.
+@extensibility.register_shape_function("indexlist_shape_fn")
+def indexlist_shape_fn(x: Some[Tensor]) -> IndexList[1]:
+    return IndexList[1](0)
+
+
+@extensibility.register_shape_function("int_shape_fn")
+def int_shape_fn(x: Some[Tensor]) -> Int:
+    return 0
+
+
+@extensibility.register_shape_function("raising_indexlist_shape_fn")
+def raising_indexlist_shape_fn(x: Some[Tensor]) raises -> IndexList[1]:
+    return IndexList[1](0)
 
 
 # Unbound IO parameters must not hide a legacy shape-function tensor argument.
 @extensibility.register_shape_function("legacy_shape_tensor")
-def legacy_shape_tensor(x: ManagedTensorSlice, y: InputTensor) -> IndexList[1]:
-    return IndexList[1]()
+def legacy_shape_tensor(
+    x: ManagedTensorSlice, y: InputTensor
+) -> DynamicCoord[.int, 1]:
+    return DynamicCoord[.int, 1]()
 
 
 @extensibility.register_shape_function("legacy_shape_variadic")
 def legacy_shape_variadic(
     x: VariadicTensors, y: InputVariadicTensors
-) -> IndexList[1]:
-    return IndexList[1]()
+) -> DynamicCoord[.int, 1]:
+    return DynamicCoord[.int, 1]()
 
 
 @extensibility.register_shape_function("legacy_shape_fused_variadic")
 def legacy_shape_fused_variadic(
     x: FusedInputVariadicTensors, y: FusedOutputVariadicTensors
-) -> IndexList[1]:
-    return IndexList[1]()
-
-
-@extensibility.register_shape_function("legacy_shape_stable")
-def legacy_shape_stable(
-    x: StableInputTensor, y: StableInputVariadicTensors
-) -> IndexList[1]:
-    return IndexList[1]()
+) -> DynamicCoord[.int, 1]:
+    return DynamicCoord[.int, 1]()

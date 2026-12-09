@@ -35,9 +35,10 @@ def MOGG_KernelCallInterface : OpInterface<"KernelCallInterface"> {
       "return $_op.getKernelParamAttr();"
     >,
     InterfaceMethod<
-      "Returns the sym_name of the kernel decl this op references.",
-      "mlir::StringAttr", "getKernelSymNameAttr", (ins),
-      "return $_op.getKernelSymNameAttr();"
+      "Returns the symbol reference of the kernel decl this op calls.",
+      "mlir::FlatSymbolRefAttr", "getKernelCallee", (ins),
+      /*methodBody=*/[{}],
+      /*defaultImplementation=*/[{ return $_op.getCalleeAttr(); }]
     >,
   ];
 }
@@ -136,6 +137,48 @@ def MOGG_FusedEpilogueInterface : OpInterface<"FusedEpilogueInterface"> {
   ];
 }
 
+def MOGG_LaunchOperandInterface : OpInterface<"LaunchOperandInterface"> {
+  let description = [{
+    Says where a graph blob launch can build this op's results: inside the
+    kernel, from the values the launch passes in, or on the host, passed to
+    the kernel as their device type. An op without the interface can't feed
+    a graph blob launch.
+  }];
+
+  let cppNamespace = "::M::MOGG";
+
+  let methods = [
+    InterfaceMethod<
+      "Returns where a graph blob launch can build the results.",
+      "::M::MOGG::LaunchPlacement", "getLaunchPlacement", (ins)
+    >,
+  ];
+}
+
+def MOGG_RowwisePhaseOpInterface : OpInterface<"RowwisePhaseOpInterface"> {
+  let description = [{
+    A phase of a `mogg.call.rowwise` row: a fold (`mogg.rowwise.reduce`), a
+    per-element phase (`mogg.rowwise.map`) or a row cache
+    (`mogg.rowwise.cache`). Its body runs once per element of the row, at the
+    index in its only block argument.
+  }];
+
+  let cppNamespace = "::M::MOGG";
+
+  let methods = [
+    InterfaceMethod<
+      "Returns the element index block argument.",
+      "::mlir::BlockArgument", "getIndexArg", (ins), [{}],
+      "return $_op.getBody().front().getArgument(0);"
+    >,
+  ];
+
+  let extraClassDeclaration = [{
+    /// The cache the phase reads in place of the row's tile, or null.
+    RowwiseCacheOp getReadCache();
+  }];
+}
+
 def MOGG_KernelTerminator : OpInterface<"KernelTerminator"> {
   let description = [{
     A terminator for `mogg.routine` operation.
@@ -144,14 +187,13 @@ def MOGG_KernelTerminator : OpInterface<"KernelTerminator"> {
     function with the following calling convention:
 
     ```mojo
-    // mogg.kernel_terminator input(%1, %2) dps_output(%3) -> mo.opaque(...)
+    // mogg.kernel_terminator input(%1, %2) dps_output(%3)
     def kernel[...]  (
        out : OutputTensor[...] // <- %3
 
        in0 : InputTensor[...]  // <- %1
-       in1 : Opaque[...]       // <- %2
-
-    ) -> Opaque[...] {         // <- kernel returns.
+       in1 : InputTensor[...]  // <- %2
+    ) {
        ...
     }
     ```

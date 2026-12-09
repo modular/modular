@@ -14,9 +14,9 @@
 
 module {
 
-mogg.kernel.decl @kernels.consumer registration = "kernels.consumer" device_info = <"", "", "", ""> struct_params = [] is_user_defined = false
-mogg.kernel.decl @kernels.producer registration = "kernels.producer" device_info = <"", "", "", ""> struct_params = [] is_user_defined = false
-mogg.kernel.decl @builtin_kernels.elementwise.Add registration = "mo.add" device_info = <"", "", "", ""> elementwise = <<!lit.generator<<"dtype": !DType, "width": !SIMDLength>("lhs": !lit.struct<#SIMD <:!DType *(0,0), :!SIMDLength *(0,1)>>, "rhs": !lit.struct<#SIMD <:!DType *(0,0), :!SIMDLength *(0,1)>>) -> !lit.struct<#SIMD <:!DType *(0,0), :!SIMDLength *(0,1)>>>>, [#kgen<param.decl dtype : !DType>, #kgen<param.decl width : !SIMDLength>], [{dtype = #kgen.param.decl.ref<"dtype"> : !DType, size = #kgen.param.decl.ref<"width"> : !SIMDLength}, {dtype = #kgen.param.decl.ref<"dtype"> : !DType, size = #kgen.param.decl.ref<"width"> : !SIMDLength}], [{dtype = #kgen.param.decl.ref<"dtype"> : !DType, size = #kgen.param.decl.ref<"width"> : !SIMDLength}]> struct_params = [] is_user_defined = false
+mogg.kernel.decl @kernels.consumer registration = "kernels.consumer" struct_params = [] is_user_defined = false
+mogg.kernel.decl @kernels.producer registration = "kernels.producer" struct_params = [] is_user_defined = false
+mogg.kernel.decl @builtin_kernels.elementwise.Add registration = "mo.add" elementwise = <<!lit.generator<<"dtype": !DType, "width": !SIMDLength>("lhs": !lit.struct<#SIMD <:!DType *(0,0), :!SIMDLength *(0,1)>>, "rhs": !lit.struct<#SIMD <:!DType *(0,0), :!SIMDLength *(0,1)>>) -> !lit.struct<#SIMD <:!DType *(0,0), :!SIMDLength *(0,1)>>>>, [#kgen<param.decl dtype : !DType>, #kgen<param.decl width : !SIMDLength>], [{dtype = #kgen.param.decl.ref<"dtype"> : !DType, size = #kgen.param.decl.ref<"width"> : !SIMDLength}, {dtype = #kgen.param.decl.ref<"dtype"> : !DType, size = #kgen.param.decl.ref<"width"> : !SIMDLength}], [{dtype = #kgen.param.decl.ref<"dtype"> : !DType, size = #kgen.param.decl.ref<"width"> : !SIMDLength}]> struct_params = [] is_user_defined = false
 
 // `slice -> reshape -> transpose -> opaque(prologue)`: the reshape and the
 // transpose below it fuse INTO the opaque's prologue (reshape lives in a
@@ -70,8 +70,8 @@ mo.graph @sliceReshapeTransposeIntoPrologue(
       index   (%k: !map.index<2>)
       -> !mo.tensor<[6, 16], f32>
   {
-    %ti = map.index.transpose<#map.index.transpose.spec<[16, 6] -> [6, 16], perm = [1, 0]>> (%k, %perm)
-        : (!map.index<2>, !mo.tensor<[2], si64>) -> !map.index<2>
+    %ti = map.index.transpose<#map.index.transpose.spec<[16, 6] -> [6, 16], perm = [1, 0]>> (%k)
+        : (!map.index<2>) -> !map.index<2>
     %v = map.load %reshaped[%ti] : !mo.tensor<[16, 6], f32>
     map.store %to[%k] = %v : !mo.tensor<[6, 16], f32>
   }

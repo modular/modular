@@ -46,7 +46,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "MLRT/Driver/DeviceContext/DeviceContext.h"
-#include "MLRT/lib/Driver/DeviceContext/MemoryManager.h"
+#include "MLRT/lib/Driver/MemoryManager/MemoryManager.h"
 #include "TestUtils.h"
 
 #include "gtest/gtest.h"
@@ -148,7 +148,7 @@ TEST_F(MemoryManagerOomTest, PendingMemoryBlocksUntilSync) {
 
   // Close the gate, THEN free: the free's flush-to-root event is ordered after
   // the gate and cannot fire, so the memory stays pending in the holder's list.
-  EXPECT_NO_ERR(holderStream->enqueueWaitOnHostValue(*gate, 1));
+  EXPECT_NO_ERR(holderStream->enqueueWaitOnFlag(*gate, 1));
   held.reset();
 
   // The allocator cannot reach the holder's gated (pending) physical. The miss
@@ -208,7 +208,7 @@ TEST_F(MemoryManagerOomTest, PendingMemoryRecoveredWithoutCallerSync) {
   gate->reset();
 
   ASSIGN_NO_ERR(DeviceBufferRef, held, holder->enqueueCreateBuffer(bufSize));
-  EXPECT_NO_ERR(holderStream->enqueueWaitOnHostValue(*gate, 1));
+  EXPECT_NO_ERR(holderStream->enqueueWaitOnFlag(*gate, 1));
   held.reset();
 
   // Counters live on the device's manager, which the whole suite shares.
@@ -270,7 +270,7 @@ TEST_F(MemoryManagerOomTest, DrainRetriesZeroDisablesTheRetry) {
   gate->reset();
 
   ASSIGN_NO_ERR(DeviceBufferRef, held, holder->enqueueCreateBuffer(bufSize));
-  EXPECT_NO_ERR(holderStream->enqueueWaitOnHostValue(*gate, 1));
+  EXPECT_NO_ERR(holderStream->enqueueWaitOnFlag(*gate, 1));
   held.reset();
 
   const size_t attemptsBefore = mm(*allocator).drainRetryAttempts();
@@ -317,7 +317,7 @@ TEST_F(MemoryManagerOomTest, FragmentedPartialGranulesBlockWholeGranule) {
   ErrorOr<DeviceBufferRef> whole = ctx->enqueueCreateBuffer(granule);
   EXPECT_TRUE(whole.isError())
       << "expected OOM: free memory is stranded in partially-used granules";
-  EXPECT_THAT(whole.getError(), ::testing::HasSubstr("(avoidable)"));
+  EXPECT_THAT(whole.getError(), ::testing::HasSubstr("(page fragmentation)"));
   EXPECT_THAT(whole.getError(),
               ::testing::HasSubstr("memory_manager_vmm_page_mb"));
   // The figure matters as much as the lever: half the budget (kBudget / 2) is

@@ -25,7 +25,7 @@ from std.ffi import (
 from std.sys.info import CompilationTarget, is_nvidia_gpu
 
 from max.gpu.host import DeviceContext
-from max.gpu.host._legacy._nvidia_cuda import CUmodule, CUstream
+from max.gpu.host import CUmodule, CUstream
 
 from ._mpi import MPI_Comm_rank, MPI_Init, MPIComm, get_mpi_comm_world
 from .shmem_api import SHMEMScope
@@ -33,17 +33,6 @@ from .shmem_api import SHMEMScope
 # ===-----------------------------------------------------------------------===#
 # Library Load
 # ===-----------------------------------------------------------------------===#
-
-
-struct NVSHMEMIVersion(RegisterPassable):
-    var major: c_int
-    var minor: c_int
-    var patch: c_int
-
-    def __init__(out self):
-        self.major = 3
-        self.minor = 4
-        self.patch = 5
 
 
 comptime NVSHMEM_LIBRARY = _Global["NVSHMEM_LIBRARY", _init_nvshmem_dylib]
@@ -104,7 +93,7 @@ comptime NVSHMEM_THREAD_SINGLE: c_int = 0
 comptime NVSHMEM_THREAD_FUNNELED: c_int = 1
 comptime NVSHMEM_THREAD_SERIALIZED: c_int = 2
 comptime NVSHMEM_THREAD_MULTIPLE: c_int = 3
-comptime NVSHMEM_THREAD_TYPE_SENTINEL: c_int = c_int.MAX
+comptime NVSHMEM_THREAD_TYPE_SENTINEL: c_int = c_int.max
 
 comptime NVSHMEM_CMP_EQ: c_int = 0
 comptime NVSHMEM_CMP_NE: c_int = 1
@@ -112,12 +101,12 @@ comptime NVSHMEM_CMP_GT: c_int = 2
 comptime NVSHMEM_CMP_LE: c_int = 3
 comptime NVSHMEM_CMP_LT: c_int = 4
 comptime NVSHMEM_CMP_GE: c_int = 5
-comptime NVSHMEM_CMP_SENTINEL: c_int = c_int.MAX
+comptime NVSHMEM_CMP_SENTINEL: c_int = c_int.max
 
 comptime PROXY_GLOBAL_EXIT_INIT: c_int = 1
 comptime PROXY_GLOBAL_EXIT_REQUESTED: c_int = 2
 comptime PROXY_GLOBAL_EXIT_FINISHED: c_int = 3
-comptime PROXY_GLOBAL_EXIT_MAX_STATE: c_int = c_int.MAX
+comptime PROXY_GLOBAL_EXIT_MAX_STATE: c_int = c_int.max
 
 comptime PROXY_DMA_REQ_BYTES: c_int = 32
 comptime PROXY_AMO_REQ_BYTES: c_int = 40
@@ -128,7 +117,7 @@ comptime NVSHMEM_STATUS_IS_BOOTSTRAPPED: c_int = 1
 comptime NVSHMEM_STATUS_IS_INITIALIZED: c_int = 2
 comptime NVSHMEM_STATUS_LIMITED_MPG: c_int = 4
 comptime NVSHMEM_STATUS_FULL_MPG: c_int = 5
-comptime NVSHMEM_STATUS_INVALID: c_int = c_int.MAX
+comptime NVSHMEM_STATUS_INVALID: c_int = c_int.max
 
 comptime NVSHMEM_SIGNAL_SET: c_int = 9
 comptime NVSHMEM_SIGNAL_ADD: c_int = 10
@@ -147,7 +136,7 @@ comptime NVSHMEM_TEAM_SAME_GPU_INDEX: nvshmem_team_id_t = 4
 comptime NVSHMEMI_TEAM_GPU_LEADERS: nvshmem_team_id_t = 5
 comptime NVSHMEM_TEAM_GPU_LEADERS_INDEX: nvshmem_team_id_t = 5
 comptime NVSHMEM_TEAMS_MIN: nvshmem_team_id_t = 6
-comptime NVSHMEM_TEAM_INDEX_MAX: nvshmem_team_id_t = nvshmem_team_id_t.MAX
+comptime NVSHMEM_TEAM_INDEX_MAX: nvshmem_team_id_t = nvshmem_team_id_t.max
 
 
 # Structs
@@ -340,7 +329,7 @@ def nvshmemx_init_thread(ctx: DeviceContext, gpus_per_node: Int = -1) raises:
     # Initialize NVSHMEM with MPI
     var mpi_comm = get_mpi_comm_world()
     var attr = NVSHMEMXInitAttr(Pointer(to=mpi_comm))
-    attr.args.uid_args.myrank = Int32(ctx.id())
+    attr.args.uid_args.myrank = Int32(ctx.device().id)
     attr.args.uid_args.nranks = c_int(nranks)
 
     var status = nvshmemx_hostlib_init_attr(
@@ -568,7 +557,7 @@ def nvshmemx_signal_op(
     signal: UInt64,
     sig_op: c_int,
     pe: c_int,
-) abi("C"):
+) abi(.c):
     ...
 
 
@@ -630,7 +619,7 @@ def nvshmemx_barrier_all_on_stream(stream: CUstream):
 @extern("nvshmem_signal_wait_until")
 def nvshmem_signal_wait_until(
     sig_addr: MutPointer[UInt64, MutAnyOrigin], cmp: c_int, cmp_value: UInt64
-) abi("C"):
+) abi(.c):
     ...
 
 
@@ -641,5 +630,5 @@ def nvshmem_signal_wait_until(
 
 
 @extern("nvshmem_fence")
-def nvshmem_fence() abi("C"):
+def nvshmem_fence() abi(.c):
     ...

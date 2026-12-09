@@ -12,7 +12,7 @@ _COMMON_DEPS = [
     "//max/python/max/dtype",
     "//max/python/max/engine",
     "//max/python/max/graph",
-    "//max/python/max/nn",
+    "//max/python/max/nn/legacy",
     requirement("numpy"),
 ]
 
@@ -26,6 +26,7 @@ modular_py_test(
         ["test_*.py"],
         exclude = [
             "*_gpu.py",
+            "test_ep_node_id.py",
             "test_state_dict.py",
         ],
     ),
@@ -41,7 +42,22 @@ modular_py_test(
         "//max/python/max:tree",
         "//max/python/max/_artifact",
         "//max/python/max/mlir",
+        "//max/python/max/nn:core",
+        "//max/python/max/nn/_graph_ops",
+        "//max/python/max/nn/kv_cache",
         requirement("torch"),
+        "//max/tests/tests/nn/top_token:top_token_helpers",
+    ],
+)
+
+modular_py_test(
+    name = "test_ep_node_id",
+    srcs = ["test_ep_node_id.py"],
+    deps = [
+        "//max/python/max/dtype",
+        "//max/python/max/nn",
+        "//max/python/max/nn:core",
+        requirement("numpy"),
     ],
 )
 
@@ -56,7 +72,7 @@ modular_py_test(
     deps = [
         "//max/python/max/dtype",
         "//max/python/max/graph",
-        "//max/python/max/nn",
+        "//max/python/max/nn/legacy",
         requirement("numpy"),
     ],
 )
@@ -78,6 +94,7 @@ modular_py_test(
         "//conditions:default": [],
     }),
     deps = _COMMON_DEPS + [
+        "//max/python/max/nn/_graph_ops",
         "//max/python/max/pipelines/sampling",
         "//max/python/max/support",
     ],

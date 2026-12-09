@@ -20,7 +20,6 @@ from max.gpu.host import DeviceBuffer, DeviceContext
 from layout import DefaultEngine, TensorEngine, TileTensor, row_major
 from linalg.matmul.gpu import matmul_kernel_naive
 from std.memory import alloc
-from std.memory.alloc import unsafe_alloc
 from std.testing import assert_almost_equal
 
 from std.utils import IndexList
@@ -65,13 +64,13 @@ def mac_loop[
     a_type: DType,
     b_type: DType,
 ](
-    C: MutPointer[Scalar[c_type], MutAnyOrigin],
-    A: ImmPointer[Scalar[a_type], ImmutAnyOrigin],
-    B: ImmPointer[Scalar[b_type], ImmutAnyOrigin],
+    C: MutPointer[Scalar[c_type], _],
+    A: ImmPointer[Scalar[a_type], _],
+    B: ImmPointer[Scalar[b_type], _],
     M: Int,
     N: Int,
     K: Int,
-    locks: MutPointer[Int32, MutAnyOrigin],
+    locks: MutPointer[Int32, _],
     stride_am: Int,
     stride_ak: Int,
     stride_bk: Int,
@@ -147,14 +146,18 @@ def first_wave_kernel[
     BLOCK_N: Int,
     BLOCK_K: Int,
     GROUP_M: Int,
+    c_origin: MutOrigin,
+    a_origin: ImmOrigin,
+    b_origin: ImmOrigin,
+    locks_origin: MutOrigin,
 ](
-    C: MutPointer[Scalar[c_type], MutAnyOrigin],
-    A: ImmPointer[Scalar[a_type], ImmutAnyOrigin],
-    B: ImmPointer[Scalar[b_type], ImmutAnyOrigin],
+    C: MutPointer[Scalar[c_type], c_origin],
+    A: ImmPointer[Scalar[a_type], a_origin],
+    B: ImmPointer[Scalar[b_type], b_origin],
     M_dev: Int32,
     N_dev: Int32,
     K_dev: Int32,
-    locks: MutPointer[Int32, MutAnyOrigin],
+    locks: MutPointer[Int32, locks_origin],
     stride_am_dev: Int32,
     stride_ak_dev: Int32,
     stride_bk_dev: Int32,
@@ -231,14 +234,18 @@ def full_tiles_kernel[
     BLOCK_N: Int,
     BLOCK_K: Int,
     GROUP_M: Int,
+    c_origin: MutOrigin,
+    a_origin: ImmOrigin,
+    b_origin: ImmOrigin,
+    locks_origin: ImmOrigin,
 ](
-    C: MutPointer[Scalar[c_type], MutAnyOrigin],
-    A: ImmPointer[Scalar[a_type], ImmutAnyOrigin],
-    B: ImmPointer[Scalar[b_type], ImmutAnyOrigin],
+    C: MutPointer[Scalar[c_type], c_origin],
+    A: ImmPointer[Scalar[a_type], a_origin],
+    B: ImmPointer[Scalar[b_type], b_origin],
     M_dev: Int32,
     N_dev: Int32,
     K_dev: Int32,
-    locks: ImmPointer[Int32, ImmutAnyOrigin],
+    locks: ImmPointer[Int32, locks_origin],
     stride_am_dev: Int32,
     stride_ak_dev: Int32,
     stride_bk_dev: Int32,
@@ -330,10 +337,10 @@ def matmul_stream_k[
     BEngine: TensorEngine,
 ](
     c: TileTensor[
-        mut=True, c_type, address_space=.GENERIC, ..., Engine=CEngine
+        mut=True, c_type, address_space=.generic, ..., Engine=CEngine
     ],
-    a: TileTensor[a_type, address_space=.GENERIC, ..., Engine=AEngine],
-    b: TileTensor[b_type, address_space=.GENERIC, ..., Engine=BEngine],
+    a: TileTensor[a_type, address_space=.generic, ..., Engine=AEngine],
+    b: TileTensor[b_type, address_space=.generic, ..., Engine=BEngine],
     M: Int,
     N: Int,
     K: Int,
@@ -365,15 +372,10 @@ def matmul_stream_k[
     var locks_data = ctx.enqueue_create_buffer[.int32](total_tiles_streamk)
     ctx.enqueue_memset(locks_data, 0)
 
-    print("M=", M, ", N=", N, ", K=", K)
+    print(t"M= {M} , N= {N} , K= {K}")
     print(
-        "Total tiles=",
-        total_tiles,
-        "  (M-tiles=",
-        total_blocks_M,
-        ", N-tiles=",
-        total_blocks_N,
-        ")",
+        t"Total tiles= {total_tiles}   (M-tiles= {total_blocks_M} , N-tiles="
+        t" {total_blocks_N} )"
     )
     print("iters_per_tile=", iters_per_tile)
     print(
@@ -402,6 +404,10 @@ def matmul_stream_k[
             BLK_N,
             BLK_K,
             GROUP_M,
+            origin_of(c_buffer),
+            ImmOrigin(origin_of(a_buffer)),
+            ImmOrigin(origin_of(b_buffer)),
+            origin_of(locks_data),
         ]
 
         ctx.enqueue_function[first_wave](
@@ -435,6 +441,10 @@ def matmul_stream_k[
             BLK_N,
             BLK_K,
             GROUP_M,
+            origin_of(c_buffer),
+            ImmOrigin(origin_of(a_buffer)),
+            ImmOrigin(origin_of(b_buffer)),
+            ImmOrigin(origin_of(locks_data)),
         ]
         ctx.enqueue_function[full_tiles](
             c_buffer,
@@ -468,23 +478,13 @@ def run_matmul_stream_k[
 ](ctx: DeviceContext) raises:
     print("== run_matmul kernel stream_k")
 
-    var a_host = unsafe_alloc[Scalar[dtype]](M * K)
-    var b_host = unsafe_alloc[Scalar[dtype]](K * N)
-    var c_host = unsafe_alloc[Scalar[dtype]](M * N)
-    var c_host_n = unsafe_alloc[Scalar[dtype]](M * N)
+    def init_val(i: Int) -> Scalar[dtype]:
+        return Float32(i % 20).cast[dtype]()
 
-    for i in range(M * K):
-        var val = Float32(i % 20)
-        a_host[i] = val.cast[dtype]()
-
-    for i in range(K * N):
-        var val = Float32(i % 20)
-        b_host[i] = val.cast[dtype]()
-
-    for i in range(M * N):
-        var val = Float32(0)
-        c_host[i] = val.cast[dtype]()
-        c_host_n[i] = c_host[i]
+    var a_host = List(length=M * K, fill_with=init_val)
+    var b_host = List(length=K * N, fill_with=init_val)
+    var c_host = List(length=M * N, fill=Scalar[dtype](0))
+    var c_host_n = List(length=M * N, fill=Scalar[dtype](0))
 
     var a_device = ctx.enqueue_create_buffer[dtype](M * K)
     var b_device = ctx.enqueue_create_buffer[dtype](K * N)
@@ -512,11 +512,14 @@ def run_matmul_stream_k[
 
     ctx.enqueue_copy(c_host, c_device)
     ctx.synchronize()
+    # Keep these host lists alive until their async copies complete.
+    _ = a_host^
+    _ = b_host^
 
     comptime BLOCK_DIM = 16
 
     # Create TileTensors for the naive kernel.
-    # a/b are constructed as immutable to match the ImmutAnyOrigin
+    # a/b are constructed as immutable to match the immutable
     # parameters that matmul_kernel_naive expects (enqueue_function
     # requires exact type matches).
 

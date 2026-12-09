@@ -88,6 +88,7 @@ private:
     bool doesRaise = false;
     bool doesBreak = false;
     bool doesFallThrough = false;
+    bool isAfterUnreachableCall = false;
     /// True when this region executes `hlcf.match.next` on some path. For a
     /// match case, that means a later case (or the else) may run. For a match
     /// else, the next targets an enclosing match.
@@ -101,6 +102,7 @@ private:
     void mergeControlEffects(const CodeEffects &other) {
       doesRaise |= other.doesRaise;
       doesBreak |= other.doesBreak;
+      isAfterUnreachableCall |= other.isAfterUnreachableCall;
       hasMatchNext |= other.hasMatchNext;
       hasMatchComplete |= other.hasMatchComplete;
     }
@@ -115,7 +117,7 @@ private:
   /// Pass through an `HLCF::MatchOp`, rewriting nested regions.
   /// Returns true when the match does not fall through (caller should stop).
   bool lowerMatchOp(HLCF::MatchOp matchOp, CodeEffects &effects);
-  bool checkSelfRecursion(Block &block, bool isConditional);
+  Operation *checkSelfRecursion(Block &block, bool isConditional);
 };
 } // end anonymous namespace
 
@@ -218,33 +220,31 @@ static LIT::TryOp lowerTryFinally(LIT::TryOp tryOp) {
     return WalkResult::advance();
   };
 
-  // Route exiting branches from the 'try', 'except', and 'else' regions through
-  // the finally region. Nothing to do if the 'finally' region is trivial.
+  // Route exiting branches from the try, except, and else regions through the
+  // finally region. Nothing to do if the finally region is trivial.
   if (!tryOp.hasTrivialFinally()) {
     tryOp.getTryRegion().walk(checkRegion);
-    tryOp.getExceptRegion().walk(checkRegion);
+    for (Region &exceptRegion : tryOp.getExceptRegions())
+      exceptRegion.walk(checkRegion);
     tryOp.getElseRegion().walk(checkRegion);
     // Paste the finally block at the exits of the else and except regions if
     // they are not terminated by an exit.
-    if (auto yield = dyn_cast<LIT::TryYieldOp>(
-            tryOp.getExceptRegion().front().getTerminator()))
-      pasteFinally(yield);
+    for (Region &exceptRegion : tryOp.getExceptRegions())
+      if (auto yield =
+              dyn_cast<LIT::TryYieldOp>(exceptRegion.front().getTerminator()))
+        pasteFinally(yield);
     if (auto yield = dyn_cast<LIT::TryYieldOp>(
             tryOp.getElseRegion().front().getTerminator()))
       pasteFinally(yield);
   }
 
-  // Clear the finally region by rebuilding the operation without it.
-  OperationState state(tryOp.getLoc(), tryOp->getName());
-  for (unsigned i = 0; i < 3; ++i) {
-    state.regions.emplace_back(std::make_unique<Region>())
-        ->takeBody(tryOp->getRegion(i));
-  }
-  OpBuilder b(tryOp);
-  auto newTry = cast<LIT::TryOp>(b.create(state));
-  newTry.setLabelAttr(tryOp.getLabelAttr());
-  tryOp.erase();
-  return newTry;
+  // The fixed finally region remains as an unreachable CFG region after its
+  // source operations have been pasted onto every exiting path.
+  while (!finallyBlock.empty())
+    finallyBlock.back().erase();
+  OpBuilder builder = OpBuilder::atBlockEnd(&finallyBlock);
+  HLCF::UnreachableOp::create(builder, tryOp.getLoc());
+  return tryOp;
 }
 
 /// Erase operations to the end of the block after op.
@@ -593,7 +593,7 @@ void LowerSemanticCF::lowerParamFor(HLCF::ComptimeForOp paramFor,
 }
 
 /// Emit the semantic control-flow IR corresponding to a raise statement.
-static void emitRaise(ImplicitLocOpBuilder &b) {
+static void emitRaise(ImplicitLocOpBuilder &b, LIT::RaiseOp raiseOp) {
   Operation *opForRaise = LIT::findOpProcessingRaise(b.getInsertionBlock());
   assert(opForRaise && "IR invalid, RaiseOp must only be in valid context");
   if (auto fnOp = dyn_cast<LIT::FnOp>(opForRaise)) {
@@ -610,37 +610,13 @@ static void emitRaise(ImplicitLocOpBuilder &b) {
         b, ParamConstantOp::create(
                b, SIMDAttr::getScalarBool(b.getContext(), true)));
   } else {
-    LIT::TryRaiseOp::create(b, cast<LIT::TryOp>(opForRaise).getLabelAttr());
+    IntegerAttr handlerIndex = raiseOp.getHandlerIndexAttr();
+    if (!handlerIndex)
+      handlerIndex = b.getI64IntegerAttr(0);
+    LIT::TryRaiseOp::create(b, ValueRange(),
+                            cast<LIT::TryOp>(opForRaise).getLabelAttr(),
+                            handlerIndex);
   }
-}
-
-/// This function adds the error branch regions to a call operation to a
-/// throwing function. These are required by CheckLifetimes to understand
-/// conditional initialization of the 'mut' results.
-///
-/// This returns the operation if nothing was added or returns the 'if' that is
-/// left after the call if something was.
-static Operation *addErrorRegions(Operation &op, FuncType sig,
-                                  ValueRange operands) {
-  // If the function throws Never, ignore the throwability entirely.
-  if (sugarIsa<NeverType>(sig.getUserThrownType()))
-    return &op;
-
-  // Clone the op and add the error regions.
-  ImplicitLocOpBuilder b(op.getLoc(), OpBuilder(&op));
-  b.setInsertionPointAfter(&op);
-  auto ifOp = HLCF::IfOp::create(b, op.getResult(0));
-
-  // In the error region, mark the result has known consumed, then raise.
-  b.createBlock(&ifOp.getThenRegion());
-  LIT::OwnershipMarkConsumedOp::create(b, operands.back());
-  emitRaise(b);
-
-  // In the result region, mark the error as known consumed.
-  b.createBlock(&ifOp.getElseRegion());
-  LIT::OwnershipMarkConsumedOp::create(b, operands[operands.size() - 2]);
-  HLCF::YieldOp::create(b);
-  return ifOp;
 }
 
 /// This recursive function transforms the specified block:
@@ -651,6 +627,16 @@ static Operation *addErrorRegions(Operation &op, FuncType sig,
 void LowerSemanticCF::lowerBlock(Block &block, CodeEffects &effects) {
 
   for (Operation &op : llvm::make_early_inc_range(block)) {
+    // Some front-end constructs require their body to exit rather than fall
+    // through. Semantic terminators above this marker remove it before control
+    // reaches here.
+    if (auto unreachable = dyn_cast<HLCF::UnreachableOp>(op);
+        unreachable && !unreachable.getFallthroughError().empty()) {
+      emitError(op.getLoc(), unreachable.getFallthroughError());
+      hadError = true;
+      return;
+    }
+
     // Look for semantic terminators and turn them into real terminators.
     if (auto returnOp = dyn_cast<LIT::ReturnOp>(op)) {
       auto b = handleSemanticTerminatorOp(op, "return statement");
@@ -663,7 +649,7 @@ void LowerSemanticCF::lowerBlock(Block &block, CodeEffects &effects) {
     if (auto raiseOp = dyn_cast<LIT::RaiseOp>(op)) {
       effects.doesRaise = true;
       auto b = handleSemanticTerminatorOp(op, "raise statement");
-      emitRaise(b);
+      emitRaise(b, raiseOp);
       op.erase();
       effects.doesFallThrough = false;
       return;
@@ -749,30 +735,6 @@ void LowerSemanticCF::lowerBlock(Block &block, CodeEffects &effects) {
     if (auto call = dyn_cast<LIT::CallOp>(op))
       hasRecursiveCalls |= call.getDirectCallee() == theFuncSymbol;
 
-    // Add error branches to calls to throwing functions.
-    if (isa<LIT::CallOp, LIT::CallIndirectOp>(op)) {
-      LIT::FnTypeGeneratorType calleeType = LIT::getFnTypeFromCall(op);
-      assert(calleeType);
-      Operation *opAfterCall = &op;
-      if (calleeType.isThrows()) {
-        opAfterCall = addErrorRegions(op, calleeType.getBody(),
-                                      LIT::getCalleeArguments(&op));
-        effects.doesRaise |= (opAfterCall != &op);
-      }
-
-      // If the function returns NeverType, then it can never return.
-      // treat it like a semantic terminator.
-      if (sugarIsa<NeverType>(calleeType.getUserResultType())) {
-        auto b = handleSemanticTerminatorOp(*opAfterCall,
-                                            "function that never returns");
-        UnreachableOp::create(b, op.getLoc(),
-                              /*isAfterUnreachableCall=*/true);
-        return;
-      }
-
-      continue;
-    }
-
     // A kgen.param.assert with a statically false condition means the
     // assertion will fail at elaboration time; all code after it is dead.
     if (auto assertOp = dyn_cast<ParamAssertOp>(op)) {
@@ -827,7 +789,8 @@ void LowerSemanticCF::lowerBlock(Block &block, CodeEffects &effects) {
 
       // Diagnose unneeded code.
       if (!tryBodyRaises) {
-        Operation &firstOpInExcept = tryOp.getExceptRegion().front().front();
+        Operation &firstOpInExcept =
+            tryOp.getExceptRegions().front().front().front();
         // If the finally region is not empty, then this could be a
         // try-finally pattern.
         if (!tryOp.getSuppressWarnings() && tryOp.hasTrivialFinally()) {
@@ -841,16 +804,20 @@ void LowerSemanticCF::lowerBlock(Block &block, CodeEffects &effects) {
           }
         }
 
-        Operation *firstExceptOp = &tryOp.getExceptRegion().front().front();
-        auto builder = OpBuilder(firstExceptOp);
-        UnreachableOp::create(builder, firstExceptOp->getLoc());
-        eraseOpToEndOfBlock(firstExceptOp);
+        for (Region &exceptRegion : tryOp.getExceptRegions()) {
+          Operation *firstExceptOp = &exceptRegion.front().front();
+          auto builder = OpBuilder(firstExceptOp);
+          UnreachableOp::create(builder, firstExceptOp->getLoc());
+          eraseOpToEndOfBlock(firstExceptOp);
+        }
       } else {
         // The except and else blocks execute without protection from the try.
-        CodeEffects exceptEffects;
-        lowerBlock(tryOp.getExceptRegion().front(), exceptEffects);
-        effects.mergeControlEffects(exceptEffects);
-        tryFallsThrough |= exceptEffects.doesFallThrough;
+        for (Region &exceptRegion : tryOp.getExceptRegions()) {
+          CodeEffects exceptEffects;
+          lowerBlock(exceptRegion.front(), exceptEffects);
+          effects.mergeControlEffects(exceptEffects);
+          tryFallsThrough |= exceptEffects.doesFallThrough;
+        }
       }
 
       // If there is an 'else' block that is unreachable, complain and remove
@@ -921,11 +888,17 @@ void LowerSemanticCF::lowerBlock(Block &block, CodeEffects &effects) {
     // Process a HLCF::IfOp with a known-constant condition: mark the
     // unreachable arm(s) so we don't consider them live.
     if (auto ifOp = dyn_cast<HLCF::IfOp>(op)) {
+      bool hadUnreachableCall = effects.isAfterUnreachableCall;
       if (lowerIfOp(ifOp, effects)) {
         // If the elif does not fall through, cut off the code after it.
         auto b = handleSemanticTerminatorOp(
-            op, "if statement with then/else that do not fall through");
-        UnreachableOp::create(b, op.getLoc());
+            op, effects.isAfterUnreachableCall && !hadUnreachableCall
+                    ? "function that never returns"
+                    : "if statement with then/else that do not fall through");
+        UnreachableOp::create(
+            b, op.getLoc(),
+            /*isAfterUnreachableCall=*/effects.isAfterUnreachableCall &&
+                !hadUnreachableCall);
         return;
       }
       continue;
@@ -991,8 +964,12 @@ void LowerSemanticCF::lowerBlock(Block &block, CodeEffects &effects) {
   }
 
   // These are not fallthroughs.
+  if (auto unreachable = dyn_cast<HLCF::UnreachableOp>(terminator)) {
+    effects.isAfterUnreachableCall |= unreachable.getIsAfterUnreachableCall();
+    return;
+  }
   if (isa<HLCF::ReturnOp, HLCF::ContinueOp, HLCF::ComptimeForContinueOp,
-          HLCF::UnreachableOp, LIT::ErrorReturnOp>(terminator))
+          LIT::ErrorReturnOp>(terminator))
     return;
 
   // If we fell off the bottom, then we have a fall-through terminator.
@@ -1008,10 +985,13 @@ void LowerSemanticCF::lowerBlock(Block &block, CodeEffects &effects) {
 ///
 /// This function is invoked on blocks after SemanticCF lowering is done on the
 /// function. The "isConditional" argument indicates whether this is being
-/// called in a conditional context (e.g. under an if check).  This returns
-/// `true` if the block might early return out of the enclosing function with a
-/// return or throw, `false` if it will fall through.
-bool LowerSemanticCF::checkSelfRecursion(Block &block, bool isConditional) {
+/// called in a conditional context (e.g. under an if check). This returns the
+/// operation that early exits from the block (either `theFunc` for a return or
+/// throw, or the target loop for a break), or `nullptr` if it falls through.
+Operation *LowerSemanticCF::checkSelfRecursion(Block &block,
+                                               bool isConditional) {
+  Operation *earlyExit = nullptr;
+
   for (Operation &op : llvm::make_early_inc_range(block)) {
     // Notice self-recursive calls so we can check them out later.  If we are
     // invoked in an unconditional area, we can emit the warning.
@@ -1027,7 +1007,11 @@ bool LowerSemanticCF::checkSelfRecursion(Block &block, bool isConditional) {
     // LIT::TryRaiseOp/break/continue/etc are used for transfers to an enclosing
     // try, which doesn't completely exit the function.
     if (isa<HLCF::ReturnOp, LIT::ErrorReturnOp>(op))
-      return true;
+      return theFunc;
+
+    // Break exits to its control flow parent loop.
+    if (isa<HLCF::BreakOp, HLCF::ComptimeForBreakOp>(op))
+      return HLCF::getParentNode(cast<HLCF::ControlFlowTerminator>(op));
 
     // Most ops don't have regions and are just fallthrough.
     if (!op.getNumRegions())
@@ -1041,15 +1025,27 @@ bool LowerSemanticCF::checkSelfRecursion(Block &block, bool isConditional) {
     // operation, then the subregions are executed conditionally.
     bool isSubregionConditional =
         isConditional || isa<HLCF::ComptimeIfOp, HLCF::IfOp, HLCF::MatchOp>(op);
-    // Handle things like if statements, HLCF::Loop, try, etc.
+
+    // Handle things like if statements, loops, try, etc.
     for (auto &region : op.getRegions()) {
-      if (checkSelfRecursion(region.front(), isSubregionConditional))
-        return true;
+      Operation *exit =
+          checkSelfRecursion(region.front(), isSubregionConditional);
+
+      if (exit) {
+        if (exit == theFunc)
+          return theFunc;
+
+        // If break targets outer loop, code after `op` is conditional
+        if (exit != &op) {
+          isConditional = true;
+          earlyExit = exit;
+        }
+      }
     }
   }
 
   // If we made it this far then we didn't early return.
-  return false;
+  return earlyExit;
 }
 
 /// Lower all lexical terminators in the function and remove dead code.

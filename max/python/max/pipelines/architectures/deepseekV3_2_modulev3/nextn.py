@@ -14,24 +14,27 @@
 
 from __future__ import annotations
 
+from max import functional as F
 from max.driver import CPU
 from max.dtype import DType
-from max.experimental import functional as F
-from max.experimental.nn import Linear, Module
-from max.experimental.nn.common_layers.functional_kernels import mtp_eh_norm
-from max.experimental.nn.common_layers.kv_cache import PagedCacheValues
-from max.experimental.nn.common_layers.multi_latent_attention import (
+from max.nn import Linear, Module
+from max.nn.common_layers.kv_cache import PagedCacheValues
+from max.nn.common_layers.multi_latent_attention import (
     MLAPrefillMetadata,
 )
-from max.experimental.nn.norm import RMSNorm
-from max.experimental.tensor import Tensor
-from max.nn.comm.ep import EPBatchManager, EPCommBuffers
+from max.nn.ep import EPBuffers
+from max.nn.ep_config import EPConfig
+from max.nn.kernels import mtp_eh_norm
+from max.nn.norm import RMSNorm
+from max.tensor import Tensor
 
+from .layers.prefill_context_parallel import PrefillContextParallelStep
+from .layers.sparse_mla import Selection
 from .layers.transformer_block import DeepseekV3_2TransformerBlock
 from .model_config import DeepseekV3_2Config
 
 
-class DeepseekV3_2NextN(Module[..., tuple[Tensor, Tensor]]):
+class DeepseekV3_2NextN(Module[..., tuple[Tensor, Selection]]):
     """One sparse decoder layer fed by an embedding and a target hidden state.
 
     The draft shares the target's embedding and ``lm_head``, so it holds
@@ -43,7 +46,7 @@ class DeepseekV3_2NextN(Module[..., tuple[Tensor, Tensor]]):
         self,
         config: DeepseekV3_2Config,
         attention_scale: float,
-        ep_batch_manager: EPBatchManager | None = None,
+        ep_config: EPConfig | None = None,
     ) -> None:
         super().__init__()
         if config.indexer_types:
@@ -52,7 +55,7 @@ class DeepseekV3_2NextN(Module[..., tuple[Tensor, Tensor]]):
                 " config must leave indexer_types empty."
             )
         self.config = config
-        self.ep_batch_manager = ep_batch_manager
+        self.ep_config = ep_config
         self.enorm = RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.hnorm = RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.eh_proj = Linear(
@@ -65,7 +68,7 @@ class DeepseekV3_2NextN(Module[..., tuple[Tensor, Tensor]]):
                 config.num_hidden_layers, config.first_k_dense_replace
             ),
             attention_scale=attention_scale,
-            ep_batch_manager=ep_batch_manager,
+            ep_config=ep_config,
         )
         self.shared_head_norm = RMSNorm(
             config.hidden_size, eps=config.rms_norm_eps
@@ -80,11 +83,12 @@ class DeepseekV3_2NextN(Module[..., tuple[Tensor, Tensor]]):
         input_row_offsets: Tensor,
         freqs_cis: Tensor,
         mla_prefill_metadata: MLAPrefillMetadata | None = None,
-        comm_buffers: EPCommBuffers | None = None,
+        ep: EPBuffers | None = None,
         prev_topk_indices: Tensor | None = None,
         reuse_prev_topk: bool = False,
         selection_lag: int = 0,
-    ) -> tuple[Tensor, Tensor]:
+        pcp: PrefillContextParallelStep | None = None,
+    ) -> tuple[Tensor, Selection]:
         """Returns the decoder output and its top-k selection.
 
         Args:
@@ -96,12 +100,15 @@ class DeepseekV3_2NextN(Module[..., tuple[Tensor, Tensor]]):
             freqs_cis: The rotary embedding table.
             mla_prefill_metadata: The MLA prefill plan, or ``None`` in
                 decode.
-            comm_buffers: The expert-parallel buffers, or ``None``.
+            ep: The exchange's buffers, or ``None`` without expert
+                parallelism.
             prev_topk_indices: A top-k selection to reuse, or ``None``.
             reuse_prev_topk: Whether to reuse ``prev_topk_indices`` rather
                 than run the indexer.
             selection_lag: The positions between the token a reused
                 selection was computed for and this call's token.
+            pcp: The step's prefill context parallel split, or ``None``
+                (:mod:`.layers.prefill_context_parallel`).
         """
         dtype = embedded.dtype
         # The enorm and hnorm normalizations and their concatenation, fused.
@@ -112,7 +119,7 @@ class DeepseekV3_2NextN(Module[..., tuple[Tensor, Tensor]]):
             self.hnorm.weight.cast(dtype),
             self.enorm.eps,
         ).rebind_mapping(embedded.mapping)
-        h, topk_indices = self.decoder_layer(
+        h, topk_indices, *_ = self.decoder_layer(
             # The draft's caches hold this one layer.
             F.constant(0, DType.uint32, device=CPU()),
             self.eh_proj(normed),
@@ -121,9 +128,10 @@ class DeepseekV3_2NextN(Module[..., tuple[Tensor, Tensor]]):
             input_row_offsets,
             freqs_cis,
             mla_prefill_metadata,
-            comm_buffers,
+            ep,
             prev_topk_indices,
             reuse_prev_topk,
             selection_lag=selection_lag,
+            pcp=pcp,
         )
         return h, topk_indices

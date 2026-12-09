@@ -26,6 +26,8 @@
 #include "Mojo/MojoParser/ModuleSpec.h"
 #include "Mojo/MojoParser/MojoDiags.h"
 #include "Mojo/Support/TriBool.h"
+#include "Mojo/ToolCommon/FrontendOptions.h"
+#include "Support/SymbolExport.h"
 
 #include "Support/BumpAllocator.h"
 #include "Support/DebugInfoDialect/IR/DIBuilder.h"
@@ -45,7 +47,6 @@ class NoneAttr;
 class ParamDeclAttr;
 class ParamDeclRefAttr;
 class FuncTypeGeneratorType;
-class SymbolConstantAttr;
 } // namespace M::KGEN
 
 namespace M::KGEN::LIT {
@@ -77,7 +78,6 @@ class TraitASTDecl;
 class TraitType;
 class CallOperands;
 class ParserEvaluationContext;
-struct ParserConfig;
 class CachedOriginFinder;
 class TraitDeclOp;
 enum class CallSyntax : uint8_t;
@@ -94,21 +94,28 @@ enum class CaptureConvention : uint8_t;
 /// for a borrowed argument reference, etc.
 class Capture {
 public:
-  Capture(CValue value, CaptureConvention kind, StringRef spelling)
-      : value(value), kind(kind), spelling(spelling) {}
+  Capture(CValue value, CaptureConvention kind, StringRef spelling,
+          llvm::SMLoc loc, ASTType declaredType = {})
+      : value(value), kind(kind), spelling(spelling), loc(loc),
+        declaredType(declaredType) {}
   CValue getValue() const { return value; }
-  bool isCopy() const;
+  /// The capture list entry, or the first use for an implicit capture.
+  llvm::SMLoc getLoc() const { return loc; }
   bool isRef() const;
   /// The name of the capture
   StringRef getSpelling() const { return spelling; }
   CaptureConvention getCaptureConvention() const { return kind; }
   void setCaptureConvention(CaptureConvention convention) { kind = convention; }
 
+  ASTType getDeclaredType() const { return declaredType; }
+
 private:
   CValue value;
   CaptureConvention kind;
   /// Store the name of the capture so we can emit meaningful error messages.
   StringRef spelling;
+  llvm::SMLoc loc;
+  ASTType declaredType;
 };
 
 /// This enum indicates how much parsing and type checking has been done on
@@ -131,15 +138,18 @@ enum class DeclResolvedness : uint8_t {
 
 /// This is state shared across multiple different instances of Parser
 /// which are always shared across them.
-class SharedState {
+class MODULAR_CXX_EXPORT SharedState {
   friend class ModuleLoader;
 
 public:
-  SharedState(llvm::SourceMgr &sourceMgr, ParserConfig &config);
+  SharedState(llvm::SourceMgr &sourceMgr, MLIRContext *context,
+              const CompilationOptions &options,
+              const FrontendOptions &frontendOptions);
   ~SharedState();
 
   MojoDiags diags; // Contains SourceMgr and MLIRContext pointers.
   const CompilationOptions &options;
+  const FrontendOptions frontendOptions;
 
   std::unique_ptr<DeclResolver> declResolver;
   std::unique_ptr<ModuleLoader> moduleLoader;
@@ -155,6 +165,10 @@ public:
   /// module-import paths in DeclResolver), so it serves as a cheap marker to
   /// skip extension lookups entirely in scopes that have none.
   const mlir::StringAttr extensionsScopeMarker;
+
+  /// The empty assumption set (True), built once since hot conversion and
+  /// conformance queries pass it on every call.
+  TypedAttr noAssumptions;
 
   /// Returns the name a scope registers extensions of `targetName` under
   /// ("extension:<targetName>"). Distinct targets with the same leaf name share
@@ -187,10 +201,12 @@ public:
 
   /// Returns true if `.mojoc` candidates should be ignored when resolving
   /// imports, so that a source build never picks up a prebuilt package.
-  bool arePrebuiltPackagesDisabled() const { return disablePrebuiltPackages; }
+  bool arePrebuiltPackagesDisabled() const {
+    return frontendOptions.disablePrebuiltPackages;
+  }
 
   /// Get the library base path for documentation generation.
-  StringRef getDocsBasePath() const { return docsBasePath; }
+  StringRef getDocsBasePath() const { return frontendOptions.docsBasePath; }
 
   /// Initialize the shared state for the given top-level decl.
   void initialize(TopLevelModuleASTDecl &topLevelDecl);
@@ -229,6 +245,17 @@ public:
   /// allocate anything into this that would outlive the current statement being
   /// parsed.
   BumpAllocator stmtAllocator;
+
+  /// The nesting depth of the expressions being parsed or emitted, checked
+  /// against FrontendOptions::maxExprNestingDepth. Each declaration resolution
+  /// starts again from zero.
+  unsigned exprNestingDepth = 0;
+  bool exprTooDeepDiagnosed = false;
+
+  /// Return true if exprNestingDepth is past the limit. Only the first such
+  /// expression in a declaration gets an error, because emission continues
+  /// into sibling operands after a failure.
+  bool checkExprTooDeep(llvm::SMLoc loc);
 
   /// Lookup an operation inside the symbol table of the container decl.
   Operation *lookupSymbolIn(ASTDecl *container, StringAttr name);
@@ -378,11 +405,20 @@ public:
   LogicalResult finalizeImportedBytecodeModules();
 
   //===--------------------------------------------------------------------===//
-  // Module Dependency Graph
+  // Incremental Parsing Cache
 
-  /// Whether experimental incremental parsing is enabled. Dep edges are only
+  /// Whether `--experimental-incr-parsing` is enabled. Dep edges are only
   /// recorded, and the dep graph only built, when it is.
-  bool isIncrParsingEnabled() const { return incrParsingEnabled; }
+  bool isIncrParsingEnabled() const;
+
+  /// Mark decl ops this lazy parse left signature- or body-unresolved, so a
+  /// cache-served run can resume them from source. Marks are discardable attrs.
+  void prepareModuleForIncrParsingCache();
+
+  /// Record the resume mark on `op` from `decl.getDeclStartCursor()`. No-ops if
+  /// the cursor is invalid or not at start of line (e.g. a synthesized decl).
+  void addIncrParsingCacheResumeAttrs(Operation *op, ASTDecl &decl,
+                                      const llvm::MemoryBuffer &buffer);
 
   /// Record a dep edge `importer` -> `imported`, attributed to each end's
   /// nearest enclosing file module or package. No-ops if either end has no
@@ -536,6 +572,7 @@ public:
   ASTDecl *getBuiltinRaisingCoroutineType(llvm::SMLoc loc);
   ASTType getStandardCollectionType(llvm::SMLoc loc, StringRef name);
   ASTType getBuiltinSliceType(llvm::SMLoc loc, StringRef name);
+  ASTType getBuiltinEnumType(llvm::SMLoc loc, StringRef name);
   ASTType getBuiltinStubsMLIRType(llvm::SMLoc loc);
 
   /// Look up a named type's declaration in the given module, caching the
@@ -554,9 +591,8 @@ public:
   struct Impl;
   Impl &getImpl() const { return *impl; }
 
-  /// Get or create the universal closure trait, we don't care about the
-  /// signatures and we can adapt the trait to any signature.
-  TraitASTDecl *getUniversalParametricClosureTrait();
+  /// Get or create the universal closure trait for `convention`.
+  TraitASTDecl *getClosureTrait(KGEN::ArgConvention convention);
 
   FnTypeGeneratorType getClosureFnSig(TraitSymbolAttr closureInst);
   // Get the closure fn sig without self, this is the signature that we used to
@@ -566,6 +602,11 @@ public:
 
   bool isUniversalParametricClosureTrait(TraitSymbolAttr symbol);
   bool isUniversalParametricClosureTrait(ASTDecl *trait);
+
+  /// Returns the convention of the already-created closure trait that `symbol`
+  /// names.
+  std::optional<KGEN::ArgConvention>
+  getClosureTraitConvention(TraitSymbolAttr symbol);
 
   /// Function used to create a thunk. This API is limited intentionally to
   /// ensure that the creation is transaction. This is important to retain
@@ -662,21 +703,6 @@ private:
   /// Claim `key` for `thunk`, returning false when a thunk is already
   /// registered under it and this one is a redundant copy.
   bool tryRegisterConversionThunk(Attribute key, FnOp thunk);
-
-  /// A flag indicating if prebuilt packages should not be considered during
-  /// parsing.
-  bool disablePrebuiltPackages = false;
-
-  /// Whether experimental incremental parsing is enabled. Currently always
-  /// false; a follow-up wires it to a parser-config option and tool flag
-  /// alongside the incremental parsing cache.
-  bool incrParsingEnabled = false;
-
-  /// If true, auto-import the builtin package.
-  bool useBuiltinModule = true;
-
-  /// Base library path prefix for generated documentation links.
-  std::string docsBasePath;
 
   std::unique_ptr<Impl> impl;
 };

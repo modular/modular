@@ -24,6 +24,7 @@ This file tests various code paths in nn/concat.mojo:
 
 from max.gpu.host import DeviceContext
 from layout import Coord, TileTensor, row_major
+from layout.coord import DynamicCoord
 from nn.concat import (
     _concat_gpu,
     _no_epilogue,
@@ -111,7 +112,7 @@ def test_concat_d2d_copy_path(ctx: DeviceContext) raises:
             TileTensor[
                 dtype,
                 input_0_dyn.LayoutType,
-                ImmutAnyOrigin,
+                ImmAnyOrigin,
                 Engine=input_0_dyn.Engine,
             ],
             3,
@@ -232,7 +233,7 @@ def test_concat_non_last_axis(ctx: DeviceContext) raises:
             TileTensor[
                 dtype,
                 input_0_dyn.LayoutType,
-                ImmutAnyOrigin,
+                ImmAnyOrigin,
                 Engine=input_0_dyn.Engine,
             ],
             2,
@@ -337,7 +338,7 @@ def test_concat_last_axis_vectorized(ctx: DeviceContext) raises:
             TileTensor[
                 dtype,
                 input_0_dyn.LayoutType,
-                ImmutAnyOrigin,
+                ImmAnyOrigin,
                 Engine=input_0_dyn.Engine,
             ],
             2,
@@ -441,7 +442,7 @@ def test_concat_last_axis_unaligned(ctx: DeviceContext) raises:
             TileTensor[
                 dtype,
                 input_0_dyn.LayoutType,
-                ImmutAnyOrigin,
+                ImmAnyOrigin,
                 Engine=input_0_dyn.Engine,
             ],
             2,
@@ -494,8 +495,8 @@ def test_fused_concat_gpu(ctx: DeviceContext) raises:
     comptime rank = 3
     comptime axis = 1
 
-    comptime input_shape_0 = IndexList[rank](2, 3, 4)
-    comptime input_shape_1 = IndexList[rank](2, 5, 4)
+    comptime input_shape_0 = Coord(2, 3, 4)
+    comptime input_shape_1 = Coord(2, 5, 4)
     comptime output_shape = IndexList[rank](2, 8, 4)
 
     var output_device_buffer = ctx.enqueue_create_buffer[dtype](
@@ -529,8 +530,8 @@ def test_fused_concat_gpu(ctx: DeviceContext) raises:
         comptime assert output_dyn.flat_rank >= coords.flat_rank
         output_dyn.store(coords, rebind[SIMD[dtype, width]](val + 10))
 
-    fused_concat[dtype, rank, axis=axis, target="gpu"](
-        StaticTuple[IndexList[rank], 2](input_shape_0, input_shape_1),
+    fused_concat[dtype, rank, axis=axis](
+        StaticTuple[DynamicCoord[.int, rank], 2](input_shape_0, input_shape_1),
         output_dyn.layout,
         input_fn,
         output_fn,
@@ -636,7 +637,7 @@ def test_concat_with_epilogue(ctx: DeviceContext) raises:
             TileTensor[
                 dtype,
                 input_0_dyn.LayoutType,
-                ImmutAnyOrigin,
+                ImmAnyOrigin,
                 Engine=input_0_dyn.Engine,
             ],
             2,
@@ -740,7 +741,7 @@ def test_concat_different_dtypes(ctx: DeviceContext) raises:
             TileTensor[
                 dtype,
                 input_0_dyn.LayoutType,
-                ImmutAnyOrigin,
+                ImmAnyOrigin,
                 Engine=input_0_dyn.Engine,
             ],
             2,
@@ -842,7 +843,7 @@ def test_concat_high_rank(ctx: DeviceContext) raises:
             TileTensor[
                 dtype,
                 input_0_dyn.LayoutType,
-                ImmutAnyOrigin,
+                ImmAnyOrigin,
                 Engine=input_0_dyn.Engine,
             ],
             2,

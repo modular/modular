@@ -18,7 +18,6 @@ making them safe to import without pulling in higher-level kernel packages.
 
 Types:
 - SMemBarrier: Pointer to shared memory barrier
-- PipelineBarrier: Array of pipeline barriers
 - SMemArray: Generic shared memory array
 - SMemPtr: Typed pointer into shared memory
 - eval: Compile-time expression evaluator
@@ -33,13 +32,8 @@ from layout.tma_async import SharedMemBarrier
 from std.memory import unsafe_stack_allocation
 
 
-comptime SMemBarrier = MutPointer[SharedMemBarrier, _, address_space=.SHARED]
+comptime SMemBarrier = MutPointer[SharedMemBarrier, _, address_space=.shared]
 """Type alias for shared memory barrier pointer."""
-
-comptime PipelineBarrier[num_pipeline_stages: Int] = SMemArray[
-    SharedMemBarrier, num_pipeline_stages
-]
-"""Type alias for shared memory pipeline barrier array."""
 
 
 struct SMemArray[type: TrivialRegisterPassable, size: Int](
@@ -53,7 +47,7 @@ struct SMemArray[type: TrivialRegisterPassable, size: Int](
     """
 
     comptime ptr_type = MutPointer[
-        Self.type, MutUntrackedOrigin, address_space=.SHARED
+        Self.type, MutUntrackedOrigin, address_space=.shared
     ]
     comptime storage_size = Self.size * size_of[Self.type]()
     comptime Storage = Array[Self.type, Self.size]
@@ -72,7 +66,7 @@ struct SMemArray[type: TrivialRegisterPassable, size: Int](
         """
         self.ptr = unsafe_ptr
 
-    def __init__(ref[AddressSpace.SHARED] storage: Self.Storage) -> Self:
+    def __init__(ref[AddressSpace.shared] storage: Self.Storage) -> Self:
         """Initialize from Storage."""
         return Self(rebind[Self.ptr_type](storage.unsafe_ptr()))
 
@@ -105,7 +99,7 @@ struct SMemArray[type: TrivialRegisterPassable, size: Int](
             Self.len(),
             Self.type,
             alignment=alignment,
-            address_space=.SHARED,
+            address_space=.shared,
         ]()
         return Self(ptr)
 
@@ -113,6 +107,4 @@ struct SMemArray[type: TrivialRegisterPassable, size: Int](
 comptime eval[T: AnyType, //, val: T] = val
 """Helper alias to force evaluation of expressions at compile time."""
 
-comptime SMemPtr[type: AnyType] = MutPointer[
-    type, MutUntrackedOrigin, address_space=.SHARED
-]
+comptime SMemPtr = MutPointer[_, MutUntrackedOrigin, address_space=.shared]

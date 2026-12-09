@@ -29,6 +29,7 @@
 #include "nanobind/nanobind.h"
 #include "llvm/ADT/STLExtras.h"
 #include <memory>
+#include <stdexcept>
 #include <unordered_map>
 #include <vector>
 
@@ -36,6 +37,13 @@ namespace nb = nanobind;
 
 namespace M::Core {
 class ModelHandle;
+
+/// `Model.execute` failed, often in one of the model's kernels. Raised in
+/// Python as `max.engine.ModelExecutionError`.
+class ModelExecutionError : public std::runtime_error {
+public:
+  using std::runtime_error::runtime_error;
+};
 
 inline llvm::SmallVector<ModelTensorSpec>
 getModelTensorSpecs(llvm::ArrayRef<std::string> names,
@@ -61,6 +69,14 @@ public:
   compile(const nb::capsule &model,
           std::vector<std::filesystem::path> &&customExtensions,
           std::string &&pipelineName, bool tileBasedFusion);
+
+  /// The portable digest of what \p model would compile to, without compiling
+  /// it: what an artifact for it records, and what a caller holding one
+  /// compares against the graph claiming it.
+  std::string
+  computeContentDigest(const nb::capsule &model,
+                       std::vector<std::filesystem::path> &&customExtensions,
+                       bool tileBasedFusion);
 
   /// Initialize a single compiled model with the given weights, blocking until
   /// the model is ready. The \p model pointer must remain valid for the

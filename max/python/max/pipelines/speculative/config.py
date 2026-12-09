@@ -19,9 +19,10 @@ drafts.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Literal
 
-from max.config import ConfigFileModel
+from max.config import ConfigModel
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -32,7 +33,7 @@ from pydantic import (
 )
 from typing_extensions import Self
 
-from .adaptive_width import parse_adaptive_widths
+from .adaptive_width import parse_verify_widths
 from .depth_schedule import DepthScheduleEntry, normalize_depth_schedule
 
 __all__ = [
@@ -52,11 +53,18 @@ draft slots before any real draft exists. Defined here so the graph side
 (``architectures``) and the runtime side (``lib``) agree on a single value.
 """
 
-SpeculativeMethod = Literal["eagle", "mtp", "dflash", "dflash2", "dspark"]
+SpeculativeMethod = Literal[
+    "eagle", "mtp", "dflash", "dflash2", "dspark", "dfly", "dspine"
+]
 """The supported methods for speculative decoding."""
 
 _ONE_TOKEN_PER_STEP: tuple[SpeculativeMethod, ...] = ("eagle", "mtp")
 """Methods that draft one token per step, and so default to a width of 2."""
+
+
+def _canonical_verify_widths(value: object) -> int | str:
+    widths = parse_verify_widths(value)
+    return ",".join(map(str, widths)) if isinstance(widths, tuple) else widths
 
 
 class VerifyWidthRange(BaseModel):
@@ -81,7 +89,7 @@ class VerifyWidthRange(BaseModel):
     """How many of the carried drafts the target verifies in this range."""
 
 
-class SpeculativeConfig(ConfigFileModel):
+class SpeculativeConfig(ConfigModel):
     """Configures speculative decoding for a pipeline.
 
     Speculative decoding accelerates token generation by having a small
@@ -95,7 +103,6 @@ class SpeculativeConfig(ConfigFileModel):
     The CLI surfaces these fields as ``--speculative-method``,
     ``--num-speculative-tokens``,
     ``--num-speculative-tokens-per-batch-size``,
-    ``--adaptive-speculative-widths``,
     ``--adaptive-speculative-min-batch-size``,
     ``--num-speculative-tokens-mixed-batch``, and
     ``--synthetic-acceptance-rate``.
@@ -114,47 +121,81 @@ class SpeculativeConfig(ConfigFileModel):
     Instances are immutable. Assigning a field after construction raises.
     """
 
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, serialize_by_alias=True)
 
     speculative_method: SpeculativeMethod | None = Field(
         default=None, description="The speculative decoding method to use."
     )
     """The speculative decoding method to use.
 
-    One of ``"eagle"``, ``"mtp"``, ``"dflash"``, ``"dflash2"``, or
-    ``"dspark"``. When ``None``, speculative decoding is disabled.
+    One of ``"eagle"``, ``"mtp"``, ``"dflash"``, ``"dflash2"``,
+    ``"dspark"``, ``"dfly"``, or ``"dspine"``. When ``None``, speculative
+    decoding is disabled.
     """
 
-    num_speculative_tokens: int | None = Field(
+    verify_widths: int | str | None = Field(
         default=None,
-        # So the default below runs when the field is unset.
+        alias="num_speculative_tokens",
         validate_default=True,
         description=(
-            "The number of speculative tokens. Unset selects a per-method "
-            "default: 2 for ``eagle``/``mtp``, and the draft checkpoint's "
-            "trained width for ``dflash`` and ``dspark``."
+            "One fixed verify width, or comma-separated widths and inclusive "
+            "ranges such as 1,3-5 for adaptive verification. The largest "
+            "width is the number of draft tokens (K). Unset uses the "
+            "method or checkpoint default."
         ),
     )
-    """The number of tokens the draft proposes per verification pass.
+    """The fixed width or adaptive ladder configured by the user."""
 
-    ``None`` means unset: ``eagle`` and ``mtp`` resolve it to ``2`` at
-    construction, while ``dflash``-style block drafts leave it for the
-    architecture to resolve from the draft checkpoint's trained width.
-    Larger values can raise the average draft acceptance length and peak
-    speedup, but they may hurt acceptance rates at later positions and
-    increase kernel latencies from the additional tokens.
-    """
-
-    @field_validator("num_speculative_tokens", mode="after")
+    @field_validator(
+        "verify_widths",
+        mode="before",
+        json_schema_input_type=int | str | list[int] | None,
+    )
     @classmethod
-    def _resolve_autoregressive_draft_width(
-        cls, value: int | None, info: ValidationInfo
-    ) -> int | None:
-        # DFlash leaves it unset for the architecture to fill.
-        method = info.data.get("speculative_method")
-        if value is None and method in _ONE_TOKEN_PER_STEP:
-            return 2
-        return value
+    def _resolve_verify_widths(
+        cls, value: object, info: ValidationInfo
+    ) -> int | str | None:
+        if value is None:
+            method = info.data.get("speculative_method")
+            return 2 if method in _ONE_TOKEN_PER_STEP else None
+        return _canonical_verify_widths(value)
+
+    def model_copy(
+        self, *, update: Mapping[str, object] | None = None, deep: bool = False
+    ) -> Self:
+        """Copies the config, resolving width updates under the public key."""
+        if update is not None:
+            if "verify_widths" in update:
+                raise ValueError("Use num_speculative_tokens to update widths")
+            if "num_speculative_tokens" in update:
+                update = dict(update)
+                value = update.pop("num_speculative_tokens")
+                update["verify_widths"] = (
+                    _canonical_verify_widths(value)
+                    if value is not None
+                    else None
+                )
+        return super().model_copy(update=update, deep=deep)
+
+    @property
+    def num_speculative_tokens(self) -> int | None:
+        """The number of draft tokens, or None to resolve it from the model."""
+        widths = self.verify_widths
+        return (
+            int(widths.rsplit(",", 1)[-1])
+            if isinstance(widths, str)
+            else widths
+        )
+
+    @property
+    def adaptive_verify_widths(self) -> tuple[int, ...] | None:
+        """The candidate widths when at least two distinct widths are set."""
+        widths = self.verify_widths
+        return (
+            tuple(map(int, widths.split(",")))
+            if isinstance(widths, str)
+            else None
+        )
 
     num_speculative_tokens_per_batch_size: list[VerifyWidthRange] | None = (
         Field(
@@ -216,30 +257,14 @@ class SpeculativeConfig(ConfigFileModel):
             for start, end, count in normalized
         ]
 
-    adaptive_speculative_widths: str | None = Field(
-        default=None,
-        description=(
-            "Verify widths to choose among at runtime by measured decode "
-            "tokens per second, as a comma-separated list such as "
-            '"1,3,5", or "all" for every width from 1 to '
-            "num_speculative_tokens. Unset keeps the width static. Cannot be "
-            "combined with num_speculative_tokens_per_batch_size."
-        ),
-    )
-    """The verify widths a throughput-driven controller chooses among.
-
-    ``None`` keeps the width static. Cannot be combined with
-    :attr:`num_speculative_tokens_per_batch_size`. Startup cost scales with
-    how many widths are named.
-    """
-
     adaptive_speculative_min_batch_size: int = Field(
         default=1,
         ge=1,
         description=(
             "Smallest decode batch size that captures every adaptive verify "
             "width. Smaller batches capture only the widest and round a "
-            "narrower request up to it. Requires adaptive_speculative_widths."
+            "narrower request up to it. Values above 1 require a width list in "
+            "--num-speculative-tokens."
         ),
     )
     """Decode batch size below which only the widest adaptive width is captured.
@@ -250,25 +275,19 @@ class SpeculativeConfig(ConfigFileModel):
     """
 
     @model_validator(mode="after")
-    def _validate_adaptive_speculative_widths(self) -> Self:
-        if self.adaptive_speculative_widths is None:
+    def _validate_verify_width_policy(self) -> Self:
+        if self.adaptive_verify_widths is None:
             if self.adaptive_speculative_min_batch_size > 1:
                 raise ValueError(
-                    "adaptive_speculative_min_batch_size requires "
-                    "adaptive_speculative_widths."
+                    "--adaptive-speculative-min-batch-size requires a width "
+                    "list in --num-speculative-tokens"
                 )
-            return self
-        if self.num_speculative_tokens_per_batch_size is not None:
+        elif self.num_speculative_tokens_per_batch_size is not None:
             raise ValueError(
-                "adaptive_speculative_widths and "
-                "num_speculative_tokens_per_batch_size both choose the verify "
-                "width; set only one."
+                "a width list in --num-speculative-tokens and "
+                "--num-speculative-tokens-per-batch-size both choose the "
+                "verify width; set only one"
             )
-        # A block draft reads its ceiling from the checkpoint later, so only the
-        # syntax is checked for it here; the pipeline checks the ceiling.
-        parse_adaptive_widths(
-            self.adaptive_speculative_widths, self.num_speculative_tokens
-        )
         return self
 
     num_speculative_tokens_mixed_batch: int | None = Field(
@@ -306,7 +325,8 @@ class SpeculativeConfig(ConfigFileModel):
             "When set, the rejection sampler bypasses the real "
             "draft/target comparison and accepts each draft position "
             "with a calibrated probability so the mean joint acceptance "
-            "across ``num_speculative_tokens`` positions matches this value."
+            "across ``num_speculative_tokens`` positions matches this "
+            "value. Incompatible with ``per_row_verify``."
         ),
     )
     """A benchmarking-only override that accepts drafts with a calibrated
@@ -402,14 +422,82 @@ class SpeculativeConfig(ConfigFileModel):
         ),
     )
 
+    draft_probs_layout: Literal["device0", "replica"] = Field(
+        default="device0",
+        description=(
+            "Where the sampled draft's proposal distributions live between "
+            "steps. 'device0' (default) keeps one ``[batch, K, vocab]`` "
+            "tensor on device 0. 'replica' keeps each data-parallel "
+            "replica's rows on its own device and verifies them there, "
+            "which drops the allgather onto device 0 and the verify's "
+            "single-device cost. Requires ``draft_proposal='sampled'`` and "
+            "``draft_head_parallelism='replica'``; the engine feeding the "
+            "graph has to bind one distribution per replica. MAX Serve's "
+            "speculative pipeline does not."
+        ),
+    )
+
+    logits_delivery: Literal["allgather", "replica"] = Field(
+        default="allgather",
+        description=(
+            "How the lm_head's logits reach the devices that read them. "
+            "'allgather' (default) gathers the whole batch's logits onto "
+            "every device. 'replica' delivers each data-parallel replica "
+            "only its own rows, moving one eighth of the bytes at DP8, for "
+            "the verify and the draft head both. Each replica's rows are "
+            "padded to the widest replica's first, so any split of the batch "
+            "works. Requires ``draft_probs_layout='replica'`` and "
+            "``draft_head_parallelism='replica'``."
+        ),
+    )
+
+    bitmask_side_stream: bool = Field(
+        default=False,
+        description=(
+            "Copies the constrained-decoding bitmask to the device on its own "
+            "stream, issued before the target forward, so the copy overlaps "
+            "the forward instead of following it. The copy still waits for "
+            "the host to publish the masks, and the graph's inputs do not "
+            "change. Applies to a block draft; verified on CUDA only."
+        ),
+    )
+
     logit_penalties: bool = Field(
         default=False,
         description=(
             "Declares presence/frequency penalty inputs on the fused "
             "speculative graph and applies them to the verified logits "
-            "before acceptance. For engines that feed those inputs (Mach); "
-            "MAX Serve's speculative pipeline does not, and a block draft "
-            "refuses them."
+            "before acceptance. It takes effect only in an engine that feeds "
+            "those inputs. MAX Serve's speculative pipeline doesn't, and a "
+            "block draft refuses them."
+        ),
+    )
+
+    per_row_verify: bool = Field(
+        default=False,
+        description=(
+            "The fused graph verifies a per-row prefix of the drafts, "
+            "chosen on the device from the drafts' confidence scores, "
+            "with the step's total verify width kept fixed per "
+            "data-parallel replica. The export emits those scores beside "
+            "the drafts. It takes effect only in an engine that feeds the "
+            "scores and the calibrator coefficients; MAX Serve's "
+            "speculative pipeline does not, and refuses its first step. "
+            "Incompatible with ``synthetic_acceptance_rate``."
+        ),
+    )
+
+    draft_score_source: Literal["head", "head_free"] | None = Field(
+        default=None,
+        description=(
+            "Where the fused graph fills the per-position draft scores "
+            "from, when the export emits them: 'head' mounts the drafter's "
+            "checkpoint confidence head and emits its raw float32 score "
+            "per draft position; 'head_free' scores each position with the "
+            "log-odds of its top token computed from the drafter's own "
+            "biased sampling logits, with no head mounted. Unset scores "
+            "head-free, the same as 'head_free'. The export's sidecar "
+            "records the source; the route must wire it."
         ),
     )
 
@@ -425,6 +513,68 @@ class SpeculativeConfig(ConfigFileModel):
                 " takes the drafted token to be the draft's argmax, which a"
                 " sampled proposal does not guarantee"
             )
+        if self.draft_probs_layout == "replica" and (
+            self.draft_proposal != "sampled"
+            or self.draft_head_parallelism != "replica"
+        ):
+            raise ValueError(
+                "draft_probs_layout='replica' needs draft_proposal='sampled'"
+                " and draft_head_parallelism='replica': the distributions"
+                " are drawn on each replica's device and stay there"
+            )
+        if self.logits_delivery == "replica" and (
+            self.draft_probs_layout != "replica"
+            or self.draft_head_parallelism != "replica"
+        ):
+            raise ValueError(
+                "logits_delivery='replica' needs draft_probs_layout='replica'"
+                " and draft_head_parallelism='replica': it hands each device"
+                " only its own replica's logits, which only those layouts"
+                " read"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _validate_per_row_verify_proposal(self) -> Self:
+        self.check_per_row_acceptance()
+        return self
+
+    def check_per_row_acceptance(self) -> None:
+        """Checks that the per-row verify's config is self-consistent.
+
+        Drivers call this again because ``model_copy`` skips validators.
+
+        Raises:
+            ValueError: If per-row verification conflicts with another
+                configured option.
+        """
+        # A block draft's sampled arm keeps its own distributions, and no
+        # consumer reads the scores the per-row verify needs there.
+        if (
+            self.per_row_verify
+            and self.draft_proposal != "argmax"
+            and self.is_block_draft()
+        ):
+            raise ValueError(
+                "per_row_verify needs draft_proposal='argmax': a block "
+                "draft's sampled arm draws its own proposals and keeps "
+                "their distributions, and no consumer reads scores there"
+            )
+        if self.per_row_verify and self.synthetic_acceptance_rate is not None:
+            raise ValueError(
+                "per_row_verify cannot be combined with"
+                " synthetic_acceptance_rate: the synthetic verdict"
+                " accepts from a uniform step count, so it can count"
+                " drafts a row did not verify"
+            )
+        # The scores ride the graph's outputs only with per-row verify, so a
+        # source without it would mount a head whose output nothing reads.
+        if self.draft_score_source is not None and not self.per_row_verify:
+            raise ValueError("draft_score_source needs per_row_verify")
+
+    @model_validator(mode="after")
+    def _validate_draft_score_source_needs_per_row_verify(self) -> Self:
+        self.check_per_row_acceptance()
         return self
 
     @field_validator("relaxed_topk")
@@ -499,9 +649,10 @@ class SpeculativeConfig(ConfigFileModel):
         """Returns whether the draft proposes a block of tokens per step.
 
         True for every method outside the one-token-per-step methods
-        (``"eagle"``, ``"mtp"``): ``"dflash"``, ``"dflash2"`` and
-        ``"dspark"``. Pipeline-class selection and KV cache sizing branch on
-        this; selecting a fused graph branches on the method itself.
+        (``"eagle"``, ``"mtp"``): ``"dflash"``, ``"dflash2"``,
+        ``"dspark"``, ``"dfly"`` and ``"dspine"``. Pipeline-class selection
+        and KV cache sizing branch on this; selecting a fused graph
+        branches on the method itself.
         """
         return (
             self.speculative_method is not None

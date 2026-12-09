@@ -18,7 +18,7 @@ from std.sys import argv, size_of
 import linalg.matmul.vendor.blas as vendor_blas
 from max.gpu.sync import barrier
 from max.gpu import warp_id, block_idx, thread_idx
-from max.gpu.host import DeviceContext, FuncAttribute
+from max.gpu.host import DeviceContext
 from max.gpu.host.nvidia.tma import TensorMapSwizzle
 from max.gpu.memory import external_memory, fence_async_view_proxy
 from max.gpu.compute.mma import st_matrix
@@ -47,6 +47,7 @@ from layout.tma_async import (
     create_tma_tile,
 )
 
+from std.utils.coord import Coord
 from std.utils.index import Index, IndexList
 from std.utils.numerics import get_accum_type
 from std.utils.static_tuple import StaticTuple
@@ -59,7 +60,13 @@ def is_benchmark() -> Bool:
     return False
 
 
-@__llvm_metadata(`nvvm.cluster_dim`=cluster_shape)
+@__llvm_metadata(
+    `nvvm.cluster_dim`=StaticTuple[Int32, 3](
+        Int32(cluster_shape[0]),
+        Int32(cluster_shape[1]),
+        Int32(cluster_shape[2]),
+    )
+)
 @__llvm_arg_metadata(a_tma_op, `nvvm.grid_constant`)
 @__llvm_arg_metadata(b_tma_op, `nvvm.grid_constant`)
 @__llvm_arg_metadata(c_tma_op, `nvvm.grid_constant`)
@@ -73,10 +80,10 @@ def kernel_4[
     a_desc_shape: Coord,
     b_desc_shape: Coord,
     c_desc_shape: Coord,
-    block_tile_shape: IndexList[3],
-    mma_shape: IndexList[3],
+    block_tile_shape: Coord[Int, Int, Int],
+    mma_shape: Coord[Int, Int, Int],
     transpose_b: Bool = True,
-    cluster_shape: StaticTuple[Int32, 3] = StaticTuple[Int32, 3](1, 1, 1),
+    cluster_shape: Coord[Int, Int, Int] = Coord[Int, Int, Int](1, 1, 1),
     a_swizzle: TensorMapSwizzle = TensorMapSwizzle.SWIZZLE_128B,
     b_swizzle: TensorMapSwizzle = TensorMapSwizzle.SWIZZLE_128B,
     c_swizzle: TensorMapSwizzle = TensorMapSwizzle.SWIZZLE_128B,
@@ -99,7 +106,7 @@ def kernel_4[
     comptime num_n_mmas = BN // MMA_N
     comptime num_k_mmas = BK // MMA_K
 
-    comptime TMA_BN = c_tile_shape.element_types[1].static_value
+    comptime TMA_BN = c_tile_shape.Ts[1].static_value
 
     comptime assert transpose_b, "Only support transposed B"
     comptime a_smem_layout = tile_layout_k_major_typed[
@@ -116,11 +123,11 @@ def kernel_4[
     ]
 
     var a_smem = rebind[
-        MutPointer[Scalar[a_type], address_space=.SHARED, MutUntrackedOrigin]
+        MutPointer[Scalar[a_type], address_space=.shared, MutUntrackedOrigin]
     ](
         external_memory[
             Scalar[a_type],
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=128,
             name="tmem_test_dynamic_shared_memory",
         ]()
@@ -202,7 +209,7 @@ def kernel_4[
         accum_type,
         a_type,
         b_type,
-        Index[dtype=.uint32](mma_shape[0], mma_shape[1]),
+        (UInt32(mma_shape[0]), UInt32(mma_shape[1])),
         transpose_b=transpose_b,
     ]()
 
@@ -336,8 +343,8 @@ def kernel_4[
             .tile[BM, TMA_BN](Int(thread_idx.x), 0)
             .reshape(
                 row_major[
-                    c_tile_shape.element_types[0].static_value,
-                    c_tile_shape.element_types[1].static_value,
+                    c_tile_shape.Ts[0].static_value,
+                    c_tile_shape.Ts[1].static_value,
                 ]()
             )
         )
@@ -364,8 +371,8 @@ def blackwell_kernel_4[
     b_type: DType,
     *,
     transpose_b: Bool,
-    umma_shape: IndexList[3],
-    block_tile_shape: IndexList[3],
+    umma_shape: Coord[Int, Int, Int],
+    block_tile_shape: Coord[Int, Int, Int],
     a_swizzle: TensorMapSwizzle = TensorMapSwizzle.SWIZZLE_128B,
     b_swizzle: TensorMapSwizzle = TensorMapSwizzle.SWIZZLE_128B,
     c_swizzle: TensorMapSwizzle = TensorMapSwizzle.SWIZZLE_128B,
@@ -373,7 +380,7 @@ def blackwell_kernel_4[
     c: TileTensor[mut=True, c_type, ...],
     a: TileTensor[a_type, ...],
     b: TileTensor[b_type, ...],
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
 ) raises:
     var M = Int(c.dim[0]())
     var N = Int(c.dim[1]())
@@ -430,9 +437,6 @@ def blackwell_kernel_4[
         grid_dim=(ceildiv(N, BN), ceildiv(M, BM)),
         block_dim=(block_dim),
         shared_mem_bytes=smem_use,
-        func_attribute=FuncAttribute.MAX_DYNAMIC_SHARED_SIZE_BYTES(
-            UInt32(smem_use)
-        ),
     )
 
 
@@ -456,11 +460,11 @@ def make_dict_of_shapes() -> Dict[Int, Tuple[Int, Int, Int]]:
     return dic^
 
 
-def benchmark_blackwell_matmul(ctx: DeviceContext) raises:
+def benchmark_blackwell_matmul(ctx: DeviceContext[]) raises:
     comptime a_type = DType.bfloat16
     comptime b_type = DType.bfloat16
     comptime c_type = DType.bfloat16
-    comptime umma_shape = Index(64, 256, 16)
+    comptime umma_shape = (64, 256, 16)
     comptime transpose_b = True
     comptime BK = 64
 
@@ -469,8 +473,8 @@ def benchmark_blackwell_matmul(ctx: DeviceContext) raises:
     print("Benchmarking kernel_4")
     print("============================================")
     print("Shapes: [M, N, K]")
-    print("Data types: a=", a_type, ", b=", b_type, ", c=", c_type)
-    print("UMMA shape:", umma_shape[0], "x", umma_shape[1], "x", umma_shape[2])
+    print(t"Data types: a= {a_type} , b= {b_type} , c= {c_type}")
+    print(t"UMMA shape: {umma_shape[0]} x {umma_shape[1]} x {umma_shape[2]}")
     print("BK:", BK)
     print("transpose_b:", transpose_b)
     print()
@@ -479,13 +483,7 @@ def benchmark_blackwell_matmul(ctx: DeviceContext) raises:
         comptime shape = get_dict_of_shapes(i, dict_of_shapes)
         try:
             print(
-                "Benchmarking shape: [",
-                shape[0],
-                ",",
-                shape[1],
-                ",",
-                shape[2],
-                "]",
+                t"Benchmarking shape: [ {shape[0]} , {shape[1]} , {shape[2]} ]"
             )
             test_blackwell_kernel_4[
                 a_type,
@@ -507,7 +505,7 @@ def test_blackwell_kernel_4[
     a_type: DType,
     b_type: DType,
     c_type: DType,
-    umma_shape: IndexList[3],
+    umma_shape: Coord[Int, Int, Int],
     transpose_b: Bool = True,
     BK: Int = 64,
     a_swizzle: TensorMapSwizzle = TensorMapSwizzle.SWIZZLE_128B,
@@ -517,7 +515,7 @@ def test_blackwell_kernel_4[
     M: Int = 4096,
     N: Int = 4096,
     K: Int = 4096,
-](ctx: DeviceContext) raises:
+](ctx: DeviceContext[]) raises:
     print(M, "x", N, "x", K)
 
     var a = HostDeviceTileTensor[a_type](row_major[M, K](), ctx)
@@ -548,7 +546,7 @@ def test_blackwell_kernel_4[
     c.to_device()
     c_ref.to_device()
 
-    comptime block_tile_shape = Index(umma_shape[0], umma_shape[1], BK)
+    comptime block_tile_shape = (umma_shape[0], umma_shape[1], BK)
 
     blackwell_kernel_4[
         transpose_b=transpose_b,
@@ -570,7 +568,7 @@ def test_blackwell_kernel_4[
         comptime num_warmup = 10
 
         @inline(.always)
-        def run_kernel(ctx: DeviceContext) raises {mut c, imm}:
+        def run_kernel(ctx: DeviceContext[]) raises {mut c, imm}:
             blackwell_kernel_4[
                 transpose_b=transpose_b,
                 umma_shape=umma_shape,  # 64, 128, 16
@@ -636,7 +634,7 @@ def main() raises:
             .bfloat16,
             .bfloat16,
             .bfloat16,
-            umma_shape=Index(64, 256, 16),
+            umma_shape=(Int(64), Int(256), Int(16)),
             a_swizzle=TensorMapSwizzle.SWIZZLE_128B,
             b_swizzle=TensorMapSwizzle.SWIZZLE_128B,
             c_swizzle=TensorMapSwizzle.SWIZZLE_128B,

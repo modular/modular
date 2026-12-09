@@ -133,8 +133,8 @@ def _run_name(
 def _verify_buffers_gpu[
     c_type: DType, BLOCK_SIZE: Int
 ](
-    output: ImmPointer[Scalar[c_type], ImmutAnyOrigin],
-    reference: ImmPointer[Scalar[c_type], ImmutAnyOrigin],
+    output: ImmPointer[Scalar[c_type], ImmAnyOrigin],
+    reference: ImmPointer[Scalar[c_type], ImmAnyOrigin],
     length: Int32,
     atol: Float32,
     rtol: Float32,
@@ -165,7 +165,7 @@ def _verify_buffers_gpu[
     """
     var abs_diff_sum: Float32 = 0
     var abs_ref_sum: Float32 = 0
-    var max_violation = Float32.MIN_FINITE
+    var max_violation = Float32.min_finite
     var out_nz: Float32 = 0
     var ref_nz: Float32 = 0
     var nan_mismatch: Float32 = 0
@@ -209,10 +209,10 @@ def _verify_buffers_gpu[
 
 
 def _block_scaled_matmul_fp8_ref(
-    a_ptr: ImmPointer[UInt8, ImmutAnyOrigin],
-    b_ptr: ImmPointer[UInt8, ImmutAnyOrigin],
-    a_scales_ptr: ImmPointer[Float8_e8m0fnu, ImmutAnyOrigin],
-    b_scales_ptr: ImmPointer[Float8_e8m0fnu, ImmutAnyOrigin],
+    a_ptr: ImmPointer[UInt8, ImmAnyOrigin],
+    b_ptr: ImmPointer[UInt8, ImmAnyOrigin],
+    a_scales_ptr: ImmPointer[Float8_e8m0fnu, ImmAnyOrigin],
+    b_scales_ptr: ImmPointer[Float8_e8m0fnu, ImmAnyOrigin],
     c_ptr: MutPointer[Float32, MutAnyOrigin],
     M_arg: Int32,
     N_arg: Int32,
@@ -272,7 +272,7 @@ def bench_preb[
     topk: Int,
     lane_bytes: Int,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut bench: Bench,
     M: Int,
     num_active_experts: Int,
@@ -341,14 +341,9 @@ def bench_preb[
     )
     var b_windows = ceildiv(b_budget, align_up(b_full_bytes, simd_size))
     print(
-        "  cache_bust=",
-        cache_bust,
-        " B full=",
-        b_full_bytes // (1024 * 1024),
-        "MiB budget=",
-        b_budget // (1024 * 1024),
-        "MiB windows=",
-        b_windows,
+        t"  cache_bust= {cache_bust}  B full="
+        t" {b_full_bytes // (1024 * 1024)} MiB budget="
+        t" {b_budget // (1024 * 1024)} MiB windows= {b_windows}"
     )
     var cb_a = CacheBustingBuffer[.uint8](
         total_routes * packed_K, simd_size, ctx, cache_bust
@@ -382,7 +377,7 @@ def bench_preb[
     var ei_tt = TileTensor(expert_ids_dev, row_major(num_active_experts))
 
     @inline(.always)
-    def kernel_launch(ctx: DeviceContext, iteration: Int) raises {imm}:
+    def kernel_launch(ctx: DeviceContext[], iteration: Int) raises {imm}:
         var a_tt = TileTensor[mut=False](
             cb_a.offset_ptr(iteration),
             row_major(total_routes, Idx[packed_K]),
@@ -589,7 +584,7 @@ def bench_preb[
 
             var total_abs_diff: Float32 = 0
             var total_abs_ref: Float32 = 0
-            var worst_violation = Float32.MIN_FINITE
+            var worst_violation = Float32.min_finite
             var out_nz: Float32 = 0
             var ref_nz: Float32 = 0
             var nan_mismatch: Float32 = 0
@@ -628,7 +623,7 @@ def bench_preb[
                     worst_violation,
                 )
 
-            print("  verify PASSED (atol=", atol, " rtol=", rtol, ")")
+            print(t"  verify PASSED (atol= {atol}  rtol= {rtol} )")
             _ = result_host^
             _ = verify_b_pre_dev^
             _ = verify_sfa_natural_dev^
@@ -802,34 +797,16 @@ def main() raises:
                 )
 
     print(
-        "Config: algo=",
-        algo,
-        " lane_bytes=",
-        lane_bytes,
-        " num_experts=",
-        num_experts,
-        " num_active_experts=",
-        num_active_experts,
-        " num_shared=",
-        num_shared_experts,
-        " M=",
-        M,
-        " topk=",
-        topk,
-        " n_gpus_per_node=",
-        n_gpus_per_node,
-        " N=",
-        N,
-        " K=",
-        K,
-        " skew=",
-        skew_spec,
+        t"Config: algo= {algo}  lane_bytes= {lane_bytes}  num_experts="
+        t" {num_experts}  num_active_experts= {num_active_experts}  num_shared="
+        t" {num_shared_experts}  M= {M}  topk= {topk}  n_gpus_per_node="
+        t" {n_gpus_per_node}  N= {N}  K= {K}  skew= {skew_spec}"
     )
-    print("  target_counts(len=", len(target_counts), "):", end=" ")
+    print(t"  target_counts(len= {len(target_counts)} ):", end=" ")
     for c in target_counts:
         print(c, end=" ")
     print()
-    print("  expert_id_pool(len=", len(expert_id_pool), "):", end=" ")
+    print(t"  expert_id_pool(len= {len(expert_id_pool)} ):", end=" ")
     for e in expert_id_pool:
         print(e, end=" ")
     print()

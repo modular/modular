@@ -32,7 +32,7 @@ non-finite bf16. The poison launch fills every SM's shared memory with bf16
 NaN first, making the failure deterministic.
 """
 
-from max.gpu.host import DeviceContext, FuncAttribute
+from max.gpu.host import DeviceContext
 from max.gpu.memory import external_memory
 from max.gpu.sync import barrier
 from max.gpu import block_dim, thread_idx
@@ -64,7 +64,7 @@ comptime poison_bytes = 227 * 1024
 comptime poison_elems = poison_bytes // size_of[dtype]()
 comptime poison_threads = 1024
 # Several times the SM count, so every SM takes at least one block.
-comptime poison_blocks = 4 * DeviceContext.default_device_info.sm_count
+comptime poison_blocks = 4 * DeviceContext[].default_device_info.sm_count
 comptime reps = 10
 
 
@@ -72,7 +72,7 @@ def poison_smem_kernel(sink: MutPointer[Float32, MutAnyOrigin]):
     """Fills this block's whole dynamic SMEM allocation with bf16 NaN."""
     var smem = external_memory[
         Scalar[dtype],
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=16,
         name="poison_smem",
     ]()
@@ -91,8 +91,8 @@ def main() raises:
         kv_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     comptime qo_size = valid_length * num_q_heads * head_size
@@ -199,9 +199,6 @@ def main() raises:
                 grid_dim=(poison_blocks, 1),
                 block_dim=(poison_threads, 1),
                 shared_mem_bytes=poison_bytes,
-                func_attribute=FuncAttribute.MAX_DYNAMIC_SHARED_SIZE_BYTES(
-                    UInt32(poison_bytes)
-                ),
             )
             flash_attention[ragged=True](
                 TileTensor(

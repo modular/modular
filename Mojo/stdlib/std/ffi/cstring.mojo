@@ -30,6 +30,7 @@ def _validate_bytes(slice: Span[Byte, _]) raises:
         raise Error("CStringSpan has interior nul byte")
 
 
+@__transparent_wrapper
 struct CStringSpan[origin: ImmOrigin](
     Equatable,
     ImplicitlyCopyable,
@@ -217,17 +218,6 @@ struct CStringSpan[origin: ImmOrigin](
         """
         return self._data
 
-    @doc_hidden
-    @inline(.always)
-    @deprecated(use=ptr)
-    def unsafe_ptr(self) -> Pointer[c_char, Self.origin]:
-        """Get a pointer to the underlying `CStringSpan`.
-
-        Returns:
-            A pointer to the underlying `CStringSpan`.
-        """
-        return self.ptr()
-
     @inline(.always)
     def as_bytes(self) -> Span[Byte, Self.origin]:
         """Get a span of the underlying `CStringSpan` as bytes.
@@ -261,7 +251,7 @@ struct CStringSpan[origin: ImmOrigin](
         )
 
     @doc_hidden
-    def as_unsafe_any_origin(self) -> CStringSpan[ImmutAnyOrigin]:
+    def as_unsafe_any_origin(self) -> CStringSpan[ImmAnyOrigin]:
         return {unsafe_from_ptr = self._data.as_unsafe_any_origin()}
 
     @staticmethod
@@ -287,8 +277,3 @@ struct CStringSpan[origin: ImmOrigin](
         return Self._PointerType.classify_niche(
             memory.unsafe_bitcast[MaybeUninit[Self._PointerType]]()
         )
-
-
-@deprecated(use=CStringSpan)
-comptime CStringSlice = CStringSpan
-"""Provides a compatibility alias for `CStringSpan`."""

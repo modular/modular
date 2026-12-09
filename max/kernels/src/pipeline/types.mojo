@@ -133,10 +133,10 @@ struct _Ops(EnumLike, ScheduleOps):
 
     # Op tags are open-ended Ints (`OpDesc.tag` interchange): a tag value
     # outside the named cases must stay reachable, so the enum is not
-    # exhaustive and unknown tags map to discriminant -1.
+    # exhaustive. An unknown tag maps past the case indices.
     comptime _enum_is_exhaustive = False
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "BARRIER".value,
         "WAIT_VM".value,
         "WAIT_LGKM".value,
@@ -146,8 +146,8 @@ struct _Ops(EnumLike, ScheduleOps):
         "NONE".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
-        ParameterList[Self._enum_case_names].length, NoneType
+    comptime _enum_case_types = TypeList.Splat[
+        ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 
     @inline(.always)
@@ -168,7 +168,7 @@ struct _Ops(EnumLike, ScheduleOps):
             case Self.NONE.value:
                 return 6
             case _:
-                return -1
+                return self.value + ParameterList[Self._enum_case_names].length
 
     @inline(.always)
     def _unsafe_get_enum_payload[
@@ -221,14 +221,14 @@ struct Phase(EnumLike, Equatable, ImplicitlyCopyable, Movable):
     comptime KERNEL = Self(1)
     comptime EPILOGUE = Self(2)
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "PROLOGUE".value,
         "KERNEL".value,
         "EPILOGUE".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
-        ParameterList[Self._enum_case_names].length, NoneType
+    comptime _enum_case_types = TypeList.Splat[
+        ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 
     @inline(.always)
@@ -274,7 +274,7 @@ struct OpRole(EnumLike, Equatable, ImplicitlyCopyable, Movable):
     # named cases, so the enum is not exhaustive.
     comptime _enum_is_exhaustive = False
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "GLOBAL_LOAD".value,
         "SHARED_STORE".value,
         "FRAGMENT_LOAD".value,
@@ -285,13 +285,18 @@ struct OpRole(EnumLike, Equatable, ImplicitlyCopyable, Movable):
         "NONE".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
-        ParameterList[Self._enum_case_names].length, NoneType
+    comptime _enum_case_types = TypeList.Splat[
+        ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 
     @inline(.always)
     def _get_enum_discriminant(self) -> Int:
-        return 7 if self._value == 255 else self._value
+        # NONE is case 7. Other values from 7 up map past the case indices.
+        if self._value == Self.NONE._value:
+            return 7
+        if self._value < 7:
+            return self._value
+        return self._value + ParameterList[Self._enum_case_names].length
 
     @inline(.always)
     def _unsafe_get_enum_payload[

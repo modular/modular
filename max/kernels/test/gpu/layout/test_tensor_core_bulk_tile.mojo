@@ -14,7 +14,7 @@
 from std.testing import assert_equal
 from max.gpu.host import DeviceContext
 from layout import TileTensor, TensorLayout, coord, row_major, stack_allocation
-from layout.tile_layout import Layout
+from layout.layout import Layout
 from layout._host_device_tile_tensor import HostDeviceTileTensor
 from layout.tensor_core import TensorCore
 
@@ -35,8 +35,13 @@ def c_value(row: Int, col: Int) -> Float32:
 
 
 def bulk_tile_kernel[
-    MG: Int, NG: Int, IM: Int, IN: Int, output_layout: TensorLayout
-](output: TileTensor[.float32, output_layout, MutAnyOrigin],):
+    MG: Int,
+    NG: Int,
+    IM: Int,
+    IN: Int,
+    output_layout: TensorLayout,
+    output_origin: MutOrigin,
+](output: TileTensor[.float32, output_layout, output_origin],):
     comptime IK = 16
     comptime KG = 3
     var tc = TensorCore[.float32, .float16, (IM, IN, IK)]()
@@ -44,34 +49,34 @@ def bulk_tile_kernel[
     comptime BR = type_of(tc).b_reg_type.length
     comptime CR = type_of(tc).c_reg_type.length
     # Padding exercises scalar-aligned groups with non-vector-aligned strides.
-    var a_storage = stack_allocation[.float16, address_space=.LOCAL](
+    var a_storage = stack_allocation[.float16, address_space=.local](
         row_major[MG, AR + 1]()
     )
     var a = TileTensor(
         a_storage.unsafe_ptr(),
         Layout(coord[MG, AR], coord[AR + 1, 1]),
     )
-    var b_storage = stack_allocation[.float16, address_space=.LOCAL](
+    var b_storage = stack_allocation[.float16, address_space=.local](
         row_major[NG, BR + 1]()
     )
     var b = TileTensor(
         b_storage.unsafe_ptr(),
         Layout(coord[NG, BR], coord[BR + 1, 1]),
     )
-    var c_storage = stack_allocation[.float32, address_space=.LOCAL](
+    var c_storage = stack_allocation[.float32, address_space=.local](
         row_major[MG * NG, CR + 1]()
     )
     var c = TileTensor(
         c_storage.unsafe_ptr(),
         Layout(coord[MG * NG, CR], coord[CR + 1, 1]),
     )
-    var a_tile = stack_allocation[.float16, address_space=.LOCAL](
+    var a_tile = stack_allocation[.float16, address_space=.local](
         row_major[IM, IK]()
     )
-    var b_tile = stack_allocation[.float16, address_space=.LOCAL](
+    var b_tile = stack_allocation[.float16, address_space=.local](
         row_major[IK, IN]()
     )
-    var c_tile = stack_allocation[.float32, address_space=.LOCAL](
+    var c_tile = stack_allocation[.float32, address_space=.local](
         row_major[IM, IN]()
     )
     comptime for m in range(MG):
@@ -100,7 +105,7 @@ def bulk_tile_kernel[
         tc.mma(a.vectorize[1, AR](), b.vectorize[1, BR](), c.vectorize[1, CR]())
     comptime for m in range(MG):
         comptime for n in range(NG):
-            var fragment = stack_allocation[.float32, address_space=.LOCAL](
+            var fragment = stack_allocation[.float32, address_space=.local](
                 row_major[1, CR]()
             )
             comptime for reg in range(CR):
@@ -117,9 +122,16 @@ def test_bulk_tile[
     _ = output.host_tensor().fill(-999)
     output.to_device()
     ctx.enqueue_function[
-        bulk_tile_kernel[MG, NG, IM, IN, type_of(output_layout)]
+        bulk_tile_kernel[
+            MG,
+            NG,
+            IM,
+            IN,
+            type_of(output_layout),
+            output_origin=origin_of(output),
+        ]
     ](
-        output.device_tensor().as_unsafe_any_origin(),
+        output.device_tensor(),
         grid_dim=1,
         block_dim=ctx.default_device_info.warp_size,
     )

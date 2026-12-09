@@ -77,26 +77,23 @@ private:
   }
 };
 
-namespace {
-struct ValueParamCompare {
-  bool operator()(const Operation *lhs, const Operation *rhs) const {
-    return hash_value(lhs) < hash_value(rhs);
-  }
-};
-} // namespace
-
-// Returns the connected components of the undirected subgraph.
+// Returns the connected components of the undirected subgraph. A constant
+// does not connect its users: each component that uses it holds it.
 static SmallVector<Subgraph> getSubgraphComponents(const Subgraph &subgraph) {
   if (subgraph.ops.empty())
     return {};
 
   llvm::EquivalenceClasses<Operation *> newSubgraphs;
   for (Operation *curOp : subgraph.ops) {
+    if (isa<ConstantOp>(curOp))
+      continue;
     newSubgraphs.insert(curOp);
     for (Operation *other : curOp->getUsers())
       if (subgraph.ops.contains(other))
         newSubgraphs.unionSets(other, curOp);
   }
+  if (newSubgraphs.empty())
+    return {subgraph};
 
   SmallVector<Subgraph> answer;
   for (auto it = newSubgraphs.begin(), end = newSubgraphs.end(); it != end;
@@ -104,8 +101,18 @@ static SmallVector<Subgraph> getSubgraphComponents(const Subgraph &subgraph) {
     if (!(*it)->isLeader())
       continue;
 
-    answer.emplace_back(llvm::SetVector<Operation *>{
-        newSubgraphs.member_begin(*(*it)), newSubgraphs.member_end()});
+    llvm::SetVector<Operation *> members;
+    for (Operation *op : llvm::make_range(newSubgraphs.member_begin(*(*it)),
+                                          newSubgraphs.member_end())) {
+      for (Value operand : op->getOperands()) {
+        Operation *definition = operand.getDefiningOp();
+        if (isa_and_nonnull<ConstantOp>(definition) &&
+            subgraph.ops.contains(definition))
+          members.insert(definition);
+      }
+      members.insert(op);
+    }
+    answer.emplace_back(members);
   }
   return answer;
 }
@@ -134,6 +141,13 @@ struct FactorMemIncrease : public ConstantFoldPolicy {
     SmallVector<Subgraph> foldThese;
     while (!subgraphs.empty()) {
       Subgraph subgraph = subgraphs.pop_back_val();
+      // Judge independent computations separately, even when they share a
+      // constant.
+      SmallVector<Subgraph> components = getSubgraphComponents(subgraph);
+      if (components.size() > 1) {
+        subgraphs.append(components.begin(), components.end());
+        continue;
+      }
       std::optional<int64_t> maybeInitialMem = constantMemUsage(subgraph);
 
       std::optional<int64_t> maybeOutputMem = outputMemUsage(subgraph);

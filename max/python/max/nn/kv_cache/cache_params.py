@@ -11,13 +11,15 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
+"""KV cache parameter types and layout helpers."""
+
 from __future__ import annotations
 
 import logging
 import math
 from collections import OrderedDict
 from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from functools import cached_property
 from typing import (
@@ -33,13 +35,17 @@ from typing import (
 import numpy as np
 from max import tree
 from max._kv_cache_ops import (
-    mha_decode_num_partitions,
-    mla_dispatch_args_scalar,
+    ATTN_DISPATCH_UNSET,
+    AttnDispatch,
+    AttnDispatchDesc,
+    AttnDispatchFlag,
+    AttnKVDType,
+    MLASparseKVForm,
+    attn_dispatch_resolve,
 )
 from max._kv_core import LeafShape
 from max.driver import Buffer, Device
 from max.dtype import DType
-from max.experimental.sharding import TensorLayout
 from max.graph import (
     BufferType,
     BufferValue,
@@ -50,13 +56,17 @@ from max.graph import (
 )
 from max.support.human_readable_formatter import to_human_readable_bytes
 from max.support.math import ceildiv
+from max.tensor.sharding import TensorLayout
 
 from .data_parallelism_utils import split_into_groups
 from .input_types import (
+    MIXED_STEP_SPLIT_SIZE,
     KVCacheInputs,
     KVCacheInputsPerDevice,
     RecurrentLeafInputs,
     RecurrentStateInputsPerDevice,
+    SplitKVHeadDims,
+    _mixed_step_decode_view,
 )
 from .utils import (
     ATTN_DISPATCH_METADATA,
@@ -67,16 +77,19 @@ from .utils import (
     MHAAttnKey,
     MLAAttnKey,
     MSAAttnKey,
+    MSAIndexAttnKey,
     MultiAttnKey,
     padded_lut_cols,
 )
 
 # Mirror of max.pipelines.speculative.config.SpeculativeMethod. Defined
 # inline rather than imported because max.pipelines.speculative depends
-# on max.nn (BUILD.bazel), so importing back would create a circular
+# on max.nn.kv_cache (BUILD.bazel), so importing back would create a circular
 # bazel dependency. The two definitions are structurally identical
 # Literals, so mypy treats them as the same type at use sites.
-SpeculativeMethod = Literal["eagle", "mtp", "dflash", "dflash2", "dspark"]
+SpeculativeMethod = Literal[
+    "eagle", "mtp", "dflash", "dflash2", "dspark", "dfly", "dspine"
+]
 
 KVHashAlgo = Literal["ahash64", "sha256"]
 """Supported hash algorithms for KV-cache block identity."""
@@ -139,12 +152,15 @@ class KVCacheGroupId:
                 raise ValueError("Window size must be -1 for scratch groups.")
 
     def is_sliding_window(self) -> bool:
+        """Whether this group is a sliding window."""
         return self.type == "sliding_window"
 
     def is_full(self) -> bool:
+        """Whether this group is the full cache."""
         return self.type == "full"
 
     def blocks_in_window(self, page_size: int) -> int:
+        """Returns how many blocks fit in the window."""
         if self.is_scratch():
             raise ValueError(
                 "a scratch group has no window: it holds one block per request,"
@@ -220,7 +236,7 @@ class KVCacheGroupId:
 
         The rule itself is
         :meth:`max._kv_core.LeafShape.longest_hit`, applied to
-        :meth:`prefix_hit_shape`, so MAX and Mach share one copy.
+        :meth:`prefix_hit_shape`.
 
         Args:
             page_size: Tokens per block, which turns ``window_size`` into a
@@ -230,21 +246,26 @@ class KVCacheGroupId:
         return self.prefix_hit_shape(page_size).longest_hit(resident)
 
     def is_recurrent(self) -> bool:
+        """Whether this group holds recurrent state."""
         return self.type == "recurrent"
 
     def is_scratch(self) -> bool:
+        """Whether this group is scratch."""
         return self.type == "scratch"
 
     @classmethod
     def full(cls) -> KVCacheGroupId:
+        """Returns the full-cache group id."""
         return cls(type="full")
 
     @classmethod
     def recurrent(cls) -> KVCacheGroupId:
+        """Returns the recurrent-state group id."""
         return cls(type="recurrent")
 
     @classmethod
     def scratch(cls) -> KVCacheGroupId:
+        """Returns the scratch group id."""
         return cls(type="scratch")
 
     def __repr__(self) -> str:
@@ -326,7 +347,7 @@ class KVConnectorConfigInterface(Protocol):
 
     Declared here because :class:`KVCacheParams` carries it, and implemented by
     the Pydantic ``KVConnectorConfig`` in the pipelines layer (which owns CLI
-    and config-file parsing). Structural typing keeps ``max.nn`` free of a
+    and config-file parsing). Structural typing keeps ``max.nn.legacy`` free of a
     Pydantic dependency, which the base ``max`` wheel does not ship, while
     still giving every consumer a checked type instead of ``Any``.
     """
@@ -381,6 +402,11 @@ class KVConnectorConfigInterface(Protocol):
         """Endpoint for the co-located dKV service."""
         ...
 
+    @property
+    def sequence_major_striping(self) -> bool:
+        """Whether dKV keeps a sequence's blocks in the same region."""
+        ...
+
 
 @dataclass(frozen=True)
 class NullKVConnectorConfig:
@@ -400,6 +426,7 @@ class NullKVConnectorConfig:
     num_h2d_onload_lanes: int = 1
     use_disk_direct_io: bool = False
     block_store_endpoint: str | None = None
+    sequence_major_striping: bool = False
 
 
 def _validate_is_2d_uint8_buffer(buffer: Buffer) -> None:
@@ -426,6 +453,47 @@ _SCALE_TMA_ALIGN_BYTES = 16
 
 # Recurrent-state kernels take pool row ids as int32.
 _MAX_INT32_ROW_ID = 2**31 - 1
+
+# The sparse MLA kernels on an NVFP4 cache read a key's scale-pool row as a
+# uint32 whose all-ones value marks an unused slot.
+_MAX_UINT32_SCALE_ROW_ID = 2**32 - 2
+
+
+def _check_paged_row_ids(
+    leaf_id: str, num_pages: int, rows_per_page: int, max_row_id: int
+) -> None:
+    """Raises if a paged leaf has more rows than its kernels can address.
+
+    A kernel that folds ``page * rows_per_page + row`` into a 32-bit id
+    aliases or drops rows past its limit without an error, and only once the
+    pool fills into its highest pages, so a short eval never sees it.
+
+    Args:
+        leaf_id: The leaf, for the error message.
+        num_pages: Pages the leaf's view holds on one device.
+        rows_per_page: The finest rows a kernel may fold into one page.
+        max_row_id: The highest row id those kernels address.
+
+    Raises:
+        ValueError: If the last row's id is past ``max_row_id``.
+    """
+    num_rows = num_pages * rows_per_page
+    if num_rows - 1 > max_row_id:
+        raise ValueError(
+            f"leaf {leaf_id!r} would have {num_rows} rows ({num_pages} pages"
+            f" of {rows_per_page}), but its kernels address rows up to"
+            f" {max_row_id}, so rows past it would silently alias or read as"
+            " unused; reduce the KV cache memory budget"
+        )
+
+
+def _max_paged_pages(rows_per_page: int, max_row_id: int) -> int:
+    """Returns the most pages whose rows all have ids up to ``max_row_id``.
+
+    The bound :func:`_check_paged_row_ids` holds a leaf's view to.
+    """
+    return (max_row_id + 1) // max(1, rows_per_page)
+
 
 PACKED_PAGE_STRIDE = -1
 """``page_stride`` sentinel meaning the pages are packed."""
@@ -505,8 +573,9 @@ def page_view(
 
 
 def _padded_page_view(slab: Buffer, padded_page_bytes: int) -> Buffer:
-    """Views ``slab`` as contiguous ``[num_pages, padded_page_bytes]`` bytes,
-    the whole padded pages that byte movers copy.
+    """Views ``slab`` as contiguous ``[num_pages, padded_page_bytes]`` bytes.
+
+    These are the whole padded pages that byte movers copy.
 
     Args:
         slab: The backing allocation, typically the raw ``uint8`` arena.
@@ -566,6 +635,13 @@ def contiguous_page_view_and_stride(
     )
 
 
+def _mixed_step_split_type() -> TensorType:
+    """Returns the type of a paged leaf's mixed-step split record."""
+    return TensorType(
+        DType.uint32, shape=[MIXED_STEP_SPLIT_SIZE], device=DeviceRef.CPU()
+    )
+
+
 def _scales_leaf_id(leaf_id: str) -> str:
     """Returns the id of the leaf holding ``leaf_id``'s quantization scales."""
     return leaf_id + "/scales"
@@ -596,7 +672,7 @@ class KVCacheMemory:
     device order.
 
     ``replicated`` indicates that all buffers hold identical bytes. This is true
-    for certain cases like TP + MLA, TP + MiniMaxM3IndexerAttn, and so on.
+    for certain cases like TP + MLA, TP + MSA's index-K cache, and so on.
     """
 
     replicated: bool
@@ -704,7 +780,8 @@ class KVCacheBuffer(KVCacheBufferInterface):
 
     ``replicates_kv_across_tp`` is ``True`` when the KV data is replicated
     identically across TP shards and ``False`` when it is sharded. The data is
-    replicated in certain cases like TP + MLA, TP + MiniMaxM3IndexerAttn, and so on.
+    replicated in certain cases like TP + MLA, TP + MSA's index-K cache, and so
+    on.
     """
 
     leaf_id: str = field(kw_only=True)
@@ -733,61 +810,12 @@ class KVCacheBuffer(KVCacheBufferInterface):
     this leaf."""
     scales_padded: list[Buffer] | None = None
     """The same as :attr:`values_padded`, for :attr:`scales`."""
-    values_per_layer: list[list[Buffer]] | None = None
-    """Per-TP-shard, per-layer value buffers when the pool uses
-    :attr:`~max.nn.kv_cache.KVCacheParams.per_layer_buffers`.
-
-    ``values_per_layer[shard]`` is the list of single-layer buffers for that
-    shard, and ``values[shard]`` aliases ``values_per_layer[shard][0]`` so the
-    single-buffer ``values`` invariants (and consumers) stay valid. ``None``
-    for a normal single multi-layer buffer."""
-    scales_per_layer: list[list[Buffer]] | None = None
-    """Per-TP-shard, per-layer scale buffers for a quantized KV cache backed by
-    :attr:`~max.nn.kv_cache.KVCacheParams.per_layer_buffers` (mirrors
-    :attr:`values_per_layer`). ``scales[shard]`` aliases
-    ``scales_per_layer[shard][0]``. ``None`` for a single multi-layer scale
-    buffer or an unquantized cache."""
 
     def __post_init__(self) -> None:
         all_buffers = self.all_buffers
 
         if len(self.values) == 0:
             raise ValueError("List of values must be non-empty")
-
-        if self.values_per_layer is not None:
-            if len(self.values_per_layer) != len(self.values):
-                raise ValueError(
-                    "values_per_layer must have one entry per TP shard"
-                )
-            for shard_layers, value in zip(
-                self.values_per_layer, self.values, strict=True
-            ):
-                if len(shard_layers) == 0:
-                    raise ValueError(
-                        "each values_per_layer shard must be non-empty"
-                    )
-                if shard_layers[0] is not value:
-                    raise ValueError(
-                        "values[i] must alias values_per_layer[i][0]"
-                    )
-
-        if self.scales_per_layer is not None:
-            assert self.scales is not None
-            if len(self.scales_per_layer) != len(self.scales):
-                raise ValueError(
-                    "scales_per_layer must have one entry per TP shard"
-                )
-            for shard_layers, scale in zip(
-                self.scales_per_layer, self.scales, strict=True
-            ):
-                if len(shard_layers) == 0:
-                    raise ValueError(
-                        "each scales_per_layer shard must be non-empty"
-                    )
-                if shard_layers[0] is not scale:
-                    raise ValueError(
-                        "scales[i] must alias scales_per_layer[i][0]"
-                    )
 
         if self.replicates_kv_across_tp and len(self.values) <= 1:
             raise ValueError(
@@ -849,10 +877,6 @@ class KVCacheBuffer(KVCacheBufferInterface):
         Every buffer is re-viewed as 2-D ``uint8`` pages so consumers can treat
         all caches uniformly regardless of dtype or shape. A padded leaf hands
         over its padded grid instead, so a page's pad travels with it.
-
-        Per-layer buffers are deliberately not enumerated -- only each shard's
-        layer-0 alias -- which is why ``allocate_buffers`` rejects
-        ``per_layer_buffers`` alongside off-device connectors and DP > 1.
 
         Returns:
             This cache's values leaf, plus its scales leaf when quantized.
@@ -930,6 +954,24 @@ class KVCacheQuantizationConfig:
 
 
 @dataclass(frozen=True)
+class KVCacheContextParallel:
+    """How a cache splits each request's token positions across ranks.
+
+    The positions split across ``degree`` consecutive ranks of a replica's
+    tensor-parallel group, the cache's decode context parallel (DCP) group:
+    position ``p`` lives on rank ``(p // interleave) % degree``. A page of the
+    cache still holds :attr:`KVCacheParams.page_size` rows on one device, so
+    one logical page spans ``page_size * degree`` positions.
+    """
+
+    degree: int
+    """The ranks that split the positions, more than one."""
+
+    interleave: int = 1
+    """The consecutive positions one rank owns before the next rank's turn."""
+
+
+@dataclass(frozen=True)
 class BatchCharacteristics:
     """Upper-bound batch shape used to prepare decode attention metadata.
 
@@ -977,6 +1019,9 @@ class KVCacheAssignments:
     max_prompt_length: Buffer
     max_cache_length: Buffer
     batch_characteristics: BatchCharacteristics
+    mixed_step_split: Buffer
+    """The replica's mixed-step split record, a view of its host max lengths
+    after ``max_prompt_length`` and ``max_cache_length``."""
 
 
 @dataclass(frozen=True)
@@ -993,6 +1038,14 @@ class KVLeafRegion:
     Setting it promises every kernel reading the leaf takes a page stride, so
     the pool may pad the page to tile a smaller huge block. A leaf read
     through ``PagedKVCache`` must declare a multiple of its row."""
+
+    max_pages: int | None = field(default=None, kw_only=True)
+    """The most pages one device's view of this leaf may hold, or ``None``
+    for no limit.
+
+    A kernel that folds ``page * rows_per_page + row`` into a fixed-width id
+    addresses only so many rows, so the pool holds no more pages than that,
+    whatever the budget."""
 
     @property
     def cacheable(self) -> bool:
@@ -1011,7 +1064,8 @@ class KVLeafRegion:
 
         Fewer than ``num_blocks`` when some slots hold the null block: a
         sliding window keeps only its span, and a state keeps only its live
-        block and one checkpoint.
+        block and one checkpoint. With prefix caching on, this includes what
+        the leaf keeps so a request can resume where it may be checkpointed.
         """
         raise NotImplementedError("Subclasses must implement this method.")
 
@@ -1033,12 +1087,14 @@ class KVLeafRegion:
         self,
         plans: Sequence[Sequence[int]],
         into: Mapping[str, np.ndarray],
+        null_bid: int,
     ) -> None:
         """Writes one forward's blocks into the arrays declared for them.
 
         Args:
             plans: The blocks each row touches, in batch-row order.
             into: The array to fill, per staged key.
+            null_bid: The leaf's null block, which pads slots no row reaches.
         """
         raise NotImplementedError("Subclasses must implement this method.")
 
@@ -1080,13 +1136,14 @@ class PagedKVLeafRegion(KVLeafRegion):
         """Returns ``num_blocks``, capped by the window when the leaf has one.
 
         A sliding-window leaf only needs the pages holding the tokens its
-        window looks back at, plus the page it is writing now.
+        window looks back at, plus the page it is writing now. With prefix
+        caching on, it keeps one extra page, so a replay of a prompt that ends
+        exactly on a page boundary can resume one page earlier.
         """
         if self.group_id.is_full():
             return num_blocks
-        return min(
-            num_blocks, self.group_id.blocks_in_window(self.page_size) + 1
-        )
+        window = self.group_id.blocks_in_window(self.page_size) + 1
+        return min(num_blocks, window + int(enable_prefix_caching))
 
     def staged_input_shapes(
         self, batch_size: int, num_blocks: int
@@ -1101,11 +1158,11 @@ class PagedKVLeafRegion(KVLeafRegion):
         self,
         plans: Sequence[Sequence[int]],
         into: Mapping[str, np.ndarray],
+        null_bid: int,
     ) -> None:
-        """Writes each row's block ids, zeroing the slots it does not reach."""
+        """Writes each row's block ids, padding the rest with the null block."""
         table = into[self.leaf_id]
-        # 0 is the pool's null block, so an unreached slot reads nothing.
-        table.fill(0)
+        table.fill(null_bid)
         for batch_idx, blocks in enumerate(plans):
             table[batch_idx, : len(blocks)] = blocks
 
@@ -1156,8 +1213,11 @@ class RecurrentStateRegion:
 
 @dataclass(frozen=True)
 class _ScratchPagedKVLeafRegion(PagedKVLeafRegion):
-    """A paged leaf a request holds one block of for its whole life and never
-    publishes; the kernel addresses the block's slots as a ring."""
+    """A paged leaf a request holds one block of and never publishes.
+
+    The request holds the block for its whole life; the kernel addresses the
+    block's slots as a ring.
+    """
 
     def blocks_to_reserve(
         self, num_blocks: int, *, enable_prefix_caching: bool
@@ -1199,6 +1259,7 @@ class RecurrentKVLeafRegion(KVLeafRegion):
         self,
         plans: Sequence[Sequence[int]],
         into: Mapping[str, np.ndarray],
+        null_bid: int,
     ) -> None:
         """Folds each request's block into the rows its layers index."""
         live = into[self.region.leaf_id]
@@ -1273,19 +1334,29 @@ class CacheLeafParamInterface(Protocol):
     num_draft_tokens: int
 
     @property
-    def enable_prefix_caching(self) -> bool: ...
+    def enable_prefix_caching(self) -> bool:
+        """Whether prefix caching is on for this leaf."""
+        ...
 
     @property
-    def enable_dp_cross_replica_prefix_copy(self) -> bool: ...
+    def enable_dp_cross_replica_prefix_copy(self) -> bool:
+        """Whether a cross-replica prefix hit may be copied over."""
+        ...
 
     @property
-    def kv_hash_algo(self) -> KVHashAlgo: ...
+    def kv_hash_algo(self) -> KVHashAlgo:
+        """The hash algorithm used for block keys."""
+        ...
 
     @property
-    def kv_hash_seed(self) -> bytes | None: ...
+    def kv_hash_seed(self) -> bytes | None:
+        """The 32-byte cluster seed for ``sha256``, or ``None`` for ``ahash64``."""
+        ...
 
     @property
-    def replicates_kv_across_tp(self) -> bool: ...
+    def replicates_kv_across_tp(self) -> bool:
+        """Whether the KV cache is replicated across TP devices."""
+        ...
 
     @property
     def leaf_kind(self) -> CacheLeafKind:
@@ -1332,7 +1403,8 @@ class CacheLeafParamInterface(Protocol):
         ``assignments`` and ``buffers`` are indexed by data-parallel replica.
         Returns the :class:`KVCacheInputs` pytree (a tuple of per-device
         leaves, or a dict of named subtrees for multi-cache models) whose
-        leaves each hold one ``(replica, TP shard)`` device's inputs."""
+        leaves each hold one ``(replica, TP shard)`` device's inputs.
+        """
         ...
 
     def staged_dispatch_metadata(
@@ -1415,8 +1487,10 @@ class KVCacheParamInterface(CacheLeafParamInterface, Protocol):
 
     @property
     def enable_dp_cross_replica_prefix_copy(self) -> bool:
-        """Whether a prefix-cache hit resident on another data-parallel
-        replica's device may be served by a device-to-device copy."""
+        """Whether a remote prefix-cache hit may be served by a D2D copy.
+
+        The hit is resident on another data-parallel replica's device.
+        """
         ...
 
     @property
@@ -1425,11 +1499,17 @@ class KVCacheParamInterface(CacheLeafParamInterface, Protocol):
 
         Zero when speculative decoding is disabled; one for autoregressive
         drafts (``eagle``, ``mtp``); equal to ``num_draft_tokens`` for block
-        drafts (``dflash``, ``dflash2``, ``dspark``).
+        drafts (``dflash``, ``dflash2``, ``dspark``, ``dfly``, ``dspine``).
         """
         if self.speculative_method is None:
             return 0
-        elif self.speculative_method in ("dflash", "dflash2", "dspark"):
+        elif self.speculative_method in (
+            "dflash",
+            "dflash2",
+            "dspark",
+            "dfly",
+            "dspine",
+        ):
             return self.num_draft_tokens
         elif self.speculative_method in ("mtp", "eagle"):
             return 1
@@ -1446,7 +1526,9 @@ class KVCacheParamInterface(CacheLeafParamInterface, Protocol):
     @property
     def kv_hash_seed(self) -> bytes | None:
         """Resolved 32-byte cluster seed for ``sha256``.
-        ``None`` for ``ahash64``."""
+
+        ``None`` for ``ahash64``.
+        """
         ...
 
     @property
@@ -1525,9 +1607,14 @@ class KVCacheParams(KVCacheParamInterface):
     """Data type for storing key and value tensors in the cache."""
 
     head_dim: int
-    """Dimensionality of each attention head."""
+    """Dimensionality of each attention head; the key (and query) head dim
+    when :attr:`v_head_dim` differs."""
 
     leaf_kind: ClassVar[CacheLeafKind] = CacheLeafKind.ATTENTION
+
+    nvfp4_max_scale_row_id: ClassVar[int | None] = _MAX_UINT32_SCALE_ROW_ID
+    """The highest NVFP4 scale-pool row id this cache's kernels address, or
+    ``None`` when they address scales with 64-bit offsets."""
 
     num_layers: int
     """Number of layers in the model."""
@@ -1544,16 +1631,6 @@ class KVCacheParams(KVCacheParamInterface):
     to serve a cache hit. When False, cross-replica reuse is only served from
     the shared external tier via the KV connector (or recomputed). Only
     relevant when ``data_parallel_degree > 1`` and prefix caching is enabled."""
-
-    per_layer_buffers: bool = False
-    """When ``True``, allocate one standalone single-layer buffer per layer
-    instead of one ``[..., num_layers, ...]`` multi-layer buffer.
-
-    Each attention dispatch then binds only its own per-layer buffer, so the
-    pool total can exceed a per-allocation size cap (such as a device's maximum
-    single allocation) while every individual buffer stays under it. Defaults
-    to ``False`` (one multi-layer buffer), keeping all other backends and
-    models byte-identical."""
 
     kv_hash_algo: KVHashAlgo = "ahash64"
     """Hash algorithm used for KV-cache block identity."""
@@ -1618,9 +1695,52 @@ class KVCacheParams(KVCacheParamInterface):
     stride_alignment: int | None = None
     """The page stride alignment this cache's leaves declare, or ``None`` to
     keep them packed. See :attr:`KVLeafRegion.stride_alignment`."""
+
+    int32_value_row_ids: bool = True
+    """Whether a kernel reading this cache folds ``page * rows_per_page + row``
+    into an int32 row id, which caps the pages its value leaf may hold.
+
+    ``False`` lifts the cap for a cache whose every reader addresses the page
+    and the row within it apart, or at 64 bits, such as a pooled FP8 indexer
+    cache, whose scorers take ``PagedKVCache.kv_tma_coords``.
+
+    Nothing checks this at the kernels. A cache with ``False`` must not be read
+    through the folded paths of ``PagedKVCache`` in ``kv_cache/types.mojo``:
+    ``row_idx`` and ``populate`` (``UInt32``), ``get_tma_row`` and
+    ``sparse_tma_row`` (``Int32``), and the flat ``create_tma_tile`` and
+    ``create_gather4_tma_tile`` descriptors, whose row coordinate is ``Int32``.
+    ``test_mla_index_kpool_past_int32_rows.mojo`` runs the Hy4-flash indexer
+    past 2^31 rows."""
     scratch: bool = False
     """Whether the cache is one block a request, kept until release and never
     published. Excludes :attr:`window_size`."""
+
+    request_private: bool = False
+    """Whether a prefix hit rebuilds this window cache's pages instead of
+    sharing them: the engine replays up to :attr:`window_size` tokens below
+    the hit into fresh pages, bounding the graph's window reads and its
+    writes to shared caches with the request's ``window_start`` and
+    ``write_floor`` inputs. Needs :attr:`window_size`.
+
+    A pipeline artifact records it for the Mach engine. MAX's own KV manager
+    shares every window's pages, so a model that sets it serves with prefix
+    caching off there."""
+
+    v_head_dim: int | None = None
+    """Dimensionality of each value head.
+
+    ``None`` (the default) means :attr:`head_dim`, and construction turns a
+    value equal to :attr:`head_dim` into ``None``. It stays unresolved so that
+    ``dataclasses.replace(params, head_dim=...)`` on an unsplit cache leaves it
+    unsplit. When it differs (:attr:`has_split_head_dims`), each cache slot
+    holds one packed row per KV head, the key in its first :attr:`head_dim`
+    columns and the value in the next ``v_head_dim``, so neither is padded to
+    the other's width.
+    """
+
+    context_parallel: KVCacheContextParallel | None = None
+    """How the cache splits token positions across a DCP group, or ``None``
+    when every rank of a replica holds them all."""
 
     def __post_init__(self):
         """Validates configuration and computes derived fields after initialization.
@@ -1656,6 +1776,24 @@ class KVCacheParams(KVCacheParamInterface):
         if self.scratch and self.window_size is not None:
             raise ValueError("A scratch cache has no window size.")
 
+        if self.request_private and self.window_size is None:
+            raise ValueError("Only a window cache can be request-private.")
+
+        if (cp := self.context_parallel) is not None:
+            tp = self.n_devices // self.data_parallel_degree
+            if cp.degree < 2 or tp % cp.degree:
+                raise ValueError(
+                    f"A context parallel degree ({cp.degree}) must be more"
+                    " than 1 and divide the devices of a replica"
+                    f" ({tp})."
+                )
+            if cp.interleave < 1 or self.page_size % cp.interleave:
+                raise ValueError(
+                    f"A context parallel interleave ({cp.interleave}) must"
+                    f" be a positive divisor of the page size"
+                    f" ({self.page_size})."
+                )
+
         if self.slots_per_page is None:
             self.slots_per_page = self.page_size
         if (
@@ -1665,6 +1803,32 @@ class KVCacheParams(KVCacheParamInterface):
             raise ValueError(
                 f"Slots per page ({self.slots_per_page}) must be a positive"
                 f" divisor of the page size ({self.page_size})."
+            )
+
+        if self.v_head_dim == self.head_dim:
+            self.v_head_dim = None
+        if self.v_head_dim is not None and self.v_head_dim <= 0:
+            raise ValueError(
+                f"V head dim ({self.v_head_dim}) must be positive."
+            )
+        if self.has_split_head_dims and (
+            self.kvcache_quant_config is not None
+            or self.is_fp8_kv_dtype
+            or self.dtype == DType.uint8
+        ):
+            raise ValueError(
+                "A KV cache with key head dim"
+                f" {self.head_dim} and value head dim {self.v_head_dim} must"
+                f" be unquantized, got dtype {self.dtype}."
+            )
+        if (
+            self.has_split_head_dims
+            and self.stride_alignment is not None
+            and self.stride_alignment % self.row_bytes != 0
+        ):
+            raise ValueError(
+                f"Stride alignment ({self.stride_alignment}) must be a"
+                f" multiple of a split KV cache row ({self.row_bytes} bytes)."
             )
 
         # Validate connector configuration
@@ -1722,6 +1886,34 @@ class KVCacheParams(KVCacheParamInterface):
         return device_ref.to_device()
 
     @property
+    def dispatch_desc(self) -> AttnDispatchDesc:
+        """Returns what the decode dispatch reads of this cache."""
+        raise NotImplementedError
+
+    def _resolve_dispatch(
+        self,
+        batch_size: int,
+        max_prompt_length: int,
+        max_cache_valid_length: int,
+    ) -> AttnDispatch | None:
+        """Resolves the kernels' decode dispatch, the same way for every kind.
+
+        Returns:
+            The dispatch, or ``None`` for an empty replica or a CPU-only
+            host, where no decode kernel launches.
+        """
+        device = self._primary_device
+        if batch_size <= 0 or device is None:
+            return None
+        return attn_dispatch_resolve(
+            device,
+            self.dispatch_desc,
+            batch_size,
+            max_prompt_length,
+            max_cache_valid_length,
+        )
+
+    @property
     def is_fp8_kv_dtype(self) -> bool:
         """Whether the KV cache stores FP8 data, for dispatch resolution.
 
@@ -1736,13 +1928,25 @@ class KVCacheParams(KVCacheParamInterface):
 
     @property
     def is_nvfp4_kv_cache(self) -> bool:
-        """Whether the cache stores packed NVFP4: ``uint8`` values holding two
-        E2M1 elements each, with E4M3 scales."""
+        """Whether the cache stores packed NVFP4.
+
+        Each ``uint8`` value holds two E2M1 elements, with E4M3 scales.
+        Scales stored as ``uint8`` are the same one-byte E4M3 values.
+        """
         return (
             self.dtype == DType.uint8
             and self.kvcache_quant_config is not None
-            and self.kvcache_quant_config.scale_dtype == DType.float8_e4m3fn
+            and self.kvcache_quant_config.scale_dtype
+            in (DType.float8_e4m3fn, DType.uint8)
         )
+
+    @property
+    def has_split_head_dims(self) -> bool:
+        """Whether the key and value heads have different dims.
+
+        When they differ, one packed row holds both (see :attr:`v_head_dim`).
+        """
+        return self.v_head_dim is not None and self.v_head_dim != self.head_dim
 
     @property
     def storage_head_dim(self) -> int:
@@ -1750,11 +1954,15 @@ class KVCacheParams(KVCacheParamInterface):
 
         Equals :attr:`head_dim` except for packed NVFP4, which stores two
         elements per byte, apart from its trailing FP8 elements (see
-        :attr:`KVCacheQuantizationConfig.fp8_tail_dim`).
+        :attr:`KVCacheQuantizationConfig.fp8_tail_dim`), and for split head
+        dims, whose row holds the key and then the value.
         """
         if self.is_nvfp4_kv_cache:
             tail = self._fp8_tail_dim
             return (self.head_dim - tail) // 2 + tail
+        if self.has_split_head_dims:
+            assert self.v_head_dim is not None
+            return self.head_dim + self.v_head_dim
         return self.head_dim
 
     @property
@@ -1878,22 +2086,8 @@ class KVCacheParams(KVCacheParamInterface):
         ]
 
     @property
-    def shape_per_layer_block(self) -> list[int]:
-        """Returns the block shape for a single-layer buffer.
-
-        Same as :attr:`shape_per_block` but with the layer dimension pinned to
-        ``1``. Used when :attr:`per_layer_buffers` is set: the pool allocates
-        ``num_layers`` such buffers per device instead of one multi-layer
-        buffer. The attention kernel derives ``num_layers`` from this dim, so a
-        single-layer buffer (``num_layers == 1``) with ``layer_idx == 0`` is
-        self-consistent.
-        """
-        kv_dim, _num_layers, slots, n_kv_heads, head_dim = self.shape_per_block
-        return [kv_dim, 1, slots, n_kv_heads, head_dim]
-
-    @property
     def shape_per_scale_block(self) -> list[int]:
-        """Returns the shape of each scale block used for KVCache quantization
+        """Returns the shape of each quantization scale block.
 
         Returns:
             The shape of the KVCache quantization scales block.
@@ -1907,18 +2101,6 @@ class KVCacheParams(KVCacheParamInterface):
             (self.head_dim - self._fp8_tail_dim) / granularity
         )
         return shape_per_block
-
-    @property
-    def shape_per_layer_scale_block(self) -> list[int]:
-        """Scale-block shape for a single-layer buffer (layer dim pinned to 1).
-
-        The scale analog of :attr:`shape_per_layer_block`: used with
-        :attr:`per_layer_buffers` on a quantized cache, where the pool allocates
-        one single-layer scale buffer per layer instead of one multi-layer one.
-        """
-        shape = self.shape_per_scale_block
-        shape[1] = 1
-        return shape
 
     @property
     def bytes_per_block(self) -> int:
@@ -2025,36 +2207,6 @@ class KVCacheParams(KVCacheParamInterface):
         self, total_num_pages: int, _prefix: str = ""
     ) -> list[KVCacheBuffer]:
         """Allocates the buffers for the KV cache."""
-        if self.per_layer_buffers:
-            # Validate the per-layer configuration before materializing any
-            # device buffers. These guards live here, not in ``__post_init__``,
-            # because call sites set ``per_layer_buffers`` after construction.
-            if self.num_layers < 1:
-                # ``values`` aliases layer 0, so the pool needs at least one
-                # layer; otherwise ``layer_buffers[0]`` below raises an opaque
-                # IndexError.
-                raise ValueError(
-                    f"per_layer_buffers requires num_layers >= 1, got {self.num_layers}"
-                )
-            connector = self.kv_connector_config.type
-            if (
-                connector in TIERED_CONNECTOR_TYPES
-                or connector == KVConnectorType.dkv
-            ):
-                # KVCacheBuffer.all_buffers / to_memory enumerate only the
-                # layer-0 alias, so an off-device connector would move layers
-                # 1..N-1 nowhere. Reject until that enumeration covers per-layer
-                # buffers.
-                raise NotImplementedError(
-                    "per_layer_buffers is not supported with an off-device KV"
-                    f" connector ('{connector.value}')"
-                )
-            if self.data_parallel_degree > 1:
-                # Cross-replica block copy enumerates the same layer-0 alias.
-                raise NotImplementedError(
-                    "per_layer_buffers is not supported with data parallelism"
-                    " (data_parallel_degree > 1)"
-                )
         # ``Buffer.zeros`` needs concrete devices, so materialize the per-replica
         # device groups from the ``DeviceRef``s here.
         devices_per_replica = split_into_groups(
@@ -2064,79 +2216,35 @@ class KVCacheParams(KVCacheParamInterface):
         kv_cache_buffers: list[KVCacheBuffer] = []
         for devices in devices_per_replica:
             values: list[Buffer] = []
-            values_per_layer: list[list[Buffer]] | None = None
-            if self.per_layer_buffers:
-                # One standalone single-layer buffer per layer (num_layers==1 in
-                # dim-2). ``values`` aliases each shard's layer-0 buffer so the
-                # single-buffer invariants and consumers stay valid.
-                values_per_layer = []
-                for device in devices:
-                    layer_buffers = [
-                        Buffer.zeros(
-                            shape=[
-                                total_num_pages,
-                                *self.shape_per_layer_block,
-                            ],
-                            dtype=self.dtype,
-                            device=device,
-                        )
-                        for _ in range(self.num_layers)
-                    ]
-                    values_per_layer.append(layer_buffers)
-                    values.append(layer_buffers[0])
-            else:
-                for device in devices:
-                    value = Buffer.zeros(
-                        shape=[total_num_pages, *self.shape_per_block],
-                        dtype=self.dtype,
-                        device=device,
-                    )
-                    values.append(value)
+            for device in devices:
+                value = Buffer.zeros(
+                    shape=[total_num_pages, *self.shape_per_block],
+                    dtype=self.dtype,
+                    device=device,
+                )
+                values.append(value)
 
             scales: list[Buffer] | None = None
-            scales_per_layer: list[list[Buffer]] | None = None
             if self.quantized_kv_cache:
                 scales = []
                 assert self.kvcache_quant_config is not None
                 scale_dtype = self.kvcache_quant_config.scale_dtype
-                if self.per_layer_buffers:
-                    # One single-layer scale buffer per layer, parallel to
-                    # ``values_per_layer``. ``scales`` aliases each shard's
-                    # layer-0 scale so single-buffer consumers stay valid.
-                    scales_per_layer = []
-                    for device in devices:
-                        layer_scales = [
-                            Buffer.zeros(
-                                shape=[
-                                    total_num_pages,
-                                    *self.shape_per_layer_scale_block,
-                                ],
-                                dtype=scale_dtype,
-                                device=device,
-                            )
-                            for _ in range(self.num_layers)
-                        ]
-                        scales_per_layer.append(layer_scales)
-                        scales.append(layer_scales[0])
-                else:
-                    for device in devices:
-                        scale = Buffer.zeros(
-                            shape=[
-                                total_num_pages,
-                                *self.shape_per_scale_block,
-                            ],
-                            dtype=scale_dtype,
-                            device=device,
-                        )
-                        scales.append(scale)
+                for device in devices:
+                    scale = Buffer.zeros(
+                        shape=[
+                            total_num_pages,
+                            *self.shape_per_scale_block,
+                        ],
+                        dtype=scale_dtype,
+                        device=device,
+                    )
+                    scales.append(scale)
 
             kv_cache_buffer = KVCacheBuffer(
                 leaf_id=self.leaf_id(_prefix),
                 values=values,
                 scales=scales,
                 replicates_kv_across_tp=self.replicates_kv_across_tp,
-                values_per_layer=values_per_layer,
-                scales_per_layer=scales_per_layer,
             )
             kv_cache_buffers.append(kv_cache_buffer)
         return kv_cache_buffers
@@ -2152,15 +2260,23 @@ class KVCacheParams(KVCacheParamInterface):
         scales_lookup_table: Buffer | None,
         target_key: AttnKeyInterface,
         draft_key: AttnKeyInterface | None,
-        blocks_per_layer: list[Buffer] | None = None,
-        scales_per_layer: list[Buffer] | None = None,
         *,
         page_stride: Buffer,
         scales_page_stride: Buffer | None = None,
         attention_dispatch_metadata: Buffer,
         draft_attention_dispatch_metadata: Buffer | None,
+        mixed_step_split: Buffer,
     ) -> KVCacheInputsPerDevice[Buffer, Buffer]:
         raise NotImplementedError
+
+    def _resolve_target_key(
+        self, assignment: KVCacheAssignments
+    ) -> AttnKeyInterface:
+        """Resolves the target dispatch key for one replica's assignment."""
+        bc = assignment.batch_characteristics
+        return self.resolve_attn_key(
+            bc.batch_size, bc.max_prompt_length, bc.max_cache_valid_length
+        )
 
     def build_runtime_inputs(
         self,
@@ -2186,9 +2302,7 @@ class KVCacheParams(KVCacheParamInterface):
             batch_size = bc.batch_size
             max_cl = bc.max_cache_valid_length
 
-            target_key = self.resolve_attn_key(
-                batch_size, bc.max_prompt_length, max_cl
-            )
+            target_key = self._resolve_target_key(assignment)
             draft_key = (
                 self.resolve_attn_key(
                     batch_size, self.num_draft_tokens_per_step, max_cl
@@ -2237,16 +2351,6 @@ class KVCacheParams(KVCacheParamInterface):
                     if buffer.scales is not None
                     else None
                 )
-                blocks_per_layer = (
-                    buffer.values_per_layer[i]
-                    if buffer.values_per_layer is not None
-                    else None
-                )
-                scales_per_layer = (
-                    buffer.scales_per_layer[i]
-                    if buffer.scales_per_layer is not None
-                    else None
-                )
                 tp_shards.append(
                     self._build_kvcache_inputs_per_device(
                         # A padded leaf binds its contiguous alias, since
@@ -2279,8 +2383,7 @@ class KVCacheParams(KVCacheParamInterface):
                             if kv_scales is not None
                             else None
                         ),
-                        blocks_per_layer=blocks_per_layer,
-                        scales_per_layer=scales_per_layer,
+                        mixed_step_split=assignment.mixed_step_split,
                     )
                 )
         return tuple(tp_shards)
@@ -2299,9 +2402,11 @@ class KVCacheParams(KVCacheParamInterface):
 
     @property
     def group_id(self) -> KVCacheGroupId:
-        """Returns the group id this cache pools under: ``scratch`` for a
-        scratch cache, ``sliding_window`` with the window size when one is
-        set, else ``full``."""
+        """Returns the group id this cache pools under.
+
+        That is ``scratch`` for a scratch cache, ``sliding_window`` with the
+        window size when one is set, else ``full``.
+        """
         if self.scratch:
             return KVCacheGroupId.scratch()
         if self.window_size is not None:
@@ -2334,6 +2439,12 @@ class KVCacheParams(KVCacheParamInterface):
                 // self.tensor_parallel_degree,
                 stride_alignment=self.stride_alignment,
                 page_size=self.page_size,
+                # The paged TMA and gather paths fold value rows into int32.
+                max_pages=_max_paged_pages(
+                    math.prod(self.shape_per_block[:-1]), _MAX_INT32_ROW_ID
+                )
+                if self.int32_value_row_ids
+                else None,
             )
         }
 
@@ -2354,6 +2465,15 @@ class KVCacheParams(KVCacheParamInterface):
                     _SCALE_TMA_ALIGN_BYTES,
                 ),
                 page_size=self.page_size,
+                max_pages=(
+                    _max_paged_pages(
+                        math.prod(self.shape_per_scale_block[:-1]),
+                        self.nvfp4_max_scale_row_id,
+                    )
+                    if self.is_nvfp4_kv_cache
+                    and self.nvfp4_max_scale_row_id is not None
+                    else None
+                ),
             )
 
         return leaves
@@ -2410,6 +2530,14 @@ class KVCacheParams(KVCacheParamInterface):
         values, values_packed, values_padded = views(
             self.shape_per_block, self.dtype, values_id
         )
+        # The paged TMA and gather paths fold value rows into int32.
+        for pages in values if self.int32_value_row_ids else ():
+            _check_paged_row_ids(
+                values_id,
+                pages.shape[0],
+                math.prod(self.shape_per_block[:-1]),
+                _MAX_INT32_ROW_ID,
+            )
         scales, scales_packed, scales_padded = (
             views(
                 self.shape_per_scale_block,
@@ -2419,6 +2547,19 @@ class KVCacheParams(KVCacheParamInterface):
             if quantized and quant_config is not None
             else (None, None, None)
         )
+        max_scale_row_id = self.nvfp4_max_scale_row_id
+        if (
+            scales is not None
+            and self.is_nvfp4_kv_cache
+            and max_scale_row_id is not None
+        ):
+            for pages in scales:
+                _check_paged_row_ids(
+                    scales_id,
+                    pages.shape[0],
+                    math.prod(self.shape_per_scale_block[:-1]),
+                    max_scale_row_id,
+                )
         return KVCacheBuffer(
             leaf_id=values_id,
             replicates_kv_across_tp=self.replicates_kv_across_tp,
@@ -2437,6 +2578,16 @@ class MHAKVCacheParams(KVCacheParams):
 
     n_kv_heads: int
     """Total number of key-value attention heads across all devices."""
+
+    num_q_heads: int | None = None
+    """The global query-head count of the attention that reads this cache,
+    or ``None`` when the model does not record it."""
+
+    attention_mask_window: int | None = None
+    """The causal mask window, in tokens, of the attention that reads this
+    cache, which can differ from the storage window, or ``None`` when the
+    model does not record it. MAX records it for a serving engine and does
+    not read it."""
 
     allow_kv_head_replication: bool = False
     """Allows TP wider than ``n_kv_heads``. When set and ``n_devices`` is a
@@ -2458,13 +2609,20 @@ class MHAKVCacheParams(KVCacheParams):
 
     @property
     def kv_dim(self) -> int:
-        """Returns two: each slot holds a key and a value tensor."""
-        return 2
+        """Returns two, a key and a value tensor per slot, or one.
+
+        One is returned when each head's row holds both
+        (:attr:`has_split_head_dims`).
+        """
+        return 1 if self.has_split_head_dims else 2
 
     @property
     def n_kv_heads_per_device(self) -> int:
-        """Returns the KV heads on one device, or ``1`` per device group when
-        heads are replicated (``allow_kv_head_replication``)."""
+        """Returns the KV heads on one device.
+
+        That is ``1`` per device group when heads are replicated
+        (``allow_kv_head_replication``).
+        """
         tp_degree = self.tensor_parallel_degree
         if self.n_kv_heads % tp_degree == 0:
             return max(self.n_kv_heads // tp_degree, 1)
@@ -2479,6 +2637,26 @@ class MHAKVCacheParams(KVCacheParams):
     def dispatch_metadata_spec(self) -> DispatchMetadataSpec:
         """Returns the spec :class:`MHAAttnKey` packs into."""
         return MHAAttnKey.dispatch_metadata_spec()
+
+    @property
+    def dispatch_desc(self) -> AttnDispatchDesc:
+        """Returns what the decode dispatch reads of this cache."""
+        return AttnDispatchDesc(
+            kind="mha",
+            num_kv_heads=self.n_kv_heads_per_device,
+            head_dim=self.head_dim,
+            page_size=self.page_size,
+            window_size=(
+                ATTN_DISPATCH_UNSET
+                if self.window_size is None
+                else self.window_size
+            ),
+            flags=(
+                AttnDispatchFlag.SPLIT_HEAD_DIMS
+                if self.has_split_head_dims
+                else AttnDispatchFlag.NONE
+            ),
+        )
 
     def resolve_attn_key(
         self,
@@ -2497,18 +2675,11 @@ class MHAKVCacheParams(KVCacheParams):
         Returns:
             The resolved :class:`AttnKeyInterface`.
         """
-        device = self._primary_device
-        if batch_size <= 0 or device is None:
-            # Sentinel for empty / degenerate replicas or a CPU-only host;
-            # skip the GPU dispatch kernel.
-            num_partitions = 1
-        else:
-            num_partitions = mha_decode_num_partitions(
-                batch_size,
-                max_cache_valid_length,
-                self.n_kv_heads_per_device,
-                device,
-            )
+        dispatch = self._resolve_dispatch(
+            batch_size, max_prompt_length, max_cache_valid_length
+        )
+        # The sentinel of an empty replica or a CPU-only host is one partition.
+        num_partitions = 1 if dispatch is None else dispatch.key[0]
         return MHAAttnKey(
             batch_size=batch_size,
             max_prompt_length=max_prompt_length,
@@ -2541,54 +2712,6 @@ class MHAKVCacheParams(KVCacheParams):
         # binds the two counts equal, which a separate symbol still accepts.
         scale_page_dim = page_namespace + "total_num_scale_pages"
 
-        def _blocks_per_layer(
-            device: DeviceRef,
-        ) -> list[BufferType] | None:
-            # One single-layer BufferType per layer. Must stay in exact
-            # lock-step with ``flatten``/``unflatten`` (tail order) and with the
-            # runtime buffers built by ``allocate_buffers`` / ``build_runtime_inputs``.
-            if not self.per_layer_buffers:
-                return None
-            return [
-                BufferType(
-                    self.dtype,
-                    shape=[page_dim, *self.shape_per_layer_block],
-                    device=device,
-                )
-                for _ in range(self.num_layers)
-            ]
-
-        def _scales_per_layer(
-            device: DeviceRef,
-        ) -> list[BufferType] | None:
-            # Scale analog of ``_blocks_per_layer`` (per-layer + quantized).
-            # Same lock-step requirement; appended after kv_blocks_per_layer.
-            if not (self.per_layer_buffers and self.quantized_kv_cache):
-                return None
-            return [
-                BufferType(
-                    self.kv_cache_scale_dtype,
-                    shape=[scale_page_dim, *self.shape_per_layer_scale_block],
-                    device=device,
-                )
-                for _ in range(self.num_layers)
-            ]
-
-        def _kv_blocks(device: DeviceRef) -> BufferType:
-            # ``per_layer_buffers`` aliases ``kv_blocks`` to the first per-layer
-            # buffer so single-buffer consumers stay valid.
-            if self.per_layer_buffers:
-                return BufferType(
-                    self.dtype,
-                    shape=[page_dim, *self.shape_per_layer_block],
-                    device=device,
-                )
-            return BufferType(
-                self.dtype,
-                shape=[page_dim, *self.shape_per_block],
-                device=device,
-            )
-
         def _lookup_table(device: DeviceRef) -> TensorType:
             return TensorType(
                 DType.uint32,
@@ -2601,7 +2724,11 @@ class MHAKVCacheParams(KVCacheParams):
 
         return [
             KVCacheInputsPerDevice(
-                kv_blocks=_kv_blocks(device),
+                kv_blocks=BufferType(
+                    self.dtype,
+                    shape=[page_dim, *self.shape_per_block],
+                    device=device,
+                ),
                 # Read off the buffer's stride when the inputs are bound.
                 page_stride=TensorType(
                     DType.int64, shape=[1], device=DeviceRef.CPU()
@@ -2624,16 +2751,7 @@ class MHAKVCacheParams(KVCacheParams):
                 ),
                 kv_scales=BufferType(
                     self.kv_cache_scale_dtype,
-                    # Per-layer buffers alias ``kv_scales`` to a single-layer
-                    # scale (mirrors ``_kv_blocks`` for the KV data).
-                    shape=[
-                        scale_page_dim,
-                        *(
-                            self.shape_per_layer_scale_block
-                            if self.per_layer_buffers
-                            else self.shape_per_scale_block
-                        ),
-                    ],
+                    shape=[scale_page_dim, *self.shape_per_scale_block],
                     device=device,
                 )
                 if self.quantized_kv_cache
@@ -2655,8 +2773,8 @@ class MHAKVCacheParams(KVCacheParams):
                 )
                 if self.speculative_method is not None
                 else None,
-                kv_blocks_per_layer=_blocks_per_layer(device),
-                kv_scales_per_layer=_scales_per_layer(device),
+                split_head_dims=self._split_head_dims_marker,
+                mixed_step_split=_mixed_step_split_type(),
             )
             for device in devices
         ]
@@ -2672,13 +2790,12 @@ class MHAKVCacheParams(KVCacheParams):
         scales_lookup_table: Buffer | None,
         target_key: AttnKeyInterface,
         draft_key: AttnKeyInterface | None,
-        blocks_per_layer: list[Buffer] | None = None,
-        scales_per_layer: list[Buffer] | None = None,
         *,
         page_stride: Buffer,
         scales_page_stride: Buffer | None = None,
         attention_dispatch_metadata: Buffer,
         draft_attention_dispatch_metadata: Buffer | None,
+        mixed_step_split: Buffer,
     ) -> KVCacheInputsPerDevice[Buffer, Buffer]:
         return KVCacheInputsPerDevice(
             kv_blocks=blocks,
@@ -2692,9 +2809,20 @@ class MHAKVCacheParams(KVCacheParams):
             scales_lookup_table=scales_lookup_table,
             attention_dispatch_metadata=attention_dispatch_metadata,
             draft_attention_dispatch_metadata=draft_attention_dispatch_metadata,
-            kv_blocks_per_layer=blocks_per_layer,
-            kv_scales_per_layer=scales_per_layer,
+            split_head_dims=self._split_head_dims_marker,
+            mixed_step_split=mixed_step_split,
         )
+
+    @property
+    def _split_head_dims_marker(self) -> SplitKVHeadDims | None:
+        return SplitKVHeadDims() if self.has_split_head_dims else None
+
+
+# The cache length past which a sparse MLA dispatch key no longer changes,
+# for index strides up to this length: the SM100 split's cache-length rules
+# end at 6144 keys, and its split length is the stride once the cache covers
+# it. AMD's sparse key ignores the cache.
+_SPARSE_MLA_KEY_SATURATION = 8192
 
 
 @dataclass(kw_only=True)
@@ -2708,10 +2836,50 @@ class MLAKVCacheParams(KVCacheParams):
     sparse_indices_stride: int | None = None
     """Selected cache rows per token for sparse MLA, the row stride of the
     indexer's selection; ``None`` for dense MLA. AMD sparse decode splits
-    these rows rather than the context, so the dispatch key follows them."""
+    these rows rather than the context. SM100 sparse decode keys follow the
+    selected work and its launch policy at supported head counts."""
+
+    sparse_kv_form: MLASparseKVForm | None = None
+    """The cache form the SM100 sparse dispatch key assumes, one of
+    the :class:`MLASparseKVForm` values; ``None`` derives it from this
+    cache's dtype and scales. A leaf whose key only joins another leaf's
+    capture identity, such as the indexer's, sets that leaf's form."""
+
+    sparse_fixed_topk: bool = True
+    """Whether the sparse decode passes neither per-token top-k lengths nor an
+    attention sink. Either one keeps the 128-head NVIDIA split off its relaxed
+    page floor, so the dispatch key must know."""
+
+    sparse_row_invariant_verify: bool = False
+    """Whether the sparse decode is the row-invariant pin's own verify, whose
+    split count the dispatcher sizes from the shape instead of the live cache.
+    The key must take the same count as the launch, so only a model that pins
+    the split sets this."""
+
+    sparse_physical_indices: bool = False
+    """Whether sparse indices already name physical cache rows. NVFP4 always
+    uses physical value and scale rows. Other caches default to logical
+    positions, keeping policies measured for physical rows off that form."""
+
+    sparse_dispatch_head_dim: int | None = None
+    """The MLA row width the sparse dispatch key assumes; ``None`` uses this
+    cache's head dimension. An indexer leaf joining an MLA capture identity
+    copies that MLA leaf's width."""
+
+    dispatch_kind: str = "mla"
+    """The attention kind whose kernel policy resolves this cache's decode
+    dispatch. An indexer cache whose kernels size their own launches from the
+    host cache bound names its indexer's kind here, so that a capture keys on
+    the launch those kernels pick."""
 
     def __post_init__(self) -> None:
         super().__post_init__()
+        if self.has_split_head_dims:
+            raise ValueError(
+                "MLA caches one latent per token and has no separate value"
+                f" head; got v_head_dim {self.v_head_dim} for head_dim"
+                f" {self.head_dim}."
+            )
         tp_degree = self.tensor_parallel_degree
         if self.num_q_heads % tp_degree != 0:
             raise ValueError(
@@ -2744,6 +2912,82 @@ class MLAKVCacheParams(KVCacheParams):
         """Returns the spec :class:`MLAAttnKey` packs into."""
         return MLAAttnKey.dispatch_metadata_spec()
 
+    @property
+    def resolved_sparse_kv_form(self) -> MLASparseKVForm:
+        """Returns the sparse cache form the dispatch key passes on."""
+        if self.sparse_kv_form is not None:
+            return self.sparse_kv_form
+        if self.is_nvfp4_kv_cache:
+            return MLASparseKVForm.NVFP4
+        if self.is_fp8_kv_dtype and self.quantized_kv_cache:
+            return MLASparseKVForm.SCALED_FP8
+        return MLASparseKVForm.PLAIN
+
+    @property
+    def resolved_sparse_physical_indices(self) -> bool:
+        """Returns whether the sparse dispatch key assumes physical rows."""
+        return self.is_nvfp4_kv_cache or self.sparse_physical_indices
+
+    @property
+    def resolved_sparse_dispatch_head_dim(self) -> int:
+        """Returns the cache row width the sparse dispatch key assumes."""
+        if self.sparse_dispatch_head_dim is not None:
+            return self.sparse_dispatch_head_dim
+        return self.head_dim
+
+    def joining_sparse_dispatch_of(
+        self, mla: MLAKVCacheParams
+    ) -> MLAKVCacheParams:
+        """Returns these params keyed on another MLA leaf's sparse dispatch.
+
+        No kernel reads an indexer leaf's dispatch metadata, but it is part of
+        the composite capture key, so it must follow the MLA leaf's key rather
+        than move with its own context.
+
+        Args:
+            mla: The MLA leaf whose sparse dispatch fields to copy.
+
+        Returns:
+            A copy of these params with ``mla``'s resolved sparse dispatch.
+        """
+        return replace(
+            self,
+            sparse_indices_stride=mla.sparse_indices_stride,
+            sparse_kv_form=mla.resolved_sparse_kv_form,
+            sparse_fixed_topk=mla.sparse_fixed_topk,
+            sparse_row_invariant_verify=mla.sparse_row_invariant_verify,
+            sparse_physical_indices=mla.resolved_sparse_physical_indices,
+            sparse_dispatch_head_dim=mla.resolved_sparse_dispatch_head_dim,
+        )
+
+    @property
+    def dispatch_desc(self) -> AttnDispatchDesc:
+        """Returns what the decode dispatch reads of this cache."""
+        flags = AttnDispatchFlag.NONE
+        if self.sparse_fixed_topk:
+            flags |= AttnDispatchFlag.FIXED_TOPK
+        if self.resolved_sparse_physical_indices:
+            flags |= AttnDispatchFlag.PHYSICAL_INDICES
+        if self.sparse_row_invariant_verify:
+            flags |= AttnDispatchFlag.ROW_INVARIANT_VERIFY
+        if self.dispatch_kind != "mla":
+            # Such a policy reads only the step shape and the device.
+            return AttnDispatchDesc(kind=self.dispatch_kind)
+        return AttnDispatchDesc(
+            kind="mla",
+            num_q_heads=self.num_q_heads_per_device,
+            head_dim=self.resolved_sparse_dispatch_head_dim,
+            page_size=self.page_size,
+            sparse_indices_stride=(
+                self.sparse_indices_stride or ATTN_DISPATCH_UNSET
+            ),
+            kv_dtype=(
+                AttnKVDType.FP8 if self.is_fp8_kv_dtype else AttnKVDType.OTHER
+            ),
+            kv_form=self.resolved_sparse_kv_form,
+            flags=flags,
+        )
+
     def resolve_attn_key(
         self,
         batch_size: int,
@@ -2761,42 +3005,81 @@ class MLAKVCacheParams(KVCacheParams):
         Returns:
             The resolved :class:`AttnKeyInterface`.
         """
-        device = self._primary_device
-        if batch_size <= 0 or device is None:
-            # Sentinel for empty / degenerate replicas or a CPU-only host;
-            # skip the GPU dispatch kernel.
+        dispatch = self._resolve_dispatch(
+            batch_size, max_prompt_length, max_cache_valid_length
+        )
+        if dispatch is None:
+            # The sentinel of an empty replica or a CPU-only host.
             return MLAAttnKey(
                 batch_size=batch_size,
                 max_prompt_length=max_prompt_length,
                 num_partitions=1,
             )
-        # ``mla_dispatch_args_scalar`` may adjust batch_size / max_prompt_length
-        # alongside the resolved num_partitions; carry the adjusted values.
-        adj_batch_size, adj_max_prompt_length, num_partitions = (
-            mla_dispatch_args_scalar(
-                batch_size,
-                max_cache_valid_length,
-                max_prompt_length,
-                self.num_q_heads_per_device,
-                self.is_fp8_kv_dtype,
-                device,
-                sparse_indices_stride=self.sparse_indices_stride or 0,
+        if not dispatch.metadata:
+            # No kernel reads this cache's record, so only the key holds the
+            # launch. Such a policy's key is one scalar, kept as the variant.
+            return MLAAttnKey(
+                batch_size=batch_size,
+                max_prompt_length=max_prompt_length,
+                num_partitions=1,
+                kernel_variant=dispatch.key[0] if dispatch.key else 0,
             )
+        # The dispatch may adjust the batch size and the query width along
+        # with the partition count; the record carries the adjusted values.
+        adj_batch_size, adj_max_prompt_length, num_partitions = (
+            dispatch.metadata
         )
         return MLAAttnKey(
-            batch_size=int(adj_batch_size),
-            max_prompt_length=int(adj_max_prompt_length),
-            num_partitions=int(num_partitions),
+            batch_size=adj_batch_size,
+            max_prompt_length=adj_max_prompt_length,
+            num_partitions=num_partitions,
+            kernel_variant=dispatch.key[1],
+        )
+
+    def _resolve_target_key(
+        self, assignment: KVCacheAssignments
+    ) -> AttnKeyInterface:
+        """Resolves the target key with the record's decode view filled in."""
+        bc = assignment.batch_characteristics
+        whole_batch = self.resolve_attn_key(
+            bc.batch_size, bc.max_prompt_length, bc.max_cache_valid_length
+        )
+        assert isinstance(whole_batch, MLAAttnKey)
+        record = assignment.mixed_step_split.to_numpy()
+        view = _mixed_step_decode_view(record, bc.batch_size)
+        if view is None:
+            return whole_batch
+        rows, max_query_length, max_cache_length = view
+        decode_key = self.resolve_attn_key(
+            rows, max_query_length, max_cache_length
+        )
+        assert isinstance(decode_key, MLAAttnKey)
+        return replace(
+            whole_batch,
+            decode_batch_size=decode_key.batch_size,
+            decode_max_prompt_length=decode_key.max_prompt_length,
+            decode_num_partitions=decode_key.num_partitions,
         )
 
     def graph_capture_probe_cache_lengths(
         self, max_cache_length: int, q_max_seq_len: int = 1
     ) -> list[int]:
-        """Returns cache lengths to probe for distinct num_partitions."""
+        """Returns cache lengths to probe for distinct num_partitions.
+
+        A sparse key stops changing once the cache covers both the index
+        stride and the split policy's cache-length rules, so probes stop
+        there and ``max_cache_length`` stands for every longer cache.
+        """
         granularity = 64
+        grid_end = max_cache_length
+        if self.sparse_indices_stride:
+            grid_end = min(
+                grid_end,
+                max(self.sparse_indices_stride, _SPARSE_MLA_KEY_SATURATION) + 1,
+            )
         probe_lengths = (
             [1]
-            + list(range(granularity, max_cache_length, granularity))
+            + list(range(granularity, grid_end, granularity))
             + [max_cache_length]
         )
         return _filter_tiny_cache_lengths(probe_lengths, self.num_draft_tokens)
@@ -2867,7 +3150,8 @@ class MLAKVCacheParams(KVCacheParams):
                 scales_lookup_table=_lookup_table(device)
                 if self.quantized_kv_cache
                 else None,
-                # MLA decode kernels read a 3-int dispatch buffer on the
+                # The MLA leaf declares a 6-int dispatch buffer; the decode
+                # kernels read a 3-value view of it.
                 attention_dispatch_metadata=MLAAttnKey.dispatch_metadata_spec().tensor_type(
                     device
                 ),
@@ -2877,13 +3161,14 @@ class MLAKVCacheParams(KVCacheParams):
                 if self.speculative_method is not None
                 else None,
                 mla_num_partitions=TensorType(
-                    DType.int64, shape=[1], device=DeviceRef.CPU()
+                    DType.int64, shape=[2], device=DeviceRef.CPU()
                 ),
                 draft_mla_num_partitions=TensorType(
-                    DType.int64, shape=[1], device=DeviceRef.CPU()
+                    DType.int64, shape=[2], device=DeviceRef.CPU()
                 )
                 if self.speculative_method is not None
                 else None,
+                mixed_step_split=_mixed_step_split_type(),
             )
             for device in devices
         ]
@@ -2899,18 +3184,13 @@ class MLAKVCacheParams(KVCacheParams):
         scales_lookup_table: Buffer | None,
         target_key: AttnKeyInterface,
         draft_key: AttnKeyInterface | None,
-        blocks_per_layer: list[Buffer] | None = None,
-        scales_per_layer: list[Buffer] | None = None,
         *,
         page_stride: Buffer,
         scales_page_stride: Buffer | None = None,
         attention_dispatch_metadata: Buffer,
         draft_attention_dispatch_metadata: Buffer | None,
+        mixed_step_split: Buffer,
     ) -> KVCacheInputsPerDevice[Buffer, Buffer]:
-        # MLA never uses per-layer buffers; the parameters exist only to match
-        # the base signature threaded by ``build_runtime_inputs``.
-        assert blocks_per_layer is None
-        assert scales_per_layer is None
         assert isinstance(target_key, MLAAttnKey)
         assert draft_key is None or isinstance(draft_key, MLAAttnKey)
         return KVCacheInputsPerDevice(
@@ -2926,24 +3206,46 @@ class MLAKVCacheParams(KVCacheParams):
             attention_dispatch_metadata=attention_dispatch_metadata,
             draft_attention_dispatch_metadata=draft_attention_dispatch_metadata,
             mla_num_partitions=Buffer.from_numpy(
-                np.array([target_key.num_partitions], dtype=np.int64)
+                np.array(
+                    [
+                        target_key.num_partitions,
+                        target_key.decode_num_partitions,
+                    ],
+                    dtype=np.int64,
+                )
             ),
             draft_mla_num_partitions=Buffer.from_numpy(
-                np.array([draft_key.num_partitions], dtype=np.int64)
+                np.array(
+                    [draft_key.num_partitions, draft_key.decode_num_partitions],
+                    dtype=np.int64,
+                )
             )
             if draft_key is not None
             else None,
+            mixed_step_split=mixed_step_split,
         )
 
 
 @dataclass(kw_only=True)
 class MSAKVCacheParams(MHAKVCacheParams):
-    """KV cache parameters for multi-step attention (MSA)."""
+    """KV cache parameters for MiniMax Sparse Attention (MSA).
+
+    A multi-head attention cache whose decode dispatch resolves to an
+    :class:`MSAAttnKey`.
+    """
+
+    # The MSA kernels address NVFP4 scales with 64-bit offsets.
+    nvfp4_max_scale_row_id: ClassVar[int | None] = None
 
     # TODO(SERVOPT-1502): MSA does not actually consume attention dispatch
     # metadata in its kernel. Once the indexer graph is migrated to a dedicated
     # MSA input record, drop ``attention_dispatch_metadata`` from the symbolic
-    # and runtime inputs entirely instead of carrying the 1-int placeholder.
+    # and runtime inputs entirely.
+    @property
+    def dispatch_desc(self) -> AttnDispatchDesc:
+        """Returns what the decode dispatch reads of this cache."""
+        return AttnDispatchDesc(kind="msa")
+
     def dispatch_metadata_spec(self) -> DispatchMetadataSpec:
         """Returns the spec :class:`MSAAttnKey` packs into."""
         return MSAAttnKey.dispatch_metadata_spec()
@@ -2955,16 +3257,74 @@ class MSAKVCacheParams(MHAKVCacheParams):
         max_cache_valid_length: int,
     ) -> AttnKeyInterface:
         """Resolves the decode attention dispatch shape for the given shape."""
-        return MSAAttnKey()
+        return MSAAttnKey(batch_size=int(batch_size))
 
     def graph_capture_probe_cache_lengths(
         self, max_cache_length: int, q_max_seq_len: int = 1
     ) -> list[int]:
-        """Returns cache lengths to probe for distinct num_partitions."""
+        """Returns the cache lengths to capture: MSA has one launch shape."""
         return [1, max_cache_length]
 
     def _attn_metadata_buffer(self, device: DeviceRef) -> TensorType:
         return MSAAttnKey.dispatch_metadata_spec().tensor_type(device)
+
+
+@dataclass(kw_only=True)
+class MSAIndexKVCacheParams(MHAKVCacheParams):
+    """KV cache parameters for the MSA indexer's index-K cache.
+
+    The cache holds one key head and no values. Every tensor-parallel device
+    holds the whole head, so the head count needn't divide the devices.
+    """
+
+    # The MSA kernels address NVFP4 scales with 64-bit offsets.
+    nvfp4_max_scale_row_id: ClassVar[int | None] = None
+
+    def __post_init__(self) -> None:
+        # Skips the MHA check that the heads divide the devices.
+        KVCacheParams.__post_init__(self)
+
+    @property
+    def kv_dim(self) -> int:
+        """Returns one: the cache holds keys only."""
+        return 1
+
+    @property
+    def n_kv_heads_per_device(self) -> int:
+        """Returns one: every device holds the whole head."""
+        return 1
+
+    @property
+    def replicates_kv_across_tp(self) -> bool:
+        """Whether more than one tensor-parallel device holds the head."""
+        return self.tensor_parallel_degree > 1
+
+    @property
+    def dispatch_desc(self) -> AttnDispatchDesc:
+        """Returns what the decode dispatch reads of this cache."""
+        return AttnDispatchDesc(kind="msa_index")
+
+    def dispatch_metadata_spec(self) -> DispatchMetadataSpec:
+        """Returns the spec :class:`MSAIndexAttnKey` packs into."""
+        return MSAIndexAttnKey.dispatch_metadata_spec()
+
+    def resolve_attn_key(
+        self,
+        batch_size: int,
+        max_prompt_length: int,
+        max_cache_valid_length: int,
+    ) -> AttnKeyInterface:
+        """Resolves the decode attention dispatch shape for the given shape."""
+        return MSAIndexAttnKey(batch_size=int(batch_size))
+
+    def graph_capture_probe_cache_lengths(
+        self, max_cache_length: int, q_max_seq_len: int = 1
+    ) -> list[int]:
+        """Returns the cache lengths to capture: one launch shape."""
+        return [1, max_cache_length]
+
+    def _attn_metadata_buffer(self, device: DeviceRef) -> TensorType:
+        return MSAIndexAttnKey.dispatch_metadata_spec().tensor_type(device)
 
 
 @dataclass
@@ -3019,10 +3379,12 @@ class RecurrentStateParams(CacheLeafParamInterface):
 
     @property
     def n_devices(self) -> int:
+        """The number of devices the state is spread over."""
         return len(self.devices)
 
     @property
     def tensor_parallel_degree(self) -> int:
+        """The tensor-parallel degree."""
         return self.n_devices // self.data_parallel_degree
 
     @property
@@ -3032,6 +3394,7 @@ class RecurrentStateParams(CacheLeafParamInterface):
 
     @cached_property
     def devices_per_replica(self) -> Sequence[Sequence[DeviceRef]]:
+        """The devices each replica holds, grouped by replica."""
         return split_into_groups(self.devices, self.data_parallel_degree)
 
     @property
@@ -3066,7 +3429,7 @@ class RecurrentStateParams(CacheLeafParamInterface):
                 )
                 # The pool itself is indexed at 64 bits, but the row ids the
                 # kernels take are int32 (see the KDA ops in
-                # max.nn.state_space.kimi_delta), so a slab with more rows
+                # max.nn._graph_ops.state_space.kimi_delta), so a slab with more rows
                 # than that would silently alias deep rows onto the front.
                 if num_rows > _MAX_INT32_ROW_ID:
                     raise ValueError(
@@ -3092,8 +3455,10 @@ class RecurrentStateParams(CacheLeafParamInterface):
 
     @property
     def bytes_per_block(self) -> int:
-        """Returns zero because a state's page is a per-request cost, not a
-        cost per token."""
+        """Returns zero: a state's page is a per-request cost.
+
+        It is not a cost per token.
+        """
         return 0
 
     def allocate_buffers(
@@ -3170,6 +3535,7 @@ class RecurrentStateParams(CacheLeafParamInterface):
     def unflatten_kv_inputs(
         self, it: Iterator[Any]
     ) -> tuple[RecurrentStateInputsPerDevice[TensorValue, BufferValue], ...]:
+        """Rebuilds the per-leaf KV inputs from the flattened list."""
         return tuple(
             tree.leaves(
                 tree.unflatten(self._kv_symbolic_treedef, it, exact=False),
@@ -3811,6 +4177,7 @@ def compute_num_device_blocks(
     have the same number of blocks.
 
     Args:
+        params: The KV cache parameters to allocate blocks for.
         available_cache_memory: The amount of cache memory available across all devices.
         max_batch_size: The maximum batch size, or None.
         max_seq_len: The maximum sequence length, or None.
@@ -3965,6 +4332,7 @@ def estimated_memory_size(
     """Computes the estimated memory size of the KV cache used by all replicas.
 
     Args:
+        params: The KV cache parameters to size.
         available_cache_memory: The amount of cache memory available across all devices.
         max_batch_size: The maximum batch size.
         max_seq_len: The maximum sequence length.
@@ -3995,6 +4363,7 @@ def compute_max_seq_len_fitting_in_cache(
     """Computes the maximum sequence length that can fit in the available memory.
 
     Args:
+        params: The KV cache parameters to size for.
         available_cache_memory: The amount of cache memory available across
             all devices.
         include_null_block: Whether to include room for the null block.

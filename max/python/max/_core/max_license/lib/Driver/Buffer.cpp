@@ -526,6 +526,12 @@ bool Python::Buffer::isPinned() const { return storage->isPinned(); }
 
 Python::Usage Python::Buffer::getUsage() const { return storage->usage; }
 
+bool Python::Buffer::isByteAligned() const {
+  size_t bits = spec.getEltType().getWidthInBits();
+  return bits >= 8 ||
+         ((startOffset * bits) % 8 == 0 && (getNumElements() * bits) % 8 == 0);
+}
+
 bool Python::Buffer::isHostHazardTracked() const {
   auto usage = getUsage();
   bool isStaging = usageContains(usage, Usage::Staging);
@@ -651,9 +657,7 @@ void Python::Buffer::memset(int64_t value) {
     throw nb::value_error("memset value must be between 0 and 255");
   if (!isContiguous())
     throw nb::value_error("memset requires a contiguous buffer");
-  // A packed slice that starts or ends mid-byte shares bytes with neighbours.
-  size_t bits = spec.getEltType().getWidthInBits();
-  if (bits < 8 && ((startOffset * bits) % 8 || (getNumElements() * bits) % 8))
+  if (!isByteAligned())
     throw nb::value_error("memset requires a byte-aligned sub-byte slice");
   if (spec.getSizeInBytes() == 0)
     return;
@@ -939,6 +943,87 @@ void Python::Buffer::batchInplaceCopy(const std::vector<Buffer *> &dsts,
   }
 }
 
+void Python::Buffer::batchCopyRows(const std::vector<Buffer *> &dsts,
+                                   const std::vector<Buffer *> &srcs,
+                                   const std::vector<int> &dstRows,
+                                   const std::vector<int> &srcRows) {
+  size_t n = dsts.size();
+  if (srcs.size() != n || dstRows.size() != n || srcRows.size() != n)
+    throw std::invalid_argument("batch_copy_rows: dsts, srcs, dst_rows and "
+                                "src_rows must have the same length");
+
+  // Rows are storage views, not `Buffer`s: every `~Buffer` hands the GIL
+  // away, which under contention costs far more than the copy itself.
+  struct Row {
+    const Buffer *buf;
+    size_t byteOffset;
+  };
+  auto rowOf = [](const Buffer *buf, int row) {
+    if (!buf || buf->getRank() == 0 || !buf->isContiguousSlice() ||
+        buf->isHostHazardTracked())
+      throw std::invalid_argument("batch_copy_rows: buffers must be "
+                                  "contiguous, untracked and of rank > 0");
+    size_t idx = canonicalizeIndex(row, buf->spec[0]);
+    size_t elementOffset = buf->startOffset + idx * buf->strides[0];
+    return Row{buf, static_cast<size_t>(
+                        buf->spec.getEltType().getSizeInBytes(elementOffset))};
+  };
+  std::vector<Row> rows;
+  rows.reserve(2 * n);
+  for (size_t i = 0; i < n; ++i) {
+    rows.push_back(rowOf(dsts[i], dstRows[i]));
+    rows.push_back(rowOf(srcs[i], srcRows[i]));
+    if (dsts[i]->spec.getSizeInBytes() / dsts[i]->spec[0] !=
+        srcs[i]->spec.getSizeInBytes() / srcs[i]->spec[0])
+      throw std::invalid_argument("batch_copy_rows: row size mismatch at "
+                                  "index " +
+                                  std::to_string(i));
+  }
+
+  nb::gil_scoped_release release;
+
+  std::vector<std::shared_ptr<BufferStorage>> views;
+  views.reserve(2 * n);
+  auto viewOf = [&](const Row &row) {
+    const TensorSpec &spec = row.buf->spec;
+    TensorSpec rowSpec(std::vector<ssize_t>(spec.begin() + 1, spec.end()),
+                       spec.getEltType());
+    auto viewOr = createStorageView(*row.buf->storage, rowSpec, row.byteOffset);
+    if (viewOr.isError())
+      throw std::runtime_error(viewOr.takeError().get());
+    views.push_back(viewOr.takeValue());
+    return views.back()->buf.getPointer();
+  };
+
+  // One submit per destination context, as in `batchInplaceCopy`.
+  struct Group {
+    M::Driver::DeviceContext *ctx;
+    std::vector<M::Driver::DeviceBuffer *> dsts, srcs;
+  };
+  std::vector<Group> groups;
+  for (size_t i = 0; i < n; ++i) {
+    const Row &dst = rows[2 * i], &src = rows[2 * i + 1];
+    if (dst.buf->spec.getSizeInBytes() == 0 ||
+        (dst.buf->storage == src.buf->storage &&
+         dst.byteOffset == src.byteOffset))
+      continue;
+    M::Driver::DeviceBuffer *dstBuf = viewOf(dst);
+    M::Driver::DeviceBuffer *srcBuf = viewOf(src);
+    M::Driver::DeviceContext *ctx = &dstBuf->context();
+    auto it = std::find_if(groups.begin(), groups.end(),
+                           [&](const Group &g) { return g.ctx == ctx; });
+    Group &group =
+        it != groups.end() ? *it : groups.emplace_back(Group{ctx, {}, {}});
+    group.dsts.push_back(dstBuf);
+    group.srcs.push_back(srcBuf);
+  }
+  for (Group &group : groups)
+    if (ErrorOrSuccess err =
+            group.ctx->enqueueBatchCopy(group.dsts, group.srcs);
+        err.isError())
+      throw std::runtime_error(err.getError());
+}
+
 std::vector<Python::Buffer>
 Python::Buffer::releaseAllToBorrowed(const std::vector<Buffer *> &buffers) {
   llvm::DenseMap<Python::BufferStorage *,
@@ -1096,11 +1181,16 @@ nb::object Python::Buffer::getMemoryItem(size_t idx, DType dtype) {
 // Sets an item of a given dtype at a given index. Currently supports
 // single-item sets.
 void Python::Buffer::setMemoryItem(size_t idx, DType dtype, nb::object &value) {
+  storeItem(storage->data(), idx, dtype, value);
+}
+
+void Python::Buffer::storeItem(void *storageData, size_t idx, DType dtype,
+                               nb::object &value) {
   switch (dtype.getValue()) {
   case DType::kBool: {
     // Allow setting bools from python ints or bools
     auto val = nb::int_(value);
-    auto data = reinterpret_cast<uint8_t *>(storage->data());
+    auto data = reinterpret_cast<uint8_t *>(storageData);
     data[idx] = nb::cast<uint8_t>(val);
     break;
   }
@@ -1108,7 +1198,7 @@ void Python::Buffer::setMemoryItem(size_t idx, DType dtype, nb::object &value) {
   case kDtype: {                                                               \
     using Ty = typename CXXTypeForDType<kDtype>::CXXType;                      \
     auto val = nb::cast<Ty>(value);                                            \
-    auto data = reinterpret_cast<Ty *>(storage->data());                       \
+    auto data = reinterpret_cast<Ty *>(storageData);                           \
     data[idx] = val;                                                           \
     break;                                                                     \
   }
@@ -1127,7 +1217,7 @@ void Python::Buffer::setMemoryItem(size_t idx, DType dtype, nb::object &value) {
   case kDtype: {                                                               \
     using Ty = typename CXXTypeForDType<kDtype>::CXXType;                      \
     Ty val = (Ty)nb::cast<float>(value);                                       \
-    auto data = reinterpret_cast<Ty *>(storage->data());                       \
+    auto data = reinterpret_cast<Ty *>(storageData);                           \
     data[idx] = val;                                                           \
     break;                                                                     \
   }
@@ -1137,7 +1227,7 @@ void Python::Buffer::setMemoryItem(size_t idx, DType dtype, nb::object &value) {
 #define SETTER_FOR_FLOAT8_SPECIAL(kDtype)                                      \
   case kDtype: {                                                               \
     using Ty = typename CXXTypeForDType<kDtype>::CXXType;                      \
-    auto data = reinterpret_cast<Ty *>(storage->data());                       \
+    auto data = reinterpret_cast<Ty *>(storageData);                           \
     data[idx] = Ty(nb::cast<float>(value));                                    \
     break;                                                                     \
   }

@@ -10,7 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-# RUN: kgen %s -elaborate -verify-diagnostics %s
+# RUN: kgen %s -elaborate -verify-diagnostics
 
 from std.collections.string.string_span import StaticString, _get_kgen_string
 
@@ -42,6 +42,6 @@ def my_kernel_multiple_alias():
 
 
 @export
-def top() abi("Mojo"):
+def top() abi(.mojo):
     my_kernel_multiple()
     my_kernel_multiple_alias()

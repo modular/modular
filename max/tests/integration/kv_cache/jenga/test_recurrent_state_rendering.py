@@ -62,7 +62,7 @@ def rows(
                 len(plans), num_blocks=0
             ).items()
         }
-        leaf.write_staged_inputs([p[leaf_id] for p in plans], into)
+        leaf.write_staged_inputs([p[leaf_id] for p in plans], into, 0)
         folded[leaf_id] = into[leaf_id]
     return folded
 

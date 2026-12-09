@@ -32,8 +32,9 @@ from max.driver import (
 from max.dtype import DType
 from max.graph.quantization import QuantizationConfig
 from max.graph.weights import WeightData
-from max.nn.float8_scale_stacking import can_use_fused_mlp
+from max.nn.legacy.float8_scale_stacking import can_use_fused_mlp
 from max.nn.quant_config import (
+    DISABLE_FUSED_SWIGLU_NVFP4_ENV,
     InputScaleSpec,
     QuantConfig,
     QuantFormat,
@@ -364,6 +365,51 @@ def _embedding_output_dtype_from_state_dict(
     return DType.bfloat16
 
 
+def _parse_compressed_tensors_block_fp8_config(
+    huggingface_config: AutoConfig,
+    group_config: Mapping[str, Any],
+    state_dict: Mapping[str, WeightData],
+) -> QuantConfig:
+    """Parses a compressed-tensors block FP8 W8A8 group (``block_fp8_w8a8``).
+
+    Weights have static (128, 128) block scales and activations dynamic
+    per-token scales per 128 inputs, as DeepSeek's ``fp8``. The architecture
+    picks which modules are FP8, so every layer is marked quantized.
+    """
+    weights = group_config["weights"]
+    inputs = group_config["input_activations"]
+    if weights["block_structure"] != [128, 128] or weights["dynamic"]:
+        raise ValueError(
+            f"unsupported compressed-tensors block FP8 weights: {weights}"
+        )
+    if (
+        inputs["strategy"] != "group"
+        or inputs["group_size"] != 128
+        or not inputs["dynamic"]
+    ):
+        raise ValueError(
+            f"unsupported compressed-tensors block FP8 activations: {inputs}"
+        )
+
+    scale_dtype = next(
+        (w.dtype for name, w in state_dict.items() if "weight_scale" in name),
+        None,
+    )
+    if scale_dtype is None:
+        raise ValueError(
+            "could not find weight scale dtype for FP8 quantized weights"
+        )
+
+    all_layers = range(_get_num_hidden_layers(huggingface_config))
+    return QuantConfig.blockscaled_fp8(
+        mlp_quantized_layers=all_layers,
+        attn_quantized_layers=all_layers,
+        scale_dtype=scale_dtype,
+        embedding_output_dtype=DType.bfloat16,
+        bias_dtype=_bias_dtype(state_dict),
+    )
+
+
 def _parse_compressed_tensors_fp8_config(
     huggingface_config: AutoConfig,
     state_dict: Mapping[str, WeightData],
@@ -382,6 +428,12 @@ def _parse_compressed_tensors_fp8_config(
         # compressed-tensors might have a missing quant_method if it's the default.
         or not hf_quant_config.get("quant_method")
     )
+
+    groups = list(hf_quant_config["config_groups"].values())
+    if len(groups) == 1 and groups[0]["weights"]["strategy"] == "block":
+        return _parse_compressed_tensors_block_fp8_config(
+            huggingface_config, groups[0], state_dict
+        )
 
     # Extract group config.
     # Assume only one group 'group_0' matters for now.
@@ -1117,7 +1169,7 @@ def build_modelopt_nvfp4_config(
     state_dict_name_prefix: str = "",
     ignored_modules_prefix: str = "model.",
 ) -> QuantConfig:
-    """Builds the QuantConfig for modelopt's NVFP4 two-level scheme.
+    """Builds the QuantConfig for the NVFP4 two-level scheme.
 
     Skips the whole-checkpoint ``quant_algo == "NVFP4"`` check that a
     ``MIXED_PRECISION`` export cannot pass, so the caller must have
@@ -1125,10 +1177,14 @@ def build_modelopt_nvfp4_config(
     quantized some other way reads its payload as packed FP4 and yields
     garbage.
 
+    Reads modelopt's per-tensor scales and compressed-tensors' global
+    scales, their reciprocals, alike: the config records which ones the
+    checkpoint stores.
+
     Args:
         huggingface_config: The config the layer count is read from.
         state_dict: The checkpoint weights, read for the bias and
-            embedding dtypes.
+            embedding dtypes and for which per-tensor scales they store.
         resolved_quant_config: The resolved quantization config, from
             :func:`resolve_hf_quant_config`. Only its ``ignore`` globs
             are read; ``None`` means nothing is ignored.
@@ -1167,6 +1223,9 @@ def build_modelopt_nvfp4_config(
         bias_dtype=_bias_dtype(state_dict),
         shared_experts_weight_dtype=_modelopt_shared_experts_quantized_dtype(
             ignore_patterns
+        ),
+        compressed_tensors_global_scales=any(
+            name.endswith(".weight_global_scale") for name in state_dict
         ),
     )
 
@@ -1488,6 +1547,6 @@ def apply_fused_kernel_flags(
         config.is_nvfp4
         or (config.is_mxfp8 and accelerator_api() == "cuda")
         or (config.is_mxfp8 and on_gfx950)
-    ) and (os.environ.get("MAX_DISABLE_FUSED_SWIGLU_NVFP4") != "1")
+    ) and (os.environ.get(DISABLE_FUSED_SWIGLU_NVFP4_ENV) != "1")
 
     return config

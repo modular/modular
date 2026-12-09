@@ -40,9 +40,11 @@ def scale_stream_kernel[
     STAGES: Int,
     input_layout: TensorLayout,
     output_layout: TensorLayout,
+    source_origin: ImmOrigin,
+    output_origin: MutOrigin,
 ](
-    source: TileTensor[.bfloat16, input_layout, ImmutAnyOrigin],
-    output: TileTensor[.bfloat16, output_layout, MutAnyOrigin],
+    source: TileTensor[.bfloat16, input_layout, source_origin],
+    output: TileTensor[.bfloat16, output_layout, output_origin],
 ):
     comptime assert output.rank == output.flat_rank == 4
     comptime assert source.rank == source.flat_rank == 2
@@ -58,13 +60,13 @@ def scale_stream_kernel[
     var global_scales = TileTensor(
         suffix.unsafe_bitcast[BFloat16](), row_major[2 * GROUPS, N]()
     )
-    var storage = stack_allocation[.bfloat16, address_space=.SHARED](
+    var storage = stack_allocation[.bfloat16, address_space=.shared](
         row_major[2, RING, BN]()
     )
     var shared = storage.tile[1, RING, BN]((partition, 0, 0)).reshape(
         row_major[RING, BN]()
     )
-    var registers_storage = stack_allocation[.bfloat16, address_space=.LOCAL](
+    var registers_storage = stack_allocation[.bfloat16, address_space=.local](
         row_major[8, 3]()
     )
     var registers = registers_storage.tile[8, 1]((0, 1))
@@ -78,7 +80,7 @@ def scale_stream_kernel[
             var dst = shared.tile[1, BN]((stage // CADENCE, 0))
             var src = global_scales.tile[1, BN](
                 (partition * GROUPS + producer, 1)
-            ).address_space_cast[.GENERIC]()
+            ).address_space_cast[.generic]()
             _copy_quantized_scale_tile(dst, src)
             producer += 1
     async_copy_commit_group()
@@ -98,7 +100,7 @@ def scale_stream_kernel[
             var dst = shared.tile[1, BN]((next_stage, 0))
             var src = global_scales.tile[1, BN](
                 (partition * GROUPS + producer, 1)
-            ).address_space_cast[.GENERIC]()
+            ).address_space_cast[.generic]()
             _copy_quantized_scale_tile(dst, src)
             producer += 1
         async_copy_commit_group()
@@ -124,11 +126,16 @@ def test_scale_stream[CADENCE: Int, STAGES: Int](ctx: DeviceContext) raises:
     source.to_device()
     ctx.enqueue_function[
         scale_stream_kernel[
-            CADENCE, STAGES, type_of(input_layout), type_of(output_layout)
+            CADENCE,
+            STAGES,
+            type_of(input_layout),
+            type_of(output_layout),
+            source_origin=origin_of(source),
+            output_origin=origin_of(output),
         ]
     ](
-        source.device_tensor().as_unsafe_any_origin(),
-        output.device_tensor().as_unsafe_any_origin(),
+        source.device_tensor(),
+        output.device_tensor(),
         grid_dim=1,
         block_dim=2 * warp_size,
     )

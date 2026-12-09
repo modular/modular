@@ -78,7 +78,7 @@ from std.sys import size_of
 
 from max.gpu import thread_idx, warp_id as get_warp_id
 from max.gpu.sync import barrier
-from max.gpu.host import DeviceContext, FuncAttribute
+from max.gpu.host import DeviceContext
 from max.gpu.host.info import _is_sm10x_gpu
 from max.gpu.host.nvidia.tma import TensorMapSwizzle
 from max.gpu.memory import external_memory
@@ -247,7 +247,7 @@ def pv_ts_batched_kernel[
 
     # ---- Dynamic SMEM: `num_d_tiles` mn-major V regions + metadata ----
     var smem_base = external_memory[
-        UInt8, address_space=.SHARED, alignment=128
+        UInt8, address_space=.shared, alignment=128
     ]()
     var v_smem_ptr = smem_base.unsafe_bitcast[Scalar[OP_TYPE]]()
 
@@ -325,6 +325,7 @@ def pv_ts_batched_kernel[
     # All 4 warps store to the SAME address a_tmem (datapaths=32); the hardware
     # subpartition routes warp g's store to quarter g (no per-warp offset). This
     # single packed P feeds ALL depth-tile MMAs (P is depth-independent).
+    @__allow_legacy_any_origin_fields
     def frag_at(j: Int) {imm} -> UInt32:
         var pair = SIMD[OP_TYPE, 2]()
         pair[0] = p_input[row, g * PART_KEYS + 2 * j]
@@ -493,9 +494,6 @@ def test_pv_ts_batched[
         grid_dim=(1, 1),
         block_dim=(NUM_THREADS),
         shared_mem_bytes=total_smem,
-        func_attribute=FuncAttribute.MAX_DYNAMIC_SHARED_SIZE_BYTES(
-            UInt32(total_smem)
-        ),
     )
     ctx.synchronize()
 

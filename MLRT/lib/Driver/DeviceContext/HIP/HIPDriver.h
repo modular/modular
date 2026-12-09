@@ -20,7 +20,8 @@
 
 #include "Support/ErrorOr.h"
 #include "Support/Preprocessor.h"
-#include "Support/max_license/Tracy/Tracy.h"
+#include "Support/SymbolExport.h"
+#include "Support/max_license/Profiling/ProfileRange.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -31,6 +32,10 @@ namespace M::Driver {
 
 using hipCtx_t = struct ihipCtx_t *;
 using hipDevice_t = int;
+/// The 16 byte device identity `hipDeviceGetUuid` fills in.
+struct hipUUID {
+  char bytes[16];
+};
 using hipDeviceptr_t = void *;
 using hipFunction_t = struct ihipModuleSymbol_t *;
 using hipModule_t = struct ihipModule_t *;
@@ -116,15 +121,15 @@ enum class hipMemcpySrcAccessOrder {
 };
 
 using hipMemcpyAttributes = struct hipMemcpyAttributes_st {
-  hipMemcpySrcAccessOrder srcAccessOrder; 
+  hipMemcpySrcAccessOrder srcAccessOrder;
   hipMemLocation srcLocHint;
   hipMemLocation dstLocHint;
-  unsigned int flags; 
+  unsigned int flags;
 };
 
 // Virtual Memory Management types (mirroring CUDA's CUmem* VMM types). Used by
 // the defragmenting allocator; see
-// MLRT/lib/Driver/DeviceContext/MemoryManager.h. Layouts must match
+// MLRT/lib/Driver/MemoryManager/MemoryManager.h. Layouts must match
 // hip_runtime_api.h exactly since the driver is loaded via dlsym.
 using hipMemGenericAllocationHandle_t = struct ihipMemGenericAllocationHandle *;
 
@@ -820,7 +825,7 @@ public:
 
 #define HIP_FUNC(name, ret, ...)                                               \
   ret name(EXPAND_PARAMS(__VA_ARGS__)) const {                                 \
-    TRACY_ZONE_SCOPED_NC(#name, TRACY_COLOR_RED);                              \
+    M_PROFILE_TRACY_ZONE(#name, M_PROFILE_COLOR_RED);                          \
     return name##_(EXPAND_ARGS(__VA_ARGS__));                                  \
   }
 #include "HIPDriver.inc"
@@ -829,15 +834,32 @@ public:
 
   bool hasMemcpyBatchAsync() const { return hipMemcpyBatchAsync_ != nullptr; }
 
+  /// Returns true when hipDeviceGetUuid was loaded, so a device can report a
+  /// UUID rather than failing on a ROCm that predates the query.
+  bool hasDeviceGetUuid() const { return hipDeviceGetUuid_ != nullptr; }
+
   /// Whether this driver can record a value-wait into a graph being captured.
   /// hipGraphAddBatchMemOpNode only appeared in ROCm 6.4, and the capture-info
   /// entry points it has to be paired with are equally optional here so that an
   /// older runtime degrades to a diagnosable error rather than failing to load.
+  bool hasStreamCaptureInfo() const {
+    return hipStreamGetCaptureInfo_v2_ != nullptr;
+  }
+
   bool hasBatchMemOpGraphNode() const {
     return hipGraphAddBatchMemOpNode_ != nullptr &&
            hipStreamGetCaptureInfo_v2_ != nullptr &&
            hipStreamUpdateCaptureDependencies_ != nullptr &&
            hipCtxGetCurrent_ != nullptr;
+  }
+
+  /// Whether this driver can read and reorder the dependent edges of a node in
+  /// a captured graph.
+  bool canReorderGraphEdges() const {
+    return hipStreamGetCaptureInfo_v2_ != nullptr &&
+           hipGraphNodeGetDependentNodes_ != nullptr &&
+           hipGraphRemoveDependencies_ != nullptr &&
+           hipGraphAddDependencies_ != nullptr;
   }
 
   // Declared by hand: HIP_FUNC cannot take a zero-argument entry point, since
@@ -880,7 +902,7 @@ public:
                                  : 1;
   }
 
-  static ErrorOr<const HIPDriver &> get();
+  MODULAR_CXX_EXPORT static ErrorOr<const HIPDriver &> get();
 
   // HIPDriver object lifetime is tied to a static unique_ptr.
   HIPDriver() = default;

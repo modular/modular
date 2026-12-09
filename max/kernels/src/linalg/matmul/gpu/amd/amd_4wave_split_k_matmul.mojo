@@ -36,10 +36,10 @@ from std.sys import align_of
 from std.utils import Index
 
 from max.gpu import block_dim, global_idx, grid_dim
-from max.gpu.host import DeviceBuffer, DeviceContext
+from max.gpu.host import DeviceBuffer, DeviceContext, GridBlockLaunchConfig
 
 from layout import Coord, Idx, TensorEngine, TensorLayout, TileTensor
-from layout.tile_layout import row_major
+from layout.layout import row_major
 
 from linalg.utils import (
     ElementwiseComputeFn,
@@ -48,7 +48,7 @@ from linalg.utils import (
     no_epilogue_fn,
 )
 
-from .amd_4wave_matmul import AMD4WaveMatmul, KernelConfig
+from .amd_4wave_matmul import AMD4WaveMatmul, MatmulKernelConfig
 
 
 # ===----------------------------------------------------------------------=== #
@@ -183,7 +183,7 @@ def _split_k_reduce_impl[
     var _total_elems = Int(total_elems)
     var _elems_per_split = Int(elems_per_split)
     var _n_dim = Int(n_dim)
-    var tid = Int(global_idx.x)
+    var tid = global_idx.x
     var stride = Int(grid_dim.x * block_dim.x)
     while tid < _total_elems:
         var acc = Float32(0.0)
@@ -511,19 +511,19 @@ def _amd_4wave_split_k_matmul_impl[
     var M = Int(c.dim[0]())
     var elems_per_split = M * N
 
-    comptime config_64 = KernelConfig(
-        block_shape=Index(64, 64, _bk),
-        warp_shape=Index(32, 32, _bk),
-        mma_shape=Index(16, 16, _mma_k),
+    comptime config_64 = MatmulKernelConfig(
+        block_shape=(64, 64, _bk),
+        warp_shape=(32, 32, _bk),
+        mma_shape=(16, 16, _mma_k),
     )
-    comptime config_128 = KernelConfig(
-        block_shape=Index(128, 128, _bk),
-        warp_shape=Index(64, 64, _bk),
-        mma_shape=Index(16, 16, _mma_k),
+    comptime config_128 = MatmulKernelConfig(
+        block_shape=(128, 128, _bk),
+        warp_shape=(64, 64, _bk),
+        mma_shape=(16, 16, _mma_k),
     )
 
     @inline(.always)
-    def launch_split_k[config: KernelConfig]() raises {imm}:
+    def launch_split_k[config: MatmulKernelConfig]() raises {imm}:
         # Workspace is row-major (num_splits * M, N) — split_id selects
         # the M-band inside the kernel via `pid_m + split_id*num_pid_m`.
         var ws_tile = TileTensor(
@@ -553,8 +553,10 @@ def _amd_4wave_split_k_matmul_impl[
             a,
             b,
             ws_tile,
-            grid_dim=(num_blocks_n * num_blocks_m, 1, num_splits),
-            block_dim=config.num_threads(),
+            execution_config=GridBlockLaunchConfig(
+                grid_dim=(num_blocks_n * num_blocks_m, 1, num_splits),
+                block_dim=config.num_threads(),
+            ),
         )
 
     # Same auto-pick as the base kernel: BM=BN=64 for M ≤ 512, else 128.
@@ -597,9 +599,11 @@ def _amd_4wave_split_k_matmul_impl[
             Int32(total_elems),
             Int32(elems_per_split),
             Int32(N),
+            execution_config=GridBlockLaunchConfig(
+                grid_dim=(num_blocks,),
+                block_dim=(block_dim_x,),
+            ),
             host_args=(epilogue_fn,),
-            grid_dim=(num_blocks,),
-            block_dim=(block_dim_x,),
         )
     elif has_compute_fn:
         comptime reduce_kernel = _split_k_reduce_kernel_compute_fn[
@@ -615,9 +619,11 @@ def _amd_4wave_split_k_matmul_impl[
             Int32(total_elems),
             Int32(elems_per_split),
             Int32(N),
+            execution_config=GridBlockLaunchConfig(
+                grid_dim=(num_blocks,),
+                block_dim=(block_dim_x,),
+            ),
             host_args=(compute_fn,),
-            grid_dim=(num_blocks,),
-            block_dim=(block_dim_x,),
         )
     else:
         comptime reduce_kernel = _split_k_reduce_kernel[
@@ -632,6 +638,8 @@ def _amd_4wave_split_k_matmul_impl[
             Int32(total_elems),
             Int32(elems_per_split),
             Int32(N),
-            grid_dim=(num_blocks,),
-            block_dim=(block_dim_x,),
+            execution_config=GridBlockLaunchConfig(
+                grid_dim=(num_blocks,),
+                block_dim=(block_dim_x,),
+            ),
         )

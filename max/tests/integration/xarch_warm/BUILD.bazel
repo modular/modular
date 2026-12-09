@@ -2,21 +2,21 @@ load("//bazel:api.bzl", "modular_py_binary", "modular_py_library", "requirement"
 load(":eager_py_test.bzl", "modular_eager_py_test")
 load(":interp_cache.bzl", "warm_interp_cache")
 
-# oss/max-llm-book (test_gpt2_accel), max/internal/driver/test (the gpt2
-# conformance suites), //max_private's eager suites and the max/experimental
-# docstring examples force-load this warm cache (MXF-533), so they need
+# max/internal/driver/test (the gpt2 conformance suites), //max_private's
+# eager suites and the max.tensor, max.functional and max.nn docstring
+# examples force-load this warm cache (MXF-533), so they need
 # visibility here. This local directive extends the inherited //max/tests
 # default so gazelle (run by `//:format`) keeps the extra entries below instead
 # of regenerating them back to the parent directive's list.
-# gazelle:default_visibility //max/tests:__subpackages__,//:__pkg__,//max/internal/driver/test:__pkg__,//max/python/max/experimental:__subpackages__,//oss/modular/max/tests:__subpackages__,//oss/max-llm-book:__subpackages__,//max_private:__subpackages__,//utils/benchmarking/kepler:__pkg__
+# gazelle:default_visibility //max/tests:__subpackages__,//:__pkg__,//max/internal/driver/test:__pkg__,//max/python/max:__pkg__,//max/python/max/nn:__pkg__,//oss/modular/max/tests:__subpackages__,//max_private:__subpackages__,//utils/benchmarking/kepler:__pkg__
 
 package(default_visibility = [
     "//:__pkg__",
     "//max/internal/driver/test:__pkg__",
-    "//max/python/max/experimental:__subpackages__",
+    "//max/python/max:__pkg__",
+    "//max/python/max/nn:__pkg__",
     "//max/tests:__subpackages__",
     "//max_private:__subpackages__",
-    "//oss/max-llm-book:__subpackages__",
     "//oss/modular/max/tests:__subpackages__",
     "//utils/benchmarking/kepler:__pkg__",
 ])
@@ -82,7 +82,7 @@ modular_py_library(
     imports = ["."],
     visibility = ["//visibility:public"],
     deps = [
-        "//max/python/max/experimental",
+        "//max/python/max:tensor",
         "@rules_python//python/runfiles",
         requirement("pytest"),
     ],
@@ -96,8 +96,27 @@ modular_py_library(
     name = "warm_lib",
     srcs = ["warm_lib.py"],
     visibility = ["//visibility:public"],
-    deps = ["//max/python/max/engine"],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/engine",
+    ],
 )
+
+# Under `--config=hal-device-context` even `CPU()` opens through a driver
+# plugin, and the warm producers open one at build time. A virtual accelerator
+# loads no vendor plugin, so the CPU plugin is all they need. The default config
+# stages nothing, so the warm's inputs there do not change.
+_HAL_PLUGIN_DATA = select({
+    "//:hal_device_context_enabled": ["//Target:CPUPlugin.so"],
+    "//conditions:default": [],
+})
+
+_HAL_PLUGIN_ENV = select({
+    "//:hal_device_context_enabled": {
+        "MODULAR_DRIVER_PLUGINS": "CPU@$(rootpath //Target:CPUPlugin.so)",
+    },
+    "//conditions:default": {},
+})
 
 # CPU-slot producer. "manual" so wildcards don't pick it up standalone; built as
 # a dep of the warm_cpu_* fragments. _interpreter_ops is imported via importlib (the
@@ -106,6 +125,8 @@ modular_py_library(
 modular_py_binary(
     name = "warm_cpu_bin",
     srcs = ["warm_cpu.py"],
+    data = _HAL_PLUGIN_DATA,
+    env = _HAL_PLUGIN_ENV,
     ignore_extra_deps = ["//max/python/max/_interpreter_ops"],
     main = "warm_cpu.py",
     tags = ["manual"],
@@ -126,6 +147,8 @@ modular_py_binary(
 modular_py_binary(
     name = "warm_accelerators_bin",
     srcs = ["warm_accelerators.py"],
+    data = _HAL_PLUGIN_DATA,
+    env = _HAL_PLUGIN_ENV,
     ignore_extra_deps = ["//max/python/max/_interpreter_ops"],
     main = "warm_accelerators.py",
     tags = ["manual"],
@@ -237,16 +260,6 @@ modular_eager_py_test(
     ],
 )
 
-# compile_on_gpu swaps one test's interpreter-only executor for compile on
-# refusal.
-modular_eager_py_test(
-    name = "test_eager_warm_plugin",
-    srcs = ["test_eager_warm_plugin.py"],
-    cpu_only = True,
-    target_compatible_with = _MACOS_INCOMPATIBLE,
-    deps = ["//max/python/max/experimental"],
-)
-
 # The CPU-only warm on a box with its GPUs hidden.
 modular_eager_py_test(
     name = "test_cpu_warm_cache",
@@ -263,5 +276,20 @@ modular_eager_py_test(
         "//max/python/max:tensor",
         "//max/python/max/driver",
         requirement("torch"),
+    ],
+)
+
+# The compile_on_gpu marker's replacement test: it drives the real autouse
+# fixture for marked and unmarked nodes. The macro's interpreter default is
+# the base the marker swaps away from.
+modular_eager_py_test(
+    name = "test_compile_on_gpu_marker",
+    srcs = ["test_compile_on_gpu_marker.py"],
+    cpu_only = True,
+    target_compatible_with = _MACOS_INCOMPATIBLE,
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
     ],
 )

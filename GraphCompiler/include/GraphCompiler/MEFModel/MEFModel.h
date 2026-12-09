@@ -26,7 +26,6 @@
 #include "GraphCompiler/Support/ResultInfo.h"
 #include "Kernels/max_license/WeightsRegistry.h"
 #include "MLRT/GraphRT/MEFExecutor/MEFFile.h"
-#include "Support/ML/CompiledFrameworkLabel.h"
 #include "Support/ML/DebugPrint.h"
 #include "Support/SymbolExport.h"
 #include "llvm/ADT/ArrayRef.h"
@@ -40,8 +39,10 @@
 
 namespace M {
 
+namespace MLRT {
 class MEFInvokable;
 class PrimitiveDescriptor;
+} // namespace MLRT
 class ModelSpec;
 
 /// A device-resident input buffer and its tensor spec, as passed across the
@@ -151,9 +152,6 @@ private:
 /// An executable model's signature and metadata, decoded from MEF.
 class Model {
 public:
-  static constexpr CompiledFrameworkLabel kFrameworkLabel{
-      CompiledFrameworkLabel::kModularModel};
-
   Model(const Model &) = delete;
   Model &operator=(const Model &) = delete;
   Model(Model &&) = default;
@@ -161,13 +159,13 @@ public:
   ~Model() = default;
 
   StringRef getName() const { return name; }
-  const MEFInvokable *getInitFn() const { return initFn; }
-  const MEFInvokable *getExecuteFn() const { return executeFn; }
+  const MLRT::MEFInvokable *getInitFn() const { return initFn; }
+  const MLRT::MEFInvokable *getExecuteFn() const { return executeFn; }
   const EncodedLocation &getLocation() const { return location; }
 
   /// Extract dSummary strings from all mgp.generic.execute primitives in the
   /// model's execute function.
-  std::vector<std::string> getKernelSummaries() const;
+  MODULAR_CXX_EXPORT std::vector<std::string> getKernelSummaries() const;
 
   /// Return information about the input tensors.
   size_t getNumInputs() const { return inputSpecs.size(); }
@@ -218,18 +216,18 @@ public:
 
   static StringLiteral getEntityName() { return "mef.model"; }
   static ErrorOr<std::unique_ptr<Model>>
-  getFromDescriptor(const PrimitiveDescriptor &descriptor);
+  getFromDescriptor(const MLRT::PrimitiveDescriptor &descriptor);
 
   Model(std::string name, SmallVector<DeviceRef> devices,
-        CompiledFrameworkLabel frameworkLabel, const MEFInvokable *initFn,
-        const MEFInvokable *executeFn, ArrayRef<QuantTensorSpec> inputSpecs,
+        const MLRT::MEFInvokable *initFn, const MLRT::MEFInvokable *executeFn,
+        ArrayRef<QuantTensorSpec> inputSpecs,
         ArrayRef<QuantTensorSpec> outputSpecs,
         SmallVector<DeviceRef> inputDevices,
         SmallVector<DeviceRef> outputDevices, EncodedLocation location);
 
   Model(std::string name, SmallVector<DeviceRef> devices,
-        CompiledFrameworkLabel frameworkLabel, const MEFInvokable *initFn,
-        const MEFInvokable *executeFn, ArrayRef<QuantTensorSpec> inputSpecs,
+        const MLRT::MEFInvokable *initFn, const MLRT::MEFInvokable *executeFn,
+        ArrayRef<QuantTensorSpec> inputSpecs,
         ArrayRef<QuantTensorSpec> outputSpecs, ArrayRef<StringRef> inputNames,
         ArrayRef<StringRef> outputNames, SmallVector<DeviceRef> inputDevices,
         SmallVector<DeviceRef> outputDevices, EncodedLocation location);
@@ -267,8 +265,8 @@ private:
   }
 
   std::string name;
-  const MEFInvokable *initFn = nullptr;
-  const MEFInvokable *executeFn = nullptr;
+  const MLRT::MEFInvokable *initFn = nullptr;
+  const MLRT::MEFInvokable *executeFn = nullptr;
   SmallVector<DeviceRef> devices;
   SmallVector<DeviceRef> inputDevices;
   SmallVector<DeviceRef> outputDevices;
@@ -289,7 +287,7 @@ using ModelList = SmallVector<std::unique_ptr<const Model>>;
 
 /// Load all models from an MEF file, which must outlive them.
 DRIVER_VISIBILITY_EXPORT // for MT
-    ErrorOr<ModelList> loadMGPMEFFile(RCRef<MEFFile> mefFile);
+    ErrorOr<ModelList> loadMGPMEFFile(RCRef<MLRT::MEFFile> mefFile);
 
 } // namespace M
 

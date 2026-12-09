@@ -18,9 +18,8 @@ For example, here's how to print to a file
 
 ```mojo
 var f = open("my_file.txt", "w")
-var fd = RawFileDescriptor(f)
-print("hello", file=fd)
-f.close()
+print("hello", file=BorrowedFileDescriptor(f))
+f^.close()
 ```
 
 """
@@ -29,14 +28,16 @@ from std.ffi import (
     c_ssize_t,
     c_int,
     external_call,
-    get_errno,
 )
 
 from std.collections import Span
 from std.memory import MaybeUninit
 from std.os import abort
-from std.sys._libc import close as libc_close
-from std.utils._nicheable import UnsafeSingleNicheable
+from std.sys._libc import FcntlCommands, close as libc_close, fcntl
+from std.utils._nicheable import UnsafeSingleNicheable, _FieldNicheable
+
+from ._syscall import cap_io_length, check
+from .error import IOError
 
 
 struct RawFileDescriptor(
@@ -93,25 +94,29 @@ struct RawFileDescriptor(
         Args:
             f: The file handle.
         """
-        self._value = c_int(f._get_raw_fd())
+        self = f._get_raw_fd()
+
+    @inline(.always)
+    def _raw(self) -> c_int:
+        return self._value
 
     # ===------------------------------------------------------------------===#
     # UnsafeSingleNicheable
     # ===------------------------------------------------------------------===#
 
-    comptime _InvalidFd: c_int = -1
+    comptime _invalid_fd: c_int = -1
 
     @staticmethod
     @inline(.always)
     @doc_hidden
     def write_niche(memory: MutPointer[MaybeUninit[Self], _]):
-        memory.unsafe_bitcast[c_int]().write(Self._InvalidFd)
+        memory.unsafe_bitcast[c_int]().write(Self._invalid_fd)
 
     @staticmethod
     @inline(.always)
     @doc_hidden
     def isa_niche(memory: ImmPointer[MaybeUninit[Self], _]) -> Bool:
-        return memory.unsafe_bitcast[c_int]()[] == Self._InvalidFd
+        return memory.unsafe_bitcast[c_int]()[] == Self._invalid_fd
 
     @inline(.always)
     def write_bytes(mut self, bytes: Span[Byte, _]):
@@ -128,19 +133,19 @@ struct RawFileDescriptor(
         )
         assert written == len(bytes), "expected amount of bytes not written"
 
-    def write_string(mut self, string: StringSlice):
+    def write_string(mut self, string: StringSpan):
         """
-        Write a `StringSlice` to this `RawFileDescriptor`.
+        Write a `StringSpan` to this `RawFileDescriptor`.
 
         This method is required by the `Writer` trait.
 
         Args:
-            string: The `StringSlice` to write to this `RawFileDescriptor`.
+            string: The `StringSpan` to write to this `RawFileDescriptor`.
         """
         self.write_bytes(string.as_bytes())
 
     @inline(.always)
-    def read_bytes(mut self, buffer: MutSpan[Byte, _]) raises -> Int:
+    def read_bytes(mut self, buffer: MutSpan[Byte, _]) raises IOError -> Int:
         """Read a number of bytes from the file into a buffer.
 
         Args:
@@ -163,12 +168,12 @@ struct RawFileDescriptor(
         comptime assert (
             CompilationTarget.is_macos() or CompilationTarget.is_linux()
         ), "`read_bytes()` is not yet implemented for unknown platform."
-        var read = external_call["read", c_ssize_t](
-            self._value, buffer.unsafe_ptr(), len(buffer)
+        return check(
+            external_call["read", c_ssize_t](
+                self._value, buffer.unsafe_ptr(), cap_io_length(len(buffer))
+            ),
+            "read",
         )
-        if read < 0:
-            raise Error("Failed to read bytes.")
-        return read
 
     def isatty(self) -> Bool:
         """Checks whether a file descriptor refers to a terminal.
@@ -182,10 +187,8 @@ struct RawFileDescriptor(
 
         Examples:
             ```mojo
-            from std.sys import stdout
-
             # Check if stdout is a terminal
-            if stdout.isatty():
+            if RawFileDescriptor(1).isatty():
                 print("Running in a terminal")
             else:
                 print("Output is redirected")
@@ -196,18 +199,16 @@ struct RawFileDescriptor(
             return False
         return external_call["isatty", c_int](self._value) != 0
 
-    def close(self) raises:
+    def close(self) raises IOError:
         """Closes the file descriptor.
 
         Raises:
             If the descriptor is not open, or if the close fails. A failed
             close can mean buffered writes never reached the file.
         """
-        # TODO: Raise `IOError` once it exists.
-        if libc_close(self._value) != 0:
-            raise Error("close failed err: ", String(get_errno()))
+        _ = check(libc_close(self._value), "close")
 
-    def fchdir(self) raises:
+    def fchdir(self) raises IOError:
         """Changes the current working directory to the one
            represented by this fd.
 
@@ -215,16 +216,13 @@ struct RawFileDescriptor(
             If the operations fails. In particular if the fd is
             not a directory.
         """
-        var result = external_call["fchdir", c_int](self._value)
-        if result < 0:
-            var err = get_errno()
-            raise Error("fchdir failed err: ", String(err))
+        _ = check(external_call["fchdir", c_int](self._value), "fchdir")
 
 
 struct FileDescriptor(
     not Deinitable else "close it with `fd^.close()`, since closing can fail",
     Movable,
-    UnsafeSingleNicheable,
+    _FieldNicheable,
 ):
     """Owning file descriptor that is closed explicitly with `close()`.
 
@@ -252,7 +250,35 @@ struct FileDescriptor(
         """
         self._value = unsafe_raw_fd
 
-    def close(deinit self) raises:
+    def __init__(
+        out self, *, copy_borrowed: BorrowedFileDescriptor[_]
+    ) raises IOError:
+        """Constructs a new owner by duplicating a borrowed descriptor.
+
+        The new `FileDescriptor` owns a fresh descriptor that refers to the
+        same open file description as `copy_borrowed`, so the two share the
+        file offset and status flags but are closed independently. The copy
+        is close-on-exec, so child processes don't inherit it.
+
+        Args:
+            copy_borrowed: The descriptor to duplicate.
+
+        Raises:
+            If the duplication fails.
+        """
+        # From 3 up, so the copy can't take the place of a closed standard
+        # stream.
+        var fd = check(
+            fcntl(
+                copy_borrowed._value._value,
+                FcntlCommands.F_DUPFD_CLOEXEC,
+                c_int(3),
+            ),
+            "fcntl",
+        )
+        self._value = RawFileDescriptor(unsafe_unchecked_value=fd)
+
+    def close(deinit self) raises IOError:
         """Closes the owned file descriptor.
 
         Raises:
@@ -261,25 +287,30 @@ struct FileDescriptor(
         """
         self._value.close()
 
-    # ===------------------------------------------------------------------===#
-    # UnsafeSingleNicheable
-    # ===------------------------------------------------------------------===#
-
-    @staticmethod
     @inline(.always)
-    @doc_hidden
-    def write_niche(memory: MutPointer[MaybeUninit[Self], _]):
-        memory.unsafe_bitcast[c_int]().write(RawFileDescriptor._InvalidFd)
+    def _raw(self) -> c_int:
+        return self._value._raw()
 
-    @staticmethod
-    @inline(.always)
-    @doc_hidden
-    def isa_niche(memory: ImmPointer[MaybeUninit[Self], _]) -> Bool:
-        return memory.unsafe_bitcast[c_int]()[] == RawFileDescriptor._InvalidFd
+    def unsafe_into_raw(deinit self) -> RawFileDescriptor:
+        """Releases ownership of the descriptor without closing it.
+
+        Use this to hand the descriptor to an API that takes ownership of it,
+        such as `fdopen`, which closes it on `fclose`.
+
+        Returns:
+            The raw descriptor.
+
+        Safety:
+            The caller becomes responsible for closing the descriptor exactly
+            once.
+        """
+        return self._value
+
+    comptime _kgen_niched_field_name = "_value".value
 
 
 struct BorrowedFileDescriptor[origin: ImmOrigin](
-    TrivialRegisterPassable, UnsafeSingleNicheable
+    TrivialRegisterPassable, Writer, _FieldNicheable
 ):
     """Copyable, non-owning view of a `FileDescriptor`.
 
@@ -313,18 +344,73 @@ struct BorrowedFileDescriptor[origin: ImmOrigin](
         """
         self._value = fd._value
 
-    # ===------------------------------------------------------------------===#
-    # UnsafeSingleNicheable
-    # ===------------------------------------------------------------------===#
+    @implicit
+    def __init__(out self, ref[Self.origin] f: FileHandle):
+        """Constructs a view of the descriptor behind a `FileHandle`.
 
-    @staticmethod
-    @inline(.always)
-    @doc_hidden
-    def write_niche(memory: MutPointer[MaybeUninit[Self], _]):
-        memory.unsafe_bitcast[c_int]().write(RawFileDescriptor._InvalidFd)
+        Args:
+            f: The file handle whose descriptor to view.
+        """
+        self._value = f._get_raw_fd()
 
-    @staticmethod
-    @inline(.always)
     @doc_hidden
-    def isa_niche(memory: ImmPointer[MaybeUninit[Self], _]) -> Bool:
-        return memory.unsafe_bitcast[c_int]()[] == RawFileDescriptor._InvalidFd
+    def __init__(out self, *, unsafe_from_raw: RawFileDescriptor):
+        """Constructs a view of a descriptor that no owner tracks.
+
+        The standard streams are built with this: they stay open for the
+        whole program, so a view with a static origin is sound.
+
+        Args:
+            unsafe_from_raw: The descriptor to view.
+
+        Safety:
+            The descriptor must stay open for as long as `origin` lives.
+        """
+        self._value = unsafe_from_raw
+
+    @inline(.always)
+    def _raw(self) -> c_int:
+        return self._value._raw()
+
+    def isatty(self) -> Bool:
+        """Checks whether the descriptor refers to a terminal.
+
+        Returns:
+            `True` if the descriptor is open and connected to a terminal,
+            otherwise `False`. Always `False` on GPUs.
+
+        Examples:
+            ```mojo
+            if stdout.isatty():
+                print("Running in a terminal")
+            ```
+        """
+        return self._value.isatty()
+
+    @inline(.always)
+    def write_bytes(mut self, bytes: ImmSpan[Byte, _]):
+        """Writes a span of bytes to the descriptor.
+
+        Writing through a view is sound because `write` needs no exclusive
+        access to the descriptor.
+
+        Args:
+            bytes: The bytes to write.
+        """
+        self._value.write_bytes(bytes)
+
+    def write_string(mut self, string: StringSpan):
+        """Writes a `StringSpan` to the descriptor.
+
+        Args:
+            string: The string to write.
+
+        Examples:
+            ```mojo
+            var out = stdout
+            out.write("Hello, ", 42)
+            ```
+        """
+        self._value.write_string(string)
+
+    comptime _kgen_niched_field_name = "_value".value

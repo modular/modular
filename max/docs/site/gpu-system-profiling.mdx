@@ -28,7 +28,7 @@ install it.
 
 ## Requirements
 
-- [NVIDIA GPU compatible with MAX](/packages#gpu-compatibility)
+- [NVIDIA GPU compatible with MAX](/system-requirements/#gpu-compatibility)
 - [NVIDIA driver version compatible with
   MAX](/gpu/hardware-compatibility/#nvidia-gpus)
 
@@ -171,7 +171,7 @@ ready to run inference.
 For example, here's how to profile a benchmark workload:
 
 1. Make sure you're in a project environment with [the `max[all]` or
-`max[benchmark]` package installed](/packages#install).
+`max[benchmark]` package installed](/install/).
 
 2. The next step deploys Google Gemma 3, so in order for MAX to download the
 model weights, you must first agree to the [Gemma 3
@@ -240,6 +240,35 @@ run a benchmark workload:
 
 This creates a `server_profile.nsys-rep` file in the current directory
 (the filename and path is specified by the `nsys start --output` option).
+
+### Start and stop tracing with `max benchmark`
+
+Instead of running `nsys start` and `nsys stop` yourself (steps 5 and 7), you
+can add the `--trace` option to the `max benchmark` command in step 6. It starts
+`nsys` collection before the benchmark run and stops it when the run completes:
+
+```bash
+max benchmark \
+  --model google/gemma-3-12b-it \
+  --backend modular \
+  --endpoint /v1/chat/completions \
+  --dataset-name sonnet \
+  --num-prompts 500 \
+  --sonnet-input-len 550 \
+  --output-lengths 256 \
+  --sonnet-prefix-len 200 \
+  --trace \
+  --trace-file server_profile.nsys-rep
+```
+
+The server must still run under `nsys launch` as shown in step 3, and
+`--trace` works only on NVIDIA GPUs. The tracing options are:
+
+- `--trace`: Enables `nsys` tracing for the benchmark run.
+- `--trace-file`: Sets the path for the `.nsys-rep` file (defaults to
+  `profile.nsys-rep` in the current directory).
+- `--trace-session`: Sets the `nsys` session to trace. If you don't set it,
+  `nsys` traces the default session.
 
 ## View the profile
 

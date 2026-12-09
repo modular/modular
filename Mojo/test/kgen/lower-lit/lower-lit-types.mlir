@@ -7,7 +7,7 @@
 // CHECK-NOT: lit.struct.decl
 lit.struct.decl @SmallVector<N, T: type> register_passable {
   lit.struct.field data: !pop.array<N, T>
-}
+} <transparentWrapper>
 
 !size2 = !lit.struct<@SmallVector<2, :type !kgen.simd<4, f32>>>
 !size4 = !lit.struct<@SmallVector<4, :type !kgen.simd<1, f64>>>
@@ -16,7 +16,7 @@ lit.struct.decl @SmallVector<N, T: type> register_passable {
 // CHECK-NOT: lit.struct.decl
 lit.struct.decl @Box<T: type> register_passable {
   lit.struct.field value: !kgen.param<T>
-}
+} <transparentWrapper>
 
 // CHECK-NOT: lit.struct.decl
 lit.struct.decl @Pair<T1: type, T2: type> {
@@ -45,13 +45,13 @@ kgen.func @struct_extract(%pair: !i8Pair) -> i8 {
 
 lit.struct.decl @NestedA<T: type> register_passable {
   lit.struct.field v: !kgen.param<T>
-}
+} <transparentWrapper>
 lit.struct.decl @NestedB<t: dtype> register_passable {
   lit.struct.field a: !lit.struct<@NestedA<:type !kgen.simd<1, t>>>
-}
+} <transparentWrapper>
 lit.struct.decl @NestedC register_passable {
   lit.struct.field b: !lit.struct<@NestedB<:dtype f32>>
-}
+} <transparentWrapper>
 
 // CHECK-LABEL: @use_nested(%arg0: !kgen.scalar<f32>)
 kgen.func @use_nested(%a: !lit.struct<@NestedC>) {
@@ -66,11 +66,11 @@ kgen.func @struct_element(%a: !kgen.pointer<!lit.struct<@NestedA<:type !kgen.sim
 
 lit.struct.decl @IndexStruct register_passable {
   lit.struct.field value : index
-}
+} <transparentWrapper>
 
 lit.struct.decl @StructInsideStruct register_passable {
   lit.struct.field x : !lit.struct<@IndexStruct>
-}
+} <transparentWrapper>
 
 lit.struct.decl @IndexField {
   lit.struct.field first: index
@@ -94,7 +94,7 @@ lit.struct.decl @Struct register_passable {}
 
 lit.struct.decl @StructParam<param: @Struct> register_passable {
   lit.struct.field value : !pop.array<apply(:(!lit.struct<@Struct>) -> index @return_one, param), index>
-}
+} <transparentWrapper>
 
 lit.fn @return_one(%arg0: !lit.struct<@Struct>) -> index {
   %0 = index.constant 0
@@ -111,13 +111,13 @@ lit.fn @use_struct_param(%arg0: !lit.struct<@StructParam<:@Struct #lit.struct<{}
 
 // CHECK-LABEL: kgen.generator @lifetime_lower
 // CHECK-SAME: (%arg0: !kgen.struct<()>)
-// CHECK: sourceParamList = #kgen.pog_list<[<"p", pos_or_kw, not_vararg>]>
 lit.fn @lifetime_lower<p: !lit.origin<false>>(%a: !lit.origin<true>) {
 
   // CHECK: kgen.param.declare A: struct<()> = <{ }>
   kgen.param.declare A: !lit.origin<true> = <#lit.any.origin>
 
   // CHECK: kgen.param.declare B: struct<()> = <{ }>
+  // CHECK: } <sourceParamList = <[<"p", pos_or_kw, not_vararg>]>
   kgen.param.declare B: origin.set = <{imm p}>
   hlcf.return
 }
@@ -171,16 +171,6 @@ lit.fn @raw_pointer_from_ref_type<q: !lit.origin<false>>(%a: !lit.ref<@Struct, i
   hlcf.return %ptr: !kgen.pointer<@Struct>
 }
 
-// CHECK-LABEL: kgen.generator @ref_to_kgen_ptr
-// CHECK-SAME: (%arg0: !kgen.pointer<struct<()>>) -> !kgen.pointer<struct<()>>
-lit.fn @ref_to_kgen_ptr<q: !lit.origin<false>>(%a: !lit.ref<@Struct, imm q>)
-  -> !kgen.pointer<!kgen.struct<()>> {
-  // CHECK-NEXT: hlcf.return %arg0
-  %ptr = lit.ref.to_kgen_ptr %a : !lit.ref<@Struct, imm q>
-                                -> !kgen.pointer<!kgen.struct<()>>
-  hlcf.return %ptr: !kgen.pointer<!kgen.struct<()>>
-}
-
 // CHECK-LABEL: kgen.generator @ref_from_kgen_ptr
 // CHECK-SAME: (%arg0: !kgen.pointer<struct<()>>) -> !kgen.pointer<struct<()>>
 lit.fn @ref_from_kgen_ptr<q: !lit.origin<false>>(%a: !kgen.pointer<!kgen.struct<()>>)
@@ -189,21 +179,6 @@ lit.fn @ref_from_kgen_ptr<q: !lit.origin<false>>(%a: !kgen.pointer<!kgen.struct<
   %ref = lit.ref.from_kgen_ptr %a : !kgen.pointer<!kgen.struct<()>>
                                   -> !lit.ref<@Struct, imm q>
   hlcf.return %ref: !lit.ref<@Struct, imm q>
-}
-
-// CHECK-LABEL: kgen.generator @ref_kgen_ptr_roundtrip
-// CHECK-SAME: (%arg0: !kgen.pointer<struct<(si32, ui32) memoryOnly>>)
-lit.fn @ref_kgen_ptr_roundtrip<q: !lit.origin<false>>
-  (%a: !lit.ref<!lit.struct<@PairStruct>, imm q>)
-  -> !lit.ref<!lit.struct<@PairStruct>, imm q> {
-  // Convert to kgen pointer - uses memoryOnly to match @PairStruct
-  // CHECK-NEXT: hlcf.return %arg0
-  %ptr = lit.ref.to_kgen_ptr %a : !lit.ref<!lit.struct<@PairStruct>, imm q>
-                                -> !kgen.pointer<!kgen.struct<(si32, ui32) memoryOnly>>
-  // Convert back to ref
-  %ref = lit.ref.from_kgen_ptr %ptr : !kgen.pointer<!kgen.struct<(si32, ui32) memoryOnly>>
-                                    -> !lit.ref<!lit.struct<@PairStruct>, imm q>
-  hlcf.return %ref: !lit.ref<!lit.struct<@PairStruct>, imm q>
 }
 
 lit.struct.decl @PairStruct {
@@ -275,11 +250,11 @@ lit.fn @does_memcpy<l: !lit.origin<true>, l2: !lit.origin<true>>
   // This rebind should be removed entirely by lower types.
   %rb = kgen.rebind %0 : !lit.ref<si32, mut l->x> to !lit.ref<si32, mut l2>
 
-  // CHECK-NEXT: [[LEN:%.*]] = kgen.param.constant = <get_sizeof(si32, current_target())>
+  // CHECK-NEXT: [[LEN:%.*]] = kgen.param.constant: scalar<index> = <get_sizeof(si32, current_target())>
   // CHECK-NEXT: pop.memcpy %0, %1, [[LEN]] : !kgen.pointer<si32> -> !kgen.pointer<si32>
   lit.memcpy %1, %rb : !lit.ref<si32, mut l->x> -> !lit.ref<si32, mut l2>
 
-  // CHECK-NEXT: [[LEN:%.*]] = kgen.param.constant = <get_sizeof(si32, current_target())>
+  // CHECK-NEXT: [[LEN:%.*]] = kgen.param.constant: scalar<index> = <get_sizeof(si32, current_target())>
   // CHECK-NEXT: pop.memcpy %2, %1, [[LEN]] : !kgen.pointer<si32> -> !kgen.pointer<si32, 3>
   lit.memcpy %1, %2 : !lit.ref<si32, mut l->x> -> !lit.ref<si32, mut l->x, 3>
 
@@ -297,17 +272,17 @@ lit.fn @does_memcpy<l: !lit.origin<true>, l2: !lit.origin<true>>
 // CHECK-LABEL: kgen.generator @takes_pack<types: param_list<type>>
 lit.fn @takes_pack
 <life: !lit.origin<true>, types: !kgen.param_list<!kgen.type>>
-// CHECK-SAME: (%arg0: !kgen.struct<variadic_ptr_map(:param_list<type> types, 42) isParamPack layout>)
-// CHECK-SAME: sourceParamList = #kgen.pog_list<[<"life", pos_or_kw, not_vararg>, <"types", pos_or_kw, not_vararg>]>
+// CHECK-SAME: (%arg0: !kgen.struct<variadic_ptr_map(:param_list<type> types, 42) layout>)
 (%args: !lit.ref.pack<:param_list<!kgen.type> types, mut life, 42>) {
 
-  // CHECK-NEXT: [[E:%.*]] = kgen.struct.extract %arg0[0] : <variadic_ptr_map(:param_list<type> types, 42) isParamPack layout>
+  // CHECK-NEXT: [[E:%.*]] = kgen.struct.extract %arg0[0] : <variadic_ptr_map(:param_list<type> types, 42) layout>
   // CHECK-NEXT: kgen.rebind [[E]] : !kgen.param<{{.*}}> to !kgen.pointer
   %v1 = lit.ref.pack.extract %args[0]: !lit.ref.pack<:param_list<!kgen.type> types, mut life, 42>
 
-  // CHECK-NEXT: [[E:%.*]] = kgen.struct.extract %arg0[1] : <variadic_ptr_map(:param_list<type> types, 42) isParamPack layout>
+  // CHECK-NEXT: [[E:%.*]] = kgen.struct.extract %arg0[1] : <variadic_ptr_map(:param_list<type> types, 42) layout>
   // CHECK-NEXT: kgen.rebind [[E]] : !kgen.param<{{.*}}> to !kgen.pointer
   %v2 = lit.ref.pack.extract %args[1]: !lit.ref.pack<:param_list<!kgen.type> types, mut life, 42>
+  // CHECK: } <sourceParamList = <[<"life", pos_or_kw, not_vararg>, <"types", pos_or_kw, not_vararg>]>
 
   hlcf.return
 }
@@ -317,14 +292,14 @@ lit.fn @pass_pack<life: !lit.origin<true>>
   (%index: !lit.ref<index, mut life, 42>,
    %float: !lit.ref<f32, mut life, 42>) {
 
-  // CHECK-NEXT: kgen.struct.create(%arg0, %arg1) : !kgen.struct<(pointer<index, 42>, pointer<f32, 42>) isParamPack>
+  // CHECK-NEXT: kgen.struct.create(%arg0, %arg1) : !kgen.struct<(pointer<index, 42>, pointer<f32, 42>)>
   %pack = lit.ref.pack.create(%index, %float) :
     !lit.ref.pack<:param_list<!kgen.type> [index, f32], mut life, 42>
   // CHECK-NEXT: kgen.call @takes_pack<:param_list<type> [index, f32]>(%0)
   kgen.call @takes_pack<:origin<true> life, :param_list<!kgen.type> [index, f32]>(%pack)
      : (!lit.ref.pack<:param_list<!kgen.type> [index, f32], mut life, 42>) -> ()
 
-  // CHECK-NEXT: kgen.param.constant: struct<(pointer<i8>, pointer<ui4>, pointer<i32>) isParamPack> = <{ store_to_mem(3), store_to_mem(1), store_to_mem(4) }>
+  // CHECK-NEXT: kgen.param.constant: struct<(pointer<i8>, pointer<ui4>, pointer<i32>)> = <{ store_to_mem(3), store_to_mem(1), store_to_mem(4) }>
   %3 = kgen.param.constant: !lit.ref.pack<:param_list<!kgen.type> [i8, ui4, i32], mut life, 0>
      = <<store_to_mem(3), store_to_mem(1), store_to_mem(4)>>
 
@@ -334,15 +309,29 @@ lit.fn @pass_pack<life: !lit.origin<true>>
 // -----
 
 // CHECK-LABEL: kgen.func @ref_pack_from_pointer_pack(
-// CHECK-SAME: %arg0: !kgen.struct<(pointer<index, 4>, pointer<f32, 4>) isParamPack>) -> !kgen.struct<(pointer<index, 4>, pointer<f32, 4>) isParamPack>
+// CHECK-SAME: %arg0: !kgen.struct<(pointer<index, 4>, pointer<f32, 4>)>) -> !kgen.struct<(pointer<index, 4>, pointer<f32, 4>)>
 kgen.func @ref_pack_from_pointer_pack(
-    %pack: !kgen.struct<(pointer<index, 4>, pointer<f32, 4>) isParamPack>)
+    %pack: !kgen.struct<(pointer<index, 4>, pointer<f32, 4>)>)
     -> !lit.ref.pack<:param_list<!kgen.type> [index, f32], imm #lit.any.origin, 4> {
-  // CHECK: hlcf.return %arg0 : !kgen.struct<(pointer<index, 4>, pointer<f32, 4>) isParamPack>
+  // CHECK: hlcf.return %arg0 : !kgen.struct<(pointer<index, 4>, pointer<f32, 4>)>
   %0 = lit.ref.pack.from_pointer_pack %pack
-    : !kgen.struct<(pointer<index, 4>, pointer<f32, 4>) isParamPack>
+    : !kgen.struct<(pointer<index, 4>, pointer<f32, 4>)>
    -> !lit.ref.pack<:param_list<!kgen.type> [index, f32], imm #lit.any.origin, 4>
   hlcf.return %0 : !lit.ref.pack<:param_list<!kgen.type> [index, f32], imm #lit.any.origin, 4>
+}
+
+// -----
+
+// CHECK-LABEL: kgen.generator @ref_pack_concat<Ts: param_list<type>>
+lit.fn @ref_pack_concat<Ts: !kgen.param_list<!kgen.type>>(
+    %a: !lit.ref.pack<:param_list<!kgen.type> [index], imm #lit.any.origin>,
+    %b: !lit.ref.pack<:param_list<!kgen.type> Ts, imm #lit.any.origin>) {
+  // CHECK-NEXT: kgen.struct.concat(%arg0, %arg1) : !kgen.struct<(pointer<index>)>, !kgen.struct<variadic_ptr_map(:param_list<type> Ts, 0) layout> -> !kgen.struct<variadic_ptr_map(:param_list<type> #kgen.param_list.concat<#kgen.param_list<[index], Ts> : !kgen.param_list<param_list<type>>>, 0) layout>
+  %0 = lit.ref.pack.concat(%a, %b)
+    : !lit.ref.pack<:param_list<!kgen.type> [index], imm #lit.any.origin>,
+      !lit.ref.pack<:param_list<!kgen.type> Ts, imm #lit.any.origin>
+   -> !lit.ref.pack<:param_list<!kgen.type> #kgen.param_list.concat<#kgen.param_list<[index], Ts> : !kgen.param_list<param_list<type>>>, imm #lit.any.origin>
+  hlcf.return
 }
 
 // -----
@@ -362,13 +351,13 @@ lit.fn @parameterized_declref_type() {
 
 lit.struct.decl @SIMD<size: @Int, type: dtype> register_passable {
   lit.struct.field value : !kgen.simd<apply(:(!lit.struct<@Int>) -> index @unbox, size), type>
-}
+} <transparentWrapper>
 
 lit.struct.decl @Int register_passable {}
 
 lit.struct.decl @StaticTuple<size, ty: type> register_passable {
   lit.struct.field array : !pop.array<size, ty>
-}
+} <transparentWrapper>
 
 // -----
 
@@ -385,11 +374,11 @@ lit.fn @pass(%arg0: index) -> index {
 
 lit.struct.decl @SIMD<size> register_passable {
   lit.struct.field value : !kgen.simd<apply(:(index) -> index @pass, size), si32>
-}
+} <transparentWrapper>
 
 lit.struct.decl @UnaryClosure<input_type: type> register_passable {
   lit.struct.field value : !kgen.generator<(!kgen.param<input_type>) -> ()>
-}
+} <transparentWrapper>
 
 //===----------------------------------------------------------------------===//
 // Recursive Structs
@@ -409,7 +398,7 @@ lit.struct.decl @Foo {
 
 lit.struct.decl @Pointer<ty: type> register_passable {
   lit.struct.field address : !kgen.pointer<ty>
-}
+} <transparentWrapper>
 
 !bar_ref = !lit.struct<@Bar>
 !foo_ref = !lit.struct<@Foo>
@@ -467,7 +456,7 @@ kgen.func @structExtractBarFromFoo(%arg0: !foo_ref) -> !bar_ref {
 
 lit.struct.decl @Recursive register_passable {
   lit.struct.field x : !kgen.pointer<@Recursive>
-}
+} <transparentWrapper>
 
 // CHECK-LABEL: @thing
 // CHECK: -> !kgen.pointer<none>
@@ -504,7 +493,7 @@ lit.fn @trait_fn<T: trait<@Trait>>() {
 
 lit.struct.decl @Ptr register_passable {
   lit.struct.field ptr: !kgen.pointer<index>
-}
+} <transparentWrapper>
 
 // CHECK-LABEL:  kgen.func @f(%arg0: !kgen.pointer<index>)
 kgen.func @f(%x: !kgen.pointer<index>) {
@@ -532,11 +521,11 @@ kgen.func @pass_it(%y: !ptr) {
 
 lit.struct.decl @Bar register_passable {
   lit.struct.field foo: !foo
-}
+} <transparentWrapper>
 
 lit.struct.decl @Foo register_passable {
   lit.struct.field bar_ptr: !kgen.pointer<@Bar>
-}
+} <transparentWrapper>
 
 // CHECK-LABEL:  kgen.func @f(%arg0: !kgen.pointer<none>)
 kgen.func @f(%bar: !bar) {
@@ -558,7 +547,7 @@ kgen.func @g(%arg0: !kgen.pointer<@Bar>) {
 
 lit.struct.decl @Pointer<T: type, as> register_passable_trivial {
   lit.struct.field value: !kgen.pointer<T, as>
-}
+} <transparentWrapper>
 
 lit.fn @make_ptr<T: type>() -> !kgen.pointer<T> {
   hlcf.unreachable
@@ -596,11 +585,11 @@ lit.fn @example<T: trait<@Bar>>() -> !lit.struct<@Thing<:trait<@Foo> [!kgen.para
 
 lit.struct.decl @Int register_passable {
   lit.struct.field value : index
-}
+} <transparentWrapper>
 
 lit.struct.decl @StaticTuple<size, ty: type> register_passable {
   lit.struct.field array : !pop.array<size, ty>
-}
+} <transparentWrapper>
 
 kgen.generator @type_values() {
   // CHECK: kgen.param.declare func_type: type = <[

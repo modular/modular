@@ -59,13 +59,13 @@ def _compile_info[
 # This function should not compile into a ptx_kernel function.
 @no_inline
 @export
-def world() abi("C"):
+def world() abi(.c):
     pass
 
 
 @no_inline
 @export
-def hello() abi("C"):
+def hello() abi(.c):
     world()
     pass
 

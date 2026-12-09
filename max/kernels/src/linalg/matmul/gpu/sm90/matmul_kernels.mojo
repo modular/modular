@@ -32,11 +32,6 @@ from max.gpu.primitives.cluster import (
     elect_one_sync,
 )
 from max.gpu.globals import WARPGROUP_SIZE
-from max.gpu.primitives.grid_controls import (
-    PDLLevel,
-    launch_dependent_grids,
-    wait_on_dependent_grids,
-)
 from max.gpu.host.nvidia.tma import TensorMapSwizzle
 from max.gpu import (
     block_id_in_cluster,
@@ -53,7 +48,6 @@ from max.gpu.memory import (
 from layout import (
     Coord,
     Idx,
-    Layout,
     MixedLayout,
     DefaultEngine,
     TensorLayout,
@@ -63,13 +57,11 @@ from layout import (
 )
 from layout.tensor_core_async import (
     TensorCoreAsync,
-    tile_layout_k_major,
     warpgroup_fence,
 )
 from layout.tma_async import (
     TMATensorTile,
 )
-from std.utils.index import Index, IndexList
 from std.utils.numerics import get_accum_type
 from std.utils.static_tuple import StaticTuple
 
@@ -89,7 +81,7 @@ from structured_kernels.tile_types import (
     SMemTileArrayWithLayout,
     SMemTileArray2DRowMajor,
 )
-from layout.tile_layout import Layout as _Layout
+from layout.layout import Layout as _Layout
 from structured_kernels.pipeline import (
     ProducerConsumerPipeline,
 )
@@ -188,23 +180,23 @@ struct HopperMatmulSM90Kernel_SMem[
 
     # Accessor functions (like SM100 pattern)
     @inline(.always)
-    def a_tiles(ref[AddressSpace.SHARED] self) -> Self.ATileArray:
+    def a_tiles(ref[AddressSpace.shared] self) -> Self.ATileArray:
         """Get A tile array accessor (TileTensor-based)."""
         return Self.ATileArray(self.a_tiles_storage.unsafe_ptr())
 
     @inline(.always)
-    def b_tiles(ref[AddressSpace.SHARED] self) -> Self.BTileArray:
+    def b_tiles(ref[AddressSpace.shared] self) -> Self.BTileArray:
         """Get B tile array accessor (TileTensor-based)."""
         return Self.BTileArray(self.b_tiles_storage.unsafe_ptr())
 
     @inline(.always)
-    def c_tile(ref[AddressSpace.SHARED] self) -> Self.CTile:
+    def c_tile(ref[AddressSpace.shared] self) -> Self.CTile:
         """Get C tile accessor (TileTensor-based)."""
         return Self.CTileArray(self.c_tile_storage.unsafe_ptr())[0]
 
     @inline(.always)
     def create_pipeline(
-        ref[AddressSpace.SHARED] self,
+        ref[AddressSpace.shared] self,
     ) -> ProducerConsumerPipeline[Self._num_barrier_stages]:
         """Create producer-consumer pipeline from barrier storage."""
         return self.barriers.create_pipeline()
@@ -244,10 +236,11 @@ struct HopperMatmulSM90Kernel[
     a_layout: TensorLayout,
     b_layout: TensorLayout,
     c_layout: TensorLayout,
-    c_smem_layout: Layout,
-    block_tile_shape: IndexList[3],
-    wgmma_shape: IndexList[3],
-    cluster_shape: StaticTuple[Int32, 3],
+    c_smem_rows: Int,
+    c_smem_cols: Int,
+    block_tile_shape: Tuple[Int, Int, Int],
+    wgmma_shape: Tuple[Int, Int, Int],
+    cluster_shape: Tuple[Int, Int, Int],
     num_pipeline_stages: Int,
     num_threads: Int = 128,
     transpose_b: Bool = True,
@@ -257,7 +250,6 @@ struct HopperMatmulSM90Kernel[
     partitioned_multicast: Bool = False,
     use_tma_store: Bool = False,
     promotion_frequency: Int = 1,
-    pdl_level: PDLLevel = PDLLevel(),
     hilbert_swizzle: Bool = False,
     k_group_size: Int = 1,
     swapAB: Bool = False,
@@ -279,7 +271,8 @@ struct HopperMatmulSM90Kernel[
         a_layout: Memory layout of the A matrix.
         b_layout: Memory layout of the B matrix.
         c_layout: Memory layout of the C matrix.
-        c_smem_layout: Shared memory layout for the output tile.
+        c_smem_rows: Row count of the output tile's shared memory layout.
+        c_smem_cols: Column count of the output tile's shared memory layout.
         block_tile_shape: Tile dimensions `[M, N, K]` processed by each
             thread block.
         wgmma_shape: Dimensions for each WGMMA instruction `[M, N, K]`.
@@ -300,7 +293,6 @@ struct HopperMatmulSM90Kernel[
             regular stores).
         promotion_frequency: How often FP8 accumulation is promoted to
             higher precision.
-        pdl_level: Programmatic Dependency Launch (PDL) level.
         hilbert_swizzle: Whether Hilbert-curve thread block scheduling is
             used.
         k_group_size: Number of K-dimension tiles loaded and consumed per
@@ -328,18 +320,15 @@ struct HopperMatmulSM90Kernel[
     comptime num_consumer = (Self.num_threads // 128) - 1
     comptime num_consumer_threads = Self.num_consumer * 128
 
-    comptime num_m_mmas = Self.BM // Self.wgmma_shape[0] // Self.num_consumer
-    comptime num_n_mmas = Self.BN // Self.wgmma_shape[1]
+    comptime num_m_mmas = (
+        Self.BM // Int(Self.wgmma_shape[0]) // Self.num_consumer
+    )
+    comptime num_n_mmas = Self.BN // Int(Self.wgmma_shape[1])
 
     comptime accum_type = get_accum_type[Self.a_type]()
-    comptime c_frag_size = Self.wgmma_shape[0] * Self.wgmma_shape[1] // 128
-
-    comptime a_smem_layout = tile_layout_k_major[
-        Self.a_type, Self.BM, Self.BK, Self.a_swizzle
-    ]()
-    comptime b_smem_layout = tile_layout_k_major[
-        Self.b_type, Self.BN, Self.BK, Self.b_swizzle
-    ]()
+    comptime c_frag_size = (
+        Int(Self.wgmma_shape[0]) * Int(Self.wgmma_shape[1]) // 128
+    )
 
     comptime adjusted_num_pipeline_stages = Self.num_pipeline_stages // Self.k_group_size
 
@@ -356,7 +345,7 @@ struct HopperMatmulSM90Kernel[
         Self.accum_type,
         type_of(Self.AccumRegTileLayout),
         MutUntrackedOrigin,
-        address_space=.LOCAL,
+        address_space=.local,
     ]
 
     comptime cluster_size = Int(
@@ -370,8 +359,8 @@ struct HopperMatmulSM90Kernel[
         Self.BM,
         Self.BN,
         Self.BK,
-        Self.c_smem_layout.shape[0].value(),  # WG_BM
-        Self.c_smem_layout.shape[1].value(),  # WG_BN
+        Self.c_smem_rows,  # WG_BM
+        Self.c_smem_cols,  # WG_BN
         Self.num_pipeline_stages,
         Self.k_group_size,
         128,  # swizzle_bytes (matches TensorMapSwizzle.SWIZZLE_128B default)
@@ -444,9 +433,6 @@ struct HopperMatmulSM90Kernel[
     def finalize_kernel():
         """Common finalization for all kernel variants."""
 
-        comptime if Self.pdl_level >= PDLLevel.OVERLAP_AT_END:
-            launch_dependent_grids()
-
         # Synchronize all thread blocks in the cluster before kernel exit
         # to ensure shared memory isn't deallocated while other blocks are still using it
         comptime if Self.cluster_size > 1:
@@ -455,8 +441,8 @@ struct HopperMatmulSM90Kernel[
     @staticmethod
     @inline(.always)
     def multicast_mask(rank_m: Int, rank_n: Int) -> Tuple[Int32, Int32]:
-        comptime CLUSTER_N = Self.cluster_shape[0]
-        comptime CLUSTER_M = Self.cluster_shape[1]
+        comptime CLUSTER_N = Int(Self.cluster_shape[0])
+        comptime CLUSTER_M = Int(Self.cluster_shape[1])
 
         # Setup multicast masks for cluster-wide data distribution
         var multicast_column_mask = 0
@@ -465,10 +451,8 @@ struct HopperMatmulSM90Kernel[
             multicast_column_mask |= Int(1 << (i * CLUSTER_N))
         multicast_column_mask <<= rank_n
 
-        var multicast_row_mask = ((1 << CLUSTER_N) - 1) << (
-            Int32(rank_m) * CLUSTER_N
-        )
-        return (multicast_row_mask, Int32(multicast_column_mask))
+        var multicast_row_mask = ((1 << CLUSTER_N) - 1) << (rank_m * CLUSTER_N)
+        return (Int32(multicast_row_mask), Int32(multicast_column_mask))
 
     @staticmethod
     @inline(.always)
@@ -526,7 +510,7 @@ struct HopperMatmulSM90Kernel[
     @inline(.always)
     def allocate_accum_reg_tile() -> Self.AccumRegTile:
         """Allocates one WGMMA accumulator tile in registers."""
-        return stack_allocation[Self.accum_type, address_space=.LOCAL](
+        return stack_allocation[Self.accum_type, address_space=.local](
             Self.AccumRegTileLayout
         )
 
@@ -592,7 +576,7 @@ struct HopperMatmulSM90Kernel[
     @inline(.always)
     def get_block_swizzle(
         lut_ptr: OptionalReg[MutPointer[UInt32, MutAnyOrigin]] = None,
-    ) -> IndexList[2, element_type=.uint32]:
+    ) -> Tuple[UInt32, UInt32]:
         """Calculate block swizzle for better L2 cache locality.
 
         Args:
@@ -610,16 +594,16 @@ struct HopperMatmulSM90Kernel[
                 var packed = lut_ptr.unsafe_value()[linear]
                 var new_x = packed & 0xFFFF
                 var new_y = packed >> 16
-                return Index[dtype=.uint32](new_x, new_y)
+                return (new_x, new_y)
             else:
                 # Default swizzling pattern for L2 cache optimization
                 return block_swizzle(
-                    Index[dtype=.uint32](block_idx.x, block_idx.y),
-                    Index[dtype=.uint32](grid_dim.x, grid_dim.y),
+                    (UInt32(block_idx.x), UInt32(block_idx.y)),
+                    (UInt32(grid_dim.x), UInt32(grid_dim.y)),
                 )
         else:
             # Multi-cluster mode: no swizzling (handled by hardware)
-            return Index[dtype=.uint32](block_idx.x, block_idx.y)
+            return (UInt32(block_idx.x), UInt32(block_idx.y))
 
     @staticmethod
     @inline(.always)
@@ -632,7 +616,7 @@ struct HopperMatmulSM90Kernel[
         has_compute_fn: Bool = False,
     ](
         c_tma_op: TMATensorTile[Self.c_type, _, _],
-        c: TileTensor[mut=True, Self.c_type, address_space=.GENERIC, ...],
+        c: TileTensor[mut=True, Self.c_type, address_space=.generic, ...],
         c_tile: Self.SMem.CTile,
         output_reg_tile: Self.AccumRegTile,
         warp_group_thread_idx: Int,
@@ -675,7 +659,11 @@ struct HopperMatmulSM90Kernel[
             BM=Self.BM,
             BN=Self.BN,
             swizzle=Self.c_swizzle,
-            wgmma_shape=Self.wgmma_shape,
+            wgmma_shape=(
+                Self.wgmma_shape[0],
+                Self.wgmma_shape[1],
+                Self.wgmma_shape[2],
+            ),
             num_consumer=Self.num_consumer,
             use_tma_store=Self.use_tma_store,
             swapAB=Self.swapAB,
@@ -712,7 +700,7 @@ struct HopperMatmulSM90Kernel[
             a_tile_shape,
             a_desc_shape,
             BK=Self.BK,
-            cluster_size=Self.cluster_shape[0],
+            cluster_size=Int32(Self.cluster_shape[0]),
             use_partitioned_multicast=Self.partitioned_multicast,
         ],
         TileLoaderTMA[
@@ -721,7 +709,7 @@ struct HopperMatmulSM90Kernel[
             b_tile_shape,
             b_desc_shape,
             BK=Self.BK,
-            cluster_size=Self.cluster_shape[1],
+            cluster_size=Int32(Self.cluster_shape[1]),
             use_partitioned_multicast=Self.partitioned_multicast,
         ],
     ]:
@@ -735,12 +723,12 @@ struct HopperMatmulSM90Kernel[
         )
         var a_loader = TileLoaderTMA[
             BK=Self.BK,
-            cluster_size=Self.cluster_shape[0],
+            cluster_size=Int32(Self.cluster_shape[0]),
             use_partitioned_multicast=Self.partitioned_multicast,
         ](Pointer(to=a_tma_op), rank_n, UInt16(a_multicast_mask))
         var b_loader = TileLoaderTMA[
             BK=Self.BK,
-            cluster_size=Self.cluster_shape[1],
+            cluster_size=Int32(Self.cluster_shape[1]),
             use_partitioned_multicast=Self.partitioned_multicast,
         ](Pointer(to=b_tma_op), rank_m, UInt16(b_multicast_mask))
         return (a_loader, b_loader)
@@ -756,10 +744,10 @@ struct HopperMatmulSM90Kernel[
         ](),
     ](
         a: TileTensor[
-            Self.a_type, Self.a_layout, ImmutAnyOrigin, Engine=Self.a_engine
+            Self.a_type, Self.a_layout, ImmAnyOrigin, Engine=Self.a_engine
         ],
         b: TileTensor[
-            Self.b_type, Self.b_layout, ImmutAnyOrigin, Engine=Self.b_engine
+            Self.b_type, Self.b_layout, ImmAnyOrigin, Engine=Self.b_engine
         ],
     ) -> Tuple[
         TileLoaderCPAsync[
@@ -882,7 +870,11 @@ struct HopperMatmulSM90Kernel[
         MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](
             Int32(Self.num_threads)
         ),
-        `nvvm.cluster_dim`=Self.cluster_shape,
+        `nvvm.cluster_dim`=StaticTuple[Int32, 3](
+            Int32(Self.cluster_shape[0]),
+            Int32(Self.cluster_shape[1]),
+            Int32(Self.cluster_shape[2]),
+        ),
     )
     @__name(
         t"sm90_matmul_{Self.a_type}_{Self.b_type}_{Self.c_type}_{Self.transpose_b}",
@@ -909,10 +901,10 @@ struct HopperMatmulSM90Kernel[
         b_tma_op: TMATensorTile[Self.b_type, b_tile_shape, b_desc_shape],
         c_tma_op: TMATensorTile[Self.c_type, c_tile_shape, c_desc_shape],
         a: TileTensor[
-            Self.a_type, a_tensor_layout, ImmutAnyOrigin, Engine=Self.a_engine
+            Self.a_type, a_tensor_layout, ImmAnyOrigin, Engine=Self.a_engine
         ],
         b: TileTensor[
-            Self.b_type, b_tensor_layout, ImmutAnyOrigin, Engine=Self.b_engine
+            Self.b_type, b_tensor_layout, ImmAnyOrigin, Engine=Self.b_engine
         ],
         c: TileTensor[
             Self.c_type, c_tensor_layout, MutAnyOrigin, Engine=Self.c_engine
@@ -971,7 +963,7 @@ struct HopperMatmulSM90Kernel[
         var wgmma_op = Self.WgmmaOp()
         ref smem = external_memory[
             UInt8,
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=128,
         ]().unsafe_bitcast[Self.SMem]()[]
 
@@ -1000,19 +992,12 @@ struct HopperMatmulSM90Kernel[
 
         # Calculate block swizzle
         var block_idx_swizzle = Self.get_block_swizzle(lut_ptr)
-        var m_coord = block_idx_swizzle[1] * Self.BM
-        var n_coord = block_idx_swizzle[0] * Self.BN
+        var m_coord = Int(block_idx_swizzle[1]) * Self.BM
+        var n_coord = Int(block_idx_swizzle[0]) * Self.BN
 
         # Split thread blocks into producer and consumer warp groups
         if warp_group_idx == 0:
             # Producer warp group
-
-            # Check and wait for PDL grids if needed
-            comptime if (
-                Self.pdl_level > PDLLevel.OFF
-                and Self.pdl_level != PDLLevel.NO_WAIT_OVERLAP_AT_END
-            ):
-                wait_on_dependent_grids()
 
             _ = Self.setup_producer()
 
@@ -1062,8 +1047,8 @@ struct HopperMatmulSM90Kernel[
                 warp_group_thread_idx,
                 local_warp_group_idx,
                 thread_idx.x - WARPGROUP_SIZE,
-                block_idx_swizzle[1],
-                block_idx_swizzle[0],
+                Int(block_idx_swizzle[1]),
+                Int(block_idx_swizzle[0]),
                 epilogue_fn,
                 compute_fn,
             )
@@ -1075,7 +1060,11 @@ struct HopperMatmulSM90Kernel[
         MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](
             Int32(Self.num_threads)
         ),
-        `nvvm.cluster_dim`=Self.cluster_shape,
+        `nvvm.cluster_dim`=StaticTuple[Int32, 3](
+            Int32(Self.cluster_shape[0]),
+            Int32(Self.cluster_shape[1]),
+            Int32(Self.cluster_shape[2]),
+        ),
     )
     @__name(
         t"sm90_matmul_split_k_{Self.a_type}_{Self.b_type}_{Self.c_type}_{Self.transpose_b}",
@@ -1106,7 +1095,7 @@ struct HopperMatmulSM90Kernel[
         ],
         workspace_ptr: MutPointer[Scalar[Self.accum_type], MutAnyOrigin],
         locks_ptr: MutPointer[UInt8, MutAnyOrigin],
-        problem_shape: IndexList[3],
+        problem_shape: Coord[Int, Int, Int],
         epilogue_fn: EpilogueFnType,
         compute_fn: ComputeFnType,
     ):
@@ -1161,7 +1150,7 @@ struct HopperMatmulSM90Kernel[
         var wgmma_op = Self.WgmmaOp()
         ref smem = external_memory[
             UInt8,
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=128,
         ]().unsafe_bitcast[Self.SMem]()[]
 
@@ -1195,20 +1184,20 @@ struct HopperMatmulSM90Kernel[
         comptime workspace_layout = row_major[NUM_TILES, Self.BM, Self.BN]()
         var reduction_workspace = TileTensor(workspace_ptr, workspace_layout)
 
-        comptime CLUSTER_N = Self.cluster_shape[0]
-        comptime CLUSTER_M = Self.cluster_shape[1]
+        comptime CLUSTER_N = Int(Self.cluster_shape[0])
+        comptime CLUSTER_M = Int(Self.cluster_shape[1])
 
         var scheduler = SplitKTileScheduler[
-            Index(N, K),
+            (N, K),
             Self.block_tile_shape,
             UInt32(splits),
             UInt32(Self.num_consumer),
             UInt32(Self.num_pipeline_stages),
-            Index(CLUSTER_M, CLUSTER_N),
+            (Int(CLUSTER_M), Int(CLUSTER_N)),
             raster_order,
         ](
             problem_shape,
-            Index(rank_m, rank_n),
+            Coord(rank_m, rank_n),
             locks_ptr,
         )
 
@@ -1311,7 +1300,11 @@ struct HopperMatmulSM90Kernel[
         MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](
             Int32(Self.num_threads)
         ),
-        `nvvm.cluster_dim`=Self.cluster_shape,
+        `nvvm.cluster_dim`=StaticTuple[Int32, 3](
+            Int32(Self.cluster_shape[0]),
+            Int32(Self.cluster_shape[1]),
+            Int32(Self.cluster_shape[2]),
+        ),
     )
     @__name(
         t"sm90_matmul_grouped_{Self.a_type}_{Self.b_type}_{Self.c_type}_{Self.transpose_b}",
@@ -1413,7 +1406,7 @@ struct HopperMatmulSM90Kernel[
         var wgmma_op = Self.WgmmaOp()
         ref smem = external_memory[
             UInt8,
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=128,
         ]().unsafe_bitcast[Self.SMem]()[]
 
@@ -1445,7 +1438,7 @@ struct HopperMatmulSM90Kernel[
         # The block may be OOB because we create blocks based the maximum
         # number of tokens per expert.
         var M = a_offsets[block_idx.z + 1][0] - a_offsets[block_idx.z][0]
-        if UInt32(block_idx_swizzle[1] * Self.BM) >= M:
+        if block_idx_swizzle[1] * UInt32(Self.BM) >= M:
             return
 
         var a_start_row = a_offsets[block_idx.z][0]
@@ -1458,8 +1451,8 @@ struct HopperMatmulSM90Kernel[
         comptime N = Self.c_layout.static_shape[1]
         var b_start_row = expert * Int32(N)
 
-        comptime CLUSTER_N = Self.cluster_shape[0]
-        comptime CLUSTER_M = Self.cluster_shape[1]
+        comptime CLUSTER_N = Int(Self.cluster_shape[0])
+        comptime CLUSTER_M = Int(Self.cluster_shape[1])
 
         # Split thread blocks into producer and consumer warp groups
         if warp_group_idx == 0:
@@ -1469,11 +1462,13 @@ struct HopperMatmulSM90Kernel[
             if warp_id == 0 and lane_predicate and not skip_matmul:
                 var m_coord = (
                     block_idx.y * Self.BM if CLUSTER_N
-                    > 1 else Int(a_start_row) + block_idx_swizzle[1] * Self.BM
+                    > 1 else Int(a_start_row)
+                    + Int(block_idx_swizzle[1]) * Self.BM
                 )
                 var n_coord = (
                     block_idx.x * Self.BN if CLUSTER_M
-                    > 1 else Int(b_start_row) + block_idx_swizzle[0] * Self.BN
+                    > 1 else Int(b_start_row)
+                    + Int(block_idx_swizzle[0]) * Self.BN
                 )
 
                 if warp_id == 0 and lane_predicate:
@@ -1524,9 +1519,10 @@ struct HopperMatmulSM90Kernel[
             comptime if has_compute_fn or has_epilogue_fn:
                 # `c_by_expert` indexes this group's rows from 0; the
                 # epilogues take rows of all of `c`.
-                var c_ptr = c.ptr
+                var c_ptr = c.unsafe_ptr()
 
                 @inline(.always)
+                @__allow_legacy_any_origin_fields
                 def group_epilogue_fn[
                     dtype: DType, width: SIMDLength, *, alignment: Int
                 ](idx: Coord, val: SIMD[dtype, width]) {
@@ -1561,8 +1557,8 @@ struct HopperMatmulSM90Kernel[
                     warp_group_thread_idx,
                     local_warp_group_idx,
                     thread_idx.x - WARPGROUP_SIZE,
-                    block_idx_swizzle[1],
-                    block_idx_swizzle[0],
+                    Int(block_idx_swizzle[1]),
+                    Int(block_idx_swizzle[0]),
                     group_epilogue_fn,
                 )
             else:
@@ -1574,8 +1570,8 @@ struct HopperMatmulSM90Kernel[
                     warp_group_thread_idx,
                     local_warp_group_idx,
                     thread_idx.x - WARPGROUP_SIZE,
-                    block_idx_swizzle[1],
-                    block_idx_swizzle[0],
+                    Int(block_idx_swizzle[1]),
+                    Int(block_idx_swizzle[0]),
                 )
 
         Self.finalize_kernel()
@@ -1766,7 +1762,7 @@ def find_K_alignment_upto_16B(row_bytes_arg: Int) -> Int:
     var row_bytes = row_bytes_arg
     var alignment = 1
 
-    comptime for i in range(4):
+    for _ in range(4):
         # Check if current alignment divides evenly
         if row_bytes & 1 == 1:
             return alignment

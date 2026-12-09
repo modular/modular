@@ -16,7 +16,6 @@ struct BottomK:
     def execute[
         dtype: DType,
         rank: Int,
-        target: StaticString,
     ](
         values: OutputTensor[dtype=dtype, rank=rank, ...],
         indices: OutputTensor[dtype=DType.int64, rank=rank, ...],
@@ -26,7 +25,7 @@ struct BottomK:
         sorted: Scalar[DType.bool],
         ctx: DeviceContext,
     ) raises:
-        top_k[largest=False, target=target](
+        top_k[largest=False](
             input.to_tile_tensor[DType.int64](),
             Int(k),
             Int(axis),
@@ -43,8 +42,8 @@ def bottom_k_shape(
     k: Scalar,
     axis: Scalar,
     sorted: Scalar[.bool],
-) raises -> IndexList[type_of(input).rank]:
-    return rebind[IndexList[type_of(input).rank]](
+) raises -> DynamicCoord[.int, type_of(input).rank]:
+    return rebind[DynamicCoord[.int, type_of(input).rank]](
         top_k_shape_impl(input.to_tile_tensor(), Int(k), Int(axis))
     )
 ```
@@ -72,7 +71,7 @@ Right now we have two supported functions (plus one special thing for PT):
 ```mojo
 def execute()
 @extensibility.register_shape_function("mo.bottom_k")
-def bottom_k_shape() raises -> IndexList[rank]
+def bottom_k_shape() raises -> DynamicCoord[.int, rank]
 ```
 
 Execute implements the kernel body, while the shape function is used by the
@@ -143,8 +142,8 @@ list:
     one value).
   - The tensor must be on host
 
-**Any other structs will be done via opaque-type support** which should be as
-fully featured as the old API. We support both register and memory-only types.
+Any other struct, as an argument or a return type, is unsupported. A graph op
+that uses such a kernel fails with an error that names the type.
 
 **Example:**
 
@@ -164,9 +163,6 @@ struct MyOp:
         input: InputTensor[dtype=output.dtype, rank=output.rank],
 
         mutable_input: MutableInputTensor[dtype=output.dtype, rank=output.rank]
-
-        # Handled via opaque type support
-        cache: MyCacheStruct,
 
         # Syntax sugar over index_tensor[0]
         index: Scalar,
@@ -190,32 +186,36 @@ traits rather than `ManagedTensorSlice` or its aliases:
 
 These arguments carry no IO-role, fusion, access, or stable marker. For
 example, `convert_e4m3fn_to_e4m3fnuz_shape` in
-`max/kernels/src/graph_compiler/builtin_kernels/conv.mojo` reads only the input
-shape:
+`max/kernels/src/graph_compiler/builtin_kernels/conv/__init__.mojo` reads only
+the input shape:
 
 ```mojo
-@extensibility.register_shape_function("mo.convert_e4m3fn_to_e4m3fnuz")
+@extensibility.register_shape_function("quantization.convert_e4m3fn_to_e4m3fnuz")
 def convert_e4m3fn_to_e4m3fnuz_shape(
     input: Some[Tensor],
-) -> IndexList[type_of(input).rank]:
-    return rebind[IndexList[type_of(input).rank]](
-        coord_to_index_list(input.shape().tuple())
-    )
+) -> type_of(input.shape()):
+    return input.shape()
 ```
+
+A shape function returns its output shape as a `Coord`, as here. Returning
+the argument's own `Coord` needs no conversion. A computed shape is a
+`DynamicCoord[DType.int, rank]`. The graph compiler rejects a shape function
+that returns any other type, such as an `IndexList`.
 
 ### **Parameters Supported**
 
 - We assume all included parameters can be inferred from the input arguments.
 - If a parameter cannot be inferred from the input arguments solely, there are
 many workarounds so please contact us.
-- We do not support parameterized opaque types at the moment (both in the API
-and in our stack).
 
 We have a few “special parameters” the compiler always knows how to handle:
 
-- **target: StaticString** which might be “cpu” or “gpu” and can be used for
-specializing code for devices. This corresponds to the **device annotated on
-the associated MO op.** `mo.add(...) {device = **gpu:0**}`
+- **Device target:** a kernel that needs to specialize for a device takes a
+`ctx: DeviceContext` argument and reads `ctx.target`, for example
+`ctx.target.is_gpu()`. The context corresponds to the **device annotated on the
+associated MO op.** `mo.add(...) {device = **gpu:0**}`. The former
+`target: StaticString` parameter is no longer supported, and the graph compiler
+reports an error for a kernel that declares it.
 - **synchronous: Bool** if the graph compiler chooses to run this kernel
 synchronously, this will be true. The heuristic meaning behind this being true
 is “there is not a lot of computation.” This is often used to dispatch to a
@@ -232,9 +232,7 @@ The `ManagedTensorSlice` provides aliases for the commonly accessed compile-time
 information of each tensor.
 
 ```python
-def execute[
-    target: StaticString
-](
+def execute(
     output: OutputTensor,
     input: InputTensor[dtype=output.dtype, rank=output.rank],
     ctx: DeviceContext,
@@ -292,7 +290,7 @@ struct TensorMutatingOperation:
     @inline(.always)
     @staticmethod
     def execute[
-        dtype: DType, target: StaticString
+        dtype: DType
     ](
         #These are all "inputs" to the graph-api operation
         mutable_input: MutableInputTensor[dtype=dtype, rank=6],
@@ -317,7 +315,7 @@ struct Struct_paged_kv_cache_collection_h8_d128_bshd:
     @inline(.always)
     @staticmethod
     def execute[
-        dtype: DType, target: StaticString
+        dtype: DType
     ](
         blocks: InputTensor[dtype, 6],
         cache_lengths: InputTensor[DType.uint32, 1],
@@ -400,10 +398,10 @@ The remaining useful knowledge is how to properly invoke this custom op to
 match with the registered kernel. Here an example is prudent:
 
 ```llvm
-# 3 SSA outputs, 3 SSA Inputs
-%dps0, %dps1, %out_value = mo.custom [symbol = "MyOp"](%in1, %in2, %in3)
- : (!mo.tensor, !mo.tensor, !mo.opaque<"OutputTy">)
-   -> (!mo.tensor, !mo.tensor, !mo.tensor)
+# 2 SSA outputs, 3 SSA Inputs
+%dps0, %dps1 = mo.custom [symbol = "MyOp"](%in1, %in2, %in3)
+ : (!mo.tensor, !mo.tensor, !mo.tensor)
+   -> (!mo.tensor, !mo.tensor)
 ```
 
 This maps to:
@@ -418,13 +416,12 @@ struct MyOp:
      in1: InputTensor,
      in2: InputTensor,
      in3: InputTensor,
-   ) -> OutputTy:
+   ):
     ...
-   var out_value = ...
-   return out_value
 ```
 
-AKA: the dps outputs come “first”, followed by the return by value outputs.
+The DPS outputs come first, followed by the inputs. A kernel returns nothing:
+it writes every result through an output argument.
 
 To see support for variadic returns (of which we only support
 ManagedTensorSlice): see “mo.split” and “mo.concat” implementations.
@@ -443,10 +440,8 @@ struct MyOp:
      in1: InputTensor,
      in2: MutableInputTensor,
      in3: InputTensor,
-   ) -> OutputTy:
+   ):
     ...
-   var out_value = ...
-   return out_value
 ```
 
 Chains should be used in the graph api level to order side-effects in places
@@ -460,8 +455,8 @@ however.
 ```llvm
 %chain_in: !mo.chain
 %chain_out: !mo.chain
-%dps0, %dps1, %out_value, **%chain_out** =
+%dps0, %dps1, **%chain_out** =
  mo.custom [symbol = "MyOp"](%in1, %in2, %in3, **%chain_in**)
- : (!mo.tensor, !mo.tensor, !mo.opaque<"OutputTy">, !mo.chain)
-   -> (!mo.tensor, !mo.buffer, !mo.tensor, !mo.chain)
+ : (!mo.tensor, !mo.buffer, !mo.tensor, !mo.chain)
+   -> (!mo.tensor, !mo.tensor, !mo.chain)
 ```

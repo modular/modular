@@ -39,6 +39,7 @@ architecture.
 
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
 from std.collections import Array, Optional
+from std.bit import count_trailing_zeros
 from std.math import align_up, ceildiv
 from std.memory import Pointer, bitcast
 from max.gpu.compute.mma import st_matrix
@@ -81,7 +82,6 @@ from layout.tma_async import PipelineState
 from layout import (
     Coord,
     Idx,
-    Layout,
     DefaultEngine,
     RowMajorLayout,
     TensorLayout,
@@ -94,9 +94,9 @@ from structured_kernels.tile_types import (
     TmaOpType,
     static_row_major,
 )
-from layout.tile_layout import Layout as TileLayout, _IntToComptimeInt
+from layout.layout import Layout, _IntToComptimeInt
+from layout.layout import row_major as tt_row_major
 
-from std.utils.index import IndexList
 from std.utils.static_tuple import StaticTuple
 
 from std.math import recip
@@ -140,7 +140,6 @@ from ..structured_kernels.tile_pipeline import (
     BlockScaledTilePayload,
 )
 from structured_kernels.pipeline import ProducerConsumerPipeline
-from ..structured_kernels.epilogue_components import AccumBarrier
 from ..structured_kernels.tmem import (
     BlockScaledTmem,
     TmemAllocation,
@@ -257,7 +256,7 @@ pipeline is well-fed; a large one means the warp is starved.
 
 MMA wait decomposition (per tile i):
     output_wait = T_MMA_OUTPUT_ACQ - T_MMA_DISPATCH  (wait on EPI to
-                  release output-pipeline slot via AccumBarrier.arrive)
+                  release output-pipeline slot via arrive_consumer)
     input_wait  = T_MMA_INPUT_ACQ  - T_MMA_OUTPUT_ACQ (wait on TMA load
                   data to land for k_tile=0)
     sfb_wait    = T_MMA_START      - T_MMA_INPUT_ACQ (wait on SFB-load
@@ -469,10 +468,6 @@ struct NullSwiGLUOutput[
     ):
         pass
 
-    @staticmethod
-    def get_type_name() -> String:
-        return "NullSwiGLUOutput"
-
 
 struct RealSwiGLUOutput[
     # Output row stride in bytes. NVFP4: H/2. MXFP8: H.
@@ -517,25 +512,30 @@ struct RealSwiGLUOutput[
 
     comptime device_type: AnyType = Self
 
-    @__allow_legacy_any_origin_fields
-    var c_packed_ptr: MutPointer[UInt8, MutAnyOrigin]
+    var c_packed_ptr: MutPointer[UInt8, MutUntrackedOrigin]
 
-    @__allow_legacy_any_origin_fields
-    var c_swiglu_scales_ptr: MutPointer[Scalar[Self._sf_dtype], MutAnyOrigin]
+    var c_swiglu_scales_ptr: MutPointer[
+        Scalar[Self._sf_dtype], MutUntrackedOrigin
+    ]
 
-    @__allow_legacy_any_origin_fields
-    var c_input_scales_ptr: ImmPointer[Float32, ImmutAnyOrigin]
+    var c_input_scales_ptr: ImmPointer[Float32, ImmUntrackedOrigin]
 
     @inline(.always)
     def __init__(
         out self,
-        c_packed_ptr: MutPointer[UInt8, MutAnyOrigin],
-        c_swiglu_scales_ptr: MutPointer[Scalar[Self._sf_dtype], MutAnyOrigin],
-        c_input_scales_ptr: ImmPointer[Float32, ImmutAnyOrigin],
+        c_packed_ptr: MutPointer[UInt8, _],
+        c_swiglu_scales_ptr: MutPointer[Scalar[Self._sf_dtype], _],
+        c_input_scales_ptr: ImmPointer[Float32, _],
     ):
-        self.c_packed_ptr = c_packed_ptr
-        self.c_swiglu_scales_ptr = c_swiglu_scales_ptr
-        self.c_input_scales_ptr = c_input_scales_ptr
+        self.c_packed_ptr = c_packed_ptr.unsafe_origin_cast[
+            MutUntrackedOrigin
+        ]()
+        self.c_swiglu_scales_ptr = c_swiglu_scales_ptr.unsafe_origin_cast[
+            MutUntrackedOrigin
+        ]()
+        self.c_input_scales_ptr = c_input_scales_ptr.unsafe_origin_cast[
+            ImmUntrackedOrigin
+        ]()
 
     @inline(.always)
     def store_packed_byte(self, m: Int, byte_pos: Int, val: UInt8):
@@ -625,10 +625,6 @@ struct RealSwiGLUOutput[
     ):
         encoder.encode_fields[Self](self, target)
 
-    @staticmethod
-    def get_type_name() -> String:
-        return "RealSwiGLUOutput"
-
 
 # =============================================================================
 # Grouped1D1DMatmulKernel - Main kernel struct
@@ -652,7 +648,7 @@ struct Grouped1D1DMatmulKernel[
     # Static N dimension (expert output size)
     static_N: Int,
     # Cluster shape
-    cluster_shape: StaticTuple[Int32, 3] = StaticTuple[Int32, 3](1),
+    cluster_shape: Coord[Int, Int, Int] = Coord[Int, Int, Int](1, 1, 1),
     # Programmatic dependent launch level.
     pdl_level: PDLLevel = PDLLevel(),
     # When True, treats adjacent matmul-N column pairs (2i, 2i+1) as
@@ -691,6 +687,12 @@ struct Grouped1D1DMatmulKernel[
     # instead of gathering each block into one writer lane with shuffles.
     # Same output bytes; MXFP8 ignores it.
     swiglu_inplace_token_per_lane: Bool = False,
+    # When True, every warp finds the CTA's first tile with a warp scan of
+    # the group slots instead of lane 0's walk over them. The dispatch sets
+    # it for decode calls whose routed rows are fewer than their groups, so
+    # most slots are empty and the walk is long; False keeps the walk and
+    # compiles the kernel as before.
+    first_tile_scan: Bool = False,
     c_device_engine: TensorEngine = DefaultEngine[element_width=1],
     offsets_engine: TensorEngine = DefaultEngine[element_width=1],
     a_scale_offsets_engine: TensorEngine = DefaultEngine[element_width=1],
@@ -732,10 +734,10 @@ struct Grouped1D1DMatmulKernel[
         cluster_shape: 3D `(x, y, z)` cluster shape passed to the
             `nvvm.cluster_dim` metadata (defaults to `(1, 1, 1)`).
         pdl_level: Programmatic dependent launch level controlling
-            cross-grid ordering fences (defaults to `PDLLevel()`). Under
-            `OVERLAP_AT_BEGINNING` the load warp reads the routing tensors
-            and loads weight data before its wait, so the caller must make
-            both final before this grid launches.
+            cross-grid ordering fences (defaults to `PDLLevel.OVERLAP_AT_BEGINNING`). Every
+            level above `OFF` waits on the previous grid before reading any
+            tensor, routing included, and releases the next grid right
+            after the wait.
         fuse_swiglu: When `True`, treats adjacent matmul-N column pairs
             `(2i, 2i+1)` as `(gate, up)` and emits packed FP4/FP8 plus a
             5D scale tile instead of the BF16 GMEM store (defaults to
@@ -768,6 +770,8 @@ struct Grouped1D1DMatmulKernel[
             lane quantizes and stores one token's SF block; the output
             bytes are unchanged and MXFP8 ignores it (defaults to
             `False`).
+        first_tile_scan: When True, every warp finds its CTA's first tile
+            with a warp scan of the group slots; False keeps lane 0's walk.
         c_device_engine: Engine of the C `TileTensor`.
         offsets_engine: Engine of the per-expert offsets
             `TileTensor`.
@@ -893,7 +897,11 @@ struct Grouped1D1DMatmulKernel[
         Self.sfb_dtype,
         Self.config.scaling_kind,
         Self.config.block_tile_shape,
-        Self.config.mma_shape,
+        (
+            Self.config.mma_shape[0],
+            Self.config.mma_shape[1],
+            Self.config.mma_shape[2],
+        ),
         accum_type=Self.accum_type,
         cta_group=Self.cta_group,
         cluster_shape=Self.config.cluster_shape,
@@ -910,18 +918,10 @@ struct Grouped1D1DMatmulKernel[
         Self.b_type,
         Self.sfa_dtype,
         Self.sfb_dtype,
-        IndexList[2](
-            Self.SmemType.Core.BM, Self.SmemType.Core.BK
-        ),  # A tile shape
-        IndexList[2](
-            Self.SmemType.Core.BN, Self.SmemType.Core.BK
-        ),  # B tile shape
-        IndexList[2](
-            Self.SmemType.Core.SFA_DIM0, Self.SmemType.Core.SFA_DIM1
-        ),  # SFA shape
-        IndexList[2](
-            Self.SmemType.Core.SFB_DIM0, Self.SmemType.Core.SFB_DIM1
-        ),  # SFB shape
+        (Self.SmemType.Core.BM, Self.SmemType.Core.BK),  # A tile shape
+        (Self.SmemType.Core.BN, Self.SmemType.Core.BK),  # B tile shape
+        (Self.SmemType.Core.SFA_DIM0, Self.SmemType.Core.SFA_DIM1),  # SFA shape
+        (Self.SmemType.Core.SFB_DIM0, Self.SmemType.Core.SFB_DIM1),  # SFB shape
         Self.SmemType.Core.num_pipeline_stages,
     ]
 
@@ -982,7 +982,11 @@ struct Grouped1D1DMatmulKernel[
         a_type=Self.a_type,
         accum_type=Self.accum_type,
         block_tile_shape=Self.config.block_tile_shape,
-        mma_shape=Self.config.mma_shape,
+        mma_shape=(
+            Self.config.mma_shape[0],
+            Self.config.mma_shape[1],
+            Self.config.mma_shape[2],
+        ),
         opc=Self.opc,
         c_swizzle=Self.config.c_swizzle,
         transpose_c=Self.config.AB_swapped,
@@ -1038,10 +1042,10 @@ struct Grouped1D1DMatmulKernel[
     comptime b_expected_bytes = Self.BN * Self.BK * size_of[
         Self.b_type
     ]() // Self.b_gmem_bytes_per_elem_recip
-    comptime sfa_expected_bytes = Self.SmemType.Core.sfa_smem_layout.size() * size_of[
+    comptime sfa_expected_bytes = Self.SmemType.Core.sfa_smem_layout.static_product * size_of[
         Self.sfa_dtype
     ]()
-    comptime sfb_expected_bytes = Self.SmemType.Core.sfb_smem_layout.size() * size_of[
+    comptime sfb_expected_bytes = Self.SmemType.Core.sfb_smem_layout.static_product * size_of[
         Self.sfb_dtype
     ]()
 
@@ -1285,7 +1289,7 @@ struct Grouped1D1DMatmulKernel[
     @staticmethod
     @inline(.always)
     def _load_sched_ctx(
-        ref[AddressSpace.SHARED] smem: Self.SmemType, slot_idx: Int
+        ref[AddressSpace.shared] smem: Self.SmemType, slot_idx: Int
     ) -> GroupedWorkContext1D1D:
         var s_m: UInt32 = 0
         var s_n: UInt32 = 0
@@ -1318,7 +1322,7 @@ struct Grouped1D1DMatmulKernel[
     @staticmethod
     @inline(.always)
     def _consume_sched_ctx(
-        ref[AddressSpace.SHARED] smem: Self.SmemType,
+        ref[AddressSpace.shared] smem: Self.SmemType,
         mut sched_ci: Int,
         mut sched_phase: UInt32,
     ) -> GroupedWorkContext1D1D:
@@ -1346,12 +1350,20 @@ struct Grouped1D1DMatmulKernel[
 
         Each consumer warp calls this independently at kernel start,
         eliminating the latency of waiting for the scheduler warp to
-        publish slot 0. Lane 0 scans the group slots here and
-        broadcasts the result. The warp lookup stays with the scheduler
-        warp so its priming is paid once per CTA. With
-        `read_expert_scale=False` the context's expert scale is 1 and
-        `expert_scales` is not read.
+        publish slot 0. With `first_tile_scan` the whole warp scans the
+        group slots (`_iter0_warp_scan`): a decode call can list every
+        local expert as a slot, most of them empty, and the serial walk
+        over them was a fixed few microseconds of each call. Without it
+        lane 0 walks the slots and broadcasts the result, the code as it
+        was. The warp lookup stays with the scheduler warp so its priming
+        is paid once per CTA. With `read_expert_scale=False` the
+        context's expert scale is 1 and `expert_scales` is not read.
         """
+        comptime if Self.first_tile_scan:
+            return Self._iter0_warp_scan[read_expert_scale](
+                num_active_experts, a_offsets, expert_ids, expert_scales
+            )
+
         var s_m: UInt32 = 0
         var s_n: UInt32 = 0
         var s_gidx: UInt32 = 0
@@ -1389,6 +1401,93 @@ struct Grouped1D1DMatmulKernel[
         )
 
     @staticmethod
+    @no_inline
+    def _iter0_warp_scan[
+        read_expert_scale: Bool
+    ](
+        num_active_experts: Int,
+        a_offsets: Self.OffsetsTile,
+        expert_ids: Self.ExpertIdsTile,
+        expert_scales: Self.ExpertScalesTile,
+    ) -> GroupedWorkContext1D1D:
+        """This CTA's first tile, the slots scanned by the whole warp.
+
+        Round r covers slots 32 r .. 32 r + 31, one per lane; the next
+        round's offsets and ids load while this round is scanned, so the
+        scan costs about one load latency plus a warp prefix sum per 32
+        slots, instead of two dependent loads per slot. The first slot
+        whose blocks pass this CTA's block owns it, in the same block
+        order as `GroupedWorkIterator1D1D`. Not inlined: every warp role
+        calls it, and one copy keeps it out of the instruction-fetch path.
+        """
+        comptime tile_m = UInt32(Self.WorkIterator.cta_group_tile_shape[0])
+        comptime tile_n = UInt32(Self.WorkIterator.cta_group_tile_shape[1])
+        comptime n_blocks = Self.WorkIterator.num_static_dim_blocks
+        var lane = Int(lane_id())
+        var nbi = UInt32(ufloordiv(block_idx.x, Self.config.cta_group))
+        var rounds = ceildiv(num_active_experts, WARP_SIZE)
+
+        var start: UInt32 = 0
+        var end: UInt32 = 0
+        var eid: Int32 = -1
+        if lane < num_active_experts:
+            start = a_offsets[lane][0]
+            end = a_offsets[lane + 1][0]
+            eid = expert_ids[lane][0]
+
+        var s_m: UInt32 = 0
+        var s_n: UInt32 = 0
+        var s_gidx: UInt32 = 0
+        var s_eid: Int32 = -1
+        var s_ms: UInt32 = 0
+        var s_me: UInt32 = 0
+        var s_scale: Float32 = 1.0
+        var carry: UInt32 = 0
+        for r in range(rounds):
+            var nxt_start: UInt32 = 0
+            var nxt_end: UInt32 = 0
+            var nxt_eid: Int32 = -1
+            var g_next = (r + 1) * WARP_SIZE + lane
+            if g_next < num_active_experts:
+                nxt_start = a_offsets[g_next][0]
+                nxt_end = a_offsets[g_next + 1][0]
+                nxt_eid = expert_ids[g_next][0]
+
+            var m_blocks: UInt32 = 0
+            if eid >= 0 and end > start:
+                m_blocks = ceildiv(end - start, tile_m)
+            var blocks = m_blocks * n_blocks
+            var incl = warp.prefix_sum(blocks)
+            var mask = warp.vote[.uint32](carry + incl > nbi)
+            if mask != 0:
+                var owner = count_trailing_zeros(mask)
+                var m: UInt32 = 0
+                var n: UInt32 = 0
+                var scale: Float32 = 1.0
+                if lane == Int(owner):
+                    var local = nbi - (carry + incl - blocks)
+                    m = (local % m_blocks) * tile_m + start
+                    n = (local / m_blocks) * tile_n
+                    comptime if read_expert_scale:
+                        scale = expert_scales[Int(eid)][0]
+                s_m = warp.shuffle_idx(m, owner)
+                s_n = warp.shuffle_idx(n, owner)
+                s_gidx = UInt32(r * WARP_SIZE) + owner
+                s_eid = warp.shuffle_idx(eid, owner)
+                s_ms = warp.shuffle_idx(start, owner)
+                s_me = warp.shuffle_idx(end, owner)
+                s_scale = warp.shuffle_idx(scale, owner)
+                break
+            carry += warp.shuffle_idx(incl, UInt32(WARP_SIZE - 1))
+            start = nxt_start
+            end = nxt_end
+            eid = nxt_eid
+
+        return GroupedWorkContext1D1D(
+            s_m, s_n, s_gidx, s_eid, s_ms, s_scale, s_me
+        )
+
+    @staticmethod
     @inline(.always)
     def _sched_terminal_slot() -> SchedulerSlot:
         return SchedulerSlot(
@@ -1422,7 +1521,7 @@ struct Grouped1D1DMatmulKernel[
     @staticmethod
     @inline(.always)
     def _compute_sched_slot(
-        ref[AddressSpace.SHARED] smem: Self.SmemType,
+        ref[AddressSpace.shared] smem: Self.SmemType,
         num_active_experts: Int,
         a_offsets: Self.OffsetsTile,
         expert_ids: Self.ExpertIdsTile,
@@ -1512,7 +1611,7 @@ struct Grouped1D1DMatmulKernel[
     @staticmethod
     @inline(.always)
     def _publish_sched_slot(
-        ref[AddressSpace.SHARED] smem: Self.SmemType,
+        ref[AddressSpace.shared] smem: Self.SmemType,
         slot_idx: Int,
         sched_slot: SchedulerSlot,
     ):
@@ -1523,7 +1622,13 @@ struct Grouped1D1DMatmulKernel[
 
     @staticmethod
     @inline(.always)
-    @__llvm_metadata(`nvvm.cluster_dim`=Self.cluster_shape)
+    @__llvm_metadata(
+        `nvvm.cluster_dim`=StaticTuple[Int32, 3](
+            Int32(Self.cluster_shape[0]),
+            Int32(Self.cluster_shape[1]),
+            Int32(Self.cluster_shape[2]),
+        )
+    )
     @__llvm_arg_metadata(a_tma_op, `nvvm.grid_constant`)
     @__llvm_arg_metadata(b_tma_op, `nvvm.grid_constant`)
     @__llvm_arg_metadata(c_tma_op, `nvvm.grid_constant`)
@@ -1550,7 +1655,7 @@ struct Grouped1D1DMatmulKernel[
         K: UInt32,
         # Raw SFB pointer and strides for cp.async path (MMA_N < 64 only).
         # When group_size < SF_MN_GROUP_SIZE, cp.async replaces TMA for SFB.
-        sfb_global_ptr: ImmPointer[Scalar[Self.sfb_dtype], ImmutAnyOrigin],
+        sfb_global_ptr: ImmPointer[Scalar[Self.sfb_dtype], ImmAnyOrigin],
         sfb_n_stride: Int32,
         sfb_k_tiles: Int32,
         # Fused-SwiGLU+quant output sink. Pass `NullSwiGLUOutput[]()` for
@@ -1629,7 +1734,7 @@ struct Grouped1D1DMatmulKernel[
         # ===== Shared Memory Setup =====
         ref smem = external_memory[
             UInt8,
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=128,
         ]().unsafe_bitcast[Self.SmemType]()[]
 
@@ -1734,7 +1839,7 @@ struct Grouped1D1DMatmulKernel[
         fence_mbarrier_init()
         cluster_sync()
 
-        # SAFE (PDLLevel.ON) tier: block-wide PDL fence fires after all SMEM
+        # Block-wide PDL fence fires after all SMEM
         # / barrier init but before any warp touches GMEM. Orders every
         # warp's subsequent _compute_iter0_ctx read of a_offsets /
         # expert_ids / expert_scales, the scheduler's direct reads, and all
@@ -1743,16 +1848,20 @@ struct Grouped1D1DMatmulKernel[
         # Past the fence, the CTA also releases the next grid. That grid's
         # CTAs then take SMs as ours retire instead of launching after our
         # last CTA, and its own wait still orders it after our writes.
-        comptime if Self.pdl_level == PDLLevel.ON:
+        #
+        # Nothing above this point may read a tensor an earlier grid writes:
+        # the routing tensors (`a_offsets`, `expert_ids`, `a_scale_offsets`)
+        # are often produced by the grid right before this one (the EP
+        # dispatch callback), and the expert id picks which weights to load.
+        # Under programmatic launch this grid can be resident while that
+        # grid is still running, so hoisting the first weight loads over the
+        # fence is unsound. A late-published routing table made it hang.
+        comptime assert (
+            Self.pdl_level != PDLLevel.NO_WAIT_OVERLAP_AT_END
+        ), "this kernel always waits on the previous grid; use ON"
+        comptime if Self.pdl_level > PDLLevel.OFF:
             wait_on_dependent_grids()
             launch_dependent_grids()
-        # OVERLAP_AT_BEGINNING: only the load warp runs ahead of the fence.
-        # Before its own wait it reads the routing tensors and loads weight
-        # data, which the caller guarantees are final at launch. Scales and
-        # activations load after the wait.
-        comptime if Self.pdl_level == PDLLevel.OVERLAP_AT_BEGINNING:
-            if not Self.WarpRole.is_load():
-                wait_on_dependent_grids()
 
         var mma_op = Self.MmaOp()
 
@@ -1768,8 +1877,7 @@ struct Grouped1D1DMatmulKernel[
                 var sched_ci: Int = 0
                 var sched_phase = UInt32(0)
                 # Iter 0: compute inline (no scheduler, no mbarrier). The load
-                # warp never uses the expert scale, and under
-                # OVERLAP_AT_BEGINNING it may not read it before its wait.
+                # warp never uses the expert scale.
                 var ctx = Self._compute_iter0_ctx[read_expert_scale=False](
                     _num_active_experts,
                     a_offsets,
@@ -1778,9 +1886,6 @@ struct Grouped1D1DMatmulKernel[
                 )
                 var prefetched_ctx = ctx
                 var has_prefetched_ctx = False
-                # The first tile fills every stage with weight data before the
-                # PDL wait, then adds the scales and activations.
-                var pdl_first_tile = True
                 # Per-tile counter for the load warp's pipeline trace.
                 # DCEs to nothing when `swiglu_enable_trace=False`.
                 var tile_idx_load: Int = 0
@@ -1804,67 +1909,18 @@ struct Grouped1D1DMatmulKernel[
                                 UInt64(global_perf_counter_ns()),
                             )
 
-                    var k_begin = 0
-                    comptime if Self.pdl_level == PDLLevel.OVERLAP_AT_BEGINNING:
-                        if pdl_first_tile:
-                            k_begin = min(
-                                num_k_iters, Self.num_group_pipeline_stages
-                            )
-                            for k_tile in range(k_begin):
-                                with producer.acquire() as tiles:
-                                    Self.load_input_tiles(
-                                        a_tma_op,
-                                        b_tma_op,
-                                        sfa_tma_op,
-                                        sfb_tma_op,
-                                        tiles,
-                                        peer_cta_coord,
-                                        ctx,
-                                        a_scale_offsets,
-                                        UInt32(
-                                            k_tile * Self.config.k_group_size
-                                        ),
-                                        elect_one_cta,
-                                        a_multicast_mask,
-                                        b_multicast_mask,
-                                        load_weights=True,
-                                        load_activations=False,
-                                        split_weight_scales=True,
-                                    )
-                            wait_on_dependent_grids()
-                            # The first tile starts the ring at stage 0.
-                            for k_tile in range(k_begin):
-                                Self.load_input_tiles(
-                                    a_tma_op,
-                                    b_tma_op,
-                                    sfa_tma_op,
-                                    sfb_tma_op,
-                                    producer.tiles_at(UInt32(k_tile)),
-                                    peer_cta_coord,
-                                    ctx,
-                                    a_scale_offsets,
-                                    UInt32(k_tile * Self.config.k_group_size),
-                                    elect_one_cta,
-                                    a_multicast_mask,
-                                    b_multicast_mask,
-                                    load_weights=False,
-                                    load_activations=True,
-                                    split_weight_scales=True,
-                                )
-                            pdl_first_tile = False
-
                     var next_ready = True
-                    if num_k_iters > k_begin:
+                    if num_k_iters > 0:
                         next_ready = producer.try_acquire()
 
-                    for k_tile in range(k_begin, num_k_iters):
+                    for k_tile in range(num_k_iters):
                         with producer.acquire_if_needed(next_ready) as tiles:
                             # T_LOAD_START tile i: AFTER producer-slot
                             # acquire, just before the first actual TMA
                             # issue. Real-work start.
                             comptime if Self.swiglu_enable_trace:
                                 if (
-                                    k_tile == k_begin
+                                    k_tile == 0
                                     and tile_idx_load < SWIGLU_MAX_TRACED_TILES
                                     and lane_id() == 0
                                 ):
@@ -1993,7 +2049,7 @@ struct Grouped1D1DMatmulKernel[
                         with mma_ctx.output_pipeline.producer() as output_stage:
                             # T_MMA_OUTPUT_ACQ tile i: AFTER output-pipeline
                             # producer slot has been acquired (i.e. EPI[i-2]
-                            # has called AccumBarrier.arrive on its
+                            # has called arrive_consumer on its
                             # consumer_mbar); BEFORE input acquire or any
                             # MMA work. Slot 112 + i.
                             comptime if Self.swiglu_enable_trace:
@@ -2217,9 +2273,6 @@ struct Grouped1D1DMatmulKernel[
 
                     ctx = Self._consume_sched_ctx(smem, sched_ci, sched_phase)
 
-                comptime if Self.pdl_level > PDLLevel.ON:
-                    launch_dependent_grids()
-
         # ===== SFB TMA LOAD WARP (MMA_N < 64 only) =====
         # Dedicated warp that loads SFB scale factors from GMEM to SMEM.
         # Dynamically chooses TMA or cp.async based on group_size:
@@ -2339,7 +2392,7 @@ struct Grouped1D1DMatmulKernel[
                                     ](
                                         sfb_global_ptr.unsafe_offset(
                                             global_offset
-                                        ).unsafe_address_space_cast[.GLOBAL](),
+                                        ).unsafe_address_space_cast[.global](),
                                         sfb_smem_tile._storage.unsafe_offset(
                                             smem_offset
                                         ),
@@ -2745,17 +2798,23 @@ struct Grouped1D1DMatmulKernel[
         load_activations: Bool = True,
         wr_mbar: Optional[MbarPtr] = None,
         split_weight_scales: Bool = False,
+        b_peer_rows: Int = Self.BN,
     ):
         """Load A, B, SFA, SFB tiles using TMA.
 
-        When PDL splits loads around `wait_on_dependent_grids`, the weight
-        loads (A + SFA if AB_swapped, B + SFB otherwise) can issue before
-        the wait since weights are static across grids. The activation
-        loads (the other pair) must come after. Set `load_weights=True,
-        load_activations=False` for the pre-wait call, and the inverse
-        for the post-wait call. `expect_bytes` is issued during the
-        weight phase (which covers the first call when both phases
-        happen, or the only call when the split is not used).
+        A caller can split the stage's loads so the weight side (A + SFA if
+        AB_swapped, B + SFB otherwise) issues first and the activation side
+        (the other pair) follows: `load_weights=True, load_activations=False`
+        for the first call, and the inverse for the second. `expect_bytes` is
+        issued during the weight phase (which covers the first call when both
+        phases happen, or the only call when the split is not used).
+
+        This kernel always loads both sides in one call. Splitting around
+        `wait_on_dependent_grids` is only sound for a caller whose tile
+        coordinates (expert id, token offsets) do not come from a
+        predecessor grid, because they pick which weights to load, and whose
+        weights and weight scales are loaded straight from the checkpoint,
+        never written by a predecessor grid.
 
         The phase flags are runtime so a single instantiation of this
         function covers all three use-cases (both, weights-only,
@@ -2818,6 +2877,11 @@ struct Grouped1D1DMatmulKernel[
                 with the activations instead of with the weights, so a
                 pre-wait weight call reads only weight data (defaults to
                 `False`).
+            b_peer_rows: Token rows each CTA of a pair feeds the UMMA when
+                `AB_swapped`. A 2-CTA UMMA of width N takes N / 2 rows from
+                each CTA, so a caller that narrows a tile's UMMA N below
+                `MMA_N` passes N / 2 here and the peer's rows start there
+                (defaults to `BN`).
         """
         comptime assert (
             not split_txn
@@ -2855,7 +2919,7 @@ struct Grouped1D1DMatmulKernel[
             # loads a different portion of the token range.
             b_gmem_n_coord = (
                 peer_rank_m * Self.b_tma_rows
-                + peer_rank_n * Self.BN
+                + peer_rank_n * b_peer_rows
                 + Int(m_coord)
             )
         else:
@@ -2986,13 +3050,13 @@ struct Grouped1D1DMatmulKernel[
                         Self.sf_tma_dtype,
                         type_of(sfa_tt).LayoutType,
                         MutAnyOrigin,
-                        address_space=.SHARED,
+                        address_space=.shared,
                     ](
                         rebind[
                             MutPointer[
                                 Scalar[Self.sf_tma_dtype],
                                 MutAnyOrigin,
-                                address_space=.SHARED,
+                                address_space=.shared,
                             ]
                         ](sfa_tt._storage),
                         sfa_tt.layout,
@@ -3018,13 +3082,13 @@ struct Grouped1D1DMatmulKernel[
                             Self.sf_tma_dtype,
                             type_of(sfb_tt).LayoutType,
                             MutAnyOrigin,
-                            address_space=.SHARED,
+                            address_space=.shared,
                         ](
                             rebind[
                                 MutPointer[
                                     Scalar[Self.sf_tma_dtype],
                                     MutAnyOrigin,
-                                    address_space=.SHARED,
+                                    address_space=.shared,
                                 ]
                             ](sfb_tt._storage),
                             sfb_tt.layout,
@@ -3084,6 +3148,7 @@ struct Grouped1D1DMatmulKernel[
     def mma[
         tiles_origin: MutOrigin,
         //,
+        partial_k_group: Bool = False,
     ](
         tiles: ConsumerTiles[
             tiles_origin,
@@ -3097,6 +3162,7 @@ struct Grouped1D1DMatmulKernel[
         iter_idx: UInt32,
         k_start: UInt32,
         sfb_tmem_adj: UInt32,
+        k_end: UInt32 = 0,
     ):
         """Execute MMA operations.
 
@@ -3109,6 +3175,8 @@ struct Grouped1D1DMatmulKernel[
         Parameters:
             tiles_origin: Memory origin of the consumer tiles payload
                 (inferred).
+            partial_k_group: Whether the group can run past the last
+                k-tile, so its k-tiles from `k_end` on are skipped.
 
         Args:
             tiles: Consumer tiles holding the A, B, SFA, and SFB
@@ -3129,30 +3197,40 @@ struct Grouped1D1DMatmulKernel[
                 tile, computed by `_compute_sfb_tmem_adj`, that
                 accounts for the SFB layout offset at this `(m, n,
                 m_start)` position.
+            k_end: The tile's k-tile count. Read only with
+                `partial_k_group`.
         """
         if elect_one_sync():
             comptime for jj in range(Self.config.k_group_size):
                 var j = UInt32(jj)
-                var a_tt, b_tt, sfa_tt, sfb_tt = tiles.payload().get_tile[
-                    Self.config.k_group_size
-                ](tiles.stage(), jj)
-                var tile_idx = (
-                    Int(tiles.stage()) * Self.config.k_group_size + jj
-                )
-                var sfa_tmem_offset = UInt32(tmem_region.sfa(tile_idx).col_addr)
-                var sfb_tmem_offset = UInt32(tmem_region.sfb(tile_idx).col_addr)
-                var is_first_k = (iter_idx + j) == k_start
-                mma_op.mma(
-                    a_tt,
-                    b_tt,
-                    sfa_tt,
-                    sfb_tt,
-                    tmem_addr,
-                    sfa_tmem_offset,
-                    sfb_tmem_offset,
-                    init_c=is_first_k,
-                    sfb_tmem_adj=sfb_tmem_adj,
-                )
+                var live = True
+                comptime if partial_k_group and jj > 0:
+                    live = iter_idx + j < k_end
+                if live:
+                    var a_tt, b_tt, sfa_tt, sfb_tt = tiles.payload().get_tile[
+                        Self.config.k_group_size
+                    ](tiles.stage(), jj)
+                    var tile_idx = (
+                        Int(tiles.stage()) * Self.config.k_group_size + jj
+                    )
+                    var sfa_tmem_offset = UInt32(
+                        tmem_region.sfa(tile_idx).col_addr
+                    )
+                    var sfb_tmem_offset = UInt32(
+                        tmem_region.sfb(tile_idx).col_addr
+                    )
+                    var is_first_k = (iter_idx + j) == k_start
+                    mma_op.mma(
+                        a_tt,
+                        b_tt,
+                        sfa_tt,
+                        sfb_tt,
+                        tmem_addr,
+                        sfa_tmem_offset,
+                        sfb_tmem_offset,
+                        init_c=is_first_k,
+                        sfb_tmem_adj=sfb_tmem_adj,
+                    )
             mma_op.commit(tiles.mbar())
 
     # ========== Epilogue ==========
@@ -3228,10 +3306,9 @@ struct Grouped1D1DMatmulKernel[
             "fused SwiGLU+quant requires BM % 32 == 0 (one whole SF block"
             " per warp slice post-SwiGLU)"
         )
-        comptime assert threads_per_row == 4, (
-            "fused SwiGLU+quant expects threads_per_row=4 (FragmentCoords);"
-            " got "
-            + String(threads_per_row)
+        comptime assert threads_per_row == 4, String(
+            t"fused SwiGLU+quant expects threads_per_row=4 "
+            t"(FragmentCoords); got {threads_per_row}"
         )
         comptime assert (
             Self.config.AB_swapped
@@ -3293,9 +3370,10 @@ struct Grouped1D1DMatmulKernel[
         ) * SF_MN_GROUP_SIZE
         var m_local_base = Int(m_start)
 
-        comptime _accum_tile_layout = Layout.row_major(BM, stageN)
+        comptime _accum_tile_layout = tt_row_major[BM, stageN]()
         comptime AccumTmemArrayLocal = TmemArrayType[
             Self.accum_type,
+            type_of(_accum_tile_layout),
             _accum_tile_layout,
             num_stages,
             cta_group=Self.cta_group,
@@ -3369,7 +3447,7 @@ struct Grouped1D1DMatmulKernel[
                 .float32,
                 type_of(tok_rows_layout),
                 MutAnyOrigin,
-                address_space=AddressSpace.SHARED,
+                address_space=AddressSpace.shared,
                 linear_idx_type=DType.uint32,
             ](
                 c_tiles[0].unsafe_ptr().unsafe_bitcast[Float32](),
@@ -3405,8 +3483,8 @@ struct Grouped1D1DMatmulKernel[
                 AccumTmemArrayLocal.Tile.wait_load()
 
                 comptime if loop_stage == num_stages - 1:
-                    AccumBarrier[Self.cta_group].arrive(
-                        output_stage.pipeline, output_stage.index
+                    output_stage.pipeline.arrive_consumer[Self.cta_group](
+                        output_stage.index
                     )
 
                 var upper_tok = rebind[TokPartialType](frags_tok.upper).copy()
@@ -3556,7 +3634,8 @@ struct Grouped1D1DMatmulKernel[
             comptime ip_num_stages = num_stages * stageN // ip_stageN
             comptime IpTmemArray = TmemArrayType[
                 Self.accum_type,
-                Layout.row_major(BM, ip_stageN),
+                type_of(tt_row_major[BM, ip_stageN]()),
+                tt_row_major[BM, ip_stageN](),
                 ip_num_stages,
                 cta_group=Self.cta_group,
             ]
@@ -3567,6 +3646,7 @@ struct Grouped1D1DMatmulKernel[
             var lane_row_is_even = (lane_row & UInt32(1)) == UInt32(0)
 
             @inline(.always)
+            @__allow_legacy_any_origin_fields
             def _ip_stage(
                 var upper_ip: PartialType,
                 var lower_ip: PartialType,
@@ -3889,8 +3969,8 @@ struct Grouped1D1DMatmulKernel[
                         ip_repeats
                     ]()
                 else:
-                    AccumBarrier[Self.cta_group].arrive(
-                        output_stage.pipeline, output_stage.index
+                    output_stage.pipeline.arrive_consumer[Self.cta_group](
+                        output_stage.index
                     )
                 _ip_stage(upper_ip^, lower_ip^, loop_stage)
                 IpTmemArray.Tile.wait_load()
@@ -3941,6 +4021,7 @@ struct Grouped1D1DMatmulKernel[
         # bf16 SMEM scratchpad is byte-identical to the standalone
         # matmul's BF16 GMEM output (chain reference).
         @inline(.always)
+        @__allow_legacy_any_origin_fields
         def store_scaled_pair(
             smem_idx_a: UInt32,
             smem_idx_b: UInt32,
@@ -3951,6 +4032,7 @@ struct Grouped1D1DMatmulKernel[
             smem_bf16_ptr.unsafe_store(Int(SWIZZLE_BF(smem_idx_b)), pair_bf[1])
 
         @inline(.always)
+        @__allow_legacy_any_origin_fields
         def _scatter_stage(
             upper_partial: PartialType,
             lower_partial: PartialType,
@@ -3990,11 +4072,22 @@ struct Grouped1D1DMatmulKernel[
                         rows_bf[2 * mtx] = pair_bf[0]
                         rows_bf[2 * mtx + 1] = pair_bf[1]
                     var lane_hi, lane_lo = divmod(UInt32(lane_v), UInt32(8))
-                    var row_token = UInt32(r * 8) + lane_lo
                     var row_feature = lane_hi * 8 + warp_row_offset
-                    var row_idx = row_token * UInt32(BM) + row_feature + base
+                    # The swizzle maps whole 1024-element patterns to
+                    # themselves and `base` starts on one, so only the
+                    # offset within a pattern is swizzled. The repeats then
+                    # add immediates instead of each keeping an address.
+                    comptime row_step = r * 8 * BM
+                    comptime row_lo = row_step % 1024
+                    var row_idx = (
+                        SWIZZLE_BF(
+                            lane_lo * UInt32(BM) + row_feature + UInt32(row_lo)
+                        )
+                        + UInt32(row_step - row_lo)
+                        + base
+                    )
                     st_matrix[simd_width=4, transpose=True](
-                        smem_bf16_ptr.unsafe_offset(Int(SWIZZLE_BF(row_idx))),
+                        smem_bf16_ptr.unsafe_offset(Int(row_idx)),
                         bitcast[DType.float32, 4](rows_bf),
                     )
                 else:
@@ -4109,8 +4202,8 @@ struct Grouped1D1DMatmulKernel[
                                 )
 
                     comptime if loop_stage == num_stages - 1:
-                        AccumBarrier[Self.cta_group].arrive(
-                            output_stage.pipeline, output_stage.index
+                        output_stage.pipeline.arrive_consumer[Self.cta_group](
+                            output_stage.index
                         )
 
                     var upper_partial = rebind[PartialType](frags.upper).copy()
@@ -4154,8 +4247,8 @@ struct Grouped1D1DMatmulKernel[
                         repeats * per_wg
                     ]()
                     AccumTmemArrayLocal.Tile.wait_load()
-                    AccumBarrier[Self.cta_group].arrive(
-                        output_stage.pipeline, output_stage.index
+                    output_stage.pipeline.arrive_consumer[Self.cta_group](
+                        output_stage.index
                     )
                     var upper_wg = rebind[WidePartial](frags_wg.upper).copy()
                     var lower_wg = WidePartial(uninitialized=True)
@@ -4199,6 +4292,19 @@ struct Grouped1D1DMatmulKernel[
                 # execute a uniform iteration count (comptime for); the per-store
                 # bounds check skips out-of-range tokens.
                 var stage_m_offset = m_abs + UInt32(loop_stage) * UInt32(stageN)
+                # Iteration `it` reads whole token rows past iteration 0's.
+                # Their part in whole 1024-element swizzle patterns passes
+                # through the swizzle, so the iterations share this thread's
+                # swizzled offsets and add immediates.
+                comptime assert (
+                    total_threads % n_threads_per_token == 0
+                ), "a token's threads divide the epilogue threads"
+                var lane_token, lane_hid = divmod(
+                    tid_within_epi, UInt32(n_threads_per_token)
+                )
+                var lane_row = lane_token * UInt32(BM) + lane_hid * UInt32(
+                    2 * src_width
+                )
 
                 comptime for it in range(coop_iters):
                     var linear_var = Int(tid_within_epi) + it * total_threads
@@ -4208,7 +4314,6 @@ struct Grouped1D1DMatmulKernel[
                     )
                     var m_global = stage_m_offset + token_idx
                     var k_post = hid_idx * UInt32(src_width)
-                    var k_raw = 2 * k_post
 
                     # The bf16 XOR swizzle keeps only 8-bf16 contiguity (bits
                     # 0..2), so a wider single load would cross a swizzle
@@ -4216,19 +4321,22 @@ struct Grouped1D1DMatmulKernel[
                     # then deinterleave for the (gate, up) stride-2 split.
                     comptime BF16_LOAD_W = 8
                     comptime n_loads = (2 * src_width) // BF16_LOAD_W
-                    var smem_base = (
-                        UInt32(token_idx) * UInt32(BM)
-                        + UInt32(k_raw)
+                    comptime it_off = (
+                        UInt32(it * (total_threads // n_threads_per_token) * BM)
                         + scratch_base
                     )
+                    comptime it_lo = it_off % 1024
                     var pair_bf = SIMD[.bfloat16, 2 * src_width]()
                     comptime for li in range(n_loads):
+                        var smem_idx = SWIZZLE_BF(
+                            lane_row + it_lo + UInt32(li * BF16_LOAD_W)
+                        ) + (it_off - it_lo)
                         # Without the alignment the load splits into
                         # 2-byte LDS.
                         var chunk = smem_bf16_ptr.unsafe_load[
                             width=BF16_LOAD_W,
                             alignment=BF16_LOAD_W * size_of[BFloat16](),
-                        ](Int(SWIZZLE_BF(smem_base + UInt32(li * BF16_LOAD_W))))
+                        ](Int(smem_idx))
                         comptime for ci in range(BF16_LOAD_W):
                             pair_bf[li * BF16_LOAD_W + ci] = chunk[ci]
                     var pair = pair_bf.cast[.float32]()

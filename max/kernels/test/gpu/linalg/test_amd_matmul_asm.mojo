@@ -59,17 +59,13 @@ def parse_directive_value(asm: String, directive: String) -> Int:
     Returns:
         The parsed integer value, or 0 if not found.
     """
-    if directive not in asm:
+    guard case .some(directive_idx) = asm.find(directive) else:
         return 0
-
-    var directive_idx = asm.find(directive)
-    var line_end = asm.find("\n", directive_idx)
-    if line_end <= directive_idx:
+    guard case .some(line_end) = asm.find("\n", directive_idx) else:
         return 0
 
     var line = asm[byte=directive_idx:line_end]
-    var colon_idx = line.find(":")
-    if colon_idx < 0:
+    guard case .some(colon_idx) = line.find(":") else:
         return 0
 
     try:
@@ -132,7 +128,7 @@ def compile_kernel_to_asm[
         b_type,
         transpose_b=True,
         K=K,
-    ](Index(block_m, block_n))
+    ]((block_m, block_n))
 
     comptime a_tt_layout = RowMajorLayout[ComptimeInt[M], ComptimeInt[K]]
     comptime b_tt_layout = RowMajorLayout[ComptimeInt[N], ComptimeInt[K]]
@@ -191,9 +187,9 @@ def compile_pingpong_kernel_to_asm[
     comptime c_tt_layout = RowMajorLayout[ComptimeInt[M], ComptimeInt[N]]
 
     comptime pingpong_config = KernelConfig(
-        block_shape=Index(256, 256, block_k),
-        warp_shape=Index(128, 64, block_k),
-        mma_shape=Index(16, 16, mma_k),
+        block_shape=(256, 256, block_k),
+        warp_shape=(128, 64, block_k),
+        mma_shape=(Int(16), Int(16), Int(mma_k)),
     )
 
     comptime kernel = AMDPingPongMatmul[
@@ -228,7 +224,7 @@ def print_test_header[
 ]():
     """Print test configuration header."""
     print("=== AMD Matmul Assembly Check ===")
-    print("Data types: A=", a_type, ", B=", b_type, ", C=", c_type, sep="")
+    print(t"Data types: A={a_type}, B={b_type}, C={c_type}", sep="")
     print("Block shape: BM=", block_m, ", BN=", block_n, sep="")
 
 

@@ -12,7 +12,6 @@
 # ===----------------------------------------------------------------------=== #
 
 from std.math import isclose, isnan
-from std.memory.alloc import unsafe_alloc
 from std.utils.numerics import min_or_neg_inf
 from std.random import rand, random_float64, seed
 from std.sys import simd_width_of
@@ -21,13 +20,14 @@ from max.gpu import WARP_SIZE, thread_idx, warp_id
 from max.gpu.host import DeviceContext
 from layout import (
     Coord,
-    Layout,
+    Idx,
     TensorLayout,
     TileTensor,
     row_major,
     stack_allocation,
 )
 from layout._host_device_tile_tensor import HostDeviceTileTensor
+from layout.coord import coord
 from nn.softmax import (
     _online_softmax_iter_for_mma_output,
     _softmax_cpu,
@@ -76,7 +76,7 @@ def test_gpu_softmax(ctx: DeviceContext) raises:
     ](coords: Coord) {var in_host} -> SIMD[type, _simd_width]:
         return in_host.load[width=_simd_width](coords)
 
-    _softmax_gpu[type, 1, rank](
+    _softmax_gpu[type, 1](
         input_fn_device,
         Coord(shape),
         TileTensor(out_device_ptr, row_major(Coord(shape))),
@@ -84,7 +84,7 @@ def test_gpu_softmax(ctx: DeviceContext) raises:
         ctx,
     )
 
-    _softmax_cpu[type, 1, rank](
+    _softmax_cpu[type, 1](
         input_fn_host,
         Coord(shape),
         TileTensor(out_ref_ptr, row_major(Coord(shape))),
@@ -122,9 +122,9 @@ def test_gpu_softmax_half[test_type: DType](ctx: DeviceContext) raises:
     var shape = IndexList[rank](3, 5, 515)
     var length = shape.flattened_length()
 
-    var in_host_ref_ptr = unsafe_alloc[Scalar[ref_type]](length)
+    var in_host_ref_ptr = List(length=length, fill=Scalar[ref_type](0))
     var in_device_ref_ptr = ctx.enqueue_create_buffer[ref_type](length)
-    var in_host_test_ptr = unsafe_alloc[Scalar[test_type]](length)
+    var in_host_test_ptr = List(length=length, fill=Scalar[test_type](0))
     var in_device_test_ptr = ctx.enqueue_create_buffer[test_type](length)
     var in_device_ref = TileTensor(
         in_device_ref_ptr.unsafe_ptr(), row_major(Coord(shape))
@@ -133,9 +133,9 @@ def test_gpu_softmax_half[test_type: DType](ctx: DeviceContext) raises:
         in_device_test_ptr.unsafe_ptr(), row_major(Coord(shape))
     )
 
-    var out_host_ref_ptr = unsafe_alloc[Scalar[ref_type]](length)
+    var out_host_ref_ptr = List(length=length, fill=Scalar[ref_type](0))
     var out_device_ref_ptr = ctx.enqueue_create_buffer[ref_type](length)
-    var out_host_test_ptr = unsafe_alloc[Scalar[test_type]](length)
+    var out_host_test_ptr = List(length=length, fill=Scalar[test_type](0))
     var out_device_test_ptr = ctx.enqueue_create_buffer[test_type](length)
 
     # first fill BF16 pointer with random values, then cast to FP32 to
@@ -161,7 +161,7 @@ def test_gpu_softmax_half[test_type: DType](ctx: DeviceContext) raises:
     ](coords: Coord) {var in_device_test} -> SIMD[test_type, _simd_width]:
         return in_device_test.load[width=_simd_width](coords)
 
-    _softmax_gpu[ref_type, 1, rank](
+    _softmax_gpu[ref_type, 1](
         input_fn_ref,
         Coord(shape),
         TileTensor(out_device_ref_ptr, row_major(Coord(shape))),
@@ -169,7 +169,7 @@ def test_gpu_softmax_half[test_type: DType](ctx: DeviceContext) raises:
         ctx,
     )
 
-    _softmax_gpu[test_type, 1, rank](
+    _softmax_gpu[test_type, 1](
         input_fn_test,
         Coord(shape),
         TileTensor(out_device_test_ptr, row_major(Coord(shape))),
@@ -178,6 +178,9 @@ def test_gpu_softmax_half[test_type: DType](ctx: DeviceContext) raises:
     )
 
     ctx.synchronize()
+    # Keep these host lists alive until their async copies complete.
+    _ = in_host_ref_ptr^
+    _ = in_host_test_ptr^
     ctx.enqueue_copy(out_host_ref_ptr, out_device_ref_ptr)
     ctx.enqueue_copy(out_host_test_ptr, out_device_test_ptr)
     ctx.synchronize()
@@ -219,16 +222,16 @@ def test_gpu_softmax_warp_short_axis[
     var length = shape.flattened_length()
     var num_rows = length // row_size
 
-    var in_host_test_ptr = unsafe_alloc[Scalar[test_type]](length)
+    var in_host_test_ptr = List(length=length, fill=Scalar[test_type](0))
     var in_device_test_ptr = ctx.enqueue_create_buffer[test_type](length)
     var in_host_test = TileTensor(in_host_test_ptr, row_major(Coord(shape)))
     var in_device_test = TileTensor(
         in_device_test_ptr.unsafe_ptr(), row_major(Coord(shape))
     )
 
-    var out_host_test_ptr = unsafe_alloc[Scalar[test_type]](length)
+    var out_host_test_ptr = List(length=length, fill=Scalar[test_type](0))
     var out_device_test_ptr = ctx.enqueue_create_buffer[test_type](length)
-    var out_ref_ptr = unsafe_alloc[Scalar[ref_type]](length)
+    var out_ref_ptr = List(length=length, fill=Scalar[ref_type](0))
 
     for i in range(length):
         in_host_test_ptr[i] = (
@@ -250,7 +253,6 @@ def test_gpu_softmax_warp_short_axis[
     _softmax_gpu[
         test_type,
         1,
-        rank,
         has_prologue_fusion=has_prologue_fusion,
     ](
         input_fn_device,
@@ -260,7 +262,7 @@ def test_gpu_softmax_warp_short_axis[
         ctx,
     )
 
-    _softmax_cpu[ref_type, 1, rank](
+    _softmax_cpu[ref_type, 1](
         input_fn_host,
         Coord(shape),
         TileTensor(out_ref_ptr, row_major(Coord(shape))),
@@ -286,9 +288,7 @@ def test_gpu_softmax_warp_short_axis[
             s += out_host_test_ptr[r * row_size + j].cast[ref_type]()
         assert_almost_equal(s, Scalar[ref_type](1), atol=1e-2)
 
-    in_host_test_ptr.unsafe_free()
-    out_host_test_ptr.unsafe_free()
-    out_ref_ptr.unsafe_free()
+    _ = in_host_test_ptr^
     _ = in_device_test_ptr
     _ = out_device_test_ptr
 
@@ -369,7 +369,6 @@ def test_gpu_softmax_large_vocab[test_type: DType](ctx: DeviceContext) raises:
     _softmax_gpu[
         ref_type,
         simd_width_of[ref_type, target=ctx.target](),
-        rank,
     ](
         input_fn_ref,
         Coord(shape),
@@ -381,7 +380,6 @@ def test_gpu_softmax_large_vocab[test_type: DType](ctx: DeviceContext) raises:
     _softmax_gpu[
         test_type,
         simd_width_of[test_type, target=ctx.target](),
-        rank,
     ](
         input_fn_test,
         Coord(shape),
@@ -424,7 +422,7 @@ def test_gpu_softmax_masked_split[test_type: DType](ctx: DeviceContext) raises:
     var num_rows = length // row_size
 
     var neg_inf = min_or_neg_inf[test_type]()
-    var in_host_ptr = unsafe_alloc[Scalar[test_type]](length)
+    var in_host_ptr = List(length=length, fill=Scalar[test_type](0))
     var in_device_ptr = ctx.enqueue_create_buffer[test_type](length)
     var in_host = TileTensor(in_host_ptr, row_major(Coord(shape)))
     var in_device = TileTensor(
@@ -448,9 +446,9 @@ def test_gpu_softmax_masked_split[test_type: DType](ctx: DeviceContext) raises:
 
     ctx.enqueue_copy(in_device_ptr, in_host_ptr)
 
-    var out_host_ptr = unsafe_alloc[Scalar[test_type]](length)
+    var out_host_ptr = List(length=length, fill=Scalar[test_type](0))
     var out_device_ptr = ctx.enqueue_create_buffer[test_type](length)
-    var out_ref_ptr = unsafe_alloc[Scalar[ref_type]](length)
+    var out_ref_ptr = List(length=length, fill=Scalar[ref_type](0))
 
     def input_fn_device[
         _simd_width: Int
@@ -465,7 +463,6 @@ def test_gpu_softmax_masked_split[test_type: DType](ctx: DeviceContext) raises:
     _softmax_gpu[
         test_type,
         simd_width_of[test_type, target=ctx.target](),
-        rank,
     ](
         input_fn_device,
         Coord(shape),
@@ -474,7 +471,7 @@ def test_gpu_softmax_masked_split[test_type: DType](ctx: DeviceContext) raises:
         ctx,
     )
 
-    _softmax_cpu[ref_type, 1, rank](
+    _softmax_cpu[ref_type, 1](
         input_fn_host,
         Coord(shape),
         TileTensor(out_ref_ptr, row_major(Coord(shape))),
@@ -503,9 +500,7 @@ def test_gpu_softmax_masked_split[test_type: DType](ctx: DeviceContext) raises:
             s += out_host_ptr[r * row_size + j].cast[ref_type]()
         assert_almost_equal(s, Scalar[ref_type](1), atol=1e-2)
 
-    in_host_ptr.unsafe_free()
-    out_host_ptr.unsafe_free()
-    out_ref_ptr.unsafe_free()
+    _ = in_host_ptr^
     _ = in_device_ptr
     _ = out_device_ptr
     _ = in_device
@@ -550,7 +545,7 @@ def test_gpu_logsoftmax(ctx: DeviceContext) raises:
         ](coords: Coord) {var in_host} -> SIMD[type, _simd_width]:
             return in_host.load[width=_simd_width](coords)
 
-        _softmax_gpu[type, 1, rank, logsoftmax=True](
+        _softmax_gpu[type, 1, logsoftmax=True](
             input_fn_device,
             Coord(shape),
             TileTensor(out_device_ptr, row_major(Coord(shape))),
@@ -558,7 +553,7 @@ def test_gpu_logsoftmax(ctx: DeviceContext) raises:
             ctx,
         )
 
-        _softmax_cpu[type, 1, rank, logsoftmax=True](
+        _softmax_cpu[type, 1, logsoftmax=True](
             input_fn_host,
             Coord(shape),
             TileTensor(out_ref_ptr, row_major(Coord(shape))),
@@ -574,12 +569,8 @@ def test_gpu_logsoftmax(ctx: DeviceContext) raises:
             var got = out_host_ptr[i]
             if not isclose(expected, got, atol=1e-4, rtol=1e-5):
                 print(
-                    "ERROR. Mismatch at flattened idx:",
-                    i,
-                    "expected:",
-                    expected,
-                    "got:",
-                    got,
+                    t"ERROR. Mismatch at flattened idx: {i} expected:"
+                    t" {expected} got: {got}"
                 )
                 assert_true(False)
 
@@ -594,6 +585,71 @@ def test_gpu_logsoftmax(ctx: DeviceContext) raises:
     _test_shape(IndexList[rank](1, 1, 4))
 
 
+def test_gpu_softmax_static_dims[
+    logsoftmax: Bool = False
+](ctx: DeviceContext, var shape: Coord) raises:
+    """Drives `_softmax_gpu` with a shape that has `ComptimeInt` dims.
+
+    The other tests build the shape from an `IndexList`, which leaves every
+    dimension a runtime value. A `TileTensor.shape_coord()` caller keeps
+    static dims in the `Coord` type, and the kernels receive that `Coord`
+    as-is, so only a static-dim shape checks that the kernel argument and
+    the row-to-index translation handle mixed static and runtime dims.
+    """
+    print("== test_gpu_softmax_static_dims", "logsoftmax=", logsoftmax)
+    seed(42)
+
+    comptime type = DType.float32
+    comptime rank = type_of(shape).rank
+    var length = Int(shape.product())
+
+    var in_host_ptr = ctx.enqueue_create_host_buffer[type](length)
+    var in_device_ptr = ctx.enqueue_create_buffer[type](length)
+    var in_host = TileTensor(in_host_ptr, row_major(shape))
+    var in_device = TileTensor(in_device_ptr.unsafe_ptr(), row_major(shape))
+    var out_host_ptr = ctx.enqueue_create_host_buffer[type](length)
+    var out_ref_ptr = ctx.enqueue_create_host_buffer[type](length)
+    var out_device_ptr = ctx.enqueue_create_buffer[type](length)
+    for i in range(length):
+        in_host_ptr[i] = random_float64(-3, 3).cast[type]()
+    ctx.enqueue_copy(in_device_ptr, in_host_ptr)
+
+    def input_fn_device[
+        _simd_width: Int
+    ](coords: Coord) {var in_device} -> SIMD[type, _simd_width]:
+        return in_device.load[width=_simd_width](coords)
+
+    def input_fn_host[
+        _simd_width: Int
+    ](coords: Coord) {var in_host} -> SIMD[type, _simd_width]:
+        return in_host.load[width=_simd_width](coords)
+
+    _softmax_gpu[type, 1, logsoftmax=logsoftmax](
+        input_fn_device,
+        shape,
+        TileTensor(out_device_ptr, row_major(shape)),
+        rank - 1,
+        ctx,
+    )
+
+    _softmax_cpu[type, 1, logsoftmax=logsoftmax](
+        input_fn_host,
+        shape,
+        TileTensor(out_ref_ptr, row_major(shape)),
+        rank - 1,
+    )
+
+    ctx.synchronize()
+    ctx.enqueue_copy(out_host_ptr, out_device_ptr)
+    ctx.synchronize()
+
+    for i in range(length):
+        assert_almost_equal(out_host_ptr[i], out_ref_ptr[i], atol=1e-4)
+
+    _ = in_device_ptr
+    _ = out_device_ptr
+
+
 def _online_softmax_scratch_kernel[
     OutputLayout: TensorLayout
 ](output: TileTensor[.float32, OutputLayout, MutAnyOrigin]) where (
@@ -603,15 +659,15 @@ def _online_softmax_scratch_kernel[
     comptime frag_cols = 2 if WARP_SIZE == 32 else 1
     comptime frag_size = frag_rows * frag_cols
     comptime rows = (WARP_SIZE // 4) * frag_rows
-    var scores = stack_allocation[dtype=.float32, address_space=.LOCAL](
+    var scores = stack_allocation[dtype=.float32, address_space=.local](
         row_major[1, frag_size]()
     )
-    var accum = stack_allocation[dtype=.float32, address_space=.LOCAL](
+    var accum = stack_allocation[dtype=.float32, address_space=.local](
         row_major[1, frag_size]()
     )
     var rowmax = stack_allocation[dtype=.float32](row_major[1, frag_rows]())
     var rowsum = stack_allocation[dtype=.float32](row_major[1, frag_rows]())
-    var scratch = stack_allocation[dtype=.float32, address_space=.SHARED](
+    var scratch = stack_allocation[dtype=.float32, address_space=.shared](
         row_major[4, rows]()
     )
     comptime for row in range(frag_rows):
@@ -626,12 +682,19 @@ def _online_softmax_scratch_kernel[
             scores[0, col] = Float32(warp_id() + 2 * iteration)
         _online_softmax_iter_for_mma_output[
             .float32,
-            Layout.row_major(1, 1),
-            Layout.row_major(1, 2),
-            Layout.row_major(WARP_SIZE // 4, 4),
+            coord[1, 1],
+            coord[1, 2],
+            coord[WARP_SIZE // 4, 4],
             use_exp2=True,
-            fragment_layout=Layout.row_major(frag_rows, frag_cols),
-        ](accum_fragment, scores_fragment, scratch, rowmax.ptr, rowsum.ptr)
+            frag_rows=frag_rows,
+            frag_cols=frag_cols,
+        ](
+            accum_fragment,
+            scores_fragment,
+            scratch,
+            rowmax.unsafe_ptr(),
+            rowsum.unsafe_ptr(),
+        )
     comptime for row in range(frag_rows):
         output[thread_idx.x, 4 * row] = rowmax[0, row]
         output[thread_idx.x, 4 * row + 1] = rowsum[0, row]
@@ -684,3 +747,15 @@ def main() raises:
         test_gpu_softmax_masked_split[.float32](ctx)
         test_gpu_softmax_masked_split[.bfloat16](ctx)
         test_gpu_logsoftmax(ctx)
+        # Runtime outer dim with static inner dims: the single-block kernel
+        # and, with `logsoftmax`, the 3-pass kernel. The (4, 32768) shape
+        # takes the split partial/combine kernels.
+        test_gpu_softmax_static_dims(ctx, Coord(Int64(3), Idx[5], Idx[515]))
+        test_gpu_softmax_static_dims[logsoftmax=True](
+            ctx, Coord(Int64(3), Idx[5], Idx[515])
+        )
+        test_gpu_softmax_static_dims(ctx, Coord(Int64(4), Idx[32768]))
+        # All dims static: the shape `Coord` reaches the kernel with no
+        # runtime fields.
+        test_gpu_softmax_static_dims(ctx, Coord(Idx[3], Idx[5], Idx[515]))
+        test_gpu_softmax_static_dims(ctx, Coord(Idx[4], Idx[32768]))

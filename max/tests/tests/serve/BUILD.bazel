@@ -47,7 +47,9 @@ modular_py_test(
     deps = [
         "//max/python/max:_core",
         "//max/python/max/dtype",
-        "//max/python/max/nn",
+        "//max/python/max/nn:core",
+        "//max/python/max/nn/legacy",
+        "//max/python/max/pipelines/architectures/hy_v4",
         "//max/python/max/pipelines/architectures/kimik2_5",
         "//max/python/max/pipelines/architectures/qwen3_5",
         "//max/python/max/pipelines/context",
@@ -59,6 +61,7 @@ modular_py_test(
         "//max/python/max/pipelines/sampling",
         "//max/python/max/pipelines/speculative",
         "//max/python/max/serve",
+        "//max/python/max/serve:body_size_limit",
         "//max/python/max/serve:config",
         "//max/python/max/serve:process_control",
         "//max/python/max/serve:scheduler_result",

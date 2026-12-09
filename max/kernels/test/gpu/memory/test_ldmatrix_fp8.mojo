@@ -23,7 +23,6 @@ from layout import TileTensor, row_major
 from layout.tensor_core import get_fragment_size, get_mma_shape
 from linalg.matmul.gpu import matmul_kernel_naive
 from std.memory import unsafe_stack_allocation
-from std.memory.alloc import unsafe_alloc
 from std.testing import assert_almost_equal
 
 from std.utils.numerics import get_accum_type
@@ -31,10 +30,13 @@ from std.utils.numerics import get_accum_type
 
 def test_ldmatrix_fp8[
     input_type: DType,
+    c_origin: MutOrigin,
+    a_origin: ImmOrigin,
+    b_origin: ImmOrigin,
 ](
-    c_ptr: MutPointer[Float32, MutAnyOrigin],
-    a_ptr: ImmPointer[Scalar[input_type], ImmutAnyOrigin],
-    b_ptr: ImmPointer[Scalar[input_type], ImmutAnyOrigin],
+    c_ptr: MutPointer[Float32, c_origin],
+    a_ptr: ImmPointer[Scalar[input_type], a_origin],
+    b_ptr: ImmPointer[Scalar[input_type], b_origin],
 ):
     comptime accum_type = get_accum_type[input_type]()
     comptime mma_shape = get_mma_shape[input_type, accum_type]()
@@ -49,10 +51,10 @@ def test_ldmatrix_fp8[
     var d = SIMD[accum_type, c_frag_size](0)
 
     var a_shared = unsafe_stack_allocation[
-        M * K, input_type, alignment=32, address_space=.SHARED
+        M * K, input_type, alignment=32, address_space=.shared
     ]()
     var b_shared = unsafe_stack_allocation[
-        N * K, input_type, alignment=32, address_space=.SHARED
+        N * K, input_type, alignment=32, address_space=.shared
     ]()
 
     for i in range(lane_id(), M * K, WARP_SIZE):
@@ -98,10 +100,10 @@ def check_ldmatrix_fp8[
     comptime N = mma_shape[1]
     comptime K = mma_shape[2]
 
-    var a_host = unsafe_alloc[Scalar[input_type]](M * K)
-    var b_host = unsafe_alloc[Scalar[input_type]](K * N)
-    var c_host = unsafe_alloc[Float32](M * N)
-    var c_host_ref = unsafe_alloc[Float32](M * N)
+    var a_host = List(length=M * K, fill=Scalar[input_type](0))
+    var b_host = List(length=K * N, fill=Scalar[input_type](0))
+    var c_host = List(length=M * N, fill=Float32(0))
+    var c_host_ref = List(length=M * N, fill=Float32(0))
 
     comptime for m in range(M):
         comptime for k in range(K):
@@ -111,10 +113,6 @@ def check_ldmatrix_fp8[
         comptime for n in range(N):
             b_host[n * K + k] = Scalar[input_type](k + n)
 
-    for i in range(M * N):
-        c_host[i] = 0
-        c_host_ref[i] = 0
-
     var a_device = ctx.enqueue_create_buffer[input_type](M * K)
     var b_device = ctx.enqueue_create_buffer[input_type](K * N)
     var c_device = ctx.enqueue_create_buffer[.float32](M * N)
@@ -123,7 +121,12 @@ def check_ldmatrix_fp8[
     ctx.enqueue_copy(a_device, a_host)
     ctx.enqueue_copy(b_device, b_host)
 
-    comptime kernel_func = test_ldmatrix_fp8[input_type]
+    comptime kernel_func = test_ldmatrix_fp8[
+        input_type,
+        origin_of(c_device),
+        ImmOrigin(origin_of(a_device)),
+        ImmOrigin(origin_of(b_device)),
+    ]
     ctx.enqueue_function[kernel_func](
         c_device,
         a_device,
@@ -138,25 +141,15 @@ def check_ldmatrix_fp8[
     comptime BLOCK_DIM = 16
 
     # Create TileTensors for the naive kernel.
-    # a/b are constructed as immutable to match the ImmutAnyOrigin
-    # parameters that matmul_kernel_naive expects (enqueue_function
-    # requires exact type matches).
+    # matmul_kernel_naive takes immutable a/b.
     var c_ref_tt = TileTensor(
         c_device_ref,
         row_major(M, N),
     )
-    var a_tt = TileTensor(
-        ImmPointer[Scalar[input_type], ImmutAnyOrigin](
-            unsafe_from_address=Int(a_device.unsafe_ptr())
-        ),
-        row_major(M, K),
-    )
+    var a_tt = TileTensor(a_device, row_major(M, K)).as_imm()
     var b_tt = TileTensor(
-        ImmPointer[Scalar[input_type], ImmutAnyOrigin](
-            unsafe_from_address=Int(b_device.unsafe_ptr())
-        ),
-        row_major(N, K),
-    )  # N x K for transpose_b=True
+        b_device, row_major(N, K)
+    ).as_imm()  # N x K for transpose_b=True
 
     comptime kernel = matmul_kernel_naive[
         DType.float32,
@@ -184,8 +177,8 @@ def check_ldmatrix_fp8[
     ctx.synchronize()
 
     for i in range(M * N):
-        var out_val = c_host.unsafe_load(i)
-        var out_ref = c_host_ref.unsafe_load(i)
+        var out_val = c_host[i]
+        var out_ref = c_host_ref[i]
         assert_almost_equal(out_val, out_ref)
 
     _ = a_device
@@ -193,10 +186,9 @@ def check_ldmatrix_fp8[
     _ = c_device
     _ = c_device_ref
 
-    _ = a_host
-    _ = b_host
-    _ = c_host
-    _ = c_host_ref
+    # Keep these host lists alive until their async copies complete.
+    _ = a_host^
+    _ = b_host^
 
 
 def main() raises:

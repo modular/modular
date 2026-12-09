@@ -15,7 +15,6 @@ from max.gpu.host import DeviceContext
 from layout import Idx, TileTensor, row_major
 from layout._fillers import random
 from linalg.grouped_matmul import grouped_matmul_vendor, naive_grouped_matmul
-from std.memory.alloc import unsafe_alloc
 from std.testing import assert_almost_equal
 
 from std.utils import IndexList
@@ -34,12 +33,8 @@ def test_vendor[
     ctx: DeviceContext,
 ) raises:
     print(
-        "Testing vendor grouped matmul:",
-        num_active_experts,
-        "active of",
-        num_experts,
-        "experts of shape",
-        expert_shape,
+        t"Testing vendor grouped matmul: {num_active_experts} active of"
+        t" {num_experts} experts of shape {expert_shape}"
     )
     print("tokens:", end="")
     for i in range(len(num_tokens_by_expert)):
@@ -71,12 +66,12 @@ def test_vendor[
     var c_size = total_num_tokens * N
 
     # Host allocations
-    var a_host_ptr = unsafe_alloc[Scalar[a_type]](a_size)
-    var b_host_ptr = unsafe_alloc[Scalar[b_type]](b_size)
-    var c_host_ptr = unsafe_alloc[Scalar[c_type]](c_size)
-    var c_ref_host_ptr = unsafe_alloc[Scalar[c_type]](c_size)
-    var a_offsets_host_ptr = unsafe_alloc[UInt32](num_active_experts + 1)
-    var expert_ids_host_ptr = unsafe_alloc[Int32](num_active_experts)
+    var a_host_ptr = List(length=a_size, fill=Scalar[a_type](0))
+    var b_host_ptr = List(length=b_size, fill=Scalar[b_type](0))
+    var c_host_ptr = List(length=c_size, fill=Scalar[c_type](0))
+    var c_ref_host_ptr = List(length=c_size, fill=Scalar[c_type](0))
+    var a_offsets_host_ptr = List(length=num_active_experts + 1, fill=UInt32(0))
+    var expert_ids_host_ptr = List(length=num_active_experts, fill=Int32(0))
 
     var a_host = TileTensor(
         a_host_ptr,
@@ -97,11 +92,11 @@ def test_vendor[
 
     # Create host TileTensors for offsets and expert_ids
     var a_offsets_host = TileTensor(
-        a_offsets_host_ptr.as_unsafe_any_origin(),
+        a_offsets_host_ptr,
         row_major(num_active_experts + 1),
     )
     var expert_ids_host = TileTensor(
-        expert_ids_host_ptr.as_unsafe_any_origin(),
+        expert_ids_host_ptr,
         row_major(num_active_experts),
     )
 
@@ -202,12 +197,10 @@ def test_vendor[
     print("✓ Vendor grouped matmul test passed")
 
     # Cleanup
-    a_host_ptr.unsafe_free()
-    b_host_ptr.unsafe_free()
-    c_host_ptr.unsafe_free()
-    c_ref_host_ptr.unsafe_free()
-    a_offsets_host_ptr.unsafe_free()
-    expert_ids_host_ptr.unsafe_free()
+    _ = a_host_ptr^
+    _ = b_host_ptr^
+    _ = a_offsets_host_ptr^
+    _ = expert_ids_host_ptr^
     _ = a_dev_buffer^
     _ = b_dev_buffer^
     _ = c_dev_buffer^
@@ -228,12 +221,8 @@ def test_negative_lora_id_vendor[
     ctx: DeviceContext,
 ) raises:
     print(
-        "Testing vendor negative lora_id behavior:",
-        num_active_experts,
-        "active of",
-        num_experts,
-        "experts of shape",
-        expert_shape,
+        t"Testing vendor negative lora_id behavior: {num_active_experts} active"
+        t" of {num_experts} experts of shape {expert_shape}"
     )
     print("tokens:", end="")
     for i in range(len(num_tokens_by_expert)):
@@ -265,11 +254,11 @@ def test_negative_lora_id_vendor[
     var c_size = total_num_tokens * N
 
     # Host allocations
-    var a_host_ptr = unsafe_alloc[Scalar[a_type]](a_size)
-    var b_host_ptr = unsafe_alloc[Scalar[b_type]](b_size)
-    var c_host_ptr = unsafe_alloc[Scalar[c_type]](c_size)
-    var a_offsets_host_ptr = unsafe_alloc[UInt32](num_active_experts + 1)
-    var expert_ids_host_ptr = unsafe_alloc[Int32](num_active_experts)
+    var a_host_ptr = List(length=a_size, fill=Scalar[a_type](0))
+    var b_host_ptr = List(length=b_size, fill=Scalar[b_type](0))
+    var c_host_ptr = List(length=c_size, fill=Scalar[c_type](0))
+    var a_offsets_host_ptr = List(length=num_active_experts + 1, fill=UInt32(0))
+    var expert_ids_host_ptr = List(length=num_active_experts, fill=Int32(0))
 
     var a_host = TileTensor(
         a_host_ptr,
@@ -286,11 +275,11 @@ def test_negative_lora_id_vendor[
 
     # Create host TileTensors for offsets and expert_ids
     var a_offsets_host = TileTensor(
-        a_offsets_host_ptr.as_unsafe_any_origin(),
+        a_offsets_host_ptr,
         row_major(num_active_experts + 1),
     )
     var expert_ids_host = TileTensor(
-        expert_ids_host_ptr.as_unsafe_any_origin(),
+        expert_ids_host_ptr,
         row_major(num_active_experts),
     )
 
@@ -361,13 +350,7 @@ def test_negative_lora_id_vendor[
         var should_be_zero = expert_id < 0
 
         print(
-            "Expert",
-            expert_idx,
-            "has id",
-            expert_id,
-            "with",
-            num_tokens,
-            "tokens",
+            t"Expert {expert_idx} has id {expert_id} with {num_tokens} tokens"
         )
 
         # Check each token for this expert
@@ -408,11 +391,10 @@ def test_negative_lora_id_vendor[
     )
 
     # Cleanup
-    a_host_ptr.unsafe_free()
-    b_host_ptr.unsafe_free()
-    c_host_ptr.unsafe_free()
-    a_offsets_host_ptr.unsafe_free()
-    expert_ids_host_ptr.unsafe_free()
+    _ = a_host_ptr^
+    _ = b_host_ptr^
+    _ = a_offsets_host_ptr^
+    _ = expert_ids_host_ptr^
     _ = a_dev_buffer^
     _ = b_dev_buffer^
     _ = c_dev_buffer^
@@ -475,11 +457,11 @@ def test_vendor_expert_offset_past_int32(ctx: DeviceContext) raises:
         TileTensor[.bfloat16](a_dev, row_major(tokens, Idx[K])),
         TileTensor[.bfloat16](b_dev, row_major[num_experts, N, K]()),
         TileTensor(
-            offsets_host.unsafe_ptr().as_unsafe_any_origin(),
+            offsets_host.unsafe_ptr(),
             row_major(3),
         ),
         TileTensor(
-            ids_host.unsafe_ptr().as_unsafe_any_origin(),
+            ids_host.unsafe_ptr(),
             row_major(Idx[2]),
         ),
         tokens_per_expert,
@@ -504,14 +486,14 @@ def main() raises:
             .bfloat16,
             .bfloat16,
             num_experts=1,
-            expert_shape=Index(256, 256),
+            expert_shape=(256, 256),
         ](1, [128], [0], ctx)
 
         test_vendor[
             .bfloat16,
             .bfloat16,
             num_experts=1,
-            expert_shape=Index(512, 1024),
+            expert_shape=(512, 1024),
         ](1, [256], [0], ctx)
 
         # Multiple matmuls selecting part of experts
@@ -519,7 +501,7 @@ def main() raises:
             .bfloat16,
             .bfloat16,
             num_experts=4,
-            expert_shape=Index(768, 1024),
+            expert_shape=(768, 1024),
         ](2, [128, 256], [0, 2], ctx)
 
         # Multiple matmuls selecting part of experts
@@ -528,7 +510,7 @@ def main() raises:
             .bfloat16,
             .bfloat16,
             num_experts=6,
-            expert_shape=Index(1280, 1024),
+            expert_shape=(1280, 1024),
         ](4, [27, 1500, 300, 150], [0, 3, 2, 4], ctx)
 
         # Multiple matmuls selecting part of experts
@@ -538,7 +520,7 @@ def main() raises:
             .bfloat16,
             .bfloat16,
             num_experts=6,
-            expert_shape=Index(192, 1024),
+            expert_shape=(192, 1024),
         ](4, [27, 1500, 300, 150], [0, 3, 2, 4], ctx)
 
         # Test that expert id of -1 results in 0s in the output
@@ -546,7 +528,7 @@ def main() raises:
             .bfloat16,
             .bfloat16,
             num_experts=2,
-            expert_shape=Index(256, 512),
+            expert_shape=(256, 512),
         ](2, [64, 128], [0, -1], ctx)
 
         # Test negative lora_id behavior with vendor matmul
@@ -554,7 +536,7 @@ def main() raises:
             .bfloat16,
             .bfloat16,
             num_experts=2,
-            expert_shape=Index(256, 512),
+            expert_shape=(256, 512),
         ](2, [64, 128], [0, -1], ctx)
 
         # Additional test cases for different data types
@@ -562,7 +544,7 @@ def main() raises:
             .float32,
             .float32,
             num_experts=3,
-            expert_shape=Index(384, 768),
+            expert_shape=(384, 768),
         ](2, [100, 200], [1, 2], ctx)
 
         # Test with mixed valid and invalid expert ids
@@ -570,7 +552,7 @@ def main() raises:
             .bfloat16,
             .bfloat16,
             num_experts=4,
-            expert_shape=Index(512, 512),
+            expert_shape=(512, 512),
         ](3, [50, 100, 75], [0, -1, 2], ctx)
 
         test_vendor_expert_offset_past_int32(ctx)
