@@ -1233,7 +1233,11 @@ modular_cc_library(
 # with a codegen stack keeps NVPTX.
 modular_cc_library(
     name = "NVPTXTraits",
-    srcs = glob(["lib/Target/max_license/NVPTX/*.cpp"]),
+    srcs = glob(
+        ["lib/Target/max_license/NVPTX/*.cpp"],
+        # Owned by :mojo-compiler-nvptx-plugin.
+        exclude = ["lib/Target/max_license/NVPTX/NVPTXPlugin.cpp"],
+    ),
     hdrs = glob(["lib/Target/max_license/NVPTX/*.h"]),
     strip_include_prefix = "lib",
     deps = [
@@ -1291,6 +1295,8 @@ modular_cc_library(
 modular_cc_library(
     name = "NVPTXLowering",
     srcs = glob(["lib/KGENToLLVM/Target/max_license/NVPTX/*.cpp"]),
+    hdrs = glob(["lib/KGENToLLVM/Target/max_license/NVPTX/*.h"]),
+    strip_include_prefix = "lib",
     deps = [
         ":KGENDialect",
         ":KGENToLLVM",
@@ -1429,6 +1435,8 @@ modular_cc_library(
             "lib/Compiler/ObjectCompiler/LLVM/Transforms/SetFunctionAttributes.h",
             # Owned by :HostBackend.
             "lib/Compiler/ObjectCompiler/Target/Host/HostBackend.h",
+            # Owned by :NVPTXBackend.
+            "lib/Compiler/ObjectCompiler/Target/max_license/NVPTX/**",
         ],
     ),
     strip_include_prefix = "lib/Compiler/ObjectCompiler",
@@ -1511,6 +1519,8 @@ modular_cc_library(
 modular_cc_library(
     name = "NVPTXBackend",
     srcs = glob(["lib/Compiler/ObjectCompiler/Target/max_license/NVPTX/*.cpp"]),
+    hdrs = glob(["lib/Compiler/ObjectCompiler/Target/max_license/NVPTX/*.h"]),
+    strip_include_prefix = "lib/Compiler/ObjectCompiler",
     deps = [
         ":HostBackend",
         ":NVPTXTraits",
@@ -1574,6 +1584,27 @@ modular_cc_library(
     # static initializer and aren't referenced directly, so the linker would
     # drop them. Force them to be linked.
     alwayslink = True,
+)
+
+# The NVPTX target as a compiler plugin.
+# The compiler loads it only when modular.cfg or
+# MODULAR_COMPILER_PLUGINS names it.
+modular_shared_library(
+    name = "mojo-compiler-nvptx-plugin",
+    srcs = glob(["lib/Target/max_license/NVPTX/NVPTXPlugin*.cpp"]),
+    dynamic_deps = [
+        ":KGENPassCLOptions",
+        "@llvm-project//clang:clangBasic",
+        "@llvm-project//llvm:LLVM",
+        "//MLRT:Driver/Compilation",
+        "//bazel/internal:MLIR",
+    ],
+    deps = [
+        ":NVPTXBackend",
+        ":NVPTXLowering",
+        ":NVPTXTraits",
+        "//Support:SymbolExport",
+    ],
 )
 
 modular_cc_library(
@@ -1680,15 +1711,19 @@ modular_cc_library(
     ],
 )
 
-# The KGEN pass options, as a shared library so that one process has one copy.
-# Their `llvm::cl::opt` members register with libLLVM's process-wide registry,
-# which every image shares, so a second copy inside a `dlopen`'d compiler
-# plugin aborts with "registered more than once". Every image that can be
-# loaded alongside a compiler plugin takes this in `dynamic_deps`.
+# Process-wide KGEN command-line state. A shared library, so the host and every
+# compiler plugin it loads use one copy. Every image that can load a compiler
+# plugin takes this in `dynamic_deps`.
 modular_shared_library(
     name = "KGENPassCLOptions",
-    srcs = ["lib/ToolCommon/KGENPassCLOptions.cpp"],
-    hdrs = ["include/Mojo/ToolCommon/KGENPassCLOptions.h"],
+    srcs = [
+        "lib/ToolCommon/Debug.cpp",
+        "lib/ToolCommon/KGENPassCLOptions.cpp",
+    ],
+    hdrs = [
+        "include/Mojo/ToolCommon/Debug.h",
+        "include/Mojo/ToolCommon/KGENPassCLOptions.h",
+    ],
     dynamic_deps = ["@llvm-project//llvm:LLVM"],
     includes = ["include"],
     visibility = [
@@ -1705,11 +1740,17 @@ modular_cc_library(
     name = "ToolCommon",
     srcs = glob(
         ["lib/ToolCommon/**/*.cpp"],
-        exclude = ["lib/ToolCommon/KGENPassCLOptions.cpp"],
+        exclude = [
+            "lib/ToolCommon/Debug.cpp",
+            "lib/ToolCommon/KGENPassCLOptions.cpp",
+        ],
     ),
     hdrs = glob(
         ["include/Mojo/ToolCommon/**/*.h"],
-        exclude = ["include/Mojo/ToolCommon/KGENPassCLOptions.h"],
+        exclude = [
+            "include/Mojo/ToolCommon/Debug.h",
+            "include/Mojo/ToolCommon/KGENPassCLOptions.h",
+        ],
     ),
     visibility = [
         "//Mojo:consumers",
