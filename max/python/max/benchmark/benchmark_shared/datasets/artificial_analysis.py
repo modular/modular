@@ -41,8 +41,9 @@ from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 
 from .distribution import BaseDistribution, DistributionParameter
 from .interface import BenchmarkDataset
+from .sampling import SampleInputs
 from .source import ARXIV_SUMMARIZATION
-from .types import RequestSamples, SampledRequest
+from .types import RequestSamples, SampledRequest, Samples
 
 logger = logging.getLogger(__name__)
 
@@ -300,3 +301,19 @@ def _iter_articles(dataset: Dataset, order: Sequence[int]) -> Iterator[str]:
         text = (dataset[idx][DEFAULT_HF_TEXT_FIELD] or "").strip()
         if text:
             yield text
+
+
+def sample(inputs: SampleInputs) -> Samples:
+    """Samples Artificial Analysis requests at the random length targets."""
+    dataset = inputs.dataset
+    assert isinstance(dataset, ArtificialAnalysisBenchmarkDataset)
+    config = inputs.config
+    return dataset.sample_requests(
+        seeds=inputs.seeds,
+        num_requests=inputs.num_prompts,
+        tokenizer=inputs.text_tokenizer,
+        output_lengths=inputs.output_lengths,
+        shuffle=inputs.shuffle_unless_pinned,
+        input_len=config.random_input_len,
+        output_len=config.random_output_len,
+    )

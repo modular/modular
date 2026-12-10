@@ -16,9 +16,15 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 
+from ..tasks import (
+    IMAGE_INPUT_TASKS,
+    PIXEL_GENERATION_TASKS,
+    TEXT_GENERATION_TASKS,
+    BenchmarkTask,
+)
 from .source import (
     AGENTIC_CODE,
     ARXIV_SUMMARIZATION,
@@ -45,6 +51,8 @@ class DatasetRegistryEntry:
     """Whether this dataset supports multiturn chat scenarios."""
     source: DatasetSource | None
     """Where the dataset reads its data from, or None when it generates it."""
+    tasks: Collection[BenchmarkTask]
+    """The benchmark tasks the dataset can sample requests for."""
 
 
 """Registry mapping dataset names to their implementation metadata and capabilities.
@@ -67,6 +75,9 @@ Structure:
       or None when it generates its data. The source decides what
       ``--dataset-path`` does for the dataset.
 
+    - tasks (Collection[BenchmarkTask]): The benchmark tasks the dataset can
+      sample requests for.
+
 Adding New Datasets:
     To register a new dataset:
 
@@ -78,6 +89,7 @@ Adding New Datasets:
            class_name="MyDatasetBenchmarkDataset",
            has_multiturn_chat_support=True,  # or False
            source=MY_DATASET,  # or None when it generates its data
+           tasks=TEXT_GENERATION_TASKS,
        )
 
     3. Document the dataset in max/python/docs/cli/benchmark.rst (Datasets
@@ -97,88 +109,114 @@ DATASET_REGISTRY: Mapping[str, DatasetRegistryEntry] = {
         class_name="ArtificialAnalysisBenchmarkDataset",
         has_multiturn_chat_support=False,
         source=ARXIV_SUMMARIZATION,
+        tasks=TEXT_GENERATION_TASKS,
     ),
     "arxiv-summarization": DatasetRegistryEntry(
         class_name="ArxivSummarizationBenchmarkDataset",
         has_multiturn_chat_support=False,
         source=ARXIV_SUMMARIZATION,
+        tasks=TEXT_GENERATION_TASKS,
     ),
     "axolotl": DatasetRegistryEntry(
         class_name="AxolotlBenchmarkDataset",
         has_multiturn_chat_support=False,
         source=AXOLOTL,
+        tasks=TEXT_GENERATION_TASKS,
     ),
     "batch-job": DatasetRegistryEntry(
         class_name="BatchJobBenchmarkDataset",
         has_multiturn_chat_support=False,
         source=USER_FILE,
+        tasks=TEXT_GENERATION_TASKS,
     ),
     "code_debug": DatasetRegistryEntry(
         class_name="CodeDebugBenchmarkDataset",
         has_multiturn_chat_support=True,
         source=CODE_DEBUG,
+        tasks=TEXT_GENERATION_TASKS,
     ),
     "chat-judge": DatasetRegistryEntry(
         class_name="ChatJudgeBenchmarkDataset",
         has_multiturn_chat_support=True,
         source=USER_FILE,
+        tasks=TEXT_GENERATION_TASKS,
     ),
     "obfuscated-conversations": DatasetRegistryEntry(
         class_name="ObfuscatedConversationsBenchmarkDataset",
         has_multiturn_chat_support=False,
         source=USER_FILE,
+        tasks=TEXT_GENERATION_TASKS,
     ),
     "local-image": DatasetRegistryEntry(
         class_name="LocalImageBenchmarkDataset",
         has_multiturn_chat_support=False,
         source=USER_FILE,
+        tasks=IMAGE_INPUT_TASKS,
     ),
     "random": DatasetRegistryEntry(
         class_name="RandomBenchmarkDataset",
         has_multiturn_chat_support=True,
         source=None,
+        tasks=TEXT_GENERATION_TASKS,
     ),
     "synthetic": DatasetRegistryEntry(
         class_name="SyntheticBenchmarkDataset",
         has_multiturn_chat_support=True,
         source=SHAREGPT,
+        tasks=TEXT_GENERATION_TASKS,
     ),
     "sharegpt": DatasetRegistryEntry(
         class_name="ShareGPTBenchmarkDataset",
         has_multiturn_chat_support=False,
         source=SHAREGPT,
+        tasks=TEXT_GENERATION_TASKS,
     ),
     "sonnet": DatasetRegistryEntry(
         class_name="SonnetBenchmarkDataset",
         has_multiturn_chat_support=False,
         source=SONNET,
+        tasks=TEXT_GENERATION_TASKS,
     ),
     "vision-arena": DatasetRegistryEntry(
         class_name="VisionArenaBenchmarkDataset",
         has_multiturn_chat_support=False,
         source=VISION_ARENA,
+        tasks=TEXT_GENERATION_TASKS,
     ),
     "synthetic-pixel": DatasetRegistryEntry(
         class_name="SyntheticPixelBenchmarkDataset",
         has_multiturn_chat_support=False,
         source=None,
+        tasks=PIXEL_GENERATION_TASKS,
     ),
     "agentic-code": DatasetRegistryEntry(
         class_name="AgenticCodeBenchmarkDataset",
         has_multiturn_chat_support=True,
         source=AGENTIC_CODE,
+        tasks=TEXT_GENERATION_TASKS,
     ),
     "instruct-coder": DatasetRegistryEntry(
         class_name="InstructCoderBenchmarkDataset",
         has_multiturn_chat_support=True,
         source=INSTRUCT_CODER,
+        tasks=TEXT_GENERATION_TASKS,
     ),
     "nemotron-opencode": DatasetRegistryEntry(
         class_name="NemotronOpenCodeBenchmarkDataset",
         has_multiturn_chat_support=True,
         source=NEMOTRON_OPENCODE,
+        tasks=TEXT_GENERATION_TASKS,
     ),
 }
+
+
+def datasets_for_task(benchmark_task: BenchmarkTask) -> list[str]:
+    """Returns the names of the datasets that sample ``benchmark_task``."""
+    return sorted(
+        name
+        for name, entry in DATASET_REGISTRY.items()
+        if benchmark_task in entry.tasks
+    )
 
 
 def resolve_data_path(

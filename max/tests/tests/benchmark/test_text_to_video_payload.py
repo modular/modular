@@ -23,8 +23,6 @@ import pytest
 from max.benchmark.benchmark_serving import _build_session
 from max.benchmark.benchmark_shared.backend_names import Backend
 from max.benchmark.benchmark_shared.config import (
-    PIXEL_GENERATION_TASKS,
-    BenchmarkTask,
     ServingBenchmarkConfig,
     get_pixel_gen_endpoint,
 )
@@ -47,6 +45,10 @@ from max.benchmark.benchmark_shared.request import (
 from max.benchmark.benchmark_shared.seeds import Seeds
 from max.benchmark.benchmark_shared.single_turn import (
     build_single_turn_request_input,
+)
+from max.benchmark.benchmark_shared.tasks import (
+    PIXEL_GENERATION_TASKS,
+    BenchmarkTask,
 )
 from tests.benchmark.benchmark_fakes import unused_session
 

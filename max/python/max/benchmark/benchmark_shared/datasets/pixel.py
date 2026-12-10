@@ -18,9 +18,11 @@ from __future__ import annotations
 import dataclasses
 
 from .local import LocalBenchmarkDataset
+from .sampling import SampleInputs
 from .types import (
     PixelGenerationImageOptions,
     PixelGenerationSampledRequest,
+    Samples,
 )
 
 
@@ -83,3 +85,28 @@ class PixelBenchmarkDataset(LocalBenchmarkDataset):
             input_image_paths=input_image_paths or [],
             image_options=image_options,
         )
+
+
+def sample_pixel_requests(inputs: SampleInputs) -> Samples:
+    """Samples pixel-generation requests with the configured image options."""
+    dataset = inputs.dataset
+    assert isinstance(dataset, PixelBenchmarkDataset)
+    config = inputs.config
+    return dataset.sample_requests(
+        seeds=inputs.seeds,
+        num_requests=inputs.num_prompts,
+        tokenizer=None,
+        benchmark_task=inputs.benchmark_task,
+        image_width=config.image_width,
+        image_height=config.image_height,
+        image_steps=config.image_steps,
+        image_guidance_scale=config.image_guidance_scale,
+        image_negative_prompt=config.image_negative_prompt,
+        image_seed=config.image_seed,
+        num_frames=config.num_frames,
+        video_request_schema=config.video_request_schema,
+        video_duration_seconds=config.video_duration_seconds,
+        video_aspect_ratio=config.video_aspect_ratio,
+        video_short_edge=config.video_short_edge,
+        keyframes=config.keyframes,
+    )

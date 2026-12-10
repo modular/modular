@@ -21,9 +21,10 @@ import msgspec
 from max.benchmark.benchmark_shared.seeds import Seeds
 from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 
-from .distribution import BaseDistribution
+from .distribution import BaseDistribution, NormalDistribution
 from .local import LocalBenchmarkDataset
-from .types import RequestSamples, SampledRequest
+from .sampling import SampleInputs
+from .types import RequestSamples, SampledRequest, Samples
 
 
 class ObfuscatedConversationsLine(msgspec.Struct):
@@ -123,3 +124,22 @@ class ObfuscatedConversationsBenchmarkDataset(LocalBenchmarkDataset):
                 )
             )
         return RequestSamples(requests=sampled_requests)
+
+
+def sample(inputs: SampleInputs) -> Samples:
+    """Samples obfuscated conversations, drawing output lengths if unpinned."""
+    dataset = inputs.dataset
+    assert isinstance(dataset, ObfuscatedConversationsBenchmarkDataset)
+    config = inputs.config
+    return dataset.sample_requests(
+        seeds=inputs.seeds,
+        num_requests=inputs.num_prompts,
+        tokenizer=inputs.text_tokenizer,
+        output_lengths=inputs.output_lengths,
+        shuffle=config.obfuscated_conversations_shuffle,
+        output_len=NormalDistribution(
+            mean=config.obfuscated_conversations_average_output_len,
+            std=config.obfuscated_conversations_average_output_len
+            * config.obfuscated_conversations_coefficient_of_variation,
+        ),
+    )

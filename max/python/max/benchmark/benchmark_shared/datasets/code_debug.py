@@ -23,11 +23,13 @@ from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 
 from .distribution import BaseDistribution, DistributionParameter
 from .huggingface import HuggingFaceBenchmarkDataset
+from .sampling import SampleInputs
 from .types import (
     ChatSamples,
     ChatSession,
     RequestSamples,
     SampledRequest,
+    Samples,
     build_chat_message,
 )
 
@@ -236,3 +238,37 @@ class CodeDebugBenchmarkDataset(HuggingFaceBenchmarkDataset):
         return OPTIONS[
             request_features.options.index(request_features.answer[0])
         ]
+
+
+def sample(inputs: SampleInputs) -> Samples:
+    """Samples code_debug requests, or two-turn long-context sessions."""
+    dataset = inputs.dataset
+    assert isinstance(dataset, CodeDebugBenchmarkDataset)
+    config = inputs.config
+    if config.num_chat_sessions:
+        if config.fit_distributions:
+            raise ValueError(
+                "--fit-distributions is not supported for --dataset-name "
+                "code-debug with --num-chat-sessions. Use random, "
+                "instruct-coder, or agentic-code for distribution-shaped "
+                "multiturn workloads, or omit --fit-distributions to keep "
+                "code-debug's fixed two-turn template."
+            )
+        if inputs.output_lengths is not None:
+            raise NotImplementedError(
+                "TODO: Add support for fixed output lengths with multi-turn"
+                " code-debug"
+            )
+        return dataset.gen_twoturn_longcontext_requests(
+            seeds=inputs.seeds,
+            num_chat_sessions=config.num_chat_sessions,
+            delay_between_chat_turns=config.delay_between_chat_turns,
+            tokenizer=inputs.text_tokenizer,
+        )
+    return dataset.sample_requests(
+        seeds=inputs.seeds,
+        num_requests=inputs.num_prompts,
+        tokenizer=inputs.text_tokenizer,
+        output_lengths=inputs.output_lengths,
+        shuffle=inputs.shuffle_unless_pinned,
+    )

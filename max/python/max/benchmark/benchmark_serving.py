@@ -54,10 +54,7 @@ from max.benchmark.benchmark_shared.client_health import (
 from max.benchmark.benchmark_shared.config import (
     CACHE_RESET_ENDPOINT_MAP,
     PIXEL_GENERATION_ENDPOINTS,
-    PIXEL_GENERATION_TASKS,
-    VIDEO_GENERATION_TASKS,
     Backend,
-    BenchmarkTask,
     Endpoint,
     ServingBenchmarkConfig,
     current_option_name,
@@ -143,6 +140,11 @@ from max.benchmark.benchmark_shared.single_turn import (
     prime_shared_contexts,
     run_single_test_prompt,
     run_single_turn_benchmark,
+)
+from max.benchmark.benchmark_shared.tasks import (
+    PIXEL_GENERATION_TASKS,
+    VIDEO_GENERATION_TASKS,
+    BenchmarkTask,
 )
 from max.benchmark.benchmark_shared.utils import (
     argmedian,

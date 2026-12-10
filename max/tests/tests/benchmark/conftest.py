@@ -47,6 +47,7 @@ def offline_dryrun_mocks(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
     mock_dataset = MagicMock(spec=ShareGPTBenchmarkDataset)
+    mock_dataset.dataset_name = "sharegpt"
     mock_dataset.has_multiturn_chat_support = False
     mock_dataset.sample_requests.return_value = RequestSamples(
         requests=[

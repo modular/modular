@@ -17,80 +17,74 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Mapping
 
 import yaml
-from max.benchmark.benchmark_shared.config import (
-    PIXEL_GENERATION_TASKS,
-    BenchmarkTask,
-    ServingBenchmarkConfig,
+from max.benchmark.benchmark_shared.config import ServingBenchmarkConfig
+from max.benchmark.benchmark_shared.datasets import (
+    agentic_code,
+    artificial_analysis,
+    arxiv_summarization,
+    axolotl,
+    batch_job,
+    chat_judge,
+    code_debug,
+    instruct_coder,
+    nemotron_opencode,
+    obfuscated_conversations,
+    pixel_image_edit,
+    pixel_synthetic,
+    random,
+    sharegpt,
+    sonnet,
+    vision_arena,
 )
 from max.benchmark.benchmark_shared.datasets._tokenizer_pool import (
     TokenizerPool,
-)
-from max.benchmark.benchmark_shared.datasets.agentic_code import (
-    AgenticCodeBenchmarkDataset,
 )
 from max.benchmark.benchmark_shared.datasets.agentic_tools import (
     ToolConfig,
     tool_profiles_from_mapping,
 )
-from max.benchmark.benchmark_shared.datasets.artificial_analysis import (
-    ArtificialAnalysisBenchmarkDataset,
-)
-from max.benchmark.benchmark_shared.datasets.arxiv_summarization import (
-    ArxivSummarizationBenchmarkDataset,
-)
-from max.benchmark.benchmark_shared.datasets.axolotl import (
-    AxolotlBenchmarkDataset,
-)
-from max.benchmark.benchmark_shared.datasets.batch_job import (
-    BatchJobBenchmarkDataset,
-)
-from max.benchmark.benchmark_shared.datasets.chat_judge import (
-    ChatJudgeBenchmarkDataset,
-)
-from max.benchmark.benchmark_shared.datasets.code_debug import (
-    CodeDebugBenchmarkDataset,
-)
-from max.benchmark.benchmark_shared.datasets.distribution import (
-    NormalDistribution,
-)
-from max.benchmark.benchmark_shared.datasets.instruct_coder import (
-    InstructCoderBenchmarkDataset,
-)
 from max.benchmark.benchmark_shared.datasets.interface import BenchmarkDataset
-from max.benchmark.benchmark_shared.datasets.multiturn_distribution_fit import (
-    resolve_constant_delay_ms,
+from max.benchmark.benchmark_shared.datasets.registry import (
+    DATASET_REGISTRY,
+    datasets_for_task,
 )
-from max.benchmark.benchmark_shared.datasets.nemotron_opencode import (
-    NemotronOpenCodeBenchmarkDataset,
-)
-from max.benchmark.benchmark_shared.datasets.obfuscated_conversations import (
-    ObfuscatedConversationsBenchmarkDataset,
-)
-from max.benchmark.benchmark_shared.datasets.pixel_image_edit import (
-    LocalImageBenchmarkDataset,
-)
-from max.benchmark.benchmark_shared.datasets.pixel_synthetic import (
-    SyntheticPixelBenchmarkDataset,
-)
-from max.benchmark.benchmark_shared.datasets.random import (
-    RandomBenchmarkDataset,
-)
-from max.benchmark.benchmark_shared.datasets.sharegpt import (
-    ShareGPTBenchmarkDataset,
-)
-from max.benchmark.benchmark_shared.datasets.sonnet import (
-    SonnetBenchmarkDataset,
+from max.benchmark.benchmark_shared.datasets.sampling import (
+    SampleInputs,
+    Sampler,
 )
 from max.benchmark.benchmark_shared.datasets.types import Samples
-from max.benchmark.benchmark_shared.datasets.vision_arena import (
-    VisionArenaBenchmarkDataset,
-)
 from max.benchmark.benchmark_shared.seeds import Seeds
+from max.benchmark.benchmark_shared.tasks import (
+    PIXEL_GENERATION_TASKS,
+    VIDEO_GENERATION_TASKS,
+    BenchmarkTask,
+)
 from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 
 logger = logging.getLogger(__name__)
+
+_SAMPLERS: Mapping[str, Sampler] = {
+    "agentic-code": agentic_code.sample,
+    "artificial-analysis": artificial_analysis.sample,
+    "arxiv-summarization": arxiv_summarization.sample,
+    "axolotl": axolotl.sample,
+    "batch-job": batch_job.sample,
+    "chat-judge": chat_judge.sample,
+    "code_debug": code_debug.sample,
+    "instruct-coder": instruct_coder.sample,
+    "local-image": pixel_image_edit.sample,
+    "nemotron-opencode": nemotron_opencode.sample,
+    "obfuscated-conversations": obfuscated_conversations.sample,
+    "random": random.sample,
+    "sharegpt": sharegpt.sample,
+    "sonnet": sonnet.sample,
+    "synthetic": random.sample,
+    "synthetic-pixel": pixel_synthetic.sample,
+    "vision-arena": vision_arena.sample,
+}
 
 
 def _resolve_agentic_tool_profiles(
@@ -140,62 +134,37 @@ def _resolve_agentic_tool_profiles(
     return tool_profiles_from_mapping(tools)
 
 
-def _inflated_chat_session_count(
-    args: ServingBenchmarkConfig, base_session_count: int
-) -> int:
-    """Inflate the dataset request to ``base + factor * max_warmup_count``.
-
-    The inflation gives the length-biased warmup pick cap headroom (sweeps
-    inflate by the largest requested concurrency).
-    """
-    if not args.warmup_multiturn or args.warmup_oversample_factor <= 0:
-        return base_session_count
-    max_warmup = 0
-    if args.max_concurrent_conversations is not None:
-        max_warmup = max(max_warmup, args.max_concurrent_conversations)
-    if args.max_concurrency:
-        try:
-            mcs_ints = [m for m in args.max_concurrency if m is not None]
-            if mcs_ints:
-                max_warmup = max(max_warmup, max(mcs_ints))
-        except Exception:
-            pass
-    if max_warmup <= 0:
-        return base_session_count
-    return base_session_count + args.warmup_oversample_factor * max_warmup
-
-
-def check_video_schema_inputs(
-    benchmark_task: str,
-    benchmark_dataset: BenchmarkDataset,
-    video_request_schema: str | None,
-    keyframes: str | None,
+def _check_video_flags(
+    args: ServingBenchmarkConfig, benchmark_task: BenchmarkTask
 ) -> None:
-    """Rejects a registered video schema run that its task cannot describe.
+    """Rejects video flags that do not describe the video task.
 
-    A registered schema picks its own task from the conditioning frames, so a
-    run without them would record text-to-video under ``image-to-video``. Only
-    the synthetic-pixel dataset passes the schema fields through to the request.
+    The default request body sizes its clip from ``--num-frames``. A registered
+    video request schema picks its own task from the conditioning frames, so a
+    run without them would record text-to-video under ``image-to-video``.
 
     Raises:
-        ValueError: If the dataset or the keyframes do not fit the task.
+        ValueError: If ``--num-frames`` or ``--keyframes`` does not fit the
+            task and the video request schema.
     """
-    if video_request_schema in (None, "default"):
+    if benchmark_task not in VIDEO_GENERATION_TASKS:
         return
-    if not isinstance(benchmark_dataset, SyntheticPixelBenchmarkDataset):
+    schema = args.video_request_schema
+    if schema == "default":
+        if args.num_frames is None:
+            raise ValueError(
+                f"--num-frames is required for --benchmark-task {benchmark_task}"
+            )
+        return
+    if benchmark_task == "image-to-video" and args.keyframes is None:
         raise ValueError(
-            f"--video-request-schema {video_request_schema} supports only"
-            " --dataset-name synthetic-pixel"
-        )
-    if benchmark_task == "image-to-video" and keyframes is None:
-        raise ValueError(
-            f"--video-request-schema {video_request_schema} needs --keyframes"
+            f"--video-request-schema {schema} needs --keyframes"
             " for --benchmark-task image-to-video"
         )
-    if benchmark_task == "text-to-video" and keyframes is not None:
+    if benchmark_task == "text-to-video" and args.keyframes is not None:
         raise ValueError(
-            f"--keyframes conditions a {video_request_schema} request on"
-            " images, so it needs --benchmark-task image-to-video"
+            f"--keyframes conditions a {schema} request on images, so it"
+            " needs --benchmark-task image-to-video"
         )
 
 
@@ -207,6 +176,8 @@ def sample_requests(
     tokenizer: PreTrainedTokenizerBase | None,
     chat: bool,
     seeds: Seeds,
+    pool: TokenizerPool | None = None,
+    shuffle: bool = True,
 ) -> Samples:
     """Sample requests from the dataset for use in a benchmark.
 
@@ -217,10 +188,18 @@ def sample_requests(
         tokenizer: Tokenizer for measuring token lengths of samples.
         chat: Whether the model is being benchmarked with a chat endpoint.
         seeds: Seeds of the sample's random draws.
+        pool: A tokenizer pool the caller owns, or None to start one when a
+            dataset encodes in parallel.
+        shuffle: Whether the dataset may shuffle; False keeps its order.
 
     Returns:
         The sampled requests.
     """
+    dataset_name = benchmark_dataset.dataset_name
+    assert dataset_name is not None
+    entry = DATASET_REGISTRY[dataset_name]
+    output_lengths: list[int] | None = None
+    tools: list[ToolConfig] | None = None
     if benchmark_task == "text-generation":
         if tokenizer is None:
             raise ValueError(
@@ -237,7 +216,6 @@ def sample_requests(
 
         logger.info("sampling requests")
 
-        # Build output_lengths array
         if args.num_prompts is not None:
             num_requests = args.num_prompts
         elif args.num_chat_sessions is not None:
@@ -259,348 +237,9 @@ def sample_requests(
         else:
             output_lengths = [int(args.output_lengths)] * num_requests
 
-        # We should not be using / accessing args.output_lengths from here on out.
-
         tools = _resolve_agentic_tool_profiles(args)
 
-        # This entire isinstance tree is tech debt.  BenchmarkDataset has been
-        # designed to have methods that can be overridden by subclasses.  We do
-        # this, and then completely throw out the benefits of that design by
-        # specializing on each dataset type here.  This is badly in need of
-        # refactoring.  TODO(MXTOOLS-154)
-
-        if isinstance(benchmark_dataset, CodeDebugBenchmarkDataset):
-            # code_debug is a long-context dataset based on InfiniteBench
-            if args.num_chat_sessions:
-                if args.fit_distributions:
-                    raise ValueError(
-                        "--fit-distributions is not supported for --dataset-name "
-                        "code-debug with --num-chat-sessions. Use random, "
-                        "instruct-coder, or agentic-code for distribution-shaped "
-                        "multiturn workloads, or omit --fit-distributions to keep "
-                        "code-debug's fixed two-turn template."
-                    )
-                if output_lengths is not None:
-                    raise NotImplementedError(
-                        "TODO: Add support for fixed output lengths with multi-turn"
-                        " code-debug"
-                    )
-                return benchmark_dataset.gen_twoturn_longcontext_requests(
-                    seeds=seeds,
-                    num_chat_sessions=args.num_chat_sessions,
-                    delay_between_chat_turns=args.delay_between_chat_turns,
-                    tokenizer=tokenizer,
-                )
-            else:
-                assert args.num_prompts is not None
-                return benchmark_dataset.sample_requests(
-                    seeds=seeds,
-                    num_requests=args.num_prompts,
-                    tokenizer=tokenizer,
-                    output_lengths=output_lengths,
-                    shuffle=(
-                        output_lengths is None
-                        and not args.record_output_lengths
-                    ),
-                )
-
-        elif isinstance(benchmark_dataset, ShareGPTBenchmarkDataset):
-            assert args.num_prompts is not None
-            return benchmark_dataset.sample_requests(
-                seeds=seeds,
-                num_requests=args.num_prompts,
-                tokenizer=tokenizer,
-                output_lengths=output_lengths,
-                shuffle=(
-                    output_lengths is None and not args.record_output_lengths
-                ),
-            )
-
-        elif isinstance(benchmark_dataset, SonnetBenchmarkDataset):
-            # For sonnet, formatting depends on the endpoint
-            apply_chat_template = chat
-            # Sample sonnet requests with common parameters
-            assert args.num_prompts is not None
-            return benchmark_dataset.sample_requests(
-                seeds=seeds,
-                num_requests=args.num_prompts,
-                tokenizer=tokenizer,
-                output_lengths=output_lengths,
-                input_len=args.sonnet_input_len,
-                prefix_len=args.sonnet_prefix_len,
-                apply_chat_template=apply_chat_template,
-            )
-
-        elif isinstance(benchmark_dataset, VisionArenaBenchmarkDataset):
-            assert args.num_prompts is not None
-            return benchmark_dataset.sample_requests(
-                seeds=seeds,
-                num_requests=args.num_prompts,
-                tokenizer=tokenizer,
-                output_lengths=output_lengths,
-            )
-        elif isinstance(benchmark_dataset, ArtificialAnalysisBenchmarkDataset):
-            assert args.num_prompts is not None
-            return benchmark_dataset.sample_requests(
-                seeds=seeds,
-                num_requests=args.num_prompts,
-                tokenizer=tokenizer,
-                output_lengths=output_lengths,
-                shuffle=(
-                    output_lengths is None and not args.record_output_lengths
-                ),
-                input_len=args.random_input_len,
-                output_len=args.random_output_len,
-            )
-        elif isinstance(benchmark_dataset, ArxivSummarizationBenchmarkDataset):
-            if output_lengths:
-                raise ValueError(
-                    "Arxiv summarization dataset does not support --output-lengths."
-                    " Please use --max-output-len"
-                )
-            assert args.num_prompts is not None
-            return benchmark_dataset.sample_requests(
-                seeds=seeds,
-                num_requests=args.num_prompts,
-                tokenizer=tokenizer,
-                shuffle=not args.record_output_lengths,
-                input_len=args.arxiv_summarization_input_len,
-                max_output_len=args.max_output_len,
-            )
-        elif isinstance(benchmark_dataset, RandomBenchmarkDataset):
-            # `with` ensures the spawn pool joins cleanly when the random
-            # dataset's encode/decode fan-out is done; workers spawn lazily
-            # on first use, so this is free when none of the methods below
-            # actually exercise the pool.
-            with TokenizerPool(
-                tokenizer, disable_tqdm=args.disable_tqdm
-            ) as pool:
-                if args.num_chat_sessions:
-                    return benchmark_dataset.gen_multiturn_random_requests(
-                        seeds=seeds,
-                        input_len=args.random_input_len,
-                        output_len=args.random_output_len,
-                        num_chat_sessions=_inflated_chat_session_count(
-                            args, args.num_chat_sessions
-                        ),
-                        num_turns=args.random_num_turns,
-                        delay_between_chat_turns=args.delay_between_chat_turns,
-                        pool=pool,
-                        sys_prompt_ratio=args.random_sys_prompt_ratio,
-                        max_num_unique_sys_prompt=args.random_max_num_unique_sys_prompt,
-                    )
-                else:
-                    assert args.num_prompts is not None
-                    return benchmark_dataset.sample_requests(
-                        seeds=seeds,
-                        num_requests=args.num_prompts,
-                        tokenizer=tokenizer,
-                        pool=pool,
-                        input_len=args.random_input_len,
-                        output_len=args.random_output_len,
-                        sys_prompt_ratio=args.random_sys_prompt_ratio,
-                        max_num_unique_sys_prompt=args.random_max_num_unique_sys_prompt,
-                        image_size=args.random_image_size,
-                        image_count=args.random_image_count,
-                    )
-        elif isinstance(benchmark_dataset, AxolotlBenchmarkDataset):
-            assert args.num_prompts is not None
-            return benchmark_dataset.sample_requests(
-                seeds=seeds,
-                num_requests=args.num_prompts,
-                tokenizer=tokenizer,
-                output_lengths=output_lengths,
-                shuffle=(
-                    output_lengths is None and not args.record_output_lengths
-                ),
-            )
-        elif isinstance(benchmark_dataset, InstructCoderBenchmarkDataset):
-            if args.num_chat_sessions:
-                inflated_n = _inflated_chat_session_count(
-                    args, args.num_chat_sessions
-                )
-                if args.fit_distributions:
-                    with TokenizerPool(
-                        tokenizer, disable_tqdm=args.disable_tqdm
-                    ) as pool:
-                        return benchmark_dataset.gen_multiturn_sessions(
-                            seeds=seeds,
-                            num_sessions=inflated_n,
-                            tokenizer=tokenizer,
-                            pool=pool,
-                            shuffle=(not args.record_output_lengths),
-                            fit_length_distributions=True,
-                            max_output_len=args.max_output_len,
-                            num_turns=args.random_num_turns,
-                            input_len=args.random_input_len,
-                            output_len=args.random_output_len,
-                            delay_between_turns_dist=args.delay_between_chat_turns,
-                            sys_prompt_ratio=args.random_sys_prompt_ratio,
-                            max_num_unique_sys_prompt=args.random_max_num_unique_sys_prompt,
-                            tools=tools,
-                            agentic_rounds_per_turn=args.agentic_rounds_per_turn,
-                        )
-                else:
-                    return benchmark_dataset.gen_multiturn_sessions(
-                        seeds=seeds,
-                        num_sessions=inflated_n,
-                        tokenizer=tokenizer,
-                        shuffle=(not args.record_output_lengths),
-                        delay_between_chat_turns=resolve_constant_delay_ms(
-                            args.delay_between_chat_turns,
-                            seeds.constant_delay().stream(),
-                        ),
-                    )
-            else:
-                assert args.num_prompts is not None
-                return benchmark_dataset.sample_requests(
-                    seeds=seeds,
-                    num_requests=args.num_prompts,
-                    tokenizer=tokenizer,
-                    output_lengths=output_lengths,
-                    shuffle=(
-                        output_lengths is None
-                        and not args.record_output_lengths
-                    ),
-                )
-        elif isinstance(
-            benchmark_dataset, ObfuscatedConversationsBenchmarkDataset
-        ):
-            assert args.num_prompts is not None
-            return benchmark_dataset.sample_requests(
-                seeds=seeds,
-                num_requests=args.num_prompts,
-                tokenizer=tokenizer,
-                output_lengths=output_lengths,
-                shuffle=args.obfuscated_conversations_shuffle,
-                output_len=NormalDistribution(
-                    mean=args.obfuscated_conversations_average_output_len,
-                    std=args.obfuscated_conversations_average_output_len
-                    * args.obfuscated_conversations_coefficient_of_variation,
-                ),
-            )
-        elif isinstance(benchmark_dataset, BatchJobBenchmarkDataset):
-            assert args.num_prompts is not None
-            return benchmark_dataset.sample_requests(
-                seeds=seeds,
-                num_requests=args.num_prompts,
-                tokenizer=tokenizer,
-                output_lengths=output_lengths,
-                shuffle=(
-                    output_lengths is None and not args.record_output_lengths
-                ),
-                image_dir=args.batch_job_image_dir,
-            )
-        elif isinstance(benchmark_dataset, ChatJudgeBenchmarkDataset):
-            if not args.num_chat_sessions:
-                raise ValueError(
-                    "chat-judge dataset requires --num-chat-sessions; "
-                    "single-turn mode is not supported."
-                )
-            return benchmark_dataset.gen_chat_sessions(
-                seeds=seeds,
-                num_sessions=_inflated_chat_session_count(
-                    args, args.num_chat_sessions
-                ),
-                tokenizer=tokenizer,
-                shuffle=(not args.record_output_lengths),
-                delay_between_turns_dist=args.delay_between_chat_turns,
-            )
-        elif isinstance(benchmark_dataset, AgenticCodeBenchmarkDataset):
-            if args.num_chat_sessions:
-                inflated_n = _inflated_chat_session_count(
-                    args, args.num_chat_sessions
-                )
-                if args.fit_distributions:
-                    with TokenizerPool(
-                        tokenizer, disable_tqdm=args.disable_tqdm
-                    ) as pool:
-                        return benchmark_dataset.gen_multiturn_sessions(
-                            seeds=seeds,
-                            num_sessions=inflated_n,
-                            tokenizer=tokenizer,
-                            pool=pool,
-                            shuffle=(not args.record_output_lengths),
-                            fit_length_distributions=True,
-                            max_output_len=args.max_output_len,
-                            num_turns=args.random_num_turns,
-                            input_len=args.random_input_len,
-                            output_len=args.random_output_len,
-                            delay_between_turns_dist=args.delay_between_chat_turns,
-                            sys_prompt_ratio=args.random_sys_prompt_ratio,
-                            max_num_unique_sys_prompt=args.random_max_num_unique_sys_prompt,
-                            tools=tools,
-                            agentic_rounds_per_turn=args.agentic_rounds_per_turn,
-                            enable_tool_calls=args.tool_calls,
-                        )
-                else:
-                    return benchmark_dataset.gen_multiturn_sessions(
-                        seeds=seeds,
-                        num_sessions=inflated_n,
-                        shuffle=(not args.record_output_lengths),
-                        enable_tool_calls=args.tool_calls,
-                    )
-            else:
-                assert args.num_prompts is not None
-                return benchmark_dataset.sample_requests(
-                    seeds=seeds,
-                    num_requests=args.num_prompts,
-                    tokenizer=tokenizer,
-                    output_lengths=output_lengths,
-                    shuffle=(
-                        output_lengths is None
-                        and not args.record_output_lengths
-                    ),
-                    enable_tool_calls=args.tool_calls,
-                )
-        elif isinstance(benchmark_dataset, NemotronOpenCodeBenchmarkDataset):
-            if args.num_chat_sessions:
-                inflated_n = _inflated_chat_session_count(
-                    args, args.num_chat_sessions
-                )
-                if args.fit_distributions:
-                    with TokenizerPool(
-                        tokenizer, disable_tqdm=args.disable_tqdm
-                    ) as pool:
-                        return benchmark_dataset.gen_multiturn_sessions(
-                            seeds=seeds,
-                            num_sessions=inflated_n,
-                            tokenizer=tokenizer,
-                            pool=pool,
-                            shuffle=(not args.record_output_lengths),
-                            fit_length_distributions=True,
-                            num_turns=args.random_num_turns,
-                            input_len=args.random_input_len,
-                            output_len=args.random_output_len,
-                            delay_between_turns_dist=args.delay_between_chat_turns,
-                            sys_prompt_ratio=args.random_sys_prompt_ratio,
-                            max_num_unique_sys_prompt=args.random_max_num_unique_sys_prompt,
-                            tools=tools,
-                            agentic_rounds_per_turn=args.agentic_rounds_per_turn,
-                            enable_tool_calls=args.tool_calls,
-                        )
-                else:
-                    return benchmark_dataset.gen_multiturn_sessions(
-                        seeds=seeds,
-                        num_sessions=inflated_n,
-                        tokenizer=tokenizer,
-                        shuffle=(not args.record_output_lengths),
-                        enable_tool_calls=args.tool_calls,
-                    )
-            else:
-                assert args.num_prompts is not None
-                return benchmark_dataset.sample_requests(
-                    seeds=seeds,
-                    num_requests=args.num_prompts,
-                    tokenizer=tokenizer,
-                    output_lengths=output_lengths,
-                    shuffle=(
-                        output_lengths is None
-                        and not args.record_output_lengths
-                    ),
-                    enable_tool_calls=args.tool_calls,
-                )
-        else:
+        if benchmark_task not in entry.tasks:
             raise ValueError(
                 f"Unknown / unsupported dataset: {benchmark_dataset}"
             )
@@ -619,78 +258,27 @@ def sample_requests(
                 "Please specify '--num-prompts' for "
                 f"{benchmark_task} benchmarks."
             )
-        if benchmark_task == "text-to-image":
-            if not isinstance(
-                benchmark_dataset, SyntheticPixelBenchmarkDataset
-            ):
-                raise ValueError(
-                    "text-to-image currently supports only "
-                    "--dataset-name synthetic-pixel"
-                )
-        elif benchmark_task == "text-to-video":
-            if not isinstance(
-                benchmark_dataset, SyntheticPixelBenchmarkDataset
-            ):
-                raise ValueError(
-                    "text-to-video currently supports only "
-                    "--dataset-name synthetic-pixel"
-                )
-            if (
-                args.num_frames is None
-                and args.video_request_schema == "default"
-            ):
-                raise ValueError(
-                    "--num-frames is required for --benchmark-task text-to-video"
-                )
-        elif benchmark_task == "image-to-video":
-            if not isinstance(
-                benchmark_dataset,
-                (LocalImageBenchmarkDataset, SyntheticPixelBenchmarkDataset),
-            ):
-                raise ValueError(
-                    "image-to-video currently supports only "
-                    "--dataset-name local-image or synthetic-pixel"
-                )
-            if (
-                args.num_frames is None
-                and args.video_request_schema == "default"
-            ):
-                raise ValueError(
-                    "--num-frames is required for --benchmark-task image-to-video"
-                )
-        elif not isinstance(
-            benchmark_dataset,
-            (LocalImageBenchmarkDataset, SyntheticPixelBenchmarkDataset),
-        ):
+        if benchmark_task not in entry.tasks:
             raise ValueError(
-                "image-to-image currently supports only "
-                "--dataset-name local-image or synthetic-pixel"
+                f"{benchmark_task} currently supports only "
+                f"--dataset-name {' or '.join(datasets_for_task(benchmark_task))}"
             )
-        if benchmark_task in ("text-to-video", "image-to-video"):
-            check_video_schema_inputs(
-                benchmark_task,
-                benchmark_dataset,
-                args.video_request_schema,
-                args.keyframes,
-            )
+        _check_video_flags(args, benchmark_task)
         logger.info("sampling requests")
-        return benchmark_dataset.sample_requests(
-            seeds=seeds,
-            num_requests=args.num_prompts,
-            tokenizer=None,
-            benchmark_task=benchmark_task,
-            image_width=args.image_width,
-            image_height=args.image_height,
-            image_steps=args.image_steps,
-            image_guidance_scale=args.image_guidance_scale,
-            image_negative_prompt=args.image_negative_prompt,
-            image_seed=args.image_seed,
-            num_frames=args.num_frames,
-            video_request_schema=args.video_request_schema,
-            video_duration_seconds=args.video_duration_seconds,
-            video_aspect_ratio=args.video_aspect_ratio,
-            video_short_edge=args.video_short_edge,
-            keyframes=args.keyframes,
-        )
     else:
         raise ValueError(f"Unsupported benchmark task: {benchmark_task}")
+
+    return _SAMPLERS[dataset_name](
+        SampleInputs(
+            config=args,
+            dataset=benchmark_dataset,
+            benchmark_task=benchmark_task,
+            tokenizer=tokenizer,
+            chat=chat,
+            output_lengths=output_lengths,
+            tools=tools,
+            seeds=seeds,
+            pool=pool,
+            shuffle=shuffle,
+        )
+    )

@@ -21,8 +21,9 @@ from max.benchmark.benchmark_shared.seeds import Seeds
 from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 
 from .local import LocalBenchmarkDataset
+from .sampling import SampleInputs
 from .source import ARXIV_SUMMARIZATION
-from .types import RequestSamples, SampledRequest
+from .types import RequestSamples, SampledRequest, Samples
 
 
 class ArxivSummarizationBenchmarkDataset(LocalBenchmarkDataset):
@@ -138,3 +139,22 @@ class ArxivSummarizationBenchmarkDataset(LocalBenchmarkDataset):
             )
 
         return RequestSamples(requests=sampled_requests)
+
+
+def sample(inputs: SampleInputs) -> Samples:
+    """Samples arxiv summarization requests."""
+    dataset = inputs.dataset
+    assert isinstance(dataset, ArxivSummarizationBenchmarkDataset)
+    if inputs.output_lengths:
+        raise ValueError(
+            "Arxiv summarization dataset does not support --output-lengths."
+            " Please use --max-output-len"
+        )
+    return dataset.sample_requests(
+        seeds=inputs.seeds,
+        num_requests=inputs.num_prompts,
+        tokenizer=inputs.text_tokenizer,
+        shuffle=inputs.shuffle_unless_recorded,
+        input_len=inputs.config.arxiv_summarization_input_len,
+        max_output_len=inputs.config.max_output_len,
+    )

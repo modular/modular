@@ -29,12 +29,14 @@ from pydantic import BaseModel, Field
 from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 
 from .local import LocalBenchmarkDataset
+from .sampling import SampleInputs
 from .types import (
     ChatMessage,
     ImageContentBlock,
     ImageURLDetail,
     RequestSamples,
     SampledRequest,
+    Samples,
     TextContentBlock,
     encode_image_from_file_path,
 )
@@ -304,3 +306,17 @@ class BatchJobBenchmarkDataset(LocalBenchmarkDataset):
             f"Sampled {len(sampled_requests)} requests from batch job dataset"
         )
         return RequestSamples(requests=sampled_requests)
+
+
+def sample(inputs: SampleInputs) -> Samples:
+    """Samples batch-job requests."""
+    dataset = inputs.dataset
+    assert isinstance(dataset, BatchJobBenchmarkDataset)
+    return dataset.sample_requests(
+        seeds=inputs.seeds,
+        num_requests=inputs.num_prompts,
+        tokenizer=inputs.text_tokenizer,
+        output_lengths=inputs.output_lengths,
+        shuffle=inputs.shuffle_unless_pinned,
+        image_dir=inputs.config.batch_job_image_dir,
+    )

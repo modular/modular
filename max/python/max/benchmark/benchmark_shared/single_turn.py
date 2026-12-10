@@ -28,11 +28,7 @@ try:
 except ImportError:
     from taskgroup import TaskGroup  # Python < 3.11 backport
 
-from max.benchmark.benchmark_shared.config import (
-    PIXEL_GENERATION_TASKS,
-    BenchmarkTask,
-    SamplingConfig,
-)
+from max.benchmark.benchmark_shared.config import SamplingConfig
 from max.benchmark.benchmark_shared.datasets import SampledRequest
 from max.benchmark.benchmark_shared.datasets.types import (
     ChatSamples,
@@ -57,6 +53,10 @@ from max.benchmark.benchmark_shared.request import (
     tag_response_format_outcome,
 )
 from max.benchmark.benchmark_shared.seeds import Seeds
+from max.benchmark.benchmark_shared.tasks import (
+    PIXEL_GENERATION_TASKS,
+    BenchmarkTask,
+)
 from max.benchmark.benchmark_shared.utils import (
     deadline_passed,
     deadline_remaining_s,

@@ -21,11 +21,13 @@ from pathlib import Path
 from typing import Any
 
 from max.benchmark.benchmark_shared.seeds import Seeds
+from max.benchmark.benchmark_shared.tasks import VIDEO_GENERATION_TASKS
 from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 from typing_extensions import override
 
-from .pixel import PixelBenchmarkDataset
-from .types import PixelGenerationSampledRequest, RequestSamples
+from .pixel import PixelBenchmarkDataset, sample_pixel_requests
+from .sampling import SampleInputs
+from .types import PixelGenerationSampledRequest, RequestSamples, Samples
 
 
 class LocalImageBenchmarkDataset(PixelBenchmarkDataset):
@@ -117,3 +119,17 @@ class LocalImageBenchmarkDataset(PixelBenchmarkDataset):
             )
 
         return RequestSamples(requests=requests)
+
+
+def sample(inputs: SampleInputs) -> Samples:
+    """Samples pixel-generation requests from the local image file."""
+    schema = inputs.config.video_request_schema
+    is_video = inputs.benchmark_task in VIDEO_GENERATION_TASKS
+    if is_video and schema not in (None, "default"):
+        # Only the synthetic-pixel dataset passes the schema fields through
+        # to the request.
+        raise ValueError(
+            f"--video-request-schema {schema} supports only"
+            " --dataset-name synthetic-pixel"
+        )
+    return sample_pixel_requests(inputs)

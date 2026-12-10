@@ -26,13 +26,18 @@ from ._tokenizer_pool import TokenizerPool
 from .agentic_tools import ToolConfig
 from .distribution import DistributionParameter
 from .huggingface import HuggingFaceBenchmarkDataset
-from .multiturn_distribution_fit import build_fitted_chat_samples
+from .multiturn_distribution_fit import (
+    build_fitted_chat_samples,
+    resolve_constant_delay_ms,
+)
+from .sampling import SampleInputs
 from .source import INSTRUCT_CODER
 from .types import (
     ChatSamples,
     ChatSession,
     RequestSamples,
     SampledRequest,
+    Samples,
     SessionMessage,
     estimate_num_tokens,
 )
@@ -383,4 +388,48 @@ class InstructCoderBenchmarkDataset(HuggingFaceBenchmarkDataset):
             agentic_rounds_per_turn=agentic_rounds_per_turn,
             log_prefix="instruct-coder",
             seeds=seeds,
+        )
+
+
+def sample(inputs: SampleInputs) -> Samples:
+    """Samples InstructCoder requests, or multiturn sessions."""
+    dataset = inputs.dataset
+    assert isinstance(dataset, InstructCoderBenchmarkDataset)
+    config = inputs.config
+    if not config.num_chat_sessions:
+        return dataset.sample_requests(
+            seeds=inputs.seeds,
+            num_requests=inputs.num_prompts,
+            tokenizer=inputs.text_tokenizer,
+            output_lengths=inputs.output_lengths,
+            shuffle=inputs.shuffle_unless_pinned,
+        )
+    if not config.fit_distributions:
+        return dataset.gen_multiturn_sessions(
+            seeds=inputs.seeds,
+            num_sessions=inputs.num_chat_sessions,
+            tokenizer=inputs.text_tokenizer,
+            shuffle=inputs.shuffle_unless_recorded,
+            delay_between_chat_turns=resolve_constant_delay_ms(
+                config.delay_between_chat_turns,
+                inputs.seeds.constant_delay().stream(),
+            ),
+        )
+    with inputs.tokenizer_pool() as pool:
+        return dataset.gen_multiturn_sessions(
+            seeds=inputs.seeds,
+            num_sessions=inputs.num_chat_sessions,
+            tokenizer=inputs.text_tokenizer,
+            pool=pool,
+            shuffle=inputs.shuffle_unless_recorded,
+            fit_length_distributions=True,
+            max_output_len=config.max_output_len,
+            num_turns=config.random_num_turns,
+            input_len=config.random_input_len,
+            output_len=config.random_output_len,
+            delay_between_turns_dist=config.delay_between_chat_turns,
+            sys_prompt_ratio=config.random_sys_prompt_ratio,
+            max_num_unique_sys_prompt=config.random_max_num_unique_sys_prompt,
+            tools=inputs.tools,
+            agentic_rounds_per_turn=config.agentic_rounds_per_turn,
         )

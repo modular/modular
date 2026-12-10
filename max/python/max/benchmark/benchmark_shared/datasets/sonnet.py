@@ -21,7 +21,8 @@ from max.benchmark.benchmark_shared.seeds import Seeds
 from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 
 from .local import LocalBenchmarkDataset
-from .types import RequestSamples, SampledRequest
+from .sampling import SampleInputs
+from .types import RequestSamples, SampledRequest, Samples
 
 
 class SonnetBenchmarkDataset(LocalBenchmarkDataset):
@@ -149,3 +150,18 @@ class SonnetBenchmarkDataset(LocalBenchmarkDataset):
             )
 
         return RequestSamples(requests=sampled_requests)
+
+
+def sample(inputs: SampleInputs) -> Samples:
+    """Samples sonnet requests, templated when the endpoint is chat."""
+    dataset = inputs.dataset
+    assert isinstance(dataset, SonnetBenchmarkDataset)
+    return dataset.sample_requests(
+        seeds=inputs.seeds,
+        num_requests=inputs.num_prompts,
+        tokenizer=inputs.text_tokenizer,
+        output_lengths=inputs.output_lengths,
+        input_len=inputs.config.sonnet_input_len,
+        prefix_len=inputs.config.sonnet_prefix_len,
+        apply_chat_template=inputs.chat,
+    )

@@ -25,11 +25,13 @@ from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 
 from .distribution import BaseDistribution, DistributionParameter
 from .local import LocalBenchmarkDataset
+from .sampling import SampleInputs
 from .types import (
     ChatSamples,
     ChatSession,
     MessageSource,
     RequestSamples,
+    Samples,
     SessionMessage,
     estimate_num_tokens,
 )
@@ -197,3 +199,22 @@ class ChatJudgeBenchmarkDataset(LocalBenchmarkDataset):
             )
 
         return ChatJudgeChatSamples(chat_sessions=chat_sessions)
+
+
+def sample(inputs: SampleInputs) -> Samples:
+    """Samples chat-judge sessions, which need --num-chat-sessions."""
+    dataset = inputs.dataset
+    assert isinstance(dataset, ChatJudgeBenchmarkDataset)
+    config = inputs.config
+    if not config.num_chat_sessions:
+        raise ValueError(
+            "chat-judge dataset requires --num-chat-sessions; "
+            "single-turn mode is not supported."
+        )
+    return dataset.gen_chat_sessions(
+        seeds=inputs.seeds,
+        num_sessions=inputs.num_chat_sessions,
+        tokenizer=inputs.text_tokenizer,
+        shuffle=inputs.shuffle_unless_recorded,
+        delay_between_turns_dist=config.delay_between_chat_turns,
+    )

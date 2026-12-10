@@ -33,8 +33,9 @@ import json
 import logging
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, TypedDict
+from typing import TypedDict
 
+from max.benchmark.benchmark_shared.config import ServingBenchmarkConfig
 from max.benchmark.benchmark_shared.datasets import (
     BenchmarkDataset,
     SampledRequest,
@@ -43,6 +44,8 @@ from max.benchmark.benchmark_shared.datasets._tokenizer_pool import (
     TokenizerPool,
     _default_loader,
 )
+from max.benchmark.benchmark_shared.datasets.all import sample_requests
+from max.benchmark.benchmark_shared.datasets.types import RequestSamples
 from max.benchmark.benchmark_shared.seeds import Seeds
 from max.benchmark.benchmark_shared.utils import get_tokenizer, resolve_revision
 from transformers import PreTrainedTokenizerBase
@@ -83,40 +86,32 @@ def worker_tokenizer_loader(
     )
 
 
-def build_dataset_kwargs(
+def build_sampling_config(
     dataset: str,
     *,
+    num_prompts: int,
     random_input_len: str = "512",
     random_output_len: str = "128",
     sonnet_input_len: int = 512,
     sonnet_prefix_len: int = 128,
-) -> dict[str, Any]:
-    """Build the dataset-specific ``sample_requests`` kwargs for ``dataset``.
+) -> ServingBenchmarkConfig:
+    """Builds the serving benchmark config that samples ``dataset``.
 
-    Values are heterogeneous (str, int, float, bool) and forwarded straight
-    into :meth:`BenchmarkDataset.sample_requests`'s own untyped ``**kwargs``,
-    so the value type is ``Any`` rather than ``object``: the latter would not
-    bind to that method's typed parameters under mypy.
+    The workload samples through the same entry point as the serving
+    benchmark, so each dataset reads the options it reads there: the random
+    and synthetic datasets take the random lengths with no system prompt, and
+    sonnet takes the sonnet lengths.
     """
-    kwargs: dict[str, Any] = {}
-    # ``synthetic`` is a RandomBenchmarkDataset subclass and needs the same
-    # arguments; keying on "random" alone left it failing on a missing
-    # ``input_len``.
-    if dataset in ("random", "synthetic"):
-        kwargs["input_len"] = random_input_len
-        kwargs["output_len"] = random_output_len
-        kwargs["sys_prompt_ratio"] = 0.0
-        kwargs["max_num_unique_sys_prompt"] = 1
-    elif dataset == "sonnet":
-        kwargs["input_len"] = sonnet_input_len
-        kwargs["prefix_len"] = sonnet_prefix_len
-        # Sonnet requires this explicitly and its length math is derived from
-        # the templated prompt (``base_prompt_offset``), so the untemplated
-        # form would undershoot ``input_len``. The serving benchmark for these
-        # workloads posts to /v1/chat/completions, so templating also matches
-        # what the online path measures.
-        kwargs["apply_chat_template"] = True
-    return kwargs
+    return ServingBenchmarkConfig(
+        dataset_name=dataset,
+        num_prompts=num_prompts,
+        random_input_len=random_input_len,
+        random_output_len=random_output_len,
+        random_sys_prompt_ratio=0.0,
+        random_max_num_unique_sys_prompt=1,
+        sonnet_input_len=sonnet_input_len,
+        sonnet_prefix_len=sonnet_prefix_len,
+    )
 
 
 def tokenize_requests(
@@ -206,16 +201,17 @@ def sample_workload(
         dataset_path=dataset_path,
     )
 
-    kwargs = build_dataset_kwargs(
+    config = build_sampling_config(
         dataset,
+        num_prompts=num_prompts,
         random_input_len=random_input_len,
         random_output_len=random_output_len,
         sonnet_input_len=sonnet_input_len,
         sonnet_prefix_len=sonnet_prefix_len,
     )
     logger.info("Sampling %d requests...", num_prompts)
-    # ``random`` requires the pool and the others accept it, so it is
-    # unconditional; workers spawn lazily, so a dataset that never encodes
+    # The pool loads its workers' tokenizers with this caller's
+    # trust_remote_code; workers spawn lazily, so a dataset that never encodes
     # through it pays nothing.
     with TokenizerPool(
         tokenizer,
@@ -224,13 +220,21 @@ def sample_workload(
             trust_remote_code=trust_remote_code,
         ),
     ) as pool:
-        samples = benchmark_dataset.sample_requests(
-            num_requests=num_prompts,
+        # Sonnet derives its lengths from the templated prompt, and the
+        # serving benchmark for these workloads posts to
+        # /v1/chat/completions, so the workload samples as a chat endpoint.
+        samples = sample_requests(
+            args=config,
+            benchmark_dataset=benchmark_dataset,
+            benchmark_task="text-generation",
             tokenizer=tokenizer,
+            chat=True,
             seeds=Seeds(seed),
             pool=pool,
-            **kwargs,
+            # A batch-job workload keeps the order of its jobs file.
+            shuffle=dataset != "batch-job",
         )
+    assert isinstance(samples, RequestSamples)
 
     logger.info("Tokenizing prompts...")
     return tokenize_requests(list(samples.requests), tokenizer, max_new_tokens)

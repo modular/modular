@@ -21,13 +21,18 @@ from pathlib import Path
 from typing import Any
 
 from max.benchmark.benchmark_shared.seeds import Seeds
+from max.benchmark.benchmark_shared.tasks import IMAGE_INPUT_TASKS
 from PIL import Image
 from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 from typing_extensions import override
 
 from ..video_schema import get_video_request_schema
-from .pixel import PixelBenchmarkDataset
-from .types import RequestSamples
+from .pixel import (
+    PixelBenchmarkDataset,
+    sample_pixel_requests,
+)
+from .sampling import SampleInputs
+from .types import RequestSamples, Samples
 
 
 class SyntheticPixelBenchmarkDataset(PixelBenchmarkDataset):
@@ -81,7 +86,7 @@ class SyntheticPixelBenchmarkDataset(PixelBenchmarkDataset):
             input_image_paths = schema.keyframe_paths(image_options)
         # Both image-to-image and image-to-video consume an input image; only
         # the payload routing (num-frames) differs downstream.
-        elif benchmark_task in ("image-to-image", "image-to-video"):
+        elif benchmark_task in IMAGE_INPUT_TASKS:
             input_image_paths = [
                 self._get_placeholder_image_path(
                     width=kwargs.get("image_width") or 1024,
@@ -98,3 +103,8 @@ class SyntheticPixelBenchmarkDataset(PixelBenchmarkDataset):
             for idx in range(num_requests)
         ]
         return RequestSamples(requests=requests)
+
+
+def sample(inputs: SampleInputs) -> Samples:
+    """Samples synthetic pixel-generation requests."""
+    return sample_pixel_requests(inputs)

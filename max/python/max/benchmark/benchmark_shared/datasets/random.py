@@ -32,12 +32,14 @@ from .image_augmentation import (
     generate_random_image,
 )
 from .local import LocalBenchmarkDataset
+from .sampling import SampleInputs
 from .types import (
     ChatSamples,
     ChatSession,
     OpenAIImage,
     RequestSamples,
     SampledRequest,
+    Samples,
     SharedContext,
     build_chat_message,
     encode_image,
@@ -1057,3 +1059,37 @@ class SyntheticBenchmarkDataset(RandomBenchmarkDataset):
     @property
     def use_synthetic_tokens(self) -> bool:
         return True
+
+
+def sample(inputs: SampleInputs) -> Samples:
+    """Samples random or synthetic requests, or multiturn sessions."""
+    dataset = inputs.dataset
+    assert isinstance(dataset, RandomBenchmarkDataset)
+    config = inputs.config
+    # Workers spawn lazily on first use, so a pool the methods never touch is
+    # free; leaving the block joins the ones that did start.
+    with inputs.tokenizer_pool() as pool:
+        if config.num_chat_sessions:
+            return dataset.gen_multiturn_random_requests(
+                seeds=inputs.seeds,
+                input_len=config.random_input_len,
+                output_len=config.random_output_len,
+                num_chat_sessions=inputs.num_chat_sessions,
+                num_turns=config.random_num_turns,
+                delay_between_chat_turns=config.delay_between_chat_turns,
+                pool=pool,
+                sys_prompt_ratio=config.random_sys_prompt_ratio,
+                max_num_unique_sys_prompt=config.random_max_num_unique_sys_prompt,
+            )
+        return dataset.sample_requests(
+            seeds=inputs.seeds,
+            num_requests=inputs.num_prompts,
+            tokenizer=inputs.text_tokenizer,
+            pool=pool,
+            input_len=config.random_input_len,
+            output_len=config.random_output_len,
+            sys_prompt_ratio=config.random_sys_prompt_ratio,
+            max_num_unique_sys_prompt=config.random_max_num_unique_sys_prompt,
+            image_size=config.random_image_size,
+            image_count=config.random_image_count,
+        )

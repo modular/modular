@@ -28,12 +28,14 @@ from .agentic_tools import ToolConfig
 from .distribution import DistributionParameter
 from .huggingface import HuggingFaceBenchmarkDataset
 from .multiturn_distribution_fit import build_fitted_chat_samples
+from .sampling import SampleInputs
 from .types import (
     ChatMessage,
     ChatSamples,
     ChatSession,
     RequestSamples,
     SampledRequest,
+    Samples,
     SessionMessage,
     TextContentBlock,
 )
@@ -480,3 +482,45 @@ class AgenticCodeBenchmarkDataset(HuggingFaceBenchmarkDataset):
             )
 
         return ChatSamples(chat_sessions=chat_sessions)
+
+
+def sample(inputs: SampleInputs) -> Samples:
+    """Samples agentic-code requests, or multiturn sessions."""
+    dataset = inputs.dataset
+    assert isinstance(dataset, AgenticCodeBenchmarkDataset)
+    config = inputs.config
+    if not config.num_chat_sessions:
+        return dataset.sample_requests(
+            seeds=inputs.seeds,
+            num_requests=inputs.num_prompts,
+            tokenizer=inputs.text_tokenizer,
+            output_lengths=inputs.output_lengths,
+            shuffle=inputs.shuffle_unless_pinned,
+            enable_tool_calls=config.tool_calls,
+        )
+    if not config.fit_distributions:
+        return dataset.gen_multiturn_sessions(
+            seeds=inputs.seeds,
+            num_sessions=inputs.num_chat_sessions,
+            shuffle=inputs.shuffle_unless_recorded,
+            enable_tool_calls=config.tool_calls,
+        )
+    with inputs.tokenizer_pool() as pool:
+        return dataset.gen_multiturn_sessions(
+            seeds=inputs.seeds,
+            num_sessions=inputs.num_chat_sessions,
+            tokenizer=inputs.text_tokenizer,
+            pool=pool,
+            shuffle=inputs.shuffle_unless_recorded,
+            fit_length_distributions=True,
+            max_output_len=config.max_output_len,
+            num_turns=config.random_num_turns,
+            input_len=config.random_input_len,
+            output_len=config.random_output_len,
+            delay_between_turns_dist=config.delay_between_chat_turns,
+            sys_prompt_ratio=config.random_sys_prompt_ratio,
+            max_num_unique_sys_prompt=config.random_max_num_unique_sys_prompt,
+            tools=inputs.tools,
+            agentic_rounds_per_turn=config.agentic_rounds_per_turn,
+            enable_tool_calls=config.tool_calls,
+        )

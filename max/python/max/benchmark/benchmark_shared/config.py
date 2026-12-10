@@ -43,6 +43,11 @@ from .datasets import (
     TurnSelector,
 )
 from .goodput import GoodputTargets, goodput_tokens
+from .tasks import (
+    PIXEL_GENERATION_TASKS,
+    VIDEO_GENERATION_TASKS,
+    BenchmarkTask,
+)
 from .utils import int_or_none, parse_comma_separated
 from .video_schema import VideoRequestSchema, get_video_request_schema
 
@@ -139,28 +144,6 @@ CACHE_RESET_ENDPOINT_MAP: Mapping[Backend, str] = {
     "tokenspeed": "/flush_cache",
     "tokenspeed-chat": "/flush_cache",
 }
-
-BenchmarkTask = Literal[
-    "text-generation",
-    "text-to-image",
-    "image-to-image",
-    "text-to-video",
-    "image-to-video",
-]
-
-PIXEL_GENERATION_TASKS: tuple[BenchmarkTask, ...] = (
-    "text-to-image",
-    "image-to-image",
-    "text-to-video",
-    "image-to-video",
-)
-
-# Pixel-generation tasks that emit video. These route to the dedicated video
-# endpoints on backends that have one (see VIDEO_GEN_DEFAULT_ENDPOINT).
-VIDEO_GENERATION_TASKS: tuple[BenchmarkTask, ...] = (
-    "text-to-video",
-    "image-to-video",
-)
 
 # Default endpoint per backend for pixel generation tasks.
 # Backends not listed here do not support pixel generation.

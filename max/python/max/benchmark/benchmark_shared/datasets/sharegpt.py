@@ -22,7 +22,8 @@ from max.benchmark.benchmark_shared.seeds import Seeds
 from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 
 from .huggingface import HuggingFaceBenchmarkDataset
-from .types import RequestSamples, SampledRequest
+from .sampling import SampleInputs
+from .types import RequestSamples, SampledRequest, Samples
 
 
 class ShareGPTBenchmarkDataset(HuggingFaceBenchmarkDataset):
@@ -103,3 +104,16 @@ class ShareGPTBenchmarkDataset(HuggingFaceBenchmarkDataset):
             )
 
         return RequestSamples(requests=filtered_dataset)
+
+
+def sample(inputs: SampleInputs) -> Samples:
+    """Samples single-turn ShareGPT requests."""
+    dataset = inputs.dataset
+    assert isinstance(dataset, ShareGPTBenchmarkDataset)
+    return dataset.sample_requests(
+        seeds=inputs.seeds,
+        num_requests=inputs.num_prompts,
+        tokenizer=inputs.text_tokenizer,
+        output_lengths=inputs.output_lengths,
+        shuffle=inputs.shuffle_unless_pinned,
+    )

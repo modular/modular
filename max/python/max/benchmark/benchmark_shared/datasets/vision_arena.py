@@ -21,8 +21,9 @@ from max.benchmark.benchmark_shared.seeds import Seeds
 from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 
 from .local import LocalBenchmarkDataset
+from .sampling import SampleInputs
 from .source import VISION_ARENA
-from .types import RequestSamples, SampledRequest, encode_image
+from .types import RequestSamples, SampledRequest, Samples, encode_image
 
 
 class VisionArenaBenchmarkDataset(LocalBenchmarkDataset):
@@ -57,3 +58,15 @@ class VisionArenaBenchmarkDataset(LocalBenchmarkDataset):
                 )
             )
         return RequestSamples(requests=sampled_requests)
+
+
+def sample(inputs: SampleInputs) -> Samples:
+    """Samples VisionArena requests."""
+    dataset = inputs.dataset
+    assert isinstance(dataset, VisionArenaBenchmarkDataset)
+    return dataset.sample_requests(
+        seeds=inputs.seeds,
+        num_requests=inputs.num_prompts,
+        tokenizer=inputs.text_tokenizer,
+        output_lengths=inputs.output_lengths,
+    )
