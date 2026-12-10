@@ -1,14 +1,18 @@
 // RUN: mo-opt %s --mo-pattern-fusion="mega-ffn-enable=true" | FileCheck %s
 // RUN: mo-opt %s --mo-pattern-fusion="mega-ffn-enable=false" | FileCheck %s --check-prefix=DISABLED
+// RUN: env MODULAR_MOKA_FUSE_MEGAFFN=1 mo-opt %s --mo-pattern-fusion="mega-ffn-enable=true" | FileCheck %s --check-prefix=MOKA
+// RUN: env MODULAR_MOKA_FUSE_MEGAFFN=1 mo-opt %s --mo-pattern-fusion="mega-ffn-enable=false" | FileCheck %s --check-prefix=DISABLED
 
 // The MegaFFN pattern fuses where a kernel for `mo.composite.mega_ffn_nvfp4`
 // is registered for the device, and only behind the `mega-ffn-enable` pass option. The kernel is
 // declared for CUDA sm_100a and this module is sm_100a, so the chain fuses
-// when the option is on.
+// when the option is on. With MODULAR_MOKA_FUSE_MEGAFFN=1 the chain becomes a
+// `moka.mega_ffn_nvfp4` custom op instead, because that kernel is declared too.
 !pred = !kgen.generator<!lit.generator<<"label": string, "api": string, "arch": string, "model": string>scalar<bool>>>
 #kf = #mogg.kernel_function<!lit.generator<() -> i1>, [], [], []>
 module attributes {mo.device_info_mapping = {gpu = #M.device_info<"gpu", "cuda", "sm_100a", "">}} {
 mogg.kernel.decl @mega_ffn_nvfp4 registration = "mo.composite.mega_ffn_nvfp4" platform_predicate = #kgen.gen<and(identical(:string *(0,0), "gpu"), identical(:string *(0,1), "cuda"), identical(:string *(0,2), "sm_100a"))> : !pred execute = #kf struct_params = [] is_user_defined = false
+mogg.kernel.decl @moka_mega_ffn_nvfp4 registration = "moka.mega_ffn_nvfp4" platform_predicate = #kgen.gen<and(identical(:string *(0,0), "gpu"), identical(:string *(0,1), "cuda"), identical(:string *(0,2), "sm_100a"))> : !pred execute = #kf struct_params = [] is_user_defined = true
 
 // Positive: the gate-up (swiglu) -> down (block-scaled) NVFP4 MoE FFN chain,
 // with both intermediates single-use and shared EP routing tensors, fuses into
@@ -35,6 +39,14 @@ mogg.kernel.decl @mega_ffn_nvfp4 registration = "mo.composite.mega_ffn_nvfp4" pl
 // DISABLED: mo.composite.grouped_matmul_block_scaled
 // DISABLED-NOT: mo.composite.mega_ffn_nvfp4
 // DISABLED-NOT: mo.buffer.create
+// MOKA-LABEL: mo.graph @mega_ffn_fuses(
+// MOKA: mo.buffer.create
+// MOKA-SAME: [267840], ui32
+// MOKA: mo.chain.create
+// MOKA: mo.custom [symbol = "moka.mega_ffn_nvfp4"
+// MOKA-SAME: parameters = {activation = "silu", prefill_dynamic_claim = false, recipe = "megaffn_nvfp4_decode", {{.*}}}
+// MOKA-SAME: (%arg0, %arg1, %arg2, %arg3, %arg11, %arg12, %arg4, %arg5, %arg6, %arg7, %arg13, %arg8, %arg9, %arg10, %0, %1)
+// MOKA-NOT: mo.composite
 mo.graph @mega_ffn_fuses(
     %hidden: !mo.tensor<[66560, 3584], ui8, gpu:0>,
     %gate_up_w: !mo.tensor<[49, 4096, 3584], ui8, gpu:0>,
@@ -89,6 +101,14 @@ mo.graph @mega_ffn_fuses(
 // CHECK-SAME: activation = "swigluoai", swiglu_alpha = #M.dense_array<1.500000e+00> : tensor<f32>, swiglu_limit = #M.dense_array<5.000000e+00> : tensor<f32>
 // CHECK-NOT: mo.composite.grouped_matmul_swiglu_nvfp4
 // CHECK-NOT: mo.composite.grouped_matmul_block_scaled
+// MOKA-LABEL: mo.graph @mega_ffn_fuses_clamp(
+// MOKA: mo.buffer.create
+// MOKA-SAME: [267840], ui32
+// MOKA: mo.chain.create
+// MOKA: mo.custom [symbol = "moka.mega_ffn_nvfp4"
+// MOKA-SAME: parameters = {activation = "swigluoai", prefill_dynamic_claim = false, recipe = "megaffn_nvfp4_decode", swiglu_alpha = #M.dense_array<1.500000e+00> : tensor<f32>, swiglu_limit = #M.dense_array<5.000000e+00> : tensor<f32>}
+// MOKA-SAME: (%arg0, %arg1, %arg2, %arg3, %arg11, %arg12, %arg4, %arg5, %arg6, %arg7, %arg13, %arg8, %arg9, %arg10, %0, %1)
+// MOKA-NOT: mo.composite
 mo.graph @mega_ffn_fuses_clamp(
     %hidden: !mo.tensor<[66560, 3584], ui8, gpu:0>,
     %gate_up_w: !mo.tensor<[49, 4096, 3584], ui8, gpu:0>,
@@ -141,6 +161,11 @@ mo.graph @mega_ffn_fuses_clamp(
 // CHECK: mo.composite.grouped_matmul_swiglu_nvfp4
 // CHECK: mo.composite.grouped_matmul_block_scaled
 // CHECK-NOT: mo.composite.mega_ffn_nvfp4
+// MOKA-LABEL: mo.graph @neg_multi_use_intermediate(
+// MOKA: mo.composite.grouped_matmul_swiglu_nvfp4
+// MOKA: mo.composite.grouped_matmul_block_scaled
+// MOKA-NOT: mo.custom
+// MOKA-NOT: mo.composite.mega_ffn_nvfp4
 mo.graph @neg_multi_use_intermediate(
     %hidden: !mo.tensor<[66560, 3584], ui8, gpu:0>,
     %gate_up_w: !mo.tensor<[49, 4096, 3584], ui8, gpu:0>,
@@ -195,6 +220,11 @@ mo.graph @neg_multi_use_intermediate(
 // CHECK: mo.composite.grouped_matmul_swiglu_nvfp4
 // CHECK: mo.composite.grouped_matmul_block_scaled
 // CHECK-NOT: mo.composite.mega_ffn_nvfp4
+// MOKA-LABEL: mo.graph @neg_mismatched_routing(
+// MOKA: mo.composite.grouped_matmul_swiglu_nvfp4
+// MOKA: mo.composite.grouped_matmul_block_scaled
+// MOKA-NOT: mo.custom
+// MOKA-NOT: mo.composite.mega_ffn_nvfp4
 mo.graph @neg_mismatched_routing(
     %hidden: !mo.tensor<[66560, 3584], ui8, gpu:0>,
     %gate_up_w: !mo.tensor<[49, 4096, 3584], ui8, gpu:0>,
@@ -248,6 +278,11 @@ mo.graph @neg_mismatched_routing(
 // CHECK: mo.composite.grouped_matmul_swiglu_nvfp4
 // CHECK: mo.composite.grouped_matmul_block_scaled
 // CHECK-NOT: mo.composite.mega_ffn_nvfp4
+// MOKA-LABEL: mo.graph @neg_too_many_experts(
+// MOKA: mo.composite.grouped_matmul_swiglu_nvfp4
+// MOKA: mo.composite.grouped_matmul_block_scaled
+// MOKA-NOT: mo.custom
+// MOKA-NOT: mo.composite.mega_ffn_nvfp4
 mo.graph @neg_too_many_experts(
     %hidden: !mo.tensor<[66560, 3584], ui8, gpu:0>,
     %gate_up_w: !mo.tensor<[129, 4096, 3584], ui8, gpu:0>,
@@ -303,6 +338,10 @@ mo.graph @neg_too_many_experts(
 // CHECK-SAME: !mo.tensor<[66560], bf16, gpu:0>
 // CHECK-NOT: mo.composite.grouped_matmul_swiglu_nvfp4
 // CHECK-NOT: mo.composite.grouped_matmul_block_scaled
+// MOKA-LABEL: mo.graph @mega_ffn_fuses_row_scales(
+// MOKA: mo.composite.mega_ffn_nvfp4
+// MOKA-SAME: has_gate_up_a_row_scales = true
+// MOKA-NOT: mo.custom
 mo.graph @mega_ffn_fuses_row_scales(
     %hidden: !mo.tensor<[66560, 3584], ui8, gpu:0>,
     %gate_up_w: !mo.tensor<[49, 4096, 3584], ui8, gpu:0>,
@@ -360,6 +399,11 @@ mo.graph @mega_ffn_fuses_row_scales(
 // CHECK: mo.composite.grouped_matmul_block_scaled
 // CHECK-SAME: has_a_row_scales = true
 // CHECK-NOT: mo.composite.mega_ffn_nvfp4
+// MOKA-LABEL: mo.graph @neg_down_row_scales(
+// MOKA: mo.composite.grouped_matmul_swiglu_nvfp4
+// MOKA: mo.composite.grouped_matmul_block_scaled
+// MOKA-NOT: mo.custom
+// MOKA-NOT: mo.composite.mega_ffn_nvfp4
 mo.graph @neg_down_row_scales(
     %hidden: !mo.tensor<[66560, 3584], ui8, gpu:0>,
     %gate_up_w: !mo.tensor<[49, 4096, 3584], ui8, gpu:0>,
@@ -417,6 +461,14 @@ mo.graph @neg_down_row_scales(
 // CHECK: mo.composite.mega_ffn_nvfp4
 // CHECK-NOT: mo.composite.grouped_matmul_swiglu_nvfp4
 // CHECK-NOT: mo.composite.grouped_matmul_block_scaled
+// MOKA-LABEL: mo.graph @mega_ffn_fuses_128_experts(
+// MOKA: mo.buffer.create
+// MOKA-SAME: [270368], ui32
+// MOKA: mo.chain.create
+// MOKA: mo.custom [symbol = "moka.mega_ffn_nvfp4"
+// MOKA-SAME: parameters = {activation = "silu", prefill_dynamic_claim = false, recipe = "megaffn_nvfp4_decode", {{.*}}}
+// MOKA-SAME: (%arg0, %arg1, %arg2, %arg3, %arg11, %arg12, %arg4, %arg5, %arg6, %arg7, %arg13, %arg8, %arg9, %arg10, %0, %1)
+// MOKA-NOT: mo.composite
 mo.graph @mega_ffn_fuses_128_experts(
     %hidden: !mo.tensor<[66560, 3584], ui8, gpu:0>,
     %gate_up_w: !mo.tensor<[128, 4096, 3584], ui8, gpu:0>,
@@ -473,6 +525,14 @@ mo.graph @mega_ffn_fuses_128_experts(
 // CHECK-SAME: prefill_dynamic_claim = true
 // CHECK-NOT: mo.composite.grouped_matmul_swiglu_nvfp4
 // CHECK-NOT: mo.composite.grouped_matmul_block_scaled
+// MOKA-LABEL: mo.graph @mega_ffn_fuses_dynamic_m_bounded(
+// MOKA: mo.buffer.create
+// MOKA-SAME: [270368], ui32
+// MOKA: mo.chain.create
+// MOKA: mo.custom [symbol = "moka.mega_ffn_nvfp4"
+// MOKA-SAME: parameters = {activation = "silu", prefill_dynamic_claim = true, recipe = "megaffn_nvfp4_decode", {{.*}}}
+// MOKA-SAME: (%arg0, %arg1, %arg2, %arg3, %arg11, %arg12, %arg4, %arg5, %arg6, %arg7, %arg13, %arg8, %arg9, %arg10, %0, %1)
+// MOKA-NOT: mo.composite
 mo.graph @mega_ffn_fuses_dynamic_m_bounded(
     %hidden: !mo.tensor<[?, 3584], ui8, gpu:0>,
     %gate_up_w: !mo.tensor<[128, 4096, 3584], ui8, gpu:0>,
@@ -524,6 +584,11 @@ mo.graph @mega_ffn_fuses_dynamic_m_bounded(
 // CHECK: mo.composite.grouped_matmul_swiglu_nvfp4
 // CHECK: mo.composite.grouped_matmul_block_scaled
 // CHECK-NOT: mo.composite.mega_ffn_nvfp4
+// MOKA-LABEL: mo.graph @neg_dynamic_m_unbounded(
+// MOKA: mo.composite.grouped_matmul_swiglu_nvfp4
+// MOKA: mo.composite.grouped_matmul_block_scaled
+// MOKA-NOT: mo.custom
+// MOKA-NOT: mo.composite.mega_ffn_nvfp4
 mo.graph @neg_dynamic_m_unbounded(
     %hidden: !mo.tensor<[?, 3584], ui8, gpu:0>,
     %gate_up_w: !mo.tensor<[128, 4096, 3584], ui8, gpu:0>,

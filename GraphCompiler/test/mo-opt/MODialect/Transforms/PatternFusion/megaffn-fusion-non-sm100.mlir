@@ -1,5 +1,6 @@
 // RUN: mo-opt %s --mo-pattern-fusion="mega-ffn-enable=true" | FileCheck %s
 // RUN: mo-opt %s --mo-pattern-fusion="mega-ffn-enable=true" | mo-opt - --mo-pattern-fusion="mega-ffn-enable=true" | FileCheck %s
+// RUN: env MODULAR_MOKA_FUSE_MEGAFFN=1 mo-opt %s --mo-pattern-fusion="mega-ffn-enable=true" | FileCheck %s
 
 // Arch negative: a non-SM100 (sm_90a) module. The kernel is registered for
 // sm_100a only, so no kernel is registered for the device and the gate-up ->
@@ -8,6 +9,7 @@
 #kf = #mogg.kernel_function<!lit.generator<() -> i1>, [], [], []>
 module attributes {mo.device_info_mapping = {gpu = #M.device_info<"gpu", "cuda", "sm_90a", "">}} {
 mogg.kernel.decl @mega_ffn_nvfp4 registration = "mo.composite.mega_ffn_nvfp4" platform_predicate = #kgen.gen<and(identical(:string *(0,0), "gpu"), identical(:string *(0,1), "cuda"), identical(:string *(0,2), "sm_100a"))> : !pred execute = #kf struct_params = [] is_user_defined = false
+mogg.kernel.decl @moka_mega_ffn_nvfp4 registration = "moka.mega_ffn_nvfp4" platform_predicate = #kgen.gen<and(identical(:string *(0,0), "gpu"), identical(:string *(0,1), "cuda"), identical(:string *(0,2), "sm_100a"))> : !pred execute = #kf struct_params = [] is_user_defined = true
 
 // CHECK-LABEL: mo.graph @neg_non_sm100
 // CHECK: mo.composite.grouped_matmul_swiglu_nvfp4
@@ -15,6 +17,7 @@ mogg.kernel.decl @mega_ffn_nvfp4 registration = "mo.composite.mega_ffn_nvfp4" pl
 // CHECK-SAME: swiglu_limit = #M.dense_array<0.000000e+00> : tensor<f32>
 // CHECK: mo.composite.grouped_matmul_block_scaled
 // CHECK-NOT: mo.composite.mega_ffn_nvfp4
+// CHECK-NOT: mo.custom
 mo.graph @neg_non_sm100(
     %hidden: !mo.tensor<[66560, 3584], ui8, gpu:0>,
     %gate_up_w: !mo.tensor<[49, 4096, 3584], ui8, gpu:0>,

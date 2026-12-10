@@ -46,6 +46,8 @@ _CPU_ONLY_TESTS = [
 
 # Tests with their own targets due to special configurations
 _SEPARATE_TARGET_TESTS = [
+    "test_moka_megaffn_fusion_gpu.py",
+    "test_moka_megaffn_fusion_ir.py",
     "test_mega_ffn_amd_gpu.py",
     "test_mega_ffn_amd_init_memory_gpu.py",
     "test_mega_ffn_amd_mxfp4_gpu.py",
@@ -1501,5 +1503,64 @@ modular_py_test(
         "//max/python/max/engine",
         "//max/python/max/graph",
         requirement("numpy"),
+    ],
+)
+
+modular_py_test(
+    name = "test_moka_megaffn_fusion_gpu",
+    size = "large",
+    srcs = ["test_moka_megaffn_fusion_gpu.py"],
+    data = ["//max/tests/integration/Inputs/moka_recipe_ops"],
+    env = {
+        "MODULAR_MAX_ENABLE_MODEL_IR_CACHE": "false",
+        "MOKA_RECIPE_OPS_PATH": "$(rootpath //max/tests/integration/Inputs/moka_recipe_ops)",
+    },
+    gpu_constraints = ["//:b200_gpu"],
+    mojo_deps = [
+        "//max:builtin_kernels",
+        "//max/tests/integration/Inputs/moka_recipe_ops",
+    ],
+    precompile_mefs = True,
+    tags = [
+        "gpu",
+        "manual",
+    ],
+    target_compatible_with = REQUIRES_INTERNAL_KERNELS,
+    deps = [
+        ":mega_ffn_graphs",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        requirement("numpy"),
+        requirement("torch"),
+    ],
+)
+
+modular_py_test(
+    name = "test_moka_megaffn_fusion_ir",
+    size = "large",
+    srcs = ["test_moka_megaffn_fusion_ir.py"],
+    data = ["//max/tests/integration/Inputs/moka_recipe_ops"],
+    env = {
+        "MODULAR_MAX_ENABLE_MODEL_IR_CACHE": "false",
+        "MODULAR_MOKA_FUSE_MEGAFFN": "1",
+        "MOKA_RECIPE_OPS_PATH": "$(rootpath //max/tests/integration/Inputs/moka_recipe_ops)",
+    },
+    mojo_deps = [
+        "//max:builtin_kernels",
+        "//max/tests/integration/Inputs/moka_recipe_ops",
+    ],
+    tags = ["manual"],
+    target_compatible_with = select({
+        "@platforms//os:macos": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }) + REQUIRES_INTERNAL_KERNELS,
+    deps = [
+        ":mega_ffn_graphs",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
     ],
 )

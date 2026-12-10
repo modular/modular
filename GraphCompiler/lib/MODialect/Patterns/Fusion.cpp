@@ -36,8 +36,10 @@
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/MathExtras.h"
 
+#include <cstdlib>
 #include <limits>
 #include <numeric>
+#include <optional>
 #if defined(__APPLE__)
 #include <pthread.h>
 #endif
@@ -3259,6 +3261,183 @@ public:
 };
 
 //===----------------------------------------------------------------------===//
+// Moka MegaFFN NVFP4 Fusion Pattern
+//===----------------------------------------------------------------------===//
+//
+// Matches the chain MegaFFNNvfp4Pattern matches, with a copy of its checks
+// kept in step with it, and rewrites it to `moka.mega_ffn_nvfp4` with the
+// recipe `selectMegaFFNRecipe` names. Behind MODULAR_MOKA_FUSE_MEGAFFN=1, and
+// only where a kernel for `moka.mega_ffn_nvfp4` resolves on the device.
+static std::optional<StringRef>
+selectMegaFFNRecipe(DType tokens, DType weights, DType scales,
+                    int64_t numExperts, int64_t n1, int64_t k1Bytes, int64_t n2,
+                    int64_t k2Bytes, bool rowScales) {
+  if (rowScales)
+    return std::nullopt;
+  if (tokens != DType::ui8 || weights != DType::ui8 ||
+      scales != DType::f8e4m3fn)
+    return std::nullopt;
+  if (numExperts < 1 || numExperts > MegaFFNNvfp4Pattern::kMaxNumExperts)
+    return std::nullopt;
+  if (n1 % 128 != 0 || n2 % 128 != 0 || k1Bytes % 256 != 0 ||
+      k2Bytes % 256 != 0)
+    return std::nullopt;
+  return StringRef("megaffn_nvfp4_decode");
+}
+
+static void replaceWithMokaRecipe(MO::DeviceAwareRewriter &rewriter,
+                                  Operation *op, StringRef kernel,
+                                  StringRef recipe, TypeRange resultTypes,
+                                  ValueRange operands, DeviceRefAttr device,
+                                  ArrayRef<NamedAttribute> parameters) {
+  MLIRContext *ctx = op->getContext();
+  SmallVector<NamedAttribute> params = {NamedAttribute(
+      StringAttr::get(ctx, "recipe"), StringAttr::get(ctx, recipe))};
+  params.append(parameters.begin(), parameters.end());
+  auto custom = rewriter.create<MO::CustomOp>(
+      op->getLoc(), resultTypes, operands, StringAttr::get(ctx, kernel), device,
+      DictionaryAttr::get(ctx, params));
+  rewriter.replaceOp(op, custom->getResults().take_front(op->getNumResults()));
+}
+
+struct MokaMegaFFNPattern
+    : public MO::DeviceAwareRewritePattern<
+          OpRewritePattern, MO::Composite::GroupedMatmulBlockScaledOp> {
+  static constexpr StringLiteral kSymbol = "moka.mega_ffn_nvfp4";
+
+  MokaMegaFFNPattern(MLIRContext *ctx, const MOGG::MojoRegistry &registry)
+      : DeviceAwareRewritePattern(ctx, 3), registry(registry) {}
+
+  static bool enabled() {
+    const char *v = std::getenv("MODULAR_MOKA_FUSE_MEGAFFN");
+    return v && StringRef(v) == "1";
+  }
+
+private:
+  const MOGG::MojoRegistry &registry;
+
+public:
+  LogicalResult
+  deviceAwareMatchAndRewrite(MO::Composite::GroupedMatmulBlockScaledOp downOp,
+                             MO::DeviceAwareRewriter &rewriter) const override {
+    if (!enabled())
+      return rewriter.notifyMatchFailure(downOp, "moka megaffn not enabled");
+    auto resultTy = cast<MO::TensorType>(downOp.getOutput().getType());
+    DeviceRefAttr device = resultTy.getDeviceRef();
+    if (!device)
+      return rewriter.notifyMatchFailure(downOp, "no device");
+    if (!registry.resolvesKernel(kSymbol, device))
+      return rewriter.notifyMatchFailure(downOp,
+                                         noKernelMessage(kSymbol, device));
+
+    auto l1 = downOp.getHiddenStates()
+                  .getDefiningOp<MO::Composite::GroupedMatmulSwigluNvfp4Op>();
+    if (!l1)
+      return rewriter.notifyMatchFailure(
+          downOp, "down activations not from grouped_matmul_swiglu_nvfp4");
+    if (downOp.getHiddenStates() != l1.getCPacked())
+      return rewriter.notifyMatchFailure(
+          downOp, "down activations are not L1's packed output");
+    if (downOp.getAScales() != l1.getCSwigluScales())
+      return rewriter.notifyMatchFailure(
+          downOp, "down a_scales are not L1's SwiGLU scale output");
+    if (!l1.getCPacked().hasOneUse() || !l1.getCSwigluScales().hasOneUse())
+      return rewriter.notifyMatchFailure(
+          downOp, "L1 intermediate has more than one use");
+    if (downOp.getExpertStartIndices() != l1.getExpertStartIndices() ||
+        downOp.getExpertIds() != l1.getExpertIds() ||
+        downOp.getAScaleOffsets() != l1.getAScaleOffsets() ||
+        downOp.getEstimatedTotalM() != l1.getEstimatedTotalM())
+      return rewriter.notifyMatchFailure(
+          downOp, "L1 and L2 are driven by different routing tensors");
+    if (downOp.getHasARowScales())
+      return rewriter.notifyMatchFailure(
+          downOp, "mega_ffn does not take down-leg row scales");
+    int64_t numExperts =
+        cast<MO::TensorType>(downOp.getWeight().getType()).getIntDim(0);
+    if (numExperts != mlir::ShapedType::kDynamic &&
+        numExperts > MegaFFNNvfp4Pattern::kMaxNumExperts)
+      return rewriter.notifyMatchFailure(downOp, "num_experts exceeds 128");
+    if (!resultTy.getElementType().isBF16())
+      return rewriter.notifyMatchFailure(downOp,
+                                         "mega_ffn output must be bfloat16");
+    int64_t m =
+        cast<MO::TensorType>(l1.getHiddenStates().getType()).getIntDim(0);
+    if (m == mlir::ShapedType::kDynamic && l1.getMaxTotalM() > 0)
+      m = l1.getMaxTotalM();
+    if (m == mlir::ShapedType::kDynamic ||
+        numExperts == mlir::ShapedType::kDynamic)
+      return rewriter.notifyMatchFailure(
+          downOp, "mega_ffn needs a static token count (or max_total_m) and "
+                  "num_experts to size the arrival_count buffer");
+
+    auto tokensTy = cast<MO::TensorType>(l1.getHiddenStates().getType());
+    auto w13Ty = cast<MO::TensorType>(l1.getWeight().getType());
+    auto w2Ty = cast<MO::TensorType>(downOp.getWeight().getType());
+    auto scalesTy = cast<MO::TensorType>(l1.getAScales().getType());
+    if (tokensTy.getRank() != 2 || w13Ty.getRank() != 3 || w2Ty.getRank() != 3)
+      return rewriter.notifyMatchFailure(downOp, "unexpected operand ranks");
+    std::optional<StringRef> recipe = selectMegaFFNRecipe(
+        tokensTy.getDtype(), w13Ty.getDtype(), scalesTy.getDtype(), numExperts,
+        w13Ty.getIntDim(1), tokensTy.getIntDim(1), w2Ty.getIntDim(1),
+        w2Ty.getIntDim(2), l1.getHasARowScales());
+    if (!recipe)
+      return rewriter.notifyMatchFailure(downOp,
+                                         "no moka recipe for these facts");
+
+    if (!rewriter.addOps({l1, downOp}))
+      return rewriter.notifyMatchFailure(
+          downOp, "matched ops have inconsistent devices");
+
+    Location loc = downOp.getLoc();
+    MLIRContext *ctx = downOp.getContext();
+    constexpr int64_t kAtomicPad = 32;
+    constexpr int64_t kMinTokenBlock = 8;
+    int64_t arrivalCountSize =
+        ((m + kMinTokenBlock - 1) / kMinTokenBlock + numExperts + 1) *
+        kAtomicPad;
+    DType u32 = cast<MO::TensorType>(downOp.getExpertStartIndices().getType())
+                    .getDtype();
+    auto arrivalTy = MO::BufferType::get(
+        MO::TensorType::get(ctx, {arrivalCountSize}, u32, device));
+    Value arrivalBuf = rewriter.create<MO::BufferCreateOp>(
+        loc, arrivalTy,
+        /*initValue=*/
+        mlir::IntegerAttr::get(mlir::IntegerType::get(ctx, 32), 0));
+    Value inChain = rewriter.create<MO::ChainCreateOp>(loc, ValueRange{});
+
+    SmallVector<Value> operands = {l1.getHiddenStates(),
+                                   l1.getWeight(),
+                                   l1.getAScales(),
+                                   l1.getBScales(),
+                                   downOp.getWeight(),
+                                   downOp.getBScales(),
+                                   downOp.getExpertStartIndices(),
+                                   downOp.getExpertIds(),
+                                   downOp.getAScaleOffsets(),
+                                   l1.getExpertScales(),
+                                   downOp.getExpertScales(),
+                                   l1.getCInputScales(),
+                                   downOp.getEstimatedTotalM(),
+                                   l1.getNumActiveExperts(),
+                                   arrivalBuf,
+                                   inChain};
+    SmallVector<NamedAttribute> params = {
+        NamedAttribute(l1.getActivationAttrName(),
+                       StringAttr::get(ctx, l1.getActivation())),
+        NamedAttribute(l1.getSwigluAlphaAttrName(), l1.getSwigluAlpha()),
+        NamedAttribute(l1.getSwigluLimitAttrName(), l1.getSwigluLimit()),
+        NamedAttribute(l1.getPrefillDynamicClaimAttrName(),
+                       BoolAttr::get(ctx, l1.getPrefillDynamicClaim()))};
+    replaceWithMokaRecipe(rewriter, downOp, kSymbol, *recipe,
+                          TypeRange{resultTy, MO::ChainType::get(ctx)},
+                          operands, device, params);
+    rewriter.eraseOp(l1);
+    return mlir::success();
+  }
+};
+
+//===----------------------------------------------------------------------===//
 // GEMV + Partial RMS Norm Fusion Pattern
 //===----------------------------------------------------------------------===//
 //
@@ -3602,7 +3781,8 @@ void populateFusionMatmulAddPatterns(const MOGG::MojoRegistry &registry,
 
 void populateFusionMegaFFNPatterns(const MOGG::MojoRegistry &registry,
                                    mlir::RewritePatternSet &patterns) {
-  patterns.add<MegaFFNNvfp4Pattern>(patterns.getContext(), registry);
+  patterns.add<MegaFFNNvfp4Pattern, MokaMegaFFNPattern>(patterns.getContext(),
+                                                        registry);
 }
 
 } // namespace M::MO
