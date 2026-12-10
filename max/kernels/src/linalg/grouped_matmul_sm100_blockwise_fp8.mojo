@@ -21,6 +21,12 @@ from max.runtime.tracing import Trace, TraceLevel, get_safe_task_id
 from std.collections.string.string_span import get_static_string
 from max.gpu import WARP_SIZE
 from max.gpu.sync import barrier
+from max.gpu.primitives.grid_controls import (
+    PDLLevel,
+    launch_dependent_grids,
+    pdl_launch_attributes,
+    wait_on_dependent_grids,
+)
 from max.gpu.primitives.cluster import (
     block_rank_in_cluster,
     cluster_sync,
@@ -28,6 +34,7 @@ from max.gpu.primitives.cluster import (
     elect_one_sync_with_mask,
 )
 from max.gpu.host import DeviceContext, GridBlockLaunchConfig
+from max.gpu.host.nvidia import GridBlockAttributeLaunchConfig
 from max.gpu.host.nvidia.tma import TensorMapSwizzle
 from max.gpu import (
     block_id_in_cluster,
@@ -2046,6 +2053,7 @@ def blackwell_gmm_tma_umma_warp_specialized_blockwise_fp8_kernel[
     b_scales_n: Int,
     swap_ab: Bool = False,
     warp_scan: Bool = False,
+    pdl_level: PDLLevel = PDLLevel.OVERLAP_AT_BEGINNING,
 ](
     num_active_experts: Int32,
     a_tma_op: TMATensorTile[a_type, a_tile_shape, a_desc_shape],
@@ -2317,6 +2325,15 @@ def blackwell_gmm_tma_umma_warp_specialized_blockwise_fp8_kernel[
     #     rasterize_order = config.raster_order,
     # ](cluster_dim, clc_response, clc_full_mbar, clc_empty_mbar)
 
+    # Everything above touches only this CTA's descriptors, shared memory and
+    # mbarriers, so it overlaps the predecessor grid's tail. The predecessor
+    # writes `a_offsets`, `expert_ids`, A and its scales, and the scheduler
+    # reads `a_offsets` first, so every warp waits here. The wait is a call,
+    # which keeps ptxas from moving read-only loads above it; the scheduler
+    # still reads the offsets with plain loads, as the bf16 kernel does.
+    comptime if pdl_level > PDLLevel.OFF:
+        wait_on_dependent_grids()
+
     var scheduler = TileScheduler[
         static_MN=expert_n,
         cluster=(
@@ -2327,6 +2344,7 @@ def blackwell_gmm_tma_umma_warp_specialized_blockwise_fp8_kernel[
         cta_group=config.cta_group,
         tile_shape=config.block_tile_shape,
         swapAB=False,
+        invariant_offsets=pdl_level == PDLLevel.OFF,
         warp_scan=warp_scan,
     ](_num_active_experts, a_offsets)
 
@@ -2436,6 +2454,14 @@ def blackwell_gmm_tma_umma_warp_specialized_blockwise_fp8_kernel[
         syncwarp()
         # non blocking, arrives and proceeds
         named_barrier_arrive[Int32(MMA_THREADS + EPILOGUE_THREADS)](1)
+
+        # The allocation stays below the wait: a CTA holding the SM's TMEM
+        # while it waits could deadlock against a predecessor CTA still
+        # resident on the SM. Releasing dependents only lets them be
+        # scheduled; their own wait blocks until this grid completes, and
+        # this CTA already holds its TMEM, so they cannot starve it.
+        comptime if pdl_level == PDLLevel.OVERLAP_AT_BEGINNING:
+            launch_dependent_grids()
 
         var tmem_addr = ptr_tmem_addr[0]
 
@@ -2642,6 +2668,13 @@ def blackwell_gmm_tma_umma_warp_specialized_blockwise_fp8_kernel[
             _ = tmem_dealloc_mbar[].arrive_cluster(block_rank_in_cluster() ^ 1)
         _ = tmem_dealloc_mbar[].arrive()
 
+    # A dependent's own wait still blocks until this grid has completed and
+    # its stores are visible.
+    comptime if pdl_level > PDLLevel.OFF and (
+        pdl_level != PDLLevel.OVERLAP_AT_BEGINNING
+    ):
+        launch_dependent_grids()
+
 
 def grouped_matmul_sm100_blockwise_scaled_fp8_persistent[
     c_type: DType,
@@ -2657,6 +2690,7 @@ def grouped_matmul_sm100_blockwise_scaled_fp8_persistent[
     config: MatmulConfig[a_type, b_type, c_type, transpose_b],
     swap_ab: Bool = False,
     warp_scan: Bool = False,
+    pdl_level: PDLLevel = PDLLevel.OVERLAP_AT_BEGINNING,
 ](
     c: TileTensor[mut=True, c_type, address_space=.generic, ...],
     a: TileTensor[mut=False, a_type, address_space=.generic, ...],
@@ -2707,6 +2741,12 @@ def grouped_matmul_sm100_blockwise_scaled_fp8_persistent[
         warp_scan: Whether the lanes of a warp scan a warp of groups at once
             for the next tile (`TileScheduler`'s `warp_scan`); see
             `warp_scan_pays` for when that is faster.
+        pdl_level: Programmatic dependent launch level. Above
+            `PDLLevel.OFF` the kernel waits for its predecessor grid before
+            its first global read. `PDLLevel.OVERLAP_AT_BEGINNING` releases
+            dependent grids after the TMEM allocation, any other level at
+            the end of the kernel (defaults to
+            `PDLLevel.OVERLAP_AT_BEGINNING`).
 
     Args:
         c: Output tensor of shape `[total_tokens, N]` holding the
@@ -2955,6 +2995,7 @@ def grouped_matmul_sm100_blockwise_scaled_fp8_persistent[
         b_scales_n=b_scales_n,
         swap_ab=swap_ab,
         warp_scan=warp_scan,
+        pdl_level=pdl_level,
     ]
 
     # TODO
@@ -2984,11 +3025,12 @@ def grouped_matmul_sm100_blockwise_scaled_fp8_persistent[
         expert_ids.as_unsafe_any_origin(),
         problem_shape,
         a_scales.as_unsafe_any_origin(),
-        execution_config=GridBlockLaunchConfig(
+        execution_config=GridBlockAttributeLaunchConfig(
             grid_dim=grid_dim,
             # 1 TMA, 1 MMA, 1 Scheduler, 4 EPILOGUE warps
             block_dim=(32 * 7),
             shared_mem_bytes=smem_size,
+            attributes=pdl_launch_attributes(pdl_level),
         ),
     )
 
@@ -3036,6 +3078,7 @@ def grouped_matmul_dynamic_scaled_fp8[
     k_scale_granularity: Int,
     transpose_b: Bool = False,
     static_grid_z: Bool = False,
+    pdl_level: PDLLevel = PDLLevel.OVERLAP_AT_BEGINNING,
 ](
     c: TileTensor[mut=True, c_type, address_space=.generic, ...],
     a: TileTensor[mut=False, a_type, address_space=.generic, ...],
@@ -3057,7 +3100,10 @@ def grouped_matmul_dynamic_scaled_fp8[
     """TileTensor primary implementation of `grouped_matmul_dynamic_scaled_fp8`.
 
     `estimated_total_m` is the caller's estimate of the routed rows in the
-    call (0 when unknown); on SM100 it picks the tile size.
+    call (0 when unknown); on SM100 it picks the tile size. `pdl_level` is
+    the SM100 persistent kernel's programmatic dependent launch level
+    (`grouped_matmul_sm100_blockwise_scaled_fp8_persistent`); the other
+    kernels ignore it.
     """
     comptime assert c.rank == 2 and c.flat_rank == 2
     comptime assert a.rank == 2 and a.flat_rank == 2
@@ -3165,7 +3211,10 @@ def grouped_matmul_dynamic_scaled_fp8[
                 )
                 # Pass TileTensors directly — conversion happens inside.
                 grouped_matmul_sm100_blockwise_scaled_fp8_persistent[
-                    config=config, swap_ab=swap_ab, warp_scan=warp_scan
+                    config=config,
+                    swap_ab=swap_ab,
+                    warp_scan=warp_scan,
+                    pdl_level=pdl_level,
                 ](
                     c,
                     a,
