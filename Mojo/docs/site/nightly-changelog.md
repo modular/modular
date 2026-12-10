@@ -1048,3 +1048,10 @@ Most code that no longer compiles matches one of these patterns:
 
 - A program that crashes under `mojo run` no longer makes `mojo` send a crash
   report of itself to Modular.
+
+- [#7761](https://github.com/modular/modular/issues/7761) - A float literal
+  between half the smallest subnormal and the smallest subnormal of its target
+  type, such as `Float32(1e-45)` or `Float64(4.9e-324)`, now rounds to the
+  smallest subnormal instead of to zero. Contributed by
+  [@Robertboy18](https://github.com/Robertboy18) in
+  [#7906](https://github.com/modular/modular/pull/7906).
