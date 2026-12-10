@@ -659,7 +659,7 @@ def _run_drafter(
             weights={f"drafter.{k}": v for k, v in strict_state.items()},
             name=f"dflash_v3_drafter_{probe_type.__name__}",
         )
-        return compilation.CompiledCallable(graph, registry, session=session)
+        return graph.compile(registry, session=session)
 
     write_call = staged(_WriteProbe, *tap_layout, offsets_layout, *kv_types)
     block_call = staged(_BlockProbe, rows_layout, offsets_layout, *kv_types)

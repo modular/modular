@@ -17,6 +17,7 @@ from __future__ import annotations
 from collections import OrderedDict
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 from unittest.mock import NonCallableMock, patch
 
 import block_pair_fixtures
@@ -204,8 +205,8 @@ def test_spec_decode_commits_the_plain_greedy_tokens(
         *call.arguments, weights=weights, name=pair.graph_name()
     )
     artifact = session.compile_reusing_mefs(staged.graph)
-    run = CompiledCallable.from_engine_model(
-        staged,
+    run: CompiledCallable[..., Any] = CompiledCallable(
+        staged.signature,
         artifact,
         session.init(artifact, weights_registry=dict(registry)),
         registry,
@@ -272,8 +273,8 @@ def test_spec_decode_commits_the_plain_greedy_tokens(
             )
         )
     )
-    run_other = CompiledCallable.from_engine_model(
-        staged,
+    run_other: CompiledCallable[..., Any] = CompiledCallable(
+        staged.signature,
         artifact,
         session.init(artifact, weights_registry=other_registry),
         other_registry,

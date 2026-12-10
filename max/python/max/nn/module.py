@@ -736,11 +736,8 @@ class Module(Generic[_P, _R]):
                 signal_buffer_index=signal_buffer_index,
             )
             timer.mark_build_complete()
-            return compilation.CompiledCallable(
-                staged,
-                registry,
-                session=session,
-                signals_group=signals_group,
+            return staged.compile(
+                registry, session=session, signals_group=signals_group
             )
 
     def stage(
@@ -757,8 +754,9 @@ class Module(Generic[_P, _R]):
         """Traces ``forward`` and builds the weight registry it binds.
 
         This is the tracing half of :meth:`compile`. Use it to compile and
-        initialize the graph yourself, then wrap the initialized model with
-        :meth:`~max.tensor.compilation.CompiledCallable.from_engine_model`.
+        initialize the graph yourself, then wrap the initialized model in a
+        :class:`~max.tensor.compilation.CompiledCallable` built from the
+        staged graph's ``signature``.
 
         Args:
             *input_types: As :meth:`compile`.

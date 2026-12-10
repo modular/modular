@@ -46,7 +46,7 @@ from max.nn.kv_cache import (
     MultiKVCacheParams,
     RecurrentStateParams,
 )
-from max.tensor.compilation import CompiledCallable
+from max.tensor.compilation import CompiledCallable, LayoutTree, Signature
 from max.tensor.sharding import TensorLayout
 from max.tensor.sharding.types import as_layout
 
@@ -1095,12 +1095,11 @@ def compile_helpers(
         out_layouts, out_tree = tree.flatten(
             tree.map(as_layout, graph.output_tree), leaf=TensorLayout
         )
-        compiled[helper.name] = CompiledCallable.from_compiled(
-            InferenceSession(devices=span).compile(graph),
-            None,
-            in_layouts,
-            in_tree,
-            out_layouts,
-            out_tree,
+        signature = Signature(
+            LayoutTree(tuple(in_layouts), in_tree),
+            LayoutTree(tuple(out_layouts), out_tree),
+        )
+        compiled[helper.name] = CompiledCallable(
+            signature, InferenceSession(devices=span).compile(graph), None
         )
     return compiled

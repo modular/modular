@@ -42,7 +42,12 @@ from max.nn.legacy.graph_groups import HiddenStates, Logits, TPSignals
 from max.nn.module import InputType
 from max.pipelines.modeling.eager_validation import eager_validator
 from max.tensor import Tensor
-from max.tensor.compilation import CompiledCallable, StagedGraph
+from max.tensor.compilation import (
+    CompiledCallable,
+    LayoutTree,
+    Signature,
+    StagedGraph,
+)
 from max.tensor.sharding import BufferLayout, TensorLayout
 from max.tensor.sharding.types import as_layout
 
@@ -358,8 +363,12 @@ def compile_and_init_graphs(
                 # The trace's own signature, so the callable takes and
                 # returns what ``forward`` does and adds any signal buffers.
                 staged, registry = spec._staged
-                callables[role] = CompiledCallable.from_engine_model(
-                    staged, compiled, model, registry, signals_group=tp_signals
+                callables[role] = CompiledCallable(
+                    staged.signature,
+                    compiled,
+                    model,
+                    registry,
+                    signals_group=tp_signals,
                 )
             else:
                 callables[role] = graph_callable(
@@ -575,6 +584,8 @@ def graph_callable(
     out_layouts, out_tree = tree.flatten(
         tree.map(as_layout, output_types), leaf=TensorLayout
     )
-    return CompiledCallable.from_compiled(
-        compiled, model, in_layouts, in_tree, out_layouts, out_tree
+    signature = Signature(
+        LayoutTree(tuple(in_layouts), in_tree),
+        LayoutTree(tuple(out_layouts), out_tree),
     )
+    return CompiledCallable(signature, compiled, model)

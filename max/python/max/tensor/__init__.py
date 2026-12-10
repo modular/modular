@@ -38,7 +38,11 @@ from .tensor import (
     defaults_like,
 )
 
+# compilation needs max.tensor.tensor loaded first, so it comes after it.
+from .compilation import Signature  # isort: skip
+
 __all__ = [
+    "Signature",
     "Tensor",
     "default_device",
     "default_dtype",
