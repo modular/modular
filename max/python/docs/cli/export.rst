@@ -54,23 +54,6 @@ upgrade MAX.
 
 .. raw:: markdown
 
-    ## Export again
-
-``metadata.json`` records the settings the artifact was exported with. When
-you run ``max export`` again with the same ``--output``, the command compares
-them with the new ones:
-
-- If the settings and the MAX version match, the command skips the build and
-  keeps the artifact.
-- If anything differs, the command stops and lists each changed setting. If
-  the change is intentional, run the command again with ``--overwrite`` to
-  rebuild the artifact and replace it.
-
-``--overwrite`` only replaces a pipeline artifact. Any other directory at the
-path stops the command.
-
-.. raw:: markdown
-
     ## Compile for other hardware
 
 Pass ``--target`` to compile for a GPU the machine doesn't have. MAX compiles
