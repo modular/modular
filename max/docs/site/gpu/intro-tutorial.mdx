@@ -318,11 +318,14 @@ on its architecture. For example, the NVIDIA H100 PCIe contains 114 SMs, with
 
 <figure>
 
-![](../images/gpu/sm-architecture.png#light)
-![](../images/gpu/sm-architecture-dark.png#dark)
+![Diagram of a streaming multiprocessor with warp schedulers, a register file, cores, matrix units, special function units, load and store units, and shared memory](../images/gpu/sm-architecture.svg#light)
+![Diagram of a streaming multiprocessor with warp schedulers, a register file, cores, matrix units, special function units, load and store units, and shared memory](../images/gpu/sm-architecture-dark.svg#dark)
 
-<figcaption><b>Figure 1.</b> High-level architecture of a streaming
-multiprocessor (SM). (Click to enlarge.)</figcaption>
+<figcaption><b>Figure 1.</b> A simplified streaming multiprocessor (SM),
+grouped by role. Warp schedulers (blue) issue instructions, execution units
+(gray) carry them out, and the register file and shared memory (orange) hold
+data on chip. All SMs share the L2 cache and GPU memory. Real SMs divide these
+units among several partitions, each with its own warp scheduler.</figcaption>
 
 </figure>
 
@@ -334,14 +337,13 @@ coordinates the execution of warps on the SM's cores.
 
 <figure>
 
-![](../images/gpu/grid-hierarchy.png#light)
-![](../images/gpu/grid-hierarchy-dark.png#dark)
+![Diagram of a grid of thread blocks, with one thread block divided into warps of threads](../images/gpu/grid-hierarchy.svg#light)
+![Diagram of a grid of thread blocks, with one thread block divided into warps of threads](../images/gpu/grid-hierarchy-dark.svg#dark)
 
-<figcaption><b>Figure 2.</b> Hierarchy of threads running on a GPU, showing the
-relationship of the grid, thread blocks, warps, and individual threads, based
-on <cite><a
-href="https://rocm.docs.amd.com/projects/HIP/en/latest/understand/programming_model.html">HIP
-Programming Guide</a></cite></figcaption>
+<figcaption><b>Figure 2.</b> A grid of thread blocks, and one thread block
+divided into warps. A warp has 32 threads, or 64 on AMD CDNA2 through CDNA4
+GPUs. The dots stand for threads and warps not shown, and the blue square is
+one thread.</figcaption>
 
 </figure>
 
@@ -375,11 +377,13 @@ video.
 
 <figure>
 
-![](../images/gpu/multidimensional-grid.png#light)
-![](../images/gpu/multidimensional-grid-dark.png#dark)
+![Diagram of a three-dimensional grid of thread blocks, with one thread block enlarged to show its three-dimensional arrangement of threads](../images/gpu/multidimensional-grid.svg#light)
+![Diagram of a three-dimensional grid of thread blocks, with one thread block enlarged to show its three-dimensional arrangement of threads](../images/gpu/multidimensional-grid-dark.svg#dark)
 
-<figcaption><b>Figure 3.</b> Organization of thread blocks and threads within a
-grid. </figcaption>
+<figcaption><b>Figure 3.</b> A three-dimensional grid whose <code>grid_dim</code> is
+(3, 3, 3), with thread block (2, 1, 2) enlarged to show its threads, arranged by
+a <code>block_dim</code> of (2, 2, 2). Each index is given as (x, y, z), and only
+the front layer, where z is 0, is labeled.</figcaption>
 
 </figure>
 
