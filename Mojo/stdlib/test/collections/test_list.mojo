@@ -1131,6 +1131,14 @@ def test_list_eq_ne() raises:
     assert_false(l1 == l3)
     assert_true(l1 != l3)
 
+    # Comparing a list with itself takes the identical-storage fast path.
+    assert_true(l1 == l1)
+
+    # Equal length but differing content.
+    var l3b: List = [1, 2, 4]
+    assert_false(l1 == l3b)
+    assert_true(l1 != l3b)
+
     var l4 = List[Int]()
     var l5 = List[Int]()
     assert_true(l4 == l5)

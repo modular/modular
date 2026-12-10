@@ -640,15 +640,7 @@ struct List[T: AnyType, /](
         print("x and y are equal" if x == y else "x and y are not equal")
         ```
         """
-        if len(self) != len(other):
-            return False
-
-        var index = 0
-        for element in self:
-            if element != other[index]:
-                return False
-            index += 1
-        return True
+        return Span(self) == Span(other)
 
     @stable(since="1.3")
     def __hash__[
