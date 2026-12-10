@@ -128,6 +128,7 @@
       "collapsed": false,
       "items": [
         "docs/tools/testing",
+        "docs/tools/testing-reference",
         "docs/tools/debugging",
         "docs/tools/debugging-reference",
         "docs/tools/packaging",
