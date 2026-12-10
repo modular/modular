@@ -392,8 +392,8 @@ To disable telemetry, set the
 [`MAX_SERVE_DISABLE_TELEMETRY`](/environment-variables) environment variable:
 
 ```bash
-docker run modular/max-nvidia-full:latest \
-    -env MAX_SERVE_DISABLE_TELEMETRY=1 \
+docker run --env "MAX_SERVE_DISABLE_TELEMETRY=1" \
+    modular/max-nvidia-full:latest \
     ...
 ```
 
@@ -414,9 +414,10 @@ identity information with these environment variables:
 For example:
 
 ```bash
-docker run modular/max-nvidia-full:latest \
-    -env MAX_SERVE_DEPLOYMENT_ID='Project name' \
-    -env MODULAR_USER_ID='Example Inc.' \
+docker run \
+    --env "MAX_SERVE_DEPLOYMENT_ID=Project name" \
+    --env "MODULAR_USER_ID=Example Inc." \
+    modular/max-nvidia-full:latest \
     ...
 ```
 
