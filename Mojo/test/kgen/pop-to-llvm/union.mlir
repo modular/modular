@@ -408,7 +408,7 @@ kgen.func @union_wrap_direct_i1_i8(%arg0: i8) -> !pop.union<i1, i8> {
 // A real Optional/Variant is a struct containing a union field; guards that
 // no trailing padding field is emitted for it (MOCO-4405).
 // CHECK-LABEL: @variant_in_struct
-// CHECK-SAME:  (%{{.*}}: !llvm.struct<(struct<(f64)>, i8)> {{.*}}) -> !llvm.struct<(struct<(f64)>, i8)>
+// CHECK-SAME:  (%{{.*}}: !llvm.struct<(struct<(f64)>, i8)>) -> !llvm.struct<(struct<(f64)>, i8)>
 // CHECK-NOT:   array<
 kgen.func @variant_in_struct(%arg0: !kgen.struct<(union<i64, f64>, i8)>) -> !kgen.struct<(union<i64, f64>, i8)> {
   // CHECK:      llvm.return %arg0 : !llvm.struct<(struct<(f64)>, i8)>

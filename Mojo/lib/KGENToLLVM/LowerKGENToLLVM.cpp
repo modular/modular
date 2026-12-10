@@ -414,7 +414,7 @@ static LogicalResult convertLLVMMetadata(LLVM::LLVMFuncOp func, FuncType sig,
                                          DictionaryAttr metadata,
                                          ArrayAttr argMetadata,
                                          const AttributeIdentifiers &ids,
-                                         const TypeConverter *tc,
+                                         const POPToLLVMTypeConverter *tc,
                                          TargetInfoAttr target) {
   NamedAttrList attrs = func->getAttrDictionary();
   SmallVector<Attribute> passthrough =
@@ -566,14 +566,15 @@ static LogicalResult convertLLVMMetadata(LLVM::LLVMFuncOp func, FuncType sig,
     case ArgConvention::Ref:
       // We know the pointers that back in-memory arguments are nonnull.
       list.set(ids.nonnull, b.getUnitAttr());
-      [[fallthrough]];
+      list.set(ids.noundef, b.getUnitAttr());
+      break;
 
     case ArgConvention::ImmReg:
     case ArgConvention::OwnedReg:
-      // The only thing we can say about values passed in-register is `noundef`,
-      // which is equivalent to saying that they are known initialized. This
-      // also applies to all the pointers passed for in-memory arguments.
-      list.set(ids.noundef, b.getUnitAttr());
+      // An initialized value is `noundef` unless it has bits that are never
+      // written.
+      if (tc->canBeNoUndef(type))
+        list.set(ids.noundef, b.getUnitAttr());
       break;
     case ArgConvention::PackImmMem:
     case ArgConvention::PackMut:
@@ -770,7 +771,7 @@ public:
     if (failed(convertLLVMMetadata(funcOp,
                                    func.getFuncTypeGenerator().getBody(),
                                    func.getFnAttrsAttr(), func.getFnArgAttrs(),
-                                   ids, typeConverter, target)))
+                                   ids, getTypeConverter(), target)))
       return failure();
 
     if (func.getCoroutineType()) {

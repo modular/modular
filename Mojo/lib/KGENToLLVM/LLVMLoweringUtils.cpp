@@ -827,6 +827,29 @@ POPToLLVMTypeConverter::getRemappedFieldIndex(StructType structType,
   llvm_unreachable("struct type was not converted by this type converter");
 }
 
+/// Union storage has undefined bits outside the active member, and the padding
+/// fields that the struct conversion adds are never written, so a type that
+/// contains either one returns false.
+bool POPToLLVMTypeConverter::canBeNoUndef(Type type) const {
+  if (isa<POP::UnionType, UntaggedUnionType>(type))
+    return false;
+  if (auto array = dyn_cast<POP::ArrayType>(type))
+    return canBeNoUndef(array.getElementType());
+  auto structType = dyn_cast<StructType>(type);
+  if (!structType)
+    return true;
+  std::optional<SmallVector<Type>> fields = structType.getElementTypes();
+  if (!fields)
+    return false;
+  // The conversion adds an LLVM field only for padding.
+  auto llvmType =
+      dyn_cast_or_null<LLVM::LLVMStructType>(convertType(structType));
+  if (!llvmType || llvmType.getBody().size() != fields->size())
+    return false;
+  return llvm::all_of(*fields,
+                      [this](Type field) { return canBeNoUndef(field); });
+}
+
 Type POPToLLVMTypeConverter::convertMemoryType(Type type) const {
   // Only an untagged union has a value type that is smaller than its
   // allocation. Other types use the same type in memory.

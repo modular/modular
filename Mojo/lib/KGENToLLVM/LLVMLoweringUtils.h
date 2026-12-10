@@ -162,6 +162,11 @@ struct POPToLLVMTypeConverter : public mlir::LLVMTypeConverter,
   int64_t getRemappedFieldIndex(StructType structType,
                                 int64_t logicalIndex) const;
 
+  /// Return true if each bit of the LLVM value of the given type is defined
+  /// when the KGEN value is initialized, so that a parameter of the type can
+  /// be `noundef`.
+  bool canBeNoUndef(Type type) const;
+
 private:
   /// Cache mapping (StructType, logicalIndex) -> llvmIndex.
   /// Populated during struct type conversion when padding is inserted.
