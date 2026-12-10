@@ -414,6 +414,7 @@ def verifies_per_row(
     data_parallel_degree: int = 1,
     hisparse: bool = False,
     decode_context_parallel_degree: int = 1,
+    n_devices: int = 1,
 ) -> bool:
     """Returns whether ``method``'s verify wires per-row prefix selection.
 
@@ -430,6 +431,7 @@ def verifies_per_row(
             data_parallel_degree=data_parallel_degree,
             hisparse=hisparse,
             decode_context_parallel_degree=decode_context_parallel_degree,
+            n_devices=n_devices,
         )
         is None
     )
@@ -463,6 +465,7 @@ def per_row_verify_layout_error(
     data_parallel_degree: int,
     hisparse: bool,
     decode_context_parallel_degree: int,
+    n_devices: int,
 ) -> str | None:
     """Returns why the target cannot serve per-row verify on this layout.
 
@@ -473,7 +476,10 @@ def per_row_verify_layout_error(
     if adapter is None or adapter.per_row_verify_layout_error is None:
         return None
     return adapter.per_row_verify_layout_error(
-        data_parallel_degree, hisparse, decode_context_parallel_degree
+        data_parallel_degree,
+        hisparse,
+        decode_context_parallel_degree,
+        n_devices,
     )
 
 

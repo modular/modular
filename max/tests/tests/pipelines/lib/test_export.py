@@ -2080,13 +2080,15 @@ def test_an_artifact_export_lifts_a_per_row_verify_to_the_build(
 def test_export_refuses_the_per_row_combinations_no_boot_serves(
     tmp_path: Path,
 ) -> None:
-    """The two per-row combinations no boot serves refuse at export, before
-    the build: a per-row export over the decoder-replay kept-row inputs its
-    checkpoint resolves, named or omitted (gen_mef's parse refusal), and a
-    per-row export with no width below its drafts in effect (the boot's
-    narrowing refusal). The replay refusal is the planning architecture's
-    own: Llama plans no replay, so its per-row exports refuse on no replay
-    ground. The servable shapes keep reaching the build."""
+    """The per-row combinations no boot serves refuse at export, before
+    the build: a per-row export on a layout the target's adapter refuses
+    (the same rule gen_mef reads), one over the decoder-replay kept-row
+    inputs its checkpoint resolves, named or omitted (gen_mef's parse
+    refusal), and one with no width below its drafts in effect (the
+    boot's narrowing refusal). The replay refusal is the planning
+    architecture's own: Llama plans no replay, so its per-row exports
+    refuse on no replay ground. The servable shapes keep reaching the
+    build."""
 
     class _Built(Exception):
         pass
@@ -2131,6 +2133,28 @@ def test_export_refuses_the_per_row_combinations_no_boot_serves(
             "main_architecture_name",
             new_callable=PropertyMock,
             return_value=name,
+        )
+
+    # The layout rule gen_mef reads refuses the same export here: a DP
+    # degree that leaves more than one device per replica.
+    glm = "GlmMoeDsaForCausalLM"
+    with (
+        arch_name(glm),
+        hf_config(replay_checkpoint()),
+        pytest.raises(ArtifactError, match="not exported for this layout"),
+    ):
+        export_module.export_pipeline(
+            _pipeline_config(
+                sampling=SamplingConfig.model_construct(),
+                speculative=SpeculativeConfig(
+                    speculative_method="mtp",
+                    num_speculative_tokens="1,5",
+                    per_row_verify=True,
+                ),
+                device_specs=list(_DEVICES) * 2,
+                data_parallel_degree=2,
+            ),
+            tmp_path / "layout",
         )
 
     # The one architecture that plans a replay: its registry entry

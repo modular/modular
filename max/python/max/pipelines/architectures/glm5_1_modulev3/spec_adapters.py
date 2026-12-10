@@ -611,19 +611,19 @@ def _per_row_layout_error(
     data_parallel_degree: int,
     hisparse: bool,
     decode_context_parallel_degree: int,
+    n_devices: int,
 ) -> str | None:
     """Returns why a layout cannot serve the per-row MTP verify."""
-    if (
-        data_parallel_degree == 1
-        and not hisparse
-        and decode_context_parallel_degree <= 1
-    ):
-        return None
-    return (
-        "per-row verify is checked on the TP8/EP8 layout alone: "
-        "--data-parallel-degree 1, no --hisparse, "
-        "--decode-context-parallel-degree 1"
-    )
+    del decode_context_parallel_degree
+    if hisparse:
+        return "per-row verify is not checked on HiSparse builds"
+    if 1 < data_parallel_degree < n_devices:
+        return (
+            "per-row verify is not checked on tensor-parallel replicas: a"
+            " --data-parallel-degree that leaves more than one device per"
+            " replica needs a gather over replicas the join does not do"
+        )
+    return None
 
 
 ADAPTER = TargetAdapter(
@@ -643,7 +643,7 @@ ADAPTER = TargetAdapter(
     # the last stage builds, and its own caches.
     speculates_on_last_stage=True,
     per_row_verify_methods=frozenset({"mtp"}),
-    # Per-row verify is checked on the TP8/EP8 shape alone: one attention
-    # replica, no HiSparse, no decode context parallelism.
+    # HiSparse's hot buffer mirrors whole pages, so the per-row verify's
+    # ragged reads are unchecked there; the join serves one-device replicas.
     per_row_verify_layout_error=_per_row_layout_error,
 )

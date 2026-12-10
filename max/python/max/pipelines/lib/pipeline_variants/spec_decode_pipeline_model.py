@@ -804,6 +804,7 @@ def route_verifies_per_row(
     data_parallel_degree: int = 1,
     hisparse: bool = False,
     decode_context_parallel_degree: int = 1,
+    n_devices: int = 1,
 ) -> bool:
     """Returns whether the route an export resolves verifies per row.
 
@@ -820,6 +821,7 @@ def route_verifies_per_row(
         data_parallel_degree=data_parallel_degree,
         hisparse=hisparse,
         decode_context_parallel_degree=decode_context_parallel_degree,
+        n_devices=n_devices,
     )
 
 
@@ -832,6 +834,7 @@ def route_per_row_verify_layout_error(
     data_parallel_degree: int,
     hisparse: bool,
     decode_context_parallel_degree: int,
+    n_devices: int,
 ) -> str | None:
     """Returns why the route's layout cannot serve a per-row verify.
 
@@ -846,6 +849,7 @@ def route_per_row_verify_layout_error(
         data_parallel_degree=data_parallel_degree,
         hisparse=hisparse,
         decode_context_parallel_degree=decode_context_parallel_degree,
+        n_devices=n_devices,
     )
 
 

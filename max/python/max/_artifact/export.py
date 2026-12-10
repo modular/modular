@@ -73,6 +73,7 @@ from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
     TARGET_KV,
     SpecDecodeArchConfig,
     SpecDecodePipelineModel,
+    route_per_row_verify_layout_error,
 )
 from max.pipelines.lib.pipeline_variants.text_generation import (
     TextGenerationPipelineInterface,
@@ -1737,12 +1738,13 @@ def _narrows_below_draft_width(
 def _check_per_row_verify(pipeline_config: PipelineConfig) -> None:
     """Refuses, before the build, the per-row combinations no boot serves.
 
-    The per-row export lift removed the blanket refusal, but two refusals
-    still stand around a per-row export: gen_mef refuses one over the
-    decoder-replay kept-row inputs its checkpoint resolves, and the engine
-    boot refuses one with no width below its drafts in effect. Both are
-    checked here, before a build that can take minutes, so a bad export
-    fails in seconds.
+    The per-row export lift removed the blanket refusal, but three
+    refusals still stand around a per-row export: the layout rule the
+    target's adapter declares, the one over the decoder-replay
+    kept-row inputs its checkpoint resolves, and the engine boot's
+    against no width below its drafts in effect. All are checked here,
+    before a build that can take minutes, so a bad export fails in
+    seconds.
 
     Raises:
         ArtifactError: If the configuration asks for a per-row verify no
@@ -1757,6 +1759,20 @@ def _check_per_row_verify(pipeline_config: PipelineConfig) -> None:
         pipeline_config.models.main_architecture_name,
         prefer_module_v3=pipeline_config.runtime.prefer_module_v3,
     )
+    model = pipeline_config.models["main"]
+    layout_error = route_per_row_verify_layout_error(
+        pipeline_config.models.main_architecture_name,
+        speculative.speculative_method or "",
+        prefer_module_v3=pipeline_config.runtime.prefer_module_v3,
+        data_parallel_degree=model.data_parallel_degree,
+        hisparse=model.kv_cache.hisparse_offload,
+        decode_context_parallel_degree=model.decode_context_parallel_degree,
+        n_devices=len(model.device_specs),
+    )
+    if layout_error is not None:
+        raise ArtifactError(
+            f"--per-row-verify is not exported for this layout: {layout_error}"
+        )
     if arch is not None and checkpoint_decoder_replay(
         pipeline_config.models["main"].huggingface_config,
         artifact_export=pipeline_config.artifact_export,

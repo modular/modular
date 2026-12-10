@@ -386,13 +386,14 @@ class TargetAdapter:
     these methods and per-row verify together."""
 
     per_row_verify_layout_error: (
-        (Callable[[int, bool, int], str | None]) | None
+        (Callable[[int, bool, int, int], str | None]) | None
     ) = None
     """Returns why an export layout cannot serve the per-row verify its
     method wires, or ``None`` when it can. The arguments are the export's
-    data-parallel degree, HiSparse flag and decode-context-parallel degree.
-    ``None`` (unset) serves every layout the method does, the behavior of
-    every adapter that has not checked layouts apart."""
+    data-parallel degree, HiSparse flag, decode-context-parallel degree
+    and device count. ``None`` (unset) serves every layout the method
+    does, the behavior of every adapter that has not checked layouts
+    apart."""
 
     head_score_methods: frozenset[str] = frozenset()
     """The speculative methods whose drafter wires a checkpoint confidence
