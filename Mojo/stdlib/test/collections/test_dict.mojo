@@ -104,10 +104,10 @@ def test_dict_lazy_allocation() raises:
     var d_copy = d.copy()
     assert_equal(d_copy._reserved(), 0)
 
-    # `get_or_insert` on a lazy dict allocates and inserts.
+    # `setdefault` on a lazy dict allocates and inserts.
     var d_sd = Dict[Int, Int]()
     assert_equal(d_sd._reserved(), 0)
-    assert_equal(d_sd.get_or_insert(1, 99), 99)
+    assert_equal(d_sd.setdefault(1, 99), 99)
     assert_equal(d_sd._reserved(), 16)
     assert_equal(d_sd[1], 99)
 
@@ -870,13 +870,13 @@ def test_init_initial_capacity() raises:
     assert_equal(w._reserved(), 16)
 
 
-def test_dict_get_or_insert() raises:
+def test_dict_setdefault() raises:
     var some_dict: Dict[String, Int] = {}
     some_dict["key1"] = 1
     some_dict["key2"] = 2
-    assert_equal(some_dict.get_or_insert("key1", 0), 1)
-    assert_equal(some_dict.get_or_insert("key2", 0), 2)
-    assert_equal(some_dict.get_or_insert("not_key", 0), 0)
+    assert_equal(some_dict.setdefault("key1", 0), 1)
+    assert_equal(some_dict.setdefault("key2", 0), 2)
+    assert_equal(some_dict.setdefault("not_key", 0), 0)
     assert_equal(some_dict["not_key"], 0)
 
     # Check that there is no copy of the default value, so it's performant
@@ -886,8 +886,8 @@ def test_dict_get_or_insert() raises:
     var b_def = CopyCounter()
     other_dict["a"] = a^
     assert_equal(0, other_dict["a"].copy_count)
-    _ = other_dict.get_or_insert("a", a_def^)
-    _ = other_dict.get_or_insert("b", b_def^)
+    _ = other_dict.setdefault("a", a_def^)
+    _ = other_dict.setdefault("b", b_def^)
     assert_equal(0, other_dict["a"].copy_count)
     assert_equal(0, other_dict["b"].copy_count)
 
@@ -1265,8 +1265,8 @@ def test_inplace_rehash_string_keys() raises:
     assert_equal(d["new_key"], "new_val")
 
 
-def test_inplace_rehash_via_get_or_insert() raises:
-    """`get_or_insert` triggers in-place rehash correctly."""
+def test_inplace_rehash_via_setdefault() raises:
+    """`setdefault` triggers in-place rehash correctly."""
     var capacity = 16
     var max_load = capacity * 7 // 8  # 14
     var d = Dict[Int, Int](capacity=capacity)
@@ -1280,8 +1280,8 @@ def test_inplace_rehash_via_get_or_insert() raises:
     assert_equal(len(d), 4)
     var cap_before = d._reserved()
 
-    # get_or_insert calls _ensure_capacity, should trigger in-place rehash
-    var val = d.get_or_insert(200, 200)
+    # setdefault calls _ensure_capacity, should trigger in-place rehash
+    var val = d.setdefault(200, 200)
     assert_equal(val, 200)
     assert_equal(d._reserved(), cap_before)
     assert_equal(len(d), 5)
@@ -1608,12 +1608,12 @@ def test_dict_move_only_key() raises:
     assert_equal(seen, 2)
     assert_equal(len(d), 0)
 
-    # `get_or_insert` takes the key by `var`, so it moves a move-only key in.
+    # `setdefault` takes the key by `var`, so it moves a move-only key in.
     d = Dict[MoveOnly[Int], Int]()
-    ref existing = d.get_or_insert(MoveOnly[Int](1), 10)
+    ref existing = d.setdefault(MoveOnly[Int](1), 10)
     assert_equal(existing, 10)
     assert_equal(len(d), 1)
-    ref already = d.get_or_insert(MoveOnly[Int](1), 999)
+    ref already = d.setdefault(MoveOnly[Int](1), 999)
     assert_equal(already, 10)
     assert_equal(len(d), 1)
 
@@ -1651,11 +1651,11 @@ def test_dict_move_only_key_and_value() raises:
     _ = entry^
     assert_equal(len(d), 0)
 
-    # `get_or_insert` moves both the key and the default value in.
-    ref inserted = d.get_or_insert(MoveOnly[Int](1), MoveOnly[Int](10))
+    # `setdefault` moves both the key and the default value in.
+    ref inserted = d.setdefault(MoveOnly[Int](1), MoveOnly[Int](10))
     assert_equal(inserted, MoveOnly[Int](10))
     assert_equal(len(d), 1)
-    ref already = d.get_or_insert(MoveOnly[Int](1), MoveOnly[Int](999))
+    ref already = d.setdefault(MoveOnly[Int](1), MoveOnly[Int](999))
     assert_equal(already, MoveOnly[Int](10))
     assert_equal(len(d), 1)
 
@@ -2050,7 +2050,7 @@ def test_insert_pointer_with_mutable_origin() raises:
     var d = Dict[Int, Pointer[Int, origin_of(o)]]()
     d[0] = Pointer(to=o)
     _ = d.insert(1, Pointer(to=o))
-    _ = d.get_or_insert(2, Pointer(to=o))
+    _ = d.setdefault(2, Pointer(to=o))
     assert_equal(len(d), 3)
     assert_equal(d[2][], 1)
 

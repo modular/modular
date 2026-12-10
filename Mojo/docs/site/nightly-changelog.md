@@ -589,9 +589,6 @@ This version is still a work in progress.
   prefix makes that visible wherever the origin appears. The old names still
   work.
 
-- `Dict.setdefault()` is renamed to `Dict.get_or_insert()`, which says what
-  it does. `setdefault()` remains as a deprecated alias.
-
 - `Span` now conforms to `Equatable` when its element type does.
 
 - `stdin`, `stdout`, and `stderr` are now `BorrowedFileDescriptor` values,
