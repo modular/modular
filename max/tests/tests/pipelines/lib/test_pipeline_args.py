@@ -606,3 +606,49 @@ def test_click_validates_speculative_floor_after_recipe_merge(
         PipelineArgs.from_flat_kwargs(
             **{**overrides, "config_file": str(recipe)}
         )
+
+
+def test_click_repeated_bucket_flags() -> None:
+    args = PipelineArgs.from_flat_kwargs(
+        **_click_flat_kwargs(
+            [
+                "--enable-shape-bucketing",
+                "--prefill-seq-len-buckets",
+                "100",
+                "--prefill-seq-len-buckets",
+                "8192",
+                "--decode-batch-buckets",
+                "1",
+                "--decode-batch-buckets",
+                "4",
+                "--decode-batch-buckets",
+                "64",
+            ]
+        )
+    )
+    runtime = PipelineConfig.from_args(args).runtime
+    assert runtime.enable_shape_bucketing is True
+    assert runtime.prefill_seq_len_buckets == [100, 8192]
+    assert runtime.decode_batch_buckets == [1, 4, 64]
+
+
+def test_click_unsupplied_list_flags_keep_config_file_values(
+    tmp_path: Path,
+) -> None:
+    recipe = tmp_path / "recipe.yaml"
+    recipe.write_text(
+        yaml.safe_dump(
+            {
+                "runtime": {
+                    "enable_shape_bucketing": True,
+                    "prefill_seq_len_buckets": [8192],
+                    "decode_batch_buckets": [1, 4, 64, 128],
+                }
+            }
+        )
+    )
+    args = PipelineArgs.from_flat_kwargs(
+        **_click_flat_kwargs([f"--config-file={recipe}"])
+    )
+    assert args.runtime.prefill_seq_len_buckets == [8192]
+    assert args.runtime.decode_batch_buckets == [1, 4, 64, 128]

@@ -159,3 +159,55 @@ def test_eager_usage_validator_enables_the_configured_phases(
     mode: EagerValidatorMode, phase: Phase, expected: bool
 ) -> None:
     assert eager_usage_validator(mode, phase).enabled is expected
+
+
+def test_shape_bucketing_defaults_off() -> None:
+    config = PipelineRuntimeConfig()
+    assert config.enable_shape_bucketing is False
+    assert config.prefill_seq_len_buckets == []
+    assert config.decode_batch_buckets == []
+
+
+def test_shape_bucketing_accepts_irregular_buckets() -> None:
+    config = PipelineRuntimeConfig(
+        enable_shape_bucketing=True,
+        prefill_seq_len_buckets=[3, 100, 4096],
+        decode_batch_buckets=[1, 4, 64, 128],
+        max_batch_input_tokens=4096,
+        max_batch_size=128,
+    )
+    assert config.prefill_seq_len_buckets == [3, 100, 4096]
+    assert config.decode_batch_buckets == [1, 4, 64, 128]
+
+
+def test_shape_buckets_are_unchecked_when_bucketing_is_off() -> None:
+    config = PipelineRuntimeConfig(
+        prefill_seq_len_buckets=[64], decode_batch_buckets=[2, 1]
+    )
+    assert config.enable_shape_bucketing is False
+
+
+@pytest.mark.parametrize(
+    ("prefill", "decode", "match"),
+    [
+        ([], [1, 2], "prefill_seq_len_buckets must list at least one"),
+        ([128], [], "decode_batch_buckets must list at least one"),
+        ([128, 64], [1], "prefill_seq_len_buckets must be strictly increasing"),
+        ([128], [2, 2], "decode_batch_buckets must be strictly increasing"),
+        ([0, 128], [1], "prefill_seq_len_buckets must contain positive"),
+        ([128], [-1, 2], "decode_batch_buckets must contain positive"),
+        ([64], [1], r"largest prefill bucket \(64\)"),
+        ([128], [1, 2], r"largest decode bucket \(2\)"),
+    ],
+)
+def test_shape_bucketing_rejects_invalid_buckets(
+    prefill: list[int], decode: list[int], match: str
+) -> None:
+    with pytest.raises(ValidationError, match=match):
+        PipelineRuntimeConfig(
+            enable_shape_bucketing=True,
+            prefill_seq_len_buckets=prefill,
+            decode_batch_buckets=decode,
+            max_batch_input_tokens=128,
+            max_batch_size=4,
+        )

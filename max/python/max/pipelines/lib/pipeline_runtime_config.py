@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import os
+from itertools import pairwise
 from typing import Literal
 
 from max.config import ConfigModel
@@ -24,7 +25,8 @@ from max.pipelines.diffusion.config import (
     DenoisingCacheConfig,
 )
 from max.pipelines.modeling.config_enums import EagerValidatorMode
-from pydantic import ConfigDict, Field, PrivateAttr
+from pydantic import ConfigDict, Field, PrivateAttr, model_validator
+from typing_extensions import Self
 
 #: Default max batch input tokens for chunked prefill and memory estimation.
 DEFAULT_MAX_BATCH_INPUT_TOKENS = 8192
@@ -40,6 +42,19 @@ _ENV_FLAG_TRUE = ("1", "true", "on", "yes")
 def _env_flag(name: str) -> bool:
     """Returns whether environment variable ``name`` is set to a true value."""
     return os.environ.get(name, "").strip().lower() in _ENV_FLAG_TRUE
+
+
+def _check_buckets(name: str, buckets: list[int]) -> None:
+    if not buckets:
+        raise ValueError(
+            f"{name} must list at least one bucket when"
+            " enable_shape_bucketing is True"
+        )
+    # Two equal buckets would compile two graphs with one name.
+    if any(a >= b for a, b in pairwise(buckets)):
+        raise ValueError(f"{name} must be strictly increasing")
+    if buckets[0] <= 0:
+        raise ValueError(f"{name} must contain positive values")
 
 
 class PipelineRuntimeConfig(ConfigModel):
@@ -431,6 +446,35 @@ class PipelineRuntimeConfig(ConfigModel):
         ),
     )
 
+    enable_shape_bucketing: bool = Field(
+        default=False,
+        description=(
+            "Compile one graph per bucket size and pad each batch up to the "
+            "smallest bucket that holds it, for targets that need static "
+            "shapes at compile time. Requires ``prefill_seq_len_buckets`` and "
+            "``decode_batch_buckets``. Honored only by architectures that opt "
+            "in."
+        ),
+    )
+
+    prefill_seq_len_buckets: list[int] = Field(
+        default_factory=list,
+        description=(
+            "Prefill token-count buckets for ``enable_shape_bucketing``, "
+            "strictly increasing. The largest must cover "
+            "``max_batch_input_tokens``. Repeat the flag once per bucket."
+        ),
+    )
+
+    decode_batch_buckets: list[int] = Field(
+        default_factory=list,
+        description=(
+            "Decode batch-size buckets for ``enable_shape_bucketing``, "
+            "strictly increasing. The largest must cover ``max_batch_size``. "
+            "Repeat the flag once per bucket."
+        ),
+    )
+
     experimental_device_graph_synthesis: bool = Field(
         default=False,
         description=(
@@ -722,6 +766,27 @@ class PipelineRuntimeConfig(ConfigModel):
     """The section name to use when loading this config from a MAXConfig file.
     This is used to differentiate between different config sections in a single
     MAXConfig file."""
+
+    @model_validator(mode="after")
+    def _validate_shape_buckets(self) -> Self:
+        if not self.enable_shape_bucketing:
+            return self
+        prefill = self.prefill_seq_len_buckets
+        decode = self.decode_batch_buckets
+        _check_buckets("prefill_seq_len_buckets", prefill)
+        _check_buckets("decode_batch_buckets", decode)
+        # A batch no bucket holds fails bucket selection at run time.
+        if prefill[-1] < self.max_batch_input_tokens:
+            raise ValueError(
+                f"largest prefill bucket ({prefill[-1]}) must be >="
+                f" max_batch_input_tokens ({self.max_batch_input_tokens})"
+            )
+        if self.max_batch_size is not None and decode[-1] < self.max_batch_size:
+            raise ValueError(
+                f"largest decode bucket ({decode[-1]}) must be >="
+                f" max_batch_size ({self.max_batch_size})"
+            )
+        return self
 
     @property
     def max_num_input_tokens(self) -> int | None:
