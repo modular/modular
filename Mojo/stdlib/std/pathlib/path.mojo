@@ -260,14 +260,14 @@ struct Path(
         """
         return self.path < other.path
 
-    def stat(self) raises -> stat_result:
+    def stat(self) raises IOError -> stat_result:
         """Returns the stat information on the path.
 
         Returns:
           A stat_result object containing information about the path.
 
         Raises:
-            If the operation fails.
+            An `IOError` carrying the OS error code, with the path attached.
 
         Example:
 
@@ -279,7 +279,7 @@ struct Path(
         """
         return std.os.stat(self)
 
-    def lstat(self) raises -> stat_result:
+    def lstat(self) raises IOError -> stat_result:
         """Returns the lstat information on the path. This is similar to stat,
         but if the file is a symlink then it gives you information about the
         symlink rather than the target.
@@ -288,7 +288,7 @@ struct Path(
           A stat_result object containing information about the path.
 
         Raises:
-            If the operation fails.
+            An `IOError` carrying the OS error code, with the path attached.
         """
         return std.os.lstat(self)
 
