@@ -759,6 +759,67 @@ def _amd_bm16_small_m_block_n[
     return 0
 
 
+def _amd_k31_warpk_tile_config[
+    a_type: DType,
+    b_type: DType,
+    c_type: DType,
+    transpose_b: Bool,
+    pdl_level: PDLLevel,
+]() -> MatmulConfig[a_type, b_type, c_type, transpose_b]:
+    """The unsplit `16x32x128` tile with four warp-K partitions that both the
+    K3.1 decode band and the merged MoE entry launch. One definition, so a
+    retune cannot leave one of them stale. `AMDMatmul` ignores
+    `num_pipeline_stages`; 2 is a placeholder."""
+    return MatmulConfig[a_type, b_type, c_type, transpose_b](
+        block_tile_shape=(16, 32, 128),
+        warp_tile_shape=(16, 32, 128),
+        mma_shape=_amdgpu_get_mma_shape[a_type, transpose_b](),
+        num_pipeline_stages=2,
+        num_warp_k_partitions=4,
+        pdl_level=pdl_level,
+    )
+
+
+def _amd_k31_merged_entry_f32_tile[
+    c_type: DType,
+    a_type: DType,
+    b_type: DType,
+    static_N: Int,
+    static_K: Int,
+](m: Int) -> Int:
+    """Returns 1 when K3.1's merged MoE entry takes the unsplit 16x32x128
+    four-partition multistage tile on gfx950, or 0 to keep the default arm.
+
+    The entry GEMM concatenates the routed latent, the shared gate/up and the
+    896-wide router gate into one (M, 6016) x (6016, 7168) product, and its
+    `C` is fp32 because the router logits must keep their fp32 accumulation.
+    That dtype is why no small-M band above covers it: the BM16 bands require
+    a bf16 output, and the static-K GEMV band, which does admit an fp32 output
+    for a bf16 input, caps N at 4608 on gfx950 (`_is_amd_small_m_gemv`), so
+    N = 6016 is outside it. The shape therefore falls through to the 4-wave
+    split-K(4) arm (BM = BN = 64) and its second `split_k_reduce` launch. A
+    single unsplit 16x32x128 launch with four warp-K partitions is one launch
+    instead of two, and covers N in 6016 // 32 = 188 CTAs once per M tile
+    against the split-K arm's 4 x 6016 // 64 = 376.
+
+    The band is 4 <= m <= 16. Every m in 1..16 launches the same single M
+    tile, so the grid is identical across the band, and it doubles at M = 17
+    (376 CTAs), where the split-K arm's shorter K per split is faster. The
+    lower edge sits below the lowest probed M.
+    """
+    comptime if _accelerator_arch() != "amdgpu:gfx950":
+        return 0
+    comptime if not (
+        a_type == .bfloat16 and b_type == .bfloat16 and c_type == .float32
+    ):
+        return 0
+
+    if static_N == 6016 and static_K == 7168 and 4 <= m <= 16:
+        return 1
+
+    return 0
+
+
 def _amd_k31_decode_warpk_tile[
     c_type: DType,
     a_type: DType,
@@ -1637,6 +1698,39 @@ def _matmul_gpu_impl[
                                 block_k_override=block_k,
                             ](a, b, c, ctx)
 
+                    # K3.1's merged MoE entry writes fp32, so the bf16-output
+                    # bands above pass it over. A call carrying an epilogue
+                    # or a compute closure keeps the 4-wave arm's
+                    # closure-aware launch. `_amd_k31_merged_entry_f32_tile`
+                    # holds the selector and its measured band.
+                    # Autotuning builds keep authority over the launch.
+                    comptime if (
+                        a_type == .bfloat16
+                        and b_type == .bfloat16
+                        and c_type == .float32
+                        and not has_epilogue_fn
+                        and not has_compute_fn
+                        and static_N == 6016
+                        and static_K == 7168
+                        and not get_defined_bool["AUTOTUNING_MODE", False]()
+                        and get_defined_int["TUNE_4WAVE_KERNEL", 0]() == 0
+                    ):
+                        if (
+                            _amd_k31_merged_entry_f32_tile[
+                                c_type, a_type, b_type, static_N, static_K
+                            ](m)
+                            == 1
+                        ):
+                            comptime config = _amd_k31_warpk_tile_config[
+                                a_type, b_type, c_type, transpose_b, pdl_level
+                            ]()
+                            logger.info(
+                                "Executing: AMD K3.1 merged MoE entry fp32"
+                                " 16x32x128 multistage matmul"
+                            )
+                            _multistage_gemm[config]()
+                            return
+
                     # Decode bf16 tiles: at decode M the AMDMatmul small-M
                     # arms stage one 256-element K chunk per iteration
                     # (block K 64 x 4 warp-K partitions), which leaves too few
@@ -1658,18 +1752,9 @@ def _matmul_gpu_impl[
                         if _amd_k31_decode_warpk_tile[
                             c_type, a_type, b_type, static_N, static_K
                         ](m):
-                            comptime config = MatmulConfig[
-                                a_type, b_type, c_type, transpose_b
-                            ](
-                                block_tile_shape=(16, 32, 128),
-                                warp_tile_shape=(16, 32, 128),
-                                mma_shape=_amdgpu_get_mma_shape[
-                                    a_type, transpose_b
-                                ](),
-                                num_pipeline_stages=2,
-                                num_warp_k_partitions=4,
-                                pdl_level=pdl_level,
-                            )
+                            comptime config = _amd_k31_warpk_tile_config[
+                                a_type, b_type, c_type, transpose_b, pdl_level
+                            ]()
                             logger.info(
                                 "Executing: AMD bf16 decode BM16 x BN32"
                                 " x BK128 (4 warp-K partitions) matmul"

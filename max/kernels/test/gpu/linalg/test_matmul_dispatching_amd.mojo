@@ -37,6 +37,7 @@ from linalg.utils_gpu import MatmulConfig
 from linalg.matmul.gpu import (
     _amd_bm16_small_m_block_n,
     _amd_k31_decode_warpk_tile,
+    _amd_k31_merged_entry_f32_tile,
     _amd_k31_narrow_k,
     _amd_k31_small_m_tile,
     _amdgpu_get_mma_shape,
@@ -240,25 +241,26 @@ def test_dispatch_fp32_narrow[
     assert_true(errors == 0, msg=String("FAILED:", errors, "errors"))
 
 
-def check_matches_vendor_blas[
+def count_vendor_blas_mismatches[
     c_type: DType,
 ](
     actual: HostBuffer[c_type],
     reference: HostBuffer[c_type],
     num_elems: Int,
-    arm_label: String,
-) raises:
-    """Asserts `actual` matches the vendor BLAS `reference` and prints both
-    worst-case errors, with `arm_label` naming the arm under test.
+    rtol: Float32,
+    atol: Float32,
+    mut max_abs_err: Float32,
+    mut max_rel_err: Float32,
+) raises -> Int:
+    """Counts the elements of `actual` that differ from `reference` by more
+    than both `atol` and `rtol`, and records the worst-case errors.
 
     `rel_err` divides by `max(|expected|, 1)`, so a near-zero reference is
     judged on the absolute tolerance alone.
     """
-    var rtol = Float32(0.01)
-    var atol = Float32(1.0)
     var errors = 0
-    var max_abs_err = Float32(0.0)
-    var max_rel_err = Float32(0.0)
+    max_abs_err = 0.0
+    max_rel_err = 0.0
 
     for i in range(num_elems):
         var got = actual[i].cast[.float32]()
@@ -273,13 +275,35 @@ def check_matches_vendor_blas[
             max_rel_err = rel_err
         if abs_err > atol and rel_err > rtol:
             errors += 1
+    return errors
+
+
+def check_matches_vendor_blas[
+    c_type: DType,
+](
+    actual: HostBuffer[c_type],
+    reference: HostBuffer[c_type],
+    num_elems: Int,
+    arm_label: String,
+    rtol: Float32 = 0.01,
+    atol: Float32 = 1.0,
+) raises:
+    """Asserts `actual` matches the vendor BLAS `reference` within `rtol` and
+    `atol` and prints both worst-case errors, with `arm_label` naming the arm
+    under test.
+    """
+    var max_abs_err = Float32(0.0)
+    var max_rel_err = Float32(0.0)
+    var errors = count_vendor_blas_mismatches(
+        actual, reference, num_elems, rtol, atol, max_abs_err, max_rel_err
+    )
 
     print(
         t"  {arm_label}  errors= {errors} / {num_elems}  max_abs="
         t" {max_abs_err}  max_rel= {max_rel_err}"
     )
 
-    assert_true(errors == 0, msg=String("FAILED:", errors, "errors"))
+    assert_true(errors == 0, msg=String(t"FAILED: {errors} errors"))
 
 
 def test_fp8_one_warp_wide_k_tile[
@@ -1375,10 +1399,190 @@ def test_oob_epilogue_dynamic_m[
     ctx.synchronize()
 
 
+# Tolerances for the fp32-output merged entry. Observed worst error against
+# vendor BLAS is fp32 accumulation order only; bf16 rounding is ~2^-9 relative.
+comptime fp32_rtol = Float32(5e-4)
+comptime fp32_atol = Float32(5e-3)
+
+
+def test_dispatch_merged_entry_f32(
+    ctx: DeviceContext, m: Int, expect_code: Int
+) raises:
+    """Tests the K3.1 merged MoE entry fp32 band at (N=6016, K=7168).
+
+    Asserts the measured-table code first (a wrong code means the dispatcher
+    launches an arm that was never measured), then runs the production
+    dispatch and checks it against vendor BLAS.
+    """
+    comptime a_type = DType.bfloat16
+    comptime b_type = DType.bfloat16
+    comptime c_type = DType.float32
+    comptime N = 6016
+    comptime K = 7168
+
+    var a_shape = row_major(m, Idx[K])
+    var b_shape = row_major(Idx[N], Idx[K])
+    var c_shape = row_major(m, Idx[N])
+
+    var a_size = m * K
+    var b_size = N * K
+    var c_size = m * N
+
+    var a_host_ptr = ctx.enqueue_create_host_buffer[a_type](a_size)
+    var b_host_ptr = ctx.enqueue_create_host_buffer[b_type](b_size)
+    var c_host_ptr = ctx.enqueue_create_host_buffer[c_type](c_size)
+    var c_ref_host_ptr = ctx.enqueue_create_host_buffer[c_type](c_size)
+
+    random(TileTensor(a_host_ptr, a_shape), -1.0, 1.0)
+    random(TileTensor(b_host_ptr, b_shape), -1.0, 1.0)
+
+    var a_dev = ctx.enqueue_create_buffer[a_type](a_size)
+    var b_dev = ctx.enqueue_create_buffer[b_type](b_size)
+    var c_dev = ctx.enqueue_create_buffer[c_type](c_size)
+    var c_ref_dev = ctx.enqueue_create_buffer[c_type](c_size)
+
+    ctx.enqueue_copy(a_dev, a_host_ptr)
+    ctx.enqueue_copy(b_dev, b_host_ptr)
+    ctx.enqueue_copy(c_dev, c_host_ptr)
+    ctx.enqueue_copy(c_ref_dev, c_ref_host_ptr)
+
+    var a_tensor = TileTensor(a_dev, a_shape)
+    var b_tensor = TileTensor(b_dev, b_shape)
+    var c_tensor = TileTensor(c_dev, c_shape)
+    var c_ref_tensor = TileTensor(c_ref_dev, c_shape)
+
+    var tile_code = _amd_k31_merged_entry_f32_tile[
+        c_type, a_type, b_type, N, K
+    ](m)
+    assert_true(
+        tile_code == expect_code,
+        msg=String(
+            t"wrong merged-entry fp32 band arm at M={m}: code={tile_code}"
+        ),
+    )
+
+    _matmul_gpu[use_tensor_core=True, transpose_b=True](
+        c_tensor, a_tensor, b_tensor, ctx
+    )
+
+    vendor_blas.matmul(
+        ctx,
+        c_ref_tensor,
+        a_tensor,
+        b_tensor,
+        c_row_major=True,
+        transpose_b=True,
+    )
+
+    ctx.synchronize()
+
+    ctx.enqueue_copy(c_host_ptr, c_dev)
+    ctx.enqueue_copy(c_ref_host_ptr, c_ref_dev)
+    ctx.synchronize()
+
+    # fp32 output must match vendor BLAS at fp32 accumulation error, far
+    # inside bf16 rounding. The bound is only meaningful if rounding the
+    # reference to bf16 would break it, so check that first.
+    var rounded = ctx.enqueue_create_host_buffer[c_type](c_size)
+    for i in range(c_size):
+        rounded[i] = c_ref_host_ptr[i].cast[.bfloat16]().cast[c_type]()
+    var rounded_abs = Float32(0.0)
+    var rounded_rel = Float32(0.0)
+    var rounded_errors = count_vendor_blas_mismatches(
+        rounded,
+        c_ref_host_ptr,
+        c_size,
+        fp32_rtol,
+        fp32_atol,
+        rounded_abs,
+        rounded_rel,
+    )
+    assert_true(
+        rounded_errors > 0,
+        msg="the fp32 bound passes bf16-rounded output, so it cannot test fp32",
+    )
+
+    check_matches_vendor_blas(
+        c_host_ptr,
+        c_ref_host_ptr,
+        c_size,
+        String(t"M={m}  code={tile_code}"),
+        fp32_rtol,
+        fp32_atol,
+    )
+
+    ctx.synchronize()
+    _ = a_dev^
+    _ = b_dev^
+    _ = c_dev^
+    _ = c_ref_dev^
+    ctx.synchronize()
+
+
+def check_merged_entry_f32_table() raises:
+    """The merged-entry fp32 band is pinned to the measured (N, K) family,
+    the measured M cells, the fp32 output and bf16 inputs."""
+    comptime gfx950 = _accelerator_arch() == "amdgpu:gfx950"
+    var checked = 0
+
+    comptime for nk in [
+        (6016, 7168),
+        (6016, 6144),
+        (5120, 7168),
+        (6016, 8192),
+        (8192, 7168),
+    ]:
+        comptime for m in [1, 3, 4, 6, 16, 17, 24]:
+            comptime expect = (
+                1 if (
+                    gfx950 and nk[0] == 6016 and nk[1] == 7168 and 4 <= m <= 16
+                ) else 0
+            )
+            var code = _amd_k31_merged_entry_f32_tile[
+                .float32, .bfloat16, .bfloat16, nk[0], nk[1]
+            ](m)
+            assert_true(
+                code == expect,
+                msg=String(
+                    t"wrong merged-entry fp32 band at N={nk[0]} K={nk[1]}"
+                    t" M={m}: code={code}"
+                ),
+            )
+            checked += 1
+
+    # A bf16 output keeps the default arm: the BM16 band owns that shape, and
+    # a non-bf16 `a_type` is a different kernel family entirely.
+    comptime for c in [DType.bfloat16, DType.float16]:
+        var code = _amd_k31_merged_entry_f32_tile[
+            c, .bfloat16, .bfloat16, 6016, 7168
+        ](6)
+        assert_true(
+            code == 0,
+            msg=String(t"merged-entry fp32 band fired for c_type={c}"),
+        )
+        checked += 1
+
+    print(t"  merged-entry fp32 band table: {checked} cells")
+
+
 def main() raises:
     with DeviceContext() as ctx:
         print("Testing _matmul_gpu AMD dispatch paths")
         print("=" * 60)
+
+        # K3.1's merged MoE entry (N=6016, K=7168, fp32 out): the measured
+        # band table first, then the dispatch itself against vendor BLAS
+        # below the band (M=3), at both measured cells (M=6, 16), and past
+        # the upper edge (M=17).
+        check_merged_entry_f32_table()
+        test_dispatch_merged_entry_f32(ctx, 3, 0)
+        # The tile is gfx950-only: other AMD targets keep the default arm.
+        comptime merged_code = (
+            1 if _accelerator_arch() == "amdgpu:gfx950" else 0
+        )
+        test_dispatch_merged_entry_f32(ctx, 6, merged_code)
+        test_dispatch_merged_entry_f32(ctx, 16, merged_code)
+        test_dispatch_merged_entry_f32(ctx, 17, 0)
 
         var router_m: List[Int] = [1, 2, 3, 4, 5, 8, 13, 16, 17, 32, 48, 64]
         for m in router_m:
@@ -1784,6 +1988,11 @@ def main() raises:
         # launch; the reference is vendor BLAS plus the bias because the plain
         # dispatch would take the same tile.
         test_dispatch_bm16_bias_epilogue[.bfloat16, .bfloat16, 7168, 3584](
+            ctx, 6, True
+        )
+        # The merged MoE entry shape (fp32 out) with a closure: the tile is
+        # plain-launch only, so the closure launch takes the default arm.
+        test_dispatch_bm16_bias_epilogue[.bfloat16, .float32, 6016, 7168](
             ctx, 6, True
         )
 
