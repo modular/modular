@@ -37,6 +37,10 @@ from max_contrib.architectures.qwen3 import (
     Qwen3MoeDecoder,
     qwen3_moe_arch,
 )
+from max_contrib.architectures.qwen3.weight_adapters import (
+    qwen3_moe_weight_rules,
+)
+from transformers import PretrainedConfig
 
 
 def _config(**overrides: Any) -> Qwen3Config:
@@ -219,3 +223,14 @@ def test_the_last_token_hidden_states_are_served() -> None:
     config, outputs = _hidden_state_outputs(ReturnHiddenStates.LAST)
     assert set(outputs) == {"next_token_logits", "hidden_states"}
     assert int(outputs["hidden_states"].shape[-1]) == config.hidden_size
+
+
+def test_the_artifact_weight_rules_refuse_a_quantized_checkpoint() -> None:
+    """The rules copy no data, so they cannot widen FP8 scales to float32."""
+    unquantized = PretrainedConfig()
+    assert len(qwen3_moe_weight_rules(unquantized)) == 2
+    fp8 = PretrainedConfig(
+        quantization_config={"quant_method": "fp8", "fmt": "e4m3"}
+    )
+    with pytest.raises(ValueError, match="unquantized checkpoints only"):
+        qwen3_moe_weight_rules(fp8)

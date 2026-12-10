@@ -1,5 +1,6 @@
 load("@mojo//:mojo.bzl", "PROD_MOJOPKGS")
 load("//bazel:api.bzl", "modular_py_binary", "modular_py_library", "requirement")
+load("//max/contrib/python/max_contrib:all_deps.bzl", "ALL_CONTRIB_PYTHON_DEPS")
 load("//max/python/max/pipelines/architectures:all_arches.bzl", "ALL_ARCHITECTURES")
 
 package(default_visibility = ["//max:consumers"])
@@ -110,14 +111,16 @@ modular_py_binary(
         "MODULAR_SHMEM_LIB_DIR": "../+http_archive+nvshmem_prebuilt",
     },
     # ALL_ARCHITECTURES: users can select arbitrary arches on the CLI.
+    # ALL_CONTRIB_PYTHON_DEPS: the max[contrib] architectures (Qwen3, Qwen3
+    # MoE, Gemma 3), which max.pipelines registers lazily when installed.
     # _interpreter_ops: Mojo-backed optional dep imported dynamically (see
     # warm-interpreter-cache), so it's in the runfiles but not a static import.
-    ignore_extra_deps = ALL_ARCHITECTURES + [
+    ignore_extra_deps = ALL_ARCHITECTURES + ALL_CONTRIB_PYTHON_DEPS + [
         "//max/python/max/_interpreter_ops",
         requirement("exceptiongroup"),  # only for python < 3.11
     ] + _MACH,
     mojo_deps = PROD_MOJOPKGS,
-    deps = ALL_ARCHITECTURES + _MACH + [
+    deps = ALL_ARCHITECTURES + ALL_CONTRIB_PYTHON_DEPS + _MACH + [
         ":_entrypoints",
         ":allocator",
         "//max/python/max:_core",

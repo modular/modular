@@ -14,10 +14,17 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 import numpy as np
 from max.dtype import DType
 from max.graph.weights import WeightData, Weights
-from max.pipelines.lib import MAXModelConfig, PipelineConfig
+from max.pipelines.lib import (
+    MAXModelConfig,
+    PipelineConfig,
+    WeightRenaming,
+    WeightRule,
+)
 from max.pipelines.lib.config.model_config import (
     _select_dtype_cast,
     _select_quantization_encoding,
@@ -26,7 +33,7 @@ from max.pipelines.modeling.config_enums import (
     SupportedEncoding,
     supported_encoding_dtype,
 )
-from transformers import AutoConfig
+from transformers import AutoConfig, PretrainedConfig
 
 # Maps from Safetensor to MAX weight names for Qwen3-MoE.
 # Individual expert weights pass through with name mapping only; no stacking.
@@ -37,6 +44,33 @@ QWEN3_MOE_SAFETENSOR_MAPPING = {
     "model.": "",  # Removes the "model" prefix.
     "mlp.gate.weight": "mlp.gate.gate_score.weight",  # Router gate
 }
+
+
+def qwen3_moe_weight_rules(
+    huggingface_config: PretrainedConfig,
+) -> Sequence[WeightRule]:
+    """Returns the rules a pipeline artifact loads a Qwen3-MoE checkpoint by.
+
+    They make the renames of :func:`convert_qwen3_moe_state_dict`. The rules
+    copy no data, so they leave out its float32 cast of FP8 scales: they
+    serve checkpoints that store no scales.
+
+    Args:
+        huggingface_config: The checkpoint's config. A quantized checkpoint
+            is refused, since its scales would need that cast.
+
+    Raises:
+        ValueError: If the checkpoint declares a ``quantization_config``.
+    """
+    if getattr(huggingface_config, "quantization_config", None) is not None:
+        raise ValueError(
+            "Qwen3-MoE's artifact weight rules load unquantized checkpoints"
+            " only: they cannot cast FP8 scales to float32"
+        )
+    return (
+        WeightRenaming(r"^model\.", ""),
+        WeightRenaming(r"\.mlp\.gate\.weight$", ".mlp.gate.gate_score.weight"),
+    )
 
 
 def convert_qwen3_moe_state_dict(

@@ -88,7 +88,10 @@ MODELS: Mapping[str, set[str]] = {
     "google/gemma-4-31B-it__mtp": NIGHTLY | VARIANT | MACH | _1xB200,
     "google/gemma-4-31B-it__rust_tiered_kvconnector": VARIANT | MACH | _1xB200 | _1xMI355,
     "google/gemma-4-31B-it__tuned": NIGHTLY | VARIANT | MACH | _1xB200,
+    "HuggingFaceTB/SmolLM-135M-Instruct": MACH | _1xB200,
     "LiquidAI/LFM3-1.7B": NIGHTLY | _1xB200,
+    "Mapika/decider-0.8b": MACH | _1xB200,
+    "Mapika/decider-2b": MACH | _1xB200,
     "meta-llama/Llama-3.1-8B-Instruct": _1xB200 | _1xMI355,
     "meta-llama/Llama-3.1-8B-Instruct__dflash": VARIANT | _1xB200 | _1xMI355,  # TODO(SERVOPT-1168)
     "meta-llama/Llama-3.1-8B-Instruct__eagle": VARIANT | _1xB200 | _1xMI355,  # TODO(SERVOPT-1168)
@@ -118,6 +121,7 @@ MODELS: Mapping[str, set[str]] = {
     "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4__modulev3": NIGHTLY | VARIANT | _1xB200 | _2xB200,
     "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4__modulev3_dspark": NIGHTLY | VARIANT | _1xB200 | _2xB200,
     "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4__modulev3_dspark_mixed": VARIANT | MACH | _1xB200 | _2xB200,
+    "Qwen/Qwen3-30B-A3B": MACH | _1xB200,
     "Qwen/Qwen3-VL-30B-A3B-Instruct-FP8": _1xB200 | _2xB200,
     "Qwen/Qwen3-VL-4B-Instruct-FP8": _1xB200 | _2xB200,
     "Qwen/Qwen3.5-9B": _1xB200,

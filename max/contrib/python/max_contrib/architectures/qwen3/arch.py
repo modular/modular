@@ -22,6 +22,7 @@ from .model_config import Qwen3Config
 from .weight_adapters import (
     convert_qwen3_moe_state_dict,
     convert_safetensor_state_dict,
+    qwen3_moe_weight_rules,
 )
 
 qwen3_arch = SupportedArchitecture(
@@ -61,6 +62,11 @@ qwen3_moe_arch = SupportedArchitecture(
     weight_adapters={
         WeightsFormat.safetensors: convert_qwen3_moe_state_dict,
     },
+    # A pipeline artifact records the rules for Mach to load the checkpoint
+    # by; serving keeps the adapter.
+    weight_rules=qwen3_moe_weight_rules,
+    use_weight_rules=True,
+    weight_rules_for_artifacts_only=True,
     config=Qwen3Config,
     multi_gpu_supported=True,
     supports_device_graph_capture=False,
