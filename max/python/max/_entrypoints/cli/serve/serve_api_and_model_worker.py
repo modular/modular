@@ -31,6 +31,10 @@ from max.serve.api_server import (
     validate_port_is_free,
 )
 from max.serve.config import Settings
+from max.serve.telemetry.common import (
+    _telemetry_disabled,
+    disable_usage_telemetry,
+)
 
 logger = logging.getLogger("max._entrypoints")
 
@@ -78,12 +82,17 @@ def serve_api_server_and_model_worker(
 ) -> None:
     """Serves the API server and model worker until shutdown.
 
+    When ``settings`` turn telemetry off, this changes the process environment
+    so that the MAX engine and child processes stop sending usage telemetry.
+
     Args:
         settings: Server settings.
         pipeline_args: Pipeline to serve.
         sockets: Listening sockets to serve on instead of binding
             ``settings.host``:``settings.port``. Skips the free-port check.
     """
+    if _telemetry_disabled(settings):
+        disable_usage_telemetry()
     pipeline_settings = build_serving_settings(pipeline_args)
 
     # Initialize and serve webserver.

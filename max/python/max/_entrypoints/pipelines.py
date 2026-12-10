@@ -553,7 +553,11 @@ def cli_serve(
     from max.pipelines.lib import MAXModelConfig
     from max.pipelines.lib.pipeline_args import is_cascade_local_model_path
     from max.serve.config import Settings
-    from max.serve.telemetry.common import configure_logging
+    from max.serve.telemetry.common import (
+        _telemetry_disabled,
+        configure_logging,
+        disable_usage_telemetry,
+    )
 
     warn_if_debug_build()
 
@@ -575,6 +579,11 @@ def cli_serve(
         setting_kwargs["MAX_SERVE_MAX_PENDING_REQUESTS"] = max_pending_requests
 
     settings = Settings(**setting_kwargs)
+
+    # Before any model worker starts, so the MAX engine in it also honors
+    # MAX Serve's switches, which can come from a .env file it never reads.
+    if _telemetry_disabled(settings):
+        disable_usage_telemetry()
 
     if (
         click.get_current_context().get_parameter_source("cascade")
