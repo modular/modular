@@ -17,7 +17,7 @@ Examples:
 
 ```mojo
 from std.net import SocketAddrV4
-from std.net.blocking import TCPListener, TCPStream
+from std.experimental.net.blocking import TCPListener, TCPStream
 
 def main() raises:
     var listener = TCPListener(bind=.v4(SocketAddrV4(.localhost, 0)))

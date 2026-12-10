@@ -10,8 +10,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Provides blocking TCP sockets."""
+"""Provides networking APIs that are still under design.
 
-from .listener import TCPListener
-from .socket import TCPSocket
-from .stream import TCPStream
+The blocking TCP sockets are in `std.experimental.net.blocking`. The IP and
+socket addresses that they use are in `std.net`.
+"""

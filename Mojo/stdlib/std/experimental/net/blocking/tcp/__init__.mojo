@@ -10,8 +10,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Provides what TCP sockets share whether or not they block, such as the
-options in `std.net.tcp.option`.
+"""Provides blocking TCP sockets.
 
-The blocking TCP sockets are in `std.net.blocking`.
+The options that they accept are in `std.experimental.net.blocking.tcp.option`.
 """
+
+from .listener import TCPListener
+from .socket import TCPSocket
+from .stream import TCPStream
