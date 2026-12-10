@@ -17,6 +17,7 @@
 #include "AsyncRT/Runtime/CPUDevice.h"
 #include "Mojo/MojoParser/DocString.h"
 #include "Mojo/MojoParser/EntryPoint.h"
+#include "Mojo/MojoParser/PrecompiledPackageCache.h"
 #include "Mojo/MojoREPL/REPL.h"
 #include "Mojo/MojoTooling/ParserDriver.h"
 #include "Mojo/ToolCommon/CompilationOptions.h"
@@ -292,8 +293,8 @@ public:
 protected:
   MojoDocument(Kind kind, ArrayRef<llvm::lsp::URIForFile> uris, int64_t version,
                SendDiagnosticsFnRef sendDiagnosticsFn,
-               AsyncRT::CPUDevice &cpuDevice,
-               ArrayRef<std::string> includeDirs);
+               AsyncRT::CPUDevice &cpuDevice, ArrayRef<std::string> includeDirs,
+               KGEN::LIT::PrecompiledPackageCache &packageCache);
 
   /// A collection of MLIR and Mojo related entities used to invoke the parser.
   /// Its lifetime is tied to that of the AST objects gotten from the parser.
@@ -419,6 +420,10 @@ private:
 
   /// The cpuDevice used when parsing the file.
   AsyncRT::CPUDevice &cpuDevice;
+
+  /// The server's cache of imported precompiled packages, shared by all of
+  /// its documents.
+  KGEN::LIT::PrecompiledPackageCache &packageCache;
 
   /// A flag indicating if this document version has been invalidated.
   std::atomic<bool> isInvalidated = false;
@@ -577,6 +582,7 @@ public:
                    int64_t version, SendDiagnosticsFnRef sendDiagnosticsFn,
                    AsyncRT::CPUDevice &cpuDevice,
                    ArrayRef<std::string> includeDirs,
+                   KGEN::LIT::PrecompiledPackageCache &packageCache,
                    bool checkDocstringCodeBlocks = false);
   MojoTextDocument(const MojoDocument &) = delete;
   MojoTextDocument &operator=(const MojoDocument &) = delete;
@@ -689,7 +695,8 @@ public:
                        ArrayRef<llvm::lsp::TextDocumentItem> cellDocuments,
                        SendDiagnosticsFnRef sendDiagnosticsFn,
                        AsyncRT::CPUDevice &cpuDevice,
-                       ArrayRef<std::string> includeDirs);
+                       ArrayRef<std::string> includeDirs,
+                       KGEN::LIT::PrecompiledPackageCache &packageCache);
   MojoNotebookDocument(const MojoDocument &) = delete;
   MojoNotebookDocument &operator=(const MojoDocument &) = delete;
 
