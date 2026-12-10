@@ -1038,7 +1038,7 @@ trait EnumLike:
 
 # An enum declared in a module `std.builtin._enum` depends on: checking its
 # members resolves `_enum`, which imports this module.
-__enum _StubsEnum:
+enum _StubsEnum:
     case a
     case b
 

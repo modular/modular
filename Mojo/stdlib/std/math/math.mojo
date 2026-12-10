@@ -189,7 +189,7 @@ comptime _BinaryMathPluginHookFnType = def[dtype: DType, width: SIMDLength, //](
 """Plugin-hook signature for `PluginHooks.binary_math_fn`."""
 
 
-__enum _UnaryMathOp(ImplicitlyCopyable):
+enum _UnaryMathOp(ImplicitlyCopyable):
     """A `std.math` function that `PluginHooks.unary_math_fn` can lower."""
 
     case exp
@@ -205,7 +205,7 @@ __enum _UnaryMathOp(ImplicitlyCopyable):
     case round
 
 
-__enum _BinaryMathOp(ImplicitlyCopyable):
+enum _BinaryMathOp(ImplicitlyCopyable):
     """A two-argument function that `PluginHooks.binary_math_fn` can lower."""
 
     case pow

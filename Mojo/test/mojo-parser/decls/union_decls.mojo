@@ -79,7 +79,7 @@ __union Bounded[n: Int](Movable) where n > 0:
 
 # CHECK-LABEL: lit.struct.decl @OneLine(
 # CHECK: lit.enum.case only : []{{$}}
-__enum OneLine: case only
+enum OneLine: case only
 
 
 # An enum may declare no cases.
@@ -87,7 +87,7 @@ __enum OneLine: case only
 # CHECK-NOT: lit.enum.case
 # CHECK: lit.fn @"method(
 # CHECK: } <{{.*}}isEnum>
-__enum Caseless:
+enum Caseless:
     def method(self):
         pass
 
@@ -109,7 +109,7 @@ __union Documented:
 
 # CHECK-LABEL: lit.struct.decl @AllDocumented(
 # CHECK: lit.enum.case only : [] <docString = [[ONLY_DOC]]>
-__enum AllDocumented:
+enum AllDocumented:
     case only
     """Only."""
 

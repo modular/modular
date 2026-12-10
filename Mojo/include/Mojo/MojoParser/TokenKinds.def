@@ -122,6 +122,7 @@ TOK_KEYWORD(def)
 TOK_KEYWORD(del)
 TOK_KEYWORD(elif)
 TOK_KEYWORD(else)
+TOK_KEYWORD(enum) // Mojo extension.
 TOK_KEYWORD(except)
 TOK_KEYWORD(fn) // Mojo extension.
 TOK_KEYWORD(False)
@@ -172,7 +173,7 @@ TOK_KEYWORD(__get_current_function_name)
 TOK_KEYWORD(__struct_field_ref)
 TOK_KEYWORD(__is_run_in_comptime_interpreter)
 TOK_KEYWORD(__match) // Deprecated spelling of match (TODO: remove in Mojo 1.2).
-TOK_KEYWORD(__enum)  // Experimental enum declaration.
+TOK_KEYWORD(__enum)  // Deprecated spelling of `enum`.
 TOK_KEYWORD(__union) // Experimental union declaration.
 
 #ifndef MODULAR_PRODUCTION

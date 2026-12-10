@@ -132,7 +132,7 @@ def test_optional_tuple_projection() raises:
     assert_equal(reg.value(), 6)
 
 
-__enum ValueCase(Copyable, Writable):
+enum ValueCase(Copyable, Writable):
     case empty
 
 

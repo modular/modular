@@ -14,7 +14,7 @@
 # RUN: %mojo %s | FileCheck %s
 
 # Checks:
-# 1. Copy the payload elements of a consumed `__enum` or `__union`, at every
+# 1. Copy the payload elements of a consumed `enum` or `__union`, at every
 #    payload size and below the payload, in a `match`, an `if case` and a
 #    `while case`.
 # 2. Move a binding of the whole subject and of a direct element of a tuple

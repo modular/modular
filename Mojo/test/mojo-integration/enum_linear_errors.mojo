@@ -13,7 +13,7 @@
 # RUN: not %mojo %s 2>&1 | FileCheck %s
 
 
-__enum Linear(not Deinitable):
+enum Linear(not Deinitable):
     case open
 
     def finish(deinit self):

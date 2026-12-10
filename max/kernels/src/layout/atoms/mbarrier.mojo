@@ -51,7 +51,7 @@ Parameters:
 """
 
 
-__enum MBarrierParity(BarrierPhase, Equatable, ImplicitlyCopyable):
+enum MBarrierParity(BarrierPhase, Equatable, ImplicitlyCopyable):
     """The parity of an mbarrier phase. An mbarrier's phases alternate
     between even and odd, starting with an even phase."""
 
@@ -76,7 +76,7 @@ __enum MBarrierParity(BarrierPhase, Equatable, ImplicitlyCopyable):
         return .odd if self._get_enum_discriminant() == 0 else .even
 
 
-# An `__enum` cannot choose its case values yet, so this pins the encoding
+# An `enum` cannot choose its case values yet, so this pins the encoding
 # the wait passes to the instruction.
 comptime _PARITY_IS_DISCRIMINANT = (
     MBarrierParity.even._get_enum_discriminant() == 0

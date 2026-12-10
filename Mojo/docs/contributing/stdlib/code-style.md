@@ -196,9 +196,9 @@ code.
 | `trait`                                     | `trait Copyable`                                 | `PascalCase` |
 | Trait composition                           | `comptime KeyElement = Movable & Hashable`       | `PascalCase` |
 | `struct` type                               | `struct Point`                                   | `PascalCase` |
-| `__enum` type                               | `__enum IOErrorKind`                             | `PascalCase` |
+| `enum` type                                 | `enum IOErrorKind`                               | `PascalCase` |
 | `__union` type                              | `__union IpAddr`                                 | `PascalCase` |
-| `__enum` or `__union` case                  | `case not_found`                                 | `snake_case` |
+| `enum` or `__union` case                    | `case not_found`                                 | `snake_case` |
 | Module or struct `comptime` value           | `comptime max_size = 64`                         | `snake_case` |
 | Module or struct `comptime` value generator | `comptime doubled[n: Int] = 2 * n`               | `snake_case` |
 | Module-level `comptime` type alias          | `comptime Int8 = Scalar[DType.int8]`             | `PascalCase` |

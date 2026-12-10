@@ -23,6 +23,36 @@ This version is still a work in progress.
   evaluate left to right, and successful pattern bindings are available to
   later clauses and the successful path.
 
+- The syntax of `enum` declarations, and of the `case` patterns that match an
+  enum's values, is now stable; `enum` replaces the experimental `__enum`
+  spelling. An `enum` declares a type whose value is one of a fixed set of
+  named cases:
+
+  ```mojo
+  enum Level(Writable):
+      case low
+      case high
+
+  def describe(level: Level) -> String:
+      match level:
+          case .low:
+              return "low"
+          case .high:
+              return "high"
+
+  def main():
+      print(describe(Level.low))
+      print(describe(.high))  # `.case` where the type is known
+  ```
+
+  The old spelling remains accepted with a deprecation warning and a fix-it.
+  `enum` is now a keyword: a variable, parameter, field, case, keyword
+  argument, free function or module named `enum` must be renamed or written
+  `` `enum` ``, while a method can still be named `enum`. What an `enum`
+  desugars to remains unstable and may change: the traits the compiler gives
+  it, such as `__Enum` and `EnumLike`, the members it generates, and its
+  layout.
+
 - The `guard` statement is now stable, replacing its experimental `__guard`
   spelling. Use it for early exits from Boolean conditions and `case` patterns.
   The old spelling remains accepted with a deprecation warning and a fix-it.

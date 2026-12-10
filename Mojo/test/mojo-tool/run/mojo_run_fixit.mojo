@@ -108,3 +108,9 @@ def main() raises:
     # Note: there are two nested fixits we're testing here.
     # CHECK: var _: Bar = Bar(take_bar(Bar(10 + 5)))
     var _: Bar = take_bar(10 + 5)
+
+
+# CHECK: {{^}}enum Level:
+__enum Level:
+    case low
+    case high

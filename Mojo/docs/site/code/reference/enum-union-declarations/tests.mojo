@@ -88,7 +88,7 @@ from std.traits import (
 # --- Intro ---
 
 
-__enum Transport(Writable):
+enum Transport(Writable):
     case tcp
     case udp
 
@@ -150,13 +150,13 @@ def test_variant_contrast() raises:
 # --- Declare cases and body members ---
 
 
-__enum Whence:
+enum Whence:
     case start
     case current
     case end
 
 
-__enum Precision:
+enum Precision:
     """Floating-point precision."""
 
     case single
@@ -171,7 +171,7 @@ __enum Precision:
             self = .double
 
 
-__enum HttpMethod(Writable):
+enum HttpMethod(Writable):
     case get
     case post
     case put
@@ -190,7 +190,7 @@ __enum HttpMethod(Writable):
                 return False
 
 
-__enum Mode(Writable):
+enum Mode(Writable):
     case read
     case write
 
@@ -218,7 +218,7 @@ __enum Mode(Writable):
                 writer.write("w")
 
 
-__enum Color:
+enum Color:
     case red
     case crimson
     case blue
@@ -562,7 +562,7 @@ def test_replace_case() raises:
 # --- Trait conformance ---
 
 
-__enum Priority:
+enum Priority:
     case low
     case high
 
@@ -650,7 +650,7 @@ __union TextOrNothing(ImplicitlyCopyable):
     case nothing()
 
 
-__enum Opcode257:
+enum Opcode257:
     # Generated: 257 cases, one more than a UInt8 tag can hold.
     case op0
     case op1
@@ -935,7 +935,7 @@ trait Encodable:
         ...
 
 
-__enum Transport_1:
+enum Transport_1:
     case tcp
     case udp
 

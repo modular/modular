@@ -263,6 +263,7 @@ def initialize(cache_dir: Union[str, "os.PathLike[str]", None] = None) -> None:
         "__mlir_region",
         "struct",
         "trait",
+        "enum",
         "__enum",
         "__union",
     ]

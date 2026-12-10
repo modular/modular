@@ -534,7 +534,7 @@ def test_user_equality_and_hashing() raises:
     )
 
 
-__enum Level(ImplicitlyCopyable):
+enum Level(ImplicitlyCopyable):
     case low
     case high
 
@@ -559,7 +559,7 @@ def test_open_enum():
 
 
 # A union without cases has no values, but its type works like any other.
-__enum Uninhabited(Copyable, Writable):
+enum Uninhabited(Copyable, Writable):
     pass
 
 

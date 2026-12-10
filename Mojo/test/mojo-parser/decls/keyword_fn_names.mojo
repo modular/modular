@@ -65,6 +65,10 @@ def elif():
 def else():
     pass
 
+# expected-error @+1 {{'enum' cannot be used as a function name in this context}}
+def enum():
+    pass
+
 # expected-error @+1 {{'except' cannot be used as a function name in this context}}
 def except():
     pass
@@ -282,3 +286,22 @@ struct Bar:
 
     def yield(self):
         pass
+
+    def enum(self):
+        pass
+
+
+def call_enum_method():
+    var b = Bar()
+    b.enum()
+
+
+def var_enum_name():
+    # expected-error @+1 {{unexpected token in expression}}
+    var enum = 1
+
+
+# expected-error @+2 {{expected argument name}}
+# expected-note @+1 {{escape keyword 'enum' with backticks to use it as an identifier}}
+def param_enum_name(enum: Int):
+    pass

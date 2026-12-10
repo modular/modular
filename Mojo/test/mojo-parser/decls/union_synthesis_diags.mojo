@@ -226,7 +226,7 @@ __union ClashBesideError:
 
 
 # An enum may declare that values other than its cases exist.
-__enum Open:
+enum Open:
     case a
     case b
 
@@ -234,7 +234,7 @@ __enum Open:
 
 
 # The support trait's associated comptimes are reserved, like its methods.
-__enum ReservedComptimes:
+enum ReservedComptimes:
     case a
 
     # expected-error @+1 {{'_EnumStorage' is synthesized for enums and cannot be declared}}
@@ -246,7 +246,7 @@ __enum ReservedComptimes:
 
 # A case's name is reserved the same way: the member it generates would
 # collide with the support trait's.
-__enum ReservedCaseName:
+enum ReservedCaseName:
     case a
 
     # expected-error @+1 {{'_EnumStorage' is synthesized for enums and cannot be declared}}

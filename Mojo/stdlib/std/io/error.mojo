@@ -27,7 +27,7 @@ from std.hash.hasher import Hasher
 from std.net.addr import SocketAddr
 
 
-__enum IOErrorKind(Equatable, Hashable, ImplicitlyCopyable, Writable):
+enum IOErrorKind(Equatable, Hashable, ImplicitlyCopyable, Writable):
     """Classifies an `IOError` independently of the platform.
 
     The enum is open: later releases can add kinds, so a `match` over it is

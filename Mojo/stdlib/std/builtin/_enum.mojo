@@ -10,7 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""The runtime half of `__union` and `__enum`: the compiler declares their
+"""The runtime half of `__union` and `enum`: the compiler declares their
 members against this module. It is private: nothing in it is stable.
 
 The module also defines `EnumLike`, the trait pattern matching reads a
@@ -52,7 +52,7 @@ The union's lifecycle uses ordinary struct synthesis over that field.
 `__Union` supplies initialization and access defaults through `EnumLike`.
 The compiler finds these declarations by module path.
 
-An `__enum` stores only its scalar tag and conforms to `__Enum`. Its cases
+An `enum` stores only its scalar tag and conforms to `__Enum`. Its cases
 take no parentheses and become `comptime` values. For `case eof`, the
 compiler generates `comptime eof: Token = Token.__enum_init[0]()`.
 """
@@ -73,7 +73,7 @@ comptime KGENString = __mlir_type.`!kgen.string`
 trait EnumLike:
     """A type with named, mutually exclusive alternatives.
 
-    `__enum` declarations synthesize this conformance. Hand-written types
+    `enum` declarations synthesize this conformance. Hand-written types
     (notably `Optional`) may also conform so pattern matching can treat their
     alternatives as cases, such as `case .some(x):` / `case .none:`.
 
@@ -179,7 +179,7 @@ comptime __EnumTag[num_cases: Int] = Scalar[
     __enum_discriminant_dtype(num_cases)
 ]
 """The scalar that holds the index of one of `num_cases` cases: the type of a
-`__union`'s tag and of an `__enum`'s only field."""
+`__union`'s tag and of an `enum`'s only field."""
 
 
 @doc_hidden
@@ -334,13 +334,13 @@ struct __UnionStorage[case_types: _MLIR.KGENParamListType[AnyType]](
 
 
 trait __Enum(EnumLike):
-    """Provides the defaults of an `__enum` stored as its discriminant."""
+    """Provides the defaults of an `enum` stored as its discriminant."""
 
     comptime _EnumCases = TypeList[Trait=AnyType, Self._enum_case_types]
     """The enum's cases, as a `TypeList` of their payload types."""
 
     comptime _EnumStorage = __EnumTag[Self._EnumCases.length]
-    """The scalar an `__enum` stores its discriminant in."""
+    """The scalar an `enum` stores its discriminant in."""
 
     # The return type spells `Self._EnumStorage` out: with the alias here,
     # `type_of(result.__get_enum_storage())` in `__enum_init` is an alias
@@ -353,7 +353,7 @@ trait __Enum(EnumLike):
         comptime assert (
             size_of[Self]() == size_of[Self._EnumStorage]()
             and align_of[Self]() == align_of[Self._EnumStorage]()
-        ), "an '__enum' must have its discriminant as its only field"
+        ), "an 'enum' must have its discriminant as its only field"
         return Pointer(to=self).unsafe_bitcast[Self._EnumStorage]()[]
 
     @staticmethod

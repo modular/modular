@@ -325,7 +325,7 @@ math operations, ordinal directions, or rounding modes. Enums carry no
 data, so they're trivially copyable:
 
 ```mojo
-__enum Level: # one of these names, no data
+enum Level: # one of these names, no data
     case debug
     case info
     case error
@@ -347,8 +347,6 @@ Enums get `==`, hashing, and implicit copies automatically. Declare
 All user-defined types support methods, static methods, initializers,
 operators, and comptime members. If a case needs data instead of a
 name or marker, use a union.
-
-`__enum` is experimental, marked by the double underscore.
 
 </Panel>
 

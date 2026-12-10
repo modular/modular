@@ -476,12 +476,12 @@ struct BoolPair:
     var b: Bool
 
 
-__enum OpenColor(ImplicitlyCopyable):
+enum OpenColor(ImplicitlyCopyable):
     case red
     case green
     comptime _enum_is_exhaustive = False
 
-__enum ParametricExhaustivityColor[
+enum ParametricExhaustivityColor[
     is_exhaustive: Bool
 ](ImplicitlyCopyable):
     case red

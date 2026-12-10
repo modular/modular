@@ -29,7 +29,7 @@ def _use_color() -> Bool:
         return False
 
 
-__enum Color(ImplicitlyCopyable, Writable):
+enum Color(ImplicitlyCopyable, Writable):
     """ANSI colors for terminal output."""
 
     case none

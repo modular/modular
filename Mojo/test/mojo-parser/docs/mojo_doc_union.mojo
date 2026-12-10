@@ -30,7 +30,7 @@
 # CHECK-NEXT: "summary": "",
 # CHECK: "name": "EnumShape",
 # CHECK: "signature": "struct EnumShape",
-__enum EnumShape(ImplicitlyCopyable):
+enum EnumShape(ImplicitlyCopyable):
     """A shape."""
 
     case empty

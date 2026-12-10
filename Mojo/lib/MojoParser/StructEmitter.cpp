@@ -1176,7 +1176,7 @@ TypedAttr StructEmitter::populateSpecialFnIsTrivial(SpecialFunctionKind kind) {
 // traits read the metadata through EnumLike. `checkEnumMemberNames` and
 // `checkEnumCaseName` reserve those names.
 //
-// An `__enum` conforms to `__Enum` and stores only its scalar tag in
+// An `enum` conforms to `__Enum` and stores only its scalar tag in
 // `__enum_storage`. Each case is a `comptime` value initialized by
 // `__enum_init[index]()`, and its metadata lists `Tuple[]` as its payload.
 

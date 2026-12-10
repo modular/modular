@@ -656,6 +656,7 @@ def generate_tokens(
         "ref": REF,
         "where": WHERE,
         "__extension": EXTENSION,
+        "enum": ENUM,
         "__enum": ENUM,
         "__union": UNION,
         "__async": ASYNC,

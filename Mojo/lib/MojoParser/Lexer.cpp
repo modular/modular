@@ -104,6 +104,7 @@ bool Token::isDeclKeyword() const {
   case kw_def:
   case kw_fn:
   case kw_struct:
+  case kw_enum:
   case kw___enum:
   case kw___union:
   case kw_trait:

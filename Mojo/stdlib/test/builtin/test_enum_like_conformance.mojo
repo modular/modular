@@ -96,7 +96,7 @@ def _copy_before_declaration(value: _Color) -> _Color:
     return value
 
 
-__enum _Color:
+enum _Color:
     case red
     case green
 
@@ -105,14 +105,14 @@ def _contextual_return() -> _Color:
     return .red
 
 
-__enum _Linear(not Deinitable):
+enum _Linear(not Deinitable):
     case open
 
     def finish(deinit self):
         pass
 
 
-__enum _Conditional[n: Bool](Deinitable where n):
+enum _Conditional[n: Bool](Deinitable where n):
     case only
 
 
@@ -140,29 +140,29 @@ def test_linear_value_conformances() raises:
     )
 
 
-__enum _NotImplicitlyCopyable(not ImplicitlyCopyable):
+enum _NotImplicitlyCopyable(not ImplicitlyCopyable):
     case a
     case b
 
 
-__enum _NotCopyable(not Copyable):
+enum _NotCopyable(not Copyable):
     case a
 
 
-__enum _NotMovable(not Movable):
+enum _NotMovable(not Movable):
     case a
 
 
-__enum _MemoryOnly(not RegisterPassable):
+enum _MemoryOnly(not RegisterPassable):
     case a
     case b
 
 
-__enum _NotComparable(not Equatable, not Hashable):
+enum _NotComparable(not Equatable, not Hashable):
     case a
 
 
-__enum _ConditionalHash[n: Bool](Hashable where n):
+enum _ConditionalHash[n: Bool](Hashable where n):
     case a
 
 

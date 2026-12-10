@@ -86,7 +86,7 @@ trait Hashable:
             hasher: The hasher instance to contribute to.
         """
         # An `EnumLike` type hashes its active case and that case's payload.
-        # Its fields are storage: an `__enum` has one field that holds the
+        # Its fields are storage: an `enum` has one field that holds the
         # payload of whichever case is active.
         comptime if conforms_to(Self, EnumLike):
             _enum_reflection_hash(self, hasher)

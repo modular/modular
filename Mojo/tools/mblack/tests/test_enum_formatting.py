@@ -19,7 +19,7 @@ from tests.util import assert_mojo_format, mojo_format_str
 
 def test_enum_is_stable():
     source = """\
-__enum Token(Copyable, Writable):
+enum Token(Copyable, Writable):
     \"\"\"A lexer token.\"\"\"
 
     case eof
@@ -42,10 +42,23 @@ __enum Token(Copyable, Writable):
     assert_mojo_format(source, source)
 
 
+def test_enum_deprecated_spelling():
+    """The deprecated `__enum` spelling stays parseable for source migration."""
+    source = """\
+__enum   Token:
+    case eof
+"""
+    expected = """\
+__enum Token:
+    case eof
+"""
+    assert_mojo_format(source, expected)
+
+
 def test_enum_body_formats_like_struct_body():
     """Cases space like fields; methods and members get one blank line."""
     source = """\
-__enum Token(Writable, Copyable):
+enum Token(Writable, Copyable):
     \"\"\"A lexer token.\"\"\"
     case eof
     case identifier
@@ -57,7 +70,7 @@ __enum Token(Writable, Copyable):
     comptime Name = "Token"
 """
     expected = """\
-__enum Token(Copyable, Writable):
+enum Token(Copyable, Writable):
     \"\"\"A lexer token.\"\"\"
 
     case eof
@@ -76,7 +89,7 @@ __enum Token(Copyable, Writable):
 def test_enum_case_doc_strings():
     """A doc string stays on the line after its case, as after a field."""
     source = """\
-__enum Color:
+enum Color:
     \"\"\"A color.\"\"\"
     case red
     \"\"\"Pure red.\"\"\"
@@ -88,7 +101,7 @@ __enum Color:
     \"\"\"
 """
     expected = """\
-__enum Color:
+enum Color:
     \"\"\"A color.\"\"\"
 
     case red
@@ -105,32 +118,32 @@ __enum Color:
 
 def test_enum_one_line_body_and_semicolons():
     source = """\
-__enum Unit: case only
-__enum Pair:
+enum Unit: case only
+enum Pair:
     case a; case b
 """
     expected = """\
-__enum Unit:
+enum Unit:
     case only
 
 
-__enum Pair:
+enum Pair:
     case a
     case b
 """
     assert_mojo_format(source, expected)
 
 
-@pytest.mark.parametrize("kw", ["__enum", "__union"])
+@pytest.mark.parametrize("kw", ["enum", "__union"])
 @pytest.mark.parametrize("payload", ["x: Int", "Int, y=Int", "*Int"])
 def test_case_payload_is_positional_types_only(kw, payload):
     with pytest.raises(mblack.parsing.InvalidInput):
         mojo_format_str(f"{kw} E:\n    case c({payload})\n")
 
 
-@pytest.mark.parametrize("kw", ["struct", "__enum"])
+@pytest.mark.parametrize("kw", ["struct", "enum"])
 def test_enum_header_splits_like_struct(kw):
-    """An `__enum` header is split exactly as the same `struct` header."""
+    """An `enum` header is split exactly as the same `struct` header."""
     source = (
         f"{kw} Result[T: Copyable & Deinitable, E: Copyable & Deinitable]"
         "(Movable, Copyable where conforms_to(T, Copyable)):\n"
@@ -155,9 +168,9 @@ def test_enum_header_splits_like_struct(kw):
     assert_mojo_format(source, expected)
 
 
-@pytest.mark.parametrize("kw", ["struct", "__enum"])
+@pytest.mark.parametrize("kw", ["struct", "enum"])
 def test_enum_name_may_be_a_keyword_like_struct(kw):
-    """After `__enum`, as after `struct`, these keywords are a name."""
+    """After `enum`, as after `struct`, these keywords are a name."""
     names = ["where", "raises", "capturing", "escaping"]
     source = "".join(
         f"{kw} {n}(Writable,Copyable):\n    pass\n" for n in names
@@ -171,14 +184,14 @@ def test_enum_name_may_be_a_keyword_like_struct(kw):
 def test_enum_after_simple_statement():
     source = """\
 from std.os import abort
-__enum Token:
+enum Token:
     case eof
 """
     expected = """\
 from std.os import abort
 
 
-__enum Token:
+enum Token:
     case eof
 """
     assert_mojo_format(source, expected)
@@ -187,7 +200,7 @@ __enum Token:
 def test_case_as_name_and_in_match_is_unchanged():
     """`case` as a name and in `match` is unaffected by enum cases."""
     source = """\
-__enum E:
+enum E:
     case a
 
     def case(self) -> Int:

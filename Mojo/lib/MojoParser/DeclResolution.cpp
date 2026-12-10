@@ -4010,7 +4010,7 @@ emitExplicitDestroyDeprecation(SharedState &shared, const CallNode *call,
 }
 
 /// structdef ::=
-///   [decorators] ("struct" | "__enum" | "__union") identifier
+///   [decorators] ("struct" | "enum" | "__enum" | "__union") identifier
 ///                [param_signature] ["(" conformance_list ")"]
 ///                ("where" expression)* ":" suite
 ///
@@ -4034,9 +4034,13 @@ LogicalResult StructASTDecl::resolveSignature(Lexer &lexer) {
   SmallVector<ParsedConformanceEntry> parsedConformances;
   SmallVector<ParsedTraitConstraint> parsedConstraints;
 
-  Token::Kind keyword = structOp.isUnion()  ? Token::kw___union
-                        : structOp.isEnum() ? Token::kw___enum
-                                            : Token::kw_struct;
+  // The signature is re-parsed from source, which may spell the enum keyword
+  // either way; the deprecation warning is the stmt parser's to emit.
+  Token::Kind keyword =
+      structOp.isUnion()  ? Token::kw___union
+      : structOp.isEnum() ? (p.getToken().is(Token::kw_enum) ? Token::kw_enum
+                                                             : Token::kw___enum)
+                          : Token::kw_struct;
   if (p.parseToken(keyword, "internal error: checked by stmt parser") ||
       p.parseIdentifier("internal error: checked by stmt parser",
                         &identifierLoc) ||

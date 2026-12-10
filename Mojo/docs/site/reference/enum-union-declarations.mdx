@@ -1,7 +1,7 @@
 ---
 title: Enum and union declarations
 description: >
-  Reference for Mojo `__enum` and `__union` declarations, including
+  Reference for Mojo `enum` and `__union` declarations, including
   cases and payloads, body members, initialization, pattern matching,
   exhaustiveness, and trait conformance.
 ---
@@ -10,11 +10,10 @@ description: >
 Compiler verified: 2026-12-07, repo main 377d554a85a (bazel) and
 Mojo 1.3.0.dev2026120317 (26e2f8b3). tests.mojo uses is_trivially_*,
 which the 12-03 nightly lacks.
-Last updated: 2026-12-07 (merges the enum and union drafts and the
-choosing-a-type guide).
+Last updated: 2026-12-09 (enum is stable).
 Code: code/reference/enum-union-declarations/tests.mojo. Rejected forms
 aren't in the bazel tests; the tests.mojo header lists them.
-Sources: TokenKinds.def (kw___enum, kw___union), ParserStmts.cpp,
+Sources: TokenKinds.def (kw_enum, kw___enum, kw___union), ParserStmts.cpp,
 DeclResolution.cpp (enum value traits, reserved method bodies),
 StructEmitter.cpp (__union_storage synthesis), ExprPatterns.cpp (union
 case patterns), LITOps.td (isEnum, isUnion), std/builtin/_enum.mojo
@@ -25,7 +24,7 @@ Not tested on this toolchain: the UInt32 row of the tag table, which
 comes from __enum_discriminant_dtype in _enum.mojo.
 */}
 
-An `__enum` and an `__union` each declare a type whose value is exactly one
+An `enum` and an `__union` each declare a type whose value is exactly one
 of a set of named *cases*. Enum cases share an underlying type. Union cases
 can have different layouts, each defined by a tuple-like *payload* of zero
 or more values of known types.
@@ -34,7 +33,7 @@ Both use the same `case` keyword, case naming rules, and pattern
 matching syntax:
 
 ```text
-__enum Name[parameter-list](TraitA, TraitB):
+enum Name[parameter-list](TraitA, TraitB):
     case case_name
     ...
 
@@ -48,7 +47,7 @@ __union Name[parameter-list](TraitA, TraitB):
 Both declarations support optional parameter and trait conformance lists:
 
 ```mojo
-__enum Transport(Writable):
+enum Transport(Writable):
     case tcp
     case udp
 
@@ -80,7 +79,7 @@ example, lexer tokens, parse results, commands, and IP address families.
 It's like a Tuple for each case. Unlike struct fields, the elements of each
 payload can't be named.
 
-For example, the standard library uses `__enum` for `IOErrorKind`, a
+For example, the standard library uses `enum` for `IOErrorKind`, a
 platform-independent *category* of an I/O failure and `Optional`.
 It uses `__union` for `IpAddr` and `SocketAddr`, which hold either an IPv4
 or an IPv6 *address*.
@@ -106,7 +105,7 @@ An enum or union body can declare most of what a struct body can:
 
 {/* markdownlint-disable MD013 */}
 
-| Member                                                       | `struct`                   | `__enum`                   | `__union`                          |
+| Member                                                       | `struct`                   | `enum`                     | `__union`                          |
 |--------------------------------------------------------------|----------------------------|----------------------------|------------------------------------|
 | `case` declarations                                          | No                         | `case name`                | `case name(T, ...)`, `case name()` |
 | `var` fields                                                 | Yes                        | No                         | No                                 |
@@ -130,7 +129,7 @@ An initializer builds the value by assigning a case to `self`. Provide all
 necessary arguments to construct the case:
 
 ```mojo
-__enum Precision:
+enum Precision:
     case single
     case double
 
@@ -229,7 +228,7 @@ When a `match` doesn't cover every case and has no `case _` arm, the
 compiler warns and names the first missing case:
 
 ```mojo
-__enum Suit:
+enum Suit:
     case hearts
     case spades
 
@@ -265,7 +264,7 @@ match kind:
 ```
 
 To make an enum open, set its `comptime _enum_is_exhaustive` member to
-`False`.
+`False`. This spelling is unstable and may change.
 
 ## Replace the active case
 

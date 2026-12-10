@@ -46,7 +46,7 @@ comptime AccumLayout = TileLayout(
 )
 
 
-__enum SyncInstruction(Equatable, ImplicitlyCopyable, Writable):
+enum SyncInstruction(Equatable, ImplicitlyCopyable, Writable):
     """A PTX instruction that synchronizes or elects an issuer: what no data
     atom or TileOp may issue."""
 

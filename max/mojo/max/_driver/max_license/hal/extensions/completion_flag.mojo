@@ -26,7 +26,7 @@ from ..plugins import (
 from ..status import HALError
 
 
-__enum FlagCondition(Equatable, ImplicitlyCopyable):
+enum FlagCondition(Equatable, ImplicitlyCopyable):
     """A comparison a queue wait applies to a flag's value."""
 
     case geq

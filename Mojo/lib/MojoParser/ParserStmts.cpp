@@ -120,6 +120,7 @@ static bool isStatementThatMightHaveDecorators(Token::Kind tokenKind) {
   case Token::kw_def:
   case Token::kw_fn:
   case Token::kw_struct:
+  case Token::kw_enum:
   case Token::kw___enum:
   case Token::kw___union:
   case Token::kw_class:
@@ -1091,6 +1092,7 @@ ParseResult StmtParser::parseStmt(bool onlySimpleStmt, bool &parsedCompound,
     rejectSimpleStmt(); // Not a simple_stmt.
     return parseDefFnStmt(startCursor, stmtIndent);
   case Token::kw_struct:
+  case Token::kw_enum:
   case Token::kw___enum:
   case Token::kw___union:
     rejectSimpleStmt(); // Not a simple_stmt.
@@ -5988,12 +5990,12 @@ ParseResult StmtParser::parseAliasDeclStmtBody(LexerCursor startCursor,
   return success();
 }
 
-/// Parse a `struct`, a `__union` or an `__enum` declaration. Union and enum
+/// Parse a `struct`, a `__union` or an `enum` declaration. Union and enum
 /// cases declare the state of their struct.
 ParseResult StmtParser::parseStructStmt(LexerCursor startCursor,
                                         size_t curIndent) {
   Token::Kind keyword = getToken().getKind();
-  bool isEnum = keyword == Token::kw___enum;
+  bool isEnum = keyword == Token::kw_enum || keyword == Token::kw___enum;
   bool isUnion = keyword == Token::kw___union;
   StringRef kind = isUnion ? "union" : isEnum ? "enum" : "struct";
 
@@ -6008,6 +6010,11 @@ ParseResult StmtParser::parseStructStmt(LexerCursor startCursor,
   } else if (isa<DefASTDecl>(getParentDecl())) {
     emitTokenError(kind + " inside a function not supported here");
     nestFailure = true;
+  }
+  if (keyword == Token::kw___enum) {
+    SMLoc enumLoc = getToken().getLoc();
+    shared.emitWarning(enumLoc, "'__enum' is deprecated; use 'enum'")
+        << FixIt::replaceToken(enumLoc, "enum");
   }
   consumeToken(keyword);
 

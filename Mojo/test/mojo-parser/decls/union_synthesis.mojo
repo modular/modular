@@ -81,7 +81,7 @@ __union Token(Copyable):
 # CHECK-NEXT: kgen.witness "_enum_case_names" : param_list<string> = []
 # CHECK-NEXT: kgen.witness "_enum_case_types" : param_list<!AnyType> = []
 # CHECK: } <{{.*}}transparentWrapper, isEnum>
-__enum Uninhabited:
+enum Uninhabited:
     pass
 
 
@@ -123,5 +123,5 @@ __union Handwritten(Copyable):
 # CHECK-NOT: lit.fn @"empty()"
 # CHECK-NOT: kgen.conformance @std::@builtin::@_enum::@__Union
 # CHECK: } <{{.*}}transparentWrapper, isEnum>
-__enum EnumValue(ImplicitlyCopyable):
+enum EnumValue(ImplicitlyCopyable):
     case empty

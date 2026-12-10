@@ -68,7 +68,7 @@ trait Equatable:
         """
 
         # An `EnumLike` type compares its active case and that case's payload.
-        # Its fields are storage: an `__enum` has one field that holds the
+        # Its fields are storage: an `enum` has one field that holds the
         # payload of whichever case is active.
         comptime if conforms_to(Self, EnumLike):
             return _enum_reflection_eq(self, other)

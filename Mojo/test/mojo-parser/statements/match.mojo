@@ -444,13 +444,13 @@ def match_bool(x: Bool):
 
 
 # Enum Color with inferred-member patterns (e.g. `case .red`).
-__enum Color(ImplicitlyCopyable):
+enum Color(ImplicitlyCopyable):
     case red
     case green
     case blue
 
 
-__enum OpenColor(ImplicitlyCopyable):
+enum OpenColor(ImplicitlyCopyable):
     case red
     case green
     comptime _enum_is_exhaustive = False

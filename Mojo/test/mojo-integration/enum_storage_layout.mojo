@@ -19,11 +19,11 @@ from std.reflection import reflect
 from std.sys import align_of, size_of
 
 
-__enum Empty(Copyable):
+enum Empty(Copyable):
     pass
 
 
-__enum Flags(Movable):
+enum Flags(Movable):
     case a
     case b
 
@@ -66,7 +66,7 @@ __union Generic[T: Copyable & Deinitable](Copyable):
     case b()
 
 
-__enum Phantom[T: AnyType]:
+enum Phantom[T: AnyType]:
     case only
 
 

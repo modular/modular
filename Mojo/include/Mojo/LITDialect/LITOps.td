@@ -513,7 +513,7 @@ def LIT_StructDeclOp : LITOp<"struct.decl", [
     // Read back through `#kgen.get_annotation_value`, which the reflection
     // library wraps as `reflect[T].annotation[index]`.
     DefaultValuedAttr<ArrayAttr, "{}">:$annotations,
-    // Present for `__enum`: every case is a payload-free `comptime` value,
+    // Present for `enum`: every case is a payload-free `comptime` value,
     // spelled `case red`, matched as `.red` and printed as `Color.red`. The
     // struct stores only a scalar tag and conforms to `__Enum`. `__Union`
     // supplies the separate payload-storage defaults for unions.
@@ -585,11 +585,11 @@ def LIT_StructDeclOp : LITOp<"struct.decl", [
     /// Get whether this struct is compiler generated.
     bool isSynthetic();
 
-    /// Return true if this struct is declared with `__enum`.
+    /// Return true if this struct is declared with `enum`.
     bool isEnum() { return getIsEnum(); }
     /// Return true if this struct is declared with `__union`.
     bool isUnion() { return getIsUnion(); }
-    /// Return true if this struct is declared with `__enum` or `__union`,
+    /// Return true if this struct is declared with `enum` or `__union`,
     /// whose state is declared by its cases.
     bool isEnumOrUnion() { return isEnum() || isUnion(); }
   }];

@@ -21,7 +21,7 @@ from std.builtin._enum import __enum_discriminant_dtype
 from std.reflection import reflect
 
 
-__enum Many(Writable):
+enum Many(Writable):
     case c0
     case c1
     case c2
