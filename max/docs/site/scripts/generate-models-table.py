@@ -85,6 +85,18 @@ LISTED_MODULEV3_ARCHITECTURES: frozenset[str] = frozenset(
     {"GlmMoeDsaForCausalLM"}
 )
 
+# Name fragments of speculative-decoding drafter architectures. A drafter
+# serves only beside its target, through the speculative decoding options, so
+# the models table leaves it out.
+DRAFTER_NAME_MARKERS: tuple[str, ...] = (
+    "DFlash",
+    "DSpark",
+    "DSpine",
+    "Eagle",
+    "MTP",
+    "NextN",
+)
+
 # Speculative-decoding variants that arch resolution rewrites a base
 # architecture into when the checkpoint has speculative heads. The user
 # never selects them, so the table folds each variant into its base
@@ -374,10 +386,6 @@ def _derived_arch_row(
     if isinstance(multi_gpu, ast.Constant):
         row["multi_gpu_supported"] = bool(multi_gpu.value)
 
-    mach_only = extract_keyword_value(call, "mach_only")
-    if isinstance(mach_only, ast.Constant):
-        row["mach_only"] = bool(mach_only.value)
-
     return row
 
 
@@ -504,11 +512,6 @@ def parse_arch_file(arch_path: Path) -> list[dict[str, Any]]:
         if isinstance(multi_gpu_node, ast.Constant):
             multi_gpu = bool(multi_gpu_node.value)
 
-        mach_only_node = extract_keyword_value(call, "mach_only")
-        mach_only = isinstance(mach_only_node, ast.Constant) and bool(
-            mach_only_node.value
-        )
-
         if name is None:
             continue
 
@@ -520,7 +523,6 @@ def parse_arch_file(arch_path: Path) -> list[dict[str, Any]]:
             "input_modalities": input_modalities,
             "supported_encodings": supported_encodings,
             "multi_gpu_supported": multi_gpu,
-            "mach_only": mach_only,
         }
         results.append(base)
 
@@ -554,28 +556,26 @@ def collect_architectures() -> list[dict[str, Any]]:
 
 def filter_architectures(archs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Apply filtering rules to remove duplicates and helper architectures."""
+    base_names = {
+        arch["name"]
+        for arch in archs
+        if not arch.get("module_name", "").split(".")[0].endswith("_modulev3")
+    }
     filtered = []
     for arch in archs:
         name = arch["name"]
 
-        # Exclude speculative decoding helpers (Eagle/NextN)
-        if "Eagle" in name or "NextN" in name:
+        if any(marker in name for marker in DRAFTER_NAME_MARKERS):
             continue
 
-        # A Mach-only architecture serves only on Mach, from its export, so
-        # it is not in the Python-engine models table.
-        if arch.get("mach_only"):
-            continue
-
-        # Exclude ModuleV3 architectures from the public models table. They
-        # stay registered and importable, but their internal module-v3
-        # variants (directories suffixed ``_modulev3``, and modules nested
-        # under one) are not surfaced in the supported-models catalog, even
-        # when no base counterpart exists.
+        # A ModuleV3 variant (a directory suffixed ``_modulev3``, or a module
+        # nested under one) of an architecture that also has a base build
+        # shares the base build's row, so it isn't listed on its own.
         module_name = arch.get("module_name", "")
         package = module_name.split(".")[0]
         if (
             package.endswith("_modulev3")
+            and name.removesuffix("_ModuleV3") in base_names
             and name not in LISTED_MODULEV3_ARCHITECTURES
         ):
             continue
@@ -693,7 +693,8 @@ def format_table(archs: list[dict[str, Any]]) -> str:
 
         multi_gpu = "Yes" if arch["multi_gpu_supported"] else "No"
 
-        arch_url = f"{GITHUB_ARCH_URL}/{arch['module_name']}"
+        arch_path = arch["module_name"].replace(".", "/")
+        arch_url = f"{GITHUB_ARCH_URL}/{arch_path}"
 
         lines.append(f"{ind}{ind}<tr>")
         lines.append(
