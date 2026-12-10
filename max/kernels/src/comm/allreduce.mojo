@@ -106,6 +106,7 @@ For the naive allreduce (no P2P) per-device flow and staging details, see the
 """
 
 from std.atomic import fence
+from std.builtin._enum import EnumLike
 from std.collections import Array
 from std.math.uutils import ualign_down
 from std.math import ceildiv, clamp

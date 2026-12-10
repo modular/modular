@@ -13,6 +13,7 @@
 """Provides input pairs for testing two-argument math functions such as
 `hypot` and `remainder`."""
 
+from std.builtin._enum import EnumLike
 from std.math import inf, nan
 from std.utils.numerics import FPUtils, max_finite
 

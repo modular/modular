@@ -385,7 +385,7 @@ and lists.
 | Tuple            | `case (0, 0):` or `case True, False:`   | Each element against its own pattern            |
 | Struct           | `case Point(x=0, y=0):`                 | Each named field against its own pattern        |
 | Initializer list | `case {x = 0, y = 0}:`                  | Each named subject field against its pattern    |
-| Enum case        | `case .some(reading):` or `case .none:` | One case of an `EnumLike` type, like `Optional` |
+| Enum case        | `case .some(reading):` or `case .none:` | One case of an enum, a union or `Optional`      |
 | List             | `case [first, *middle, last]:`          | A collection by length and elements             |
 
 {/* markdownlint-enable MD013 */}
@@ -563,7 +563,7 @@ they work.
 For a `match`:
 
 - For a subject with a fixed set of values, such as `Bool`, `Optional`, or
-  another `EnumLike` type, the warning names the missing case.
+  an enum or a union, the warning names the missing case.
 - For an open-ended subject, such as `Int` or `String`, the compiler can't
   list every value, so a `match` without a `case _` catch-all produces the
   warning, even when its cases use case conditions.

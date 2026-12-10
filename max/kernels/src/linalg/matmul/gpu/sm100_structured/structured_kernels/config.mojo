@@ -24,6 +24,7 @@ BlockScaledMatmulConfig extends this with 3 scaling-specific fields
 ranges and alignment requirements differ between standard and scaled kernels.
 """
 
+from std.builtin._enum import EnumLike
 from std.hash.hasher import Hasher
 from std.collections.set import Set
 from max.gpu.host.nvidia.tma import TensorMapSwizzle

@@ -36,8 +36,8 @@ from std.os import abort
 
 from std.utils import Variant
 
+from std.builtin._enum import EnumLike
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
-from std.builtin.enum_like import EnumLike
 from std.builtin.rebind import downcast, rebind, rebind_var
 from std.builtin.variadics import ParameterList, TypeList, _MLIR
 from std.format._utils import FormatStruct, TypeNames, write_to, write_repr_to

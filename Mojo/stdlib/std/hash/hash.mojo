@@ -24,8 +24,8 @@ There are a few main tools in this module:
     These are useful helpers to specialize for the general bytes implementation.
 """
 
+from std.builtin._enum import EnumLike
 from std.builtin.constrained import _field_conforms_to_error
-from std.builtin.enum_like import EnumLike
 from std.builtin.variadics import ParameterList, TypeList
 from std.os import abort
 from std.reflection import reflect

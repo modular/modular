@@ -795,6 +795,18 @@ Most code that no longer compiles matches one of these patterns:
 
 ## Removed
 
+- `EnumLike`, an unstable trait, moved from `std.builtin.enum_like` (with
+  `KGENString`) to the private module `std.builtin._enum`, and the prelude no
+  longer exports it.
+  A type that conforms to it by hand imports it from there:
+
+  ```mojo
+  from std.builtin._enum import EnumLike  # was in the prelude
+
+  struct Kind(EnumLike, TrivialRegisterPassable):
+      ...
+  ```
+
 - Legacy closures are removed. The `capturing` function effect and the
   `@__parameter` (and `@parameter`), `@__copy_capture`, and
   `@__move_capture` decorators are now errors. Declare a nested function's

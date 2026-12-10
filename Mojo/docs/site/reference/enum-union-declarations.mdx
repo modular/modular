@@ -18,8 +18,8 @@ Sources: TokenKinds.def (kw___enum, kw___union), ParserStmts.cpp,
 DeclResolution.cpp (enum value traits, reserved method bodies),
 StructEmitter.cpp (__union_storage synthesis), ExprPatterns.cpp (union
 case patterns), LITOps.td (isEnum, isUnion), std/builtin/_enum.mojo
-(__Enum, __EnumTag, __Union, __UnionStorage), std/builtin/enum_like.mojo
-(EnumLike), std/io/error.mojo (IOErrorKind), std/net/addr.mojo (IpAddr,
+(__Enum, __EnumTag, __Union, __UnionStorage, EnumLike),
+std/io/error.mojo (IOErrorKind), std/net/addr.mojo (IpAddr,
 SocketAddr), std/utils/variant.mojo.
 Not tested on this toolchain: the UInt32 row of the tag table, which
 comes from __enum_discriminant_dtype in _enum.mojo.

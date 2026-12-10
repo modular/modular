@@ -17,6 +17,7 @@ FP8 scaling, converting block-scaled FP8 K_rope tiles to BF16 in shared
 memory before the MMA stage.
 """
 
+from std.builtin._enum import EnumLike
 from std.sys import size_of
 from std.math import ceildiv, align_up
 from nn.attention.mha_operand import MHAOperand

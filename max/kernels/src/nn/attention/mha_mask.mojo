@@ -29,6 +29,7 @@ from layout import (
     row_major,
 )
 from std.collections import OptionalReg
+from std.builtin._enum import EnumLike
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
 from std.builtin.rebind import downcast
 from std.memory import MutOpaquePointer

@@ -13,6 +13,7 @@
 
 """Provides a persistent tile scheduler for grouped matmul GPU kernels."""
 
+from std.builtin._enum import EnumLike
 from std.bit import count_trailing_zeros
 from std.math import ceildiv
 

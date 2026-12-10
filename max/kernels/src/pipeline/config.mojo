@@ -15,6 +15,8 @@ SchedulingStrategy, ScheduleConfig, WarpStaggerRule, PipelineConfig, and
 TargetProfile.
 """
 
+from std.builtin._enum import EnumLike
+
 from .types import OpDesc, OpRole, TargetCostModel
 
 # =============================================================================

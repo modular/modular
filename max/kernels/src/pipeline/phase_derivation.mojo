@@ -25,6 +25,7 @@ Contains:
   - derive_prologue_from_program
 """
 
+from std.builtin._enum import EnumLike
 from std.collections import List
 
 from .config import PipelineConfig, ScheduleConfig

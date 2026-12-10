@@ -11,7 +11,11 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 """The runtime half of `__union` and `__enum`: the compiler declares their
-members against this module, and nothing in it is user-facing.
+members against this module. It is private: nothing in it is stable.
+
+The module also defines `EnumLike`, the trait pattern matching reads a
+type's cases through, and `__TupleLike`, the element access `Tuple` and
+the derived `write_to` share.
 
 For
 
@@ -53,7 +57,6 @@ take no parentheses and become `comptime` values. For `case eof`, the
 compiler generates `comptime eof: Token = Token.__enum_init[0]()`.
 """
 
-from std.builtin.enum_like import EnumLike
 from std.builtin.variadics import TypeList, _MLIR
 from std.sys import align_of, size_of
 from std.traits import (
@@ -61,6 +64,96 @@ from std.traits import (
     is_trivially_deinitable,
     is_trivially_movable,
 )
+
+
+comptime KGENString = __mlir_type.`!kgen.string`
+"""The MLIR string type used for enum case names."""
+
+
+trait EnumLike:
+    """A type with named, mutually exclusive alternatives.
+
+    `__enum` declarations synthesize this conformance. Hand-written types
+    (notably `Optional`) may also conform so pattern matching can treat their
+    alternatives as cases, such as `case .some(x):` / `case .none:`.
+
+    By default, the declared alternatives cover every value. An open enum sets
+    `_enum_is_exhaustive` to `False` when other values may exist. Each case's
+    payload type is a `Tuple` of its payload elements: `Tuple[]` for a case
+    without a payload, `Tuple[T]` for one payload type, and `Tuple[A, B]` for
+    several.
+    """
+
+    comptime _enum_case_names: _MLIR.KGENParamListType[KGENString]
+    """Case names in discriminant order."""
+
+    comptime _enum_case_types: _MLIR.KGENParamListType[AnyType]
+    """Tuple payload types in case-index order."""
+
+    comptime _enum_is_exhaustive: Bool = True
+    """Whether the declared cases cover every value of the conforming type."""
+
+    comptime _EnumEltTypeForCase[id: Int]: AnyType = TypeList[
+        Trait=AnyType, Self._enum_case_types
+    ]()[id]
+    """Payload type for case `id`."""
+
+    comptime _is_empty_payload[Type: AnyType] = Type == Tuple[]
+
+    comptime _enum_has_no_payloads: Bool = TypeList[
+        Trait=AnyType, Self._enum_case_types
+    ].all[Self._is_empty_payload]()
+    """Whether no case carries a payload."""
+
+    def _get_enum_discriminant(self) -> Int:
+        """Return the active case index.
+
+        Different cases must return different discriminants. Two values are
+        equal when their discriminants and payloads are equal, so for a case
+        without a payload the discriminant alone defines the value. An open
+        enum must give each value outside its declared cases a distinct
+        discriminant that is not a case index.
+        """
+        ...
+
+    # Return type uses TypeList directly (not `_EnumEltTypeForCase`) to
+    # avoid a recursive alias cycle.
+    def _unsafe_get_enum_payload[
+        id: Int
+    ](ref self) -> ref[origin_of(self)._subtree] TypeList[
+        Trait=AnyType, Self._enum_case_types
+    ]()[id]:
+        """Return a reference to the payload of case `id`.
+
+        Only valid when `_get_enum_discriminant()` equals `id`.
+
+        Implementations choose an origin within the subject's subtree. An
+        interior origin invalidates payload references when the subject is
+        mutated, including when another case replaces the active payload.
+        """
+        ...
+
+
+trait __TupleLike:
+    """A fixed sequence of elements, each reached by a compile-time index."""
+
+    comptime __element_types: _MLIR.KGENParamListType[AnyType]
+    """The element types, in order."""
+
+    def __getitem_param__[
+        idx: Int
+    ](ref self) -> ref[origin_of(self)._get_element[idx]] TypeList[
+        Trait=AnyType, Self.__element_types
+    ]()[idx]:
+        """Returns a reference to an element.
+
+        Parameters:
+            idx: The element to return.
+
+        Returns:
+            A reference to the specified element.
+        """
+        ...
 
 
 @doc_hidden

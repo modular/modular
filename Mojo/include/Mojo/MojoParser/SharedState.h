@@ -546,9 +546,13 @@ public:
   /// Return true if the parser has builtins available.
   bool hasBuiltinModule() const;
 
-  /// Lookup a builtin trait like `AnyType`, `Copyable`, `Movable` etc.  On
-  /// error this returns null but does not print an error.
-  TraitASTDecl *lookupBuiltinTrait(StringRef traitName, SMLoc loc);
+  /// Lookup a builtin trait like `AnyType`, `Copyable`, `Movable` etc. in the
+  /// module at `path`.  A missing trait returns null without an error.
+  TraitASTDecl *lookupBuiltinTrait(StringRef traitName, SMLoc loc,
+                                   const ImportPath &path = {"std", "prelude"});
+
+  /// Lookup the `EnumLike` trait, which lives in `std.builtin._enum`.
+  TraitASTDecl *lookupEnumLikeTrait(SMLoc loc);
 
   /// A handy version of lookupBuiltinTrait, which returns the trait type.
   TraitType lookupBuiltinTraitType(StringRef traitName, SMLoc loc);

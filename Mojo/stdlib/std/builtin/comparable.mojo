@@ -12,8 +12,8 @@
 # ===----------------------------------------------------------------------=== #
 """Implements comparison and equality traits for Mojo types."""
 
+from std.builtin._enum import EnumLike
 from std.builtin.constrained import _field_conforms_to_error
-from std.builtin.enum_like import EnumLike
 from std.builtin.variadics import ParameterList, TypeList
 from std.os import abort
 from std.reflection import reflect

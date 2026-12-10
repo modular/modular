@@ -21,6 +21,7 @@ print(CompilationTarget.is_x86())
 ```
 """
 
+from std.builtin._enum import EnumLike
 from std.builtin.rebind import downcast
 from std.builtin.variadics import _MLIR
 from std.collections.string.string_span import _get_kgen_string

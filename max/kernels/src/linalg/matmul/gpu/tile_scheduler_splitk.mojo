@@ -18,6 +18,7 @@ accumulations with semaphore-ordered or atomic strategies for deterministic
 or nondeterministic numeric behavior.
 """
 
+from std.builtin._enum import EnumLike
 from std.math import ceildiv
 from std.math.uutils import umod, ualign_up
 from std.atomic import Atomic

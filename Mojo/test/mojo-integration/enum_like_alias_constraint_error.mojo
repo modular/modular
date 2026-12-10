@@ -18,7 +18,7 @@
 # constraint fails and hands the node a second error; the first one is what
 # explains the failure and has to survive to be reported.
 
-from std.builtin.enum_like import EnumLike
+from std.builtin._enum import EnumLike
 from std.builtin.variadics import ParameterList, TypeList
 
 

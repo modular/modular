@@ -65,6 +65,7 @@ from std.sys import (
 from std.sys.info import is_32bit
 
 from std.bit import bit_width, byte_swap, log2_floor, pop_count
+from std.builtin._enum import EnumLike
 from std.builtin._format_float import _write_float
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
 from std.builtin.format_int import _write_int

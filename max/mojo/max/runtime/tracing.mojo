@@ -13,6 +13,7 @@
 """Provides tracing utilities."""
 
 
+from std.builtin._enum import EnumLike
 from std.collections.list import List
 from std.utils.coord import Coord
 from std.collections.optional import Optional, OptionalReg

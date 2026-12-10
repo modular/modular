@@ -21,6 +21,7 @@ The schedule has 2 halves of 4 MMA blocks each, with double-buffered
 global→LDS→register data flow and warp staggering for latency hiding.
 """
 
+from std.builtin._enum import EnumLike
 from std.collections import List
 
 from .pipeline_body import PipelineBody

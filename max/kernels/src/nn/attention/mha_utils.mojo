@@ -19,6 +19,7 @@ types used by both prefill and decode attention kernels.
 
 from std.math import align_up, ceildiv, iota
 from std.math.uutils import ufloordiv, ualign_up
+from std.builtin._enum import EnumLike
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
 from std.collections import OptionalReg
 from std.sys import (

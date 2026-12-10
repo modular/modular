@@ -17,6 +17,9 @@
 # 1. Diagnose pattern shapes, bindings and exhaustiveness.
 # 2. Reject invalid consuming and compile-time matches.
 
+from std.builtin._enum import EnumLike
+
+
 struct SomeLinearType(Movable):
     def __init__(out self):
         pass

@@ -24,6 +24,7 @@ from std.utils._ansi import Text
 from std.collections import Set
 import std.format._utils as fmt
 
+from std.builtin._enum import EnumLike
 from std.reflection import get_function_name, call_location, SourceLocation
 from std.sys import argv
 

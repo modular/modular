@@ -19,6 +19,7 @@ blocks, along with supporting state and summary types used by the persistent
 attention kernel.
 """
 
+from std.builtin._enum import EnumLike
 from std.collections import OptionalReg
 
 from std.atomic import Atomic

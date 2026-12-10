@@ -24,6 +24,7 @@ from std.testing import (
     assert_true,
 )
 
+from std.builtin._enum import EnumLike
 from std.builtin.variadics import ParameterList, TypeList
 from std.simd import FastMathFlag
 from std.testing.suite import TestResult

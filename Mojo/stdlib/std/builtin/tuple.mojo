@@ -27,8 +27,9 @@ from std.traits import (
     is_trivially_movable,
 )
 
+from std.builtin._enum import __TupleLike
 from std.builtin.rebind import downcast
-from std.builtin.variadics import TypeList, _MLIR
+from std.builtin.variadics import TypeList
 from std.memory import MaybeUninit
 from std.utils._nicheable import (
     NicheIndex,
@@ -44,28 +45,6 @@ from std.utils._visualizers import lldb_formatter_wrapping_type
 
 comptime _is_nicheable[T: AnyType]: Bool = conforms_to(T, UnsafeNicheable)
 """True if `T` conforms to `UnsafeNicheable`."""
-
-
-trait __TupleLike:
-    """A fixed sequence of elements, each reached by a compile-time index."""
-
-    comptime __element_types: _MLIR.KGENParamListType[AnyType]
-    """The element types, in order."""
-
-    def __getitem_param__[
-        idx: Int
-    ](ref self) -> ref[origin_of(self)._get_element[idx]] TypeList[
-        Trait=AnyType, Self.__element_types
-    ]()[idx]:
-        """Returns a reference to an element.
-
-        Parameters:
-            idx: The element to return.
-
-        Returns:
-            A reference to the specified element.
-        """
-        ...
 
 
 @lldb_formatter_wrapping_type

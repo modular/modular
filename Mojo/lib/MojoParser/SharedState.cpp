@@ -998,13 +998,13 @@ static SmallString<64> makeBuiltinCacheKey(const SharedState::ImportPath &path,
 
 /// Lookup a builtin trait like `AnyType`, `Deinitable`, `Copyable`,
 /// `Movable` etc.  On error this returns null but does not print an error.
-TraitASTDecl *SharedState::lookupBuiltinTrait(StringRef traitName, SMLoc loc) {
+TraitASTDecl *SharedState::lookupBuiltinTrait(StringRef traitName, SMLoc loc,
+                                              const ImportPath &path) {
   if (LLVM_UNLIKELY(!hasBuiltinModule())) {
     // I don't even know why we are allowing this
     return {};
   }
 
-  const auto path = ImportPath({"std", "prelude"});
   const SmallString<64> cacheKey = makeBuiltinCacheKey(path, traitName);
   if (auto it = impl->builtinTraitCache.find(cacheKey);
       it != impl->builtinTraitCache.end())
@@ -1022,6 +1022,10 @@ TraitASTDecl *SharedState::lookupBuiltinTrait(StringRef traitName, SMLoc loc) {
     }
   }
   return nullptr;
+}
+
+TraitASTDecl *SharedState::lookupEnumLikeTrait(SMLoc loc) {
+  return lookupBuiltinTrait("EnumLike", loc, {"std", "builtin", "_enum"});
 }
 
 TraitType SharedState::lookupBuiltinTraitType(StringRef traitName, SMLoc loc) {

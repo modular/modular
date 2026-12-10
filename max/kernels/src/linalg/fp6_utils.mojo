@@ -23,6 +23,7 @@ elements along K share one E8M0 scale -- so `MXFP6_SF_VECTOR_SIZE` matches
 its MXFP4 counterpart exactly.
 """
 
+from std.builtin._enum import EnumLike
 from std.os import abort
 from std.utils.numerics import FPUtils
 from std.memory import bitcast

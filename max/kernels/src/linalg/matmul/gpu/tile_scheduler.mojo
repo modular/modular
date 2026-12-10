@@ -19,6 +19,7 @@ or DeepSeek scheduling strategies, and exposes the `TileScheduler`,
 matmul kernels.
 """
 
+from std.builtin._enum import EnumLike
 from std.math import ceildiv
 from std.math.uutils import udivmod
 
