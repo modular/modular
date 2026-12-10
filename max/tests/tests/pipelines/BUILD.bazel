@@ -390,7 +390,7 @@ exports_files(
 exports_files(
     ["testdata/partial_block_speculative.json"],
     visibility = [
-        "//max/mach/crates/engine-executor:__pkg__",
+        "//max/mach/crates/engine-driver:__pkg__",
         "//max/tests/tests/pipelines/muse_spark:__pkg__",
     ],
 )
