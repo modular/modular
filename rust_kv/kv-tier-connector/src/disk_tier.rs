@@ -703,6 +703,14 @@ impl DiskTier {
         self.store.index.lock().unwrap().used_bytes
     }
 
+    /// Panics while holding the index lock, leaving it poisoned.
+    #[cfg(test)]
+    #[expect(clippy::panic, reason = "poisoning a lock needs a panic")]
+    pub(crate) fn poison_index_for_test(&self) {
+        let _index = self.store.index.lock().unwrap();
+        panic!("poisoning the disk index for a test");
+    }
+
     /// Number of disk ops queued or running.
     #[must_use]
     pub fn inflight_disk_ops(&self) -> usize {
