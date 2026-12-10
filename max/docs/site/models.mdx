@@ -1,9 +1,9 @@
 ---
 title: Supported models
-description: See all the model architectures supported by MAX.
+description: See the model architectures built into MAX.
 ---
 
-The table below lists all the model architectures currently supported by MAX.
+The table below lists the model architectures built into MAX.
 
 Each model architecture represents a family of different models, as defined by
 Hugging Face Transformers. The example model names are Hugging Face repository
@@ -19,16 +19,6 @@ architectures](/develop/serve-custom-model-architectures/).
 
 You can also see the
 [model source code in GitHub](https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures).
-
-Qwen3 text generation (`Qwen3ForCausalLM`, `Qwen3MoeForCausalLM`) and Gemma 3
-(`Gemma3ForCausalLM`, `Gemma3ForConditionalGeneration`) ship in the
-`max[contrib]` package instead of in the built-in tree below; install it with
-`pip install "max[contrib]"` and pass the model name to `max serve` as usual.
-Without the extra, `max serve` doesn't find these architectures, and a Qwen3
-text request stops with an error naming `max[contrib]` rather than loading
-another task's architecture. Qwen3 embedding checkpoints such as
-`Qwen/Qwen3-Embedding-8B` share the `Qwen3ForCausalLM` name, so pass
-`--task embeddings_generation` to serve them.
 
 {/*********** CAUTION *************
 
