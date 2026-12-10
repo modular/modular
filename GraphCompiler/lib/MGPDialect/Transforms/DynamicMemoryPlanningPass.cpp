@@ -17,6 +17,7 @@
 #include "GraphCompiler/MGPDialect/Dialect/MGPOps.h"
 #include "GraphCompiler/MGPDialect/Dialect/MGPUtils.h"
 #include "GraphCompiler/MGPDialect/Transforms/Utils.h"
+#include "GraphCompiler/MOGGDialect/MOGGOps.h"
 #include "MLRT/GraphRT/GRTDialect/GRTControlFlowInterface.h"
 #include "MLRT/GraphRT/MEFDialect/MEFTypes.h"
 #include "Mojo/POPDialect/POPDialect.h"
@@ -51,7 +52,9 @@ struct AllocInfo {
 
 /// Returns true if `v` is computable from block arguments by arithmetic and
 /// tensor_spec ops alone, i.e. an allocation size that is not data-dependent.
-/// Results are cached per producing op in `trivial`.
+/// A routine is trivial when it neither takes nor returns a buffer or tensor:
+/// its body is isolated, so its scalar operands are its only access to device
+/// data. Results are cached per producing op in `trivial`.
 bool isTriviallyComputable(Value v, DenseMap<Operation *, bool> &trivial) {
   Operation *producer = v.getDefiningOp();
 
@@ -66,11 +69,22 @@ bool isTriviallyComputable(Value v, DenseMap<Operation *, bool> &trivial) {
     return result;
   };
 
+  auto isBufferFreeRoutine = [](Operation *op) {
+    if (!isa<MOGG::AsyncRoutineOp>(op))
+      return false;
+    auto isDeviceValue = [](Type type) {
+      return isa<DeviceBufferType, DeviceTensorType>(type);
+    };
+    return llvm::none_of(op->getOperandTypes(), isDeviceValue) &&
+           llvm::none_of(op->getResultTypes(), isDeviceValue);
+  };
+
   bool isTrivialOp = producer->hasTrait<OpTrait::ConstantLike>() ||
-                     isa<KGEN::POP::POPDialect>(*producer->getDialect()) ||
-                     isa<mlir::index::IndexDialect>(*producer->getDialect()) ||
+                     isa<KGEN::POP::POPDialect, mlir::index::IndexDialect>(
+                         *producer->getDialect()) ||
                      isa<TensorExtractTensorSpecOp, TensorSpecCreateOp,
-                         BufferAllocOp, TensorSpecGetDimOp>(*producer);
+                         BufferAllocOp, TensorSpecGetDimOp>(*producer) ||
+                     isBufferFreeRoutine(producer);
   if (!isTrivialOp)
     return cacheResult(false);
 
