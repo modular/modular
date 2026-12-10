@@ -1011,6 +1011,13 @@ Most code that no longer compiles matches one of these patterns:
   resolutions it caused, so the times add up to the total parse time. The
   report uses the same output options as `--elaboration-stats`.
 
+- Between October 1 and December 9, 2026, the Mojo compile for six MAX
+  models became 1.75x to 7.34x faster on a 128-vCPU machine. Kimi K2.5's
+  Mojo compile time fell from 461.2 seconds to 62.8 seconds. The compiler now
+  runs more of its work in parallel and caches results it needs more than
+  once. Part of the gain comes from MAX handing the compiler less code for
+  each model.
+
 - `mojo precompile` may now take a `--namespace` option to allow it to bake the
   provided namespace into the package. A package `pkg` built with `--namespace
   foo.bar` must be placed at `foo/bar/pkg.mojoc` and imported as `foo.bar.pkg`.

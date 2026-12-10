@@ -232,6 +232,13 @@ This version is still a work in progress.
 - `max serve --model` now accepts a `.m` (MEF) file written by `max export`.
   Now you can export a model once and serve it without compiling it again.
 
+- Between October 2 and December 10, 2026, compiling a model with an empty
+  cache became 1.37x to 3.85x faster across twelve configurations of model
+  and GPU count. Each compile targets one to eight NVIDIA B200 GPUs and runs
+  on a 128-vCPU machine. FLUX.2-dev on one GPU now compiles in 157.5 seconds,
+  down from 606.4 seconds. Part of the gain comes from the faster Mojo
+  compiler.
+
 ### Server metrics
 
 - `maxserve_batch_execution_time_milliseconds` now measures the executor
