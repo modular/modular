@@ -87,7 +87,8 @@ assert set(_DUMMY_BUILDERS) == CASCADE_LOCAL_MODEL_PATHS, (
 _ECHO_PREFIX = CASCADE_ECHO_PREFIX
 
 # The Mach workers ship only in builds that carry the Mach engine; the
-# open-source build leaves the package out, so it is imported by name.
+# open-source build currently leaves the package out, so it is imported
+# by name.
 _MACH_PACKAGE = "max.experimental.cascade.mach"
 
 
