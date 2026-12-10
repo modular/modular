@@ -70,7 +70,6 @@ class KimiK2_5MoEDecoder(DeepseekV3):
         data_parallel_splits: TensorValue,
         batch_context_lengths: list[TensorValue],
         ep_inputs: list[Value[Any]] | None = None,
-        eplb_counter_buffers_per_layer: list[list[BufferValue]] | None = None,
     ) -> DecoderOutputs:
         """Runs the decoder stack over the tokens."""
         h = self.embed_tokens(tokens, signal_buffers)
@@ -103,7 +102,6 @@ class KimiK2_5MoEDecoder(DeepseekV3):
             data_parallel_splits,
             batch_context_lengths,
             ep_inputs,
-            eplb_counter_buffers_per_layer,
         )
 
     def input_types(
@@ -157,12 +155,10 @@ class KimiK2_5MoEDecoder(DeepseekV3):
 
         The types are the ones for :attr:`graph_kv_params`. The trace splits off
         the per-device vision-merge inputs and signal buffers, and unflattens
-        the KV cache. The EP inputs, then the per-layer EPLB counters when
-        profiling, are the trailing inputs.
+        the KV cache. The EP inputs are the trailing inputs.
         Adapts the flat graph inputs to :meth:`__call__`: splits off the
         per-device vision-merge inputs and signal buffers, and unflattens the
-        KV cache. The EP inputs, then the per-layer EPLB counters when
-        profiling, are the trailing inputs.
+        KV cache. The EP inputs are the trailing inputs.
 
         Args:
             *input_types: The graph's input types.
@@ -179,11 +175,6 @@ class KimiK2_5MoEDecoder(DeepseekV3):
         """
         n = len(self.config.devices)
         kv_params = self.graph_kv_params or self.config.kv_params
-        num_eplb_layers = (
-            self.config.num_hidden_layers
-            if self.config.eplb_profile_enabled
-            else 0
-        )
 
         def forward(*inputs: Value[Any]) -> DecoderOutputs:
             tokens, all_inputs = inputs[0], inputs[1:]
@@ -207,22 +198,6 @@ class KimiK2_5MoEDecoder(DeepseekV3):
                 next(variadic_args_iter).tensor for _ in range(n)
             ]
 
-            remaining = list(variadic_args_iter)
-            if num_eplb_layers:
-                flat_bufs = [
-                    v.buffer for v in remaining[-num_eplb_layers * n :]
-                ]
-                eplb_counter_buffers_per_layer: (
-                    list[list[BufferValue]] | None
-                ) = [
-                    flat_bufs[layer_idx * n : (layer_idx + 1) * n]
-                    for layer_idx in range(num_eplb_layers)
-                ]
-                ep_model_inputs = remaining[: -num_eplb_layers * n]
-            else:
-                eplb_counter_buffers_per_layer = None
-                ep_model_inputs = remaining
-
             return self(
                 tokens=tokens.tensor,
                 image_embeddings=[v.tensor for v in image_embeddings],
@@ -234,8 +209,7 @@ class KimiK2_5MoEDecoder(DeepseekV3):
                 host_input_row_offsets=host_input_row_offsets.tensor,
                 data_parallel_splits=data_parallel_splits.tensor,
                 batch_context_lengths=batch_context_lengths,
-                ep_inputs=ep_model_inputs,
-                eplb_counter_buffers_per_layer=eplb_counter_buffers_per_layer,
+                ep_inputs=list(variadic_args_iter),
             )
 
         return Graph(

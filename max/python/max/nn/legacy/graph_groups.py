@@ -38,7 +38,6 @@ __all__ = [
     "DecoderGraphInputs",
     "DecoderGraphScratch",
     "DecoderOutputs",
-    "EPLBProfile",
     "EPPayload",
     "GraphGroup",
     "HiSparseTables",
@@ -362,17 +361,6 @@ class StaticBuffers(GraphGroup[str, Any]):
     """
 
     kind = "static_buffers"
-
-
-class EPLBProfile(GraphGroup[str, tuple[BufferType, ...]]):
-    """Per-layer expert counters an EPLB-profiling graph writes in place.
-
-    ``expert_counts`` holds one ``int64`` ``[n_experts]`` buffer per layer and
-    device, layer-major: every device's buffer for the first layer, then every
-    device's buffer for the next.
-    """
-
-    kind = "eplb_profile"
 
 
 LogitsName = Literal["next_token_logits", "logits", "logit_offsets"]

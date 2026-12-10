@@ -593,7 +593,6 @@ def select_engine(
     args: PipelineArgs,
     *,
     force_cascade: bool | None,
-    legacy_only: str | None = None,
     exporter: Exporter,
     cache: ArtifactCache | None = None,
     artifact: Path | None = None,
@@ -604,8 +603,6 @@ def select_engine(
         args: The resolved ``max serve`` arguments.
         force_cascade: ``True`` for ``--cascade``, ``False`` for
             ``--no-cascade``, ``None`` to pick automatically.
-        legacy_only: Why a flag needs the legacy server, such as
-            ``--eplb-stats``; ``None`` when nothing does.
         exporter: Exports an artifact on a cache miss.
         cache: Where exported artifacts live. ``None`` uses the default.
         artifact: The ``max export`` artifact ``--model`` names, which
@@ -622,11 +619,9 @@ def select_engine(
         RuntimeError: If the export fails.
     """
     if artifact is not None:
-        return _artifact_choice(args, artifact, force_cascade, legacy_only)
+        return _artifact_choice(args, artifact, force_cascade)
     if force_cascade is False:
         return EngineChoice("python", "legacy", "--no-cascade")
-    if legacy_only is not None:
-        return EngineChoice("python", "legacy", legacy_only)
     if is_cascade_local_model_path(args.model_path):
         return EngineChoice("python", "cascade", "a cascade test fixture")
 
@@ -693,7 +688,6 @@ def _artifact_choice(
     args: PipelineArgs,
     artifact: Path,
     force_cascade: bool | None,
-    legacy_only: str | None,
 ) -> EngineChoice:
     """Picks Mach for a ``max export`` artifact, or says why it can't.
 
@@ -708,8 +702,6 @@ def _artifact_choice(
 
     if force_cascade is False:
         raise refuse("--no-cascade serves on the standard server")
-    if legacy_only is not None:
-        raise refuse(legacy_only)
     if (unavailable := _mach_unavailable_reason()) is not None:
         raise refuse(unavailable)
     arch = _resolve_architecture(args)

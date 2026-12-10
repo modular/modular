@@ -17,9 +17,8 @@ the same change and bump its `Last updated` line:
   closure, or the `MAX_SERVE_ENGINE` / `MAX_SERVE_ARTIFACT_CACHE_DIR` env
   vars.
 - `pipelines.py` (`cli_serve`) — the refusals that run before the pick
-  (`--eager`, context parallelism, `--hisparse-offload`), the flags that
-  force the legacy server (`legacy_only`), or the cascade-only flag refusal
-  after the pick.
+  (`--eager`, context parallelism, `--hisparse-offload`), or the cascade-only
+  flag refusal after the pick.
 - `max/pipelines/lib/arch_lookup.py` — the `ServeEngine` enum or the
   `SupportedArchitecture.engine` field.
 - Any `arch.py` under `max/pipelines/architectures/` — a new or changed

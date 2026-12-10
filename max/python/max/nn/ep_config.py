@@ -15,7 +15,7 @@
 
 import os
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Literal
 
 from max.driver import (
     accelerator_api,
@@ -200,12 +200,6 @@ class EPConfig:
     max_replicas: int = 1
     """Largest replica count across all (layer, logical) cells. Also the trailing dim of log2phy."""
 
-    eplb_router_folded: bool = False
-    """When true, the router's expert-indexed weights are stored in physical
-    slot order, so the router emits physical expert ids and dispatch skips
-    the EPLB remap. Only valid for a placement that is a pure permutation
-    (``max_replicas == 1``)."""
-
     eplb_count_expert_load: bool = False
     """When true, the exchange's graph inputs include one ``[num_moe_layers,
     n_local_experts]`` uint64 tally per GPU
@@ -214,14 +208,6 @@ class EPConfig:
     tally is a running total the engine reads and differences on the host.
     Independent of ``eplb_enabled``: a static placement can be profiled
     too."""
-
-    eplb_phy2log_plan: Any = None
-    """Optional pre-computed EPLB plan (phy2log numpy array, shape
-    [num_moe_layers, num_phy]). Only ModuleV2 models read it: when non-None,
-    the legacy ``EPBatchManager`` picks it up at construction time so that
-    MoE.shard sees the plan during the model's first __init__ pass (no
-    re-shard needed). :mod:`max.nn.ep` does not read it.
-    """
 
     # In EPConfig, alongside n_experts / num_moe_layers / max_replicas:
 

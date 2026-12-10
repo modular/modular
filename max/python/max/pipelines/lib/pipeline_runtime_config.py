@@ -205,18 +205,6 @@ class PipelineRuntimeConfig(ConfigModel):
         ),
     )
 
-    eplb_profile: bool = Field(
-        default_factory=lambda: (
-            os.getenv("MAX_SERVE_EPLB_PROFILE", "").lower()
-            in ("1", "true", "yes")
-        ),
-        description=(
-            "When True, enables expert-parallel load balancing (EPLB) MoE "
-            "routing histogram profiling in the pipeline. Mirrors "
-            "Settings.eplb_profile for pipeline code that doesn't have "
-            "access to Settings."
-        ),
-    )
     ce_delay_ms: float = Field(
         default=0.0,
         description=(
@@ -323,10 +311,8 @@ class PipelineRuntimeConfig(ConfigModel):
     eplb_redundant_experts_per_gpu: int = Field(
         default=0,
         description=(
-            "Extra expert slots per GPU that EPLB fills with copies of hot "
-            "experts, on top of the one slot every expert always has. 0 "
-            "(default) adds none, so EPLB only moves experts between GPUs; k "
-            "adds k * ep_size slots in total."
+            "Extra expert slots per GPU that an EPLB MEF export records for "
+            "the serving engine's placement. Reserved: only 0 is implemented."
         ),
     )
 
@@ -335,29 +321,8 @@ class PipelineRuntimeConfig(ConfigModel):
         description=(
             "When True, every expert-parallel dispatch adds each local expert "
             "slot's routed-token count to a per-GPU running tally, one row "
-            "per routing-histogram layer, that the serving engine reads "
-            "back. Unlike ``eplb_profile`` it adds no per-token graph work; "
-            "it needs a model that passes its layer index to the dispatch."
-        ),
-    )
-
-    eplb_fold_router: bool = Field(
-        default=True,
-        description=(
-            "When an EPLB placement only moves experts between GPUs (no "
-            "redundant experts), reorder each router's expert rows to match "
-            "so it emits physical ids and dispatch runs no remap kernel. "
-            "Ignored while routing profiling is on, which needs logical ids."
-        ),
-    )
-
-    eplb_planner: Literal["per_layer", "aggregated"] = Field(
-        default="per_layer",
-        description=(
-            "How EPLB turns a routing snapshot into an expert placement. "
-            "per_layer (default) balances each MoE layer on its own "
-            "histogram; aggregated balances the sum over layers and uses one "
-            "placement for every layer."
+            "per layer, that the serving engine reads back. It needs a model "
+            "that passes its layer index to the dispatch."
         ),
     )
 

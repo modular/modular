@@ -578,7 +578,6 @@ def _deepseek(
     *,
     ep: bool,
     eplb: bool = False,
-    profile: bool = False,
     count: bool = False,
 ) -> tuple[_InputTree, _InputTypes]:
     devices = _gpus(2)
@@ -586,8 +585,6 @@ def _deepseek(
         devices=devices,
         data_parallel_degree=2,
         ep_config=_ep_config(eplb=eplb, count=count) if ep else None,
-        # V3.2 builds no profiling counters, so only V3 reads these.
-        eplb_profile_enabled=profile,
         num_hidden_layers=3,
         n_routed_experts=16,
     )
@@ -763,9 +760,6 @@ _CASES: dict[str, Callable[[], tuple[_InputTree, _InputTypes]]] = {
     "deepseekV3_ep_eplb": lambda: _deepseek(DeepseekV3, ep=True, eplb=True),
     "deepseekV3_ep_expert_load": lambda: _deepseek(
         DeepseekV3, ep=True, count=True
-    ),
-    "deepseekV3_eplb_profile": lambda: _deepseek(
-        DeepseekV3, ep=True, profile=True
     ),
     "registered_decoder": _registered_decoder,
     "registered_decoder_scratch": _registered_decoder_scratch,
@@ -1179,7 +1173,7 @@ def test_max_dims_refuses_an_unknown_dim() -> None:
     [
         ("deepseekV3", {"ep": False}),
         ("deepseekV3_ep", {"ep": True}),
-        ("deepseekV3_ep_eplb", {"ep": True, "eplb": True, "profile": True}),
+        ("deepseekV3_ep_eplb", {"ep": True, "eplb": True}),
     ],
 )
 def test_deepseekv3_2_inputs_equal_deepseekv3_inputs(

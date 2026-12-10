@@ -173,25 +173,6 @@ def test_serve_cascade_only_flags_allowed_with_cascade(flag: str) -> None:
     assert "No model specified" in result.output
 
 
-def test_serve_cascade_refuses_eplb_stats(tmp_path: Path) -> None:
-    snapshot = tmp_path / "eplb.json"
-    snapshot.write_text("{}")
-    result = CliRunner().invoke(
-        pipelines.main,
-        [
-            "serve",
-            "--cascade",
-            "--eplb-stats",
-            str(snapshot),
-            "--model",
-            "echo:org/model",
-        ],
-    )
-    assert result.exit_code == 2
-    assert "--eplb-stats is not supported with --cascade" in result.output
-    assert "--no-cascade" in result.output
-
-
 def _write_cascade_recipe(tmp_path: Path) -> Path:
     recipe = tmp_path / "cascade.yaml"
     recipe.write_text("cascade: true\nmodel:\n  model_path: echo:org/model\n")
@@ -288,7 +269,6 @@ def test_serve_without_a_flag_boots_the_picked_artifact(
     result = _serve()
     assert result.exit_code == 0, result.output
     assert served.selected[0]["force_cascade"] is None
-    assert served.selected[0]["legacy_only"] is None
     [(server, kwargs)] = served.calls
     assert server == "cascade"
     assert kwargs["mach_artifact"] == _MACH.artifact
@@ -300,17 +280,6 @@ def test_serve_without_a_flag_falls_through_to_legacy(
     served = _Served(monkeypatch)
     served.pick(monkeypatch, _LEGACY)
     result = _serve()
-    assert result.exit_code == 0, result.output
-    assert served.servers == ["legacy"]
-
-
-def test_serve_eplb_stats_without_a_flag_runs_on_legacy(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    snapshot = tmp_path / "eplb.json"
-    snapshot.write_text("{}")
-    served = _Served(monkeypatch)
-    result = _serve("--eplb-stats", str(snapshot))
     assert result.exit_code == 0, result.output
     assert served.servers == ["legacy"]
 

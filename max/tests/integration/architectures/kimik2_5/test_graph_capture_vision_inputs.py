@@ -91,7 +91,6 @@ def _fake_pipeline_model(cls: type[KimiK2_5Model], n_devices: int) -> Any:
     pipeline_config.needs_bitmask_constraints = False
     model.pipeline_config = pipeline_config
 
-    model._eplb_stats_accumulator = None
     model.ep_comm_initializer = None
 
     batch_processor = MagicMock()
@@ -112,7 +111,6 @@ def _language_graph_input_types(n_devices: int) -> tuple[Any, ...]:
         hidden_size=_HIDDEN_SIZE,
         data_parallel_degree=n_devices,
         ep_config=None,
-        eplb_profile_enabled=False,
     )
     kv_params = MagicMock()
     kv_params.get_symbolic_inputs.return_value = []

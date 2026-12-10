@@ -12577,7 +12577,7 @@ def moe_router_single_group_eplb(
 
     Replaces the chained ``moe_router_group_limited`` (n_groups==1) →
     ``moe_eplb_remap`` for the single-group path. Returns physical
-    expert ids, logical expert ids (kept for the EPLB stats histogram),
+    expert ids, logical expert ids,
     and routing weights in one launch.
     """
     if expert_bias.rank != 1:

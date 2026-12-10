@@ -267,13 +267,6 @@ def common_server_options(func: Callable[_P, _R]) -> Callable[_P, _R]:
         help="Optional prefix to add to all log messages for this server instance.",
     )
     @click.option(
-        "--eplb-stats",
-        type=click.Path(exists=True, dir_okay=False, readable=True),
-        default=None,
-        help="Path to a snapshot JSON from /max_internal/eplb_stats. "
-        "Triggers an EPLB rebalance at startup.",
-    )
-    @click.option(
         "--max-queue-size",
         type=int,
         default=None,
@@ -536,7 +529,6 @@ def cli_serve(
     port: int,
     host: str | None,
     log_prefix: str | None,
-    eplb_stats: str | None,
     max_queue_size: int | None,
     max_pending_requests: int | None,
     task_arg: tuple[str, ...],
@@ -575,10 +567,6 @@ def cli_serve(
 
     if log_prefix is not None:
         setting_kwargs["MAX_SERVE_LOG_PREFIX"] = log_prefix
-
-    if eplb_stats is not None:
-        os.environ["MAX_SERVE_EPLB_STATS"] = eplb_stats
-        setting_kwargs["MAX_SERVE_EPLB_STATS"] = eplb_stats
 
     if max_queue_size is not None:
         setting_kwargs["MAX_SERVE_MAX_QUEUE_SIZE"] = max_queue_size
@@ -651,15 +639,6 @@ def cli_serve(
     # Configure Logging Globally
     configure_logging(settings)
 
-    if pipeline_args.cascade and eplb_stats is not None:
-        raise click.UsageError(
-            "--eplb-stats is not supported with --cascade. Pass "
-            "--no-cascade to serve with EPLB rebalancing."
-        )
-
-    legacy_only = None
-    if eplb_stats is not None:
-        legacy_only = "--eplb-stats runs on the standard server"
     # Imported here, not at the top: every max import stays inside its
     # command to keep `max --help` fast.
     from max._artifact.export import SubprocessExporter
@@ -668,7 +647,6 @@ def cli_serve(
     choice = select_engine(
         pipeline_args,
         force_cascade=pipeline_args.cascade,
-        legacy_only=legacy_only,
         exporter=SubprocessExporter(),
         artifact=artifact,
     )

@@ -143,7 +143,6 @@ def _select(
     monkeypatch: pytest.MonkeyPatch,
     *,
     force_cascade: bool | None = None,
-    legacy_only: str | None = None,
     runtime: _Runtime | None = None,
     exporter: _Exporter | None = None,
     model_path: str = "org/model",
@@ -156,7 +155,6 @@ def _select(
     return select_engine(
         PipelineArgs(model_path=model_path, **(flags or {})),
         force_cascade=force_cascade,
-        legacy_only=legacy_only,
         exporter=exporter or _Exporter(),
         cache=ArtifactCache(tmp_path),
         artifact=artifact,
@@ -172,19 +170,6 @@ def test_no_cascade_is_legacy_without_probing(
     )
     assert (choice.engine, choice.server) == ("python", "legacy")
     assert runtime.probes == 0
-
-
-def test_a_legacy_only_flag_never_exports(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    _use_arch(monkeypatch, ServeEngine.MACH)
-    exporter = _Exporter()
-    choice = _select(
-        tmp_path, monkeypatch, legacy_only="--eplb-stats", exporter=exporter
-    )
-    assert (choice.engine, choice.server) == ("python", "legacy")
-    assert choice.reason == "--eplb-stats"
-    assert not exporter.exports
 
 
 def test_a_cascade_fixture_stays_on_cascade(
@@ -445,19 +430,17 @@ def test_an_artifact_boots_on_mach_without_exporting(
 
 
 @pytest.mark.parametrize(
-    ("force_cascade", "legacy_only", "has_mach", "gap", "reason"),
+    ("force_cascade", "has_mach", "gap", "reason"),
     [
-        (False, None, True, None, "--no-cascade"),
-        (None, "--eplb-stats runs it", True, None, "--eplb-stats runs it"),
-        (None, None, False, None, _NO_MACH),
-        (None, None, True, "the Mach worker needs a GPU", "needs a GPU"),
+        (False, True, None, "--no-cascade"),
+        (None, False, None, _NO_MACH),
+        (None, True, "the Mach worker needs a GPU", "needs a GPU"),
     ],
 )
 def test_an_artifact_never_falls_back_to_the_python_engine(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     force_cascade: bool | None,
-    legacy_only: str | None,
     has_mach: bool,
     gap: str | None,
     reason: str,
@@ -469,7 +452,6 @@ def test_an_artifact_never_falls_back_to_the_python_engine(
             tmp_path,
             monkeypatch,
             force_cascade=force_cascade,
-            legacy_only=legacy_only,
             runtime=_Runtime(has_mach),
             artifact=tmp_path / "model.m",
         )

@@ -96,9 +96,8 @@ This version is still a work in progress.
 - `max serve` now runs on the Cascade server by default. A model that has
   migrated to the Rust engine (Mach) serves on it, and every other model
   serves on the MAX model worker with the same routes, request handling and
-  metrics as before. A model Cascade cannot serve, and the `--eplb-stats`
-  flag, keep the legacy API server, and the startup log names the server and
-  the reason
+  metrics as before. A model Cascade cannot serve keeps the legacy API
+  server, and the startup log names the server and the reason
   (`Engine: <model> → Python engine on the legacy server: ...`). Pass
   `--no-cascade` to serve any model on the legacy server, or `--cascade` to
   require Cascade and fail at startup when it cannot serve the model.
@@ -162,6 +161,13 @@ This version is still a work in progress.
   `max.batch.*`. `kernel_agg:<name>` spans carry the kernel name in
   `max.kernel.op` instead of `max.kernel.name`; per-kernel spans keep
   `max.kernel.name`. Update trace queries that filter on the old names.
+
+- Removed the experimental expert-parallel load balancing (EPLB) flags from
+  `max serve`: `--eplb-stats`, `--eplb-profile`, `--eplb-planner` and
+  `--eplb-fold-router`, with the `MAX_SERVE_EPLB_PROFILE` environment
+  variable and the `/max_internal/eplb_stats` and
+  `/max_internal/eplb_stats_reset` endpoints. `--eplb-stats` was one of the
+  flags that kept `max serve` on the legacy server.
 
 ### Server metrics
 
