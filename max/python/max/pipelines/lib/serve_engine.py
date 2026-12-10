@@ -79,7 +79,44 @@ ENGINE_ENV = "MAX_SERVE_ENGINE"
 engine. For tests and bring-up, not production.
 """
 
-_DEFAULT_CACHE_DIR = Path("~/.cache/modular/artifacts")
+
+def _default_cache_root() -> Path:
+    """Returns the ``artifacts`` directory under the Modular cache root.
+
+    The Modular cache root follows MAX's documented precedence:
+    ``MODULAR_CACHE_DIR``, then ``$MODULAR_HOME/cache``, then ``~/.modular``
+    when it exists, then ``$XDG_CACHE_HOME/modular``, then
+    ``~/.cache/modular``.
+
+    ``HOME`` is read from the environment, as the MAX runtime reads it, so
+    a container that runs as a UID with no passwd entry and no ``HOME``
+    still reaches ``XDG_CACHE_HOME``.
+    """
+    home = os.environ.get("HOME")
+    if cache_dir := os.environ.get("MODULAR_CACHE_DIR"):
+        root = Path(cache_dir)
+    elif modular_home := os.environ.get("MODULAR_HOME"):
+        root = Path(modular_home) / "cache"
+    elif home and _is_dir(legacy := Path(home) / ".modular"):
+        root = legacy
+    elif xdg_cache_home := os.environ.get("XDG_CACHE_HOME"):
+        root = Path(xdg_cache_home) / "modular"
+    else:
+        root = (Path(home) if home else Path.home()) / ".cache" / "modular"
+    return root.expanduser() / "artifacts"
+
+
+def _is_dir(path: Path) -> bool:
+    """Returns whether *path* is a directory, treating any error as no.
+
+    ``Path.is_dir`` raises on EACCES, which a ``HOME`` built for another UID
+    gives.
+    """
+    try:
+        return path.is_dir()
+    except OSError:
+        return False
+
 
 Engine = Literal["mach", "python"]
 Server = Literal["cascade", "legacy"]
@@ -272,12 +309,13 @@ class ArtifactCache:
         """Builds the cache in *root*.
 
         ``None`` reads ``MAX_SERVE_ARTIFACT_CACHE_DIR``, then defaults to
-        ``~/.cache/modular/artifacts``.
+        ``artifacts`` under the Modular cache directory (``~/.cache/modular``
+        unless ``MODULAR_CACHE_DIR``, ``MODULAR_HOME`` or ``XDG_CACHE_HOME``
+        say otherwise). The environment is read here, not at import.
         """
         if root is None:
-            root = Path(
-                os.environ.get(ARTIFACT_CACHE_ENV) or _DEFAULT_CACHE_DIR
-            )
+            env_root = os.environ.get(ARTIFACT_CACHE_ENV)
+            root = Path(env_root) if env_root else _default_cache_root()
         self.root = root.expanduser()
 
     @staticmethod

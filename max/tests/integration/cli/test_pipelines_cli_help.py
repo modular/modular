@@ -11,6 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
+import os
 import subprocess
 import time
 from pathlib import Path
@@ -307,3 +308,32 @@ def test_serve_cascade_knobs_refused_on_a_legacy_pick(
     assert "no MAX architecture for this model" in result.output
     assert "Pass --cascade" in result.output
     assert served.calls == []
+
+
+def test_serve_artifact_cache_dir_reaches_select_engine(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Register the variable with monkeypatch so the CLI's write is undone.
+    monkeypatch.setenv(serve_engine.ARTIFACT_CACHE_ENV, "unset-me")
+    monkeypatch.delenv(serve_engine.ARTIFACT_CACHE_ENV)
+    served = _Served(monkeypatch)
+    served.pick(monkeypatch, _LEGACY)
+    cache_dir = tmp_path / "artifacts"
+    result = _serve("--artifact-cache-dir", str(cache_dir))
+    assert result.exit_code == 0, result.output
+    cache = served.selected[0]["cache"]
+    assert isinstance(cache, serve_engine.ArtifactCache)
+    assert cache.root == cache_dir
+    assert os.environ[serve_engine.ARTIFACT_CACHE_ENV] == str(cache_dir)
+
+
+def test_serve_without_artifact_cache_dir_leaves_the_cache_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv(serve_engine.ARTIFACT_CACHE_ENV, raising=False)
+    served = _Served(monkeypatch)
+    served.pick(monkeypatch, _LEGACY)
+    result = _serve()
+    assert result.exit_code == 0, result.output
+    assert served.selected[0]["cache"] is None
+    assert serve_engine.ARTIFACT_CACHE_ENV not in os.environ

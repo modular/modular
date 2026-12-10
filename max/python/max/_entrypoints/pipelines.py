@@ -279,6 +279,18 @@ def common_server_options(func: Callable[_P, _R]) -> Callable[_P, _R]:
         ),
     )
     @click.option(
+        "--artifact-cache-dir",
+        type=click.Path(file_okay=False, path_type=Path),
+        default=None,
+        help=(
+            "Directory where max serve caches the pipeline artifacts it "
+            "exports for the Rust engine. Overrides "
+            "MAX_SERVE_ARTIFACT_CACHE_DIR. Defaults to ``artifacts`` under "
+            "the MAX cache directory (``~/.cache/modular/artifacts`` by "
+            "default)."
+        ),
+    )
+    @click.option(
         "--max-pending-requests",
         type=int,
         default=None,
@@ -530,6 +542,7 @@ def cli_serve(
     host: str | None,
     log_prefix: str | None,
     max_queue_size: int | None,
+    artifact_cache_dir: Path | None,
     max_pending_requests: int | None,
     task_arg: tuple[str, ...],
     pretty_print_config: bool,
@@ -651,13 +664,25 @@ def cli_serve(
     # Imported here, not at the top: every max import stays inside its
     # command to keep `max --help` fast.
     from max._artifact.export import SubprocessExporter
-    from max.pipelines.lib.serve_engine import select_engine
+    from max.pipelines.lib.serve_engine import (
+        ARTIFACT_CACHE_ENV,
+        ArtifactCache,
+        select_engine,
+    )
+
+    cache: ArtifactCache | None = None
+    if artifact_cache_dir is not None:
+        cache = ArtifactCache(artifact_cache_dir)
+        # Cascade code paths build their own ArtifactCache from the
+        # environment; keep them on the same directory.
+        os.environ[ARTIFACT_CACHE_ENV] = str(cache.root)
 
     choice = select_engine(
         pipeline_args,
         force_cascade=pipeline_args.cascade,
         exporter=SubprocessExporter(),
         artifact=artifact,
+        cache=cache,
     )
     logger.info(choice.describe(pipeline_args.model_path))
 

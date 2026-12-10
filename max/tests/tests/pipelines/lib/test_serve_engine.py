@@ -40,10 +40,12 @@ from max.pipelines.lib.registration_runtime import (
     ExpertParallelDeploymentConfig,
 )
 from max.pipelines.lib.serve_engine import (
+    ARTIFACT_CACHE_ENV,
     ENGINE_ENV,
     ArtifactCache,
     EngineChoice,
     _build_identity,
+    _default_cache_root,
     _gpu_target,
     artifact_pipeline_args,
     is_artifact_path,
@@ -871,3 +873,90 @@ def test_mach_worker_gap_serves_the_engine_kv_tiers(
     )
     monkeypatch.setattr(serve_engine.platform, "machine", lambda: "aarch64")
     assert "x86_64" in str(gap(_gap_config(connector=dkv), arch))
+
+
+_CACHE_ENVS = (
+    ARTIFACT_CACHE_ENV,
+    "MODULAR_CACHE_DIR",
+    "MODULAR_HOME",
+    "XDG_CACHE_HOME",
+)
+
+
+@pytest.fixture
+def fake_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    home = tmp_path / "home"
+    home.mkdir()
+    for name in _CACHE_ENVS:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(Path, "home", lambda: home)
+    return home
+
+
+@pytest.mark.parametrize(
+    ("env", "make_modular_dir", "expected"),
+    [
+        ({}, False, "home/.cache/modular/artifacts"),
+        ({}, True, "home/.modular/artifacts"),
+        ({"XDG_CACHE_HOME": "xdg"}, False, "xdg/modular/artifacts"),
+        ({"XDG_CACHE_HOME": "xdg"}, True, "home/.modular/artifacts"),
+        ({"MODULAR_HOME": "mh"}, True, "mh/cache/artifacts"),
+        (
+            {"MODULAR_HOME": "mh", "XDG_CACHE_HOME": "xdg"},
+            False,
+            "mh/cache/artifacts",
+        ),
+        (
+            {"MODULAR_CACHE_DIR": "mcd", "MODULAR_HOME": "mh"},
+            True,
+            "mcd/artifacts",
+        ),
+        (
+            {"MODULAR_CACHE_DIR": "mcd", ARTIFACT_CACHE_ENV: "serve"},
+            True,
+            "serve",
+        ),
+    ],
+)
+def test_artifact_cache_root_follows_max_cache_precedence(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    fake_home: Path,
+    env: dict[str, str],
+    make_modular_dir: bool,
+    expected: str,
+) -> None:
+    if make_modular_dir:
+        (fake_home / ".modular").mkdir()
+    for name, value in env.items():
+        monkeypatch.setenv(name, str(tmp_path / value))
+    assert ArtifactCache().root == tmp_path / expected
+
+
+def test_default_cache_root_reads_the_environment_when_called(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fake_home: Path
+) -> None:
+    assert _default_cache_root() == fake_home / ".cache/modular/artifacts"
+    monkeypatch.setenv("MODULAR_CACHE_DIR", str(tmp_path / "late"))
+    assert _default_cache_root() == tmp_path / "late/artifacts"
+
+
+def test_artifact_cache_root_needs_no_home_when_xdg_is_set(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fake_home: Path
+) -> None:
+    def no_home() -> Path:
+        raise RuntimeError("Could not determine home directory.")
+
+    monkeypatch.delenv("HOME")
+    monkeypatch.setattr(Path, "home", no_home)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
+    assert _default_cache_root() == tmp_path / "xdg/modular/artifacts"
+
+
+def test_an_explicit_artifact_cache_root_beats_the_environment(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fake_home: Path
+) -> None:
+    monkeypatch.setenv(ARTIFACT_CACHE_ENV, str(tmp_path / "serve"))
+    monkeypatch.setenv("MODULAR_CACHE_DIR", str(tmp_path / "mcd"))
+    assert ArtifactCache(tmp_path / "explicit").root == tmp_path / "explicit"

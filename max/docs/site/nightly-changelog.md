@@ -102,6 +102,14 @@ This version is still a work in progress.
   `--no-cascade` to serve any model on the legacy server, or `--cascade` to
   require Cascade and fail at startup when it cannot serve the model.
 
+- `max serve` has a new `--artifact-cache-dir` flag for the directory that
+  caches the exported pipeline artifact when a model serves on the Rust engine
+  (Mach). It takes precedence over `MAX_SERVE_ARTIFACT_CACHE_DIR`. The default
+  is now `artifacts` under the MAX cache directory, which follows
+  `MODULAR_CACHE_DIR` and `XDG_CACHE_HOME`, usually
+  `~/.cache/modular/artifacts`. The first start exports the artifact and later
+  starts with the same settings reuse it without compiling.
+
 - **Breaking change.** Removed prefill-decode disaggregation from the Python
   engine and the headless worker mode from `max serve`. This removes the
   `--pipeline-role`, `--headless`, `--decode-stall-timeout-s` and
