@@ -60,14 +60,3 @@ selects.config_setting_group(
         ":with_mach_macos",
     ],
 )
-
-# Whether Mach builds against code that the open-source export leaves out.
-bool_flag(
-    name = "with_internal_deps",
-    build_setting_default = True,
-)
-
-config_setting(
-    name = "with_internal_deps_enabled",
-    flag_values = {":with_internal_deps": "true"},
-)
