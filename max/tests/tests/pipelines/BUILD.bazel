@@ -8,7 +8,10 @@ package(default_visibility = [
 
 # Tests outside this package check their vision layouts against this snapshot.
 exports_files(
-    ["testdata/vision_metadata.json"],
+    [
+        "testdata/minimax_m3_vision_metadata.json",
+        "testdata/vision_metadata.json",
+    ],
     visibility = [
         "//max/mach:__subpackages__",
         "//orchestrator/crates/orchestrator:__pkg__",
