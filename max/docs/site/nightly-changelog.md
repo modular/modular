@@ -91,10 +91,40 @@ This version is still a work in progress.
   speculative tokens, and the `rust_tiered` KV connector for host and disk
   offload.
 
+- Added support for `DeepSeek-V4.1-Flash` models, including the MXFP4 and
+  NVFP4 checkpoints, with data-parallel and expert-parallel serving, DSpark
+  speculative decoding, image input, and constrained tool calling.
+
+- Added support for HuggingFace block-scaled FP8 Qwen3.5 checkpoints
+  (`quant_method: "fp8"`), including on NVIDIA GB10 GPUs.
+
+- Added the `RicursiveForCausalLM` architecture, which serves the
+  `ricursiveAI/Ripple-65B-Base-Preview` and
+  `ricursiveAI/Ripple-65B-Preview-NVFP4` checkpoints.
+
+- Added the `FlintForCausalLM` architecture, which serves the
+  `RecursiveSI/flint` checkpoint.
+
+- Added support for `LiquidAI/d1-2B` and `LiquidAI/d1-Omni-2B` on the new
+  `D1Model` architecture.
+
+- Gemma 4 models now return log probabilities, so `logprobs` in `max serve`
+  and `output_logprobs` in `generate()` work for them.
+
+- Added support for serving Gemma 4 as text only: setting
+  `max_images_per_request` to 0 in `--vision-config-overrides` leaves out the
+  vision tower, and any other value caps images per request.
+
+- Added float16 support to the Gemma 4 and gpt-oss ModuleV3 architectures,
+  including float16 as a KV cache format override.
+
+- Added an NVFP4-quantized KV cache for GLM-5.3 models, which reduces KV cache
+  memory use.
+
 ## Inference server
 
 - `max serve` now runs on the Cascade server by default. A model that has
-  migrated to the Rust engine (Mach) serves on it, and every other model
+  migrated to the new MAX Serve engine serves on it, and every other model
   serves on the MAX model worker with the same routes, request handling and
   metrics as before. A model Cascade cannot serve keeps the legacy API
   server, and the startup log names the server and the reason
@@ -103,9 +133,9 @@ This version is still a work in progress.
   require Cascade and fail at startup when it cannot serve the model.
 
 - `max serve` has a new `--artifact-cache-dir` flag for the directory that
-  caches the exported pipeline artifact when a model serves on the Rust engine
-  (Mach). It takes precedence over `MAX_SERVE_ARTIFACT_CACHE_DIR`. The default
-  is now `artifacts` under the MAX cache directory, which follows
+  caches the exported pipeline artifact when a model serves on the new MAX
+  Serve engine. It takes precedence over `MAX_SERVE_ARTIFACT_CACHE_DIR`. The
+  default is now `artifacts` under the MAX cache directory, which follows
   `MODULAR_CACHE_DIR` and `XDG_CACHE_HOME`, usually
   `~/.cache/modular/artifacts`. The first start exports the artifact and later
   starts with the same settings reuse it without compiling.
@@ -122,7 +152,7 @@ This version is still a work in progress.
 
 - Added `max serve --response-format-policy`, which takes the
   `--tool-call-policy` values and sets how strictly the experimental cascade
-  server's Mach engine holds a `json_schema` `response_format`. Unset, cascade
+  server's engine holds a `json_schema` `response_format`. Unset, cascade
   holds a schema unless it says `"strict": false` and rejects one it can't
   enforce whole with a 400. The standard server ignores the flag.
 
@@ -176,6 +206,28 @@ This version is still a work in progress.
   variable and the `/max_internal/eplb_stats` and
   `/max_internal/eplb_stats_reset` endpoints. `--eplb-stats` was one of the
   flags that kept `max serve` on the legacy server.
+
+- Changed KV cache sizing to measure each device's peak memory during warmup
+  runs instead of relying on per-model memory estimates, so the cache fits the
+  memory that is actually free. This reduces out-of-memory failures during
+  serving and wasted KV cache.
+
+- Added image input support to speculative decoding pairings whenever the
+  target model can encode images, including text-only drafts of image-taking
+  targets. Pairings that cannot encode images now reject them with an
+  `InputError`.
+
+- Added `--max-image-dimension` and `--max-diffusion-steps` options to `max
+  serve`, which cap the size and denoising step count of image and video
+  generation requests. Requests over the limits are rejected as invalid.
+
+- Added a request body read timeout to `max serve`, set with
+  `MAX_SERVE_REQUEST_BODY_TIMEOUT_S` (default 30 seconds). Requests that do
+  not finish sending their body in time are rejected with HTTP 408; set it to
+  0 to disable the timeout.
+
+- `max serve --model` now accepts a `.m` (MEF) file written by `max export`.
+  Now you can export a model once and serve it without compiling it again.
 
 ### Server metrics
 
@@ -251,6 +303,22 @@ This version is still a work in progress.
 
 - Added per-layer quantization error reporting for runs that set
   `--error-report-dir`.
+
+- Added the `max export` command, which saves a serveable pipeline artifact
+  as a `.m` (MEF) file, that MAX can load and serve without recompiling.
+  Rerunning it with an existing `--output` and unchanged settings skips the
+  build; when settings differ, it lists the changes and requires `--overwrite`
+  to rebuild.
+
+- `max quantize` now accepts checkpoints whose weights are block-scaled FP8
+  and quantizes them to NVFP4, MXFP8, or MXFP4 without a bfloat16 copy. The
+  new `--source-format` flag asserts the stored format of every targeted
+  weight.
+
+- Added opt-in `--tp-reduce-scatter-quant {none,int4,fp8}` and
+  `--ep-combine-quant fp8` flags, which quantize the tensor-parallel
+  reduce-scatter and expert-parallel combine collectives during prefill to
+  reduce communication time on AMD GPUs. Both are off by default.
 
 ## Python API
 
@@ -333,9 +401,6 @@ This version is still a work in progress.
 
 - Added `max.functional.einsum()` for expressing tensor contractions with
   Einstein summation notation in eager code and ModuleV3 models.
-
-- Added `max.driver.Buffer.memset(value)` to fill a contiguous buffer or
-  slice in place with a byte value, without allocating a source buffer.
 
 - Added `max.driver.Buffer.memset(value)` to fill a contiguous buffer or
   slice in place with a byte value, without allocating a source buffer.
@@ -502,6 +567,9 @@ This version is still a work in progress.
   counts quantization blocks, and `M_getGGUFQuantization()` names the
   scheme. `M_newGGUFWriter()`, `M_setGGUFMetadata*()`, `M_addGGUFTensor()` and
   `M_writeGGUF()` write checkpoints the same way.
+
+- Added a driver C API query that reports the maximum size of a single device
+  allocation.
 
 ## Kernels and GPU programming
 
@@ -722,6 +790,18 @@ This version is still a work in progress.
   dump_kernel[kernel, asm=True]()
   ```
 
+- Removed support for the `target: StaticString` parameter on custom op
+  kernels, and the graph compiler now reports an error for a kernel that
+  declares it. A kernel that needs the device takes a `DeviceContext` argument
+  and reads `ctx.target`.
+
+- Added `OwnedTensor`, hardware atoms (including async copy and tensor memory
+  atoms), and `TileOp` load, store, and copy operations to the `layout`
+  package, along with F2 (bit) layouts, for composing GPU data movement on
+  `TileTensor`.
+
+- Added support for Apple M6 GPUs.
+
 ## Tools
 
 - Added the ability to install `max-serve` and `max-benchmark` as Conda extras,
@@ -768,6 +848,10 @@ This version is still a work in progress.
   with "The encoding 'bfloat16' is not compatible with the selected device
   type 'cpu'"
   ([#7611](https://github.com/modular/modular/issues/7611)).
+
+- Fixed Qwen3.5 and Qwen3-VL models ignoring the JSON schema in structured
+  output requests. These models now return output that follows the requested
+  schema.
 
 ## Mojo language
 
