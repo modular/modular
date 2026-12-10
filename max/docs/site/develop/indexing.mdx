@@ -28,8 +28,8 @@ index lists or boolean masks, use `F.gather` or `F.where`.
 `index` to have the same rank as `input` and returns a tensor with the shape of
 `index`. MAX's `F.gather` replaces the `axis` dimension of `input` with the
 full shape of `indices`, producing shape
-`[*shape[:axis], *indices.shape, *shape[axis+1:]]`. This matches `np.take` and
-`torch.index_select`.
+`[*shape[:axis], *indices.shape, *shape[axis+1:]]`. This matches `np.take`, and
+matches `torch.index_select` when `indices` is one-dimensional.
 :::
 
 ## Extract values by position

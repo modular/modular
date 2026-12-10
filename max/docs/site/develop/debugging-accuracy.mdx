@@ -18,14 +18,24 @@ NaN or Inf, so one bad value can corrupt the rest of the forward pass.
 In an LLM, this usually manifests as gibberish tokens or a sudden collapse in
 output quality, with nothing in the logs pointing to the origin.
 
-When you enable `nan-check`, MAX inserts a check after each fused set of ops.
-If the check fires, MAX raises a runtime error that identifies the op group
-that produced the bad value.
+When you enable `nan-check`, MAX checks one of every 20 float kernel outputs.
+Because a NaN propagates, the first check to fire can be up to 19 outputs
+downstream of the op that created it. The runtime error names the op group
+whose output held the NaN.
 
 Here's how to enable the check:
 
 ```bash
 MODULAR_DEBUG=nan-check max serve --model modularai/Llama-3.1-8B-Instruct-GGUF
+```
+
+To check every output, set the stride to 1. That adds a kernel call site per
+output, which is prohibitively slow to compile on a large model, so use a small
+one:
+
+```bash
+MODULAR_DEBUG=nan-check MODULAR_MAX_DEBUG_NAN_CHECK_STRIDE=1 \
+  max serve --model HuggingFaceTB/SmolLM2-135M-Instruct
 ```
 
 If you also enable

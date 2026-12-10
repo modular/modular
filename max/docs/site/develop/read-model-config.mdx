@@ -362,14 +362,14 @@ class Llama3Config(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
   <TabItem value="olmo" label="OLMo">
 
 OLMo's direct-map fields match Llama's, so [`OlmoConfig`](https://github.com/modular/modular/blob/main/max/python/max/pipelines/architectures/olmo_modulev3/model_config.py)
-subclasses `Llama3Config`. It inherits `initialize()` and changes only what
-OLMo does differently:
+subclasses `Llama3DecoderConfig`. It inherits `initialize()` and changes only
+what OLMo does differently:
 
 <!-- skip: next "excerpt of an in-tree source file" -->
 
 ```python title="model_config.py"
 @dataclass(kw_only=True)
-class OlmoConfig(Llama3Config):
+class OlmoConfig(Llama3DecoderConfig):
     """Model configuration for Olmo graph construction/execution."""
 
     DEFAULT_ENCODING: ClassVar[SupportedEncoding] = "float32"
@@ -385,7 +385,7 @@ class OlmoConfig(Llama3Config):
         self,
         huggingface_config: AutoConfig,
         state_dict: dict[str, WeightData],
-        return_logits: ReturnLogits,
+        return_logits: ReturnLogits | ModelOutputConfig,
         return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE,
         norm_method: Literal["rms_norm", "layer_norm"] = "rms_norm",
         attention_bias: bool = False,
@@ -401,17 +401,18 @@ class OlmoConfig(Llama3Config):
 ```
 
 The inherited `initialize()` ends with `return cls(...)`, so it builds an
-`OlmoConfig`. [`OlmoModel`](https://github.com/modular/modular/blob/main/max/python/max/pipelines/architectures/olmo_modulev3/model.py) subclasses the Llama 3 pipeline
-model and points it at the new config class:
+`OlmoConfig`. In the tree, OLMo registers that config on the shared Llama 3
+decoder in `arch.py` instead of defining a pipeline model of its own:
 
 <!-- skip: next "excerpt of an in-tree source file" -->
 
-```python title="model.py"
-class OlmoModel(Llama3Model):
-    """Olmo pipeline model implementation."""
-
-    config_class = OlmoConfig
-    norm_method: Literal["rms_norm", "layer_norm"] = "layer_norm"
+```python title="arch.py"
+olmo_modulev3_arch = SupportedArchitecture(
+    name="OlmoForCausalLM_ModuleV3",
+    # ...
+    modules={GraphRole.DECODER: Llama3Decoder},
+    config=OlmoConfig,
+)
 ```
 
   </TabItem>
@@ -425,7 +426,7 @@ custom schema. It maps general parameters alongside structural fields:
 
 ```python title="model_config.py"
 @dataclass(kw_only=True)
-class DeepseekV3Config(ArchConfigWithKVCache):
+class DeepseekV3Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
     """Configuration for DeepseekV3 models (single-GPU, ModuleV3)."""
 
     # ...
@@ -441,7 +442,7 @@ class DeepseekV3Config(ArchConfigWithKVCache):
     n_routed_experts: int = 256
     routed_scaling_factor: float = 2.5
     kv_lora_rank: int = 512
-    q_lora_rank: int = 1536
+    q_lora_rank: int | None = 1536
     qk_rope_head_dim: int = 64
     v_head_dim: int = 128
     qk_nope_head_dim: int = 128
@@ -480,9 +481,9 @@ The class also rejects config values its layers don't implement. Its
 How you connect a config subclass to your pipeline model depends on the donor
 pipeline model. `Llama3Model` reads its config class from the `config_class`
 attribute, and its `norm_method` and `attention_bias` attributes feed
-`finalize()`. Subclasses of `Llama3Model` set those attributes, as `OlmoModel`
-does. Other pipeline models, such as `Olmo3Model` and `DeepseekV3Model`, name
-their config class inside `_create_model_config()`. For those donors, override
+`finalize()`. A model that subclasses `Llama3Model` overrides those three
+attributes. Other pipeline models, such as `DeepseekV3Model`, name their config
+class inside `_create_model_config()`. For those donors, override
 `_create_model_config()` to call your subclass's `initialize()`, plus
 `finalize()` when the donor calls it. In both cases, set `model_config_cls` to
 your config class, since the pipeline model sizes the KV cache with it.

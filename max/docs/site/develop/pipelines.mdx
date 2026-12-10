@@ -473,9 +473,12 @@ which receives a
 describing the active devices and KV cache.
 
 Reuse an existing processor when your model's batching matches a family that MAX
-already supports. One batch processor, `Llama3BatchProcessor`, backs Llama 3 and
-a set of similar architectures, such as OLMo, Granite, Qwen 2, and Phi-3. Qwen
-3.5 subclasses it to adjust specific steps; see the
+already supports. An architecture that registers its decoder through `modules`
+gets `DecoderBatchProcessor`, which batches ragged text for any registered
+decoder. Granite, Qwen 2, and Phi-3 need no processor of their own: they
+register the Llama 3 decoder and batch through that default.
+`Llama3BatchProcessor` is the graph-API processor for Llama 3, and Step 3.5
+calls its `prepare_initial_token_inputs()`; see the
 [`llama3` architecture](https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/llama3)
 for a reference implementation. Create a `batch_processor.py` with your own
 `BatchProcessor` subclass only when your model needs batching logic that no
@@ -511,9 +514,11 @@ You can override `calculate_max_seq_len()` (on the architecture config) or
 
 ### When to customize `ModelInputs`
 
-The default `ModelInputs` handles token IDs, position IDs, attention masks, and
-KV cache inputs, which covers standard decoder-only models. Subclass it when the
-forward pass needs tensors beyond those:
+The base `ModelInputs` carries the KV cache inputs, the LoRA buffers, the vision
+seam's embeddings and scatter indices, and hidden states. Each architecture
+declares its own token tensors on top: `Llama3Inputs` adds `tokens`,
+`input_row_offsets`, and `return_n_logits`. Subclass
+`ModelInputs` when the forward pass needs tensors beyond those:
 
 - models that process both text and image inputs, needing image tensors, pixel
   values, or image embeddings alongside text tokens;

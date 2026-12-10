@@ -229,8 +229,9 @@ compile-time parameter specifies the algorithm variant.
 
 The example defines the custom operation itself in Mojo, in the
 `kernels/matrix_multiplication.mojo` file. The operation's `execute()` method
-takes each tensor argument as a generic type bounded by tensor traits (written
-compactly as `Some[Input & Tensor]`), projects them to
+takes its input tensors as a generic type bounded by tensor traits (written
+compactly as `Some[Input & Tensor]`) and its output as `Some[Output & Tensor]`,
+projects them to
 [`TileTensor`](/api/mojo/layout/tile_tensor/TileTensor/) views, and passes them
 to `run()`. The `run()` method hosts all of the setup code for branching
 execution based on whether the operation is running on CPU or GPU, and then
