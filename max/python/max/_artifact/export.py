@@ -14,12 +14,13 @@
 
 from __future__ import annotations
 
+import importlib
 import json
 import logging
 import multiprocessing
 import os
 import time
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
@@ -1372,6 +1373,7 @@ def checkpoint_tokenizer(
     if delegate is None:
         return None
     files: dict[str, HuggingFaceRef] = {}
+    on_disk: dict[str, Path] = {}
     for name in (
         "tokenizer.json",
         "tokenizer_config.json",
@@ -1379,6 +1381,7 @@ def checkpoint_tokenizer(
     ):
         if repo.repo_type == "local":
             if Path(repo.local_path, name).is_file():
+                on_disk[name] = Path(repo.local_path, name)
                 # A Hub repo read from a local snapshot keeps its Hub
                 # identity, pinned at the snapshot's commit rather than the
                 # requested branch. Only a plain local directory is
@@ -1405,6 +1408,7 @@ def checkpoint_tokenizer(
         # The cache keeps each file at snapshots/<commit>/<name>, which pins
         # the reference to the commit the weights resolved to.
         files[name] = HuggingFaceRef(repo.repo_id, Path(path).parent.name, name)
+        on_disk[name] = Path(path)
     template = delegate.chat_template
     templates: dict[str, str | Path] = (
         {"default": template}
@@ -1420,11 +1424,117 @@ def checkpoint_tokenizer(
         family=family,
         flavor=flavor,
         files=files,
-        chat_templates=templates,
+        chat_templates=_patch_templates(
+            repo.repo_id, family, flavor, templates
+        ),
         vocab_size=vocab_size,
         sampleable_vocab_size=sampleable,
         eos_token_ids=tuple(sorted(tokenizer.eos_token_ids)),
+        tables=_compile_tables(repo.repo_id, family, flavor, on_disk),
+        descriptor=_family_descriptor(repo.repo_id, family, flavor),
     )
+
+
+def _patch_templates(
+    model: str,
+    family: str | None,
+    flavor: str | None,
+    templates: Mapping[str, str | Path],
+) -> dict[str, str | Path]:
+    """Returns the chat templates with the fast tokenizer family's patches.
+
+    The artifact then carries the template that is served. The patches are
+    idempotent, so the reader patching it again changes nothing. A build
+    without the fast tokenizer writes the templates unchanged, and so does a
+    template the family's patches do not fit: the reader decides how to serve
+    it, as it does for a template that diverges from the family's own.
+    """
+    patch = _fast_tokenizer_function("patch_chat_template")
+    if patch is None:
+        return dict(templates)
+    patched: dict[str, str | Path] = {}
+    for name, template in templates.items():
+        text = template.read_text() if isinstance(template, Path) else template
+        try:
+            out = patch(model, text, family=family, flavor=flavor)
+        except ValueError as e:
+            logger.warning("Chat template %r left unpatched: %s", name, e)
+            patched[name] = template
+            continue
+        assert isinstance(out, str)
+        patched[name] = template if out == text else out
+    return patched
+
+
+def _family_descriptor(
+    model: str, family: str | None, flavor: str | None
+) -> str | None:
+    """Returns the descriptor of a tokenizer family registered at run time.
+
+    Returns ``None`` for a built-in family and for a build without the fast
+    tokenizer.
+    """
+    descriptor = _fast_tokenizer_function("family_descriptor")
+    if descriptor is None:
+        return None
+    out = descriptor(model, family=family, flavor=flavor)
+    assert out is None or isinstance(out, str)
+    return out
+
+
+def _compile_tables(
+    model: str,
+    family: str | None,
+    flavor: str | None,
+    files: Mapping[str, Path],
+) -> bytes | None:
+    """Returns the fast tokenizer's tables compiled from the checkpoint's files.
+
+    Returns ``None``, and logs why, for a family with no tables (Universal),
+    a build without the fast tokenizer, or a checkpoint whose files the
+    family's recipe refuses. Serving then compiles them into the tables
+    cache, or uses Universal.
+    """
+    compile_tables = _fast_tokenizer_function("compile_tables")
+    if compile_tables is None:
+        logger.info(
+            "No tokenizer tables in the artifact: this build does not ship"
+            " the fast tokenizer."
+        )
+        return None
+    try:
+        tables = compile_tables(
+            model,
+            {name: str(path) for name, path in files.items()},
+            family=family,
+            flavor=flavor,
+        )
+    except RuntimeError as e:
+        logger.warning("No tokenizer tables in the artifact: %s", e)
+        return None
+    assert tables is None or isinstance(tables, bytes)
+    if tables is None:
+        logger.info(
+            "No tokenizer tables in the artifact: %s uses the universal"
+            " tokenizer.",
+            model,
+        )
+    return tables
+
+
+def _fast_tokenizer_function(name: str) -> Callable[..., object] | None:
+    """Returns the fast tokenizer's function *name*.
+
+    Returns ``None`` in a build that does not ship the fast tokenizer.
+    """
+    try:
+        module = importlib.import_module("fast_tokenizer")
+    except ModuleNotFoundError as e:
+        # A missing dependency inside the shipped module is a broken build.
+        if e.name != "fast_tokenizer":
+            raise
+        return None
+    return getattr(module, name, None)
 
 
 def _vocab_bounds(

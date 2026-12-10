@@ -45,6 +45,12 @@ class ChatEncoder(Protocol):
 
     It is built with no arguments, and encodes text exactly as one
     ``tokenizer.json`` does with ``add_special_tokens=False``.
+
+    A class that needs data compiled from the checkpoint also defines the
+    static methods ``tokenizer_json_sha256()`` and
+    ``install_tables_from(checkpoint_dir)``. :func:`load_chat_encoder` calls
+    the second, with the directory that holds the checkpoint's
+    ``tokenizer.json``, before it builds an encoder whose digest matches.
     """
 
     def tokenizer_json_sha256(self) -> str:
@@ -69,13 +75,10 @@ def _why_not_eligible(
     """Returns why ``encoder`` cannot encode this checkpoint's prompts."""
     if not isinstance(encoder, ChatEncoder):
         return "it is not a chat encoder"
-    try:
-        path = cached_file(model_path, "tokenizer.json", revision=revision)
-    except OSError:
-        path = None
+    path = _tokenizer_json_path(model_path, revision)
     if path is None:
         return "the checkpoint has no tokenizer.json"
-    on_disk = Path(path).read_bytes()
+    on_disk = path.read_bytes()
     if hashlib.sha256(on_disk).hexdigest() != encoder.tokenizer_json_sha256():
         return "the checkpoint's tokenizer.json is not the one it encodes as"
     backend = getattr(delegate, "backend_tokenizer", None)
@@ -85,6 +88,47 @@ def _why_not_eligible(
     if any(loaded.get(key) != saved.get(key) for key in _ENCODE_SECTIONS):
         return "the HuggingFace tokenizer does not encode as its tokenizer.json"
     return None
+
+
+def _tokenizer_json_path(model_path: str, revision: str | None) -> Path | None:
+    """Returns the local path of the checkpoint's ``tokenizer.json``."""
+    try:
+        path = cached_file(model_path, "tokenizer.json", revision=revision)
+    except OSError:
+        return None
+    return None if path is None else Path(path)
+
+
+def _build_encoder(
+    encoder_class: type, model_path: str, revision: str | None
+) -> tuple[object | None, str | None]:
+    """Builds an encoder of *encoder_class*, or returns why it cannot.
+
+    Installs the encoder's tables first when the class asks for them and
+    the checkpoint's ``tokenizer.json`` is the one it encodes as.
+    """
+    install = getattr(encoder_class, "install_tables_from", None)
+    if install is not None:
+        expected = getattr(encoder_class, "tokenizer_json_sha256", None)
+        if expected is None:
+            return None, "it installs tables but names no tokenizer.json digest"
+        path = _tokenizer_json_path(model_path, revision)
+        if path is None:
+            return None, "the checkpoint has no tokenizer.json"
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        if digest != expected():
+            return (
+                None,
+                "the checkpoint's tokenizer.json is not the one it encodes as",
+            )
+        try:
+            install(path.parent)
+        except RuntimeError as e:
+            return None, f"its tables could not be installed: {e}"
+    try:
+        return encoder_class(), None
+    except RuntimeError as e:
+        return None, f"it could not be built: {e}"
 
 
 def _encoder_class(impl: str) -> tuple[type | None, str | None]:
@@ -130,14 +174,19 @@ def load_chat_encoder(
     uses only that one.
 
     Returns ``None``, so chat prompts encode with the HuggingFace tokenizer,
-    when this build doesn't ship the encoder, the name is not a class, or it
-    doesn't encode exactly as this checkpoint's tokenizer. A named encoder
+    when this build doesn't ship the encoder, the name is not a class, the
+    encoder's tables cannot be installed, or it doesn't encode exactly as
+    this checkpoint's tokenizer. A named encoder
     warns then.
     """
     for impl in (tokenizer_impl,) if tokenizer_impl else DEFAULT_CHAT_ENCODERS:
+        encoder: object | None = None
         encoder_class, reason = _encoder_class(impl)
         if encoder_class is not None:
-            encoder = encoder_class()
+            encoder, reason = _build_encoder(
+                encoder_class, model_path, revision
+            )
+        if encoder is not None:
             reason = _why_not_eligible(encoder, delegate, model_path, revision)
             if reason is None:
                 assert isinstance(encoder, ChatEncoder)

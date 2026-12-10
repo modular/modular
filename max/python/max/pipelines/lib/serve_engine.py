@@ -44,7 +44,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
-from max._artifact.metadata import ARTIFACT_VERSION, ArtifactMetadata
+from max import _core
+from max._artifact.metadata import ArtifactMetadata, check_format_version
 from max._artifact.value_types import (
     ARTIFACT_SUFFIX,
     METADATA_FILE_NAME,
@@ -595,12 +596,7 @@ def artifact_pipeline_args(
             f"{METADATA_FILE_NAME}"
         )
     metadata = ArtifactMetadata.from_dict(json.loads(metadata_file.read_text()))
-    if metadata.artifact_version != ARTIFACT_VERSION:
-        raise ArtifactError(
-            f"{artifact} is artifact format version "
-            f"{metadata.artifact_version}, but this max serve reads version "
-            f"{ARTIFACT_VERSION}; export it again with this MAX build"
-        )
+    check_format_version(artifact, metadata, _core.__version__)
     inputs = metadata.export_inputs or {}
     recorded = inputs.get("pipeline")
     if not isinstance(recorded, dict):

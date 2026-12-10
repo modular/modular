@@ -406,7 +406,7 @@ def _install_mach(monkeypatch: pytest.MonkeyPatch, reason: str | None) -> None:
     )
     fast_tokenizer = ModuleType("fast_tokenizer_worker")
     fast_tokenizer.FastTokenizer = _FastCodePointTokenizer  # type: ignore[attr-defined]
-    fast_tokenizer.serves = lambda model_path, artifact: True  # type: ignore[attr-defined]
+    fast_tokenizer.serves = lambda model_path, artifact, revision: True  # type: ignore[attr-defined]
     monkeypatch.setattr(
         max_tokenizer, "_fast_tokenizer_module", lambda: fast_tokenizer
     )

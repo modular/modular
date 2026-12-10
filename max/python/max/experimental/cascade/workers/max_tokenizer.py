@@ -166,7 +166,9 @@ def make_tokenizer_worker(
         if (
             not custom_template
             and fast is not None
-            and fast.serves(model_path, artifact)
+            and fast.serves(
+                model_path, artifact, hf.revision if hf is not None else None
+            )
         ):
             return cast(
                 TokenizerWorker,

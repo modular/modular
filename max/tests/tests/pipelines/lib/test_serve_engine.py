@@ -523,7 +523,7 @@ def test_artifact_args_refuse_what_the_artifact_fixes(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("version", "inputs", "message"),
     [
-        (ARTIFACT_VERSION - 1, {}, "export it again"),
+        (ARTIFACT_VERSION - 1, {}, "Regenerate the artifact"),
         (
             ARTIFACT_VERSION,
             {"pipeline_parallel_partition": [10, 10]},

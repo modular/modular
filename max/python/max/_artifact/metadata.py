@@ -20,14 +20,68 @@ from dataclasses import dataclass
 from .codec import ref_from_dict, ref_to_dict
 from .value_types import ArtifactError, HuggingFaceRef, JsonValue
 
-ARTIFACT_VERSION = 3
+ARTIFACT_VERSION = 4
 """The artifact format version written at export and required at load.
 
-Version 2 records the parallel layout, the capture limits and the
-speculative facts in ``engine_config``, and stores the overlap helpers as
-``model`` roles. Version 3 adds each KV cache's dispatch descriptor, which an
-engine needs to boot. An artifact of another version is re-exported, not read.
+An artifact of another version is re-exported, not read.
+:data:`FORMAT_CHANGES` says what each version changed.
 """
+
+FORMAT_CHANGES: Mapping[int, str] = {
+    2: (
+        "engine_config records the parallel layout, the capture limits and"
+        " the speculative facts, and the overlap helpers are model roles"
+    ),
+    3: "each KV cache records the dispatch descriptor an engine boots with",
+    4: (
+        "the fast-tokenizer tables live in the artifact, beside the LICENSE"
+        " and README.md every artifact carries"
+    ),
+}
+"""What each artifact format version changed, keyed by version.
+
+A bump adds its entry, so a refused artifact's message names every change
+since the version it was exported in. The Mach engine and the orchestrator
+keep the same table.
+"""
+
+
+def check_format_version(
+    where: object, metadata: ArtifactMetadata, max_version: str
+) -> None:
+    """Refuses an artifact of another format version, saying why.
+
+    Args:
+        where: The artifact, as the message names it.
+        metadata: The artifact's metadata.
+        max_version: The version of the MAX reading it.
+
+    Raises:
+        ArtifactError: If the artifact is not of :data:`ARTIFACT_VERSION`.
+    """
+    version = metadata.artifact_version
+    if version == ARTIFACT_VERSION:
+        return
+    current = f"this MAX ({max_version}, format {ARTIFACT_VERSION})"
+    exported = (
+        f"{where} was exported by MAX {metadata.max_version} in artifact"
+        f" format {version}"
+    )
+    if version > ARTIFACT_VERSION:
+        raise ArtifactError(
+            f"{exported}, which {current} cannot read. Upgrade MAX, or export"
+            " the artifact with this version."
+        )
+    changes = "; ".join(
+        FORMAT_CHANGES[v]
+        for v in range(version + 1, ARTIFACT_VERSION + 1)
+        if v in FORMAT_CHANGES
+    )
+    raise ArtifactError(
+        f"{exported}. The artifact format has changed significantly since,"
+        f" and {current} reads only the new one: {changes}. Regenerate the"
+        " artifact with `max export` from this version of MAX."
+    )
 
 
 @dataclass(frozen=True)

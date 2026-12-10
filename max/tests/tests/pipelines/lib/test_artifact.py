@@ -61,11 +61,19 @@ from max._artifact.kv_cache import (
     RecurrentStateCache,
     StateRegion,
 )
-from max._artifact.metadata import ARTIFACT_VERSION, ArtifactMetadata
+from max._artifact.metadata import (
+    ARTIFACT_VERSION,
+    FORMAT_CHANGES,
+    ArtifactMetadata,
+)
 from max._artifact.model_artifact import ModelArtifact
 from max._artifact.pipeline_modules import PipelineModules
 from max._artifact.sampling_defaults import SamplingDefaults
-from max._artifact.serialization import deserialize, serialize
+from max._artifact.serialization import (
+    deserialize,
+    max_license_text,
+    serialize,
+)
 from max._artifact.tokenizer import Tokenizer
 from max._artifact.value_types import JsonValue, decode_float, sha256_file
 from max._artifact.vision import VisionMetadata
@@ -270,6 +278,8 @@ def test_metadata(tmp_path: Path) -> None:
     assert metadata["artifact_version"] == ARTIFACT_VERSION
     assert metadata["model_sources"] == []
     assert metadata["files"] == {
+        "LICENSE": sha256_file(dest / "LICENSE"),
+        "README.md": sha256_file(dest / "README.md"),
         "artifact.json": sha256_file(dest / "artifact.json"),
         "x.txt": sha256_file(dest / "x.txt"),
     }
@@ -470,6 +480,10 @@ def test_identical_files_deduplicated(tmp_path: Path) -> None:
         lambda d: (d / "x.txt").unlink(),
         lambda d: (d / "artifact.json").write_text("{}"),
         lambda d: (d / "metadata.json").unlink(),
+        lambda d: (d / "LICENSE").write_text("altered"),
+        lambda d: (d / "LICENSE").unlink(),
+        lambda d: (d / "LICENSE").rename(d / "moved"),
+        lambda d: (d / "README.md").unlink(),
     ],
 )
 def test_corrupt_artifact_rejected(
@@ -552,6 +566,9 @@ def test_invalid_values_rejected(
         "metadata.json",
         "Artifact.JSON",
         "artifact.json/x",
+        "LICENSE",
+        "license",
+        "README.md",
     ],
 )
 def test_invalid_file_names_rejected(name: str) -> None:
@@ -1677,12 +1694,74 @@ def test_a_leaf_that_shares_its_pages_omits_request_private(
     assert deserialize(dest).kv_cache == KV_CACHE
 
 
-def test_another_format_version_is_refused(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("version", "message"),
+    [
+        (
+            ARTIFACT_VERSION - 1,
+            "changed significantly since.*fast-tokenizer tables.*Regenerate"
+            " the artifact with `max export` from this version of MAX",
+        ),
+        (ARTIFACT_VERSION + 1, "cannot read. Upgrade MAX"),
+    ],
+)
+def test_another_format_version_is_refused(
+    tmp_path: Path, version: int, message: str
+) -> None:
     dest = serialize(ModelArtifact(kv_cache=KV_CACHE), tmp_path / "a")
     metadata = json.loads((dest / "metadata.json").read_text())
-    metadata["artifact_version"] = ARTIFACT_VERSION - 1
+    metadata["artifact_version"] = version
     (dest / "metadata.json").write_text(json.dumps(metadata))
-    with pytest.raises(ArtifactError, match="format version"):
+    with pytest.raises(ArtifactError, match=message):
+        deserialize(dest)
+
+
+def test_every_format_version_names_its_change() -> None:
+    assert set(FORMAT_CHANGES) == set(range(2, ARTIFACT_VERSION + 1))
+
+
+def test_license_is_the_max_license(tmp_path: Path) -> None:
+    dest = serialize(_artifact(), tmp_path / "a")
+    assert (dest / "LICENSE").read_bytes() == max_license_text()
+    assert b"MAX" in max_license_text()
+
+
+def test_readme_lists_every_file_once_with_its_license(tmp_path: Path) -> None:
+    tokenizer = Tokenizer(
+        family="gemma4",
+        flavor="thinking",
+        files={"tokenizer.json": TOKENIZER_REF},
+        chat_templates={"default": "{{ messages }}"},
+        vocab_size=8,
+        sampleable_vocab_size=8,
+        eos_token_ids=(1,),
+        tables=b"tables",
+    )
+    dest = serialize(ModelArtifact(tokenizer=tokenizer), tmp_path / "a")
+    readme = (dest / "README.md").read_text()
+    metadata = json.loads((dest / "metadata.json").read_text())
+    listed = [
+        line.removeprefix("- `").removesuffix("`")
+        for line in readme.splitlines()
+        if line.startswith("- `")
+    ]
+    assert sorted(listed) == sorted([*metadata["files"], "metadata.json"])
+    max_part, checkpoint_part = readme.split("copied from the model")
+    assert "`tokenizer/tables.blob`" in max_part
+    assert "`tokenizer/chat_templates/default.jinja`" in checkpoint_part
+    assert "Never alter or remove `LICENSE`" in readme
+    assert f"org/model at revision {MODEL_REVISION}" in readme
+
+
+def test_an_artifact_without_its_license_listed_is_refused(
+    tmp_path: Path,
+) -> None:
+    dest = serialize(_artifact(), tmp_path / "a")
+    metadata = json.loads((dest / "metadata.json").read_text())
+    del metadata["files"]["LICENSE"]
+    (dest / "metadata.json").write_text(json.dumps(metadata))
+    (dest / "LICENSE").unlink()
+    with pytest.raises(ArtifactError, match="does not list LICENSE"):
         deserialize(dest)
 
 
@@ -1716,8 +1795,10 @@ def test_tokenizer_round_trip(tmp_path: Path) -> None:
         vocab_size=262144,
         sampleable_vocab_size=262144,
         eos_token_ids=(1, 106),
+        tables=b"compiled tables",
     )
     dest = serialize(ModelArtifact(tokenizer=tokenizer), tmp_path / "a")
+    assert (dest / "tokenizer/tables.blob").read_bytes() == b"compiled tables"
     sections = json.loads((dest / "artifact.json").read_text())
     assert sections["tokenizer"] == {
         "family": "gemma4",
@@ -1737,9 +1818,11 @@ def test_tokenizer_round_trip(tmp_path: Path) -> None:
         "vocab_size": 262144,
         "sampleable_vocab_size": 262144,
         "eos_token_ids": [1, 106],
+        "tables": {"$file": "tokenizer/tables.blob"},
     }
     metadata = json.loads((dest / "metadata.json").read_text())
     assert "tokenizer/chat_templates/default.jinja" in metadata["files"]
+    assert "tokenizer/tables.blob" in metadata["files"]
     assert not any(
         name.startswith("tokenizer/tokenizer") for name in metadata["files"]
     )
@@ -1753,6 +1836,7 @@ def test_tokenizer_round_trip(tmp_path: Path) -> None:
         vocab_size=262144,
         sampleable_vocab_size=262144,
         eos_token_ids=(1, 106),
+        tables=dest / "tokenizer/tables.blob",
     )
 
 
