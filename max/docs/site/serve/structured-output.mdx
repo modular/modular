@@ -26,9 +26,15 @@ To use structured output, serve a text generation model with the
 
 ```bash
 max serve \
-  --model "google/gemma-4-31B-it" \
-  --enable-structured-output
+  --model "Qwen/Qwen3.8-27B" \
+  --enable-structured-output \
+  --structured-output-any-whitespace
 ```
+
+By default, MAX constrains responses to compact JSON with no whitespace between
+JSON tokens. The `--structured-output-any-whitespace` flag lets the model add
+whitespace, such as newlines and indentation. Qwen3.8 writes more accurate JSON
+when it can add whitespace.
 
 Once the server is running, you can request structured output through the
 [`/v1/chat/completions`](/rest-api/create-chat-completion/) endpoint in the
@@ -80,7 +86,7 @@ from openai import OpenAI
 client = OpenAI(base_url="http://localhost:8000/v1", api_key="EMPTY")
 
 response = client.chat.completions.create(
-    model="google/gemma-4-31B-it",
+    model="Qwen/Qwen3.8-27B",
     messages=[
         {
             "role": "system",
@@ -102,7 +108,8 @@ response = client.chat.completions.create(
             ],
         },
     ],
-    max_completion_tokens=300,
+    max_completion_tokens=1024,
+    extra_body={"reasoning": {"enabled": False}},
     response_format={
         "type": "json_schema",
         "json_schema": {
@@ -139,7 +146,7 @@ print(response.choices[0].message.content)
 curl http://localhost:8000/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "google/gemma-4-31B-it",
+    "model": "Qwen/Qwen3.8-27B",
     "messages": [
       {
         "role": "system",
@@ -161,7 +168,8 @@ curl http://localhost:8000/v1/chat/completions \
         ]
       }
     ],
-    "max_completion_tokens": 300,
+    "max_completion_tokens": 1024,
+    "reasoning": {"enabled": false},
     "response_format": {
       "type": "json_schema",
       "json_schema": {
@@ -198,26 +206,20 @@ following:
 
 ```output
 {
-  "description": "A full-body shot of Peter Rabbit, the fictional character, standing on a dirt path. He is dressed in a blue jacket with brass buttons over a white shirt and a small yellow tie. He also wears brown pants and appears to be holding a small basket. The background consists of a rustic stone house with a thatched roof, a winding dirt road, green fields, and rolling hills under a bright sky. Wildflowers in shades of purple and white line the path in the foreground.",
+  "description": "The image features an anthropomorphic rabbit standing on a dirt path in a lush, pastoral landscape. The rabbit is depicted with realistic fur, large upright ears, and expressive dark eyes. It is dressed in vintage-style clothing: a light blue double-breasted coat with brown buttons, a brown vest underneath, a white collared shirt, and a small brown bow tie. The rabbit also wears beige trousers and stands upright on two legs, casting a soft shadow on the ground. In the background, there is a rustic stone cottage with a thatched roof to the left, rolling green hills, scattered trees, and a wooden fence lining the path. Wildflowers, including daisies and pink blossoms, bloom along the edges of the path. The sky is partly cloudy, suggesting a bright daytime setting. The overall style is highly detailed and cinematic, resembling a scene from a high-budget animated or live-action fantasy film.",
   "subjects": [
-    "rabbit",
-    "house",
-    "path",
-    "fields",
-    "hills",
-    "flowers",
-    "basket"
+    "Rabbit"
   ],
   "colors": [
-    "blue",
-    "brown",
-    "green",
-    "white",
-    "yellow",
-    "purple"
+    "Light Blue",
+    "Brown",
+    "Green",
+    "Beige",
+    "White",
+    "Pink"
   ],
-  "setting": "Rural countryside",
-  "mood": "Whimsical, charming, idyllic"
+  "setting": "Outdoor",
+  "mood": "Soothing"
 }
 ```
 
@@ -248,7 +250,7 @@ class ImageAnalysis(BaseModel):
 
 
 completion = client.chat.completions.parse(
-    model="google/gemma-4-31B-it",
+    model="Qwen/Qwen3.8-27B",
     messages=[
         {
             "role": "system",
@@ -270,7 +272,8 @@ completion = client.chat.completions.parse(
             ],
         },
     ],
-    max_completion_tokens=300,
+    max_completion_tokens=1024,
+    extra_body={"reasoning": {"enabled": False}},
     response_format=ImageAnalysis,
 )
 
@@ -295,7 +298,7 @@ from openai import OpenAI
 client = OpenAI(base_url="http://localhost:8000/v1", api_key="EMPTY")
 
 response = client.chat.completions.create(
-    model="google/gemma-4-31B-it",
+    model="Qwen/Qwen3.8-27B",
     messages=[
         {
             "role": "system",
@@ -317,7 +320,8 @@ response = client.chat.completions.create(
             ],
         },
     ],
-    max_completion_tokens=300,
+    max_completion_tokens=1024,
+    extra_body={"reasoning": {"enabled": False}},
     response_format={"type": "json_object"},
 )
 
@@ -331,7 +335,7 @@ print(response.choices[0].message.content)
 curl http://localhost:8000/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "google/gemma-4-31B-it",
+    "model": "Qwen/Qwen3.8-27B",
     "messages": [
       {
         "role": "system",
@@ -353,7 +357,8 @@ curl http://localhost:8000/v1/chat/completions \
         ]
       }
     ],
-    "max_completion_tokens": 300,
+    "max_completion_tokens": 1024,
+    "reasoning": {"enabled": false},
     "response_format": { "type": "json_object" }
   }'
 ```

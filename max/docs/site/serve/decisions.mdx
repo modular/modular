@@ -19,11 +19,11 @@ invocation with arguments.
 
 Use the decisions API for the following question types.
 
-| Type     | Use it to                                                                                 | Main result                                                                                                        |
-|----------|-------------------------------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------|
-| `choice` | Select one option from a fixed set, such as a support team or issue category.             | `choice`: the selected option, and `probabilities`: a probability for each option.                                 |
-| `score`  | Rate input against ordered levels, such as issue severity.                                | `score`: the probability-weighted average of the level indices, and `probabilities`: a probability for each level. |
-| `yes_no` | Evaluate a condition with a binary answer, such as whether a customer requested a refund. | `probabilities`: probabilities for `yes` and `no`.                                                                 |
+| Type                   | Use it to                                                                                 | Main result                                                                                                        |
+|------------------------|-------------------------------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------|
+| [`choice`](#choice)    | Select one option from a fixed set, such as a support team or issue category.             | `choice`: the selected option, and `probabilities`: a probability for each option.                                 |
+| [`score`](#score)      | Rate input against ordered levels, such as issue severity.                                | `score`: the probability-weighted average of the level numbers, and `probabilities`: a probability for each level. |
+| [`yes_no`](#yes-or-no) | Evaluate a condition with a binary answer, such as whether a customer requested a refund. | `probabilities`: probabilities for `yes` and `no`.                                                                 |
 
 ## Send a request to `/v1/decisions`
 
@@ -62,7 +62,7 @@ curl -X POST http://localhost:8000/v1/decisions \
 The first request can take several seconds longer
 than later ones, because MAX compiles a small label-gather graph.
 
-## Understand the response
+### Understand the response
 
 The response includes an `answers` object with one entry for each question ID:
 
@@ -107,6 +107,74 @@ the prompt tokens across all questions because MAX scores each question as its
 own prompt. `completion_tokens` is always `0` because the endpoint doesn't
 generate text. For comprehensive information about the response body, see the
 [decisions API reference](/rest-api/create-decisions/).
+
+## Format each question type
+
+The example above shows the structure of a `choice` question and a `yes_no`
+question. The following sections explain how to format each question type, so
+you can send a request of any type.
+
+### Choice
+
+A `choice` question picks one option from a list. It needs an `options` array
+of 2 to 26 options. Each option has a `name` and an optional `description` that
+helps the model tell the options apart.
+
+```json
+{
+  "id": "team",
+  "type": "choice",
+  "question": "Which team should handle this?",
+  "options": [
+    {"name": "billing", "description": "Charges and refunds"},
+    {"name": "technical", "description": "Bugs and outages"},
+    {"name": "other"}
+  ]
+}
+```
+
+The answer's `probabilities` uses the option names as keys, and its `choice`
+holds the most probable option.
+
+### Score
+
+A `score` question rates the input on an ordered scale. It needs a `levels`
+array of 2 to 10 level descriptions, ordered from lowest to highest.
+
+```json
+{
+  "id": "urgency",
+  "type": "score",
+  "question": "How urgent is this ticket?",
+  "levels": ["Not urgent", "Somewhat urgent", "Urgent", "Critical"]
+}
+```
+
+MAX labels the levels in order, starting at `0`, and asks the model for the
+number of one level.
+
+The answer's `probabilities` uses the level numbers as keys. Its `score` is the
+probability-weighted average of the level numbers. For example, a `score` of
+`1.5` for this question means that the model rated the ticket between
+`Somewhat urgent` and `Urgent`.
+
+### Yes or no
+
+A `yes_no` question checks whether a statement about the input is true. It
+needs only the `question`. You can also add `yes` and `no` descriptions that
+tell the model what each answer means.
+
+```json
+{
+  "id": "refund",
+  "type": "yes_no",
+  "question": "Is a refund requested?",
+  "yes": "The customer asks for money back.",
+  "no": "The customer asks for anything else."
+}
+```
+
+The answer's `probabilities` has a `yes` key and a `no` key.
 
 ## Serve a decider model
 

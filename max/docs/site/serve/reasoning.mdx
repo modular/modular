@@ -37,7 +37,7 @@ Install the `max` CLI:
 Start a model that supports reasoning:
 
 ```bash
-max serve --model google/gemma-4-31B-it
+max serve --model Qwen/Qwen3.8-27B
 ```
 
 The server is ready when you see this message:
@@ -62,9 +62,12 @@ client = OpenAI(
 )
 
 response = client.chat.completions.create(
-    model="google/gemma-4-31B-it",
+    model="Qwen/Qwen3.8-27B",
     messages=[
-        {"role": "user", "content": "Where was the 2020 World Series played?"}
+        {
+            "role": "user",
+            "content": "In one sentence, what does a KV cache store during LLM inference?",
+        }
     ],
     extra_body={"reasoning": {"enabled": True}},
 )
@@ -79,11 +82,11 @@ print("Answer:", response.choices[0].message.content)
 curl http://0.0.0.0:8000/v1/chat/completions \
     -H "Content-Type: application/json" \
     -d '{
-        "model": "google/gemma-4-31B-it",
+        "model": "Qwen/Qwen3.8-27B",
         "messages": [
             {
             "role": "user",
-            "content": "Where was the 2020 World Series played?"
+            "content": "In one sentence, what does a KV cache store during LLM inference?"
             }
         ],
         "reasoning": { "enabled": true }
@@ -97,34 +100,60 @@ The response includes the model's reasoning in the `reasoning` field:
 
 ```json
 {
-  "id": "18b0abd2d2fd463ea43efe2c147bcac0",
+  "id": "d6e82eae158f40d0bef7c012af3ef994",
   "choices": [
     {
       "finish_reason": "stop",
       "index": 0,
       "message": {
+        "content": "\n\nIt stores the attention key and value tensors for previously processed tokens, so each new token can attend to the past without recomputing them.",
         "role": "assistant",
-        "reasoning": "The user asks where the 2020 World Series was played.",
-        "content": "The 2020 World Series was played at Globe Life Field."
+        "reasoning": "We need answer user: \"In one sentence, what does a KV cache store during LLM inference?\" Need concise one sentence. Need final one sentence. Content: KV cache stores key and value vectors from attention for previous tokens/positions so model doesn't recompute them for each new token. Ensure one sentence. Maybe: \"It stores the per-token attention key and value tensors (usually across layers/heads) computed for previously generated tokens so new tokens can attend to the past without recomputation.\" That's one sentence. Need final only one sentence.\n"
       }
     }
   ],
-  "created": 1743543698,
-  "model": "google/gemma-4-31B-it",
+  "created": 1796920121,
+  "model": "Qwen/Qwen3.8-27B",
   "object": "chat.completion",
   "usage": {
-    "completion_tokens": 64,
-    "prompt_tokens": 24,
-    "total_tokens": 88,
+    "completion_tokens": 143,
+    "prompt_tokens": 67,
+    "total_tokens": 210,
     "completion_tokens_details": {
-      "reasoning_tokens": 42
+      "reasoning_tokens": 113
+    },
+    "prompt_tokens_details": {
+      "cached_tokens": 0
     }
   }
 }
 ```
 
+This example omits fields that are `null` or empty.
+
 The `usage.completion_tokens_details.reasoning_tokens` field reports the number
 of completion tokens the model used for reasoning.
+
+### Stream reasoning
+
+When you stream a response, MAX sends the reasoning in the `reasoning` field of
+each chunk's `delta`. Chunks with `reasoning` come first, followed by chunks
+with `content`. For example, the stream for the question "What is 2+2?" looks
+like this:
+
+```output
+data: {"id":"6208856f2d37410d815f0eedb318db65","choices":[{"delta":{"role":"assistant","reasoning":"We"},"index":0}],"created":1796750903,"model":"Qwen/Qwen3.8-27B","object":"chat.completion.chunk"}
+
+data: {"id":"6208856f2d37410d815f0eedb318db65","choices":[{"delta":{"role":"assistant","reasoning":" need answer simple. Then final concise. User asks"},"index":0}],"created":1796750904,"model":"Qwen/Qwen3.8-27B","object":"chat.completion.chunk"}
+
+data: {"id":"6208856f2d37410d815f0eedb318db65","choices":[{"delta":{"role":"assistant","reasoning":" What is 2+2? Answer 4"},"index":0}],"created":1796750904,"model":"Qwen/Qwen3.8-27B","object":"chat.completion.chunk"}
+
+data: {"id":"6208856f2d37410d815f0eedb318db65","choices":[{"delta":{"role":"assistant","reasoning":".\n"},"index":0}],"created":1796750904,"model":"Qwen/Qwen3.8-27B","object":"chat.completion.chunk"}
+
+data: {"id":"6208856f2d37410d815f0eedb318db65","choices":[{"delta":{"content":"\n\n4","role":"assistant"},"index":0,"finish_reason":"stop"}],"created":1796750904,"model":"Qwen/Qwen3.8-27B","object":"chat.completion.chunk"}
+
+data: [DONE]
+```
 
 ## Configuration
 
@@ -168,7 +197,7 @@ on reasoning:
 
 ```json
 {
-  "model": "google/gemma-4-31B-it",
+  "model": "Qwen/Qwen3.8-27B",
   "messages": [
     {"role": "user", "content": "What is 2+2?"}
   ],
@@ -195,7 +224,7 @@ tokens and answer tokens. To use a different temperature for tokens inside
 
 ```json
 {
-  "model": "google/gemma-4-31B-it",
+  "model": "Qwen/Qwen3.8-27B",
   "messages": [
     {"role": "user", "content": "Explain quantum entanglement."}
   ],
@@ -207,7 +236,7 @@ tokens and answer tokens. To use a different temperature for tokens inside
 You can also set a server-level default with `--thinking-temperature`:
 
 ```bash
-max serve --model google/gemma-4-31B-it --thinking-temperature 0.2
+max serve --model Qwen/Qwen3.8-27B --thinking-temperature 0.2
 ```
 
 The request-level setting takes precedence over the server-level setting.
@@ -215,18 +244,18 @@ The request-level setting takes precedence over the server-level setting.
 ### Override the reasoning parser
 
 Each model architecture declares a default reasoning parser that extracts
-thinking blocks from the model's output. You can override this with the
-`--reasoning-parser` flag:
+thinking blocks from the model's output. MAX logs the parser when the server
+starts:
 
-```bash
-max serve --model google/gemma-4-31B-it --reasoning-parser gemma4
+```output
+Defaulting reasoning parser to 'qwen3_5' for architecture Qwen3_5ForConditionalGeneration_ModuleV3. Override with --reasoning-parser, or pass --reasoning-parser=none to disable.
 ```
 
-To disable reasoning parsing entirely, even when the architecture declares a
-default parser, pass `"none"`:
+You can override the default with the `--reasoning-parser` flag. To disable
+reasoning parsing entirely, pass `"none"`:
 
 ```bash
-max serve --model google/gemma-4-31B-it --reasoning-parser none
+max serve --model Qwen/Qwen3.8-27B --reasoning-parser none
 ```
 
 When you disable reasoning parsing, any thinking markup the model produces
@@ -239,7 +268,7 @@ serving APIs may look for a field named `reasoning_content` instead. To use
 that name in responses, start the server with `--emit-reasoning-content`:
 
 ```bash
-max serve --model google/gemma-4-31B-it --emit-reasoning-content
+max serve --model Qwen/Qwen3.8-27B --emit-reasoning-content
 ```
 
 Requests also accept the `reasoning_content` name, so you can send a previous

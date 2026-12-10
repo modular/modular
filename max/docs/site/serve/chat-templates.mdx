@@ -181,9 +181,12 @@ variables:
 MAX gets the values for these variables from the model's
 `tokenizer_config.json` file on Hugging Face.
 
-If `tokenizer_config.json` defines a special token that the list above doesn't
-include, MAX doesn't expose it as a template variable. To use that token
-in your template, specify its value directly instead of its key.
+MAX also exposes any other special token that `tokenizer_config.json` defines,
+such as the `image_token` of a vision model. Your template can reference each
+one by its name.
+
+MAX doesn't expose the tokens in the `additional_special_tokens` list. To use
+one of those tokens in your template, specify its value directly.
 
 ### User-defined variables
 
