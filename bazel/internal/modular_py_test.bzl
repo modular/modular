@@ -12,6 +12,14 @@ load(":py_imports.bzl", "compute_py_imports")
 load(":py_repl.bzl", "py_repl")
 load(":pytest_record.bzl", "pytest_record")
 
+def _is_test_src(src):
+    """Whether a src is a pytest module, for a same-package path or a label.
+
+    A src may be a file of another package, written `//pkg:name.py`; pytest
+    discovers it by its file name either way.
+    """
+    return src.replace(":", "/").split("/")[-1].startswith("test_")
+
 def _get_manual_srcs(tags, per_test_tags, srcs):
     # Srcs that default builds skip, so mypy has to see them via a separate
     # library. A no-mypy suppression opts out, at either granularity.
@@ -311,7 +319,7 @@ def modular_py_test(
     for src in srcs:
         if name == src.split("/")[0]:
             fail("modular_py_test targets cannot have the same 'name' as a directory: {}. Rename the bazel target or the directory".format(name))
-        if src.split("/")[-1].startswith("test_"):
+        if _is_test_src(src):
             has_test = True
 
     if not main and not has_test:
@@ -357,8 +365,8 @@ def modular_py_test(
     hf_env = {"HF_ESCAPES_SANDBOX": "1"} if "requires-network" in tags else {}
     extra_env |= hf_env
 
-    test_srcs = [src for src in srcs if src.split("/")[-1].startswith("test_")]
-    non_test_srcs = [src for src in srcs if not src.split("/")[-1].startswith("test_")]
+    test_srcs = [src for src in srcs if _is_test_src(src)]
+    non_test_srcs = [src for src in srcs if not _is_test_src(src)]
     extra_env |= GPU_TEST_ENV
 
     modular_py_venv(
