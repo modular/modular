@@ -26,6 +26,8 @@ struct M_driver_memory {
   // True only for pinned host allocations, whose `ptr` is host-dereferenceable.
   bool hostAccessible = false;
   void *registeredHost = nullptr;
+  // Nonzero for a range from M_driver_memory_reserve.
+  uint64_t reservedSize = 0;
 
   M_driver_status_t getProperty(llvm::StringRef name, void *value) {
     if (name == M_DRIVER_MEMORY_PROPERTY_ADDRESS) {

@@ -98,6 +98,7 @@ M_driver_status_t M_driver_context::freePinned(M_driver_memory_t memory) {
   ScopedContext scope(primaryCtx, device.driver.rawCuda);
   QUICK_RETURN_IF_ERROR(scope.status);
   auto &driver = device.driver.rawCuda;
+  // M_driver_vmm.h forbids passing a range here.
   void *ptr = memory->ptr;
   bool owning = memory->owning;
   delete memory;
@@ -118,9 +119,16 @@ M_driver_status_t M_driver_context::freeSync(M_driver_memory_t memory) {
   auto &driver = device.driver.rawCuda;
   CUdeviceptr devicePtr = reinterpret_cast<CUdeviceptr>(memory->ptr);
   bool owning = memory->owning;
+  uint64_t reservedSize = memory->reservedSize;
   delete memory;
   if (!owning)
     return M_DRIVER_STATUS_SUCCESS;
+  if (reservedSize != 0) {
+    if (CUresult r = driver.cuMemAddressFree(devicePtr, reservedSize);
+        r != CUDA_SUCCESS)
+      return cudaErrorStatus(&device.driver, r, "cuMemAddressFree");
+    return M_DRIVER_STATUS_SUCCESS;
+  }
   if (CUresult r = driver.cuMemFree(devicePtr); r != CUDA_SUCCESS)
     return cudaErrorStatus(&device.driver, r, "cuMemFree");
   return M_DRIVER_STATUS_SUCCESS;

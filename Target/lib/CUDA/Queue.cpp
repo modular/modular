@@ -74,6 +74,7 @@ M_driver_status_t M_driver_queue::freeAsync(M_driver_memory_t memory) {
   QUICK_RETURN_IF_ERROR(scope.status);
   auto &cuda = context.device.driver.rawCuda;
 
+  // M_driver_vmm.h forbids passing a range here.
   CUdeviceptr devicePtr = reinterpret_cast<CUdeviceptr>(memory->ptr);
   bool owning = memory->owning;
   delete memory;

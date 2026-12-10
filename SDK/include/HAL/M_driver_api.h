@@ -29,6 +29,7 @@
 #include "M_driver_queue.h"
 #include "M_driver_tma.h"
 #include "M_driver_trace_capture.h"
+#include "M_driver_vmm.h"
 
 /**
  * Standard status protocol

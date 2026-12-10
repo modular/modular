@@ -55,6 +55,7 @@ from max._driver.max_license.hal.extensions.traits import (
     SupportsOccupancyV1,
     SupportsTensorMapV1,
 )
+from max._driver.max_license.hal.extensions.vmm import RawPluginVmm
 from max._driver.max_license.hal.plugins import (
     M_DRIVER_INTERFACE_VERSION_MAJOR,
     M_DRIVER_INTERFACE_VERSION_MINOR,
@@ -104,6 +105,7 @@ def _bound_entries() -> Set[String]:
     _add_bindings[RawPluginTraceCapture](entries)
     _add_bindings[RawPluginHostRegister](entries)
     _add_bindings[RawPluginDevicePrint](entries)
+    _add_bindings[RawPluginVmm](entries)
     return entries^
 
 

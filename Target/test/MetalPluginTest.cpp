@@ -495,6 +495,7 @@ TEST_F(DriverPluginTest, OptionalGroups) {
   EXPECT_TRUE(completion_flag_reset_group.present());
   EXPECT_FALSE(completion_flag_address_group.present());
   EXPECT_TRUE(device_print_group.present());
+  EXPECT_FALSE(vmm_group.present());
 }
 
 // Requesting more dynamic threadgroup (shared) memory than the device supports

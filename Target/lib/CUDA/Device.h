@@ -19,6 +19,9 @@
 
 #include <cuda.h>
 
+#include <mutex>
+#include <vector>
+
 struct M_driver_device {
   M_driver_driver &driver;
   CUdevice deviceId;
@@ -36,6 +39,21 @@ struct M_driver_device {
   // False without native atomics, which spin-barrier collectives need.
   M_driver_status_t canAccessPeer(const M_driver_device &peer,
                                   bool *out_can_access) const;
+  // The same rule, for raw device ids.
+  static CUresult peerAccess(CUDALoader &cuda, CUdevice from, CUdevice to,
+                             bool *out_can_access, const char **failedCall);
+
+  // A granularity of 0 means the device cannot map memory.
+  struct Vmm {
+    CUmemAllocationProp prop = {};
+    uint64_t granularity = 0;
+    std::vector<CUmemAccessDesc> access;
+  };
+  const Vmm &vmm();
+
+private:
+  std::once_flag vmmOnce_;
+  Vmm vmm_;
 };
 
 #endif // TARGET_LIB_CUDA_DEVICE_H

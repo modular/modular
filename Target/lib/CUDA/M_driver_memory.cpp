@@ -87,6 +87,7 @@ M_driver_status_t M_driver_memory_unwrap(M_driver_context_t context,
   if (address == nullptr)
     return M_DRIVER_STATUS_INVALID_ARG;
 
+  // M_driver_vmm.h forbids passing a range here.
   memory->owning = false;
   *address = reinterpret_cast<uint64_t>(memory->ptr);
   return M_DRIVER_STATUS_SUCCESS;
