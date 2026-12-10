@@ -26,6 +26,7 @@ from typing import TypedDict
 from unittest.mock import Mock, mock_open, patch
 
 import msgspec
+import numpy as np
 import pytest
 from datasets import Dataset
 from huggingface_hub import errors as hf_hub_errors
@@ -86,6 +87,7 @@ from max.benchmark.benchmark_shared.datasets.nemotron_opencode import (
 from max.benchmark.benchmark_shared.datasets.random import (
     _PendingRequest,
     _PromptBuilder,
+    _RandomVocab,
     _TurnDraw,
 )
 from max.benchmark.benchmark_shared.datasets.source import (
@@ -129,6 +131,27 @@ def _round_trip_loader(
     revision: str | None,
 ) -> _RoundTripTokenizer:
     return _RoundTripTokenizer(model_max_length=model_max_length or 4096)
+
+
+class _PlaceholderTokenizer(_RoundTripTokenizer):
+    """Round-trip tokenizer whose IDs from 900 up decode to `<unusedN>`.
+
+    Like Gemma's placeholder tokens, each such ID re-encodes to many tokens.
+    """
+
+    def decode(
+        self, ids: list[int], skip_special_tokens: bool = False, **_: object
+    ) -> str:
+        return "".join(f"<unused{i}>" if i >= 900 else chr(i) for i in ids)
+
+
+def _placeholder_loader(
+    name_or_path: str,
+    model_max_length: int | None,
+    trust_remote_code: bool,
+    revision: str | None,
+) -> _PlaceholderTokenizer:
+    return _PlaceholderTokenizer(model_max_length=model_max_length or 4096)
 
 
 def _raising_loader(
@@ -590,6 +613,226 @@ def test_random_sample_requests_caps_prompts_with_one_warning(
     assert capping_logs[0].levelno == logging.WARNING
     expected_count = f"{num_requests} of {num_requests} requests"
     assert expected_count in capping_logs[0].getMessage()
+
+
+def test_random_vocab_skips_ids_that_re_encode_to_many_tokens() -> None:
+    """The scan drops placeholder IDs and keeps every other ID, special too."""
+    placeholder_tok = _PlaceholderTokenizer()
+    with TokenizerPool(placeholder_tok, loader=_placeholder_loader) as pool:
+        placeholder_vocab = random_dataset._random_vocab(pool)
+    round_trip_tok = _RoundTripTokenizer()
+    with TokenizerPool(round_trip_tok, loader=_round_trip_loader) as pool:
+        round_trip_vocab = random_dataset._random_vocab(pool)
+
+    assert placeholder_vocab.size == 1000
+    assert placeholder_vocab.ids.tolist() == list(range(900))
+    assert round_trip_vocab.ids.tolist() == list(range(1000))
+
+
+def test_random_vocab_draws_match_plain_draws_until_a_skipped_id() -> None:
+    """A draw that hits a skipped ID is redrawn, and the rest stay put."""
+    plain = Seeds(0).conversation(0).stream().randint(0, 1000, size=200)
+    skipped = set(plain[:10].tolist())
+    kept = np.array([i for i in range(1000) if i not in skipped])
+
+    full = _RandomVocab(size=1000, ids=np.arange(1000))
+    gapped = _RandomVocab(size=1000, ids=kept)
+    full_draws = full.draw(Seeds(0).conversation(0).stream(), 200)
+    gapped_draws = gapped.draw(Seeds(0).conversation(0).stream(), 200)
+
+    assert full_draws == plain.tolist()
+    assert len(gapped_draws) == 200
+    assert not skipped & set(gapped_draws)
+    kept_plain = [i for i in plain.tolist() if i not in skipped]
+    assert gapped_draws[: len(kept_plain)] == kept_plain
+
+
+def test_random_vocab_window_walks_past_skipped_ids() -> None:
+    """Without gaps a window is the plain run from its offset, wrapped, and
+    the skipped offsets of one run start different windows."""
+    full = _RandomVocab(size=10, ids=np.arange(10))
+    assert full.window(7, 5) == [7, 8, 9, 0, 1]
+    gapped = _RandomVocab(size=10, ids=np.array([0, 1, 2, 5, 6, 7]))
+    assert gapped.window(1, 3) == [1, 2, 5]
+    assert gapped.window(7, 3) == [7, 0, 1]
+    assert gapped.window(5, 0) == []
+    assert gapped.window(8, 2) == [2, 5]
+    assert gapped.window(9, 2) == [5, 6]
+
+
+def test_random_session_shapes_do_not_depend_on_skipped_ids() -> None:
+    """Skipped IDs take no extra draws from a conversation's stream, so
+    every turn keeps the lengths and delays it draws without them."""
+
+    def shapes(
+        pool: TokenizerPool,
+    ) -> list[list[tuple[str, int, float | None]]]:
+        samples = random_dataset.gen_multiturn_random_requests(
+            input_len="N(64, 16)",
+            output_len="N(16, 4)",
+            num_chat_sessions=12,
+            num_turns="N(4, 1)",
+            delay_between_chat_turns="N(500, 100)",
+            pool=pool,
+            sys_prompt_ratio=0.5,
+            max_num_unique_sys_prompt=3,
+            seeds=Seeds(0),
+        )
+        return [
+            [
+                (m.source, m.num_tokens, m.delay_until_next_message)
+                for m in session.messages
+            ]
+            for session in samples.chat_sessions
+        ]
+
+    with TokenizerPool(
+        _PlaceholderTokenizer(), loader=_placeholder_loader
+    ) as pool:
+        with_skipped_ids = shapes(pool)
+    with TokenizerPool(
+        _RoundTripTokenizer(), loader=_round_trip_loader
+    ) as pool:
+        without_skipped_ids = shapes(pool)
+
+    assert with_skipped_ids == without_skipped_ids
+
+
+@pytest.mark.parametrize("sys_prompt_ratio", [0.0, 0.9])
+def test_random_requests_skip_ids_that_re_encode_to_many_tokens(
+    caplog: pytest.LogCaptureFixture, sys_prompt_ratio: float
+) -> None:
+    """Prompts keep their exact length and marker when the vocabulary has
+    placeholder IDs, and nothing is cut."""
+    input_len = 256
+    tok = _PlaceholderTokenizer()
+    module = "max.benchmark.benchmark_shared.datasets.random"
+    with (
+        caplog.at_level(logging.INFO, logger=module),
+        TokenizerPool(tok, loader=_placeholder_loader) as pool,
+    ):
+        samples = random_dataset.sample_requests(
+            num_requests=40,
+            tokenizer=tok,
+            pool=pool,
+            input_len=str(input_len),
+            output_len="8",
+            sys_prompt_ratio=sys_prompt_ratio,
+            seeds=Seeds(0),
+        )
+
+    for i, request in enumerate(samples.requests):
+        assert isinstance(request.prompt_formatted, str)
+        assert "<unused" not in request.prompt_formatted
+        assert f"[{i}] " in request.prompt_formatted
+        assert request.prompt_len == input_len
+    assert not any("Cut " in r.getMessage() for r in caplog.records)
+
+
+def test_random_sessions_skip_ids_that_re_encode_to_many_tokens() -> None:
+    """Every turn of a session keeps its exact length, and every first
+    turn its marker, when the vocabulary has placeholder IDs."""
+    input_len = 256
+    tok = _PlaceholderTokenizer()
+    with TokenizerPool(tok, loader=_placeholder_loader) as pool:
+        samples = random_dataset.gen_multiturn_random_requests(
+            input_len=str(input_len),
+            output_len="8",
+            num_chat_sessions=8,
+            num_turns="3",
+            delay_between_chat_turns=None,
+            pool=pool,
+            sys_prompt_ratio=0.9,
+            max_num_unique_sys_prompt=1,
+            seeds=Seeds(0),
+        )
+
+    for session_id, session in enumerate(samples.chat_sessions):
+        users = session.messages[0::2]
+        assert len(users) == 3
+        assert f"[{session_id}] " in users[0].content
+        for user in users:
+            assert "<unused" not in user.content
+            assert user.num_tokens == input_len
+
+
+def test_random_prompts_that_grow_past_the_limit_are_cut(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A prompt that re-encodes past its limit is cut to its ID count, with
+    one warning; a prompt that grows to the limit keeps its decoded text."""
+    # 200 IDs may grow to 220 tokens. Each placeholder adds 10.
+    plain_ids = list(range(65, 65 + 200))
+    at_limit_ids = list(range(65, 65 + 198)) + [900, 901]
+    over_limit_ids = list(range(65, 65 + 197)) + [900, 901, 902]
+    pending = [
+        _PendingRequest(prompt_ids=ids, output_len=8, capped=False)
+        for ids in (plain_ids, at_limit_ids, over_limit_ids)
+    ]
+    tok = _PlaceholderTokenizer()
+
+    module = "max.benchmark.benchmark_shared.datasets.random"
+    with (
+        caplog.at_level(logging.INFO, logger=module),
+        TokenizerPool(tok, loader=_placeholder_loader) as pool,
+    ):
+        samples = random_dataset._finish_requests(pending, pool, 0)
+
+    plain, at_limit, cut = samples.requests
+    assert plain.prompt_formatted == tok.decode(plain_ids)
+    assert plain.prompt_len == 200
+    assert at_limit.prompt_formatted == tok.decode(at_limit_ids)
+    assert at_limit.prompt_len == 220
+    assert cut.prompt_formatted == tok.decode(over_limit_ids)[:200]
+    assert cut.prompt_len == 200
+    cut_logs = [
+        record
+        for record in caplog.records
+        if "Cut 1 of 3 prompts" in record.getMessage()
+    ]
+    assert len(cut_logs) == 1
+    assert cut_logs[0].levelno == logging.WARNING
+
+
+def test_synthetic_prompts_that_grow_past_the_limit_are_cut(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The cut also bounds ShareGPT prompts whose IDs decode to text that
+    re-encodes to many more tokens."""
+    # Greek letters are IDs from 900 up, which decode to placeholders.
+    rows = [
+        {
+            "id": f"c{i}",
+            "conversations": [{"from": "human", "value": "αβγδ" * 16}],
+        }
+        for i in range(8)
+    ]
+    sharegpt_path = tmp_path / "sharegpt.json"
+    sharegpt_path.write_text(json.dumps(rows))
+    tok = _PlaceholderTokenizer()
+
+    module = "max.benchmark.benchmark_shared.datasets.random"
+    with (
+        caplog.at_level(logging.INFO, logger=module),
+        TokenizerPool(tok, loader=_placeholder_loader) as pool,
+    ):
+        samples = random_dataset.sample_requests(
+            num_requests=2,
+            tokenizer=tok,
+            pool=pool,
+            sharegpt_path=str(sharegpt_path),
+            input_len="32",
+            output_len="8",
+            seeds=Seeds(0),
+        )
+
+    assert [r.prompt_len for r in samples.requests] == [32, 32]
+    cut_logs = [
+        record
+        for record in caplog.records
+        if "Cut 2 of 2 prompts" in record.getMessage()
+    ]
+    assert len(cut_logs) == 1
 
 
 def test_random_sample_requests_rejects_output_that_fills_context() -> None:
@@ -2254,6 +2497,10 @@ def test_random_first_turns_with_equal_draws_share_no_prefix(
         sys_prompt_pool=[],
         user_prompt_pool=None,
         max_context_length=1000,
+        vocab=_RandomVocab(
+            size=byte_level_bpe.vocab_size,
+            ids=np.arange(byte_level_bpe.vocab_size),
+        ),
     )
     draw = _TurnDraw(
         input_len=16,
@@ -2297,6 +2544,10 @@ def test_a_first_turn_marker_keeps_the_prompt_length(
         ],
         user_prompt_pool=None,
         max_context_length=1000,
+        vocab=_RandomVocab(
+            size=byte_level_bpe.vocab_size,
+            ids=np.arange(byte_level_bpe.vocab_size),
+        ),
     )
     draw = _TurnDraw(
         input_len=16,

@@ -92,6 +92,7 @@ modular_py_test(
         requirement("datasets"),
         requirement("huggingface-hub"),
         requirement("msgspec"),
+        requirement("numpy"),
         requirement("pillow"),
         requirement("transformers"),
     ],

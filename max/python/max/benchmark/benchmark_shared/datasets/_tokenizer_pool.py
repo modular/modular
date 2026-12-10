@@ -31,7 +31,7 @@ import logging
 import logging.handlers
 import multiprocessing as mp
 import os
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from typing import TypeVar
 
 from tqdm import tqdm
@@ -134,6 +134,13 @@ def _encode_ids(text: str) -> list[int]:
 def _decode_text(ids: list[int]) -> str:
     assert _WORKER_TOK is not None
     return _WORKER_TOK.decode(ids, skip_special_tokens=False)
+
+
+def _truncate_text(item: tuple[str, int]) -> str:
+    text, max_tokens = item
+    assert _WORKER_TOK is not None
+    ids = _WORKER_TOK.encode(text, add_special_tokens=False)
+    return _WORKER_TOK.decode(ids[:max_tokens], skip_special_tokens=False)
 
 
 def worker_tokenizer() -> PreTrainedTokenizerBase:
@@ -287,6 +294,20 @@ class TokenizerPool:
         Workload is fanned out across the pool's workers.
         """
         return self.map(_decode_text, id_lists, desc=desc)
+
+    def truncate_texts(
+        self,
+        texts: Sequence[str],
+        max_tokens: Sequence[int],
+        desc: str = "truncating",
+    ) -> list[str]:
+        """Keeps the first ``max_tokens`` tokens of each matching text.
+
+        Workload is fanned out across the pool's workers.
+        """
+        return self.map(
+            _truncate_text, zip(texts, max_tokens, strict=True), desc=desc
+        )
 
     def map(
         self,
