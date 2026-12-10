@@ -441,6 +441,39 @@ def _cases(model: str) -> list[tuple[str, str, dict[str, Any], dict[str, str]]]:
             },
             {},
         ),
+        (
+            "completions_token_ids",
+            "/v1/completions",
+            {
+                "model": model,
+                "prompt": [128000, 15339, 1917],
+                "max_tokens": 8,
+                "temperature": 0,
+            },
+            {},
+        ),
+        (
+            "completions_two_prompts",
+            "/v1/completions",
+            {
+                "model": model,
+                "prompt": ["hello", "goodbye"],
+                "max_tokens": 8,
+                "temperature": 0,
+            },
+            {},
+        ),
+        (
+            "completions_token_id_out_of_vocab",
+            "/v1/completions",
+            {
+                "model": model,
+                "prompt": [128000, 128256],
+                "max_tokens": 8,
+                "temperature": 0,
+            },
+            {},
+        ),
     ]
     if not STRUCTURED_OUTPUT:
         # The refusal only exists when the servers started without

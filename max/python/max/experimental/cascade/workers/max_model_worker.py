@@ -33,7 +33,7 @@ from typing import TYPE_CHECKING, cast
 
 import numpy as np
 import numpy.typing as npt
-from max.experimental.cascade.core import worker_method
+from max.experimental.cascade.core import InvalidRequestError, worker_method
 from max.experimental.cascade.interfaces.gen_ai import TextGenOptions
 from max.experimental.cascade.workers.model_worker import ModelWorker
 from max.pipelines.architectures import register_all_models
@@ -154,6 +154,9 @@ class MAXModelWorker(ModelWorker):
         self._eos_token_ids: set[int] = set(retrieved.tokenizer.eos_token_ids)
         self._vocab_size: int | None = getattr(
             retrieved.tokenizer, "tokenizer_vocab_size", None
+        )
+        self._token_id_bound: int | None = getattr(
+            retrieved.tokenizer, "token_id_bound", None
         )
         self._model_factory = retrieved.factory
         self._context_type: type[TextContext] = TextContext
@@ -323,6 +326,18 @@ class MAXModelWorker(ModelWorker):
         """
         assert self._proxy is not None
         assert self._max_length is not None
+
+        bound = self._token_id_bound
+        if bound is not None:
+            out_of_range = np.flatnonzero((tokens < 0) | (tokens >= bound))
+            if out_of_range.size:
+                position = int(out_of_range[0])
+                raise InvalidRequestError(
+                    f"Prompt token id {tokens[position]} at position "
+                    f"{position} is out of range. Token ids must be from 0 "
+                    f"to {bound - 1}.",
+                    param="prompt",
+                )
 
         request_id = RequestID()
 

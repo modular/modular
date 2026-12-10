@@ -376,12 +376,12 @@ class GenAIRequest(BaseModel):
 
     messages: list[ChatMessage] = Field(default_factory=list)
 
-    prompt: str | None = None
-    """A raw completion prompt, tokenized with no chat template.
+    prompt: str | list[int] | None = None
+    """A raw completion prompt: text tokenized with no chat template, or
+    token ids that skip the tokenizer.
 
-    Set by the legacy ``/v1/completions`` route, whose prompts are plain text
-    rather than a conversation. When set, the pipeline tokenizes this instead
-    of ``messages``.
+    Set by the legacy ``/v1/completions`` route, whose prompts are not a
+    conversation. When set, the pipeline uses this instead of ``messages``.
     """
 
     tools: list[GenAITool] = Field(default_factory=list)

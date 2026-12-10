@@ -14,16 +14,19 @@
 
 The standard server keeps this endpoint for public benchmarking and for the
 orchestrator's routing middleware. Its prompt is plain text, tokenized with no
-chat template, which :class:`~max.experimental.cascade.interfaces.gen_ai.GenAIRequest`
-expresses with ``prompt`` rather than ``messages``.
+chat template, or token ids that skip the tokenizer.
+:class:`~max.experimental.cascade.interfaces.gen_ai.GenAIRequest` expresses
+either with ``prompt`` rather than ``messages``.
 """
 
 from __future__ import annotations
 
+import asyncio
 import time
 import uuid
 from collections.abc import AsyncIterator
-from typing import Literal
+from dataclasses import dataclass, field
+from typing import Literal, cast
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
@@ -55,6 +58,7 @@ from max.serve.schemas.openai import (
     CreateCompletionResponse,
 )
 from max.serve.worker_interface import RequestQueueFull
+from max.support._taskgroups import CancelGroup
 from openai.types.completion_choice import Logprobs
 from openai.types.completion_usage import (
     CompletionTokensDetails,
@@ -63,6 +67,9 @@ from openai.types.completion_usage import (
 from pydantic import BaseModel, Field
 
 FinishReason = Literal["stop", "length", "content_filter"]
+
+_INT32_MIN = -(2**31)
+_INT32_MAX = 2**31 - 1
 
 
 class _StreamChoice(BaseModel):
@@ -125,23 +132,48 @@ def _text_options(request: CreateCompletionRequest) -> TextGenOptions:
     return options
 
 
-def _completion_prompt(request: CreateCompletionRequest) -> str:
-    """Returns the request's single text prompt.
+def _completion_prompts(
+    request: CreateCompletionRequest,
+) -> list[str] | list[list[int]]:
+    """Returns the request's prompts, one per choice.
+
+    Accepts the four forms the standard server takes: a string, a list of
+    strings, a list of token ids, and a list of token-id lists.
 
     Raises:
-        HTTPException: If the request asks for token ids or several prompts,
-            which the cascade pipeline does not take yet.
+        HTTPException: If there is no prompt, a token-id prompt is empty or
+            holds an id that does not fit in 32 bits, or a streamed request
+            has more than one prompt.
     """
     prompt = request.prompt
+    prompts: list[str] | list[list[int]]
     if isinstance(prompt, str):
-        return prompt
-    raise HTTPException(
-        status_code=400,
-        detail=(
-            "/v1/completions accepts a single text prompt under cascade; "
-            "token-id and multi-prompt requests are not supported."
-        ),
-    )
+        prompts = [prompt]
+    elif prompt and isinstance(prompt[0], int):
+        prompts = [cast(list[int], prompt)]
+    else:
+        prompts = cast(list[str] | list[list[int]], prompt)
+    if not prompts:
+        raise HTTPException(status_code=400, detail="prompt must not be empty.")
+    for ids in prompts:
+        if isinstance(ids, str):
+            continue
+        if not ids:
+            raise HTTPException(
+                status_code=400, detail="A token-id prompt must not be empty."
+            )
+        if not all(_INT32_MIN <= token_id <= _INT32_MAX for token_id in ids):
+            raise HTTPException(
+                status_code=400,
+                detail="Prompt token ids must fit in 32 bits.",
+            )
+    if request.stream and len(prompts) > 1:
+        # TODO(MXSERV-1350): Merge the per-prompt streams.
+        raise HTTPException(
+            status_code=400,
+            detail="Streaming responses for multiple prompts is not supported",
+        )
+    return prompts
 
 
 def _finish_reason(
@@ -185,19 +217,17 @@ async def build_router(
                 ),
             )
 
-        gen_request = GenAIRequest(
-            prompt=_completion_prompt(request),
-            text=_text_options(request),
-        )
-        requested = gen_request.text.num_tokens
+        text_options = _text_options(request)
+        gen_requests = [
+            GenAIRequest(prompt=prompt, text=text_options)
+            for prompt in _completion_prompts(request)
+        ]
         started = start_request(http_request)
         try:
             reject_unserved_fields(
                 request.logprobs is not None, request.n, request.logit_bias
             )
-            return await _respond(
-                pipeline, request, gen_request, requested, started
-            )
+            return await _respond(pipeline, request, gen_requests, started)
         except RequestQueueFull:
             return _capacity_response()
         except RuntimeError as exc:
@@ -211,8 +241,7 @@ async def build_router(
     async def _respond(
         pipeline: GenAIInterface,
         request: CreateCompletionRequest,
-        gen_request: GenAIRequest,
-        requested: int | None,
+        gen_requests: list[GenAIRequest],
         started: float,
     ) -> Response | StreamingResponse:
         if request.stream:
@@ -224,7 +253,7 @@ async def build_router(
             frames = await _prime(
                 _stream(
                     pipeline,
-                    gen_request,
+                    gen_requests[0],
                     request.model,
                     include_usage,
                     started,
@@ -233,30 +262,35 @@ async def build_router(
             )
             return StreamingResponse(frames, media_type="text/event-stream")
 
-        text = ""
-        prompt_tokens = 0
-        completion_tokens = 0
-        first_token_at: float | None = None
-        chunk_times: list[float] = []
-        async for chunk in pipeline.generate(gen_request):
-            text += _text_of(chunk)
-            prompt_tokens = getattr(chunk, "prompt_tokens", 0) or prompt_tokens
-            completion_tokens += getattr(chunk, "num_tokens", 0)
-            if _text_of(chunk):
-                now = time.monotonic()
-                if first_token_at is None:
-                    first_token_at = now
-                else:
-                    chunk_times.append(now)
+        # A failed prompt cancels the others, and the group raises its error
+        # alone; waiting, not awaiting each task, keeps the body from raising
+        # it a second time.
+        async with CancelGroup() as group:
+            tasks = [
+                group.create_task(_complete(pipeline, gen_request))
+                for gen_request in gen_requests
+            ]
+            await asyncio.wait(tasks)
+        completed = [task.result() for task in tasks]
+        prompt_tokens = sum(c.prompt_tokens for c in completed)
+        completion_tokens = sum(c.completion_tokens for c in completed)
+        # One request records one TTFT and one ITL series, so they come from
+        # the prompt whose first token arrived first.
+        lead = min(
+            (c for c in completed if c.first_token_at is not None),
+            key=lambda c: c.first_token_at or 0.0,
+            default=None,
+        )
         finish_request(
             path="/v1/completions",
             started=started,
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
             turn=None,
-            first_token_at=first_token_at,
-            chunk_times=chunk_times,
+            first_token_at=lead.first_token_at if lead else None,
+            chunk_times=lead.chunk_times if lead else [],
         )
+        requested = gen_requests[0].text.num_tokens
         body = CreateCompletionResponse(
             id=f"cmpl-{uuid.uuid4().hex}",
             object="text_completion",
@@ -264,16 +298,19 @@ async def build_router(
             model=request.model,
             choices=[
                 CompletionResponseChoice(
-                    index=0,
-                    text=text,
+                    index=index,
+                    text=c.text,
                     logprobs=Logprobs(
                         text_offset=None,
                         token_logprobs=[],
                         tokens=None,
                         top_logprobs=[],
                     ),
-                    finish_reason=_finish_reason(completion_tokens, requested),
+                    finish_reason=_finish_reason(
+                        c.completion_tokens, requested
+                    ),
                 )
+                for index, c in enumerate(completed)
             ],
             usage=_usage(prompt_tokens, completion_tokens),
         )
@@ -282,6 +319,38 @@ async def build_router(
         )
 
     return router
+
+
+@dataclass
+class _Completion:
+    """One prompt's generated text, token counts and chunk times."""
+
+    text: str = ""
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    first_token_at: float | None = None
+    chunk_times: list[float] = field(default_factory=list)
+
+
+async def _complete(
+    pipeline: GenAIInterface, request: GenAIRequest
+) -> _Completion:
+    """Generates one prompt's whole completion."""
+    result = _Completion()
+    async for chunk in pipeline.generate(request):
+        text = _text_of(chunk)
+        result.text += text
+        result.prompt_tokens = (
+            getattr(chunk, "prompt_tokens", 0) or result.prompt_tokens
+        )
+        result.completion_tokens += getattr(chunk, "num_tokens", 0)
+        if text:
+            now = time.monotonic()
+            if result.first_token_at is None:
+                result.first_token_at = now
+            else:
+                result.chunk_times.append(now)
+    return result
 
 
 def _text_of(chunk: GenAIChunk) -> str:

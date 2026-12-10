@@ -1184,3 +1184,133 @@ async def test_a_request_cancelled_before_its_body_clears_the_running_gauge(
     with pytest.raises(asyncio.CancelledError):
         await _HttpMetricsMiddleware(app)(scope, receive, send)
     assert running_gauge == [1, -1]
+
+
+class _PromptEchoPipeline(GenAIInterface):
+    """Answers each prompt with its own text, so choices can be told apart."""
+
+    def __init__(self) -> None:
+        self.prompts: list[str | list[int] | None] = []
+
+    def supported_input_modalities(self) -> set[Modality]:
+        """Accept text prompts."""
+        return {Modality.TEXT}
+
+    def supported_output_modalities(self) -> set[Modality]:
+        """Emit assistant text."""
+        return {Modality.TEXT}
+
+    async def _generate_iterator(
+        self, req: GenAIRequest
+    ) -> AsyncIterable[GenAIChunk]:
+        self.prompts.append(req.prompt)
+        prompt = req.prompt
+        assert prompt is not None
+        if prompt == "fail":
+            raise InvalidRequestError("refused")
+
+        async def _stream() -> AsyncIterator[GenAIChunk]:
+            yield GenAITextChunk(
+                text=f"<{prompt}>", num_tokens=2, prompt_tokens=len(prompt)
+            )
+
+        return _stream()
+
+
+async def _post_completion(
+    pipeline: GenAIInterface, body: dict[str, object]
+) -> tuple[int, str]:
+    app = FastAPI()
+    app.include_router(await completions.build_router(pipeline))
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        resp = await c.post(
+            "/v1/completions", json={"model": "", "max_tokens": 2, **body}
+        )
+    return resp.status_code, resp.text
+
+
+@pytest.mark.parametrize(
+    ("prompt", "prompts", "texts", "prompt_tokens"),
+    [
+        ("hi", ["hi"], ["<hi>"], 2),
+        (["hi", "you"], ["hi", "you"], ["<hi>", "<you>"], 5),
+        ([1, 2, 3], [[1, 2, 3]], ["<[1, 2, 3]>"], 3),
+        ([[1, 2], [3]], [[1, 2], [3]], ["<[1, 2]>", "<[3]>"], 3),
+    ],
+)
+@pytest.mark.asyncio
+async def test_completions_answer_each_prompt_form(
+    prompt: object,
+    prompts: list[object],
+    texts: list[str],
+    prompt_tokens: int,
+) -> None:
+    pipeline = _PromptEchoPipeline()
+    status, text = await _post_completion(pipeline, {"prompt": prompt})
+    assert status == 200, text
+    body = json.loads(text)
+    assert sorted(pipeline.prompts, key=str) == sorted(prompts, key=str)
+    assert [c["index"] for c in body["choices"]] == list(range(len(texts)))
+    assert [c["text"] for c in body["choices"]] == texts
+    assert body["usage"]["prompt_tokens"] == prompt_tokens
+    assert body["usage"]["completion_tokens"] == 2 * len(texts)
+    assert body["usage"]["total_tokens"] == prompt_tokens + 2 * len(texts)
+
+
+@pytest.mark.asyncio
+async def test_a_streamed_token_id_prompt_is_answered() -> None:
+    pipeline = _PromptEchoPipeline()
+    status, text = await _post_completion(
+        pipeline,
+        {
+            "prompt": [1, 2],
+            "stream": True,
+            "stream_options": {"include_usage": True},
+        },
+    )
+    assert status == 200, text
+    frames = [
+        json.loads(line.removeprefix("data: "))
+        for line in text.splitlines()
+        if line.startswith("data: {")
+    ]
+    assert pipeline.prompts == [[1, 2]]
+    assert "".join(c["text"] for f in frames for c in f["choices"]) == (
+        "<[1, 2]>"
+    )
+    assert {c["index"] for f in frames for c in f["choices"]} == {0}
+    assert frames[-1]["usage"]["prompt_tokens"] == 2
+
+
+@pytest.mark.parametrize(
+    ("body", "detail"),
+    [
+        ({"prompt": []}, "must not be empty"),
+        ({"prompt": [[1], []]}, "must not be empty"),
+        ({"prompt": [2**31]}, "32 bits"),
+        (
+            {"prompt": ["a", "b"], "stream": True},
+            "Streaming responses for multiple prompts",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_an_unanswerable_completion_prompt_is_refused(
+    body: dict[str, object], detail: str
+) -> None:
+    pipeline = _PromptEchoPipeline()
+    status, text = await _post_completion(pipeline, body)
+    assert status == 400, text
+    assert detail in text
+    assert pipeline.prompts == []
+
+
+@pytest.mark.asyncio
+async def test_a_refused_prompt_refuses_the_whole_request() -> None:
+    status, text = await _post_completion(
+        _PromptEchoPipeline(), {"prompt": ["hi", "fail"]}
+    )
+    assert status == 400, text
+    assert "refused" in text

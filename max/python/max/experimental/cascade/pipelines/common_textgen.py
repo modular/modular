@@ -277,30 +277,33 @@ class CommonTextGenPipeline(GenAIPipeline):
                     "GenAIRequest.constraints_json, which the request does "
                     "not set."
                 )
-        if req.prompt is not None:
-            encode_prompt = getattr(self.tokenizer, "encode_prompt", None)
-            if encode_prompt is None:
-                raise ValueError(
-                    "This tokenizer does not accept raw completion prompts."
-                )
-            tokens = await encode_prompt(req.prompt)
+        if isinstance(req.prompt, list):
+            token_array = np.asarray(req.prompt, dtype=np.int32)
         else:
-            encode_with_tools = (
-                getattr(self.tokenizer, "encode_with_tools", None)
-                if req.tools_enabled
-                else None
-            )
-            if encode_with_tools is not None:
-                tokens = await encode_with_tools(
-                    req.messages, req.tools, req.chat_template_kwargs
-                )
+            if req.prompt is not None:
+                encode_prompt = getattr(self.tokenizer, "encode_prompt", None)
+                if encode_prompt is None:
+                    raise ValueError(
+                        "This tokenizer does not accept raw completion prompts."
+                    )
+                tokens = await encode_prompt(req.prompt)
             else:
-                tokens = await self.tokenizer.encode(
-                    req.messages, req.chat_template_kwargs
+                encode_with_tools = (
+                    getattr(self.tokenizer, "encode_with_tools", None)
+                    if req.tools_enabled
+                    else None
                 )
-        # Materialize the prompt once: the parser reports its length as the
-        # prompt-token usage, and the decode request can carry the array.
-        token_array = await tokens
+                if encode_with_tools is not None:
+                    tokens = await encode_with_tools(
+                        req.messages, req.tools, req.chat_template_kwargs
+                    )
+                else:
+                    tokens = await self.tokenizer.encode(
+                        req.messages, req.chat_template_kwargs
+                    )
+            # Materialize the prompt once: the parser reports its length as the
+            # prompt-token usage, and the decode request can carry the array.
+            token_array = await tokens
         options = req.text.model_copy(update={"stop": None})
         plan = None
         if self.format_parser is not None and constraints is not None:
