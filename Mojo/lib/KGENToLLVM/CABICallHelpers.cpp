@@ -37,9 +37,8 @@ Type M::KGEN::getCoercedValueType(const CoercionInfo &coercion,
 Value M::KGEN::createCoercionSlot(OpBuilder &b, Location loc, LLVMFuncOp func,
                                   Type mojoType, Type coercedType,
                                   const LLVMDataLayout &dataLayout) {
-  // The data layout gives a vector the alignment of its element, which can be
-  // less than the LLVM alignment. Thus the slot has the coerced type, which
-  // LLVM aligns, unless the Mojo type is larger.
+  // The slot has the coerced type unless the Mojo type is larger, so that it
+  // holds either value.
   Type slotType = dataLayout.getTypeAllocSize(mojoType) >
                           dataLayout.getTypeAllocSize(coercedType)
                       ? mojoType

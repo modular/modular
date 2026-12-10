@@ -146,9 +146,11 @@ LLVMDataLayout::getTypeABIAlignAndType(Type type) const {
     return {
         target.getDataLayout().getPointerABIAlign(ptrType.getAddressSpace()),
         ptrType};
-  // Use the natural alignment for vector to be conservative
   if (auto vecType = dyn_cast<VectorType>(type))
-    return getTypeABIAlignAndType(vecType.getElementType());
+    return {target.getDataLayout().getVectorABIAlign(
+                vecType.getNumElements() *
+                getTypeSizeInBits(vecType.getElementType())),
+            vecType};
   if (auto arrayType = dyn_cast<LLVM::LLVMArrayType>(type))
     return getTypeABIAlignAndType(arrayType.getElementType());
   if (auto structType = dyn_cast<LLVM::LLVMStructType>(type)) {
@@ -209,9 +211,7 @@ static bool fillsLeafStorage(const LLVMDataLayout &dl, Type type) {
 /// Whether a union field can have the type `type` of a member's leaf. A
 /// scalar can, because dropConflictingLeafTypes() removes the type of a leaf
 /// that another member overlaps, so only values of `type` write its bytes. An
-/// array can if its elements can and fill their storage. A vector can't,
-/// because the rest of the lowering gives a vector the alignment of its
-/// element, which is less than LLVM gives the vector.
+/// array can if its elements can and fill their storage. A vector can't yet.
 static bool isUsableLeafType(const LLVMDataLayout &dl, Type type) {
   if (auto arrayType = dyn_cast<LLVM::LLVMArrayType>(type)) {
     return isUsableLeafType(dl, arrayType.getElementType()) &&

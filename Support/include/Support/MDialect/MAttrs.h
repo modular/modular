@@ -99,6 +99,8 @@ public:
   int32_t getIntegerABIAlign(int32_t bitwidth) const;
   /// Get the ABI alignment of float type in bytes.
   int32_t getFloatABIAlign(int32_t bitwidth) const;
+  /// Get the ABI alignment of a vector type in bytes.
+  int32_t getVectorABIAlign(int32_t bitwidth) const;
   /// Get the default address space pointer ABI alignment in bytes.
   int32_t getPointerABIAlign(uint32_t addrSpace = 0) const {
     addrSpace = addrSpace >= ptrInfos.size() ? 0 : addrSpace;
