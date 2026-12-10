@@ -14,6 +14,7 @@
 from max.gpu import block_idx, thread_idx, block_dim, WARP_SIZE
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
+from std.memory import unsafe_stack_allocation
 from max.gpu.primitives.warp import shuffle_down
 from max.gpu.primitives.id import (
     lane_id,
@@ -70,11 +71,11 @@ def reduce_kernel(
     partial_sum = warp_reduce(partial_sum)
 
     # Allocate shared memory for partial sums from each warp
-    @__address_space(.shared)
-    var partial_sums_s_storage = Array[Float32, BLOCK_DIM // WARP_SIZE](
-        uninitialized=True
-    )
-    var partial_sums_s = partial_sums_s_storage.unsafe_ptr()
+    var partial_sums_s = unsafe_stack_allocation[
+        BLOCK_DIM // WARP_SIZE,
+        Float32,
+        address_space=.shared,
+    ]()
 
     # Store warp results to shared memory
     if lane_id() == 0:

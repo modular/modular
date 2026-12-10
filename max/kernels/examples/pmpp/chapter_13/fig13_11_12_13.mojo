@@ -16,6 +16,7 @@
 from max.gpu import block_idx, thread_idx
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
+from std.memory import unsafe_stack_allocation
 from std.math import ceildiv, min, max
 
 
@@ -204,12 +205,16 @@ def merge_tiled_kernel(
     var n = Int(n_dev)
     var tile_size = Int(tile_size_dev)
     # Allocate shared memory
-    @__address_space(.shared)
-    var A_S_storage = Array[Int32, 1024](uninitialized=True)
-    var A_S = A_S_storage.unsafe_ptr()
-    @__address_space(.shared)
-    var B_S_storage = Array[Int32, 1024](uninitialized=True)
-    var B_S = B_S_storage.unsafe_ptr()
+    var A_S = unsafe_stack_allocation[
+        1024,
+        Int32,
+        address_space=.shared,
+    ]()
+    var B_S = unsafe_stack_allocation[
+        1024,
+        Int32,
+        address_space=.shared,
+    ]()
 
     # Figure 13.11: Part 1 - Block-level co-rank
     var C_curr = block_idx.x * ceildiv(m + n, 16)  # 16 blocks hardcoded for now

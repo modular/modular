@@ -18,6 +18,7 @@ from max.gpu import block_idx, thread_idx
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
 from std.itertools import product
+from std.memory import unsafe_stack_allocation
 
 comptime bM = 64
 comptime bN = 64
@@ -99,12 +100,16 @@ def mm_tiled_kernel(
     var Cr = SIMD[.float32, tM * tN](0.0)
 
     # Allocate shared memory
-    @__address_space(.shared)
-    var A_s_storage = Array[Float32, bM * bK](uninitialized=True)
-    var A_s = A_s_storage.unsafe_ptr()
-    @__address_space(.shared)
-    var B_s_storage = Array[Float32, bK * bN](uninitialized=True)
-    var B_s = B_s_storage.unsafe_ptr()
+    var A_s = unsafe_stack_allocation[
+        bM * bK,
+        Float32,
+        address_space=.shared,
+    ]()
+    var B_s = unsafe_stack_allocation[
+        bK * bN,
+        Float32,
+        address_space=.shared,
+    ]()
 
     # Iterate over tiles
     for i in range(ceildiv(Int(K), bK)):
