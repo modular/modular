@@ -505,9 +505,21 @@ M_driver_queue::execute(M_driver_function_t function,
           "Failed to allocate MTL Buffer for argument " + std::to_string(i));
   }
 
+  MTL::LogState *logState =
+      function->mayPrint ? context->printLogState() : nullptr;
+
   std::lock_guard<std::mutex> lock(mMutex);
 
-  MTL::CommandBuffer *cmdBuffer = mCommandQueue->commandBuffer();
+  MTL::CommandBuffer *cmdBuffer = nullptr;
+  if (logState) {
+    MTL::CommandBufferDescriptor *desc =
+        MTL::CommandBufferDescriptor::alloc()->init();
+    desc->setLogState(logState);
+    cmdBuffer = mCommandQueue->commandBuffer(desc);
+    desc->release();
+  } else {
+    cmdBuffer = mCommandQueue->commandBuffer();
+  }
   if (cmdBuffer == nullptr)
     return context->device->driver->status.create(
         "Failed to create command buffer");

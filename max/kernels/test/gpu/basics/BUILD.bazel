@@ -124,6 +124,11 @@ _EXTRA_DATA = {
         "//bazel/public-patches:NVPTX",
         _NVDISASM,
     ],
+    # Under the HAL `DeviceContext`, print goes through the Metal plugin.
+    "test_metal_print.mojo": select({
+        "//:hal_device_context_enabled": ["//Target:MetalPlugin.so"],
+        "//conditions:default": [],
+    }),
 }
 
 _EXTRA_ENV = {
@@ -131,6 +136,12 @@ _EXTRA_ENV = {
         "NVDISASM": "$(rootpaths %s)" % _NVDISASM,
         "NVPTX_LIBRARY": "$(rootpaths //bazel/public-patches:NVPTX)",
     },
+    "test_metal_print.mojo": select({
+        "//:hal_device_context_enabled": {
+            "MODULAR_DRIVER_PLUGINS": "Metal@$(rootpath //Target:MetalPlugin.so)",
+        },
+        "//conditions:default": {},
+    }),
 }
 
 _GPU_MEMORY = {
@@ -220,6 +231,8 @@ mojo_test(
         name = src + ".test",
         srcs = [src],
         copts = IGNORED_POINTER_DEPRECATIONS_COPTS + _EXTRA_COPTS.get(src, []),
+        data = _EXTRA_DATA.get(src, []),
+        env = _EXTRA_ENV.get(src, {}),
         expect_crash = src == "test_debug_assert_gpu_error.mojo",
         tags = ["gpu"],
         target_compatible_with = ["//:has_gpu"] + _EXTRA_CONSTRAINTS.get(src, []),

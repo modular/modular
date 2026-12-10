@@ -1746,3 +1746,30 @@ TEST_F(DriverPluginContextTest, TraceCaptureRoundTrip) {
   ASSERT_SUCCESS(startStatus);
   EXPECT_SUCCESS(trace_capture_stop(contexts[0]));
 }
+
+TEST_F(DriverPluginContextTest, DevicePrintNullArgs) {
+  if (!device_print_group.present())
+    GTEST_SKIP() << "plugin does not export device print";
+  bool enabled = false;
+  EXPECT_EQ(device_print_set_enabled(nullptr, true),
+            M_DRIVER_STATUS_BAD_CONTEXT);
+  EXPECT_EQ(device_print_is_enabled(nullptr, &enabled),
+            M_DRIVER_STATUS_BAD_CONTEXT);
+  EXPECT_EQ(device_print_is_enabled(contexts[0], nullptr),
+            M_DRIVER_STATUS_INVALID_ARG);
+}
+
+TEST_F(DriverPluginContextTest, DevicePrintToggleRoundTrip) {
+  if (!device_print_group.present())
+    GTEST_SKIP() << "plugin does not export device print";
+  bool initial = false;
+  ASSERT_SUCCESS(device_print_is_enabled(contexts[0], &initial));
+  auto restore = llvm::scope_exit(
+      [&]() { device_print_set_enabled(contexts[0], initial); });
+  for (bool want : {!initial, initial}) {
+    ASSERT_SUCCESS(device_print_set_enabled(contexts[0], want));
+    bool enabled = !want;
+    ASSERT_SUCCESS(device_print_is_enabled(contexts[0], &enabled));
+    EXPECT_EQ(enabled, want);
+  }
+}

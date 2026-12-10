@@ -20,6 +20,7 @@
 #include "Fixture.h"
 #include "HAL/M_driver_bundle.h"
 #include "HAL/M_driver_common.h"
+#include "HAL/M_driver_device_print.h"
 #include "HAL/M_driver_trace_capture.h"
 #include "Target/lib/Support/HostMemory.h"
 #include <chrono>
@@ -493,6 +494,7 @@ TEST_F(DriverPluginTest, OptionalGroups) {
   EXPECT_TRUE(completion_flag_group.present());
   EXPECT_TRUE(completion_flag_reset_group.present());
   EXPECT_FALSE(completion_flag_address_group.present());
+  EXPECT_TRUE(device_print_group.present());
 }
 
 // Requesting more dynamic threadgroup (shared) memory than the device supports
@@ -1584,4 +1586,232 @@ TEST_F(DriverPluginContextTest, WrapResolvesGPUAndHostAddresses) {
                                  &wrappedAddress));
   EXPECT_EQ(wrappedAddress, address + 16);
   EXPECT_SUCCESS(memory_free_sync(owner, wrapped));
+}
+
+static std::string printMsl = R"MSL(
+#include <metal_logging>
+#include <metal_stdlib>
+using namespace metal;
+
+kernel void print_marker(uint tid [[thread_position_in_grid]])
+{
+    if (tid == 0)
+        os_log_default.log("device_print_marker\n");
+}
+)MSL";
+
+namespace {
+struct DevicePrint {
+  M_driver_device_print_set_enabled_func_ptr_t setEnabled;
+  M_driver_device_print_is_enabled_func_ptr_t isEnabled;
+};
+
+DevicePrint lookupDevicePrint(void *soHandle) {
+  return {(M_driver_device_print_set_enabled_func_ptr_t)dlsym(
+              soHandle, "M_driver_device_print_set_enabled"),
+          (M_driver_device_print_is_enabled_func_ptr_t)dlsym(
+              soHandle, "M_driver_device_print_is_enabled")};
+}
+
+M_driver_static_bundle printBundle() {
+  static const std::string fileType("msl");
+  return {.mapped_data = M_driver_slice_from(printMsl),
+          .file_type = fileType.c_str(),
+          .file_type_len = fileType.size()};
+}
+
+M_driver_queue_execute_config_t singleThreadConfig = {
+    .mode = M_DRIVER_QUEUE_EXECUTE_MODE_GPU,
+    .config = {.gpu = {
+                   .grid = {1, 1, 1},
+                   .block = {1, 1, 1},
+                   .shared_mem_bytes = 0,
+                   .attributes = nullptr,
+                   .num_attributes = 0,
+               }}};
+} // namespace
+
+// Kernels launched during a trace capture drop their print output, on every
+// context of the device and not only the one that owns the capture: creating
+// the log state that print needs would discard the capture. This test never
+// creates one, so later capture tests in the process still run.
+TEST_F(DriverPluginQueueTest, TraceCaptureDropsDevicePrint) {
+  if (!captureEnabled())
+    GTEST_SKIP() << "capture needs MTL_CAPTURE_ENABLED=1 at launch";
+  TraceCapture capture = lookupCapture(soHandle);
+  DevicePrint print = lookupDevicePrint(soHandle);
+  ASSERT_NE(capture.start, nullptr);
+  ASSERT_NE(capture.stop, nullptr);
+  ASSERT_NE(print.setEnabled, nullptr);
+  ASSERT_NE(print.isEnabled, nullptr);
+
+  M_driver_context_t other = nullptr;
+  ASSERT_SUCCESS(context_create(devices[0], &other));
+  M_driver_queue_t otherQueue = nullptr;
+  auto destroyOther = llvm::scope_exit([&]() {
+    if (otherQueue)
+      queue_destroy(other, otherQueue);
+    context_destroy(other);
+  });
+  ASSERT_SUCCESS(queue_create(other, &otherQueue));
+
+  std::vector<std::pair<M_driver_context_t, M_driver_queue_t>> targets = {
+      {contexts[0], queues[0]}, {other, otherQueue}};
+  std::vector<std::pair<M_driver_runtime_bundle_t, M_driver_function_t>>
+      kernels(targets.size(), {nullptr, nullptr});
+  std::string path = capturePath("print_dropped");
+  std::filesystem::remove_all(path);
+  bool wasEnabled = false;
+  ASSERT_SUCCESS(print.isEnabled(contexts[0], &wasEnabled));
+  auto restore = llvm::scope_exit([&]() {
+    capture.stop(contexts[0]);
+    for (size_t i = 0; i < targets.size(); i++) {
+      if (kernels[i].second)
+        function_unload(targets[i].first, kernels[i].second);
+      if (kernels[i].first)
+        bundle_unload(targets[i].first, kernels[i].first);
+    }
+    print.setEnabled(contexts[0], wasEnabled);
+    std::filesystem::remove_all(path);
+  });
+
+  M_driver_static_bundle bundle = printBundle();
+  M_driver_bundle_compilation_options opts{"", 0, -1};
+  std::string funcName("print_marker");
+  for (size_t i = 0; i < targets.size(); i++) {
+    ASSERT_SUCCESS(print.setEnabled(targets[i].first, true));
+    ASSERT_SUCCESS(
+        bundle_load(targets[i].first, &bundle, &opts, &kernels[i].first));
+    ASSERT_SUCCESS(function_load(targets[i].first, kernels[i].first,
+                                 funcName.c_str(), funcName.size(),
+                                 &kernels[i].second));
+  }
+
+  ASSERT_SUCCESS(capture.start(contexts[0], path.c_str()));
+  testing::internal::CaptureStdout();
+  for (size_t i = 0; i < targets.size(); i++) {
+    EXPECT_SUCCESS(queue_execute(targets[i].second, kernels[i].second,
+                                 &singleThreadConfig, nullptr, nullptr,
+                                 /*num_args=*/0));
+    EXPECT_SUCCESS(queue_synchronize(targets[i].second));
+  }
+  std::string output = testing::internal::GetCapturedStdout();
+  ASSERT_SUCCESS(capture.stop(contexts[0]));
+  EXPECT_EQ(output.find("device_print_marker"), std::string::npos)
+      << "kernel print reached stdout during a capture";
+  EXPECT_TRUE(std::filesystem::exists(path))
+      << "a launch with print on discarded the capture";
+}
+
+// Kernel `print` reaches the host's stdout while device print is on and is
+// dropped once the extension turns it off.
+TEST_F(DriverPluginQueueTest, DevicePrintReachesHostStdout) {
+  DevicePrint print = lookupDevicePrint(soHandle);
+  ASSERT_NE(print.setEnabled, nullptr);
+  ASSERT_NE(print.isEnabled, nullptr);
+
+  for (size_t i = 0; i < contexts.size(); i++) {
+    bool enabled = false;
+    ASSERT_SUCCESS(print.isEnabled(contexts[i], &enabled));
+    EXPECT_TRUE(enabled);
+  }
+  if (captureEnabled())
+    GTEST_SKIP() << "a printing launch would refuse every later capture in "
+                    "this process";
+
+  for (size_t i = 0; i < contexts.size(); i++) {
+    M_driver_context_t context = contexts[i];
+    M_driver_queue_t queue = queues[i];
+
+    M_driver_runtime_bundle_t library;
+    M_driver_static_bundle bundle = printBundle();
+    M_driver_bundle_compilation_options opts{"", 0, -1};
+    ASSERT_SUCCESS(bundle_load(context, &bundle, &opts, &library));
+    std::string funcName("print_marker");
+    M_driver_function_t function;
+    ASSERT_SUCCESS(function_load(context, library, funcName.c_str(),
+                                 funcName.size(), &function));
+    auto defer = llvm::scope_exit([&]() {
+      print.setEnabled(context, true);
+      function_unload(context, function);
+      bundle_unload(context, library);
+    });
+
+    auto launchAndCapture = [&]() {
+      testing::internal::CaptureStdout();
+      EXPECT_SUCCESS(queue_execute(queue, function, &singleThreadConfig,
+                                   nullptr, nullptr, /*num_args=*/0));
+      EXPECT_SUCCESS(queue_synchronize(queue));
+      return testing::internal::GetCapturedStdout();
+    };
+
+    std::string output = launchAndCapture();
+    EXPECT_NE(output.find("device_print_marker"), std::string::npos)
+        << "kernel print did not reach stdout; got: " << output;
+
+    ASSERT_SUCCESS(print.setEnabled(context, false));
+    bool enabled = true;
+    ASSERT_SUCCESS(print.isEnabled(context, &enabled));
+    EXPECT_FALSE(enabled);
+    output = launchAndCapture();
+    EXPECT_EQ(output.find("device_print_marker"), std::string::npos)
+        << "kernel print reached stdout while disabled; got: " << output;
+  }
+}
+
+static std::string quietMsl = R"MSL(
+#include <metal_stdlib>
+using namespace metal;
+
+kernel void quiet_marker(uint tid [[thread_position_in_grid]]) {}
+)MSL";
+
+// A kernel that cannot print launches without a log state even while print is
+// on, so a later capture in the process still starts.
+TEST_F(DriverPluginQueueTest, NonPrintingLaunchKeepsCaptureAvailable) {
+  if (!captureEnabled())
+    GTEST_SKIP() << "capture needs MTL_CAPTURE_ENABLED=1 at launch";
+  TraceCapture capture = lookupCapture(soHandle);
+  DevicePrint print = lookupDevicePrint(soHandle);
+  ASSERT_NE(capture.start, nullptr);
+  ASSERT_NE(capture.stop, nullptr);
+  ASSERT_NE(print.setEnabled, nullptr);
+  ASSERT_NE(print.isEnabled, nullptr);
+
+  M_driver_context_t context = contexts[0];
+  bool wasEnabled = false;
+  ASSERT_SUCCESS(print.isEnabled(context, &wasEnabled));
+  M_driver_runtime_bundle_t library = nullptr;
+  M_driver_function_t function = nullptr;
+  std::string path = capturePath("after_quiet_launch");
+  std::filesystem::remove_all(path);
+  auto restore = llvm::scope_exit([&]() {
+    capture.stop(context);
+    if (function)
+      function_unload(context, function);
+    if (library)
+      bundle_unload(context, library);
+    print.setEnabled(context, wasEnabled);
+    std::filesystem::remove_all(path);
+  });
+
+  static const std::string fileType("msl");
+  M_driver_static_bundle bundle{.mapped_data = M_driver_slice_from(quietMsl),
+                                .file_type = fileType.c_str(),
+                                .file_type_len = fileType.size()};
+  M_driver_bundle_compilation_options opts{"", 0, -1};
+  ASSERT_SUCCESS(bundle_load(context, &bundle, &opts, &library));
+  std::string funcName("quiet_marker");
+  ASSERT_SUCCESS(function_load(context, library, funcName.c_str(),
+                               funcName.size(), &function));
+
+  ASSERT_SUCCESS(print.setEnabled(context, true));
+  EXPECT_SUCCESS(queue_execute(queues[0], function, &singleThreadConfig,
+                               nullptr, nullptr, /*num_args=*/0));
+  EXPECT_SUCCESS(queue_synchronize(queues[0]));
+
+  // Fails if the launch above created a log state.
+  ASSERT_SUCCESS(capture.start(context, path.c_str()));
+  ASSERT_SUCCESS(capture.stop(context));
+  EXPECT_TRUE(std::filesystem::exists(path));
 }

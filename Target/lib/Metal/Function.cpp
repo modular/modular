@@ -55,6 +55,18 @@ M_driver_runtime_bundle::load(M_driver_context_t context,
     }
   }
 
+  // A log state on a launch costs the process its trace captures
+  // (`printLogStateUnlessCapturing`), so only a library that can print gets
+  // one. A metallib's bitcode string table names every function it calls, so a
+  // printing metallib contains "air.os_log". This holds for the metallibs Mojo
+  // emits; a bitcode writer that packs names (char6) would hide the name, and
+  // those kernels would drop their print. Matching MSL source on "os_log" can
+  // over-match but never misses a printing kernel.
+  StringRef bytes(
+      reinterpret_cast<const char *>(static_bundle->mapped_data.data),
+      static_bundle->mapped_data.size);
+  bool mayPrint = bytes.contains(isBinary ? "air.os_log" : "os_log");
+
   if (!isBinary) {
     // Compile from MSL source code
     NS::String *sourceString = NS::String::string(
@@ -62,6 +74,16 @@ M_driver_runtime_bundle::load(M_driver_context_t context,
         NS::UTF8StringEncoding);
     NS::SharedPtr<MTL::CompileOptions> options =
         NS::TransferPtr(MTL::CompileOptions::alloc()->init());
+    // Lets MSL kernels `os_log` like the metallibs Mojo emits. Logging needs
+    // MSL 3.2, above the default this plugin's SDK version gets, so only a
+    // library that can print compiles with it.
+    if (mayPrint) {
+      if (__builtin_available(macOS 15.0, *)) {
+        if (options->languageVersion() < MTL::LanguageVersion3_2)
+          options->setLanguageVersion(MTL::LanguageVersion3_2);
+        options->setEnableLogging(true);
+      }
+    }
 
     NS::Error *error = nullptr;
     library = NS::TransferPtr(
@@ -87,7 +109,7 @@ M_driver_runtime_bundle::load(M_driver_context_t context,
     dispatch_release(binaryData);
   }
 
-  return new M_driver_runtime_bundle{.library = library};
+  return new M_driver_runtime_bundle{.library = library, .mayPrint = mayPrint};
 }
 
 [[nodiscard]] DriverResult<M_driver_function_t>
@@ -147,7 +169,7 @@ M_driver_function::create(M_driver_context_t context,
 
   // Create and return a MetalDeviceFunction
   return new M_driver_function(context, /*moduleName,*/ name.str(),
-                               pipelineState, argCount);
+                               pipelineState, argCount, bundle->mayPrint);
 
   return tl::unexpected(M_DRIVER_STATUS_UNIMPLEMENTED);
 }

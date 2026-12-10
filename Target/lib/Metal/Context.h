@@ -19,11 +19,13 @@
 #include "MetalCpp.h"
 #include "Target/lib/Metal/Common.h"
 
+#include <atomic>
 #include <map>
 #include <mutex>
 
 struct M_driver_context {
-  explicit M_driver_context(M_driver_device_t device) : device(device) {}
+  explicit M_driver_context(M_driver_device_t device)
+      : device(device), printEnabled(devicePrintEnabledByDefault()) {}
 
   [[nodiscard]] static M_driver_context_t create(M_driver_device_t device);
   static void destroy(M_driver_context_t context);
@@ -95,6 +97,15 @@ struct M_driver_context {
   // TODO(DRIV-832): O(N) launch and wrap; use MTLResidencySet + address map.
   void useAllBuffers(MTL::ComputeCommandEncoder *encoder);
 
+  // Device print (`M_driver_device_print.h`): kernel `os_log` output reaches
+  // stdout through a log state on the command buffer of each kernel that can
+  // print. On by default unless MODULAR_DISABLE_METAL_GPU_PRINT is set, as on
+  // the legacy MetalDeviceContext.
+  static bool devicePrintEnabledByDefault();
+  // The log state to attach to a kernel's command buffer, or null when print
+  // is off, a trace capture is active, or the OS cannot create one.
+  MTL::LogState *printLogState();
+
   std::mutex mutex;
   M_driver_device_t device;
   std::map<uint64_t, NS::SharedPtr<MTL::Buffer>> allocations;
@@ -102,10 +113,25 @@ struct M_driver_context {
   // Compiled on the first fill whose pattern bytes differ.
   std::mutex patternFillMutex;
   NS::SharedPtr<MTL::ComputePipelineState> patternFill;
+
+  std::atomic<bool> printEnabled;
+  // The process's log state for this device, once it exists.
+  std::atomic<MTL::LogState *> printLogStateCache{nullptr};
 };
 
 // Stops the Metal capture `context` started, if any, so the process-wide
 // capture never outlives its owner. Defined in Capture.cpp.
 void stopCaptureOwnedBy(M_driver_context_t context);
+
+// Metal refuses a trace capture once the process has created a log state, and
+// creating one during a capture discards that capture. So log states are
+// created once per device for the life of the process, never during a
+// capture. Returns null during a capture, or when the OS has no log states.
+// Defined in Capture.cpp, which orders creation against capture start.
+MTL::LogState *printLogStateUnlessCapturing(MTL::Device *device);
+
+// Returns a new +1 log state that forwards to stdout, or null. Defined in
+// DevicePrint.cpp.
+MTL::LogState *createPrintLogState(MTL::Device *device);
 
 #endif // TARGET_LIB_METAL_CONTEXT_H
