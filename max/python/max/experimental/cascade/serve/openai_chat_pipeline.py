@@ -27,6 +27,8 @@ pool instead of the API event loop, and never round-trips the orchestrator.
 
 from __future__ import annotations
 
+import asyncio
+import io
 import json
 import time
 import uuid
@@ -37,11 +39,13 @@ from max.experimental.cascade.core import InvalidRequestError, pipeline_method
 from max.experimental.cascade.interfaces.gen_ai import (
     ChatMessage,
     GenAIChunk,
+    GenAIImageChunk,
     GenAIInterface,
     GenAIRequest,
     GenAITextChunk,
     GenAITool,
     GenAIToolCall,
+    Modality,
     TextGenOptions,
 )
 from max.experimental.cascade.interfaces.pipeline import CascadePipeline
@@ -49,8 +53,17 @@ from max.experimental.cascade.serve._request_metrics import ConversationTurn
 from max.experimental.cascade.serve.openai_chat_formatter import (
     OpenAIChatFormatter,
 )
+from max.pipelines.context.exceptions import MediaDecodeError
+from max.pipelines.lib.tokenizer import ALLOWED_IMAGE_FORMATS
 from max.pipelines.lib.tool_parsing import maybe_name_from_tool
+from max.serve.config import Settings
+from max.serve.router._image_resolution import (
+    make_media_ref,
+    request_media_budget,
+    resolve_image_from_url,
+)
 from max.serve.schemas.openai import CreateChatCompletionRequest
+from PIL import Image, UnidentifiedImageError
 
 
 def _convert_stop(stop: str | Sequence[str] | None) -> list[str] | None:
@@ -62,23 +75,35 @@ def _convert_stop(stop: str | Sequence[str] | None) -> list[str] | None:
     return list(stop)
 
 
-def _message_text(content: str | Sequence[Mapping[str, Any]]) -> str:
-    """Flatten an OpenAI message content payload into plain text.
+def _content_parts(
+    content: str | Sequence[Mapping[str, Any]],
+) -> list[GenAIChunk]:
+    """Build an OpenAI message content payload's text and image parts, in order.
+
+    An image keeps its URL until :func:`_resolve_images` fetches it.
 
     Raises:
-        ValueError: If the message carries a non-text content part. The route
-            reports it as a ``400``.
+        ValueError: If the message carries a part other than text or an image.
+            The route reports it as a ``400``.
     """
     if isinstance(content, str):
-        return content
+        return [GenAITextChunk(text=content)]
 
-    text_parts: list[str] = []
+    parts: list[GenAIChunk] = []
     unsupported_types: list[str] = []
     for part in content:
-        if part.get("type") == "text" and part.get("text") is not None:
-            text_parts.append(part["text"])
+        kind = part.get("type")
+        image_url = part.get("image_url")
+        if kind == "text" and part.get("text") is not None:
+            parts.append(GenAITextChunk(text=part["text"]))
+        elif (
+            kind == "image_url"
+            and isinstance(image_url, dict)
+            and isinstance(image_url.get("url"), str)
+        ):
+            parts.append(GenAIImageChunk(url=image_url["url"]))
         else:
-            unsupported_types.append(part.get("type", "unknown"))
+            unsupported_types.append(kind or "unknown")
 
     if unsupported_types:
         raise ValueError(
@@ -86,7 +111,66 @@ def _message_text(content: str | Sequence[Mapping[str, Any]]) -> str:
             + ", ".join(sorted(set(unsupported_types)))
         )
 
-    return "".join(text_parts)
+    return parts
+
+
+async def _resolve_images(
+    req: GenAIRequest, settings: Settings
+) -> GenAIRequest:
+    """Replace each image URL in *req* with the image's bytes.
+
+    Fetches and checks as the standard server does, under one media budget for
+    the whole request, but does not decode: the Mach engine decodes each image.
+
+    Raises:
+        InputError: If a URL is malformed or cannot be fetched, an image is not
+            an allowed format, or the request's media, fetched or decoded, is
+            over budget. The route reports it as a ``400``.
+    """
+    budget = request_media_budget(settings)
+
+    async def resolve_part(part: GenAIChunk) -> GenAIChunk:
+        if not isinstance(part, GenAIImageChunk) or part.url is None:
+            return part
+        data = await resolve_image_from_url(
+            make_media_ref(part.url), settings, budget, media_kind="image"
+        )
+        return GenAIImageChunk(data=data)
+
+    async def resolve(message: ChatMessage) -> ChatMessage:
+        parts = await asyncio.gather(*map(resolve_part, message.content))
+        return message.model_copy(update={"content": list(parts)})
+
+    messages = await asyncio.gather(*map(resolve, req.messages))
+    # The budget bounds decoded memory too. Mach allocates the pixels, so each
+    # image is charged its decoded size from its header, as the standard server
+    # charges an image it decodes, before Mach allocates them.
+    for message in messages:
+        for part in message.content:
+            if isinstance(part, GenAIImageChunk) and part.data is not None:
+                budget.charge(_decoded_size(part.data), "image")
+    return req.model_copy(update={"messages": list(messages)})
+
+
+def _decoded_size(data: bytes) -> int:
+    """An image's decoded size in bytes, read from its header alone.
+
+    Raises:
+        MediaDecodeError: If *data* is not an image of an allowed format.
+    """
+    try:
+        with Image.open(
+            io.BytesIO(data), formats=ALLOWED_IMAGE_FORMATS
+        ) as image:
+            return image.width * image.height * len(image.getbands())
+    except (
+        UnidentifiedImageError,
+        OSError,
+        ValueError,
+        SyntaxError,
+        Image.DecompressionBombError,
+    ) as e:
+        raise MediaDecodeError("invalid or unreadable image content") from e
 
 
 def _message_parts(message: Mapping[str, Any]) -> list[GenAIChunk]:
@@ -100,7 +184,7 @@ def _message_parts(message: Mapping[str, Any]) -> list[GenAIChunk]:
     parts: list[GenAIChunk] = []
     content = message.get("content")
     if content:
-        parts.append(GenAITextChunk(text=_message_text(content)))
+        parts.extend(_content_parts(content))
 
     tool_calls = message.get("tool_calls")
     if isinstance(tool_calls, list):
@@ -374,7 +458,7 @@ class OpenAIChatCompletionPipeline(CascadePipeline):
         self,
         gen_ai: GenAIInterface,
         emit_reasoning_content: bool = False,
-        min_chunk_tokens: int = 1,
+        settings: Settings | None = None,
         structured_output_enabled: bool = False,
         structured_output_unsupported: str | None = None,
         plans_constraints: bool = False,
@@ -387,8 +471,10 @@ class OpenAIChatCompletionPipeline(CascadePipeline):
                 worker; ``gen_ai`` is deployed by whoever owns it.
             emit_reasoning_content: Server-wide reasoning field choice, fixed
                 onto the formatter worker here.
-            min_chunk_tokens: Minimum generated tokens coalesced into one
-                streamed frame (``MAX_SERVE_STREAM_MIN_CHUNK_TOKENS``).
+            settings: The server settings, for the minimum generated tokens
+                coalesced into one streamed frame and for fetching images.
+                ``None`` emits a frame per chunk and fetches with the default
+                settings.
             structured_output_enabled: Whether the pipeline was served with
                 ``--enable-structured-output``. Gates schema response formats,
                 as the standard server does.
@@ -403,8 +489,41 @@ class OpenAIChatCompletionPipeline(CascadePipeline):
         self.plans_constraints = plans_constraints
         self.gen_ai = gen_ai
         self.formatter = OpenAIChatFormatter(
-            emit_reasoning_content, min_chunk_tokens
+            emit_reasoning_content,
+            settings.stream_min_chunk_tokens if settings is not None else 1,
         )
+        self.settings = settings if settings is not None else Settings()
+
+    async def _gen_ai_request(
+        self, request: CreateChatCompletionRequest
+    ) -> GenAIRequest:
+        """Translate *request*, fetching its images.
+
+        Raises:
+            ValueError: If the request carries content this schema or the
+                wrapped pipeline cannot take, a ``response_format`` the model
+                worker cannot enforce, a field cascade does not serve, or an
+                image that cannot be fetched.
+        """
+        req = to_gen_ai_request(
+            request,
+            self.structured_output_enabled,
+            self.structured_output_unsupported,
+            self.plans_constraints,
+        )
+        if not any(
+            isinstance(part, GenAIImageChunk)
+            for message in req.messages
+            for part in message.content
+        ):
+            return req
+        # Refused before fetching, so a text-only server fetches nothing on a
+        # client's behalf.
+        if Modality.IMAGE not in self.gen_ai.supported_input_modalities():
+            raise InvalidRequestError(
+                "This model takes no image_url content parts."
+            )
+        return await _resolve_images(req, self.settings)
 
     async def chat_completion_sse(
         self,
@@ -420,20 +539,11 @@ class OpenAIChatCompletionPipeline(CascadePipeline):
         rejection rather than a truncated response body: by the time a caller
         starts forwarding frames, the response status is already committed.
 
-        Splitting the translation out here is also what leaves room to move it
-        onto a worker, once it grows work worth taking off the event loop (an
-        ``image_url`` part that has to be fetched, say).
-
         Raises:
             ValueError: If the request carries content this schema cannot
                 express.
         """
-        req = to_gen_ai_request(
-            request,
-            self.structured_output_enabled,
-            self.structured_output_unsupported,
-            self.plans_constraints,
-        )
+        req = await self._gen_ai_request(request)
         return self._sse_frames(
             req, request.model, include_usage, started, turn
         )
@@ -486,12 +596,7 @@ class OpenAIChatCompletionPipeline(CascadePipeline):
             ValueError: If the request carries content this schema cannot
                 express.
         """
-        req = to_gen_ai_request(
-            request,
-            self.structured_output_enabled,
-            self.structured_output_unsupported,
-            self.plans_constraints,
-        )
+        req = await self._gen_ai_request(request)
         chunks = await self.gen_ai._generate_iterator(req)
         return await self.formatter.format_complete(
             chunks,

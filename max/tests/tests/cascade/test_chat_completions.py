@@ -15,6 +15,8 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import io
 import json
 from collections.abc import AsyncIterable, AsyncIterator
 from typing import cast
@@ -24,6 +26,7 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from max.experimental.cascade import (
     GenAIChunk,
+    GenAIImageChunk,
     GenAIInterface,
     GenAIReasoningChunk,
     GenAIRequest,
@@ -57,6 +60,7 @@ from max.experimental.cascade.serve.openai_chat_pipeline import (
 from max.serve.config import Settings
 from max.serve.schemas.openai import CreateChatCompletionRequest
 from max.serve.telemetry.metrics import METRICS
+from PIL import Image
 from starlette.requests import Request
 from starlette.types import Message, Receive, Scope, Send
 
@@ -243,8 +247,8 @@ class _SpyPipeline(GenAIInterface):
         self.last_request: GenAIRequest | None = None
 
     def supported_input_modalities(self) -> set[Modality]:
-        """Accept text prompts."""
-        return {Modality.TEXT}
+        """Accept text and image prompts."""
+        return {Modality.TEXT, Modality.IMAGE}
 
     def supported_output_modalities(self) -> set[Modality]:
         """Emit assistant text, reasoning, and tool calls."""
@@ -386,6 +390,105 @@ async def test_defaults_when_fields_absent(
     assert req.repetition_penalty is None
     assert req.stop is None
     assert req.stop_token_ids is None
+
+
+def _user_parts(*parts: dict[str, object]) -> dict[str, object]:
+    return {
+        "model": "dummy",
+        "messages": [{"role": "user", "content": list(parts)}],
+        "max_tokens": 1,
+    }
+
+
+def _png(width: int, height: int) -> bytes:
+    """A blank RGB PNG, which compresses to far less than it decodes to."""
+    out = io.BytesIO()
+    Image.new("RGB", (width, height)).save(out, format="PNG")
+    return out.getvalue()
+
+
+def _data_url(data: bytes) -> str:
+    return "data:image/png;base64," + base64.b64encode(data).decode()
+
+
+@pytest.mark.asyncio
+async def test_an_image_reaches_the_pipeline_as_bytes_in_order(
+    spy_client: AsyncClient, spy: _SpyPipeline
+) -> None:
+    png = _png(2, 2)
+    data_url = _data_url(png)
+    resp = await spy_client.post(
+        "/v1/chat/completions",
+        json=_user_parts(
+            {"type": "text", "text": "a"},
+            {"type": "image_url", "image_url": {"url": data_url}},
+            {"type": "text", "text": "b"},
+        ),
+    )
+    assert resp.status_code == 200
+    assert spy.last_request is not None
+    assert spy.last_request.messages[0].content == [
+        GenAITextChunk(text="a"),
+        GenAIImageChunk(data=png),
+        GenAITextChunk(text="b"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("images", "reason"),
+    [
+        # Each fits the budget; together they decode past it.
+        ([_png(100, 100)] * 2, "maximum media size"),
+        ([b"not an image"], "unreadable image"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_images_are_held_to_the_media_budget_from_their_headers(
+    runtime: LocalRuntime,
+    spy: _SpyPipeline,
+    images: list[bytes],
+    reason: str,
+) -> None:
+    app = FastAPI()
+    app.include_router(
+        await build_router(
+            spy, runtime, settings=Settings(max_media_bytes=50_000)
+        )
+    )
+    parts: list[dict[str, object]] = [
+        {"type": "image_url", "image_url": {"url": _data_url(image)}}
+        for image in images
+    ]
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        resp = await c.post("/v1/chat/completions", json=_user_parts(*parts))
+    assert resp.status_code == 400
+    assert reason in resp.json()["error"]["message"]
+    assert spy.last_request is None
+
+
+@pytest.mark.parametrize(
+    ("part", "reason"),
+    [
+        (
+            {"type": "image_url", "image_url": {"url": "http://[::1"}},
+            "malformed",
+        ),
+        ({"type": "video_url", "video_url": {"url": "http://x"}}, "video_url"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_an_image_url_or_video_the_route_cannot_take_is_a_400(
+    spy_client: AsyncClient,
+    spy: _SpyPipeline,
+    part: dict[str, object],
+    reason: str,
+) -> None:
+    resp = await spy_client.post("/v1/chat/completions", json=_user_parts(part))
+    assert resp.status_code == 400
+    assert reason in resp.json()["error"]["message"]
+    assert spy.last_request is None
 
 
 async def _sse_frames(

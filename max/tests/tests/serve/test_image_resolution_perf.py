@@ -601,7 +601,7 @@ async def test_request_budget_bounds_media() -> None:
 async def test_request_budget_is_shared_across_media() -> None:
     """One budget spans every item: two half-budget items together overrun it."""
     settings = Settings(max_media_bytes=1024)
-    budget = _image_resolution._request_media_budget(settings)
+    budget = _image_resolution.request_media_budget(settings)
     # First 600-byte item fits (600 <= 1024)...
     out = await resolve_image_from_url(
         AnyUrl(_data_uri(b"\x00" * 600)), settings=settings, budget=budget

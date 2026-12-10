@@ -373,26 +373,6 @@ def test_server_option_picks_the_tasks_server(
     assert smoke_test.serves_on_cascade(recipe_path, server) is cascade
 
 
-@pytest.mark.parametrize(
-    ("variant", "server", "mach"),
-    [
-        ("google/gemma-4-31B-it__cascade", None, True),
-        ("google/gemma-4-31B-it__cascade", "cascade", True),
-        ("google/gemma-4-31B-it__cascade", "legacy", False),
-        ("meta-llama/Llama-3.1-8B-Instruct__modulev3", "cascade", False),
-        ("meta-llama/Llama-3.1-8B-Instruct__modulev3", None, False),
-    ],
-)
-def test_only_a_recipe_cascade_row_skips_vision(
-    variant: str, server: str | None, mach: bool
-) -> None:
-    # --server cascade on a MAX-engine row keeps the vision task: cascade
-    # serves it through the standard handling. Only the recipe's Mach row
-    # has no vision path yet.
-    recipe_path = smoke_test.MODEL_RECIPES[variant]
-    assert smoke_test.serves_on_mach_cascade(recipe_path, server) is mach
-
-
 def test_merge_serve_extra_args_appends_when_absent() -> None:
     args = ["prog", "model", "--framework", "max-ci"]
     merged = smoke_test.merge_serve_extra_args(
@@ -461,20 +441,14 @@ def test_cascade_gate_admits_max_and_mach_only() -> None:
     smoke_test.cascade_gate("vllm", cascade=False)
 
 
-def test_cascade_run_is_text_only() -> None:
-    # The key is a vision model, so the Cascade flag is what drops the images.
-    assert smoke_test.runs_vision(CASCADE_KEY, cascade=False)
-    assert not smoke_test.runs_vision(CASCADE_KEY, cascade=True)
-    assert smoke_test.tasks_for(CASCADE_KEY, cascade=False, override=()) == [
+def test_the_gemma_cascade_row_runs_vision() -> None:
+    assert smoke_test.tasks_for(CASCADE_KEY, override=()) == [
         smoke_test.VISION_TASK,
         smoke_test.TEXT_TASK,
-    ]
-    assert smoke_test.tasks_for(CASCADE_KEY, cascade=True, override=()) == [
-        smoke_test.TEXT_TASK
     ]
 
 
 def test_override_tasks_win_over_the_cascade_default() -> None:
-    assert smoke_test.tasks_for(
-        CASCADE_KEY, cascade=True, override=("babilong_qa1",)
-    ) == ["babilong_qa1"]
+    assert smoke_test.tasks_for(CASCADE_KEY, override=("babilong_qa1",)) == [
+        "babilong_qa1"
+    ]

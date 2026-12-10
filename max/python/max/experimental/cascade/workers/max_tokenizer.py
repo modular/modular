@@ -26,6 +26,7 @@ from typing import Any, cast
 
 import numpy as np
 import numpy.typing as npt
+from max._artifact.value_types import ARTIFACT_FILE_NAME
 from max.experimental.cascade.core import InvalidRequestError, worker_method
 from max.experimental.cascade.interfaces.gen_ai import (
     ChatMessage,
@@ -63,6 +64,26 @@ def _fast_tokenizer_module() -> Any | None:
     if spec is None:
         return None
     return importlib.import_module(_FAST_TOKENIZER_MODULE)
+
+
+# The tokenizer families whose fast renderer writes the engine's image
+# placeholder once per image block, in message order. The Mach model worker
+# expands each placeholder into its image's run, so only these families take
+# images.
+RENDERS_IMAGES = frozenset({"deepseek-v4.1", "gemma4"})
+
+
+def takes_images(artifact: Path | None) -> bool:
+    """Whether the Mach worker serves images for a pipeline *artifact*.
+
+    It needs the artifact's vision component, which lays images out, and a
+    tokenizer family that renders their placeholders.
+    """
+    if artifact is None:
+        return False
+    sections = json.loads((artifact / ARTIFACT_FILE_NAME).read_text())
+    tokenizer = sections.get("tokenizer") or {}
+    return "vision" in sections and tokenizer.get("family") in RENDERS_IMAGES
 
 
 def _import_tokenizer_worker_class(
@@ -195,7 +216,7 @@ def flatten_message(message: ChatMessage) -> dict[str, Any]:
     through here.
 
     Raises:
-        ValueError: If the message carries a non-text content part.
+        InvalidRequestError: If the message carries a non-text content part.
     """
     text_parts: list[str] = []
     tool_calls: list[dict[str, Any]] = []
@@ -224,7 +245,7 @@ def flatten_message(message: ChatMessage) -> dict[str, Any]:
                 }
             )
         else:
-            raise ValueError(
+            raise InvalidRequestError(
                 f"This tokenizer accepts text content only, got {part.type!r}"
             )
 

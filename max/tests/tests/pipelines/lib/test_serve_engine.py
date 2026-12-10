@@ -49,7 +49,7 @@ from max.pipelines.lib.serve_engine import (
     is_artifact_path,
     select_engine,
 )
-from max.pipelines.modeling.types import PipelineTask
+from max.pipelines.modeling.types import InputModality, PipelineTask
 
 _NO_MACH = "Mach is not part of this build"
 
@@ -730,6 +730,7 @@ def _gap_arch(**overrides: Any) -> Any:
     fields: dict[str, Any] = {
         "name": "Arch",
         "task": PipelineTask.TEXT_GENERATION,
+        "input_modalities": {InputModality.TEXT},
         "modules": {"decoder": object},
         "config": object,
         "prefix_caching_in_artifacts": False,
@@ -764,6 +765,25 @@ def test_mach_worker_gap_names_unsupported_features() -> None:
     )
     assert "text generation" in str(
         serve_engine.mach_worker_gap(config(), embeddings)
+    )
+
+
+def test_mach_worker_gap_needs_a_vision_encoder_for_images() -> None:
+    gap = serve_engine.mach_worker_gap
+    images = {InputModality.TEXT, InputModality.IMAGE}
+    vision = {"decoder": object, "vision": object}
+    assert gap(_gap_config(), _gap_arch(input_modalities=images)) == (
+        "Arch takes images but registers no vision encoder for the Mach worker"
+    )
+    assert (
+        gap(_gap_config(), _gap_arch(input_modalities=images, modules=vision))
+        is None
+    )
+    # Its pipeline model builds the graphs of an architecture that registers
+    # none.
+    assert (
+        gap(_gap_config(), _gap_arch(input_modalities=images, modules={}))
+        is None
     )
 
 

@@ -26,15 +26,18 @@ from collections.abc import (
     AsyncGenerator,
     AsyncIterable,
     AsyncIterator,
+    Awaitable,
+    Callable,
     Sequence,
 )
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
-from max.experimental.cascade.core import Runtime
+from max.experimental.cascade.core import InvalidRequestError, Runtime
 from max.experimental.cascade.interfaces.gen_ai import (
     GenAIChunk,
+    GenAIImageChunk,
     GenAIRequest,
     GenAIStreamMetadata,
     Modality,
@@ -55,6 +58,7 @@ from max.experimental.cascade.workers.max_model_worker import (
 from max.experimental.cascade.workers.max_tokenizer import (
     HFTokenizerOptions,
     make_tokenizer_worker,
+    takes_images,
 )
 from max.experimental.cascade.workers.model_worker import (
     ModelWorker,
@@ -152,6 +156,27 @@ async def _through_stop_token(
             await chunks.aclose()
 
 
+def _image_bytes(req: GenAIRequest) -> list[bytes]:
+    """The bytes of the request's images, in message order.
+
+    That is the order the tokenizer writes their markers in, which the Mach
+    model worker pairs them with.
+
+    Raises:
+        InvalidRequestError: If an image carries a URL rather than its bytes.
+    """
+    images: list[bytes] = []
+    for message in req.messages:
+        for part in message.content:
+            if isinstance(part, GenAIImageChunk):
+                if part.data is None:
+                    raise InvalidRequestError(
+                        "This pipeline takes an image's bytes, not its URL."
+                    )
+                images.append(part.data)
+    return images
+
+
 class CommonTextGenPipeline(GenAIPipeline):
     """Cascade pipeline chaining tokenizer, model worker, and response parser."""
 
@@ -202,6 +227,7 @@ class CommonTextGenPipeline(GenAIPipeline):
         self._model_stops_at_stop_tokens = isinstance(
             self.model, MAXModelWorker
         )
+        self._takes_images = takes_images(mach_artifact)
         self._config = config
         self._parser_config = chat_parser_config(config)
         # The model's reasoning parser and the ids of its opening and closing
@@ -257,7 +283,9 @@ class CommonTextGenPipeline(GenAIPipeline):
                 )
 
     def supported_input_modalities(self) -> set[Modality]:
-        """Accept text prompts."""
+        """Accept text prompts, and images for a Mach vision artifact."""
+        if self._takes_images:
+            return {Modality.TEXT, Modality.IMAGE}
         return {Modality.TEXT}
 
     def supported_output_modalities(self) -> set[Modality]:
@@ -275,6 +303,9 @@ class CommonTextGenPipeline(GenAIPipeline):
         upstream worker) and the orchestrator never sits in the middle of every
         token doing per-chunk RPCs.
         """
+        images = _image_bytes(req)
+        if images and not self._takes_images:
+            raise InvalidRequestError("This pipeline takes text only.")
         constraints = None
         if self.format_parser is not None and req.prompt is None:
             constraints = req.constraints_json
@@ -322,9 +353,15 @@ class CommonTextGenPipeline(GenAIPipeline):
             options = options.model_copy(
                 update={"response_format": None, "grammar": plan["grammar"]}
             )
-        gen_tokens: AsyncIterable[TokenStreamItem] = await self.model.decode(
-            options, token_array
-        )
+        gen_tokens: AsyncIterable[TokenStreamItem]
+        if images:
+            # Only the Mach model worker takes images, as a third argument.
+            decode: Callable[..., Awaitable[AsyncIterable[TokenStreamItem]]] = (
+                self.model.decode
+            )
+            gen_tokens = await decode(options, token_array, images)
+        else:
+            gen_tokens = await self.model.decode(options, token_array)
         # A MAX model worker stops at them itself, after ``min_new_tokens``.
         # Any other, such as Mach, may not, so the pipeline ends the response
         # at the first one. As for an EOS token, ``ignore_eos`` ignores them.

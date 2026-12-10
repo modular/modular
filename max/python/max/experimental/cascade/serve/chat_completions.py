@@ -124,12 +124,13 @@ async def build_router(
             instead of ``reasoning``. A server-wide choice, so it is fixed onto
             the formatter worker at deploy time.
         settings: The server settings the stream formatter reads its minimum
-            chunk size from; ``None`` emits a frame per chunk.
+            chunk size from and images are fetched under; ``None`` emits a
+            frame per chunk and fetches with the default settings.
     """
     chat = OpenAIChatCompletionPipeline(
         pipeline,
         emit_reasoning_content,
-        settings.stream_min_chunk_tokens if settings is not None else 1,
+        settings,
         getattr(pipeline, "structured_output_enabled", False),
         getattr(pipeline, "structured_output_unsupported", None),
         pipeline.plans_constraints,

@@ -38,16 +38,22 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 from max.experimental.cascade import LocalRuntime
-from max.experimental.cascade.core import Worker, worker_method
+from max.experimental.cascade.core import (
+    InvalidRequestError,
+    Worker,
+    worker_method,
+)
 from max.experimental.cascade.interfaces.gen_ai import (
     ChatMessage,
     GenAIChunk,
+    GenAIImageChunk,
     GenAIReasoningChunk,
     GenAIRequest,
     GenAIStreamMetadata,
     GenAITextChunk,
     GenAITool,
     GenAIToolCall,
+    Modality,
     RawTextChunk,
     TextGenOptions,
 )
@@ -414,10 +420,12 @@ def _install_mach(monkeypatch: pytest.MonkeyPatch, reason: str | None) -> None:
         f"{_FAKE_MACH_PACKAGE}.mach_model_worker",
         MachModelWorker=_StubModelWorker,
     )
-    # These artifacts are only paths, so none holds a FormatSpec document.
+    # These artifacts are only paths, so none holds a FormatSpec document or
+    # a vision component.
     monkeypatch.setattr(
         common_textgen, "carries_format_spec", lambda artifact: False
     )
+    monkeypatch.setattr(common_textgen, "takes_images", lambda artifact: False)
 
 
 @pytest.mark.asyncio
@@ -1526,11 +1534,16 @@ class _FormatSpecParserStandIn(Worker):
             yield GenAITextChunk(text="".join(map(chr, tokens.tolist())))
 
 
-def _artifact(directory: Path, *, format_spec: bool) -> Path:
+def _artifact(
+    directory: Path, *, format_spec: bool, vision: bool = False
+) -> Path:
     """Writes the ``artifact.json`` of a pipeline artifact into *directory*."""
     sections: dict[str, object] = {}
     if format_spec:
         sections["format_spec"] = {"document": {"$file": "format_spec.json"}}
+    if vision:
+        sections["vision"] = {"config": {"$file": "vision_config.json"}}
+        sections["tokenizer"] = {"family": "gemma4"}
     (directory / "artifact.json").write_text(json.dumps(sections))
     return directory
 
@@ -1667,6 +1680,82 @@ async def test_a_mach_pipeline_without_a_format_spec_sends_no_grammar(
     assert _StubModelWorker.seen[-1].grammar is None
 
 
+class _ImageModelWorker(_StubModelWorker):
+    """Records the images each decode receives, ``None`` when it got none."""
+
+    images: ClassVar[list[list[bytes] | None]] = []
+
+    @worker_method()
+    async def decode(
+        self,
+        options: TextGenOptions,
+        tokens: Int32Array,
+        images: list[bytes] | None = None,
+    ) -> AsyncIterator[TokenStreamItem]:
+        self.images.append(images)
+        yield tokens
+
+
+def _image_request() -> GenAIRequest:
+    return GenAIRequest(
+        messages=[
+            ChatMessage(
+                role="user",
+                content=[
+                    GenAIImageChunk(data=b"first"),
+                    GenAITextChunk(text="hi"),
+                    GenAIImageChunk(data=b"second"),
+                ],
+            ),
+            ChatMessage(role="user", content=[GenAIImageChunk(data=b"third")]),
+        ]
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_mach_pipeline_decodes_with_the_images_in_prompt_order(
+    tmp_path: Path,
+) -> None:
+    pipeline = CommonTextGenPipeline(
+        PipelineConfig.from_args(_args("some-org/some-llm")),
+        tokenizer_impl=f"{__name__}:_CodePointTokenizer",
+        model_worker_impl=f"{__name__}:_ImageModelWorker",
+        mach_artifact=_artifact(tmp_path, format_spec=False, vision=True),
+    )
+    assert Modality.IMAGE in pipeline.supported_input_modalities()
+    async with LocalRuntime() as runtime:
+        await pipeline.deploy(runtime)
+        [chunk async for chunk in pipeline.generate(_image_request())]
+        text_only = GenAIRequest(messages=[ChatMessage.text("user", "hi")])
+        [chunk async for chunk in pipeline.generate(text_only)]
+    assert _ImageModelWorker.images[-2:] == [
+        [b"first", b"second", b"third"],
+        None,
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("on_mach", [False, True])
+async def test_a_pipeline_without_a_vision_artifact_refuses_images(
+    tmp_path: Path, on_mach: bool
+) -> None:
+    pipeline = CommonTextGenPipeline(
+        PipelineConfig.from_args(_args("some-org/some-llm")),
+        tokenizer_impl=f"{__name__}:_CodePointTokenizer",
+        model_worker_impl=f"{__name__}:_ImageModelWorker",
+        mach_artifact=_artifact(tmp_path, format_spec=False)
+        if on_mach
+        else None,
+    )
+    assert pipeline.supported_input_modalities() == {Modality.TEXT}
+    decoded = len(_ImageModelWorker.images)
+    async with LocalRuntime() as runtime:
+        await pipeline.deploy(runtime)
+        with pytest.raises(InvalidRequestError, match="text only"):
+            [chunk async for chunk in pipeline.generate(_image_request())]
+    assert len(_ImageModelWorker.images) == decoded, "nothing was decoded"
+
+
 _ORDERED_SCHEMA = {
     "type": "object",
     "properties": {"zeta": {"type": "string"}, "alpha": {"type": "integer"}},
@@ -1701,6 +1790,7 @@ async def _built_mach_pipeline(
     monkeypatch.setattr(
         common_textgen, "carries_format_spec", lambda artifact: format_spec
     )
+    monkeypatch.setattr(common_textgen, "takes_images", lambda artifact: False)
     monkeypatch.setattr(
         common_textgen, "FormatSpecParser", _FormatSpecParserStandIn
     )

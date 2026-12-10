@@ -115,11 +115,11 @@ from max.serve.router._disconnect import raise_on_disconnect
 from max.serve.router._image_resolution import (
     MediaRef,
     _ImageFact,
-    _request_media_budget,
     charge_decoded_images,
     decode_and_validate_images,
     emit_media_facts,
     make_media_ref,
+    request_media_budget,
     resolve_image_from_url,
     validate_videos,
 )
@@ -2036,7 +2036,7 @@ async def openai_parse_chat_completion_request(
     # decoded media for the request stays within ``max_media_bytes`` (rather
     # than each item being capped independently). An over-budget download is
     # aborted before it is fully materialized (CENG-640).
-    budget = _request_media_budget(settings)
+    budget = request_media_budget(settings)
     resolve_image_tasks = [
         resolve_image_from_url(
             image_url, settings, budget=budget, media_kind="image"

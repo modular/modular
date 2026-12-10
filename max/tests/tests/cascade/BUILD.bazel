@@ -85,6 +85,7 @@ modular_py_test(
         "//max/python/max/serve/telemetry",
         requirement("fastapi"),
         requirement("httpx"),
+        requirement("pillow"),
         requirement("pytest-asyncio"),
         requirement("starlette"),
     ],

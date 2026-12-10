@@ -50,7 +50,7 @@ from max._artifact.value_types import (
     METADATA_FILE_NAME,
     ArtifactError,
 )
-from max.pipelines.modeling.types import PipelineTask
+from max.pipelines.modeling.types import InputModality, PipelineTask
 
 from .arch_lookup import ServeEngine, SupportedArchitecture
 from .config import PipelineConfig
@@ -365,11 +365,32 @@ def mach_worker_gap(
     if config.lora is not None and config.lora.enable_lora:
         return "LoRA is not supported by the Mach worker"
     return (
-        _spec_decode_gap(config)
+        _image_gap(arch)
+        or _spec_decode_gap(config)
         or _data_parallel_gap(config, arch)
         or _expert_parallel_gap(config, arch)
         or _kv_connector_gap(config, arch)
     )
+
+
+def _image_gap(arch: SupportedArchitecture) -> str | None:
+    """Returns why the Mach worker can't serve *arch*'s images.
+
+    The worker runs images through the artifact's vision encoder, and the
+    export records the graphs an architecture registers by role. An
+    architecture that registers none is built by its pipeline model, so its
+    graphs are not known here.
+    """
+    if (
+        InputModality.IMAGE in arch.input_modalities
+        and arch.modules
+        and GraphRole.VISION.value not in arch.modules
+    ):
+        return (
+            f"{arch.name} takes images but registers no vision encoder for"
+            " the Mach worker"
+        )
+    return None
 
 
 def _spec_decode_gap(config: PipelineConfig) -> str | None:

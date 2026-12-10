@@ -276,36 +276,11 @@ def serves_on_cascade(recipe_path: str | None, server: str | None) -> bool:
     return recipe_path is not None and _load_recipe(recipe_path).cascade
 
 
-def serves_on_mach_cascade(recipe_path: str | None, server: str | None) -> bool:
-    """Whether the run is a recipe's Cascade row, which serves on Mach.
-
-    ``--server cascade`` without one serves a MAX-engine model through the
-    standard server's handling, images included.
-    """
-    return serves_on_cascade(recipe_path, server) and serves_on_cascade(
-        recipe_path, None
-    )
-
-
-def runs_vision(model: str, cascade: bool) -> bool:
-    """Whether the run sends images.
-
-    ``cascade`` is whether the run serves on Mach behind Cascade (see
-    :func:`serves_on_mach_cascade`), which takes no images yet.
-
-    TODO(SERVSYS-1330): run the vision task with Cascade once it accepts
-    images.
-    """
-    return is_vision_model(model) and not cascade
-
-
-def tasks_for(
-    model: str, cascade: bool, override: tuple[str, ...]
-) -> list[str]:
+def tasks_for(model: str, override: tuple[str, ...]) -> list[str]:
     """The eval tasks this run uses."""
     if override:
         return list(override)
-    if runs_vision(model, cascade):
+    if is_vision_model(model):
         return [VISION_TASK, TEXT_TASK]
     return [TEXT_TASK]
 
@@ -863,8 +838,7 @@ def smoke_test(
     # The server the run uses, which picks its tasks too.
     cascade = serves_on_cascade(recipe_path, server)
     cascade_gate(framework, cascade)
-    mach_cascade = serves_on_mach_cascade(recipe_path, server)
-    vision = runs_vision(model, mach_cascade)
+    vision = is_vision_model(model)
     # A recipe can serve its weights under another name; requests must use it.
     served = hf_model_path
     if recipe_path:
@@ -893,7 +867,7 @@ def smoke_test(
         logger.info(f"Starting server with command:\n {shlex.join(cmd)}")
         serving = start_server(cmd, timeout, env_overrides=server_env)
 
-    tasks = tasks_for(model, mach_cascade, override_tasks)
+    tasks = tasks_for(model, override_tasks)
 
     results = []
     all_samples = []
