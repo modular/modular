@@ -250,6 +250,12 @@ def load_kv_manager(
             max_seq_len=max_seq_len,
         )
 
+    if any(leaf.num_pages is not None for leaf in params.leaves().values()):
+        raise ValueError(
+            "Static KV pages need the Jenga KV cache, which"
+            " MODULAR_USE_LEGACY_KV_CACHE turned off."
+        )
+
     logger.info("Using legacy KV cache")
     # A single request at max_seq_len must fit in the device block pool:
     # otherwise it cannot be preempted (there is nothing else to evict) and
