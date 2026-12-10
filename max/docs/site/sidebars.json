@@ -1276,6 +1276,7 @@
         "gpu/block-and-warp",
         "gpu/tensor-cores",
         "gpu/debugging",
+        "gpu/measure-and-profile",
         {
           "label": "TileTensor",
           "type": "category",
