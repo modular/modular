@@ -1262,40 +1262,66 @@
   ],
   "gpuDevSidebar": [
     {
-      "label": "GPU developer guide",
+      "label": "Kernel developer guide",
       "className": "sidebar-heading",
       "type": "category",
       "collapsed": false,
       "items": [
-        "gpu/intro-tutorial",
         "gpu/hardware-compatibility",
-        "gpu/architecture",
-        "gpu/fundamentals",
-        "gpu/memory",
-        "gpu/memory-management",
-        "gpu/block-and-warp",
-        "gpu/tensor-cores",
-        "gpu/debugging",
-        "gpu/measure-and-profile",
+        "gpu/intro-tutorial",
         {
-          "label": "TileTensor",
+          "label": "Accelerator concepts",
           "type": "category",
-          "collapsed": true,
+          "collapsed": false,
           "items": [
-            {
-              "type": "doc",
-              "id": "tile-tensor/index",
-              "label": "Overview"
-            },
-            "tile-tensor/layouts",
-            "tile-tensor/tensors"
+            "gpu/architecture",
+            "gpu/memory"
           ]
         },
         {
-          "label": "kbench",
+          "label": "Writing kernels in Mojo",
+          "type": "category",
+          "collapsed": false,
+          "items": [
+            "gpu/fundamentals",
+            "gpu/memory-management",
+            {
+              "label": "TileTensor",
+              "type": "category",
+              "collapsed": true,
+              "items": [
+                {
+                  "type": "doc",
+                  "id": "tile-tensor/index",
+                  "label": "Overview"
+                },
+                "tile-tensor/layouts",
+                "tile-tensor/tensors"
+              ]
+            },
+            "gpu/block-and-warp",
+            "gpu/tensor-cores"
+          ]
+        },
+        {
           "type": "link",
-          "href": "https://modul.ar/kbench",
-          "className": "external-link"
+          "label": "Use your kernel in a model",
+          "href": "/develop/custom-ops/"
+        },
+        {
+          "label": "Kernel development lifecycle",
+          "type": "category",
+          "collapsed": false,
+          "items": [
+            "gpu/debugging",
+            "gpu/measure-and-profile",
+            {
+              "label": "kbench",
+              "type": "link",
+              "href": "https://modul.ar/kbench",
+              "className": "external-link"
+            }
+          ]
         }
       ]
     },
