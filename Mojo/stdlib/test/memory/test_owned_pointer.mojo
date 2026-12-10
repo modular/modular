@@ -11,7 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from std.memory import OwnedPointer
+from std.memory import alloc, OwnedPointer
 from std.sys import size_of
 from test_utils import (
     ExplicitCopyOnly,

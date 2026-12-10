@@ -14,7 +14,7 @@
 from std.builtin.device_passable import DevicePassable
 from std.math import ceildiv, max, min
 from std.math.uutils import udivmod
-from std.memory import bitcast, dealloc
+from std.memory import alloc, bitcast, dealloc
 from std.memory.alloc import Layout as AllocLayout
 from std.sys.info import align_of, simd_width_of
 from max.gpu import (

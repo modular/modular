@@ -47,6 +47,7 @@ from std.sys.info import is_32bit
 
 from std.bit import count_leading_zeros
 from std.memory import (
+    alloc,
     Layout,
     MaybeUninit,
     ThinAllocation,

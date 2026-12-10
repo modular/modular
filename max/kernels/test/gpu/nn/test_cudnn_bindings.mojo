@@ -11,7 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from std.memory import OpaquePointer
+from std.memory import alloc, OpaquePointer
 from std.sys.info import size_of
 from std.testing import TestSuite, assert_equal, assert_true
 

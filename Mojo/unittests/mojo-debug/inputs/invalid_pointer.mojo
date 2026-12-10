@@ -12,7 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 
 from debug_test_utils import keep_alive
-from std.memory import dealloc
+from std.memory import alloc, dealloc
 
 # The invalid dtype, built directly from the underlying MLIR attribute so this
 # debugger test does not depend on any public `DType` alias. This exercises the

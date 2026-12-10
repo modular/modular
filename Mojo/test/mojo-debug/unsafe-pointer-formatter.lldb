@@ -25,10 +25,10 @@
 
 # RUN: %debug \
 # RUN:   -X -b \
-# RUN:   -X -o -X 'b unsafe_pointer.mojo:27' \
-# RUN:   -X -o -X 'b unsafe_pointer.mojo:31' \
-# RUN:   -X -o -X 'b unsafe_pointer.mojo:35' \
-# RUN:   -X -o -X 'b unsafe_pointer.mojo:39' \
+# RUN:   -X -o -X 'b unsafe_pointer.mojo:29' \
+# RUN:   -X -o -X 'b unsafe_pointer.mojo:33' \
+# RUN:   -X -o -X 'b unsafe_pointer.mojo:37' \
+# RUN:   -X -o -X 'b unsafe_pointer.mojo:41' \
 # RUN:   -X -o -X 'run' \
 # RUN:   -X -o -X 'frame variable p_int' \
 # RUN:   -X -o -X 'continue' \

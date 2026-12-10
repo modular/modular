@@ -20,7 +20,7 @@ from std.benchmark import keep
 from layout import TileTensor, row_major
 from linalg.matmul import matmul
 from linalg.packing import pack_b_ndbuffer, pack_matmul_b_shape_func
-from std.memory import Alignment, dealloc, Layout
+from std.memory import alloc, Alignment, dealloc, Layout
 from std.testing import assert_almost_equal
 
 

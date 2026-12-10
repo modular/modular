@@ -22,7 +22,7 @@ from std.sys import (
     size_of,
 )
 from std.ffi import external_call, _get_global_or_null
-from std.memory import dealloc
+from std.memory import alloc, dealloc
 from std.memory.alloc import Layout as AllocLayout
 from std.os import getenv
 

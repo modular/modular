@@ -155,7 +155,7 @@ from std.iter import (
     zip,
 )
 from std.memory import (
-    alloc,
+    alloc as _alloc,
     AddressSpace,
     ImmOpaquePointer as _ImmOpaquePointer,
     MutOpaquePointer as _MutOpaquePointer,
@@ -223,3 +223,8 @@ comptime MutOpaquePointer = _MutOpaquePointer
 )
 comptime ImmOpaquePointer = _ImmOpaquePointer
 """Deprecated: import `ImmOpaquePointer` from `std.memory`."""
+
+
+@deprecated("`alloc` is no longer in the prelude; import it from `std.memory`.")
+comptime alloc = _alloc
+"""Deprecated: import `alloc` from `std.memory`."""

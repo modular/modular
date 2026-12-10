@@ -11,6 +11,8 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
+from std.memory import alloc
+
 
 # The invalid dtype, built directly from the underlying MLIR attribute so this
 # debugger test does not depend on any public `DType` alias. This exercises the

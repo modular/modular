@@ -15,6 +15,7 @@ from std.sys import simd_width_of, size_of
 from std.os import abort
 
 from std.memory import (
+    alloc,
     Allocation,
     unsafe_memcmp,
     unsafe_memcpy,

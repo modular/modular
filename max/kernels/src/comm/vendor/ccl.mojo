@@ -36,6 +36,7 @@ from max.gpu.host import CUDA
 from comm import MAX_GPUS, Signal
 from comm.reducescatter import CollectiveEpilogueFn
 from max.gpu.primitives.grid_controls import PDLLevel
+from std.memory import alloc
 from std.utils.coord import Coord
 
 comptime ncclComm_t = Optional[Pointer[NoneType, MutUntrackedOrigin]]

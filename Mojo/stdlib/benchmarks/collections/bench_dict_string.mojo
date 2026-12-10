@@ -25,6 +25,7 @@ from std.benchmark import (
     keep,
 )
 from std.memory import (
+    alloc,
     Allocation,
     dealloc,
     unsafe_memcpy,

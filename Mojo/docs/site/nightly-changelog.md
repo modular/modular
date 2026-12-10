@@ -581,6 +581,16 @@ This version is still a work in progress.
   from std.memory import MutOpaquePointer
   ```
 
+- Using `alloc()` without importing it is deprecated, because it is leaving
+  the prelude. Import it from `std.memory`, along with `Layout` and `dealloc`:
+
+  ```mojo
+  from std.memory import Layout, alloc, dealloc
+  ```
+
+  A heap buffer that one function owns is usually better as a `List`, which
+  needs no import and frees itself.
+
 - `UnsafeUntrackedOrigin`, `ImmUnsafeUntrackedOrigin`, and
   `MutUnsafeUntrackedOrigin` are new names for `UntrackedOrigin`,
   `ImmUntrackedOrigin`, and `MutUntrackedOrigin`. An untracked origin is the

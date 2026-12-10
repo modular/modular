@@ -106,6 +106,7 @@ from layout.tile_tensor import (
 )
 from std.memory.alloc import Layout as AllocLayout
 from std.utils.variant import Variant
+from std.memory import alloc
 from max.gpu.host.info import B200, _is_sm10x_gpu, _is_sm12x_gpu
 
 from max.runtime.tracing import Trace, TraceLevel, get_safe_task_id, trace_arg

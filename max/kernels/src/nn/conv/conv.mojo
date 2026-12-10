@@ -21,7 +21,7 @@ for 1D, 2D, and 3D convolutions in NHWC/NDHWC layouts.
 from std.collections import Optional
 from std.math import align_down, align_up, ceildiv
 from std.math.uutils import udivmod
-from std.memory import ThinAllocation, dealloc
+from std.memory import alloc, ThinAllocation, dealloc
 
 
 from std.os import abort

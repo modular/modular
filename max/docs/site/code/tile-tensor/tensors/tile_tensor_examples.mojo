@@ -15,7 +15,7 @@
 from layout import TileTensor, Idx, Coord, coord
 from std.math import ceildiv
 from std.collections import Array
-from std.memory import dealloc, unsafe_memset
+from std.memory import alloc, dealloc, unsafe_memset
 
 from layout.tile_iterator import TileTensorIter
 from layout.layout import (

@@ -22,7 +22,7 @@ from test_utils import (
     check_niches,
     check_write_to,
 )
-from std.memory import MaybeUninit, forget_deinit
+from std.memory import alloc, MaybeUninit, forget_deinit
 from std.math import iota
 from std.hash import Hasher
 from std.collections.string._utf8 import _is_utf8_continuation_byte
