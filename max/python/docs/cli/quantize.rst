@@ -1,7 +1,7 @@
 :title: max quantize
 
 Quantizes the linear layers you select in a model and writes the result as a
-new checkpoint directory in NVFP4, MXFP8, or MXFP4.
+new checkpoint that you can serve with ``max serve``.
 
 .. note::
 
@@ -19,20 +19,21 @@ decoder layer of Gemma 4 31B to NVFP4:
       --targets '(?:^|\.)layers\.\d+\.mlp\.(?:gate|up|down)_proj$' \
       --output gemma-4-31B-it-nvfp4
 
-Target the MLP projections, and in a mixture-of-experts model, the expert
-projections.
-
 The output directory holds the quantized and unquantized weights, a
 ``config.json`` whose ``quantization_config`` names the format, and the source
-model's other files, such as the tokenizer files.
+model's other files, such as the tokenizer files. Serve the checkpoint from
+that directory:
+
+.. code-block:: bash
+
+    max serve --model gemma-4-31B-it-nvfp4
 
 .. raw:: markdown
 
     ## Choose a format MAX can serve
 
-``--quantization-format`` accepts ``nvfp4``, ``mxfp8``, and ``mxfp4``, and
-defaults to ``nvfp4``. MAX serves the checkpoint only when the model's
-architecture supports the encoding that the format's weights use:
+MAX serves a quantized checkpoint only when the model's architecture supports
+the encoding that the ``--quantization-format`` weights use:
 
 - ``nvfp4`` and ``mxfp4``: ``float4_e2m1fnx2``
 - ``mxfp8``: ``float8_e4m3fn``
@@ -50,8 +51,9 @@ supports only ``bfloat16``, so an NVFP4 run on ``LiquidAI/LFM3-1.7B`` logs:
 
     ## Select the layers to quantize
 
-Each ``--targets`` value is a Python regular expression. MAX searches for it in
-the module path of each linear layer, such as
+Target the MLP projections, and in a mixture-of-experts model, the expert
+projections. Each ``--targets`` value is a Python regular expression. MAX
+searches for it in the module path of each linear layer, such as
 ``language_model.layers.0.mlp.down_proj`` in Gemma 4. The module path can
 differ from the layer's tensor name in the checkpoint, which is
 ``model.language_model.layers.0.mlp.down_proj`` for the same layer. Pass
