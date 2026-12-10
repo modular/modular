@@ -1870,28 +1870,24 @@ std::optional<int64_t> StructType::getTypeAlign(TargetInfoAttr target) const {
 
 ErrorOrSuccess StructType::writeTo(TypedAttr value, int64_t addr,
                                    InterpreterState &state) const {
-  int64_t offset = 0;
-  if (auto sv = dyn_cast_if_present<StructAttr>(value)) {
-    for (TypedAttr value : sv.getValues()) {
-      auto dl = ::cast<DataLayoutInterface>(value.getType());
-      // Store each element spaced apart by padding according to its alignment.
-      std::optional<int64_t> align = dl.getTypeAlign(state.getTarget());
-      std::optional<int64_t> size = dl.getTypeSize(state.getTarget());
-      if (!align || !size)
-        return Error(kStructElemLayoutError);
-      offset = llvm::alignTo(offset, *align);
+  StructAttr structValue = dyn_cast_if_present<StructAttr>(value);
+  if (!structValue)
+    return Error("struct not a writeable type, got " +
+                 mlir::debugString(value) + " instead");
 
-      ErrorOrSuccess result =
-          state.writeAttributeToMemory(addr + offset, value);
-      if (result.isError())
-        return result.takeError();
-      offset += *size;
-    }
-    return success();
+  std::optional<SmallVector<int64_t>> offsets =
+      getElementOffsets(state.getTarget());
+  if (!offsets || offsets->size() != structValue.getValues().size())
+    return Error(kStructElemLayoutError);
+
+  for (auto [offset, element] :
+       llvm::zip_equal(*offsets, structValue.getValues())) {
+    ErrorOrSuccess result =
+        state.writeAttributeToMemory(addr + offset, element);
+    if (result.isError())
+      return result.takeError();
   }
-
-  return Error("struct not a writeable type, got " + mlir::debugString(value) +
-               " instead");
+  return success();
 }
 
 ErrorOr<TypedAttr> StructType::readFrom(int64_t addr,
@@ -1899,21 +1895,20 @@ ErrorOr<TypedAttr> StructType::readFrom(int64_t addr,
   std::optional<SmallVector<Type>> elementTypes = getElementTypes();
   if (!elementTypes)
     return Error("cannot read from parametric struct type");
+
+  std::optional<SmallVector<int64_t>> offsets =
+      getElementOffsets(state.getTarget());
+  if (!offsets)
+    return Error(kStructElemLayoutError);
+
   SmallVector<TypedAttr> values;
-  int64_t offset = 0;
-  for (Type elType : *elementTypes) {
-    auto dl = llvm::cast<DataLayoutInterface>(elType);
-    std::optional<int64_t> align = dl.getTypeAlign(state.getTarget());
-    std::optional<int64_t> size = dl.getTypeSize(state.getTarget());
-    if (!align || !size)
-      return Error(kStructElemLayoutError);
-    offset = llvm::alignTo(offset, *align);
+  values.reserve(elementTypes->size());
+  for (auto [offset, elementType] : llvm::zip_equal(*offsets, *elementTypes)) {
     ErrorOr<TypedAttr> value =
-        state.readAttributeFromMemory(addr + offset, elType);
+        state.readAttributeFromMemory(addr + offset, elementType);
     if (value.isError())
       return value.takeError();
     values.push_back(value.takeValue());
-    offset += *size;
   }
   return StructAttr::get(values, *this);
 }
