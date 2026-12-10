@@ -402,22 +402,24 @@ class PipelineArgs(ConfigFileModel):
     decode_context_parallel_degree: int = Field(
         default=1,
         description=(
-            "Decode context parallel degree; only `max export` offers it."
+            "Decode context parallel degree; `max serve` and `max export` "
+            "take it, and `max generate` refuses it."
         ),
     )
 
     decode_context_parallel_interleave: int = Field(
         default=1,
         description=(
-            "Decode context parallel interleave; only `max export` offers it."
+            "Decode context parallel interleave; honored where "
+            "`decode_context_parallel_degree` is."
         ),
     )
 
     prefill_context_parallel: bool | None = Field(
         default=None,
         description=(
-            "Whether prefill steps run prefill context parallelism; only "
-            "`max export` offers it."
+            "Whether prefill steps run prefill context parallelism; honored "
+            "where `decode_context_parallel_degree` is."
         ),
     )
 
