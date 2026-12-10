@@ -145,6 +145,16 @@ Mesh axes
    ~max.nn.common_layers.mesh_axis.dcp_axis
    ~max.nn.common_layers.mesh_axis.replica_size
 
+Parallelism modes
+-----------------
+
+.. autosummary::
+   :nosignatures:
+   :toctree: generated
+   :template: autosummary/class.rst
+
+   ~max.nn.parallelism.ParallelismMode
+
 Context parallelism
 -------------------
 

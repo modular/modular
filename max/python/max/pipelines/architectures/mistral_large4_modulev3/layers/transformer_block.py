@@ -14,7 +14,6 @@
 
 from __future__ import annotations
 
-import enum
 from typing import Any
 
 from max import functional as F
@@ -31,6 +30,7 @@ from max.nn.ep_config import EPConfig
 from max.nn.kv_cache import KVCacheParams
 from max.nn.legacy.quant_config import QuantConfig
 from max.nn.norm import RMSNorm
+from max.nn.parallelism import ParallelismMode
 from max.tensor import Tensor
 from max.tensor.sharding import DeviceMapping, DeviceMesh, NamedMapping, Partial
 
@@ -75,22 +75,6 @@ def _normed_query_input(
             x, weight, norm.weight, norm.eps
         )
     return norm(x), None
-
-
-class ParallelismMode(enum.Enum):
-    """Parallelism strategy for a Mistral Large 4 decoder layer.
-
-    Each mode determines which attention/MoE implementations are used and which
-    collective communication ops run after attention and after the MoE/MLP.
-    """
-
-    TP_EP = "tp_ep"
-    """TP attention (skip allreduce) + EP MoE.  Reduce-scatter after attention
-    puts hidden states in sequence-parallel ``[S/P, H]`` form; allgather after
-    MoE restores ``[S, H]``."""
-
-    TP_TP = "tp_tp"
-    """TP attention (with allreduce) + TP MoE.  Standard allreduce after MoE."""
 
 
 def _parallelism_mode(config: MistralLarge4Config) -> ParallelismMode:

@@ -14,7 +14,6 @@
 
 from __future__ import annotations
 
-import enum
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from typing import ClassVar
@@ -42,6 +41,7 @@ from max.nn.ep_config import EPConfig
 from max.nn.kv_cache import KVCacheParams, MultiKVCacheParams, PagedCacheValues
 from max.nn.norm import rms_norm
 from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.parallelism import ParallelismMode
 from max.pipelines.lib import ModuleV3Outputs
 from max.pipelines.lib.data_parallel import (
     DataParallelBatch,
@@ -59,28 +59,6 @@ from .layers.moe import (
     MiMoV2MoE,
 )
 from .model_config import FULL, SLIDING, MiMoV2Config
-
-
-class ParallelismMode(enum.Enum):
-    """How one decoder block shards its attention and its MoE.
-
-    Each mode picks the attention sharding, the MoE class and the residual
-    collectives of a block.
-    """
-
-    TP_TP = "tp_tp"
-    """TP attention + channel-sharded experts, one allreduce per residual
-    add. The single-device and default multi-device mode."""
-
-    TP_EP = "tp_ep"
-    """TP attention + whole experts per device on the allreduce EP
-    backend. The combine emits each device's partial top-k sum. An
-    allreduce completes the sum before the residual addition."""
-
-    DP_EP = "dp_ep"
-    """DP attention + EP MoE, no residual collectives. Each one-device
-    replica attends its own rows and dispatches them to the global expert
-    set through the P2P EP backend."""
 
 
 def select_parallelism_mode(

@@ -27,8 +27,8 @@ FFN, and without it no collective follows it at all.
 
 from __future__ import annotations
 
+from max.nn.parallelism import ParallelismMode
 from max.pipelines.architectures.mistral_large4_modulev3.layers.transformer_block import (
-    ParallelismMode,
     _shards_dense_ffn,
 )
 

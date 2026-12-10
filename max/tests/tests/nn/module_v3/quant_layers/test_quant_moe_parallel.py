@@ -50,6 +50,7 @@ from max.nn.common_layers.stacked_quant_moe import StackedExpertParallelMoE
 from max.nn.ep.init import payload_buffers, payload_types
 from max.nn.ep_config import EPConfig
 from max.nn.kernels import moe_create_indices
+from max.nn.parallelism import ParallelismMode
 from max.nn.quant_config import QuantConfig
 from max.pipelines.architectures.deepseekV3_2_modulev3.layers.mlp import (
     DeepseekV3_2MLP,
@@ -67,9 +68,6 @@ from max.pipelines.architectures.deepseekV3_2_modulev3.layers.transformer_block 
 )
 from max.pipelines.architectures.deepseekV3_2_modulev3.model_config import (
     DeepseekV3_2Config,
-)
-from max.pipelines.architectures.deepseekV3_modulev3.layers.transformer_block import (
-    ParallelismMode,
 )
 from max.tensor import Tensor, default_device, default_dtype
 from max.tensor.sharding import (

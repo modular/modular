@@ -14,7 +14,6 @@
 
 from __future__ import annotations
 
-import enum
 import functools
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Sequence
@@ -75,6 +74,7 @@ from max.nn.legacy.transformer.distributed_transformer import (
     forward_sharded_layers,
 )
 from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.parallelism import ParallelismMode
 from max.nn.rope_scaling import DeepseekYarnRopeScalingParams
 from max.pipelines.lib.interfaces.batch_processor import (
     ragged_batch_inputs,
@@ -84,25 +84,6 @@ from max.tree import Tree
 
 from .layers.moe_gate import DeepseekV3TopKRouter
 from .model_config import DeepseekV3Config
-
-
-class ParallelismMode(enum.Enum):
-    """Parallelism strategy for a DeepseekV3 decoder layer.
-
-    Each mode determines which attention/MoE implementations are used and which
-    collective communication ops run after attention and after the MoE/MLP.
-    """
-
-    DP_EP = "dp_ep"
-    """DP attention + EP MoE.  No inter-device collectives in the residual path."""
-
-    TP_EP = "tp_ep"
-    """TP attention (skip allreduce) + EP MoE.  Reduce-scatter after attention
-    puts hidden states in sequence-parallel ``[S/P, H]`` form; allgather after
-    MoE restores ``[S, H]``."""
-
-    TP_TP = "tp_tp"
-    """TP attention (with allreduce) + TP MoE.  Standard allreduce after MoE."""
 
 
 def _validate_parallelism_config(config: DeepseekV3Config) -> None:

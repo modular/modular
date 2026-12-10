@@ -34,6 +34,7 @@ from max.nn.common_layers.quant_moe import QuantizedMoE
 from max.nn.ep import EPBuffers
 from max.nn.ep_config import EPConfig
 from max.nn.norm import RMSNorm
+from max.nn.parallelism import ParallelismMode
 from max.nn.quant_config import QuantFormat
 from max.tensor import Tensor
 
@@ -48,7 +49,6 @@ from .moe import (
 from .moe_gate import Float32TopKRouter, Glm5_1TopKRouter
 from .prefill_context_parallel import PrefillContextParallelStep
 from .residual import (
-    ParallelismMode,
     post_attention,
     post_mlp,
     residual_partial_sum,

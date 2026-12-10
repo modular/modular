@@ -26,6 +26,7 @@ from max.engine import InferenceSession
 from max.nn.ep_config import EPConfig, calculate_ep_max_tokens_per_rank
 from max.nn.legacy.comm.ep.ep_manager import EPBatchManager
 from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.parallelism import ParallelismMode
 from max.pipelines.lib.config.model_config import (
     _select_quantization_encoding,
 )
@@ -38,7 +39,7 @@ from typing_extensions import override
 from ..llama3.model import Llama3Inputs, LlamaModelBase
 from .batch_processor import Step3p5BatchProcessor
 from .model_config import Step3p5Config
-from .step3p5 import ParallelismMode, Step3p5
+from .step3p5 import Step3p5
 
 logger = logging.getLogger("max.pipelines")
 
