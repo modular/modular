@@ -35,6 +35,7 @@ from std.os import PathLike, listdir, stat_result
 from std.ffi import c_char, external_call
 from std.io import IOError
 from std.sys import CompilationTarget
+from std.utils._nicheable import _FieldNicheable
 
 from std.reflection import call_location
 
@@ -108,11 +109,14 @@ struct Path(
     KeyElement,
     PathLike,
     Writable,
+    _FieldNicheable,
 ):
     """The Path object."""
 
     var path: String
     """The underlying path string representation."""
+
+    comptime _kgen_niched_field_name = "path".value
 
     def __init__(out self) raises:
         """Initializes a path with the current directory.
