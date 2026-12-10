@@ -1276,6 +1276,12 @@ class ServingBenchmarkConfig(BaseServingBenchmarkConfig):
         json_schema_extra={"group": "Control Flags"},
     )
 
+    workload_sessions_json: str | None = Field(
+        default=None,
+        description="With --dry-run on a multi-turn chat workload, write every session the client would start, in launch order, as JSON to this path: per turn the prompt as token spans (tool block, shared system prompt, own history, replies), the new input, the output budget and the delay, plus the warm-up picks and their pre-run request. Needs a single --max-concurrency and --request-rate, because the warm-up pick depends on the load.",
+        json_schema_extra={"group": "Control Flags"},
+    )
+
     engine_state_json: str | None = Field(
         default=None,
         description="Write the engine state this run measured (prefix-cache hit rate, mean decode batch size) as JSON to this path, for `kimberlite compare --telemetry`. Needs a single --max-concurrency and --request-rate, because both figures depend on the load. With --num-iters, the first iteration supplies it, since later ones replay the same requests against a warm cache.",

@@ -266,9 +266,7 @@ class _ToolBlocks:
             self._lists[k] = (
                 self._tools if k == len(self._tools) else self._tools[:k]
             )
-            self._tokens[k] = _tool_block_tokens(
-                self._tokenizer, self._lists[k]
-            )
+            self._tokens[k] = tool_block_tokens(self._tokenizer, self._lists[k])
         return self._lists[k], self._tokens[k]
 
     def draw(self, rng: Stream) -> tuple[list[dict[str, Any]], int]:
@@ -350,7 +348,7 @@ def _check_count_bounds(count: BaseDistribution, num_tools: int) -> None:
         )
 
 
-def _tool_block_tokens(
+def tool_block_tokens(
     tokenizer: PreTrainedTokenizerBase | None, tools: list[dict[str, Any]]
 ) -> int:
     """Tokens the chat template spends rendering ``tools``.
