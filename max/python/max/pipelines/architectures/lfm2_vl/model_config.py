@@ -80,6 +80,35 @@ CONV_LEAF_ID = "conv"
 
 ATTENTION_LAYER_TYPES = ("full_attention",)
 
+MAX_IMAGES_PER_REQUEST = "max_images_per_request"
+"""The one ``--vision-config-overrides`` key LFM2-VL reads."""
+
+
+def max_images_per_request(pipeline_config: PipelineConfig) -> int:
+    """Returns the per-request image cap: 1, or 0 for text only.
+
+    Set with ``--vision-config-overrides '{"max_images_per_request": 0}'``
+    to serve text only: the vision tower is not built or exported, and an
+    image request is refused. The port serves at most one image per
+    request, so 1 is the default and the only other value.
+
+    Raises:
+        ValueError: On any other override key, or a cap other than 0 or 1.
+    """
+    overrides = dict(pipeline_config.model.vision_config_overrides)
+    unknown = sorted(overrides.keys() - {MAX_IMAGES_PER_REQUEST})
+    if unknown:
+        raise ValueError(
+            f"LFM2-VL vision_config_overrides accepts only "
+            f"{MAX_IMAGES_PER_REQUEST!r}, got {unknown}"
+        )
+    cap = overrides.get(MAX_IMAGES_PER_REQUEST, 1)
+    if isinstance(cap, bool) or cap not in (0, 1):
+        raise ValueError(
+            f"{MAX_IMAGES_PER_REQUEST} must be 0 (text only) or 1, got {cap!r}"
+        )
+    return cap
+
 
 def text_config_of(huggingface_config: AutoConfig) -> AutoConfig:
     """The decoder's sub-config of an LFM2-VL checkpoint."""
@@ -147,7 +176,7 @@ class Lfm2VlConfig(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
 
     #: The tower's geometry belongs to the checkpoint's own sub-config:
     #: only `initialize()` may supply it, and the `vision_*` properties
-    #: read it.
+    #: read it. `None` serves text only: no tower is built.
     vision: object | None = None
 
     # Projector / processor
@@ -485,8 +514,11 @@ class Lfm2VlConfig(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
                 getattr(text, "max_position_embeddings", 32_768)
             ),
             # The tower's geometry travels as the checkpoint's own
-            # sub-config; the `vision_*` properties read it.
-            vision=vision,
+            # sub-config; the `vision_*` properties read it. An image cap
+            # of 0 serves text only, so no tower is built.
+            vision=(
+                vision if max_images_per_request(pipeline_config) else None
+            ),
             projector_hidden_size=int(
                 getattr(huggingface_config, "projector_hidden_size", 2048)
             ),
