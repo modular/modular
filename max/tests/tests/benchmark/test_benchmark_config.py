@@ -345,9 +345,7 @@ def test_session_waits_for_the_server_limit_before_sampling(
         events.append("sample")
         return RequestSamples(requests=[])
 
-    mocker.patch.object(
-        benchmark_serving.BenchmarkDataset, "from_flags", dataset
-    )
+    mocker.patch.object(benchmark_serving, "resolve_dataset", dataset)
     mocker.patch.object(benchmark_serving, "get_tokenizer", tokenizer)
     sample_for_seed = mocker.patch.object(
         benchmark_serving, "_sample_for_seed", side_effect=sample

@@ -22,111 +22,100 @@ import numpy as np
 from max.benchmark.benchmark_shared.seeds import Seeds
 from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 
-from .local import LocalBenchmarkDataset
 from .sampling import SampleInputs
 from .types import RequestSamples, SampledRequest, Samples
 
 
-class AxolotlBenchmarkDataset(LocalBenchmarkDataset):
-    """Axolotl conversation dataset."""
+def sample_requests(
+    data_path: str,
+    num_requests: int,
+    tokenizer: PreTrainedTokenizerBase,
+    output_lengths: Sequence[int] | None = None,
+    shuffle: bool = True,
+    *,
+    seeds: Seeds,
+) -> RequestSamples:
+    """Sample requests from an Axolotl-formatted dataset.
 
-    def sample_requests(
-        self,
-        num_requests: int,
-        tokenizer: PreTrainedTokenizerBase,
-        output_lengths: Sequence[int] | None = None,
-        shuffle: bool = True,
-        *,
-        seeds: Seeds,
-        **kwargs,
-    ) -> RequestSamples:
-        """Sample requests from an Axolotl-formatted dataset.
+    The dataset should be in the following JSON format:
+    [
+        {
+            "segments": [
+                {
+                    "label": true,
+                    "text": "human text..."
+                },
+                {
+                    "label": false,
+                    "text": "assistant text..."
+                }
+            ]
+        },
+        ...
+    ]
+    This function extracts all text segments where label is false (assistant responses).
+    Reference:
+    https://axolotl-ai-cloud.github.io/axolotl/docs/dataset-formats/template_free.html
+    Args:
+        num_requests: Number of requests to sample
+        tokenizer: Tokenizer for computing token lengths
+        output_lengths: Optional list of request lengths for outputs
+        shuffle: Whether request ``i`` picks a random prompt rather than
+            the ``i``-th one, cycling.
+        seeds: Seeds of the benchmark's random draws.
 
-        The dataset should be in the following JSON format:
-        [
-            {
-                "segments": [
-                    {
-                        "label": true,
-                        "text": "human text..."
-                    },
-                    {
-                        "label": false,
-                        "text": "assistant text..."
-                    }
-                ]
-            },
-            ...
-        ]
-        This function extracts all text segments where label is false (assistant responses).
-        Reference:
-        https://axolotl-ai-cloud.github.io/axolotl/docs/dataset-formats/template_free.html
-        Args:
-            num_requests: Number of requests to sample
-            tokenizer: Tokenizer for computing token lengths
-            output_lengths: Optional list of request lengths for outputs
-            shuffle: Whether request ``i`` picks a random prompt rather than
-                the ``i``-th one, cycling.
-            seeds: Seeds of the benchmark's random draws.
+    Returns:
+        Sampled requests
+    """
+    # Load the dataset
+    with open(data_path, encoding="utf-8") as f:
+        dataset = json.load(f)
 
-        Returns:
-            Sampled requests
-        """
-        assert self.dataset_path is not None, (
-            "dataset_path must be provided for AxolotlBenchmarkDataset"
+    # Extract all text segments where label is false
+    prompts = []
+    for conversation in dataset:
+        for segment in conversation["segments"]:
+            if not segment["label"]:
+                prompts.append(segment["text"])
+
+    print("Total number of prompts:", len(prompts))
+
+    if shuffle:
+        if output_lengths is not None:
+            raise NotImplementedError(
+                "TODO: Add support for shuffling + pinned output lengths"
+            )
+        # Sample with replacement, one pick per request.
+        sampled_prompts = np.array(
+            [
+                prompts[seeds.conversation(i).stream().randint(len(prompts))]
+                for i in range(num_requests)
+            ]
         )
-        # Load the dataset
-        with open(self.dataset_path, encoding="utf-8") as f:
-            dataset = json.load(f)
+    else:
+        num_repeats = int(np.ceil(num_requests / len(prompts)))
+        sampled_prompts = np.array((prompts * num_repeats)[0:num_requests])
 
-        # Extract all text segments where label is false
-        prompts = []
-        for conversation in dataset:
-            for segment in conversation["segments"]:
-                if not segment["label"]:
-                    prompts.append(segment["text"])
-
-        print("Total number of prompts:", len(prompts))
-
-        if shuffle:
-            if output_lengths is not None:
-                raise NotImplementedError(
-                    "TODO: Add support for shuffling + pinned output lengths"
-                )
-            # Sample with replacement, one pick per request.
-            sampled_prompts = np.array(
-                [
-                    prompts[
-                        seeds.conversation(i).stream().randint(len(prompts))
-                    ]
-                    for i in range(num_requests)
-                ]
+    sampled_requests: list[SampledRequest] = []
+    for i, prompt in enumerate(sampled_prompts):
+        prompt_len = len(tokenizer.encode(prompt))
+        output_len = None if output_lengths is None else output_lengths[i]
+        sampled_requests.append(
+            SampledRequest(
+                prompt_formatted=prompt,
+                prompt_len=prompt_len,
+                output_len=output_len,
+                encoded_images=[],
+                ignore_eos=(output_len is not None),
             )
-        else:
-            num_repeats = int(np.ceil(num_requests / len(prompts)))
-            sampled_prompts = np.array((prompts * num_repeats)[0:num_requests])
-
-        sampled_requests: list[SampledRequest] = []
-        for i, prompt in enumerate(sampled_prompts):
-            prompt_len = len(tokenizer.encode(prompt))
-            output_len = None if output_lengths is None else output_lengths[i]
-            sampled_requests.append(
-                SampledRequest(
-                    prompt_formatted=prompt,
-                    prompt_len=prompt_len,
-                    output_len=output_len,
-                    encoded_images=[],
-                    ignore_eos=(output_len is not None),
-                )
-            )
-        return RequestSamples(requests=sampled_requests)
+        )
+    return RequestSamples(requests=sampled_requests)
 
 
 def sample(inputs: SampleInputs) -> Samples:
     """Samples single-turn Axolotl requests."""
-    dataset = inputs.dataset
-    assert isinstance(dataset, AxolotlBenchmarkDataset)
-    return dataset.sample_requests(
+    return sample_requests(
+        inputs.data_file,
         seeds=inputs.seeds,
         num_requests=inputs.num_prompts,
         tokenizer=inputs.text_tokenizer,

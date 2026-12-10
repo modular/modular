@@ -17,28 +17,9 @@ from __future__ import annotations
 
 import logging
 import os
-from collections.abc import Mapping
 
 import yaml
 from max.benchmark.benchmark_shared.config import ServingBenchmarkConfig
-from max.benchmark.benchmark_shared.datasets import (
-    agentic_code,
-    artificial_analysis,
-    arxiv_summarization,
-    axolotl,
-    batch_job,
-    chat_judge,
-    code_debug,
-    instruct_coder,
-    nemotron_opencode,
-    obfuscated_conversations,
-    pixel_image_edit,
-    pixel_synthetic,
-    random,
-    sharegpt,
-    sonnet,
-    vision_arena,
-)
 from max.benchmark.benchmark_shared.datasets._tokenizer_pool import (
     TokenizerPool,
 )
@@ -46,15 +27,11 @@ from max.benchmark.benchmark_shared.datasets.agentic_tools import (
     ToolConfig,
     tool_profiles_from_mapping,
 )
-from max.benchmark.benchmark_shared.datasets.interface import BenchmarkDataset
 from max.benchmark.benchmark_shared.datasets.registry import (
-    DATASET_REGISTRY,
+    ResolvedDataset,
     datasets_for_task,
 )
-from max.benchmark.benchmark_shared.datasets.sampling import (
-    SampleInputs,
-    Sampler,
-)
+from max.benchmark.benchmark_shared.datasets.sampling import SampleInputs
 from max.benchmark.benchmark_shared.datasets.types import Samples
 from max.benchmark.benchmark_shared.seeds import Seeds
 from max.benchmark.benchmark_shared.tasks import (
@@ -65,26 +42,6 @@ from max.benchmark.benchmark_shared.tasks import (
 from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 
 logger = logging.getLogger(__name__)
-
-_SAMPLERS: Mapping[str, Sampler] = {
-    "agentic-code": agentic_code.sample,
-    "artificial-analysis": artificial_analysis.sample,
-    "arxiv-summarization": arxiv_summarization.sample,
-    "axolotl": axolotl.sample,
-    "batch-job": batch_job.sample,
-    "chat-judge": chat_judge.sample,
-    "code_debug": code_debug.sample,
-    "instruct-coder": instruct_coder.sample,
-    "local-image": pixel_image_edit.sample,
-    "nemotron-opencode": nemotron_opencode.sample,
-    "obfuscated-conversations": obfuscated_conversations.sample,
-    "random": random.sample,
-    "sharegpt": sharegpt.sample,
-    "sonnet": sonnet.sample,
-    "synthetic": random.sample,
-    "synthetic-pixel": pixel_synthetic.sample,
-    "vision-arena": vision_arena.sample,
-}
 
 
 def _resolve_agentic_tool_profiles(
@@ -171,7 +128,7 @@ def _check_video_flags(
 def sample_requests(
     *,
     args: ServingBenchmarkConfig,
-    benchmark_dataset: BenchmarkDataset,
+    dataset: ResolvedDataset,
     benchmark_task: BenchmarkTask,
     tokenizer: PreTrainedTokenizerBase | None,
     chat: bool,
@@ -183,7 +140,7 @@ def sample_requests(
 
     Args:
         args: Command-line arguments passed to benchmark_serving.py
-        benchmark_dataset: The dataset to sample from.
+        dataset: The dataset to sample from.
         benchmark_task: What type of model is being benchmarked.
         tokenizer: Tokenizer for measuring token lengths of samples.
         chat: Whether the model is being benchmarked with a chat endpoint.
@@ -195,9 +152,7 @@ def sample_requests(
     Returns:
         The sampled requests.
     """
-    dataset_name = benchmark_dataset.dataset_name
-    assert dataset_name is not None
-    entry = DATASET_REGISTRY[dataset_name]
+    spec = dataset.spec
     output_lengths: list[int] | None = None
     tools: list[ToolConfig] | None = None
     if benchmark_task == "text-generation":
@@ -206,12 +161,9 @@ def sample_requests(
                 "Tokenizer is required for text-generation benchmarks"
             )
 
-        if (
-            args.num_chat_sessions
-            and not benchmark_dataset.has_multiturn_chat_support
-        ):
+        if args.num_chat_sessions and not spec.multiturn_chat:
             raise ValueError(
-                f"Multiturn chat is not supported for dataset {benchmark_dataset}"
+                f"Multiturn chat is not supported for dataset {dataset}"
             )
 
         logger.info("sampling requests")
@@ -239,10 +191,8 @@ def sample_requests(
 
         tools = _resolve_agentic_tool_profiles(args)
 
-        if benchmark_task not in entry.tasks:
-            raise ValueError(
-                f"Unknown / unsupported dataset: {benchmark_dataset}"
-            )
+        if benchmark_task not in spec.tasks:
+            raise ValueError(f"Unknown / unsupported dataset: {dataset}")
     elif benchmark_task in PIXEL_GENERATION_TASKS:
         if (
             args.agentic_tool_profiles is not None
@@ -258,7 +208,7 @@ def sample_requests(
                 "Please specify '--num-prompts' for "
                 f"{benchmark_task} benchmarks."
             )
-        if benchmark_task not in entry.tasks:
+        if benchmark_task not in spec.tasks:
             raise ValueError(
                 f"{benchmark_task} currently supports only "
                 f"--dataset-name {' or '.join(datasets_for_task(benchmark_task))}"
@@ -268,10 +218,11 @@ def sample_requests(
     else:
         raise ValueError(f"Unsupported benchmark task: {benchmark_task}")
 
-    return _SAMPLERS[dataset_name](
+    return spec.sample(
         SampleInputs(
             config=args,
-            dataset=benchmark_dataset,
+            source=spec.source,
+            data_path=dataset.data_path,
             benchmark_task=benchmark_task,
             tokenizer=tokenizer,
             chat=chat,

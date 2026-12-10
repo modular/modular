@@ -326,9 +326,9 @@
 
     ### Dataset selection
 
-    - `--dataset-name`: Dataset to benchmark on. Determines the dataset class
-      and processing logic. Default: `sharegpt`. The supported datasets
-      are listed below.
+    - `--dataset-name`: Dataset to benchmark on. Determines where the requests
+      come from and how they are sampled. Default: `sharegpt`. The supported
+      datasets are listed below.
 
     - `--dataset-path`: Path to a local dataset file. Supported only for
       datasets that accept a local override, as listed below.

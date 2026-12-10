@@ -28,8 +28,6 @@ from pydantic import BaseModel
 from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 from typing_extensions import TypedDict
 
-DatasetMode = Literal["local", "huggingface"]
-
 
 @dataclass
 class SharedContext:

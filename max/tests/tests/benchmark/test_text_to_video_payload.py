@@ -26,9 +26,7 @@ from max.benchmark.benchmark_shared.config import (
     ServingBenchmarkConfig,
     get_pixel_gen_endpoint,
 )
-from max.benchmark.benchmark_shared.datasets.pixel_synthetic import (
-    SyntheticPixelBenchmarkDataset,
-)
+from max.benchmark.benchmark_shared.datasets import pixel_synthetic
 from max.benchmark.benchmark_shared.datasets.types import (
     PixelGenerationImageOptions,
     PixelGenerationSampledRequest,
@@ -42,7 +40,6 @@ from max.benchmark.benchmark_shared.request import (
     _build_sglang_video_form,
     get_request_driver_class,
 )
-from max.benchmark.benchmark_shared.seeds import Seeds
 from max.benchmark.benchmark_shared.single_turn import (
     build_single_turn_request_input,
 )
@@ -117,17 +114,13 @@ def test_mach_video_session_routes_sampled_payload_to_responses(
 
 
 def test_synthetic_pixel_dataset_propagates_num_frames() -> None:
-    dataset = SyntheticPixelBenchmarkDataset()
-    dataset.dataset_name = "synthetic-pixel"
-    samples = dataset.sample_requests(
+    samples = pixel_synthetic.sample_requests(
         num_requests=2,
-        tokenizer=None,
         benchmark_task="text-to-video",
         image_width=480,
         image_height=480,
         image_steps=8,
         num_frames=17,
-        seeds=Seeds(0),
     )
     assert len(samples.requests) == 2
     for request in samples.requests:

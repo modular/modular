@@ -29,34 +29,26 @@ import msgspec
 import pytest
 from datasets import Dataset
 from huggingface_hub import errors as hf_hub_errors
-from max.benchmark.benchmark_shared import datasets
 from max.benchmark.benchmark_shared.config import ServingBenchmarkConfig
 from max.benchmark.benchmark_shared.datasets import (
-    DATASET_REGISTRY,
-    AgenticCodeBenchmarkDataset,
-    ArtificialAnalysisBenchmarkDataset,
-    ArxivSummarizationBenchmarkDataset,
-    AxolotlBenchmarkDataset,
-    BenchmarkDataset,
-    CodeDebugBenchmarkDataset,
-    DatasetRegistryEntry,
-    HuggingFaceBenchmarkDataset,
+    DATASETS,
+    DatasetSpec,
     HuggingFaceCachedSource,
-    InstructCoderBenchmarkDataset,
-    LocalBenchmarkDataset,
-    LocalImageBenchmarkDataset,
-    NemotronOpenCodeBenchmarkDataset,
-    ObfuscatedConversationsBenchmarkDataset,
     PixelGenerationSampledRequest,
-    RandomBenchmarkDataset,
     SampledRequest,
     SharedContext,
-    ShareGPTBenchmarkDataset,
-    SonnetBenchmarkDataset,
-    SyntheticBenchmarkDataset,
-    SyntheticPixelBenchmarkDataset,
-    VisionArenaBenchmarkDataset,
+    agentic_code,
+    artificial_analysis,
+    chat_judge,
+    code_debug,
+    instruct_coder,
+    nemotron_opencode,
+    obfuscated_conversations,
+    pixel_image_edit,
+    pixel_synthetic,
+    resolve_dataset,
 )
+from max.benchmark.benchmark_shared.datasets import random as random_dataset
 from max.benchmark.benchmark_shared.datasets._hf_download import (
     hf_hub_download_with_retry,
 )
@@ -73,9 +65,6 @@ from max.benchmark.benchmark_shared.datasets.all import (
 from max.benchmark.benchmark_shared.datasets.artificial_analysis import (
     _TASK_TEMPLATES,
 )
-from max.benchmark.benchmark_shared.datasets.chat_judge import (
-    ChatJudgeBenchmarkDataset,
-)
 from max.benchmark.benchmark_shared.datasets.image_augmentation import (
     augment_samples_with_images,
 )
@@ -90,7 +79,7 @@ from max.benchmark.benchmark_shared.datasets.multiturn_distribution_fit import (
     resolve_constant_delay_ms,
 )
 from max.benchmark.benchmark_shared.datasets.nemotron_opencode import (
-    NEMOTRON_OPENCODE_REPO_ID,
+    DEFAULT_NEMOTRON_OPENCODE_SUBSET,
     AnthropicTool,
     _anthropic_tool_to_openai,
 )
@@ -100,9 +89,8 @@ from max.benchmark.benchmark_shared.datasets.random import (
     _TurnDraw,
 )
 from max.benchmark.benchmark_shared.datasets.source import (
-    CODE_DEBUG,
-    NEMOTRON_OPENCODE,
-    SHAREGPT,
+    HuggingFaceStreamedSource,
+    UserFileSource,
 )
 from max.benchmark.benchmark_shared.datasets.types import (
     ChatSamples,
@@ -202,14 +190,13 @@ def test_tokenizer_pool_progress_keeps_input_order(
 
 def test_dataset_registry_structure() -> None:
     """Test that the registry has the expected structure."""
-    assert isinstance(DATASET_REGISTRY, dict)
-    assert len(DATASET_REGISTRY) > 0
+    assert len(DATASETS) > 0
 
-    for dataset_name, dataset_info in DATASET_REGISTRY.items():
+    for dataset_name, spec in DATASETS.items():
         assert isinstance(dataset_name, str)
-        assert isinstance(dataset_info, DatasetRegistryEntry)
-        assert dataset_info.class_name is not None
-        assert dataset_info.has_multiturn_chat_support is not None
+        assert isinstance(spec, DatasetSpec)
+        assert callable(spec.sample)
+        assert spec.tasks
 
 
 def test_dataset_registry_contents() -> None:
@@ -233,7 +220,7 @@ def test_dataset_registry_contents() -> None:
         "obfuscated-conversations",
         "local-image",
     }
-    assert set(DATASET_REGISTRY.keys()) == expected_datasets
+    assert set(DATASETS.keys()) == expected_datasets
 
 
 def test_dataset_registry_multiturn_support_mapping() -> None:
@@ -256,90 +243,75 @@ def test_dataset_registry_multiturn_support_mapping() -> None:
     }
 
     for dataset_name, expected_support in expected_multiturn.items():
-        actual_support = DATASET_REGISTRY[
-            dataset_name
-        ].has_multiturn_chat_support
-        assert actual_support == expected_support
+        assert DATASETS[dataset_name].multiturn_chat == expected_support
 
 
-def test_dataset_registry_class_names_exist() -> None:
-    """Test that all referenced class names exist in globals."""
-    for dataset_info in DATASET_REGISTRY.values():
-        class_name = dataset_info.class_name
-        assert hasattr(datasets, class_name), (
-            f"Class {class_name} not found in benchmark_shared.datasets"
-        )
+def _cached_source(dataset_name: str) -> HuggingFaceCachedSource:
+    """Returns a registered dataset's cached Hugging Face source."""
+    source = DATASETS[dataset_name].source
+    assert isinstance(source, HuggingFaceCachedSource)
+    return source
 
 
-@patch("os.path.exists")
-def test_benchmark_dataset_from_flags_with_dataset_name(
-    mock_exists: Mock,
-) -> None:
-    """Test creating dataset instances using dataset_name."""
-    mock_exists.return_value = True  # Mock any downloaded paths exist
+def _streamed_source(dataset_name: str) -> HuggingFaceStreamedSource:
+    """Returns a registered dataset's streamed Hugging Face source."""
+    source = DATASETS[dataset_name].source
+    assert isinstance(source, HuggingFaceStreamedSource)
+    return source
 
+
+def test_dataset_registry_sources() -> None:
+    """Each dataset reads from the source that decides its data path."""
+    assert _cached_source("synthetic") is _cached_source("sharegpt")
+    assert _cached_source("code_debug").files == ("code_debug.jsonl",)
+    assert _streamed_source("nemotron-opencode").reason
+    for user_file_dataset in (
+        "batch-job",
+        "chat-judge",
+        "local-image",
+        "obfuscated-conversations",
+    ):
+        assert isinstance(DATASETS[user_file_dataset].source, UserFileSource)
+    for generated_dataset in ("random", "synthetic-pixel"):
+        assert DATASETS[generated_dataset].source is None
+
+
+def test_resolve_dataset_with_dataset_name() -> None:
+    """A dataset loaded by name alone fetches its source's file."""
     with patch.object(
         HuggingFaceCachedSource,
         "fetch_file",
         return_value="/cache/sharegpt.json",
     ):
-        dataset = BenchmarkDataset.from_flags(dataset_name="sharegpt")
+        dataset = resolve_dataset("sharegpt")
 
-        assert isinstance(dataset, ShareGPTBenchmarkDataset)
-        assert dataset.dataset_name == "sharegpt"
-        assert not dataset.has_multiturn_chat_support
+    assert dataset.name == "sharegpt"
+    assert dataset.spec is DATASETS["sharegpt"]
+    assert dataset.data_path == "/cache/sharegpt.json"
+    assert not dataset.spec.multiturn_chat
 
 
 @patch("os.path.exists")
-def test_benchmark_dataset_from_flags_with_dataset_path(
-    mock_exists: Mock,
-) -> None:
-    """Test creating dataset instances using dataset_path."""
+def test_resolve_dataset_with_dataset_path(mock_exists: Mock) -> None:
+    """A dataset loaded with a path reads that path."""
     mock_exists.return_value = True  # Mock path exists
 
-    dataset = BenchmarkDataset.from_flags(
-        dataset_name="synthetic", dataset_path="/path/to/dataset.json"
-    )
+    dataset = resolve_dataset("synthetic", dataset_path="/path/to/dataset.json")
 
-    assert isinstance(dataset, SyntheticBenchmarkDataset)
-    assert dataset.dataset_name == "synthetic"
-    assert dataset.dataset_path == "/path/to/dataset.json"
-    assert dataset.has_multiturn_chat_support
+    assert dataset.name == "synthetic"
+    assert dataset.spec is DATASETS["synthetic"]
+    assert dataset.data_path == "/path/to/dataset.json"
+    assert dataset.spec.multiturn_chat
     mock_exists.assert_called_once_with("/path/to/dataset.json")
 
 
-def test_benchmark_dataset_from_flags_no_parameters() -> None:
-    """Test that providing neither dataset_name nor dataset_path raises error."""
-    with pytest.raises(
-        ValueError, match="Either dataset_name or dataset_path must be provided"
-    ):
-        BenchmarkDataset.from_flags()
-
-
 @patch("os.path.exists")
-def test_benchmark_dataset_from_flags_no_dataset_name(
-    mock_exists: Mock,
-) -> None:
-    """Test that providing only dataset_path without dataset_name raises error."""
-    mock_exists.return_value = True  # Mock path exists
-
-    with pytest.raises(ValueError) as exc_info:
-        BenchmarkDataset.from_flags(dataset_path="/path/to/dataset.json")
-
-    assert "dataset_name is required" in str(exc_info.value)
-
-
-@patch("os.path.exists")
-def test_benchmark_dataset_from_flags_nonexistent_path(
-    mock_exists: Mock,
-) -> None:
+def test_resolve_dataset_nonexistent_path(mock_exists: Mock) -> None:
     """Test that providing a nonexistent dataset_path raises error."""
     mock_exists.return_value = False  # Mock path doesn't exist
 
     with pytest.raises(ValueError) as exc_info:
-        BenchmarkDataset.from_flags(
-            dataset_name="random", dataset_path="/nonexistent/path.json"
-        )
+        resolve_dataset("random", dataset_path="/nonexistent/path.json")
 
     assert "Dataset path /nonexistent/path.json does not exist" in str(
         exc_info.value
@@ -350,7 +322,7 @@ def test_benchmark_dataset_from_flags_nonexistent_path(
 def test_local_dataset_without_a_path_names_the_flag() -> None:
     """A dataset that reads a local file asks for --dataset-path."""
     with pytest.raises(ValueError, match="local-image reads a local file"):
-        BenchmarkDataset.from_flags(dataset_name="local-image")
+        resolve_dataset("local-image")
 
 
 @pytest.mark.parametrize(
@@ -360,68 +332,21 @@ def test_local_dataset_without_a_path_names_the_flag() -> None:
         pytest.param("vision-arena-unknown", id="registered_name_prefix"),
     ],
 )
-def test_benchmark_dataset_from_flags_unknown_dataset(
-    dataset_name: str,
-) -> None:
+def test_resolve_dataset_unknown_dataset(dataset_name: str) -> None:
     """Test that unknown dataset names raise ValueError."""
     with pytest.raises(ValueError) as exc_info:
-        BenchmarkDataset.from_flags(dataset_name=dataset_name)
+        resolve_dataset(dataset_name)
 
     assert f"Unknown dataset: {dataset_name}" in str(exc_info.value)
     assert "Available datasets:" in str(exc_info.value)
 
 
-def test_benchmark_dataset_get_dataset_class() -> None:
-    """Test the _get_dataset_class method."""
-    dataset_class = BenchmarkDataset._get_dataset_class("sharegpt")
-    assert dataset_class == ShareGPTBenchmarkDataset
-
-    dataset_class = BenchmarkDataset._get_dataset_class("code_debug")
-    assert dataset_class == CodeDebugBenchmarkDataset
-
-
-@patch("os.path.exists")
-def test_benchmark_dataset_str_with_dataset_name(mock_exists: Mock) -> None:
-    """Test __str__ method with dataset_name."""
-    mock_exists.return_value = True  # Mock any downloaded paths exist
-
-    with patch.object(
-        HuggingFaceCachedSource,
-        "fetch_file",
-        return_value="/cache/sharegpt.json",
-    ):
-        dataset = BenchmarkDataset.from_flags(dataset_name="sharegpt")
-        str_repr = str(dataset)
-        assert "sharegpt" in str_repr
-        assert "ShareGPTBenchmarkDataset" in str_repr
-
-
-@patch("os.path.exists")
-def test_benchmark_dataset_str_with_dataset_path(mock_exists: Mock) -> None:
-    """Test __str__ method with dataset_path."""
-    mock_exists.return_value = True  # Mock path exists
-
-    dataset = BenchmarkDataset.from_flags(
-        dataset_name="synthetic", dataset_path="/path/to/dataset.json"
-    )
-    str_repr = str(dataset)
-    assert "local_dataset_at_/path/to/dataset.json" in str_repr
-    assert "SyntheticBenchmarkDataset" in str_repr
-
-
-@patch("os.path.exists")
-def test_benchmark_dataset_repr(mock_exists: Mock) -> None:
-    """Test __repr__ method."""
-    mock_exists.return_value = True  # Mock path exists
-
-    dataset = BenchmarkDataset.from_flags(
-        dataset_name="synthetic", dataset_path="/path/to/dataset.json"
-    )
-    repr_str = repr(dataset)
-    assert "SyntheticBenchmarkDataset" in repr_str
-    assert "dataset_name='synthetic'" in repr_str
-    assert "dataset_path='/path/to/dataset.json'" in repr_str
-    assert "has_multiturn_chat_support=True" in repr_str
+def test_loaded_dataset_str_is_its_name(tmp_path: Path) -> None:
+    """A resolved dataset prints as its name, not its file's path."""
+    local_copy = tmp_path / "dataset.json"
+    local_copy.write_text("[]")
+    dataset = resolve_dataset("synthetic", dataset_path=str(local_copy))
+    assert str(dataset) == "synthetic"
 
 
 @pytest.mark.parametrize(
@@ -431,20 +356,20 @@ def test_benchmark_dataset_repr(mock_exists: Mock) -> None:
             "code_debug",
             "xinrongzhang2022/InfiniteBench",
             "code_debug.jsonl",
-            CODE_DEBUG.revision,
+            _cached_source("code_debug").revision,
         ),
         (
             "sharegpt",
             "anon8231489123/ShareGPT_Vicuna_unfiltered",
             "ShareGPT_V3_unfiltered_cleaned_split.json",
-            SHAREGPT.revision,
+            _cached_source("sharegpt").revision,
         ),
     ],
 )
-def test_huggingface_dataset_from_flags_downloads(
+def test_huggingface_dataset_load_downloads(
     dataset_name: str, repo_id: str, filename: str, revision: str
 ) -> None:
-    """from_flags fetches a Hugging Face dataset's file from the Hub."""
+    """resolve_dataset fetches a Hugging Face dataset's file from the Hub."""
     with (
         patch("os.path.exists", return_value=True),
         patch(
@@ -453,9 +378,9 @@ def test_huggingface_dataset_from_flags_downloads(
             return_value="/path/to/downloaded/file",
         ) as mock_download,
     ):
-        dataset = BenchmarkDataset.from_flags(dataset_name=dataset_name)
+        dataset = resolve_dataset(dataset_name)
 
-    assert dataset.dataset_path == "/path/to/downloaded/file"
+    assert dataset.data_path == "/path/to/downloaded/file"
     mock_download.assert_called_once_with(
         repo_id=repo_id,
         filename=filename,
@@ -464,12 +389,12 @@ def test_huggingface_dataset_from_flags_downloads(
     )
 
 
-def test_random_from_flags() -> None:
+def test_random_resolve_dataset() -> None:
     """Random generates its data, so it resolves to no path."""
-    dataset = BenchmarkDataset.from_flags(dataset_name="random")
-    assert isinstance(dataset, RandomBenchmarkDataset)
-    assert dataset.dataset_name == "random"
-    assert dataset.dataset_path is None
+    dataset = resolve_dataset("random")
+    assert dataset.name == "random"
+    assert dataset.spec is DATASETS["random"]
+    assert dataset.data_path is None
 
 
 def test_dataset_path_replaces_a_single_file_source(tmp_path: Path) -> None:
@@ -477,10 +402,8 @@ def test_dataset_path_replaces_a_single_file_source(tmp_path: Path) -> None:
     local_copy = tmp_path / "sharegpt.json"
     local_copy.write_text("[]")
     with patch.object(HuggingFaceCachedSource, "fetch_file") as fetch_file:
-        dataset = BenchmarkDataset.from_flags(
-            dataset_name="sharegpt", dataset_path=str(local_copy)
-        )
-    assert dataset.dataset_path == str(local_copy)
+        dataset = resolve_dataset("sharegpt", dataset_path=str(local_copy))
+    assert dataset.data_path == str(local_copy)
     fetch_file.assert_not_called()
 
 
@@ -490,14 +413,14 @@ def test_single_file_source_downloads_without_a_dataset_path() -> None:
         "fetch_file",
         return_value="/cache/sharegpt.json",
     ):
-        dataset = BenchmarkDataset.from_flags(dataset_name="sharegpt")
-    assert dataset.dataset_path == "/cache/sharegpt.json"
+        dataset = resolve_dataset("sharegpt")
+    assert dataset.data_path == "/cache/sharegpt.json"
 
 
 def test_packaged_source_defaults_to_its_bundled_file() -> None:
-    dataset = BenchmarkDataset.from_flags(dataset_name="sonnet")
-    assert dataset.dataset_path is not None
-    assert dataset.dataset_path.endswith("sonnet_4x.txt")
+    dataset = resolve_dataset("sonnet")
+    assert dataset.data_path is not None
+    assert dataset.data_path.endswith("sonnet_4x.txt")
 
 
 @pytest.mark.parametrize(
@@ -518,9 +441,7 @@ def test_dataset_path_is_an_error_without_a_single_file_source(
     local_copy = tmp_path / "data.jsonl"
     local_copy.write_text("")
     with pytest.raises(ValueError, match="does not read --dataset-path"):
-        BenchmarkDataset.from_flags(
-            dataset_name=dataset_name, dataset_path=str(local_copy)
-        )
+        resolve_dataset(dataset_name, dataset_path=str(local_copy))
 
 
 class _RandomSampleOptions(TypedDict, total=False):
@@ -553,10 +474,8 @@ def _sample_random_requests(
     if image_count is not None:
         optional_options["image_count"] = image_count
     tok = FakeTokenizer(model_max_length=model_max_length)
-    dataset = BenchmarkDataset.from_flags(dataset_name="random")
-    assert isinstance(dataset, RandomBenchmarkDataset)
     with TokenizerPool(tok, loader=fake_loader) as pool:
-        return dataset.sample_requests(
+        return random_dataset.sample_requests(
             num_requests=num_requests,
             tokenizer=tok,
             pool=pool,
@@ -587,12 +506,10 @@ def test_random_sample_requests() -> None:
 def test_random_requests_do_not_depend_on_the_request_count() -> None:
     """Request i is the same whether 4 or 12 requests are sampled."""
     tok = FakeTokenizer()
-    dataset = BenchmarkDataset.from_flags(dataset_name="random")
-    assert isinstance(dataset, RandomBenchmarkDataset)
 
     def sample(num_requests: int) -> list[tuple[int, int | None]]:
         with TokenizerPool(tok, loader=fake_loader) as pool:
-            samples = dataset.sample_requests(
+            samples = random_dataset.sample_requests(
                 num_requests=num_requests,
                 tokenizer=tok,
                 pool=pool,
@@ -612,14 +529,12 @@ def test_random_requests_do_not_depend_on_the_request_count() -> None:
 def test_random_sessions_do_not_depend_on_the_session_count() -> None:
     """Session i is the same whether 4 or 12 sessions are sampled."""
     tok = FakeTokenizer()
-    dataset = BenchmarkDataset.from_flags(dataset_name="random")
-    assert isinstance(dataset, RandomBenchmarkDataset)
 
     def sample(
         num_sessions: int,
     ) -> list[list[tuple[str, int, float | None]]]:
         with TokenizerPool(tok, loader=fake_loader) as pool:
-            samples = dataset.gen_multiturn_random_requests(
+            samples = random_dataset.gen_multiturn_random_requests(
                 input_len="N(64, 16)",
                 output_len="N(16, 4)",
                 num_chat_sessions=num_sessions,
@@ -876,44 +791,31 @@ def test_shared_contexts_at_most_max_unique() -> None:
 
 
 @pytest.mark.parametrize(
-    ("dataset_name", "dataset_path", "dataset_class"),
+    ("dataset_name", "dataset_path"),
     [
-        pytest.param(
-            "sonnet", "/path/to/sonnet.txt", SonnetBenchmarkDataset, id="sonnet"
-        ),
-        pytest.param(
-            "axolotl",
-            "/path/to/axolotl.json",
-            AxolotlBenchmarkDataset,
-            id="axolotl",
-        ),
+        pytest.param("sonnet", "/path/to/sonnet.txt", id="sonnet"),
+        pytest.param("axolotl", "/path/to/axolotl.json", id="axolotl"),
         pytest.param(
             "obfuscated-conversations",
             "/path/to/obfuscated.jsonl",
-            ObfuscatedConversationsBenchmarkDataset,
             id="obfuscated_conversations",
         ),
     ],
 )
-def test_from_flags_with_dataset_path_is_local_mode(
-    dataset_name: str,
-    dataset_path: str,
-    dataset_class: type[LocalBenchmarkDataset],
+def test_resolve_dataset_with_a_local_file_path(
+    dataset_name: str, dataset_path: str
 ) -> None:
-    """from_flags builds a local-mode dataset from an explicit path."""
+    """resolve_dataset reads an explicit path for a local-file dataset."""
     with patch("os.path.exists", return_value=True):
-        dataset = BenchmarkDataset.from_flags(
-            dataset_name=dataset_name, dataset_path=dataset_path
-        )
+        dataset = resolve_dataset(dataset_name, dataset_path=dataset_path)
 
-    assert isinstance(dataset, dataset_class)
-    assert dataset.dataset_name == dataset_name
-    assert dataset.dataset_path == dataset_path
-    assert dataset.dataset_mode == "local"
+    assert dataset.name == dataset_name
+    assert dataset.spec is DATASETS[dataset_name]
+    assert dataset.data_path == dataset_path
 
 
 def test_obfuscated_conversations_samples_with_replacement() -> None:
-    """ObfuscatedConversationsBenchmarkDataset samples the requested count."""
+    """The obfuscated-conversations dataset samples the requested count."""
     # Mock tokenizer
     mock_tokenizer = Mock(spec=PreTrainedTokenizerBase)
     mock_tokenizer.vocab_size = 1000
@@ -929,33 +831,17 @@ def test_obfuscated_conversations_samples_with_replacement() -> None:
                 read_data='{"timestamp": "2023-01-01", "conversation_id": "conv1", "messages": "test message"}\n{"timestamp": "2023-01-02", "conversation_id": "conv2", "messages": "test message 2"}\n'
             ),
         ),
-        patch("os.path.exists", return_value=True),
     ):
-        dataset = BenchmarkDataset.from_flags(
-            dataset_name="obfuscated-conversations",
-            dataset_path="/path/to/test/dataset.jsonl",
-        )
-        assert isinstance(dataset, ObfuscatedConversationsBenchmarkDataset)
-        samples = dataset.sample_requests(
+        samples = obfuscated_conversations.sample_requests(
+            "/path/to/test/dataset.jsonl",
             num_requests=2,
             tokenizer=mock_tokenizer,
             output_lengths=[10, 20],
             seeds=Seeds(42),
         )
-        assert len(samples.requests) == 2
-        for request in samples.requests:
-            assert isinstance(request, SampledRequest)
-
-
-# Tests for new base classes
-def test_local_benchmark_dataset_base_class() -> None:
-    """Test LocalBenchmarkDataset base class behavior."""
-    assert LocalBenchmarkDataset.dataset_mode == "local"
-
-
-def test_huggingface_benchmark_dataset_base_class() -> None:
-    """Test HuggingFaceBenchmarkDataset base class behavior."""
-    assert HuggingFaceBenchmarkDataset.dataset_mode == "huggingface"
+    assert len(samples.requests) == 2
+    for request in samples.requests:
+        assert isinstance(request, SampledRequest)
 
 
 def test_code_debug_pinned_output_lengths_survive_skipped_prompts(
@@ -980,10 +866,9 @@ def test_code_debug_pinned_output_lengths_survive_skipped_prompts(
         for row_id, context_chars in enumerate([5000, 1, 1])
     ]
     dataset_file.write_text("".join(json.dumps(row) + "\n" for row in rows))
-    dataset = CodeDebugBenchmarkDataset()
-    dataset.dataset_path = str(dataset_file)
 
-    samples = dataset.sample_requests(
+    samples = code_debug.sample_requests(
+        str(dataset_file),
         num_requests=len(pinned_output_lengths),
         tokenizer=FakeTokenizer(model_max_length=2000),
         output_lengths=pinned_output_lengths,
@@ -997,50 +882,17 @@ def test_code_debug_pinned_output_lengths_survive_skipped_prompts(
     assert all(request.ignore_eos for request in samples.requests)
 
 
-def test_dataset_inheritance_hierarchy() -> None:
-    """Test that datasets inherit from the correct base classes."""
-    # Test local datasets
-    assert issubclass(AxolotlBenchmarkDataset, LocalBenchmarkDataset)
-    assert issubclass(SonnetBenchmarkDataset, LocalBenchmarkDataset)
-    assert issubclass(RandomBenchmarkDataset, LocalBenchmarkDataset)
-    assert issubclass(VisionArenaBenchmarkDataset, LocalBenchmarkDataset)
-    assert issubclass(ArxivSummarizationBenchmarkDataset, LocalBenchmarkDataset)
-    assert issubclass(
-        ObfuscatedConversationsBenchmarkDataset, LocalBenchmarkDataset
-    )
-
-    # Test HuggingFace datasets
-    assert issubclass(CodeDebugBenchmarkDataset, HuggingFaceBenchmarkDataset)
-    assert issubclass(ShareGPTBenchmarkDataset, HuggingFaceBenchmarkDataset)
-
-    # Test that all datasets inherit from BenchmarkDataset
-    assert issubclass(LocalBenchmarkDataset, BenchmarkDataset)
-    assert issubclass(HuggingFaceBenchmarkDataset, BenchmarkDataset)
-    assert issubclass(AxolotlBenchmarkDataset, BenchmarkDataset)
-    assert issubclass(CodeDebugBenchmarkDataset, BenchmarkDataset)
-
-
 def test_local_datasets_with_default_files() -> None:
-    """Test that local datasets work with default files when using from_flags."""
-    # Test Axolotl with default file
-    with patch("os.path.exists", return_value=True):
-        dataset = BenchmarkDataset.from_flags(dataset_name="axolotl")
-        assert isinstance(dataset, AxolotlBenchmarkDataset)
-        assert dataset.dataset_name == "axolotl"
-        assert dataset.dataset_mode == "local"
-        # Should have set the default path
-        assert dataset.dataset_path is not None
-        assert "axolotl_dummy.json" in dataset.dataset_path
+    """Packaged datasets resolve to their bundled file without a path."""
+    dataset = resolve_dataset("axolotl")
+    assert dataset.name == "axolotl"
+    assert dataset.data_path is not None
+    assert "axolotl_dummy.json" in dataset.data_path
 
-    # Test Sonnet with default file
-    with patch("os.path.exists", return_value=True):
-        dataset = BenchmarkDataset.from_flags(dataset_name="sonnet")
-        assert isinstance(dataset, SonnetBenchmarkDataset)
-        assert dataset.dataset_name == "sonnet"
-        assert dataset.dataset_mode == "local"
-        # Should have set the default path
-        assert dataset.dataset_path is not None
-        assert "sonnet_4x.txt" in dataset.dataset_path
+    dataset = resolve_dataset("sonnet")
+    assert dataset.name == "sonnet"
+    assert dataset.data_path is not None
+    assert "sonnet_4x.txt" in dataset.data_path
 
 
 def _write_test_image(image_path: Path) -> None:
@@ -1063,15 +915,9 @@ def test_image_edit_dataset_sample_requests(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
-    dataset = BenchmarkDataset.from_flags(
-        dataset_name="local-image",
-        dataset_path=str(dataset_path),
-    )
-    assert isinstance(dataset, LocalImageBenchmarkDataset)
-
-    samples = dataset.sample_requests(
+    samples = pixel_image_edit.sample_requests(
+        str(dataset_path),
         num_requests=1,
-        tokenizer=None,
         image_width=1024,
         image_steps=28,
         image_guidance_scale=3.5,
@@ -1103,15 +949,9 @@ def test_image_edit_dataset_forwards_num_frames(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
-    dataset = BenchmarkDataset.from_flags(
-        dataset_name="local-image",
-        dataset_path=str(dataset_path),
-    )
-    assert isinstance(dataset, LocalImageBenchmarkDataset)
-
-    samples = dataset.sample_requests(
+    samples = pixel_image_edit.sample_requests(
+        str(dataset_path),
         num_requests=1,
-        tokenizer=None,
         image_width=832,
         image_height=480,
         num_frames=81,
@@ -1127,28 +967,20 @@ def test_image_edit_dataset_forwards_num_frames(tmp_path: Path) -> None:
 def test_image_edit_dataset_invalid_jsonl(tmp_path: Path) -> None:
     dataset_path = tmp_path / "bad.jsonl"
     dataset_path.write_text("{not-json}\n", encoding="utf-8")
-    dataset = BenchmarkDataset.from_flags(
-        dataset_name="local-image",
-        dataset_path=str(dataset_path),
-    )
-
     with pytest.raises(ValueError, match="Invalid JSON"):
-        dataset.sample_requests(num_requests=1, tokenizer=None, seeds=Seeds(0))
+        pixel_image_edit.sample_requests(
+            str(dataset_path), num_requests=1, seeds=Seeds(0)
+        )
 
 
 def test_synthetic_pixel_dataset_sample_requests_for_image_to_image() -> None:
-    dataset = BenchmarkDataset.from_flags(dataset_name="synthetic-pixel")
-    assert isinstance(dataset, SyntheticPixelBenchmarkDataset)
-
-    samples = dataset.sample_requests(
+    samples = pixel_synthetic.sample_requests(
         num_requests=2,
-        tokenizer=None,
         benchmark_task="image-to-image",
         image_width=640,
         image_height=832,
         image_steps=18,
         image_guidance_scale=3.0,
-        seeds=Seeds(0),
     )
 
     assert len(samples.requests) == 2
@@ -1165,17 +997,12 @@ def test_synthetic_pixel_dataset_sample_requests_for_image_to_image() -> None:
 
 
 def test_synthetic_pixel_dataset_sample_requests_for_image_to_video() -> None:
-    dataset = BenchmarkDataset.from_flags(dataset_name="synthetic-pixel")
-    assert isinstance(dataset, SyntheticPixelBenchmarkDataset)
-
-    samples = dataset.sample_requests(
+    samples = pixel_synthetic.sample_requests(
         num_requests=2,
-        tokenizer=None,
         benchmark_task="image-to-video",
         image_width=832,
         image_height=480,
         num_frames=81,
-        seeds=Seeds(0),
     )
 
     assert len(samples.requests) == 2
@@ -1193,10 +1020,8 @@ def test_random_multiturn_emits_zero_prefix_turns() -> None:
     """gen_multiturn_random_requests always emits prefix_turns=0; the runner
     owns warmup prefix-turn assignment via _pick_warmup_population."""
     tok = FakeTokenizer()
-    dataset = BenchmarkDataset.from_flags(dataset_name="random")
-    assert isinstance(dataset, RandomBenchmarkDataset)
     with TokenizerPool(tok, loader=fake_loader) as pool:
-        samples = dataset.gen_multiturn_random_requests(
+        samples = random_dataset.gen_multiturn_random_requests(
             input_len=32,
             output_len=16,
             num_chat_sessions=20,
@@ -1220,14 +1045,12 @@ def test_random_multiturn_truncation_logged_once_as_warning(
     # session fits 3 turns. Sessions planned at 2 turns fit; sessions planned
     # at 5 keep 3 and drop 2.
     tok = FakeTokenizer(model_max_length=200)
-    dataset = BenchmarkDataset.from_flags(dataset_name="random")
-    assert isinstance(dataset, RandomBenchmarkDataset)
     num_sessions = 20
 
     module = "max.benchmark.benchmark_shared.datasets.random"
     with caplog.at_level(logging.DEBUG, logger=module):
         with TokenizerPool(tok, loader=fake_loader) as pool:
-            samples = dataset.gen_multiturn_random_requests(
+            samples = random_dataset.gen_multiturn_random_requests(
                 input_len=32,
                 output_len=16,
                 num_chat_sessions=num_sessions,
@@ -1274,7 +1097,7 @@ def test_resolve_constant_delay_ms() -> None:
 
 
 @pytest.mark.parametrize("max_output_len", [None, 12])
-@patch.object(InstructCoderBenchmarkDataset, "_load_pairs")
+@patch("max.benchmark.benchmark_shared.datasets.instruct_coder._load_pairs")
 def test_instruct_coder_multiturn_fit_distributions(
     mock_load_pairs: Mock,
     max_output_len: int | None,
@@ -1284,11 +1107,9 @@ def test_instruct_coder_multiturn_fit_distributions(
     mock_load_pairs.return_value = [(body, "line\n" * 60)] * 400
 
     tok = FakeTokenizer(model_max_length=50_000)
-    dataset = InstructCoderBenchmarkDataset()
-    dataset.dataset_path = "/tmp/instruct_coder_mock.json"
-
     with TokenizerPool(tok, loader=fake_loader) as pool:
-        samples = dataset.gen_multiturn_sessions(
+        samples = instruct_coder.gen_multiturn_sessions(
+            "/tmp/instruct_coder_mock.json",
             num_sessions=4,
             tokenizer=tok,
             pool=pool,
@@ -1324,7 +1145,7 @@ def test_instruct_coder_multiturn_fit_distributions(
             assert 80 <= user.num_tokens <= 80 + 2 * _MAX_JUNCTION_GROWTH
 
 
-@patch.object(InstructCoderBenchmarkDataset, "_load_pairs")
+@patch("max.benchmark.benchmark_shared.datasets.instruct_coder._load_pairs")
 def test_instruct_coder_multiturn_compatible_with_image_augmentation(
     mock_load_pairs: Mock,
 ) -> None:
@@ -1335,11 +1156,9 @@ def test_instruct_coder_multiturn_compatible_with_image_augmentation(
     mock_load_pairs.return_value = [(body, "line\n" * 60)] * 400
 
     tok = FakeTokenizer(model_max_length=50_000)
-    dataset = InstructCoderBenchmarkDataset()
-    dataset.dataset_path = "/tmp/instruct_coder_mock.json"
-
     with TokenizerPool(tok, loader=fake_loader) as pool:
-        samples = dataset.gen_multiturn_sessions(
+        samples = instruct_coder.gen_multiturn_sessions(
+            "/tmp/instruct_coder_mock.json",
             num_sessions=4,
             tokenizer=tok,
             pool=pool,
@@ -1397,10 +1216,8 @@ def test_chat_judge_gen_chat_sessions_sets_per_turn_delay(
     dataset_file = tmp_path / "chat_judge.jsonl"
     _write_chat_judge_file(dataset_file)
 
-    dataset = ChatJudgeBenchmarkDataset()
-    dataset.dataset_path = str(dataset_file)
-
-    samples = dataset.gen_chat_sessions(
+    samples = chat_judge.gen_chat_sessions(
+        str(dataset_file),
         num_sessions=1,
         tokenizer=FakeTokenizer(),
         shuffle=False,
@@ -1427,10 +1244,8 @@ def test_chat_judge_gen_chat_sessions_no_delay_by_default(
     dataset_file = tmp_path / "chat_judge.jsonl"
     _write_chat_judge_file(dataset_file)
 
-    dataset = ChatJudgeBenchmarkDataset()
-    dataset.dataset_path = str(dataset_file)
-
-    samples = dataset.gen_chat_sessions(
+    samples = chat_judge.gen_chat_sessions(
+        str(dataset_file),
         num_sessions=1,
         tokenizer=FakeTokenizer(),
         shuffle=False,
@@ -1664,8 +1479,8 @@ def _mock_nemotron_rows() -> list[dict[str, object]]:
 def _mock_nemotron_jsonl_lines() -> list[bytes]:
     """Encode :func:`_mock_nemotron_rows` as raw JSONL byte lines.
 
-    This matches what :meth:`NemotronOpenCodeBenchmarkDataset._stream_jsonl_lines`
-    yields, so patching that method drives the real msgspec line decoder.
+    This matches what :func:`nemotron_opencode._stream_jsonl_lines` yields,
+    so patching that function drives the real msgspec line decoder.
     """
     return [json.dumps(row).encode("utf-8") for row in _mock_nemotron_rows()]
 
@@ -1683,15 +1498,15 @@ def _one_token_per_char_tokenizer() -> Mock:
 
 @patch(
     "max.benchmark.benchmark_shared.datasets.nemotron_opencode"
-    ".NemotronOpenCodeBenchmarkDataset._stream_jsonl_lines"
+    "._stream_jsonl_lines"
 )
 def test_nemotron_opencode_sample_requests(mock_stream: Mock) -> None:
     """``sample_requests`` collapses each row to (history, last_assistant)."""
     mock_stream.return_value = iter(_mock_nemotron_jsonl_lines())
     tok = _one_token_per_char_tokenizer()
 
-    dataset = NemotronOpenCodeBenchmarkDataset()
-    samples = dataset.sample_requests(
+    samples = nemotron_opencode.sample_requests(
+        _streamed_source("nemotron-opencode"),
         num_requests=5,
         tokenizer=tok,
         shuffle=False,
@@ -1705,12 +1520,6 @@ def test_nemotron_opencode_sample_requests(mock_stream: Mock) -> None:
     assert len(samples.requests) == 2
     assert all(isinstance(r, SampledRequest) for r in samples.requests)
     assert all(isinstance(r.prompt_formatted, list) for r in samples.requests)
-    # ``last_loaded_tool_schemas`` retains the raw Anthropic schemas straight
-    # from the dataset rows (for inspection / follow-up work).
-    assert dataset.last_loaded_tool_schemas == [
-        [_BASH_TOOL_ANTHROPIC],
-        [_TODOREAD_TOOL_ANTHROPIC],
-    ]
     # ``SampledRequest.tools`` carries the OpenAI-translated schemas so the
     # chat-completions driver can forward them as ``tools=[...]`` against the
     # MAX OpenAI-compatible server.
@@ -1721,21 +1530,23 @@ def test_nemotron_opencode_sample_requests(mock_stream: Mock) -> None:
     # ``ignore_eos=True`` always, matching sharegpt/arxiv (decode the full
     # target length even when ``output_len`` came from the dataset).
     assert all(r.ignore_eos is True for r in samples.requests)
-    # The raw JSONL stream was consumed exactly once.
-    mock_stream.assert_called_once()
+    # The raw JSONL stream of the default subset was consumed exactly once.
+    mock_stream.assert_called_once_with(
+        _streamed_source("nemotron-opencode"), DEFAULT_NEMOTRON_OPENCODE_SUBSET
+    )
 
 
 @patch(
     "max.benchmark.benchmark_shared.datasets.nemotron_opencode"
-    ".NemotronOpenCodeBenchmarkDataset._stream_jsonl_lines"
+    "._stream_jsonl_lines"
 )
 def test_nemotron_opencode_disable_tool_calls(mock_stream: Mock) -> None:
     """``enable_tool_calls=False`` drops rows containing tool messages."""
     mock_stream.return_value = iter(_mock_nemotron_jsonl_lines())
     tok = _one_token_per_char_tokenizer()
 
-    dataset = NemotronOpenCodeBenchmarkDataset()
-    samples = dataset.sample_requests(
+    samples = nemotron_opencode.sample_requests(
+        _streamed_source("nemotron-opencode"),
         num_requests=5,
         tokenizer=tok,
         shuffle=False,
@@ -1754,15 +1565,15 @@ def test_nemotron_opencode_disable_tool_calls(mock_stream: Mock) -> None:
 
 @patch(
     "max.benchmark.benchmark_shared.datasets.nemotron_opencode"
-    ".NemotronOpenCodeBenchmarkDataset._stream_jsonl_lines"
+    "._stream_jsonl_lines"
 )
 def test_nemotron_opencode_gen_multiturn(mock_stream: Mock) -> None:
     """Multi-turn conversion alternates user/assistant and drops tools."""
     mock_stream.return_value = iter(_mock_nemotron_jsonl_lines())
     tok = _one_token_per_char_tokenizer()
 
-    dataset = NemotronOpenCodeBenchmarkDataset()
-    samples = dataset.gen_multiturn_sessions(
+    samples = nemotron_opencode.gen_multiturn_sessions(
+        _streamed_source("nemotron-opencode"),
         num_sessions=5,
         tokenizer=tok,
         shuffle=False,
@@ -1786,7 +1597,7 @@ def test_nemotron_opencode_gen_multiturn(mock_stream: Mock) -> None:
 
 @patch(
     "max.benchmark.benchmark_shared.datasets.nemotron_opencode"
-    ".NemotronOpenCodeBenchmarkDataset._stream_jsonl_lines"
+    "._stream_jsonl_lines"
 )
 def test_nemotron_opencode_iter_rows_heterogeneous_content(
     mock_stream: Mock,
@@ -1822,8 +1633,12 @@ def test_nemotron_opencode_iter_rows_heterogeneous_content(
     ]
     mock_stream.return_value = iter(lines)
 
-    dataset = NemotronOpenCodeBenchmarkDataset()
-    rows = list(dataset._iter_rows())
+    rows = list(
+        nemotron_opencode._iter_rows(
+            _streamed_source("nemotron-opencode"),
+            DEFAULT_NEMOTRON_OPENCODE_SUBSET,
+        )
+    )
 
     # The empty line is dropped by ``_stream_jsonl_lines`` in production; here
     # the mock yields it directly, so msgspec's decoder rejects it. Either
@@ -1839,8 +1654,7 @@ def test_nemotron_opencode_iter_rows_heterogeneous_content(
 
 def test_nemotron_opencode_stream_path_uses_repo_id() -> None:
     """``_stream_jsonl_lines`` targets the dataset blob under ``datasets/``."""
-    dataset = NemotronOpenCodeBenchmarkDataset()
-    dataset.subset = "general"
+    source = _streamed_source("nemotron-opencode")
     captured: dict[str, str] = {}
 
     class _FakeFile:
@@ -1863,23 +1677,26 @@ def test_nemotron_opencode_stream_path_uses_repo_id() -> None:
         "max.benchmark.benchmark_shared.datasets.source.HfFileSystem",
         return_value=_FakeFs(),
     ):
-        lines = list(dataset._stream_jsonl_lines())
+        lines = list(nemotron_opencode._stream_jsonl_lines(source, "general"))
 
     assert lines == [b'{"messages": []}']
     assert captured["mode"] == "rb"
     assert (
-        captured["path"]
-        == f"datasets/{NEMOTRON_OPENCODE_REPO_ID}@{NEMOTRON_OPENCODE.revision}"
+        captured["path"] == f"datasets/{source.repo_id}@{source.revision}"
         "/general/data.jsonl"
     )
 
 
 def test_nemotron_opencode_rejects_unknown_subset() -> None:
-    dataset = NemotronOpenCodeBenchmarkDataset()
-    dataset.subset = "does-not-exist"
     tok = Mock(spec=PreTrainedTokenizerBase)
     with pytest.raises(ValueError, match="Unknown Nemotron-OpenCode subset"):
-        dataset.sample_requests(num_requests=1, tokenizer=tok, seeds=Seeds(0))
+        nemotron_opencode.sample_requests(
+            _streamed_source("nemotron-opencode"),
+            num_requests=1,
+            tokenizer=tok,
+            subset="does-not-exist",
+            seeds=Seeds(0),
+        )
 
 
 def test_anthropic_tool_to_openai_canonical() -> None:
@@ -1945,50 +1762,48 @@ def _prompt_text(req: SampledRequest) -> str:
     return req.prompt_formatted
 
 
-class _FixedArticlesDataset(ArtificialAnalysisBenchmarkDataset):
-    """AA dataset that loads a fixed article list instead of the Hub split."""
-
-    def __init__(self, articles: list[str]) -> None:
-        super().__init__()
-        self._articles = Dataset.from_list([{"article": a} for a in articles])
-
-    def _load_dataset(self) -> Dataset:
-        return self._articles
-
-
-def _make_aa_dataset(articles: list[str]) -> ArtificialAnalysisBenchmarkDataset:
-    """AA dataset with its article split stubbed to a fixed article list."""
-    return _FixedArticlesDataset(articles)
+def _stub_aa_articles(
+    monkeypatch: pytest.MonkeyPatch, articles: list[str]
+) -> None:
+    """Stubs the article split the AA dataset loads to a fixed list."""
+    split = Dataset.from_list([{"article": a} for a in articles])
+    monkeypatch.setattr(
+        HuggingFaceCachedSource, "load_parquet", lambda self: split
+    )
 
 
 def test_aa_in_registry() -> None:
     """The artificial-analysis dataset resolves through the registry."""
-    assert "artificial-analysis" in DATASET_REGISTRY
-    assert (
-        DATASET_REGISTRY["artificial-analysis"].class_name
-        == "ArtificialAnalysisBenchmarkDataset"
-    )
+    spec = DATASETS["artificial-analysis"]
+    assert spec.sample is artificial_analysis.sample
+    assert spec.source is DATASETS["arxiv-summarization"].source
 
 
-def test_aa_requires_input_len() -> None:
+def test_aa_requires_input_len(monkeypatch: pytest.MonkeyPatch) -> None:
     """input_len is mandatory."""
-    dataset = _make_aa_dataset(["word " * 100])
+    _stub_aa_articles(monkeypatch, ["word " * 100])
     with pytest.raises(ValueError, match="input_len is required"):
-        dataset.sample_requests(
-            num_requests=1, tokenizer=FakeTokenizer(), seeds=Seeds(0)
+        artificial_analysis.sample_requests(
+            _cached_source("artificial-analysis"),
+            num_requests=1,
+            tokenizer=FakeTokenizer(),
+            seeds=Seeds(0),
         )
 
 
-def test_aa_sizes_prompts_to_budget_and_rotates_tasks() -> None:
+def test_aa_sizes_prompts_to_budget_and_rotates_tasks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Prompts stay within the model-tokenizer budget and rotate tasks."""
     # Plenty of long articles so each prompt can be filled to budget. The fake
     # tokenizer counts ~1 token/char, so input_len must exceed the template
     # overhead (a couple hundred chars).
     articles = [f"alpha{i} " * 500 for i in range(20)]
-    dataset = _make_aa_dataset(articles)
+    _stub_aa_articles(monkeypatch, articles)
     input_len = 2000
 
-    samples = dataset.sample_requests(
+    samples = artificial_analysis.sample_requests(
+        _cached_source("artificial-analysis"),
         num_requests=4,
         tokenizer=FakeTokenizer(),
         output_lengths=[1000, 1500, 2000, 1000],
@@ -2015,12 +1830,15 @@ def test_aa_sizes_prompts_to_budget_and_rotates_tasks() -> None:
         assert r.encoded_images == []
 
 
-def test_aa_without_output_lengths_leaves_eos_enabled() -> None:
+def test_aa_without_output_lengths_leaves_eos_enabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """With no output budget, requests don't force generation length."""
     articles = [f"beta{i} " * 500 for i in range(8)]
-    dataset = _make_aa_dataset(articles)
+    _stub_aa_articles(monkeypatch, articles)
 
-    samples = dataset.sample_requests(
+    samples = artificial_analysis.sample_requests(
+        _cached_source("artificial-analysis"),
         num_requests=2,
         tokenizer=FakeTokenizer(),
         input_len=2000,
@@ -2032,12 +1850,15 @@ def test_aa_without_output_lengths_leaves_eos_enabled() -> None:
         assert r.ignore_eos is False
 
 
-def test_aa_sampled_output_len_caps_with_eos_enabled() -> None:
+def test_aa_sampled_output_len_caps_with_eos_enabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A sampled output_len caps max tokens but leaves EOS enabled."""
     articles = [f"gamma{i} " * 500 for i in range(8)]
-    dataset = _make_aa_dataset(articles)
+    _stub_aa_articles(monkeypatch, articles)
 
-    samples = dataset.sample_requests(
+    samples = artificial_analysis.sample_requests(
+        _cached_source("artificial-analysis"),
         num_requests=2,
         tokenizer=FakeTokenizer(),
         input_len=2000,
@@ -2527,10 +2348,8 @@ def test_random_samplers_number_every_first_turn_and_no_follow_up(
 
     monkeypatch.setattr(_PromptBuilder, "build", record)
     tok = FakeTokenizer()
-    dataset = BenchmarkDataset.from_flags(dataset_name="random")
-    assert isinstance(dataset, RandomBenchmarkDataset)
     with TokenizerPool(tok, loader=fake_loader) as pool:
-        dataset.sample_requests(
+        random_dataset.sample_requests(
             num_requests=3,
             tokenizer=tok,
             pool=pool,
@@ -2542,7 +2361,7 @@ def test_random_samplers_number_every_first_turn_and_no_follow_up(
         )
         assert numbers == [0, 1, 2]
         numbers.clear()
-        dataset.gen_multiturn_random_requests(
+        random_dataset.gen_multiturn_random_requests(
             input_len=32,
             output_len=8,
             num_chat_sessions=3,
@@ -2887,9 +2706,7 @@ def test_fitted_output_ceiling_precedes_context_budget(
         assert outputs == [64, 64, 64]
 
 
-def _agentic_code_dataset(
-    tmp_path: Path, num_turns: int
-) -> AgenticCodeBenchmarkDataset:
+def _agentic_code_dataset(tmp_path: Path, num_turns: int) -> str:
     """Writes a one-session agentic_code file with ``num_turns`` valid turns."""
     turns = [
         {
@@ -2901,9 +2718,7 @@ def _agentic_code_dataset(
     ]
     dataset_file = tmp_path / "agentic_code.json"
     dataset_file.write_text(json.dumps({"sessions": [{"turns": turns}]}))
-    dataset = AgenticCodeBenchmarkDataset()
-    dataset.dataset_path = str(dataset_file)
-    return dataset
+    return str(dataset_file)
 
 
 def test_agentic_code_pinned_output_lengths_cover_only_sampled_requests(
@@ -2915,13 +2730,13 @@ def test_agentic_code_pinned_output_lengths_cover_only_sampled_requests(
     is shorter than the dataset's valid turns whenever a run samples a subset.
     """
     pinned_output_lengths = [100, 200]
-    dataset = _agentic_code_dataset(
+    data_path = _agentic_code_dataset(
         tmp_path, num_turns=len(pinned_output_lengths) + 1
     )
 
-    samples = dataset.sample_requests(
+    samples = agentic_code.sample_requests(
+        data_path,
         num_requests=len(pinned_output_lengths),
-        tokenizer=FakeTokenizer(),
         output_lengths=pinned_output_lengths,
         shuffle=False,
         seeds=Seeds(0),
@@ -2936,12 +2751,12 @@ def test_agentic_code_pinned_output_lengths_cover_only_sampled_requests(
 def test_agentic_code_rejects_too_few_pinned_output_lengths(
     tmp_path: Path,
 ) -> None:
-    dataset = _agentic_code_dataset(tmp_path, num_turns=3)
+    data_path = _agentic_code_dataset(tmp_path, num_turns=3)
 
     with pytest.raises(ValueError, match="2 requests will be sampled"):
-        dataset.sample_requests(
+        agentic_code.sample_requests(
+            data_path,
             num_requests=2,
-            tokenizer=FakeTokenizer(),
             output_lengths=[100],
             shuffle=False,
             seeds=Seeds(0),

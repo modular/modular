@@ -37,8 +37,8 @@ from typing import TypedDict
 
 from max.benchmark.benchmark_shared.config import ServingBenchmarkConfig
 from max.benchmark.benchmark_shared.datasets import (
-    BenchmarkDataset,
     SampledRequest,
+    resolve_dataset,
 )
 from max.benchmark.benchmark_shared.datasets._tokenizer_pool import (
     TokenizerPool,
@@ -195,11 +195,8 @@ def sample_workload(
         trust_remote_code=trust_remote_code,
     )
 
-    logger.info("Loading dataset: %s", dataset)
-    benchmark_dataset = BenchmarkDataset.from_flags(
-        dataset_name=dataset,
-        dataset_path=dataset_path,
-    )
+    logger.info("Resolving dataset: %s", dataset)
+    resolved = resolve_dataset(dataset, dataset_path)
 
     config = build_sampling_config(
         dataset,
@@ -225,7 +222,7 @@ def sample_workload(
         # /v1/chat/completions, so the workload samples as a chat endpoint.
         samples = sample_requests(
             args=config,
-            benchmark_dataset=benchmark_dataset,
+            dataset=resolved,
             benchmark_task="text-generation",
             tokenizer=tokenizer,
             chat=True,

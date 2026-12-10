@@ -38,7 +38,6 @@ from pydantic import (
 
 from .backend_names import Backend
 from .datasets import (
-    DatasetMode,
     DistributionParameter,
     TurnSelector,
 )
@@ -302,11 +301,6 @@ class BaseBenchmarkConfig(ConfigFileModel):
     dataset_path: str | None = Field(
         default=None,
         description="Path to the dataset.",
-    )
-
-    dataset_mode: DatasetMode = Field(
-        default="huggingface",
-        description="Mode for loading the dataset: LOCAL (from local path/env var) or HUGGINGFACE (HuggingFace Hub).",
     )
 
     # Basic workload parameters

@@ -227,6 +227,10 @@ This version is still a work in progress.
   workload with neither an inter-turn delay nor `--warmup-delay-estimated-*`
   still pre-warms nothing.
 
+- `max benchmark` removes `--dataset-mode`, which had no effect: each dataset
+  reads from the source its registry entry names. Workload and config files
+  that set `dataset-mode` must drop the key.
+
 - Added the experimental [`max quantize`](/cli/quantize/) command, which
   quantizes the linear layers you select with `--targets` to NVFP4, MXFP8, or
   MXFP4 and writes a new checkpoint.

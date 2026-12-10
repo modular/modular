@@ -15,7 +15,7 @@
 
 Used when ``--fit-distributions`` is set so real datasets (instruct-coder,
 agentic-code and so on) match ``--random-*`` and ``--delay-between-chat-turns``
-the same way as :class:`RandomBenchmarkDataset` multiturn mode.
+the same way as the random dataset's multiturn mode.
 """
 
 from __future__ import annotations
@@ -88,7 +88,7 @@ class _SessionResult:
 
 logger = logging.getLogger(__name__)
 
-# Match RandomBenchmarkDataset: headroom for template / special-token overhead.
+# Match the random dataset: headroom for template / special-token overhead.
 MAX_CONTEXT_USAGE_RATIO = 0.95
 
 
@@ -120,7 +120,7 @@ def parse_two_part_distribution(
     param: DistributionParameter,
     label: str,
 ) -> tuple[DistributionParameter, DistributionParameter]:
-    """Split ``first;rest`` specs the same way as :class:`RandomBenchmarkDataset`."""
+    """Split ``first;rest`` specs the same way as the random dataset."""
     if isinstance(param, str):
         parts = param.split(";")
         if len(parts) > 2:

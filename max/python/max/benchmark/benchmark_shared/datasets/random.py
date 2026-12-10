@@ -11,7 +11,14 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Random and synthetic datasets, including the ShareGPT prompt sampler."""
+"""Random and synthetic datasets, including the ShareGPT prompt sampler.
+
+Random dataset that draws prompts and lengths from pools.
+
+Conversation ``i`` draws its turn count, lengths, delays, system-prompt
+variant, user tokens and images from ``seeds.conversation(i)`` alone, so it
+is the same whatever number of conversations a run samples.
+"""
 
 from __future__ import annotations
 
@@ -23,7 +30,6 @@ from dataclasses import dataclass, field
 import numpy as np
 from max.benchmark.benchmark_shared.seeds import Seeds, Stream
 from transformers.tokenization_utils_base import PreTrainedTokenizerBase
-from typing_extensions import override
 
 from ._tokenizer_pool import TokenizerPool, _encode_ids
 from .distribution import BaseDistribution, DistributionParameter
@@ -31,7 +37,6 @@ from .image_augmentation import (
     estimate_image_token_len,
     generate_random_image,
 )
-from .local import LocalBenchmarkDataset
 from .sampling import SampleInputs
 from .types import (
     ChatSamples,
@@ -485,538 +490,498 @@ def log_request_actual_length_percentiles(
     )
 
 
-class RandomBenchmarkDataset(LocalBenchmarkDataset):
-    """Random dataset that draws prompts and lengths from pools.
+def gen_multiturn_random_requests(
+    input_len: DistributionParameter,
+    output_len: DistributionParameter,
+    num_chat_sessions: int,
+    num_turns: DistributionParameter,
+    delay_between_chat_turns: DistributionParameter | None,
+    pool: TokenizerPool,
+    sys_prompt_ratio: float,
+    max_num_unique_sys_prompt: int,
+    min_input_len: int = 4,
+    min_output_len: int = 1,
+    *,
+    seeds: Seeds,
+    sharegpt_path: str | None = None,
+) -> ChatSamples:
+    """Generate multiturn random chat requests.
 
-    Conversation ``i`` draws its turn count, lengths, delays, system-prompt
-    variant, user tokens and images from ``seeds.conversation(i)`` alone, so
-    it is the same whatever number of conversations a run samples.
+    Args:
+        input_len: Distribution parameter for input lengths. Use ';' to
+            separate first-turn and remaining-turn distributions, e.g.
+            "N(10000,2000);N(1024,200)". Without ';', all turns share the
+            same distribution.
+        output_len: Distribution parameter for output lengths. Same ';' format
+            as input_len.
+        num_chat_sessions: Number of chat sessions to generate.
+        num_turns: Distribution parameter for number of turns per session.
+        delay_between_chat_turns: Optional Distribution parameter for delay
+            between turns.
+        pool: Tokenizer process pool used for parallel encode/decode work.
+        sys_prompt_ratio: Ratio of system prompt to input length.
+        max_num_unique_sys_prompt: Max unique system prompts.
+        min_input_len: Minimum input token length.
+        min_output_len: Minimum output token length.
+        seeds: Seeds of the benchmark's random draws.
+        sharegpt_path: The ShareGPT file synthetic prompts come from, or
+            None for prompts of random token ids.
     """
+    tokenizer = pool.tokenizer
+    first_input_dist, remaining_input_dist = _split_turn_distributions(
+        input_len, "input"
+    )
+    first_output_dist, remaining_output_dist = _split_turn_distributions(
+        output_len, "output"
+    )
+    delay_dist = BaseDistribution.from_distribution_parameter(
+        delay_between_chat_turns
+    )
+    num_turns_dist = BaseDistribution.from_distribution_parameter(num_turns)
+    assert num_turns_dist is not None
 
-    @property
-    def use_synthetic_tokens(self) -> bool:
-        """Reports whether prompts are built from synthetic tokens."""
-        # Overridden in SyntheticBenchmarkDataset
-        return False
+    model_max_length = min(tokenizer.model_max_length, np.iinfo(np.int64).max)
+    max_context_length = int(model_max_length * MAX_CONTEXT_USAGE_RATIO)
+    context_budget = _describe_context_budget(
+        max_context_length, model_max_length
+    )
+    _validate_sys_prompt_args(sys_prompt_ratio, max_num_unique_sys_prompt)
 
-    def gen_multiturn_random_requests(
-        self,
-        input_len: DistributionParameter,
-        output_len: DistributionParameter,
-        num_chat_sessions: int,
-        num_turns: DistributionParameter,
-        delay_between_chat_turns: DistributionParameter | None,
-        pool: TokenizerPool,
-        sys_prompt_ratio: float,
-        max_num_unique_sys_prompt: int,
-        min_input_len: int = 4,
-        min_output_len: int = 1,
-        *,
-        seeds: Seeds,
-    ) -> ChatSamples:
-        """Generate multiturn random chat requests.
+    vocab_size = None if sharegpt_path is not None else tokenizer.vocab_size
+    # Every turn is drawn, even one the context budget later drops, so
+    # the budget does not move any other draw.
+    session_draws: list[list[_TurnDraw]] = []
+    for session_id in range(num_chat_sessions):
+        rng = seeds.conversation(session_id).stream()
+        session_num_turns = max(round(num_turns_dist.sample_value(rng)), 1)
+        session_draws.append(
+            [
+                _draw_turn(
+                    rng,
+                    input_dist=(
+                        first_input_dist if t == 0 else remaining_input_dist
+                    ),
+                    output_dist=(
+                        first_output_dist if t == 0 else remaining_output_dist
+                    ),
+                    delay_dist=delay_dist,
+                    min_input_len=min_input_len,
+                    min_output_len=min_output_len,
+                    max_num_unique_sys_prompt=max_num_unique_sys_prompt,
+                    vocab_size=vocab_size,
+                    follow_up_pool_size=(
+                        _FOLLOW_UP_PROMPT_POOL_SIZE
+                        if sharegpt_path is not None and t > 0
+                        else None
+                    ),
+                )
+                for t in range(session_num_turns)
+            ]
+        )
+    num_turns_per_session = [len(draws) for draws in session_draws]
+    _check_output_fits(
+        [d for draws in session_draws for d in draws],
+        output_len=output_len,
+        min_input_len=min_input_len,
+        max_context_length=max_context_length,
+        context_budget=context_budget,
+    )
 
-        Args:
-            input_len: Distribution parameter for input lengths. Use ';' to
-                separate first-turn and remaining-turn distributions, e.g.
-                "N(10000,2000);N(1024,200)". Without ';', all turns share the
-                same distribution.
-            output_len: Distribution parameter for output lengths. Same ';' format
-                as input_len.
-            num_chat_sessions: Number of chat sessions to generate.
-            num_turns: Distribution parameter for number of turns per session.
-            delay_between_chat_turns: Optional Distribution parameter for delay
-                between turns.
-            pool: Tokenizer process pool used for parallel encode/decode work.
-            sys_prompt_ratio: Ratio of system prompt to input length.
-            max_num_unique_sys_prompt: Max unique system prompts.
-            min_input_len: Minimum input token length.
-            min_output_len: Minimum output token length.
-            seeds: Seeds of the benchmark's random draws.
-        """
-        tokenizer = pool.tokenizer
-        first_input_dist, remaining_input_dist = _split_turn_distributions(
-            input_len, "input"
-        )
-        first_output_dist, remaining_output_dist = _split_turn_distributions(
-            output_len, "output"
-        )
-        delay_dist = BaseDistribution.from_distribution_parameter(
-            delay_between_chat_turns
-        )
-        num_turns_dist = BaseDistribution.from_distribution_parameter(num_turns)
-        assert num_turns_dist is not None
-
-        model_max_length = min(
-            tokenizer.model_max_length, np.iinfo(np.int64).max
-        )
-        max_context_length = int(model_max_length * MAX_CONTEXT_USAGE_RATIO)
-        context_budget = _describe_context_budget(
-            max_context_length, model_max_length
-        )
-        _validate_sys_prompt_args(sys_prompt_ratio, max_num_unique_sys_prompt)
-
-        vocab_size = None if self.use_synthetic_tokens else tokenizer.vocab_size
-        # Every turn is drawn, even one the context budget later drops, so
-        # the budget does not move any other draw.
-        session_draws: list[list[_TurnDraw]] = []
-        for session_id in range(num_chat_sessions):
-            rng = seeds.conversation(session_id).stream()
-            session_num_turns = max(round(num_turns_dist.sample_value(rng)), 1)
-            session_draws.append(
-                [
-                    _draw_turn(
-                        rng,
-                        input_dist=(
-                            first_input_dist if t == 0 else remaining_input_dist
-                        ),
-                        output_dist=(
-                            first_output_dist
-                            if t == 0
-                            else remaining_output_dist
-                        ),
-                        delay_dist=delay_dist,
-                        min_input_len=min_input_len,
-                        min_output_len=min_output_len,
-                        max_num_unique_sys_prompt=max_num_unique_sys_prompt,
-                        vocab_size=vocab_size,
-                        follow_up_pool_size=(
-                            _FOLLOW_UP_PROMPT_POOL_SIZE
-                            if self.use_synthetic_tokens and t > 0
-                            else None
-                        ),
-                    )
-                    for t in range(session_num_turns)
-                ]
-            )
-        num_turns_per_session = [len(draws) for draws in session_draws]
-        _check_output_fits(
-            [d for draws in session_draws for d in draws],
-            output_len=output_len,
-            min_input_len=min_input_len,
-            max_context_length=max_context_length,
-            context_budget=context_budget,
-        )
-
-        sys_prompt_pool, user_prompt_pool = self._prompt_pools(
-            pool,
-            seeds,
-            input_dist=first_input_dist,
-            min_input_len=min_input_len,
+    sys_prompt_pool, user_prompt_pool = _prompt_pools(
+        sharegpt_path,
+        pool,
+        seeds,
+        input_dist=first_input_dist,
+        min_input_len=min_input_len,
+        sys_prompt_ratio=sys_prompt_ratio,
+        max_num_unique_sys_prompt=max_num_unique_sys_prompt,
+        num_user_prompts=max(num_chat_sessions, _FOLLOW_UP_PROMPT_POOL_SIZE),
+    )
+    builder = _PromptBuilder(
+        tokenizer=tokenizer,
+        sys_prompt_pool=sys_prompt_pool,
+        user_prompt_pool=user_prompt_pool,
+        max_context_length=max_context_length,
+    )
+    first_pending = [
+        builder.build(
+            draws[0],
+            pool_prompt=session_id,
             sys_prompt_ratio=sys_prompt_ratio,
-            max_num_unique_sys_prompt=max_num_unique_sys_prompt,
-            num_user_prompts=max(
-                num_chat_sessions, _FOLLOW_UP_PROMPT_POOL_SIZE
+            images=[],
+            first_turn_of=session_id,
+        )
+        for session_id, draws in enumerate(session_draws)
+    ]
+    follow_up_pending = [
+        builder.build(
+            draw,
+            pool_prompt=draw.follow_up_prompt,
+            sys_prompt_ratio=0.0,
+            images=[],
+        )
+        for draws in session_draws
+        for draw in draws[1:]
+    ]
+    _log_capped_requests([*first_pending, *follow_up_pending], context_budget)
+    first_turn_samples = _finish_requests(first_pending, pool, 0)
+    first_turns = first_turn_samples.requests
+    follow_up_turns = _finish_requests(follow_up_pending, pool, 0).requests
+
+    follow_up_turn_idx_offset = 0
+    kept_turns_per_truncated_session: list[int] = []
+    num_dropped_turns = 0
+
+    sessions: list[ChatSession] = []
+    for session_id, first_turn in enumerate(first_turns):
+        draws = session_draws[session_id]
+        assert isinstance(first_turn.prompt_formatted, str)
+        messages = [
+            build_chat_message(
+                "user",
+                first_turn.prompt_formatted,
+                tokenizer,
+                num_tokens=first_turn.prompt_len,
             ),
-        )
-        builder = _PromptBuilder(
-            tokenizer=tokenizer,
-            sys_prompt_pool=sys_prompt_pool,
-            user_prompt_pool=user_prompt_pool,
-            max_context_length=max_context_length,
-        )
-        first_pending = [
-            builder.build(
-                draws[0],
-                pool_prompt=session_id,
-                sys_prompt_ratio=sys_prompt_ratio,
-                images=[],
-                first_turn_of=session_id,
-            )
-            for session_id, draws in enumerate(session_draws)
+            build_chat_message(
+                "assistant",
+                "",
+                tokenizer,
+                first_turn.output_len,
+                delay_until_next_message=draws[0].delay_ms,
+            ),
         ]
-        follow_up_pending = [
-            builder.build(
-                draw,
-                pool_prompt=draw.follow_up_prompt,
-                sys_prompt_ratio=0.0,
-                images=[],
+        current_context_length = sum(msg.num_tokens for msg in messages)
+        for i in range(num_turns_per_session[session_id] - 1):
+            follow_up_turn = follow_up_turns[follow_up_turn_idx_offset + i]
+            assert isinstance(follow_up_turn.prompt_formatted, str)
+            user_msg = build_chat_message(
+                "user",
+                follow_up_turn.prompt_formatted,
+                tokenizer,
+                num_tokens=follow_up_turn.prompt_len,
             )
-            for draws in session_draws
-            for draw in draws[1:]
-        ]
-        _log_capped_requests(
-            [*first_pending, *follow_up_pending], context_budget
-        )
-        first_turn_samples = _finish_requests(first_pending, pool, 0)
-        first_turns = first_turn_samples.requests
-        follow_up_turns = _finish_requests(follow_up_pending, pool, 0).requests
-
-        follow_up_turn_idx_offset = 0
-        kept_turns_per_truncated_session: list[int] = []
-        num_dropped_turns = 0
-
-        sessions: list[ChatSession] = []
-        for session_id, first_turn in enumerate(first_turns):
-            draws = session_draws[session_id]
-            assert isinstance(first_turn.prompt_formatted, str)
-            messages = [
-                build_chat_message(
-                    "user",
-                    first_turn.prompt_formatted,
-                    tokenizer,
-                    num_tokens=first_turn.prompt_len,
-                ),
+            turn_tokens = user_msg.num_tokens + (follow_up_turn.output_len or 0)
+            if current_context_length + turn_tokens > max_context_length:
+                logger.debug(
+                    f"Session {session_id}: kept {i + 1} of"
+                    f" {num_turns_per_session[session_id]} turns; turn"
+                    f" {i + 2} would bring the context to"
+                    f" {current_context_length + turn_tokens} tokens,"
+                    f" over {max_context_length}."
+                )
+                kept_turns_per_truncated_session.append(i + 1)
+                num_dropped_turns += num_turns_per_session[session_id] - (i + 1)
+                break
+            current_context_length += turn_tokens
+            messages.append(user_msg)
+            messages.append(
                 build_chat_message(
                     "assistant",
                     "",
                     tokenizer,
-                    first_turn.output_len,
-                    delay_until_next_message=draws[0].delay_ms,
-                ),
-            ]
-            current_context_length = sum(msg.num_tokens for msg in messages)
-            for i in range(num_turns_per_session[session_id] - 1):
-                follow_up_turn = follow_up_turns[follow_up_turn_idx_offset + i]
-                assert isinstance(follow_up_turn.prompt_formatted, str)
-                user_msg = build_chat_message(
-                    "user",
-                    follow_up_turn.prompt_formatted,
-                    tokenizer,
-                    num_tokens=follow_up_turn.prompt_len,
-                )
-                turn_tokens = user_msg.num_tokens + (
-                    follow_up_turn.output_len or 0
-                )
-                if current_context_length + turn_tokens > max_context_length:
-                    logger.debug(
-                        f"Session {session_id}: kept {i + 1} of"
-                        f" {num_turns_per_session[session_id]} turns; turn"
-                        f" {i + 2} would bring the context to"
-                        f" {current_context_length + turn_tokens} tokens,"
-                        f" over {max_context_length}."
-                    )
-                    kept_turns_per_truncated_session.append(i + 1)
-                    num_dropped_turns += num_turns_per_session[session_id] - (
-                        i + 1
-                    )
-                    break
-                current_context_length += turn_tokens
-                messages.append(user_msg)
-                messages.append(
-                    build_chat_message(
-                        "assistant",
-                        "",
-                        tokenizer,
-                        follow_up_turn.output_len,
-                        delay_until_next_message=draws[i + 1].delay_ms,
-                    )
-                )
-
-            follow_up_turn_idx_offset += num_turns_per_session[session_id] - 1
-
-            sessions.append(ChatSession(session_id, messages))
-
-        if kept_turns_per_truncated_session:
-            fewest_kept_turns = min(kept_turns_per_truncated_session)
-            most_kept_turns = max(kept_turns_per_truncated_session)
-            kept_turns_range = (
-                f"{fewest_kept_turns}"
-                if fewest_kept_turns == most_kept_turns
-                else f"{fewest_kept_turns}-{most_kept_turns}"
-            )
-            logger.warning(
-                f"Stopped {len(kept_turns_per_truncated_session)} of"
-                f" {num_chat_sessions} chat sessions early so that each"
-                f" fits in {context_budget}: dropped {num_dropped_turns} of"
-                f" {sum(num_turns_per_session)} turns; truncated sessions"
-                f" kept {kept_turns_range} turns."
-            )
-
-        return ChatSamples(
-            chat_sessions=sessions,
-            shared_contexts=first_turn_samples.shared_contexts,
-        )
-
-    def _prompt_pools(
-        self,
-        pool: TokenizerPool,
-        seeds: Seeds,
-        *,
-        input_dist: BaseDistribution,
-        min_input_len: int,
-        sys_prompt_ratio: float,
-        max_num_unique_sys_prompt: int,
-        num_user_prompts: int,
-    ) -> tuple[list[list[int]], list[list[int]] | None]:
-        """Builds the system and user prompt pools that requests draw from.
-
-        Synthetic tokens load both pools from ShareGPT. Random tokens need
-        only the system prompts, and no user prompt pool: user prompts
-        start from each draw's token offset.
-        """
-        if self.use_synthetic_tokens:
-            return self._load_sharegpt_prompts_limited(
-                pool, seeds, max_num_unique_sys_prompt, num_user_prompts
-            )
-        if sys_prompt_ratio <= 0:
-            return [], None
-        sys_prompt_pool = _random_sys_prompt_pool(
-            seeds,
-            input_dist=input_dist,
-            min_input_len=min_input_len,
-            max_num_unique_sys_prompt=max_num_unique_sys_prompt,
-            vocab_size=pool.tokenizer.vocab_size,
-        )
-        return sys_prompt_pool, None
-
-    def _load_sharegpt_prompts_limited(
-        self,
-        pool: TokenizerPool,
-        seeds: Seeds,
-        max_num_unique_sys_prompt: int,
-        num_requests: int,
-    ) -> tuple[list[list[int]], list[list[int]]]:
-        """Load and tokenize a limited number of system and user prompts from ShareGPT dataset.
-
-        The prompts are ordered by ``seeds.row_order()`` over the whole
-        dataset, so the ``k``-th prompt is the same whatever number of
-        prompts a run loads.
-
-        Args:
-            pool: Pool that encodes the prompts in parallel.
-            seeds: Seeds of the benchmark's random draws.
-            max_num_unique_sys_prompt: Number of unique system prompts to load.
-            num_requests: Number of user prompts to load.
-
-        Returns:
-            Tuple of (sys_prompt_pool, user_prompt_pool), each a list of
-            tokenized prompts (list of token IDs).
-        """
-        dataset_path = self.dataset_path
-        assert dataset_path is not None, "synthetic reads its ShareGPT file"
-
-        with open(dataset_path) as f:
-            dataset = json.load(f)
-
-        # Filter out any empty conversations
-        dataset = [
-            data
-            for data in dataset
-            if len(data.get("conversations", data.get("conversation", []))) > 0
-        ]
-
-        # Only keep the first turn (user prompt) of each conversation.
-        # Prepend the conversation ID, or the row for a conversation that
-        # has none, to each prompt to ensure uniqueness.
-        prompts = [
-            data.get("id", f"row-{row}")
-            + ": "
-            + data.get("conversations", data.get("conversation", []))[0][
-                "value"
-            ]
-            for row, data in enumerate(dataset)
-        ]
-
-        prompts = seeds.row_order().shuffled(prompts)
-
-        # Fan the slow `tokenizer.encode` calls out to the shared spawn
-        # pool. We trim to a comfortable headroom over `required_prompts`
-        # (entries shorter than 4 tokens get filtered post-encode) so we
-        # don't tokenize the full ~25k ShareGPT pool on every benchmark run.
-        required_prompts = max_num_unique_sys_prompt + num_requests
-        candidate_pool = prompts[: max(required_prompts * 4, 64)]
-        encoded = pool.map(
-            _encode_ids, candidate_pool, desc="random: tokenizing prompts"
-        )
-        tokenized_prompts: list[list[int]] = [
-            ids for ids in encoded if len(ids) >= 4
-        ][:required_prompts]
-
-        if len(tokenized_prompts) < required_prompts:
-            raise ValueError(
-                f"ShareGPT dataset has only {len(tokenized_prompts)} valid"
-                f" prompts (after filtering) but {required_prompts} are required"
-                f" (sys={max_num_unique_sys_prompt} + user={num_requests})"
-            )
-
-        logger.info(
-            f"Loaded {len(tokenized_prompts)} ShareGPT prompts for"
-            " synthetic tokens on"
-            f" (sys={max_num_unique_sys_prompt} + user={num_requests})"
-            " prompts."
-        )
-        sys_prompt_pool = tokenized_prompts[:max_num_unique_sys_prompt]
-        user_prompt_pool = tokenized_prompts[
-            max_num_unique_sys_prompt : max_num_unique_sys_prompt + num_requests
-        ]
-        return (sys_prompt_pool, user_prompt_pool)
-
-    def sample_requests(
-        self,
-        num_requests: int,
-        tokenizer: PreTrainedTokenizerBase,
-        output_lengths: Sequence[int] | None = None,
-        shuffle: bool = True,
-        *,
-        seeds: Seeds,
-        pool: TokenizerPool | None = None,
-        **kwargs,
-    ) -> RequestSamples:
-        """Sample random benchmark requests with configurable length distributions.
-
-        Args:
-            num_requests: Number of requests to generate.
-            tokenizer: Tokenizer for encoding prompts. Must match
-                ``pool.tokenizer``.
-            output_lengths: Optional fixed output lengths per request.
-            shuffle: Whether to shuffle requests.
-            seeds: Seeds of the benchmark's random draws. Request ``i``
-                draws from ``seeds.conversation(i)``.
-            pool: Tokenizer process pool used to parallelize encode work.
-                Required by this dataset; the abstract base declares it
-                optional for datasets that don't tokenize via a pool.
-            **kwargs: Additional parameters:
-                input_len: Distribution spec for input lengths, e.g.
-                    "1024", "N(1024, 200)", "U(500, 1500)", "G(2, 500)".
-                output_len: Distribution spec for output lengths.
-                sys_prompt_ratio: Ratio of system prompt to input.
-                max_num_unique_sys_prompt: Max unique system prompts.
-                min_input_len: Minimum input length (default: 4).
-                min_output_len: Minimum output length (default: 1).
-                image_size: Image dimensions as "width,height".
-                image_count: Number of images per request.
-        """
-        if pool is None:
-            raise ValueError(
-                "RandomBenchmarkDataset.sample_requests requires `pool`"
-            )
-        assert pool.tokenizer is tokenizer, (
-            "TokenizerPool must be constructed from the same tokenizer "
-            "passed to sample_requests"
-        )
-        input_len = kwargs.get("input_len")
-        output_len = kwargs.get("output_len")
-        sys_prompt_ratio = kwargs.get("sys_prompt_ratio", 0.0)
-        max_num_unique_sys_prompt = kwargs.get("max_num_unique_sys_prompt", 1)
-        min_input_len = kwargs.get("min_input_len", 4)
-        min_output_len = kwargs.get("min_output_len", 1)
-        image_size = kwargs.get("image_size", "")
-        image_count = kwargs.get("image_count", 0)
-        model_max_length = min(
-            tokenizer.model_max_length, np.iinfo(np.int64).max
-        )
-
-        if input_len is None:
-            raise ValueError("input_len is required for RandomBenchmarkDataset")
-        _validate_sys_prompt_args(sys_prompt_ratio, max_num_unique_sys_prompt)
-        if output_len is None:
-            raise ValueError(
-                "output_len is required for RandomBenchmarkDataset"
-            )
-        if image_count < 0:
-            raise ValueError(
-                f"image_count must be non-negative, got {image_count}"
-            )
-        if (image_size and not image_count) or (not image_size and image_count):
-            raise ValueError(
-                "both image_size and image_count are required when generating"
-                " an image benchmark"
-            )
-
-        input_dist = BaseDistribution.from_distribution_parameter(input_len)
-        output_dist = BaseDistribution.from_distribution_parameter(output_len)
-        logger.info(
-            f"Random samples: input_len={input_len}, output_len={output_len}"
-        )
-
-        assert input_dist is not None
-        assert output_dist is not None
-
-        image_width, image_height = None, None
-        if image_size:
-            if len(image_size.split(",")) == 2:
-                image_width, image_height = map(int, image_size.split(","))
-            else:
-                raise ValueError(
-                    "Expected image size to be 2 ints separated by a comma,"
-                    f" instead got: {image_size}"
-                )
-        # Every request carries the same images, so their token cost is fixed.
-        per_image_token_len = (
-            estimate_image_token_len(image_width, image_height)
-            if image_width is not None and image_height is not None
-            else 0
-        )
-        image_token_len = image_count * per_image_token_len
-
-        max_context_length = int(model_max_length * MAX_CONTEXT_USAGE_RATIO)
-        context_budget = _describe_context_budget(
-            max_context_length, model_max_length
-        )
-        draws: list[_TurnDraw] = []
-        images_per_request: list[list[OpenAIImage]] = []
-        for i in range(num_requests):
-            rng = seeds.conversation(i).stream()
-            draws.append(
-                _draw_turn(
-                    rng,
-                    input_dist=input_dist,
-                    output_dist=output_dist,
-                    delay_dist=None,
-                    min_input_len=min_input_len,
-                    min_output_len=min_output_len,
-                    max_num_unique_sys_prompt=max_num_unique_sys_prompt,
-                    vocab_size=(
-                        None
-                        if self.use_synthetic_tokens
-                        else tokenizer.vocab_size
-                    ),
-                    follow_up_pool_size=None,
+                    follow_up_turn.output_len,
+                    delay_until_next_message=draws[i + 1].delay_ms,
                 )
             )
-            # Before the images, so a config that cannot fit fails fast.
-            _check_output_fits(
-                draws[-1:],
-                output_len=output_len,
-                min_input_len=min_input_len,
-                max_context_length=max_context_length,
-                context_budget=context_budget,
-                image_count=image_count,
-                per_image_token_len=per_image_token_len,
-            )
-            images: list[OpenAIImage] = []
-            for _ in range(image_count):
-                assert image_height is not None
-                assert image_width is not None
-                raw_image = generate_random_image(
-                    image_height, image_width, rng
-                )
-                images.append(encode_image(raw_image))
-            images_per_request.append(images)
 
-        sys_prompt_pool, user_prompt_pool = self._prompt_pools(
+        follow_up_turn_idx_offset += num_turns_per_session[session_id] - 1
+
+        sessions.append(ChatSession(session_id, messages))
+
+    if kept_turns_per_truncated_session:
+        fewest_kept_turns = min(kept_turns_per_truncated_session)
+        most_kept_turns = max(kept_turns_per_truncated_session)
+        kept_turns_range = (
+            f"{fewest_kept_turns}"
+            if fewest_kept_turns == most_kept_turns
+            else f"{fewest_kept_turns}-{most_kept_turns}"
+        )
+        logger.warning(
+            f"Stopped {len(kept_turns_per_truncated_session)} of"
+            f" {num_chat_sessions} chat sessions early so that each"
+            f" fits in {context_budget}: dropped {num_dropped_turns} of"
+            f" {sum(num_turns_per_session)} turns; truncated sessions"
+            f" kept {kept_turns_range} turns."
+        )
+
+    return ChatSamples(
+        chat_sessions=sessions,
+        shared_contexts=first_turn_samples.shared_contexts,
+    )
+
+
+def _prompt_pools(
+    sharegpt_path: str | None,
+    pool: TokenizerPool,
+    seeds: Seeds,
+    *,
+    input_dist: BaseDistribution,
+    min_input_len: int,
+    sys_prompt_ratio: float,
+    max_num_unique_sys_prompt: int,
+    num_user_prompts: int,
+) -> tuple[list[list[int]], list[list[int]] | None]:
+    """Builds the system and user prompt pools that requests draw from.
+
+    Synthetic tokens load both pools from ShareGPT. Random tokens need
+    only the system prompts, and no user prompt pool: user prompts
+    start from each draw's token offset.
+    """
+    if sharegpt_path is not None:
+        return _load_sharegpt_prompts_limited(
+            sharegpt_path,
             pool,
             seeds,
-            input_dist=input_dist,
+            max_num_unique_sys_prompt,
+            num_user_prompts,
+        )
+    if sys_prompt_ratio <= 0:
+        return [], None
+    sys_prompt_pool = _random_sys_prompt_pool(
+        seeds,
+        input_dist=input_dist,
+        min_input_len=min_input_len,
+        max_num_unique_sys_prompt=max_num_unique_sys_prompt,
+        vocab_size=pool.tokenizer.vocab_size,
+    )
+    return sys_prompt_pool, None
+
+
+def _load_sharegpt_prompts_limited(
+    sharegpt_path: str,
+    pool: TokenizerPool,
+    seeds: Seeds,
+    max_num_unique_sys_prompt: int,
+    num_requests: int,
+) -> tuple[list[list[int]], list[list[int]]]:
+    """Load and tokenize a limited number of system and user prompts from ShareGPT dataset.
+
+    The prompts are ordered by ``seeds.row_order()`` over the whole
+    dataset, so the ``k``-th prompt is the same whatever number of
+    prompts a run loads.
+
+    Args:
+        sharegpt_path: The ShareGPT file to load prompts from.
+        pool: Pool that encodes the prompts in parallel.
+        seeds: Seeds of the benchmark's random draws.
+        max_num_unique_sys_prompt: Number of unique system prompts to load.
+        num_requests: Number of user prompts to load.
+
+    Returns:
+        Tuple of (sys_prompt_pool, user_prompt_pool), each a list of
+        tokenized prompts (list of token IDs).
+    """
+    with open(sharegpt_path) as f:
+        dataset = json.load(f)
+
+    # Filter out any empty conversations
+    dataset = [
+        data
+        for data in dataset
+        if len(data.get("conversations", data.get("conversation", []))) > 0
+    ]
+
+    # Only keep the first turn (user prompt) of each conversation.
+    # Prepend the conversation ID, or the row for a conversation that
+    # has none, to each prompt to ensure uniqueness.
+    prompts = [
+        data.get("id", f"row-{row}")
+        + ": "
+        + data.get("conversations", data.get("conversation", []))[0]["value"]
+        for row, data in enumerate(dataset)
+    ]
+
+    prompts = seeds.row_order().shuffled(prompts)
+
+    # Fan the slow `tokenizer.encode` calls out to the shared spawn
+    # pool. We trim to a comfortable headroom over `required_prompts`
+    # (entries shorter than 4 tokens get filtered post-encode) so we
+    # don't tokenize the full ~25k ShareGPT pool on every benchmark run.
+    required_prompts = max_num_unique_sys_prompt + num_requests
+    candidate_pool = prompts[: max(required_prompts * 4, 64)]
+    encoded = pool.map(
+        _encode_ids, candidate_pool, desc="random: tokenizing prompts"
+    )
+    tokenized_prompts: list[list[int]] = [
+        ids for ids in encoded if len(ids) >= 4
+    ][:required_prompts]
+
+    if len(tokenized_prompts) < required_prompts:
+        raise ValueError(
+            f"ShareGPT dataset has only {len(tokenized_prompts)} valid"
+            f" prompts (after filtering) but {required_prompts} are required"
+            f" (sys={max_num_unique_sys_prompt} + user={num_requests})"
+        )
+
+    logger.info(
+        f"Loaded {len(tokenized_prompts)} ShareGPT prompts for"
+        " synthetic tokens on"
+        f" (sys={max_num_unique_sys_prompt} + user={num_requests})"
+        " prompts."
+    )
+    sys_prompt_pool = tokenized_prompts[:max_num_unique_sys_prompt]
+    user_prompt_pool = tokenized_prompts[
+        max_num_unique_sys_prompt : max_num_unique_sys_prompt + num_requests
+    ]
+    return (sys_prompt_pool, user_prompt_pool)
+
+
+def sample_requests(
+    num_requests: int,
+    tokenizer: PreTrainedTokenizerBase,
+    *,
+    seeds: Seeds,
+    pool: TokenizerPool | None = None,
+    sharegpt_path: str | None = None,
+    input_len: DistributionParameter,
+    output_len: DistributionParameter,
+    sys_prompt_ratio: float = 0.0,
+    max_num_unique_sys_prompt: int = 1,
+    min_input_len: int = 4,
+    min_output_len: int = 1,
+    image_size: str = "",
+    image_count: int = 0,
+) -> RequestSamples:
+    """Sample random benchmark requests with configurable length distributions.
+
+    Args:
+        num_requests: Number of requests to generate.
+        tokenizer: Tokenizer for encoding prompts. Must match
+            ``pool.tokenizer``.
+        seeds: Seeds of the benchmark's random draws. Request ``i``
+            draws from ``seeds.conversation(i)``.
+        pool: Tokenizer process pool used to parallelize encode work.
+            Required by this dataset.
+        sharegpt_path: The ShareGPT file synthetic prompts come from, or
+            None for prompts of random token ids.
+        input_len: Distribution spec for input lengths, e.g. "1024",
+            "N(1024, 200)", "U(500, 1500)", "G(2, 500)".
+        output_len: Distribution spec for output lengths.
+        sys_prompt_ratio: Ratio of system prompt to input.
+        max_num_unique_sys_prompt: Max unique system prompts.
+        min_input_len: Minimum input length.
+        min_output_len: Minimum output length.
+        image_size: Image dimensions as "width,height", or "" for no images.
+        image_count: Number of images per request.
+    """
+    if pool is None:
+        raise ValueError("random sample_requests requires `pool`")
+    assert pool.tokenizer is tokenizer, (
+        "TokenizerPool must be constructed from the same tokenizer "
+        "passed to sample_requests"
+    )
+    model_max_length = min(tokenizer.model_max_length, np.iinfo(np.int64).max)
+
+    _validate_sys_prompt_args(sys_prompt_ratio, max_num_unique_sys_prompt)
+    if image_count < 0:
+        raise ValueError(f"image_count must be non-negative, got {image_count}")
+    if (image_size and not image_count) or (not image_size and image_count):
+        raise ValueError(
+            "both image_size and image_count are required when generating"
+            " an image benchmark"
+        )
+
+    input_dist = BaseDistribution.from_distribution_parameter(input_len)
+    output_dist = BaseDistribution.from_distribution_parameter(output_len)
+    logger.info(
+        f"Random samples: input_len={input_len}, output_len={output_len}"
+    )
+
+    assert input_dist is not None
+    assert output_dist is not None
+
+    image_width, image_height = None, None
+    if image_size:
+        if len(image_size.split(",")) == 2:
+            image_width, image_height = map(int, image_size.split(","))
+        else:
+            raise ValueError(
+                "Expected image size to be 2 ints separated by a comma,"
+                f" instead got: {image_size}"
+            )
+    # Every request carries the same images, so their token cost is fixed.
+    per_image_token_len = (
+        estimate_image_token_len(image_width, image_height)
+        if image_width is not None and image_height is not None
+        else 0
+    )
+    image_token_len = image_count * per_image_token_len
+
+    max_context_length = int(model_max_length * MAX_CONTEXT_USAGE_RATIO)
+    context_budget = _describe_context_budget(
+        max_context_length, model_max_length
+    )
+    draws: list[_TurnDraw] = []
+    images_per_request: list[list[OpenAIImage]] = []
+    for i in range(num_requests):
+        rng = seeds.conversation(i).stream()
+        draws.append(
+            _draw_turn(
+                rng,
+                input_dist=input_dist,
+                output_dist=output_dist,
+                delay_dist=None,
+                min_input_len=min_input_len,
+                min_output_len=min_output_len,
+                max_num_unique_sys_prompt=max_num_unique_sys_prompt,
+                vocab_size=(
+                    None if sharegpt_path is not None else tokenizer.vocab_size
+                ),
+                follow_up_pool_size=None,
+            )
+        )
+        # Before the images, so a config that cannot fit fails fast.
+        _check_output_fits(
+            draws[-1:],
+            output_len=output_len,
             min_input_len=min_input_len,
-            sys_prompt_ratio=sys_prompt_ratio,
-            max_num_unique_sys_prompt=max_num_unique_sys_prompt,
-            num_user_prompts=num_requests,
-        )
-        builder = _PromptBuilder(
-            tokenizer=tokenizer,
-            sys_prompt_pool=sys_prompt_pool,
-            user_prompt_pool=user_prompt_pool,
             max_context_length=max_context_length,
-            image_token_len=image_token_len,
+            context_budget=context_budget,
+            image_count=image_count,
+            per_image_token_len=per_image_token_len,
         )
-        pending = [
-            builder.build(
-                draw,
-                pool_prompt=i,
-                sys_prompt_ratio=sys_prompt_ratio,
-                images=images,
-                first_turn_of=i,
-            )
-            for i, (draw, images) in enumerate(
-                zip(draws, images_per_request, strict=True)
-            )
-        ]
-        _log_capped_requests(
-            pending, context_budget, with_images=image_token_len > 0
+        images: list[OpenAIImage] = []
+        for _ in range(image_count):
+            assert image_height is not None
+            assert image_width is not None
+            raw_image = generate_random_image(image_height, image_width, rng)
+            images.append(encode_image(raw_image))
+        images_per_request.append(images)
+
+    sys_prompt_pool, user_prompt_pool = _prompt_pools(
+        sharegpt_path,
+        pool,
+        seeds,
+        input_dist=input_dist,
+        min_input_len=min_input_len,
+        sys_prompt_ratio=sys_prompt_ratio,
+        max_num_unique_sys_prompt=max_num_unique_sys_prompt,
+        num_user_prompts=num_requests,
+    )
+    builder = _PromptBuilder(
+        tokenizer=tokenizer,
+        sys_prompt_pool=sys_prompt_pool,
+        user_prompt_pool=user_prompt_pool,
+        max_context_length=max_context_length,
+        image_token_len=image_token_len,
+    )
+    pending = [
+        builder.build(
+            draw,
+            pool_prompt=i,
+            sys_prompt_ratio=sys_prompt_ratio,
+            images=images,
+            first_turn_of=i,
         )
-        return _finish_requests(pending, pool, image_token_len)
+        for i, (draw, images) in enumerate(
+            zip(draws, images_per_request, strict=True)
+        )
+    ]
+    _log_capped_requests(
+        pending, context_budget, with_images=image_token_len > 0
+    )
+    return _finish_requests(pending, pool, image_token_len)
 
 
 def _validate_sys_prompt_args(
@@ -1029,7 +994,7 @@ def _validate_sys_prompt_args(
     if sys_prompt_ratio > 0 and max_num_unique_sys_prompt <= 0:
         raise ValueError(
             "max_num_unique_sys_prompt must be greater than 0 when"
-            " sys_prompt_ratio is greater than 0 for RandomBenchmarkDataset"
+            " sys_prompt_ratio is greater than 0 for the random dataset"
         )
 
 
@@ -1052,25 +1017,23 @@ def _log_capped_requests(
         )
 
 
-class SyntheticBenchmarkDataset(RandomBenchmarkDataset):
-    """Random dataset whose prompts are synthetic token sequences."""
-
-    @override
-    @property
-    def use_synthetic_tokens(self) -> bool:
-        return True
-
-
 def sample(inputs: SampleInputs) -> Samples:
-    """Samples random or synthetic requests, or multiturn sessions."""
-    dataset = inputs.dataset
-    assert isinstance(dataset, RandomBenchmarkDataset)
+    """Samples requests or multiturn sessions of random token ids."""
+    return _sample(inputs, sharegpt_path=None)
+
+
+def sample_synthetic(inputs: SampleInputs) -> Samples:
+    """Samples requests or multiturn sessions built from ShareGPT prompts."""
+    return _sample(inputs, sharegpt_path=inputs.data_file)
+
+
+def _sample(inputs: SampleInputs, sharegpt_path: str | None) -> Samples:
     config = inputs.config
     # Workers spawn lazily on first use, so a pool the methods never touch is
     # free; leaving the block joins the ones that did start.
     with inputs.tokenizer_pool() as pool:
         if config.num_chat_sessions:
-            return dataset.gen_multiturn_random_requests(
+            return gen_multiturn_random_requests(
                 seeds=inputs.seeds,
                 input_len=config.random_input_len,
                 output_len=config.random_output_len,
@@ -1080,8 +1043,9 @@ def sample(inputs: SampleInputs) -> Samples:
                 pool=pool,
                 sys_prompt_ratio=config.random_sys_prompt_ratio,
                 max_num_unique_sys_prompt=config.random_max_num_unique_sys_prompt,
+                sharegpt_path=sharegpt_path,
             )
-        return dataset.sample_requests(
+        return sample_requests(
             seeds=inputs.seeds,
             num_requests=inputs.num_prompts,
             tokenizer=inputs.text_tokenizer,
@@ -1092,4 +1056,5 @@ def sample(inputs: SampleInputs) -> Samples:
             max_num_unique_sys_prompt=config.random_max_num_unique_sys_prompt,
             image_size=config.random_image_size,
             image_count=config.random_image_count,
+            sharegpt_path=sharegpt_path,
         )

@@ -26,7 +26,11 @@ from ..seeds import Seeds
 from ..tasks import BenchmarkTask
 from ._tokenizer_pool import TokenizerPool
 from .agentic_tools import ToolConfig
-from .interface import BenchmarkDataset
+from .source import (
+    DatasetSource,
+    HuggingFaceCachedSource,
+    HuggingFaceStreamedSource,
+)
 from .types import Samples
 
 if TYPE_CHECKING:
@@ -39,15 +43,18 @@ class SampleInputs:
     """Everything a dataset's sampler reads to sample one workload.
 
     ``config`` carries every benchmark option. The other fields are what the
-    caller resolves once for every dataset: the dataset itself, the task, the
-    tokenizer, whether the endpoint is a chat endpoint, the output lengths
-    ``--output-lengths`` pins, the agentic tool profiles, the seeds of the
-    sample's random draws, a tokenizer pool the caller may own, and whether
-    the caller lets the sampler shuffle.
+    caller resolves once for every dataset: the dataset's source and the file
+    resolved from it, the task, the tokenizer, whether the endpoint is a chat
+    endpoint, the output lengths ``--output-lengths`` pins, the agentic tool
+    profiles, the seeds of the sample's random draws, a tokenizer pool the
+    caller may own, and whether the caller lets the sampler shuffle.
     """
 
     config: ServingBenchmarkConfig
-    dataset: BenchmarkDataset
+    source: DatasetSource | None
+    """The registered source the dataset reads, or None when it generates it."""
+    data_path: str | None
+    """The file the dataset reads, resolved from its source."""
     benchmark_task: BenchmarkTask
     tokenizer: PreTrainedTokenizerBase | None
     chat: bool
@@ -58,6 +65,24 @@ class SampleInputs:
     """A tokenizer pool the caller owns, or None to start one per sample."""
     shuffle: bool = True
     """Whether the sampler may shuffle; False keeps the dataset's order."""
+
+    @property
+    def data_file(self) -> str:
+        """Returns the resolved data file, which a file-based dataset requires."""
+        assert self.data_path is not None
+        return self.data_path
+
+    @property
+    def cached_source(self) -> HuggingFaceCachedSource:
+        """Returns the source, which a cached Hugging Face dataset requires."""
+        assert isinstance(self.source, HuggingFaceCachedSource)
+        return self.source
+
+    @property
+    def streamed_source(self) -> HuggingFaceStreamedSource:
+        """Returns the source, which a streamed dataset requires."""
+        assert isinstance(self.source, HuggingFaceStreamedSource)
+        return self.source
 
     @property
     def num_prompts(self) -> int:

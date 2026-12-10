@@ -68,7 +68,10 @@ from max.benchmark.benchmark_shared.datasets.chat_judge import (
 from max.benchmark.benchmark_shared.datasets.image_augmentation import (
     augment_samples_with_images,
 )
-from max.benchmark.benchmark_shared.datasets.interface import BenchmarkDataset
+from max.benchmark.benchmark_shared.datasets.registry import (
+    ResolvedDataset,
+    resolve_dataset,
+)
 from max.benchmark.benchmark_shared.datasets.response_format_augmentation import (
     augment_samples_with_response_format,
     move_first_turn_response_format,
@@ -1193,7 +1196,7 @@ def _run_prefix_len(
 
 def _sample_for_seed(
     args: ServingBenchmarkConfig,
-    benchmark_dataset: BenchmarkDataset,
+    dataset: ResolvedDataset,
     benchmark_task: BenchmarkTask,
     tokenizer: PreTrainedTokenizerBase | None,
     chat: bool,
@@ -1202,7 +1205,7 @@ def _sample_for_seed(
     """Draw one deterministic workload sample from ``seeds``."""
     samples = sample_requests(
         args=args,
-        benchmark_dataset=benchmark_dataset,
+        dataset=dataset,
         benchmark_task=benchmark_task,
         tokenizer=tokenizer,
         chat=chat,
@@ -1299,10 +1302,7 @@ def _build_session(
 
     api_url = f"{base_url}{endpoint}"
     # Built before the server wait, so its download overlaps startup.
-    benchmark_dataset = BenchmarkDataset.from_flags(
-        dataset_name=args.dataset_name,
-        dataset_path=args.dataset_path,
-    )
+    dataset = resolve_dataset(args.dataset_name, args.dataset_path)
     tokenizer: PreTrainedTokenizerBase | None = None
 
     if benchmark_task == "text-generation":
@@ -1370,7 +1370,7 @@ def _build_session(
     assert args.seed is not None, "resolve_seed must run first"
     seeds = Seeds(args.seed)
     samples = _sample_for_seed(
-        args, benchmark_dataset, benchmark_task, tokenizer, chat, seeds
+        args, dataset, benchmark_task, tokenizer, chat, seeds
     )
 
     lora_manager = None
