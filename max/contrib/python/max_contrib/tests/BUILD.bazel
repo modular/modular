@@ -1,21 +1,17 @@
 load("//bazel:api.bzl", "modular_py_test", "requirement")
+load("//max/tests/integration/xarch_warm:eager_py_test.bzl", "modular_eager_py_test")
 
 package(default_visibility = ["//max:consumers"])
 
 modular_py_test(
     name = "tests",
-    # The rope test runs the eager interpreter, which the CPU lanes do not
-    # build, so it gets its own GPU target below.
     srcs = glob(
         ["test_*.py"],
         exclude = ["test_qwen3_rope.py"],
     ),
-    # Reached by name at runtime: MAX materializes an architecture's module
-    # when a request resolves it, including the built-in embeddings
-    # declaration whose name the community Qwen3 model shares.
+    # The Qwen3 embedding module isn't directly imported, but it required
+    # as part of the registration testing.
     ignore_extra_deps = [
-        # Eager ops use the optional _interpreter_ops kernels at runtime.
-        "//max/python/max/_interpreter_ops",
         "//max/python/max/pipelines/architectures/qwen3_embedding",
     ],
     imports = ["../.."],
@@ -40,25 +36,14 @@ modular_py_test(
     ],
 )
 
-modular_py_test(
+modular_eager_py_test(
     name = "test_qwen3_rope",
     size = "large",
     srcs = ["test_qwen3_rope.py"],
-    gpu_constraints = ["//:has_gpu"],
-    ignore_extra_deps = [
-        # The scaled frequency tables are built by the eager interpreter,
-        # which imports its compiled ops from this dep.
-        "//max/python/max/_interpreter_ops",
-    ],
+    cpu_only = True,
     imports = ["../.."],
-    tags = ["gpu"],
-    target_compatible_with = select({
-        "@platforms//os:macos": ["@platforms//:incompatible"],
-        "//conditions:default": [],
-    }),
     deps = [
         "//max/contrib/python/max_contrib/architectures/qwen3",
-        "//max/python/max/_interpreter_ops",
         "//max/python/max/driver",
         "//max/python/max/nn",
         "//max/python/max/nn:core",

@@ -227,7 +227,7 @@ def test_a_yarn_checkpoint_selects_yarn_scaling() -> None:
         params,
     )
     # The frequency table needs the eager interpreter, so its yarn shape
-    # ([64, 4, 2]) is asserted by the rope target on a GPU executor.
+    # ([64, 4, 2]) is asserted by the rope target.
     assert isinstance(rope, YarnRotaryEmbedding)
 
 
