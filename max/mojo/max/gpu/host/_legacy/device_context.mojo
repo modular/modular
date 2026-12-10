@@ -1044,8 +1044,10 @@ struct LegacyDeviceBuffer[dtype: DType](
         self, mut encoder: Some[DeviceTypeEncoder], target: MutOpaquePointer[_]
     ):
         """Device dtype mapping from DeviceBuffer to the device's `Pointer`."""
-        # An empty buffer has no device pointer, so nothing is encoded.
+        # An empty buffer has no storage to bind. Pass only its address, so
+        # that the argument slot is always written.
         if len(self) == 0:
+            self._device_ptr._to_device_type(encoder, target)
             return
         encoder.encode_device_ptr(
             _LegacyBufferArg[Self.dtype](

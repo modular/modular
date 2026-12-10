@@ -301,12 +301,15 @@ struct DeviceBuffer[dtype: DType](
             self._impl._to_device_type(encoder, target)
             return
 
-        # `device_ptr` raises an error for an empty buffer, so nothing is
-        # encoded.
+        # An empty buffer has no `DevicePointer`. Pass the address that the
+        # backend gives it, so that the argument slot is always written.
+        if len(self) == 0:
+            self._impl._device_ptr._to_device_type(encoder, target)
+            return
         try:
             encoder.encode_device_ptr(self.device_ptr(), target)
-        except:
-            pass
+        except e:
+            abort(t"DeviceBuffer: failed to encode a kernel argument: {e}")
 
     @staticmethod
     def get_type_name() -> String:
