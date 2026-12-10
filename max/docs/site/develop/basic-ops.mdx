@@ -1,7 +1,7 @@
 ---
 title: Basic operations
 sidebar_label: Operations
-description: Perform tensor operations for arithmetic, shape manipulation, reductions, and random generation
+description: Perform tensor operations for arithmetic, shape manipulation, reductions, contractions, and random generation
 ---
 
 When you build a neural network model, you define the computations at each
@@ -346,6 +346,48 @@ Tensor([19 22
 
 Matrix multiplication is also available as
 [`F.matmul()`](/api/python/functional/#max.functional.matmul).
+
+## Perform Einstein summations
+
+[`F.einsum()`](/api/python/functional/#max.functional.einsum) evaluates one
+equation over the axes of its operands. Each operand's labels name its axes,
+and the labels after `->` name the axes that survive in the output. A label
+that repeats within one operand selects its diagonal, every axis with the
+same label must have the same dim, and a label left out of the output is
+summed. An ellipsis matches every axis the equation doesn't name.
+
+The following example multiplies two matrices, multiplies a batch of
+matrices, and takes the trace and diagonal of a 2×2 matrix:
+
+```python
+import max.functional as F
+from max.tensor import Tensor
+
+a = Tensor([[1.0, 2.0], [3.0, 4.0]])
+b = Tensor([[5.0, 6.0], [7.0, 8.0]])
+batch_a = Tensor([[[1.0, 2.0], [3.0, 4.0]], [[5.0, 6.0], [7.0, 8.0]]])
+batch_b = Tensor([[[1.0, 0.0], [0.0, 1.0]], [[2.0, 0.0], [0.0, 2.0]]])
+
+print(f"Matrix multiply: {F.einsum('ij,jk->ik', a, b)}")
+print(f"Batched multiply: {F.einsum('...ij,...jk->...ik', batch_a, batch_b)}")
+print(f"Trace: {F.einsum('ii->', a)}")
+print(f"Diagonal: {F.einsum('ii->i', a)}")
+```
+
+The expected output is:
+
+```output
+Matrix multiply: Tensor([19 22
+ 43 50], dtype=DType.float32, device=Device(type=cpu,id=0))
+Batched multiply: Tensor([ 1  2 | 10 12
+  3  4 | 14 16], dtype=DType.float32, device=Device(type=cpu,id=0))
+Trace: Tensor(5, dtype=DType.float32, device=Device(type=cpu,id=0))
+Diagonal: Tensor([1 4], dtype=DType.float32, device=Device(type=cpu,id=0))
+```
+
+The matrix multiply matches `a @ b`. For the remaining rules, including
+implicit output and static dims of 1 that broadcast across operands, see
+[`F.einsum()`](/api/python/functional/#max.functional.einsum).
 
 ## Add activation functions
 
