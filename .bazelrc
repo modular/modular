@@ -15,6 +15,7 @@ build --remote_instance_name=modular-public
 # `max serve` keeps the Python engine. Flip this default when the export
 # carries them.
 build --//max/python/max/experimental/cascade:with_mach=false
+build --//max/python/max/experimental/cascade:with_internal_deps=false
 
 build:ci --mojoprecompilecopt=-Werror
 # Match internal CI, which tests optimized builds.
