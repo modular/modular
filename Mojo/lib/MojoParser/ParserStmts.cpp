@@ -1707,7 +1707,9 @@ ParseResult StmtParser::parseRaiseStmt(size_t raiseIndent) {
     // A bare raise uses the error caught by the enclosing except clause. This
     // isn't correct Python semantics; see the caveat above.
     if (!caughtErrorVarDecl) {
-      emitError(loc.Start, "raise an explicit error type instead")
+      emitError(loc.Start, "a bare 'raise' can only re-raise an error in an "
+                           "'except' block; raise an explicit error type "
+                           "instead")
           << loc;
       dest.resetForError(emitter);
       return success();
