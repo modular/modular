@@ -950,6 +950,7 @@ def pipeline_engine_config(
             needs_bitmask_constraints=pipeline_config.needs_bitmask_constraints,
             enable_variable_logits=sampling.enable_variable_logits,
             enable_penalties=sampling.enable_penalties,
+            enable_min_tokens=sampling.enable_min_tokens,
         ),
         prefix_caching=prefix_caching,
         speculative=pipeline_speculative_config(
@@ -1328,6 +1329,7 @@ def pipeline_sampling_defaults(
         top_k=params.top_k if params.top_k > 0 else None,
         top_p=float(params.top_p),
         repetition_penalty=float(params.repetition_penalty),
+        min_new_tokens=params.min_new_tokens,
     )
 
 

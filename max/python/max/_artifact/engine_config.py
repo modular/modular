@@ -74,11 +74,14 @@ class EngineSamplingConfig:
             of logits per request.
         enable_penalties: Whether the sampler takes frequency, presence and
             repetition penalties.
+        enable_min_tokens: Whether the sampler takes the ``min_tokens_mask``
+            that keeps EOS out of a request's first ``min_new_tokens``.
     """
 
     needs_bitmask_constraints: bool
     enable_variable_logits: bool
     enable_penalties: bool
+    enable_min_tokens: bool = False
 
 
 @dataclass(frozen=True)
@@ -618,6 +621,7 @@ class EngineConfig:
                 ),
                 "enable_variable_logits": self.sampling.enable_variable_logits,
                 "enable_penalties": self.sampling.enable_penalties,
+                "enable_min_tokens": self.sampling.enable_min_tokens,
             },
             "speculative": None
             if speculative is None
@@ -824,6 +828,7 @@ def _sampling(value: ArtifactType) -> EngineSamplingConfig:
         needs_bitmask_constraints=_bool(obj["needs_bitmask_constraints"]),
         enable_variable_logits=_bool(obj["enable_variable_logits"]),
         enable_penalties=_bool(obj["enable_penalties"]),
+        enable_min_tokens=_bool(obj.get("enable_min_tokens", False)),
     )
 
 

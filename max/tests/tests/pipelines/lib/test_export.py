@@ -796,6 +796,18 @@ def _fake(**attrs: object) -> Any:
                 temperature=1.0, top_k=None, top_p=1.0, repetition_penalty=1.0
             ),
         ),
+        # A published minimum carries through.
+        (
+            {"min_new_tokens": 4},
+            {},
+            SamplingDefaults(
+                temperature=1.0,
+                top_k=None,
+                top_p=1.0,
+                repetition_penalty=1.0,
+                min_new_tokens=4,
+            ),
+        ),
         # The server's --temperature and --top-k override the checkpoint.
         (
             {"temperature": 1.0, "top_k": 64},
@@ -1183,7 +1195,9 @@ def test_export_refuses_a_window_that_holds_no_max_length_request() -> None:
 def test_engine_config_copies_the_planned_settings() -> None:
     config = _pipeline_config(
         sampling=SamplingConfig.model_construct(
-            enable_structured_output=True, enable_penalties=True
+            enable_structured_output=True,
+            enable_penalties=True,
+            enable_min_tokens=True,
         )
     )
     assert pipeline_engine_config(config, _PLAN) == EngineConfig(
@@ -1201,12 +1215,27 @@ def test_engine_config_copies_the_planned_settings() -> None:
             needs_bitmask_constraints=True,
             enable_variable_logits=False,
             enable_penalties=True,
+            enable_min_tokens=True,
         ),
         speculative=None,
         prefix_caching=True,
     )
     off = pipeline_engine_config(config, _PLAN, prefix_caching=False)
     assert not off.prefix_caching
+
+
+def test_a_published_minimum_turns_on_the_min_tokens_mask() -> None:
+    """MAX Serve compiles the mask in when the checkpoint sets a minimum."""
+    sampling = SamplingConfig.from_generation_config_sampling_defaults(
+        SamplingParamsGenerationConfigDefaults(min_new_tokens=4)
+    )
+    config = _pipeline_config(sampling=sampling)
+    assert pipeline_engine_config(config, _PLAN).sampling.enable_min_tokens
+    none = SamplingConfig.from_generation_config_sampling_defaults(
+        SamplingParamsGenerationConfigDefaults()
+    )
+    config = _pipeline_config(sampling=none)
+    assert not pipeline_engine_config(config, _PLAN).sampling.enable_min_tokens
 
 
 def test_prefix_caching_follows_the_checkpoint_architecture() -> None:

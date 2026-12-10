@@ -872,6 +872,7 @@ def test_engine_config_round_trip(tmp_path: Path) -> None:
                 "needs_bitmask_constraints": True,
                 "enable_variable_logits": False,
                 "enable_penalties": False,
+                "enable_min_tokens": False,
             },
             "speculative": {
                 "speculative_method": "mtp",
@@ -894,6 +895,24 @@ def test_engine_config_round_trip(tmp_path: Path) -> None:
         }
     }
     assert deserialize(dest).engine_config == ENGINE_CONFIG
+
+
+def test_engine_config_without_enable_min_tokens_loads_as_false(
+    tmp_path: Path,
+) -> None:
+    """An artifact exported before ``enable_min_tokens`` was recorded."""
+    dest = serialize(ModelArtifact(engine_config=ENGINE_CONFIG), tmp_path / "a")
+    sections = json.loads((dest / "artifact.json").read_text())
+    del sections["engine_config"]["sampling"]["enable_min_tokens"]
+    _rewrite_sections(dest, sections)
+    engine_config = deserialize(dest).engine_config
+    assert engine_config is not None
+    assert engine_config.sampling.enable_min_tokens is False
+
+    sections["engine_config"]["sampling"]["enable_min_tokens"] = "yes"
+    _rewrite_sections(dest, sections)
+    with pytest.raises(ArtifactError):
+        deserialize(dest)
 
 
 @pytest.mark.parametrize(
@@ -1871,7 +1890,11 @@ def test_tokenizer_round_trip(tmp_path: Path) -> None:
 
 def test_sampling_defaults_round_trip(tmp_path: Path) -> None:
     defaults = SamplingDefaults(
-        temperature=1.0, top_k=None, top_p=0.95, repetition_penalty=1.05
+        temperature=1.0,
+        top_k=None,
+        top_p=0.95,
+        repetition_penalty=1.05,
+        min_new_tokens=4,
     )
     dest = serialize(ModelArtifact(sampling_defaults=defaults), tmp_path / "a")
     sections = json.loads((dest / "artifact.json").read_text())
@@ -1880,8 +1903,22 @@ def test_sampling_defaults_round_trip(tmp_path: Path) -> None:
         "top_k": None,
         "top_p": 0.95,
         "repetition_penalty": 1.05,
+        "min_new_tokens": 4,
     }
     assert deserialize(dest).sampling_defaults == defaults
+
+
+def test_sampling_defaults_without_min_new_tokens_load_as_zero() -> None:
+    """An artifact exported before ``min_new_tokens`` was recorded."""
+    defaults = SamplingDefaults.__deserialize__(
+        {
+            "temperature": 1.0,
+            "top_k": None,
+            "top_p": 1.0,
+            "repetition_penalty": 1.0,
+        }
+    )
+    assert defaults.min_new_tokens == 0
 
 
 @pytest.mark.parametrize(
@@ -1906,6 +1943,20 @@ def test_sampling_defaults_round_trip(tmp_path: Path) -> None:
             "top_p": 1.0,
             "repetition_penalty": 1.0,
             "min_p": 0.1,
+        },
+        {
+            "temperature": 1.0,
+            "top_k": None,
+            "top_p": 1.0,
+            "repetition_penalty": 1.0,
+            "min_new_tokens": 1.5,
+        },
+        {
+            "temperature": 1.0,
+            "top_k": None,
+            "top_p": 1.0,
+            "repetition_penalty": 1.0,
+            "min_new_tokens": -1,
         },
     ],
 )
