@@ -184,11 +184,12 @@ the [`max benchmark` documentation](/cli/benchmark).
 
 ### Use your own dataset
 
-To benchmark with a local file, pass its path to `--dataset-path`. Only some
-datasets read this option, and each one expects its own file format. For
-example, `sharegpt` always downloads its file from Hugging Face and ignores
-`--dataset-path`. For the datasets that read a local file, see [Dataset
-selection](/cli/benchmark#dataset-selection) in the `max benchmark` reference.
+To benchmark with a local file, pass its path to `--dataset-path`. A dataset
+that reads one file takes the path in place of the download, so you can
+benchmark `sharegpt` against a local copy. Every other dataset rejects the
+option. Each dataset expects its own file format. For the datasets that read a
+local file, see [Dataset selection](/cli/benchmark#dataset-selection) in the
+`max benchmark` reference.
 
 The `instruct-coder` dataset downloads its file from Hugging Face unless you
 pass a local copy. The file is a JSON array of objects with an `instruction`,
