@@ -19,6 +19,10 @@ runtime, and are checked against the reference ``transformers`` tokenizer.
 
 from __future__ import annotations
 
+import asyncio
+import time
+from collections.abc import Awaitable, Callable
+
 import numpy as np
 import pytest
 from max.experimental.cascade import (
@@ -156,6 +160,53 @@ async def test_encode_refuses_kwargs_the_server_sets(
         ) as info:
             await (await tokenizer.encode(MESSAGES, {key: None}))
     assert info.value.param == "chat_template_kwargs"
+
+
+class _SlowTokenizer:
+    """Blocks its thread like a long prompt does in a real tokenizer."""
+
+    def apply_chat_template(
+        self, *args: object, **kwargs: object
+    ) -> dict[str, object]:
+        time.sleep(0.5)
+        return {"input_ids": np.array([[1, 2, 3]])}
+
+    def encode(self, *args: object, **kwargs: object) -> list[int]:
+        time.sleep(0.5)
+        return [1, 2, 3]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda t: t.encode(MESSAGES, None),
+        lambda t: t.encode_with_tools(MESSAGES, [], None),
+        lambda t: t.encode_prompt("What is the capital of France?"),
+    ],
+    ids=["encode", "encode_with_tools", "encode_prompt"],
+)
+async def test_slow_encode_leaves_the_event_loop_free(
+    call: Callable[[MAXTokenizer], Awaitable[np.ndarray]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tokenizer = MAXTokenizer(REPO_ID)
+    monkeypatch.setattr(tokenizer, "_tokenizer", _SlowTokenizer())
+    ticks = 0
+
+    async def tick() -> None:
+        nonlocal ticks
+        while True:
+            await asyncio.sleep(0.01)
+            ticks += 1
+
+    ticker = asyncio.create_task(tick())
+    try:
+        tokens = await call(tokenizer)
+    finally:
+        ticker.cancel()
+    assert tokens.tolist() == [1, 2, 3]
+    assert ticks >= 10
 
 
 @pytest.mark.asyncio

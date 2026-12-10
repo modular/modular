@@ -42,6 +42,7 @@ from max.experimental.cascade.workers.tokenizer_worker import (
     TokenizerWorker,
     stream_incremental_text,
 )
+from max.pipelines.lib.tokenizer import run_with_default_executor
 from max.pipelines.sampling import ToolCallPolicy
 from transformers import AutoTokenizer, PreTrainedTokenizerBase
 
@@ -404,7 +405,9 @@ class MAXTokenizer(TokenizerWorker):
         *chat_template_kwargs* reach the template as variables, as the
         standard server passes them.
         """
-        return self._apply_chat_template(messages, None, chat_template_kwargs)
+        return await run_with_default_executor(
+            self._apply_chat_template, messages, None, chat_template_kwargs
+        )
 
     @worker_method()
     async def max_length(self) -> int | None:
@@ -428,7 +431,9 @@ class MAXTokenizer(TokenizerWorker):
         conversation.
         """
         assert self._tokenizer is not None, "MAXTokenizer must be deployed"
-        token_ids = self._tokenizer.encode(prompt, add_special_tokens=True)
+        token_ids = await run_with_default_executor(
+            self._tokenizer.encode, prompt, add_special_tokens=True
+        )
         return np.asarray(token_ids, dtype=np.int32)
 
     @worker_method()
@@ -444,7 +449,8 @@ class MAXTokenizer(TokenizerWorker):
         changes the prompt -- and the model's answer -- for any tool request.
         The standard server passes ``tools`` to the template; so does this.
         """
-        return self._apply_chat_template(
+        return await run_with_default_executor(
+            self._apply_chat_template,
             messages,
             template_tools(tools, self._tool_call_policy),
             chat_template_kwargs,
