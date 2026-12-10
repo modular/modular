@@ -223,6 +223,30 @@ modular_py_test(
     ],
 )
 
+modular_py_test(
+    name = "test_per_row_driver",
+    srcs = ["test_per_row_driver.py"],
+    ignore_extra_deps = [
+        # Eager tensors import the MO interpreter; without its compiled ops
+        # the realizations fall back to compiling each graph.
+        "//max/python/max/_interpreter_ops",
+    ],
+    deps = [
+        ":mtp_contract_helpers",
+        "//max/python/max:tensor",
+        "//max/python/max/_interpreter_ops",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//max/python/max/nn/_graph_ops",
+        "//max/python/max/nn/kv_cache",
+        "//max/python/max/pipelines/architectures/glm5_1_modulev3",
+        "//max/python/max/pipelines/speculative",
+        requirement("numpy"),
+    ],
+)
+
 # Each test realizes one eager graph of collectives on a CPU mesh. The
 # interpreter serves its ops from the build-warmed eager cache: compiling each
 # op and dtype on first use, about 10 s apiece, put the file past its timeout.
@@ -290,6 +314,7 @@ modular_py_test(
             "test_mtp_draft.py",
             "test_pipeline_stages.py",
             "test_prefill_context_parallel.py",
+            "test_per_row_driver.py",
             "test_tokenizer.py",
             "test_tool_parser.py",
         ],

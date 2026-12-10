@@ -46,6 +46,7 @@ from max.nn.legacy.comm import Signals
 from max.pipelines.architectures.qwen3_5.model_config import Qwen3_5Config
 from max.pipelines.architectures.qwen3_5.mtp import Qwen3_5MTP
 from max.pipelines.kv_cache import PagedKVCacheManager
+from mtp_fixtures import embedding_first_selector
 from test_common.context_utils import create_text_context
 
 # Real head geometry, with the hidden size and vocab shrunk: this test is
@@ -95,18 +96,6 @@ def _config(device: DeviceRef) -> Qwen3_5Config:
     )
 
 
-def _embedding_first_selector() -> np.ndarray:
-    """``[I | 0]``: keeps the embedding half of the concatenation.
-
-    ``fc`` is applied as ``x @ w.T`` with ``w`` of shape
-    ``[hidden, 2 * hidden]``, so the identity block must sit in the first
-    ``hidden`` columns.
-    """
-    selector = np.zeros((HIDDEN, 2 * HIDDEN), dtype=np.float32)
-    selector[:, :HIDDEN] = np.eye(HIDDEN, dtype=np.float32)
-    return selector
-
-
 def _load_weights(head: Qwen3_5MTP, rng: np.random.Generator) -> None:
     """Loads random weights, except ``fc`` which is the selector.
 
@@ -119,7 +108,7 @@ def _load_weights(head: Qwen3_5MTP, rng: np.random.Generator) -> None:
     for name, weight in head.raw_state_dict().items():
         shape = tuple(int(d) for d in weight.shape)
         value = (
-            _embedding_first_selector()
+            embedding_first_selector(HIDDEN)
             if name == "fc.weight"
             # Small, so `(1 + w)` keeps the norms near unity and the block
             # stays numerically well behaved.

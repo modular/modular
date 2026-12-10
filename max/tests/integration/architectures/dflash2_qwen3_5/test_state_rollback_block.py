@@ -61,6 +61,8 @@ CARRY_FORWARD_BELOW = CONV_KERNEL - 1
 
 MAX_SLOTS = 4
 RING_SENTINEL = -12345.0
+NARROWED_WIDTH = 4
+"""A width three drafts below ``K``, so the step narrows below the block."""
 
 
 def _ring_row_shape(block: int) -> tuple[int, ...]:
@@ -102,6 +104,9 @@ def _model(
     verify_writes_conv_window: bool,
     skip_long_rows: bool,
     symbolic_ring: bool,
+    verify_width: int | None = None,
+    merged_drafts: bool = False,
+    ragged_rows: bool = False,
 ) -> Model:
     """Compiles the verify, rollback and reference graph once per variant.
 
@@ -112,8 +117,15 @@ def _model(
         verify_writes_conv_window: Plant a full-length conv window write.
         skip_long_rows: Leave long rows to the chunked forward.
         symbolic_ring: Declare the ring length as a symbolic dimension.
+        verify_width: The step's verify width, defaulting to the window's
+            ``block - 1``, so a narrower step keeps the block's ring.
+        merged_drafts: Charge each row the drafts it merged, as a per-row
+            verify does, instead of the width.
+        ragged_rows: Let a row hold fewer than ``K + 1`` tokens, as a per-row
+            verify does.
     """
     num_drafts = block - 1
+    width = num_drafts if verify_width is None else verify_width
     gpu = DeviceRef.GPU()
     conv_pool_type = BufferType(
         DType.float32, [MAX_SLOTS, CONV_DIM, CONV_KERNEL - 1], device=gpu
@@ -137,6 +149,11 @@ def _model(
         TensorType(DType.uint32, ["batch_size"], device=gpu),
         TensorType(DType.int64, ["ref_rows"], device=gpu),
         TensorType(DType.uint32, ["ref_offsets_len"], device=gpu),
+        *(
+            [TensorType(DType.int64, ["batch_size"], device=gpu)]
+            if merged_drafts
+            else []
+        ),
         conv_pool_type,  # live conv
         rec_pool_type,  # live recurrent
         BufferType(
@@ -165,16 +182,17 @@ def _model(
             ref_rows_v,
             ref_offsets_v,
         ) = (v.tensor for v in graph.inputs[:9])
+        merged_v = graph.inputs[9].tensor if merged_drafts else None
         live_conv, live_rec, ring, ref_conv, ref_rec = (
-            v.buffer for v in graph.inputs[9:]
+            v.buffer for v in graph.inputs[10 if merged_drafts else 9 :]
         )
         total_rows = qkv_v.shape[0]
 
         # One linear layer here, so each row table is one layer deep, and
         # request ``r`` holds row ``r`` of every pool.
         live_rows = ops.unsqueeze(slots_v, 0)
-        verify_width = verify_width_operand(num_drafts)
-        k_v = ops.constant(num_drafts, DType.int64, device=gpu)
+        width_operand = verify_width_operand(width)
+        k_v = ops.constant(width, DType.int64, device=gpu)
 
         # The recurrence reads the live pool and records into the ring.
         verify_conv, qkv_window = gated_delta_conv1d_verify_fwd(
@@ -183,7 +201,7 @@ def _model(
             conv_state=live_conv,
             slot_idx=slots_v,
             input_row_offsets=offsets_v,
-            verify_width=verify_width,
+            verify_width=width_operand,
             rollback=False,
         )
         if verify_writes_conv_window:
@@ -205,8 +223,9 @@ def _model(
             slot_idx=slots_v,
             ring_slot_idx=slots_v,
             input_row_offsets=offsets_v,
-            verify_width=verify_width,
+            verify_width=width_operand,
             skip_long_rows=skip_long_rows,
+            ragged_rows=ragged_rows,
         )
 
         rows, replay_offsets = window_row_plan(
@@ -215,6 +234,7 @@ def _model(
             k_v,
             qkv_window.shape[0],
             gpu,
+            merged_v,
         )
         # Telling the fold every draft was accepted folds a whole window,
         # the stale-count bug the full-window replay exists to plant.
@@ -247,7 +267,7 @@ def _model(
             rows,
             replay_offsets,
             [],
-            verify_width,
+            width_operand,
         )
         fold_state_pools(
             [live_rec],
@@ -258,7 +278,8 @@ def _model(
             fold_num_accepted,
             k_v,
             [],
-            verify_width,
+            width_operand,
+            merged_v,
         )
 
         # The independent reference: the same kernels over the host-sliced
@@ -292,6 +313,9 @@ def _run(
     skip_long_rows: bool = False,
     replay_full_window: bool = False,
     verify_writes_conv_window: bool = False,
+    verify_width: int | None = None,
+    merged_drafts: list[int] | None = None,
+    ragged_rows: bool = False,
 ) -> dict[str, np.ndarray]:
     """Verifies a window, rolls back, and independently runs the prefix.
 
@@ -304,12 +328,16 @@ def _run(
         verify_writes_conv_window: Plant a full-length conv window write.
         skip_long_rows: Leave long rows to the chunked forward.
         symbolic_ring: Declare the ring length as a symbolic dimension.
+        verify_width: The step's verify width, defaulting to ``block - 1``.
+        merged_drafts: Drafts each row merged, defaulting to ``verify_width``.
+        ragged_rows: Let a row hold fewer than ``K + 1`` tokens.
 
     Returns:
         Initial recurrent state, final pools and recurrence readouts.
     """
     batch = len(accepted)
     rng = np.random.default_rng(7)
+    width = block - 1 if verify_width is None else verify_width
     lengths = [block] * batch if row_lengths is None else row_lengths
     if any(length != block for length in lengths[:-1]):
         raise ValueError("Every row before the last must be a full window")
@@ -324,9 +352,12 @@ def _run(
     init_rec = _rand(rng, MAX_SLOTS, NUM_V_HEADS, KEY_HEAD_DIM, VALUE_HEAD_DIM)
 
     # Host slicing keeps the reference independent of the graph replay plan.
+    drafts_per_row = [width] * batch if merged_drafts is None else merged_drafts
     keep = [
-        length - (block - 1) + a
-        for length, a in zip(lengths, accepted, strict=True)
+        length - drafts + a
+        for length, drafts, a in zip(
+            lengths, drafts_per_row, accepted, strict=True
+        )
     ]
     ref_rows = np.concatenate(
         [
@@ -342,6 +373,9 @@ def _run(
         verify_writes_conv_window=verify_writes_conv_window,
         skip_long_rows=skip_long_rows,
         symbolic_ring=symbolic_ring,
+        verify_width=width,
+        merged_drafts=merged_drafts is not None,
+        ragged_rows=ragged_rows,
     )
     device = _device()
 
@@ -369,6 +403,11 @@ def _run(
         pool(slots),
         pool(ref_rows),
         pool(ref_offsets),
+        *(
+            [pool(np.array(merged_drafts, dtype=np.int64))]
+            if merged_drafts is not None
+            else []
+        ),
         *buffers.values(),
     )
     buffers.update(readout=readout, ref_readout=ref_readout)
@@ -384,6 +423,35 @@ def _assert_rolled_back(pools: dict[str, np.ndarray]) -> None:
     """Asserts both live pools match the reference replay exactly."""
     np.testing.assert_array_equal(pools["live_conv"], pools["ref_conv"])
     np.testing.assert_array_equal(pools["live_rec"], pools["ref_rec"])
+
+
+def test_a_narrowed_step_verifies_a_row_of_k_drafts() -> None:
+    """A row may merge K drafts on a narrowed step, so the state kernels
+    read K there; the step's own width leaves the row uncommitted.
+    Both arms stage the width by hand; the driver's rule is
+    `test_sequential_per_row_width_is_k_once_drafts_pack`."""
+    # Two rows spend a 2 x 4 budget: one keeps all K drafts, the other one.
+    _assert_rolled_back(
+        _run(
+            [1, 0],
+            row_lengths=[DFLASH2_BLOCK, 2],
+            merged_drafts=[DFLASH2_BLOCK - 1, 1],
+            skip_long_rows=True,
+            ragged_rows=True,
+            verify_width=DFLASH2_BLOCK - 1,
+        )
+    )
+    narrow = _run(
+        [1, 0],
+        row_lengths=[DFLASH2_BLOCK, 2],
+        merged_drafts=[DFLASH2_BLOCK - 1, 1],
+        skip_long_rows=True,
+        ragged_rows=True,
+        verify_width=NARROWED_WIDTH,
+    )
+    np.testing.assert_array_equal(narrow["live_rec"][0], narrow["init_rec"][0])
+    np.testing.assert_array_equal(narrow["live_rec"][1], narrow["ref_rec"][1])
+    assert not np.array_equal(narrow["live_rec"][0], narrow["ref_rec"][0])
 
 
 @pytest.mark.parametrize(

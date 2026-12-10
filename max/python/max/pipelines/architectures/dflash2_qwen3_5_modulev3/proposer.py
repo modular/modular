@@ -37,6 +37,7 @@ from max.pipelines.speculative.block_driver import (
     DraftSampler,
     block_kv_with_dispatch,
 )
+from max.pipelines.speculative.draft_scores import top_token_logit
 from max.pipelines.speculative.driver import TensorAdapter
 from max.pipelines.speculative.spec_target import DistributedVerify
 from max.tensor import Tensor
@@ -224,6 +225,10 @@ class DFlash2Qwen3_5Proposer(TargetHeadBlockProposer[DFlash2Qwen3_5]):
     anchor, which carries the committed token.
     """
 
+    confidence_outputs = False
+    """Set by the factory under a per-row verify, so head() returns the
+    drafts beside their head-free scores."""
+
     def __init__(
         self,
         drafter: DFlash2Qwen3_5,
@@ -257,13 +262,17 @@ class DFlash2Qwen3_5Proposer(TargetHeadBlockProposer[DFlash2Qwen3_5]):
         block_hs: list[Tensor],
         accepted: Accepted,
         sampler: DraftSampler,
-    ) -> Tensor:
-        """Scores candidate paths through the selector and samples the best."""
+    ) -> Tensor | tuple[Tensor, Tensor]:
+        """Scores candidate paths through the selector and samples the best.
+
+        With scores declared, the drafts come back beside one head-free
+        score per position, the top-token log-odds of the same head
+        logits the candidates came from.
+        """
         (hs,) = block_hs
         drafted = self._drafted_slots(batch, hs)
-        candidate_ids, unary_logits = self.drafter.compute_candidates(
-            self._logits(batch, drafted)
-        )
+        logits = self._logits(batch, drafted)
+        candidate_ids, unary_logits = self.drafter.compute_candidates(logits)
         selector = self.drafter.candidate_selector
         scores = selector.score_edges(
             candidate_ids,
@@ -271,7 +280,10 @@ class DFlash2Qwen3_5Proposer(TargetHeadBlockProposer[DFlash2Qwen3_5]):
             drafted,
             as_tensors(accepted.next_tokens),
         )
-        return self._select_path(scores, candidate_ids, sampler)
+        tokens = self._select_path(scores, candidate_ids, sampler)
+        if not self.confidence_outputs:
+            return tokens
+        return tokens, top_token_logit(logits)
 
 
 def dflash2_block_proposer(
@@ -286,11 +298,12 @@ def dflash2_block_proposer(
     drafter, and ``None`` for any other draft, which its method's proposer
     runs.
     """
-    del speculative
     if not isinstance(draft, DFlash2Qwen3_5):
         return None
     assert isinstance(verify, DistributedVerify)
     assert isinstance(draft_config, DFlash2Qwen3_5Config)
     # The verify's state carries the target's language model.
     target: BlockTarget = verify.args[0].model
-    return DFlash2Qwen3_5Proposer(draft, target, draft_config)
+    proposer = DFlash2Qwen3_5Proposer(draft, target, draft_config)
+    proposer.confidence_outputs = speculative.per_row_verify
+    return proposer

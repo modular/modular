@@ -206,12 +206,48 @@ modular_py_test(
     # The interpreter imports these ops lazily, so pydeps sees them as unused.
     ignore_extra_deps = ["//max/python/max/_interpreter_ops"],
     deps = [
+        "//max/python/max:tensor",
         "//max/python/max/_interpreter_ops",
         "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn",
         "//max/python/max/pipelines/architectures/dflash2_qwen3_5_modulev3",
+        "//max/python/max/pipelines/architectures/qwen3_5_modulev3",
         "//max/python/max/pipelines/lib",
         "//max/python/max/pipelines/speculative",
         "//max/tests/integration/architectures/qwen3_5_modulev3:block_pair_fixtures",
-        requirement("transformers"),
+        requirement("numpy"),
+        requirement("torch"),
     ],
+)
+
+_PER_ROW_GPU_DEPS = [
+    "//max/python/max/_interpreter_ops",
+    "//max/python/max:tensor",
+    "//max/python/max/driver",
+    "//max/python/max/dtype",
+    "//max/python/max/engine",
+    "//max/python/max/graph",
+    "//max/python/max/pipelines/lib",
+    "//max/python/max/pipelines/speculative",
+    "//max/tests/integration/architectures/dflash2_beam_modulev3:beam_dflash2_fixtures",
+    "//max/tests/integration/architectures/qwen3_5_modulev3:block_pair_fixtures",
+]
+
+modular_py_test(
+    name = "test_dflash2_per_row_compile_gpu",
+    size = "large",
+    srcs = ["test_dflash2_per_row_compile_gpu.py"],
+    exec_properties = {
+        "test.resources:gpu-memory": "8",
+    },
+    gpu_constraints = ["//:has_gpu"] + select({
+        "//:apple_gpu": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    # The interpreter imports these ops lazily, so pydeps sees them as unused.
+    ignore_extra_deps = ["//max/python/max/_interpreter_ops"],
+    precompile_mefs = True,
+    tags = ["gpu"],
+    deps = _PER_ROW_GPU_DEPS,
 )

@@ -14,52 +14,52 @@
 
 from __future__ import annotations
 
+from unittest.mock import Mock
+
+import numpy as np
 import pytest
+import torch
 from block_pair_fixtures import (
     HIDDEN,
     VOCAB,
     BlockPair,
     FusedGraph,
     pipeline_config,
+    tiny_dflash2_checkpoint,
     write_mlir,
 )
 from max.dtype import DType
+from max.graph import DeviceRef, TensorType
+from max.nn import Module
 from max.pipelines.architectures.dflash2_qwen3_5_modulev3 import (
+    DFlash2Qwen3_5,
     dflash2_draft_registration,
     dflash2_qwen3_5_modulev3_draft_arch,
+)
+from max.pipelines.architectures.dflash2_qwen3_5_modulev3.proposer import (
+    DFlash2Qwen3_5Proposer,
+)
+from max.pipelines.architectures.qwen3_5_modulev3 import Qwen3_5Decoder
+from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
+    _SpecDecodeModule,
 )
 from max.pipelines.lib.registration_draft import (
     method_has_separate_checkpoint_drafter,
 )
 from max.pipelines.lib.registry import PIPELINE_REGISTRY
 from max.pipelines.speculative import SpeculativeConfig
-from transformers import PretrainedConfig
+from max.pipelines.speculative.block_driver import (
+    Accepted,
+    ArgmaxDraftSampler,
+    BlockBatch,
+)
+from max.pipelines.speculative.draft_scores import top_token_logit
+from max.tensor import Tensor
 
 
 @pytest.fixture(scope="module")
-def staged() -> tuple[FusedGraph, set[str]]:
-    checkpoint = PretrainedConfig(
-        hidden_size=HIDDEN,
-        vocab_size=VOCAB,
-        num_hidden_layers=1,
-        num_target_layers=2,
-        head_dim=128,
-        num_attention_heads=2,
-        num_key_value_heads=1,
-        intermediate_size=512,
-        rms_norm_eps=1e-6,
-        rope_theta=10000.0,
-        sliding_window=2048,
-        dflash_config={
-            "block_size": 4,
-            "target_layer_ids": [0, 1],
-            "mask_token_id": VOCAB - 1,
-            "conv_kernel_size": 2,
-            "conv_group_size": 16,
-            "selector_rank": 16,
-            "selector_top_k": 4,
-        },
-    )
+def staged() -> tuple[FusedGraph, set[str], _SpecDecodeModule]:
+    checkpoint = tiny_dflash2_checkpoint()
     config = pipeline_config(
         "DFlash2DraftModel",
         checkpoint,
@@ -71,16 +71,20 @@ def staged() -> tuple[FusedGraph, set[str]]:
     module = pair.build_module()
     graph, text = pair.stage(module)
     write_mlir("qwen3_5_dflash2_fused.mlir", text)
-    return graph, {name for name, _ in module.parameters}
+    return graph, {name for name, _ in module.parameters}, module
 
 
-def test_graph_name(staged: tuple[FusedGraph, set[str]]) -> None:
-    graph, _ = staged
+def test_graph_name(
+    staged: tuple[FusedGraph, set[str], _SpecDecodeModule],
+) -> None:
+    graph, _, _ = staged
     assert graph.graph.name == "qwen3_5_with_dflash2_graph"
 
 
-def test_block_inputs(staged: tuple[FusedGraph, set[str]]) -> None:
-    graph, _ = staged
+def test_block_inputs(
+    staged: tuple[FusedGraph, set[str], _SpecDecodeModule],
+) -> None:
+    graph, _, module = staged
     paged = {
         "kv_blocks": DType.bfloat16,
         "cache_lengths": DType.uint32,
@@ -122,12 +126,21 @@ def test_block_inputs(staged: tuple[FusedGraph, set[str]]) -> None:
     assert decoder.leaf_paths == tuple(expected)
     dtypes = [getattr(arg.type, "dtype", None) for arg in graph.graph.inputs]
     assert dtypes == list(expected.values())
+    # Without per-row verify the head returns one tensor and the staged
+    # graph's outputs stay the three flag-off fields.
+    driver = module.driver_call().driver
+    assert not getattr(driver._proposer, "confidence_outputs", False)
+    assert _graph_outputs(graph) == {
+        "spec.num_accepted": DType.int64,
+        "spec.next_tokens": DType.int64,
+        "spec.next_draft_tokens": DType.int64,
+    }
 
 
 def test_checkpoint_and_shared_slots(
-    staged: tuple[FusedGraph, set[str]],
+    staged: tuple[FusedGraph, set[str], _SpecDecodeModule],
 ) -> None:
-    _, names = staged
+    _, names, _ = staged
     assert dflash2_draft_registration.shared_modules == ()
     assert {"target.embed_tokens.weight", "target.lm_head.weight"} <= names
     expected = {
@@ -173,3 +186,89 @@ def test_the_export_demands_the_drafter_checkpoint(
     arch = dflash2_qwen3_5_modulev3_draft_arch
     monkeypatch.setitem(PIPELINE_REGISTRY.architectures, arch.name, arch)
     assert method_has_separate_checkpoint_drafter("dflash2")
+
+
+def _pair(
+    speculative: SpeculativeConfig,
+) -> BlockPair:
+    return BlockPair(
+        pipeline_config(
+            "DFlash2DraftModel", tiny_dflash2_checkpoint(), speculative
+        )
+    )
+
+
+def _graph_outputs(graph: FusedGraph) -> dict[str, DType]:
+    """The staged graph's outputs, pinned by name and dtype."""
+    return {
+        name: layout.dtype
+        for name, layout in zip(
+            graph.out_tree.leaf_paths, graph.out_layouts, strict=True
+        )
+    }
+
+
+class _HeadScores(Module[[Tensor, Tensor], tuple[Tensor, Tensor]]):
+    """Returns the head's scores beside its own logits over the drafts."""
+
+    def __init__(self, proposer: DFlash2Qwen3_5Proposer) -> None:
+        self.proposer = proposer
+
+    def forward(self, hs: Tensor, anchors: Tensor) -> tuple[Tensor, Tensor]:
+        batch = Mock(spec=BlockBatch, num_draft_seqs=anchors.shape[0])
+        drafted = self.proposer._drafted_slots(batch, hs)
+        logits = self.proposer._logits(batch, drafted)
+        headed = self.proposer.head(
+            batch,
+            [hs],
+            Mock(spec=Accepted, next_tokens=anchors),
+            ArgmaxDraftSampler(),
+        )
+        assert isinstance(headed, tuple)
+        _, scores = headed
+        return scores, logits
+
+
+def test_per_row_head_returns_scores() -> None:
+    """With confidence_outputs the head returns the drafts beside one
+    float32 score per draft slot, the top-token log-odds of the same
+    head logits the candidates came from. The per-row pairing
+    constructs: the block driver's refusal of a proposer without
+    confidence_outputs no longer fires."""
+    pair = _pair(
+        SpeculativeConfig(
+            speculative_method="dflash2",
+            num_speculative_tokens="1,2,3",
+            per_row_verify=True,
+            adaptive_speculative_min_batch_size=12,
+        )
+    )
+    module = pair.build_module()
+    driver = module.driver_call().driver
+    assert getattr(driver._proposer, "confidence_outputs", False)
+    assert driver.input_spec.include_per_row_verify
+    assert driver.input_spec.include_merged_rows_marker is True
+    drafter = module.draft
+    target = module.target
+    assert isinstance(drafter, DFlash2Qwen3_5)
+    assert isinstance(target, Qwen3_5Decoder)
+    # The factory passes the verify state's inner text model, whose head
+    # and embedding the proposer reads.
+    proposer = DFlash2Qwen3_5Proposer(drafter, target.model, drafter.config)
+    proposer.confidence_outputs = True
+    run = _HeadScores(proposer).compile(
+        TensorType(DType.bfloat16, ["rows", HIDDEN], DeviceRef.CPU()),
+        TensorType(DType.int64, ["batch_size"], DeviceRef.CPU()),
+    )
+    rows = 4
+    block = drafter.config.block_size
+    hs = torch.randn(rows * block, HIDDEN, dtype=torch.bfloat16)
+    anchors = torch.randint(0, VOCAB, (rows,), dtype=torch.int64)
+    scores, logits = run(Tensor.from_dlpack(hs), Tensor.from_dlpack(anchors))
+    assert isinstance(scores, Tensor) and isinstance(logits, Tensor)
+    assert scores.dtype == DType.float32
+    assert tuple(scores.shape) == (rows, drafter.config.block_size - 1)
+    expected = top_token_logit(logits)
+    np.testing.assert_allclose(
+        np.from_dlpack(scores), np.from_dlpack(expected), rtol=1e-5, atol=1e-5
+    )

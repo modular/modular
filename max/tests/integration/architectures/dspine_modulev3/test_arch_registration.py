@@ -802,4 +802,4 @@ def test_registered_draft_methods_have_draft_registrations() -> None:
 def test_the_dspine_route_verifies_per_row() -> None:
     """The per-row export gate reads the target adapter's declaration."""
     assert route_verifies_per_row(_TARGET, "dspine", prefer_module_v3=True)
-    assert not route_verifies_per_row(_TARGET, "dflash2", prefer_module_v3=True)
+    assert route_verifies_per_row(_TARGET, "dflash2", prefer_module_v3=True)

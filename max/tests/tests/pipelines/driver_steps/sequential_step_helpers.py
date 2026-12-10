@@ -29,6 +29,7 @@ from max.graph import (
     TensorValue,
     ops,
 )
+from max.nn._graph_ops.state_space import verify_width_operand
 from max.nn.outputs import ReturnHiddenStates
 from max.pipelines.speculative.driver import (
     CarryDimNames,
@@ -77,6 +78,7 @@ class RecordingProposer:
     prefill_slots: int = K + 1
 
     prefill_outputs: tuple[TensorValue, ...] = ()
+    prefill_batch_fields: tuple[TensorValue, ...] = ()
     prefill_merged_offsets: TensorValue | None = None
     stop_at_prefill: bool = False
 
@@ -92,6 +94,15 @@ class RecordingProposer:
             batch.return_n_logits,
         )
         self.prefill_merged_offsets = batch.merged_offsets
+        self.prefill_batch_fields = tuple(
+            field
+            for field in (batch.prompt_chunk, batch.verify_lengths)
+            if field is not None
+        )
+        if batch.verify_width is not None:
+            self.prefill_batch_fields += (
+                verify_width_operand(batch.verify_width),
+            )
         if self.stop_at_prefill:
             raise PrefillReached
         # Logits over the batch's slots, peaked at the slot index and at
@@ -167,6 +178,7 @@ def sequential_step_graph(
     per_row: bool,
     head_free: bool = False,
     observe_prefill: bool = False,
+    observe_batch_fields: bool = False,
     host_mirrors: bool = False,
     data_parallel_degree: int = 1,
     batch_size: int = B,
@@ -179,6 +191,8 @@ def sequential_step_graph(
         head_free: Whether to return per-pass top-token scores.
         observe_prefill: Whether to append merged tokens, shifted tokens
             and the prefill slot count.
+        observe_batch_fields: Whether to append the batch's prompt-chunk
+            flag and verify lengths, when set.
         host_mirrors: Whether to build the step as a sharded target's,
             with the host offset mirror and splits, and append the
             verify's host merged offsets to the outputs.
@@ -190,8 +204,8 @@ def sequential_step_graph(
         batch_size: The rows the stub caches hold.
 
     Returns:
-        The graph with driver outputs, then any prefill observations, then
-        the optional host offset mirror.
+        The graph with driver outputs, then any prefill observations,
+        then the batch fields, then the optional host offset mirror.
     """
     assert data_parallel_degree == 1 or host_mirrors
     host_merged: list[TensorValue] = []
@@ -271,6 +285,7 @@ def sequential_step_graph(
         graph.output(
             *outputs,
             *(proposer.prefill_outputs if observe_prefill else ()),
+            *(proposer.prefill_batch_fields if observe_batch_fields else ()),
             *host_merged,
         )
     return graph
@@ -344,7 +359,8 @@ def run_per_row(
 
     Returns:
         Accepted counts, next tokens, new drafts, optional scores and
-        verify lengths, followed by any requested prefill observations.
+        verify lengths, followed by any requested prefill observations
+        and any requested batch fields.
     """
     drafts = np.arange(B * K, dtype=np.int64).reshape(B, K) + 200
     scores, coeffs = per_row_inputs(lengths)
