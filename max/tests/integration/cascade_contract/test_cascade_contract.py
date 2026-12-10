@@ -26,6 +26,7 @@ import concurrent.futures
 import json
 import os
 import re
+import resource
 import signal
 import socket
 import subprocess
@@ -816,6 +817,19 @@ def test_orchestrator_engine_calls(
             assert responses.status_code == 404
 
 
+def _raise_open_file_limit(needed: int) -> None:
+    """Lets this process, and the servers it starts later, open ``needed`` files.
+
+    macOS starts processes with a soft limit of 256 open files.
+    """
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    if soft == resource.RLIM_INFINITY or soft >= needed:
+        return
+    if hard != resource.RLIM_INFINITY:
+        needed = min(needed, hard)
+    resource.setrlimit(resource.RLIMIT_NOFILE, (needed, hard))
+
+
 def test_admission_sheds_load() -> None:
     """Both servers reject overload with 429, not with a server error."""
     model_dir = _runfile(MODEL_DIR)
@@ -829,6 +843,8 @@ def test_admission_sheds_load() -> None:
     # the IPC socket's kernel buffer, about 110 requests on CI hosts. Offer
     # several times that at once so the queue fills on any host.
     requests = 512
+    # Each request holds a socket in this process and one in the server.
+    _raise_open_file_limit(requests + 1024)
 
     def run(cascade: bool) -> list[int]:
         server = _serve(
