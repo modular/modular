@@ -1107,6 +1107,13 @@ Most code that no longer compiles matches one of these patterns:
   after its owner was mutated through a type holding the origin as a parameter.
   This includes closures which capture `mut` data.
 
+- [#7759](https://github.com/modular/modular/issues/7759) - A variable whose
+  last use in a loop is an assignment to one of its fields (`v.field = x`) is
+  now destroyed once, after the loop. Previously it was destroyed at the end of
+  every iteration and again after the loop, so later iterations wrote into a
+  destroyed value, and a struct that owns memory, such as one with a `List`
+  field, was freed more than once.
+
 - Fixed `sinh()` and `cosh()` returning NaN or infinity for large finite
   inputs, and improved their accuracy for `float16`, `bfloat16`, `float32`,
   and `float64` inputs.
