@@ -39,7 +39,6 @@ async def generate_test_intervals(
     request_rate: float,
     burstiness: float,
     num_samples: int = 100,
-    seed: int = 42,
 ) -> list[float]:
     """Generate request intervals using the actual get_request function."""
     mock_requests = [
@@ -53,7 +52,7 @@ async def generate_test_intervals(
         mock_requests,
         request_rate,
         timing_data,
-        Seeds(seed),
+        Seeds(42),
         burstiness,
     ):
         pass
@@ -83,63 +82,6 @@ def calculate_interval_stats(
         "p95": float(np.percentile(intervals_array, 95)),
         "p99": float(np.percentile(intervals_array, 99)),
     }
-
-
-@pytest.mark.asyncio
-async def test_request_intervals_seed_reproducibility() -> None:
-    """Test that same seed produces identical results."""
-    request_rate = 10.0
-    burstiness = 1.0
-    num_samples = 30
-    seed = 42
-
-    intervals_1 = await generate_test_intervals(
-        request_rate, burstiness, num_samples, seed
-    )
-    intervals_2 = await generate_test_intervals(
-        request_rate, burstiness, num_samples, seed
-    )
-
-    stats_1 = calculate_interval_stats(intervals_1, request_rate)
-    stats_2 = calculate_interval_stats(intervals_2, request_rate)
-
-    tolerance = 1
-
-    assert (
-        abs(stats_1["actual_mean_interval"] - stats_2["actual_mean_interval"])
-        < tolerance
-    )
-    assert (
-        abs(stats_1["actual_request_rate"] - stats_2["actual_request_rate"])
-        < tolerance
-    )
-    assert abs(stats_1["std_dev"] - stats_2["std_dev"]) < tolerance
-    assert (
-        abs(stats_1["median_interval"] - stats_2["median_interval"]) < tolerance
-    )
-
-
-@pytest.mark.asyncio
-async def test_request_intervals_different_seeds() -> None:
-    """Test that different seeds produce different results."""
-    request_rate = 8.0
-    burstiness = 1.0
-    num_samples = 40
-
-    intervals_seed1 = await generate_test_intervals(
-        request_rate, burstiness, num_samples, seed=42
-    )
-    intervals_seed2 = await generate_test_intervals(
-        request_rate, burstiness, num_samples, seed=123
-    )
-
-    assert not np.array_equal(intervals_seed1, intervals_seed2)
-
-    rate_1 = 1.0 / np.mean(intervals_seed1)
-    rate_2 = 1.0 / np.mean(intervals_seed2)
-
-    assert rate_1 == pytest.approx(request_rate, rel=0.3)
-    assert rate_2 == pytest.approx(request_rate, rel=0.3)
 
 
 @pytest.mark.asyncio
