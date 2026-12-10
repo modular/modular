@@ -1687,7 +1687,7 @@ DeclRefNode::emitUnqualLookup(StringRef spelling, const ExprNode *expr,
               emitter.shared, nearestEscapingDef, spelling, expr->getLoc());
           if (!decl)
             return {};
-        } else if (emitter.builder && dest.getContext() != EC_TypeOf) {
+        } else if (emitter.builder && !emitter.isSpeculativeEmitting) {
           // There is no default set nor this capture was registered already.
           // This is an error.
           emitter.shared.emitError(

@@ -657,8 +657,13 @@ LogicalResult ListLiteralNode::buildCheckList(
     }
 
     LogicalResult eltRet = failure();
-    // Speculatively evaluating the expression to get the element type, such
-    // that recursive pattern is supported.
+    // If the subject is null, just use a fake one for speculatively inspecting
+    // the type of `subject[index]` below, the value does not really matter, we
+    // just want the type of each expression.
+    if (!subject)
+      subject = UnknownAttr::get(subjectType);
+    // Speculatively evaluating the expression to get the element type,
+    // such that recursive pattern is supported.
     SyntheticNode subjectExpr(getLoc(), subject);
     emitter.emitExpressionWithoutEvaluatingIt(
         &subjectExpr, EC_TypeOf,

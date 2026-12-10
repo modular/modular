@@ -997,6 +997,22 @@ def match_starred_list_structured_elements(
         case_callee[1]()
 
 
+# A list pattern nested in a tuple pattern matches the element of the tuple.
+# CHECK-LABEL: lit.fn @"match_list_in_tuple
+def match_list_in_tuple(value: Tuple[List[Int], Int]):
+    # CHECK:       [[LIST:%.*]] = lit.call {{.*}}@Tuple::@"__getitem_param__{{.*}}(%value)
+    # CHECK:       lit.call {{.*}}@"list_length_matches{{.*}}([[LIST]],
+    # CHECK:       lit.call {{.*}}@List::@"__getitem__{{.*}}([[LIST]],
+    # CHECK:       lit.call {{.*}}@List::@"__getitem__{{.*}}([[LIST]],
+    # CHECK:       lit.call {{.*}}@Tuple::@"__getitem_param__{{.*}}(%value)
+    match value:
+    case ([a, b], c):
+        _ = a + b + c
+        case_callee[0]()
+    case _:
+        case_callee[1]()
+
+
 struct LengthOnly(Sized):
     def __len__(self) -> Int:
         return 2

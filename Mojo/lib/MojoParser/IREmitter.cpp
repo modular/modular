@@ -591,7 +591,7 @@ SRValue IREmitter::emitPValueToSRValue(ASTExprAnd<PValue> value,
   // `EC_context`, but it is much cleaner/simpler than passing a flag all the
   // way down from `emitPreemittedArgumentAsDynamicValue`.
   bool isDefaultArg = (context == EC_CallArgDefaultValue);
-  if (isDefaultArg ||
+  if (isSpeculativeEmitting || isDefaultArg ||
       valueType.isImplicitlyCopyable(value.expr->getLoc(), shared, declScope))
     return SRValue(ParamMaterializeOp::create(*builder, location, value.ir));
 
@@ -1558,6 +1558,7 @@ void IREmitter::emitExpressionWithoutEvaluatingIt(
   RaiseContext temporaryRaiseContext(tryOp);
   tmpEmitter.raiseContext = &temporaryRaiseContext;
   tmpEmitter.builder->createBlock(&tryOp.getTryRegion());
+  tmpEmitter.isSpeculativeEmitting = true;
 
   // Emit the expression and invoke the callback on success.
   CValue subExprValue = tmpEmitter.emitExprCValue(expr, exprContext);

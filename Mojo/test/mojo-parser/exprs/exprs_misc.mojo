@@ -267,6 +267,15 @@ def typeof_dynval_in_param(x: _index):
     comptime c = type_of(throwing_fn())
 
 
+# `type_of` does not evaluate its operand, so a comptime value that is not
+# `ImplicitlyCopyable` is never materialized.
+# CHECK-LABEL: lit.fn @"typeof_unmaterializable_comptime(
+def typeof_unmaterializable_comptime(x: Int):
+    comptime l: List[Int] = [1, 2]
+    # CHECK: lit.alias.decl *"a`{{[0-9]+}}": meta<!Int> = <!Int>
+    comptime a = type_of(l[x])
+
+
 ##===----------------------------------------------------------------------===##
 # origin_of
 ##===----------------------------------------------------------------------===##

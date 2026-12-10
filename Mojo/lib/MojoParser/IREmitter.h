@@ -258,6 +258,10 @@ public:
 
   RaiseContext *getRaiseContext() { return raiseContext; }
 
+  // Whether the emitter is only speculatively emitting stuff (the result will
+  // be discarded eventually). E.g, when emitting things like `type_of`.
+  bool isSpeculativeEmitting = false;
+
   /// Return information about the scope we're looking into.
   ASTDecl &getDeclScope() const { return declScope; }
 
