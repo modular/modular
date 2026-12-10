@@ -90,7 +90,7 @@ async def test_non_streaming_reasoning_and_tool_calls(
                 "model": "echo",
                 "messages": [{"role": "user", "content": SCRIPTED}],
                 "tools": TOOLS,
-                "max_tokens": len(SCRIPTED),
+                "max_tokens": len(SCRIPTED) + 1,
             },
         )
     assert resp.status_code == 200
@@ -127,7 +127,7 @@ async def test_streaming_reasoning_and_tool_calls(
                 "model": "echo",
                 "messages": [{"role": "user", "content": SCRIPTED}],
                 "tools": TOOLS,
-                "max_tokens": len(SCRIPTED),
+                "max_tokens": len(SCRIPTED) + 1,
                 "stream": True,
             },
         )

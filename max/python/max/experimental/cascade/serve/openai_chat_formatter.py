@@ -71,19 +71,26 @@ DONE_SSE: bytes = b"data: [DONE]\n\n"
 
 
 def _finish_reason(
-    saw_tool_call: bool, completion_tokens: int, requested_tokens: int | None
+    saw_tool_call: bool,
+    completion_tokens: int,
+    requested_tokens: int | None,
+    reported: Literal["stop", "length"] | None,
 ) -> FinishReason:
     """Report the same terminal reason the standard server derives.
 
-    A response that consumed its whole token budget stopped for ``length``;
-    anything shorter ended on its own (EOS or a stop string), which OpenAI
-    calls ``stop``. Tool calls win, as they do on the standard server.
+    The model worker's *reported* reason wins. Without one, a response that
+    consumed its whole token budget stopped for ``length``, and anything
+    shorter for ``stop``. A tool call turns ``stop`` into ``tool_calls`` but
+    leaves ``length``, so a client can tell a call cut off by the budget.
     """
-    if saw_tool_call:
+    reason = reported or (
+        "length"
+        if requested_tokens and completion_tokens >= requested_tokens
+        else "stop"
+    )
+    if reason == "stop" and saw_tool_call:
         return "tool_calls"
-    if requested_tokens and completion_tokens >= requested_tokens:
-        return "length"
-    return "stop"
+    return reason
 
 
 def _usage(
@@ -366,9 +373,11 @@ class OpenAIChatFormatter(Worker):
         cached_tokens = 0
         completion_tokens = 0
         reasoning_tokens = 0
+        reported: Literal["stop", "length"] | None = None
         async for chunk in _coalesce(chunk_iter, self.min_chunk_tokens):
             if isinstance(chunk, GenAIStreamMetadata):
                 cached_tokens = chunk.cached_prompt_tokens or cached_tokens
+                reported = chunk.finish_reason or reported
                 continue
             saw_tool_call |= isinstance(chunk, GenAIToolCall)
             prompt_tokens = getattr(chunk, "prompt_tokens", 0) or prompt_tokens
@@ -398,7 +407,9 @@ class OpenAIChatFormatter(Worker):
             model,
             request_id,
             created,
-            _finish_reason(saw_tool_call, completion_tokens, requested_tokens),
+            _finish_reason(
+                saw_tool_call, completion_tokens, requested_tokens, reported
+            ),
         )
         if include_usage:
             yield _usage_frame(
@@ -441,9 +452,11 @@ class OpenAIChatFormatter(Worker):
         cached_tokens = 0
         completion_tokens = 0
         reasoning_tokens = 0
+        reported: Literal["stop", "length"] | None = None
         async for chunk in chunk_iter:
             if isinstance(chunk, GenAIStreamMetadata):
                 cached_tokens = chunk.cached_prompt_tokens or cached_tokens
+                reported = chunk.finish_reason or reported
                 continue
             prompt_tokens = getattr(chunk, "prompt_tokens", 0) or prompt_tokens
             completion_tokens += getattr(chunk, "num_tokens", 0)
@@ -472,6 +485,7 @@ class OpenAIChatFormatter(Worker):
                         bool(accumulator.tool_calls),
                         completion_tokens,
                         requested_tokens,
+                        reported,
                     ),
                     logprobs=ChoiceLogprobs(content=[], refusal=[]),
                 )

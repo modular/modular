@@ -19,7 +19,7 @@ import base64
 import io
 import json
 from collections.abc import AsyncIterable, AsyncIterator
-from typing import cast
+from typing import Literal, cast
 
 import pytest
 from fastapi import FastAPI
@@ -1277,10 +1277,105 @@ async def test_usage_reports_the_cached_prompt_tokens(
 
 
 def test_finish_reason_without_a_token_budget_is_stop() -> None:
-    assert _finish_reason(False, 50, None) == "stop"
-    assert _finish_reason(False, 50, 50) == "length"
-    assert completions._finish_reason(50, None) == "stop"
-    assert completions._finish_reason(50, 50) == "length"
+    assert _finish_reason(False, 50, None, None) == "stop"
+    assert _finish_reason(False, 50, 50, None) == "length"
+    assert completions._finish_reason(50, None, None) == "stop"
+    assert completions._finish_reason(50, 50, None) == "length"
+
+
+def test_a_reported_finish_reason_wins_over_the_budget_guess() -> None:
+    assert _finish_reason(False, 2, 2, "stop") == "stop"
+    assert _finish_reason(False, 1, 2, "length") == "length"
+    assert _finish_reason(False, 1, None, "length") == "length"
+    assert completions._finish_reason(2, 2, "stop") == "stop"
+    assert completions._finish_reason(1, 2, "length") == "length"
+    assert completions._finish_reason(1, None, "length") == "length"
+
+
+def test_a_tool_call_replaces_only_stop() -> None:
+    assert _finish_reason(True, 1, 2, "stop") == "tool_calls"
+    assert _finish_reason(True, 1, 2, None) == "tool_calls"
+    assert _finish_reason(True, 2, 2, "length") == "length"
+    assert _finish_reason(True, 2, 2, None) == "length"
+
+
+class _ReportingPipeline(_TokenPipeline):
+    """Emits *emitted* tokens, then the finish reason a model worker reports."""
+
+    def __init__(self, emitted: int, reason: Literal["stop", "length"]) -> None:
+        super().__init__()
+        self.emitted = emitted
+        self.reason: Literal["stop", "length"] = reason
+
+    async def _generate_iterator(
+        self, req: GenAIRequest
+    ) -> AsyncIterable[GenAIChunk]:
+        async def _stream() -> AsyncIterator[GenAIChunk]:
+            yield GenAIStreamMetadata()
+            for _ in range(self.emitted):
+                yield GenAITextChunk(text="A", num_tokens=1)
+            yield GenAIStreamMetadata(finish_reason=self.reason)
+
+        return _stream()
+
+
+@pytest.mark.parametrize(
+    "path, body",
+    [
+        pytest.param(
+            "/v1/chat/completions",
+            {"messages": [{"role": "user", "content": "hi"}]},
+            id="chat",
+        ),
+        pytest.param("/v1/completions", {"prompt": "hi"}, id="completion"),
+    ],
+)
+@pytest.mark.parametrize(
+    "emitted, reason",
+    [
+        pytest.param(2, "stop", id="eos_on_the_last_budgeted_token"),
+        pytest.param(1, "length", id="context_length_before_the_budget"),
+    ],
+)
+@pytest.mark.parametrize("stream", [False, True], ids=["whole", "streamed"])
+@pytest.mark.asyncio
+async def test_the_response_reports_the_model_workers_finish_reason(
+    runtime: LocalRuntime,
+    path: str,
+    body: dict[str, object],
+    emitted: int,
+    reason: Literal["stop", "length"],
+    stream: bool,
+) -> None:
+    app = FastAPI()
+    app.include_router(
+        await all_routes.build_router(
+            _ReportingPipeline(emitted, reason), runtime
+        )
+    )
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        resp = await c.post(
+            path,
+            json={"model": "", "max_tokens": 2, "stream": stream, **body},
+        )
+    assert resp.status_code == 200, resp.text
+    if stream:
+        frames = [
+            json.loads(line.removeprefix("data: "))
+            for line in resp.text.splitlines()
+            if line.startswith("data: {")
+        ]
+        reasons = [
+            choice["finish_reason"]
+            for frame in frames
+            for choice in frame["choices"]
+            if choice.get("finish_reason")
+        ]
+    else:
+        reasons = [c["finish_reason"] for c in resp.json()["choices"]]
+    assert reasons == [reason]
 
 
 @pytest.mark.asyncio

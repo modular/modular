@@ -180,9 +180,17 @@ def _completion_prompts(
 
 
 def _finish_reason(
-    completion_tokens: int, requested: int | None
+    completion_tokens: int,
+    requested: int | None,
+    reported: Literal["stop", "length"] | None,
 ) -> FinishReason:
-    """Reports ``length`` exactly when the token budget stopped generation."""
+    """Returns why generation ended.
+
+    The model worker's *reported* reason wins. Without one, ``length`` means
+    the token budget stopped generation.
+    """
+    if reported is not None:
+        return reported
     if requested is not None and completion_tokens >= requested:
         return "length"
     return "stop"
@@ -311,7 +319,7 @@ async def build_router(
                         top_logprobs=[],
                     ),
                     finish_reason=_finish_reason(
-                        c.completion_tokens, requested
+                        c.completion_tokens, requested, c.finish_reason
                     ),
                 )
                 for index, c in enumerate(completed)
@@ -333,6 +341,7 @@ class _Completion:
     prompt_tokens: int = 0
     cached_tokens: int = 0
     completion_tokens: int = 0
+    finish_reason: Literal["stop", "length"] | None = None
     first_token_at: float | None = None
     chunk_times: list[float] = field(default_factory=list)
 
@@ -347,6 +356,7 @@ async def _complete(
             result.cached_tokens = (
                 chunk.cached_prompt_tokens or result.cached_tokens
             )
+            result.finish_reason = chunk.finish_reason or result.finish_reason
             continue
         text = _text_of(chunk)
         result.text += text
@@ -384,9 +394,11 @@ async def _stream(
     completion_tokens = 0
     first_token_at: float | None = None
     chunk_times: list[float] = []
+    reported: Literal["stop", "length"] | None = None
     async for chunk in _coalesce(pipeline.generate(request), min_chunk_tokens):
         if isinstance(chunk, GenAIStreamMetadata):
             cached_tokens = chunk.cached_prompt_tokens or cached_tokens
+            reported = chunk.finish_reason or reported
             continue
         prompt_tokens = getattr(chunk, "prompt_tokens", 0) or prompt_tokens
         completion_tokens += getattr(chunk, "num_tokens", 0)
@@ -418,7 +430,7 @@ async def _stream(
                     index=0,
                     text="",
                     finish_reason=_finish_reason(
-                        completion_tokens, request.text.num_tokens
+                        completion_tokens, request.text.num_tokens, reported
                     ),
                 )
             ],

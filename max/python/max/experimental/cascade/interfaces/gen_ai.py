@@ -226,6 +226,12 @@ class GenAIStreamMetadata(BaseModel):
     cached_prompt_tokens: int | None = None
     """Prompt tokens the prefix cache served, ``None`` when not measured."""
 
+    finish_reason: Literal["stop", "length"] | None = None
+    """Why the model stopped: ``"stop"`` for an EOS token or a completed
+    grammar, ``"length"`` for the token budget or the context length.
+    ``None`` until the model's stream ends, or when the worker does not
+    report it."""
+
 
 GenAIChunk: TypeAlias = Annotated[
     Union[  # noqa: UP007
