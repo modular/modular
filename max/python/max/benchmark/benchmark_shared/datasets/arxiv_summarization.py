@@ -17,12 +17,19 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from datasets import load_dataset
 from max.benchmark.benchmark_shared.seeds import Seeds
 from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 
 from .local import LocalBenchmarkDataset
+from .source import HuggingFaceCachedSource
 from .types import RequestSamples, SampledRequest
+
+# The train split of the default `section` config.
+ARXIV_SUMMARIZATION = HuggingFaceCachedSource(
+    "ccdv/arxiv-summarization",
+    "240aaf1a969b3f8cd0ade6986bfad0cd730ee288",
+    files=("section/train-*",),
+)
 
 
 class ArxivSummarizationBenchmarkDataset(LocalBenchmarkDataset):
@@ -66,11 +73,10 @@ class ArxivSummarizationBenchmarkDataset(LocalBenchmarkDataset):
         Returns:
             Sampled requests
         """
-        # Load the dataset with train split
-        dataset = load_dataset("ccdv/arxiv-summarization", split="train")
+        dataset = ARXIV_SUMMARIZATION.load_parquet()
 
         # Shuffle the dataset indices
-        indices = list(range(len(dataset)))  # type: ignore[arg-type]
+        indices = list(range(len(dataset)))
         if shuffle:
             indices = seeds.row_order().shuffled(indices)
 
@@ -94,11 +100,7 @@ class ArxivSummarizationBenchmarkDataset(LocalBenchmarkDataset):
             if len(sampled_requests) >= num_requests:
                 break
 
-            # TODO: Figure out what type to 'assert isinstance' on dataset s.t.
-            # MyPy is OK with this (ignored error: Value of type
-            # "Union[DatasetDict, Dataset, IterableDatasetDict, IterableDataset]"
-            # is not indexable)
-            item = dataset[idx]  # type: ignore[index]
+            item = dataset[idx]
             article = item["article"]
 
             # Tokenize the article to check length

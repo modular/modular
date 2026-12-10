@@ -74,6 +74,7 @@ from max.benchmark.benchmark_shared.datasets.artificial_analysis import (
 from max.benchmark.benchmark_shared.datasets.chat_judge import (
     ChatJudgeBenchmarkDataset,
 )
+from max.benchmark.benchmark_shared.datasets.code_debug import CODE_DEBUG
 from max.benchmark.benchmark_shared.datasets.image_augmentation import (
     augment_samples_with_images,
 )
@@ -88,6 +89,7 @@ from max.benchmark.benchmark_shared.datasets.multiturn_distribution_fit import (
     resolve_constant_delay_ms,
 )
 from max.benchmark.benchmark_shared.datasets.nemotron_opencode import (
+    NEMOTRON_OPENCODE,
     NEMOTRON_OPENCODE_REPO_ID,
     AnthropicTool,
     _anthropic_tool_to_openai,
@@ -97,6 +99,7 @@ from max.benchmark.benchmark_shared.datasets.random import (
     _PromptBuilder,
     _TurnDraw,
 )
+from max.benchmark.benchmark_shared.datasets.sharegpt import SHAREGPT
 from max.benchmark.benchmark_shared.datasets.types import (
     ChatSamples,
     OpenAIImage,
@@ -411,25 +414,31 @@ def test_benchmark_dataset_repr(mock_exists: Mock) -> None:
 
 
 @pytest.mark.parametrize(
-    ("dataset_name", "repo_id", "filename"),
+    ("dataset_name", "repo_id", "filename", "revision"),
     [
-        ("code_debug", "xinrongzhang2022/InfiniteBench", "code_debug.jsonl"),
+        (
+            "code_debug",
+            "xinrongzhang2022/InfiniteBench",
+            "code_debug.jsonl",
+            CODE_DEBUG.revision,
+        ),
         (
             "sharegpt",
             "anon8231489123/ShareGPT_Vicuna_unfiltered",
             "ShareGPT_V3_unfiltered_cleaned_split.json",
+            SHAREGPT.revision,
         ),
     ],
 )
 def test_huggingface_dataset_from_flags_downloads(
-    dataset_name: str, repo_id: str, filename: str
+    dataset_name: str, repo_id: str, filename: str, revision: str
 ) -> None:
     """from_flags fetches a Hugging Face dataset's file from the Hub."""
     with (
         patch("os.path.exists", return_value=True),
         patch(
-            "max.benchmark.benchmark_shared.datasets."
-            f"{dataset_name}.hf_hub_download_with_retry",
+            "max.benchmark.benchmark_shared.datasets.source"
+            ".hf_hub_download_with_retry",
             return_value="/path/to/downloaded/file",
         ) as mock_download,
     ):
@@ -437,7 +446,10 @@ def test_huggingface_dataset_from_flags_downloads(
 
     assert dataset.dataset_path == "/path/to/downloaded/file"
     mock_download.assert_called_once_with(
-        repo_id=repo_id, filename=filename, repo_type="dataset"
+        repo_id=repo_id,
+        filename=filename,
+        revision=revision,
+        repo_type="dataset",
     )
 
 
@@ -908,7 +920,7 @@ def test_local_benchmark_dataset_base_class() -> None:
 
 
 @patch(
-    "max.benchmark.benchmark_shared.datasets.code_debug.hf_hub_download_with_retry"
+    "max.benchmark.benchmark_shared.datasets.source.hf_hub_download_with_retry"
 )
 def test_huggingface_benchmark_dataset_base_class(mock_download: Mock) -> None:
     """Test HuggingFaceBenchmarkDataset base class behavior."""
@@ -1844,8 +1856,7 @@ def test_nemotron_opencode_stream_path_uses_repo_id() -> None:
             return _FakeFile()
 
     with patch(
-        "max.benchmark.benchmark_shared.datasets.nemotron_opencode"
-        ".HfFileSystem",
+        "max.benchmark.benchmark_shared.datasets.source.HfFileSystem",
         return_value=_FakeFs(),
     ):
         lines = list(dataset._stream_jsonl_lines())
@@ -1854,7 +1865,8 @@ def test_nemotron_opencode_stream_path_uses_repo_id() -> None:
     assert captured["mode"] == "rb"
     assert (
         captured["path"]
-        == f"datasets/{NEMOTRON_OPENCODE_REPO_ID}/general/data.jsonl"
+        == f"datasets/{NEMOTRON_OPENCODE_REPO_ID}@{NEMOTRON_OPENCODE.revision}"
+        "/general/data.jsonl"
     )
 
 

@@ -20,7 +20,6 @@ from collections.abc import Iterable, Sequence
 from typing import Any
 
 import msgspec
-from huggingface_hub import HfFileSystem
 from max.benchmark.benchmark_shared.seeds import Seeds
 from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 
@@ -29,6 +28,7 @@ from .agentic_tools import ToolConfig
 from .distribution import DistributionParameter
 from .huggingface import HuggingFaceBenchmarkDataset
 from .multiturn_distribution_fit import build_fitted_chat_samples
+from .source import HuggingFaceStreamedSource
 from .types import (
     ChatMessage,
     ChatSamples,
@@ -44,6 +44,15 @@ logger = logging.getLogger(__name__)
 
 
 NEMOTRON_OPENCODE_REPO_ID = "nvidia/Nemotron-SFT-OpenCode-v1"
+
+NEMOTRON_OPENCODE = HuggingFaceStreamedSource(
+    NEMOTRON_OPENCODE_REPO_ID,
+    "556d5237acff203f3e1a0be49428634c3606cda2",
+    reason=(
+        "33 GB across six subsets, of which sampling reads the first rows of"
+        " one"
+    ),
+)
 
 # Each subset is a separate ``<subset>/data.jsonl`` LFS blob (3-5 GB). The
 # default is the smallest one so first-time runs do not block on downloading
@@ -271,13 +280,7 @@ class NemotronOpenCodeBenchmarkDataset(HuggingFaceBenchmarkDataset):
                 f"Unknown Nemotron-OpenCode subset {self.subset!r}; expected "
                 f"one of {sorted(NEMOTRON_OPENCODE_SUBSETS)}"
             )
-        # NOTE: ``self.dataset_name`` is the registry key (e.g.
-        # "nemotron-opencode"), not the HuggingFace repo id, so we
-        # deliberately use the module constant here. Dataset repos live under
-        # the ``datasets/`` namespace on the HF filesystem.
-        path = f"datasets/{NEMOTRON_OPENCODE_REPO_ID}/{self.subset}/data.jsonl"
-        fs = HfFileSystem()
-        with fs.open(path, "rb") as f:
+        with NEMOTRON_OPENCODE.open(f"{self.subset}/data.jsonl") as f:
             for line in f:
                 line = line.strip()
                 if line:

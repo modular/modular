@@ -17,12 +17,18 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from datasets import load_dataset
 from max.benchmark.benchmark_shared.seeds import Seeds
 from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 
 from .local import LocalBenchmarkDataset
+from .source import HuggingFaceCachedSource
 from .types import RequestSamples, SampledRequest, encode_image
+
+VISION_ARENA = HuggingFaceCachedSource(
+    "lmarena-ai/vision-arena-bench-v0.1",
+    "3abe18efa30d674a8903386b463ce278e7f41f2d",
+    files=("data/train-*",),
+)
 
 
 class VisionArenaBenchmarkDataset(LocalBenchmarkDataset):
@@ -45,16 +51,10 @@ class VisionArenaBenchmarkDataset(LocalBenchmarkDataset):
         **kwargs,
     ) -> RequestSamples:
         """Samples vision requests from the VisionArena dataset."""
-        dataset = load_dataset(
-            "lmarena-ai/vision-arena-bench-v0.1", split="train"
-        )
+        dataset = VISION_ARENA.load_parquet()
         sampled_requests: list[SampledRequest] = []
         for i in range(num_requests):
-            # TODO: Figure out what type to 'assert isinstance' on dataset s.t.
-            # MyPy is OK with this (ignored error: Value of type
-            # "Union[DatasetDict, Dataset, IterableDatasetDict, IterableDataset]"
-            # is not indexable)
-            item = dataset[len(sampled_requests)]  # type: ignore[index]
+            item = dataset[len(sampled_requests)]
             prompt = item["turns"][0][0]["content"]
             encoded_images = [encode_image(img) for img in item["images"]]
             prompt_len = len(tokenizer.encode(prompt))

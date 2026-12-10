@@ -23,12 +23,12 @@ import msgspec
 from max.benchmark.benchmark_shared.seeds import Seeds
 from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 
-from ._hf_download import hf_hub_download_with_retry
 from ._tokenizer_pool import TokenizerPool
 from .agentic_tools import ToolConfig
 from .distribution import DistributionParameter
 from .huggingface import HuggingFaceBenchmarkDataset
 from .multiturn_distribution_fit import build_fitted_chat_samples
+from .source import HuggingFaceCachedSource
 from .types import (
     ChatMessage,
     ChatSamples,
@@ -40,6 +40,12 @@ from .types import (
 )
 
 logger = logging.getLogger(__name__)
+
+AGENTIC_CODE = HuggingFaceCachedSource(
+    "novita/agentic_code_dataset_22",
+    "8eae8cbf491b4b44fc7c6b3b9a1bf28e381b9bd9",
+    files=("e22_sessions_openai.json",),
+)
 
 
 class MessageContentPart(msgspec.Struct):
@@ -118,11 +124,7 @@ class AgenticCodeBenchmarkDataset(HuggingFaceBenchmarkDataset):
 
     def fetch(self) -> None:
         """Downloads the session file from Hugging Face."""
-        self.dataset_path = hf_hub_download_with_retry(
-            repo_id="novita/agentic_code_dataset_22",
-            filename="e22_sessions_openai.json",
-            repo_type="dataset",
-        )
+        self.dataset_path = AGENTIC_CODE.fetch_file()
 
     def sample_requests(
         self,

@@ -22,12 +22,12 @@ from collections.abc import Sequence
 from max.benchmark.benchmark_shared.seeds import Seeds
 from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 
-from ._hf_download import hf_hub_download_with_retry
 from ._tokenizer_pool import TokenizerPool
 from .agentic_tools import ToolConfig
 from .distribution import DistributionParameter
 from .huggingface import HuggingFaceBenchmarkDataset
 from .multiturn_distribution_fit import build_fitted_chat_samples
+from .source import HuggingFaceCachedSource
 from .types import (
     ChatSamples,
     ChatSession,
@@ -38,6 +38,12 @@ from .types import (
 )
 
 logger = logging.getLogger(__name__)
+
+INSTRUCT_CODER = HuggingFaceCachedSource(
+    "likaixin/InstructCoder",
+    "6a778a720284d6520b56bd03d5c3070930d41071",
+    files=("train.json",),
+)
 
 
 def fetch_instruct_coder_dataset_path(dataset_path: str | None = None) -> str:
@@ -54,11 +60,7 @@ def fetch_instruct_coder_dataset_path(dataset_path: str | None = None) -> str:
     """
     if dataset_path is not None:
         return dataset_path
-    return hf_hub_download_with_retry(
-        repo_id="likaixin/InstructCoder",
-        filename="train.json",
-        repo_type="dataset",
-    )
+    return INSTRUCT_CODER.fetch_file()
 
 
 def load_instruct_coder_pairs(

@@ -34,11 +34,12 @@ from __future__ import annotations
 import logging
 from collections.abc import Iterator, Sequence
 
-from datasets import Dataset, load_dataset
+from datasets import Dataset
 from max.benchmark.benchmark_shared.ratio_split import RatioSplit
 from max.benchmark.benchmark_shared.seeds import Seeds
 from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 
+from .arxiv_summarization import ARXIV_SUMMARIZATION
 from .distribution import BaseDistribution, DistributionParameter
 from .interface import BenchmarkDataset
 from .types import RequestSamples, SampledRequest
@@ -49,8 +50,6 @@ logger = logging.getLogger(__name__)
 # here as long-form content. Papers are long and coherent, so a budget (esp.
 # 10k/100k) fills from a few concatenated papers rather than many short
 # fragments.
-DEFAULT_HF_REPO = "ccdv/arxiv-summarization"
-DEFAULT_HF_SPLIT = "train"
 DEFAULT_HF_TEXT_FIELD = "article"
 
 # Joiner inserted between accumulated articles when a single article is shorter
@@ -105,9 +104,7 @@ class ArtificialAnalysisBenchmarkDataset(BenchmarkDataset):
 
     def _load_dataset(self) -> Dataset:
         """Load the article split, memory-mapped rather than materialized."""
-        dataset = load_dataset(DEFAULT_HF_REPO, split=DEFAULT_HF_SPLIT)
-        assert isinstance(dataset, Dataset)
-        return dataset
+        return ARXIV_SUMMARIZATION.load_parquet()
 
     def sample_requests(
         self,

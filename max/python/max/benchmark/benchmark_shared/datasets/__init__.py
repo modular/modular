@@ -39,6 +39,7 @@ from .random import RandomBenchmarkDataset, SyntheticBenchmarkDataset
 from .registry import DATASET_REGISTRY, DatasetRegistryEntry
 from .sharegpt import ShareGPTBenchmarkDataset
 from .sonnet import SonnetBenchmarkDataset
+from .source import HuggingFaceCachedSource, HuggingFaceStreamedSource
 from .turn_profile import TurnProfile, TurnTargets
 from .types import (
     ChatSamples,
@@ -74,6 +75,8 @@ __all__ = [
     "DiscreteDistribution",
     "DistributionParameter",
     "HuggingFaceBenchmarkDataset",
+    "HuggingFaceCachedSource",
+    "HuggingFaceStreamedSource",
     "IndexedChatSession",
     "InstructCoderBenchmarkDataset",
     "LocalBenchmarkDataset",
