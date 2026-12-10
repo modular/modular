@@ -15,7 +15,7 @@ kgen.func @struct_i8_simd(%arg0: !kgen.struct<(i8, simd<4, f32>)>) {
 }
 
 // CHECK-LABEL: @struct_simd_union_i8
-// CHECK-SAME: !llvm.struct<(struct<(i128)>, i8)>
+// CHECK-SAME: !llvm.struct<(struct<(vector<4xf32>)>, i8)>
 kgen.func @struct_simd_union_i8(%arg0: !kgen.struct<(!pop.union<struct<()>, simd<4, f32>>, i8)>) {
   hlcf.return
 }

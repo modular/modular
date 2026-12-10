@@ -84,10 +84,10 @@ kgen.func @shared_double(%arg: !pop.union<f64, struct<(f64, i64)>>) -> !pop.unio
   hlcf.return %arg : !pop.union<f64, struct<(f64, i64)>>
 }
 
-// An integer of the union's alignment holds a vector.
+// A vector member keeps its type.
 // CHECK-LABEL: @empty_or_vector
-// CHECK-SAME: !llvm.struct<(i128)>
-// CHECK: llvm.return %{{.*}} : !llvm.struct<(i128)>
+// CHECK-SAME: !llvm.struct<(vector<4xf32>)>
+// CHECK: llvm.return %{{.*}} : !llvm.struct<(vector<4xf32>)>
 kgen.func @empty_or_vector(%arg: !pop.union<struct<()>, simd<4, f32>>) -> !pop.union<struct<()>, simd<4, f32>> {
   hlcf.return %arg : !pop.union<struct<()>, simd<4, f32>>
 }

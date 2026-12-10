@@ -75,16 +75,16 @@ kgen.func @union_create_4(%arg0: !kgen.struct<(i32, i64, i32)>) -> !pop.union<st
 
 // CHECK-LABEL: @union_create_5
 // Union alignment is now max of variant alignments (simd<2, f32> = 8 bytes).
-// Each field keeps the type of the member's scalar leaf at its offset.
-// Integers fill the padding and hold the vector.
+// Each field keeps the type of the member's leaf at its offset, and integers
+// fill the padding.
 kgen.func @union_create_5(%arg0: !kgen.struct<(array<2, i16>, struct<(struct<(i8, i32)>, simd<2, f32>)>)>) -> !pop.union<struct<(array<2, i16>, struct<(struct<(i8, i32)>, simd<2, f32>)>)>> {
   // CHECK:           %[[VAL_0:.*]] = llvm.mlir.constant(1 : i64) : i64
-  // CHECK:           %[[VAL_1:.*]] = llvm.alloca %[[VAL_0]] x !llvm.struct<(array<2 x i16>, i32, i8, i8, i16, i32, i64)> {alignment = 8 : i64} : (i64) -> !llvm.ptr
+  // CHECK:           %[[VAL_1:.*]] = llvm.alloca %[[VAL_0]] x !llvm.struct<(array<2 x i16>, i32, i8, i8, i16, i32, vector<2xf32>)> {alignment = 8 : i64} : (i64) -> !llvm.ptr
   // CHECK:           llvm.intr.lifetime.start %[[VAL_1]] : !llvm.ptr
   // CHECK:           llvm.store %arg0, %[[VAL_1]] : !llvm.struct<(array<2 x i16>, struct<(struct<(i8, i32)>, vector<2xf32>)>)>, !llvm.ptr
-  // CHECK:           %[[VAL_2:.*]] = llvm.load %[[VAL_1]] : !llvm.ptr -> !llvm.struct<(array<2 x i16>, i32, i8, i8, i16, i32, i64)>
+  // CHECK:           %[[VAL_2:.*]] = llvm.load %[[VAL_1]] : !llvm.ptr -> !llvm.struct<(array<2 x i16>, i32, i8, i8, i16, i32, vector<2xf32>)>
   // CHECK:           llvm.intr.lifetime.end %[[VAL_1]] : !llvm.ptr
-  // CHECK:           llvm.return %[[VAL_2]] : !llvm.struct<(array<2 x i16>, i32, i8, i8, i16, i32, i64)>
+  // CHECK:           llvm.return %[[VAL_2]] : !llvm.struct<(array<2 x i16>, i32, i8, i8, i16, i32, vector<2xf32>)>
   %0 = pop.union.wrap %arg0 : !kgen.struct<(array<2, i16>, struct<(struct<(i8, i32)>, simd<2, f32>)>)> as <struct<(array<2, i16>, struct<(struct<(i8, i32)>, simd<2, f32>)>)>>
   hlcf.return %0 : !pop.union<struct<(array<2, i16>, struct<(struct<(i8, i32)>, simd<2, f32>)>)>>
 }
@@ -158,9 +158,9 @@ kgen.func @union_get_3(%arg0: !pop.union<struct<(i32, i64, i32)>, array<4, i64>>
 // Union alignment is now max of variant alignments (simd<2, f32> = 8 bytes).
 kgen.func @union_get_4(%arg0: !pop.union<struct<(array<2, i16>, struct<(struct<(i8, i32)>, simd<2, f32>)>)>>) -> !kgen.struct<(array<2, i16>, struct<(struct<(i8, i32)>, simd<2, f32>)>)> {
   // CHECK:           %[[VAL_0:.*]] = llvm.mlir.constant(1 : i64) : i64
-  // CHECK:           %[[VAL_1:.*]] = llvm.alloca %[[VAL_0]] x !llvm.struct<(array<2 x i16>, i32, i8, i8, i16, i32, i64)> {alignment = 8 : i64} : (i64) -> !llvm.ptr
+  // CHECK:           %[[VAL_1:.*]] = llvm.alloca %[[VAL_0]] x !llvm.struct<(array<2 x i16>, i32, i8, i8, i16, i32, vector<2xf32>)> {alignment = 8 : i64} : (i64) -> !llvm.ptr
   // CHECK:           llvm.intr.lifetime.start %[[VAL_1]] : !llvm.ptr
-  // CHECK:           llvm.store %arg0, %[[VAL_1]] : !llvm.struct<(array<2 x i16>, i32, i8, i8, i16, i32, i64)>, !llvm.ptr
+  // CHECK:           llvm.store %arg0, %[[VAL_1]] : !llvm.struct<(array<2 x i16>, i32, i8, i8, i16, i32, vector<2xf32>)>, !llvm.ptr
   // CHECK:           %[[VAL_2:.*]] = llvm.load %[[VAL_1]] : !llvm.ptr -> !llvm.struct<(array<2 x i16>, struct<(struct<(i8, i32)>, vector<2xf32>)>)>
   // CHECK:           llvm.intr.lifetime.end %[[VAL_1]] : !llvm.ptr
   %0 = pop.union.unwrap %arg0 : <struct<(array<2, i16>, struct<(struct<(i8, i32)>, simd<2, f32>)>)>> as !kgen.struct<(array<2, i16>, struct<(struct<(i8, i32)>, simd<2, f32>)>)>
@@ -492,30 +492,33 @@ kgen.func @union_packed_struct() -> !pop.union<!llvm.struct<packed (i8, i32)>, i
   hlcf.unreachable
 }
 
-// Integer fields get the bits of the lanes of a vector value, in lane order.
+// Each lane of a vector field gets the bits of the same lane of the value.
 // CHECK-LABEL: @union_constant_vector
 kgen.func @union_constant_vector() -> !pop.union<struct<()>, simd<4, f32>> {
-  // CHECK-DAG:  %[[UNDEF:.*]] = llvm.mlir.undef : !llvm.struct<(array<2 x i64>)>
+  // CHECK-DAG:  %[[UNDEF:.*]] = llvm.mlir.undef : !llvm.struct<(vector<4xf32>)>
   // CHECK-DAG:  %[[LANE3:.*]] = llvm.mlir.constant(3 : i32) : i32
   // CHECK-DAG:  %[[LANE2:.*]] = llvm.mlir.constant(2 : i32) : i32
-  // CHECK-DAG:  %[[HIGH:.*]] = llvm.mlir.constant(32 : i64) : i64
   // CHECK-DAG:  %[[LANE1:.*]] = llvm.mlir.constant(1 : i32) : i32
-  // CHECK-DAG:  %[[SRC:.*]] = llvm.mlir.constant(#M.dense_array<1.000000e+00, 2.000000e+00, 3.000000e+00, 4.000000e+00> : vector<4xf32>) : vector<4xf32>
   // CHECK-DAG:  %[[LANE0:.*]] = llvm.mlir.constant(0 : i32) : i32
+  // CHECK-DAG:  %[[SRC:.*]] = llvm.mlir.constant(#M.dense_array<1.000000e+00, 2.000000e+00, 3.000000e+00, 4.000000e+00> : vector<4xf32>) : vector<4xf32>
   // CHECK:      llvm.extractelement %[[SRC]][%[[LANE0]] : i32] : vector<4xf32>
-  // CHECK:      %[[LOW0:.*]] = llvm.or %{{.*}}, %{{.*}} : i64
+  // CHECK:      %[[OR0:.*]] = llvm.or
   // CHECK:      llvm.extractelement %[[SRC]][%[[LANE1]] : i32] : vector<4xf32>
-  // CHECK:      llvm.shl %{{.*}}, %[[HIGH]] : i64
-  // CHECK-NEXT: %[[WORD0:.*]] = llvm.or %[[LOW0]], %{{.*}} : i64
+  // CHECK:      %[[OR1:.*]] = llvm.or
   // CHECK:      llvm.extractelement %[[SRC]][%[[LANE2]] : i32] : vector<4xf32>
-  // CHECK:      %[[LOW1:.*]] = llvm.or %{{.*}}, %{{.*}} : i64
+  // CHECK:      %[[OR2:.*]] = llvm.or
   // CHECK:      llvm.extractelement %[[SRC]][%[[LANE3]] : i32] : vector<4xf32>
-  // CHECK:      llvm.shl %{{.*}}, %[[HIGH]] : i64
-  // CHECK-NEXT: %[[WORD1:.*]] = llvm.or %[[LOW1]], %{{.*}} : i64
-  // CHECK-NEXT: %[[A0:.*]] = llvm.insertvalue %[[WORD0]], %{{.*}}[0] : !llvm.array<2 x i64>
-  // CHECK-NEXT: %[[A1:.*]] = llvm.insertvalue %[[WORD1]], %[[A0]][1] : !llvm.array<2 x i64>
-  // CHECK-NEXT: %[[RES:.*]] = llvm.insertvalue %[[A1]], %[[UNDEF]][0] : !llvm.struct<(array<2 x i64>)>
-  // CHECK-NEXT: llvm.return %[[RES]] : !llvm.struct<(array<2 x i64>)>
+  // CHECK:      %[[OR3:.*]] = llvm.or
+  // CHECK:      %[[F0:.*]] = llvm.bitcast %[[OR0]] : i32 to f32
+  // CHECK-NEXT: %[[V0:.*]] = llvm.insertelement %[[F0]], %{{.*}}[%[[LANE0]] : i32] : vector<4xf32>
+  // CHECK-NEXT: %[[F1:.*]] = llvm.bitcast %[[OR1]] : i32 to f32
+  // CHECK-NEXT: %[[V1:.*]] = llvm.insertelement %[[F1]], %[[V0]][%[[LANE1]] : i32] : vector<4xf32>
+  // CHECK-NEXT: %[[F2:.*]] = llvm.bitcast %[[OR2]] : i32 to f32
+  // CHECK-NEXT: %[[V2:.*]] = llvm.insertelement %[[F2]], %[[V1]][%[[LANE2]] : i32] : vector<4xf32>
+  // CHECK-NEXT: %[[F3:.*]] = llvm.bitcast %[[OR3]] : i32 to f32
+  // CHECK-NEXT: %[[V3:.*]] = llvm.insertelement %[[F3]], %[[V2]][%[[LANE3]] : i32] : vector<4xf32>
+  // CHECK-NEXT: %[[RES:.*]] = llvm.insertvalue %[[V3]], %[[UNDEF]][0] : !llvm.struct<(vector<4xf32>)>
+  // CHECK-NEXT: llvm.return %[[RES]] : !llvm.struct<(vector<4xf32>)>
   %0 = kgen.param.constant: union<struct<()>, simd<4, f32>> = <{:simd<4, f32> <"1.0", "2.0", "3.0", "4.0">}>
   hlcf.return %0 : !pop.union<struct<()>, simd<4, f32>>
 }

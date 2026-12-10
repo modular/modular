@@ -198,23 +198,33 @@ struct Leaf {
 } // namespace
 
 /// Whether a value of `type` writes every byte of its allocation, and every
-/// element of it does too. For example, false for `i1` (1 bit in a byte) and
-/// for an array of `i1`.
+/// element of it does too. For example, false for `i1` (1 bit in a byte), for
+/// an array of `i1`, and for `<3 x float>` (12 bytes in 16).
 static bool fillsLeafStorage(const LLVMDataLayout &dl, Type type) {
   if (isa<LLVM::LLVMStructType>(type))
     return false;
   if (auto arrayType = dyn_cast<LLVM::LLVMArrayType>(type))
     return fillsLeafStorage(dl, arrayType.getElementType());
+  if (auto vectorType = dyn_cast<VectorType>(type)) {
+    if (!fillsLeafStorage(dl, vectorType.getElementType()))
+      return false;
+  }
   return dl.getTypeSizeInBits(type) == CHAR_BIT * dl.getTypeAllocSize(type);
 }
 
 /// Whether a union field can have the type `type` of a member's leaf. A
 /// scalar can, because dropConflictingLeafTypes() removes the type of a leaf
 /// that another member overlaps, so only values of `type` write its bytes. An
-/// array can if its elements can and fill their storage. A vector can't yet.
+/// array or a vector can if its elements can and fill their storage. LLVM can
+/// pack the elements in fewer bytes than KGEN gives them, such as
+/// `vector<8 x i1>` in one byte.
 static bool isUsableLeafType(const LLVMDataLayout &dl, Type type) {
   if (auto arrayType = dyn_cast<LLVM::LLVMArrayType>(type)) {
     return isUsableLeafType(dl, arrayType.getElementType()) &&
+           fillsLeafStorage(dl, type);
+  }
+  if (auto vectorType = dyn_cast<VectorType>(type)) {
+    return isUsableLeafType(dl, vectorType.getElementType()) &&
            fillsLeafStorage(dl, type);
   }
   return type.isIntOrFloat() || isa<LLVM::LLVMPointerType>(type);
@@ -494,8 +504,13 @@ static void appendZeroStorageValues(ImplicitLocOpBuilder &b,
       appendZeroStorageValues(b, dl, arrayType.getElementType(), values);
     return;
   }
+  if (auto vectorType = dyn_cast<VectorType>(type)) {
+    for (int64_t i = 0, e = vectorType.getNumElements(); i < e; ++i)
+      appendZeroStorageValues(b, dl, vectorType.getElementType(), values);
+    return;
+  }
   assert((type.isIntOrFloat() || isa<LLVM::LLVMPointerType>(type)) &&
-         "union storage fields must be scalars, pointers or arrays");
+         "union storage fields must be scalars, pointers, vectors or arrays");
   int64_t bits = dl.getTypeSizeInBits(type);
   values.push_back(LLVM::ConstantOp::create(b, b.getIntegerType(bits), 0));
   if (int64_t padding = CHAR_BIT * dl.getTypeAllocSize(type) - bits)
@@ -516,6 +531,16 @@ static Value packStorageValues(ImplicitLocOpBuilder &b,
           packStorageValues(b, dl, arrayType.getElementType(), values), i);
     }
     return array;
+  }
+  if (auto vectorType = dyn_cast<VectorType>(type)) {
+    Value vector = LLVM::UndefOp::create(b, vectorType);
+    for (int64_t i = 0, e = vectorType.getNumElements(); i < e; ++i) {
+      vector = LLVM::InsertElementOp::create(
+          b, vector,
+          packStorageValues(b, dl, vectorType.getElementType(), values),
+          LLVM::ConstantOp::create(b, b.getI32Type(), i));
+    }
+    return vector;
   }
   Value value = values.front();
   values = values.drop_front();
