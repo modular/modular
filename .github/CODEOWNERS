@@ -6,6 +6,9 @@
 *.buildifier.json @modular/sdlc
 *MODULE.bazel @modular/sdlc
 *REPO.bazel @modular/sdlc
+/Cargo.toml @modular/sdlc
+/Cargo.lock @modular/sdlc
+/dkv/ @modular/sdlc
 /tools/** @modular/sdlc
 /.bazel* @modular/sdlc
 /bazel* @modular/sdlc
