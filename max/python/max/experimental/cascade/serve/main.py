@@ -12,7 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 """Run a cascade-deployed pipeline as an OpenAI-compatible HTTP server.
 
-``max serve --cascade`` is the only entry point. It builds the
+``max serve`` is the only entry point. It builds the
 :class:`~max.pipelines.lib.PipelineArgs` and
 :class:`~max.serve.config.Settings` once, then calls :func:`serve_deployed`,
 which owns everything after argument parsing: the pipeline, the worker
@@ -38,6 +38,7 @@ from max.experimental.cascade.pipelines.legacy_serve import LegacyServePipeline
 from max.experimental.cascade.serve.all_routes import build_router
 from max.experimental.cascade.serve.cascade_fastapi import CascadeFastAPI
 from max.pipelines.lib import PipelineArgs
+from max.pipelines.lib.serve_engine import Engine
 from max.serve._body_size_limit import RequestBodySizeLimitMiddleware
 from max.serve.api_server import (
     ServingTokenGeneratorSettings,
@@ -58,26 +59,24 @@ async def serve_deployed(
     pipeline_args: PipelineArgs,
     settings: Settings,
     context_config: ContextConfig,
+    engine: Engine,
     mach_artifact: Path | None = None,
-    engine: str | None = None,
 ) -> None:
     """Serve *pipeline_args* until shutdown.
 
     Args:
-        pipeline_args: Fully built pipeline arguments. ``max serve --cascade``
-            builds them through :meth:`PipelineArgs.from_flat_kwargs`, so this
+        pipeline_args: Fully built pipeline arguments. ``max serve`` builds
+            them through :meth:`PipelineArgs.from_flat_kwargs`, so this
             path gets the same config-file merge, draft-model inheritance, and
             manifest probe as the standard server.
         settings: The server settings the CLI and the environment resolved.
             Host, port, admission caps, health, metrics, and shutdown all read
             from here, so cascade cannot drift from ``max serve``.
         context_config: The worker context to deploy into.
+        engine: The engine ``max serve``'s engine selection picked,
+            ``"mach"`` or ``"python"``.
         mach_artifact: The pipeline artifact ``max serve``'s engine selection
             exported when it picked Mach, which the Mach model worker boots.
-        engine: The engine ``max serve``'s engine selection picked,
-            ``"mach"`` or ``"python"``. ``None`` lets
-            :func:`~max.experimental.cascade.pipelines.all_pipelines.build_pipeline`
-            pick, as a library caller does.
 
     Raises:
         ValueError: If the model serves on the MAX model worker and

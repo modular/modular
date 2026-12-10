@@ -47,10 +47,8 @@ _R = TypeVar("_R")
 # on a rerun, so a flag missing here costs an --overwrite, not a stale
 # artifact.
 _EXPORT_IGNORED_ARGS = {
-    "cascade",
     "config_file",
     "force_download",
-    "model_worker_impl",
     "section_name",
     "served_model_name",
     "verbose",
@@ -382,10 +380,8 @@ def _artifact_serve_args(
         raise click.ClickException(str(e)) from e
 
 
-def _refuse_context_parallel(
-    degree: int | None, prefill: bool | None, command: str
-) -> None:
-    """Fails a command whose KV cache can't split positions across ranks.
+def _refuse_context_parallel(degree: int | None, prefill: bool | None) -> None:
+    """Fails ``max generate`` for context parallelism, which it can't run.
 
     MAX's own KV cache manager holds every position on every rank, so a graph
     built for decode or prefill context parallelism would read positions its
@@ -396,17 +392,15 @@ def _refuse_context_parallel(
     """
     if (degree or 1) > 1 or prefill:
         raise click.UsageError(
-            f"max {command} runs MAX's own KV cache manager, which doesn't"
+            "max generate runs MAX's own KV cache manager, which doesn't"
             " split token positions across ranks, so it can't take"
             " --decode-context-parallel-degree or --prefill-context-parallel."
             " Export the model with max export and serve the artifact on Mach."
         )
 
 
-def _refuse_hisparse_offload(
-    hisparse_offload: bool | None, command: str
-) -> None:
-    """Fails a command whose pipeline can't feed a Hybrid HiSparse graph.
+def _refuse_hisparse_offload(hisparse_offload: bool | None) -> None:
+    """Fails ``max generate`` for HiSparse offload, which it can't run.
 
     MAX's own pipeline never fills the host and hot tables that graph takes,
     so a request would fail at its first execute.
@@ -416,48 +410,12 @@ def _refuse_hisparse_offload(
     """
     if hisparse_offload:
         raise click.UsageError(
-            f"max {command} runs MAX's own pipeline, which doesn't fill the"
+            "max generate runs MAX's own pipeline, which doesn't fill the"
             " host and hot tables of a Hybrid HiSparse graph, so it can't take"
             " --hisparse-offload (kv_cache.hisparse_offload). Export the model"
             " with max export and serve the artifact on Mach with"
             " --hisparse-host-gb."
         )
-
-
-def click_option_requires(
-    requires: str,
-) -> Callable[..., Callable[..., Any]]:
-    """Decorator factory for a ``click.option`` that needs another flag on.
-
-    Returns a function that builds a click option whose callback rejects the
-    flag when ``--no-{requires}`` turned the other flag off. Left unset, the
-    other flag is decided later (``max serve`` picks the server per model),
-    so the flag parses and the command checks it against that pick. Gated
-    flags default to ``None`` or empty tuple, so values outside
-    ``(None, ())`` mean the user supplied them.
-    """
-
-    def option_for_flag(
-        flag: str,
-        **option_kwargs: Any,
-    ) -> Callable[..., Any]:
-        def _callback(
-            ctx: click.Context, param: click.Parameter, value: Any
-        ) -> Any:
-            if value not in (None, ()) and ctx.params.get(requires) is False:
-                raise click.UsageError(
-                    f"--{flag} is not supported with --no-{requires}."
-                )
-            return value
-
-        def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
-            return click.option(
-                f"--{flag}", callback=_callback, **option_kwargs
-            )(func)
-
-        return decorator
-
-    return option_for_flag
 
 
 @main.command(name="serve", cls=WithLazyPipelineOptions)
@@ -484,57 +442,40 @@ def click_option_requires(
     "Equivalent to setting MAX_EAGER_ALLOW_LAZY_COMPILE=1.",
 )
 @click.option(
-    "--cascade/--no-cascade",
-    default=None,
-    # Eager so the click_option_requires("cascade") callbacks on the
-    # deployment knobs below see ctx.params['cascade'] before they run.
-    is_eager=True,
+    "--legacy",
+    is_flag=True,
+    default=False,
     help=(
-        "Force the server. By default max serve runs every model it can on "
-        "Cascade: on the Rust engine (Mach) when the model has migrated to "
-        "it, and on the MAX model worker otherwise, with the same routes and "
-        "request handling as the legacy server. A model Cascade cannot serve "
-        "stays on the legacy API server, and the startup log says so. "
-        "--cascade refuses such a model instead, and --no-cascade serves "
-        "every model on the legacy server."
+        "Serve on the legacy API server and the Python engine. By default "
+        "max serve runs every model on cascade: on the Rust engine (Mach) "
+        "unless Mach can't serve the config, and on the Python engine "
+        "otherwise, with the startup log saying why."
     ),
 )
-# Cascade-only deployment knobs. Cascade decides the transport and runs every
-# local worker in the server process, so only the remote pool endpoints and the
-# internal worker implementation imports remain configurable.
-@click_option_requires("cascade")(
-    "model-worker-impl",
-    type=str,
-    default=None,
-    hidden=True,
-    help=(
-        "[--cascade] Import path of a ``ModelWorker`` subclass, as "
-        "``module.path:ClassName``. Used by internal builds that ship a model "
-        "worker."
-    ),
-)
-@click_option_requires("cascade")(
-    "cascade-remote-cpu-workers",
+# Cascade runs every local worker in the server process and picks the
+# transport, so only the remote pool endpoints remain configurable.
+@click.option(
+    "--cascade-remote-cpu-workers",
     multiple=True,
     type=str,
     hidden=True,
     help=(
-        "[--cascade] Addresses of already-running remote CPU workers "
-        "to include in the pool (repeatable). Cascade picks the transport "
-        "from the address: an ``http://`` or ``unix://`` URL selects HTTP, "
-        "and ``host:port`` (or ``grpc://host:port``) selects gRPC."
+        "Addresses of already-running remote CPU workers to include in the "
+        "cascade pool (repeatable). Cascade picks the transport from the "
+        "address: an ``http://`` or ``unix://`` URL selects HTTP, and "
+        "``host:port`` (or ``grpc://host:port``) selects gRPC."
     ),
 )
-@click_option_requires("cascade")(
-    "cascade-remote-gpu-workers",
+@click.option(
+    "--cascade-remote-gpu-workers",
     multiple=True,
     type=str,
     hidden=True,
     help=(
-        "[--cascade] Addresses of already-running remote GPU workers "
-        "to include in the pool (repeatable). Cascade picks the transport "
-        "from the address: an ``http://`` or ``unix://`` URL selects HTTP, "
-        "and ``host:port`` (or ``grpc://host:port``) selects gRPC."
+        "Addresses of already-running remote GPU workers to include in the "
+        "cascade pool (repeatable). Cascade picks the transport from the "
+        "address: an ``http://`` or ``unix://`` URL selects HTTP, and "
+        "``host:port`` (or ``grpc://host:port``) selects gRPC."
     ),
 )
 def cli_serve(
@@ -547,7 +488,7 @@ def cli_serve(
     task_arg: tuple[str, ...],
     pretty_print_config: bool,
     allow_cold_interpreter_cache: bool,
-    model_worker_impl: str | None,
+    legacy: bool,
     cascade_remote_cpu_workers: tuple[str, ...],
     cascade_remote_gpu_workers: tuple[str, ...],
     **config_kwargs: Any,
@@ -598,14 +539,6 @@ def cli_serve(
     if _telemetry_disabled(settings):
         disable_usage_telemetry()
 
-    if (
-        click.get_current_context().get_parameter_source("cascade")
-        is click.core.ParameterSource.DEFAULT
-    ):
-        config_kwargs.pop("cascade", None)
-    if model_worker_impl is not None:
-        config_kwargs["model_worker_impl"] = model_worker_impl
-
     # Initialize config, and serve.
     # Load tokenizer & pipeline.
     # The flag is checked before the merge, which can reach the network, and
@@ -615,24 +548,12 @@ def cli_serve(
         "serve."
     )
     _refuse_eager(config_kwargs.get("eager"), refusal)
-    _refuse_context_parallel(
-        config_kwargs.get("decode_context_parallel_degree"),
-        config_kwargs.get("prefill_context_parallel"),
-        "serve",
-    )
-    _refuse_hisparse_offload(config_kwargs.get("hisparse_offload"), "serve")
     artifact = _artifact_model_path(config_kwargs.get("model_path"))
     if artifact is None:
         pipeline_args = PipelineArgs.from_flat_kwargs(**config_kwargs)
     else:
         pipeline_args = _artifact_serve_args(artifact, config_kwargs)
     _refuse_eager(pipeline_args.runtime.eager, refusal)
-    _refuse_context_parallel(
-        pipeline_args.decode_context_parallel_degree,
-        pipeline_args.prefill_context_parallel,
-        "serve",
-    )
-    _refuse_hisparse_offload(pipeline_args.kv_cache.hisparse_offload, "serve")
     if not pipeline_args.model_path:
         raise click.UsageError(
             "No model specified. Pass --model with a Hugging Face repo ID "
@@ -644,9 +565,8 @@ def cli_serve(
     # Hugging Face config or sampling defaults to report.
     if pretty_print_config:
         # Log Default Sampling Configuration (only for single-model pipelines)
-        if pipeline_args.model_path and not (
-            pipeline_args.cascade
-            and is_cascade_local_model_path(pipeline_args.model_path)
+        if pipeline_args.model_path and not is_cascade_local_model_path(
+            pipeline_args.model_path
         ):
             model_config = MAXModelConfig.from_pipeline_args(pipeline_args)
             sampling_params = SamplingParams.from_input_and_generation_config(
@@ -679,7 +599,7 @@ def cli_serve(
 
     choice = select_engine(
         pipeline_args,
-        force_cascade=pipeline_args.cascade,
+        legacy=legacy,
         exporter=SubprocessExporter(),
         artifact=artifact,
         cache=cache,
@@ -688,15 +608,14 @@ def cli_serve(
 
     if choice.server != "cascade":
         cascade_only = {
-            "--model-worker-impl": model_worker_impl,
             "--cascade-remote-cpu-workers": cascade_remote_cpu_workers,
             "--cascade-remote-gpu-workers": cascade_remote_gpu_workers,
         }
         if given := [flag for flag, v in cascade_only.items() if v]:
             raise click.UsageError(
-                f"{', '.join(given)} configures Cascade, but "
-                f"{pipeline_args.model_path} serves on the standard server "
-                f"({choice.reason}). Pass --cascade to serve it on Cascade."
+                f"{', '.join(given)} configures cascade, but "
+                f"{pipeline_args.model_path} serves on the legacy server "
+                f"({choice.reason})."
             )
 
     if choice.server == "cascade":
@@ -915,9 +834,8 @@ def cli_pipeline(
     _refuse_context_parallel(
         config_kwargs.get("decode_context_parallel_degree"),
         config_kwargs.get("prefill_context_parallel"),
-        "generate",
     )
-    _refuse_hisparse_offload(config_kwargs.get("hisparse_offload"), "generate")
+    _refuse_hisparse_offload(config_kwargs.get("hisparse_offload"))
     # When --profile is set and we have a usable nsys + NVIDIA GPU, re-exec
     # under nsys *before* loading any model state. The child process picks
     # up the same argv, detects it is running under nsys, and runs normally.
@@ -928,11 +846,9 @@ def cli_pipeline(
         # are checked before the re-exec.
         args = PipelineArgs.from_flat_kwargs(**config_kwargs)
         _refuse_context_parallel(
-            args.decode_context_parallel_degree,
-            args.prefill_context_parallel,
-            "generate",
+            args.decode_context_parallel_degree, args.prefill_context_parallel
         )
-        _refuse_hisparse_offload(args.kv_cache.hisparse_offload, "generate")
+        _refuse_hisparse_offload(args.kv_cache.hisparse_offload)
         check_flags_fit_model(
             set_flags, is_image_generation_model(args), args.model_path
         )
@@ -973,11 +889,8 @@ def cli_pipeline(
     _refuse_context_parallel(
         pipeline_args.decode_context_parallel_degree,
         pipeline_args.prefill_context_parallel,
-        "generate",
     )
-    _refuse_hisparse_offload(
-        pipeline_args.kv_cache.hisparse_offload, "generate"
-    )
+    _refuse_hisparse_offload(pipeline_args.kv_cache.hisparse_offload)
     image_model = is_image_generation_model(pipeline_args)
     check_flags_fit_model(set_flags, image_model, pipeline_args.model_path)
     if image_model:

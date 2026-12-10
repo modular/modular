@@ -317,60 +317,22 @@ def test_max_get_server_cmd_variant_resolves_yaml(
     assert "--trust-remote-code" not in cmd
 
 
-@pytest.mark.parametrize(
-    ("variant", "pinned"),
-    [
-        ("meta-llama/Llama-3.1-8B-Instruct__modulev3", True),
-        ("nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4__modulev3", True),
-        ("google/gemma-4-31B-it__cascade", False),
-    ],
-)
-def test_max_rows_pin_the_server_their_recipe_names(
-    monkeypatch: MonkeyPatch, variant: str, pinned: bool
+@pytest.mark.parametrize("framework", ["max-ci", "max"])
+def test_max_rows_serve_on_max_serves_default(
+    monkeypatch: MonkeyPatch, framework: str
 ) -> None:
-    # max serve would pick Mach for the ModuleV3 Llama and Nemotron rows; they
-    # stay on the standard server unless the recipe asks for Cascade.
-    monkeypatch.setattr(smoke_test, "_inside_bazel", lambda: False)
-    cmd, _ = smoke_test.get_server_cmd(
-        "max", variant, gpu_spec=("NVIDIA B200", 1)
+    # Smoke tests what max serve picks with no flag; --legacy comes only
+    # from --serve-extra-args.
+    monkeypatch.setattr(
+        smoke_test, "_inside_bazel", lambda: framework == "max-ci"
     )
-    assert ("--no-cascade" in cmd) is pinned
-
-
-@pytest.mark.parametrize(
-    ("variant", "server", "flag"),
-    [
-        ("meta-llama/Llama-3.1-8B-Instruct__modulev3", "cascade", "--cascade"),
-        ("google/gemma-4-31B-it__cascade", "legacy", "--no-cascade"),
-        ("google/gemma-4-31B-it__cascade", "cascade", "--cascade"),
-    ],
-)
-def test_server_option_overrides_the_recipe(
-    monkeypatch: MonkeyPatch, variant: str, server: str, flag: str
-) -> None:
-    monkeypatch.setattr(smoke_test, "_inside_bazel", lambda: False)
     cmd, _ = smoke_test.get_server_cmd(
-        "max", variant, gpu_spec=("NVIDIA B200", 1), server=server
+        framework,
+        "meta-llama/Llama-3.1-8B-Instruct__modulev3",
+        gpu_spec=("NVIDIA B200", 1),
     )
-    assert flag in cmd
-    other = "--no-cascade" if flag == "--cascade" else "--cascade"
-    assert other not in cmd
-
-
-@pytest.mark.parametrize(
-    ("variant", "server", "cascade"),
-    [
-        ("google/gemma-4-31B-it__cascade", None, True),
-        ("google/gemma-4-31B-it__cascade", "legacy", False),
-        ("meta-llama/Llama-3.1-8B-Instruct__modulev3", "cascade", True),
-        ("meta-llama/Llama-3.1-8B-Instruct__modulev3", None, False),
-    ],
-)
-def test_server_option_picks_the_tasks_server(
-    variant: str, server: str | None, cascade: bool
-) -> None:
-    recipe_path = smoke_test.MODEL_RECIPES[variant]
-    assert smoke_test.serves_on_cascade(recipe_path, server) is cascade
+    assert not {"--legacy", "--no-cascade"} & set(cmd)
+    assert not any(arg.startswith("--cascade") for arg in cmd)
 
 
 def test_merge_serve_extra_args_appends_when_absent() -> None:

@@ -30,6 +30,7 @@ from max._artifact.value_types import ARTIFACT_FILE_NAME
 from max.experimental.cascade.core import InvalidRequestError, worker_method
 from max.experimental.cascade.interfaces.gen_ai import (
     ChatMessage,
+    GenAIImageChunk,
     GenAIStreamMetadata,
     GenAITextChunk,
     GenAITool,
@@ -66,24 +67,17 @@ def _fast_tokenizer_module() -> Any | None:
     return importlib.import_module(_FAST_TOKENIZER_MODULE)
 
 
-# The tokenizer families whose fast renderer writes the engine's image
-# placeholder once per image block, in message order. The Mach model worker
-# expands each placeholder into its image's run, so only these families take
-# images.
-RENDERS_IMAGES = frozenset({"deepseek-v4.1", "gemma4"})
-
-
 def takes_images(artifact: Path | None) -> bool:
     """Whether the Mach worker serves images for a pipeline *artifact*.
 
-    It needs the artifact's vision component, which lays images out, and a
-    tokenizer family that renders their placeholders.
+    It needs the artifact's vision component, which lays images out. The
+    model's chat template writes each image's placeholder, and the Mach
+    worker refuses a prompt whose placeholders don't match its images.
     """
     if artifact is None:
         return False
     sections = json.loads((artifact / ARTIFACT_FILE_NAME).read_text())
-    tokenizer = sections.get("tokenizer") or {}
-    return "vision" in sections and tokenizer.get("family") in RENDERS_IMAGES
+    return "vision" in sections
 
 
 def _import_tokenizer_worker_class(
@@ -206,25 +200,45 @@ def make_tokenizer_worker(
     return build(model_path)
 
 
+# A chat template reads only where an image block is; the bytes go to the
+# model worker.
+# Client text that spells a placeholder stays text for some templates
+# (DeepSeek-V4.1) and adds one for others (Gemma 4), which the Mach worker
+# refuses as a count mismatch.
+_IMAGE_BLOCK = {"type": "image", "source": "request"}
+
+
 def flatten_message(message: ChatMessage) -> dict[str, Any]:
     """Render a message as the dict a chat template wants.
 
-    Text parts become ``content``. A replayed assistant turn's tool calls
-    become ``tool_calls`` and a tool turn's ``tool_call_id`` is carried, so a
-    multi-turn tool history reaches the template exactly as it does on the
-    standard server. Other content parts are refused: HuggingFace chat
-    templates take multimodal content in a per-model layout, so a pipeline
-    that accepts images has to build the template input itself rather than go
-    through here.
+    Text parts become ``content``. A message with images keeps its text and
+    images as ``{"type": ...}`` blocks, in order, which chat templates render
+    as each image's placeholder; the bytes go to the model worker, which
+    refuses a prompt whose placeholders don't match its images. A replayed
+    assistant turn's tool calls become ``tool_calls`` and a tool turn's
+    ``tool_call_id`` is carried, so a multi-turn tool history reaches the
+    template exactly as it does on the standard server.
 
     Raises:
-        InvalidRequestError: If the message carries a non-text content part.
+        InvalidRequestError: If the message carries another kind of content
+            part, or a tool message carries an image.
     """
+    has_images = any(
+        isinstance(part, GenAIImageChunk) for part in message.content
+    )
+    if has_images and message.role == "tool":
+        # Renderers move tool results into the order of the assistant's
+        # calls, which would pair their images with the wrong placeholders.
+        raise InvalidRequestError("Images are not accepted in tool messages.")
     text_parts: list[str] = []
+    blocks: list[dict[str, Any]] = []
     tool_calls: list[dict[str, Any]] = []
     for part in message.content:
         if isinstance(part, GenAITextChunk):
             text_parts.append(part.text)
+            blocks.append({"type": "text", "text": part.text})
+        elif isinstance(part, GenAIImageChunk):
+            blocks.append(dict(_IMAGE_BLOCK))
         elif isinstance(part, GenAIToolCall):
             # Chat templates iterate the arguments as a mapping, as the
             # standard server hands them over; a JSON string renders with
@@ -253,7 +267,7 @@ def flatten_message(message: ChatMessage) -> dict[str, Any]:
 
     flattened: dict[str, Any] = {
         "role": message.role,
-        "content": "".join(text_parts),
+        "content": blocks if has_images else "".join(text_parts),
     }
     if tool_calls:
         flattened["tool_calls"] = tool_calls

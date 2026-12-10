@@ -421,7 +421,11 @@ def test_hisparse_offload_is_a_kv_cache_flag(tmp_path: Path) -> None:
         for param in _make_pipeline_cli().params
         for option in (*param.opts, *param.secondary_opts)
     }
-    assert {"--kv-cache-page-size", "--hisparse-offload"} <= flags
+    assert {
+        "--kv-cache-page-size",
+        "--hisparse-offload",
+        "--hisparse-host-gb",
+    } <= flags
 
     config_path = tmp_path / "recipe.yaml"
     config_path.write_text(

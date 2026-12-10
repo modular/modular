@@ -168,6 +168,7 @@ from ..vision_encoder_cache import SupportsVisionEncoding, VisionEncodeResult
 from ..weight_transform import (
     CheckpointRole,
     WeightEntry,
+    WeightTransform,
     apply_weight_entries,
 )
 
@@ -639,7 +640,6 @@ def spec_decode_architecture(
             else SpecDecodePipelineModel
         ),
         batching=_BatchProcessor,
-        cascade_pipeline_factory=None,
         supports_device_graph_capture=draft.supports_device_graph_capture,
         # Recurrent ModuleV3 targets keep prefix caching on, as their fused
         # pairings did, unless they opt out.
@@ -927,6 +927,23 @@ def _weight_entries(
     """
     weight_entries = getattr(builder, "weight_entries", None)
     return [] if weight_entries is None else weight_entries(context, config)
+
+
+def _names_draft_weights(
+    pipeline_config: PipelineConfig, draft: SupportedArchitecture
+) -> bool:
+    """Returns whether the draft's builder names its module's weights.
+
+    It answers before the draft is built, as :func:`_weight_entries` would
+    after. A registered draft names them when its checkpoint loads through
+    rules, and a legacy draft when its builder implements ``weight_entries``.
+    """
+    if draft.draft is not None:
+        adapter = draft.artifact_adapter(
+            _draft_checkpoint(pipeline_config).huggingface_config
+        )
+        return isinstance(adapter, WeightTransform)
+    return hasattr(_module_builder(draft, GraphRole.DRAFT), "weight_entries")
 
 
 def _config_cls(arch: SupportedArchitecture) -> type[Any]:
@@ -1745,6 +1762,35 @@ class SpecDecodePipelineModel(
     model: Model
     ep_comm_initializer: ExpertParallelExchange | None = None
     """Expert parallelism's runtime, which the target and the draft share."""
+
+    @classmethod
+    def registers_decoder_graph(cls) -> bool:
+        """Returns ``True``: loading registers the fused ``spec_decoder``."""
+        return True
+
+    @classmethod
+    def names_decoder_weights(
+        cls, config: PipelineConfig, arch: SupportedArchitecture
+    ) -> bool:
+        """Returns whether the target and the draft both name their weights.
+
+        Loading names the fused ``spec_decoder`` only then.
+        """
+        del arch
+        pairing = _Pairing.from_pipeline_config(config)
+        target = _pipeline_model(pairing.target)
+        return target.names_decoder_weights(
+            config, pairing.target
+        ) and _names_draft_weights(config, pairing.draft)
+
+    @classmethod
+    def deployment_architecture(
+        cls, config: PipelineConfig, arch: SupportedArchitecture
+    ) -> SupportedArchitecture:
+        """Returns the target, whose config sets the pairing's parallelism."""
+        del arch
+        return _Pairing.from_pipeline_config(config).target
+
     drafter_export: object | None = None
     """What the graph bakes in of a draft that records it, which an export's
     sidecar carries (Mach's ``gen_mef`` reads it)."""

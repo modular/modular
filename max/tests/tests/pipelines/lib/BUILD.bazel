@@ -410,8 +410,16 @@ modular_py_test(
 modular_py_test(
     name = "test_serve_engine",
     srcs = ["test_serve_engine.py"],
+    ignore_extra_deps = [
+        # Imported via string at runtime
+        "//max/python/max/pipelines/architectures/llama3",
+        "//max/python/max/pipelines/architectures/llama3_modulev3",
+    ],
     deps = [
         "//max/python/max/_artifact",
+        "//max/python/max/pipelines/architectures",
+        "//max/python/max/pipelines/architectures/llama3",
+        "//max/python/max/pipelines/architectures/llama3_modulev3",
         "//max/python/max/pipelines/lib",
         "//max/python/max/pipelines/modeling",
     ],

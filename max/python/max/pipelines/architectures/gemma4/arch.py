@@ -16,9 +16,6 @@ import dataclasses
 import re
 from pathlib import Path
 
-from max.experimental.cascade.pipelines.common_textgen import (
-    CommonTextGenPipeline,
-)
 from max.graph.weights import WeightsFormat
 from max.pipelines.lib import SupportedArchitecture
 from max.pipelines.modeling.types import InputModality, PipelineTask
@@ -69,7 +66,6 @@ gemma4_arch = SupportedArchitecture(
         else "thinking",
     ),
     reasoning_parser="gemma4",
-    cascade_pipeline_factory=CommonTextGenPipeline,
     supports_spec_decode_mixed_batches=True,
     spec_decode_graph_names={"mtp": "gemma4_with_mtp_graph"},
 )

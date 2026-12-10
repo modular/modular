@@ -161,6 +161,8 @@ def test_single_request(
         timeout=(connect_timeout, read_timeout),
         headers=headers,
     )
+    if not r.ok:
+        logger.error("Test single request failed: %s %s", r.status_code, r.text)
     r.raise_for_status()
     resp = r.json()["choices"][0]["message"]["content"]
     logger.info(f"Test single request OK. Response: {resp}")

@@ -239,6 +239,7 @@ from .weight_transform import (
 )
 
 if TYPE_CHECKING:
+    from .arch_lookup import SupportedArchitecture
     from .config import PipelineConfig
     from .registration_draft import RegisteredDraftBuilder, _ContextStage
 
@@ -1496,6 +1497,19 @@ class ModuleV3DecoderPipelineModel(
                 vision_model=vision_model, session=session
             )
         return models
+
+    @classmethod
+    def names_decoder_weights(
+        cls, config: PipelineConfig, arch: SupportedArchitecture
+    ) -> bool:
+        """Returns whether :meth:`_load_state_dict` names the decoder.
+
+        Its naming is :func:`_registered_weight_naming`'s.
+        """
+        adapter = arch.artifact_adapter(config.model.huggingface_config)
+        return bool(
+            _registered_weight_naming(cls, adapter).get(GraphRole.DECODER)
+        )
 
     def _load_state_dict(self) -> dict[str, Any]:
         """Loads raw keys when config finalization precedes weight transforms.

@@ -53,6 +53,7 @@ from max.pipelines.lib import (
     ModelOutputs,
     PipelineConfig,
     PipelineModelWithKVCache,
+    SupportedArchitecture,
     WeightEntry,
     WeightRenaming,
     WeightTransform,
@@ -554,6 +555,14 @@ class KimiK2_5Model(
                 f" {moe_strategy}-MoE strategy."
             )
         return model_config
+
+    @classmethod
+    def names_decoder_weights(
+        cls, config: PipelineConfig, arch: SupportedArchitecture
+    ) -> bool:
+        """Returns ``True``: the checkpoint always loads through rules."""
+        del config, arch
+        return True
 
     def _load_state_dict(self) -> dict[str, Any]:
         # One entry names the whole checkpoint; each graph binds its part.

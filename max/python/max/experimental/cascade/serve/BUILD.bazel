@@ -32,7 +32,7 @@ modular_py_library(
     ],
 )
 
-# The serving entry point `max serve --cascade` calls after argument parsing.
+# The serving entry point `max serve` calls after argument parsing.
 modular_py_library(
     name = "main_lib",
     srcs = ["main.py"],

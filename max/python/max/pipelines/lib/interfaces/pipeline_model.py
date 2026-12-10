@@ -95,6 +95,7 @@ from transformers import AutoConfig
 from typing_extensions import TypeVar
 
 if TYPE_CHECKING:
+    from max.pipelines.lib.arch_lookup import SupportedArchitecture
     from max.pipelines.lib.config import PipelineConfig
     from max.pipelines.lib.memory_plan import MemoryPlan
 
@@ -1209,6 +1210,51 @@ class PipelineModel(
             f"{type(self).__qualname__} must implement `graph_specs`."
         )
 
+    @classmethod
+    def registers_decoder_graph(cls) -> bool:
+        """Returns whether loading registers a decoder graph by role.
+
+        ``max export`` reads the decoder from :attr:`compiled_modules`, which
+        :meth:`load_graphs` fills from :meth:`graph_specs`, so it can't
+        export a model that compiles its graphs any other way.
+        """
+        return cls.graph_specs is not PipelineModel.graph_specs
+
+    @classmethod
+    def names_decoder_weights(
+        cls, config: PipelineConfig, arch: SupportedArchitecture
+    ) -> bool:
+        """Returns whether loading *config* names the decoder's weights.
+
+        ``max export`` records the names in :attr:`weight_naming`, and the
+        Mach engine loads the decoder's checkpoint weights by them. A model
+        whose loading fills :attr:`weight_naming` overrides this.
+
+        Args:
+            config: The resolved config.
+            arch: The architecture *config* runs, whose pipeline model this
+                is.
+        """
+        del config, arch
+        return False
+
+    @classmethod
+    def deployment_architecture(
+        cls, config: PipelineConfig, arch: SupportedArchitecture
+    ) -> SupportedArchitecture:
+        """Returns the architecture whose deployment config *config* runs.
+
+        A model that fuses another's graphs overrides this with the one that
+        sets its parallelism, such as speculative decoding's target.
+
+        Args:
+            config: The resolved config.
+            arch: The architecture *config* runs, whose pipeline model this
+                is.
+        """
+        del config
+        return arch
+
     def vision_metadata(self) -> VisionMetadata | None:
         """Returns this model's media layout and prompt-run tokens.
 
@@ -1612,6 +1658,19 @@ class GraphPipelineModelWithKVCache(
     ) -> None:
         """Initializes EP/NVSHMEM or other distributed runtime (no-op by default)."""
         del session, model_config
+
+    @classmethod
+    def registers_decoder_graph(cls) -> bool:
+        """Returns whether loading registers a decoder graph by role.
+
+        A subclass that overrides :meth:`_build_graph_for_compile` loads
+        through :meth:`load_model`, which registers nothing.
+        """
+        return (
+            super().registers_decoder_graph()
+            and cls._build_graph_for_compile
+            is GraphPipelineModelWithKVCache._build_graph_for_compile
+        )
 
     def _build_graph_for_compile(
         self,

@@ -19,12 +19,9 @@ fused speculative graph.
 
 from pathlib import Path
 
-from max.experimental.cascade.pipelines.common_textgen import (
-    CommonTextGenPipeline,
-)
 from max.graph.weights import WeightsFormat
 from max.pipelines.context import TextContext
-from max.pipelines.lib import GraphRole, ServeEngine, SupportedArchitecture
+from max.pipelines.lib import GraphRole, SupportedArchitecture
 from max.pipelines.lib.tokenizer import ReasoningTextTokenizer
 from max.pipelines.modeling.types import PipelineTask
 from max.pipelines.weights.hf_utils import HuggingFaceRepo
@@ -79,6 +76,5 @@ laguna_modulev3_arch = SupportedArchitecture(
     # The name Mach finds the fused DFlash graph by.
     spec_decode_graph_names={"dflash": "unified_dflash_laguna"},
     supports_spec_decode_mixed_batches=True,
-    cascade_pipeline_factory=CommonTextGenPipeline,
-    engine=ServeEngine.MACH_ONLY,
+    mach_only=True,
 )

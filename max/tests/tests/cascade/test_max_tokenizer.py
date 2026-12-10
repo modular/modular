@@ -29,7 +29,10 @@ from max.experimental.cascade import (
 )
 from max.experimental.cascade.core import InvalidRequestError
 from max.experimental.cascade.core.pipeline_method import _pipeline_method_scope
-from max.experimental.cascade.workers.max_tokenizer import MAXTokenizer
+from max.experimental.cascade.workers.max_tokenizer import (
+    MAXTokenizer,
+    flatten_message,
+)
 from max.pipelines.lib import generate_local_model_path
 from transformers import AutoTokenizer, PreTrainedTokenizerBase
 
@@ -115,17 +118,30 @@ async def test_decode_roundtrip(model_path: str) -> None:
     )
 
 
-@pytest.mark.asyncio
-async def test_encode_rejects_non_text_content(model_path: str) -> None:
-    images = [
-        ChatMessage(
-            role="user", content=[GenAIImageChunk(url="http://example/x.png")]
-        )
+def test_a_message_with_images_renders_its_blocks_in_order() -> None:
+    image = GenAIImageChunk(url="http://example/x.png")
+    message = ChatMessage(
+        role="user",
+        content=[image, GenAITextChunk(text="and"), image],
+    )
+    assert flatten_message(message)["content"] == [
+        {"type": "image", "source": "request"},
+        {"type": "text", "text": "and"},
+        {"type": "image", "source": "request"},
     ]
-    async with LocalRuntime() as rt, _pipeline_method_scope():
-        tokenizer = await rt.deploy(MAXTokenizer(model_path))
-        with pytest.raises(ValueError, match="text content only"):
-            await (await tokenizer.encode(images, None))
+    # Text alone stays one string, as the standard server renders it.
+    text = ChatMessage(role="user", content=[GenAITextChunk(text="hi")])
+    assert flatten_message(text)["content"] == "hi"
+
+
+def test_an_image_in_a_tool_message_is_refused() -> None:
+    message = ChatMessage(
+        role="tool",
+        content=[GenAIImageChunk(url="http://example/x.png")],
+        tool_call_id="c",
+    )
+    with pytest.raises(InvalidRequestError, match="tool messages"):
+        flatten_message(message)
 
 
 @pytest.mark.parametrize("key", ["tools", "tokenize", "conversation"])

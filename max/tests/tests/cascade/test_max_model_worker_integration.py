@@ -33,12 +33,16 @@ from max.experimental.cascade import (
     TextGenOptions,
 )
 from max.experimental.cascade.core.pipeline_method import _pipeline_method_scope
-from max.experimental.cascade.pipelines.all_pipelines import build_pipeline
 from max.experimental.cascade.pipelines.common_textgen import (
     CommonTextGenPipeline,
 )
+from max.experimental.cascade.workers.max_model_worker import MAXModelWorker
 from max.pipelines.architectures import register_all_models
-from max.pipelines.lib import PipelineArgs, generate_local_model_path
+from max.pipelines.lib import (
+    PipelineArgs,
+    PipelineConfig,
+    generate_local_model_path,
+)
 from max.pipelines.lib.pipeline_runtime_config import PipelineRuntimeConfig
 
 REPO_ID = "modularai/SmolLM-135M-Instruct-FP32"
@@ -55,14 +59,14 @@ def _model_path() -> str:
 async def _text_pipeline(model_path: str) -> CommonTextGenPipeline:
     """Build the cascade text pipeline for the test model (CPU, float32).
 
-    Goes through ``build_pipeline``, which constructs the config from the raw
-    args and builds/binds the model factory exactly as the serve entrypoint
-    does. Tests reuse this single path -- including the ones that exercise
-    ``MAXModelWorker.decode`` directly, via the pipeline's already-bound
-    ``model`` worker -- rather than re-implementing construction/binding. A
-    fresh config per call gives each test its own instance.
+    Constructs the config from the raw args, as the serve entrypoint does,
+    and has the pipeline build and bind the model factory. Tests reuse this
+    single path -- including the ones that exercise ``MAXModelWorker.decode``
+    directly, via the pipeline's already-bound ``model`` worker -- rather than
+    re-implementing construction/binding. A fresh config per call gives each
+    test its own instance.
     """
-    # `build_pipeline` resolves the arch by name, so the registry has to be
+    # Config resolution looks the arch up by name, so the registry has to be
     # populated first. Importing `max.pipelines.lib` alone does not do it.
     register_all_models()
     args = PipelineArgs(
@@ -74,13 +78,12 @@ async def _text_pipeline(model_path: str) -> CommonTextGenPipeline:
             max_batch_size=8,
             enable_chunked_prefill=True,
             enable_in_flight_batching=False,
-            # ModuleV3 architectures have no cascade pipeline.
             prefer_module_v3=False,
         ),
     )
-    pipeline = await build_pipeline(args)
-    assert isinstance(pipeline, CommonTextGenPipeline)
-    return pipeline
+    return CommonTextGenPipeline(
+        PipelineConfig.from_args(args), model_worker_impl=MAXModelWorker
+    )
 
 
 @pytest.fixture(scope="module")
@@ -165,8 +168,8 @@ async def test_greedy_decode_answers_capital_of_france(model_path: str) -> None:
 @pytest.mark.asyncio
 async def test_pipeline_answers_capital_of_france(model_path: str) -> None:
     # Same factual check, but routed through the cascade
-    # ``CommonTextGenPipeline`` that ``build_pipeline`` selects from the model
-    # path, so tokenization and detokenization run as pipeline workers rather
+    # ``CommonTextGenPipeline`` that ``build_pipeline`` builds for the named
+    # worker, so tokenization and detokenization run as pipeline workers rather
     # than being driven by the test.
     pipeline = await _text_pipeline(model_path)
     messages = [ChatMessage.text("user", "What is the capital of France?")]

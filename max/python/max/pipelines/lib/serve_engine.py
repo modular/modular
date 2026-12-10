@@ -13,16 +13,14 @@
 
 """Picks the engine and server ``max serve`` runs a model on.
 
-:func:`select_engine` runs once at startup, before the server starts, from
-declarations only: the architecture's
-:attr:`~max.pipelines.lib.arch_lookup.SupportedArchitecture.engine`, the
-Mach worker's limits in :func:`mach_worker_gap`, and whether this build has
-the Mach runtime. A Mach pick exports the config's pipeline artifact, or
-reuses its cached one; a failed export fails startup.
-
-With no flag, every model cascade can build serves on cascade: on Mach when
-the pick is Mach, and otherwise on the MAX model worker behind the standard
-server's request handling. A model cascade cannot build, or a flag only the
+:func:`select_engine` runs once at startup, before the server starts. Every
+model serves on Mach on cascade unless the Mach worker can't serve its config
+(:func:`mach_worker_gap`) or the build has no Mach runtime. Such a model
+falls back to the Python engine on cascade, behind the standard server's
+request handling, unless only Mach serves it
+(:meth:`PipelineRegistry.mach_only_reason`); then it fails
+startup. A Mach pick exports the config's pipeline artifact, or reuses its
+cached one; a failed export fails startup. ``--legacy``, or a flag only the
 legacy server implements, keeps the legacy server.
 """
 
@@ -53,9 +51,10 @@ from max._artifact.value_types import (
 )
 from max.pipelines.modeling.types import InputModality, PipelineTask
 
-from .arch_lookup import ServeEngine, SupportedArchitecture
+from .arch_lookup import SupportedArchitecture
 from .config import PipelineConfig
 from .graph_specs import GraphRole
+from .interfaces.pipeline_model import PipelineModel
 from .module_registration import (
     supports_data_parallel,
     supports_multi_device_replicas,
@@ -71,14 +70,6 @@ _logger = logging.getLogger("max.pipelines")
 
 ARTIFACT_CACHE_ENV = "MAX_SERVE_ARTIFACT_CACHE_DIR"
 """The environment variable that sets where exported artifacts are cached."""
-
-ENGINE_ENV = "MAX_SERVE_ENGINE"
-"""The environment variable that overrides an architecture's engine.
-
-``mach`` serves any architecture on Mach, or fails saying why it can't, as a
-``MACH_ONLY`` architecture does. ``python`` keeps every model on the Python
-engine. For tests and bring-up, not production.
-"""
 
 
 def _default_cache_root() -> Path:
@@ -139,16 +130,20 @@ class EngineChoice:
     artifact: Path | None = None
     """The cached pipeline artifact the Mach worker boots, for ``mach``."""
 
+    architecture: str | None = None
+    """The architecture the config resolved to, once the pick looked it up."""
+
     def describe(self, model: str) -> str:
         """Returns the startup line for *model*."""
         if self.engine == "mach":
-            return f"Engine: {model} → Mach on cascade ({self.reason})"
-        if self.server == "cascade":
-            return f"Engine: {model} → Python engine on cascade: {self.reason}"
-        return (
-            f"Engine: {model} → Python engine on the legacy server: "
-            f"{self.reason}"
-        )
+            picked = f"Mach on cascade ({self.reason})"
+        elif self.server == "cascade":
+            picked = f"Python engine on cascade: {self.reason}"
+        else:
+            picked = f"Python engine on the legacy server: {self.reason}"
+        if self.architecture is not None:
+            picked += f" [{self.architecture}]"
+        return f"Engine: {model} → {picked}"
 
 
 class Exporter(Protocol):
@@ -337,6 +332,8 @@ class ArtifactCache:
         # depend on it.
         for model in self._model_dumps(dumped):
             model.get("kv_cache", {}).pop("kv_connector_config", None)
+            # The engine pins the HiSparse mirror at boot.
+            model.get("kv_cache", {}).pop("hisparse_host_gb", None)
         weights = config.model.huggingface_weight_repo
         keyed = {
             "config": dumped,
@@ -397,19 +394,60 @@ def mach_worker_gap(
     Returns:
         A phrase naming the feature, or ``None`` when the worker can serve it.
     """
-    if arch.task is not PipelineTask.TEXT_GENERATION:
-        return f"the Mach worker serves text generation, not {arch.task.value}"
+    if (gap := _architecture_gap(arch)) is not None:
+        return gap
     if config.model.default_device_spec.device_type == "cpu":
         return "the Mach worker needs a GPU"
     if config.lora is not None and config.lora.enable_lora:
         return "LoRA is not supported by the Mach worker"
+    kv_cache = config.model.kv_cache
+    if kv_cache.hisparse_offload and kv_cache.hisparse_host_gb is None:
+        # The engine boot refuses an offloaded cache without its host mirror.
+        return (
+            "--hisparse-offload needs --hisparse-host-gb, the host mirror size"
+        )
     return (
-        _image_gap(arch)
+        _weights_gap(config)
         or _spec_decode_gap(config)
+        or _weight_naming_gap(config, arch)
         or _data_parallel_gap(config, arch)
         or _expert_parallel_gap(config, arch)
         or _kv_connector_gap(config, arch)
     )
+
+
+def _architecture_gap(arch: SupportedArchitecture) -> str | None:
+    """Returns why the Mach worker can't serve *arch* in any config."""
+    if arch.task is not PipelineTask.TEXT_GENERATION:
+        return f"the Mach worker serves text generation, not {arch.task.value}"
+    model = arch.pipeline_model
+    if not (
+        isinstance(model, type)
+        and issubclass(model, PipelineModel)
+        and model.registers_decoder_graph()
+    ):
+        return (
+            f"{arch.name} registers no decoder graph by role, which max"
+            " export needs"
+        )
+    if GraphRole.BLOCK_DIFFUSION.value in arch.modules:
+        # The engine boots a block-diffusion artifact only with chunked
+        # prefill and prefix caching off, which the worker doesn't pass.
+        return "the Mach worker does not serve block diffusion yet"
+    if arch.name == "Qwen3VLForConditionalGeneration":
+        # The decoder declares its M-RoPE token_positions on the host, and
+        # Mach feeds mrope_positions only from device memory. Host positions
+        # keep the multi-GPU frequency copy capturable; moving them to the
+        # device would broadcast them first. Drop this once one side changes.
+        return (
+            "the Mach engine feeds Qwen3-VL's M-RoPE positions from the device"
+        )
+    if arch.name.startswith("Lfm3"):
+        # TODO(MXSERV-1267): LFM3 decodes faster than cascade's event loop
+        # consumes tokens, so its longer replies overflow Mach's stream. Its
+        # audio, omni and vision variants share the decoder.
+        return "the cascade event loop can't keep up with LFM3's token rate"
+    return _image_gap(arch)
 
 
 def _image_gap(arch: SupportedArchitecture) -> str | None:
@@ -432,6 +470,21 @@ def _image_gap(arch: SupportedArchitecture) -> str | None:
     return None
 
 
+def _weights_gap(config: PipelineConfig) -> str | None:
+    """Returns why the Mach engine can't load *config*'s weights.
+
+    The worker downloads, and the engine loads, safetensors only.
+    """
+    for model in filter(None, (config.model, config.draft_model)):
+        for path in model.weight_path:
+            if path.suffix != ".safetensors":
+                return (
+                    "the Mach engine loads safetensors weights, not"
+                    f" {path.name}"
+                )
+    return None
+
+
 def _spec_decode_gap(config: PipelineConfig) -> str | None:
     """Returns the speculative decoding setting the Mach engine can't boot."""
     speculative = config.speculative
@@ -445,10 +498,30 @@ def _spec_decode_gap(config: PipelineConfig) -> str | None:
     if speculative.use_relaxed_acceptance_for_thinking:
         return "the Mach engine has no relaxed acceptance for thinking"
     if speculative.use_greedy_acceptance:
-        # A greedy-acceptance artifact refuses sampled requests, and its boot
-        # refuses a checkpoint that samples by default.
-        return "the Mach worker does not serve greedy-acceptance spec decode"
+        # Its boot also refuses a checkpoint that samples by default.
+        return (
+            "a greedy-acceptance spec-decode artifact refuses sampled requests"
+            " on the Mach engine"
+        )
     return None
+
+
+def _weight_naming_gap(
+    config: PipelineConfig, arch: SupportedArchitecture
+) -> str | None:
+    """Returns why the Mach engine can't load *arch*'s decoder weights.
+
+    The engine loads them by the names the export records, which only some
+    pipeline models and checkpoints record.
+    """
+    model = arch.pipeline_model
+    assert isinstance(model, type) and issubclass(model, PipelineModel)
+    if model.names_decoder_weights(config, arch):
+        return None
+    return (
+        f"{arch.name} names no checkpoint weights for its decoder graph,"
+        " which the Mach engine loads by name"
+    )
 
 
 def _decoder(arch: SupportedArchitecture) -> type | None:
@@ -498,7 +571,12 @@ def _expert_parallel_gap(
             f"expert parallelism across nodes (ep={ep} over {devices} devices)"
             " is not configured by the Mach worker"
         )
-    model_config = arch.config
+    model = arch.pipeline_model
+    if isinstance(model, type) and issubclass(model, PipelineModel):
+        # A speculative pairing runs its target's expert parallelism.
+        model_config = model.deployment_architecture(config, arch).config
+    else:
+        model_config = arch.config
     if not (
         isinstance(model_config, type)
         and issubclass(model_config, DeploymentConfig)
@@ -509,6 +587,21 @@ def _expert_parallel_gap(
     ):
         return f"{arch.name} does not support expert parallelism (ep={ep})"
     return None
+
+
+def prefix_caching_turned_off(
+    config: PipelineConfig, arch: SupportedArchitecture
+) -> bool:
+    """Returns whether the serve flags turn off the prefix cache Mach serves.
+
+    An architecture that requires prefix caching off turns it off in every
+    config, and the export records whether Mach serves it anyway, so only
+    the serve flags turn it off on Mach.
+    """
+    return (
+        not config.model.kv_cache.enable_prefix_caching
+        and arch.required_arguments.get("enable_prefix_caching") is not False
+    )
 
 
 def _kv_connector_gap(
@@ -522,11 +615,12 @@ def _kv_connector_gap(
     if kind not in ("rust_tiered", "tiered", "dkv"):
         return f"the {kind} KV connector is not supported by the Mach worker"
     # The engine serves the prefix cache the artifact records, which follows
-    # the architecture (max._artifact.export.serves_prefix_caching).
+    # the architecture (max._artifact.export.serves_prefix_caching), unless
+    # the serve flags turn it off.
     if (
         not arch.prefix_caching_in_artifacts
         and arch.required_arguments.get("enable_prefix_caching") is False
-    ):
+    ) or prefix_caching_turned_off(config, arch):
         return f"the {kind} KV connector needs prefix caching"
     if kind == "dkv":
         if not connector.block_store_endpoint:
@@ -543,7 +637,7 @@ def _kv_connector_gap(
 
 
 ARTIFACT_SERVE_ARGS = frozenset(
-    {"cascade", "force_download", "served_model_name", "verbose"}
+    {"force_download", "served_model_name", "verbose"}
 )
 """The ``PipelineArgs`` fields ``max serve`` takes beside an artifact.
 
@@ -628,26 +722,26 @@ def artifact_pipeline_args(
     return PipelineArgs.model_validate(values)
 
 
-def _resolve_architecture(args: PipelineArgs) -> SupportedArchitecture | None:
-    """Resolves *args*'s main architecture as the serve paths do."""
-    PIPELINE_REGISTRY._import_custom_architectures(
-        args.runtime.custom_architectures
-    )
-    name = args.main_architecture_name
-    task = args.task
+def _resolve_architecture(
+    config: PipelineConfig,
+) -> SupportedArchitecture | None:
+    """Resolves the architecture *config* runs, as ``max export`` does.
+
+    The config, not the arguments, says whether the ModuleV3 variant serves
+    the checkpoint's encoding.
+    """
+    task = config.task
     if task == PipelineTask.UNDEFINED:
-        task = PIPELINE_REGISTRY.retrieve_pipeline_task(name)
-    return PIPELINE_REGISTRY.retrieve_architecture(
-        architecture_name=name,
-        prefer_module_v3=args.runtime.prefer_module_v3,
-        task=task,
-    )
+        task = PIPELINE_REGISTRY.retrieve_pipeline_task(
+            config.models.main_architecture_name
+        )
+    return PIPELINE_REGISTRY.architecture_for_config(config, task)
 
 
 def select_engine(
     args: PipelineArgs,
     *,
-    force_cascade: bool | None,
+    legacy: bool = False,
     exporter: Exporter,
     cache: ArtifactCache | None = None,
     artifact: Path | None = None,
@@ -656,8 +750,7 @@ def select_engine(
 
     Args:
         args: The resolved ``max serve`` arguments.
-        force_cascade: ``True`` for ``--cascade``, ``False`` for
-            ``--no-cascade``, ``None`` to pick automatically.
+        legacy: Whether ``--legacy`` asks for the legacy server.
         exporter: Exports an artifact on a cache miss.
         cache: Where exported artifacts live. ``None`` uses the default.
         artifact: The ``max export`` artifact ``--model`` names, which
@@ -668,81 +761,62 @@ def select_engine(
         The pick. A Mach pick carries the artifact to boot.
 
     Raises:
-        ValueError: If the architecture runs only on Mach and Mach doesn't
-            serve this config, or declares Mach with no cascade pipeline,
-            or Mach can't serve *artifact*.
+        ValueError: If no architecture serves *args*, only Mach serves this
+            config and Mach can't, or Mach can't serve *artifact*.
         RuntimeError: If the export fails.
     """
     if artifact is not None:
-        return _artifact_choice(args, artifact, force_cascade)
-    if force_cascade is False:
-        return EngineChoice("python", "legacy", "--no-cascade")
+        return _artifact_choice(args, artifact, legacy)
+    if legacy:
+        return EngineChoice("python", "legacy", "--legacy")
     if is_cascade_local_model_path(args.model_path):
         return EngineChoice("python", "cascade", "a cascade test fixture")
 
-    def python(reason: str, *, buildable: bool = True) -> EngineChoice:
-        # Cascade serves a MAX-engine model with the standard server's
-        # request handling and model worker. Only a model it cannot build
-        # stays on the legacy server, unless --cascade asks for cascade.
-        server: Server = "cascade" if force_cascade or buildable else "legacy"
-        return EngineChoice("python", server, reason)
-
     if os.environ.get("MAX_SERVE_DUMMY_MODEL"):
-        return python("MAX_SERVE_DUMMY_MODEL serves a dummy model")
-
-    override = os.environ.get(ENGINE_ENV)
-    if override == "python":
-        return python(f"{ENGINE_ENV}=python")
-    if override not in (None, "", "mach"):
-        raise ValueError(
-            f"{ENGINE_ENV} must be mach or python, not {override!r}."
-        )
-
-    arch = _resolve_architecture(args)
-    if arch is None:
-        return python("no MAX architecture for this model", buildable=False)
-    # --cascade picks the server, not the engine: the architecture's
-    # declaration and the Mach worker's gaps pick the engine either way.
-    engine = ServeEngine.MACH_ONLY if override == "mach" else arch.engine
-    support = cascade_support(arch, engine)
-    if support.engine == "python":
-        return python(support.reason)
-    # The cascade pipeline builds these Python workers in place of Mach's, so
-    # a model that would serve on Mach keeps cascade with them.
-    if args.model_worker_impl is not None:
         return EngineChoice(
-            "python", "cascade", "--model-worker-impl names the model worker"
-        )
-    if args.tokenizer_impl is not None and engine is not ServeEngine.MACH_ONLY:
-        return EngineChoice(
-            "python", "cascade", "--tokenizer-impl keeps the MAX model worker"
+            "python", "cascade", "MAX_SERVE_DUMMY_MODEL serves a dummy model"
         )
 
-    def unserved(reason: str) -> EngineChoice:
-        if engine is not ServeEngine.MACH_ONLY:
-            return python(reason)
-        why = (
-            f"{ENGINE_ENV}=mach asks for Mach"
-            if override == "mach"
-            else f"{arch.name} runs only on Mach"
-        )
-        raise ValueError(f"{why}, and {reason}.")
-
-    if (unavailable := _mach_unavailable_reason()) is not None:
-        return unserved(unavailable)
     config = PipelineConfig.from_args(args)
-    if (gap := mach_worker_gap(config, arch)) is not None:
-        return unserved(gap)
+    arch = _resolve_architecture(config)
+    if arch is None:
+        raise ValueError(f"MAX has no architecture for {args.model_path}.")
 
-    artifact, cached = mach_artifact(args, config, exporter, cache)
+    name = arch.name
+
+    def python(reason: str) -> EngineChoice:
+        return EngineChoice("python", "cascade", reason, architecture=name)
+
+    needs_mach = PIPELINE_REGISTRY.mach_only_reason(config, arch)
+    support = cascade_support(arch)
+    if support.engine == "python" and needs_mach is None:
+        return python(support.reason)
+
+    gap = _mach_unavailable_reason() or mach_worker_gap(config, arch)
+    if gap is not None:
+        if needs_mach is None:
+            return python(gap)
+        raise ValueError(f"{needs_mach}, and {gap}.")
+
+    try:
+        artifact, cached = mach_artifact(args, config, exporter, cache)
+    except RuntimeError as error:
+        if needs_mach is not None:
+            raise
+        raise RuntimeError(
+            f"Exporting {args.model_path} for Mach failed: {error}. Pass"
+            " --legacy to serve on the Python engine."
+        ) from error
     how = "artifact cached" if cached else "artifact exported"
-    return EngineChoice("mach", "cascade", f"{how}: {artifact}", artifact)
+    return EngineChoice(
+        "mach", "cascade", f"{how}: {artifact}", artifact, arch.name
+    )
 
 
 def _artifact_choice(
     args: PipelineArgs,
     artifact: Path,
-    force_cascade: bool | None,
+    legacy: bool,
 ) -> EngineChoice:
     """Picks Mach for a ``max export`` artifact, or says why it can't.
 
@@ -755,18 +829,23 @@ def _artifact_choice(
             f"(Mach) serves, and {reason}."
         )
 
-    if force_cascade is False:
-        raise refuse("--no-cascade serves on the standard server")
+    if legacy:
+        raise refuse("--legacy serves on the legacy server")
     if (unavailable := _mach_unavailable_reason()) is not None:
         raise refuse(unavailable)
-    arch = _resolve_architecture(args)
+    config = PipelineConfig.from_args(args)
+    arch = _resolve_architecture(config)
     if arch is None:
         raise refuse(f"MAX has no architecture for {args.model_path}")
-    gap = mach_worker_gap(PipelineConfig.from_args(args), arch)
+    gap = mach_worker_gap(config, arch)
     if gap is not None:
         raise refuse(gap)
     return EngineChoice(
-        "mach", "cascade", f"max export artifact {artifact}", artifact
+        "mach",
+        "cascade",
+        f"max export artifact {artifact}",
+        artifact,
+        arch.name,
     )
 
 
@@ -775,7 +854,7 @@ class CascadeSupport:
     """How cascade serves an architecture, from its declarations alone."""
 
     engine: Engine
-    """The engine before the Mach worker's per-config gaps are checked."""
+    """The engine before the per-config gaps are checked."""
 
     handling: str
     """What answers the request on cascade: the pipeline Mach serves
@@ -788,52 +867,27 @@ class CascadeSupport:
 STANDARD_HANDLING = "standard server handling"
 
 
-def cascade_support(
-    arch: SupportedArchitecture, engine: ServeEngine | None = None
-) -> CascadeSupport:
-    """Reports how ``max serve --cascade`` serves *arch*.
+def cascade_support(arch: SupportedArchitecture) -> CascadeSupport:
+    """Reports how ``max serve`` serves *arch* on cascade.
 
     :func:`select_engine` picks from this, and the coverage report renders
     it, so the two cannot disagree.
 
-    Args:
-        arch: The architecture.
-        engine: The engine to report for, when ``MAX_SERVE_ENGINE`` overrides
-            the declaration. ``None`` uses ``arch.engine``.
-
     Returns:
-        The engine and handling. A Mach engine may still fall back to the MAX
-        model worker for a config the Mach worker does not serve.
-
-    Raises:
-        ValueError: If *arch* has no cascade pipeline but declares Mach, or
-            *engine* asks for Mach.
+        The engine and handling. A Mach engine may still fall back to the
+        Python engine for a config the Mach worker does not serve.
     """
-    # Only MAX_SERVE_ENGINE=mach passes an engine that the declaration does
-    # not imply.
-    overridden = engine is not None and arch.engine is ServeEngine.PYTHON
-    engine = engine or arch.engine
-    if engine is ServeEngine.PYTHON:
-        return CascadeSupport(
-            "python", STANDARD_HANDLING, "not migrated to Mach"
-        )
+    gap = _architecture_gap(arch)
+    if gap is None:
+        reason = "runs only on Mach" if arch.mach_only else "text generation"
+        return CascadeSupport("mach", "CommonTextGenPipeline", reason)
     factory = arch.cascade_pipeline_factory
-    if factory is None:
-        if overridden:
-            raise ValueError(
-                f"{ENGINE_ENV}=mach asks for Mach, and {arch.name} has no "
-                "cascade pipeline."
-            )
-        raise ValueError(
-            f"{arch.name} declares Mach but no cascade pipeline factory."
-        )
-    return CascadeSupport(
-        "mach",
-        getattr(factory, "__name__", repr(factory)),
-        "runs only on Mach"
-        if engine is ServeEngine.MACH_ONLY
-        else "migrated to Mach",
+    handling = (
+        STANDARD_HANDLING
+        if factory is None
+        else getattr(factory, "__name__", repr(factory))
     )
+    return CascadeSupport("python", handling, gap)
 
 
 def mach_artifact(
@@ -866,7 +920,6 @@ def mach_artifact(
 __all__ = [
     "ARTIFACT_CACHE_ENV",
     "ARTIFACT_SERVE_ARGS",
-    "ENGINE_ENV",
     "STANDARD_HANDLING",
     "ArtifactCache",
     "CascadeSupport",
@@ -877,5 +930,6 @@ __all__ = [
     "is_artifact_path",
     "mach_artifact",
     "mach_worker_gap",
+    "prefix_caching_turned_off",
     "select_engine",
 ]

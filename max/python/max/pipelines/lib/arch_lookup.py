@@ -27,10 +27,10 @@ import os
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, TypeAlias
 
+from max.graph.weights import WeightsFormat
 from max.nn import Module
 from max.nn.legacy.layer import Module as GraphApiModule
 from max.pipelines.modeling.types import InputModality, PipelineTask
@@ -43,7 +43,7 @@ from .tokenizer import TextTokenizer
 from .weight_transform import WeightRule, WeightTransform
 
 if TYPE_CHECKING:
-    from max.graph.weights import WeightsAdapter, WeightsFormat
+    from max.graph.weights import WeightsAdapter
     from max.pipelines.context import (
         AudioContext,
         PixelContext,
@@ -95,19 +95,6 @@ class TokenizerModelConfig(Protocol):
     @property
     def huggingface_model_revision(self) -> str:
         """The revision the checkpoint was requested at."""
-
-
-class ServeEngine(str, Enum):
-    """Which engine ``max serve`` uses for an architecture by default."""
-
-    PYTHON = "python"
-    """The Python engine on the legacy server. Never picked for Mach."""
-
-    MACH = "mach"
-    """Mach on cascade when the config fits it, the Python engine otherwise."""
-
-    MACH_ONLY = "mach_only"
-    """Mach on cascade, or a startup error that names what doesn't fit."""
 
 
 _TOKENIZER_FILE_NAMES = ("tokenizer.json", "tokenizer_config.json")
@@ -519,14 +506,13 @@ class SupportedArchitecture:
     unconstrained.
     """
 
-    engine: ServeEngine = ServeEngine.PYTHON
-    """Which engine ``max serve`` uses for this architecture by default.
+    mach_only: bool = False
+    """Whether only Mach serves this architecture: the Python engine can't.
 
-    ``PYTHON`` keeps it on the Python engine. ``MACH`` serves it on Mach
-    through cascade when the config fits the Mach worker, and on the Python
-    engine otherwise. ``MACH_ONLY`` serves it only on Mach: ``max export``
-    builds its pipeline artifact for Mach, ``max serve --no-cascade`` refuses
-    it, and a config Mach can't serve fails at startup. See
+    ``max serve`` serves every text-generation architecture on Mach unless
+    the config hits a gap the Mach worker can't serve, which falls back to
+    the Python engine. A Mach-only architecture has no fallback: a gap fails
+    startup, and ``max serve --legacy`` refuses it. See
     :func:`max.pipelines.lib.serve_engine.select_engine`.
     """
 
@@ -705,19 +691,20 @@ class SupportedArchitecture:
     """
 
     cascade_pipeline_factory: Callable[[PipelineConfig], object] | None = None
-    """Optional cascade pipeline factory for this architecture.
+    """Optional cascade pipeline factory for a task other than text generation.
 
     A ``CascadePipeline`` subclass (from ``max.experimental.cascade``) that
-    accepts a :class:`PipelineConfig` in its constructor. The experimental
-    cascade server resolves the architecture and constructs
-    ``cascade_pipeline_factory(config)``, so cascade pipeline selection is
-    driven entirely by the architecture rather than by :class:`PipelineTask`.
+    accepts a :class:`PipelineConfig` in its constructor. The cascade server
+    constructs ``cascade_pipeline_factory(config)`` for the architecture, such
+    as an image-generation pipeline. Text generation needs none: cascade
+    serves it through its common text-generation pipeline.
 
     The return is annotated ``object`` rather than ``CascadePipeline`` because
     the cascade layer sits *above* :mod:`max.pipelines`; importing the base
     class here to tighten the annotation would invert that dependency (the
     cascade server narrows the constructed value back to ``CascadePipeline``).
-    ``None`` means the architecture has no cascade pipeline yet.
+    ``None`` serves the architecture through the standard server's request
+    handling, or the common text-generation pipeline on Mach.
     """
 
     pipeline_cls: type | None = None
@@ -797,6 +784,21 @@ class SupportedArchitecture:
         transform = WeightTransform(self.weight_rules(huggingface_config))
         # Checkpoints in other formats, such as GGUF, keep their adapters.
         return {**self.weight_adapters, self.default_weights_format: transform}
+
+    def artifact_adapter(
+        self, huggingface_config: PretrainedConfig
+    ) -> WeightsAdapter | None:
+        """Returns the adapter a pipeline artifact loads its checkpoint through.
+
+        An engine that boots the artifact loads safetensors checkpoints only.
+
+        Args:
+            huggingface_config: The checkpoint's config, which
+                :attr:`weight_rules` reads.
+        """
+        return self.checkpoint_adapters(
+            huggingface_config, artifact_export=True
+        ).get(WeightsFormat.safetensors)
 
     def draft_architecture(self, method: str, checkpoint_name: str) -> str:
         """Returns the registered draft architecture of a draft checkpoint.

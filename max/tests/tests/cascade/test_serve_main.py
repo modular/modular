@@ -96,9 +96,7 @@ async def test_serve_starts_rust_pool_for_rust_workers(
     monkeypatch.setattr(main, "build_router", build_router)
     with pytest.raises(_Stop):
         await main.serve_deployed(
-            PipelineArgs(),
-            Settings(),
-            ContextConfig(),
+            PipelineArgs(), Settings(), ContextConfig(), engine="python"
         )
 
     (runtime,) = runtimes
@@ -157,6 +155,7 @@ async def test_serve_deployed_serves_settings_host_and_port(
             request_body_timeout_s=7,
         ),
         ContextConfig(),
+        engine="python",
     )
 
     assert served == [("127.0.0.1", 9123)]
@@ -212,7 +211,9 @@ async def test_the_server_binds_only_after_the_pipeline_deploys(
     monkeypatch.setattr(main, "build_router", build_router)
     monkeypatch.setattr(main, "CascadeFastAPI", _App)
 
-    await main.serve_deployed(PipelineArgs(), Settings(), ContextConfig())
+    await main.serve_deployed(
+        PipelineArgs(), Settings(), ContextConfig(), engine="python"
+    )
 
     assert events == ["deploy", "serve"]
 
@@ -440,7 +441,9 @@ async def test_a_legacy_model_worker_crash_stops_the_server(
         monkeypatch, _legacy_pipeline(), SubprocessExit("model worker")
     )
     with pytest.raises(SystemExit) as exited:
-        await main.serve_deployed(PipelineArgs(), Settings(), ContextConfig())
+        await main.serve_deployed(
+            PipelineArgs(), Settings(), ContextConfig(), engine="python"
+        )
     assert exited.value.code == 1
 
 
@@ -461,7 +464,9 @@ async def test_sigterm_tears_the_legacy_model_worker_down(
         monkeypatch, _legacy_pipeline(), on_serve=sigterm
     )
     with pytest.raises(SystemExit) as exited:
-        await main.serve_deployed(PipelineArgs(), Settings(), ContextConfig())
+        await main.serve_deployed(
+            PipelineArgs(), Settings(), ContextConfig(), engine="python"
+        )
     assert exited.value.code == 128 + signal.SIGTERM
     assert calls[-1] == "lifespan exit"
 
@@ -524,6 +529,7 @@ async def test_a_legacy_pipeline_refuses_remote_workers(
             PipelineArgs(),
             Settings(),
             ContextConfig(remote_gpu_workers=("http://gpu:1",)),
+            engine="python",
         )
     assert calls == []
 

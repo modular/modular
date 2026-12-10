@@ -10,7 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Differential contract test: ``max serve`` vs ``max serve --cascade``.
+"""Differential contract test: ``max serve --legacy`` vs ``max serve``.
 
 Starts both servers on the same offline tiny checkpoint, sends the same
 requests to each, and diffs the responses. Any difference not listed in
@@ -118,7 +118,7 @@ class Server:
 
 
 def _serve(
-    cascade: bool | None,
+    cascade: bool,
     port: int,
     model_dir: str,
     weight_file: str,
@@ -130,12 +130,8 @@ def _serve(
         "-c",
         "from max._entrypoints.pipelines import main; main()",
         "serve",
-        # None passes no flag, so max serve picks the server itself.
-        *(
-            []
-            if cascade is None
-            else ["--cascade" if cascade else "--no-cascade"]
-        ),
+        # With no flag, max serve serves on cascade.
+        *([] if cascade else ["--legacy"]),
         "--model",
         model_dir,
         "--weight-path",
@@ -914,25 +910,25 @@ def test_cascade_exits_when_the_model_worker_dies() -> None:
 
 
 @pytest.mark.parametrize(
-    ("extra_args", "migrated"),
+    "extra_args",
     [
-        # The default ModuleV3 Llama architecture has migrated to Mach.
-        ([], True),
-        # The graph-API Llama architecture has not.
-        (["--no-prefer-module-v3"], False),
+        # The default ModuleV3 Llama architecture.
+        [],
+        # The graph-API Llama architecture.
+        ["--no-prefer-module-v3"],
     ],
 )
 def test_max_serve_picks_the_engine_without_a_flag(
-    extra_args: list[str], migrated: bool
+    extra_args: list[str],
 ) -> None:
-    """With no flag, ``max serve`` serves both kinds of model on cascade.
+    """With no flag, ``max serve`` serves either Llama on cascade.
 
-    A migrated model takes Mach where the Mach worker serves the config (it
-    needs a GPU) and the MAX model worker otherwise; an unmigrated model
-    takes the MAX model worker. Either way the server answers a request.
+    Text generation takes Mach where the Mach worker serves the config (it
+    needs a GPU) and the MAX model worker otherwise. Either way the server
+    answers a request.
     """
     server = _serve(
-        None,
+        True,
         _free_port(),
         _runfile(MODEL_DIR),
         _runfile(WEIGHT_FILE),
@@ -943,12 +939,10 @@ def test_max_serve_picks_the_engine_without_a_flag(
         picks = [line for line in server.log.splitlines() if "Engine: " in line]
         assert len(picks) == 1, server.log
         (pick,) = picks
-        if migrated and DEVICES != "cpu":
+        if DEVICES != "cpu":
             assert "Mach on cascade" in pick, pick
         else:
             assert "Python engine on cascade" in pick, pick
-            if not migrated:
-                assert "not migrated to Mach" in pick, pick
         status, text = _post(
             server,
             "/v1/chat/completions",
@@ -967,7 +961,7 @@ def test_max_serve_picks_the_engine_without_a_flag(
 
 
 def test_cli_surface() -> None:
-    """Cascade-only CLI knobs are gone; the contract flags still parse."""
+    """The cascade knobs are gone or hidden; --legacy picks the server."""
     legacy = subprocess.run(
         [
             sys.executable,
@@ -980,12 +974,5 @@ def test_cli_surface() -> None:
         text=True,
         check=True,
     ).stdout
-    for removed in (
-        "--cascade-transport",
-        "--cascade-local-cpu-workers",
-        "--cascade-local-gpu-workers",
-    ):
-        assert removed not in legacy
-    for kept in ("--cascade", "--no-cascade"):
-        assert kept in legacy
-    assert "--cascade-remote-cpu-workers" not in legacy
+    assert "--cascade" not in legacy
+    assert "--legacy" in legacy

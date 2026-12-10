@@ -93,7 +93,7 @@ MODELS: Mapping[str, set[str]] = {
     "LiquidAI/LFM3-1.7B": NIGHTLY | _1xB200,
     "Mapika/decider-0.8b": MACH | _1xB200,
     "Mapika/decider-2b": MACH | _1xB200,
-    "meta-llama/Llama-3.1-8B-Instruct": _1xB200 | _1xMI355,
+    "meta-llama/Llama-3.1-8B-Instruct": NIGHTLY | _1xB200 | _1xMI355,
     "meta-llama/Llama-3.1-8B-Instruct__dflash": VARIANT | _1xB200 | _1xMI355,  # TODO(SERVOPT-1168)
     "meta-llama/Llama-3.1-8B-Instruct__eagle": VARIANT | _1xB200 | _1xMI355,  # TODO(SERVOPT-1168)
     "meta-llama/Llama-3.1-8B-Instruct__modulev3": VARIANT | _1xB200 | _1xMI355,
@@ -131,7 +131,7 @@ MODELS: Mapping[str, set[str]] = {
     "Qwen/Qwen3.8-27B__modulev3": VARIANT | _2xB200,
     "Qwen/Qwen3.8-27B__rust_tiered_kvconnector": VARIANT | _1xB200 | _1xMI355,
     "RadixArk/GLM-5.3-NVFP4__hisparse_mtp_dpep": VARIANT | MACH | _8xB200,
-    "RadixArk/GLM-5.3-NVFP4__hisparse_mtp_tpep": VARIANT | MACH | _8xB200,
+    "RadixArk/GLM-5.3-NVFP4__hisparse_mtp_tpep": VARIANT | _8xB200,
     "RadixArk/GLM-5.3-NVFP4__mtp_dpep": NIGHTLY | VARIANT | MACH | _8xB200,
     "RadixArk/GLM-5.3-NVFP4__mtp_tpep": NIGHTLY | VARIANT | _8xB200,
     "RadixArk/GLM-5.3-NVFP4__pcp4_dcp4_mtp": NIGHTLY | VARIANT | MACH | _8xB200,

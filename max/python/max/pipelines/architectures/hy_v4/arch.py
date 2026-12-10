@@ -15,14 +15,10 @@
 from dataclasses import replace
 from pathlib import Path
 
-from max.experimental.cascade.pipelines.common_textgen import (
-    CommonTextGenPipeline,
-)
 from max.graph.weights import WeightsFormat
 from max.pipelines.context import TextAndVisionContext, TextContext
 from max.pipelines.lib import (
     GraphRole,
-    ServeEngine,
     SupportedArchitecture,
 )
 from max.pipelines.modeling.types import InputModality, PipelineTask
@@ -56,8 +52,7 @@ hy_v4_arch = SupportedArchitecture(
     tool_parser="hy_v4",
     reasoning_parser="hy_v4",
     format_spec=Path(__file__).parent / "formatspec.json",
-    cascade_pipeline_factory=CommonTextGenPipeline,
-    engine=ServeEngine.MACH_ONLY,
+    mach_only=True,
 )
 
 # Hy4-FP8 ships a DFly2 drafter, not MTP layers; the text backbone reuses

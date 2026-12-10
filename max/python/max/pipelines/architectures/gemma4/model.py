@@ -42,6 +42,7 @@ from max.pipelines.lib import (
     ModelOutputs,
     PipelineConfig,
     PipelineModelWithKVCache,
+    SupportedArchitecture,
     WeightEntry,
 )
 from max.pipelines.lib.graph_specs import GraphRole, GraphSpec
@@ -321,6 +322,14 @@ class Gemma3_MultiModalModel(
                 model_config, self._vision_weights_dict
             )
         return specs
+
+    @classmethod
+    def names_decoder_weights(
+        cls, config: PipelineConfig, arch: SupportedArchitecture
+    ) -> bool:
+        """Returns ``True``: the checkpoint always loads through rules."""
+        del config, arch
+        return True
 
     def _load_state_dict(self) -> dict[str, Any]:
         assert self.max_batch_size, "Expected max_batch_size to be set"

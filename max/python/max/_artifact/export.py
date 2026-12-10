@@ -32,7 +32,7 @@ from max._kv_cache_ops import (
     AttnDispatchDesc,
     MLASparseKVForm,
 )
-from max.driver import CPU, Device
+from max.driver import CPU, Device, load_devices
 from max.dtype import DType
 from max.engine import InferenceSession
 from max.graph import SymbolicDim
@@ -2266,9 +2266,9 @@ class SubprocessExporter:
     """Exports ``max serve``'s pipeline artifact in a child process.
 
     The export compiles and initializes graphs on every device. Running it
-    in a child that exits leaves the serving process with no device context
-    or buffers, so whichever server ``max serve`` then starts plans its
-    memory as it would without the export.
+    in a child that exits leaves the serving process with no buffers, so
+    whichever server ``max serve`` then starts plans its memory as it would
+    without the export.
     """
 
     format_version = str(ARTIFACT_VERSION)
@@ -2285,6 +2285,11 @@ class SubprocessExporter:
             args=(args, str(destination)),
             name="max-serve-export",
         )
+        # Each device's memory manager takes its budget from the memory free
+        # when its context opens, once. Opened after the child exits, it
+        # would count what the driver has yet to free (amdgpu frees an
+        # exited process's memory seconds later), so open them first.
+        load_devices(args.device_specs)
         logger.info("Exporting the pipeline artifact to %s", destination)
         started = time.monotonic()
         process.start()

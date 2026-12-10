@@ -42,7 +42,6 @@ def test_commands_that_compile_refuse_eager(
     assert refusal in result.output
 
 
-@pytest.mark.parametrize("command", ["serve", "generate"])
 @pytest.mark.parametrize(
     "flag",
     [
@@ -50,23 +49,20 @@ def test_commands_that_compile_refuse_eager(
         ["--prefill-context-parallel"],
     ],
 )
-def test_commands_on_max_kv_cache_refuse_context_parallelism(
-    command: str, flag: list[str]
-) -> None:
+def test_generate_refuses_context_parallelism(flag: list[str]) -> None:
     result = CliRunner().invoke(
         pipelines.main,
-        [command, "--model-path", "HuggingFaceTB/SmolLM2-135M", *flag],
+        ["generate", "--model-path", "HuggingFaceTB/SmolLM2-135M", *flag],
     )
     assert result.exit_code == 2, result.output
     assert "serve the artifact on Mach" in result.output
 
 
-@pytest.mark.parametrize("command", ["serve", "generate"])
-def test_commands_on_max_pipeline_refuse_hisparse_offload(command: str) -> None:
+def test_generate_refuses_hisparse_offload() -> None:
     result = CliRunner().invoke(
         pipelines.main,
         [
-            command,
+            "generate",
             "--model-path",
             "HuggingFaceTB/SmolLM2-135M",
             "--hisparse-offload",

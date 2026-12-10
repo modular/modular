@@ -44,9 +44,9 @@ class InputModality(str, Enum):
     """Enum representing the types of input a model architecture accepts.
 
     Used by :class:`~max.pipelines.lib.registry.SupportedArchitecture` to
-    explicitly declare what each architecture can consume.  Currently this
-    is informational only -- it drives the generated models table in the
-    docs and has no effect on architecture behavior at runtime.
+    explicitly declare what each architecture can consume. It drives the
+    generated models table in the docs, and ``max serve`` serves a model that
+    takes images on Mach only when it registers a vision encoder.
     """
 
     TEXT = "text"

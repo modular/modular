@@ -6,7 +6,7 @@ package(default_visibility = [
     "//oss/modular/max/tests:__subpackages__",
 ])
 
-# Differential contract: `max serve` vs `max serve --cascade` on the same
+# Differential contract: `max serve --legacy` vs `max serve` on the same
 # offline tiny llama checkpoint. Starts both servers as subprocesses and diffs
 # their responses; intentional differences live in the test's allowlist.
 #

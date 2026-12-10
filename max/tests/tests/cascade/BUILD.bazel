@@ -358,18 +358,19 @@ modular_py_test(
     name = "test_max_model_worker_integration",
     size = "large",
     srcs = ["test_max_model_worker_integration.py"],
+    # register_all_models imports each architecture lazily; llama3 resolves
+    # SmolLM at runtime.
+    ignore_extra_deps = ALL_ARCHITECTURES,
     tags = [
         "no-sandbox",
         "requires-network",
     ],
-    deps = [
+    deps = ALL_ARCHITECTURES + [
         "//max/python/max/driver",
         "//max/python/max/experimental/cascade",
         "//max/python/max/experimental/cascade/core",
-        # all_pipelines brings every architecture (llama3 resolves SmolLM at
-        # runtime); pipelines provides the CommonTextGenPipeline class.
         "//max/python/max/experimental/cascade/pipelines",
-        "//max/python/max/experimental/cascade/pipelines:all_pipelines",
+        "//max/python/max/experimental/cascade/workers",
         "//max/python/max/pipelines/architectures",
         "//max/python/max/pipelines/lib",
         requirement("numpy"),

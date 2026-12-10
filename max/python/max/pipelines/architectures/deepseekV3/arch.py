@@ -12,9 +12,6 @@
 # ===----------------------------------------------------------------------=== #
 """Supported architecture entry for DeepSeek-V3."""
 
-from max.experimental.cascade.pipelines.common_textgen import (
-    CommonTextGenPipeline,
-)
 from max.graph.weights import WeightsFormat
 from max.pipelines.context import TextContext
 from max.pipelines.lib import SupportedArchitecture, TextTokenizer
@@ -47,7 +44,6 @@ deepseekV3_arch = SupportedArchitecture(
     requires_max_batch_context_length=True,
     config=DeepseekV3Config,
     tool_parser=resolve_deepseekv3_tool_parser,
-    cascade_pipeline_factory=CommonTextGenPipeline,
     checkpoint_drafts={"mtp": "MTPDeepseekV3DraftModel"},
     # DeepseekV3's Eagle3 drafts declare names Kimi K2.5's fused Eagle3 graph
     # and Llama 3's Eagle3 draft register.

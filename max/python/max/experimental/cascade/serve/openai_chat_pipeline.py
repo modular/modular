@@ -521,7 +521,9 @@ class OpenAIChatCompletionPipeline(CascadePipeline):
         # client's behalf.
         if Modality.IMAGE not in self.gen_ai.supported_input_modalities():
             raise InvalidRequestError(
-                "This model takes no image_url content parts."
+                "This deployment takes no image_url content parts. If the "
+                "model takes images, pass --legacy to serve them on the "
+                "Python engine."
             )
         return await _resolve_images(req, self.settings)
 

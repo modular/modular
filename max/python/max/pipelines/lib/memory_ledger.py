@@ -589,7 +589,13 @@ def _serves_images(config: Any) -> bool:
 
 
 def _run(pipeline: Any, contexts: list[Any], dp: int, steps: int) -> None:
-    """Prefills ``contexts`` and decodes ``steps - 1`` more tokens."""
+    """Prefills ``contexts`` and runs up to ``steps - 1`` more steps.
+
+    A finished request leaves the batch, as the scheduler drops it. A step
+    can add more than one token (a block-diffusion canvas), and a request
+    stepped past its ``max_length`` reaches more KV pages than the graph's
+    lookup tables are sized for.
+    """
     from max.pipelines.modeling.types.pipeline_variants.text_generation import (
         TextGenerationInputs,
     )
@@ -600,9 +606,13 @@ def _run(pipeline: Any, contexts: list[Any], dp: int, steps: int) -> None:
         for _ in range(steps):
             batches: list[list[Any]] = [[] for _ in range(dp)]
             for ctx, r in zip(contexts, replicas, strict=True):
+                if ctx.is_done:
+                    continue
                 if not kv.contains(ctx):
                     kv.alloc_dummy(ctx, replica_idx=r)
                 batches[r].append(ctx)
+            if not any(batches):
+                break
             pipeline.execute(TextGenerationInputs(batches=batches))
         # An overlapped pipeline returns a step late: one more drains it.
         if type(pipeline).__name__.startswith("Overlap"):

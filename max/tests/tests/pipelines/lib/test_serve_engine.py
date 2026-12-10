@@ -21,6 +21,7 @@ import importlib
 import json
 import subprocess
 from collections.abc import Mapping
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -28,12 +29,25 @@ from typing import Any, cast
 import pytest
 from max._artifact import ArtifactError, HuggingFaceRef
 from max._artifact.metadata import ARTIFACT_VERSION, ArtifactMetadata
+from max.pipelines.architectures import register_all_models
 from max.pipelines.lib import (
+    PIPELINE_REGISTRY,
+    MAXModelConfig,
     PipelineArgs,
     PipelineConfig,
+    PipelineModel,
     PipelineRuntimeConfig,
-    ServeEngine,
+    SupportedArchitecture,
+    WeightTransform,
     serve_engine,
+)
+from max.pipelines.lib.config import config as config_module
+from max.pipelines.lib.interfaces.pipeline_model import (
+    GraphPipelineModelWithKVCache,
+)
+from max.pipelines.lib.pipeline_variants import spec_decode_pipeline_model
+from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
+    SpecDecodePipelineModel,
 )
 from max.pipelines.lib.registration_runtime import (
     DeploymentConfig,
@@ -41,13 +55,14 @@ from max.pipelines.lib.registration_runtime import (
 )
 from max.pipelines.lib.serve_engine import (
     ARTIFACT_CACHE_ENV,
-    ENGINE_ENV,
     ArtifactCache,
+    CascadeSupport,
     EngineChoice,
     _build_identity,
     _default_cache_root,
     _gpu_target,
     artifact_pipeline_args,
+    cascade_support,
     is_artifact_path,
     select_engine,
 )
@@ -68,8 +83,41 @@ class _Runtime:
         return None if self.has_mach else _NO_MACH
 
 
-class CommonTextGenPipeline:
-    """Stands in for cascade's common text-generation pipeline, by name."""
+class _Decoder(PipelineModel[Any, Any, Any]):
+    """Registers its decoder by role and names its weights."""
+
+    def graph_specs(self, model_config: Any) -> Any:
+        raise NotImplementedError
+
+    @classmethod
+    def names_decoder_weights(
+        cls, config: PipelineConfig, arch: SupportedArchitecture
+    ) -> bool:
+        return True
+
+
+class _UnnamedDecoder(_Decoder):
+    """Registers its decoder by role but names none of its weights."""
+
+    @classmethod
+    def names_decoder_weights(
+        cls, config: PipelineConfig, arch: SupportedArchitecture
+    ) -> bool:
+        return False
+
+
+class _UnregisteredGraph(PipelineModel[Any, Any, Any]):
+    """Compiles its graph without ``graph_specs``."""
+
+
+class _LegacyGraph(GraphPipelineModelWithKVCache[Any, Any]):
+    """Implements ``graph_specs`` but still loads through the legacy hook."""
+
+    def graph_specs(self, model_config: Any) -> Any:
+        raise NotImplementedError
+
+    def _build_graph_for_compile(self, *args: Any) -> Any:
+        raise NotImplementedError
 
 
 class _Exporter:
@@ -88,6 +136,16 @@ class _Exporter:
 
 def _config(**dumped: Any) -> PipelineConfig:
     """A stand-in for the resolved config the cache key reads."""
+    model = SimpleNamespace(
+        huggingface_weight_repo=SimpleNamespace(
+            repo_id="org/model", revision="main"
+        ),
+        decode_context_parallel_degree=dumped.get("dcp", 1),
+        prefill_context_parallel=None,
+        kv_cache=SimpleNamespace(
+            hisparse_offload=dumped.get("hisparse", False)
+        ),
+    )
     return cast(
         PipelineConfig,
         SimpleNamespace(
@@ -95,18 +153,24 @@ def _config(**dumped: Any) -> PipelineConfig:
                 "runtime": {"disable_overlap": False},
                 **dumped,
             },
-            model=SimpleNamespace(
-                huggingface_weight_repo=SimpleNamespace(
-                    repo_id="org/model", revision="main"
-                )
-            ),
+            models=SimpleNamespace(get={"main": model}.get),
+            model=model,
         ),
     )
 
 
+class _ComponentPipelineConfig:
+    """A diffusion pipeline's resolved config: components, no main model."""
+
+    models = SimpleNamespace(get={}.get)
+
+    @property
+    def model(self) -> object:
+        raise ValueError("No main model configured.")
+
+
 @pytest.fixture(autouse=True)
 def _offline(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv(ENGINE_ENV, raising=False)
     monkeypatch.delenv("MAX_SERVE_DUMMY_MODEL", raising=False)
     monkeypatch.setattr(serve_engine, "_gpu_target", lambda: "B200")
     monkeypatch.setattr(serve_engine, "_build_identity", lambda: "b1")
@@ -124,18 +188,20 @@ def no_config_gap(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _use_arch(
     monkeypatch: pytest.MonkeyPatch,
-    engine: ServeEngine | None,
-    factory: object = CommonTextGenPipeline,
+    *,
+    mach_only: bool = False,
+    task: PipelineTask = PipelineTask.TEXT_GENERATION,
+    images: bool = False,
 ) -> None:
-    arch = (
-        None
-        if engine is None
-        else SimpleNamespace(
-            name="SomeForCausalLM",
-            engine=engine,
-            cascade_pipeline_factory=factory,
-            task=PipelineTask.TEXT_GENERATION,
-        )
+    arch = SimpleNamespace(
+        name="SomeForCausalLM",
+        mach_only=mach_only,
+        cascade_pipeline_factory=None,
+        task=task,
+        pipeline_model=_Decoder,
+        modules={"decoder": object},
+        input_modalities={InputModality.TEXT}
+        | ({InputModality.IMAGE} if images else set()),
     )
     monkeypatch.setattr(serve_engine, "_resolve_architecture", lambda a: arch)
 
@@ -144,7 +210,7 @@ def _select(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     *,
-    force_cascade: bool | None = None,
+    legacy: bool = False,
     runtime: _Runtime | None = None,
     exporter: _Exporter | None = None,
     model_path: str = "org/model",
@@ -156,20 +222,18 @@ def _select(
     )
     return select_engine(
         PipelineArgs(model_path=model_path, **(flags or {})),
-        force_cascade=force_cascade,
+        legacy=legacy,
         exporter=exporter or _Exporter(),
         cache=ArtifactCache(tmp_path),
         artifact=artifact,
     )
 
 
-def test_no_cascade_is_legacy_without_probing(
+def test_legacy_is_legacy_without_probing(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     runtime = _Runtime()
-    choice = _select(
-        tmp_path, monkeypatch, force_cascade=False, runtime=runtime
-    )
+    choice = _select(tmp_path, monkeypatch, legacy=True, runtime=runtime)
     assert (choice.engine, choice.server) == ("python", "legacy")
     assert runtime.probes == 0
 
@@ -181,146 +245,155 @@ def test_a_cascade_fixture_stays_on_cascade(
     assert (choice.engine, choice.server) == ("python", "cascade")
 
 
-def test_an_unknown_architecture_stays_on_legacy(
+def test_an_unknown_architecture_fails(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    # Cascade cannot build a pipeline without an architecture, so the
-    # automatic pick leaves the model on the legacy server and says so.
-    _use_arch(monkeypatch, None)
-    choice = _select(tmp_path, monkeypatch)
-    assert (choice.engine, choice.server) == ("python", "legacy")
-    assert "legacy server" in choice.describe("some-org/some-llm")
-
-
-def test_an_unmigrated_architecture_is_python_on_cascade(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    # With no flag, every model cascade can build serves on cascade: the
-    # MAX model worker when the architecture has not migrated to Mach.
-    _use_arch(monkeypatch, ServeEngine.PYTHON)
-    runtime = _Runtime()
-    choice = _select(tmp_path, monkeypatch, runtime=runtime)
-    assert (choice.engine, choice.server) == ("python", "cascade")
-    assert choice.reason == "not migrated to Mach"
-    assert "on cascade" in choice.describe("some-org/some-llm")
-    assert runtime.probes == 0
-
-
-def test_cascade_keeps_an_unmigrated_model_on_the_python_engine(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    # --cascade picks the server; the declaration still picks the engine.
-    _use_arch(monkeypatch, ServeEngine.PYTHON)
-    exporter = _Exporter()
-    choice = _select(
-        tmp_path, monkeypatch, force_cascade=True, exporter=exporter
-    )
-    assert (choice.engine, choice.server) == ("python", "cascade")
-    assert choice.reason == "not migrated to Mach"
-    assert not exporter.exports
-
-
-def test_cascade_keeps_the_config_gap(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    _use_arch(monkeypatch, ServeEngine.MACH)
-    monkeypatch.setattr(
-        serve_engine, "mach_worker_gap", lambda c, a: "LoRA is not supported"
-    )
-    choice = _select(tmp_path, monkeypatch, force_cascade=True)
-    assert (choice.engine, choice.server) == ("python", "cascade")
-    assert choice.reason == "LoRA is not supported"
-
-
-def test_cascade_serves_a_migrated_model_on_mach(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, no_config_gap: None
-) -> None:
-    _use_arch(monkeypatch, ServeEngine.MACH)
-    choice = _select(tmp_path, monkeypatch, force_cascade=True)
-    assert (choice.engine, choice.server) == ("mach", "cascade")
-    assert choice.artifact is not None
-
-
-def test_cascade_keeps_the_max_worker_without_mach(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    _use_arch(monkeypatch, ServeEngine.MACH)
-    exporter = _Exporter()
-    choice = _select(
-        tmp_path,
-        monkeypatch,
-        force_cascade=True,
-        runtime=_Runtime(False),
-        exporter=exporter,
-    )
-    assert (choice.engine, choice.server) == ("python", "cascade")
-    assert choice.reason == _NO_MACH
-    assert not exporter.exports
+    monkeypatch.setattr(serve_engine, "_resolve_architecture", lambda a: None)
+    with pytest.raises(ValueError, match="no architecture for org/model"):
+        _select(tmp_path, monkeypatch)
 
 
 @pytest.mark.parametrize(
-    ("args", "reason"),
+    ("arch", "reason"),
     [
         (
-            {"model_worker_impl": "pkg.mod:Worker"},
-            "--model-worker-impl names the model worker",
+            {"task": PipelineTask.EMBEDDINGS_GENERATION},
+            "the Mach worker serves text generation, not embeddings_generation",
         ),
         (
-            {"tokenizer_impl": "pkg.mod:Tokenizer"},
-            "--tokenizer-impl keeps the MAX model worker",
+            {"images": True},
+            "SomeForCausalLM takes images but registers no vision encoder for"
+            " the Mach worker",
         ),
     ],
 )
-@pytest.mark.parametrize("force_cascade", [True, None])
-def test_cascade_worker_overrides_skip_the_export(
+def test_an_architecture_gap_is_python_on_cascade(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    args: dict[str, str],
+    arch: dict[str, Any],
     reason: str,
-    force_cascade: bool | None,
 ) -> None:
-    # A migrated model keeps cascade with the named worker, flag or not.
-    _use_arch(monkeypatch, ServeEngine.MACH)
-    exporter = _Exporter()
-    choice = _select(
-        tmp_path,
-        monkeypatch,
-        force_cascade=force_cascade,
-        exporter=exporter,
-        flags=args,
-    )
+    _use_arch(monkeypatch, **arch)
+    runtime = _Runtime()
+    choice = _select(tmp_path, monkeypatch, runtime=runtime)
     assert (choice.engine, choice.server) == ("python", "cascade")
     assert choice.reason == reason
-    assert not exporter.exports
-
-
-def test_a_worker_override_serves_an_unmigrated_model_on_cascade(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    _use_arch(monkeypatch, ServeEngine.PYTHON)
-    choice = _select(
-        tmp_path, monkeypatch, flags={"model_worker_impl": "pkg.mod:Worker"}
+    assert choice.describe("some-org/some-llm") == (
+        f"Engine: some-org/some-llm → Python engine on cascade: {reason}"
+        " [SomeForCausalLM]"
     )
-    assert (choice.engine, choice.server) == ("python", "cascade")
+    assert runtime.probes == 0
 
 
-def test_cascade_keeps_other_pipelines_on_the_python_engine(
+@pytest.mark.parametrize(
+    ("encoding", "variant"),
+    [
+        ("bfloat16", "LlamaForCausalLM_ModuleV3"),
+        ("float8_e4m3fn", "LlamaForCausalLM"),
+    ],
+)
+def test_the_pick_reads_the_architecture_the_config_resolves_to(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    encoding: str,
+    variant: str,
+) -> None:
+    # ModuleV3 Llama serves no FP8 checkpoint, so an FP8 config resolves to
+    # the graph API variant, which is what max export builds.
+    register_all_models()
+    name = "LlamaForCausalLM"
+    checkpoint = cast(
+        MAXModelConfig,
+        SimpleNamespace(
+            quantization_encoding=encoding, _resolved_dtype_cast=(None, None)
+        ),
+    )
+    model = SimpleNamespace(
+        pipeline_stage=None,
+        decode_context_parallel_degree=1,
+        prefill_context_parallel=None,
+        kv_cache=SimpleNamespace(hisparse_offload=False),
+    )
+    config = SimpleNamespace(
+        models=SimpleNamespace(
+            main_architecture_name=name, get={"main": model}.get
+        ),
+        runtime=SimpleNamespace(
+            prefer_module_v3=config_module._resolve_prefer_module_v3(
+                True, {"main": checkpoint}, name, PipelineTask.TEXT_GENERATION
+            )
+        ),
+        task=PipelineTask.UNDEFINED,
+        speculative=None,
+        model=model,
+        draft_model=None,
+    )
+    monkeypatch.setattr(
+        serve_engine,
+        "PipelineConfig",
+        SimpleNamespace(from_args=lambda args: config),
+    )
+    picked: list[SupportedArchitecture] = []
+
+    def spy(arch: SupportedArchitecture) -> CascadeSupport:
+        picked.append(arch)
+        return cascade_support(arch)
+
+    monkeypatch.setattr(serve_engine, "cascade_support", spy)
+    choice = _select(tmp_path, monkeypatch, runtime=_Runtime(has_mach=False))
+    resolved = PIPELINE_REGISTRY.architecture_for_config(
+        cast(PipelineConfig, config), PipelineTask.TEXT_GENERATION
+    )
+    assert resolved is not None and resolved.name == variant
+    assert picked == [resolved]
+    assert choice.reason == _NO_MACH
+
+
+def test_a_pipeline_without_a_main_model_serves_on_the_python_engine(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    _use_arch(monkeypatch, ServeEngine.PYTHON, factory=object())
-    choice = _select(tmp_path, monkeypatch, force_cascade=True)
+    _use_arch(monkeypatch, task=PipelineTask.PIXEL_GENERATION)
+    monkeypatch.setattr(
+        serve_engine,
+        "PipelineConfig",
+        SimpleNamespace(from_args=lambda args: _ComponentPipelineConfig()),
+    )
+    choice = _select(tmp_path, monkeypatch)
     assert (choice.engine, choice.server) == ("python", "cascade")
+    assert choice.reason == (
+        "the Mach worker serves text generation, not pixel_generation"
+    )
+    assert (
+        PIPELINE_REGISTRY.mach_only_reason(
+            cast(PipelineConfig, _ComponentPipelineConfig()), None
+        )
+        is None
+    )
 
 
-def test_a_mach_architecture_exports_once_then_boots_the_cache(
+def test_a_named_tokenizer_keeps_mach(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, no_config_gap: None
 ) -> None:
-    _use_arch(monkeypatch, ServeEngine.MACH)
+    _use_arch(monkeypatch)
+    choice = _select(
+        tmp_path, monkeypatch, flags={"tokenizer_impl": "pkg.mod:Tokenizer"}
+    )
+    assert (choice.engine, choice.server) == ("mach", "cascade")
+
+
+def test_a_text_architecture_exports_once_then_boots_the_cache(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, no_config_gap: None
+) -> None:
+    _use_arch(monkeypatch)
     exporter = _Exporter()
 
     first = _select(tmp_path, monkeypatch, exporter=exporter)
     assert (first.engine, first.server) == ("mach", "cascade")
     assert first.reason.startswith("artifact exported")
+    assert first.describe("org/model").startswith(
+        "Engine: org/model → Mach on cascade (artifact exported: "
+    )
+    assert first.describe("org/model").endswith(") [SomeForCausalLM]")
     assert first.artifact is not None and first.artifact.read_bytes()
 
     second = _select(tmp_path, monkeypatch, exporter=exporter)
@@ -331,10 +404,10 @@ def test_a_mach_architecture_exports_once_then_boots_the_cache(
     assert [p.name for p in tmp_path.iterdir()] == [first.artifact.parent.name]
 
 
-def test_a_mach_architecture_falls_back_in_a_build_without_mach(
+def test_a_text_architecture_falls_back_in_a_build_without_mach(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    _use_arch(monkeypatch, ServeEngine.MACH)
+    _use_arch(monkeypatch)
     exporter = _Exporter()
     choice = _select(
         tmp_path, monkeypatch, runtime=_Runtime(False), exporter=exporter
@@ -344,28 +417,31 @@ def test_a_mach_architecture_falls_back_in_a_build_without_mach(
     assert not exporter.exports
 
 
+@pytest.mark.parametrize(
+    ("mach_only", "message"),
+    [
+        (False, "boom. Pass --legacy to serve on the Python engine.$"),
+        (True, "^boom$"),
+    ],
+)
 def test_a_failed_export_fails_startup(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, no_config_gap: None
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    no_config_gap: None,
+    mach_only: bool,
+    message: str,
 ) -> None:
-    _use_arch(monkeypatch, ServeEngine.MACH)
-    with pytest.raises(RuntimeError, match="boom"):
+    _use_arch(monkeypatch, mach_only=mach_only)
+    with pytest.raises(RuntimeError, match=message):
         _select(tmp_path, monkeypatch, exporter=_Exporter("boom"))
     # A failed export leaves no partial artifact behind.
     assert not list(tmp_path.iterdir())
 
 
-def test_a_mach_architecture_without_a_cascade_pipeline_fails(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    _use_arch(monkeypatch, ServeEngine.MACH, factory=None)
-    with pytest.raises(ValueError, match="no cascade pipeline factory"):
-        _select(tmp_path, monkeypatch)
-
-
 def test_a_config_gap_falls_back_before_exporting(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    _use_arch(monkeypatch, ServeEngine.MACH)
+    _use_arch(monkeypatch)
     monkeypatch.setattr(
         serve_engine, "mach_worker_gap", lambda c, a: "LoRA is not supported"
     )
@@ -379,48 +455,43 @@ def test_a_config_gap_falls_back_before_exporting(
 def test_a_mach_only_architecture_fails_on_a_miss(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    _use_arch(monkeypatch, ServeEngine.MACH_ONLY)
+    _use_arch(monkeypatch, mach_only=True)
     with pytest.raises(ValueError, match=f"runs only on Mach, and {_NO_MACH}"):
         _select(tmp_path, monkeypatch, runtime=_Runtime(False))
 
 
-def test_engine_env_mach_forces_an_unmigrated_architecture(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, no_config_gap: None
+@pytest.mark.parametrize(
+    ("config", "reason"),
+    [
+        ({"dcp": 2}, "context parallelism runs only on Mach"),
+        ({"hisparse": True}, "HiSparse offload runs only on Mach"),
+    ],
+)
+def test_what_only_mach_serves_takes_mach_or_fails(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    config: dict[str, Any],
+    reason: str,
 ) -> None:
-    _use_arch(monkeypatch, ServeEngine.PYTHON)
-    monkeypatch.setenv(ENGINE_ENV, "mach")
-    assert _select(tmp_path, monkeypatch, exporter=_Exporter()).engine == "mach"
-    with pytest.raises(ValueError, match=f"{ENGINE_ENV}=mach"):
-        _select(tmp_path, monkeypatch, runtime=_Runtime(False))
-
-
-def test_engine_env_mach_names_itself_without_a_pipeline(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    _use_arch(monkeypatch, ServeEngine.PYTHON, factory=None)
-    monkeypatch.setenv(ENGINE_ENV, "mach")
-    with pytest.raises(
-        ValueError,
-        match=f"{ENGINE_ENV}=mach asks for Mach, and SomeForCausalLM has no",
-    ):
-        _select(tmp_path, monkeypatch, force_cascade=True)
-
-
-def test_engine_env_python_keeps_a_mach_architecture_on_python(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    _use_arch(monkeypatch, ServeEngine.MACH_ONLY)
-    monkeypatch.setenv(ENGINE_ENV, "python")
-    exporter = _Exporter()
-    assert _select(tmp_path, monkeypatch, exporter=exporter).engine == "python"
-    assert not exporter.exports
+    _use_arch(monkeypatch, images=True)
+    monkeypatch.setattr(
+        serve_engine,
+        "PipelineConfig",
+        SimpleNamespace(from_args=lambda args: _config(**config)),
+    )
+    monkeypatch.setattr(
+        serve_engine, "mach_worker_gap", lambda c, a: "LoRA is not supported"
+    )
+    with pytest.raises(ValueError, match=f"{reason}, and LoRA"):
+        _select(tmp_path, monkeypatch)
+    monkeypatch.setattr(serve_engine, "mach_worker_gap", lambda c, a: None)
+    assert _select(tmp_path, monkeypatch).engine == "mach"
 
 
 def test_an_artifact_boots_on_mach_without_exporting(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, no_config_gap: None
 ) -> None:
-    # Neither the declaration nor a cascade factory matters for an artifact.
-    _use_arch(monkeypatch, ServeEngine.PYTHON, factory=None)
+    _use_arch(monkeypatch)
     exporter = _Exporter()
     artifact = tmp_path / "model.m"
     choice = _select(
@@ -432,28 +503,28 @@ def test_an_artifact_boots_on_mach_without_exporting(
 
 
 @pytest.mark.parametrize(
-    ("force_cascade", "has_mach", "gap", "reason"),
+    ("legacy", "has_mach", "gap", "reason"),
     [
-        (False, True, None, "--no-cascade"),
-        (None, False, None, _NO_MACH),
-        (None, True, "the Mach worker needs a GPU", "needs a GPU"),
+        (True, True, None, "--legacy"),
+        (False, False, None, _NO_MACH),
+        (False, True, "the Mach worker needs a GPU", "needs a GPU"),
     ],
 )
 def test_an_artifact_never_falls_back_to_the_python_engine(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    force_cascade: bool | None,
+    legacy: bool,
     has_mach: bool,
     gap: str | None,
     reason: str,
 ) -> None:
-    _use_arch(monkeypatch, ServeEngine.MACH)
+    _use_arch(monkeypatch)
     monkeypatch.setattr(serve_engine, "mach_worker_gap", lambda c, a: gap)
     with pytest.raises(ValueError, match=f"max export artifact.*{reason}"):
         _select(
             tmp_path,
             monkeypatch,
-            force_cascade=force_cascade,
+            legacy=legacy,
             runtime=_Runtime(has_mach),
             artifact=tmp_path / "model.m",
         )
@@ -478,7 +549,7 @@ def _write_artifact(
         export_inputs={
             "pipeline": pipeline.model_dump(
                 mode="json",
-                exclude={"cascade", "config_file", "section_name"},
+                exclude={"config_file", "section_name"},
             ),
             **inputs,
         },
@@ -544,15 +615,6 @@ def test_artifact_args_refuse_an_artifact_serve_cannot_boot(
         artifact_pipeline_args(artifact)
 
 
-def test_engine_env_rejects_other_values(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    _use_arch(monkeypatch, ServeEngine.MACH)
-    monkeypatch.setenv(ENGINE_ENV, "rust")
-    with pytest.raises(ValueError, match="mach or python"):
-        _select(tmp_path, monkeypatch)
-
-
 def test_cache_key_ignores_overlap_but_tracks_its_inputs(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -578,6 +640,12 @@ def test_cache_key_ignores_overlap_but_tracks_its_inputs(
             _config(models={"main": {"kv_cache": {"page_size": 64}}}), "1"
         )
         != no_tier
+    )
+    # The engine pins the HiSparse host mirror at boot.
+    mirror = {"hisparse_host_gb": 64}
+    assert (
+        cache.key(_config(models={"main": {"kv_cache": mirror}}), "1")
+        == no_tier
     )
     assert cache.key(_config(), "2") != base
     monkeypatch.setattr(serve_engine, "_gpu_target", lambda: "MI355")
@@ -695,6 +763,10 @@ def _gap_config(**overrides: Any) -> PipelineConfig:
     """A config the Mach worker serves, with *overrides* replacing fields."""
     connector = overrides.pop("connector", {})
     model = SimpleNamespace(
+        weight_path=overrides.pop(
+            "weight_path", [Path("model-00001-of-00002.safetensors")]
+        ),
+        huggingface_config=SimpleNamespace(),
         default_device_spec=SimpleNamespace(device_type="gpu"),
         device_specs=[object()] * overrides.pop("devices", 8),
         data_parallel_degree=overrides.pop("dp", 1),
@@ -703,11 +775,15 @@ def _gap_config(**overrides: Any) -> PipelineConfig:
                 type=SimpleNamespace(value=connector.get("type", "null")),
                 block_store_endpoint=connector.get("block_store_endpoint"),
                 host_offload_max_gb=connector.get("host_offload_max_gb"),
-            )
+            ),
+            enable_prefix_caching=overrides.pop("prefix_caching", True),
+            hisparse_offload=overrides.pop("hisparse", False),
+            hisparse_host_gb=overrides.pop("hisparse_host_gb", None),
         ),
     )
     fields: dict[str, Any] = {
         "model": model,
+        "draft_model": None,
         "speculative": None,
         "runtime": SimpleNamespace(ep_size=overrides.pop("ep", 1)),
         "lora": None,
@@ -734,6 +810,7 @@ def _gap_arch(**overrides: Any) -> Any:
         "task": PipelineTask.TEXT_GENERATION,
         "input_modalities": {InputModality.TEXT},
         "modules": {"decoder": object},
+        "pipeline_model": _Decoder,
         "config": object,
         "prefix_caching_in_artifacts": False,
         "required_arguments": {},
@@ -768,6 +845,37 @@ def test_mach_worker_gap_names_unsupported_features() -> None:
     assert "text generation" in str(
         serve_engine.mach_worker_gap(config(), embeddings)
     )
+
+
+def test_mach_worker_gap_refuses_block_diffusion() -> None:
+    # The engine boots a block-diffusion artifact only with flags the worker
+    # doesn't pass, so it serves on the Python engine.
+    denoiser = {"decoder": object, "block_diffusion": object}
+    gap = serve_engine.mach_worker_gap(
+        _gap_config(), _gap_arch(modules=denoiser)
+    )
+    assert gap == "the Mach worker does not serve block diffusion yet"
+
+
+def test_mach_worker_gap_needs_a_hisparse_host_mirror_size() -> None:
+    gap = serve_engine.mach_worker_gap
+    assert gap(_gap_config(hisparse=True), _gap_arch()) == (
+        "--hisparse-offload needs --hisparse-host-gb, the host mirror size"
+    )
+    sized = _gap_config(hisparse=True, hisparse_host_gb=64.0)
+    assert gap(sized, _gap_arch()) is None
+
+
+def test_mach_worker_gap_needs_safetensors_weights() -> None:
+    gap = serve_engine.mach_worker_gap
+    arch = _gap_arch()
+    gguf = [Path("llama-3.1-8b-instruct-q4_k_m.gguf")]
+    assert gap(_gap_config(weight_path=gguf), arch) == (
+        "the Mach engine loads safetensors weights, not"
+        " llama-3.1-8b-instruct-q4_k_m.gguf"
+    )
+    draft = SimpleNamespace(weight_path=gguf)
+    assert "q4_k_m.gguf" in str(gap(_gap_config(draft_model=draft), arch))
 
 
 def test_mach_worker_gap_needs_a_vision_encoder_for_images() -> None:
@@ -841,6 +949,27 @@ def test_mach_worker_gap_serves_single_node_expert_parallelism() -> None:
     )
 
 
+def test_a_spec_decode_pairing_serves_its_targets_expert_parallelism(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def gap(target_config: type) -> str | None:
+        pairing = SimpleNamespace(target=_gap_arch(config=target_config))
+        monkeypatch.setattr(
+            spec_decode_pipeline_model._Pairing,
+            "from_pipeline_config",
+            lambda config: pairing,
+        )
+        return serve_engine._expert_parallel_gap(
+            _gap_config(ep=8),
+            _gap_arch(name="Arch+mtp", pipeline_model=SpecDecodePipelineModel),
+        )
+
+    assert gap(_ExpertParallelConfig) is None
+    assert gap(DeploymentConfig) == (
+        "Arch+mtp does not support expert parallelism (ep=8)"
+    )
+
+
 def test_mach_worker_gap_serves_the_engine_kv_tiers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -859,7 +988,13 @@ def test_mach_worker_gap_serves_the_engine_kv_tiers(
         required_arguments={"enable_prefix_caching": False},
         prefix_caching_in_artifacts=True,
     )
-    assert gap(_gap_config(connector=tiered), in_artifacts) is None
+    assert (
+        gap(_gap_config(connector=tiered, prefix_caching=False), in_artifacts)
+        is None
+    )
+    assert "needs prefix caching" in str(
+        gap(_gap_config(connector=tiered, prefix_caching=False), arch)
+    )
     assert "local KV connector" in str(
         gap(_gap_config(connector={"type": "local"}), arch)
     )
@@ -868,11 +1003,108 @@ def test_mach_worker_gap_serves_the_engine_kv_tiers(
     monkeypatch.setattr(serve_engine.sys, "platform", "linux")
     monkeypatch.setattr(serve_engine.platform, "machine", lambda: "x86_64")
     assert gap(_gap_config(connector=dkv), arch) is None
+    assert "needs prefix caching" in str(
+        gap(_gap_config(connector=dkv, prefix_caching=False), arch)
+    )
     assert "block_store_endpoint" in str(
         gap(_gap_config(connector={"type": "dkv"}), arch)
     )
     monkeypatch.setattr(serve_engine.platform, "machine", lambda: "aarch64")
     assert "x86_64" in str(gap(_gap_config(connector=dkv), arch))
+
+
+def test_mach_worker_gap_needs_a_decoder_graph_by_role() -> None:
+    gap = serve_engine.mach_worker_gap
+    assert gap(_gap_config(), _gap_arch(pipeline_model=_Decoder)) is None
+    assert (
+        serve_engine._architecture_gap(
+            _gap_arch(pipeline_model=SpecDecodePipelineModel)
+        )
+        is None
+    )
+    for unregistered in (None, _UnregisteredGraph, _LegacyGraph):
+        assert "registers no decoder graph by role" in str(
+            gap(_gap_config(), _gap_arch(pipeline_model=unregistered))
+        )
+
+
+_UNNAMED = (
+    "names no checkpoint weights for its decoder graph, which the Mach engine"
+    " loads by name"
+)
+
+
+def _registered(name: str, *, module_v3: bool) -> SupportedArchitecture:
+    register_all_models()
+    arch = PIPELINE_REGISTRY.retrieve_architecture(
+        name, prefer_module_v3=module_v3
+    )
+    assert arch is not None
+    return arch
+
+
+def test_mach_worker_gap_needs_named_decoder_weights() -> None:
+    gap = serve_engine.mach_worker_gap
+    # The graph-API Llama loads safetensors through an adapter function.
+    graph_api = _registered("LlamaForCausalLM", module_v3=False)
+    assert gap(_gap_config(), graph_api) == f"LlamaForCausalLM {_UNNAMED}"
+    rules = replace(graph_api, use_weight_rules=True, weight_rules=lambda c: ())
+    assert gap(_gap_config(), rules) is None
+    module_v3 = _registered("LlamaForCausalLM", module_v3=True)
+    assert gap(_gap_config(), module_v3) is None
+    assert _UNNAMED in str(
+        gap(_gap_config(), _gap_arch(pipeline_model=_UnnamedDecoder))
+    )
+
+
+class _NamedDraftConfig:
+    """A legacy draft's config class, whose builder names its weights."""
+
+    @classmethod
+    def weight_entries(cls, context: object, config: object) -> list[object]:
+        raise NotImplementedError
+
+
+def _pair(
+    monkeypatch: pytest.MonkeyPatch, target: type, draft: SimpleNamespace
+) -> None:
+    pairing = SimpleNamespace(
+        target=_gap_arch(pipeline_model=target), draft=draft
+    )
+    monkeypatch.setattr(
+        spec_decode_pipeline_model._Pairing,
+        "from_pipeline_config",
+        lambda config: pairing,
+    )
+
+
+def test_mach_worker_gap_needs_a_spec_decode_pairing_to_name_both(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def gap() -> str | None:
+        return serve_engine.mach_worker_gap(
+            _gap_config(speculative=_spec()),
+            _gap_arch(name="Arch+mtp", pipeline_model=SpecDecodePipelineModel),
+        )
+
+    legacy = {"draft": None, "pipeline_model": None}
+    _pair(monkeypatch, _Decoder, SimpleNamespace(**legacy, config=object))
+    assert gap() == f"Arch+mtp {_UNNAMED}"
+    named = SimpleNamespace(**legacy, config=_NamedDraftConfig)
+    _pair(monkeypatch, _Decoder, named)
+    assert gap() is None
+    _pair(monkeypatch, _UnnamedDecoder, named)
+    assert gap() == f"Arch+mtp {_UNNAMED}"
+
+    def registered(adapter: object) -> SimpleNamespace:
+        return SimpleNamespace(
+            draft=object(), artifact_adapter=lambda config: adapter
+        )
+
+    _pair(monkeypatch, _Decoder, registered(WeightTransform(())))
+    assert gap() is None
+    _pair(monkeypatch, _Decoder, registered(lambda state_dict: state_dict))
+    assert gap() == f"Arch+mtp {_UNNAMED}"
 
 
 _CACHE_ENVS = (

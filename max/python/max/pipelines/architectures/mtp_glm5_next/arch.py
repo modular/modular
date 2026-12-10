@@ -14,14 +14,10 @@
 
 from __future__ import annotations
 
-from max.experimental.cascade.pipelines.common_textgen import (
-    CommonTextGenPipeline,
-)
 from max.graph.weights import WeightsFormat
 from max.pipelines.context import TextContext
 from max.pipelines.lib import (
     GraphRole,
-    ServeEngine,
     SupportedArchitecture,
     TextTokenizer,
 )
@@ -57,9 +53,8 @@ mtp_glm5_next_draft_arch = SupportedArchitecture(
     # step replays under capture like any decode step. Eager, the fused step
     # is launch-bound.
     supports_device_graph_capture=True,
-    # Documents that only Mach serves this draft. Nothing reads it: serving
-    # never runs a draft alone, and the fused `+mtp` architecture copies the
-    # target's mark.
-    cascade_pipeline_factory=CommonTextGenPipeline,
-    engine=ServeEngine.MACH_ONLY,
+    # Only Mach serves this draft, which keeps it out of the models table.
+    # Serving never runs a draft alone, and the fused `+mtp` architecture
+    # copies the target's mark.
+    mach_only=True,
 )

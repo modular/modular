@@ -128,6 +128,7 @@ from .role_contracts import DecoderInputs, DecoderOutputs, VisionInputs
 from .weight_transform import CheckpointRole, WeightEntry, WeightTransform
 
 if TYPE_CHECKING:
+    from .arch_lookup import SupportedArchitecture
     from .config import PipelineConfig
     from .memory_plan import MemoryPlan
 
@@ -692,6 +693,17 @@ class GraphApiDecoderPipelineModel(
 
     def _hf_config_for_weights(self) -> AutoConfig | None:
         return self.huggingface_config
+
+    @classmethod
+    def names_decoder_weights(
+        cls, config: PipelineConfig, arch: SupportedArchitecture
+    ) -> bool:
+        """Returns whether the checkpoint loads through rules.
+
+        :meth:`_load_state_dict` names the decoder's weights only then.
+        """
+        adapter = arch.artifact_adapter(config.model.huggingface_config)
+        return isinstance(adapter, WeightTransform)
 
     def _load_state_dict(self) -> dict[str, Any]:
         """Loads the checkpoint through the architecture's adapter.

@@ -114,6 +114,7 @@ MODEL_RECIPES = CaseInsensitiveDict({
     "meta-llama/Llama-3.1-8B-Instruct__modulev3": "max/pipelines/architectures/llama3_modulev3/recipes/llama31_8b.yaml",
     "meta-llama/Llama-3.1-8B-Instruct__rust_tiered_kvconnector": "max/pipelines/architectures/llama3/recipes/llama31_8b_rust_tiered_kvconnector.yaml",
     "nvidia/GLM-5.2-NVFP4__mtp_tpep": "max/pipelines/architectures/glm5_1_modulev3/recipes/glm_5_2_fp8_tp_ep_8x_b200_mtp.yaml",
+    "RadixArk/GLM-5.3-NVFP4__hisparse_mtp_tpep": "max/pipelines/architectures/glm5_1_modulev3/recipes/glm_5_3_nvfp4_tp_ep_8x_b200_hisparse.yaml",
     "RadixArk/GLM-5.3-NVFP4__mtp_tpep": "max/pipelines/architectures/glm5_1_modulev3/recipes/glm_5_3_nvfp4_tp_ep_8x_b200.yaml",
     "zai-org/GLM-5.3__fp8_tpep_mi355": "max/pipelines/architectures/glm5_1_modulev3/recipes/glm_5_3_fp8_tp_ep_8x_mi355.yaml",
     "moonshotai/Kimi-K3": "max/pipelines/architectures/kimi_k3_modulev3/recipes/tp8_mxfp4_fp8kv_8x_mi355.yaml",
@@ -173,7 +174,6 @@ class RecipeConfig(BaseModel):
 
         num_speculative_tokens: int | None = None
 
-    cascade: bool = False
     model: Model = Field(default_factory=Model)
     draft_model: Model | None = None
     runtime: Runtime = Field(default_factory=Runtime)
@@ -269,11 +269,10 @@ def cascade_gate(framework: str, cascade: bool) -> None:
         )
 
 
-def serves_on_cascade(recipe_path: str | None, server: str | None) -> bool:
-    """Whether the run serves on Cascade: ``--server``, else the recipe."""
-    if server is not None:
-        return server == "cascade"
-    return recipe_path is not None and _load_recipe(recipe_path).cascade
+def is_cascade_row(model: str) -> bool:
+    """Whether a Mach row serves through ``max serve`` rather than
+    ``engine-cli``."""
+    return model.casefold().endswith("__cascade")
 
 
 def tasks_for(model: str, override: tuple[str, ...]) -> list[str]:
@@ -494,7 +493,6 @@ def get_server_cmd(
     recipe_path: str | None = None,
     autoscale_devices: bool = True,
     gpu_spec: tuple[str, int],
-    server: str | None = None,
 ) -> ServerCommand:
     if framework == "mach-ci":
         raise click.UsageError(
@@ -554,14 +552,6 @@ def get_server_cmd(
     # the flag is newer than the wheels the ``max`` framework installs.
     if framework == "max-ci":
         MAX += ["--eager-usage-validator", "enabled"]
-    # With no flag, max serve moves a migrated model to Mach on Cascade. Pin
-    # the standard server so a row keeps testing what it names; a Cascade row
-    # sets cascade in its recipe, and the engine follows the architecture.
-    # --server overrides the recipe either way.
-    if server == "cascade":
-        MAX += ["--cascade"]
-    elif server == "legacy" or recipe is None or not recipe.cascade:
-        MAX += ["--no-cascade"]
 
     if gpu_count > 1:
         if recipe is not None:
@@ -768,16 +758,6 @@ def valid_tasks() -> set[str]:
     ),
 )
 @click.option(
-    "--server",
-    type=click.Choice(["cascade", "legacy"]),
-    default=None,
-    help=(
-        "MAX only: serve on Cascade (--cascade) or the standard server "
-        "(--no-cascade) instead of the server the recipe names, so any row "
-        "can run both ways. The task list follows the server picked."
-    ),
-)
-@click.option(
     "--lm-eval-metadata",
     "lm_eval_metadata",
     type=str,
@@ -802,7 +782,6 @@ def smoke_test(
     recipe_path: str | None,
     autoscale_devices: bool,
     override_tasks: tuple[str, ...],
-    server: str | None,
     lm_eval_metadata: str | None,
 ) -> None:
     """
@@ -833,11 +812,7 @@ def smoke_test(
     if recipe_path and framework in SERVERS:
         raise ValueError(f"{framework} serves its own config, not a recipe")
     hf_model_path, recipe_path = resolve_model_path(model, recipe_path)
-    if server is not None and framework not in ("max", "max-ci"):
-        raise click.UsageError(f"--server applies to MAX, not {framework}")
-    # The server the run uses, which picks its tasks too.
-    cascade = serves_on_cascade(recipe_path, server)
-    cascade_gate(framework, cascade)
+    cascade_gate(framework, is_cascade_row(model))
     vision = is_vision_model(model)
     # A recipe can serve its weights under another name; requests must use it.
     served = hf_model_path
@@ -862,7 +837,6 @@ def smoke_test(
             recipe_path=recipe_path,
             autoscale_devices=autoscale_devices,
             gpu_spec=get_gpu_name_and_count(),
-            server=server,
         )
         logger.info(f"Starting server with command:\n {shlex.join(cmd)}")
         serving = start_server(cmd, timeout, env_overrides=server_env)

@@ -47,7 +47,6 @@ from max.pipelines.architectures.laguna_modulev3.spec_adapters import (
     LagunaBlockTarget,
     verify,
 )
-from max.pipelines.lib import ServeEngine
 from max.pipelines.lib.arch_lookup import find_architecture
 from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
     _SpecDecodeModuleV3PipelineModel,
@@ -73,7 +72,7 @@ def test_the_pairing_resolves_to_the_fused_modulev3_model() -> None:
     assert arch.pipeline_model is _SpecDecodeModuleV3PipelineModel
     assert arch.spec_decode_graph_names["dflash"] == GRAPH_NAME
     assert arch.supports_spec_decode_mixed_batches
-    assert arch.engine is ServeEngine.MACH_ONLY
+    assert arch.mach_only
     assert spec_adapters.has_adapter("LagunaForCausalLM_ModuleV3")
     # A served config checks the draft by its checkpoint's own name.
     draft = find_architecture("DFlashLagunaForCausalLM")

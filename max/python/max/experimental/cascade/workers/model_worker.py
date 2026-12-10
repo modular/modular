@@ -40,7 +40,7 @@ the request's :class:`GenAIStreamMetadata`."""
 class ModelWorker(Worker, ABC):
     """Base class and call contract shared by the model workers.
 
-    Subclasses named by ``--model-worker-impl`` are constructed as
+    The common text-generation pipeline constructs a subclass as
     ``cls(config)`` with the :class:`~max.pipelines.lib.PipelineConfig`.
     """
 

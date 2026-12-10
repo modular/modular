@@ -123,14 +123,13 @@ This version is still a work in progress.
 
 ## Inference server
 
-- `max serve` now runs on the Cascade server by default. A model that has
-  migrated to the new MAX Serve engine serves on it, and every other model
-  serves on the MAX model worker with the same routes, request handling and
-  metrics as before. A model Cascade cannot serve keeps the legacy API
-  server, and the startup log names the server and the reason
-  (`Engine: <model> → Python engine on the legacy server: ...`). Pass
-  `--no-cascade` to serve any model on the legacy server, or `--cascade` to
-  require Cascade and fail at startup when it cannot serve the model.
+- `max serve` now runs on the Cascade server and the Rust engine (Mach) by
+  default. A model or config Mach can't serve falls back to the Python engine
+  on Cascade, with the same routes, request handling and metrics as before.
+  The startup log names the engine, the server and the reason (`Engine:
+  <model> → Mach on cascade (...)`). Pass `--legacy` to serve any model on the
+  legacy API server and the Python engine. **Breaking change:** `--legacy`
+  replaces `--no-cascade`, and `--cascade` is removed.
 
 - `max serve` has a new `--artifact-cache-dir` flag for the directory that
   caches the exported pipeline artifact when a model serves on the new MAX
@@ -139,6 +138,10 @@ This version is still a work in progress.
   `MODULAR_CACHE_DIR` and `XDG_CACHE_HOME`, usually
   `~/.cache/modular/artifacts`. The first start exports the artifact and later
   starts with the same settings reuse it without compiling.
+
+- `max serve` serves Hybrid HiSparse offload on GLM-5.x and DeepSeek-V3.2.
+  Pass `--hisparse-offload` with the new `--hisparse-host-gb` flag, which sets
+  the GiB of pinned host memory that offloaded latent pages move to.
 
 - **Breaking change.** Removed prefill-decode disaggregation from the Python
   engine and the headless worker mode from `max serve`. This removes the

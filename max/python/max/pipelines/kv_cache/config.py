@@ -435,9 +435,9 @@ class KVCacheConfig(ConfigModel):
             "pinned host mirror and read back only the rows its indexer "
             "selects, through a per-request hot buffer. Only the GLM-5.x "
             "and DeepSeek-V3.2 ModuleV3 architectures read it, with an FP8 "
-            "latent and no context parallelism. Set it on max export and "
-            "serve the artifact on Mach with --hisparse-host-gb: max serve "
-            "and max generate refuse it."
+            "latent and no context parallelism. Only the Mach engine serves "
+            "it: max serve takes it with --hisparse-host-gb, and max "
+            "generate refuses it."
         ),
     )
     """Whether the graph takes Hybrid HiSparse's host and hot tables.
@@ -446,6 +446,20 @@ class KVCacheConfig(ConfigModel):
     gen-mef records the sizes it implies in the input-spec sidecar; a
     pipeline artifact marks the offloaded pool leaf, and its hot table's
     width carries the hot pages.
+    """
+
+    hisparse_host_gb: float | None = Field(
+        default=None,
+        description=(
+            "The GiB of pinned host memory Hybrid HiSparse offloads latent "
+            "pages to, which --hisparse-offload needs on max serve. The Mach "
+            "engine pins it at startup."
+        ),
+    )
+    """The size of Hybrid HiSparse's pinned host mirror, in GiB.
+
+    Read at engine boot, not by the graph, so it is no part of an exported
+    artifact.
     """
 
     _config_file_section_name: str = PrivateAttr(default="kv_cache_config")

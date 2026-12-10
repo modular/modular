@@ -13,9 +13,6 @@
 
 """Supported architecture entry for the ModuleV3 Mistral Large 4 DSpark drafter."""
 
-from max.experimental.cascade.pipelines.common_textgen import (
-    CommonTextGenPipeline,
-)
 from max.graph.weights import WeightsFormat
 from max.pipelines.architectures.mistral_large4_modulev3.arch import (
     ml4_dspark_draft_width,
@@ -27,7 +24,7 @@ from max.pipelines.architectures.mistral_large4_modulev3.weight_adapters import 
     dspark_weight_rules,
 )
 from max.pipelines.context import TextContext
-from max.pipelines.lib import ServeEngine, SupportedArchitecture, TextTokenizer
+from max.pipelines.lib import SupportedArchitecture, TextTokenizer
 from max.pipelines.modeling.types import PipelineTask
 
 from .model import DSparkMistralLarge4DraftArchConfig
@@ -63,9 +60,8 @@ dspark_mistral_large4_modulev3_draft_arch = SupportedArchitecture(
     # Three dense layers and a recurrent head, all of them part of the fused
     # graph's capture.
     supports_device_graph_capture=True,
-    # Documents that only Mach serves this draft. Nothing reads it: serving
-    # never runs a draft alone, and the fused `+dspark` architecture copies
-    # the target's mark.
-    engine=ServeEngine.MACH_ONLY,
-    cascade_pipeline_factory=CommonTextGenPipeline,
+    # Only Mach serves this draft, which keeps it out of the models table.
+    # Serving never runs a draft alone, and the fused `+dspark` architecture
+    # copies the target's mark.
+    mach_only=True,
 )

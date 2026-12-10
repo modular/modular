@@ -55,7 +55,7 @@ from max.pipelines.architectures.mistral_large4_modulev3.config import (
 from max.pipelines.architectures.mistral_large4_modulev3.modules import (
     MistralLarge4Decoder,
 )
-from max.pipelines.lib import KVCacheConfig, ServeEngine
+from max.pipelines.lib import KVCacheConfig
 from max.pipelines.lib.arch_lookup import ARCH_LOOKUP
 from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
     _input_type_spec,
@@ -452,7 +452,7 @@ def test_the_fused_graph_takes_no_image_rows() -> None:
     assert (
         fused.input_modalities == mistral_large4_modulev3_arch.input_modalities
     )
-    assert fused.engine is ServeEngine.MACH_ONLY
+    assert fused.mach_only
     assert not spec_adapters.takes_vision_inputs(ARCH, "dspark", None)
 
 

@@ -36,6 +36,7 @@ from max.pipelines.lib import (
     ModelOutputs,
     ModuleV3MultiGraphPipelineModelWithKVCache,
     PipelineConfig,
+    SupportedArchitecture,
     WeightEntry,
     apply_weight_entries,
 )
@@ -139,6 +140,14 @@ class Gemma4Model(
 
     def _hf_config_for_weights(self) -> AutoConfig | None:
         return self.huggingface_config.text_config
+
+    @classmethod
+    def names_decoder_weights(
+        cls, config: PipelineConfig, arch: SupportedArchitecture
+    ) -> bool:
+        """Returns ``True``: the checkpoint always loads through rules."""
+        del config, arch
+        return True
 
     def _load_state_dict(self) -> dict[str, Any]:
         weights_dict = dict(self.weights.items())

@@ -69,7 +69,6 @@ from .arch_lookup import (
 # The public arch_lookup names reach `max.pipelines.lib` through here rather
 # than directly
 from .arch_lookup import PipelineModelType as PipelineModelType
-from .arch_lookup import ServeEngine as ServeEngine
 from .embeddings_pipeline import EmbeddingsPipeline
 from .graph_specs import GraphRole
 from .interfaces import PipelineModel
@@ -572,8 +571,39 @@ class PipelineRegistry:
             or arch
         )
 
+    @staticmethod
+    def mach_only_reason(
+        config: PipelineConfig, arch: SupportedArchitecture | None
+    ) -> str | None:
+        """Returns why only Mach can serve *config*, or ``None`` if Python can.
+
+        Args:
+            config: The resolved config.
+            arch: The architecture *config* runs, if one is registered.
+
+        Returns:
+            A phrase naming what the Python engine can't serve.
+        """
+        if arch is not None and arch.mach_only:
+            return f"{arch.name} runs only on Mach"
+        model = config.models.get("main")
+        # A pipeline of components, such as diffusion, has no main model.
+        if model is None:
+            return None
+        # MAX's own KV cache manager holds every position on every rank.
+        if (
+            model.decode_context_parallel_degree > 1
+            or model.prefill_context_parallel
+        ):
+            return "context parallelism runs only on Mach"
+        # MAX's own pipeline never fills a Hybrid HiSparse graph's host and hot
+        # tables.
+        if model.kv_cache.hisparse_offload:
+            return "HiSparse offload runs only on Mach"
+        return None
+
     def refuse_mach_only(self, pipeline_config: PipelineConfig) -> None:
-        """Raises if only Mach serves the config's architecture.
+        """Raises if only Mach serves the config.
 
         The legacy server calls this; it serves the Python engine only.
 
@@ -581,15 +611,13 @@ class PipelineRegistry:
             pipeline_config: The config to serve.
 
         Raises:
-            ValueError: If the architecture's
-                :attr:`~max.pipelines.lib.arch_lookup.SupportedArchitecture.engine`
-                is ``MACH_ONLY``.
+            ValueError: If :meth:`mach_only_reason` names a reason.
         """
         arch = self.architecture_for_config(pipeline_config)
-        if arch is not None and arch.engine is ServeEngine.MACH_ONLY:
+        if (reason := self.mach_only_reason(pipeline_config, arch)) is not None:
             raise ValueError(
-                f"{arch.name} runs only on Mach, which max serve runs through"
-                " cascade. Drop --no-cascade to serve it."
+                f"{reason}, which max serve runs through cascade. Drop"
+                " --legacy to serve it."
             )
 
     def get_active_huggingface_config(
