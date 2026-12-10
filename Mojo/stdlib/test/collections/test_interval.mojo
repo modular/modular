@@ -165,13 +165,13 @@ def test_interval_floating() raises:
     assert_equal(interval.end.value, 3.5)
 
     # Test union operation with overlapping interval.
-    var union = interval.union(Interval(MyType(3.0), MyType(4.5)))
+    var merged = interval.union(Interval(MyType(3.0), MyType(4.5)))
 
     # Verify union produces expected interval bounds.
-    assert_equal(union, Interval(MyType(2.4), MyType(4.5)))
+    assert_equal(merged, Interval(MyType(2.4), MyType(4.5)))
 
     # Verify length of union interval is correct.
-    assert_equal(len(union), 2)
+    assert_equal(len(merged), 2)
 
 
 def test_interval_tree() raises:

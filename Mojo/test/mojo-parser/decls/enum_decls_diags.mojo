@@ -24,13 +24,13 @@
 
 enum EmptyParens:
     # PAYLOAD: "fixIts":[],"location":{"column":14,"line":[[#@LINE+3]]}
-    # PAYLOAD-SAME: "message":"enum case 'empty' must not have a payload; declare 'EmptyParens' with '__union'"
-    # expected-error @+1 {{enum case 'empty' must not have a payload; declare 'EmptyParens' with '__union'}}
+    # PAYLOAD-SAME: "message":"enum case 'empty' must not have a payload; declare 'EmptyParens' with 'union'"
+    # expected-error @+1 {{enum case 'empty' must not have a payload; declare 'EmptyParens' with 'union'}}
     case empty()
 
 
 enum Payload:
-    # expected-error @+1 {{enum case 'data' must not have a payload; declare 'Payload' with '__union'}}
+    # expected-error @+1 {{enum case 'data' must not have a payload; declare 'Payload' with 'union'}}
     case data(Int)
 
 
@@ -42,7 +42,7 @@ enum Malformed:
 
 enum Stateful:
     case value
-    # expected-error @+1 {{enums do not support 'var' fields; use '__union' to store case payloads}}
+    # expected-error @+1 {{enums do not support 'var' fields; use 'union' to store case payloads}}
     var x: Int
 
 

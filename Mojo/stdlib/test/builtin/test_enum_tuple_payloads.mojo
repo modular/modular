@@ -21,7 +21,7 @@ from std.sys import align_of, size_of
 from std.testing import TestSuite, assert_equal, assert_false, assert_true
 
 
-__union Token(ImplicitlyCopyable, Writable):
+union Token(ImplicitlyCopyable, Writable):
     case eof()
     case word(String)
     case span(Int, Int)
@@ -41,7 +41,7 @@ struct Compared(Equatable, ImplicitlyCopyable):
         return True
 
 
-__union Key(Equatable):
+union Key(Equatable):
     case one(Compared)
     case many(Compared, Compared)
 
@@ -142,7 +142,7 @@ def test_enum_value_case() raises:
     assert_equal(String(materialize[value]()), "ValueCase.empty")
 
 
-__union Number(ImplicitlyCopyable):
+union Number(ImplicitlyCopyable):
     case empty()
     case payload(Int)
 

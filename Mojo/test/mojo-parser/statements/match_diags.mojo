@@ -369,7 +369,7 @@ def match_errored_case_names(value: ErroredCaseNames):
         pass
 
 
-__union Tok(ImplicitlyCopyable):
+union Tok(ImplicitlyCopyable):
     case eof()
     case word(String)
     case span(Int, Int)
@@ -947,7 +947,7 @@ struct SourceRange:
         return True
 
 
-__union Token:
+union Token:
     case eof()
     case source_range(SourceRange)
 

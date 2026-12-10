@@ -4010,7 +4010,8 @@ emitExplicitDestroyDeprecation(SharedState &shared, const CallNode *call,
 }
 
 /// structdef ::=
-///   [decorators] ("struct" | "enum" | "__enum" | "__union") identifier
+///   [decorators] ("struct" | "enum" | "__enum" | "union" | "__union")
+///                identifier
 ///                [param_signature] ["(" conformance_list ")"]
 ///                ("where" expression)* ":" suite
 ///
@@ -4034,10 +4035,13 @@ LogicalResult StructASTDecl::resolveSignature(Lexer &lexer) {
   SmallVector<ParsedConformanceEntry> parsedConformances;
   SmallVector<ParsedTraitConstraint> parsedConstraints;
 
-  // The signature is re-parsed from source, which may spell the enum keyword
-  // either way; the deprecation warning is the stmt parser's to emit.
+  // The signature is re-parsed from source, which may spell the enum and
+  // union keywords either way; the deprecation warning is the stmt parser's
+  // to emit.
   Token::Kind keyword =
-      structOp.isUnion()  ? Token::kw___union
+      structOp.isUnion()
+          ? (p.getToken().is(Token::kw_union) ? Token::kw_union
+                                              : Token::kw___union)
       : structOp.isEnum() ? (p.getToken().is(Token::kw_enum) ? Token::kw_enum
                                                              : Token::kw___enum)
                           : Token::kw_struct;
@@ -5156,7 +5160,7 @@ LogicalResult EnumCaseASTDecl::resolveSignature(Lexer &lexer) {
     p.emitError(p.getToken().getLoc())
         << "enum case '" << caseOp.getName()
         << "' must not have a payload; declare '"
-        << enumOp.getDeclName().getValue() << "' with '__union'";
+        << enumOp.getDeclName().getValue() << "' with 'union'";
     return removeCase();
   }
   // A union case is a constructor, so it is declared with the parentheses of

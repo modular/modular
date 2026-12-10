@@ -1464,7 +1464,7 @@ PatternEmitState::getConsumedBindingValues(IREmitter &emitter,
            "a payload subpattern on a `Tuple[*Ts]` payload is rejected when "
            "the pattern is built");
     // TODO(MOCO-5454): Move payload elements out once moving a part out of a
-    // value is sound. Until then the elements of a `__union` payload, and of a
+    // value is sound. Until then the elements of a `union` payload, and of a
     // multi-element payload of a hand-written EnumLike type, are copied, as the
     // elements of a tuple subpattern are.
     auto *subjectDecl = getStructDecl(emitter.shared, rootType);

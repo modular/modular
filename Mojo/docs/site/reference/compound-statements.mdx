@@ -339,7 +339,7 @@ the pattern, the statement takes its true branch, and any names the pattern
 binds hold the matched data:
 
 ```mojo
-__union SampleUnion:
+union SampleUnion:
     case first()             # No data
     case second(String)      # One value
     case third(Int, String)  # Two values

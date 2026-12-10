@@ -110,7 +110,7 @@ def _async_fill_value[dtype: DType, fill: Fill]() -> Optional[Scalar[dtype]]:
             return Scalar[dtype](0)
 
 
-__union _IndexOrSlice[
+union _IndexOrSlice[
     static: Int = -1,
     kept: Bool = False,
     start_index: Int = -1,

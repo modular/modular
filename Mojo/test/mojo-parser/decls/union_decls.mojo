@@ -30,7 +30,7 @@
 # CHECK: lit.fn @"make()"(){{.*}}isStatic
 # CHECK: lit.alias.decl *"N`"
 # CHECK: } <{{.*}}isUnion>
-__union Color:
+union Color:
     case red()
     case green()
     case rgb(Int, Int, Int)
@@ -50,7 +50,7 @@ __union Color:
 # CHECK: lit.enum.case success : [!kgen.param<:[[BOUND]] T>]
 # CHECK-NEXT: lit.enum.case failure : [!kgen.param<:[[BOUND]] E>]
 # CHECK: } <{{.*}}isUnion>
-__union Result[T: Movable & Deinitable, E: Movable & Deinitable](Movable):
+union Result[T: Movable & Deinitable, E: Movable & Deinitable](Movable):
     case success(Self.T)
     case failure(Self.E)
 
@@ -59,7 +59,7 @@ __union Result[T: Movable & Deinitable, E: Movable & Deinitable](Movable):
 # CHECK-LABEL: lit.struct.decl @Forward(
 # CHECK: lit.enum.case a : [!kgen.param<:!mt_Bool sugar_member_alias(!Forward, "Payload", !Bool)>]
 # CHECK-NEXT: lit.alias.decl *"Payload`"
-__union Forward:
+union Forward:
     case a(Self.Payload)
 
     comptime Payload = Bool
@@ -72,7 +72,7 @@ __union Forward:
 # CHECK-NEXT: lit.enum.case b : []{{$}}
 # CHECK: } <{{.*}}deprecationInfo = <"use Color">{{.*}}isUnion>
 @deprecated("use Color")
-__union Bounded[n: Int](Movable) where n > 0:
+union Bounded[n: Int](Movable) where n > 0:
     case a(Int)
     case b()
 
@@ -97,7 +97,7 @@ enum Caseless:
 # CHECK: lit.enum.case red : [] <docString = [[RED_DOC]]>
 # CHECK-NEXT: lit.enum.case plain : []{{$}}
 # CHECK-NEXT: lit.enum.case rgb : {{\[}}[[INT]], [[INT]], [[INT]]] <docString = [[RGB_DOC]]>
-__union Documented:
+union Documented:
     case red()
     """Red."""
     case plain()
@@ -122,7 +122,7 @@ enum AllDocumented:
 # CHECK-NEXT: lit.enum.case tuple : [!lit.struct<#Tuple <:param_list<!AnyType_Movable> [!Int, !Int]{{.*}}>>]{{$}}
 # CHECK-NEXT: lit.enum.case none : [!NoneType]{{$}}
 # CHECK-NEXT: lit.enum.case def : []{{$}}
-__union Spellings:
+union Spellings:
     case a(); case b(Int)
     case trailing_comma(Int, Bool,)
     case multi_line(

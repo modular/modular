@@ -11,7 +11,7 @@ description: >
 {/* VERIFIED: TokenKinds.def, Lexer.cpp, Signatures.h, Signatures.cpp,
      ExprNode.h, ParserExprs.cpp, ParserStmts.cpp, ParserBase.h
      Compiler verified: 2026-11-30, Mojo 1.3.0.dev2026113005 (a86bb859)
-     Last updated: 2026-12-09 (adds enum) */}
+     Last updated: 2026-12-10 (adds enum and union) */}
 
 {/* In TokenKinds.def, `_` is declared with TOK_KEYWORD rather than
      TOK_PUNCTUATION. This is an internal classification used by the
@@ -124,6 +124,7 @@ These keywords introduce functions, types, and bindings.
 | `struct` | Struct type declaration                  |
 | `enum`   | Enum type declaration                    |
 | `trait`  | Trait declaration                        |
+| `union`  | Union type declaration                   |
 | `var`    | Scoped variable binding                  |
 | `ref`    | Scoped reference binding                 |
 

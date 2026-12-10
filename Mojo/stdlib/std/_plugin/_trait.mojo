@@ -69,7 +69,7 @@ comptime _ReduceGeneratorPluginHookFnType = (
 """Plugin-hook signature for `PluginHooks.reduce_generator_fn`; keep in sync with `_reduce_generator`."""
 
 
-__union TargetDeviceKind(ImplicitlyCopyable):
+union TargetDeviceKind(ImplicitlyCopyable):
     """The kind of device a compilation target is.
 
     `CompilationTarget.is_gpu()` and `is_accelerator()` are derived from it.

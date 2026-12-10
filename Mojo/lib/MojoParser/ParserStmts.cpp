@@ -122,6 +122,7 @@ static bool isStatementThatMightHaveDecorators(Token::Kind tokenKind) {
   case Token::kw_struct:
   case Token::kw_enum:
   case Token::kw___enum:
+  case Token::kw_union:
   case Token::kw___union:
   case Token::kw_class:
   case Token::kw_from:
@@ -1094,6 +1095,7 @@ ParseResult StmtParser::parseStmt(bool onlySimpleStmt, bool &parsedCompound,
   case Token::kw_struct:
   case Token::kw_enum:
   case Token::kw___enum:
+  case Token::kw_union:
   case Token::kw___union:
     rejectSimpleStmt(); // Not a simple_stmt.
     return parseStructStmt(startCursor, stmtIndent);
@@ -5760,7 +5762,7 @@ ParseResult StmtParser::parseVarStmt(LexerCursor startCursor,
       structDecl && structDecl->getOp().isEnumOrUnion()) {
     rejectDecorator();
     emitError(loc, structDecl->getOp().isEnum()
-                       ? "enums do not support 'var' fields; use '__union' to "
+                       ? "enums do not support 'var' fields; use 'union' to "
                          "store case payloads"
                        : "unions do not support 'var' fields; store state in "
                          "a case payload");
@@ -5990,13 +5992,13 @@ ParseResult StmtParser::parseAliasDeclStmtBody(LexerCursor startCursor,
   return success();
 }
 
-/// Parse a `struct`, a `__union` or an `enum` declaration. Union and enum
+/// Parse a `struct`, an `enum` or a `union` declaration. Union and enum
 /// cases declare the state of their struct.
 ParseResult StmtParser::parseStructStmt(LexerCursor startCursor,
                                         size_t curIndent) {
   Token::Kind keyword = getToken().getKind();
   bool isEnum = keyword == Token::kw_enum || keyword == Token::kw___enum;
-  bool isUnion = keyword == Token::kw___union;
+  bool isUnion = keyword == Token::kw_union || keyword == Token::kw___union;
   StringRef kind = isUnion ? "union" : isEnum ? "enum" : "struct";
 
   // We don't support non-top level structs (yet?).
@@ -6015,6 +6017,11 @@ ParseResult StmtParser::parseStructStmt(LexerCursor startCursor,
     SMLoc enumLoc = getToken().getLoc();
     shared.emitWarning(enumLoc, "'__enum' is deprecated; use 'enum'")
         << FixIt::replaceToken(enumLoc, "enum");
+  }
+  if (keyword == Token::kw___union) {
+    SMLoc unionLoc = getToken().getLoc();
+    shared.emitWarning(unionLoc, "'__union' is deprecated; use 'union'")
+        << FixIt::replaceToken(unionLoc, "union");
   }
   consumeToken(keyword);
 

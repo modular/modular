@@ -1,7 +1,7 @@
 ---
 title: Enum and union declarations
 description: >
-  Reference for Mojo `enum` and `__union` declarations, including
+  Reference for Mojo `enum` and `union` declarations, including
   cases and payloads, body members, initialization, pattern matching,
   exhaustiveness, and trait conformance.
 ---
@@ -10,13 +10,13 @@ description: >
 Compiler verified: 2026-12-07, repo main 377d554a85a (bazel) and
 Mojo 1.3.0.dev2026120317 (26e2f8b3). tests.mojo uses is_trivially_*,
 which the 12-03 nightly lacks.
-Last updated: 2026-12-09 (enum is stable).
+Last updated: 2026-12-10 (enum and union are stable).
 Code: code/reference/enum-union-declarations/tests.mojo. Rejected forms
 aren't in the bazel tests; the tests.mojo header lists them.
-Sources: TokenKinds.def (kw_enum, kw___enum, kw___union), ParserStmts.cpp,
-DeclResolution.cpp (enum value traits, reserved method bodies),
-StructEmitter.cpp (__union_storage synthesis), ExprPatterns.cpp (union
-case patterns), LITOps.td (isEnum, isUnion), std/builtin/_enum.mojo
+Sources: TokenKinds.def (kw_enum, kw_union, kw___enum, kw___union),
+ParserStmts.cpp, DeclResolution.cpp (enum value traits, reserved method
+bodies), StructEmitter.cpp (__union_storage synthesis), ExprPatterns.cpp
+(union case patterns), LITOps.td (isEnum, isUnion), std/builtin/_enum.mojo
 (__Enum, __EnumTag, __Union, __UnionStorage, EnumLike),
 std/io/error.mojo (IOErrorKind), std/net/addr.mojo (IpAddr,
 SocketAddr), std/utils/variant.mojo.
@@ -24,7 +24,7 @@ Not tested on this toolchain: the UInt32 row of the tag table, which
 comes from __enum_discriminant_dtype in _enum.mojo.
 */}
 
-An `enum` and an `__union` each declare a type whose value is exactly one
+An `enum` and a `union` each declare a type whose value is exactly one
 of a set of named *cases*. Enum cases share an underlying type. Union cases
 can have different layouts, each defined by a tuple-like *payload* of zero
 or more values of known types.
@@ -37,7 +37,7 @@ enum Name[parameter-list](TraitA, TraitB):
     case case_name
     ...
 
-__union Name[parameter-list](TraitA, TraitB):
+union Name[parameter-list](TraitA, TraitB):
     case case_name()
     case case_name(TypeA)
     case case_name(TypeA, TypeB, ...)
@@ -51,7 +51,7 @@ enum Transport(Writable):
     case tcp
     case udp
 
-__union Frame[T: Writable & Movable & Deinitable](Writable):
+union Frame[T: Writable & Movable & Deinitable](Writable):
     case data(Self.T)
     case ack(Self.T)
     case close(Self.T, String)
@@ -81,7 +81,7 @@ payload can't be named.
 
 For example, the standard library uses `enum` for `IOErrorKind`, a
 platform-independent *category* of an I/O failure and `Optional`.
-It uses `__union` for `IpAddr` and `SocketAddr`, which hold either an IPv4
+It uses `union` for `IpAddr` and `SocketAddr`, which hold either an IPv4
 or an IPv6 *address*.
 
 ## Declare cases
@@ -105,7 +105,7 @@ An enum or union body can declare most of what a struct body can:
 
 {/* markdownlint-disable MD013 */}
 
-| Member                                                       | `struct`                   | `enum`                     | `__union`                          |
+| Member                                                       | `struct`                   | `enum`                     | `union`                            |
 |--------------------------------------------------------------|----------------------------|----------------------------|------------------------------------|
 | `case` declarations                                          | No                         | `case name`                | `case name(T, ...)`, `case name()` |
 | `var` fields                                                 | Yes                        | No                         | No                                 |
@@ -146,7 +146,7 @@ this within an initializer. The `move` case is constructed and assigned
 to `self`:
 
 ```mojo
-__union Command:
+union Command:
     case move(Int, Int, Int)
     case resize(Int, Int)
     case quit()
@@ -192,7 +192,7 @@ payload element:
 {/* Check for additional pattern support */}
 
 ```mojo
-__union Token(Copyable, Equatable, Writable):
+union Token(Copyable, Equatable, Writable):
     case eof()
     case identifier(String)
     case keyword(String)
@@ -273,7 +273,7 @@ payload is destroyed and replaced by the new payload. A method changes its
 own value through `mut self`:
 
 ```mojo
-__union Connection(Writable):
+union Connection(Writable):
     case idle()
     case open(Int)
     case closed(String)
@@ -325,7 +325,7 @@ A generic union can make its trait conformance conditional on the
 traits of its parameter types:
 
 ```mojo
-__union Parsed[T: Copyable & Deinitable](
+union Parsed[T: Copyable & Deinitable](
     Copyable,
     ImplicitlyCopyable where conforms_to(T, ImplicitlyCopyable),
 ):

@@ -53,7 +53,7 @@ enum EnumShape(ImplicitlyCopyable):
 # CHECK: "name": "UnionShape",
 # CHECK: "name": "__Union"
 # CHECK: "signature": "struct UnionShape",
-__union UnionShape(ImplicitlyCopyable):
+union UnionShape(ImplicitlyCopyable):
     """A shape."""
 
     case empty()

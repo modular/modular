@@ -26,13 +26,13 @@ comptime _stubs_enum_case = _StubsEnum.a
 
 
 # Payloads must satisfy the union's derived lifecycle conformances.
-__union Copies(ImplicitlyCopyable):
+union Copies(ImplicitlyCopyable):
     case empty()
     # expected-error @+1 {{case 'list' has non-'ImplicitlyCopyable' payload type 'List[Int]'}}
     case list(List[Int])
 
 
-__union Generic[T: Movable]:
+union Generic[T: Movable]:
     # expected-error @+1 {{case 'value' has non-'Deinitable' payload type 'T'}}
     case value(Self.T)
 
@@ -43,7 +43,7 @@ struct Pinned(not Movable):
     var x: Int
 
 
-__union Unmovable(not Movable):
+union Unmovable(not Movable):
     case empty()
     # expected-error @+1 {{case 'pinned' has non-'Movable' payload type 'Pinned'}}
     case pinned(Pinned)
@@ -57,12 +57,12 @@ struct MovableIfPositive[n: Int](Deinitable, Movable where n > 0):
     var x: Int
 
 
-__union UnprovenMovable[n: Int](not Movable):
+union UnprovenMovable[n: Int](not Movable):
     # expected-error @+1 {{case 'v' has non-'Movable' payload type 'MovableIfPositive[n]'}}
     case v(MovableIfPositive[Self.n])
 
 
-__union ProvenMovable[n: Int](not Movable) where n > 0:
+union ProvenMovable[n: Int](not Movable) where n > 0:
     case v(MovableIfPositive[Self.n])
 
 
@@ -70,14 +70,14 @@ __union ProvenMovable[n: Int](not Movable) where n > 0:
 comptime Callback = def(Int) thin -> Int
 
 
-__union WithCallback(not Movable):
+union WithCallback(not Movable):
     case call(Callback)
 
     def __deinit__(deinit self):
         pass
 
 
-__union WithIndex(not Movable):
+union WithIndex(not Movable):
     case index(__mlir_type.index)
 
     def __deinit__(deinit self):
@@ -101,7 +101,7 @@ struct LiteralCopiedByHand(ImplicitlyCopyable, RegisterPassable):
         self.x = copy.x
 
 
-__union Trivial[T: AnyType, U: TrivialRegisterPassable](
+union Trivial[T: AnyType, U: TrivialRegisterPassable](
     TrivialRegisterPassable
 ):
     case a()
@@ -127,25 +127,25 @@ struct PinnedLiteral(TrivialRegisterPassable):
     var x: Int
 
 
-__union TrivialPinnedLiteral(TrivialRegisterPassable):
+union TrivialPinnedLiteral(TrivialRegisterPassable):
     # expected-error @+1 {{case 'p' has payload type 'PinnedLiteral', which materializes to non-'Movable' type 'Pinned'}}
     case p(PinnedLiteral)
 
 
 # As for a struct's field, the union's `where` clause does not bound a payload.
-__union TrivialWhere[T: AnyType](TrivialRegisterPassable) where conforms_to(
+union TrivialWhere[T: AnyType](TrivialRegisterPassable) where conforms_to(
     T, TrivialRegisterPassable
 ):
     # expected-error @+1 {{case 'v' has non-'TrivialRegisterPassable' payload type 'T'}}
     case v(Self.T)
 
 
-__union HoldsCopiedByHand(ImplicitlyCopyable, RegisterPassable):
+union HoldsCopiedByHand(ImplicitlyCopyable, RegisterPassable):
     case c(CopiedByHand)
 
 
 # Check a tuple as one declared type, separately from multiple payload types.
-__union TrivialSiblings(TrivialRegisterPassable):
+union TrivialSiblings(TrivialRegisterPassable):
     case pair(Int, Int)
     # expected-error @+1 {{case 'q' has non-'TrivialRegisterPassable' payload type 'String'}}
     case q(Int, String)
@@ -157,7 +157,7 @@ __union TrivialSiblings(TrivialRegisterPassable):
 
 # Like a trivial struct, a trivial union cannot declare a destructor, a copy
 # constructor or a move constructor.
-__union WithDeinit(TrivialRegisterPassable):
+union WithDeinit(TrivialRegisterPassable):
     case a()
     case b(Int)
 
@@ -167,7 +167,7 @@ __union WithDeinit(TrivialRegisterPassable):
         pass
 
 
-__union WithCopy(TrivialRegisterPassable):
+union WithCopy(TrivialRegisterPassable):
     case a()
     case b(Int)
 
@@ -176,7 +176,7 @@ __union WithCopy(TrivialRegisterPassable):
         self = .a()
 
 
-__union WithMove(TrivialRegisterPassable):
+union WithMove(TrivialRegisterPassable):
     case a()
     case b(Int)
 
@@ -186,13 +186,13 @@ __union WithMove(TrivialRegisterPassable):
 
 
 # A union cannot hold itself by value.
-__union Chain:
+union Chain:
     case end()
     # expected-error @+1 {{case 'next' has recursive payload type 'Chain'}}
     case next(Int, Self)
 
 
-__union Clash:
+union Clash:
     # expected-error @+1 {{union case 'red' conflicts with a member of the same name}}
     case red()
     # expected-error @+1 {{union case 'blue' conflicts with a member of the same name}}
@@ -215,7 +215,7 @@ __union Clash:
 
 # A case's name is checked as the case resolves, so an error in another case
 # does not hide a clash.
-__union ClashBesideError:
+union ClashBesideError:
     # expected-error @+1 {{use of unknown declaration 'NotAType'}}
     case a(NotAType)
     # expected-error @+1 {{union case 'b' conflicts with a member of the same name}}
@@ -255,7 +255,7 @@ enum ReservedCaseName:
 
 # A case generates a member, which must not collide with a member that is
 # generated for every union.
-__union ReservedByEnum:
+union ReservedByEnum:
     case a()
     # expected-error @+1 {{invalid redefinition of '_get_enum_discriminant'}}
     case _get_enum_discriminant(Int)
@@ -265,7 +265,7 @@ __union ReservedByEnum:
     case __union_storage()
 
 
-__union ReservedByStruct(Copyable):
+union ReservedByStruct(Copyable):
     case a()
     # expected-error @+1 {{invalid redefinition of '__init__'}}
     case __init__(Int)
@@ -280,14 +280,14 @@ __union ReservedByStruct(Copyable):
 
 
 # A `__` prefix is an ordinary case name, as it is an ordinary member name.
-__union Underscored:
+union Underscored:
     case __first()
     case __second(Int)
 
 
 # expected-error @+1 {{'@fieldwise_init' cannot be applied to a union}}
 @fieldwise_init
-__union Fieldwise:
+union Fieldwise:
     case a(Int)
 
 
@@ -300,7 +300,7 @@ struct NoCopy(Movable):
         self.x = 0
 
 
-__union MovesByHand(Copyable):
+union MovesByHand(Copyable):
     # expected-error @+1 {{case 'held' has non-'Copyable' payload type 'NoCopy'}}
     case held(NoCopy)
 
@@ -309,18 +309,18 @@ __union MovesByHand(Copyable):
 
 
 # expected-error @+2 {{conditional conformance to 'TrivialRegisterPassable' is not supported}}
-__union Conditional[T: Movable & Deinitable](
+union Conditional[T: Movable & Deinitable](
     TrivialRegisterPassable where conforms_to(T, TrivialRegisterPassable)
 ):
     case value(Self.T)
 
 
-__union NonRegister(RegisterPassable):
+union NonRegister(RegisterPassable):
     # expected-error @below {{case 'text' has non-'RegisterPassable' payload type 'String'}}
     case text(String)
 
 
-__union Synthesized:
+union Synthesized:
     case a(Int)
     # expected-error @+1 {{'_enum_case_names' is synthesized for unions and cannot be declared}}
     comptime _enum_case_names = 1

@@ -65,7 +65,7 @@
 # CHECK-NEXT: kgen.witness "_enum_has_no_payloads"
 # CHECK-NEXT: kgen.witness "_get_enum_discriminant($0)" {{.*}} = @union_synthesis::@Token::@"_get_enum_discriminant(union_synthesis::Token)__Union"
 # CHECK-NEXT: kgen.witness "_unsafe_get_enum_payload[{{.*}} = rebind({{.*}}@"def{{.*}}Token%)"
-__union Token(Copyable):
+union Token(Copyable):
     case eof()
     case ident(String)
     case span(Int, Int)
@@ -92,7 +92,7 @@ enum Uninhabited:
 # CHECK: lit.struct.field __union_storage : !lit.struct<#UnionStorage <:param_list<!AnyType> [[[EMPTY]], [[JUST]]]>> <isDocHidden>
 # CHECK: lit.fn @"nothing()"{{.*}}(?, %__result__: !lit.ref<!lit.struct<#Maybe <:[[BOUND]] T>>, {{.*}}> byref_result)
 # CHECK: lit.fn @"just($0$)"{{.*}}(%payload0: !lit.ref<:[[BOUND]] T, {{.*}}> owned_in_mem, |, ?, %__result__: !lit.ref<!lit.struct<#Maybe <:[[BOUND]] T>>, {{.*}}> byref_result)
-__union Maybe[T: Copyable & Deinitable](Copyable):
+union Maybe[T: Copyable & Deinitable](Copyable):
     case nothing()
     case just(Self.T)
 
@@ -111,7 +111,7 @@ struct NoCopy(Movable):
 # CHECK: lit.fn @"__init__(move:union_synthesis::Handwritten$)"{{.*}}specialFnKind = 4 : i8, synthetic}
 # CHECK-NOT: transparentWrapper
 # CHECK: } <{{.*}}isUnion>
-__union Handwritten(Copyable):
+union Handwritten(Copyable):
     case keep(NoCopy)
 
     def __init__(out self, *, copy: Self):

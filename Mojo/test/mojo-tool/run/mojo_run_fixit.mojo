@@ -114,3 +114,10 @@ def main() raises:
 __enum Level:
     case low
     case high
+
+
+# The anchor keeps the check from matching the unfixed `__union Shape:`.
+# CHECK: {{^}}union Shape:
+__union Shape:
+    case empty()
+    case rect(Int, Int)

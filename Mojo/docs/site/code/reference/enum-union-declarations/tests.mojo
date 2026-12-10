@@ -93,7 +93,7 @@ enum Transport(Writable):
     case udp
 
 
-__union Frame_1(Writable):
+union Frame_1(Writable):
     case data(List[Byte])
     case ack(Int)
     case close(String)
@@ -136,7 +136,7 @@ def test_stdlib_types() raises:
     assert_false(loopback == IpAddr.v6(Ipv6Addr(bits=1)))
 
 
-__union Symbol(Equatable):
+union Symbol(Equatable):
     case identifier(String)
     case keyword(String)
 
@@ -233,7 +233,7 @@ enum Color:
                 return False
 
 
-__union Packet(Copyable, Writable):
+union Packet(Copyable, Writable):
     """A network packet."""
 
     case ping()
@@ -284,7 +284,7 @@ def test_body_members() raises:
     assert_equal(String(Packet.empty()), "Packet.ping()")
 
 
-__union Extent(ImplicitlyCopyable):
+union Extent(ImplicitlyCopyable):
     case empty()
     case square(Int)
     case rect(Int, Int)
@@ -315,7 +315,7 @@ def test_initializers() raises:
     assert_equal(take_mode(False), "r")
 
 
-__union CaseInsensitive(Equatable, ImplicitlyCopyable):
+union CaseInsensitive(Equatable, ImplicitlyCopyable):
     case name(String)
 
     def __eq__(self, other: Self) -> Bool:
@@ -343,7 +343,7 @@ def test_union_lifecycle() raises:
 # --- Refer to cases and construct values ---
 
 
-__union Token(Copyable, Equatable, Writable):
+union Token(Copyable, Equatable, Writable):
     case eof()
     case identifier(String)
     case keyword(String)
@@ -363,7 +363,7 @@ def describe_token(token: Token) -> String:
             return String("bytes ", start, " to ", end)
 
 
-__union Command(ImplicitlyCopyable, Writable):
+union Command(ImplicitlyCopyable, Writable):
     case move(Int, Int)
     case resize(Int, Int)
     case quit()
@@ -455,7 +455,7 @@ def classify(command: Command) -> String:
             return "quit"
 
 
-__union Lookup:
+union Lookup:
     case found(Int)
     case missing()
 
@@ -542,7 +542,7 @@ def test_subpatterns_and_guards() raises:
 # --- Replace the active case ---
 
 
-__union Connection(Writable):
+union Connection(Writable):
     case idle()
     case open(Int)
     case closed(String)
@@ -608,7 +608,7 @@ def test_union_conformances() raises:
     assert_equal(len(seen), 1)
 
 
-__union Parsed[T: Copyable & Deinitable](
+union Parsed[T: Copyable & Deinitable](
     Copyable,
     ImplicitlyCopyable where conforms_to(T, ImplicitlyCopyable),
 ):
@@ -641,11 +641,11 @@ def test_conditional_conformance() raises:
 # --- Storage and representation ---
 
 
-__union OneWord(ImplicitlyCopyable):
+union OneWord(ImplicitlyCopyable):
     case value(Int64)
 
 
-__union TextOrNothing(ImplicitlyCopyable):
+union TextOrNothing(ImplicitlyCopyable):
     case text(String)
     case nothing()
 
@@ -950,7 +950,7 @@ struct Endpoint(Copyable, Encodable):
         return self.host.byte_length() + 3
 
 
-__union Frame(Copyable, Encodable):
+union Frame(Copyable, Encodable):
     case data(List[Byte])
     case ack(Int)
     case close(Endpoint)

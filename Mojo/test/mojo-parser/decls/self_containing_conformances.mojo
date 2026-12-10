@@ -43,12 +43,12 @@ struct GenericNode[T: Deinitable & Movable](Movable):
     var kid: Box[GenericNode[Self.T]]
 
 
-__union Tree(Movable):
+union Tree(Movable):
     case leaf(Int)
     case node(Box[Tree], Box[Tree])
 
 
-__union Expr(ImplicitlyCopyable):
+union Expr(ImplicitlyCopyable):
     case const(Float64)
     case neg(Box[Expr])
 
@@ -62,17 +62,17 @@ struct Odd(Movable):
     var next: Box[Even]
 
 
-__union Ping(ImplicitlyCopyable):
+union Ping(ImplicitlyCopyable):
     case stop(Int)
     case pong(Box[Pong])
 
 
-__union Pong(ImplicitlyCopyable):
+union Pong(ImplicitlyCopyable):
     case stop(Int)
     case ping(Box[Ping])
 
 
-__union Branch(Movable):
+union Branch(Movable):
     case root(Int)
     case leaf(Box[Leaf])
 
@@ -102,7 +102,7 @@ struct OddWithResource(Movable):
     var next: Box[EvenWithResource]
 
 
-__union BranchWithResource(Movable):
+union BranchWithResource(Movable):
     case root(Int)
     case leaf(Box[LeafWithResource])
 
@@ -113,7 +113,7 @@ struct LeafWithResource(Movable):
     var res: Resource
 
 
-__union TreeWithResource(Movable):
+union TreeWithResource(Movable):
     case node(Box[TreeWithResource])
     # expected-error @+1 {{case 'res' has non-'Deinitable' payload type 'Resource'}}
     case res(Resource)
@@ -123,7 +123,7 @@ struct Shared(Copyable, Movable):
     var x: Int
 
 
-__union ExprWithShared(ImplicitlyCopyable):
+union ExprWithShared(ImplicitlyCopyable):
     case neg(Box[ExprWithShared])
     # expected-error @+1 {{case 'shared' has non-'ImplicitlyCopyable' payload type 'Shared'}}
     case shared(Shared)

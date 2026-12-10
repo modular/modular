@@ -1145,7 +1145,7 @@ TypedAttr StructEmitter::populateSpecialFnIsTrivial(SpecialFunctionKind kind) {
 // The compiler declares a union's metadata, storage and case constructors.
 // Their implementations live in `std.builtin._enum`, found by module path.
 //
-//     __union Token(Copyable):
+//     union Token(Copyable):
 //         case eof()
 //         case ident(String)
 //         case span(Int, Int)

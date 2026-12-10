@@ -14,7 +14,7 @@
 # RUN: %mojo %s | FileCheck %s
 
 # Checks:
-# 1. Copy the payload elements of a consumed `enum` or `__union`, at every
+# 1. Copy the payload elements of a consumed `enum` or `union`, at every
 #    payload size and below the payload, in a `match`, an `if case` and a
 #    `while case`.
 # 2. Move a binding of the whole subject and of a direct element of a tuple
@@ -44,19 +44,19 @@ struct Tracked(ImplicitlyCopyable, Movable):
         print("destroy", self.id)
 
 
-__union Inner(Copyable):
+union Inner(Copyable):
     case t(Tracked)
     case none()
 
 
-__union U(Copyable):
+union U(Copyable):
     case t(Tracked)
     case two(Tracked, Tracked)
     case inner(Inner)
     case none()
 
 
-__union WholeU(ImplicitlyCopyable):
+union WholeU(ImplicitlyCopyable):
     case one(Tracked)
 
 

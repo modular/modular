@@ -49,7 +49,7 @@ struct Tracked(ImplicitlyCopyable, Movable, Writable):
         print("destroy", self.id)
 
 
-__union Token(ImplicitlyCopyable, Writable):
+union Token(ImplicitlyCopyable, Writable):
     case eof()
     case identifier(String)
     case integer(Int)
@@ -179,7 +179,7 @@ def test_function_value():
     print("generic constructor:", generic[1].value_or(0))
 
 
-__union Result[T: Copyable & Deinitable, E: Copyable & Deinitable](
+union Result[T: Copyable & Deinitable, E: Copyable & Deinitable](
     Copyable,
     ImplicitlyCopyable where conforms_to(T, ImplicitlyCopyable) and conforms_to(
         E, ImplicitlyCopyable
@@ -220,7 +220,7 @@ def test_generic():
     )
 
 
-__union Shape(ImplicitlyCopyable, RegisterPassable):
+union Shape(ImplicitlyCopyable, RegisterPassable):
     case empty()
     case square(Int)
     case rect(Int, Int)
@@ -245,7 +245,7 @@ struct Pixel(TrivialRegisterPassable):
     var y: Int
 
 
-__union Trivial[T: TrivialRegisterPassable](TrivialRegisterPassable):
+union Trivial[T: TrivialRegisterPassable](TrivialRegisterPassable):
     case none()
     case some(Self.T)
     case pixel(Pixel)
@@ -272,7 +272,7 @@ def twice(x: Int) -> Int:
 
 
 # A payload type that is not a struct is `TrivialRegisterPassable` as well.
-__union Primitive(TrivialRegisterPassable):
+union Primitive(TrivialRegisterPassable):
     case index(__mlir_type.index)
     case call(Callback)
 
@@ -393,7 +393,7 @@ struct BitwiseTracked(ImplicitlyCopyable, Movable):
         print("move", self.id)
 
 
-__union Bitwise(ImplicitlyCopyable):
+union Bitwise(ImplicitlyCopyable):
     case empty()
     case one(BitwiseTracked)
     case pair(BitwiseTracked, Int)
@@ -440,7 +440,7 @@ def test_comptime_match():
             print("other")
 
 
-__union Key(Equatable, Hashable, ImplicitlyCopyable, Writable):
+union Key(Equatable, Hashable, ImplicitlyCopyable, Writable):
     case named(String)
     case numbered(Int)
     case anonymous()
@@ -452,7 +452,7 @@ __union Key(Equatable, Hashable, ImplicitlyCopyable, Writable):
         String(self).__hash__(hasher)
 
 
-__union Derived(Copyable, Equatable, Hashable, Writable):
+union Derived(Copyable, Equatable, Hashable, Writable):
     case none()
     case one(Int)
     case many(List[Int])
@@ -580,7 +580,7 @@ def test_caseless_enum():
     _ = describe
 
 
-__union Pair:
+union Pair:
     case ints(Int, Int)
     case maybe(Optional[Int], Int)
     case tracked(Tracked, Tracked)
@@ -652,7 +652,7 @@ def test_elementwise():
             pass
 
 
-__union EmptyConstructor(Copyable, Writable):
+union EmptyConstructor(Copyable, Writable):
     case empty()
 
 
@@ -663,7 +663,7 @@ def test_empty_constructor():
     print("empty constructor:", make(), inferred)
 
 
-__union Action(not Movable):
+union Action(not Movable):
     case call(Callback)
 
     def __deinit__(deinit self):
@@ -678,7 +678,7 @@ def test_callback():
             print("callback:", f(21))
 
 
-__union MoveResult[T: Movable & Deinitable](Movable):
+union MoveResult[T: Movable & Deinitable](Movable):
     case value(Self.T)
 
 
@@ -690,7 +690,7 @@ def test_move_bound():
             print("move bound:", error)
 
 
-__union Color(ImplicitlyCopyable):
+union Color(ImplicitlyCopyable):
     case rgb(Int, Int, Int)
 
     def is_grayscale(self) -> Bool:

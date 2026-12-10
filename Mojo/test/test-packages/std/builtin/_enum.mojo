@@ -10,7 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Signatures of the `enum` and `__union` support in `std.builtin._enum`."""
+"""Signatures of the `enum` and `union` support in `std.builtin._enum`."""
 
 from std.builtin.stubs import *
 from std.builtin.stubs import _MLIR

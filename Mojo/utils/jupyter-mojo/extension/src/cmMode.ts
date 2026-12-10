@@ -38,7 +38,7 @@ export function defineCodeMirrorMode(codeMirror: ICodeMirror) {
     "False", "True",
 
     // Mojo Keywords.
-    "alias", "fn", "let", "struct", "enum", "var", "trait"
+    "alias", "fn", "let", "struct", "enum", "union", "var", "trait"
   ];
   var commonBuiltins = [
     "abs", "all", "any", "bin", "bool", "bytearray", "callable", "chr",
@@ -204,7 +204,8 @@ export function defineCodeMirrorMode(codeMirror: ICodeMirror) {
       if (stream.match(identifiers)) {
         if (state.lastToken == "def" || state.lastToken == "class" ||
             state.lastToken == "fn" || state.lastToken == "struct" ||
-            state.lastToken == "trait" || state.lastToken == "enum")
+            state.lastToken == "trait" || state.lastToken == "enum" ||
+            state.lastToken == "union")
           return "def";
         return "variable";
       }

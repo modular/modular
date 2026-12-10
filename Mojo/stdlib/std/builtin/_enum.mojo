@@ -10,7 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""The runtime half of `__union` and `enum`: the compiler declares their
+"""The runtime half of `union` and `enum`: the compiler declares their
 members against this module. It is private: nothing in it is stable.
 
 The module also defines `EnumLike`, the trait pattern matching reads a
@@ -20,7 +20,7 @@ the derived `write_to` share.
 For
 
 ```mojo
-__union Token:
+union Token:
     case eof()
     case ident(String)
     case span(Int, Int)
@@ -179,7 +179,7 @@ comptime __EnumTag[num_cases: Int] = Scalar[
     __enum_discriminant_dtype(num_cases)
 ]
 """The scalar that holds the index of one of `num_cases` cases: the type of a
-`__union`'s tag and of an `enum`'s only field."""
+`union`'s tag and of an `enum`'s only field."""
 
 
 @doc_hidden
@@ -200,7 +200,7 @@ struct __UnionStorage[case_types: _MLIR.KGENParamListType[AnyType]](
         RegisterPassable
     ](),
 ):
-    """Stores a `__union`'s active payload and the index of that case.
+    """Stores a `union`'s active payload and the index of that case.
 
     Cases are identified by index rather than by payload type, so several cases
     may share a payload type.
@@ -388,7 +388,7 @@ trait __Enum(EnumLike):
 
 
 trait __Union(EnumLike):
-    """Provides the defaults every `__union` gets.
+    """Provides the defaults every `union` gets.
 
     The compiler generates each one's only field, `__union_storage`, an
     `__UnionStorage` over its case types. `__get_enum_storage` reaches that
@@ -404,7 +404,7 @@ trait __Union(EnumLike):
         comptime assert (
             size_of[Self]() == size_of[Storage]()
             and align_of[Self]() == align_of[Storage]()
-        ), "a '__union' must have its storage as its only field"
+        ), "a 'union' must have its storage as its only field"
         # A cast, not a field access: a register-passable union is lowered as
         # its storage itself, and a field access on the generic `Self` relies
         # on the compiler folding it away for such a union.

@@ -18,7 +18,7 @@
 # RUN: not %parse-mojo-isolated --diagnostic-format json --use-mlir-diagnostics=false %s -o /dev/null 2>&1 | FileCheck %s
 
 
-__union Tok(ImplicitlyCopyable):
+union Tok(ImplicitlyCopyable):
     case eof()
     case word(String)
 

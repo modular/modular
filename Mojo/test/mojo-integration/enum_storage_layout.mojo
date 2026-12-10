@@ -28,40 +28,40 @@ enum Flags(Movable):
     case b
 
 
-__union Byte(ImplicitlyCopyable):
+union Byte(ImplicitlyCopyable):
     case a(UInt8)
 
 
-__union Word(ImplicitlyCopyable):
+union Word(ImplicitlyCopyable):
     case a(Int64)
 
 
-__union Text(ImplicitlyCopyable):
+union Text(ImplicitlyCopyable):
     case a(String)
     case b()
 
 
-__union Pair(ImplicitlyCopyable):
+union Pair(ImplicitlyCopyable):
     case a(Int, Int)
     case b(UInt8)
 
 
-__union Aligned(ImplicitlyCopyable):
+union Aligned(ImplicitlyCopyable):
     case a(SIMD[DType.int64, 8])
     case b()
 
 
-__union Uneven(ImplicitlyCopyable):
+union Uneven(ImplicitlyCopyable):
     case a(SIMD[DType.int64, 4])
     case b(Int64, Int64, Int64, Int64, Int64)
 
 
-__union Nested(ImplicitlyCopyable):
+union Nested(ImplicitlyCopyable):
     case a(Text)
     case b(Word, Byte)
 
 
-__union Generic[T: Copyable & Deinitable](Copyable):
+union Generic[T: Copyable & Deinitable](Copyable):
     case a(Self.T)
     case b()
 

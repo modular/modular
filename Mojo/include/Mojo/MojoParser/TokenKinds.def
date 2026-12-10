@@ -150,6 +150,7 @@ TOK_KEYWORD(struct) // Mojo extension.
 TOK_KEYWORD(trait)  // Mojo extension.
 TOK_KEYWORD(True)
 TOK_KEYWORD(try)
+TOK_KEYWORD(union) // Mojo extension.
 TOK_KEYWORD(var) // Mojo extension.
 TOK_KEYWORD(while)
 TOK_KEYWORD(with)
@@ -174,7 +175,7 @@ TOK_KEYWORD(__struct_field_ref)
 TOK_KEYWORD(__is_run_in_comptime_interpreter)
 TOK_KEYWORD(__match) // Deprecated spelling of match (TODO: remove in Mojo 1.2).
 TOK_KEYWORD(__enum)  // Deprecated spelling of `enum`.
-TOK_KEYWORD(__union) // Experimental union declaration.
+TOK_KEYWORD(__union) // Deprecated spelling of `union`.
 
 #ifndef MODULAR_PRODUCTION
 TOK_KEYWORD(__mojo_crash) // Crashes the compiler. Not shipped to users.

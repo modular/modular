@@ -358,7 +358,7 @@ for JSON values, network messages, IPv4/IPv6 addresses, syntax tokens, and
 result types:
 
 ```mojo
-__union Frame(Writable): # one of these, each with its data
+union Frame(Writable): # one of these, each with its data
     case data(List[Byte])
     case ack(Int)
     case close() # no payload, empty parentheses
@@ -383,8 +383,6 @@ A union with no trait list only moves. Declare `Copyable`, `Equatable`,
 
 All user-defined types support methods, static methods, initializers,
 operators, and comptime members. If no case needs data, use an enum.
-
-`__union` is experimental, marked by the double underscore.
 
 </Panel>
 

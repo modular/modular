@@ -518,7 +518,7 @@ def LIT_StructDeclOp : LITOp<"struct.decl", [
     // struct stores only a scalar tag and conforms to `__Enum`. `__Union`
     // supplies the separate payload-storage defaults for unions.
     UnitAttr:$isEnum,
-    // Present if the struct is declared with `__union`. Its cases are the
+    // Present if the struct is declared with `union`. Its cases are the
     // `lit.enum.case` ops in its body; every case takes parentheses, and its
     // payload is the `Tuple` of the types in them.
     UnitAttr:$isUnion
@@ -587,9 +587,9 @@ def LIT_StructDeclOp : LITOp<"struct.decl", [
 
     /// Return true if this struct is declared with `enum`.
     bool isEnum() { return getIsEnum(); }
-    /// Return true if this struct is declared with `__union`.
+    /// Return true if this struct is declared with `union`.
     bool isUnion() { return getIsUnion(); }
-    /// Return true if this struct is declared with `enum` or `__union`,
+    /// Return true if this struct is declared with `enum` or `union`,
     /// whose state is declared by its cases.
     bool isEnumOrUnion() { return isEnum() || isUnion(); }
   }];

@@ -53,6 +53,36 @@ This version is still a work in progress.
   it, such as `__Enum` and `EnumLike`, the members it generates, and its
   layout.
 
+- The syntax of `union` declarations, and of the `case` patterns that
+  destructure a union's values, is now stable; `union` replaces the
+  experimental `__union` spelling. A `union` declares a type whose value is one
+  of a fixed set of cases, each of which can carry its own data:
+
+  ```mojo
+  union Shape(Copyable):
+      case empty()
+      case rect(Int, Int)
+
+  def area(shape: Shape) -> Int:
+      match shape:
+          case .rect(w, h):
+              return w * h
+          case .empty():
+              return 0
+
+  def main():
+      print(area(Shape.rect(2, 3)))
+      print(area(.empty()))  # `.case(...)` where the type is known
+  ```
+
+  The old spelling remains accepted with a deprecation warning and a fix-it.
+  `union` is now a keyword: a variable, parameter, field, case, keyword
+  argument, free function or module named `union` must be renamed or written
+  `` `union` ``, while a method can still be named `union`, as `Set.union` is.
+  What a `union` desugars to remains unstable and may change: the traits the
+  compiler gives it, such as `__Union` and `EnumLike`, the members it
+  generates, and its layout.
+
 - The `guard` statement is now stable, replacing its experimental `__guard`
   spelling. Use it for early exits from Boolean conditions and `case` patterns.
   The old spelling remains accepted with a deprecation warning and a fix-it.

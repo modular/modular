@@ -658,6 +658,7 @@ def generate_tokens(
         "__extension": EXTENSION,
         "enum": ENUM,
         "__enum": ENUM,
+        "union": UNION,
         "__union": UNION,
         "__async": ASYNC,
         "__await": AWAIT,

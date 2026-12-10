@@ -134,7 +134,7 @@ enum Pair:
     assert_mojo_format(source, expected)
 
 
-@pytest.mark.parametrize("kw", ["enum", "__union"])
+@pytest.mark.parametrize("kw", ["enum", "union"])
 @pytest.mark.parametrize("payload", ["x: Int", "Int, y=Int", "*Int"])
 def test_case_payload_is_positional_types_only(kw, payload):
     with pytest.raises(mblack.parsing.InvalidInput):
