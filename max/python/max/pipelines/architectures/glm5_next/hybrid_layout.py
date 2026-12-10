@@ -39,6 +39,7 @@ from .state_cache import (
     INDEXER_CACHE_KEY,
     MLA_CACHE_KEY,
     STATE_CACHE_KEY,
+    TAIL_RING_LEAF_ID,
     state_regions,
     with_verify_ring,
 )
@@ -138,6 +139,36 @@ def stage_slots(
         for layers in stage.stage_ranges
     ]
     return max(max(counts), counts[-1] + extra_last)
+
+
+def stage_held(
+    layer_types: Sequence[str],
+    kind: str,
+    stage: PipelineStage | None,
+    *,
+    extra_last: int = 0,
+) -> int | None:
+    """Returns how many of a stage's :func:`stage_slots` hold ``kind`` layers.
+
+    A stage holds its own ``kind`` layers in its first slots, and the last
+    stage holds the MTP layer's after them. An engine handing a stage's
+    layers to a whole decoder reads the count, since the slots alone pad to
+    the widest stage's.
+
+    Args:
+        layer_types: The whole decoder's schedule.
+        kind: :data:`LINEAR_ATTENTION` or :data:`SPARSE_ATTENTION`.
+        stage: The stage the config builds, or ``None`` for the whole model.
+        extra_last: As for :func:`stage_slots`.
+
+    Returns:
+        The count on a stage of two or more, else ``None``: every slot of a
+        whole decoder holds a layer.
+    """
+    if stage is None or stage.num_stages == 1:
+        return None
+    held = sum(1 for i in stage.layers if layer_types[i] == kind)
+    return held + extra_last if stage.is_last else held
 
 
 def recurrent_state_bytes(
@@ -362,6 +393,18 @@ def construct_kv_params(
     indexer_kv_params = indexer_kv_params.joining_sparse_dispatch_of(
         mla_kv_params
     )
+    # A stage records the slots that hold its own layers, which a hand-off
+    # to a whole decoder maps; the MTP layer's slot follows the last stage's.
+    held_sparse = stage_held(
+        layer_types,
+        SPARSE_ATTENTION,
+        stage,
+        extra_last=max(num_draft_layers, stage.draft_slots if stage else 0),
+    )
+    held_linear = stage_held(layer_types, LINEAR_ATTENTION, stage)
+    if held_sparse is not None:
+        mla_kv_params = replace(mla_kv_params, held_layers=held_sparse)
+        indexer_kv_params = replace(indexer_kv_params, held_layers=held_sparse)
     children: dict[str, CacheLeafParamInterface] = {
         MLA_CACHE_KEY: mla_kv_params,
         INDEXER_CACHE_KEY: indexer_kv_params,
@@ -393,6 +436,23 @@ def construct_kv_params(
             devices=mla_kv_params.devices,
             data_parallel_degree=mla_kv_params.data_parallel_degree,
         )
+        if held_linear is not None:
+            # The tail ring has a row per sparse layer, the KDA leaves one
+            # per KDA layer. The verify ring is never handed off.
+            state = children[STATE_CACHE_KEY]
+            assert isinstance(state, RecurrentStateParams)
+            children[STATE_CACHE_KEY] = replace(
+                state,
+                regions=tuple(
+                    replace(
+                        region,
+                        held_layers=held_sparse
+                        if region.leaf_id == TAIL_RING_LEAF_ID
+                        else held_linear,
+                    )
+                    for region in state.regions
+                ),
+            )
         if pipeline_config.speculative:
             # A speculative verify records its window's KDA updates in
             # this scratch leaf, which the rollback folds once acceptance

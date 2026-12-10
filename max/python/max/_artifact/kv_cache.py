@@ -206,6 +206,9 @@ class MHAKVCache:
             replica holds them all.
         dispatch: What the cache's decode dispatch reads, or ``None`` for
             a cache whose params state none.
+        held_layers: On a pipeline stage whose ``num_layers`` pads to the
+            widest stage's, the layers the stage holds in its first slots;
+            ``None`` when every slot holds a layer.
     """
 
     kind: ClassVar[str] = "mha"
@@ -230,6 +233,7 @@ class MHAKVCache:
     dispatch: CacheDispatch | None = None
     num_q_heads: int | None = None
     attention_mask_window: int | None = None
+    held_layers: int | None = None
 
 
 @dataclass(frozen=True)
@@ -291,6 +295,7 @@ class MLAKVCache:
             replica holds them all.
         dispatch: What the cache's decode dispatch reads, or ``None`` for
             a cache whose params state none.
+        held_layers: As for :class:`MHAKVCache`.
     """
 
     kind: ClassVar[str] = "mla"
@@ -314,6 +319,7 @@ class MLAKVCache:
     sparse_kv_form: SparseKVForm | None = None
     context_parallel: ContextParallel | None = None
     dispatch: CacheDispatch | None = None
+    held_layers: int | None = None
 
 
 @dataclass(frozen=True)
@@ -329,6 +335,7 @@ class StateRegion:
         dtype: The dtype of the state.
         scratch: Whether the state is per-request scratch rather than a
             checkpoint.
+        held_layers: As for :class:`MHAKVCache`.
     """
 
     leaf_id: str
@@ -336,6 +343,7 @@ class StateRegion:
     row_shape: tuple[int, ...]
     dtype: DType
     scratch: bool
+    held_layers: int | None = None
 
 
 @dataclass(frozen=True)
@@ -453,16 +461,7 @@ def _serialize_cache(cache: KVCache) -> dict[str, ArtifactType]:
     }
     if isinstance(cache, RecurrentStateCache):
         return common | {
-            "regions": [
-                {
-                    "leaf_id": region.leaf_id,
-                    "num_layers": region.num_layers,
-                    "row_shape": list(region.row_shape),
-                    "dtype": region.dtype.name,
-                    "scratch": region.scratch,
-                }
-                for region in cache.regions
-            ],
+            "regions": [_serialize_region(region) for region in cache.regions],
         }
     attention: dict[str, ArtifactType] = {
         "dtype": cache.dtype.name,
@@ -481,6 +480,9 @@ def _serialize_cache(cache: KVCache) -> dict[str, ArtifactType]:
         "context_parallel": _serialize_context_parallel(cache.context_parallel),
         "dispatch": _serialize_dispatch(cache.dispatch),
     }
+    # Written only when set, so an artifact of a whole decoder is unchanged.
+    if cache.held_layers is not None:
+        attention["held_layers"] = cache.held_layers
     if isinstance(cache, MLAKVCache):
         return (
             common
@@ -504,6 +506,19 @@ def _serialize_cache(cache: KVCache) -> dict[str, ArtifactType]:
             "allow_kv_head_replication": cache.allow_kv_head_replication,
         }
     )
+
+
+def _serialize_region(region: StateRegion) -> dict[str, ArtifactType]:
+    value: dict[str, ArtifactType] = {
+        "leaf_id": region.leaf_id,
+        "num_layers": region.num_layers,
+        "row_shape": list(region.row_shape),
+        "dtype": region.dtype.name,
+        "scratch": region.scratch,
+    }
+    if region.held_layers is not None:
+        value["held_layers"] = region.held_layers
+    return value
 
 
 def _serialize_dispatch(
@@ -639,6 +654,7 @@ def _mha(value: dict[str, ArtifactType], cls: type[MHAKVCache]) -> MHAKVCache:
             obj["context_parallel"]
         ),
         dispatch=decode_optional(_dispatch)(obj["dispatch"]),
+        held_layers=decode_optional(_int)(obj.get("held_layers")),
     )
 
 
@@ -669,6 +685,7 @@ def _mla(value: dict[str, ArtifactType]) -> MLAKVCache:
             obj["context_parallel"]
         ),
         dispatch=decode_optional(_dispatch)(obj["dispatch"]),
+        held_layers=decode_optional(_int)(obj.get("held_layers")),
     )
 
 
@@ -707,6 +724,7 @@ def _region(value: ArtifactType) -> StateRegion:
         row_shape=_tuple(_int)(obj["row_shape"]),
         dtype=_dtype(obj["dtype"]),
         scratch=_bool(obj["scratch"]),
+        held_layers=decode_optional(_int)(obj.get("held_layers")),
     )
 
 

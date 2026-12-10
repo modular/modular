@@ -39,7 +39,9 @@ from max.pipelines.architectures.glm5_next.model_config import Glm5NextConfig
 from max.pipelines.architectures.glm5_next.modules import Glm5NextDecoder
 from max.pipelines.architectures.glm5_next.state_cache import (
     CONV_LEAF_ID,
+    RECURRENT_LEAF_ID,
     TAIL_RING_LEAF_ID,
+    VERIFY_RING_LEAF_ID,
 )
 from max.pipelines.architectures.glm5_next.vision.tower import (
     Glm5NextVisionEncoder,
@@ -96,11 +98,11 @@ def _stage(index: int, sizes: list[int]) -> PipelineStage:
     return pipeline_stages(sizes)[index]
 
 
-def _cached_layers(
+def _kv_params(
     stage: PipelineStage | None, *, mtp: bool = False
-) -> tuple[int, int, int, int]:
-    """Returns the latent, indexer, KDA and tail-ring layer counts a stage's
-    caches hold."""
+) -> tuple[KVCacheParams, KVCacheParams, dict[str, Any]]:
+    """Returns a stage's latent and indexer params and its state regions by
+    leaf."""
     pipeline_config: Any = SimpleNamespace(
         model=SimpleNamespace(data_parallel_degree=1, pipeline_stage=stage),
         speculative=(
@@ -126,12 +128,35 @@ def _cached_layers(
     assert isinstance(mla, KVCacheParams)
     assert isinstance(indexer, KVCacheParams)
     assert isinstance(state, RecurrentStateParams)
-    by_leaf = {region.leaf_id: region for region in state.regions}
+    return mla, indexer, {region.leaf_id: region for region in state.regions}
+
+
+def _cached_layers(
+    stage: PipelineStage | None, *, mtp: bool = False
+) -> tuple[int, int, int, int]:
+    """Returns the latent, indexer, KDA and tail-ring layer counts a stage's
+    caches hold."""
+    mla, indexer, by_leaf = _kv_params(stage, mtp=mtp)
     return (
         mla.num_layers,
         indexer.num_layers,
         by_leaf[CONV_LEAF_ID].num_layers,
         by_leaf[TAIL_RING_LEAF_ID].num_layers,
+    )
+
+
+def _held_layers(
+    stage: PipelineStage | None, *, mtp: bool = False
+) -> tuple[int | None, ...]:
+    """Returns the latent, indexer, KDA conv, KDA state and tail-ring layers
+    a stage's slots hold."""
+    mla, indexer, by_leaf = _kv_params(stage, mtp=mtp)
+    return (
+        mla.held_layers,
+        indexer.held_layers,
+        by_leaf[CONV_LEAF_ID].held_layers,
+        by_leaf[RECURRENT_LEAF_ID].held_layers,
+        by_leaf[TAIL_RING_LEAF_ID].held_layers,
     )
 
 
@@ -196,6 +221,30 @@ def test_the_mtp_layer_pads_every_stages_sparse_slots() -> None:
     assert _cached_layers(padded[0]) == (12, 12, 31, 12)
     assert _cached_layers(padded[1], mtp=True) == (12, 12, 31, 12)
     assert _cached_layers(pipeline_stages([3, 42])[0]) == (11, 11, 31, 11)
+
+
+def test_a_stage_records_the_slots_its_own_layers_hold() -> None:
+    """Slots pad to the widest stage's, so a hand-off to a whole decoder maps
+    the layers each stage records: the deployed PP8 cut's sparse and KDA
+    layers, and the MTP layer after the last stage's sparse layers. The
+    stages' counts sum to the whole decoder's 12 sparse and 34 KDA layers."""
+    sizes = [6, 6, 6, 6, 6, 6, 5, 4]
+    held = [
+        _held_layers(_stage(i, sizes), mtp=i == len(sizes) - 1)
+        for i in range(len(sizes))
+    ]
+    assert held[0] == (1, 1, 5, 5, 1)
+    assert held[1] == (2, 2, 4, 4, 2)
+    assert held[6] == (1, 1, 4, 4, 1)
+    assert held[7] == (2, 2, 3, 3, 2)
+    sparse = [h[0] for h in held if h[0] is not None]
+    kda = [h[2] for h in held if h[2] is not None]
+    assert len(sparse) == len(kda) == len(sizes)
+    assert sum(sparse) == 12
+    assert sum(kda) == 34
+    _, _, regions = _kv_params(_stage(7, sizes), mtp=True)
+    assert regions[VERIFY_RING_LEAF_ID].held_layers is None
+    assert _held_layers(None, mtp=True) == (None,) * 5
 
 
 def test_a_stage_counts_its_layers_from_its_first() -> None:

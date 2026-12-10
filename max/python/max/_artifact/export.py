@@ -1208,6 +1208,7 @@ def _caches(
             leaves=leaves,
             context_parallel=_context_parallel(params),
             dispatch=_dispatch(params.dispatch_desc),
+            held_layers=params.held_layers,
         )
     elif type(params) is MLAKVCacheParams:
         assert isinstance(params, MLAKVCacheParams)
@@ -1232,6 +1233,7 @@ def _caches(
             else _SPARSE_KV_FORMS[params.resolved_sparse_kv_form],
             context_parallel=_context_parallel(params),
             dispatch=_dispatch(params.dispatch_desc),
+            held_layers=params.held_layers,
         )
     elif type(params) is RecurrentStateParams:
         assert isinstance(params, RecurrentStateParams)
@@ -1244,6 +1246,7 @@ def _caches(
                     row_shape=tuple(region.row_shape),
                     dtype=region.dtype,
                     scratch=region.scratch,
+                    held_layers=region.held_layers,
                 )
                 for region in params.regions
             ),

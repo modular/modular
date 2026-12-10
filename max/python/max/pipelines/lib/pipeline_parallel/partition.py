@@ -55,6 +55,12 @@ class PartitionSpec:
     share one KV pool whose page proportions follow a stage's mix of kinds,
     so every stage must hold the kinds in the model's proportion."""
 
+    draft_slots: int = 0
+    """Cache slots a speculating last stage holds past its layers for the
+    layers it drafts with inside the model's own caches, such as
+    GLM-5.3-Flash's MTP layer: the :attr:`PipelineStage.draft_slots` of a
+    speculating partition's stages."""
+
 
 @runtime_checkable
 class ArchConfigWithPartitionSpec(Protocol):

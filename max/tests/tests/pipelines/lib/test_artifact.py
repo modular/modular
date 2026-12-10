@@ -1579,6 +1579,35 @@ def test_kv_cache_round_trip(tmp_path: Path) -> None:
         "flags": 2,
     }
     assert deserialize(dest).kv_cache == KV_CACHE
+    # A whole decoder's slots all hold layers, so it records no count.
+    assert all("held_layers" not in cache for cache in caches)
+    assert "held_layers" not in caches[3]["regions"][0]
+
+
+def test_a_stage_records_the_layers_its_slots_hold(tmp_path: Path) -> None:
+    latent, state = KV_CACHE.caches[2], KV_CACHE.caches[3]
+    assert isinstance(latent, MLAKVCache)
+    assert isinstance(state, RecurrentStateCache)
+    padded = (
+        replace(latent, held_layers=1),
+        replace(
+            state,
+            regions=tuple(
+                replace(region, held_layers=1) for region in state.regions
+            ),
+        ),
+    )
+    layout = KVCacheLayout(
+        page_size=128, caches=(), stage_caches=(padded, (latent, state))
+    )
+    dest = serialize(ModelArtifact(kv_cache=layout), tmp_path / "a")
+    stages = json.loads((dest / "artifact.json").read_text())["kv_cache"][
+        "stage_caches"
+    ]
+    assert stages[0][0]["held_layers"] == 1
+    assert stages[0][1]["regions"][0]["held_layers"] == 1
+    assert "held_layers" not in stages[1][0]
+    assert deserialize(dest).kv_cache == layout
 
 
 @pytest.mark.parametrize(

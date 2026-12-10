@@ -384,10 +384,16 @@ class Glm5NextConfig(
 
         Any layer may start a stage: a KDA layer's state and a sparse
         layer's caches are each their own layer's, and no layer reads a
-        selection an earlier layer made.
+        selection an earlier layer made. A speculating last stage holds the
+        MTP layers' latents past its own.
         """
         return PartitionSpec(
-            num_layers=hybrid_layout.get_num_layers(huggingface_config)
+            num_layers=hybrid_layout.get_num_layers(huggingface_config),
+            draft_slots=getattr(
+                hybrid_layout.get_text_config(huggingface_config),
+                "num_nextn_predict_layers",
+                1,
+            ),
         )
 
     @override

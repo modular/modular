@@ -1237,6 +1237,8 @@ class RecurrentStateRegion:
     its block does not rotate at a page boundary. Its rows are addressed
     exactly like a published state's, so a kernel reads it the same way.
     """
+    held_layers: int | None = None
+    """As :attr:`KVCacheParams.held_layers`, for this state's layers."""
 
     @property
     def rows_dim(self) -> str:
@@ -1748,6 +1750,12 @@ class KVCacheParams(KVCacheParamInterface):
     stride_alignment: int | None = None
     """The page stride alignment this cache's leaves declare, or ``None`` to
     keep them packed. See :attr:`KVLeafRegion.stride_alignment`."""
+
+    held_layers: int | None = None
+    """On a pipeline stage whose :attr:`num_layers` pads to the widest
+    stage's, the layers the stage holds, in its first slots. ``None`` when
+    every slot holds a layer. An exported artifact records it, so an engine
+    can hand a stage's layers to a whole decoder."""
 
     int32_value_row_ids: bool = True
     """Whether a kernel reading this cache folds ``page * rows_per_page + row``
