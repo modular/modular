@@ -28,7 +28,6 @@ from .agentic_tools import ToolConfig
 from .distribution import DistributionParameter
 from .huggingface import HuggingFaceBenchmarkDataset
 from .multiturn_distribution_fit import build_fitted_chat_samples
-from .source import HuggingFaceCachedSource
 from .types import (
     ChatMessage,
     ChatSamples,
@@ -40,12 +39,6 @@ from .types import (
 )
 
 logger = logging.getLogger(__name__)
-
-AGENTIC_CODE = HuggingFaceCachedSource(
-    "novita/agentic_code_dataset_22",
-    "8eae8cbf491b4b44fc7c6b3b9a1bf28e381b9bd9",
-    files=("e22_sessions_openai.json",),
-)
 
 
 class MessageContentPart(msgspec.Struct):
@@ -121,10 +114,6 @@ class AgenticCodeBenchmarkDataset(HuggingFaceBenchmarkDataset):
     Each sample is a full turn with the complete message history,
     using pre-recorded input/output token counts from the original sessions.
     """
-
-    def fetch(self) -> None:
-        """Downloads the session file from Hugging Face."""
-        self.dataset_path = AGENTIC_CODE.fetch_file()
 
     def sample_requests(
         self,

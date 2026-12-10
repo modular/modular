@@ -32,7 +32,6 @@ from .image_augmentation import (
     generate_random_image,
 )
 from .local import LocalBenchmarkDataset
-from .sharegpt import SHAREGPT
 from .types import (
     ChatSamples,
     ChatSession,
@@ -498,12 +497,6 @@ class RandomBenchmarkDataset(LocalBenchmarkDataset):
         # Overridden in SyntheticBenchmarkDataset
         return False
 
-    def fetch(self) -> None:
-        """Fetch Random dataset.
-
-        Random datasets are generated synthetically and don't require file fetching.
-        """
-
     def gen_multiturn_random_requests(
         self,
         input_len: DistributionParameter,
@@ -788,7 +781,8 @@ class RandomBenchmarkDataset(LocalBenchmarkDataset):
             Tuple of (sys_prompt_pool, user_prompt_pool), each a list of
             tokenized prompts (list of token IDs).
         """
-        dataset_path = SHAREGPT.fetch_file()
+        dataset_path = self.dataset_path
+        assert dataset_path is not None, "synthetic reads its ShareGPT file"
 
         with open(dataset_path) as f:
             dataset = json.load(f)

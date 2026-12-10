@@ -23,19 +23,12 @@ from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 
 from .distribution import BaseDistribution, DistributionParameter
 from .huggingface import HuggingFaceBenchmarkDataset
-from .source import HuggingFaceCachedSource
 from .types import (
     ChatSamples,
     ChatSession,
     RequestSamples,
     SampledRequest,
     build_chat_message,
-)
-
-CODE_DEBUG = HuggingFaceCachedSource(
-    "xinrongzhang2022/InfiniteBench",
-    "90f0394333616266d9fe85824ceaf505093cbaa5",
-    files=("code_debug.jsonl",),
 )
 
 CODE_DEBUG_TEMPLATE = """\
@@ -71,10 +64,6 @@ class CodeDebugLine(msgspec.Struct):
 
 class CodeDebugBenchmarkDataset(HuggingFaceBenchmarkDataset):
     """InfiniteBench Code.debug dataset."""
-
-    def fetch(self) -> None:
-        """Downloads the Code.debug JSONL file from Hugging Face."""
-        self.dataset_path = CODE_DEBUG.fetch_file()
 
     def gen_twoturn_longcontext_requests(
         self,

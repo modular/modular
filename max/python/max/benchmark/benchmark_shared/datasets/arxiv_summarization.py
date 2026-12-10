@@ -21,25 +21,12 @@ from max.benchmark.benchmark_shared.seeds import Seeds
 from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 
 from .local import LocalBenchmarkDataset
-from .source import HuggingFaceCachedSource
+from .source import ARXIV_SUMMARIZATION
 from .types import RequestSamples, SampledRequest
-
-# The train split of the default `section` config.
-ARXIV_SUMMARIZATION = HuggingFaceCachedSource(
-    "ccdv/arxiv-summarization",
-    "240aaf1a969b3f8cd0ade6986bfad0cd730ee288",
-    files=("section/train-*",),
-)
 
 
 class ArxivSummarizationBenchmarkDataset(LocalBenchmarkDataset):
     """arXiv summarization dataset."""
-
-    def fetch(self) -> None:
-        """Fetch ArxivSummarization dataset based on the current dataset_mode.
-
-        ArxivSummarization datasets are loaded directly in sample_requests, not as a separate fetch step.
-        """
 
     def sample_requests(
         self,

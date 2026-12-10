@@ -338,9 +338,13 @@
 
     Some datasets download from Hugging Face Hub or Hugging Face Datasets
     automatically. Others require `--dataset-path` or generate prompts in
-    memory. Only `axolotl`, `sonnet`, `chat-judge`, `obfuscated-conversations`,
-    `instruct-coder`, `batch-job`, and `local-image` read `--dataset-path`.
-    `nemotron-opencode` rejects it, and the other datasets ignore it.
+    memory. `--dataset-path` replaces the file a dataset reads when it reads a
+    single file: the Hugging Face download for `sharegpt`, `agentic-code`,
+    `code_debug`, `instruct-coder`, and `synthetic`, or the packaged file for
+    `axolotl` and `sonnet`. `chat-judge`, `obfuscated-conversations`,
+    `batch-job`, and `local-image` require it. Every other dataset reads
+    several files, streams its data, or generates it, and rejects
+    `--dataset-path` with an error.
 
     #### Text
 

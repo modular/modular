@@ -33,14 +33,6 @@ from .types import RequestSamples
 class SyntheticPixelBenchmarkDataset(PixelBenchmarkDataset):
     """Synthetic pixel dataset built in memory."""
 
-    @override
-    def fetch(self) -> None:
-        """Fetch Synthetic Pixel dataset.
-
-        Synthetic pixel prompts are generated in-memory and do not require a
-        local file.
-        """
-
     def _get_placeholder_image_path(
         self,
         *,

@@ -15,8 +15,24 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping
 from dataclasses import dataclass
+
+from .source import (
+    AGENTIC_CODE,
+    ARXIV_SUMMARIZATION,
+    AXOLOTL,
+    CODE_DEBUG,
+    INSTRUCT_CODER,
+    NEMOTRON_OPENCODE,
+    SHAREGPT,
+    SONNET,
+    USER_FILE,
+    VISION_ARENA,
+    DatasetSource,
+    reject_dataset_path,
+)
 
 
 @dataclass
@@ -27,6 +43,8 @@ class DatasetRegistryEntry:
     """The name of the BenchmarkDataset subclass that implements this dataset."""
     has_multiturn_chat_support: bool
     """Whether this dataset supports multiturn chat scenarios."""
+    source: DatasetSource | None
+    """Where the dataset reads its data from, or None when it generates it."""
 
 
 """Registry mapping dataset names to their implementation metadata and capabilities.
@@ -45,17 +63,21 @@ Structure:
       multiturn conversational scenarios. This affects which benchmarking modes
       and evaluation patterns can be applied to the dataset.
 
+    - source (DatasetSource | None): Where the dataset reads its data from,
+      or None when it generates its data. The source decides what
+      ``--dataset-path`` does for the dataset.
+
 Adding New Datasets:
     To register a new dataset:
 
-    1. Implement a new BenchmarkDataset subclass with required methods:
-       - fetch() for both local and HuggingFace Hub integration
-       - sample_requests() for generating benchmark requests
+    1. Implement a new BenchmarkDataset subclass with sample_requests(), which
+       reads the file at ``self.dataset_path`` or its source.
 
     2. Add an entry to this registry:
        "my_dataset": DatasetRegistryEntry(
            class_name="MyDatasetBenchmarkDataset",
            has_multiturn_chat_support=True,  # or False
+           source=MY_DATASET,  # or None when it generates its data
        )
 
     3. Document the dataset in max/python/docs/cli/benchmark.rst (Datasets
@@ -74,69 +96,117 @@ DATASET_REGISTRY: Mapping[str, DatasetRegistryEntry] = {
     "artificial-analysis": DatasetRegistryEntry(
         class_name="ArtificialAnalysisBenchmarkDataset",
         has_multiturn_chat_support=False,
+        source=ARXIV_SUMMARIZATION,
     ),
     "arxiv-summarization": DatasetRegistryEntry(
         class_name="ArxivSummarizationBenchmarkDataset",
         has_multiturn_chat_support=False,
+        source=ARXIV_SUMMARIZATION,
     ),
     "axolotl": DatasetRegistryEntry(
         class_name="AxolotlBenchmarkDataset",
         has_multiturn_chat_support=False,
+        source=AXOLOTL,
     ),
     "batch-job": DatasetRegistryEntry(
         class_name="BatchJobBenchmarkDataset",
         has_multiturn_chat_support=False,
+        source=USER_FILE,
     ),
     "code_debug": DatasetRegistryEntry(
         class_name="CodeDebugBenchmarkDataset",
         has_multiturn_chat_support=True,
+        source=CODE_DEBUG,
     ),
     "chat-judge": DatasetRegistryEntry(
         class_name="ChatJudgeBenchmarkDataset",
         has_multiturn_chat_support=True,
+        source=USER_FILE,
     ),
     "obfuscated-conversations": DatasetRegistryEntry(
         class_name="ObfuscatedConversationsBenchmarkDataset",
         has_multiturn_chat_support=False,
+        source=USER_FILE,
     ),
     "local-image": DatasetRegistryEntry(
         class_name="LocalImageBenchmarkDataset",
         has_multiturn_chat_support=False,
+        source=USER_FILE,
     ),
     "random": DatasetRegistryEntry(
         class_name="RandomBenchmarkDataset",
         has_multiturn_chat_support=True,
+        source=None,
     ),
     "synthetic": DatasetRegistryEntry(
         class_name="SyntheticBenchmarkDataset",
         has_multiturn_chat_support=True,
+        source=SHAREGPT,
     ),
     "sharegpt": DatasetRegistryEntry(
         class_name="ShareGPTBenchmarkDataset",
         has_multiturn_chat_support=False,
+        source=SHAREGPT,
     ),
     "sonnet": DatasetRegistryEntry(
         class_name="SonnetBenchmarkDataset",
         has_multiturn_chat_support=False,
+        source=SONNET,
     ),
     "vision-arena": DatasetRegistryEntry(
         class_name="VisionArenaBenchmarkDataset",
         has_multiturn_chat_support=False,
+        source=VISION_ARENA,
     ),
     "synthetic-pixel": DatasetRegistryEntry(
         class_name="SyntheticPixelBenchmarkDataset",
         has_multiturn_chat_support=False,
+        source=None,
     ),
     "agentic-code": DatasetRegistryEntry(
         class_name="AgenticCodeBenchmarkDataset",
         has_multiturn_chat_support=True,
+        source=AGENTIC_CODE,
     ),
     "instruct-coder": DatasetRegistryEntry(
         class_name="InstructCoderBenchmarkDataset",
         has_multiturn_chat_support=True,
+        source=INSTRUCT_CODER,
     ),
     "nemotron-opencode": DatasetRegistryEntry(
         class_name="NemotronOpenCodeBenchmarkDataset",
         has_multiturn_chat_support=True,
+        source=NEMOTRON_OPENCODE,
     ),
 }
+
+
+def resolve_data_path(
+    dataset_name: str, dataset_path: str | None
+) -> str | None:
+    """Resolves the file a registered dataset reads from its source.
+
+    ``--dataset-path`` replaces a single-file source, is required for a
+    user-file source, and is an error for every other dataset.
+
+    Args:
+        dataset_name: The dataset's registered name.
+        dataset_path: The ``--dataset-path`` file, or None.
+
+    Returns:
+        The file the dataset reads, or None when it reads no single file.
+
+    Raises:
+        ValueError: If ``dataset_path`` does not exist or does not fit the
+            dataset's source.
+    """
+    if dataset_path is not None and not os.path.exists(dataset_path):
+        raise ValueError(f"Dataset path {dataset_path} does not exist")
+    source = DATASET_REGISTRY[dataset_name].source
+    try:
+        if source is None:
+            reject_dataset_path(dataset_path)
+            return None
+        return source.resolve(dataset_path)
+    except ValueError as e:
+        raise ValueError(f"--dataset-name {dataset_name} {e}") from e

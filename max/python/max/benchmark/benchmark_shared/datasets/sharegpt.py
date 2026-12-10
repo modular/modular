@@ -22,22 +22,11 @@ from max.benchmark.benchmark_shared.seeds import Seeds
 from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 
 from .huggingface import HuggingFaceBenchmarkDataset
-from .source import HuggingFaceCachedSource
 from .types import RequestSamples, SampledRequest
-
-SHAREGPT = HuggingFaceCachedSource(
-    "anon8231489123/ShareGPT_Vicuna_unfiltered",
-    "192ab2185289094fc556ec8ce5ce1e8e587154ca",
-    files=("ShareGPT_V3_unfiltered_cleaned_split.json",),
-)
 
 
 class ShareGPTBenchmarkDataset(HuggingFaceBenchmarkDataset):
     """ShareGPT conversation dataset."""
-
-    def fetch(self) -> None:
-        """Downloads the ShareGPT file from Hugging Face."""
-        self.dataset_path = SHAREGPT.fetch_file()
 
     def sample_requests(
         self,

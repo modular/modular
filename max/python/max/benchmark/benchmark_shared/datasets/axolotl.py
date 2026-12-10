@@ -15,7 +15,6 @@
 
 from __future__ import annotations
 
-import importlib.resources
 import json
 from collections.abc import Sequence
 
@@ -29,22 +28,6 @@ from .types import RequestSamples, SampledRequest
 
 class AxolotlBenchmarkDataset(LocalBenchmarkDataset):
     """Axolotl conversation dataset."""
-
-    def fetch(self) -> None:
-        """Fetch Axolotl dataset from local file."""
-        # Set default dataset path if not provided
-        if self.dataset_path is None:
-            with importlib.resources.path(
-                ".".join(__name__.split(".")[:-1]) + ".packaged_data",
-                "axolotl_dummy.json",
-            ) as path:
-                # FIXME: In some installation scenarios, this path is a
-                # temporary file that will be deleted when we exit the context
-                # manager.
-                self.dataset_path = str(path)
-
-        # Call parent fetch method to validate path exists
-        super().fetch()
 
     def sample_requests(
         self,

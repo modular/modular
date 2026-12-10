@@ -27,7 +27,7 @@ from .agentic_tools import ToolConfig
 from .distribution import DistributionParameter
 from .huggingface import HuggingFaceBenchmarkDataset
 from .multiturn_distribution_fit import build_fitted_chat_samples
-from .source import HuggingFaceCachedSource
+from .source import INSTRUCT_CODER
 from .types import (
     ChatSamples,
     ChatSession,
@@ -38,12 +38,6 @@ from .types import (
 )
 
 logger = logging.getLogger(__name__)
-
-INSTRUCT_CODER = HuggingFaceCachedSource(
-    "likaixin/InstructCoder",
-    "6a778a720284d6520b56bd03d5c3070930d41071",
-    files=("train.json",),
-)
 
 
 def fetch_instruct_coder_dataset_path(dataset_path: str | None = None) -> str:
@@ -127,10 +121,6 @@ class InstructCoderBenchmarkDataset(HuggingFaceBenchmarkDataset):
     repeating token sequences derived from each InstructCoder example (and
     optional synthetic system prefixes).
     """
-
-    def fetch(self) -> None:
-        """Resolves the dataset path, downloading it when unset."""
-        self.dataset_path = fetch_instruct_coder_dataset_path(self.dataset_path)
 
     def _load_pairs(self) -> list[tuple[str, str]]:
         """Load and return (prompt, completion) pairs from the dataset file."""

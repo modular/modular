@@ -15,7 +15,6 @@
 
 from __future__ import annotations
 
-import os
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
 
@@ -23,7 +22,7 @@ from max.benchmark.benchmark_shared.seeds import Seeds
 from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 
 from ._tokenizer_pool import TokenizerPool
-from .registry import DATASET_REGISTRY
+from .registry import DATASET_REGISTRY, resolve_data_path
 from .types import RequestSamples
 
 
@@ -32,13 +31,12 @@ class BenchmarkDataset(ABC):
 
     This class provides a common interface for working with different types of
     benchmark datasets, whether they are fetched from HuggingFace Hub or loaded
-    from local files. It handles automatic dataset fetching, validation, and
-    provides a standardized interface for sampling requests.
+    from local files. :meth:`from_flags` resolves the file a dataset reads from
+    its registered source, and subclasses sample requests from it.
 
     Usage:
-        Subclasses must implement fetch() to specify how to download
-        and sample their specific datasets. Subclasses must also implement sample_requests()
-        to specify how to sample requests from the dataset.
+        Subclasses must implement sample_requests() to specify how to sample
+        requests from the dataset.
 
         Example initialization patterns:
 
@@ -57,7 +55,6 @@ class BenchmarkDataset(ABC):
         )
 
     Subclass Requirements:
-        - Must implement fetch() -> None to handle both local and HuggingFace dataset loading
         - Must implement sample_requests(**kwargs) -> list[SampledRequest]
         - Should raise ValueError for unsupported dataset names or invalid configurations
         - May raise NotImplementedError if the requested mode is not supported
@@ -86,8 +83,9 @@ class BenchmarkDataset(ABC):
         Args:
             dataset_name: Name of the dataset. Used to determine
                 which subclass to instantiate. If None, dataset_path must be provided.
-            dataset_path: Local path to the dataset file. If provided,
-                takes precedence over automatic fetching.
+            dataset_path: Local path to the dataset file. It replaces a
+                single-file source, is required for a user-file source, and is
+                an error for every other dataset.
 
         Returns:
             BenchmarkDataset: An instance of the appropriate subclass
@@ -115,8 +113,6 @@ class BenchmarkDataset(ABC):
             raise ValueError(
                 "Either dataset_name or dataset_path must be provided"
             )
-        elif dataset_path is not None and not os.path.exists(dataset_path):
-            raise ValueError(f"Dataset path {dataset_path} does not exist")
         # If we have a dataset_path but no dataset_name, we can't determine the subclass
         if not dataset_name:
             raise ValueError(
@@ -127,14 +123,11 @@ class BenchmarkDataset(ABC):
         # Get the dataset class based on dataset_name
         dataset_class = cls._get_dataset_class(dataset_name)
 
+        entry = DATASET_REGISTRY[dataset_name]
         instance = dataset_class()
         instance.dataset_name = dataset_name
-        instance.dataset_path = dataset_path
-        instance.has_multiturn_chat_support = DATASET_REGISTRY[
-            dataset_name
-        ].has_multiturn_chat_support
-
-        instance.fetch()
+        instance.dataset_path = resolve_data_path(dataset_name, dataset_path)
+        instance.has_multiturn_chat_support = entry.has_multiturn_chat_support
 
         return instance
 
@@ -196,19 +189,6 @@ class BenchmarkDataset(ABC):
             f"dataset_path='{self.dataset_path}', "
             f"has_multiturn_chat_support={self.has_multiturn_chat_support})"
         )
-
-    @abstractmethod
-    def fetch(self) -> None:
-        """Fetch dataset based on the current dataset_mode and set dataset_path.
-
-        This method handles both local and HuggingFace dataset loading:
-        - For LOCAL mode: Uses dataset_path (from constructor or environment variable)
-        - For HUGGINGFACE mode: Downloads dataset from HuggingFace Hub
-
-        Raises:
-            ValueError: If the dataset is unknown, not supported, or if both modes are specified
-            NotImplementedError: If the dataset doesn't support the requested mode
-        """
 
     @abstractmethod
     def sample_requests(

@@ -15,8 +15,6 @@
 
 from __future__ import annotations
 
-import os
-
 from .interface import BenchmarkDataset
 from .types import DatasetMode
 
@@ -29,15 +27,3 @@ class LocalBenchmarkDataset(BenchmarkDataset):
     """
 
     dataset_mode: DatasetMode = "local"
-
-    def fetch(self) -> None:
-        """Checks that the configured local dataset path exists."""
-        if self.dataset_path is None:
-            raise ValueError(
-                f"Dataset {self.dataset_name!r} reads a local file;"
-                " pass --dataset-path"
-            )
-        if not os.path.exists(self.dataset_path):
-            raise ValueError(
-                f"Local dataset path {self.dataset_path} does not exist"
-            )

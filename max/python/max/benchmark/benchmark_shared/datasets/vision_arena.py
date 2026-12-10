@@ -21,24 +21,12 @@ from max.benchmark.benchmark_shared.seeds import Seeds
 from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 
 from .local import LocalBenchmarkDataset
-from .source import HuggingFaceCachedSource
+from .source import VISION_ARENA
 from .types import RequestSamples, SampledRequest, encode_image
-
-VISION_ARENA = HuggingFaceCachedSource(
-    "lmarena-ai/vision-arena-bench-v0.1",
-    "3abe18efa30d674a8903386b463ce278e7f41f2d",
-    files=("data/train-*",),
-)
 
 
 class VisionArenaBenchmarkDataset(LocalBenchmarkDataset):
     """VisionArena image-conversation dataset."""
-
-    def fetch(self) -> None:
-        """Fetch VisionArena dataset based on the current dataset_mode.
-
-        VisionArena datasets are loaded directly in sample_requests, not as a separate fetch step.
-        """
 
     def sample_requests(
         self,

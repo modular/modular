@@ -27,6 +27,3 @@ class HuggingFaceBenchmarkDataset(BenchmarkDataset):
     """
 
     dataset_mode: DatasetMode = "huggingface"
-
-    def fetch(self) -> None:
-        """Fetches the dataset; subclasses download what they need."""

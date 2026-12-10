@@ -41,6 +41,7 @@ from max.benchmark.benchmark_shared.datasets import (
     CodeDebugBenchmarkDataset,
     DatasetRegistryEntry,
     HuggingFaceBenchmarkDataset,
+    HuggingFaceCachedSource,
     InstructCoderBenchmarkDataset,
     LocalBenchmarkDataset,
     LocalImageBenchmarkDataset,
@@ -52,6 +53,7 @@ from max.benchmark.benchmark_shared.datasets import (
     SharedContext,
     ShareGPTBenchmarkDataset,
     SonnetBenchmarkDataset,
+    SyntheticBenchmarkDataset,
     SyntheticPixelBenchmarkDataset,
     VisionArenaBenchmarkDataset,
 )
@@ -74,7 +76,6 @@ from max.benchmark.benchmark_shared.datasets.artificial_analysis import (
 from max.benchmark.benchmark_shared.datasets.chat_judge import (
     ChatJudgeBenchmarkDataset,
 )
-from max.benchmark.benchmark_shared.datasets.code_debug import CODE_DEBUG
 from max.benchmark.benchmark_shared.datasets.image_augmentation import (
     augment_samples_with_images,
 )
@@ -89,7 +90,6 @@ from max.benchmark.benchmark_shared.datasets.multiturn_distribution_fit import (
     resolve_constant_delay_ms,
 )
 from max.benchmark.benchmark_shared.datasets.nemotron_opencode import (
-    NEMOTRON_OPENCODE,
     NEMOTRON_OPENCODE_REPO_ID,
     AnthropicTool,
     _anthropic_tool_to_openai,
@@ -99,7 +99,11 @@ from max.benchmark.benchmark_shared.datasets.random import (
     _PromptBuilder,
     _TurnDraw,
 )
-from max.benchmark.benchmark_shared.datasets.sharegpt import SHAREGPT
+from max.benchmark.benchmark_shared.datasets.source import (
+    CODE_DEBUG,
+    NEMOTRON_OPENCODE,
+    SHAREGPT,
+)
 from max.benchmark.benchmark_shared.datasets.types import (
     ChatSamples,
     OpenAIImage,
@@ -274,7 +278,11 @@ def test_benchmark_dataset_from_flags_with_dataset_name(
     """Test creating dataset instances using dataset_name."""
     mock_exists.return_value = True  # Mock any downloaded paths exist
 
-    with patch.object(ShareGPTBenchmarkDataset, "fetch"):
+    with patch.object(
+        HuggingFaceCachedSource,
+        "fetch_file",
+        return_value="/cache/sharegpt.json",
+    ):
         dataset = BenchmarkDataset.from_flags(dataset_name="sharegpt")
 
         assert isinstance(dataset, ShareGPTBenchmarkDataset)
@@ -290,11 +298,11 @@ def test_benchmark_dataset_from_flags_with_dataset_path(
     mock_exists.return_value = True  # Mock path exists
 
     dataset = BenchmarkDataset.from_flags(
-        dataset_name="random", dataset_path="/path/to/dataset.json"
+        dataset_name="synthetic", dataset_path="/path/to/dataset.json"
     )
 
-    assert isinstance(dataset, RandomBenchmarkDataset)
-    assert dataset.dataset_name == "random"
+    assert isinstance(dataset, SyntheticBenchmarkDataset)
+    assert dataset.dataset_name == "synthetic"
     assert dataset.dataset_path == "/path/to/dataset.json"
     assert dataset.has_multiturn_chat_support
     mock_exists.assert_called_once_with("/path/to/dataset.json")
@@ -318,7 +326,6 @@ def test_benchmark_dataset_from_flags_no_dataset_name(
     with pytest.raises(ValueError) as exc_info:
         BenchmarkDataset.from_flags(dataset_path="/path/to/dataset.json")
 
-    mock_exists.assert_called_once_with("/path/to/dataset.json")
     assert "dataset_name is required" in str(exc_info.value)
 
 
@@ -342,7 +349,7 @@ def test_benchmark_dataset_from_flags_nonexistent_path(
 
 def test_local_dataset_without_a_path_names_the_flag() -> None:
     """A dataset that reads a local file asks for --dataset-path."""
-    with pytest.raises(ValueError, match=r"'local-image'.*--dataset-path"):
+    with pytest.raises(ValueError, match="local-image reads a local file"):
         BenchmarkDataset.from_flags(dataset_name="local-image")
 
 
@@ -378,7 +385,11 @@ def test_benchmark_dataset_str_with_dataset_name(mock_exists: Mock) -> None:
     """Test __str__ method with dataset_name."""
     mock_exists.return_value = True  # Mock any downloaded paths exist
 
-    with patch.object(ShareGPTBenchmarkDataset, "fetch"):
+    with patch.object(
+        HuggingFaceCachedSource,
+        "fetch_file",
+        return_value="/cache/sharegpt.json",
+    ):
         dataset = BenchmarkDataset.from_flags(dataset_name="sharegpt")
         str_repr = str(dataset)
         assert "sharegpt" in str_repr
@@ -391,11 +402,11 @@ def test_benchmark_dataset_str_with_dataset_path(mock_exists: Mock) -> None:
     mock_exists.return_value = True  # Mock path exists
 
     dataset = BenchmarkDataset.from_flags(
-        dataset_name="random", dataset_path="/path/to/dataset.json"
+        dataset_name="synthetic", dataset_path="/path/to/dataset.json"
     )
     str_repr = str(dataset)
     assert "local_dataset_at_/path/to/dataset.json" in str_repr
-    assert "RandomBenchmarkDataset" in str_repr
+    assert "SyntheticBenchmarkDataset" in str_repr
 
 
 @patch("os.path.exists")
@@ -404,11 +415,11 @@ def test_benchmark_dataset_repr(mock_exists: Mock) -> None:
     mock_exists.return_value = True  # Mock path exists
 
     dataset = BenchmarkDataset.from_flags(
-        dataset_name="random", dataset_path="/path/to/dataset.json"
+        dataset_name="synthetic", dataset_path="/path/to/dataset.json"
     )
     repr_str = repr(dataset)
-    assert "RandomBenchmarkDataset" in repr_str
-    assert "dataset_name='random'" in repr_str
+    assert "SyntheticBenchmarkDataset" in repr_str
+    assert "dataset_name='synthetic'" in repr_str
     assert "dataset_path='/path/to/dataset.json'" in repr_str
     assert "has_multiturn_chat_support=True" in repr_str
 
@@ -454,12 +465,62 @@ def test_huggingface_dataset_from_flags_downloads(
 
 
 def test_random_from_flags() -> None:
-    """Test that RandomBenchmarkDataset HF fetching being essentially a no-op."""
-    # This shouldn't raise an error because random dataset is not fetched from HF.
+    """Random generates its data, so it resolves to no path."""
     dataset = BenchmarkDataset.from_flags(dataset_name="random")
     assert isinstance(dataset, RandomBenchmarkDataset)
     assert dataset.dataset_name == "random"
     assert dataset.dataset_path is None
+
+
+def test_dataset_path_replaces_a_single_file_source(tmp_path: Path) -> None:
+    """A local copy of a single-file source replaces the download."""
+    local_copy = tmp_path / "sharegpt.json"
+    local_copy.write_text("[]")
+    with patch.object(HuggingFaceCachedSource, "fetch_file") as fetch_file:
+        dataset = BenchmarkDataset.from_flags(
+            dataset_name="sharegpt", dataset_path=str(local_copy)
+        )
+    assert dataset.dataset_path == str(local_copy)
+    fetch_file.assert_not_called()
+
+
+def test_single_file_source_downloads_without_a_dataset_path() -> None:
+    with patch.object(
+        HuggingFaceCachedSource,
+        "fetch_file",
+        return_value="/cache/sharegpt.json",
+    ):
+        dataset = BenchmarkDataset.from_flags(dataset_name="sharegpt")
+    assert dataset.dataset_path == "/cache/sharegpt.json"
+
+
+def test_packaged_source_defaults_to_its_bundled_file() -> None:
+    dataset = BenchmarkDataset.from_flags(dataset_name="sonnet")
+    assert dataset.dataset_path is not None
+    assert dataset.dataset_path.endswith("sonnet_4x.txt")
+
+
+@pytest.mark.parametrize(
+    "dataset_name",
+    [
+        "arxiv-summarization",
+        "artificial-analysis",
+        "vision-arena",
+        "nemotron-opencode",
+        "random",
+        "synthetic-pixel",
+    ],
+)
+def test_dataset_path_is_an_error_without_a_single_file_source(
+    dataset_name: str, tmp_path: Path
+) -> None:
+    """A dataset that reads no single file has nothing for the path to replace."""
+    local_copy = tmp_path / "data.jsonl"
+    local_copy.write_text("")
+    with pytest.raises(ValueError, match="does not read --dataset-path"):
+        BenchmarkDataset.from_flags(
+            dataset_name=dataset_name, dataset_path=str(local_copy)
+        )
 
 
 class _RandomSampleOptions(TypedDict, total=False):
@@ -821,22 +882,10 @@ def test_shared_contexts_at_most_max_unique() -> None:
             "sonnet", "/path/to/sonnet.txt", SonnetBenchmarkDataset, id="sonnet"
         ),
         pytest.param(
-            "vision-arena",
-            "/path/to/vision_arena.json",
-            VisionArenaBenchmarkDataset,
-            id="vision_arena",
-        ),
-        pytest.param(
             "axolotl",
             "/path/to/axolotl.json",
             AxolotlBenchmarkDataset,
             id="axolotl",
-        ),
-        pytest.param(
-            "arxiv-summarization",
-            "/path/to/arxiv.json",
-            ArxivSummarizationBenchmarkDataset,
-            id="arxiv_summarization",
         ),
         pytest.param(
             "obfuscated-conversations",
@@ -901,36 +950,12 @@ def test_obfuscated_conversations_samples_with_replacement() -> None:
 # Tests for new base classes
 def test_local_benchmark_dataset_base_class() -> None:
     """Test LocalBenchmarkDataset base class behavior."""
-    # Test that LocalBenchmarkDataset has LOCAL mode by default
     assert LocalBenchmarkDataset.dataset_mode == "local"
 
-    # Test that it sets default dataset_path and validates it exists
-    dataset = AxolotlBenchmarkDataset()
-    dataset.dataset_name = "test"
 
-    # Test that it sets a default path (may or may not exist in test environment)
-    dataset.fetch()
-    assert dataset.dataset_path is not None
-    assert "axolotl_dummy.json" in dataset.dataset_path
-
-    # Test with explicit valid dataset_path
-    with patch("os.path.exists", return_value=True):
-        dataset.dataset_path = "/path/to/dataset.json"
-        dataset.fetch()  # Should not raise
-
-
-@patch(
-    "max.benchmark.benchmark_shared.datasets.source.hf_hub_download_with_retry"
-)
-def test_huggingface_benchmark_dataset_base_class(mock_download: Mock) -> None:
+def test_huggingface_benchmark_dataset_base_class() -> None:
     """Test HuggingFaceBenchmarkDataset base class behavior."""
-    mock_download.return_value = "/tmp/fake_code_debug.jsonl"
-    # Test that HuggingFaceBenchmarkDataset has HUGGINGFACE mode by default
     assert HuggingFaceBenchmarkDataset.dataset_mode == "huggingface"
-
-    # Test that fetch is a no-op by default using a concrete implementation
-    dataset = CodeDebugBenchmarkDataset()
-    dataset.fetch()  # Should not raise
 
 
 def test_code_debug_pinned_output_lengths_survive_skipped_prompts(
@@ -993,27 +1018,6 @@ def test_dataset_inheritance_hierarchy() -> None:
     assert issubclass(HuggingFaceBenchmarkDataset, BenchmarkDataset)
     assert issubclass(AxolotlBenchmarkDataset, BenchmarkDataset)
     assert issubclass(CodeDebugBenchmarkDataset, BenchmarkDataset)
-
-
-def test_local_datasets_require_dataset_path() -> None:
-    """Test that local datasets set default dataset_path and validate it exists."""
-    # Test AxolotlBenchmarkDataset
-    axolotl_dataset = AxolotlBenchmarkDataset()
-    axolotl_dataset.dataset_name = "axolotl"
-
-    # Test that it sets a default path
-    axolotl_dataset.fetch()
-    assert axolotl_dataset.dataset_path is not None
-    assert "axolotl_dummy.json" in axolotl_dataset.dataset_path
-
-    # Test SonnetBenchmarkDataset
-    sonnet_dataset = SonnetBenchmarkDataset()
-    sonnet_dataset.dataset_name = "sonnet"
-
-    # Test that it sets a default path
-    sonnet_dataset.fetch()
-    assert sonnet_dataset.dataset_path is not None
-    assert "sonnet_4x.txt" in sonnet_dataset.dataset_path
 
 
 def test_local_datasets_with_default_files() -> None:
@@ -1876,16 +1880,6 @@ def test_nemotron_opencode_rejects_unknown_subset() -> None:
     tok = Mock(spec=PreTrainedTokenizerBase)
     with pytest.raises(ValueError, match="Unknown Nemotron-OpenCode subset"):
         dataset.sample_requests(num_requests=1, tokenizer=tok, seeds=Seeds(0))
-
-
-def test_nemotron_opencode_rejects_dataset_path() -> None:
-    """``--dataset-path`` is not supported; surface that explicitly."""
-    dataset = NemotronOpenCodeBenchmarkDataset()
-    dataset.dataset_path = "/tmp/some-local.jsonl"
-    with pytest.raises(
-        ValueError, match="nemotron-opencode does not support --dataset-path"
-    ):
-        dataset.fetch()
 
 
 def test_anthropic_tool_to_openai_canonical() -> None:

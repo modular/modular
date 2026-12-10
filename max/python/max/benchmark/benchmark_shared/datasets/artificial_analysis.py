@@ -39,9 +39,9 @@ from max.benchmark.benchmark_shared.ratio_split import RatioSplit
 from max.benchmark.benchmark_shared.seeds import Seeds
 from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 
-from .arxiv_summarization import ARXIV_SUMMARIZATION
 from .distribution import BaseDistribution, DistributionParameter
 from .interface import BenchmarkDataset
+from .source import ARXIV_SUMMARIZATION
 from .types import RequestSamples, SampledRequest
 
 logger = logging.getLogger(__name__)
@@ -98,9 +98,6 @@ class ArtificialAnalysisBenchmarkDataset(BenchmarkDataset):
     Pairs long-form arxiv articles with AA's task mix, sizing each prompt to
     a target input-token budget under the served model's tokenizer.
     """
-
-    def fetch(self) -> None:
-        """No-op: content is loaded lazily in :meth:`sample_requests`."""
 
     def _load_dataset(self) -> Dataset:
         """Load the article split, memory-mapped rather than materialized."""

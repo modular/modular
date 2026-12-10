@@ -28,7 +28,7 @@ from .agentic_tools import ToolConfig
 from .distribution import DistributionParameter
 from .huggingface import HuggingFaceBenchmarkDataset
 from .multiturn_distribution_fit import build_fitted_chat_samples
-from .source import HuggingFaceStreamedSource
+from .source import NEMOTRON_OPENCODE
 from .types import (
     ChatMessage,
     ChatSamples,
@@ -43,16 +43,8 @@ from .types import (
 logger = logging.getLogger(__name__)
 
 
-NEMOTRON_OPENCODE_REPO_ID = "nvidia/Nemotron-SFT-OpenCode-v1"
+NEMOTRON_OPENCODE_REPO_ID = NEMOTRON_OPENCODE.repo_id
 
-NEMOTRON_OPENCODE = HuggingFaceStreamedSource(
-    NEMOTRON_OPENCODE_REPO_ID,
-    "556d5237acff203f3e1a0be49428634c3606cda2",
-    reason=(
-        "33 GB across six subsets, of which sampling reads the first rows of"
-        " one"
-    ),
-)
 
 # Each subset is a separate ``<subset>/data.jsonl`` LFS blob (3-5 GB). The
 # default is the smallest one so first-time runs do not block on downloading
@@ -200,27 +192,6 @@ class NemotronOpenCodeBenchmarkDataset(HuggingFaceBenchmarkDataset):
 
     def __init__(self) -> None:
         self.last_loaded_tool_schemas = []
-
-    def fetch(self) -> None:
-        """Does nothing; rows stream from Hugging Face on demand."""
-        # Streaming download happens lazily inside ``_iter_rows``; there is no
-        # single file to materialise up front and we deliberately avoid eager
-        # downloads since each subset is multiple GB.
-        #
-        # The streaming loader cannot be pointed at a local JSONL via
-        # ``--dataset-path`` today: each row is several KB of nested JSON and
-        # the row->SampledRequest pipeline reads the schema with HF column
-        # names, so a hand-curated local file would have to match the upstream
-        # layout exactly. Surface that explicitly rather than silently
-        # ignoring the flag.
-        if self.dataset_path is not None:
-            raise ValueError(
-                "nemotron-opencode does not support --dataset-path; the "
-                "loader streams "
-                f"{NEMOTRON_OPENCODE_REPO_ID} via "
-                "huggingface_hub.HfFileSystem. Drop --dataset-path "
-                "and let the dataset stream from HuggingFace."
-            )
 
     # ------------------------------------------------------------------ utils
 
