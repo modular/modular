@@ -2907,10 +2907,37 @@ def _split[
     if sep_len == 0:
         # The byte length bounds the codepoint count without a counting pass.
         var byte_len = src_str.byte_length()
-        output = {capacity = byte_len + 2}
+        comptime if has_maxsplit:
+            if maxsplit == 0:
+                output = {capacity = 1}
+                output.append(S(src_str))
+                return
+
+        var capacity = byte_len + 2
+        comptime if has_maxsplit:
+            if maxsplit >= 0 and maxsplit < capacity - 1:
+                capacity = maxsplit + 1
+        output = {capacity = capacity}
         output.append(S(unsafe_from_utf8=Span(unsafe_ptr=ptr, length=0)))
+        var consumed_bytes = 0
+        # The leading empty slice accounts for the split at the start boundary.
+        var items = 1
         for s in src_str.codepoint_slices():
+            comptime if has_maxsplit:
+                if items == maxsplit:
+                    output.append(
+                        S(
+                            unsafe_from_utf8=Span(
+                                unsafe_ptr=ptr.unsafe_offset(consumed_bytes),
+                                length=byte_len - consumed_bytes,
+                            )
+                        )
+                    )
+                    return
             output.append(s)
+            comptime if has_maxsplit:
+                consumed_bytes += s.byte_length()
+                items += 1
         output.append(
             S(
                 unsafe_from_utf8=Span(

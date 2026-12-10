@@ -687,6 +687,16 @@ def test_split() raises:
     assert_equal(s3, [StaticString("Лоре"), " ипсу", " долор сит а", "ет"])
 
     assert_equal(S("123").split(""), [StaticString(""), "1", "2", "3", ""])
+    assert_equal(S("123").split("", 0), [StaticString("123")])
+    assert_equal(S("123").split("", 1), [StaticString(""), "123"])
+    assert_equal(S("123").split("", 2), [StaticString(""), "1", "23"])
+    assert_equal(
+        S("123").split("", -1), [StaticString(""), "1", "2", "3", ""]
+    )
+    assert_equal(S("123").split("", 4), [StaticString(""), "1", "2", "3", ""])
+    assert_equal(S("éx").split("", 2), [StaticString(""), "é", "x"])
+    assert_equal(S("").split("", 0), [StaticString("")])
+    assert_equal(S("").split("", 1), [StaticString(""), ""])
     assert_equal(S("").join(S("123").split("")), "123")
     assert_equal(S(",1,2,3,").split(","), S("123").split(""))
     assert_equal(S(",").join(S("123").split("")), ",1,2,3,")
