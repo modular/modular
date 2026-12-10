@@ -79,6 +79,7 @@ from .utils import (
 )
 from .utils_gpu import MatmulConfig, _bk_base
 from .grouped_matmul_sm100 import grouped_matmul_sm100_persistent
+from .grouped_matmul_tile_scheduler import warp_scan_pays
 
 from .matmul.gpu import (
     _amdgpu_matmul_build_block_shape_list,
@@ -705,9 +706,8 @@ def _sm100_warp_scan[warp_size: Int](rows: Int, num_groups: Int) -> Bool:
     """Returns whether the SM100 grouped matmul at the 32-token tile scans its
     groups a warp at a time.
 
-    One scan step skips a warp of empty groups, but costs more than one step
-    of the scalar walk. With at most half as many rows as groups, at least
-    half of the groups are empty, and skipping them pays for the scan.
+    Beyond `warp_scan_pays`, it asks for two warps of groups: this kernel's
+    scan was measured from 128 groups.
 
     Parameters:
         warp_size: Warp size of the device that runs the kernel.
@@ -719,7 +719,7 @@ def _sm100_warp_scan[warp_size: Int](rows: Int, num_groups: Int) -> Bool:
     Returns:
         True to launch the warp scan, False for the scalar walk.
     """
-    return num_groups >= 2 * warp_size and 2 * rows <= num_groups
+    return num_groups >= 2 * warp_size and warp_scan_pays(rows, num_groups)
 
 
 @inline(.always)

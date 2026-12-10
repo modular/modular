@@ -36,6 +36,7 @@ from linalg.grouped_matmul_sm100_blockwise_fp8 import (
     grouped_matmul_dynamic_scaled_fp8,
     sm100_decode_token_rows,
 )
+from linalg.grouped_matmul_tile_scheduler import warp_scan_pays
 
 
 def test_grouped_matmul_dynamic_scaled_fp8_zero_edge_case[
@@ -236,26 +237,27 @@ def test_grouped_matmul_dynamic_scaled_fp8_nonzero_sanity[
     N: Int = 256,
     K: Int = 256,
     tokens_per_expert: Int = 2,
+    busy_every: Int = 1,
     pass_row_estimate: Bool = False,
     ue8m0_scales: Bool = False,
 ](ctx: DeviceContext) raises:
     """Non-zero correctness case for grouped_matmul_dynamic_scaled_fp8.
 
-    Every expert gets a real (non-zero) row count via a genuine prefix-sum
-    a_offsets, unlike the all-zero-offsets cases above where every thread
-    early-returns before touching memory. Checked against an independent
-    host-side reference, mirroring
-    test_batched_matmul_dynamic_scaled_fp8_naive.mojo.
+    Every `busy_every`-th expert gets `tokens_per_expert` real rows via a
+    genuine prefix-sum a_offsets, and the experts between are empty groups,
+    unlike the all-zero-offsets cases above where every thread early-returns
+    before touching memory. Checked against an independent host-side
+    reference, mirroring test_batched_matmul_dynamic_scaled_fp8_naive.mojo.
     """
     comptime in_type = DType.float8_e4m3fn
     comptime out_type = DType.bfloat16
     comptime BLOCK_SCALE_K = 128
-    comptime total_tokens = num_experts * tokens_per_expert
+    comptime total_tokens = (num_experts // busy_every) * tokens_per_expert
 
     print(
         t"== test_grouped_matmul_dynamic_scaled_fp8_nonzero_sanity num_experts:"
         t" {num_experts} N: {N} K: {K} tokens_per_expert: {tokens_per_expert}"
-        t" pass_row_estimate: {pass_row_estimate}"
+        t" busy_every: {busy_every} pass_row_estimate: {pass_row_estimate}"
     )
 
     var a_size = total_tokens * K
@@ -280,10 +282,11 @@ def test_grouped_matmul_dynamic_scaled_fp8_nonzero_sanity[
         num_experts
     )
 
-    # Real prefix sum, e.g. [0, 2, 4, ..., 16]: every expert is active with
-    # `tokens_per_expert` real rows, unlike the all-zero offsets above.
+    # Real prefix sum, e.g. [0, 2, 4, ..., 16]: expert `i` holds
+    # `tokens_per_expert` real rows when `i + 1` is a multiple of
+    # `busy_every`, unlike the all-zero offsets above.
     for i in range(num_experts + 1):
-        a_offsets_host_ptr[i] = UInt32(i * tokens_per_expert)
+        a_offsets_host_ptr[i] = UInt32((i // busy_every) * tokens_per_expert)
     for i in range(num_experts):
         expert_ids_host_ptr[i] = Int32(i)
 
@@ -502,6 +505,18 @@ def main() raises:
         # decode tile at the expert GEMM shapes it serves.
         test_grouped_matmul_dynamic_scaled_fp8_nonzero_sanity[
             num_experts=4, N=4096, K=2048, pass_row_estimate=True
+        ](ctx=ctx)
+
+        # Two busy groups of 2 rows among 9 take the decode tile's warp scan
+        # past empty groups.
+        comptime assert warp_scan_pays(4, 9)
+        test_grouped_matmul_dynamic_scaled_fp8_nonzero_sanity[
+            num_experts=9,
+            N=4096,
+            K=2048,
+            tokens_per_expert=2,
+            busy_every=4,
+            pass_row_estimate=True,
         ](ctx=ctx)
 
         test_sm100_decode_token_rows()

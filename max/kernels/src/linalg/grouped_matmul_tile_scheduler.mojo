@@ -403,3 +403,21 @@ struct TileScheduler[
         n_block_idx = UInt32(in_group_idx / div_num_blocks_in_group)
 
         return (m_block_idx, n_block_idx)
+
+
+def warp_scan_pays(rows: Int, num_groups: Int) -> Bool:
+    """Returns whether `TileScheduler`'s warp scan finds tiles faster than its
+    scalar walk.
+
+    One scan step skips a warp of empty groups, but costs more than one step
+    of the scalar walk. With at most half as many rows as groups, at least
+    half of the groups are empty, and skipping them pays for the scan.
+
+    Args:
+        rows: Total rows over all groups.
+        num_groups: Group count.
+
+    Returns:
+        True to launch the warp scan, False for the scalar walk.
+    """
+    return 2 * rows <= num_groups

@@ -98,7 +98,7 @@ from .matmul.gpu.sm100.pipeline import ProducerConsumerPipeline
 from structured_kernels.tile_types import (
     SMemTileArray2D,
 )
-from .grouped_matmul_tile_scheduler import TileScheduler
+from .grouped_matmul_tile_scheduler import TileScheduler, warp_scan_pays
 from .utils import ElementwiseEpilogueFn, no_epilogue_fn
 
 comptime logger = Logger()
@@ -2045,6 +2045,7 @@ def blackwell_gmm_tma_umma_warp_specialized_blockwise_fp8_kernel[
     expert_ids_layout: TensorLayout,
     b_scales_n: Int,
     swap_ab: Bool = False,
+    warp_scan: Bool = False,
 ](
     num_active_experts: Int32,
     a_tma_op: TMATensorTile[a_type, a_tile_shape, a_desc_shape],
@@ -2326,6 +2327,7 @@ def blackwell_gmm_tma_umma_warp_specialized_blockwise_fp8_kernel[
         cta_group=config.cta_group,
         tile_shape=config.block_tile_shape,
         swapAB=False,
+        warp_scan=warp_scan,
     ](_num_active_experts, a_offsets)
 
     var work_info = scheduler.fetch_next_work()
@@ -2654,6 +2656,7 @@ def grouped_matmul_sm100_blockwise_scaled_fp8_persistent[
     *,
     config: MatmulConfig[a_type, b_type, c_type, transpose_b],
     swap_ab: Bool = False,
+    warp_scan: Bool = False,
 ](
     c: TileTensor[mut=True, c_type, address_space=.generic, ...],
     a: TileTensor[mut=False, a_type, address_space=.generic, ...],
@@ -2701,6 +2704,9 @@ def grouped_matmul_sm100_blockwise_scaled_fp8_persistent[
             `config.mma_shape` then gives (token rows, weight rows, MMA_K)
             of a tile; the token rows must be a power of two from 16, and
             N a multiple of the 128 weight rows.
+        warp_scan: Whether the lanes of a warp scan a warp of groups at once
+            for the next tile (`TileScheduler`'s `warp_scan`); see
+            `warp_scan_pays` for when that is faster.
 
     Args:
         c: Output tensor of shape `[total_tokens, N]` holding the
@@ -2948,6 +2954,7 @@ def grouped_matmul_sm100_blockwise_scaled_fp8_persistent[
         expert_ids_layout=type_of(expert_ids.layout),
         b_scales_n=b_scales_n,
         swap_ab=swap_ab,
+        warp_scan=warp_scan,
     ]
 
     # TODO
@@ -3141,7 +3148,10 @@ def grouped_matmul_dynamic_scaled_fp8[
             # 64, which dominates runtime for small-M-per-expert decode.
             @inline(.always)
             def launch[
-                mma_m: Int, swap_ab: Bool = False, accum_stages: Int = 2
+                mma_m: Int,
+                swap_ab: Bool = False,
+                accum_stages: Int = 2,
+                warp_scan: Bool = False,
             ]() raises {imm}:
                 comptime config = MatmulConfig[
                     a_type, b_type, c_type, transpose_b
@@ -3155,7 +3165,7 @@ def grouped_matmul_dynamic_scaled_fp8[
                 )
                 # Pass TileTensors directly — conversion happens inside.
                 grouped_matmul_sm100_blockwise_scaled_fp8_persistent[
-                    config=config, swap_ab=swap_ab
+                    config=config, swap_ab=swap_ab, warp_scan=warp_scan
                 ](
                     c,
                     a,
@@ -3187,7 +3197,15 @@ def grouped_matmul_dynamic_scaled_fp8[
                     and estimated_total_m
                     <= decode_rows_per_group * num_active_experts
                 ):
-                    launch[decode_m, swap_ab=True, accum_stages=8]()
+                    if warp_scan_pays(estimated_total_m, num_active_experts):
+                        launch[
+                            decode_m,
+                            swap_ab=True,
+                            accum_stages=8,
+                            warp_scan=True,
+                        ]()
+                    else:
+                        launch[decode_m, swap_ab=True, accum_stages=8]()
                     return
             launch[64]()
             return
