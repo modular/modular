@@ -8,6 +8,31 @@ This version is still a work in progress.
 
 ## Documentation
 
+- Added a [Tour of Mojo](/docs/manual/tour/), a hands-on, step-by-step
+  introduction to the language, replacing the old Language basics section.
+
+- Expanded the [compound statements](/docs/reference/compound-statements/)
+  reference with cases and patterns, and the `guard` statement.
+
+- Rewrote [Calling Mojo from Python](/docs/manual/python/mojo-from-python/) with
+  expanded coverage of what Mojo functions and methods you can expose to Python.
+
+- Rewrote the [debugging](/docs/tools/debugging/) guide and added a new
+  [debugging reference](/docs/tools/debugging-reference/) page.
+
+- Added new pages on interoperability with C and other languages: an
+  [interoperability](/docs/manual/interop/interoperability/) overview, plus
+  pages on libraries and safety.
+
+- Added a section on value destruction to the
+  [lifecycle](/docs/manual/lifecycle/death/) documentation.
+
+- Expanded and reorganized the
+  [constraints](/docs/manual/metaprogramming/constraints/) page in the Mojo
+  Manual, including new coverage of custom error messages with the `where
+  <condition> else "<message>"` syntax and of when the compiler can and can't
+  prove a constraint.
+
 ## Language enhancements
 
 - The `abi()` function effect now takes a `CallingConvention`, so you can
@@ -17,11 +42,6 @@ This version is still a work in progress.
   function type. `CallingConvention` converts implicitly from the string
   literals `"C"`, `"c"`, `"Mojo"` and `"mojo"`, so `abi("C")` and
   `abi("Mojo")` still work.
-
-- `if`, `comptime if`, and `guard` now support semicolon-separated
-  condition clauses that mix Boolean conditions and `case` patterns. Clauses
-  evaluate left to right, and successful pattern bindings are available to
-  later clauses and the successful path.
 
 - The syntax of `enum` declarations, and of the `case` patterns that match an
   enum's values, is now stable; `enum` replaces the experimental `__enum`
@@ -250,6 +270,35 @@ This version is still a work in progress.
   var double = lambda (x: Int): x * 2       # result type inferred as `Int`
   ```
 
+- A `comptime` member of a struct, trait, or extension can now name a sibling
+  member in `@deprecated(use=...)` and `@unavailable(use=...)`, as methods
+  already could. Uses of the deprecated member get a fix-it that renames it.
+
+- A Boolean `comptime guard` now refines conditional types the same way
+  `comptime if` does: the `else` body sees the condition as false and the code
+  after the guard sees it as true, so a value of type `A if c else B` resolves
+  to the selected arm without a `comptime assert` or `rebind`.
+
+- The error for abandoning a value of a type that does not conform to
+  `Deinitable` now adds a note at each of the type's `deinit self` methods, such
+  as "call 'close()' to explicitly destroy 'Linear'", when the struct gives no
+  message of its own.
+
+- The "cannot return origin" error now suggests a `ref` argument with a
+  `MutOrigin` for a `mut` argument, or an `ImmOrigin` for a read-only one.
+
+- The "is not concrete, use '[]' to bind missing parameters" error now includes
+  a note naming each unbound parameter.
+
+- Comptime code can now call functions in a prebuilt shared library through
+  `external_call`, so expensive compile-time computation can run as compiled
+  code instead of in the comptime interpreter. Load a library with the new
+  experimental `--interpreter-libs` option (repeat it to load several). Library
+  functions can take at most six pointer or 64-bit integer arguments and return
+  a 64-bit integer or nothing. Compile results are cached by each library's file
+  name and contents, so put a version in the library name and bump it when its
+  dependencies change.
+
 ## Language changes
 
 - `@explicit_destroy("<message>")` on a struct is deprecated and now emits a
@@ -315,6 +364,47 @@ This version is still a work in progress.
   any override. To read a flag, use `is_trivially_deinitable`,
   `is_trivially_movable`, or `is_trivially_copyable`.
 
+- A `match` on an open (non-exhaustive) `EnumLike` type now warns when it has no
+  catch-all pattern such as `case _`, because the type can gain cases that the
+  `match` doesn't cover.
+
+- Using a positional initializer-list pattern, such as `case .range({0, 5}):`,
+  against a struct subject now produces a clear error explaining that
+  initializer-list patterns require field names, and suggests the struct's field
+  names.
+
+- Subscript assignment on a type that defines `__setitem__()` but no
+  `__getitem__()` now reports the missing `__getitem__()`, even when the type
+  defines `__getitem_param__()`. Before, it reported a confusing error about
+  using a dynamic value in a parameter list.
+
+- Mojo no longer searches the plain subdirectories (directories that aren't
+  packages) under an import search path for modules. A module in such a
+  directory can no longer be imported by its bare name; import it through a
+  package instead.
+
+- The error for materializing a comptime value that isn't `ImplicitlyCopyable`
+  now also suggests `global_constant` for types with trivial copy and destroy,
+  which reads the value from static memory instead of copying it onto the stack.
+
+- A closure's `__call__` method is no longer marked `capturing`, so
+  `type_of(closure).__call__` can now be passed where a `thin` function type is
+  expected.
+
+- A closure that captures by value (`{var^}`) is now `Copyable` when all of its
+  captures are `Copyable`, so a closure that captures a `List` can be copied. It
+  is `ImplicitlyCopyable` only when all of its captures are
+  `ImplicitlyCopyable`.
+
+- The lifetime checker now catches more uses of invalidated interior references,
+  including references formed before a loop or in nested `if` blocks. A struct
+  field type can no longer name an interior origin that the struct's own type
+  doesn't also name.
+
+- The compiler now rejects materializing a compile-time value into a runtime
+  value when the value's type carries an origin of compile-time memory, such as
+  a `Span` that points into a `comptime` value.
+
 ## Library stabilizations
 
 <!-- rumdl-disable MD013 -->
@@ -351,9 +441,11 @@ This version is still a work in progress.
   following types, so code that stores them in an `Optional` uses less memory:
 
   - `Allocation`
+  - `ArcPointer`
   - `Layout`
   - `List`
   - `ManagedAllocation`
+  - `OwnedPointer`
   - `Span`
   - `String`
   - `StringSpan`
@@ -362,6 +454,25 @@ This version is still a work in progress.
   Don't depend on this size. It relies on bit patterns that each type's current
   representation never uses, and that representation could change in the
   future.
+
+- Signed integer floor division (`//`) is faster. Division by a constant divisor
+  that isn't a power of two now compiles to a multiply-high sequence (1.26x to
+  2.46x geomean speedup across CPUs and GPUs), and on CPU, division of 8- to
+  32-bit integers by a runtime divisor is also up to 1.6x faster.
+
+- `unsafe_memmove()` evaluated at compile time is now much faster for
+  overlapping copies. Shifting a large buffer by a few bytes no longer adds
+  seconds to a build.
+
+- Improved the performance of short byte and string operations on the CPU:
+  `String` and `StringSpan` equality is 2.4x to 5.9x faster for strings of 7 to
+  31 bytes, `unsafe_memset()` fills of up to about 1 KB are 1.1x to 2.5x faster,
+  appending a `Codepoint` to a short `String` is about 6x faster, and runtime
+  `String.format()` and `atol()` are 1.1x to 1.5x faster.
+
+- `BlockingSpinLock` is now much faster, especially when uncontended: acquiring
+  the lock no longer allocates memory, and it uses weaker atomic memory
+  orderings.
 
 ## Library changes
 
@@ -414,6 +525,8 @@ This version is still a work in progress.
       raise ParseError(position=5)
   ```
 
+  (by @obadafidii)
+
 - Standard library names now follow the naming conventions in the [stdlib
   style guide][naming-conventions]. Most old names remain as deprecated
   aliases, so the compiler warns and names the replacement. The renames you're
@@ -453,11 +566,11 @@ This version is still a work in progress.
   immutable pointer, as `Pointer` does.
 
 - Added `normpath()` to `std.os.path`, matching Python's `os.path.normpath()`.
-  Contributed by [@BlueDestination](https://github.com/BlueDestination) in
-  [#7342](https://github.com/modular/modular/pull/7342).
+  (by @BlueDestination)
 
 - Added `Path.devnull()`, which returns the path to the platform's null device
   (`/dev/null` on Linux and macOS), so code doesn't need to hardcode it.
+  (by @Tharun-Kumar-McW)
 
 - Added a builtin `filter()`, which takes an iterable and a predicate closure
   and yields the elements the predicate accepts:
@@ -470,7 +583,8 @@ This version is still a work in progress.
 
 - `Iterator` has a new `count()` method that consumes the iterator and returns
   how many elements it yielded, e.g. `iter(my_list).count()`. It is O(n); an
-  iterator that knows its remaining length can override it.
+  iterator that knows its remaining length can override it. (by
+  @neuregex)
 
 - `Iterator` has new `fold()` and `reduce()` methods that consume the iterator
   and combine its elements into one value. `fold()` starts from an initial
@@ -498,9 +612,7 @@ This version is still a work in progress.
   silently returned the first codepoint unless assertions were enabled.
   Callers must now handle the error with `try` or a `raises` function. On a
   string literal, both never raise, and a literal that isn't exactly one
-  codepoint is a compile-time error. Contributed by
-  [@Tharun-Kumar-McW](https://github.com/Tharun-Kumar-McW) in
-  [#7444](https://github.com/modular/modular/pull/7444).
+  codepoint is a compile-time error. (by @Tharun-Kumar-McW)
 
   ```mojo
   var text = String("🔥")
@@ -703,6 +815,8 @@ This version is still a work in progress.
   - `if s.find(x):` is now `True` only when `x` is found. Before, it was
     `True` when `x` was missing and `False` when `x` was at offset 0.
 
+  (by @Tharun-Kumar-McW)
+
 - `MaybeUninit` now conforms to `Copyable` instead of `ImplicitlyCopyable`
   when its element type is trivially copyable and movable. Copy it explicitly
   with `copy()`:
@@ -711,6 +825,66 @@ This version is still a work in progress.
   var uninit = MaybeUninit[Int]()
   var copy = uninit.copy()
   ```
+
+- Added the `std.net` package for networking. It provides IP address types
+  (`IpAddr`, `Ipv4Addr`, `Ipv6Addr`), socket address types (`SocketAddr`,
+  `SocketAddrV4`, `SocketAddrV6`), and blocking TCP types in `std.net.blocking`:
+  `TCPSocket` for configuring a socket with options such as `ReuseAddress` and
+  `NoDelay`, `TCPListener` for accepting connections, and `TCPStream` for
+  reading and writing a connection.
+
+- `assert_equal()` can now compare an `Optional` with a plain value, as in
+  `assert_equal(opt, 5)`, and fails when the `Optional` is empty.
+
+- Added `IOError` and `IOErrorKind` to `std.io`. An `IOError` reports the
+  operation that failed and, where relevant, the path or socket address
+  involved, and `kind()` returns an `IOErrorKind`, such as `.not_found` or
+  `.connection_reset`, so you can match on what went wrong.
+
+- `PropTest.test()` in `std.testing.prop` now takes the property under test as
+  an argument instead of a compile-time parameter, so it can capture local
+  state. Write `PropTest().test(strategy, properties)` instead of
+  `PropTest().test[properties](strategy)`.
+
+- `map()` in `std.iter` now takes its function as an argument instead of a
+  compile-time parameter, so the function can capture local values. Write
+  `map(items, func)` instead of `map[func](items)`.
+
+- A `Tuple` whose element types are all trivially copyable, movable, or
+  destructible, such as `Tuple[Int, Float64]`, is now trivially copyable,
+  movable, or destructible too, so containers copy and move it bitwise.
+
+- `ParameterList.size` is now `ParameterList.length`.
+
+- The default `Equatable.__eq__()` and `Hashable.__hash__()` implementations now
+  work for `EnumLike` types, comparing and hashing the active case and its
+  payload, provided every payload type conforms.
+
+- The derived `==` and `hash()` for enums now generate less code, which speeds
+  up compilation of programs that compare or hash many enums. Comparing or
+  hashing a value of an open (non-exhaustive) enum whose discriminant matches no
+  case now uses the discriminant instead of aborting.
+
+- Added a new `std.sync` module with a `Mutex` type. `Mutex` is a movable,
+  pthread-based mutex that owns the data it protects. Calling `lock()` returns a
+  `LockGuard` that gives access to the data and releases the lock when it is
+  destroyed.
+
+- `Codepoint.ord()` is deprecated. Use the `Codepoint(string)` constructor
+  instead. (by @martinvuyk)
+
+- Added `Span[Scalar].map_reduce()`, which maps each element with a vectorized
+  function, reduces each SIMD chunk, and accumulates the results into one
+  scalar. (by @martinvuyk)
+
+- `List.shrink()` now aborts when the new length is negative, as it already did
+  for a length greater than the current one. (by @chiliec)
+
+- Indexing a `Tuple` with a negative or out-of-bounds index is now a
+  compile-time error with a clear message. (by @martinvuyk)
+
+- `FastMathFlag` now conforms to `Writable`, so you can print a flag or pass it
+  to `String()` and `repr()`. (by @msaelices)
 
 ### Interior origins
 
@@ -811,9 +985,7 @@ Most code that no longer compiles matches one of these patterns:
   `Error`. This is a breaking change. If a conversion is non-raising, the
   `raises` effect can be removed from the `ConvertibleToPython` constructor.
   If a conversion is raising, an error type must be assigned to
-  `ConversionToPythonErrorType`. Contributed by
-  [@christoph-schlumpf](https://github.com/christoph-schlumpf) in
-  [#6547](https://github.com/modular/modular/pull/6547).
+  `ConversionToPythonErrorType`. (by @christoph-schlumpf)
 
 ## Tooling changes
 
@@ -852,6 +1024,45 @@ Most code that no longer compiles matches one of these patterns:
   `max-debug.macos-crash-report` config key, for example with
   `MODULAR_DEBUG=macos-crash-report` or
   `MODULAR_MAX_DEBUG_MACOS_CRASH_REPORT=true`.
+
+- Compiling and precompiling Mojo code is faster: the compiler now skips
+  parameter rewrites that can't change a value, which made `mojo precompile` of
+  the standard library and kernel packages about 1.21x faster with identical
+  output.
+
+- Fixed several `mojo` CLI options that were accepted but ignored: `mojo debug`
+  now forwards target options such as `--target-cpu` and `--target-accelerator`
+  to the program it runs, `mojo run` now handles `--print-effective-target`,
+  `--print-supported-targets`, `--print-supported-cpus` and
+  `--print-supported-accelerators`, and `mojo precompile` now honors
+  `--warn-on-unstable-apis`.
+
+- When a program run with `mojo run` crashes, `mojo` now terminates with the
+  program's signal instead of exiting with status 1, so the caller sees which
+  signal ended the program.
+
+- Deeply nested expressions, such as thousands of nested parentheses or a
+  generated sum with thousands of terms, no longer crash the compiler or the
+  language server with a stack overflow. The compiler now reports an error past
+  1,000 levels of nesting; the new `--max-expr-nesting-depth` option changes the
+  limit.
+
+- Error messages and generated API docs now keep type aliases instead of
+  expanding them, so signatures that use large aliases stay readable.
+
+- Mojo can now build Apple GPU (Metal) kernels on hosts without the Metal
+  toolchain installed: it packages the metallib itself when `xcrun metal` is
+  unavailable. Set `MODULAR_METAL_INTREE_METALLIB=1` to use this path even when
+  the toolchain is present.
+
+- `mojo doc` now accepts a `--namespace` option, matching `mojo precompile
+  --namespace`, so you can document a package that imports itself through a
+  namespace (for example, `foo.bar.pkg`). Generated doc paths include the
+  namespace.
+
+- Code completion and signature help in the Mojo language server are now much
+  faster in large files. For example, dot completion in a 60-function file
+  dropped from about 316 ms to 20 ms.
 
 ## Removed
 
@@ -976,6 +1187,11 @@ Most code that no longer compiles matches one of these patterns:
   - `String.isspace()` and `StringSpan.isspace()`. Use
     `is_ascii_whitespace()`.
 
+- Removed `default_accelerator()` from `std.sys`, along with
+  `CompilationTarget.default_accelerator()`, `CompilationTarget.from()`, and
+  `CompilationTarget.from_gpu_arch()`. Resolving the `--target-accelerator`
+  target is now handled by the `max.gpu.host` package.
+
 ## Fixed
 
 - The compiler now rejects a call that passes a container immutably along with
@@ -992,10 +1208,7 @@ Most code that no longer compiles matches one of these patterns:
 - `find()` and `rfind()` on `String`, `StringSpan` and `StringLiteral` now
   honor `start` when the substring is empty. `"abc".find("", 2)` returns `2`
   instead of `0`, and both methods return `None` when `start` is past the end
-  of the string. Contributed by [@dhruvilmehta](https://github.com/dhruvilmehta)
-  in [#7451](https://github.com/modular/modular/pull/7451) and
-  [@Antony-mcw](https://github.com/Antony-mcw) in
-  [#7668](https://github.com/modular/modular/pull/7668).
+  of the string. (by @dhruvilmehta, @Antony-mcw)
 
 - A bare `raise` in an `except` block no longer crashes the compiler when
   building with debug info.
@@ -1027,20 +1240,20 @@ Most code that no longer compiles matches one of these patterns:
 - The halves that `SIMD.split()` returns now have a concrete width, so they
   compare with a plain `SIMD` type such as `SIMD[DType.int32, 2]`. To support
   this, `SIMDLength` now has a `//` operator that returns a `SIMDLength`.
-  Contributed by [@Mani-offl](https://github.com/Mani-offl) in
-  [#7805](https://github.com/modular/modular/pull/7805).
+  (by @Mani-offl)
 
-- `**` with an integer exponent no longer truncates the exponent to 32 bits,
-  so `Float64(2.0) ** Int64(4294967296)` is now `inf` instead of `1.0`, and
-  `Float64(2.0) ** Int32.MIN` is now `0.0` instead of `1.0`.
+- `**` with an integer exponent no longer truncates the exponent to 32 bits, so
+  `Float64(2.0) ** Int64(4294967296)` is now `inf` instead of `1.0`, and
+  `Float64(2.0) ** Int32.MIN` is now `0.0` instead of `1.0`. (by
+  @jayhemnani9910)
 
 - Floating-point `divmod(x, 0.0)` now returns `(inf, nan)`, `(-inf, nan)` or
   `(nan, nan)`, matching `x // 0.0` and `x % 0.0`, instead of `(0.0, 0.0)`.
-  Integer `divmod` with a zero divisor still returns `(0, 0)`.
+  Integer `divmod` with a zero divisor still returns `(0, 0)`. (by
+  @Antony-mcw)
 
 - Fixed rejection of negative integer and floating-point literals in `match`
-  patterns. Contributed by [@a-tarasyuk](https://github.com/a-tarasyuk) in
-  [#7316](https://github.com/modular/modular/pull/7316).
+  patterns. (by @a-tarasyuk)
 
 - A `comptime if conforms_to(T, Deinitable)` guard now correctly refines `T`
   and deinits it after its last use.
@@ -1059,6 +1272,7 @@ Most code that no longer compiles matches one of these patterns:
 - `atol()` now rejects a number that ends in an underscore when whitespace
   follows it, as it already did without the whitespace. Previously
   `atol("9_ ")` returned `90`.
+
 - `Process.run()` now passes the child process the arguments it was given.
   Arguments built at run time, such as `String("a") + String(i)`, reached the
   child as repeated copies of the last argument or as freed memory.
@@ -1068,17 +1282,15 @@ Most code that no longer compiles matches one of these patterns:
   leave the values passed to it unchanged.
 
 - `input()` no longer raises `EOF` after the first line when stdin is a pipe
-  or redirected file.
+  or redirected file. (by @Alex-Wengg)
 
 - [#7935](https://github.com/modular/modular/issues/7935) - `input()` no longer
   drops the last character of the input when it doesn't end with a newline.
-  Contributed by [@helehex](https://github.com/helehex) in
-  [#4525](https://github.com/modular/modular/pull/4525) and
-  [@soraros](https://github.com/soraros) in
-  [#4548](https://github.com/modular/modular/pull/4548).
+  (by @helehex, @soraros)
 
-- `std.sys.exit()` is now declared `-> Never`, so a function with a return
-  type can end in a call to `exit()` without a trailing `return`.
+- `std.sys.exit()` is now declared `-> Never`, so a function with a return type
+  can end in a call to `exit()` without a trailing `return`. (by
+  @Alex-Wengg)
 
 - [#7339](https://github.com/modular/modular/issues/7339) - Mojo now keeps
   compilation caches that another installed Mojo or MAX still uses.
@@ -1091,8 +1303,8 @@ Most code that no longer compiles matches one of these patterns:
   `Pointer[Int, origin_of(x)]`, as `List.append()` already did. Inserting one
   was rejected as aliasing the collection.
 
-- `FileHandle` can now read and write more than 2 GiB at once on macOS,
-  instead of raising `Invalid argument` or aborting.
+- `FileHandle` can now read and write more than 2 GiB at once on macOS, instead
+  of raising `Invalid argument` or aborting. (by @Alex-Wengg)
 
 - [#7669](https://github.com/modular/modular/issues/7669) - At compile time,
   `unsafe_memmove()` is fixed. `List.insert()` evaluated at compile time no
@@ -1101,7 +1313,7 @@ Most code that no longer compiles matches one of these patterns:
 
 - A NUL byte (`\0`) in the literal text of a t-string is now kept as text.
   Previously it ended the literal segment early, so `t"a\0b{x}"` with
-  `x = "ls"` produced `alsb` instead of `a\0bls`.
+  `x = "ls"` produced `alsb` instead of `a\0bls`. (by @question667)
 
 - Fixed the lifetime checker to now invalidate uses of an interior reference
   after its owner was mutated through a type holding the origin as a parameter.
@@ -1131,6 +1343,372 @@ Most code that no longer compiles matches one of these patterns:
 - [#7761](https://github.com/modular/modular/issues/7761) - A float literal
   between half the smallest subnormal and the smallest subnormal of its target
   type, such as `Float32(1e-45)` or `Float64(4.9e-324)`, now rounds to the
-  smallest subnormal instead of to zero. Contributed by
-  [@Robertboy18](https://github.com/Robertboy18) in
-  [#7906](https://github.com/modular/modular/pull/7906).
+  smallest subnormal instead of to zero. (by @Robertboy18)
+
+- Fixed a compiler crash on Apple GPUs when a kernel floor-divided a 64-bit
+  `Int` by a constant, which also caused every Metal kernel that printed an
+  `Int` to fail at pipeline creation.
+
+- [#7819](https://github.com/modular/modular/issues/7819) - An error raised in a
+  `try` body, `except` handler, or `finally` block now keeps its original type
+  as it propagates through `finally`, so enclosing typed `except` clauses catch
+  it and a function declared `raises E` can raise `E` from a `finally` block.
+
+- [#7767](https://github.com/modular/modular/issues/7767) - A pattern that mixes
+  `ref` and `var` bindings on a temporary tuple no longer leaves the `ref`
+  bindings pointing at uninitialized storage. Owned elements are copied when the
+  type supports it; otherwise, Mojo reports an error.
+
+- [#7614](https://github.com/modular/modular/issues/7614) - `var` patterns in
+  `while case` conditions can now move non-copyable payloads out of a temporary
+  subject, instead of requiring a copy.
+
+- [#7830](https://github.com/modular/modular/issues/7830) - A value refined by a
+  compile-time condition or assertion is now destroyed correctly when only one
+  of its fields is accessed. Previously, Mojo could skip the destructor when
+  that field's type was trivial.
+
+- Compile time no longer grows quadratically with the size of a list literal.
+
+- [#7962](https://github.com/modular/modular/issues/7962) - `MaybeUninit` no
+  longer lets the optimizer assume its storage is initialized, which could
+  miscompile code that holds uninitialized memory in a `MaybeUninit`.
+
+- `upper()` and `lower()` now apply all unconditional Unicode special-casing
+  mappings, so `"ᾳ".upper()` is `"ΑΙ"` and `"İ".lower()` keeps its combining dot
+  above. `isupper()` and `islower()` now return `False` for titlecase letters.
+
+- Converting a non-empty `OptionalReg[T]` to `Optional[T]` no longer produces an
+  empty `Optional` for element types such as `Int`.
+
+- Errors from reading a file with `Path.read_bytes()` now include the file's
+  path, as errors from opening it already did.
+
+- Fixed a compiler crash in `__functions_in_module()`, used by
+  `TestSuite.discover_tests()`, that could appear or disappear after unrelated
+  edits to a test file.
+
+- `sqrt()`, `rsqrt()`, `recip()`, `exp2()`, `exp()`, `tanh()`, `sin()`, and
+  `cos()` can now be evaluated at compile time inside NVIDIA and AMD GPU
+  kernels, as in `comptime scale = rsqrt(Float32(128))`. Compile-time evaluation
+  of `sqrt()`, `sin()`, `cos()`, and other math functions now also works for
+  `Float16` and `BFloat16` values.
+
+- Optimized builds no longer lose the over-alignment that `@align` gives a
+  struct when the struct is stored in a local variable.
+
+- Fixed several mismatches with the C calling convention in `external_call()`
+  and `abi("C")` functions that could make C code read garbage values. Variadic
+  arguments now get C's default argument promotions (a `Float32` is passed as a
+  `double`), integers narrower than `int` are sign- or zero-extended, empty
+  structs no longer take an argument slot, and structs that don't fit in the
+  remaining registers, unions, and structs with trailing padding are now passed
+  the way C passes them on x86-64 and arm64 (including variadic float aggregates
+  on macOS).
+
+- Importing a precompiled package that was built under a different output name
+  or with `--namespace` no longer crashes the compiler when the package uses
+  trait compositions.
+
+- A function whose variadic pack is followed by keyword-only arguments, such as
+  `def f(*args: *Ts, tag: Int)`, can now be converted to a matching function
+  type.
+
+- Forwarding a local `VariadicPack` with `f(*p)` no longer crashes the compiler
+  when `p` was reassigned or initialized through an `out` argument.
+
+- [#7363](https://github.com/modular/modular/issues/7363) - Compile time no
+  longer grows quadratically with program size when lowering direct calls.
+
+- [#7296](https://github.com/modular/modular/issues/7296) - A struct whose field
+  type refers back to the struct no longer fails to compile depending on the
+  order in which the structs are defined.
+
+- List patterns in `match` and `if case` now accept nested subpatterns, such as
+  `case [{f0 = 1, f1 = x}]`. Previously, anything other than a literal or
+  capture inside a list pattern crashed the compiler.
+
+- A `raise` in unreachable code inside a `try` body, such as `if False: _ =
+  g()`, no longer crashes the compiler.
+
+- A default function parameter that refers to an associated comptime value no
+  longer crashes the compiler.
+
+- A closure that returns a value whose type isn't `Movable` now compiles.
+
+- Fixed a miscompilation of closures that return a reference.
+
+- A trait that refines another trait and supplies a default for one of its
+  associated comptime values no longer crashes the compiler.
+
+- `conforms_to()` now returns the correct result for closure types.
+
+- Passing a function where a closure type expects arguments that name an
+  associated comptime value through a parameter, such as `def(T.E) -> Int`, no
+  longer fails to compile.
+
+- Integer division or remainder by zero during compile-time evaluation now
+  reports an error instead of crashing the compiler.
+
+- Calling a static method through a parametric `comptime` alias, such as
+  `A.foo(Tag[2]())` where `comptime A[a: Int] = S[a, a + 1]`, now infers the
+  alias parameters correctly.
+
+- Fixed an intermittent "concretized parameter expression in attribute is null"
+  error when compiling with `--debug-level full`.
+
+- Fixed a compiler crash that hid a failed `comptime assert`. The compiler now
+  reports the failed constraint.
+
+- Fixed a miscompile where a call that passed a struct by memory through the C
+  ABI could free the argument's copy before the callee read it.
+
+- Fixed a compiler crash when the same value is passed to more than one argument
+  of a call.
+
+- Calling `copy()` on a closure in generic code no longer fails with "failed to
+  locate witness entry 'copy($0)'".
+
+- Fixed a compiler crash when a function in a call cycle failed to compile. The
+  compiler now reports the error.
+
+- Fixed a compiler crash on an `if` or `match` branch that runs a loop and then
+  exits with `break`, `continue`, or `return`.
+
+- Fixed exponential compile time for an `@inline(.always)` function whose
+  signature uses a chain of `comptime` aliases.
+
+- Executables built with `mojo build --sanitize thread` no longer abort before
+  `main()`, and ThreadSanitizer no longer reports false races in the Mojo
+  runtime.
+
+- A closure can now mutate a trivially copyable value it captures by copy, such
+  as `n` in `def closure() {var n} -> Int: n += 1`. Previously the compiler
+  rejected the mutation.
+
+- Fixed a compiler crash when awaiting a coroutine that raises.
+
+- Fixed a false compile error when a closure captures a value whose type carries
+  an interior origin, such as a `Span` returned by `String.as_bytes()`.
+
+- Fixed a miscompile where a call that passes a locally built variadic argument
+  could read freed stack memory.
+
+- Fixed incorrect code generation when an `elif` branch that can never run ends
+  in an abort.
+
+- Fixed a compiler crash when a struct stores a field whose type is a function
+  type parameter, such as `struct Holder[F: def(var Int) -> Int]` with `var f:
+  Self.F`.
+
+- Fixed a compiler crash when a trait method takes a compile-time parameter
+  whose type is a struct with parameters that other parameter types depend on.
+
+- A type that names an origin through a named `Origin` parameter now converts to
+  the same type spelled with an equivalent `origin_of()` expression, and vice
+  versa. Previously this failed, for example when returning an iterator from an
+  associated type.
+
+- Fixed `mojo doc` on precompiled (`.mojoc`) packages, which could crash when
+  the package's doc strings had warnings, or report a spurious "invalid
+  redefinition" error.
+
+- Fixed false "uninitialized value" errors on struct fields whose type is an
+  associated type, and on a nested origin through such a field after a sibling
+  subfield is moved.
+
+- Code after an early `return` inside a `comptime if` is no longer instantiated
+  when it is nested in another scope. Previously it could fail constraints or
+  recurse on unreachable code.
+
+- [#7435](https://github.com/modular/modular/issues/7435) - A parametric
+  `comptime` alias whose body is an unbound type is now consistently reported as
+  an error.
+
+- Parameters created by auto-parameterizing a parametric struct type now inherit
+  the constraints that the struct defines on those parameters, like other
+  auto-parameterized parameters.
+
+- Fixed a compiler error when calling a trait method through a trait bound when
+  the method takes a `Tuple` whose length or element types depend on both `Self`
+  and one of the method's own parameters; the call now finds the conforming
+  type's implementation.
+
+- A struct field whose type contains the enclosing type, such as
+  `ArcPointer[Self]`, is no longer rejected as not `Deinitable`. Mutually
+  recursive types that hold an `ArcPointer` to each other also compile, and the
+  empty `__deinit__()` workaround is no longer needed.
+
+- The compiler no longer hangs on a struct that contains itself by value through
+  a generic wrapper. It now reports that the struct must not contain itself by
+  value and suggests storing the recursive field behind a pointer.
+
+- [#7644](https://github.com/modular/modular/issues/7644) - On Apple silicon,
+  `mojo run` no longer crashes with a "Duplicate external symbol" error when two
+  functions call the same runtime library routine, such as `memset`.
+
+- A `match` on an `EnumLike` type whose `_enum_case_names` cannot be evaluated
+  now reports the evaluation error instead of crashing the compiler.
+
+- An integer stored over a function value at compile time, for example in a
+  `List[Variant[Callback, Int]]`, now reads back correctly in a later `comptime`
+  evaluation instead of reading as `0`.
+
+- `tanh()` now returns correctly rounded results for every `bfloat16` and
+  `float16` input on CPU and AMD GPUs. Previously, up to 70% of 16-bit results
+  were off on some hardware.
+
+- Fixed a compiler crash when an error message printed an origin that came from
+  a trait's `comptime` origin member, such as `Self.o` in a generic function.
+
+- Fixed a compiler crash that could occur when reporting a diagnostic whose
+  source range pointed outside the source file. The compiler now prints the
+  original error message.
+
+- [#7880](https://github.com/modular/modular/issues/7880) - `hypot()`,
+  `gamma()`, `j1()`, `scalb()`, and `remainder()` can now be evaluated at
+  compile time in Apple GPU kernels.
+
+- A witness lookup guarded by `conforms_to()`, such as `conforms_to(T, Movable)
+  and downcast[T, Movable].x`, no longer fails to compile for a type that
+  doesn't conform. Branches that fold away are no longer diagnosed for missing
+  conformances.
+
+- `get_function_name()` now returns the name of the original function when that
+  function is passed through a parameter of variadic function type such as
+  `def(*args: *Ts) thin`. Previously it returned a generated thunk name that
+  spelled out the variadic signature.
+
+- Fixed slow compilation of code that uses deeply nested parametric types, when
+  overload resolution rejects candidates. Diagnostics for rejected overloads no
+  longer add compile time unless they are reported.
+
+- Fixed a crash (`SIGABRT` on macOS) when a program run with `mojo run` forks
+  and the child process returns from `main()`. The child now exits with the
+  program's result without running the compiler's teardown.
+
+- Fixed `BitSet[0]` reporting a length of 64 after `set_all()`, `toggle_all()`,
+  or a truncating resize to size 0. It now stays empty.
+
+- `modf()` and floating-point `**` now work at compile time for large values (at
+  least `2**53` for `Float64` or `2**24` for `Float32`), instead of failing to
+  compile. (by @Antony-mcw)
+
+- `IntervalTree.search()` no longer misses intervals that overlap the query.
+  (by @Mani-offl)
+
+- A `Deque` built from a list literal or variadic arguments with a power-of-two
+  number of elements, 64 or more, now works. Previously `len()` returned `0` and
+  the elements were lost. (by @Mani-offl)
+
+- `lcm()` on a list or variadic arguments now returns a non-negative result when
+  the only value is negative, as in `lcm(-4)`. (by
+  @LokeshReddyOVS-MCW)
+
+- `TemporaryDirectory` now removes symbolic links inside the directory when it
+  cleans up, instead of failing to delete the directory. (by
+  @obadafidii)
+
+- `min()` and `max()` of `Int` or `UInt` values now work at compile time when
+  one value fits in 32 bits and the other doesn't, as in `comptime a = min(11, 1
+  << 40)`, instead of failing to compile. (by @Muhammed-Shiyas-MCW)
+
+- On macOS arm64, passing a C struct of 1 to 4 bytes on the stack to an external
+  C function no longer shifts the arguments that follow it. (by
+  @SultanovAR)
+
+- Fixed a miscompilation in optimized builds where a loop that updated state,
+  such as appending to a `List`, before a conditional `break` could write to
+  freed memory. (by @winding-lines)
+
+- Building a `SIMD[DType.int, N]` or `SIMD[DType.uint, N]` from values at
+  compile time, as in `comptime v = SIMD[DType.int, 2](3, 4)`, no longer fails
+  to compile. (by @Muhammed-Shiyas-MCW)
+
+- An awaited coroutine that suspends more than once no longer resumes at its
+  first suspension point again and loops forever. (by @Mr-Leshiy)
+
+- `--march` and `--mcpu` now set the CPU and features used to generate code.
+  Previously, code generation still used the host CPU and features.
+  (by @Robertorosmaninho)
+
+- The compiler now reports an error instead of crashing when an empty parameter
+  list is applied to a parametric `comptime` declaration whose inferred variadic
+  parameter depends on an unbound parameter. (by @YidaWeng)
+
+- Fixed a "does not dominate this use" compile error in optimized builds for
+  some loops whose exit code destroys a value, such as a `PythonObject`, inside
+  an `if` statement. (by @Muhammed-Shiyas-MCW)
+
+- The Mojo language server no longer crashes on code completion when a function
+  with arguments from a precompiled package's `__init__.mojo` is in scope.
+  (by @obadafidii)
+
+- Tuple patterns over a parametric `Tuple[*Ts]` in generic code, such as
+  `comptime (a, b) = t` or `comptime for (a, b) in ...`, now report an error
+  instead of crashing the compiler. (by @Shiyas-N)
+
+- `BitSet.set()`, `clear()`, `toggle()`, and `test()` now abort on a negative
+  index, as documented, instead of accessing memory before the set's storage.
+  (by @0xamlab)
+
+- On x86-64, passing a C struct of up to 16 bytes to or from an external C
+  function now uses the same registers as C for struct members such as float
+  arrays, empty structs, and integer `SIMD` fields. (by @SultanovAR)
+
+- `Span.reverse()` now reverses spans of every length correctly. Previously,
+  lengths such as 2, 5, and 6 gave wrong results. (by
+  @jayhemnani9910)
+
+- `Deque.extend()`, `Deque.extendleft()`, and `Deque(elements=)` no longer crash
+  when given an empty `List`. (by @jayhemnani9910)
+
+- `Pointer.unsafe_gather()`, `unsafe_scatter()`, `unsafe_strided_load()`, and
+  `unsafe_strided_store()` no longer fail with `CUDA_ERROR_ILLEGAL_ADDRESS` on
+  pointers to GPU shared memory. (by @khushidahi, @hardikkgupta)
+
+- On Apple GPUs, kernels built with `-O0` and debug info no longer fail to
+  launch. (by @a-tarasyuk)
+
+- Compiling code that uses large unions, such as deeply nested `Optional` types,
+  is much faster, especially on arm64 macOS. (by @bodiam)
+
+- Appending to a copy of a `String` no longer doubles its capacity each time the
+  buffer is shared, which could make repeated appends to copies request huge
+  allocations and abort. (by @amarbarosys)
+
+- `splitlines()` no longer treats a tab character as a line break, matching
+  Python's `str.splitlines()`. (by @jayhemnani9910)
+
+- An `if` statement whose branches are all empty no longer skips evaluating its
+  `elif` conditions, so side effects in those conditions now run. (by
+  @a-tarasyuk)
+
+- In optimized builds, the `else` clause of a `for` loop over a `range()` no
+  longer gets skipped when the loop body has code before a `break`.
+  (by @a-tarasyuk)
+
+- The compiler now reports an error instead of crashing when a user-defined
+  trait is used as a variadic type. (by @a-tarasyuk)
+
+- The compiler no longer warns that a self-recursive call causes an infinite
+  loop when the function ends the recursion with a `for` or `while` loop.
+  (by @ethqnol)
+
+- Shifting by a constant amount outside the operand's bit width now produces an
+  error that names the shift amount, the valid range, and the type, instead of
+  an internal elaborator error. (by @0xamlab)
+
+- A nested `match` statement no longer crashes at run time after one of its
+  cases matches. (by @a-tarasyuk)
+
+- Floating-point `!=` and `SIMD.ne()` now return `True` when either operand is
+  NaN, so `ne()` always matches `~eq()`, and `Bool()` of a NaN scalar is now
+  `True`. (by @ethqnol)
+
+- Storing an over-aligned struct no longer emits stores that assume too high an
+  alignment, which could crash or miscompile on some targets. (by
+  @bgreni)
+
+- `mojo format` no longer inserts spaces after `*` in function-type expressions,
+  so `*args: *Ts` stays unchanged. (by @a-tarasyuk)
