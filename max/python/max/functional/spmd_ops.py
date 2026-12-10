@@ -2738,6 +2738,10 @@ Raises:
         leading ``batch_dims`` of ``input`` and ``indices`` don't match.
 """
 
+#: Looks up embeddings in one shard of a vocabulary, on one device.
+#: See :func:`max.graph.ops.vocab_shard_lookup` for details.
+vocab_shard_lookup = functional(ops.vocab_shard_lookup)
+
 masked_scatter = functional(ops.masked_scatter, rule=masked_scatter_rule)
 masked_scatter.__doc__ = """Updates tensor values at positions where ``mask`` is true.
 

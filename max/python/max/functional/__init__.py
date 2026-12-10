@@ -222,6 +222,7 @@ from .spmd_ops import (
     transpose,
     trunc,
     unsqueeze,
+    vocab_shard_lookup,
     where,
     while_loop,
 )
@@ -380,6 +381,7 @@ __all__ = [
     "uniform",
     "uniform_like",
     "unsqueeze",
+    "vocab_shard_lookup",
     "where",
     "while_loop",
     "zeros",

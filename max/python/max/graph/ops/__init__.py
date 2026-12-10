@@ -161,6 +161,7 @@ from .top_k import top_k
 from .transfer_to import transfer_to
 from .transpose import transpose
 from .unsqueeze import unsqueeze
+from .vocab_shard_lookup import vocab_shard_lookup
 from .where import where
 from .while_loop import while_loop
 

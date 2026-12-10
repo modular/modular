@@ -413,6 +413,14 @@ This version is still a work in progress.
   bfloat16. The `max.functional` form falls back to that two-launch path for
   inputs that are not 2-D bfloat16 and for meshes without signal buffers.
 
+- Added `ops.vocab_shard_lookup` and `max.functional.vocab_shard_lookup`,
+  which look up embeddings in one shard of a vocabulary-split table. An index
+  in the shard's `[vocab_start, vocab_end)` range reads row
+  `index - vocab_start` of the shard and any other index reads zeros, so the
+  sum over every shard is the full lookup. A device that registers a kernel
+  named `vocab_shard_lookup` runs that kernel; other devices run a gather and
+  a mask.
+
 - Added `ops.allreduce_post_norm_residual_rms_norm` and
   `max.functional.allreduce_post_norm_residual_rms_norm`, which run a
   transformer block's branch allreduce, its post-norm, the weighted join to
