@@ -600,6 +600,7 @@ _FAMILY = re.compile(r"^# TYPE (\S+)", re.MULTILINE)
 _SAMPLED_FAMILIES = frozenset(
     {
         "max_num_responses_buffered",
+        "max_requests_awaiting_admission",
         "max_responses_buffered",
     }
 )
@@ -610,7 +611,6 @@ _LEGACY_ONLY_FAMILIES = frozenset(
         "max_di_api_pre_tokenize_milliseconds",
         "max_di_api_submit_milliseconds",
         "max_num_requests_awaiting_admission",
-        "max_requests_awaiting_admission",
         "max_prefix_coverage_per_request_percent",
         "max_request_cached_input_tokens",
         "max_request_uncached_input_tokens",
@@ -618,7 +618,6 @@ _LEGACY_ONLY_FAMILIES = frozenset(
 )
 
 
-@pytest.mark.skip(reason="Flaky on main; MXSERV-1333 makes it deterministic.")
 def test_metrics_names(servers: tuple[Server, Server]) -> None:
     legacy, cascade = servers
     for server in servers:
@@ -784,17 +783,19 @@ def test_orchestrator_engine_calls(
             assert responses.status_code == 404
 
 
-@pytest.mark.skip(reason="Flaky on main; MXSERV-1333 makes it deterministic.")
 def test_admission_sheds_load() -> None:
     """Both servers reject overload with 429, not with a server error."""
     model_dir = _runfile(MODEL_DIR)
     weight_file = _runfile(WEIGHT_FILE)
     body = {
         "prompt": "hello",
-        "max_tokens": 128,
+        "max_tokens": 16,
         "temperature": 0,
     }
-    requests = 32
+    # The request queue holds its ZMQ high-water marks plus whatever fits in
+    # the IPC socket's kernel buffer, about 110 requests on CI hosts. Offer
+    # several times that at once so the queue fills on any host.
+    requests = 512
 
     def run(cascade: bool) -> list[int]:
         server = _serve(
@@ -820,30 +821,18 @@ def test_admission_sheds_load() -> None:
                         json={**body, "model": model},
                     ).status_code
 
-            # Shedding depends on the worker staying behind, which is timing
-            # dependent; keep offering load until it backs up, bounded.
-            deadline = time.monotonic() + 30
-            codes: list[int] = []
             with concurrent.futures.ThreadPoolExecutor(requests) as pool:
-                while time.monotonic() < deadline:
-                    codes = list(pool.map(post, range(requests)))
-                    if 429 in codes:
-                        break
-            return codes
+                return list(pool.map(post, range(requests)))
         finally:
             server.stop()
 
-    legacy_codes = run(False)
-    if 429 not in legacy_codes:
-        pytest.skip(
-            "the standard server shed no load, so there is nothing to compare"
+    for cascade in (False, True):
+        codes = run(cascade)
+        assert set(codes) == {200, 429}, (
+            f"cascade={cascade}: expected 200s and 429s, got "
+            f"{sorted(set(codes))} ({codes.count(200)} accepted, "
+            f"{codes.count(429)} shed)"
         )
-    cascade_codes = run(True)
-    assert set(legacy_codes) == set(cascade_codes), (
-        f"admission statuses differ: legacy={legacy_codes} "
-        f"cascade={cascade_codes}"
-    )
-    assert all(code in (200, 429) for code in legacy_codes + cascade_codes)
 
 
 def test_cascade_exits_when_the_model_worker_dies() -> None:
