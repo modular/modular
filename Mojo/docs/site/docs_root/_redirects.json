@@ -110,6 +110,16 @@
     "status": 302
   },
   {
+    "source": "/docs/(vision|roadmap|faq)/?",
+    "dest": "https://mojolang.org/project/{0}/",
+    "status": 301
+  },
+  {
+    "source": "/docs/(vision|roadmap|faq)\\.md",
+    "dest": "https://mojolang.org/project/{0}.md",
+    "status": 301
+  },
+  {
     "source": "/nightly/releases/(.*)",
     "dest": "/releases/{0}",
     "status": 301

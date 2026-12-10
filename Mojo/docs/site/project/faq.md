@@ -5,9 +5,9 @@ description: Answers to questions we expect about Mojo.
 ---
 
 We tried to anticipate your questions about Mojo on this page. If this page
-doesn't answer all your questions, see [Mojo vision](/docs/vision/) for the
+doesn't answer all your questions, see [Mojo vision](/project/vision/) for the
 history and motivation behind the Mojo language, and the
-[roadmap](/docs/roadmap) for a high-level view of what's next for Mojo.
+[roadmap](/project/roadmap/) for a high-level view of what's next for Mojo.
 
 ## Motivation
 
@@ -30,7 +30,7 @@ blazing-fast execution for the Modular Platform. That said, the north star is
 for Mojo to support the whole gamut of general-purpose programming over time.
 
 For more detail, and insight into why we built Mojo the way we did, see the
-[Mojo vision](/docs/vision/).
+[Mojo vision](/project/vision/).
 
 ### Why is it called Mojo?
 
@@ -45,7 +45,7 @@ heterogeneous systems pervasive in AI today.
 
 The best place to start is the [Mojo Manual](/docs/manual/). And if you want to
 see what features are coming in the future, take a look at [the
-roadmap](/docs/roadmap).
+roadmap](/project/roadmap/).
 
 ### Is Mojo only for AI, or can I use it for other things?
 
@@ -246,7 +246,7 @@ For more information, see
 [Mojo stability guarantees](/docs/api-docs/stability/).
 
 See our
-[roadmap](/docs/roadmap/) to understand where things are headed.
+[roadmap](/project/roadmap/) to understand where things are headed.
 
 ### How often do you release new versions of Mojo?
 
@@ -282,7 +282,7 @@ development approach.
 ### Where can I ask more questions or share feedback?
 
 If you have questions about upcoming features or have suggestions for the
-language, be sure you first read the [Mojo roadmap](/docs/roadmap/), which
+language, be sure you first read the [Mojo roadmap](/project/roadmap/), which
 provides important information about our current priorities.
 
 <!-- rumdl-disable MD033 -->
