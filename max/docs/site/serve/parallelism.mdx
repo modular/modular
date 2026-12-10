@@ -149,12 +149,9 @@ for data, expert, and hybrid parallelism depends on the architecture.
 
 ## Tune parallelism
 
-After choosing a strategy, use the following flags to tune the behavior.
-
-| Flag                                    | Description                                                                                                                                                                                                          |
-|-----------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `--ep-use-allreduce`                    | Uses allreduce for cross-device communication in expert parallelism. Performance depends on the model and interconnect, so benchmark your deployment first.                                                          |
-| `--enable-dp-cross-replica-prefix-copy` | Lets MAX serve a prefix-cache hit that lives on the GPU of another data-parallel replica by copying the block device-to-device. Enabled by default. See [Prefix caching with PagedAttention](/serve/prefix-caching). |
+For expert parallelism, `--ep-use-allreduce` uses allreduce for cross-device
+communication. Performance depends on the model and interconnect, so benchmark
+your deployment before you turn it on.
 
 ## Next steps
 

@@ -63,11 +63,6 @@ The following flags control prefix caching behavior:
 - `--kv-cache-hash-seed`: sets a seed for the block hashes, as a 64-character
   hexadecimal string. If you omit it, `sha256` uses a random seed each time the
   server starts, and `ahash64` uses no seed.
-- `--enable-dp-cross-replica-prefix-copy`: when serving with data parallelism
-  (`--data-parallel-degree` greater than 1), lets MAX serve a prefix-cache hit
-  that lives on another replica's GPU by copying it device-to-device onto the
-  requesting replica. This is on by default. When disabled, MAX recomputes the
-  prefix on the requesting replica.
 
 Prefix caching works on both CPU and GPU. To deploy a model
 with prefix caching using the `max` CLI, you can use the flag `--devices cpu`
