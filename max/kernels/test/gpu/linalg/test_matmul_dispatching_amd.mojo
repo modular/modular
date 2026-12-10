@@ -36,6 +36,7 @@ from linalg.gemv import _amd_small_m_gemv_route
 from linalg.utils_gpu import MatmulConfig
 from linalg.matmul.gpu import (
     _amd_bm16_small_m_block_n,
+    _amd_k31_decode_warpk_tile,
     _amd_k31_narrow_k,
     _amd_k31_small_m_tile,
     _amdgpu_get_mma_shape,
@@ -587,10 +588,15 @@ def test_dispatch_bm16_bias_epilogue[
     c_type: DType,
     N: Int,
     K: Int,
-](ctx: DeviceContext, m: Int) raises:
+](ctx: DeviceContext, m: Int, blas_ref: Bool = False) raises:
     """Checks the compute epilogue through the BM16 band arm: computes
     out = acc + bias[n] and compares against the plain dispatch output
     plus the same bias (the plain arm is BLAS-checked by the band test).
+
+    With `blas_ref` the reference is vendor BLAS plus the bias, compared
+    within the BLAS tolerance, for cells where the plain dispatch takes the
+    same arm as the epilogue launch and would only check the arm against
+    itself.
     """
     comptime b_type = a_type
 
@@ -644,9 +650,19 @@ def test_dispatch_bm16_bias_epilogue[
         var bias = bias_tensor.load[width=width, alignment=1]((Int(idx[1]),))
         return val + rebind[SIMD[dtype, width]](bias)
 
-    _matmul_gpu[use_tensor_core=True, transpose_b=True](
-        c_ref_tensor, a_tensor, b_tensor, ctx
-    )
+    if blas_ref:
+        vendor_blas.matmul(
+            ctx,
+            c_ref_tensor,
+            a_tensor,
+            b_tensor,
+            c_row_major=True,
+            transpose_b=True,
+        )
+    else:
+        _matmul_gpu[use_tensor_core=True, transpose_b=True](
+            c_ref_tensor, a_tensor, b_tensor, ctx
+        )
     _matmul_gpu[use_tensor_core=True, transpose_b=True](
         c_tensor, a_tensor, b_tensor, add_bias, ctx
     )
@@ -655,6 +671,24 @@ def test_dispatch_bm16_bias_epilogue[
     ctx.enqueue_copy(c_host_ptr, c_dev)
     ctx.enqueue_copy(c_ref_host_ptr, c_ref_dev)
     ctx.synchronize()
+
+    if blas_ref:
+        for i in range(c_size):
+            c_ref_host_ptr[i] = c_ref_host_ptr[i] + bias_host_ptr[i % N]
+        check_matches_vendor_blas(
+            c_host_ptr,
+            c_ref_host_ptr,
+            c_size,
+            String(t"bias-epilogue vs BLAS M={m}"),
+        )
+        ctx.synchronize()
+        _ = a_dev^
+        _ = b_dev^
+        _ = bias_dev^
+        _ = c_dev^
+        _ = c_ref_dev^
+        ctx.synchronize()
+        return
 
     var errors = 0
     for row in range(m):
@@ -683,7 +717,12 @@ def test_dispatch_k31_tile[
     c_type: DType,
     N: Int,
     K: Int,
-](ctx: DeviceContext, m: Int, expect_code: Int) raises:
+](
+    ctx: DeviceContext,
+    m: Int,
+    expect_code: Int,
+    expect_warpk: Bool = False,
+) raises:
     """Tests one K3.1 decode band point: asserts the measured-tile table,
     then checks numerics against vendor BLAS on signed random data (partial
     M tiles included).
@@ -691,7 +730,9 @@ def test_dispatch_k31_tile[
     The table is the whole of the change, so a wrong code here means the
     dispatcher launches a different arm than the one that was measured;
     `expect_code == 0` is the "auto-scored arm, unchanged" assertion that
-    keeps every other shape off the band.
+    keeps every other shape off the band. `expect_warpk` is the same
+    assertion for `_amd_k31_decode_warpk_tile`, whose route is checked
+    before the table above.
     """
     comptime b_type = a_type
 
@@ -730,6 +771,11 @@ def test_dispatch_k31_tile[
     assert_true(
         tile_code == expect_code,
         msg=String("wrong K3.1 band arm at M=", m, ": code=", tile_code),
+    )
+    var warpk_tile = _amd_k31_decode_warpk_tile[c_type, a_type, b_type, N, K](m)
+    assert_true(
+        warpk_tile == expect_warpk,
+        msg=String(t"wrong K3.1 decode warp-K tile at M={m}: {warpk_tile}"),
     )
 
     _matmul_gpu[use_tensor_core=True, transpose_b=True](
@@ -1508,9 +1554,10 @@ def main() raises:
 
         # The two shapes the K3.1 decode trace actually runs through this
         # arm: `6288x7168` (KDA fused q|k|v|g|b|f_a, 69 layers) and
-        # `6016x7168` (merged MoE entry). The launch is AMDMatmul with
-        # block (16, 16), block_k = 64 and four warp-k partitions, i.e. the
-        # BM16 x BN16 x BK256 4-warp tile, at M=6 in production.
+        # `6016x7168` (merged MoE entry). These cells assert the band table
+        # only (`_amd_bm16_small_m_block_n`): for 6288x7168 at M=6 and M=12 the
+        # decode warp-K tile below is checked first and takes the launch, so
+        # the BM16 x BN16 x BK256 4-warp tile is what runs at 6016x7168.
         test_dispatch_bm16_band[.bfloat16, .bfloat16, 6288, 7168](
             ctx, 6, 16 if gfx950 else 0
         )
@@ -1563,11 +1610,17 @@ def main() raises:
         print("\nBF16 - K3.1 decode bands:")
 
         # 7168x1536 o_proj: M 64 -> BM16 x BN64, M 128 -> BM64 x BN64,
-        # M 256 -> BM64 x BN128. M=32 keeps (within 1% of the best tile),
-        # M=47 the BM16 band's neighbour, M=48 the BM16 band itself, and
-        # M=512 keeps the auto-scored arm.
-        test_dispatch_k31_tile[.bfloat16, .bfloat16, 7168, 1536](ctx, 32, 0)
-        test_dispatch_k31_tile[.bfloat16, .bfloat16, 7168, 1536](ctx, 47, 0)
+        # M 256 -> BM64 x BN128. M=32 keeps the auto-scored arm (within 1% of
+        # the best tile), M=47 sits between the two bands and M=48 takes the
+        # BM16 x BN32 band (see the bm16 cells above); the decode warp-K route
+        # is bounded to M <= 24 here, so it shadows none of them. M=512 keeps
+        # the auto-scored arm.
+        test_dispatch_k31_tile[.bfloat16, .bfloat16, 7168, 1536](
+            ctx, 32, 0, False
+        )
+        test_dispatch_k31_tile[.bfloat16, .bfloat16, 7168, 1536](
+            ctx, 47, 0, False
+        )
         test_dispatch_k31_tile[.bfloat16, .bfloat16, 7168, 1536](
             ctx, 64, 1 if gfx950 else 0
         )
@@ -1581,6 +1634,106 @@ def main() raises:
         test_dispatch_k31_tile[.bfloat16, .bfloat16, 7168, 1536](ctx, 512, 0)
         # Same N with a different K is outside the pinned family.
         test_dispatch_k31_tile[.bfloat16, .bfloat16, 7168, 768](ctx, 128, 0)
+
+        # Decode warp-K tiles (every band starts at M=6, the smallest measured
+        # M): `expect_code` stays 0 for these cells (the
+        # measured-tile table has no cell at decode M) while `expect_warpk`
+        # asserts the new arm, which the dispatcher checks before that table.
+        # The two 7168-K shapes take it only to M=16 (the arms they already
+        # had win again at M=24), the two 1536-K shapes to M=24 (the largest M
+        # they were measured at). M=1 never reaches the route in the dispatcher
+        # (the GEMV intercept takes it) and is asserted off here too.
+        test_dispatch_k31_tile[.bfloat16, .bfloat16, 6400, 1536](
+            ctx, 1, 0, False
+        )
+        test_dispatch_k31_tile[.bfloat16, .bfloat16, 7168, 1536](
+            ctx, 1, 0, False
+        )
+        # M=2 and M=5 were not measured, so every family keeps its prior arm.
+        comptime for nk in [
+            (6400, 1536),
+            (7168, 1536),
+            (7168, 3584),
+            (6288, 7168),
+        ]:
+            test_dispatch_k31_tile[.bfloat16, .bfloat16, nk[0], nk[1]](
+                ctx, 2, 0, False
+            )
+            test_dispatch_k31_tile[.bfloat16, .bfloat16, nk[0], nk[1]](
+                ctx, 5, 0, False
+            )
+        test_dispatch_k31_tile[.bfloat16, .bfloat16, 6400, 1536](
+            ctx, 6, 0, gfx950
+        )
+        test_dispatch_k31_tile[.bfloat16, .bfloat16, 7168, 1536](
+            ctx, 6, 0, gfx950
+        )
+        test_dispatch_k31_tile[.bfloat16, .bfloat16, 6400, 1536](
+            ctx, 24, 0, gfx950
+        )
+        test_dispatch_k31_tile[.bfloat16, .bfloat16, 7168, 1536](
+            ctx, 24, 0, gfx950
+        )
+        # Cells past each family's bound: the route must be off, so the
+        # launch keeps the arm it had before this route (M=48 on the o_proj is
+        # the BM16 x BN32 cell the bound exists to stop shadowing).
+        test_dispatch_k31_tile[.bfloat16, .bfloat16, 6288, 7168](
+            ctx, 17, 0, False
+        )
+        test_dispatch_k31_tile[.bfloat16, .bfloat16, 7168, 3584](
+            ctx, 17, 0, False
+        )
+        test_dispatch_k31_tile[.bfloat16, .bfloat16, 6400, 1536](
+            ctx, 25, 0, False
+        )
+        test_dispatch_k31_tile[.bfloat16, .bfloat16, 7168, 1536](
+            ctx, 25, 0, False
+        )
+        test_dispatch_k31_tile[.bfloat16, .bfloat16, 6400, 1536](
+            ctx, 48, 0, False
+        )
+        test_dispatch_k31_tile[.bfloat16, .bfloat16, 7168, 1536](
+            ctx, 48, 0, False
+        )
+        # 7168x3584 (MoE exit) and 6288x7168 (packed KDA q|k|v|g|b): the tile
+        # wins at M 6, 12 and 16, so it must route there, and must not route at
+        # M=24 (3.7% and 28.2% slower) or beyond.
+        for m in [6, 12, 16]:
+            test_dispatch_k31_tile[.bfloat16, .bfloat16, 7168, 3584](
+                ctx, m, 0, gfx950
+            )
+            test_dispatch_k31_tile[.bfloat16, .bfloat16, 6288, 7168](
+                ctx, m, 0, gfx950
+            )
+        test_dispatch_k31_tile[.bfloat16, .bfloat16, 7168, 3584](
+            ctx, 1, 0, False
+        )
+        test_dispatch_k31_tile[.bfloat16, .bfloat16, 6288, 7168](
+            ctx, 1, 0, False
+        )
+        for m in [17, 24, 48, 49, 64]:
+            test_dispatch_k31_tile[.bfloat16, .bfloat16, 7168, 3584](
+                ctx, m, 0, False
+            )
+            test_dispatch_k31_tile[.bfloat16, .bfloat16, 6288, 7168](
+                ctx, m, 0, False
+            )
+        test_dispatch_k31_tile[.bfloat16, .bfloat16, 6400, 1536](ctx, 49, 0)
+        test_dispatch_k31_tile[.bfloat16, .bfloat16, 7168, 1536](ctx, 49, 0)
+        # fp32 output keeps the arm it had; fp32 input is not bf16 either.
+        test_dispatch_k31_tile[.bfloat16, .float32, 6288, 7168](
+            ctx, 6, 0, False
+        )
+        test_dispatch_k31_tile[.float32, .float32, 6288, 7168](ctx, 6, 0, False)
+        # N = 2112 K = 7168 (mla_q_b) is measured slower on this tile and
+        # stays out; 7168x2304 is not a pinned family either (only the four
+        # above route, and all of their K is 512-aligned).
+        test_dispatch_k31_tile[.bfloat16, .bfloat16, 2112, 7168](
+            ctx, 6, 0, False
+        )
+        test_dispatch_k31_tile[.bfloat16, .bfloat16, 7168, 2304](
+            ctx, 6, 0, False
+        )
         # fp32 output keeps the auto-scored arm even in-band.
         test_dispatch_k31_tile[.bfloat16, .float32, 7168, 1536](ctx, 128, 0)
 
@@ -1627,6 +1780,12 @@ def main() raises:
             test_dispatch_bm16_bias_epilogue[.bfloat16, .bfloat16, 7168, 3584](
                 ctx, m
             )
+        # The same epilogue at M=6, where the decode warp-K tile takes the
+        # launch; the reference is vendor BLAS plus the bias because the plain
+        # dispatch would take the same tile.
+        test_dispatch_bm16_bias_epilogue[.bfloat16, .bfloat16, 7168, 3584](
+            ctx, 6, True
+        )
 
         test_oob_epilogue_dynamic_m[.float32, .float32, 288, 4096](ctx, 8)
         test_oob_epilogue_dynamic_m[.bfloat16, .bfloat16, 32, 4096](ctx, 8)
