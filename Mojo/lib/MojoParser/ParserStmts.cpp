@@ -1708,7 +1708,7 @@ ParseResult StmtParser::parseRaiseStmt(size_t raiseIndent) {
     // isn't correct Python semantics; see the caveat above.
     if (!caughtErrorVarDecl) {
       emitError(loc.Start, "a bare 'raise' can only re-raise an error in an "
-                           "'except' block; raise an explicit error type "
+                           "'except' block; raise an explicit error value "
                            "instead")
           << loc;
       dest.resetForError(emitter);
