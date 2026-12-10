@@ -174,8 +174,7 @@ def test_conditional_conformance() raises:
     assert_false(conforms_to(MoveOnly, Copyable))
     assert_false(conforms_to(MoveOnly, ImplicitlyCopyable))
 
-    # Trivially copyable but not trivially movable: `ImplicitlyCopyable`
-    # requires both.
+    # Trivially copyable but not trivially movable: `Copyable` requires both.
     assert_true(is_trivially_copyable[TriviallyCopyableMoveCounter])
     assert_false(is_trivially_movable[TriviallyCopyableMoveCounter])
     comptime CopyOnly = MaybeUninit[TriviallyCopyableMoveCounter]
@@ -189,7 +188,7 @@ def test_conditional_conformance() raises:
     assert_false(conforms_to(CopyAndMove, Deinitable))
     assert_true(conforms_to(CopyAndMove, Movable))
     assert_true(conforms_to(CopyAndMove, Copyable))
-    assert_true(conforms_to(CopyAndMove, ImplicitlyCopyable))
+    assert_false(conforms_to(CopyAndMove, ImplicitlyCopyable))
 
     # `String`: trivially movable, but not trivially copyable or deinitable.
     assert_true(is_trivially_movable[String])
@@ -204,8 +203,8 @@ def test_conditional_conformance() raises:
 def _test_trivial_register_passable_types[T: TrivialRegisterPassable]():
     var uninit = MaybeUninit[T]()
 
-    # OK: Check that the type is implicitly copyable
-    var _uninit2 = uninit
+    # OK: Check that the type is copyable
+    var _uninit2 = uninit.copy()
 
     # OK: Check that the type is movable
     var _uninit3 = uninit^

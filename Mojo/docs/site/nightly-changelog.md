@@ -643,6 +643,15 @@ This version is still a work in progress.
   - `if s.find(x):` is now `True` only when `x` is found. Before, it was
     `True` when `x` was missing and `False` when `x` was at offset 0.
 
+- `MaybeUninit` now conforms to `Copyable` instead of `ImplicitlyCopyable`
+  when its element type is trivially copyable and movable. Copy it explicitly
+  with `copy()`:
+
+  ```mojo
+  var uninit = MaybeUninit[Int]()
+  var copy = uninit.copy()
+  ```
+
 ### Interior origins
 
 More standard library APIs now return references, pointers, spans, and

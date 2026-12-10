@@ -23,20 +23,18 @@ from std.traits import (
 
 
 struct MaybeUninit[T: AnyType](
+    Copyable where is_trivially_copyable[T] and is_trivially_movable[T] else (
+        "T must be trivially copyable and movable, since MaybeUninit never"
+        " runs T's copy initializer"
+    ),
     Defaultable,
     Deinitable where is_trivially_deinitable[T] else (
         "T must be trivially deinitable, since MaybeUninit never runs T's"
         " __deinit__"
     ),
-    ImplicitlyCopyable where (
-        is_trivially_copyable[T] and is_trivially_movable[T]
-    ) else (
-        "T must be trivially copyable and movable, since copying"
-        " MaybeUninit only copies the underlying bits"
-    ),
     Movable where is_trivially_movable[T] else (
-        "T must be trivially movable, since moving MaybeUninit only moves"
-        " the underlying bits"
+        "T must be trivially movable, since MaybeUninit never runs T's move"
+        " initializer"
     ),
     RegisterPassable where (
         conforms_to(T, RegisterPassable) and is_trivially_movable[T]
@@ -151,7 +149,8 @@ struct MaybeUninit[T: AnyType](
     those operations can be performed trivially:
 
     - `MaybeUninit[T]` is `Movable` when `T` is trivially movable.
-    - `MaybeUninit[T]` is `ImplicitlyCopyable` when `T` is trivially copyable.
+    - `MaybeUninit[T]` is `Copyable` when `T` is trivially copyable and
+      trivially movable.
     - `MaybeUninit[T]` is `Deinitable` when `T` is trivially deinitializable.
 
     This matters most for types with non-trivial implicit deinitializers. To
@@ -196,20 +195,21 @@ struct MaybeUninit[T: AnyType](
     ```
 
     However, `String` is not trivially copyable so `MaybeUninit[String]` is not
-    `ImplicitlyCopyable`. Copying it implicitly is a compile-time error.
+    `Copyable`. Copying it is a compile-time error.
 
     ```mojo
     var uninit = MaybeUninit[String]()
-    var copy = uninit # error: `MaybeUninit[String]` is not `ImplicitlyCopyable`
+    var copy = uninit.copy() # error: `MaybeUninit[String]` is not `Copyable`
     ```
 
     For types such as `Int` that are trivially movable, copyable, and
-    deinitializable, all of these conditions are satisfied and
-    `MaybeUninit[Int]` behaves like an ordinary trivial value.
+    deinitializable, all of these conditions are satisfied, so a
+    `MaybeUninit[Int]` can be copied with `copy()`, moved, and destroyed
+    automatically.
 
     ```mojo
     var uninit = MaybeUninit[Int]()
-    var copy = uninit # OK: Int is trivially copyable
+    var copy = uninit.copy() # OK: Int is trivially copyable
     var moved = uninit^ # OK: Int is trivially movable
     # OK: No need to explicitly consume `MaybeUninit[Int]` since `Int` is
     # trivially deinitializable.
