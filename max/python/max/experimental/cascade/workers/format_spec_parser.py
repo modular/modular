@@ -32,6 +32,7 @@ from max.experimental.cascade.interfaces.gen_ai import (
     GenAIChunk,
     GenAITextChunk,
 )
+from max.experimental.cascade.workers.model_worker import TokenStreamItem
 from max.experimental.cascade.workers.tokenizer_worker import Int32Array
 from max.pipelines.sampling import ToolCallPolicy
 
@@ -130,14 +131,16 @@ class FormatSpecParser(Worker):
     @worker_method()
     async def parse_stream(
         self,
-        token_iter: AsyncIterable[Int32Array],
+        token_iter: AsyncIterable[TokenStreamItem],
         prompt: Int32Array,
         parser: str,
     ) -> AsyncIterator[GenAIChunk]:
         """Parses generated token ids into reasoning, text and tool calls.
 
+        The stream's metadata packet passes through as it is.
+
         Args:
-            token_iter: The model worker's generated token ids.
+            token_iter: The model worker's stream.
             prompt: The rendered prompt's token ids.
             parser: The plan's :py:attr:`FormatPlan.parser`.
         """

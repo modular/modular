@@ -11,6 +11,7 @@ modular_py_library(
     srcs = glob(["*.py"]),
     deps = [
         requirement("numpy"),
+        requirement("pydantic"),
         requirement("transformers"),
         "//max/python/max/_artifact",
         "//max/python/max/experimental/cascade/core",

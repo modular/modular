@@ -54,8 +54,8 @@ from typing import Annotated, Literal
 from max.experimental.cascade.core import Worker, worker_method
 from max.experimental.cascade.interfaces.gen_ai import (
     GenAIChunk,
-    GenAIImageChunk,
     GenAIReasoningChunk,
+    GenAIStreamMetadata,
     GenAITextChunk,
     GenAITool,
     GenAIToolCall,
@@ -339,7 +339,9 @@ class ChatChunkParser:
             first = chunks[0]
             # The parser turns generated text into text, reasoning and
             # tool-call chunks; images reach a response by another route.
-            assert not isinstance(first, GenAIImageChunk)
+            assert isinstance(
+                first, (GenAITextChunk, GenAIReasoningChunk, GenAIToolCall)
+            )
             first.num_tokens = self._pending_num_tokens
             self._pending_num_tokens = 0
         return chunks
@@ -454,7 +456,7 @@ class ChatParserWorker(Worker):
     @worker_method()
     async def parse_stream(
         self,
-        text_iter: AsyncIterable[RawTextChunk],
+        text_iter: AsyncIterable[RawTextChunk | GenAIStreamMetadata],
         tools: list[GenAITool],
         tool_choice: Literal["auto", "none"],
         # Required, not defaulted: the decorator's overloads resolve on arity,
@@ -467,7 +469,8 @@ class ChatParserWorker(Worker):
 
         *tools* and *tool_choice* are the request's own. *starts_in_reasoning*
         is the request's own decision, from the model's reasoning parser; the
-        config's flag still applies when it is ``False``.
+        config's flag still applies when it is ``False``. A metadata packet
+        passes through as it is.
         """
         config = (
             self.config.model_copy(update={"starts_in_reasoning": True})
@@ -488,6 +491,9 @@ class ChatParserWorker(Worker):
         stops = _StopStrings(stop or [])
         deltas = aiter(text_iter)
         async for delta in deltas:
+            if isinstance(delta, GenAIStreamMetadata):
+                yield delta
+                continue
             for chunk in parser.feed(stops.feed(delta.text), delta.num_tokens):
                 yield chunk
             if stops.matched:

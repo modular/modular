@@ -29,6 +29,7 @@ import pytest
 from max.experimental.cascade.interfaces.gen_ai import (
     GenAIChunk,
     GenAIReasoningChunk,
+    GenAIStreamMetadata,
     GenAITextChunk,
     GenAIToolCall,
     RawTextChunk,
@@ -389,3 +390,28 @@ def test_parse_stream_stops_inside_reasoning(chunk_size: int) -> None:
     )
     assert _reasoning(chunks) == "weigh options"
     assert _text(chunks) == ""
+
+
+def test_parse_stream_passes_the_metadata_packet_through() -> None:
+    """The detokenizer's metadata packet reaches the formatter as it is."""
+    metadata = GenAIStreamMetadata(cached_prompt_tokens=7)
+
+    async def deltas() -> AsyncIterator[RawTextChunk | GenAIStreamMetadata]:
+        yield RawTextChunk(text="hi", num_tokens=1)
+        yield metadata
+
+    stream = cast(
+        AsyncIterator[GenAIChunk],
+        ChatParserWorker(REASONING_CONFIG).parse_stream(
+            deltas(), [], "auto", None, 9, False
+        ),
+    )
+
+    async def collect() -> list[GenAIChunk]:
+        return [chunk async for chunk in stream]
+
+    chunks = asyncio.run(collect())
+    assert _text(chunks) == "hi"
+    assert [c for c in chunks if isinstance(c, GenAIStreamMetadata)] == [
+        metadata
+    ]

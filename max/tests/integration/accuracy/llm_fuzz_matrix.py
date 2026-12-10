@@ -179,6 +179,16 @@ PIPELINES: Final[list[PipelineEntry]] = [
         # Mach only.
         mach_key="zai-org/GLM-5.3-Flash__tpep_mi355",
     ),
+    # No mach_key: this fuzzes the MAX lane's max serve, which serves it on
+    # cascade with Mach unless the dispatch's server input forces legacy.
+    PipelineEntry(
+        pipeline="nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4",
+        model_path="nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4",
+        runner="modrunner-b200",
+        gpu_flag="--devices gpu:0",
+        instance_type="bm.gpu.b200.1",
+        timeout=90,
+    ),
     # Tiny model on CPU: a cheap end-to-end check of the fuzz harness and the
     # serve path without occupying an accelerator at all. 135M params in FP32
     # is ~540MB of weights, so there is nothing a GPU buys here. The CPU

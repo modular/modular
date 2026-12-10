@@ -29,11 +29,13 @@ import numpy.typing as npt
 from max.experimental.cascade.core import InvalidRequestError, worker_method
 from max.experimental.cascade.interfaces.gen_ai import (
     ChatMessage,
+    GenAIStreamMetadata,
     GenAITextChunk,
     GenAITool,
     GenAIToolCall,
     RawTextChunk,
 )
+from max.experimental.cascade.workers.model_worker import TokenStreamItem
 from max.experimental.cascade.workers.tokenizer_worker import (
     TokenizerWorker,
     stream_incremental_text,
@@ -434,9 +436,9 @@ class MAXTokenizer(TokenizerWorker):
     @worker_method()
     async def decode_stream(
         self,
-        token_iter: AsyncIterable[Int32Array],
+        token_iter: AsyncIterable[TokenStreamItem],
         skipped_special_ids: list[int] | None,
-    ) -> AsyncIterator[RawTextChunk]:
+    ) -> AsyncIterator[RawTextChunk | GenAIStreamMetadata]:
         """Detokenize a stream of token-id chunks into a stream of text.
 
         The orchestrator hands this the model worker's token stream, and it

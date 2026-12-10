@@ -34,6 +34,7 @@ from max.experimental.cascade.interfaces.gen_ai import (
     GenAIChunk,
     GenAIInterface,
     GenAIRequest,
+    GenAIStreamMetadata,
     GenAITextChunk,
     TextGenOptions,
 )
@@ -92,12 +93,14 @@ class _StreamResponse(BaseModel):
     usage: CompletionUsage | None = Field(default=None)
 
 
-def _usage(prompt_tokens: int, completion_tokens: int) -> CompletionUsage:
+def _usage(
+    prompt_tokens: int, cached_tokens: int, completion_tokens: int
+) -> CompletionUsage:
     return CompletionUsage(
         prompt_tokens=prompt_tokens,
         completion_tokens=completion_tokens,
         total_tokens=prompt_tokens + completion_tokens,
-        prompt_tokens_details=PromptTokensDetails(cached_tokens=0),
+        prompt_tokens_details=PromptTokensDetails(cached_tokens=cached_tokens),
         completion_tokens_details=CompletionTokensDetails(reasoning_tokens=0),
     )
 
@@ -273,6 +276,7 @@ async def build_router(
             await asyncio.wait(tasks)
         completed = [task.result() for task in tasks]
         prompt_tokens = sum(c.prompt_tokens for c in completed)
+        cached_tokens = sum(c.cached_tokens for c in completed)
         completion_tokens = sum(c.completion_tokens for c in completed)
         # One request records one TTFT and one ITL series, so they come from
         # the prompt whose first token arrived first.
@@ -312,7 +316,7 @@ async def build_router(
                 )
                 for index, c in enumerate(completed)
             ],
-            usage=_usage(prompt_tokens, completion_tokens),
+            usage=_usage(prompt_tokens, cached_tokens, completion_tokens),
         )
         return Response(
             content=body.model_dump_json(), media_type="application/json"
@@ -327,6 +331,7 @@ class _Completion:
 
     text: str = ""
     prompt_tokens: int = 0
+    cached_tokens: int = 0
     completion_tokens: int = 0
     first_token_at: float | None = None
     chunk_times: list[float] = field(default_factory=list)
@@ -338,6 +343,11 @@ async def _complete(
     """Generates one prompt's whole completion."""
     result = _Completion()
     async for chunk in pipeline.generate(request):
+        if isinstance(chunk, GenAIStreamMetadata):
+            result.cached_tokens = (
+                chunk.cached_prompt_tokens or result.cached_tokens
+            )
+            continue
         text = _text_of(chunk)
         result.text += text
         result.prompt_tokens = (
@@ -370,10 +380,14 @@ async def _stream(
     request_id = f"cmpl-{uuid.uuid4().hex}"
     created = int(time.time())
     prompt_tokens = 0
+    cached_tokens = 0
     completion_tokens = 0
     first_token_at: float | None = None
     chunk_times: list[float] = []
     async for chunk in _coalesce(pipeline.generate(request), min_chunk_tokens):
+        if isinstance(chunk, GenAIStreamMetadata):
+            cached_tokens = chunk.cached_prompt_tokens or cached_tokens
+            continue
         prompt_tokens = getattr(chunk, "prompt_tokens", 0) or prompt_tokens
         completion_tokens += getattr(chunk, "num_tokens", 0)
         text = _text_of(chunk)
@@ -418,7 +432,7 @@ async def _stream(
                 model=model,
                 object="text_completion",
                 choices=[],
-                usage=_usage(prompt_tokens, completion_tokens),
+                usage=_usage(prompt_tokens, cached_tokens, completion_tokens),
             )
         )
     finish_request(

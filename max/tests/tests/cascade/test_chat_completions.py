@@ -27,6 +27,7 @@ from max.experimental.cascade import (
     GenAIInterface,
     GenAIReasoningChunk,
     GenAIRequest,
+    GenAIStreamMetadata,
     GenAITextChunk,
     GenAIToolCall,
     LocalRuntime,
@@ -46,6 +47,7 @@ from max.experimental.cascade.serve.chat_completions import build_router
 from max.experimental.cascade.serve.openai_chat_formatter import (
     DONE_SSE,
     OpenAIChatFormatter,
+    _ChatAccumulator,
     _finish_reason,
 )
 from max.experimental.cascade.serve.openai_chat_pipeline import (
@@ -473,6 +475,27 @@ async def test_only_the_first_streamed_delta_names_the_assistant(
         if frame != DONE_SSE
     ]
     assert roles == ["assistant"] + [None] * (len(roles) - 1)
+
+
+@pytest.mark.parametrize(
+    "chunks",
+    [
+        pytest.param(
+            [GenAIReasoningChunk(text="hm", num_tokens=1)], id="reasoning"
+        ),
+        pytest.param(
+            [GenAIToolCall(index=0, id="call_1", name="f", arguments="{}")],
+            id="tool_call",
+        ),
+    ],
+)
+def test_a_message_without_text_has_empty_content(
+    chunks: list[GenAIChunk],
+) -> None:
+    accumulator = _ChatAccumulator()
+    for chunk in chunks:
+        accumulator.add(chunk)
+    assert accumulator.message(emit_reasoning_content=True).content == ""
 
 
 def _format_request(
@@ -1079,6 +1102,75 @@ async def test_served_chat_stream_coalesces_by_the_settings(
         if line.startswith("data: {") and '"content":"' in line.replace(" ", "")
     ]
     assert len(contents) == 2, resp.text
+
+
+class _CachedPipeline(_TokenPipeline):
+    """Leads its tokens with the metadata a prefix-cache hit reports."""
+
+    async def _generate_iterator(
+        self, req: GenAIRequest
+    ) -> AsyncIterable[GenAIChunk]:
+        tokens = await super()._generate_iterator(req)
+
+        async def _stream() -> AsyncIterator[GenAIChunk]:
+            yield GenAIStreamMetadata(cached_prompt_tokens=6)
+            async for chunk in tokens:
+                yield chunk
+            yield GenAITextChunk(text="", prompt_tokens=8)
+
+        return _stream()
+
+
+@pytest.mark.parametrize(
+    "path, body",
+    [
+        pytest.param(
+            "/v1/chat/completions",
+            {"messages": [{"role": "user", "content": "hi"}]},
+            id="chat",
+        ),
+        pytest.param("/v1/completions", {"prompt": "hi"}, id="completion"),
+    ],
+)
+@pytest.mark.parametrize("stream", [False, True], ids=["whole", "streamed"])
+@pytest.mark.asyncio
+async def test_usage_reports_the_cached_prompt_tokens(
+    runtime: LocalRuntime, path: str, body: dict[str, object], stream: bool
+) -> None:
+    app = FastAPI()
+    app.include_router(
+        await all_routes.build_router(
+            _CachedPipeline(),
+            runtime,
+            settings=Settings(stream_min_chunk_tokens=4),
+        )
+    )
+    options = {"stream_options": {"include_usage": True}} if stream else {}
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        resp = await c.post(
+            path,
+            json={
+                "model": "",
+                "max_tokens": 2,
+                "stream": stream,
+                **options,
+                **body,
+            },
+        )
+    assert resp.status_code == 200, resp.text
+    if stream:
+        frames = [
+            json.loads(line.removeprefix("data: "))
+            for line in resp.text.splitlines()
+            if line.startswith("data: {")
+        ]
+        usage = next(frame["usage"] for frame in frames if frame.get("usage"))
+    else:
+        usage = resp.json()["usage"]
+    assert usage["prompt_tokens"] == 8
+    assert usage["prompt_tokens_details"]["cached_tokens"] == 6
 
 
 def test_finish_reason_without_a_token_budget_is_stop() -> None:

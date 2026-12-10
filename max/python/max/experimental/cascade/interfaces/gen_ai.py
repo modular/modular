@@ -212,16 +212,32 @@ class GenAIImageChunk(BaseModel):
         return self
 
 
+class GenAIStreamMetadata(BaseModel):
+    """Facts about a request that a model worker reports beside its tokens.
+
+    It travels the same streams as the tokens, so each stage between the
+    model worker and a formatter passes it on as it is. Every field is
+    optional, since a worker reports only what it measures; a new fact is a
+    new optional field.
+    """
+
+    type: Literal["metadata"] = "metadata"
+
+    cached_prompt_tokens: int | None = None
+    """Prompt tokens the prefix cache served, ``None`` when not measured."""
+
+
 GenAIChunk: TypeAlias = Annotated[
     Union[  # noqa: UP007
         GenAITextChunk,
         GenAIReasoningChunk,
         GenAIToolCall,
         GenAIImageChunk,
+        GenAIStreamMetadata,
     ],
     Field(discriminator="type"),
 ]
-"""One increment of generated content, or one part of a message."""
+"""One increment of a generated stream, or one part of a message."""
 
 
 # --- requests -------------------------------------------------------------

@@ -36,6 +36,7 @@ from max.experimental.cascade.core import Runtime
 from max.experimental.cascade.interfaces.gen_ai import (
     GenAIChunk,
     GenAIRequest,
+    GenAIStreamMetadata,
     Modality,
 )
 from max.experimental.cascade.interfaces.pipeline import GenAIPipeline
@@ -55,7 +56,10 @@ from max.experimental.cascade.workers.max_tokenizer import (
     HFTokenizerOptions,
     make_tokenizer_worker,
 )
-from max.experimental.cascade.workers.model_worker import ModelWorker
+from max.experimental.cascade.workers.model_worker import (
+    ModelWorker,
+    TokenStreamItem,
+)
 from max.experimental.cascade.workers.tokenizer_worker import (
     Int32Array,
     TokenizerWorker,
@@ -124,8 +128,8 @@ def chat_parser_config(config: PipelineConfig) -> ChatParserConfig:
 
 
 async def _through_stop_token(
-    tokens: AsyncIterable[Int32Array], stop_token_ids: Sequence[int]
-) -> AsyncIterator[Int32Array]:
+    tokens: AsyncIterable[TokenStreamItem], stop_token_ids: Sequence[int]
+) -> AsyncIterator[TokenStreamItem]:
     """Ends *tokens* with the first stop token, as MAX Serve ends at an EOS.
 
     The stop token itself is kept, so the detokenizer drops it only when it
@@ -135,6 +139,9 @@ async def _through_stop_token(
     chunks = aiter(tokens)
     try:
         async for chunk in chunks:
+            if isinstance(chunk, GenAIStreamMetadata):
+                yield chunk
+                continue
             hits = np.flatnonzero(np.isin(chunk, stop_token_ids))
             if hits.size:
                 yield chunk[: hits[0] + 1]
@@ -315,7 +322,7 @@ class CommonTextGenPipeline(GenAIPipeline):
             options = options.model_copy(
                 update={"response_format": None, "grammar": plan["grammar"]}
             )
-        gen_tokens: AsyncIterable[Int32Array] = await self.model.decode(
+        gen_tokens: AsyncIterable[TokenStreamItem] = await self.model.decode(
             options, token_array
         )
         # A MAX model worker stops at them itself, after ``min_new_tokens``.

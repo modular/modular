@@ -34,8 +34,14 @@ from typing import TYPE_CHECKING, cast
 import numpy as np
 import numpy.typing as npt
 from max.experimental.cascade.core import InvalidRequestError, worker_method
-from max.experimental.cascade.interfaces.gen_ai import TextGenOptions
-from max.experimental.cascade.workers.model_worker import ModelWorker
+from max.experimental.cascade.interfaces.gen_ai import (
+    GenAIStreamMetadata,
+    TextGenOptions,
+)
+from max.experimental.cascade.workers.model_worker import (
+    ModelWorker,
+    TokenStreamItem,
+)
 from max.pipelines.architectures import register_all_models
 from max.pipelines.context import (
     EOSTracker,
@@ -316,7 +322,7 @@ class MAXModelWorker(ModelWorker):
     @worker_method()
     async def decode(
         self, req: TextGenOptions, tokens: Int32Array
-    ) -> AsyncIterator[Int32Array]:
+    ) -> AsyncIterator[TokenStreamItem]:
         """Submit a decode request and stream generated token ids.
 
         The proxy's response-fan-out task delivers ``TextGenerationOutput``
@@ -369,7 +375,16 @@ class MAXModelWorker(ModelWorker):
         )
 
         response_stream = await self._proxy.stream(request_id, ctx)
+        metadata_sent = False
         async for outputs, _batch_id in response_stream:
+            # The first output carries the prefix-cache count, as the
+            # standard server reads it. It goes ahead of the tokens so a
+            # consumer that stops early still gets it.
+            if outputs and not metadata_sent:
+                metadata_sent = True
+                yield GenAIStreamMetadata(
+                    cached_prompt_tokens=outputs[0].num_cached_tokens
+                )
             token_arrays = [
                 np.asarray(output.tokens, dtype=np.int32)
                 for output in outputs

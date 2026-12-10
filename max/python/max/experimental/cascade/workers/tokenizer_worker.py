@@ -27,8 +27,10 @@ from max.experimental.cascade.core import (
 )
 from max.experimental.cascade.interfaces.gen_ai import (
     ChatMessage,
+    GenAIStreamMetadata,
     RawTextChunk,
 )
+from max.experimental.cascade.workers.model_worker import TokenStreamItem
 
 Int32Array = npt.NDArray[np.int32]
 
@@ -70,14 +72,15 @@ class TokenizerWorker(Worker, ABC):
     @abstractmethod
     async def decode_stream(
         self,
-        token_iter: MaybeAsync[AsyncIterable[Int32Array]],
+        token_iter: MaybeAsync[AsyncIterable[TokenStreamItem]],
         skipped_special_ids: MaybeAsync[list[int] | None],
         /,
-    ) -> ResultIter[RawTextChunk]:
+    ) -> ResultIter[RawTextChunk | GenAIStreamMetadata]:
         """Detokenize a stream of token-id chunks into :class:`RawTextChunk`.
 
         ``None`` drops every special token from the text. A list drops only
-        those ids, so a special token a parser reads keeps its text.
+        those ids, so a special token a parser reads keeps its text. A
+        :class:`GenAIStreamMetadata` passes through as it is.
         """
         ...
 
@@ -87,10 +90,10 @@ _REPLACEMENT_CHAR = "\ufffd"
 
 
 async def stream_incremental_text(
-    token_iter: AsyncIterable[Int32Array],
+    token_iter: AsyncIterable[TokenStreamItem],
     decode: Callable[[list[int]], str],
     skipped_ids: Collection[int] = (),
-) -> AsyncIterator[RawTextChunk]:
+) -> AsyncIterator[RawTextChunk | GenAIStreamMetadata]:
     """Detokenize a stream of token-id chunks into a stream of text.
 
     Offset-based incremental decoding (the approach vLLM/TGI use): a multibyte
@@ -110,6 +113,9 @@ async def stream_incremental_text(
     # emits nothing, so its tokens belong to the emission that completes it.
     pending = 0
     async for chunk in token_iter:
+        if isinstance(chunk, GenAIStreamMetadata):
+            yield chunk
+            continue
         if chunk.size == 0:
             continue
         new_ids = np.asarray(chunk, dtype=np.int32).reshape(-1).tolist()

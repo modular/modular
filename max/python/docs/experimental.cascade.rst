@@ -45,6 +45,7 @@ GenAI types
    GenAIImageChunk
    GenAIReasoningChunk
    GenAIRequest
+   GenAIStreamMetadata
    GenAITextChunk
    GenAITool
    GenAIToolCall

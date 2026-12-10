@@ -44,6 +44,7 @@ from max.experimental.cascade.interfaces.gen_ai import (
     GenAIChunk,
     GenAIReasoningChunk,
     GenAIRequest,
+    GenAIStreamMetadata,
     GenAITextChunk,
     GenAITool,
     GenAIToolCall,
@@ -82,6 +83,7 @@ from max.experimental.cascade.workers.max_tokenizer import (
 from max.experimental.cascade.workers.model_worker import (
     Int32Array,
     ModelWorker,
+    TokenStreamItem,
 )
 from max.experimental.cascade.workers.tokenizer_worker import (
     TokenizerWorker,
@@ -158,7 +160,7 @@ class _StubModelWorker(ModelWorker):
     @worker_method()
     async def decode(
         self, options: TextGenOptions, tokens: Int32Array
-    ) -> AsyncIterator[Int32Array]:
+    ) -> AsyncIterator[TokenStreamItem]:
         self.seen.append(options)
         yield tokens
 
@@ -206,9 +208,9 @@ class _CodePointTokenizer(TokenizerWorker):
     @worker_method()
     async def decode_stream(
         self,
-        token_iter: AsyncIterable[Int32Array],
+        token_iter: AsyncIterable[TokenStreamItem],
         skipped_special_ids: list[int] | None,
-    ) -> AsyncIterator[RawTextChunk]:
+    ) -> AsyncIterator[RawTextChunk | GenAIStreamMetadata]:
         async for piece in stream_incremental_text(
             token_iter, lambda ids: "".join(map(chr, ids))
         ):
@@ -226,7 +228,7 @@ class _FixedReplyModelWorker(ModelWorker):
     @worker_method()
     async def decode(
         self, options: TextGenOptions, tokens: Int32Array
-    ) -> AsyncIterator[Int32Array]:
+    ) -> AsyncIterator[TokenStreamItem]:
         for char in self.REPLY:
             yield np.array([ord(char)], dtype=np.int32)
 
@@ -240,7 +242,7 @@ class _EchoModelWorker(ModelWorker):
     @worker_method()
     async def decode(
         self, options: TextGenOptions, tokens: Int32Array
-    ) -> AsyncIterator[Int32Array]:
+    ) -> AsyncIterator[TokenStreamItem]:
         yield tokens
 
 
@@ -780,7 +782,7 @@ class _ToolCallingModelWorker(ModelWorker):
     @worker_method()
     async def decode(
         self, options: TextGenOptions, tokens: Int32Array
-    ) -> AsyncIterator[Int32Array]:
+    ) -> AsyncIterator[TokenStreamItem]:
         yield np.array([ord(char) for char in self.REPLY], dtype=np.int32)
 
 
@@ -1082,7 +1084,7 @@ class _ThinkingModelWorker(ModelWorker):
     @worker_method()
     async def decode(
         self, options: TextGenOptions, tokens: Int32Array
-    ) -> AsyncIterator[Int32Array]:
+    ) -> AsyncIterator[TokenStreamItem]:
         yield np.array([ord(char) for char in self.reply], dtype=np.int32)
 
 
@@ -1157,9 +1159,9 @@ class _SpecialTokenTokenizer(_CodePointTokenizer):
     @worker_method()
     async def decode_stream(
         self,
-        token_iter: AsyncIterable[Int32Array],
+        token_iter: AsyncIterable[TokenStreamItem],
         skipped_special_ids: list[int] | None,
-    ) -> AsyncIterator[RawTextChunk]:
+    ) -> AsyncIterator[RawTextChunk | GenAIStreamMetadata]:
         tokens = {id_: token for token, id_ in _ReasoningVocabulary.IDS.items()}
 
         def text(ids: Sequence[int]) -> str:
@@ -1233,7 +1235,8 @@ async def test_gemma4_special_tokens_reach_its_parsers(
 
 
 class _EndlessModelWorker(ModelWorker):
-    """Generates ``Hi!there`` forever, recording the options it was sent."""
+    """Leads with metadata as Mach does, then generates ``Hi!there``
+    forever, recording the options it was sent."""
 
     sent: ClassVar[list[TextGenOptions]] = []
 
@@ -1243,8 +1246,9 @@ class _EndlessModelWorker(ModelWorker):
     @worker_method()
     async def decode(
         self, options: TextGenOptions, tokens: Int32Array
-    ) -> AsyncIterator[Int32Array]:
+    ) -> AsyncIterator[TokenStreamItem]:
         self.sent.append(options)
+        yield GenAIStreamMetadata(cached_prompt_tokens=3)
         while True:
             yield np.array([ord(char) for char in "Hi!there"], dtype=np.int32)
 
@@ -1255,9 +1259,9 @@ class _SpecialBangTokenizer(_CodePointTokenizer):
     @worker_method()
     async def decode_stream(
         self,
-        token_iter: AsyncIterable[Int32Array],
+        token_iter: AsyncIterable[TokenStreamItem],
         skipped_special_ids: list[int] | None,
-    ) -> AsyncIterator[RawTextChunk]:
+    ) -> AsyncIterator[RawTextChunk | GenAIStreamMetadata]:
         def text(ids: Sequence[int]) -> str:
             chars = map(chr, ids)
             return "".join(
@@ -1282,7 +1286,8 @@ async def test_a_stop_token_ends_the_response_in_cascade(
     tokenizer: str, expected: str
 ) -> None:
     """The stop token ends the text as MAX Serve's EOS set does: a special
-    token is skipped by the detokenizer, any other is kept."""
+    token is skipped by the detokenizer, any other is kept. The worker's
+    metadata still arrives, since it leads the tokens."""
     pipeline = CommonTextGenPipeline(
         PipelineConfig.from_args(_args("some-org/some-llm")),
         tokenizer_impl=f"{__name__}:{tokenizer}",
@@ -1295,17 +1300,15 @@ async def test_a_stop_token_ends_the_response_in_cascade(
     async with LocalRuntime() as runtime:
         await pipeline.deploy(runtime)
 
-        async def collect() -> str:
-            return "".join(
-                [
-                    chunk.text
-                    async for chunk in pipeline.generate(request)
-                    if isinstance(chunk, GenAITextChunk)
-                ]
-            )
+        async def collect() -> list[GenAIChunk]:
+            return [chunk async for chunk in pipeline.generate(request)]
 
-        text = await asyncio.wait_for(collect(), timeout=30)
+        chunks = await asyncio.wait_for(collect(), timeout=30)
+    text = "".join(c.text for c in chunks if isinstance(c, GenAITextChunk))
     assert text == expected
+    assert [c for c in chunks if isinstance(c, GenAIStreamMetadata)] == [
+        GenAIStreamMetadata(cached_prompt_tokens=3)
+    ]
     assert _EndlessModelWorker.sent[-1].stop_token_ids == [ord("!")]
 
 
@@ -1324,7 +1327,7 @@ class _MAXReplyModelWorker(MAXModelWorker):
     @worker_method()
     async def decode(
         self, options: TextGenOptions, tokens: Int32Array
-    ) -> AsyncIterator[Int32Array]:
+    ) -> AsyncIterator[TokenStreamItem]:
         yield np.array([ord(char) for char in "Hi!there"], dtype=np.int32)
 
 
@@ -1513,12 +1516,13 @@ class _FormatSpecParserStandIn(Worker):
     @worker_method()
     async def parse_stream(
         self,
-        token_iter: AsyncIterable[Int32Array],
+        token_iter: AsyncIterable[TokenStreamItem],
         prompt: Int32Array,
         parser: str,
     ) -> AsyncIterator[GenAIChunk]:
         self.parses.append((prompt.tolist(), parser))
         async for tokens in token_iter:
+            assert isinstance(tokens, np.ndarray)
             yield GenAITextChunk(text="".join(map(chr, tokens.tolist())))
 
 

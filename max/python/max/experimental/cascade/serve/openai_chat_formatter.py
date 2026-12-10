@@ -28,6 +28,7 @@ from max.experimental.cascade.core import Worker, worker_method
 from max.experimental.cascade.interfaces.gen_ai import (
     GenAIChunk,
     GenAIReasoningChunk,
+    GenAIStreamMetadata,
     GenAITextChunk,
     GenAIToolCall,
 )
@@ -86,14 +87,17 @@ def _finish_reason(
 
 
 def _usage(
-    prompt_tokens: int, completion_tokens: int, reasoning_tokens: int
+    prompt_tokens: int,
+    cached_tokens: int,
+    completion_tokens: int,
+    reasoning_tokens: int,
 ) -> CompletionUsage:
     """Build the OpenAI usage block for a finished response."""
     return CompletionUsage(
         prompt_tokens=prompt_tokens,
         completion_tokens=completion_tokens,
         total_tokens=prompt_tokens + completion_tokens,
-        prompt_tokens_details=PromptTokensDetails(cached_tokens=0),
+        prompt_tokens_details=PromptTokensDetails(cached_tokens=cached_tokens),
         completion_tokens_details=CompletionTokensDetails(
             reasoning_tokens=reasoning_tokens
         ),
@@ -286,8 +290,10 @@ class _ChatAccumulator:
         self, emit_reasoning_content: bool
     ) -> ChatCompletionResponseMessage:
         """Assemble the assistant message this stream added up to."""
+        # Empty content is "", not null, as the standard server returns it:
+        # clients that read content without a null check break otherwise.
         message = ChatCompletionResponseMessage(
-            role="assistant", content=self.text or None, refusal=""
+            role="assistant", content=self.text, refusal=""
         )
         if self.reasoning:
             field = (
@@ -357,9 +363,13 @@ class OpenAIChatFormatter(Worker):
         role: Literal["assistant"] | None = "assistant"
         saw_tool_call = False
         prompt_tokens = 0
+        cached_tokens = 0
         completion_tokens = 0
         reasoning_tokens = 0
         async for chunk in _coalesce(chunk_iter, self.min_chunk_tokens):
+            if isinstance(chunk, GenAIStreamMetadata):
+                cached_tokens = chunk.cached_prompt_tokens or cached_tokens
+                continue
             saw_tool_call |= isinstance(chunk, GenAIToolCall)
             prompt_tokens = getattr(chunk, "prompt_tokens", 0) or prompt_tokens
             completion_tokens += getattr(chunk, "num_tokens", 0)
@@ -392,7 +402,12 @@ class OpenAIChatFormatter(Worker):
         )
         if include_usage:
             yield _usage_frame(
-                _usage(prompt_tokens, completion_tokens, reasoning_tokens),
+                _usage(
+                    prompt_tokens,
+                    cached_tokens,
+                    completion_tokens,
+                    reasoning_tokens,
+                ),
                 model,
                 request_id,
                 created,
@@ -423,9 +438,13 @@ class OpenAIChatFormatter(Worker):
         """Collect a chunk stream and serialize the OpenAI chat JSON body."""
         accumulator = _ChatAccumulator()
         prompt_tokens = 0
+        cached_tokens = 0
         completion_tokens = 0
         reasoning_tokens = 0
         async for chunk in chunk_iter:
+            if isinstance(chunk, GenAIStreamMetadata):
+                cached_tokens = chunk.cached_prompt_tokens or cached_tokens
+                continue
             prompt_tokens = getattr(chunk, "prompt_tokens", 0) or prompt_tokens
             completion_tokens += getattr(chunk, "num_tokens", 0)
             if isinstance(chunk, GenAIReasoningChunk):
@@ -457,6 +476,11 @@ class OpenAIChatFormatter(Worker):
                     logprobs=ChoiceLogprobs(content=[], refusal=[]),
                 )
             ],
-            usage=_usage(prompt_tokens, completion_tokens, reasoning_tokens),
+            usage=_usage(
+                prompt_tokens,
+                cached_tokens,
+                completion_tokens,
+                reasoning_tokens,
+            ),
         )
         return response.model_dump_json().encode("utf-8")
