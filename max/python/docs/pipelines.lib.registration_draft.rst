@@ -21,6 +21,7 @@ Registration
 
    DraftRegistration
    RegisteredDraftBuilder
+   WritesContext
 
 Proposers
 ---------

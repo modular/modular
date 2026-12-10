@@ -56,6 +56,13 @@ Configuration
 
    MAGIC_DRAFT_TOKEN_ID
 
+.. autosummary::
+   :nosignatures:
+   :toctree: generated
+   :template: autosummary/function.rst
+
+   ~max.pipelines.speculative.decoder_replay.checkpoint_decoder_replay
+
 Draft weights
 -------------
 
@@ -81,3 +88,17 @@ Draft weights
 
    sampleable_vocab_size
    validate_draft_state_dict
+
+Block drafts
+------------
+
+.. autosummary::
+   :nosignatures:
+   :toctree: generated
+   :template: autosummary/class.rst
+
+   ~max.pipelines.speculative.dflash.DFlashModuleV3Draft
+   ~max.pipelines.speculative.dflash.DFlashModuleV3Proposer
+   ~max.pipelines.speculative.block_driver.DraftRowParameters
+   ~max.pipelines.speculative.dspark.DSparkModuleV3Draft
+   ~max.pipelines.speculative.dspark.DSparkModuleV3Proposer
