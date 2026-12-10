@@ -29,6 +29,9 @@ llvm_source.configure(
         # once types are legal:
         # https://github.com/llvm/llvm-project/pull/247214
         "//bazel/public-patches:llvm-hexagon-fp-const-illegal-scalar.patch",
+        # Convert a qf value that reaches a spill through a phi:
+        # https://github.com/llvm/llvm-project/pull/251040
+        "//bazel/public-patches:llvm-hexagon-qfp-phi-spill.patch",
         # Adds optional_targets (below): backends whose libraries exist but
         # stay out of the default aggregates, libLLVM and Targets.def.
         "//bazel/public-patches:llvm-optional-targets.patch",
