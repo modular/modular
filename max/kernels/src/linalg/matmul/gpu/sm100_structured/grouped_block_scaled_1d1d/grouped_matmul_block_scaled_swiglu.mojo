@@ -96,7 +96,14 @@ def grouped_matmul_block_scaled_swiglu_sm100_dispatch[
             used to size the BF16 scratch buffer.
         ctx: Device context.
         a_row_scales: Per-row input scales, one per `a` row (NVFP4 only).
+
+    Constraints:
+        The device must have Blackwell tcgen05.
     """
+
+    comptime assert (
+        ctx.target._has_blackwell_tcgen05()
+    ), "fused SwiGLU grouped matmul requires an NVIDIA GPU with tcgen05"
 
     # The W4A8 pair infers `kind::mxf8f6f4` and takes the MXFP8 path, whose
     # launcher builds the padded FP4 TMA copy for the packed weights.

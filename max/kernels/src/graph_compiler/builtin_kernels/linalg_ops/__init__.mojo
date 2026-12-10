@@ -1371,8 +1371,8 @@ struct Struct_grouped_matmul_swiglu_nvfp4:
         comptime assert type_of(a_row_scales).rank == 1
         comptime assert type_of(c_input_scales).rank == 1
         comptime assert (
-            context.target.is_gpu()
-        ), "fused SwiGLU+NVFP4 grouped matmul only supports GPUs"
+            context.target._has_blackwell_tcgen05()
+        ), "fused SwiGLU grouped matmul requires an NVIDIA GPU with tcgen05"
         if num_active_experts == 0:
             return
         comptime act = get_swiglu_activation[
