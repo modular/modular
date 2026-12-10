@@ -21,7 +21,7 @@ model weights stay in the checkpoint.
 
 .. raw:: markdown
 
-    ## What the artifact holds
+    ## Artifact contents
 
 Besides the compiled graphs, every artifact holds these files:
 
