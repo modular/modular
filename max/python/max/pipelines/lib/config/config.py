@@ -1839,10 +1839,13 @@ class PipelineConfig(ConfigFileModel):
                     config._validate_speculative_model_configs(
                         target_arch=arch, draft_arch=draft_arch
                     )
-                    config._validate_pipeline_config_for_speculative_decoding(
-                        target_arch=arch,
-                        draft_arch=draft_arch,
-                    )
+                    # A draft without a speculative config only has its
+                    # context written, by pipeline stages; nothing decodes.
+                    if config.speculative is not None:
+                        config._validate_pipeline_config_for_speculative_decoding(
+                            target_arch=arch,
+                            draft_arch=draft_arch,
+                        )
             else:
                 config._validate_model_config_against_arch(config.model, arch)
         return config

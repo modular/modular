@@ -32,6 +32,7 @@ from max.tree import Tree
 
 from .. import memory_ledger
 from ..graph_specs import GraphRole
+from ..module_registration import ModuleV3DecoderPipelineModel
 from ..pipeline_stage import PipelineStage
 from ..registry import PIPELINE_REGISTRY
 from .contract import PipelinedModel, StageTraced
@@ -122,8 +123,9 @@ def plan_stages(
         TypeError: If the target's config does not say where its decoder may
             be cut.
         ValueError: If ``partition`` has fewer than two stages, the target
-            does not build pipeline stages, the draft does not speculate on
-            the last stage or holds a shorter context than the max length,
+            does not build pipeline stages, a draft without speculation
+            names a target whose stages don't write its context, the draft
+            does not speculate on the last stage or holds a shorter context than the max length,
             or ``partition`` does not cut the decoder where the architecture
             allows.
     """
@@ -151,6 +153,23 @@ def plan_stages(
         )
         name = architecture if target_arch is None else target_arch.name
         raise ValueError(f"{name} does not build pipeline stages{hint}")
+    # Only the stages' configs carry a pipeline stage, so this asks the rest
+    # of what module_registration.writes_draft_context asks of them.
+    if (
+        pipeline_config.draft_model is not None
+        and pipeline_config.speculative is None
+    ) and not (
+        isinstance(target_arch.pipeline_model, type)
+        and issubclass(target_arch.pipeline_model, ModuleV3DecoderPipelineModel)
+    ):
+        # Its stages would build without the draft's context, so a decoder
+        # that speculates would find no draft cache to import.
+        raise ValueError(
+            f"{target_arch.name}'s pipeline stages don't write a draft's"
+            " context: only a registered ModuleV3 decoder's do. Pass its"
+            " ModuleV3 architecture (--custom-architectures), or export"
+            " without --draft-model-path."
+        )
     earlier = pipeline_config
     if pipeline_config.speculative is not None:
         assert target_config is not None, "a draft needs the target's config"
