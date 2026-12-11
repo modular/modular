@@ -44,9 +44,3 @@ filegroup(
     srcs = glob(["attention/gpu/nvidia/sm100/*.mojo"]),
     visibility = ["//max/mach:__subpackages__"],
 )
-
-# Mach's engine-kv tests read this to pin its HIP capture mirror against it.
-exports_files(
-    ["attention/gpu/mha_decode_partition_heuristic.mojo"],
-    visibility = ["//max/mach:__subpackages__"],
-)
