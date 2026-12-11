@@ -1,6 +1,6 @@
 [workspace]
 authors = ["Modular <hello@modular.com>"]
-channels = ["conda-forge", "https://conda.modular.com/max-nightly/"]
+channels = ["conda-forge", "https://conda.modular.com/max"]
 description = "Get started with GPU programming tutorial solution"
 name = "gpu-intro"
 platforms = ["osx-arm64", "linux-64", "linux-aarch64"]

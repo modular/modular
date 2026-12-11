@@ -3,7 +3,7 @@ name = "Mojo GPU debugging examples"
 version = "0.1.0"
 description = "Programs with deliberate bugs for practicing GPU debugging tools"
 authors = ["Modular <hello@modular.com>"]
-channels = ["conda-forge", "https://conda.modular.com/max-nightly/"]
+channels = ["conda-forge", "https://conda.modular.com/max"]
 platforms = ["linux-64", "linux-aarch64"]
 
 [dependencies]
