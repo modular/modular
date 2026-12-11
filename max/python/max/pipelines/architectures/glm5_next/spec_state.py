@@ -56,8 +56,8 @@ from max.nn._graph_ops.state_space.kimi_delta import STATE_LAYOUT
 from max.nn.kernels import kda_state_fold, mla_kpool_seed_tail
 from max.nn.kv_cache import RecurrentStateInputsPerDevice
 from max.pipelines.speculative.gated_delta_rollback import (
-    accepted_lengths,
     accepted_row_plan,
+    fold_lengths,
     replica_accept_inputs,
 )
 from max.pipelines.speculative.ragged_token_merger import shape_to_scalar
@@ -185,6 +185,13 @@ def fold_kda_state_pools(
     if fold_accepted.mesh != recurrent_pool.mesh:
         fold_accepted = replicate(fold_accepted, recurrent_pool.mesh)
     fold_accepted = cast_per_device(fold_accepted, DType.uint32)
+    # The conv verify copies row `b` to window row `b * (K + 1)`, which is
+    # not its offset in the verify once a prompt row rides it.
+    window_width = Dim(verify_width.shape[0]) + 1
+
+    def window_row_len(offsets: Tensor) -> Tensor:
+        return _dim_scalar(window_width, offsets.device, DType.int32)
+
     kda_state_fold(
         recurrent_pool,
         ring_pool,
@@ -196,6 +203,9 @@ def fold_kda_state_pools(
         conv_pool=conv_pool,
         conv_row_ids=conv_rows,
         qkv_windows=PerShard(map(_qkv_windows, captures)),
+        window_row_len=F.call_on_mesh(
+            window_row_len, row_offsets.mesh, out_specs=row_offsets.mapping
+        )(row_offsets),
         state_layout=STATE_LAYOUT,
     )
 
@@ -328,6 +338,7 @@ class Glm5NextSpecState:
         state: _StateInputs,
         num_draft_tokens: Dim,
         row_offsets: Tensor,
+        mixed_step_split: Tensor | None = None,
     ) -> Iterator[None]:
         """Binds the target's state capture for the verify inside.
 
@@ -340,6 +351,9 @@ class Glm5NextSpecState:
             row_offsets: The verified window's offsets on the target's
                 mesh: the whole batch's on every device, or each replica's
                 own under data parallelism.
+            mixed_step_split: The step's host split record on the target's
+                mesh, which names a mixed verify's prompt rows; ``None`` for
+                none.
 
         Raises:
             ValueError: If the cache declares no verify ring.
@@ -362,6 +376,7 @@ class Glm5NextSpecState:
             ring_rows=cast_per_device(ring_rows, DType.int32),
             verify_width=self.verify_width,
             captures=self.kda_captures,
+            mixed_step_split=mixed_step_split,
         )
         tail = TailDeferral(
             seed_row_offsets=deferred_seed_offsets(
@@ -500,15 +515,13 @@ class Glm5NextSpecState:
         """
         assert self.num_draft_tokens is not None
         num_draft_tokens = shape_to_scalar(self.num_draft_tokens, device)
-        window = self.kda_captures[0][0].qkv_window
-        assert window is not None
-        # This verify never carries a prompt row, so every row is one
-        # token and its drafts: the window copy is the input, row for row.
+        # The tail seeds gather from the verify's per-token tensors, which
+        # hold a mixed verify's prompt rows whole.
         row_indices, replay_offsets = accepted_row_plan(
             merged_offsets,
             num_accepted,
             num_draft_tokens,
-            window.shape[0],
+            self.kda_captures[0][0].qkv.shape[0],
             device,
         )
         has_drafts = (num_draft_tokens > 0).cast(replay_offsets.dtype)
@@ -524,7 +537,7 @@ class Glm5NextSpecState:
         replicated = DeviceMapping.replicated(self.mesh)
         return (
             Tensor.from_graph_value(
-                accepted_lengths(merged_offsets, num_accepted, num_draft_tokens)
+                fold_lengths(merged_offsets, num_accepted, num_draft_tokens)
             ),
             Tensor.from_shard_values(merged_offsets_per_dev, replicated),
         )
@@ -559,13 +572,11 @@ class Glm5NextSpecState:
         )
         fold_accepted, row_offsets, seed_rows, seed_offsets = [], [], [], []
         for replica, captures in zip(replicas, self.kda_captures, strict=True):
-            window = captures[0].qkv_window
-            assert window is not None
             row_indices, replay_offsets = accepted_row_plan(
                 replica.merged_offsets,
                 replica.num_accepted,
                 replica.num_draft_tokens,
-                window.shape[0],
+                captures[0].qkv.shape[0],
                 replica.device,
                 batch_dim=replica.batch_dim,
             )
@@ -573,7 +584,7 @@ class Glm5NextSpecState:
                 replay_offsets.dtype
             )
             fold_accepted.append(
-                accepted_lengths(
+                fold_lengths(
                     replica.merged_offsets,
                     replica.num_accepted,
                     replica.num_draft_tokens,

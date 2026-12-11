@@ -48,6 +48,7 @@ from max.nn._graph_ops.state_space.kimi_delta import (
     kda_chunk_scratch_rows,
     kda_chunk_workspace_bytes,
 )
+from max.nn.kv_cache import MIXED_STEP_SPLIT_SIZE
 from max.pipelines.architectures.glm5_next.layers import kda
 from max.tensor import Tensor
 from max.tensor.realization_context import ensure_context
@@ -57,7 +58,6 @@ HEADS = 32
 HEAD_DIM = 128
 KERNEL = 4
 RING_LEN = 4
-QKV_DIM = HEADS * HEAD_DIM
 SLOTS = 4
 
 
@@ -88,14 +88,19 @@ def _core_mlir(
     pool_dtype: DType = DType.float32,
     verify: bool = False,
     qkv_dtype: DType = DType.float32,
+    heads: int = HEADS,
+    split_record: bool = False,
 ) -> str:
-    act = TensorType(DType.float32, ["total_tokens", QKV_DIM], device=GPU)
-    qkv_part = TensorType(qkv_dtype, ["total_tokens", QKV_DIM], device=GPU)
-    conv = TensorType(DType.float32, [QKV_DIM, KERNEL], device=GPU)
+    """Returns the routing graph's MLIR; ``split_record`` adds the step's
+    host split record as the last graph input."""
+    qkv_dim = heads * HEAD_DIM
+    act = TensorType(DType.float32, ["total_tokens", qkv_dim], device=GPU)
+    qkv_part = TensorType(qkv_dtype, ["total_tokens", qkv_dim], device=GPU)
+    conv = TensorType(DType.float32, [qkv_dim, KERNEL], device=GPU)
     rows = TensorType(DType.int32, [1, "batch"], device=GPU)
     ring = BufferType(
         DType.float32,
-        [SLOTS, HEADS, RING_LEN, kda_ring_record_elements(HEAD_DIM, HEAD_DIM)],
+        [SLOTS, heads, RING_LEN, kda_ring_record_elements(HEAD_DIM, HEAD_DIM)],
         GPU,
     )
     with (
@@ -109,19 +114,30 @@ def _core_mlir(
                 conv,
                 conv,
                 BufferType(
-                    DType.float32, [SLOTS, 3 * QKV_DIM, KERNEL - 1], device=GPU
+                    DType.float32, [SLOTS, 3 * qkv_dim, KERNEL - 1], device=GPU
                 ),
                 rows,
                 act,
-                TensorType(DType.float32, ["total_tokens", HEADS], device=GPU),
+                TensorType(DType.float32, ["total_tokens", heads], device=GPU),
                 act,
-                TensorType(DType.float32, [HEADS], device=GPU),
-                TensorType(DType.float32, [QKV_DIM], device=GPU),
+                TensorType(DType.float32, [heads], device=GPU),
+                TensorType(DType.float32, [qkv_dim], device=GPU),
                 TensorType(DType.float32, [HEAD_DIM], device=GPU),
-                BufferType(pool_dtype, [SLOTS, HEADS, HEAD_DIM, HEAD_DIM], GPU),
+                BufferType(pool_dtype, [SLOTS, heads, HEAD_DIM, HEAD_DIM], GPU),
                 rows,
                 TensorType(DType.uint32, ["batch_plus_one"], device=GPU),
                 ring,
+                *(
+                    [
+                        TensorType(
+                            DType.uint32,
+                            [MIXED_STEP_SPLIT_SIZE],
+                            device=DeviceRef.CPU(),
+                        )
+                    ]
+                    if split_record
+                    else []
+                ),
             ],
         ) as graph,
         ensure_context(),
@@ -163,6 +179,7 @@ def _core_mlir(
                 kda.verify_width_operand(RING_LEN - 1) if verify else None
             ),
             capture=kda.CaptureSink([]) if verify else None,
+            mixed_step_split=i[18] if split_record else None,
         )
         graph.output(TensorValue(out))
     return str(graph)
@@ -404,6 +421,44 @@ def test_nvidia_verify_without_the_conv_op_keeps_the_conv_launch(
     assert _ops(mlir, "kda_verify_ring") == 1
     assert _ops(mlir, "gated_delta_conv1d_verify_fwd") == 1
     assert "kgroup = true" in mlir
+
+
+@pytest.mark.parametrize(
+    ("architecture", "heads", "mixed"),
+    [
+        ("sm_100a", 8, True),
+        ("sm_100a", 16, True),
+        ("sm_100a", HEADS, False),
+        ("sm_90a", 8, False),
+    ],
+)
+def test_a_mixed_verify_takes_the_sm100_prefill(
+    monkeypatch: pytest.MonkeyPatch, architecture: str, heads: int, mixed: bool
+) -> None:
+    """A verify that carries a prompt row leaves the K-group ring, which takes
+    none, for the mixed conv and the mixed ring: the decode rows run the ring
+    on float32 operands and the prompt rows the SM100 prefill on bf16 ones.
+    That prefill is built for 8 and 16 heads a device; at any other count, or
+    without tcgen05, the layer builds no such branch."""
+    _patch_accelerator(monkeypatch, "cuda", architecture)
+    mlir = _core_mlir(verify=True, heads=heads)
+    assert _ops(mlir, "kda_verify_ring_kgroup_conv") == 1
+    assert _ops(mlir, "kda_mixed_conv") == int(mixed)
+    assert _ops(mlir, "kda_verify_ring_mixed") == int(mixed)
+    assert _ops(mlir, "kda_verify_ring") == 0
+    assert _ops(mlir, "gated_delta_conv1d_verify_fwd") == 0
+
+
+def test_the_mixed_ring_reads_the_split_record_from_the_graph(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The record names the prefill view whose rows the SM100 prefill runs,
+    so the mixed ring takes the step's own record, not a zeros stand-in."""
+    _patch_accelerator(monkeypatch, "cuda", "sm_100a")
+    mlir = _core_mlir(verify=True, heads=8, split_record=True)
+    (line,) = _op_lines(mlir, "kda_verify_ring_mixed")
+    operands = line.split(") : (", 1)[0]
+    assert re.search(r"%arg18\b", operands), line
 
 
 def _legacy_predicate(tokens: TensorValue, seqs: TensorValue) -> TensorValue:

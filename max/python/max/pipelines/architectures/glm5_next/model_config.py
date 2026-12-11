@@ -584,16 +584,21 @@ class Glm5NextConfig(
         )
         return self.quant_scheme.config if self.quant_scheme else None
 
+    @property
+    def devices_per_replica(self) -> int:
+        """Returns the devices one replica splits its heads over.
+
+        That is every device under tensor parallelism, one under data
+        parallelism.
+        """
+        return len(self.devices) // max(1, self.data_parallel_degree)
+
     def per_request_state_bytes(self) -> int:
         """Returns the GPU bytes one request's recurrent state occupies.
 
-        The count is summed over the devices of the request's replica: every
-        device under tensor parallelism, one under data parallelism.
+        The count is summed over the devices of the request's replica.
         """
-        devices_per_replica = len(self.devices) // max(
-            1, self.data_parallel_degree
-        )
-        return recurrent_state_bytes(self.kv_params, devices_per_replica)
+        return recurrent_state_bytes(self.kv_params, self.devices_per_replica)
 
     @override
     @classmethod

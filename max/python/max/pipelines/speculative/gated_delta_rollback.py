@@ -59,6 +59,7 @@ __all__ = [
     "ReplicaAcceptInputs",
     "accepted_lengths",
     "accepted_row_plan",
+    "fold_lengths",
     "fold_state_pools",
     "replay_conv_pools",
     "replica_accept_inputs",
@@ -126,6 +127,8 @@ def ring_accepted_lengths(
     num_accepted: TensorValue,
     num_draft_tokens: TensorValue,
     merged_drafts: TensorValue | None = None,
+    *,
+    batch_dim: DimLike = "batch_size",
 ) -> TensorValue:
     """Returns :func:`accepted_lengths`, zero for a row the verify committed.
 
@@ -142,6 +145,7 @@ def ring_accepted_lengths(
         num_draft_tokens: Scalar ``K``, zero on a prefill.
         merged_drafts: ``[batch]`` drafts each row merged, or ``None``
             for the scalar form.
+        batch_dim: The batch's dimension, as for :func:`accepted_lengths`.
 
     Returns:
         ``[batch]`` int64 row counts the rollback applies.
@@ -151,15 +155,15 @@ def ring_accepted_lengths(
     counts = ops.where(
         window_lengths - 1 > num_draft_tokens,
         ops.constant(0, DType.int64, device=window_lengths.device).broadcast_to(
-            ["batch_size"]
+            [batch_dim]
         ),
         window_lengths
         - (
             num_draft_tokens
             if merged_drafts is None
-            else merged_drafts.cast(DType.int64).rebind(["batch_size"])
+            else merged_drafts.cast(DType.int64).rebind([batch_dim])
         )
-        + num_accepted.cast(DType.int64).rebind(["batch_size"]),
+        + num_accepted.cast(DType.int64).rebind([batch_dim]),
     )
     if merged_drafts is None:
         # The scalar form charges every row the K it merged, so no count
@@ -170,8 +174,41 @@ def ring_accepted_lengths(
     return ops.max(
         counts,
         ops.constant(0, DType.int64, device=window_lengths.device).broadcast_to(
-            ["batch_size"]
+            [batch_dim]
         ),
+    )
+
+
+def fold_lengths(
+    merged_offsets: TensorValue,
+    num_accepted: TensorValue,
+    num_draft_tokens: TensorValue,
+    merged_drafts: TensorValue | None = None,
+    *,
+    batch_dim: DimLike = "batch_size",
+) -> TensorValue:
+    """Returns the ``[batch]`` records a ring fold applies.
+
+    This is :func:`ring_accepted_lengths` over the verified sequence's rows:
+    zero for a mixed verify's prompt row, which the verify committed itself.
+
+    Args:
+        merged_offsets: ``[batch + 1]`` offsets of the verified sequence.
+        num_accepted: ``[batch]`` accepted draft tokens per request.
+        num_draft_tokens: Scalar ``K``, zero on a prefill.
+        merged_drafts: ``[batch]`` drafts each row merged, or ``None``
+            for the scalar form.
+        batch_dim: The batch's dimension, as for :func:`accepted_lengths`.
+
+    Returns:
+        ``[batch]`` int64 row counts the rollback applies.
+    """
+    return ring_accepted_lengths(
+        _window_lengths(merged_offsets, batch_dim),
+        num_accepted,
+        num_draft_tokens,
+        merged_drafts,
+        batch_dim=batch_dim,
     )
 
 
@@ -260,11 +297,8 @@ def window_row_plan(
         ``(row_indices, replay_offsets)``: which row of the window copy
         feeds each replay row, and the ragged offsets over them.
     """
-    accepted = ring_accepted_lengths(
-        _window_lengths(merged_offsets),
-        num_accepted,
-        num_draft_tokens,
-        merged_drafts,
+    accepted = fold_lengths(
+        merged_offsets, num_accepted, num_draft_tokens, merged_drafts
     )
     return _row_plan(
         None, num_draft_tokens, accepted, total_rows, total_rows, device
@@ -640,11 +674,8 @@ def fold_state_pools(
             for the scalar form.
     """
     n_devs = len(live_recurrent_pools)
-    fold_accepted = ring_accepted_lengths(
-        _window_lengths(merged_offsets),
-        num_accepted,
-        num_draft_tokens,
-        merged_drafts,
+    fold_accepted = fold_lengths(
+        merged_offsets, num_accepted, num_draft_tokens, merged_drafts
     ).cast(DType.uint32)
     accepted_per_dev = (
         ops.distributed_broadcast(fold_accepted, list(signal_buffers))

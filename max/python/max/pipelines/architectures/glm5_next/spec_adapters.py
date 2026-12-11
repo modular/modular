@@ -34,6 +34,7 @@ from max import functional as F
 from max.driver import CPU, Buffer
 from max.dtype import DType
 from max.graph import DimLike, TensorValue
+from max.nn._graph_ops.state_space.kimi_delta import kda_gate_mode
 from max.nn.common_layers.kv_cache import PagedCacheValues
 from max.nn.common_layers.mesh_axis import DP
 from max.nn.ep import init as ep_init
@@ -65,7 +66,9 @@ from max.tensor.sharding import DeviceMapping, Replicated, Sharded
 
 from .glm5_next import DataParallelBatch, Glm5Next, replicate, state_leaf
 from .layers.indexer import KPoolTail, PooledIndexer
+from .layers.kda import verify_commits_prompt_rows
 from .logits import gather_last_tokens, project_to_logits
+from .model_config import Glm5NextConfig
 from .modules import Glm5NextDecoder
 from .mtp import Glm5NextMTP
 from .spec_state import Glm5NextSpecState
@@ -97,6 +100,20 @@ def check(speculative: SpeculativeConfig, structured_output: bool) -> None:
             "synthetic acceptance would bypass the KDA state rollback's"
             " accepted-length plan"
         )
+
+
+def _takes_prefill_rows(target_config: Glm5NextConfig) -> bool:
+    """Returns whether the verify commits a prompt row that rides it.
+
+    The KDA layers decide it, from the heads one device runs; elsewhere the
+    export declares no prompt rows and a mixed step verifies nothing.
+    """
+    return verify_commits_prompt_rows(
+        target_config.linear_num_heads // target_config.devices_per_replica,
+        target_config.linear_head_dim,
+        kda_gate_mode(target_config.linear_lower_bound),
+        target_config.state_pool_dtype,
+    )
 
 
 def _state(
@@ -197,11 +214,17 @@ def _verify(
     # A later pipeline stage starts from the previous stage's streams over
     # the merged window instead of embedding its tokens.
     boundary = batch.extra.get(STAGE_BOUNDARY)
-    with state.capturing(state_inputs, batch.num_draft_tokens, offsets):
+    mla = PagedCacheValues.from_upstream(batch.kv_collections, rows)
+    with state.capturing(
+        state_inputs,
+        batch.num_draft_tokens,
+        offsets,
+        mixed_step_split=mla.mixed_step_split,
+    ):
         h = language_model.run_layers(
             h,
             offsets,
-            PagedCacheValues.from_upstream(batch.kv_collections, rows),
+            mla,
             PagedCacheValues.from_upstream(
                 batch.passthrough_kv[INDEXER_CACHE_KEY], rows
             ),
@@ -557,6 +580,11 @@ ADAPTER = TargetAdapter(
     batch_distributed_buffers=batch_distributed_buffers,
     check=check,
     sequential_proposer=sequential_proposer,
+    # A prompt row commits in every leaf: the KDA recurrence on the SM100
+    # prefill, the conv window at the row's last real token, and the indexer
+    # tail rings from the rollback's replay of the row's real tokens.
+    verify_takes_prefill_rows=_takes_prefill_rows,
+    verify_commits_long_rows=True,
     # The MTP layer reads the collapsed residual, the embedding and the head
     # the last stage builds, and the last slot of its caches.
     speculates_on_last_stage=True,

@@ -67,9 +67,10 @@ from max.pipelines.architectures.glm5_next.state_cache import (
     with_verify_ring,
 )
 from max.pipelines.speculative.gated_delta_rollback import (
-    accepted_lengths,
     accepted_row_plan,
+    fold_lengths,
     replay_conv_pools,
+    window_row_plan,
 )
 from max.tensor import Tensor
 from max.tensor.realization_context import ensure_context
@@ -217,9 +218,18 @@ def _compile_kda(
     conv_rows = _rows(batch, 2)
     conv_shape = (POOL_ROWS, CONV_DIM, CONV_KERNEL - 1)
     conv_init = rng.standard_normal(conv_shape).astype(np.float32) * 0.4
-    # Stands in for the verify's captured conv input; signed, so a window
-    # placed from the wrong rows or cast wrongly shows up in the compare.
+    # Stands in for the verify's conv input; signed, so a window placed from
+    # the wrong rows or cast wrongly shows up in the compare.
     window = rng.standard_normal((total, CONV_DIM)).astype(np.float32)
+    # The copy the conv verify keeps for the fold: row `b` at `b * (K + 1)`,
+    # and nothing of a row longer than that, which it commits itself.
+    width = num_drafts + 1
+    window_copy = np.zeros((batch * width, CONV_DIM), dtype=np.float32)
+    for b, length in enumerate(seq_lengths):
+        if length <= width:
+            window_copy[b * width : b * width + length] = window[
+                offsets[b] : offsets[b + 1]
+            ]
     conv_weight = rng.standard_normal((CONV_DIM, CONV_KERNEL)).astype(
         np.float32
     )
@@ -238,6 +248,7 @@ def _compile_kda(
         TensorType(DType.int64, [len(ref_rows)], device=gpu),
         TensorType(DType.uint32, [batch + 1], device=gpu),
         TensorType(DType.float32, [total, CONV_DIM], device=gpu),
+        TensorType(DType.float32, list(window_copy.shape), device=gpu),
         TensorType(DType.float32, [CONV_DIM, CONV_KERNEL], device=gpu),
         table,
         BufferType(DType.float32, pool_shape, device=gpu),
@@ -265,16 +276,17 @@ def _compile_kda(
             ref_rows_v,
             ref_offsets_v,
             window_v,
+            window_copy_v,
             conv_weight_v,
             conv_rows_v,
-        ) = (value.tensor for value in graph.inputs[:16])
+        ) = (value.tensor for value in graph.inputs[:17])
         (
             live,
             ring,
             reference,
             conv,
             conv_reference,
-        ) = (value.buffer for value in graph.inputs[16:])
+        ) = (value.buffer for value in graph.inputs[17:])
         verify_width = verify_width_operand(num_drafts)
         cu_seqlens = offsets_v.cast(DType.int32)
         readouts = []
@@ -298,13 +310,12 @@ def _compile_kda(
             readouts.append(readout)
         if rollback:
             num_drafts_v = ops.constant(num_drafts, DType.int64, device=gpu)
-            window_t = Tensor.from_graph_value(window_v)
             capture = KdaReplayInputs(
-                qkv=window_t,
+                qkv=Tensor.from_graph_value(window_v),
                 conv_weight=Tensor.from_graph_value(conv_weight_v),
                 raw_gate=Tensor.from_graph_value(gate_v),
                 beta_logits=Tensor.from_graph_value(beta_v),
-                qkv_window=window_t,
+                qkv_window=Tensor.from_graph_value(window_copy_v),
             )
             fold_kda_state_pools(
                 Tensor.from_graph_value(live),
@@ -315,23 +326,26 @@ def _compile_kda(
                 Tensor.from_graph_value(conv_rows_v),
                 [[capture] * NUM_LAYERS],
                 Tensor.from_graph_value(
-                    accepted_lengths(offsets_v, accepted_v, num_drafts_v)
+                    fold_lengths(offsets_v, accepted_v, num_drafts_v)
                 ),
                 Tensor.from_graph_value(offsets_v),
                 Tensor.from_graph_value(verify_width),
             )
-            # The reference arm: one rollback launch per layer over the same
-            # accepted plan, inlined because the shared replay is now batched.
-            row_indices, replay_offsets = accepted_row_plan(
+            # The reference arm: one rollback launch per layer over the
+            # window copy's replay plan, inlined because the shared replay is
+            # now batched.
+            row_indices, replay_offsets = window_row_plan(
                 offsets_v,
                 accepted_v,
                 num_drafts_v,
-                window_v.shape[0],
+                window_copy_v.shape[0],
                 gpu,
             )
             for layer in range(NUM_LAYERS):
                 gated_delta_conv1d_verify_fwd(
-                    qkv_input_ragged=ops.gather(window_v, row_indices, axis=0),
+                    qkv_input_ragged=ops.gather(
+                        window_copy_v, row_indices, axis=0
+                    ),
                     conv_weight=conv_weight_v,
                     conv_state=conv_reference,
                     slot_idx=conv_rows_v[layer],
@@ -374,6 +388,7 @@ def _compile_kda(
         ref_rows,
         ref_offsets,
         window,
+        window_copy,
         conv_weight,
         conv_rows,
     ]
@@ -398,10 +413,12 @@ def _compile_kda(
 
 def test_the_fold_lands_the_kda_state_and_conv_on_the_accepted_prefix() -> None:
     """Checks one batch of nothing, one, and every draft accepted, plus a
-    request longer than the ring: the fold skips its state, which the verify
-    committed, but still places its conv window."""
+    request longer than the ring: the fold skips its state and its conv
+    window, which the verify committed, and reads the request after it from
+    the window copy's slot, not from its offset in the verify."""
     pools = _compile_kda(
-        [RING_LEN] * 3 + [RING_LEN + 2], [0, 1, NUM_DRAFTS, NUM_DRAFTS]
+        [RING_LEN, RING_LEN, RING_LEN + 2, RING_LEN],
+        [0, 1, NUM_DRAFTS, NUM_DRAFTS],
     )()
     np.testing.assert_array_equal(pools["live"], pools["reference"])
     np.testing.assert_array_equal(pools["conv"], pools["conv_reference"])
@@ -617,17 +634,21 @@ def _compile_tail(
     *,
     num_drafts: int,
     defer: bool = True,
+    seq_lengths: list[int] | None = None,
 ) -> Callable[[], dict[str, np.ndarray]]:
     """Compiles the verify's seed, its replay, and the reference seed.
 
-    Every request verifies ``num_drafts + 1`` tokens from its cache length.
-    The reference seeds only the accepted tokens into a ring that starts
-    where the live one does. ``defer=False`` lets the verify seed every row,
-    the bug the deferral exists to prevent.
+    Every request verifies ``num_drafts + 1`` tokens from its cache length,
+    or its ``seq_lengths`` entry: a longer row is a mixed verify's prompt
+    row, its real tokens and then the drafts. The reference seeds only the
+    accepted tokens into a ring that starts where the live one does.
+    ``defer=False`` lets the verify seed every row, the bug the deferral
+    exists to prevent.
     """
     batch = len(cache_lengths)
     rng = np.random.default_rng(5)
-    seq_lengths = [num_drafts + 1] * batch
+    if seq_lengths is None:
+        seq_lengths = [num_drafts + 1] * batch
     total = sum(seq_lengths)
     offsets = np.concatenate([[0], np.cumsum(seq_lengths)]).astype(np.uint32)
     ref_rows, ref_offsets = _accepted_rows(seq_lengths, accepted, num_drafts)
@@ -742,6 +763,19 @@ def test_a_verify_that_seeds_its_drafts_is_detectable() -> None:
     the pending member at 8, which the next step closes its pool with."""
     rings = _compile_tail([9], [0], num_drafts=NUM_DRAFTS, defer=False)()
     assert not np.array_equal(rings["live"], rings["reference"])
+
+
+def test_a_prompt_row_seeds_its_real_tokens() -> None:
+    """Checks a mixed verify's prompt row, which the engine accepts no draft
+    of: the replay seeds its 7 real tokens, 6..12, and none of the drafts
+    after them, behind a decode row that keeps 2 of its 3."""
+    rings = _compile_tail(
+        [9, 6],
+        [2, 0],
+        num_drafts=NUM_DRAFTS,
+        seq_lengths=[NUM_DRAFTS + 1, 7 + NUM_DRAFTS],
+    )()
+    np.testing.assert_array_equal(rings["live"], rings["reference"])
 
 
 def test_a_committed_tail_window_seeds_on_the_forward() -> None:
