@@ -213,15 +213,15 @@ class SamplingConfig(ConfigModel):
     response_format_policy: ToolCallPolicy | None = Field(
         default=None,
         description=(
-            "Controls how cascade's Mach worker constrains a json_schema "
+            "Controls how ``max serve`` constrains a json_schema "
             "response_format, with the --tool-call-policy values read against "
             "json_schema.strict: a strict schema is held to its schema and "
             "any other to any JSON value, and a keyword the grammar can't "
             "enforce is dropped under _and_best_effort or rejects the request "
-            "under _and_reject_unsupported. Unset, cascade uses "
-            "default_strict_true_and_reject_unsupported. The legacy server "
-            "ignores it: it always holds a json_schema to its schema and "
-            "rejects one it can't enforce."
+            "under _and_reject_unsupported. Unset, ``max serve`` uses "
+            "default_strict_true_and_reject_unsupported. With ``--legacy``, "
+            "the server ignores it: it always holds a json_schema to its "
+            "schema and rejects one it can't enforce."
         ),
     )
 

@@ -764,9 +764,9 @@ class MAXModelConfig(MAXModelConfigBase):
             "Decode context parallelism: the number of attention "
             "tensor-parallel ranks that split each request's KV cache by "
             "token position instead of replicating it. Must divide the "
-            "attention tensor-parallel degree; 1 disables it. max serve and "
-            "max export take it. max generate refuses it, because its KV "
-            "cache manager holds every position on every rank."
+            "attention tensor-parallel degree; 1 disables it. ``max serve`` "
+            "and ``max export`` take it. ``max generate`` refuses it, because "
+            "its KV cache manager holds every position on every rank."
         ),
     )
     """The decode context parallel degree within each attention replica."""

@@ -281,8 +281,8 @@ def common_server_options(func: Callable[_P, _R]) -> Callable[_P, _R]:
         type=click.Path(file_okay=False, path_type=Path),
         default=None,
         help=(
-            "Directory where max serve caches the pipeline artifacts it "
-            "exports for the Rust engine. Overrides "
+            "Directory where ``max serve`` caches the pipeline artifacts it "
+            "exports. Overrides "
             "MAX_SERVE_ARTIFACT_CACHE_DIR. Defaults to ``artifacts`` under "
             "the MAX cache directory (``~/.cache/modular/artifacts`` by "
             "default)."
@@ -446,10 +446,8 @@ def _refuse_hisparse_offload(hisparse_offload: bool | None) -> None:
     is_flag=True,
     default=False,
     help=(
-        "Serve on the legacy API server and the Python engine. By default "
-        "max serve runs every model on cascade: on the Rust engine (Mach) "
-        "unless Mach can't serve the config, and on the Python engine "
-        "otherwise, with the startup log saying why."
+        "Serve on the previous server. Pass it when ``max serve`` fails to "
+        "start for your model and the error suggests ``--legacy``."
     ),
 )
 def cli_serve(

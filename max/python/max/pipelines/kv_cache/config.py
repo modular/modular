@@ -445,9 +445,8 @@ class KVCacheConfig(ConfigModel):
             "pinned host mirror and read back only the rows its indexer "
             "selects, through a per-request hot buffer. Only the GLM-5.x "
             "and DeepSeek-V3.2 ModuleV3 architectures read it, with an FP8 "
-            "latent and no context parallelism. Only the Mach engine serves "
-            "it: max serve takes it with --hisparse-host-gb, and max "
-            "generate refuses it."
+            "latent and no context parallelism. ``max serve`` takes it with "
+            "``--hisparse-host-gb``, and ``max generate`` refuses it."
         ),
     )
     """Whether the graph takes Hybrid HiSparse's host and hot tables.
@@ -462,8 +461,8 @@ class KVCacheConfig(ConfigModel):
         default=None,
         description=(
             "The GiB of pinned host memory Hybrid HiSparse offloads latent "
-            "pages to, which --hisparse-offload needs on max serve. The Mach "
-            "engine pins it at startup."
+            "pages to, which ``--hisparse-offload`` needs on ``max serve``. "
+            "``max serve`` pins it at startup."
         ),
     )
     """The size of Hybrid HiSparse's pinned host mirror, in GiB.
