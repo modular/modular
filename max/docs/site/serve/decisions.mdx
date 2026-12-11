@@ -27,11 +27,11 @@ Use the decisions API for the following question types.
 
 ## Send a request to `/v1/decisions`
 
-Start a server with a supported text generation model. The decisions API is
-available by default.
+Start a server with a supported text generation model. The decisions API
+currently requires the `--legacy` flag:
 
 ```sh
-max serve --model Qwen/Qwen3.5-2B
+max serve --model Qwen/Qwen3.5-2B --legacy
 ```
 
 Send a request to `/v1/decisions` with an input and one or more questions. This
@@ -186,7 +186,7 @@ format.
 For example, MAX supports the decider model `Mapika/decider-2b`:
 
 ```sh
-max serve --model Mapika/decider-2b
+max serve --model Mapika/decider-2b --legacy
 ```
 
 At startup, MAX checks for `decider_config.json`. If the file is present, MAX
@@ -198,8 +198,10 @@ The `/v1/decisions` request and response format follows SGLang's
 `/v1/decisions` endpoint. The OpenAI SDKs don't include a method for it, so
 send requests over HTTP.
 
-The decisions API works with text generation models. It doesn't work on servers
-that enable speculative decoding, LoRA adapters, or variable logits.
+The decisions API works with text generation models on servers started with the
+`--legacy` flag. Without `--legacy`, requests to `/v1/decisions` return a 404
+error. Additionally, the decisions API doesn't work on servers that enable
+speculative decoding, LoRA adapters, or variable logits.
 
 ## Next steps
 

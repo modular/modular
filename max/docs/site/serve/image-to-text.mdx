@@ -194,12 +194,15 @@ the Qwen3.8 27B model:
 
 ```bash
 max serve \
-  --model Qwen/Qwen3.8-27B
+  --model Qwen/Qwen3.8-27B \
+  --legacy
 ```
+
+Serving image and video inputs currently requires the `--legacy` flag.
 
 :::note
 
-You may need to specify the `--max-length` and `--max-batch-size` parameters
+You might need to tune the `--max-length` and `--max-batch-size` parameters
 depending on the amount of memory you have access to.
 
 :::
