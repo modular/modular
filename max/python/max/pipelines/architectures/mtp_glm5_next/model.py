@@ -19,6 +19,7 @@ returns and loads the weights the draft's adapter names.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 
@@ -41,12 +42,16 @@ from max.pipelines.lib.interfaces.pipeline_model import ModelLoadContext
 from max.pipelines.lib.module_registration import device_mesh
 from max.pipelines.lib.registration_draft import DraftRegistration
 from max.pipelines.lib.registration_runtime import ModuleRuntime
-from max.pipelines.lib.utils import parse_state_dict_from_weights
+from max.pipelines.modeling.config_enums import supported_encoding_dtype
 from transformers import AutoConfig
 
+from ..glm5_next.checkpoint import mtp_quantization_config
 from ..glm5_next.model_config import Glm5NextConfig
 from ..glm5_next.mtp import Glm5NextMTP
-from ..glm5_next.weight_adapters import glm5_next_with_mtp_weight_rules
+from ..glm5_next.weight_adapters import (
+    glm5_next_with_mtp_weight_rules,
+    mtp_checkpoint_layer,
+)
 
 __all__ = [
     "MTPGlm5NextDraftArchConfig",
@@ -114,8 +119,10 @@ def configure_mtp_draft(
     """Returns the target's config, finalized for the MTP layer.
 
     The precision map is read off the whole checkpoint, MTP layer included,
-    so the layer's FP8 projections build as FP8. The layer runs over the
-    target's KV params, which ``context`` names, and starts expert
+    so the layer's FP8 projections build as FP8. A checkpoint that quantizes
+    the layer apart from the target, by an ``mtp_quantization_config``, has
+    it built and its tokens dispatched in that format. The layer runs over
+    the target's KV params, which ``context`` names, and starts expert
     parallelism over the runtime the target shares.
 
     Raises:
@@ -130,16 +137,28 @@ def configure_mtp_draft(
     kv_params = context.kv_params
     assert isinstance(kv_params, MultiKVCacheParams)
     pipeline_config = context.pipeline_config
+    huggingface_config = context.huggingface_config
     config = Glm5NextConfig.initialize(
         pipeline_config, max_seq_len=context.max_seq_len
-    ).finalize(
-        context.huggingface_config,
-        parse_state_dict_from_weights(
-            pipeline_config,
-            context.weights,
-            WeightTransform(
-                glm5_next_with_mtp_weight_rules(context.huggingface_config)
-            ),
+    )
+    weights = dict(context.weights.items())
+    quantization = mtp_quantization_config(huggingface_config)
+    if quantization is not None:
+        # The layer's map is read off its own scales: the target's NVFP4
+        # scales would count as FP8 layers in it.
+        layer = re.compile(mtp_checkpoint_layer(huggingface_config))
+        weights = {
+            name: weight
+            for name, weight in weights.items()
+            if layer.match(name)
+        }
+        config.hf_quantization_config = quantization
+        config.quantization_encoding = "float8_e4m3fn"
+        config.dtype = supported_encoding_dtype(config.quantization_encoding)
+    config = config.finalize(
+        huggingface_config,
+        WeightTransform(glm5_next_with_mtp_weight_rules(huggingface_config))(
+            weights
         ),
         ModelOutputConfig(),
     )

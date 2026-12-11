@@ -21,16 +21,20 @@ the ``VISION`` module.
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from typing import Any
 
 from max.pipelines.lib import Ignore, WeightRenaming, WeightRule
 from transformers import PretrainedConfig
+
+from .checkpoint import mtp_quantization_config
 
 __all__ = [
     "VISION_WEIGHT_PREFIX",
     "glm5_next_mtp_weight_rules",
     "glm5_next_weight_rules",
     "glm5_next_with_mtp_weight_rules",
+    "mtp_checkpoint_layer",
 ]
 
 VISION_WEIGHT_PREFIX = "vision_encoder."
@@ -61,6 +65,31 @@ def _num_hidden_layers(huggingface_config: PretrainedConfig) -> int:
     return int(text_config.num_hidden_layers)
 
 
+def mtp_checkpoint_layer(huggingface_config: PretrainedConfig) -> str:
+    """Returns the pattern the MTP layer's checkpoint names start with.
+
+    The layer ships past the decoder's last one.
+
+    Args:
+        huggingface_config: The checkpoint's config.
+    """
+    return (
+        rf"^model\.(?:language_model\.)?layers\."
+        rf"{_num_hidden_layers(huggingface_config)}\."
+    )
+
+
+def _listed_raw_projections(
+    quantization: Mapping[str, Any],
+) -> dict[str, set[str]]:
+    """Returns the layers ``modules_to_not_convert`` lists, by MLA projection."""
+    layers: dict[str, set[str]] = {}
+    for module in quantization.get("modules_to_not_convert") or ():
+        if (match := _UNQUANTIZED_RAW.search(module)) is not None:
+            layers.setdefault(match.group(2), set()).add(match.group(1))
+    return layers
+
+
 def _raw_projection_rules(
     huggingface_config: PretrainedConfig,
 ) -> tuple[WeightRule, ...]:
@@ -68,19 +97,32 @@ def _raw_projection_rules(
 
     A quantized projection keeps its checkpoint names beside its scales. An
     FP8 checkpoint is mixed precision layer by layer and lists the
-    projections it leaves unquantized; any other checkpoint quantizes none.
+    projections it leaves unquantized. Any other checkpoint quantizes none,
+    but in an MTP layer its ``mtp_quantization_config`` quantizes.
     """
     quantization = getattr(huggingface_config, "quantization_config", None)
     if not quantization or quantization.get("quant_method") != "fp8":
-        return (
+        rules: list[WeightRule] = [
             WeightRenaming(
                 rf"(\.self_attn\.(?:{'|'.join(_MLA_RAW)}))\.weight$", r"\1"
-            ),
-        )
-    layers: dict[str, set[str]] = {}
-    for module in quantization.get("modules_to_not_convert") or ():
-        if (match := _UNQUANTIZED_RAW.search(module)) is not None:
-            layers.setdefault(match.group(2), set()).add(match.group(1))
+            )
+        ]
+        if (mtp := mtp_quantization_config(huggingface_config)) is not None:
+            layer = str(_num_hidden_layers(huggingface_config))
+            raw = _listed_raw_projections(mtp)
+            quantized = [p for p in _MLA_RAW if layer not in raw.get(p, ())]
+            if quantized:
+                # Gives the MTP layer's quantized projections back the name
+                # the rename above took.
+                rules.append(
+                    WeightRenaming(
+                        rf"(\.layers\.{layer}\.self_attn\."
+                        rf"(?:{'|'.join(quantized)}))$",
+                        r"\1.weight",
+                    )
+                )
+        return tuple(rules)
+    layers = _listed_raw_projections(quantization)
     return tuple(
         WeightRenaming(
             rf"(\.layers\.(?:{'|'.join(sorted(ids, key=int))})"
@@ -147,8 +189,7 @@ def glm5_next_weight_rules(
     """
     return (
         Ignore(
-            rf"^model\.(?:language_model\.)?layers\."
-            rf"{_num_hidden_layers(huggingface_config)}\.",
+            mtp_checkpoint_layer(huggingface_config),
             reason="the MTP layer, which the draft loads",
         ),
         *glm5_next_with_mtp_weight_rules(huggingface_config),
@@ -166,10 +207,7 @@ def glm5_next_mtp_weight_rules(
     Args:
         huggingface_config: The checkpoint's config.
     """
-    layer = (
-        rf"^model\.(?:language_model\.)?layers\."
-        rf"{_num_hidden_layers(huggingface_config)}\."
-    )
+    layer = mtp_checkpoint_layer(huggingface_config)
     return (
         # Before the layer moves, while the unquantized projections still
         # carry its index.

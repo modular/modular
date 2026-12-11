@@ -421,9 +421,10 @@ class Glm5NextConfig(
         """Sizes the expert-parallel buffers for ``runtime``.
 
         Tokens dispatch in the checkpoint's FP8 or NVFP4 format when every
-        routed expert loaded is quantized, else in bf16: the NVFP4
-        checkpoint's MTP experts are bf16, and the MTP layer's config, built
-        first, sizes the buffers the target shares. The shared expert fuses
+        routed expert loaded is quantized, else in bf16: NVIDIA's NVFP4
+        export keeps its MTP experts in bf16 (an ``mtp_quantization_config``
+        makes them FP8), and the MTP layer's config, built first, sizes the
+        buffers the target shares. The shared expert fuses
         with the routed ones only when it has their shape and weight layout,
         which a bf16 exchange's experts and the bf16 shared expert share.
         Under tensor-parallel attention the ranks' token counts differ by at

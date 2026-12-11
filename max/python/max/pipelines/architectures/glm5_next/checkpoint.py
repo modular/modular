@@ -20,6 +20,7 @@ from typing import Any
 
 from max.dtype import DType
 from max.graph.weights import WeightData
+from transformers import PretrainedConfig
 
 from .quantization import Glm5NextQuantScheme, parse_quant_scheme
 
@@ -103,3 +104,36 @@ def check_raw_projections(state_dict: Mapping[str, Any]) -> None:
                 " quantization_config.modules_to_not_convert"
                 f" {'lists' if quantized else 'omits'} it"
             )
+
+
+def mtp_quantization_config(
+    huggingface_config: PretrainedConfig,
+) -> dict[str, Any] | None:
+    """Returns the MTP layer's own quantization config, if the checkpoint has one.
+
+    NVIDIA's NVFP4 export keeps its MTP layer in bf16 and has no such key. A
+    variant of it that carries the FP8 checkpoint's MTP layer, in blockwise
+    FP8 with that layer's scales, names the layer's scheme under a top-level
+    ``mtp_quantization_config``, in the FP8 checkpoint's
+    ``quantization_config`` format. MAX reads the key; no tool in this
+    repository writes it.
+
+    Raises:
+        ValueError: If ``mtp_quantization_config`` declares a quant method
+            other than ``"fp8"``, or the checkpoint is FP8 throughout.
+    """
+    config = getattr(huggingface_config, "mtp_quantization_config", None)
+    if config is None:
+        return None
+    if not isinstance(config, dict) or config.get("quant_method") != "fp8":
+        raise ValueError(
+            "GLM-5.3-Flash reads an mtp_quantization_config only in the FP8"
+            f" checkpoint's format, with quant_method 'fp8'; got {config!r}"
+        )
+    base = getattr(huggingface_config, "quantization_config", None) or {}
+    if base.get("quant_method") == "fp8":
+        raise ValueError(
+            "GLM-5.3-Flash's FP8 checkpoint quantizes its MTP layer through"
+            " its quantization_config; drop its mtp_quantization_config"
+        )
+    return config
