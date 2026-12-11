@@ -2696,17 +2696,24 @@ def gcd(m: Int, n: Int, /) -> Int:
 
     Args:
         m: The first integer.
-        n: The second integrer.
+        n: The second integer.
 
     Returns:
-        The greatest common divisor of the two integers.
+        The greatest common divisor of the two integers. In the rare case that the result exceeds `Int.max`, it will wrap to `Int.min`.
     """
-    var u = abs(m)
-    var v = abs(n)
+    # Store unsigned magnitudes in `UInt` rather than calling `abs()`:
+    # `abs(Int.min)` overflows to `Int.min`, which makes the GCD loop
+    # below never converge.
+    var u = UInt(m)
+    var v = UInt(n)
+    if m < 0:
+        u = -u
+    if n < 0:
+        v = -v
     if u == 0:
-        return v
+        return Int(v)
     if v == 0:
-        return u
+        return Int(u)
 
     var uz = count_trailing_zeros(u)
     var vz = count_trailing_zeros(v)
@@ -2714,12 +2721,14 @@ def gcd(m: Int, n: Int, /) -> Int:
     u >>= shift
     while True:
         v >>= vz
+        if u > v:
+            u, v = v, u
         var diff = v - u
         if diff == 0:
             break
-        u, v = min(u, v), abs(diff)
+        v = diff
         vz = count_trailing_zeros(diff)
-    return u << shift
+    return Int(u << shift)
 
 
 def gcd(s: Span[Int, _], /) -> Int:

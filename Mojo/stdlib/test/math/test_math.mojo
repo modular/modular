@@ -1008,6 +1008,15 @@ def test_gcd() raises:
     assert_equal(gcd(8), 8)
     assert_equal(gcd(), 0)
     assert_equal(gcd(List[Int]()), 0)
+    # `Int.min` has no positive `Int` representation, so the magnitudes must
+    # be taken without signed overflow (issue #7739).
+    assert_equal(gcd(Int.min, 6), 2)
+    assert_equal(gcd(6, Int.min), 2)
+    assert_equal(gcd(Int.min, Int.min), Int.min)
+    assert_equal(gcd(Int.min, 0), Int.min)
+    assert_equal(gcd(0, Int.min), Int.min)
+    assert_equal(gcd(Int.min, 4), 4)
+    assert_equal(gcd(Int.min, Int.min + 1), 1)
 
 
 def test_lcm() raises:

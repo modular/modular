@@ -1201,6 +1201,10 @@ Most code that no longer compiles matches one of these patterns:
 
 ## Fixed
 
+- Fixed a hang in `gcd()` when an input is `Int.MIN`. Contributed by
+  [@MSedgeMC](https://github.com/MSedgeMC) in
+  [#7980](https://github.com/modular/modular/pull/7980).
+
 - The compiler now rejects a call that passes a container immutably along with
   one of its elements mutably, such as `f(items, items[0])` where the second
   argument is `mut`. This was unsound and could be used to read dangling data.
