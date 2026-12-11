@@ -302,14 +302,21 @@ def _kv_input_types() -> list[TensorType | BufferLayout]:
     ]
 
 
-def _kv_buffers(blocks: int = 2) -> list[np.ndarray]:
-    """Runtime buffers for the cache's symbolic inputs."""
+def _kv_buffers() -> list[np.ndarray]:
+    """Runtime buffers for the cache's symbolic inputs.
+
+    Each row has a full page cached, so its new tokens land on its second
+    page: the lookup table needs two columns per row. With one column the
+    store kernel reads past the table and writes a garbage block.
+    """
+    pages_per_row = 2
     return [
         np.zeros(
-            (blocks, 2, 1, PAGE_SIZE, KV_HEADS, HEAD_DIM), dtype=np.uint16
+            (B * pages_per_row, 2, 1, PAGE_SIZE, KV_HEADS, HEAD_DIM),
+            dtype=np.uint16,
         ),
         np.array([PAGE_SIZE] * B, dtype=np.uint32),
-        np.zeros((B, 1), dtype=np.uint32),
+        np.arange(B * pages_per_row, dtype=np.uint32).reshape(B, pages_per_row),
         np.array([PAGE_SIZE], dtype=np.uint32),
         np.array([PAGE_SIZE], dtype=np.uint32),
         np.array([PAGE_SIZE * 2 * KV_HEADS * HEAD_DIM], dtype=np.int64),
