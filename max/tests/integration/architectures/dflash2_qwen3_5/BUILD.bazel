@@ -11,15 +11,10 @@ package(default_visibility = [
     "//oss/modular/max/tests:__subpackages__",
 ])
 
-# The stacked DSpine PR's gen-mef export test and dspine tests read this
-# fixture, so the export rides the stack's base PR and every branch order
-# keeps it.
+# The dspine tests read this fixture.
 exports_files(
     ["testdata/zlab_dflash2_config.json"],
-    visibility = [
-        "//max/mach/tools/gen-mef:__pkg__",
-        "//max/tests/integration/architectures/dspine_modulev3:__pkg__",
-    ],
+    visibility = ["//max/tests/integration/architectures/dspine_modulev3:__pkg__"],
 )
 
 # The two module-level tests execute tiny CPU graphs against the DFlash2

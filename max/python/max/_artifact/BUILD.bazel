@@ -21,8 +21,7 @@ modular_py_library(
     ],
 )
 
-# The overlap helper graphs and their component, which Mach's gen_mef
-# writes beside a MEF too.
+# The overlap helper graphs and their component.
 modular_py_library(
     name = "overlap_helpers",
     srcs = ["overlap_helpers.py"],

@@ -4,11 +4,6 @@ package(default_visibility = [
     "//oss/modular/max/tests:__subpackages__",
 ])
 
-exports_files(
-    ["dspine_qwen3_8_27b_config.json"],
-    visibility = ["//max/mach/tools/gen-mef:__pkg__"],
-)
-
 # The KV layout golden the DSpine export test regenerates; the engine's Rust
 # layout test reads the same copy, so it is visible to the engine crate and to
 # this package's parent, where the export test's target lives.

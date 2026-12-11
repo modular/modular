@@ -16,7 +16,6 @@ modular_py_library(
     imports = ["."],
     visibility = [
         "//:__pkg__",
-        "//max/mach/tools/gen-mef:__pkg__",
         "//max/tests:__subpackages__",
         "//oss/modular/max/tests:__subpackages__",
     ],

@@ -8,8 +8,6 @@ incompatible. A test's MiniMax-M3 tokenizer data also makes it incompatible.
 
 MACH_PROFILER_SHIM = []
 
-MACH_PRIVATE_ARCHITECTURES = []
-
 MACH_PRIVATE_RECIPES = []
 
 MINIMAX_M3_TEST_DATA = ["//bazel:minimax_m3_tokenizer"]
