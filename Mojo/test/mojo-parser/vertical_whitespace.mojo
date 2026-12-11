@@ -202,7 +202,6 @@ from std.builtin._coroutine import Coroutine,
 # A parenthesized import list may span multiple lines.
 from std.builtin._coroutine import (
     Coroutine,
-    RaisingCoroutine,
 )
 
 

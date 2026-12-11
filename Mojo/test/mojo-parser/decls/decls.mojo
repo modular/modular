@@ -1058,14 +1058,6 @@ __async def mem_result() -> Awaitable:
     var coro = mem_result()
 
 
-# CHECK-LABEL: lit.fn @"mem_raises{{.*}}(?, %__error__: !lit.ref<!Error, {{.*}}> byref_error, %__result__: !lit.ref<:meta<!Int> #alias_Int, {{.*}}> byref_result) throws|async -> !kgen.scalar<bool>
-__async def mem_raises() raises -> Int:
-    # CHECK: [[CORO:%.*]] = lit.async.call[{{.*}}mem_raises()"][imm {}, imm {}]()
-    # CHECK: [[CORO2:%.*]] = kgen.rebind [[CORO]] : !co.routine to !alias_AnyCoroutine1
-    # CHECK: lit.call {{.*}}@RaisingCoroutine::@"__init__{{.*}}([[CORO2]])
-    var coro = mem_raises()
-
-
 ##===----------------------------------------------------------------------===##
 # Nested Functions
 ##===----------------------------------------------------------------------===##

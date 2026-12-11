@@ -94,14 +94,12 @@ ASTType specializeStruct(const ParamBindings &bindings, StructDeclOp structOp,
                          ASTDecl *declIfKnown);
 
 /// The results of calls to async functions are always bound to a `Coroutine`
-/// type, or `RaisingCoroutine` type in the case of a raising function. This
-/// function looks up the corresponding coroutine type and binds its result
-/// type.
+/// type. This function looks up that type and binds its result type.
 ASTType getBoundCoroutineType(ASTDecl &declScope, const ExprNode *expr,
                               FnTypeGeneratorType sig, TypedAttr origin);
 
 /// Materialize an async call result into the corresponding `Coroutine[...]`
-/// or `RaisingCoroutine[...]` value.
+/// value.
 CValue materializeAsyncCallAsCoroutine(IREmitter &emitter, AsyncCallOp call,
                                        const ExprNode *expr,
                                        FnTypeGeneratorType sig, ExprDest &dest);

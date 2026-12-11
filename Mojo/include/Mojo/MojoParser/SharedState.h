@@ -573,7 +573,6 @@ public:
   /// invalid. These never return null.
   ASTDecl *getBuiltinCoroutineType(llvm::SMLoc loc);
   TraitASTDecl *getBuiltinDevicePassableTrait(llvm::SMLoc loc);
-  ASTDecl *getBuiltinRaisingCoroutineType(llvm::SMLoc loc);
   ASTType getStandardCollectionType(llvm::SMLoc loc, StringRef name);
   ASTType getBuiltinSliceType(llvm::SMLoc loc, StringRef name);
   ASTType getBuiltinEnumType(llvm::SMLoc loc, StringRef name);

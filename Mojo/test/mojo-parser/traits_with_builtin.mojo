@@ -39,24 +39,15 @@ trait AsyncTrait:
     __async def foo(self) -> Int:
         ...
 
-    __async def bar(self) raises -> Int:
-        ...
-
 
 struct AsyncStruct(AsyncTrait, Movable where False):
     __async def foo(self) -> Int:
-        pass
-
-    __async def bar(self) raises -> Int:
         pass
 
 
 # CHECK-LABEL: lit.struct.decl @AsyncStructReg
 struct AsyncStructReg(AsyncTrait, TrivialRegisterPassable):
     __async def foo(self) -> Int:
-        pass
-
-    __async def bar(self) raises -> Int:
         pass
 
 

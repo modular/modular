@@ -12,6 +12,9 @@ This version is still a work in progress.
 
 ## Language changes
 
+- Delete `RaisingCoroutine`. We are rebuilding the library components for Mojo
+  async and will start deleting the old pieces as a prerequisite.
+
 ## Library stabilizations
 
 ## Library performance improvements

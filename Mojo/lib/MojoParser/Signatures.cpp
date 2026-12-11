@@ -1779,6 +1779,16 @@ ParseResult ParsedArgumentList::parseArgumentListAndEffects(ParserBase &p,
       p.emitError(loc, "unknown function effect '")
           << spelling << "', expected 'raises' or 'thin'";
     } else if (spelling == "raises") {
+      // A raising async function would need a coroutine type that carries the
+      // error out of the frame, and the compiler only synthesizes the
+      // non-raising one. Reject the combination rather than fail later with an
+      // internal error.
+      if (effects.isAsync()) {
+        p.emitError(loc,
+                    "'raises' is not supported on an '__async' function; "
+                    "remove 'raises' and handle the error inside the function");
+        return failure();
+      }
       handleEffect(&FnEffects::isThrows, &FnEffects::setThrows);
       p.consumeIdentifier();
 

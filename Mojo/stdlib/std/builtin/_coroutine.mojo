@@ -16,9 +16,8 @@ Async support in Mojo is unfinished and these types are not ready for general
 use. They are the return types the compiler synthesizes for `__async def`, so
 they appear in inferred types and diagnostics, but nothing here carries a
 stability guarantee and the design is expected to change substantially. This
-module is private for that reason: `Coroutine` and `RaisingCoroutine` are not
-exported from the prelude, and code outside the standard library should not
-depend on them.
+module is private for that reason: `Coroutine` is not exported from the prelude,
+and code outside the standard library should not depend on it.
 """
 
 from std.sys import size_of
@@ -185,118 +184,6 @@ struct Coroutine[T: Deinitable, origins: OriginSet](
             handle,
             __mlir_op.`lit.ref.to_pointer`(__get_mvalue_as_litref(result)),
         )
-        __mlir_op.`lit.ownership.mark_initialized`(
-            __get_mvalue_as_litref(result)
-        )
-
-
-# ===----------------------------------------------------------------------=== #
-# RaisingCoroutine
-# ===----------------------------------------------------------------------=== #
-
-
-@__transparent_wrapper
-struct RaisingCoroutine[T: AnyType, origins: OriginSet](
-    not Deinitable,
-    RegisterPassable,
-):
-    """Represents a coroutine that can raise.
-
-    Coroutines can pause execution saving the state of the program (including
-    values of local variables and the location of the next instruction to be
-    executed). When the coroutine is resumed, execution continues from where it
-    left off, with the saved state restored.
-
-    Parameters:
-        T: Type of value returned upon completion of the coroutine.
-        origins: The origin set of the coroutine's captures.
-    """
-
-    var _handle: AnyCoroutine
-
-    @inline(.always)
-    def _get_ctx[
-        CtxType: AnyType
-    ](self) -> Pointer[CtxType, MutUntrackedOrigin]:
-        """Returns the pointer to the coroutine context.
-
-        Parameters:
-            CtxType: The type of the coroutine context.
-
-        Returns:
-            The coroutine context.
-        """
-        comptime assert (
-            size_of[_CoroutineContext]() == size_of[CtxType]()
-        ), "context size must be 16 bytes"
-        return {
-            kgen_pointer = __mlir_op.`co.get_callback_ptr`[
-                _type=__mlir_type[`!kgen.pointer<`, CtxType, `>`]
-            ](self._handle)
-        }
-
-    @inline(.always)
-    def _set_result_slot(
-        self,
-        slot: MutPointer[Self.T, ...],
-        err: ImmPointer[Error, ...],
-    ):
-        __mlir_op.`co.set_byref_error_result`(
-            self._handle, slot._get_kgen_pointer(), err._get_kgen_pointer()
-        )
-
-    @inline(.always)
-    @implicit
-    def __init__(out self, handle: AnyCoroutine):
-        """Construct a coroutine object from a handle.
-
-        Args:
-            handle: The init handle.
-        """
-        self._handle = handle
-
-    @inline(.always)
-    def _take_handle(deinit self) -> AnyCoroutine:
-        """Take ownership of the raw handle."""
-        return self._handle
-
-    @inline(.always)
-    def _unsafe_force_deinit(deinit self):
-        """Destroy the coroutine object without running its body to completion.
-
-        This is unsafe: if the coroutine is mid-suspension, any linear values
-        still live inside its frame are dropped without cleanup. Only call this
-        when the coroutine has run to completion (or was never resumed and holds
-        no linear state).
-        """
-        __mlir_op.`co.destroy`(self._handle)
-
-    @inline(.always)
-    def __await__(var self, out result: Self.T) raises:
-        """Suspends the current coroutine until the coroutine is complete.
-
-        Returns:
-            The result value from the completed coroutine.
-
-        Raises:
-            If the coroutine execution encounters an error.
-        """
-
-        # Black magic! Internal implementation detail!
-        # Don't you dare copy this code! 😤
-        var handle = self^._take_handle()
-        var error: Error
-        if Bool(
-            __mlir_op.`co.await`[_type=__mlir_type.`!kgen.scalar<bool>`](
-                handle,
-                __mlir_op.`lit.ref.to_pointer`(__get_mvalue_as_litref(result)),
-                __mlir_op.`lit.ref.to_pointer`(__get_mvalue_as_litref(error)),
-            )
-        ):
-            __mlir_op.`lit.ownership.mark_initialized`(
-                __get_mvalue_as_litref(error)
-            )
-            raise error^
         __mlir_op.`lit.ownership.mark_initialized`(
             __get_mvalue_as_litref(result)
         )

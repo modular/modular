@@ -1131,11 +1131,6 @@ TraitASTDecl *SharedState::getBuiltinDevicePassableTrait(llvm::SMLoc loc) {
   return cast<TraitASTDecl>(result.getIfSuccess()[0]);
 }
 
-ASTDecl *SharedState::getBuiltinRaisingCoroutineType(llvm::SMLoc loc) {
-  return getCachedBuiltinTypeDecl({"std", "builtin", "_coroutine"},
-                                  "RaisingCoroutine", loc);
-}
-
 ASTType SharedState::getStandardCollectionType(llvm::SMLoc loc,
                                                StringRef name) {
   return getCachedBuiltinType({"std", "collections"}, name, loc);

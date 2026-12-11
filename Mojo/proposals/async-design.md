@@ -15,10 +15,11 @@ Tracking issue:
 Mojo already has an unfinished async implementation. `async def` compiles to
 a stackless coroutine: the compiler turns the function into a state machine
 whose frame holds the state that lives across each `await`. The standard
-library has private `Coroutine` and `RaisingCoroutine` types and a minimal
-internal task runtime. None of this is stable or exported for general use. The
-work is to design the user-facing model and then build the compiler, library,
-and runtime support behind it.
+library has a private `Coroutine` type and a minimal internal task runtime.
+Async functions cannot raise, so no raising coroutine type exists. None of
+this is stable or exported for general use. The work is to design the
+user-facing model and then build the compiler, library, and runtime support
+behind it.
 
 ## Goals of async programming
 
