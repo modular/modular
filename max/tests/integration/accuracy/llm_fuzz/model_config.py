@@ -177,6 +177,12 @@ MODEL_PROFILES: dict[str, ModelProfile] = {
         tags=["model:deepseek_v4"],
         description="DeepSeek-V4-Flash-0731",
     ),
+    "qwen3_vl": ModelProfile(
+        name="qwen3_vl",
+        default_port=8950,
+        tags=["model:qwen3_vl"],
+        description="Qwen3-VL model-specific tests",
+    ),
 }
 
 

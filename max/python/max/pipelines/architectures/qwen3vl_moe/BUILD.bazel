@@ -5,6 +5,7 @@ package(default_visibility = ["//max:consumers"])
 modular_py_library(
     name = "qwen3vl_moe",
     srcs = glob(["**/*.py"]),
+    data = ["formatspec.json"],
     deps = [
         requirement("numpy"),
         requirement("pillow"),
@@ -30,4 +31,9 @@ modular_py_library(
         "//max/python/max/profiler",
         "//max/python/max/support",
     ],
+)
+
+exports_files(
+    ["formatspec.json"],
+    visibility = ["//formatspec:__subpackages__"],
 )
