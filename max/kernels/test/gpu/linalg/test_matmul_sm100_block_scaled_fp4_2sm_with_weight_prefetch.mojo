@@ -205,8 +205,9 @@ def _test_impl[
         cta_group=cta_group,
         AB_swapped=swapAB,
         k_group_size=k_group_size,
-        num_accum_pipeline_stages=num_accum_pipeline_stages if num_accum_pipeline_stages
-        > 0 else (1 if mma_shape[1] in (192, 256) else 2),
+        num_accum_pipeline_stages=num_accum_pipeline_stages
+        if num_accum_pipeline_stages > 0
+        else (1 if mma_shape[1] in (192, 256) else 2),
         num_clc_pipeline_stages=num_clc_pipeline_stages,
         prefetch_tiles_n=prefetch_tiles_n,
     )

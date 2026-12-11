@@ -888,8 +888,9 @@ def get_scaling_kind[
     # The scale dtype fixes the group size: NVFP4's E4M3 scales cover 16
     # elements, and MXFP4 and MXFP8 share E8M0 scales over 32.
     comptime expected_sf_vector_size = (
-        NVFP4_SF_VECTOR_SIZE if scales_dtype
-        == NVFP4_SF_DTYPE else MXFP4_SF_VECTOR_SIZE
+        NVFP4_SF_VECTOR_SIZE
+        if scales_dtype == NVFP4_SF_DTYPE
+        else MXFP4_SF_VECTOR_SIZE
     )
     comptime assert (
         SF_VECTOR_SIZE == expected_sf_vector_size

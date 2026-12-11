@@ -399,12 +399,17 @@ def bench_rs_norm_gemm_pdl[
         comptime producer_only = variant == 4
         comptime consumer_only = variant == 5
         comptime variant_name = (
-            "pair_none" if variant
-            == 0 else "pair_baseline_today" if variant
-            == 1 else "pair_producer_pdl" if variant
-            == 2 else "pair_producer_pdl_prefetch" if variant
-            == 3 else "producer_only" if variant
-            == 4 else "consumer_only"
+            "pair_none"
+            if variant == 0
+            else "pair_baseline_today"
+            if variant == 1
+            else "pair_producer_pdl"
+            if variant == 2
+            else "pair_producer_pdl_prefetch"
+            if variant == 3
+            else "producer_only"
+            if variant == 4
+            else "consumer_only"
         )
 
         @inline(.always)
@@ -442,7 +447,9 @@ def bench_rs_norm_gemm_pdl[
                     # to run and a 0-M grid would be rejected at launch.
                     if local_rows > 0:
                         comptime gemm_config = (
-                            gemm_config_prefetch if use_prefetch else gemm_config_off
+                            gemm_config_prefetch
+                            if use_prefetch
+                            else gemm_config_off
                         )
                         blackwell_matmul_tma_umma_warp_specialized[
                             transpose_b=True,

@@ -214,9 +214,11 @@ struct MlaPrefillV2Core[config: MlaConfigV2]:
     # workspace, telescoped 4:1 to FP8 at the PV boundary. The
     # FP16-narrowing branch below is the DEFAULT (sub-gate off).
     comptime _SOFTMAX_DTYPE = (
-        DType.float16 if Self.config.dtype.is_float8()
+        DType.float16
+        if Self.config.dtype.is_float8()
         and Self.KV_BLOCK >= 128
-        and not Self._FP32_SOFTMAX_SCORES else DType.float32
+        and not Self._FP32_SOFTMAX_SCORES
+        else DType.float32
     )
     """Softmax accumulator dtype. FP32 for BF16 and FP8 KV<128; FP16
     for FP8 KV>=128 (gfx950 has no packed BF16 element-wise; FP16 is

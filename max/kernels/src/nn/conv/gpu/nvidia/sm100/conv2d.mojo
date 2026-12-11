@@ -411,9 +411,9 @@ def _conv2d_fprop_impl[
     var out_tensor = output.reshape(row_major(M, N))
 
     comptime cv_c_m = (
-        config.output_tile_shape[0] if (
-            MMA_M == 256 or config.cta_group == 1
-        ) else 64
+        config.output_tile_shape[0]
+        if (MMA_M == 256 or config.cta_group == 1)
+        else 64
     )
     comptime cv_c_n = config.output_tile_shape[1]
     comptime c_tma_tile_shape = coord[cv_c_m, cv_c_n]
@@ -685,9 +685,9 @@ def conv2d_fprop_with_residual[
     # Output TMA (D) - 2D row-major
     var out_tensor = output.reshape(row_major(M, N))
     comptime cv_c_m = (
-        config.output_tile_shape[0] if (
-            MMA_M == 256 or config.cta_group == 1
-        ) else 64
+        config.output_tile_shape[0]
+        if (MMA_M == 256 or config.cta_group == 1)
+        else 64
     )
     comptime cv_c_n = config.output_tile_shape[1]
     comptime c_tma_tile_shape = coord[cv_c_m, cv_c_n]

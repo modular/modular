@@ -52,8 +52,9 @@ def test_reduce[
                 for d in range(depth):
                     partials[p, b, h, d] = (
                         Float32(p * 100 + b * 10 + h)
-                        + Float32(d) / Float32(depth) if p
-                        != 1 else nan[.float32]()
+                        + Float32(d) / Float32(depth)
+                        if p != 1
+                        else nan[.float32]()
                     )
 
     var partials_dev = ctx.enqueue_create_buffer[.float32](len(partials_host))

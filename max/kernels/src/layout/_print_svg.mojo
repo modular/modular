@@ -265,9 +265,11 @@ def _print_svg_impl[
                         var orig_pos = map[idx]
                         var x = margin + text_margin + orig_pos[1] * cell_size
                         var y = start_y + orig_pos[0] * cell_size
-                        var color = color_map.value()(
-                            t, element_idx
-                        ) if color_map else String(colors[1])
+                        var color = (
+                            color_map.value()(t, element_idx)
+                            if color_map
+                            else String(colors[1])
+                        )
                         draw_element(x, y, color, t, element_idx, writer)
                         element_idx += 1
 

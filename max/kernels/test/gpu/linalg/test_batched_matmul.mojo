@@ -266,9 +266,11 @@ def test_dynamic_shapes[
     var c_host = TileTensor(c_host_ptr, row_major(b, m, n))
     var c_host_ref = TileTensor(c_host_ref_ptr, row_major(b, m, n))
 
-    var b_host = TileTensor(
-        b_host_ptr, row_major(b, n, k)
-    ) if transpose_b else TileTensor(b_host_ptr, row_major(b, k, n))
+    var b_host = (
+        TileTensor(b_host_ptr, row_major(b, n, k))
+        if transpose_b
+        else TileTensor(b_host_ptr, row_major(b, k, n))
+    )
     run_bmm_and_check_result[
         transpose_b=transpose_b, lambda_fn=lambda_fn, pdl_level=pdl_level
     ](a_host, b_host, c_host, c_host_ref, ctx, rtol)
@@ -397,9 +399,11 @@ def _check_batch_past_grid_z_limit[
             for ni in range(n):
                 var expect = Float32(0)
                 for ki in range(k):
-                    var b_val = b_host[bi, ni, ki][
-                        0
-                    ] if transpose_b else b_host[bi, ki, ni][0]
+                    var b_val = (
+                        b_host[bi, ni, ki][0]
+                        if transpose_b
+                        else b_host[bi, ki, ni][0]
+                    )
                     expect += (
                         a_host[bi, mi, ki][0].cast[DType.float32]()
                         * b_val.cast[DType.float32]()

@@ -356,15 +356,15 @@ struct MatmulTileWriter[
         var max_row, max_col = self._calculate_output_bounds()
 
         comptime TMA_BN_regular = (
-            tma_tile_shape.Ts[
-                1
-            ].static_value if Self.use_tma_store else Self.WG_BN
+            tma_tile_shape.Ts[1].static_value
+            if Self.use_tma_store
+            else Self.WG_BN
         )
 
         comptime TMA_BN_swapAB = (
-            tma_tile_shape.Ts[
-                0
-            ].static_value if Self.use_tma_store else Self.WG_BM
+            tma_tile_shape.Ts[0].static_value
+            if Self.use_tma_store
+            else Self.WG_BM
         )
 
         comptime TMA_BN = TMA_BN_swapAB if Self.swapAB else TMA_BN_regular
@@ -592,9 +592,9 @@ struct MatmulTileWriter[
         ](Coord(block_row, block_col))
 
         comptime TMA_BN = (
-            tma_tile_shape.Ts[
-                1
-            ].static_value if Self.use_tma_store else Self.WG_BN
+            tma_tile_shape.Ts[1].static_value
+            if Self.use_tma_store
+            else Self.WG_BN
         )
         comptime row_size_aligned = Self.N * size_of[Self.dtype]() % 16 == 0
 

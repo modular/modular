@@ -1069,8 +1069,9 @@ def _multistage_gemm_kernel_impl[
     var tid = thread_idx.x
     var ln_id = lane_id()
     var warp_k_part_id = (
-        ufloordiv(tid, num_threads_per_warp_k_part) if num_warp_k_partitions
-        > 1 else 0
+        ufloordiv(tid, num_threads_per_warp_k_part)
+        if num_warp_k_partitions > 1
+        else 0
     )
     var warp_id = warp.broadcast(
         ufloordiv(umod(tid, num_threads_per_warp_k_part), WARP_SIZE)
@@ -1081,10 +1082,14 @@ def _multistage_gemm_kernel_impl[
 
     # NOTE: the condition ( not (N // BN & 1)) is for a temporary solution
     # for solving mismatches in some shapes
-    var block_idx_swizzle = block_swizzle(
-        (UInt32(block_idx.x), UInt32(block_idx.y)),
-        (UInt32(grid_dim.x), UInt32(grid_dim.y)),
-    ) if swizzle_block else (UInt32(block_idx.x), UInt32(block_idx.y))
+    var block_idx_swizzle = (
+        block_swizzle(
+            (UInt32(block_idx.x), UInt32(block_idx.y)),
+            (UInt32(grid_dim.x), UInt32(grid_dim.y)),
+        )
+        if swizzle_block
+        else (UInt32(block_idx.x), UInt32(block_idx.y))
+    )
     var block_m = Int(block_idx_swizzle[1])
     var block_n = Int(block_idx_swizzle[0])
 

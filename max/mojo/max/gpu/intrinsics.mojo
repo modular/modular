@@ -1336,8 +1336,9 @@ def cvt_pk_fp8_f32_raw[
     ), "cvt_pk_fp8_f32_raw requires E4M3FN or E5M2 destination dtype."
 
     comptime intrinsic_name = (
-        "llvm.amdgcn.cvt.pk.fp8.f32" if dtype
-        == .float8_e4m3fn else "llvm.amdgcn.cvt.pk.bf8.f32"
+        "llvm.amdgcn.cvt.pk.fp8.f32"
+        if dtype == .float8_e4m3fn
+        else "llvm.amdgcn.cvt.pk.bf8.f32"
     )
 
     var lo = llvm_intrinsic[intrinsic_name, UInt32, has_side_effect=False](

@@ -186,10 +186,14 @@ def bench_bmm[
                     var b_buffer = b_device.reshape(
                         row_major(
                             Idx[
-                                NType.static_value if transpose_b else KType.static_value
+                                NType.static_value
+                                if transpose_b
+                                else KType.static_value
                             ],
                             Idx[
-                                KType.static_value if transpose_b else NType.static_value
+                                KType.static_value
+                                if transpose_b
+                                else NType.static_value
                             ],
                         ),
                     )
@@ -214,10 +218,14 @@ def bench_bmm[
                             Coord(Idx[1], m, k), batch
                         ).reshape(row_major(m, k))
                         comptime b_rows = (
-                            NType.static_value if transpose_b else KType.static_value
+                            NType.static_value
+                            if transpose_b
+                            else KType.static_value
                         )
                         comptime b_cols = (
-                            KType.static_value if transpose_b else NType.static_value
+                            KType.static_value
+                            if transpose_b
+                            else NType.static_value
                         )
                         var b_buffer = b_device.tile(
                             Coord(Idx[1], Idx[b_rows], Idx[b_cols]),

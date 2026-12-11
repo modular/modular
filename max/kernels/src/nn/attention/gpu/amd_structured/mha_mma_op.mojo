@@ -349,8 +349,11 @@ struct MhaMmaOp[T: DType, config: MhaConfigV2]:
     comptime MMA_M = 16 if Self.T.is_float8() and Self.FP8_MMA_K_128 else 32
     comptime MMA_N = 16 if Self.T.is_float8() and Self.FP8_MMA_K_128 else 32
     comptime MMA_K = (
-        128 if Self.T.is_float8()
-        and Self.FP8_MMA_K_128 else 64 if Self.T.is_float8() else 16
+        128
+        if Self.T.is_float8() and Self.FP8_MMA_K_128
+        else 64
+        if Self.T.is_float8()
+        else 16
     )
 
     # Shape constants. Sub-block dims are the SMEM tile geometry that
@@ -758,8 +761,9 @@ struct MhaMmaOp[T: DType, config: MhaConfigV2]:
                         sub_id_hi, 0
                     )
                     var subtile_ptr = (
-                        subtile_hi.unsafe_ptr() if k_sub
-                        == 1 else subtile_lo.unsafe_ptr()
+                        subtile_hi.unsafe_ptr()
+                        if k_sub == 1
+                        else subtile_lo.unsafe_ptr()
                     )
                     var smem_lo = subtile_ptr.unsafe_offset(swizzled_elts_lo)
                     var smem_hi = subtile_ptr.unsafe_offset(swizzled_elts_hi)

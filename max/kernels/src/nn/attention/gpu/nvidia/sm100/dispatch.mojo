@@ -711,7 +711,9 @@ def mha_sm100_dispatch[
             output_swizzle_mode,
             BM=BM_per_mma,
             BN=fa4_config.ov_depth,
-            middle_dim=fa4_config.num_kv_heads if fuse_gqa else fa4_config.num_q_heads,
+            middle_dim=fa4_config.num_kv_heads
+            if fuse_gqa
+            else fa4_config.num_q_heads,
             group=fa4_config.group if fuse_gqa else 1,
             tma_blocks_per_op=store_blocks_per_op,
         ]

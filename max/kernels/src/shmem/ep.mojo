@@ -131,9 +131,9 @@ def pack_ptrs_array[
     //,
     ptr_type: DType,
     local_rank_only: Bool = False,
-    n_gpus_per_node: Int = 1 if local_rank_only else ptrs_layout.static_shape[
-        0
-    ],
+    n_gpus_per_node: Int = 1
+    if local_rank_only
+    else ptrs_layout.static_shape[0],
 ](
     _ptrs: TileTensor[.uint64, ptrs_layout, ...],
     my_rank: Int32,

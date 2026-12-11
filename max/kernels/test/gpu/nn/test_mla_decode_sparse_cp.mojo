@@ -539,8 +539,9 @@ def run_cp_case[
                     len_rank_host[t] = Int32(n)
                     for j in range(n, topk):
                         idx_rank_host[t * topk + j] = (
-                            Int32(-1) if j % 2
-                            == 0 else idx_full_host[t * topk + (j * 5) % topk]
+                            Int32(-1)
+                            if j % 2 == 0
+                            else idx_full_host[t * topk + (j * 5) % topk]
                         )
                 ctx.enqueue_copy(idx_rank_dev, idx_rank_host)
                 ctx.enqueue_copy(len_rank_dev, len_rank_host)
@@ -548,9 +549,11 @@ def run_cp_case[
                 # shows up.
                 ctx.enqueue_memset(out_rank_dev, Scalar[out_type](7.0))
                 ctx.enqueue_memset(lse_rank_dev, Float32(123.0))
-                var np_in = Optional[Int](
-                    num_partitions
-                ) if num_partitions > 0 else Optional[Int](None)
+                var np_in = (
+                    Optional[Int](num_partitions)
+                    if num_partitions > 0
+                    else Optional[Int](None)
+                )
                 flare_mla_decoding[
                     rank=3,
                     config=MHAConfig[q_type](NUM_HEADS, Q_DEPTH),
@@ -788,8 +791,9 @@ def _cp_arm_fp8[
         topk,
         lengths,
         num_partitions_in=(
-            Optional[Int](num_partitions) if num_partitions
-            > 0 else Optional[Int](None)
+            Optional[Int](num_partitions)
+            if num_partitions > 0
+            else Optional[Int](None)
         ),
         lse_out=lse,
         split_len_bound=split_len_bound,
@@ -864,8 +868,9 @@ def _cp_arm_bf16[
         topk,
         lengths,
         num_partitions_in=(
-            Optional[Int](num_partitions) if num_partitions
-            > 0 else Optional[Int](None)
+            Optional[Int](num_partitions)
+            if num_partitions > 0
+            else Optional[Int](None)
         ),
         lse_out=lse,
         split_len_bound=split_len_bound,
@@ -1921,9 +1926,13 @@ def _run_bf16_branch[
                 )
                 len_host[t] = Int32(len(owned))
                 for i in range(B_TOPK):
-                    idx_host[t * B_TOPK + i] = Int32(
-                        b * pages * PAGE_SIZE + layout.local_slot(owned[i])
-                    ) if i < len(owned) else Int32(-1)
+                    idx_host[t * B_TOPK + i] = (
+                        Int32(
+                            b * pages * PAGE_SIZE + layout.local_slot(owned[i])
+                        )
+                        if i < len(owned)
+                        else Int32(-1)
+                    )
                 continue
             var visible = cache_len + s + 1
             if B_TOPK > visible:

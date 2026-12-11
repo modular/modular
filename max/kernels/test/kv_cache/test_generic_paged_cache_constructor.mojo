@@ -91,8 +91,8 @@ def _check[
                     expected[offset + 16] = value + 20
             comptime if scaled:
                 var scale_block = (
-                    1 if tok < 2 else 3
-                ) if separate_lut else physical_page
+                    (1 if tok < 2 else 3) if separate_lut else physical_page
+                )
                 var scale_offset = (
                     scale_block * scale_page + layer * 2 + tok % 2
                 )

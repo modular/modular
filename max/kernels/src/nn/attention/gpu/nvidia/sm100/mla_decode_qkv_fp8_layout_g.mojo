@@ -223,8 +223,9 @@ struct MLA_SM100_Decode_QKV_FP8_Layout_G[
     # P-operand swizzle must match `write_fp8_row_to_smem_chunked`: BK_PV=64
     # uses SWIZZLE_64B, BK_PV=128 uses SWIZZLE_128B. Mismatch corrupts P.
     comptime _ummapv_p_swizzle = (
-        TensorMapSwizzle.SWIZZLE_128B if Self.BK_PV
-        == 128 else TensorMapSwizzle.SWIZZLE_64B
+        TensorMapSwizzle.SWIZZLE_128B
+        if Self.BK_PV == 128
+        else TensorMapSwizzle.SWIZZLE_64B
     )
     comptime UMMAPVSS = DecodeSM100PVSS_FP8[
         operand_type=Self.fp8_type,
@@ -574,8 +575,9 @@ struct MLA_SM100_Decode_QKV_FP8_Layout_G[
             # P swizzle MUST match `Self._ummapv_p_swizzle` (the PV MMA P
             # descriptor) — mismatch corrupts the P read.
             comptime _p_swizzle = (
-                TensorMapSwizzle.SWIZZLE_128B if Self.BK_PV
-                == 128 else TensorMapSwizzle.SWIZZLE_64B
+                TensorMapSwizzle.SWIZZLE_128B
+                if Self.BK_PV == 128
+                else TensorMapSwizzle.SWIZZLE_64B
             )
             write_fp8_row_to_smem_chunked[
                 half_load,

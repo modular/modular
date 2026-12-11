@@ -141,10 +141,12 @@ trait Deinitable:
 
 
 comptime is_trivially_deinitable[T: AnyType]: Bool = (
-    True if conforms_to(T, TrivialRegisterPassable) else (
-        downcast[T, Deinitable].__unsafe_is_trivially_deinitable if conforms_to(
-            T, Deinitable
-        ) else False
+    True
+    if conforms_to(T, TrivialRegisterPassable)
+    else (
+        downcast[T, Deinitable].__unsafe_is_trivially_deinitable
+        if conforms_to(T, Deinitable)
+        else False
     )
 )
 """Indicates whether `T` is `Deinitable` with a trivial deinitializer.

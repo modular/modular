@@ -170,12 +170,12 @@ def grouped_matmul_1d2d_blockwise_fp8[
         KernelType.BTileLayout,
         KernelType.BDescLayout,
         coord[
-            BN
-            // (
-                config.cluster_shape[0] // config.cta_group
-            ) if transpose_b else BK,
-            BK if transpose_b else BN
-            // (config.cluster_shape[0] // config.cta_group),
+            BN // (config.cluster_shape[0] // config.cta_group)
+            if transpose_b
+            else BK,
+            BK
+            if transpose_b
+            else BN // (config.cluster_shape[0] // config.cta_group),
         ],
         swizzle_mode=config.b_swizzle,
     ](ctx, b_2d)

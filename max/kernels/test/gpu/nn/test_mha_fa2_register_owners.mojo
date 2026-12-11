@@ -93,21 +93,33 @@ def _check_fa2[
         for head in range(heads):
             for col in range(depth):
                 var idx = (row * heads + head) * depth + col
-                q_host[idx] = Scalar[dtype](
-                    Float32((row * 3 + head * 5 + col) % 17 - 8) / 16
-                ) if row < queries else Scalar[dtype](0)
+                q_host[idx] = (
+                    Scalar[dtype](
+                        Float32((row * 3 + head * 5 + col) % 17 - 8) / 16
+                    )
+                    if row < queries
+                    else Scalar[dtype](0)
+                )
     for row in range(key_rows):
         for head in range(heads):
             for col in range(depth):
                 var idx = (row * heads + head) * depth + col
-                k_host[idx] = Scalar[dtype](
-                    Float32((row * 11 + head * 5 + col) % 17 - 8) / 16
-                ) if row < keys else Scalar[dtype](0)
-                v_host[idx] = Scalar[dtype](
-                    Float32(head + 1) / 2
-                    + Float32(col % 7) / 32
-                    + Float32((row * 7 + head * 3 + col * 5) % 23 - 11) / 16
-                ) if row < keys else Scalar[dtype](0)
+                k_host[idx] = (
+                    Scalar[dtype](
+                        Float32((row * 11 + head * 5 + col) % 17 - 8) / 16
+                    )
+                    if row < keys
+                    else Scalar[dtype](0)
+                )
+                v_host[idx] = (
+                    Scalar[dtype](
+                        Float32(head + 1) / 2
+                        + Float32(col % 7) / 32
+                        + Float32((row * 7 + head * 3 + col * 5) % 23 - 11) / 16
+                    )
+                    if row < keys
+                    else Scalar[dtype](0)
+                )
     for i in range(query_size + guard_value):
         out_host[i] = Scalar[dtype](42)
 

@@ -124,7 +124,9 @@ def _convert_to_cublas_datatype[mojo_type: DType]() -> DataType:
 @inline(.always)
 def _convert_to_cublas_transpose(transpose: Bool) -> cublasOperation_t:
     return (
-        cublasOperation_t.CUBLAS_OP_T if transpose else cublasOperation_t.CUBLAS_OP_N
+        cublasOperation_t.CUBLAS_OP_T
+        if transpose
+        else cublasOperation_t.CUBLAS_OP_N
     )
 
 

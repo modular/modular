@@ -3031,8 +3031,9 @@ def pack_filter_shape[
 
     # TODO: extend to 1D/3D.
     comptime WO = (
-        output_shape.Ts[2].static_value if filter.flat_rank
-        == 4 else UNKNOWN_VALUE
+        output_shape.Ts[2].static_value
+        if filter.flat_rank == 4
+        else UNKNOWN_VALUE
     )
     comptime F_NHWC = output_shape.Ts[filter.flat_rank - 1].static_value
     comptime micro_kernel_shape = get_micro_kernel_shape[
@@ -5954,7 +5955,9 @@ def conv_gpu[
                 _int_coord[2](symmetric_padding),
                 num_groups,
                 ctx,
-                source_ptr.value() if has_residual else MutPointer[
+                source_ptr.value()
+                if has_residual
+                else MutPointer[
                     Scalar[output_type], MutAnyOrigin
                 ].unsafe_dangling(),
                 beta,

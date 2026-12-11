@@ -314,7 +314,9 @@ def bulk_mma_pair_cta_kernel[
             b_tma_op.async_multicast_load[cta_group](
                 b_smem_slice,
                 tma_mbar[0],
-                (i * BK, b_gmem_slice_coord) if transpose_b else (
+                (i * BK, b_gmem_slice_coord)
+                if transpose_b
+                else (
                     b_gmem_slice_coord,
                     i * BK,
                 ),
@@ -622,7 +624,9 @@ def bulk_mma_pair_cta_ts_kernel[
             b_tma_op.async_multicast_load[cta_group](
                 b_smem_slice,
                 tma_mbar[0],
-                (i * BK, b_gmem_slice_coord) if transpose_b else (
+                (i * BK, b_gmem_slice_coord)
+                if transpose_b
+                else (
                     b_gmem_slice_coord,
                     i * BK,
                 ),
@@ -858,12 +862,14 @@ def test_bulk_mma_pair_cta[
     # Index(BK, BN//C0)`. Selecting between two distinct Coord types does
     # not fold at comptime; selecting Ints does.
     comptime b_rows = (
-        Int(BN)
-        // (Int(cluster_shape[0]) // Int(cta_group)) if transpose_b else BK
+        Int(BN) // (Int(cluster_shape[0]) // Int(cta_group))
+        if transpose_b
+        else BK
     )
     comptime b_cols = (
-        BK if transpose_b else Int(BN)
-        // (Int(cluster_shape[0]) // Int(cta_group))
+        BK
+        if transpose_b
+        else Int(BN) // (Int(cluster_shape[0]) // Int(cta_group))
     )
     var b_tma_op = create_tensor_tile[
         coord[b_rows, b_cols],

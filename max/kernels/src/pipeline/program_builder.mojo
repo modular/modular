@@ -294,8 +294,10 @@ def _construct_mma_blocks(
             # entirely and rely on `rocdl.waves_per_eu=1` for priority.
             # Without `omit_mma_set_prio` we keep it at TOP + MID
             # boundaries (4 per iter) as the safer default.
-            emit_pre_mma_set_prio = False if sched.omit_mma_set_prio else (
-                is_top_of_half or first_cross_in_partition
+            emit_pre_mma_set_prio = (
+                False
+                if sched.omit_mma_set_prio
+                else (is_top_of_half or first_cross_in_partition)
             )
             emit_post_mma_barrier = False
             emit_post_mma_set_prio = False
@@ -612,8 +614,9 @@ def dump_program_blocks(program: PipelineProgram, config: PipelineConfig):
                 )
             if block.global_load.is_present():
                 var pfx = (
-                    " [prefetch]" if block.global_load.stage
-                    == half else " [completion]"
+                    " [prefetch]"
+                    if block.global_load.stage == half
+                    else " [completion]"
                 )
                 print(
                     "    global_load: tag=",
@@ -626,8 +629,9 @@ def dump_program_blocks(program: PipelineProgram, config: PipelineConfig):
                 )
             if block.global_load_1.is_present():
                 var pfx = (
-                    " [prefetch]" if block.global_load_1.stage
-                    == half else " [completion]"
+                    " [prefetch]"
+                    if block.global_load_1.stage == half
+                    else " [completion]"
                 )
                 print(
                     "    global_load_1: tag=",
@@ -689,13 +693,15 @@ def _verify_wait_count_bounds(
                 var gl_lgkm = 0
                 if b0.global_load.is_present():
                     gl_lgkm += (
-                        lgkm_per_a if b0.global_load.channel
-                        == 0 else lgkm_per_b
+                        lgkm_per_a
+                        if b0.global_load.channel == 0
+                        else lgkm_per_b
                     )
                 if b0.global_load_1.is_present():
                     gl_lgkm += (
-                        lgkm_per_a if b0.global_load_1.channel
-                        == 0 else lgkm_per_b
+                        lgkm_per_a
+                        if b0.global_load_1.channel == 0
+                        else lgkm_per_b
                     )
                 debug_assert(
                     wait_lgkm_first <= gl_lgkm,
@@ -899,8 +905,9 @@ def _verify_warp_stagger_lds_safety(
                 var next_block = program.blocks[base + i + 1]
                 for fl_idx in range(2):
                     var fl = (
-                        next_block.pre_op_0 if fl_idx
-                        == 0 else next_block.pre_op_1
+                        next_block.pre_op_0
+                        if fl_idx == 0
+                        else next_block.pre_op_1
                     )
                     if not fl.is_present():
                         continue

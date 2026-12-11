@@ -512,9 +512,9 @@ def depth512_load[
         var mbar = kv_pipeline.producer_mbar()
 
         comptime if is_leader:
-            var bytes: Int32 = Int32(
-                cta_group * q_stage_bytes
-            ) if with_q else Int32(0)
+            var bytes: Int32 = (
+                Int32(cta_group * q_stage_bytes) if with_q else Int32(0)
+            )
             bytes += Int32(k_expect_bytes)
             expect_bytes_pred(mbar, bytes, e)
 
@@ -651,19 +651,17 @@ def depth512_load[
                 _load_v_stage[pv_stage](
                     kv_paged_rows,
                     v_lo_col_offset,
-                    UInt32(
-                        KVPagedRows.num_pages // num_pv_stages
-                    ) if KVPagedRows.num_pages
-                    >= num_pv_stages else UInt32(1),
+                    UInt32(KVPagedRows.num_pages // num_pv_stages)
+                    if KVPagedRows.num_pages >= num_pv_stages
+                    else UInt32(1),
                 )
             else:
                 _load_v_stage[pv_stage](
                     kv_paged_rows,
                     v_col_offset,
-                    UInt32(
-                        KVPagedRows.num_pages // num_pv_stages
-                    ) if KVPagedRows.num_pages
-                    >= num_pv_stages else UInt32(1),
+                    UInt32(KVPagedRows.num_pages // num_pv_stages)
+                    if KVPagedRows.num_pages >= num_pv_stages
+                    else UInt32(1),
                 )
 
         # ---- V_hi BN stages (split_o only) ----
@@ -672,10 +670,9 @@ def depth512_load[
                 _load_v_stage[pv_stage](
                     kv_paged_rows,
                     v_hi_col_offset,
-                    UInt32(
-                        KVPagedRows.num_pages // num_pv_stages
-                    ) if KVPagedRows.num_pages
-                    >= num_pv_stages else UInt32(1),
+                    UInt32(KVPagedRows.num_pages // num_pv_stages)
+                    if KVPagedRows.num_pages >= num_pv_stages
+                    else UInt32(1),
                 )
 
     # ---- Peeled last iteration (partial pages possible) ---------------------

@@ -95,17 +95,21 @@ def _run_case[
         and sk_threads > 0
     )
     comptime tier_rpb = (
-        4 if (sk_small_n_tier and 17 <= M <= 64) else 2 if (
-            sk_wide_n_tier and N <= 2048 and M == 2
-        ) else 4 if (sk_wide_n_tier and N <= 2048 and 3 <= M <= 4) else 8 if (
-            sk_wide_n_tier and N <= 2048 and 5 <= M <= 8
-        ) else 2 if (
-            sk_wide_n_tier and N > 2048 and M == 2
-        ) else 2 if (
-            sk_beta_tier and 2 <= M <= 32
-        ) else 4 if (
-            sk_beta_tier and 33 <= M <= 64
-        ) else 0
+        4
+        if (sk_small_n_tier and 17 <= M <= 64)
+        else 2
+        if (sk_wide_n_tier and N <= 2048 and M == 2)
+        else 4
+        if (sk_wide_n_tier and N <= 2048 and 3 <= M <= 4)
+        else 8
+        if (sk_wide_n_tier and N <= 2048 and 5 <= M <= 8)
+        else 2
+        if (sk_wide_n_tier and N > 2048 and M == 2)
+        else 2
+        if (sk_beta_tier and 2 <= M <= 32)
+        else 4
+        if (sk_beta_tier and 33 <= M <= 64)
+        else 0
     )
     comptime tier_static_k = tier_rpb > 0
     comptime row_sharing = static_k_128 or tier_static_k or (
@@ -134,7 +138,8 @@ def _run_case[
         (N == 288 and K == 4096) or (N in (128, 256) and K == 6144)
     )
     comptime num_threads = (
-        128 if row_sharing
+        128
+        if row_sharing
         and a_type == .float32
         and N == 288
         and K == 4096
@@ -142,25 +147,44 @@ def _run_case[
         in (
             3,
             4,
-        ) else 128 if static_k_128 else sk_threads if tier_static_k else 256 if row_sharing else 128 if use_b else 256
+        )
+        else 128
+        if static_k_128
+        else sk_threads
+        if tier_static_k
+        else 256
+        if row_sharing
+        else 128
+        if use_b
+        else 256
     )
     comptime tile_n = 1 if row_sharing or one_column_bf16 else 2
     comptime unroll_factor = 2
     comptime tile_m = (
-        tier_rpb if tier_static_k else (
-            1 if (N == 32 and (row_sharing or a_type == .bfloat16))
+        tier_rpb
+        if tier_static_k
+        else (
+            1
+            if (N == 32 and (row_sharing or a_type == .bfloat16))
             or M == 1
-            or (M == 2 and not (tuned_m2m3 and N != 128)) else 2 if M <= 4
-            or (a_type == .float32 and N == 128 and M <= 8) else 4 if M
-            <= 8 else 8
-        ) if row_sharing else 1
+            or (M == 2 and not (tuned_m2m3 and N != 128))
+            else 2
+            if M <= 4 or (a_type == .float32 and N == 128 and M <= 8)
+            else 4
+            if M <= 8
+            else 8
+        )
+        if row_sharing
+        else 1
     )
     comptime k_chunk = (
-        1 if row_sharing
+        1
+        if row_sharing
         and (
             (a_type == .float32 and M == 8 and N == 256 and K == 6144)
             or (tuned_m2m3 and ((M == 2 and N == 128) or (M == 3 and N == 288)))
-        ) else 0
+        )
+        else 0
     )
     print(t"== gemv_split_k router-gate shape M= {M} N= {N} K= {K}")
 

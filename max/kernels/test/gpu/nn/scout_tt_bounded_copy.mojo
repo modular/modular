@@ -182,8 +182,8 @@ def main() raises:
                     var got = Float32(h[r * depth + c])
                     # source physical index for logical (r, c):
                     var phys = r * (num_heads * depth) + c
-                    var want = Float32(phys + 1) if r < valid_rows else Float32(
-                        0
+                    var want = (
+                        Float32(phys + 1) if r < valid_rows else Float32(0)
                     )
                     if got != want:
                         if ok:

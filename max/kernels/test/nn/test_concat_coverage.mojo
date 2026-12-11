@@ -114,13 +114,11 @@ def test_concat_serial_general_case() raises:
     comptime in_len = l1.product() + l2.product() + l3.product()
     var x_stack = Array[Scalar[dtype], in_len](
         fill_with=lambda i: Float32(
-            i if i
-            < l1.product() else i - l1.product() + 500 if i
-            < l1.product()
-            + l2.product() else i
-            - l1.product()
-            - l2.product()
-            + 600
+            i
+            if i < l1.product()
+            else i - l1.product() + 500
+            if i < l1.product() + l2.product()
+            else i - l1.product() - l2.product() + 600
         )
     )
     var out_stack = Array[Scalar[dtype], out_layout.product()](fill=-1)
@@ -184,8 +182,9 @@ def test_concat_parallel_large() raises:
     comptime in_len = l1.product() + l2.product()
     var x_stack = Array[Scalar[dtype], in_len](
         fill_with=lambda idx: Float32(
-            idx // 512 if idx
-            < l1.product() else (idx - l1.product()) // 512 + 256
+            idx // 512
+            if idx < l1.product()
+            else (idx - l1.product()) // 512 + 256
         )
     )
     var out_stack = Array[Scalar[dtype], out_layout.product()](fill=-1)

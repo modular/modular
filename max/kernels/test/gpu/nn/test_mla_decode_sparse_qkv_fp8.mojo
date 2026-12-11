@@ -1962,8 +1962,8 @@ def _run_test_sparse_qkv_fp8[
 
     var indices_stride = topk
 
-    var _np_ovr = Optional[Int](forced_np) if forced_np > 0 else Optional[Int](
-        None
+    var _np_ovr = (
+        Optional[Int](forced_np) if forced_np > 0 else Optional[Int](None)
     )
 
     print(
@@ -2178,8 +2178,9 @@ def _run_test_sparse_qkv_fp8[
                 name,
                 ctx,
                 reuse_outs[c],
-                ref_host.unsafe_ptr() if c % 2
-                == 0 else ref_neg_host.unsafe_ptr(),
+                ref_host.unsafe_ptr()
+                if c % 2 == 0
+                else ref_neg_host.unsafe_ptr(),
                 row_g,
                 verify_rows,
                 q_rows,
@@ -2873,8 +2874,8 @@ def _run_test_sparse_qkv_fp8_attn_sink[
     )
 
     print("  Launching MLA sparse QKV_FP8 (attn_sink)...")
-    var _np_ovr = Optional[Int](forced_np) if forced_np > 0 else Optional[Int](
-        None
+    var _np_ovr = (
+        Optional[Int](forced_np) if forced_np > 0 else Optional[Int](None)
     )
 
     @__allow_legacy_any_origin_fields

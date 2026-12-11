@@ -199,8 +199,9 @@ def bench_topk_batched[
                 )
             else:
                 var pinned = (
-                    Optional[Int](num_blocks_per_input) if dispatch
-                    == 2 else Optional[Int]()
+                    Optional[Int](num_blocks_per_input)
+                    if dispatch == 2
+                    else Optional[Int]()
                 )
                 topk_gpu[sampling=sampling, largest=largest](
                     ctx,
@@ -421,9 +422,11 @@ def bench_topk_multi_rank[
     # var input_shape = test_case.input_shape
     var K = test_case.K
     var block_size = test_case.block_size
-    var num_blocks_per_input: Int = min(
-        ceildiv(input_shape.flattened_length(), block_size), 8
-    ) if not test_case.num_blocks_per_input else test_case.num_blocks_per_input
+    var num_blocks_per_input: Int = (
+        min(ceildiv(input_shape.flattened_length(), block_size), 8)
+        if not test_case.num_blocks_per_input
+        else test_case.num_blocks_per_input
+    )
 
     comptime largest = test_case.largest
     comptime sampling = test_case.sampling
@@ -1200,8 +1203,9 @@ def bench_dispatch[
             var r = iter0 % 4
             var in_imm = (
                 TileTensor(
-                    buf0 if r
-                    == 0 else (buf1 if r == 1 else (buf2 if r == 2 else buf3)),
+                    buf0
+                    if r == 0
+                    else (buf1 if r == 1 else (buf2 if r == 2 else buf3)),
                     row_major(batch_size, N),
                 )
                 .as_unsafe_any_origin()

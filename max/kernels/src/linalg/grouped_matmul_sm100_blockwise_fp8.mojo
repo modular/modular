@@ -371,7 +371,9 @@ def matmul_sm100_grouped_blockwise_scaled_fp8_1d2d_kernel[
             b_tma_op.async_copy(
                 b_smem_tile,
                 tma_mbar[0],
-                (k_start, b_n_start) if transpose_b else (
+                (k_start, b_n_start)
+                if transpose_b
+                else (
                     b_n_start,
                     k_start,
                 ),
@@ -1456,8 +1458,9 @@ def multi_stage_reg_epilogue[
                             width=simd_size, alignment=alignment
                         ](
                             (
-                                linear_idx if size_of[c_type]()
-                                != 2 else swizzle(linear_idx),
+                                linear_idx
+                                if size_of[c_type]() != 2
+                                else swizzle(linear_idx),
                             )
                         )
                         c.store[alignment=alignment]((global_i, global_j), src)
@@ -1980,8 +1983,9 @@ def promote_accumulators[
         comptime if MMA_N != BK:
             # check if we cross the border between the two scale_b
             b_scale = (
-                b_scale_0 if (stage * stageN + staged_c_col)
-                < b_scale_next_n else b_scale_1
+                b_scale_0
+                if (stage * stageN + staged_c_col) < b_scale_next_n
+                else b_scale_1
             )
         else:
             b_scale = b_scale_0
@@ -2832,9 +2836,9 @@ def grouped_matmul_sm100_blockwise_scaled_fp8_persistent[
     # For MMA_M=128, output tile has 128 rows and each 64 rows belongs to one c tile.
     # https://docs.nvidia.com/cuda/parallel-thread-execution/#tcgen05-data-path-layout-b
     comptime gbf_c_m = (
-        config.output_tile_shape[0] if (
-            MMA_M == 256 or config.cta_group == 1
-        ) else 64
+        config.output_tile_shape[0]
+        if (MMA_M == 256 or config.cta_group == 1)
+        else 64
     )
     comptime gbf_c_n = config.output_tile_shape[1]
     comptime c_tma_tile_shape = coord[gbf_c_m, gbf_c_n]

@@ -107,8 +107,10 @@ def _check[N: Int, STRIDE: Int, USE_EXP2: Bool](ctx: DeviceContext) raises:
                 var row = relative // STRIDE
                 var previous = Float64(_previous(thread, row))
                 var next_max = Float64(_next(thread, row))
-                var correction = exp2(previous - next_max) if USE_EXP2 else exp(
-                    previous - next_max
+                var correction = (
+                    exp2(previous - next_max)
+                    if USE_EXP2
+                    else exp(previous - next_max)
                 )
                 assert_equal(host[base + i], Float32(next_max))
                 assert_almost_equal(

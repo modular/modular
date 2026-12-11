@@ -308,7 +308,9 @@ def matmul_sm100_blockwise_scaled_fp8_1d2d_kernel[
                     k_iter * BK,
                     block_idx.x * BN,
                     block_idx.z,
-                ) if transpose_b else (
+                )
+                if transpose_b
+                else (
                     block_idx.x * BN,
                     k_iter * BK,
                     block_idx.z,

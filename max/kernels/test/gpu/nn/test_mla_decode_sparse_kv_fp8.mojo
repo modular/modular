@@ -708,8 +708,8 @@ def run_test_sparse_kv_fp8[
     # np-invariance override: force num_partitions when forced_np>0, else let
     # the dispatch heuristic pick. One value drives decode grid.z AND combine
     # n_splits (see flare_mla_decoding.num_partitions_in).
-    var _np_ovr = Optional[Int](forced_np) if forced_np > 0 else Optional[Int](
-        None
+    var _np_ovr = (
+        Optional[Int](forced_np) if forced_np > 0 else Optional[Int](None)
     )
 
     print(

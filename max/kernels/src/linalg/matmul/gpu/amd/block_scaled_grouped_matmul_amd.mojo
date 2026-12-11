@@ -120,12 +120,12 @@ struct PreShuffledBGroupedGEMM[
     comptime bits_per_element = Self.a_bits
     comptime lane_bytes = (32 * Self.a_bits) // 8
     comptime fmt_suffix: StaticString = (
-        "e2m3" if (
-            Self.matrix_format == CDNA4F8F6F4MatrixFormat.FLOAT6_E2M3
-        ) else (
-            "e3m2" if (
-                Self.matrix_format == CDNA4F8F6F4MatrixFormat.FLOAT6_E3M2
-            ) else ""
+        "e2m3"
+        if (Self.matrix_format == CDNA4F8F6F4MatrixFormat.FLOAT6_E2M3)
+        else (
+            "e3m2"
+            if (Self.matrix_format == CDNA4F8F6F4MatrixFormat.FLOAT6_E3M2)
+            else ""
         )
     )
 
@@ -699,8 +699,9 @@ struct PreShuffledBGroupedGEMM[
 
         comptime N = c.static_shape[1] * (2 if fuse_swiglu_mxfp8 else 1)
         comptime K_BYTES = (
-            b_pre.static_shape[1] // N if b_pre.flat_rank
-            == 2 else b_pre.static_shape[2]
+            b_pre.static_shape[1] // N
+            if b_pre.flat_rank == 2
+            else b_pre.static_shape[2]
         )
 
         if max_num_tokens_per_expert == 0:
@@ -1352,8 +1353,9 @@ def block_scaled_grouped_matmul_amd_preb[
     comptime m_threshold = 4096
 
     comptime b_per_expert_bytes = (
-        b_pre.static_shape[1] if b_pre.flat_rank
-        == 2 else b_pre.static_shape[1] * b_pre.static_shape[2]
+        b_pre.static_shape[1]
+        if b_pre.flat_rank == 2
+        else b_pre.static_shape[1] * b_pre.static_shape[2]
     )
 
     # `c` carries the halved N when the epilogue is fused; recover the
@@ -1363,10 +1365,12 @@ def block_scaled_grouped_matmul_amd_preb[
 
     comptime K_LOGICAL = a_scales.static_shape[1] * 32
     comptime _INFERRED_LB = (
-        32 if packed_K
-        == K_LOGICAL else (
-            24 if packed_K * 4
-            == K_LOGICAL * 3 else (16 if packed_K * 2 == K_LOGICAL else 0)
+        32
+        if packed_K == K_LOGICAL
+        else (
+            24
+            if packed_K * 4 == K_LOGICAL * 3
+            else (16 if packed_K * 2 == K_LOGICAL else 0)
         )
     )
     comptime assert _INFERRED_LB != 0, (
@@ -1440,12 +1444,15 @@ def block_scaled_grouped_matmul_amd_preb[
             cu_count=ctx.default_device_info.sm_count,
             wg_per_cu=wg_per_cu,
             matrix_format=(
-                CDNA4F8F6F4MatrixFormat.FLOAT4_E2M1 if LB
-                == 16 else (
-                    CDNA4F8F6F4MatrixFormat.FLOAT8_E4M3 if LB
-                    == 32 else (
-                        CDNA4F8F6F4MatrixFormat.FLOAT6_E2M3 if fp6_format
-                        == 0 else CDNA4F8F6F4MatrixFormat.FLOAT6_E3M2
+                CDNA4F8F6F4MatrixFormat.FLOAT4_E2M1
+                if LB == 16
+                else (
+                    CDNA4F8F6F4MatrixFormat.FLOAT8_E4M3
+                    if LB == 32
+                    else (
+                        CDNA4F8F6F4MatrixFormat.FLOAT6_E2M3
+                        if fp6_format == 0
+                        else CDNA4F8F6F4MatrixFormat.FLOAT6_E3M2
                     )
                 )
             ),

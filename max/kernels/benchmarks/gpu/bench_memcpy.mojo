@@ -106,12 +106,12 @@ def bench_memcpy(
 ) raises:
     comptime dtype = DType.float32
     var length_in_elements = length_in_bytes // size_of[dtype]()
-    var mem_host: HostBuffer[dtype] = context.enqueue_create_host_buffer[dtype](
-        length_in_elements
-    ) if config.pinned_memory else DeviceContext.cpu().enqueue_create_host_buffer[
-        dtype
-    ](
-        length_in_elements
+    var mem_host: HostBuffer[dtype] = (
+        context.enqueue_create_host_buffer[dtype](length_in_elements)
+        if config.pinned_memory
+        else DeviceContext.cpu().enqueue_create_host_buffer[dtype](
+            length_in_elements
+        )
     )
 
     # Allocate device buffers. If we're doing a d2d transfer, then we need 2

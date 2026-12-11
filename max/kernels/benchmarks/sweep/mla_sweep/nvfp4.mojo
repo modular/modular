@@ -161,8 +161,9 @@ def _interleave_kernel(
     while i < Int(tokens) * 2 * k:
         var g, j = divmod(i, 2 * k)
         dst[unsafe_offset=i] = (
-            values[unsafe_offset=g * k + j] if j
-            < k else scales[unsafe_offset=g * k + j - k]
+            values[unsafe_offset=g * k + j]
+            if j < k
+            else scales[unsafe_offset=g * k + j - k]
         )
         i += _stride()
 

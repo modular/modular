@@ -274,8 +274,9 @@ def run_case[
     comptime K_BYTES = (K * 6) // 8
     comptime K_SCALES = K // 32
     comptime mfma_format = (
-        CDNA4F8F6F4MatrixFormat.FLOAT6_E2M3 if fmt
-        == FP6Format.E2M3 else CDNA4F8F6F4MatrixFormat.FLOAT6_E3M2
+        CDNA4F8F6F4MatrixFormat.FLOAT6_E2M3
+        if fmt == FP6Format.E2M3
+        else CDNA4F8F6F4MatrixFormat.FLOAT6_E3M2
     )
 
     var a_packed = ctx.enqueue_create_host_buffer[.uint8](M * K_BYTES)
@@ -369,8 +370,10 @@ def run_case[
     # partials in a different order again, hence the extra headroom.
     comptime ULP_F32 = 5.9604644775390625e-8
     comptime SPLIT_SLACK = 4.0 if num_splits > 1 else 1.0
-    var rel_tol = Float64(0.02) if out_dtype == DType.bfloat16 else (
-        Float64(16 * K) * ULP_F32 * SPLIT_SLACK
+    var rel_tol = (
+        Float64(0.02)
+        if out_dtype == DType.bfloat16
+        else (Float64(16 * K) * ULP_F32 * SPLIT_SLACK)
     )
 
     var mismatches = 0
@@ -428,8 +431,9 @@ def run_case_preb[
     comptime K_BYTES = (K * 6) // 8
     comptime K_SCALES = K // 32
     comptime mfma_format = (
-        CDNA4F8F6F4MatrixFormat.FLOAT6_E2M3 if fmt
-        == FP6Format.E2M3 else CDNA4F8F6F4MatrixFormat.FLOAT6_E3M2
+        CDNA4F8F6F4MatrixFormat.FLOAT6_E2M3
+        if fmt == FP6Format.E2M3
+        else CDNA4F8F6F4MatrixFormat.FLOAT6_E3M2
     )
 
     var a_packed = ctx.enqueue_create_host_buffer[DType.uint8](M * K_BYTES)
@@ -544,8 +548,10 @@ def run_case_preb[
     ctx.synchronize()
 
     comptime ULP_F32 = 5.9604644775390625e-8
-    var rel_tol = Float64(0.02) if out_dtype == DType.bfloat16 else (
-        Float64(16 * K) * ULP_F32
+    var rel_tol = (
+        Float64(0.02)
+        if out_dtype == DType.bfloat16
+        else (Float64(16 * K) * ULP_F32)
     )
 
     var mismatches = 0
@@ -915,8 +921,9 @@ def test_quantizer_feeds_matmul[
     )
 
     comptime mfma_format = (
-        CDNA4F8F6F4MatrixFormat.FLOAT6_E2M3 if fmt
-        == FP6Format.E2M3 else CDNA4F8F6F4MatrixFormat.FLOAT6_E3M2
+        CDNA4F8F6F4MatrixFormat.FLOAT6_E2M3
+        if fmt == FP6Format.E2M3
+        else CDNA4F8F6F4MatrixFormat.FLOAT6_E3M2
     )
     mxfp6_block_scaled_matmul_amd[mfma_format](
         TileTensor(c_d, row_major((M, Idx[N]))),

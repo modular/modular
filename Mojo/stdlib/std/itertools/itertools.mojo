@@ -159,9 +159,13 @@ struct _Product2[IteratorTypeA: Iterator, IteratorTypeB: Copyable & Iterator](
         # compute a * initial_b + b for lower and upper
 
         var a_bounds = self._inner_a.bounds()
-        var b_bounds = self._inner_b.bounds() if self._inner_a_elem else (
-            0,
-            Optional[Int](0),
+        var b_bounds = (
+            self._inner_b.bounds()
+            if self._inner_a_elem
+            else (
+                0,
+                Optional[Int](0),
+            )
         )
         var initial_b_bounds = self._initial_inner_b.bounds()
 

@@ -249,8 +249,9 @@ def test_index_tensor_CLIPVIT() raises:
         align_up(ref_layout.product(), simd_width_of[input_type]()),
     ](
         fill_with=lambda idx: (
-            input[Int(index_a[0]), Int(index_a[1]), idx % dim_2] if idx // dim_2
-            == 0 else input[Int(index_b[0]), Int(index_b[1]), idx % dim_2]
+            input[Int(index_a[0]), Int(index_a[1]), idx % dim_2]
+            if idx // dim_2 == 0
+            else input[Int(index_b[0]), Int(index_b[1]), idx % dim_2]
         )
     )
     var ref_output = TileTensor(ref_stack, ref_layout)

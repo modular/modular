@@ -113,8 +113,9 @@ struct SSDSampling(SSDRunObserver):
                 candidate_event.append(candidate_ns)
             for i in range(30):
                 var pair_label = (
-                    "SSD_AUTO_EVENT_PAIR," if grouped_mode
-                    == GROUPED_CB_AUTO else "SSD_GROUPED_EVENT_PAIR,"
+                    "SSD_AUTO_EVENT_PAIR,"
+                    if grouped_mode == GROUPED_CB_AUTO
+                    else "SSD_GROUPED_EVENT_PAIR,"
                 )
                 var order = "AB" if i % 2 == 0 else "BA"
                 print(
@@ -123,16 +124,19 @@ struct SSDSampling(SSDRunObserver):
             _record_samples(report, "off_event_mean", baseline_event)
             _record_samples(
                 report,
-                "auto_event_mean" if grouped_mode
-                == GROUPED_CB_AUTO else "on_event_mean",
+                "auto_event_mean"
+                if grouped_mode == GROUPED_CB_AUTO
+                else "on_event_mean",
                 candidate_event,
             )
             print(
-                "SSD_AUTO_EVENT_MEDIAN_NS,baseline_off," if grouped_mode
-                == GROUPED_CB_AUTO else "SSD_GROUPED_EVENT_MEDIAN_NS,baseline_false,",
+                "SSD_AUTO_EVENT_MEDIAN_NS,baseline_off,"
+                if grouped_mode == GROUPED_CB_AUTO
+                else "SSD_GROUPED_EVENT_MEDIAN_NS,baseline_false,",
                 _median_ns(baseline_event),
-                ",candidate_auto," if grouped_mode
-                == GROUPED_CB_AUTO else ",candidate_true,",
+                ",candidate_auto,"
+                if grouped_mode == GROUPED_CB_AUTO
+                else ",candidate_true,",
                 _median_ns(candidate_event),
                 sep="",
             )
@@ -168,8 +172,9 @@ struct SSDSampling(SSDRunObserver):
                 candidate_wall.append(candidate_ns)
             for i in range(30):
                 var pair_label = (
-                    "SSD_AUTO_WALL_PAIR," if grouped_mode
-                    == GROUPED_CB_AUTO else "SSD_GROUPED_WALL_PAIR,"
+                    "SSD_AUTO_WALL_PAIR,"
+                    if grouped_mode == GROUPED_CB_AUTO
+                    else "SSD_GROUPED_WALL_PAIR,"
                 )
                 var order = "AB" if i % 2 == 0 else "BA"
                 print(
@@ -178,16 +183,19 @@ struct SSDSampling(SSDRunObserver):
             _record_samples(report, "off_wall_mean", baseline_wall)
             _record_samples(
                 report,
-                "auto_wall_mean" if grouped_mode
-                == GROUPED_CB_AUTO else "on_wall_mean",
+                "auto_wall_mean"
+                if grouped_mode == GROUPED_CB_AUTO
+                else "on_wall_mean",
                 candidate_wall,
             )
             print(
-                "SSD_AUTO_WALL_MEDIAN_NS,baseline_off," if grouped_mode
-                == GROUPED_CB_AUTO else "SSD_GROUPED_WALL_MEDIAN_NS,baseline_false,",
+                "SSD_AUTO_WALL_MEDIAN_NS,baseline_off,"
+                if grouped_mode == GROUPED_CB_AUTO
+                else "SSD_GROUPED_WALL_MEDIAN_NS,baseline_false,",
                 _median_ns(baseline_wall),
-                ",candidate_auto," if grouped_mode
-                == GROUPED_CB_AUTO else ",candidate_true,",
+                ",candidate_auto,"
+                if grouped_mode == GROUPED_CB_AUTO
+                else ",candidate_true,",
                 _median_ns(candidate_wall),
                 sep="",
             )
@@ -395,7 +403,9 @@ def _benchmark_ssd_shape(
                     if has_prefill == (total_len > batch):
                         _bench_ssd[
                             SPLIT if has_prefill else DEC_SPLIT,
-                            CH_PER_THREAD=CHANNELS if has_prefill else DEC_CHANNELS,
+                            CH_PER_THREAD=CHANNELS
+                            if has_prefill
+                            else DEC_CHANNELS,
                             prefill=has_prefill,
                             paired=True,
                         ](

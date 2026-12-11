@@ -341,14 +341,14 @@ def _batched_matmul_cpu_impl[
         ceildiv(m * n * k * batch_size, get_min_task_size()), batch_size
     )
     # Prevent parallelizing matmul with too many threads.
-    var max_num_tasks_matmul = get_matmul_num_tasks[
-        a_type, b_type, accum_type, simd_width_of[accum_type](), True
-    ](m, n, k, num_threads) if get_kernel_type(
-        m, n, k
-    ) else get_matmul_num_tasks[
-        a_type, b_type, accum_type, simd_width_of[accum_type](), False
-    ](
-        m, n, k, num_threads
+    var max_num_tasks_matmul = (
+        get_matmul_num_tasks[
+            a_type, b_type, accum_type, simd_width_of[accum_type](), True
+        ](m, n, k, num_threads)
+        if get_kernel_type(m, n, k)
+        else get_matmul_num_tasks[
+            a_type, b_type, accum_type, simd_width_of[accum_type](), False
+        ](m, n, k, num_threads)
     )
 
     # Define temporary variables to hold num_tasks under testing.
@@ -717,9 +717,9 @@ def naive_batched_matmul_kernel[
     def entry(z: Int) {var}:
         var val = Scalar[accum_type](0)
         for ki in range(k):
-            var b_val = b_tensor[z, x, ki] if transpose_b else b_tensor[
-                z, ki, x
-            ]
+            var b_val = (
+                b_tensor[z, x, ki] if transpose_b else b_tensor[z, ki, x]
+            )
             val += (
                 a_tensor[z, y, ki].cast[accum_type]() * b_val.cast[accum_type]()
             )
@@ -2822,8 +2822,9 @@ def _batched_matmul_dynamic_scaled_fp8_impl[
             k_scale_granularity,
         )
         comptime swizzle = (
-            TensorMapSwizzle.SWIZZLE_128B if k_scale_granularity
-            == 128 else TensorMapSwizzle.SWIZZLE_64B
+            TensorMapSwizzle.SWIZZLE_128B
+            if k_scale_granularity == 128
+            else TensorMapSwizzle.SWIZZLE_64B
         )
 
         bmm_sm100_blockwise_scaled_fp8[

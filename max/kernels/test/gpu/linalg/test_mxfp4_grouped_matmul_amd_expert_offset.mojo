@@ -90,9 +90,9 @@ def test_expert_offset_beyond_int32[
     var total_tokens = num_active * tokens_per_expert
 
     comptime path = (
-        "preshuffled persistent" if persistent else (
-            "preshuffled direct" if preshuffled else "row-major"
-        )
+        "preshuffled persistent"
+        if persistent
+        else ("preshuffled direct" if preshuffled else "row-major")
     )
     print(
         t"  expert-offset regression ( {path} ): experts= {NUM_EXPERTS}  N="

@@ -425,8 +425,9 @@ trait TileTensorable(Tensor):
     def to_tile_tensor[
         dtype: DType = Self.dtype,
         *,
-        mut: Bool = True if conforms_to(Self, Output)
-        | conforms_to(Self, MutableInput) else Self.mut,
+        mut: Bool = True
+        if conforms_to(Self, Output) | conforms_to(Self, MutableInput)
+        else Self.mut,
     ](
         self,
         out result: TileTensor[

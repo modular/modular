@@ -247,8 +247,9 @@ def _linear_plan[
         if d < INDEX_WARP and d - INDEX_LANE >= _WARP_LANE_BITS:
             return _no_plan()
         var t = (
-            d - INDEX_LANE if d
-            < INDEX_WARP else _WARP_LANE_BITS + d - INDEX_WARP
+            d - INDEX_LANE
+            if d < INDEX_WARP
+            else _WARP_LANE_BITS + d - INDEX_WARP
         )
         if t >= nt or thread_play[t] >= 0:
             return _no_plan()

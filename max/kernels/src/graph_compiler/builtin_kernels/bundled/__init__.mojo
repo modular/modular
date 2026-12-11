@@ -839,8 +839,9 @@ struct BundledAllReduceAddRMSNormQuantFP8:
         var scales_size_bytes = (
             align_up(
                 rows_per_rank * size_of[scales_type](), pessimistic_simd_width
-            ) if output_type
-            != dtype else 0
+            )
+            if output_type != dtype
+            else 0
         )
         var residual_size_bytes = cols * rows_per_rank * size_of[dtype]()
 

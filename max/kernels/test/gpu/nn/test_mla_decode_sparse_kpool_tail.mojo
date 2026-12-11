@@ -503,9 +503,11 @@ def run_case[
                 norm_r += r * r
                 norm_diff += (a - r) * (a - r)
                 max_err = max(max_err, abs(a - r))
-            var cos = dot / sqrt(
-                norm_a * norm_r
-            ) if norm_a * norm_r > 0 else Float64(0)
+            var cos = (
+                dot / sqrt(norm_a * norm_r)
+                if norm_a * norm_r > 0
+                else Float64(0)
+            )
             var rel = sqrt(norm_diff / norm_r) if norm_r > 0 else Float64(0)
             min_cos = min(min_cos, cos)
             if rel > max_rel:

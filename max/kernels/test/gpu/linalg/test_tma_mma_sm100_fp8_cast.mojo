@@ -229,12 +229,14 @@ def tma_umma_kernel_sgs[
     comptime b_stride10 = type_of(b_smem_layout).static_stride[2]
     comptime b_stride11 = type_of(b_smem_layout).static_stride[3]
     comptime bSBO = (
-        b_stride01 if b_k_major
-        or b_swizzle == TensorMapSwizzle.SWIZZLE_NONE else b_stride11
+        b_stride01
+        if b_k_major or b_swizzle == TensorMapSwizzle.SWIZZLE_NONE
+        else b_stride11
     ) * size_of[b_smem_type]()
     comptime bLBO = (
-        b_stride11 if b_k_major
-        or b_swizzle == TensorMapSwizzle.SWIZZLE_NONE else b_stride01
+        b_stride11
+        if b_k_major or b_swizzle == TensorMapSwizzle.SWIZZLE_NONE
+        else b_stride01
     ) * size_of[b_smem_type]()
 
     var adesc = MMASmemDescriptor.create[aSBO, aLBO, a_swizzle](

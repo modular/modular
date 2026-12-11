@@ -323,20 +323,28 @@ def bench_rms_norm_gemm_pdl[
     comptime for v in range(NUM_VARIANTS):
         comptime solo = v >= NUM_PAIRS
         comptime norm_pdl = (
-            PDLLevel.OFF if v == 0
-            or solo else PDLLevel.OVERLAP_AT_END if v
-            <= 2 else PDLLevel.OVERLAP_AT_BEGINNING
+            PDLLevel.OFF
+            if v == 0 or solo
+            else PDLLevel.OVERLAP_AT_END
+            if v <= 2
+            else PDLLevel.OVERLAP_AT_BEGINNING
         )
         comptime gemm_pdl = PDLLevel.OFF if v == 0 or solo else PDLLevel.ON
         comptime use_pf = v == 2 or v == 4
         comptime vname = (
-            "pair_none" if v
-            == 0 else "pair_baseline_today" if v
-            == 1 else "pair_end_prefetch" if v
-            == 2 else "pair_early_launch" if v
-            == 3 else "pair_early_prefetch" if v
-            == 4 else "norm_only" if v
-            == 5 else "gemm_only"
+            "pair_none"
+            if v == 0
+            else "pair_baseline_today"
+            if v == 1
+            else "pair_end_prefetch"
+            if v == 2
+            else "pair_early_launch"
+            if v == 3
+            else "pair_early_prefetch"
+            if v == 4
+            else "norm_only"
+            if v == 5
+            else "gemm_only"
         )
 
         @inline(.always)

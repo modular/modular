@@ -127,10 +127,14 @@ def check_mask[dtype: DType, width: Int](ctx: DeviceContext) raises:
 
     for r in range(NUM_CASES):
         for lane in range(width):
-            var expected = input_host[r * width + lane] if (
-                cases[r][0] < cases[r][2]
-                and UInt32(cases[r][1]) + UInt32(lane) < UInt32(cases[r][3])
-            ) else min_or_neg_inf[dtype]()
+            var expected = (
+                input_host[r * width + lane]
+                if (
+                    cases[r][0] < cases[r][2]
+                    and UInt32(cases[r][1]) + UInt32(lane) < UInt32(cases[r][3])
+                )
+                else min_or_neg_inf[dtype]()
+            )
             var actual = output_host[r * (width + 1) + lane]
             comptime if dtype.is_floating_point():
                 if isnan(expected):

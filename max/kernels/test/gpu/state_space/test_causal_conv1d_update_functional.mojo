@@ -32,8 +32,9 @@ def _run[
     var state_elements = batch * channels * state_len
     var source_channel_stride = state_len * 2 + 3 if strided else state_len
     var source_batch_stride = (
-        channels * source_channel_stride
-        + 5 if strided else channels * state_len
+        channels * source_channel_stride + 5
+        if strided
+        else channels * state_len
     )
     var source_inner_stride = 2 if strided else 1
     var dest_channel_stride = state_len * 3 + 2 if strided else state_len

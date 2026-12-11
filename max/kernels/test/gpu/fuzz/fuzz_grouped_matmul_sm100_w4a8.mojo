@@ -504,8 +504,8 @@ def run_one_case(
                         for k in range(kb, kb + SF_VECTOR_SIZE):
                             var av = a_host[m, k].cast[.float32]()
                             var packed = Int(b_host[expert_id, n, k // 2])
-                            var nibble = (packed >> 4) if k % 2 else (
-                                packed & 0xF
+                            var nibble = (
+                                (packed >> 4) if k % 2 else (packed & 0xF)
                             )
                             block += av * E2M1_TO_FLOAT32[nibble]
                         acc += block * sfa * sfb

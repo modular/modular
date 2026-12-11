@@ -219,7 +219,9 @@ struct SM100MHADepth512[
             TensorMapSwizzle.SWIZZLE_128B,
             BM=Self.config.BM,
             BN=Self.config.ov_depth,
-            middle_dim=Self.config.num_kv_heads if Self.fuse_gqa else Self.config.num_q_heads,
+            middle_dim=Self.config.num_kv_heads
+            if Self.fuse_gqa
+            else Self.config.num_q_heads,
             group=Self.config.group if Self.fuse_gqa else 1,
             # Single issuer, no combine (depth_splits=1): full-depth box, one
             # batched rank-5 TMA. Must match dispatch.mojo's store.
@@ -338,8 +340,9 @@ struct SM100MHADepth512[
                 warpgroup_reg_alloc[num_reg_softmax]()
                 var seq_info: SeqInfo = get_seq_info[
                     Self.PairBM_mask,
-                    Self.num_q_heads
-                    // Self.group if Self.fuse_gqa else Self.num_q_heads,
+                    Self.num_q_heads // Self.group
+                    if Self.fuse_gqa
+                    else Self.num_q_heads,
                     Self.MaskType == CausalMask,
                     pair_cta=True,
                 ](batch_size, max_seq_len, valid_length, partition)
@@ -398,8 +401,9 @@ struct SM100MHADepth512[
 
                 var seq_info: SeqInfo = get_seq_info[
                     Self.PairBM_mask,
-                    Self.num_q_heads
-                    // Self.group if Self.fuse_gqa else Self.num_q_heads,
+                    Self.num_q_heads // Self.group
+                    if Self.fuse_gqa
+                    else Self.num_q_heads,
                     Self.MaskType == CausalMask,
                     pair_cta=True,
                 ](batch_size, max_seq_len, valid_length, partition)
@@ -436,8 +440,9 @@ struct SM100MHADepth512[
 
                 var seq_info: SeqInfo = get_seq_info[
                     Self.PairBM_mask,
-                    Self.num_q_heads
-                    // Self.group if Self.fuse_gqa else Self.num_q_heads,
+                    Self.num_q_heads // Self.group
+                    if Self.fuse_gqa
+                    else Self.num_q_heads,
                     Self.MaskType == CausalMask,
                     pair_cta=True,
                 ](batch_size, max_seq_len, valid_length, partition)
@@ -478,8 +483,9 @@ struct SM100MHADepth512[
 
                 var seq_info: SeqInfo = get_seq_info[
                     Self.PairBM_mask,
-                    Self.num_q_heads
-                    // Self.group if Self.fuse_gqa else Self.num_q_heads,
+                    Self.num_q_heads // Self.group
+                    if Self.fuse_gqa
+                    else Self.num_q_heads,
                     Self.MaskType == CausalMask,
                     pair_cta=True,
                 ](batch_size, max_seq_len, valid_length, partition)

@@ -28,9 +28,9 @@ comptime nvdisasm_env = "MODULAR_NVDISASM_PATH"
 # A target the test is not built for, so `ptxas` running for the host's GPU
 # fails the check on every runner.
 comptime other_arch: StaticString = (
-    "sm_90a" if default_accelerator()._eq_triple_and_arch[
-        get_gpu_target["sm_80"]()
-    ]() else "sm_80"
+    "sm_90a"
+    if default_accelerator()._eq_triple_and_arch[get_gpu_target["sm_80"]()]()
+    else "sm_80"
 )
 
 

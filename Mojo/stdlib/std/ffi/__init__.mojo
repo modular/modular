@@ -684,11 +684,15 @@ struct _DLHandle(Boolable, ImplicitlyCopyable, RegisterPassable):
         var handle = dlopen(file, Int32(flags))
         if not handle:
             var error_message = dlerror()
-            var message = StringSpan(
-                unsafe_from_utf8=CStringSpan(
-                    unsafe_from_ptr=error_message.value().as_imm()
+            var message = (
+                StringSpan(
+                    unsafe_from_utf8=CStringSpan(
+                        unsafe_from_ptr=error_message.value().as_imm()
+                    )
                 )
-            ) if error_message else {}
+                if error_message
+                else {}
+            )
             raise Error("dlopen failed: ", message)
         return _DLHandle(handle)
 

@@ -377,9 +377,11 @@ struct PyMethodDef(Defaultable, ImplicitlyCopyable):
         #   type, similar to `get_linkage_name()`?
 
         var with_kwargs = func.isa[PyCFunctionWithKeywords]()
-        var func_ptr = _fn_ptr_as_opaque(
-            func[PyCFunctionWithKeywords]
-        ) if with_kwargs else _fn_ptr_as_opaque(func[PyCFunction])
+        var func_ptr = (
+            _fn_ptr_as_opaque(func[PyCFunctionWithKeywords])
+            if with_kwargs
+            else _fn_ptr_as_opaque(func[PyCFunction])
+        )
 
         var flags = c_int(
             METH_VARARGS

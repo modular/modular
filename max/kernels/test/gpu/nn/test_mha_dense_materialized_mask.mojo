@@ -84,8 +84,9 @@ def test_dense_materialized_mask[dtype: DType, mask_rank: Int]() raises:
                 for j in range(seq_len):
                     # Every row has visible keys; rank 4 varies by head too.
                     mask_host[b, h, i, j] = (
-                        Float32(MASK_VALUE) if (b + h + i + j) % 3
-                        == 0 else Float32(j - i + h) * 0.25
+                        Float32(MASK_VALUE)
+                        if (b + h + i + j) % 3 == 0
+                        else Float32(j - i + h) * 0.25
                     )
 
     _ = output.host_tensor().fill(-17)

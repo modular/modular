@@ -1680,15 +1680,21 @@ def _slice_to_py_object_ptr(slice: Slice) -> PyObjectPtr:
 
     """
     ref cpy = Python().cpython()
-    var start = cpy.PyLong_FromSsize_t(
-        c_ssize_t(slice.start.value())
-    ) if slice.start else cpy.Py_None()
-    var stop = cpy.PyLong_FromSsize_t(
-        c_ssize_t(slice.end.value())
-    ) if slice.end else cpy.Py_None()
-    var step = cpy.PyLong_FromSsize_t(
-        c_ssize_t(slice.step.value())
-    ) if slice.step else cpy.Py_None()
+    var start = (
+        cpy.PyLong_FromSsize_t(c_ssize_t(slice.start.value()))
+        if slice.start
+        else cpy.Py_None()
+    )
+    var stop = (
+        cpy.PyLong_FromSsize_t(c_ssize_t(slice.end.value()))
+        if slice.end
+        else cpy.Py_None()
+    )
+    var step = (
+        cpy.PyLong_FromSsize_t(c_ssize_t(slice.step.value()))
+        if slice.step
+        else cpy.Py_None()
+    )
     var res = cpy.PySlice_New(start, stop, step)
     cpy.Py_DecRef(start)
     cpy.Py_DecRef(stop)

@@ -775,12 +775,12 @@ def stsm_helper[
     ) * stsmx4_row_size
 
     var lane = lane_id()
-    var stsm_lane_offset = UInt32(
-        (lane & 15) * stride0 + (lane >> 4)
-    ) * 8 if not transpose_c else trans_st_matrix_layout.__call__[
-        linear_idx_type=.uint32
-    ](
-        Coord(lane)
+    var stsm_lane_offset = (
+        UInt32((lane & 15) * stride0 + (lane >> 4)) * 8
+        if not transpose_c
+        else trans_st_matrix_layout.__call__[linear_idx_type=.uint32](
+            Coord(lane)
+        )
     )
 
     # Assume the dst tile has 16 rows and only use stsm in N dim.
@@ -1132,13 +1132,15 @@ def multi_stage_store_C[
         var lane = lane_id()
 
         comptime TMA_BM = (
-            c_smem_layout_t.static_shape[0] if MMA_M == 256
-            or cta_group == 1 else BM
+            c_smem_layout_t.static_shape[0]
+            if MMA_M == 256 or cta_group == 1
+            else BM
         )
 
         var elect_one_warp = (
-            warp_id == 0 if MMA_M == 256
-            or cta_group == 1 else umod(warp_id, 2) == 0
+            warp_id == 0
+            if MMA_M == 256 or cta_group == 1
+            else umod(warp_id, 2) == 0
         )
         # var coord_n_mma_m256 = work_tile_coord[1] * MMA_N + stage * stageN
         # var coord_n_mma_m128 = (
@@ -1150,8 +1152,9 @@ def multi_stage_store_C[
         )
 
         var coord_n = (
-            coord_n_mma_m256 if MMA_M == 256
-            or cta_group == 1 else coord_n_mma_m128
+            coord_n_mma_m256
+            if MMA_M == 256 or cta_group == 1
+            else coord_n_mma_m128
         )
 
         # A stage can start past the group's last row when MMA_N spans
@@ -1178,8 +1181,8 @@ def multi_stage_store_C[
                             ),
                         )
                 else:
-                    var c_smem_coord_m = 0 if MMA_M == 256 else ufloordiv(
-                        warp_id, 2
+                    var c_smem_coord_m = (
+                        0 if MMA_M == 256 else ufloordiv(warp_id, 2)
                     )
                     var c_smem_split = c_smem_tile.tile[TMA_BM, stageN](
                         c_smem_coord_m, 0
@@ -2378,8 +2381,9 @@ def _grouped_matmul_sm100_persistent[
     comptime c_n = out_n if MMA_M == 256 else split_n
     comptime c_tma_tile_shape = coord[c_m, c_n]
     comptime c_swizzle = TensorMapSwizzle.SWIZZLE_32B if transpose_c else (
-        TensorMapSwizzle.SWIZZLE_64B if width
-        == 32 else TensorMapSwizzle.SWIZZLE_32B
+        TensorMapSwizzle.SWIZZLE_64B
+        if width == 32
+        else TensorMapSwizzle.SWIZZLE_32B
     )
     # transpose_c => MMA_M == 256 is the same as (not transpose_c) or MMA_M == 256
     comptime assert (

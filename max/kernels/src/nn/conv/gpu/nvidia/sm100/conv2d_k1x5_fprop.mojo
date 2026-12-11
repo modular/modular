@@ -491,7 +491,9 @@ struct Conv2dFpropK1x5[
                         ),
                         filt_desc,
                         bars.unsafe_offset(Self.FULL + stage),
-                        (n0, kt * Self.BK) if Self.rscf_filter else (
+                        (n0, kt * Self.BK)
+                        if Self.rscf_filter
+                        else (
                             kt * Self.BK,
                             n0,
                         ),
@@ -591,9 +593,9 @@ struct Conv2dFpropK1x5[
                             transpose_b=False,
                         ]()
                         comptime for k in range(Self.BK // Self.MMA_K):
-                            var c_scale: UInt32 = 0 if (
-                                ks == 0 and g == 0 and k == 0
-                            ) else 1
+                            var c_scale: UInt32 = (
+                                0 if (ks == 0 and g == 0 and k == 0) else 1
+                            )
                             mma[1](
                                 a_slot + k * Self.MMA_K * Self.EB,
                                 b_slot + k * Self.MMA_K * Self.BN * Self.EB,

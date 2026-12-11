@@ -134,8 +134,10 @@ def gen_specs(n: Int) -> List[CaseSpec]:
         else:
             # Past the cluster shared-memory budget: single-block fallback.
             d = boundary_int(221185, 262144, 8192)
-        var k = 0 if Int(random_ui64(0, 1)) == 0 else boundary_int(
-            1, min(d, 1024), 32
+        var k = (
+            0
+            if Int(random_ui64(0, 1)) == 0
+            else boundary_int(1, min(d, 1024), 32)
         )
         var p_roll = Int(random_ui64(0, 3))
         var top_p_milli = 1000 if p_roll == 0 else Int(random_ui64(1, 1000))

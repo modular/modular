@@ -916,8 +916,9 @@ def kpool_expand_topk_kernel[
         var tail_idx = col - packed
         out_flat.store(
             (out_row + col,),
-            Int32(tail_start + tail_idx) if tail_idx
-            < tail_count else Int32(-1),
+            Int32(tail_start + tail_idx)
+            if tail_idx < tail_count
+            else Int32(-1),
         )
         col += KPOOL_EXPAND_BLOCK_SIZE
 

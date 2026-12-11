@@ -1014,8 +1014,10 @@ struct MlaPrefillV2[config: MlaConfigV2]:
             #   nope tile [4,2]: width_st=2 → sub_id = n*2 + kk
             #   rope tile [4,1]: width_st=1 → sub_id = n  (in the rope view)
             def _sub_id(i: Int) -> Int:
-                return _frag_n(i) if _is_rope(i) else (
-                    _frag_n(i) * _N_NOPE + _frag_kc(i)
+                return (
+                    _frag_n(i)
+                    if _is_rope(i)
+                    else (_frag_n(i) * _N_NOPE + _frag_kc(i))
                 )
 
             _ = att_block.fill(0)

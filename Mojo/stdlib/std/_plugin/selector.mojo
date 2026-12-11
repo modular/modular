@@ -66,9 +66,9 @@ struct PluginSelector[
     comptime ForTargetOrDefault[
         target: _TargetType, Default: Self.Trait
     ]: Self.Trait = (
-        Default if not _index_lt[
-            Self._index_or_length[target], Self._length
-        ]() else Self.PluginTypes._GetTypeAtIndex[Self._index_or_length[target]]
+        Default
+        if not _index_lt[Self._index_or_length[target], Self._length]()
+        else Self.PluginTypes._GetTypeAtIndex[Self._index_or_length[target]]
     )
     """Yields the plugin matching `target`, or `Default` when none does.
 
@@ -139,9 +139,9 @@ struct TargetPluginSelector[
     comptime _plugin_list_mlir_type = TypeList[Trait=AnyType]._mlir_type
 
     comptime selected: Self.Trait = (
-        Self.Default if not _index_lt[
-            Self._index, Self.Plugins._raw_length
-        ]() else downcast[Self.Plugins._GetTypeAtIndex[Self._index], Self.Trait]
+        Self.Default
+        if not _index_lt[Self._index, Self.Plugins._raw_length]()
+        else downcast[Self.Plugins._GetTypeAtIndex[Self._index], Self.Trait]
     )
     """Yields the matching plugin implementation of `Trait` for `target` if one
     is defined, otherwise yields `Default`."""

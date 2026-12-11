@@ -24,8 +24,9 @@ from std.sys.info import _accelerator_arch, _current_target
 
 comptime _test_target = CompilationTarget[
     _mlir_value=(
-        _current_target() if _accelerator_arch()
-        == "" else default_accelerator()._mlir_value
+        _current_target()
+        if _accelerator_arch() == ""
+        else default_accelerator()._mlir_value
     )
 ]()
 

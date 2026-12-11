@@ -75,8 +75,9 @@ comptime _fallback_plugin[target: CompilationTarget]: MaxPlugin = (
 """The MAX plugin for a target whose payload names none."""
 
 comptime _max_plugin[target: CompilationTarget]: MaxPlugin = (
-    _fallback_plugin[target] if _payload_plugin[target]
-    == _NoMaxPlugin else _payload_plugin[target]
+    _fallback_plugin[target]
+    if _payload_plugin[target] == _NoMaxPlugin
+    else _payload_plugin[target]
 )
 """The MAX plugin selected for `target`, before specialization."""
 

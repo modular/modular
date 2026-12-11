@@ -1124,8 +1124,9 @@ def get_conv_num_partitions[
 
     # Do not partition channels when num_groups > 1.
     var max_num_channel_tasks = (
-        max(conv_shape.c // min_c_per_task, 1) if conv_shape.num_groups == 1
-        and conv_shape.rank == 2 else 1
+        max(conv_shape.c // min_c_per_task, 1)
+        if conv_shape.num_groups == 1 and conv_shape.rank == 2
+        else 1
     )
     var num_channel_tasks = min(
         max_num_channel_tasks,

@@ -350,7 +350,9 @@ def _fp8_index_body[
         MMA_N=MMA_N,
         BK=depth,
         a_tmem=False,
-        mma_kind=UMMAKind.KIND_F8F6F4 if dtype.is_float8() else UMMAKind.KIND_F16,
+        mma_kind=UMMAKind.KIND_F8F6F4
+        if dtype.is_float8()
+        else UMMAKind.KIND_F16,
         swizzle_a=SW,
         swizzle_b=SW,
         transpose_b=True,
@@ -1056,8 +1058,9 @@ def fp8_index_score_sm100[
         var to_prefill = UNIFY
         comptime if num_heads == 64:
             comptime min_tiles = (
-                _PREFILL_MIN_TOKEN_TILES if num_heads
-                == 64 else _PREFILL_MIN_TOKEN_TILES_NH32
+                _PREFILL_MIN_TOKEN_TILES
+                if num_heads == 64
+                else _PREFILL_MIN_TOKEN_TILES_NH32
             )
             to_prefill = token_tiles >= min_tiles
             comptime if num_heads == 32:

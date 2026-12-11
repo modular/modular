@@ -560,13 +560,13 @@ def main() raises:
     var ping_pong_label = "ping_pong " if run_ping_pong else ""
     var four_wave_label = "4wave " if run_4wave else ""
     var vendor_label = "vendor " if run_vendor else ""
-    var split_k_label = String(
-        "4wave_split_k(", num_splits, ") "
-    ) if run_4wave_split_k else ""
+    var split_k_label = (
+        String("4wave_split_k(", num_splits, ") ") if run_4wave_split_k else ""
+    )
     var block_label = (
-        String(" bm/bn/bk=", bm_4wave, "/", bn_4wave, "/", bk_4wave) if bm_4wave
-        > 0
-        or bk_4wave > 0 else ""
+        String(" bm/bn/bk=", bm_4wave, "/", bn_4wave, "/", bk_4wave)
+        if bm_4wave > 0 or bk_4wave > 0
+        else ""
     )
     print(
         t"bench_amd_matmul:"

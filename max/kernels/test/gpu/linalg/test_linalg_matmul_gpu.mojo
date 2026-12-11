@@ -34,16 +34,14 @@ def _get_test_name[
         ") : ",
         shape_c[0].value(),
         (
-            "_dynamic"
-            + " x "
-            + String(shape_b[1]) if not shape_c.Ts[0].is_static_value else " x "
-            + String(shape_b[1])
+            "_dynamic" + " x " + String(shape_b[1])
+            if not shape_c.Ts[0].is_static_value
+            else " x " + String(shape_b[1])
         ),
         (
-            "_dynamic"
-            + " x "
-            + String(shape_a[1]) if not shape_b.Ts[1].is_static_value else " x "
-            + String(shape_a[1])
+            "_dynamic" + " x " + String(shape_a[1])
+            if not shape_b.Ts[1].is_static_value
+            else " x " + String(shape_a[1])
         ),
         "_dynamic" if not shape_a.Ts[1].is_static_value else "",
         ", ... ",

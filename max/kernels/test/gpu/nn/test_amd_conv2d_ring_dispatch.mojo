@@ -387,8 +387,9 @@ def main() raises:
                 F=96,
                 expect=RING_FCRS,
                 mode=mode,
-                expect_width=1 if mode
-                in (STORE_BIAS, COORD, STORE_NO_RESIDUAL) else 0,
+                expect_width=1
+                if mode in (STORE_BIAS, COORD, STORE_NO_RESIDUAL)
+                else 0,
             ](ctx, "30x30")
             run_case[
                 bf,
@@ -399,8 +400,9 @@ def main() raises:
                 F=96,
                 expect=RING_STAGED,
                 mode=mode,
-                expect_width=8 if mode
-                in (STORE_BIAS, COORD, STORE_NO_RESIDUAL) else 0,
+                expect_width=8
+                if mode in (STORE_BIAS, COORD, STORE_NO_RESIDUAL)
+                else 0,
             ](ctx, "240x416")
         # their neighbors take the old path and stay correct
         run_case[bf, N=1, H=31, W=31, C=96, F=96, expect=RING_NONE, mode=COORD](

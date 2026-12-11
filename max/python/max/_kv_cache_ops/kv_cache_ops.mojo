@@ -38,9 +38,9 @@ from nn.attention.gpu.mha_decode_partition_heuristic import (
 # the built-in table has no entry for takes the unknown target.
 comptime _CONTEXT_TARGET = CompilationTarget[
     _mlir_value=(
-        default_accelerator()
-        ._mlir_value if try_default_accelerator_succeeds() else CompilationTarget._unknown()
-        ._mlir_value
+        default_accelerator()._mlir_value
+        if try_default_accelerator_succeeds()
+        else CompilationTarget._unknown()._mlir_value
     )
 ]()
 

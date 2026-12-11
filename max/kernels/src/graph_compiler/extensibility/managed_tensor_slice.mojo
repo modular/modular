@@ -685,9 +685,9 @@ struct StaticTensorSpec[
     # -1 (UNKNOWN_VALUE) when any dim is dynamic, rather than multiplying the
     # dynamic dims' -1 through.
     comptime static_size: Int = (
-        Self.static_layout.static_product if Coord[
-            *Self.static_layout._shape_types
-        ].all_dims_known else -1
+        Self.static_layout.static_product
+        if Coord[*Self.static_layout._shape_types].all_dims_known
+        else -1
     )
 
     def get_internals(self) -> StaticTensorSpecInternal[Self.dtype, Self.rank]:
@@ -1047,8 +1047,9 @@ def _simd_load_at_flat_index[
                     # width a power of two. Lane `i` sits at `i * stride`, so
                     # the last lane stays inside the window.
                     comptime window_stride = (
-                        2 if _last_stride_value
-                        <= 2 else (4 if _last_stride_value <= 4 else 8)
+                        2
+                        if _last_stride_value <= 2
+                        else (4 if _last_stride_value <= 4 else 8)
                     )
                     comptime window = window_stride * simd_width
 

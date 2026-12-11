@@ -242,7 +242,9 @@ def kernel_4[
                     (
                         i * BK + k,
                         block_idx.x * BN,
-                    ) if transpose_b else (
+                    )
+                    if transpose_b
+                    else (
                         block_idx.x * BN,
                         i * BK + k,
                     ),

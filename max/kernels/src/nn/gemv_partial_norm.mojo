@@ -389,9 +389,9 @@ def gemv_partial_norm_kernel[
     if tid == 0:
         if is_last_block:
             fence[ordering=.acquire, scope=DEVICE_SCOPE]()
-        shmem[0, 0] = Scalar[accum_type](1) if is_last_block else Scalar[
-            accum_type
-        ](0)
+        shmem[0, 0] = (
+            Scalar[accum_type](1) if is_last_block else Scalar[accum_type](0)
+        )
 
     if is_normed_block:
         barrier()

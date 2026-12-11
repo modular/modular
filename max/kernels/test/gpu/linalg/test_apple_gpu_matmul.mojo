@@ -202,9 +202,11 @@ def _run_8x8_case[
         for j in range(N):
             var exp = Float32(0)
             for kk in range(K):
-                var bv = Float32(
-                    b_host[j * K + kk]
-                ) if transpose_b else Float32(b_host[kk * N + j])
+                var bv = (
+                    Float32(b_host[j * K + kk])
+                    if transpose_b
+                    else Float32(b_host[kk * N + j])
+                )
                 exp += Float32(a_host[i * K + kk]) * bv
             var got = Float32(d_host[i * N + j])
             if not _within_tol[c_type](got, exp):
@@ -315,9 +317,11 @@ def _run_8x8_bias_case[
         for j in range(N):
             var acc = Float32(0)
             for kk in range(K):
-                var bv = Float32(
-                    b_host[j * K + kk]
-                ) if transpose_b else Float32(b_host[kk * N + j])
+                var bv = (
+                    Float32(b_host[j * K + kk])
+                    if transpose_b
+                    else Float32(b_host[kk * N + j])
+                )
                 acc += Float32(a_host[i * K + kk]) * bv
             var exp = acc + Float32(bias_host[j])
             var got = Float32(d_host[i * N + j])
@@ -873,10 +877,12 @@ def _check_split_k_result[
     var pass_ = True
     for i in range(M):
         for j in range(N):
-            var exp = _host_matmul_nt[in_type, in_type](
-                a_ptr, b_ptr, M, N, K, i, j
-            ) if transpose_b else _host_matmul_nn[in_type, in_type](
-                a_ptr, b_ptr, M, N, K, i, j
+            var exp = (
+                _host_matmul_nt[in_type, in_type](a_ptr, b_ptr, M, N, K, i, j)
+                if transpose_b
+                else _host_matmul_nn[in_type, in_type](
+                    a_ptr, b_ptr, M, N, K, i, j
+                )
             )
             if len(bias) > 0:
                 exp += Float32(bias[j])

@@ -647,7 +647,9 @@ def moe_create_indices[
     ), "Creating MoE indices is only supported on GPU"
 
     comptime block_threads = (
-        _APPLE_BLOCK_THREADS if context.target.is_apple_gpu() else _BLOCK_THREADS
+        _APPLE_BLOCK_THREADS
+        if context.target.is_apple_gpu()
+        else _BLOCK_THREADS
     )
 
     with Trace[TraceLevel.OP, target=context.target.device_kind_label()](
@@ -821,7 +823,9 @@ def moe_create_indices_with_slots[
     ), "Creating MoE indices is only supported on GPU"
 
     comptime block_threads = (
-        _APPLE_BLOCK_THREADS if context.target.is_apple_gpu() else _BLOCK_THREADS
+        _APPLE_BLOCK_THREADS
+        if context.target.is_apple_gpu()
+        else _BLOCK_THREADS
     )
 
     with Trace[TraceLevel.OP, target=context.target.device_kind_label()](
@@ -3411,10 +3415,9 @@ pair; larger batches use shared-memory tiles."""
 comptime _router_gemv_num_splits[
     hidden_size: Int
 ] = 16 if hidden_size % 64 == 0 else (
-    8 if hidden_size % 32
-    == 0 else (
-        4 if hidden_size % 16 == 0 else (2 if hidden_size % 8 == 0 else 1)
-    )
+    8
+    if hidden_size % 32 == 0
+    else (4 if hidden_size % 16 == 0 else (2 if hidden_size % 8 == 0 else 1))
 )
 """The most hidden-dimension splits of the router GEMV, up to 16, that leave
 every slice a whole number of 4-wide vectors."""

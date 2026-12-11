@@ -194,9 +194,11 @@ struct FusedSwiGLUMatmulConfig[
                 mma_shape, cta_group, AB_swapped
             )
             if use_bias:
-                var bias_smem_dim = Int(self.block_tile_shape[0]) if (
-                    AB_swapped
-                ) else Int(mma_shape[1])
+                var bias_smem_dim = (
+                    Int(self.block_tile_shape[0])
+                    if (AB_swapped)
+                    else Int(mma_shape[1])
+                )
                 extra += 2 * bias_smem_dim * size_of[Self.c_type]() + 32
         var max_stages = (
             b200_smem - output_smem - clc_smem - mma_output_smem - extra

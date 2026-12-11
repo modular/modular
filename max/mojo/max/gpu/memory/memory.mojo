@@ -2931,8 +2931,9 @@ def _load_impl[
     comptime cache_operation = ".nc" if read_only else ""
 
     comptime cache_policy_inst = (
-        "" if cache_policy
-        == CacheOperation.ALWAYS else ("." + cache_policy_mnemonic)
+        ""
+        if cache_policy == CacheOperation.ALWAYS
+        else ("." + cache_policy_mnemonic)
     )
     comptime v_width = ("" if width == 1 else ".v" + _int_to_str[width]())
 

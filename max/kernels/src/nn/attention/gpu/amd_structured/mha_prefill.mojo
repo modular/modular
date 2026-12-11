@@ -126,8 +126,9 @@ __extension Attention:
         comptime KBufT = KVBuffer[
             kv_t=Self.k_t,
             mma_shape=Self.mma_shape,
-            swizzle=Swizzle(3, 0, 4) if Self.mma_shape[0]
-            == 32 else Optional[Swizzle](None),
+            swizzle=Swizzle(3, 0, 4)
+            if Self.mma_shape[0] == 32
+            else Optional[Swizzle](None),
             BN=Self.BN,
             WN=Self.WN,
             BK=Self.BK,

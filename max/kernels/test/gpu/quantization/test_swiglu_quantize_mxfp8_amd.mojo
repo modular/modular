@@ -108,8 +108,9 @@ def _fill_gate_up(mut values: List[Float32], m: Int, gate_N: Int):
                 v = 0.0
             if row == 7 and in_col // MXFP8_SF_VECTOR_SIZE == 1:
                 v = (
-                    2.0**10 if in_col % MXFP8_SF_VECTOR_SIZE
-                    == 31 else 2.0**-20
+                    2.0**10
+                    if in_col % MXFP8_SF_VECTOR_SIZE == 31
+                    else 2.0**-20
                 )
             values.append(v.cast[.bfloat16]().cast[.float32]())
 

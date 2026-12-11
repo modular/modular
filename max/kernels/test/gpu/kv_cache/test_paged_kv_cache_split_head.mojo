@@ -485,9 +485,11 @@ def test_split_cache[num_heads: Int](ctx: DeviceContext) raises:
                     var t = BN + r
                     for c in range(gran):
                         var d = j * gran + c
-                        var want = _v_val(b, h, t, d) if t < lengths[
-                            b
-                        ] else Scalar[dtype](0)
+                        var want = (
+                            _v_val(b, h, t, d)
+                            if t < lengths[b]
+                            else Scalar[dtype](0)
+                        )
                         assert_equal(
                             tile[j * BN * gran + r * gran + c].to_bits(),
                             want.to_bits(),

@@ -359,8 +359,9 @@ def dispatch_amd_4wave_conv3d[
             block_k_override if block_k_override > 0 else _BK_heuristic
         )
         comptime _K_padded = (
-            _K_padded_bk128 if _BK_chosen
-            == 128 else (_K_padded_bk64 if _BK_chosen == 64 else _K_padded_bk32)
+            _K_padded_bk128
+            if _BK_chosen == 128
+            else (_K_padded_bk64 if _BK_chosen == 64 else _K_padded_bk32)
         )
         var filter_fk_buf = ctx.enqueue_create_buffer[filter_type](
             _C_out * _K_padded
@@ -455,12 +456,14 @@ def dispatch_amd_4wave_conv3d[
                 # M-based heuristic.
                 comptime _BM_heuristic = (64 if _M_total_v <= 1024 else 128)
                 comptime _BM_static = (
-                    block_m_override if block_m_override
-                    > 0 else (_BM_table if _BM_table > 0 else _BM_heuristic)
+                    block_m_override
+                    if block_m_override > 0
+                    else (_BM_table if _BM_table > 0 else _BM_heuristic)
                 )
                 comptime _BN_static = (
-                    block_n_override if block_n_override
-                    > 0 else (_BN_table if _BN_table > 0 else _BM_static)
+                    block_n_override
+                    if block_n_override > 0
+                    else (_BN_table if _BN_table > 0 else _BM_static)
                 )
                 # `rows_per_iteration = BM/2` in the loader. The 3D
                 # m-decomposition needs `rows_per_iter // (H_out*W_out)

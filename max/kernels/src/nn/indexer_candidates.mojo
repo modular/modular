@@ -122,9 +122,11 @@ def _expand[
                     var take_min = ((index & stage) == 0) == (
                         (index & distance) == 0
                     )
-                    values[item] = min(
-                        values[item], partners[item]
-                    ) if take_min else max(values[item], partners[item])
+                    values[item] = (
+                        min(values[item], partners[item])
+                        if take_min
+                        else max(values[item], partners[item])
+                    )
         var base = start // Int32(block_kv)
         var pad = base + (last if count > 0 else Int32(0))
         comptime for item in range(items):
@@ -139,9 +141,9 @@ def _expand[
                 Int32(1),
                 Int32(block_kv),
             )
-            ends[unsafe_offset=row * Int(end_stride)] = (count - 1) * Int32(
-                block_kv
-            ) + fill if count > 0 else Int32(0)
+            ends[unsafe_offset=row * Int(end_stride)] = (
+                (count - 1) * Int32(block_kv) + fill if count > 0 else Int32(0)
+            )
 
 
 def indexer_expand_candidates[

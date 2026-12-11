@@ -702,8 +702,9 @@ struct BlockwiseFP8SwapAccumulator[
                                 a_sc[(g * Self.reps + r) * 2 + i] * b_scale[g]
                             )
                             var p = (
-                                upper[g * Self.half_size + e] if h
-                                == 0 else lower[g * Self.half_size + e]
+                                upper[g * Self.half_size + e]
+                                if h == 0
+                                else lower[g * Self.half_size + e]
                             )
                             self.acc[h * Self.half_size + e] += p * scale
 

@@ -1014,8 +1014,9 @@ def causal_conv1d_varlen_fwd_gpu[
             host_args=(x_fn, slot_fn),
             grid_dim=(
                 ceildiv(dim, _FWD_BLOCK_DIM * VEC),
-                batch if SEQ_PER_ROW else ceildiv(total_seqlen, _FWD_TILE_SEQ)
-                + batch,
+                batch
+                if SEQ_PER_ROW
+                else ceildiv(total_seqlen, _FWD_TILE_SEQ) + batch,
             ),
             block_dim=_FWD_BLOCK_DIM,
             attributes=pdl_launch_attributes(level),

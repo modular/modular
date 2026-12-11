@@ -155,8 +155,10 @@ def run_one_case(
     var lens = List[Int]()
     var total = 0
     for _ in range(batch):
-        var n = 1 if spec.max_len == 1 else Int(
-            random_ui64(0, UInt64(spec.max_len))
+        var n = (
+            1
+            if spec.max_len == 1
+            else Int(random_ui64(0, UInt64(spec.max_len)))
         )
         lens.append(n)
         total += n

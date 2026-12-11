@@ -559,9 +559,11 @@ def main() raises:
         arg_parse("init_type", "uniform_distribution")
     )
     # The reference is vendor BLAS, which Apple GPUs don't have.
-    var verify = arg_parse(
-        "verify", not default_accelerator().is_apple_gpu()
-    ) if not c_type.is_float8() else False
+    var verify = (
+        arg_parse("verify", not default_accelerator().is_apple_gpu())
+        if not c_type.is_float8()
+        else False
+    )
     comptime cache_busting = get_defined_bool["cache_busting", True]()
     comptime transpose_b = True
     comptime use_vendor_blas = get_defined_bool["use_vendor_blas", False]()

@@ -207,8 +207,9 @@ struct Struct_kv_cache_store_paged:
         )
         comptime if kv_params.is_split():
             var width = (
-                kv_params.k_head_size() if key_or_value
-                == 0 else kv_params.v_head_size
+                kv_params.k_head_size()
+                if key_or_value == 0
+                else kv_params.v_head_size
             )
             var row_width = Int(inputs.shape()[2].value())
             if row_width != width:

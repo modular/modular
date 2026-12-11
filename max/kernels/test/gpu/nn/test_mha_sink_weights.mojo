@@ -90,8 +90,9 @@ def test[
                 for k_idx in range(num_keys):
                     mask.store(
                         (b, h, q_idx, k_idx),
-                        0 if q_idx + num_keys - seq_len
-                        >= k_idx else min_or_neg_inf[mask_type](),
+                        0
+                        if q_idx + num_keys - seq_len >= k_idx
+                        else min_or_neg_inf[mask_type](),
                     )
 
     # Device pointers.

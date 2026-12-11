@@ -100,10 +100,9 @@ comptime config = MatmulConfig[dtype, dtype, dtype, True](
     num_accum_pipeline_stages=NUM_ACCUM_PIPELINE_STAGES,
     num_output_stages=NUM_OUTPUT_STAGES,
     num_split_k=NUM_SPLIT_K,
-    num_pipeline_stages=Optional[Int](
-        NUM_PIPELINE_STAGES
-    ) if NUM_PIPELINE_STAGES
-    > 0 else None,
+    num_pipeline_stages=Optional[Int](NUM_PIPELINE_STAGES)
+    if NUM_PIPELINE_STAGES > 0
+    else None,
 )
 
 

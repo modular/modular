@@ -51,8 +51,8 @@ def run_row[
     for i in range(NF + 2 * GUARD):
         fh[i] = 123 if i < GUARD or i >= GUARD + NF else 1
     for i in range(NO + 2 * GUARD):
-        oh[i] = 123 if i < GUARD or i >= GUARD + NO else bitcast[D](
-            UInt16(0x7E00)
+        oh[i] = (
+            123 if i < GUARD or i >= GUARD + NO else bitcast[D](UInt16(0x7E00))
         )
     ctx.enqueue_copy(ib, ih)
     ctx.enqueue_copy(fb, fh)

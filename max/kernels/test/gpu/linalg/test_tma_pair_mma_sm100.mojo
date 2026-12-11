@@ -286,7 +286,9 @@ def tma_umma_kernel_pair_cta[
             b_tma_op.async_multicast_load[cta_group](
                 b_smem_slice,
                 tma_mbar[0],
-                (i * BK, b_gmem_slice_coord) if transpose_b else (
+                (i * BK, b_gmem_slice_coord)
+                if transpose_b
+                else (
                     b_gmem_slice_coord,
                     i * BK,
                 ),

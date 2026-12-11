@@ -109,13 +109,17 @@ struct BufferPlanStats(ImplicitlyCopyable, Writable):
         self.requested = requested
 
     def write_to(self, mut writer: Some[Writer]):
-        var reuse_pct = Float64(self.num_reused) / Float64(
-            self.num_allocs
-        ) * 100 if self.num_allocs > 0 else Float64(0)
+        var reuse_pct = (
+            Float64(self.num_reused) / Float64(self.num_allocs) * 100
+            if self.num_allocs > 0
+            else Float64(0)
+        )
         var memory_saved = self.requested - self.watermark
-        var savings_pct = Float64(memory_saved) / Float64(
-            self.requested
-        ) * 100 if self.requested > 0 else Float64(0)
+        var savings_pct = (
+            Float64(memory_saved) / Float64(self.requested) * 100
+            if self.requested > 0
+            else Float64(0)
+        )
         t"""mgp.buffer.plan stats:
   Total Allocations: {self.num_allocs}
   Reused Allocations: {self.num_reused} ({reuse_pct}%)

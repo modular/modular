@@ -215,22 +215,26 @@ def tma_umma_kernel_ss[
     comptime a_stride1 = type_of(a_smem_layout).static_stride[1]
     comptime a_stride3 = type_of(a_smem_layout).static_stride[3]
     comptime aSBO = (
-        a_stride1 if a_k_major
-        or a_swizzle == TensorMapSwizzle.SWIZZLE_NONE else a_stride3
+        a_stride1
+        if a_k_major or a_swizzle == TensorMapSwizzle.SWIZZLE_NONE
+        else a_stride3
     ) * size_of[a_type]()
     comptime aLBO = (
-        a_stride3 if a_k_major
-        or a_swizzle == TensorMapSwizzle.SWIZZLE_NONE else a_stride1
+        a_stride3
+        if a_k_major or a_swizzle == TensorMapSwizzle.SWIZZLE_NONE
+        else a_stride1
     ) * size_of[a_type]()
     comptime b_stride1 = type_of(b_smem_layout).static_stride[1]
     comptime b_stride3 = type_of(b_smem_layout).static_stride[3]
     comptime bSBO = (
-        b_stride1 if b_k_major
-        or b_swizzle == TensorMapSwizzle.SWIZZLE_NONE else b_stride3
+        b_stride1
+        if b_k_major or b_swizzle == TensorMapSwizzle.SWIZZLE_NONE
+        else b_stride3
     ) * size_of[b_type]()
     comptime bLBO = (
-        b_stride3 if b_k_major
-        or b_swizzle == TensorMapSwizzle.SWIZZLE_NONE else b_stride1
+        b_stride3
+        if b_k_major or b_swizzle == TensorMapSwizzle.SWIZZLE_NONE
+        else b_stride1
     ) * size_of[b_type]()
 
     var adesc = MMASmemDescriptor.create[aSBO, aLBO, a_swizzle](
@@ -533,7 +537,9 @@ def tma_umma_kernel_ts[
             b_tma_op.async_copy(
                 b_smem_tile,
                 tma_mbar[0],
-                (i * BK, block_idx.x * BN) if transpose_b else (
+                (i * BK, block_idx.x * BN)
+                if transpose_b
+                else (
                     block_idx.x * BN,
                     i * BK,
                 ),

@@ -192,7 +192,9 @@ def mha_sm100_depth512_dispatch[
         output_swizzle_mode,
         BM=d512_config.BM,
         BN=d512_config.ov_depth,
-        middle_dim=d512_config.num_kv_heads if fuse_gqa else d512_config.num_q_heads,
+        middle_dim=d512_config.num_kv_heads
+        if fuse_gqa
+        else d512_config.num_q_heads,
         group=d512_config.group if fuse_gqa else 1,
         tma_blocks_per_op=store_blocks_per_op,
     ]

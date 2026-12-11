@@ -941,8 +941,9 @@ def layer_norm_quantize_dynamic_scaled_fp8[
         # On the warp tier a row owns its lane group, which is the whole warp
         # unless the tier packs short rows.
         comptime row_lanes = (
-            params.row_lanes if warp_tier
-            and params.row_lanes > 0 else WARP_SIZE
+            params.row_lanes
+            if warp_tier and params.row_lanes > 0
+            else WARP_SIZE
         )
         # A lane count below one scale group is compiled for run-time row
         # lengths but never launched: `num_cols` sets the row's lanes.
@@ -1017,8 +1018,9 @@ def layer_norm_quantize_dynamic_scaled_fp8[
                     .cast[scales_dtype]()
                 )
                 recip = (
-                    Scalar[accum](0.0) if group_max
-                    == 0.0 else 1.0 / scale.cast[accum]()
+                    Scalar[accum](0.0)
+                    if group_max == 0.0
+                    else 1.0 / scale.cast[accum]()
                 )
             else:
                 scale, recip = compute_dynamic_fp8_scale[out_dtype](
@@ -1285,8 +1287,9 @@ def rms_norm_quantize_dynamic_scaled_fp8_dual[
         # On the warp tier a row owns its lane group, which is the whole warp
         # unless the tier packs short rows.
         comptime row_lanes = (
-            params.row_lanes if warp_tier
-            and params.row_lanes > 0 else WARP_SIZE
+            params.row_lanes
+            if warp_tier and params.row_lanes > 0
+            else WARP_SIZE
         )
         # A lane count below one scale group is compiled for run-time row
         # lengths but never launched: `num_cols` sets the row's lanes.

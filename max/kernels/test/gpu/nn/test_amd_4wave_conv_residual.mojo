@@ -349,9 +349,9 @@ def test_conv_residual[
         W_out=W_out,
         beta=beta,
         apply_residual=has_residual and beta != 0.0,
-        compute_lambda_bias=Float32(0.5) if use_compute_lambda else Float32(
-            0.0
-        ),
+        compute_lambda_bias=Float32(0.5)
+        if use_compute_lambda
+        else Float32(0.0),
     )
 
     var output_host = ctx.enqueue_create_host_buffer[out_dtype](n_out)

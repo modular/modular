@@ -687,8 +687,9 @@ def wgmma_canonical_strides[
             0 if BMN == _CM_NUM_ROWS else _CM_NUM_ROWS * sw_K
         )
         comptime sub_stride11 = (
-            (0 if canonical_K == sw_K else BMN * sw_K) if swizzle_mode
-            == TensorMapSwizzle.SWIZZLE_NONE else _CM_ROW_BYTES // es
+            (0 if canonical_K == sw_K else BMN * sw_K)
+            if swizzle_mode == TensorMapSwizzle.SWIZZLE_NONE
+            else _CM_ROW_BYTES // es
         )
         return (_CM_NUM_ROWS, sub_stride01, sub_stride11)
 

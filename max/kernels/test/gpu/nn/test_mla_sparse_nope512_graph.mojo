@@ -237,19 +237,19 @@ def _run_arm[
 
     for r in range(rows):
         for d in range(row_depth):
-            blocks_h[r * row_depth + d] = cache_rows[
-                r * LATENT + d
-            ] if d < LATENT else Scalar[FP8](0)
+            blocks_h[r * row_depth + d] = (
+                cache_rows[r * LATENT + d] if d < LATENT else Scalar[FP8](0)
+            )
     for row in range(num_tokens * num_heads):
         for d in range(q_head_dim):
-            q_h[row * q_head_dim + d] = q[
-                row * QK_CONTENT + d
-            ] if d < QK_CONTENT else BFloat16(0)
+            q_h[row * q_head_dim + d] = (
+                q[row * QK_CONTENT + d] if d < QK_CONTENT else BFloat16(0)
+            )
     for t in range(num_tokens):
         for d in range(row_depth):
-            kv_h[t * row_depth + d] = kv_raw[
-                t * LATENT + d
-            ] if d < LATENT else BFloat16(0)
+            kv_h[t * row_depth + d] = (
+                kv_raw[t * LATENT + d] if d < LATENT else BFloat16(0)
+            )
     for p in range(total_pages):
         lut_h[p] = UInt32(p)
     for b in range(batch_size):
@@ -479,9 +479,11 @@ def _reference_token[
                         DType.float32
                     ]()
                 )
-            q_lat[c] = acc.cast[FP8]().cast[
-                DType.float64
-            ]() if quantized else Float64(acc)
+            q_lat[c] = (
+                acc.cast[FP8]().cast[DType.float64]()
+                if quantized
+                else Float64(acc)
+            )
         var m = Float64(-1e300)
         for j in range(n):
             var base = keys[j] * LATENT
@@ -590,9 +592,11 @@ def run_case[
         for pos in range(pages_per_batch * PAGE_SIZE):
             var r = b * pages_per_batch * PAGE_SIZE + pos
             for d in range(LATENT):
-                cache_rows[r * LATENT + d] = ctx_src[r * LATENT + d].cast[
-                    FP8
-                ]() if pos < cache_len else Scalar[FP8](0)
+                cache_rows[r * LATENT + d] = (
+                    ctx_src[r * LATENT + d].cast[FP8]()
+                    if pos < cache_len
+                    else Scalar[FP8](0)
+                )
 
     # Each query token sees positions [0, cache_len + s]; it keeps a random
     # top-2048 of them, or every one in random order when fewer are visible.

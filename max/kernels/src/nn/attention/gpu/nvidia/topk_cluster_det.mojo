@@ -321,8 +321,10 @@ def _dtopk_place[
             # The mask is the identity on a real key, which is in this
             # chunk; it keeps the load in bounds where the compiler hoists
             # it above the test, as it does in the one-rank instantiation.
-            var col = Int32(g) if cols_are_g else Int32(
-                Int(pairs[2 * ((g - rank * L) & (L - 1)) + 1])
+            var col = (
+                Int32(g)
+                if cols_are_g
+                else Int32(Int(pairs[2 * ((g - rank * L) & (L - 1)) + 1]))
             )
             sink.store(out_base + li + Int(above), col)
     # Slots past the selection.

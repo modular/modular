@@ -241,10 +241,12 @@ def ssd_scan_tile_channels(
     MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](Int32(128))
 )
 @__llvm_metadata(
-    `nvvm.minctasm`=SIMDLength(7) if (DSTATE // DSTATE_SPLIT) * CH_PER_THREAD
-    <= 16 else (
-        SIMDLength(4) if (DSTATE // DSTATE_SPLIT) * CH_PER_THREAD
-        <= 32 else SIMDLength(1)
+    `nvvm.minctasm`=SIMDLength(7)
+    if (DSTATE // DSTATE_SPLIT) * CH_PER_THREAD <= 16
+    else (
+        SIMDLength(4)
+        if (DSTATE // DSTATE_SPLIT) * CH_PER_THREAD <= 32
+        else SIMDLength(1)
     )
 )
 def mamba2_ssd_chunk_scan_varlen_fwd_inplace_gpu_dstate_split[

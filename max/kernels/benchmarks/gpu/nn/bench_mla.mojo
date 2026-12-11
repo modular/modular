@@ -88,8 +88,8 @@ def bench_decode[
     var np_selection: Optional[Int] = (
         None if num_partitions == 0 else num_partitions
     )
-    var np_label = String("auto") if num_partitions == 0 else String(
-        num_partitions
+    var np_label = (
+        String("auto") if num_partitions == 0 else String(num_partitions)
     )
 
     # For cache busting: calculate strides and larger buffer sizes.

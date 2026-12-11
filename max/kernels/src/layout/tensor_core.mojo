@@ -170,14 +170,15 @@ struct TensorCore[
     # Layout reference => https://github.com/NVIDIA/cutlass/blob/main/include/cute/atom/mma_traits_sm80.hpp#L44.
 
     comptime supported_fp32 = Self.in_type == DType.float32 and (
-        Self.shape
-        == shape_16x8x8 if is_nvidia_gpu() else Self.shape
-        == shape_16x16x4
+        Self.shape == shape_16x8x8
+        if is_nvidia_gpu()
+        else Self.shape == shape_16x16x4
     )
     """Whether float32 is supported for this tensor core configuration."""
     comptime supported_half = Self.in_type.is_half_float() and (
-        Self.shape
-        == shape_16x8x16 if is_nvidia_gpu() else (
+        Self.shape == shape_16x8x16
+        if is_nvidia_gpu()
+        else (
             Self.shape == shape_16x16x16
             or Self.shape == shape_16x16x32
             or Self.shape == shape_32x32x8
@@ -260,9 +261,9 @@ struct TensorCore[
                 return 1
             case .float64:
                 comptime assert (
-                    registers
-                    in (1, 2, 4, 8) if a_operand else registers
-                    in (1, 2, 4)
+                    registers in (1, 2, 4, 8)
+                    if a_operand
+                    else registers in (1, 2, 4)
                 )
                 return 1
             case .float16 | .bfloat16:

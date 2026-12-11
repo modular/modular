@@ -290,8 +290,9 @@ def depth512_mma[
                     kv_desc_v
                     + UInt32(kv_stage_bytes) * kv_pipeline.state.index(),
                     o_tmem,
-                    c_scale=UInt32(0) if is_first
-                    and pv_stage == 0 else UInt32(1),
+                    c_scale=UInt32(0)
+                    if is_first and pv_stage == 0
+                    else UInt32(1),
                     elect=e,
                 )
                 if e != 0:
@@ -314,8 +315,9 @@ def depth512_mma[
                     kv_desc_v
                     + UInt32(kv_stage_bytes) * kv_pipeline.state.index(),
                     o_hi_tmem,
-                    c_scale=UInt32(0) if is_first
-                    and pv_stage == 0 else UInt32(1),
+                    c_scale=UInt32(0)
+                    if is_first and pv_stage == 0
+                    else UInt32(1),
                     elect=e,
                 )
                 if e != 0:
@@ -353,8 +355,9 @@ def depth512_mma[
                     kv_desc_v
                     + UInt32(kv_stage_bytes) * kv_pipeline.state.index(),
                     o_tmem,
-                    c_scale=UInt32(0) if is_first
-                    and pv_stage == 0 else UInt32(1),
+                    c_scale=UInt32(0)
+                    if is_first and pv_stage == 0
+                    else UInt32(1),
                     elect=e,
                 )
                 if e != 0:

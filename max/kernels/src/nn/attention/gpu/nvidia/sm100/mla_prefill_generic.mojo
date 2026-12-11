@@ -342,13 +342,17 @@ __extension SM100MLA:
                 // Kernel1Q.config.fa4_config.num_q,
                 BN=Kernel1Q.config.fa4_config.ov_depth,
                 middle_dim=Kernel1Q.config.num_q_heads,
-                group=Kernel1Q.config.fa4_config.group if Kernel1Q.config.fa4_config.fuse_gqa else 1,
+                group=Kernel1Q.config.fa4_config.group
+                if Kernel1Q.config.fa4_config.fuse_gqa
+                else 1,
                 # Rebind target: must match the batched store the kernel built.
                 tma_blocks_per_op=o_store_tma_blocks_per_op[
                     Kernel1Q.output_dtype,
                     Kernel1Q.config.output_swizzle_mode,
                     Kernel1Q.config.fa4_config.ov_depth,
-                    Kernel1Q.config.fa4_config.group if Kernel1Q.config.fa4_config.fuse_gqa else 1,
+                    Kernel1Q.config.fa4_config.group
+                    if Kernel1Q.config.fa4_config.fuse_gqa
+                    else 1,
                     depth_splits=2,
                 ](),
             ]

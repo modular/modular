@@ -1810,20 +1810,24 @@ def TopKTopPSamplingFromProbKernel[
                                 var is_valid = idx < _d
 
                                 var gt_pivot_0 = probs_vec[j] > pivot_0
-                                probs_gt_pivot_0_values[j] = probs_vec[
-                                    j
-                                ] if gt_pivot_0 else 0.0
-                                probs_gt_pivot_0_counts[j] = Int32(1) if (
-                                    gt_pivot_0 and is_valid
-                                ) else Int32(0)
+                                probs_gt_pivot_0_values[j] = (
+                                    probs_vec[j] if gt_pivot_0 else 0.0
+                                )
+                                probs_gt_pivot_0_counts[j] = (
+                                    Int32(1)
+                                    if (gt_pivot_0 and is_valid)
+                                    else Int32(0)
+                                )
 
                                 var gt_pivot_1 = probs_vec[j] > pivot_1
-                                probs_gt_pivot_1_values[j] = probs_vec[
-                                    j
-                                ] if gt_pivot_1 else 0.0
-                                probs_gt_pivot_1_counts[j] = Int32(1) if (
-                                    gt_pivot_1 and is_valid
-                                ) else Int32(0)
+                                probs_gt_pivot_1_values[j] = (
+                                    probs_vec[j] if gt_pivot_1 else 0.0
+                                )
+                                probs_gt_pivot_1_counts[j] = (
+                                    Int32(1)
+                                    if (gt_pivot_1 and is_valid)
+                                    else Int32(0)
+                                )
 
                             thread_vc_0_total += ValueCount[.float32](
                                 probs_gt_pivot_0_values.reduce_add(),

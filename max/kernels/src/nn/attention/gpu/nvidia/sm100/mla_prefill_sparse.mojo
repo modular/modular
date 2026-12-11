@@ -138,8 +138,9 @@ struct MLAPrefillSparse[
     # packed CTA owns every head of its tokens.
     comptime PACK = Self.config.pack
     comptime NUM_Q_HEADS_PER_CTA = (
-        Self.config.num_q_heads if Self.PACK
-        > 1 else Self.config.num_q_heads // Self.config.cta_group
+        Self.config.num_q_heads
+        if Self.PACK > 1
+        else Self.config.num_q_heads // Self.config.cta_group
     )
     comptime TOKENS_PER_CTA = Self.PACK // Self.config.cta_group
     comptime NUM_Q_ROWS_PER_CTA = (
@@ -1791,8 +1792,9 @@ def mla_prefill_sparse[
         )
 
         comptime o_heads = (
-            config.num_q_heads if config.pack
-            > 1 else config.num_q_heads // config.cta_group
+            config.num_q_heads
+            if config.pack > 1
+            else config.num_q_heads // config.cta_group
         )
         var o_tma_op = create_tensor_tile[
             coord[o_heads, config.v_depth],

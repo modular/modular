@@ -526,13 +526,15 @@ def fa4_ws_store_o_f32[
     var lane = UInt32(lane_id())
     for row in range(warp_id, UInt32(config.BM), UInt32(num_warps)):
         var seq_off: UInt32 = (
-            row // UInt32(config.group)
-        ) if config.fuse_gqa else row
+            (row // UInt32(config.group)) if config.fuse_gqa else row
+        )
         if Int32(seq_off) >= num_output_rows:
             break
         var q_head: UInt32 = (
-            UInt32(config.group) * head_idx + row % UInt32(config.group)
-        ) if config.fuse_gqa else head_idx
+            (UInt32(config.group) * head_idx + row % UInt32(config.group))
+            if config.fuse_gqa
+            else head_idx
+        )
         var dst = o_partial.unsafe_offset(
             (Int(out_row_idx + seq_off) * config.num_q_heads + Int(q_head))
             * ov_depth
@@ -2792,8 +2794,9 @@ def fa4_softmax[
     var p_tmem: UInt32
     comptime if CrossP:
         p_tmem = tmem_addr + (
-            UInt32(config.TMEM_P0) if warp_group_idx
-            == UInt32(0) else UInt32(config.TMEM_P1)
+            UInt32(config.TMEM_P0)
+            if warp_group_idx == UInt32(0)
+            else UInt32(config.TMEM_P1)
         )
     else:
         p_tmem = s_tmem
@@ -3000,13 +3003,19 @@ def fa4_softmax[
                 # `score_row` at the `mask_row` closure). `thread_tile_row == row`
                 # for the non-WS BM=128 config, so this is identical there.
                 var _seq_off: UInt32 = (
-                    thread_tile_row // UInt32(group)
-                ) if fuse_gqa else thread_tile_row
+                    (thread_tile_row // UInt32(group))
+                    if fuse_gqa
+                    else thread_tile_row
+                )
                 if Int32(_seq_off) < num_output_rows:
                     var _qh: UInt32 = (
-                        UInt32(group) * head_idx
-                        + thread_tile_row % UInt32(group)
-                    ) if fuse_gqa else head_idx
+                        (
+                            UInt32(group) * head_idx
+                            + thread_tile_row % UInt32(group)
+                        )
+                        if fuse_gqa
+                        else head_idx
+                    )
                     var _token: UInt32 = gmem_row + cta_q_offset + _seq_off
                     var _lse: Scalar[accum_dtype]
                     comptime if use_fma:
@@ -3147,9 +3156,11 @@ def fa4_softmax[
                 if k_scale_off >= UInt32(k_scale_wrap):
                     k_scale_off -= UInt32(k_scale_wrap)
             else:
-                k_scale_off = (k_scale_off + UInt32(config.BN)) if (
-                    k_scale_off != UInt32(k_scale_wrap - config.BN)
-                ) else 0
+                k_scale_off = (
+                    (k_scale_off + UInt32(config.BN))
+                    if (k_scale_off != UInt32(k_scale_wrap - config.BN))
+                    else 0
+                )
         comptime if CrossP:
             # Cross-stage P early release: S{wg} is now fully read into `s`,
             # so signal both the MMA (may overwrite S{wg}) and the peer WG
@@ -4158,9 +4169,9 @@ def fa4_softmax[
             warp_group_idx * UInt32(2) + vote_phase
         ) * UInt32(4)
         if blasst_lane0:
-            blasst_vote[vote_base + blasst_warp_in_wg] = UInt8(
-                1
-            ) if would_skip else UInt8(0)
+            blasst_vote[vote_base + blasst_warp_in_wg] = (
+                UInt8(1) if would_skip else UInt8(0)
+            )
         # Strip only on the WG-unanimous vote (P@V is monolithic over the WG;
         # one warp skipping while a sibling keeps would multiply stale P).
         # Barrier id = warp_group_idx so the two WGs never cross-sync.
@@ -4244,10 +4255,9 @@ def fa4_softmax[
     # single-O (1Q wide-V): WG0 processes CONSECUTIVE tiles (WG1 no-op),
     # so it strides by BN like 2Q.
     comptime kv_row_stride: Int = (
-        2
-        * config.BN if (
-            config.num_q == 1 and not config.single_o
-        ) else config.BN
+        2 * config.BN
+        if (config.num_q == 1 and not config.single_o)
+        else config.BN
     )
 
     var diff: Float32

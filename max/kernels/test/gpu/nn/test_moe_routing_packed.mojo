@@ -123,8 +123,10 @@ def indices_mismatches[
     with routing.map_to_host() as r:
         for t in range(tokens):
             for j in range(top_k):
-                var e = skew - 1 if skew > 0 else Int(
-                    random_ui64(0, UInt64(global_experts - 1))
+                var e = (
+                    skew - 1
+                    if skew > 0
+                    else Int(random_ui64(0, UInt64(global_experts - 1)))
                 )
                 var x = Float32(random_float64())
                 ids.append(e)

@@ -710,10 +710,9 @@ struct SIMD[dtype: DType, length: SIMDLength](
     """The number of bits used to store each element."""
 
     comptime _to_int_vector = (
-        __mlir_deferred_type[
-            `i`, +Self._storage_bit_width.__mlir_index__()
-        ] if Self.length
-        == 1 else __mlir_deferred_type[
+        __mlir_deferred_type[`i`, +Self._storage_bit_width.__mlir_index__()]
+        if Self.length == 1
+        else __mlir_deferred_type[
             `vector<`,
             +Self.length._mlir_value,
             `xi`,

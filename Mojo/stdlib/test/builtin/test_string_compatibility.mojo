@@ -188,11 +188,15 @@ def _test_chained_operations(
     assert_equal(mixed, expected_mixed)
 
     # Complex conditional - fix type compatibility
-    var complex_cond = (string + static_string) if cond else (
-        static_string + String(string_slice)
+    var complex_cond = (
+        (string + static_string)
+        if cond
+        else (static_string + String(string_slice))
     )
-    var expected_complex = (String(string) + static_string) if cond else (
-        static_string + String(string_slice)
+    var expected_complex = (
+        (String(string) + static_string)
+        if cond
+        else (static_string + String(string_slice))
     )
     assert_equal(complex_cond, expected_complex)
 
@@ -277,8 +281,9 @@ def _test_list_comprehensions(
     # List comprehension with complex conditional logic and mixed types
     var test_strings: List[String] = ["short", "medium", "a", "long_string"]
     var categorized = [
-        "short" if s.byte_length()
-        < 6 else ("medium" if s.byte_length() < 11 else String("long"))
+        "short"
+        if s.byte_length() < 6
+        else ("medium" if s.byte_length() < 11 else String("long"))
         for s in test_strings
     ]
     assert_equal(categorized[0], "short")

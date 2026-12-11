@@ -254,8 +254,9 @@ def _ctopk_key0_bounds(b0: UInt32) -> Tuple[UInt32, UInt32]:
     var m = b0 - _CTOPK_KEY0_HALF if pos else _CTOPK_KEY0_HALF - 1 - b0
     var mlo = UInt32(0) if m == 0 else (_CTOPK_KEY0_LO + m) << 19
     var mhi = (
-        UInt32(0x7FFFFFFF) if m
-        == _CTOPK_KEY0_HALF - 1 else ((_CTOPK_KEY0_LO + m + 1) << 19) - 1
+        UInt32(0x7FFFFFFF)
+        if m == _CTOPK_KEY0_HALF - 1
+        else ((_CTOPK_KEY0_LO + m + 1) << 19) - 1
     )
     if pos:
         return (mlo | 0x80000000, mhi | 0x80000000)

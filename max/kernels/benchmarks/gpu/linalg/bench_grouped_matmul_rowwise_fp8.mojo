@@ -217,8 +217,9 @@ def bench_grouped_matmul_rowwise_fp8[
     # Keep the id short: kplot prints it as the x label, and the dtype names in
     # full push the token counts off the axis.
     comptime out_tag = (
-        "bf16" if c_type
-        == DType.bfloat16 else ("f32" if c_type == DType.float32 else "f16")
+        "bf16"
+        if c_type == DType.bfloat16
+        else ("f32" if c_type == DType.float32 else "f16")
     )
     var name = String(
         "fp8->",

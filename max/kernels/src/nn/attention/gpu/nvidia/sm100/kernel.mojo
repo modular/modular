@@ -270,7 +270,9 @@ struct SM100MHA2Q[
         # disjoint depth-column ranges).
         BM=Self.config.BM // Self.config.num_q,
         BN=Self.config.ov_depth,
-        middle_dim=Self.config.num_kv_heads if Self.fuse_gqa else Self.config.num_q_heads,
+        middle_dim=Self.config.num_kv_heads
+        if Self.fuse_gqa
+        else Self.config.num_q_heads,
         group=Self.config.group if Self.fuse_gqa else 1,
         tma_blocks_per_op=0,
     ]

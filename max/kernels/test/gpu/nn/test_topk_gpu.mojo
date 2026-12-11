@@ -247,8 +247,8 @@ def test_case_batched[
 
     comptime if PRINT_OUTPUT:
         var _msg1: String = "Top-K values"
-        var _msg2 = "Sample token index" if sampling else String(
-            "Top K indices"
+        var _msg2 = (
+            "Sample token index" if sampling else String("Top K indices")
         )
         print(_msg1, "and", _msg2, "output available in host pointers")
 

@@ -102,9 +102,9 @@ def _run_case[dtype: DType, width: Int](ctx: DeviceContext) raises:
     ctx.enqueue_copy(host_out, dev_out)
     ctx.synchronize()
     for i in range(count):
-        var expected = _value[dtype](i) if i < valid_elements else Scalar[
-            dtype
-        ](0)
+        var expected = (
+            _value[dtype](i) if i < valid_elements else Scalar[dtype](0)
+        )
         assert_equal(
             host_out[i].cast[.float32](),
             expected.cast[.float32](),

@@ -84,13 +84,15 @@ def run_case[
             num_partitions_in=Optional[Int](1),
             scales_ptr_override=Optional[MutPointer[Float32, MutAnyOrigin]](
                 external_scales
-            ) if scale_override
-            > 0 else None,
+            )
+            if scale_override > 0
+            else None,
         )
 
     var expected = (
-        Float32(2) if scale_override
-        < 0 else (Float32(1) if scale_override == 0 else Float32(1.25))
+        Float32(2)
+        if scale_override < 0
+        else (Float32(1) if scale_override == 0 else Float32(1.25))
     ).cast[.bfloat16]()
     var host = ctx.enqueue_create_host_buffer[.bfloat16](len(output))
     launch(ctx)

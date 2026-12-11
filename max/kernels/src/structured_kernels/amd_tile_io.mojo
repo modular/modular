@@ -1207,9 +1207,9 @@ def load_lds_fragment[
     # (mma_access_layout packs MMA_K elements per logical row).
     comptime smem_is_subtile = smem_stride > smem_cols
     comptime lds_row_stride = (
-        smem_stride if smem_is_subtile else (
-            smem_cols if dtype.is_float8() else MMA_K
-        )
+        smem_stride
+        if smem_is_subtile
+        else (smem_cols if dtype.is_float8() else MMA_K)
     )
 
     # Register stride: strided sub-tile (stride > cols) spaces fragments at
@@ -3220,12 +3220,14 @@ struct RegTileWriterLDS[
         # Thread grid dimensions (flat rows/cols in the thread grid).
         # Cols are in vector units (each = simd_width elements).
         comptime tgr = Self.thread_layout.static_shape[0] * (
-            1 if Self.thread_layout.flat_rank
-            == 2 else Self.thread_layout.static_shape[1]
+            1
+            if Self.thread_layout.flat_rank == 2
+            else Self.thread_layout.static_shape[1]
         )
         comptime tgc = (
-            Self.thread_layout.static_shape[1] if Self.thread_layout.flat_rank
-            == 2 else Self.thread_layout.static_shape[2]
+            Self.thread_layout.static_shape[1]
+            if Self.thread_layout.flat_rank == 2
+            else Self.thread_layout.static_shape[2]
             * Self.thread_layout.static_shape[3]
         )
 

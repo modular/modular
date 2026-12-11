@@ -886,10 +886,9 @@ def launch[
             # recovering bandwidth. Small rows run the native width.
             # A width limit (`max_simd_width`) caps the widening too.
             comptime wide_simd = (
-                effective_simd * _CPU_ILP_ACCUMULATORS if max_simd_width
-                == 0 else min(
-                    effective_simd * _CPU_ILP_ACCUMULATORS, max_simd_width
-                )
+                effective_simd * _CPU_ILP_ACCUMULATORS
+                if max_simd_width == 0
+                else min(effective_simd * _CPU_ILP_ACCUMULATORS, max_simd_width)
             )
             comptime if (
                 reduce_shaped

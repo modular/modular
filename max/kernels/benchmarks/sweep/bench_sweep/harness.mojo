@@ -360,9 +360,9 @@ struct TargetSweepHarness[target: CompilationTarget](Movable):
         )
         fields.add(
             "timing",
-            "device_events" if self.backend.device_events(
-                ctx
-            ) else "host_clock",
+            "device_events"
+            if self.backend.device_events(ctx)
+            else "host_clock",
         )
         self._check_throttle(ctx, "throttle_before", fields)
         self.note(fields^)

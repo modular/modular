@@ -874,8 +874,9 @@ def main() raises:
         for e in range(300):
             wide_ids.append(e)
             wide_tokens.append(
-                3 if e == 5
-                or e == 255 else (70 if e == 256 else (1 if e == 299 else 0))
+                3
+                if e == 5 or e == 255
+                else (70 if e == 256 else (1 if e == 299 else 0))
             )
         test[
             .bfloat16,

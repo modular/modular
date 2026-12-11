@@ -764,8 +764,9 @@ struct RelativeLogitsMask[
         else:
             inner = Self._causal.status(seq_id, tile_offset, tile_size)
         return (
-            TileMaskStatus.PARTIAL_MASK if inner
-            == TileMaskStatus.NO_MASK else inner
+            TileMaskStatus.PARTIAL_MASK
+            if inner == TileMaskStatus.NO_MASK
+            else inner
         )
 
     @inline(.always)

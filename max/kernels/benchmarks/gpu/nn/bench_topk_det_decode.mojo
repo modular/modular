@@ -131,9 +131,11 @@ def _run(
     var bounds = RowBoundsPtr(
         rebind[ImmPointer[Int32, ImmAnyOrigin]](bounds_buf.unsafe_ptr())
     )
-    var cs = cs_arg if cs_arg > 0 else topk_cluster_det_cluster_size[
-        B200.sm_count
-    ](rows)
+    var cs = (
+        cs_arg
+        if cs_arg > 0
+        else topk_cluster_det_cluster_size[B200.sm_count](rows)
+    )
 
     @inline(.always)
     @__allow_legacy_any_origin_fields

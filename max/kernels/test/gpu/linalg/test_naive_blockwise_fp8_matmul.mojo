@@ -56,12 +56,16 @@ def test_naive_blockwise_fp8_matmul[
     var a_scale_shape = Coord(
         ceildiv(K, BLOCK_SCALE_K), ceildiv(M, BLOCK_SCALE_M)
     )
-    var b_scale_shape = Coord(
-        ceildiv(N, BLOCK_SCALE_N),
-        ceildiv(K, BLOCK_SCALE_K),
-    ) if transpose_b else Coord(
-        ceildiv(K, BLOCK_SCALE_K),
-        ceildiv(N, BLOCK_SCALE_N),
+    var b_scale_shape = (
+        Coord(
+            ceildiv(N, BLOCK_SCALE_N),
+            ceildiv(K, BLOCK_SCALE_K),
+        )
+        if transpose_b
+        else Coord(
+            ceildiv(K, BLOCK_SCALE_K),
+            ceildiv(N, BLOCK_SCALE_N),
+        )
     )
 
     var a_size = M * K
@@ -108,11 +112,11 @@ def test_naive_blockwise_fp8_matmul[
                 var a_scale = a_scale_host[
                     _k // BLOCK_SCALE_K, _m // BLOCK_SCALE_M
                 ]
-                var b_scale = b_scale_host[
-                    _n // BLOCK_SCALE_N, _k // BLOCK_SCALE_K
-                ] if transpose_b else b_scale_host[
-                    _k // BLOCK_SCALE_K, _n // BLOCK_SCALE_N
-                ]
+                var b_scale = (
+                    b_scale_host[_n // BLOCK_SCALE_N, _k // BLOCK_SCALE_K]
+                    if transpose_b
+                    else b_scale_host[_k // BLOCK_SCALE_K, _n // BLOCK_SCALE_N]
+                )
                 var b_elem = b_host[_n, _k] if transpose_b else b_host[_k, _n]
                 res += (
                     a_host[_m, _k].cast[.float32]()

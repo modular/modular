@@ -377,10 +377,9 @@ def _heuristic_and_outliers_dispatch_impl[
                 num_clc_pipeline_stages=tuning_config.num_clc_pipeline_stages,
                 k_group_size=tuning_config.k_group_size,
                 num_split_k=tuning_config.num_split_k,
-                num_pipeline_stages=Optional(
-                    tuning_config.num_pipeline_stages
-                ) if tuning_config.num_pipeline_stages
-                > 0 else None,
+                num_pipeline_stages=Optional(tuning_config.num_pipeline_stages)
+                if tuning_config.num_pipeline_stages > 0
+                else None,
                 is_small_bn=tuning_config.is_small_bn,
             )
             # At decode M the GEMM is resident while its producer drains, so
@@ -388,8 +387,9 @@ def _heuristic_and_outliers_dispatch_impl[
             # also gains from prefetching its weights into L2 ahead of their
             # loads, which keeps more DRAM reads in flight than the ring does.
             comptime matmul_config = table_config.with_weight_prefetch(
-                l2_depth=4 if tuning_config.is_small_bn
-                and static_K >= 8192 else 0
+                l2_depth=4
+                if tuning_config.is_small_bn and static_K >= 8192
+                else 0
             ) if (
                 pdl_level > PDLLevel.OFF
                 and scaling_kind == UMMAKind.KIND_MXF8F6F4

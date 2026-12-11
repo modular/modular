@@ -142,7 +142,9 @@ def test_split_k_epilogue[
     comptime K_SCALES = K_static // SF_VECTOR_SIZE
     comptime N_ELEMS = M_static * N_static
     comptime _fmt = (
-        CDNA4F8F6F4MatrixFormat.FLOAT4_E2M1 if is_fp4 else CDNA4F8F6F4MatrixFormat.FLOAT8_E4M3
+        CDNA4F8F6F4MatrixFormat.FLOAT4_E2M1
+        if is_fp4
+        else CDNA4F8F6F4MatrixFormat.FLOAT8_E4M3
     )
 
     print(

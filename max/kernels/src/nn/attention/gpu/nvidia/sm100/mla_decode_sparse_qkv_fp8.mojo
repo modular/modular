@@ -338,7 +338,9 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
     # Q, K, V and P in SMEM, and the MMA kind: Q arrives in the dtype the
     # MMAs read.
     comptime ScalarArgsType = (
-        StaticTuple[Int64, 0] if Self.prepared_bounds else TileTensor[
+        StaticTuple[Int64, 0]
+        if Self.prepared_bounds
+        else TileTensor[
             DType.int64,
             RowMajorLayout[ComptimeInt[3]],
             MutAnyOrigin,
@@ -403,7 +405,9 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
     comptime NumKVBlocks = Self.z_row_elems // Self.KVBlockCols
     comptime NumVBlocks = Self.config.padded_depth // Self.KVBlockCols
     comptime kv_swizzle = (
-        TensorMapSwizzle.SWIZZLE_128B if Self.kv_sw128 else TensorMapSwizzle.SWIZZLE_64B
+        TensorMapSwizzle.SWIZZLE_128B
+        if Self.kv_sw128
+        else TensorMapSwizzle.SWIZZLE_64B
     )
     comptime KVStageElems = Self.NumKVBlocks * Self.KVBlockElems
     # A pair's P stage spans the whole pair tile per CTA row: this CTA's
@@ -454,11 +458,9 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
     # a BF16 stage, or the last packed-row-and-scale bytes of an FP8 one.
     comptime cvt_src_offset = (
         Self.KVStageElems
-        - Self.config.BN_QK
-        * (
-            Self.nvfp4_row_bytes + Self.nvfp4_sf_row_bytes
-        ) if Self.nvfp4_ring else Self.KVStageElems
-        // 2
+        - Self.config.BN_QK * (Self.nvfp4_row_bytes + Self.nvfp4_sf_row_bytes)
+        if Self.nvfp4_ring
+        else Self.KVStageElems // 2
     )
     # The linear front end's gather ring: one 64-key tile per slot, released
     # by every re-swizzle thread. Under `kv_convert` a slot is the upper half
@@ -473,9 +475,12 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
         and Self.config.gather_stage_bytes > 0
     )
     comptime LinStageElems = (
-        Self.KVStageElems if Self.kv_convert else (
-            Self.config.gather_stage_bytes if Self.nvfp4_packed_linear else Self.config.BN_QK
-            * Self.config.padded_q_depth
+        Self.KVStageElems
+        if Self.kv_convert
+        else (
+            Self.config.gather_stage_bytes
+            if Self.nvfp4_packed_linear
+            else Self.config.BN_QK * Self.config.padded_q_depth
         )
     )
     # The converter's slot is also released by both MMAs (its BF16 output
@@ -493,8 +498,9 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
         num_consumer=Self.gather_consumers,
     ]
     comptime scale_ring_bytes = (
-        Self.config.scale_smem_per_stage
-        * Self.num_stages if Self.kv_convert else 0
+        Self.config.scale_smem_per_stage * Self.num_stages
+        if Self.kv_convert
+        else 0
     )
     # The SW64 ring's full barrier: the re-swizzle warpgroup's 128 threads,
     # or one elected gather lane per WG3 warp.
@@ -525,21 +531,25 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
     # row (16 gather4 instructions per 64 keys instead of the SW64-fragmented
     # 144). Direct gather: the cache dtype, one SW128 column block per box.
     comptime k_tma_dtype = (
-        Self.kv_type if Self.direct_gather
-        and not Self.is_nvfp4_kv else DType.int64
+        Self.kv_type
+        if Self.direct_gather and not Self.is_nvfp4_kv
+        else DType.int64
     )
     # The row as stored, in INT64 words.
     comptime kv_row_words = (
-        Self.nvfp4_row_bytes if Self.is_nvfp4_kv else Self.config.input_q_depth
-        * size_of[Self.kv_type]()
+        Self.nvfp4_row_bytes
+        if Self.is_nvfp4_kv
+        else Self.config.input_q_depth * size_of[Self.kv_type]()
     ) // 8
     comptime kv_gather4_tile_width = (
-        Self.config.input_q_depth if Self.direct_gather
-        and not Self.is_nvfp4_kv else Self.kv_row_words
+        Self.config.input_q_depth
+        if Self.direct_gather and not Self.is_nvfp4_kv
+        else Self.kv_row_words
     )
     comptime kv_gather4_swizzle = (
-        Self.kv_swizzle if Self.direct_gather
-        and not Self.is_nvfp4_kv else TensorMapSwizzle.SWIZZLE_NONE
+        Self.kv_swizzle
+        if Self.direct_gather and not Self.is_nvfp4_kv
+        else TensorMapSwizzle.SWIZZLE_NONE
     )
     comptime kv_gather4_box_w = _gather4_box_width[
         Self.k_tma_dtype,
@@ -635,7 +645,9 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
     # Barriers the carve in `kernel` lays out: Q, the gather and MMA K/V
     # rings, S, P, O, C, corr_done, the output pipeline, and the index ring.
     comptime num_carve_mbars = (
-        Self.num_carve_mbars_pair() if Self.is_cg2 else (
+        Self.num_carve_mbars_pair()
+        if Self.is_cg2
+        else (
             1
             + Int(Self.GatherPipe.num_mbars())
             + Int(Self.MmaPipe.num_mbars())
@@ -1109,10 +1121,10 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
         var e_smem = kv_smem.unsafe_offset(
             Self.KVStageElems * Self.num_mma_stages
         )
-        var p_smem = e_smem.unsafe_offset(
-            Self.e_ring_elems
-        ) if Self.is_cg2 else kv_smem.unsafe_offset(
-            Self.KVStageElems * Self.num_mma_stages
+        var p_smem = (
+            e_smem.unsafe_offset(Self.e_ring_elems)
+            if Self.is_cg2
+            else kv_smem.unsafe_offset(Self.KVStageElems * Self.num_mma_stages)
         )
         comptime if Self.p_in_kv:
             p_smem = kv_smem.unsafe_offset(Self.NumVBlocks * Self.KVBlockElems)
@@ -1171,9 +1183,9 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
         var out_smem = kv_smem.unsafe_bitcast[Scalar[Self.output_type]]()
 
         var max_smem = (
-            e_smem.unsafe_offset(
-                Self.e_ring_elems + Self.p_ring_elems
-            ) if Self.is_cg2 else kv_smem.unsafe_offset(
+            e_smem.unsafe_offset(Self.e_ring_elems + Self.p_ring_elems)
+            if Self.is_cg2
+            else kv_smem.unsafe_offset(
                 Self.KVStageElems * Self.num_mma_stages + Self.p_ring_elems
             )
         ).unsafe_bitcast[Scalar[Self.AccumType]]()
@@ -1949,10 +1961,10 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
         var e_smem = kv_smem.unsafe_offset(
             Self.KVStageElems * Self.num_mma_stages
         )
-        var p_smem = e_smem.unsafe_offset(
-            Self.e_ring_elems
-        ) if Self.is_cg2 else kv_smem.unsafe_offset(
-            Self.KVStageElems * Self.num_mma_stages
+        var p_smem = (
+            e_smem.unsafe_offset(Self.e_ring_elems)
+            if Self.is_cg2
+            else kv_smem.unsafe_offset(Self.KVStageElems * Self.num_mma_stages)
         )
         comptime if Self.p_in_kv:
             p_smem = kv_smem.unsafe_offset(Self.NumVBlocks * Self.KVBlockElems)
@@ -1992,9 +2004,9 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
         var out_smem = kv_smem.unsafe_bitcast[Scalar[Self.output_type]]()
 
         var max_smem = (
-            e_smem.unsafe_offset(
-                Self.e_ring_elems + Self.p_ring_elems
-            ) if Self.is_cg2 else kv_smem.unsafe_offset(
+            e_smem.unsafe_offset(Self.e_ring_elems + Self.p_ring_elems)
+            if Self.is_cg2
+            else kv_smem.unsafe_offset(
                 Self.KVStageElems * Self.num_mma_stages + Self.p_ring_elems
             )
         ).unsafe_bitcast[Scalar[Self.AccumType]]()
@@ -3431,9 +3443,11 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
         var tail = head
         var sf_gmem = scales_ptr.unsafe_bitcast[UInt8]()
         var k_rank = 0 if _MLA_CG2_SLICE_BREAK == 2 else Int(rank)
-        var v_rank = 0 if (
-            _MLA_CG2_SLICE_BREAK == 1 or (_MLA_NVFP4_BREAK & 4) != 0
-        ) else Int(rank)
+        var v_rank = (
+            0
+            if (_MLA_CG2_SLICE_BREAK == 1 or (_MLA_NVFP4_BREAK & 4) != 0)
+            else Int(rank)
+        )
         var tiles = ceildiv(num_keys, Self.config.BN_QK)
         for t in range(tiles + 1):
             if t < tiles:
@@ -3572,9 +3586,9 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
                     async_copy[8, fill=UInt8(0)](
                         sf_gmem.unsafe_offset(
                             (
-                                Int(
-                                    bitcast[DType.uint32, 1](sf_row)
-                                ) if live else 0
+                                Int(bitcast[DType.uint32, 1](sf_row))
+                                if live
+                                else 0
                             )
                             * 32
                             + atom * 16
@@ -4609,8 +4623,9 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
                                     sw(row * 128 + col + 16 * g),
                                     held[
                                         (
-                                            0 if (_MLA_NVFP4_BREAK & 1)
-                                            != 0 else band
+                                            0
+                                            if (_MLA_NVFP4_BREAK & 1) != 0
+                                            else band
                                         )
                                         * HELD_PER_BAND
                                         + 2 * i
@@ -4741,8 +4756,9 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
                     sf[2 * band][i] if i < 4 else sf[2 * band + 1][i - 4]
                 )
                 var sf_odd = (
-                    sf[2 * band][i ^ 1] if i
-                    < 4 else sf[2 * band + 1][(i - 4) ^ 1]
+                    sf[2 * band][i ^ 1]
+                    if i < 4
+                    else sf[2 * band + 1][(i - 4) ^ 1]
                 )
                 var out = Self._nvfp4_chunk(
                     q,
@@ -4807,8 +4823,9 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
                                     sw(row * 128 + col + 16 * g),
                                     held[
                                         (
-                                            0 if (_MLA_NVFP4_BREAK & 1)
-                                            != 0 else band
+                                            0
+                                            if (_MLA_NVFP4_BREAK & 1) != 0
+                                            else band
                                         )
                                         * HELD_PER_BAND
                                         + 2 * (i - FREE_CHUNKS)
@@ -5629,9 +5646,11 @@ struct MLA_SM100_Decode_Sparse_QKV_FP8[
                             # `MLA_Q_TMEM=2` in the NVFP4 kernel, `=3` in
                             # the FP8 one.
                             (
-                                (qb ^ 1) if qb < 2
+                                (qb ^ 1)
+                                if qb < 2
                                 and _MLA_Q_TMEM
-                                == (2 if Self.is_nvfp4_kv else 3) else qb
+                                == (2 if Self.is_nvfp4_kv else 3)
+                                else qb
                             )
                             * Self.BlockElems
                             + sub * 16
@@ -6013,13 +6032,17 @@ def sparse_qkv_fp8_carve_bytes(
     var kv_stage = config.BN_QK * config.kv_row_elems()
     # A packed NVFP4 linear slot (`MLA_NVFP4_PACKED_LINEAR`) is smaller than
     # a full stage; the gate mirrors the kernel's `nvfp4_packed_linear`.
-    var linear = 0 if config.direct_gather or config.kv_convert else (
-        (
-            config.gather_stage_bytes if (
-                sparse_row_parts == 2 and config.gather_stage_bytes > 0
-            ) else kv_stage
+    var linear = (
+        0
+        if config.direct_gather or config.kv_convert
+        else (
+            (
+                config.gather_stage_bytes
+                if (sparse_row_parts == 2 and config.gather_stage_bytes > 0)
+                else kv_stage
+            )
+            * n
         )
-        * n
     )
     var scale_ring = config.scale_smem_per_stage * n if config.kv_convert else 0
     var p_ring = 0 if config.p_in_kv() else config.BM * config.BN_QK * n

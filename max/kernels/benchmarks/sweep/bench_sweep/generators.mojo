@@ -106,8 +106,12 @@ def _copy_to_device[
             len(values),
             " host values",
         )
-    var view = buf if len(values) == len(buf) else DeviceBuffer[dtype](
-        ctx, buf.unsafe_ptr(), len(values), owning=False
+    var view = (
+        buf
+        if len(values) == len(buf)
+        else DeviceBuffer[dtype](
+            ctx, buf.unsafe_ptr(), len(values), owning=False
+        )
     )
     ctx.enqueue_copy(view, values.unsafe_ptr().as_imm())
     ctx.synchronize()
@@ -541,9 +545,11 @@ def sparse_slot(
     var valid = min(window, top_k)
     if pad_invalid and i >= valid:
         return -1
-    var stride = distinct_stride(
-        index_stride, window, valid
-    ) if index_stride > 0 else sparse_stride(window, valid)
+    var stride = (
+        distinct_stride(index_stride, window, valid)
+        if index_stride > 0
+        else sparse_stride(window, valid)
+    )
     var t = (i * stride + s) % window
     var block = Int(lut[unsafe_offset=batch * lut_cols + t // page_size])
     return Int32(block * page_size + t % page_size)

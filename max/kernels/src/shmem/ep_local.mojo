@@ -467,8 +467,10 @@ struct LocalDispatchTables[
             var rows = UInt32(0)
             if g < Self.n_groups:
                 comptime if Self.fused_shared_expert:
-                    rows = shared_count if g == 0 else UInt32(
-                        self.counts[unsafe_offset=g - 1]
+                    rows = (
+                        shared_count
+                        if g == 0
+                        else UInt32(self.counts[unsafe_offset=g - 1])
                     )
                 else:
                     rows = UInt32(self.counts[unsafe_offset=g])
@@ -586,10 +588,15 @@ struct LocalDispatchTables[
             comptime if Self.sf_block > 0:
                 var g = e + Self.shared_off
                 self.slot_sf_row[unsafe_offset=j] = (
-                    Int32(self.sf_start[unsafe_offset=g]) * Int32(Self.sf_block)
-                    + dst
-                    - Int32(self.group_start[unsafe_offset=g])
-                ) if e >= 0 else Int32(-1)
+                    (
+                        Int32(self.sf_start[unsafe_offset=g])
+                        * Int32(Self.sf_block)
+                        + dst
+                        - Int32(self.group_start[unsafe_offset=g])
+                    )
+                    if e >= 0
+                    else Int32(-1)
+                )
 
     @always_inline
     def token_rows[

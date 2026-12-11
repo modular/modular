@@ -913,8 +913,8 @@ def run_test_sparse_kv_bf16[
     var scalar_args_buf_tt = mla_args.gpu_tile_tensor()
 
     var indices_stride = topk
-    var np_ovr = Optional[Int](forced_np) if forced_np > 0 else Optional[Int](
-        None
+    var np_ovr = (
+        Optional[Int](forced_np) if forced_np > 0 else Optional[Int](None)
     )
     var logical_ptr: OptionalReg[MutPointer[Int32, MutAnyOrigin]] = None
     if logical_pad != 0:

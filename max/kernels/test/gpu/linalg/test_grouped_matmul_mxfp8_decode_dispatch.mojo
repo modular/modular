@@ -147,8 +147,9 @@ def _run_case(
     for i in range(E):
         var r = rows[i] if i < active else 0
         soff_h[i] = (
-            UInt32(sdim0 - Int(off_h[i]) // SF_MN_GROUP_SIZE) if i
-            < active else 0
+            UInt32(sdim0 - Int(off_h[i]) // SF_MN_GROUP_SIZE)
+            if i < active
+            else 0
         )
         off_h[i + 1] = off_h[i] + UInt32(r)
         sdim0 += ceildiv(r, SF_MN_GROUP_SIZE)

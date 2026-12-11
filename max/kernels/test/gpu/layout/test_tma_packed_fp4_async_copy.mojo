@@ -204,9 +204,9 @@ def test_packed_fp4_load[
                         + (smem_col // 16) * 8
                         + smem_col % 16
                     )
-                    var expected = _src_byte(
-                        row, packed_col
-                    ) if row < rows else UInt8(0)
+                    var expected = (
+                        _src_byte(row, packed_col) if row < rows else UInt8(0)
+                    )
                     assert_equal(
                         got,
                         expected,

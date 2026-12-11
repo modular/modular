@@ -1056,8 +1056,10 @@ def launch_conv3d_col_umma_packed[
     ]
     var depth = Int(input.dim[1]())
     var out_depth = depth - 2
-    var passes = out_depth * K.HT * K.WGRP if K.RU == 1 else ceildiv(
-        out_depth * K.WT * K.HT, K.MPASS
+    var passes = (
+        out_depth * K.HT * K.WGRP
+        if K.RU == 1
+        else ceildiv(out_depth * K.WT * K.HT, K.MPASS)
     )
     # A persistent grid of one wave, each CTA walking `units` passes; several
     # waves of one-pass CTAs would pay a launch, a TMEM allocation and a

@@ -1983,9 +1983,9 @@ struct TileTensor[
     @inline(.nodebug)
     def load[
         width: SIMDLength = Self.element_size,
-        alignment: Int = align_of[
-            SIMD[Self.dtype, width]
-        ]() if is_gpu() else align_of[Self.dtype](),
+        alignment: Int = align_of[SIMD[Self.dtype, width]]()
+        if is_gpu()
+        else align_of[Self.dtype](),
         invariant: Bool = _default_invariant[Self.mut, Self.address_space](),
         non_temporal: Bool = False,
     ](self, coord: Coord) -> SIMD[Self.dtype, width]:
@@ -2026,9 +2026,9 @@ struct TileTensor[
     @inline(.nodebug)
     def store[
         width: SIMDLength = Self.element_size,
-        alignment: Int = align_of[
-            SIMD[Self.dtype, width]
-        ]() if is_gpu() else align_of[Self.dtype](),
+        alignment: Int = align_of[SIMD[Self.dtype, width]]()
+        if is_gpu()
+        else align_of[Self.dtype](),
         non_temporal: Bool = False,
     ](self, coord: Coord, value: SIMD[Self.dtype, width]) where Self.mut:
         """Store elements to the tensor at the specified coordinates.
@@ -5457,8 +5457,9 @@ comptime _StaticSplitShapeTabulator[
     element_types: TypeList[Trait=CoordLike, ...],
     idx: Int,
 ]: CoordLike = (
-    ComptimeInt[element_types[idx].static_value // count] if idx
-    == axis else element_types[idx]
+    ComptimeInt[element_types[idx].static_value // count]
+    if idx == axis
+    else element_types[idx]
 )
 
 

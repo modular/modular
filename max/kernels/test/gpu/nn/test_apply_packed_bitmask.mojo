@@ -72,9 +72,9 @@ def test_apply_packed_bitmask(ctx: DeviceContext) raises:
 
     for b in range(batch):
         for v in range(vocab):
-            var expected = Float32(b * 100 + v) if valid[
-                b * vocab + v
-            ] else fill_value
+            var expected = (
+                Float32(b * 100 + v) if valid[b * vocab + v] else fill_value
+            )
             if out[b, v] != expected:
                 raise Error(
                     "out[",
@@ -108,8 +108,8 @@ def test_neg_inf_survives_the_mask(ctx: DeviceContext) raises:
     var logits = TileTensor(logits_stack, row_major[batch, vocab]())
     for b in range(batch):
         for v in range(vocab):
-            logits[b, v] = neg_inf[.float32]() if v >= unpadded else Float32(
-                b * 100 + v
+            logits[b, v] = (
+                neg_inf[.float32]() if v >= unpadded else Float32(b * 100 + v)
             )
 
     # Row 0: a grammar that allows a few real tokens and, as any grammar

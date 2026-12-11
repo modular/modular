@@ -143,9 +143,13 @@ struct Random[rounds: Int = 10](Copyable):
             n: Amount to increment the counter by.
         """
         var hilo = bitcast[.uint32, 2](n)
-        var hi, lo = (hilo[1], hilo[0]) if Endian.native() == .little else (
-            hilo[0],
-            hilo[1],
+        var hi, lo = (
+            (hilo[1], hilo[0])
+            if Endian.native() == .little
+            else (
+                hilo[0],
+                hilo[1],
+            )
         )
 
         self._counter[0] += lo

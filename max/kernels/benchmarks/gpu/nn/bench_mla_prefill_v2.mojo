@@ -144,15 +144,21 @@ comptime _LLVM_PRESET = get_defined_int["llvm_preset", 0]()
 # FLOP convention is full-attention in both cases (see `compute_flops`).
 comptime _NULL_MASK = get_defined_bool["bench_null_mask", False]()
 comptime _PREFILL_IGLP_OPTS: StaticString = (
-    "" if (
-        _EXACT_SOLVER == 0 and _LLVM_PRESET == 0
-    ) else "amdgpu-igrouplp-exact-solver=true,amdgpu-igrouplp-exact-solver-max-branches=10000,amdgpu-igrouplp-exact-solver-cost-heur=false" if _LLVM_PRESET
-    == 0 else "amdgpu-igrouplp-exact-solver=true,amdgpu-igrouplp-exact-solver-max-branches=10000,amdgpu-igrouplp-exact-solver-cost-heur=false,amdgpu-mfma-vgpr-form=false" if _LLVM_PRESET
-    == 1 else "amdgpu-igrouplp-exact-solver=true,amdgpu-igrouplp-exact-solver-max-branches=10000,amdgpu-igrouplp-exact-solver-cost-heur=false,amdgpu-disable-unclustered-high-rp-reschedule=true" if _LLVM_PRESET
-    == 2 else "amdgpu-igrouplp-exact-solver=true,amdgpu-igrouplp-exact-solver-max-branches=10000,amdgpu-igrouplp-exact-solver-cost-heur=false,amdgpu-use-amdgpu-trackers=true" if _LLVM_PRESET
-    == 3 else "amdgpu-igrouplp-exact-solver=true,amdgpu-igrouplp-exact-solver-max-branches=10000,amdgpu-igrouplp-exact-solver-cost-heur=false,amdgpu-schedule-metric-bias=0" if _LLVM_PRESET
-    == 4 else "amdgpu-mfma-vgpr-form=false" if _LLVM_PRESET
-    == 6 else "amdgpu-igrouplp-exact-solver=true,amdgpu-igrouplp-exact-solver-max-branches=10000,amdgpu-igrouplp-exact-solver-cost-heur=false"
+    ""
+    if (_EXACT_SOLVER == 0 and _LLVM_PRESET == 0)
+    else "amdgpu-igrouplp-exact-solver=true,amdgpu-igrouplp-exact-solver-max-branches=10000,amdgpu-igrouplp-exact-solver-cost-heur=false"
+    if _LLVM_PRESET == 0
+    else "amdgpu-igrouplp-exact-solver=true,amdgpu-igrouplp-exact-solver-max-branches=10000,amdgpu-igrouplp-exact-solver-cost-heur=false,amdgpu-mfma-vgpr-form=false"
+    if _LLVM_PRESET == 1
+    else "amdgpu-igrouplp-exact-solver=true,amdgpu-igrouplp-exact-solver-max-branches=10000,amdgpu-igrouplp-exact-solver-cost-heur=false,amdgpu-disable-unclustered-high-rp-reschedule=true"
+    if _LLVM_PRESET == 2
+    else "amdgpu-igrouplp-exact-solver=true,amdgpu-igrouplp-exact-solver-max-branches=10000,amdgpu-igrouplp-exact-solver-cost-heur=false,amdgpu-use-amdgpu-trackers=true"
+    if _LLVM_PRESET == 3
+    else "amdgpu-igrouplp-exact-solver=true,amdgpu-igrouplp-exact-solver-max-branches=10000,amdgpu-igrouplp-exact-solver-cost-heur=false,amdgpu-schedule-metric-bias=0"
+    if _LLVM_PRESET == 4
+    else "amdgpu-mfma-vgpr-form=false"
+    if _LLVM_PRESET == 6
+    else "amdgpu-igrouplp-exact-solver=true,amdgpu-igrouplp-exact-solver-max-branches=10000,amdgpu-igrouplp-exact-solver-cost-heur=false"
 )
 
 

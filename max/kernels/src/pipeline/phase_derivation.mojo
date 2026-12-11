@@ -345,10 +345,14 @@ def _strip_drain_fuse_blocks(
                 pre_op_0=b.pre_op_0,
                 pre_op_1=b.pre_op_1,
                 global_load=(
-                    b.global_load if not b.global_load_prefetch else OpDesc.none()
+                    b.global_load
+                    if not b.global_load_prefetch
+                    else OpDesc.none()
                 ),
                 global_load_1=(
-                    b.global_load_1 if not b.global_load_1_prefetch else OpDesc.none()
+                    b.global_load_1
+                    if not b.global_load_1_prefetch
+                    else OpDesc.none()
                 ),
                 # Drain lgkm before each epilogue block's `pre_op` so the
                 # MMA's input registers (loaded by prior block's frag-

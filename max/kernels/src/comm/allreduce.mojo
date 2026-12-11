@@ -1014,8 +1014,9 @@ def _allreduce_2stage_kernel[
         # Round-robin access pattern to balance NVLink traffic across GPUs.
         var sliced_tiles = Array[SlicedTile, num_tensors](
             fill_with_unrolled=lambda [i](): src_tensors[
-                0 if num_tensors
-                == 1 else circular_add[num_tensors](_my_rank, i)
+                0
+                if num_tensors == 1
+                else circular_add[num_tensors](_my_rank, i)
             ][elem_start : (elem_start + n_elements)]
         )
 
@@ -2017,12 +2018,18 @@ def _allreduce_lamport_p2p[
     comptime banded = ngpus == 8 and sm_version == "sm_100a"
     comptime default_block_size = 512 if sm_version == "CDNA4" else 256
     comptime narrow_block_size = (
-        override_block_size if override_block_size
-        != 0 else LAMPORT_NARROW_BLOCK_SIZE if banded else default_block_size
+        override_block_size
+        if override_block_size != 0
+        else LAMPORT_NARROW_BLOCK_SIZE
+        if banded
+        else default_block_size
     )
     comptime wide_block_size = (
-        override_block_size if override_block_size
-        != 0 else LAMPORT_WIDE_BLOCK_SIZE if banded else default_block_size
+        override_block_size
+        if override_block_size != 0
+        else LAMPORT_WIDE_BLOCK_SIZE
+        if banded
+        else default_block_size
     )
     var in_narrow_band = (
         num_bytes > LAMPORT_NARROW_BAND_MIN_BYTES
@@ -2036,8 +2043,9 @@ def _allreduce_lamport_p2p[
     # benchmarking.
     comptime two_shot_min_bytes = get_defined_int[
         "ALLREDUCE_LAMPORT_TWO_SHOT_MIN_BYTES",
-        LAMPORT_TWO_SHOT_MIN_BYTES if ngpus == 4
-        and sm_version == "sm_100a" else Int.max,
+        LAMPORT_TWO_SHOT_MIN_BYTES
+        if ngpus == 4 and sm_version == "sm_100a"
+        else Int.max,
     ]()
     var part_packs = ceildiv(num_elements // atomic_width, ngpus)
     var use_two_shot = 2 * part_packs <= Lamport.MAX_PACKS and (

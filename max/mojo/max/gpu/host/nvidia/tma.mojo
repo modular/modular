@@ -443,9 +443,9 @@ def create_tma_descriptor[
         )
 
     comptime data_type = (
-        TensorMapDataType.PACKED_FP4_ALIGN16B if unpack_fp4 else TensorMapDataType.from_dtype[
-            dtype
-        ]()
+        TensorMapDataType.PACKED_FP4_ALIGN16B
+        if unpack_fp4
+        else TensorMapDataType.from_dtype[dtype]()
     )
 
     global_buf._tensor_map_encode_tiled(

@@ -57,8 +57,13 @@ def _fp4(code: UInt8) -> Float32:
 def _fp8(code: UInt8) -> Float32:
     var exponent = Int((code >> 3) & 15)
     var mantissa = Float32(code & 7)
-    var value = mantissa / 512.0 if exponent == 0 else (
-        (1.0 + mantissa / 8.0) * bitcast[.float32](UInt32(exponent + 120) << 23)
+    var value = (
+        mantissa / 512.0
+        if exponent == 0
+        else (
+            (1.0 + mantissa / 8.0)
+            * bitcast[.float32](UInt32(exponent + 120) << 23)
+        )
     )
     return -value if code & 128 else value
 

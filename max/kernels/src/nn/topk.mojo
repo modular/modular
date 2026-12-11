@@ -1848,15 +1848,19 @@ def _topk_stage2[
         _topk_stage2_sort_len(num_elem_reduced), WARP_SIZE
     )
     var vals_smem_size = num_e_rounded
-    var vals_sram = unsafe_stack_allocation[
-        _APPLE_STATIC_SHMEM_USABLE_COUNT[TopK_2[T]],
-        Scalar[T],
-        address_space=.shared,
-    ]() if comptime (is_apple_gpu()) else external_memory[
-        Scalar[T],
-        address_space=.shared,
-        alignment=align_of[Scalar[T]](),
-    ]()
+    var vals_sram = (
+        unsafe_stack_allocation[
+            _APPLE_STATIC_SHMEM_USABLE_COUNT[TopK_2[T]],
+            Scalar[T],
+            address_space=.shared,
+        ]()
+        if comptime (is_apple_gpu())
+        else external_memory[
+            Scalar[T],
+            address_space=.shared,
+            alignment=align_of[Scalar[T]](),
+        ]()
+    )
 
     var idxs_sram = vals_sram.unsafe_offset(vals_smem_size).unsafe_bitcast[
         Int
@@ -3294,10 +3298,10 @@ def _gumbel_argmax_fused_kernel[
                 if fallback_id >= 0:
                     proposal = SIMD[.float32, simd_width](0.0)
                     comptime for lane in range(simd_width):
-                        proposal[lane] = Float32(
-                            1.0
-                        ) if fallback_id == i * simd_width + lane else Float32(
-                            0.0
+                        proposal[lane] = (
+                            Float32(1.0)
+                            if fallback_id == i * simd_width + lane
+                            else Float32(0.0)
                         )
                 else:
                     if case .some(q_ptr) = sub_row:
@@ -3351,9 +3355,11 @@ def _gumbel_argmax_fused_kernel[
                 comptime if subtract:
                     var proposal: Float32
                     if fallback_id >= 0:
-                        proposal = Float32(1.0) if fallback_id == (
-                            N - N_res
-                        ) + tid else Float32(0.0)
+                        proposal = (
+                            Float32(1.0)
+                            if fallback_id == (N - N_res) + tid
+                            else Float32(0.0)
+                        )
                     else:
                         if case .some(q_ptr) = sub_row:
                             proposal = q_ptr[(N - N_res) + tid].cast[.float32]()

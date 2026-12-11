@@ -225,7 +225,9 @@ struct AMDPingPongMatmul[
     comptime _swizzle_subtile_cols = 4 * Self.simd_width
     comptime _frag_bytes = Self._lds_frag_w * Self._elem_size
     comptime _swizzle_base = (
-        log2_floor(Self._frag_bytes) if Self.in_type.is_float8() else (
+        log2_floor(Self._frag_bytes)
+        if Self.in_type.is_float8()
+        else (
             log2_floor(Self._swizzle_subtile_cols // 2)
             + log2_floor(Self._elem_size)
         )
@@ -650,10 +652,12 @@ struct AMDPingPongMatmul[
             # derive_safe_max_globals checks num_k_mmas >= 2. Additionally,
             # configs with very few total ops per quadrant block (e.g.
             # 32×32×64: 2*2*1=4) are unsafe even with num_k_mmas=2.
-            max_globals=0 if (
+            max_globals=0
+            if (
                 Self.num_k_mmas * Self.quadrant_m_mmas * Self.quadrant_n_mmas
                 < 8
-            ) else derive_safe_max_globals(Self.num_k_mmas),
+            )
+            else derive_safe_max_globals(Self.num_k_mmas),
         )
         comptime schedule = build_schedule[
             is_fp8,

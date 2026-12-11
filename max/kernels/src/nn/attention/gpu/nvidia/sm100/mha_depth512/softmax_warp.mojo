@@ -380,8 +380,10 @@ def depth512_softmax[
     comptime if sink:
         # Under fuse_gqa, `out_head_idx` is the KV head.
         var q_head_idx: UInt32 = (
-            out_head_idx * UInt32(group) + (m_row % UInt32(group))
-        ) if fuse_gqa else out_head_idx
+            (out_head_idx * UInt32(group) + (m_row % UInt32(group)))
+            if fuse_gqa
+            else out_head_idx
+        )
         # The sink is a scaled logit, but `row_max` holds unscaled scores.
         sink_raw = sink_weights.value()[q_head_idx].cast[accum_dtype]() / scale
 

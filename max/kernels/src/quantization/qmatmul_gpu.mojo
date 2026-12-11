@@ -690,18 +690,23 @@ def multistage_qgemm_kernel[
     var tid = thread_idx.x
     var ln_id = lane_id()
     var warp_k_part_id = (
-        ufloordiv(tid, num_threads_per_warp_k_part) if num_warp_k_partitions
-        > 1 else 0
+        ufloordiv(tid, num_threads_per_warp_k_part)
+        if num_warp_k_partitions > 1
+        else 0
     )
     var warp_id = ufloordiv(umod(tid, num_threads_per_warp_k_part), WARP_SIZE)
 
     # Only apply block swizzling for half precision types.
     comptime swizzle_block = a_type.is_half_float() and b_type.is_half_float()
 
-    var block_idx = block_swizzle(
-        (block_idx.x, block_idx.y),
-        (grid_dim.x, grid_dim.y),
-    ) if swizzle_block else (block_idx.x, block_idx.y)
+    var block_idx = (
+        block_swizzle(
+            (block_idx.x, block_idx.y),
+            (grid_dim.x, grid_dim.y),
+        )
+        if swizzle_block
+        else (block_idx.x, block_idx.y)
+    )
 
     # Coordinates of the current warp.
     var warp_y, warp_x = udivmod(warp_id, num_warps_n)

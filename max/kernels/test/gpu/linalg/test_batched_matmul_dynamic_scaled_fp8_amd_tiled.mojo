@@ -273,8 +273,9 @@ def test_batched_matmul_dynamic_scaled_fp8_amd_tiled[
         + " dispatches, dispatched(batched)="
         + String(dispatched_count)
         + (
-            " -- collapsed the per-batch loop into 1 launch" if expect_dispatches
-            == 1 else " -- per-batch loop (this granularity is not tiled)"
+            " -- collapsed the per-batch loop into 1 launch"
+            if expect_dispatches == 1
+            else " -- per-batch loop (this granularity is not tiled)"
         ),
     )
 

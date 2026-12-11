@@ -186,9 +186,9 @@ def _verify_results[
     # poll blocks waiting for peers.
     group_start()
     comptime for g in range(ngpus):
-        var out_ptr = v_fused_dev.unsafe_ptr() if g == 0 else cb_inputs[
-            g
-        ].offset_ptr(0)
+        var out_ptr = (
+            v_fused_dev.unsafe_ptr() if g == 0 else cb_inputs[g].offset_ptr(0)
+        )
         lamport_allreduce_rmsnorm[dtype, ngpus](
             g,
             rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](

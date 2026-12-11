@@ -716,8 +716,9 @@ struct TMemTile[
                 elif pow_two > 1:
                     comptime size_ratio = size_of[src_type]() // Self.dtype_size
                     comptime cast_width = min(
-                        4 if size_ratio
-                        >= 4 else (2 if size_ratio >= 2 else pow_two),
+                        4
+                        if size_ratio >= 4
+                        else (2 if size_ratio >= 2 else pow_two),
                         pow_two,
                     )
                     comptime u32_per_cast = cast_width * Self.dtype_size // 4
@@ -916,9 +917,9 @@ struct SM100TensorAccumulator[
         Self.BK, Self.MMA_K
     )
     comptime swizzle_granularity = (
-        Self.swizzle_b.bytes() if Self.a_tmem else max(
-            Self.swizzle_a.bytes(), Self.swizzle_b.bytes()
-        )
+        Self.swizzle_b.bytes()
+        if Self.a_tmem
+        else max(Self.swizzle_a.bytes(), Self.swizzle_b.bytes())
     ) // size_of[Self.operand_t]()
     # TMEM A (P) is written at exactly BK columns, so no swizzle padding
     # applies; SMEM A/B tiles are padded to the swizzle granularity.
@@ -1492,13 +1493,16 @@ def _build_mma[
     mma += "setp.eq.s32 %pj, $6, 0;\n"
 
     # Instruction mnemonic (no predicate prefix; that is applied per-block below).
-    var instr = tcgen05_mma_type + kind if ws else (
-        String(t"tcgen05.mma.cta_group::{cta_group}.") + kind
+    var instr = (
+        tcgen05_mma_type + kind
+        if ws
+        else (String(t"tcgen05.mma.cta_group::{cta_group}.") + kind)
     )
     # Non-ws zero-column mask operand; absent for ws.
     var mask = (
-        "{$1, $1, $1, $1}" if cta_group
-        == 1 else "{$1, $1, $1, $1, $1, $1, $1, $1}"
+        "{$1, $1, $1, $1}"
+        if cta_group == 1
+        else "{$1, $1, $1, $1, $1, $1, $1, $1}"
     )
     # TMEM A column stride per k-mma (TS only).
     var a_stride = mma_k * operand_size // 4
@@ -4048,8 +4052,10 @@ def apply_mask[
                 # n_valid_oob = max(num_keys - col_start, 0).
                 var n_valid_oob: Int32 = max(num_keys - col_start, 0)
                 mask_bits = (
-                    (UInt32(1) << UInt32(n_valid_oob)) - UInt32(1)
-                ) if n_valid_oob < 32 else UInt32(0xFFFF_FFFF)
+                    ((UInt32(1) << UInt32(n_valid_oob)) - UInt32(1))
+                    if n_valid_oob < 32
+                    else UInt32(0xFFFF_FFFF)
+                )
 
             comptime for byte_idx in range(4):
                 # One opaque `mask_select8` block per mask byte: 8 contiguous
@@ -4471,10 +4477,9 @@ struct FA4MiscMBars[
     # slot is one ring entry with just 2 barriers — the `num_qk_stages` factor
     # must NOT be applied again. `use_ws == False` folds to the non-WS count.
     comptime K_barriers: Int = (
-        2
-        * Self.num_kv_stages if Self.use_ws else 2
-        * Self.num_qk_stages
-        * Self.num_kv_stages
+        2 * Self.num_kv_stages
+        if Self.use_ws
+        else 2 * Self.num_qk_stages * Self.num_kv_stages
     )
     # V pipeline barriers (separate from K, only in non-shared mode)
     comptime V_offset: Int = Self.K_offset + Self.K_barriers

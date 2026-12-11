@@ -434,9 +434,9 @@ def hip_mha_decoding_num_partitions(
     # no GQA) wants 16-32 at 64K keys too, but is the noisiest shape measured
     # here (up to 15.9% between identical batches) and unmeasured past 64K.
     # TODO: tighten 32 kv heads once a stable protocol can resolve it.
-    var mha_partition_cap = 32 if (
-        kv_num_heads == 16 and batch_size >= 8
-    ) else 64
+    var mha_partition_cap = (
+        32 if (kv_num_heads == 16 and batch_size >= 8) else 64
+    )
 
     # MHA-style: kv_num_heads spawns CTAs directly in grid_y.
     if (not is_mla) and heads_per_group < block_m:

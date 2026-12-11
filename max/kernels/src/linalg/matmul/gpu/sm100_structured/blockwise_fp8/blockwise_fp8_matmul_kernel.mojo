@@ -641,9 +641,9 @@ struct BlackwellBlockwiseFP8MatmulKernel[
                 a_scales_loader.load(
                     a_scales_tile,
                     barrier[0],
-                    work_tile_coord[1]
-                    * Self.MMA_N if Self.swap_ab else work_tile_coord[0]
-                    * Self.BM,
+                    work_tile_coord[1] * Self.MMA_N
+                    if Self.swap_ab
+                    else work_tile_coord[0] * Self.BM,
                     k_tile,
                 )
 

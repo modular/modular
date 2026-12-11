@@ -549,10 +549,9 @@ def _build_rows_view_collection[
     ), "a lookup table row must hold its columns"
     comptime num_value_blocks = num_rows * value_lut_cols
     comptime num_scale_blocks = (
-        num_value_blocks
-        + num_rows
-        * scale_lut_cols if distinct_scale_lut else num_rows
-        * scale_lut_cols
+        num_value_blocks + num_rows * scale_lut_cols
+        if distinct_scale_lut
+        else num_rows * scale_lut_cols
     )
     # Distinct scale ids start past the value pool, so no scale id equals a
     # value id.

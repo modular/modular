@@ -411,8 +411,8 @@ def run_case[
                     _bits_equal(
                         got, padded_out[block, 1, layer, slot, h, d], "value"
                     )
-                    var want = _new_v(h, row, d) if is_new else _old_v(
-                        b, h, t, d
+                    var want = (
+                        _new_v(h, row, d) if is_new else _old_v(b, h, t, d)
                     )
                     assert_equal(got.to_bits(), want.to_bits())
         for r in range(prompt_lens[b]):

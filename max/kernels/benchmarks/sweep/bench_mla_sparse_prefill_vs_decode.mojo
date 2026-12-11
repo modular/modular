@@ -416,8 +416,9 @@ def _decode[
         scalars,
         d_indices=indices,
         indices_stride=indices_stride,
-        num_partitions_in=Optional[Int](num_partitions) if num_partitions
-        > 0 else None,
+        num_partitions_in=Optional[Int](num_partitions)
+        if num_partitions > 0
+        else None,
     )
 
 
@@ -1044,9 +1045,9 @@ def main() raises:
             )
             var packed = PackedLatent(
                 ctx,
-                table.rows() if arm_enabled[
-                    "sweep_cache", CACHE_NVFP4
-                ]() else PAGE_SIZE,
+                table.rows()
+                if arm_enabled["sweep_cache", CACHE_NVFP4]()
+                else PAGE_SIZE,
                 PAGE_SIZE,
                 seed=0,
             )

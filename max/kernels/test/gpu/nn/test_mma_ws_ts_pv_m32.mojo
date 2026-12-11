@@ -437,7 +437,9 @@ def test_pv_ts_batched[
         "test_pv_ts_batched: tcgen05.mma.ws.cta_group::1.kind::f16 TS-batched"
         " M=32 (m_pack=4) BN=256 keys mn-major V ["
         + (
-            "natural whole-tile load" if natural_load else "banded per-quarter load"
+            "natural whole-tile load"
+            if natural_load
+            else "banded per-quarter load"
         )
         + "] depth="
         + String(depth)

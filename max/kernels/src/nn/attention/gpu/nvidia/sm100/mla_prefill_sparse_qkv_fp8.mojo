@@ -386,8 +386,9 @@ struct MLAPrefillSparseQKVFP8[
         TensorMapSwizzle.SWIZZLE_NONE if Self.is_nvfp4 else SW64
     )
     comptime KV_GATHER_TILE_WIDTH = (
-        Self.NVFP4_ROW_BYTES
-        // 8 if Self.is_nvfp4 else Self.config.input_qk_depth
+        Self.NVFP4_ROW_BYTES // 8
+        if Self.is_nvfp4
+        else Self.config.input_qk_depth
     )
     comptime kv_gather_box = _gather4_box_width[
         Self.KV_TMA_DTYPE, Self.KV_GATHER_TILE_WIDTH, Self.KV_GATHER_SWIZZLE
@@ -397,8 +398,9 @@ struct MLAPrefillSparseQKVFP8[
     # cg2 NVFP4 V gathers only this CTA's slice of each atom, so it needs a
     # narrower box over the same cache rows.
     comptime V_GATHER_TILE_WIDTH = (
-        Self.NVFP4_V_ATOM_BYTES
-        // 8 if (Self.is_nvfp4 and Self.is_cg2) else Self.KV_GATHER_TILE_WIDTH
+        Self.NVFP4_V_ATOM_BYTES // 8
+        if (Self.is_nvfp4 and Self.is_cg2)
+        else Self.KV_GATHER_TILE_WIDTH
     )
     comptime v_gather_box = _gather4_box_width[
         Self.KV_TMA_DTYPE, Self.V_GATHER_TILE_WIDTH, Self.KV_GATHER_SWIZZLE
@@ -1725,12 +1727,16 @@ struct MLAPrefillSparseQKVFP8[
                 # cg1 reads V mn-major from the shared K buffer; cg2 from the
                 # separate per-CTA V buffer.
                 var v_base = (
-                    v_ptr.unsafe_offset(
-                        pbuf * UInt32(Self.SMemType.V_STAGE_SIZE)
+                    (
+                        v_ptr.unsafe_offset(
+                            pbuf * UInt32(Self.SMemType.V_STAGE_SIZE)
+                        )
                     )
-                ) if Self.is_cg2 else (
-                    kv_ptr.unsafe_offset(
-                        pbuf * UInt32(Self.SMemType.KV_STAGE_SIZE)
+                    if Self.is_cg2
+                    else (
+                        kv_ptr.unsafe_offset(
+                            pbuf * UInt32(Self.SMemType.KV_STAGE_SIZE)
+                        )
                     )
                 )
                 var p_base = p_ptr.unsafe_offset(

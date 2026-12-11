@@ -718,8 +718,9 @@ def q_smem_shape_prefill[
         ComptimeInt[BM],
         ComptimeInt[1],
         ComptimeInt[
-            depth if num_qk_stages
-            == 1 else align_up(depth, swizzle_mode.bytes() // size_of[dtype]())
+            depth
+            if num_qk_stages == 1
+            else align_up(depth, swizzle_mode.bytes() // size_of[dtype]())
             // num_qk_stages
         ],
     ],
@@ -754,11 +755,11 @@ def q_smem_shape_fused[
         ComptimeInt[1],
         ComptimeInt[max(group, 8) if decoding else group],
         ComptimeInt[
-            swizzle_mode.bytes() // size_of[dtype]() if decoding
-            or fuse_gqa
-            and BM % group != 0 else depth if fuse_gqa
-            and num_qk_stages
-            == 1 else align_up(depth, swizzle_mode.bytes() // size_of[dtype]())
+            swizzle_mode.bytes() // size_of[dtype]()
+            if decoding or fuse_gqa and BM % group != 0
+            else depth
+            if fuse_gqa and num_qk_stages == 1
+            else align_up(depth, swizzle_mode.bytes() // size_of[dtype]())
             // num_qk_stages
         ],
     ],

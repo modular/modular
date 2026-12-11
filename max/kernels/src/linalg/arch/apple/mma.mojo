@@ -421,24 +421,24 @@ struct MmaOpApple[
         # A stored as (M, K) normally, (K, M) when transpose_a.
         # B stored as (K, N) normally, (N, K) when transpose_b.
         comptime a_k = (
-            type_of(a_tile)
-            .static_shape[0] if Self.transpose_a else type_of(a_tile)
-            .static_shape[1]
+            type_of(a_tile).static_shape[0]
+            if Self.transpose_a
+            else type_of(a_tile).static_shape[1]
         )
         comptime a_m = (
-            type_of(a_tile)
-            .static_shape[1] if Self.transpose_a else type_of(a_tile)
-            .static_shape[0]
+            type_of(a_tile).static_shape[1]
+            if Self.transpose_a
+            else type_of(a_tile).static_shape[0]
         )
         comptime b_k = (
-            type_of(b_tile)
-            .static_shape[1] if Self.transpose_b else type_of(b_tile)
-            .static_shape[0]
+            type_of(b_tile).static_shape[1]
+            if Self.transpose_b
+            else type_of(b_tile).static_shape[0]
         )
         comptime b_n = (
-            type_of(b_tile)
-            .static_shape[0] if Self.transpose_b else type_of(b_tile)
-            .static_shape[1]
+            type_of(b_tile).static_shape[0]
+            if Self.transpose_b
+            else type_of(b_tile).static_shape[1]
         )
         comptime assert a_k == b_k, "A and B K dimensions must match"
         comptime assert (
@@ -481,12 +481,12 @@ struct MmaOpApple[
                 )
                 b_frags[ni] = self._do_load[Self.b_type, bounded](
                     b_sub,
-                    (b_valid_cols - ni * 16) if Self.transpose_b else (
-                        k_valid - ki * 16
-                    ),
-                    (k_valid - ki * 16) if Self.transpose_b else (
-                        b_valid_cols - ni * 16
-                    ),
+                    (b_valid_cols - ni * 16)
+                    if Self.transpose_b
+                    else (k_valid - ki * 16),
+                    (k_valid - ki * 16)
+                    if Self.transpose_b
+                    else (b_valid_cols - ni * 16),
                     b_lo_off,
                     b_hi_off,
                 )
@@ -498,12 +498,12 @@ struct MmaOpApple[
                 )
                 var a_frag = self._do_load[Self.in_type, bounded](
                     a_sub,
-                    (k_valid - ki * 16) if Self.transpose_a else (
-                        a_valid_rows - mi * 16
-                    ),
-                    (a_valid_rows - mi * 16) if Self.transpose_a else (
-                        k_valid - ki * 16
-                    ),
+                    (k_valid - ki * 16)
+                    if Self.transpose_a
+                    else (a_valid_rows - mi * 16),
+                    (a_valid_rows - mi * 16)
+                    if Self.transpose_a
+                    else (k_valid - ki * 16),
                     a_lo_off,
                     a_hi_off,
                 )
@@ -908,14 +908,14 @@ struct MmaOpApple[
             k_valid: Valid K elements in this strip (partial-K tail zero-fill).
         """
         comptime b_k = (
-            type_of(b_tile)
-            .static_shape[1] if Self.transpose_b else type_of(b_tile)
-            .static_shape[0]
+            type_of(b_tile).static_shape[1]
+            if Self.transpose_b
+            else type_of(b_tile).static_shape[0]
         )
         comptime b_n = (
-            type_of(b_tile)
-            .static_shape[0] if Self.transpose_b else type_of(b_tile)
-            .static_shape[1]
+            type_of(b_tile).static_shape[0]
+            if Self.transpose_b
+            else type_of(b_tile).static_shape[1]
         )
         comptime assert (
             b_k % Self.MMA_K == 0

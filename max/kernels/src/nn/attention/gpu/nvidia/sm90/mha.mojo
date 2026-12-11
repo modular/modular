@@ -1641,10 +1641,9 @@ def _mha_sm90[
         # Mask global memory iterator.
         var mask_warp_row = warp_y * UInt32(WM)
         var scale_log2e: Scalar[accum_type] = (
-            scale.cast[
-                accum_type
-            ]() if MaskType.apply_log2e_after_mask else scale.cast[accum_type]()
-            * log2e
+            scale.cast[accum_type]()
+            if MaskType.apply_log2e_after_mask
+            else scale.cast[accum_type]() * log2e
         )
 
         @inline(.always)

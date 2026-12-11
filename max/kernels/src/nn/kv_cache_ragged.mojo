@@ -4340,9 +4340,11 @@ def _flare_mla_decode_kv_cache_ragged[
         var split_len_bound,
         imm,
     }:
-        var _num_partitions_in: Optional[Int] = Optional[Int](
-            num_partitions_val
-        ) if has_num_partitions else Optional[Int](None)
+        var _num_partitions_in: Optional[Int] = (
+            Optional[Int](num_partitions_val)
+            if has_num_partitions
+            else Optional[Int](None)
+        )
         flare_mla_decoding[
             rank=q.rank,
             config=MHAConfig[q_dtype](_q_num_heads, _q_head_dim),

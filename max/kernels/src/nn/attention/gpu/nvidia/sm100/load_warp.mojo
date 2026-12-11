@@ -786,9 +786,15 @@ def fa4_load[
             # exact. 0 is legal and means "fill every slot" (V's dispatch chain
             # starts at slot 0).
             var chunk_base = p_base + UInt32(r * config.v_e_chunk_rows())
-            var p_valid = UInt32(0) if chunk_base >= num_keys else min(
-                UInt32(v_e_pages_per_chunk),
-                UInt32(ceildiv(Int(num_keys - chunk_base), v_e_rows_per_page)),
+            var p_valid = (
+                UInt32(0)
+                if chunk_base >= num_keys
+                else min(
+                    UInt32(v_e_pages_per_chunk),
+                    UInt32(
+                        ceildiv(Int(num_keys - chunk_base), v_e_rows_per_page)
+                    ),
+                )
             )
             p_rows.tma_copy_v[
                 needs_partial=partial,

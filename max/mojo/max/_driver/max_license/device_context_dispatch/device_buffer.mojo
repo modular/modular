@@ -235,10 +235,12 @@ struct DeviceBuffer[dtype: DType](
         try:
             # The plugin rejects wrapping a null address; give the empty buffer
             # the null memory handle that a zero-byte allocation has.
-            var buffer = ctx._impl._context[].alloc_sync(
-                0
-            ) if addr == 0 else ctx._impl._context[].wrap_memory(
-                addr, byte_size, owning=owning
+            var buffer = (
+                ctx._impl._context[].alloc_sync(0)
+                if addr == 0
+                else ctx._impl._context[].wrap_memory(
+                    addr, byte_size, owning=owning
+                )
             )
             # The plugin may give the wrapped region an address of its own.
             # If it can't report one, keep the address we were given.
@@ -695,9 +697,9 @@ struct DeviceBuffer[dtype: DType](
         self.context_unknown().enqueue_memset(self, val)
 
     comptime _Handle = (
-        _LegacyDeviceBufferPtr[
-            mut=True
-        ] if use_legacy_backend() else _HALDeviceBufferPtr[mut=True]
+        _LegacyDeviceBufferPtr[mut=True]
+        if use_legacy_backend()
+        else _HALDeviceBufferPtr[mut=True]
     )
 
     @doc_hidden

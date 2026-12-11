@@ -2632,10 +2632,11 @@ def _hsel_rank_write[
             comptime for w in range(nwarps):
                 vp |= wor[nwarps + 2 + w]
             cur[0] = (
-                UInt32(1) if nocc > 0
+                UInt32(1)
+                if nocc > 0
                 and vp == 0
-                and _hsel_bin_shifts(nocc, nbins, rank_bits)[0]
-                > 0 else UInt32(0)
+                and _hsel_bin_shifts(nocc, nbins, rank_bits)[0] > 0
+                else UInt32(0)
             )
         barrier()
         use_bin = cur[0] == 1
@@ -3238,8 +3239,10 @@ def _histsel_resident_impl[
                 var d = UInt32(0)
                 if p > lb:
                     var q = (p - lb) >> UInt32(s0)
-                    d = q if q < UInt32(_HSEL_BINS - 1) else UInt32(
-                        _HSEL_BINS - 1
+                    d = (
+                        q
+                        if q < UInt32(_HSEL_BINS - 1)
+                        else UInt32(_HSEL_BINS - 1)
                     )
                 if live:
                     _ = Atomic[UInt32, scope=BLOCK_SCOPE].fetch_add[

@@ -161,9 +161,11 @@ def _mha_decode_fold_warp_m[
     Returns:
         `WM` for the launch, a multiple of `_MHA_DECODE_FOLD_WM`.
     """
-    return _MHA_DECODE_WIDE_MMA_M if mha_decode_fold_wide_mma[
-        dtype, num_heads, group, S
-    ]() else _MHA_DECODE_FOLD_WM
+    return (
+        _MHA_DECODE_WIDE_MMA_M
+        if mha_decode_fold_wide_mma[dtype, num_heads, group, S]()
+        else _MHA_DECODE_FOLD_WM
+    )
 
 
 # Query rows the fold's M dimension may hold, one warp per M-tile: enough for a
@@ -373,8 +375,9 @@ struct AMDStructuredConfig[
             q_depth
             * (
                 (
-                    Self.kv_head_idx()
-                    * Self.group if Self.token_gen else Self.q_head_idx()
+                    Self.kv_head_idx() * Self.group
+                    if Self.token_gen
+                    else Self.q_head_idx()
                 )
                 + Self.config.num_heads
                 * Self.q_tile_idx()

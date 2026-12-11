@@ -1075,16 +1075,18 @@ struct AMDMLA(MLAKernels):
                 # bytes. MTP widths (rows <= 8*16) keep D=8.
                 comptime reduce_rows = num_heads * q_seq_len
                 comptime row_depth_tiles = (
-                    8 if reduce_rows
-                    <= 256 else (
-                        4 if reduce_rows
-                        <= 512 else (2 if reduce_rows <= 1024 else 1)
+                    8
+                    if reduce_rows <= 256
+                    else (
+                        4
+                        if reduce_rows <= 512
+                        else (2 if reduce_rows <= 1024 else 1)
                     )
                 )
                 comptime D_TILES_DEFAULT = (
-                    2 if (k_t.rows_indexed and not k_t.rows_predicated) else (
-                        4 if num_heads > 16 else row_depth_tiles
-                    )
+                    2
+                    if (k_t.rows_indexed and not k_t.rows_predicated)
+                    else (4 if num_heads > 16 else row_depth_tiles)
                 )
                 comptime D_TILES = get_defined_int[
                     "MODULAR_MLA_REDUCE_DTILES", D_TILES_DEFAULT
@@ -3070,8 +3072,9 @@ def mla_splitk_reduce[
                 var pi_safe = min(partition_idx, np_last)
                 var v_raw = qk_max_tt[pi_safe, batch_idx, row_idx]
                 var v = (
-                    v_raw if partition_idx
-                    < _num_partitions else min_or_neg_inf[accum_type]()
+                    v_raw
+                    if partition_idx < _num_partitions
+                    else min_or_neg_inf[accum_type]()
                 )
                 lse_lane[k] = v
                 local_max = max(local_max, v)
@@ -4019,12 +4022,9 @@ def mla_decoding_single_batch[
 
         def _apply_mask[masked: Bool]() {imm}:
             var scale_log2e: Scalar[accum_type] = (
-                scale.cast[
-                    accum_type
-                ]() if mask_t.apply_log2e_after_mask else scale.cast[
-                    accum_type
-                ]()
-                * log2e
+                scale.cast[accum_type]()
+                if mask_t.apply_log2e_after_mask
+                else scale.cast[accum_type]() * log2e
             )
 
             comptime for m_mma in range(num_m_mmas):
@@ -4630,9 +4630,9 @@ def flare_mla_prefill[
 ) raises:
     comptime assert rank == 3, "only support ragged inputs"
     comptime assert (
-        q.dtype == k.dtype == v.dtype == k_rope.dtype == output.dtype
-    ) if k_rope.dtype == .bfloat16 else (
-        q.dtype == k.dtype == v.dtype == output.dtype
+        (q.dtype == k.dtype == v.dtype == k_rope.dtype == output.dtype)
+        if k_rope.dtype == .bfloat16
+        else (q.dtype == k.dtype == v.dtype == output.dtype)
     ), (
         "Q, K, V, output should have same type if k_rope.dtype is bfloat16,"
         " otherwise only Q, K, V should have same type."
@@ -5795,12 +5795,9 @@ def mla_prefill_single_batch[
 
         def _apply_mask[masked: Bool]() {imm}:
             var scale_log2e: Scalar[accum_type] = (
-                scale.cast[
-                    accum_type
-                ]() if mask_t.apply_log2e_after_mask else scale.cast[
-                    accum_type
-                ]()
-                * log2e
+                scale.cast[accum_type]()
+                if mask_t.apply_log2e_after_mask
+                else scale.cast[accum_type]() * log2e
             )
 
             comptime for m_mma in range(num_m_mmas):

@@ -235,9 +235,11 @@ def _reference_row[
         return
     var max_score = Float32(-1e30)
     for j in range(num_valid):
-        var row = override_last if (
-            override_last >= 0 and j == num_valid - 1
-        ) else Int(indices[indices_base + j])
+        var row = (
+            override_last
+            if (override_last >= 0 and j == num_valid - 1)
+            else Int(indices[indices_base + j])
+        )
         var base = row * K_CACHE_DIM
         var dot = Float32(0)
         for d in range(K_CACHE_DIM):
@@ -252,9 +254,11 @@ def _reference_row[
     for j in range(num_valid):
         var p = exp(scores[j] - max_score)
         denom += p
-        var row = override_last if (
-            override_last >= 0 and j == num_valid - 1
-        ) else Int(indices[indices_base + j])
+        var row = (
+            override_last
+            if (override_last >= 0 and j == num_valid - 1)
+            else Int(indices[indices_base + j])
+        )
         var base = row * K_CACHE_DIM
         for d in range(K_CACHE_DIM):
             acc[d] += p * blocks[base + d].cast[DType.float32]()
@@ -916,9 +920,9 @@ def _branch_call[
     )
     for r in range(freq_rows):
         for d in range(BRANCH_ROPE_DIM):
-            freqs_host[r * BRANCH_ROPE_DIM + d] = Float32(
-                1.0
-            ) if d % 2 == 0 else Float32(0.0)
+            freqs_host[r * BRANCH_ROPE_DIM + d] = (
+                Float32(1.0) if d % 2 == 0 else Float32(0.0)
+            )
     var freqs = ctx.enqueue_create_buffer[DType.float32](
         freq_rows * BRANCH_ROPE_DIM
     )

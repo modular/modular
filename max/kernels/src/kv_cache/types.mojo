@@ -719,8 +719,9 @@ def kv_tma_fold_chunks[
     # strides) but needs `box_rows` to split into swizzle-atom rows; the default
     # chunk-outer rank-4 fold needs `box_rows == smem_BN` and a single page.
     comptime geometry_ok = (
-        box_rows % _SWIZZLE_ATOM_ROWS
-        == 0 if row_major else (box_rows == smem_BN and pages_per_iter_is_one)
+        box_rows % _SWIZZLE_ATOM_ROWS == 0
+        if row_major
+        else (box_rows == smem_BN and pages_per_iter_is_one)
     )
     comptime if base_ok and geometry_ok:
         return num_chunks
@@ -913,9 +914,9 @@ struct PagedRowIndices[
         )
 
         comptime tile_rows = (
-            (Self.BN // 2 if Self.pair_cta else Self.BN) if is_k else (
-                Self.BN // num_v_sub_tiles
-            )
+            (Self.BN // 2 if Self.pair_cta else Self.BN)
+            if is_k
+            else (Self.BN // num_v_sub_tiles)
         )
         comptime tma_per_issue_rows = kv_sub_tile_rows(
             tile_rows, Self.page_size
@@ -939,22 +940,28 @@ struct PagedRowIndices[
         )
         comptime idx_offset_ct: Int = (
             (
-                Self.num_pages // 2 if Self.pair_cta
-                and not Self.is_leader
-                and Self.num_pages >= 2 else 0
-            ) if is_k else (
-                v_sub_tile_idx * pages_per_iter if Self.num_pages
-                >= num_v_sub_tiles else 0
+                Self.num_pages // 2
+                if Self.pair_cta and not Self.is_leader and Self.num_pages >= 2
+                else 0
+            )
+            if is_k
+            else (
+                v_sub_tile_idx * pages_per_iter
+                if Self.num_pages >= num_v_sub_tiles
+                else 0
             )
         )
         comptime intra_page_row_ct: Int = (
             (
-                Self.BN // 2 if Self.pair_cta
-                and not Self.is_leader
-                and Self.num_pages == 1 else 0
-            ) if is_k else (
-                v_sub_tile_idx * tile_rows if Self.num_pages
-                < num_v_sub_tiles else 0
+                Self.BN // 2
+                if Self.pair_cta and not Self.is_leader and Self.num_pages == 1
+                else 0
+            )
+            if is_k
+            else (
+                v_sub_tile_idx * tile_rows
+                if Self.num_pages < num_v_sub_tiles
+                else 0
             )
         )
         comptime smem_j_stride_rows = smem_BN if is_k else tile_rows

@@ -97,25 +97,41 @@ def _check_mla_prefill[
     for row in range(query_rows):
         for head in range(heads):
             for col in range(q_depth):
-                q_host[(row * heads + head) * q_depth + col] = Scalar[dtype](
-                    Float32((row * 3 + head * 5 + col) % 17 - 8) / 16
-                ) if row < queries else Scalar[dtype](0)
+                q_host[(row * heads + head) * q_depth + col] = (
+                    Scalar[dtype](
+                        Float32((row * 3 + head * 5 + col) % 17 - 8) / 16
+                    )
+                    if row < queries
+                    else Scalar[dtype](0)
+                )
     for row in range(key_rows):
         for head in range(heads):
             for col in range(depth):
                 var idx = (row * heads + head) * depth + col
-                k_host[idx] = Scalar[dtype](
-                    Float32((row * 11 + head * 5 + col) % 17 - 8) / 16
-                ) if row < keys else Scalar[dtype](0)
-                v_host[idx] = Scalar[dtype](
-                    Float32(head + 1) / 2
-                    + Float32(col % 7) / 32
-                    + Float32((row * 7 + head * 3 + col * 5) % 23 - 11) / 16
-                ) if row < keys else Scalar[dtype](0)
+                k_host[idx] = (
+                    Scalar[dtype](
+                        Float32((row * 11 + head * 5 + col) % 17 - 8) / 16
+                    )
+                    if row < keys
+                    else Scalar[dtype](0)
+                )
+                v_host[idx] = (
+                    Scalar[dtype](
+                        Float32(head + 1) / 2
+                        + Float32(col % 7) / 32
+                        + Float32((row * 7 + head * 3 + col * 5) % 23 - 11) / 16
+                    )
+                    if row < keys
+                    else Scalar[dtype](0)
+                )
             for col in range(rope):
-                rope_host[(row * heads + head) * rope + col] = Scalar[dtype](
-                    Float32((row * 5 + head * 7 + col * 3) % 13 - 6) / 16
-                ) if row < keys else Scalar[dtype](0)
+                rope_host[(row * heads + head) * rope + col] = (
+                    Scalar[dtype](
+                        Float32((row * 5 + head * 7 + col * 3) % 13 - 6) / 16
+                    )
+                    if row < keys
+                    else Scalar[dtype](0)
+                )
     for i in range(out_size + guard_value):
         out_host[i] = Scalar[dtype](42)
 

@@ -401,8 +401,10 @@ def run_mhc_pre[
         errs.comb = _worst(errs.comb, row_comb[t])
         errs.pre = _worst(errs.pre, row_pre[t])
         # The transposed comb must miss somewhere, so keep its largest miss.
-        errs.comb_transposed = row_comb_t[t] if t == 0 else _worst(
-            errs.comb_transposed, row_comb_t[t]
+        errs.comb_transposed = (
+            row_comb_t[t]
+            if t == 0
+            else _worst(errs.comb_transposed, row_comb_t[t])
         )
         excess = _worst(excess, row_excess[t])
         ref_sq += row_ref_sq[t]
@@ -503,9 +505,11 @@ def test_fn_split_is_exact(ctx: DeviceContext) raises:
     for i in range(n):
         # Random 24-bit significands over magnitudes 1e-30 to 1e30, plus a
         # band pinned near 1e-30.
-        var mag = Float64(1e-30) if i % 4 == 0 else Float64(
-            10
-        ) ** random_float64(-30, 30)
+        var mag = (
+            Float64(1e-30)
+            if i % 4 == 0
+            else Float64(10) ** random_float64(-30, 30)
+        )
         var sig = Float64(1) + Float64(random_ui64(0, (1 << 23) - 1)) / Float64(
             1 << 23
         )
