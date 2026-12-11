@@ -129,6 +129,7 @@ streaming layer.
 ### Batch scheduler
 
 The following metrics track batch composition and per-batch throughput.
+Reporting these metrics currently requires the `--legacy` flag.
 
 {/* BEGIN METRICS: Batch scheduler */}
 
@@ -166,6 +167,7 @@ The following metrics track KV cache utilization, prefix cache hit rates, and
 KV movement across memory tiers and replicas. Device figures are in blocks, the
 unit the cache allocates in; the connector's host and disk tiers are in bytes,
 since those are byte budgets whose block width need not match the device's.
+Reporting these metrics currently requires the `--legacy` flag.
 
 {/* BEGIN METRICS: KV cache */}
 
@@ -317,7 +319,7 @@ have opposite remedies.
 ### Speculative decoding
 
 The following metrics track draft-token acceptance rates for speculative
-decoding.
+decoding. Reporting these metrics currently requires the `--legacy` flag.
 
 {/* BEGIN METRICS: Speculative decoding */}
 
