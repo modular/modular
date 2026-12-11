@@ -201,6 +201,19 @@ def build_serving_settings(
     )
 
 
+def log_server_ready(settings: Settings) -> None:
+    """Logs the banner that tells the user the server is ready.
+
+    Every ``max serve`` path logs this same banner. Readiness scripts and log
+    parsers wait for its ``Server ready on`` text.
+    """
+    message = (
+        f"🚀 Server ready on http://{settings.host}:{settings.port} "
+        "(Press CTRL+C to quit)"
+    )
+    logger.info(f"\n\n{'*' * 80}\n\n{message.center(80)}\n\n{'*' * 80}\n")
+
+
 @asynccontextmanager
 async def lifespan(
     app: FastAPI,
@@ -262,11 +275,7 @@ async def lifespan(
                 zmq_endpoint_base,
             )
 
-        logger.info(
-            f"\n\n{'*' * 80}\n\n"
-            f"{f'🚀 Server ready on http://{settings.host}:{settings.port} (Press CTRL+C to quit)'.center(80)}\n\n"
-            f"{'*' * 80}\n"
-        )
+        log_server_ready(settings)
 
         yield
 

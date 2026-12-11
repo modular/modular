@@ -44,6 +44,7 @@ from max.serve.api_server import (
     ServingTokenGeneratorSettings,
     configure_app,
     lifespan,
+    log_server_ready,
     serve_in_lifespan,
     validate_port_is_free,
 )
@@ -75,8 +76,14 @@ async def serve_deployed(
             ``"mach"`` or ``"python"``.
         mach_artifact: The pipeline artifact ``max serve``'s engine selection
             exported when it picked Mach, which the Mach model worker boots.
+
+    Raises:
+        ValueError: If ``settings.port`` is already in use.
     """
     raise_nofile_soft_limit()
+    # Fail before the model loads, and before the ready banner can claim a
+    # port another process holds.
+    validate_port_is_free(settings.port)
 
     logger.info("Building cascade pipeline ...")
     pipeline = await build_pipeline(
@@ -113,11 +120,6 @@ async def serve_deployed(
         logger.info("Deploying cascade pipeline ...")
         await pipeline.deploy(runtime)
 
-        logger.info(
-            "Serving OpenAI-compatible endpoint on %s:%d",
-            settings.host,
-            settings.port,
-        )
         app = CascadeFastAPI()
         # The same request-body bounds as the standard server.
         app.add_middleware(
@@ -141,6 +143,7 @@ async def serve_deployed(
         # that installs the patch.
         unpatch_uvicorn_signal_handler()
 
+        log_server_ready(settings)
         await _serve_until_worker_exits(app, settings, worker_closes)
 
 
@@ -190,17 +193,9 @@ async def _serve_legacy(
     :func:`~max.serve.api_server.serve_in_lifespan`, so it shuts down the same
     way too.
     """
-    # Fail before the model worker loads the model.
-    validate_port_is_free(settings.port)
     zmq_endpoint_base = generate_zmq_ipc_path()
     app = _legacy_app(settings, pipeline.serving_settings, zmq_endpoint_base)
 
-    logger.info(
-        "Serving %s on the MAX model worker on %s:%d",
-        pipeline.model_name,
-        settings.host,
-        settings.port,
-    )
     await serve_in_lifespan(
         lifespan(app, settings, pipeline.serving_settings, zmq_endpoint_base),
         lambda: app.serve(settings.host, settings.port, settings),
