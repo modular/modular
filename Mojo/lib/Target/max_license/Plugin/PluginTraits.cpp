@@ -109,7 +109,7 @@ public:
 struct RegisterPluginTargets {
   RegisterPluginTargets() {
     for (const TargetTraits *traits : loadedPlugins().traits)
-      TargetTraitsRegistry::get().addExternal(traits);
+      TargetTraitsRegistry::get().addPlugins(traits);
   }
 };
 

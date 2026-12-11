@@ -235,9 +235,9 @@ public:
   /// Registers a traits object, taking ownership.
   MODULAR_CXX_EXPORT void add(std::unique_ptr<TargetTraits> traits);
 
-  /// Registers a traits object a loaded library owns. That library stays
-  /// loaded for as long as the registry lives.
-  void addExternal(const TargetTraits *traits);
+  /// Registers a traits object a loaded compiler plugin owns. That plugin
+  /// stays loaded for as long as the registry lives.
+  void addPlugins(const TargetTraits *traits);
 
   /// Returns the traits describing `triple`.
   MODULAR_CXX_EXPORT ErrorOr<const TargetTraits *>
@@ -245,7 +245,13 @@ public:
 
   /// The registered targets, in registration order. A plugin's target is among
   /// them, so a query that walks them answers the same either way.
-  llvm::ArrayRef<const TargetTraits *> targets() const { return Targets; }
+  llvm::ArrayRef<const TargetTraits *> targets() const { return allTargets; }
+
+  /// The registered targets, one per name. A target from `addPlugins`
+  /// shadows a target from `add` with the same name. `lookup` gives a plugin's
+  /// target the same precedence.
+  MODULAR_CXX_EXPORT llvm::SmallVector<const TargetTraits *>
+  resolvedTargets() const;
 
   /// The registered target that implements `dialectNamespace`, or null.
   MODULAR_CXX_EXPORT const TargetTraits *
@@ -270,10 +276,12 @@ private:
   TargetTraitsRegistry() = default;
   friend struct llvm::object_creator<TargetTraitsRegistry>;
 
-  std::vector<const TargetTraits *> Targets;
-  /// Keeps the owned ones alive. `Targets` also points into loaded libraries,
-  /// which the registry must not delete.
-  std::vector<std::unique_ptr<TargetTraits>> OwnedTargets;
+  std::vector<const TargetTraits *> allTargets;
+  /// The targets `addPlugins` registered. `allTargets` holds them too.
+  std::vector<const TargetTraits *> pluginTargets;
+  /// Keeps the owned ones alive. `allTargets` also points into loaded
+  /// libraries, which the registry must not delete.
+  std::vector<std::unique_ptr<TargetTraits>> ownedTargets;
 };
 
 /// Print one kind-sorted `kind (target, ...) - description` row per distinct
