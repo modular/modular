@@ -51,7 +51,7 @@ from max.tensor.sharding.action import PerShard
 from max.tensor.sharding.placements import even_shard_sizes
 from max.tensor.tensor import Tensor
 
-from .dispatch import _device_groups, call_on_mesh
+from .dispatch import _device_groups, _op, call_on_mesh
 
 
 def _even_chunk(
@@ -238,6 +238,7 @@ def _allreduce_sum_group(
     )
 
 
+@_op
 def allreduce_sum(
     t: Tensor, mesh_axis: int | str | Sequence[int | str] = 0
 ) -> Tensor:
@@ -320,6 +321,7 @@ def _allgather_group(
     return _on_devices([ops.concat(first, tensor_axis)] * len(values), devices)
 
 
+@_op
 def allgather(
     t: Tensor,
     tensor_axis: int = 0,
@@ -376,6 +378,7 @@ def _reduce_scatter_group(
     )
 
 
+@_op
 def reduce_scatter(
     t: Tensor,
     scatter_axis: int = 0,
@@ -451,6 +454,7 @@ def _all_to_all_group(
     return _on_devices(swapped, devices)
 
 
+@_op
 def all_to_all(
     t: Tensor,
     split_axis: int = 0,
@@ -505,6 +509,7 @@ def all_to_all(
         )(t, signal_buffers, split, concat, t.mesh.axis_size(axes))
 
 
+@_op
 def distributed_broadcast(t: Tensor, mesh: DeviceMesh) -> Tensor:
     """Returns a copy of a single-device tensor on every device of a mesh.
 
@@ -589,6 +594,7 @@ def _reduce_scatter_rms_norm_group(
     )
 
 
+@_op
 def reduce_scatter_rms_norm(
     t: Tensor, gamma: Tensor, epsilon: float, weight_offset: float = 0.0
 ) -> tuple[Tensor, Tensor]:
@@ -676,6 +682,7 @@ def _allreduce_rms_norm_group(
     return _on_devices([normed_sum] * len(values), devices)
 
 
+@_op
 def allreduce_rms_norm(
     t: Tensor,
     gamma: Tensor,
@@ -774,6 +781,7 @@ def _allreduce_post_norm_residual_rms_norm_group(
     return list(zip(joined, normed, strict=True))
 
 
+@_op
 def allreduce_post_norm_residual_rms_norm(
     t: Tensor,
     residual: Tensor,
@@ -923,6 +931,7 @@ def _allreduce_rms_norm_exit_concat_group(
     return outs
 
 
+@_op
 def allreduce_rms_norm_exit_concat(
     t: Tensor,
     gate_up: Tensor,
@@ -1051,6 +1060,7 @@ def _allgather_rms_norm_group(
     )
 
 
+@_op
 def allgather_rms_norm(
     t: Tensor,
     gamma: Tensor,
@@ -1141,6 +1151,7 @@ def _allgather_gated_residual_rms_norm_group(
     return list(zip(stream, normed, strict=True))
 
 
+@_op
 def allgather_gated_residual_rms_norm(
     branch: Tensor,
     residual: Tensor,
@@ -1378,6 +1389,7 @@ def _keep_first_group(copies: list[Tensor]) -> list[TensorValue]:
     ]
 
 
+@_op
 def transfer_to(
     t: Tensor, target: Device | DeviceMapping | DeviceRef
 ) -> Tensor:

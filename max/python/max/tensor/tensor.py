@@ -2667,7 +2667,7 @@ class Tensor(DLPackArray, HasTensorValue):
             if not isinstance(idx, tuple):
                 idx = (idx,)
             return F.slice_tensor(self, idx)
-        return F.functional(graph.TensorValue.__getitem__)(self, idx)
+        return F.spmd_ops._getitem(self, idx)
 
     def __setitem__(self, idx, val) -> None:  # noqa: ANN001
         """Write into a slice of this tensor in-place.

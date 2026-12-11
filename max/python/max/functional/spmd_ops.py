@@ -131,7 +131,7 @@ from max.tensor.tensor import Tensor
 from ._signatures import install_tensor_signature
 from .collective_ops import _place_stack, transfer_to
 from .creation_ops import full, full_like
-from .dispatch import _graph_value, call_on_mesh
+from .dispatch import _graph_value, _op, call_on_mesh
 
 __all__ = ["ShardingError"]
 
@@ -421,7 +421,8 @@ def functional(
             ),
             distributed[0].mesh,
         )
-        active_rule = getattr(wrapper, "rule", None)
+        # A caller assigns the rule on the op that ``functional`` returns.
+        active_rule = getattr(op, "rule", None)
         if active_rule is None:
             # Without a rule nothing relates the per-device results, so the op
             # runs on each device's own shards and its result is Unknown.
@@ -473,7 +474,8 @@ def functional(
     # Sphinx show ``Tensor`` instead of the graph op's ``TensorValueLike``
     # parameter types (reads graph_op via ``__wrapped__``). From #87216.
     install_tensor_signature(wrapper)
-    return wrapper
+    op = _op(wrapper)
+    return op
 
 
 def _binary_with_scalar_promotion(
@@ -514,7 +516,7 @@ def _binary_with_scalar_promotion(
     wrapper.__module__ = getattr(inner, "__module__", wrapper.__module__)
     wrapper.__name__ = getattr(inner, "__name__", wrapper.__name__)
     wrapper.__qualname__ = getattr(inner, "__qualname__", wrapper.__qualname__)
-    return wrapper
+    return _op(wrapper)
 
 
 #: Adds two tensors element-wise with SPMD distribution support.
@@ -877,6 +879,7 @@ Returns:
 _sigmoid_impl = functional(ops.sigmoid, rule=unary_rule)
 
 
+@_op
 def sigmoid(x: Tensor) -> Tensor:
     """Applies the sigmoid activation function element-wise.
 
@@ -907,6 +910,7 @@ def sigmoid(x: Tensor) -> Tensor:
 _silu_impl = functional(ops.silu, rule=unary_rule)
 
 
+@_op
 def silu(x: Tensor) -> Tensor:
     """Applies the SiLU (Swish) activation function element-wise.
 
@@ -935,6 +939,7 @@ def silu(x: Tensor) -> Tensor:
 _gelu_impl = functional(ops.gelu, rule=unary_rule)
 
 
+@_op
 def gelu(x: Tensor, approximate: str = "none") -> Tensor:
     """Applies the GELU (Gaussian Error Linear Unit) activation element-wise.
 
@@ -1261,6 +1266,7 @@ Returns:
 _acos_impl = functional(ops.acos, rule=unary_rule)
 
 
+@_op
 def acos(x: Tensor) -> Tensor:
     """Computes the arccosine of a tensor element-wise.
 
@@ -1507,6 +1513,7 @@ Returns:
 _where_inner = functional(ops.where, rule=ternary_rule)
 
 
+@_op
 def where(
     cond: Tensor,
     x: Tensor | float,
@@ -1859,6 +1866,7 @@ squeeze = functional(ops.squeeze, rule=squeeze_rule)
 _reshape_impl = functional(ops.reshape, rule=reshape_rule)
 
 
+@_op
 def reshape(x: Tensor, shape: ShapeLike) -> Tensor:
     if isinstance(x, Tensor) and x.is_distributed:
         target = Shape(shape)
@@ -1978,6 +1986,7 @@ pad = functional(ops.pad, rule=pad_rule)
 _broadcast_to_impl = functional(ops.broadcast_to, rule=broadcast_to_rule)
 
 
+@_op
 def broadcast_to(x: Tensor, shape: ShapeLike) -> Tensor:
     """Broadcasts a tensor to a target shape.
 
@@ -2158,6 +2167,7 @@ Raises:
 _stack = functional(ops.stack, rule=stack_rule)
 
 
+@_op
 def stack(
     values: Iterable[Any],
     axis: int = 0,
@@ -2810,6 +2820,7 @@ Raises:
 _split_impl = functional(ops.split, rule=split_rule)
 
 
+@_op
 def split(
     x: Tensor,
     split_size_or_sections: int | Sequence[DimLike],
@@ -3007,16 +3018,15 @@ def _reduce_op(
             axis = 0
         return single_axis(x, axis, **kwargs)
 
-    return fn
+    fn.__name__ = getattr(graph_op, "__name__", fn.__name__)
+    return _op(fn)
 
 
 def _reduce_elementwise_op(
-    graph_op: Callable[..., object],
-    rule: Callable[..., list[AxisAssignment]],
+    reduce_fn: Callable[..., Tensor],
     elementwise_fn: Callable[[Tensor, Tensor], Tensor],
 ) -> Callable[..., Tensor]:
     """Builds a function that reduces (1 arg) or runs elementwise (2 args)."""
-    reduce_fn = _reduce_op(graph_op, rule)
 
     def fn(
         x: Tensor,
@@ -3063,6 +3073,7 @@ _argmax_impl = _reduce_op(ops.argmax, rule=reduce_rule)
 _argmin_impl = _reduce_op(ops.argmin, rule=reduce_rule)
 
 
+@_op
 def argmax(
     x: Tensor,
     axis: int | None = -1,
@@ -3110,6 +3121,7 @@ def argmax(
     return _argmax_impl(x, axis, out_dtype=out_dtype)
 
 
+@_op
 def argmin(
     x: Tensor,
     axis: int | None = -1,
@@ -3147,11 +3159,9 @@ def argmin(
     return _argmin_impl(x, axis=axis)
 
 
-max = _reduce_elementwise_op(
-    ops.reduction.max,
-    rule=reduce_rule,
-    elementwise_fn=elementwise_max,
-)
+# The reduction is an op of its own: ``max`` picks it by argument count.
+_max = _reduce_op(ops.reduction.max, rule=reduce_rule)
+max = _reduce_elementwise_op(_max, elementwise_fn=elementwise_max)
 max.__doc__ = """Computes the maximum of a tensor, or the element-wise maximum of two tensors.
 
 Called with one argument, reduces ``x`` along ``axis``. Called with two
@@ -3189,11 +3199,8 @@ Raises:
     ValueError: If ``axis`` is out of range for ``x`` when reducing.
 """
 
-min = _reduce_elementwise_op(
-    ops.reduction.min,
-    rule=reduce_rule,
-    elementwise_fn=elementwise_min,
-)
+_min = _reduce_op(ops.reduction.min, rule=reduce_rule)
+min = _reduce_elementwise_op(_min, elementwise_fn=elementwise_min)
 min.__doc__ = """Computes the minimum of a tensor, or the element-wise minimum of two tensors.
 
 Called with one argument, reduces ``x`` along ``axis``. Called with two
@@ -3851,6 +3858,7 @@ def _side_stream_graph(
 _side_stream_on_device = functional(_side_stream_graph)
 
 
+@_op
 def side_stream(
     inputs: Sequence[Tensor],
     body_fn: Callable[..., Tensor | Iterable[Tensor]],
@@ -3956,6 +3964,7 @@ def side_stream(
 # Mutation ops: hand-rolled because they write in-place via __buffervalue__().
 
 
+@_op
 def buffer_store(destination: Tensor, source: Tensor) -> None:
     """Stores values from a tensor into a tensor buffer.
 
@@ -3985,6 +3994,7 @@ def buffer_store(destination: Tensor, source: Tensor) -> None:
         )
 
 
+@_op
 def buffer_store_slice(
     destination: Tensor,
     source: Tensor,
@@ -4012,6 +4022,11 @@ def buffer_store_slice(
         return
     with ensure_context():
         destination.__buffervalue__()[indices] = source.__tensorvalue__()
+
+
+# Indexing a tensor that is not distributed: one op for every index,
+# so an interpreter's rule for it is found.
+_getitem = functional(TensorValue.__getitem__)
 
 
 #: Applies group normalization.
@@ -4160,6 +4175,7 @@ clip = clamp
 _rebind_impl = functional(ops.rebind, rule=rebind_rule)
 
 
+@_op
 def rebind(
     x: Tensor, shape: ShapeLike, message: str = "", layout: object = None
 ) -> Tensor:
