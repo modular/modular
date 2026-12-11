@@ -1182,8 +1182,8 @@ LogicalResult LowerPOPToLLVMPass::lowerPOPSIMDShuffle(SIMDShuffleOp op) {
 LogicalResult LowerPOPToLLVMPass::lowerPOPOffset(OffsetOp op) {
   OffsetOpAdaptor adaptor(getLoweredOperands(op), op);
   builder->setInsertionPoint(op);
-  Type elementType =
-      typeConverter->convertMemoryType(op.getPtr().getType().getElementType());
+  Type elementType = typeConverter->convertAllocationType(
+      op.getPtr().getType().getElementType());
   unsigned addrSpace = op.getPtr().getType().getAddrSpaceOrZero();
   Type intPtrType =
       IntegerType::get(&typeConverter->getContext(),
@@ -1310,7 +1310,8 @@ LowerPOPToLLVMPass::lowerPOPStackAllocation(StackAllocationOp op) {
   StackAllocationOpAdaptor adaptor(getLoweredOperands(op), op);
   builder->setInsertionPoint(op);
   PointerType ptrType = cast<PointerType>(op.getType());
-  Type elementType = typeConverter->convertMemoryType(ptrType.getElementType());
+  Type elementType =
+      typeConverter->convertAllocationType(ptrType.getElementType());
   if (!elementType)
     return op.emitError("could not lower pointer element type");
   std::optional<int64_t> typeAllocSize = DataLayoutInterface::getTypeAllocSize(
@@ -2264,7 +2265,7 @@ struct ConvertPOPGlobalAlloc : public ConvertSymbolOpToLLVM<GlobalAllocOp> {
     // global is at least as aligned as its element type in memory.
     auto kgenPtrType = cast<PointerType>(op.getType());
     auto elementType =
-        getTypeConverter()->convertMemoryType(kgenPtrType.getElementType());
+        getTypeConverter()->convertAllocationType(kgenPtrType.getElementType());
     std::optional<int64_t> naturalAlignment =
         DataLayoutInterface::getTypeABIAlign(getTypeConverter()->getTarget(),
                                              kgenPtrType.getElementType());
@@ -2423,7 +2424,7 @@ public:
     auto kgenPtrType = cast<PointerType>(op.getType());
     auto opaquePtrType = LLVM::LLVMPointerType::get(getContext());
     Type elementType =
-        getTypeConverter()->convertMemoryType(kgenPtrType.getElementType());
+        getTypeConverter()->convertAllocationType(kgenPtrType.getElementType());
     if (!elementType)
       return rewriter.notifyMatchFailure(
           op.getLoc(), "failed to convert constant result type");
@@ -2487,7 +2488,7 @@ struct ConvertExternPointerSymbol
                                 ExternPointerSymbolOpAdaptor adaptor,
                                 DirectRewriter &b) const override {
     int64_t addressSpace = op.getResSymbol().getType().getAddrSpaceOrZero();
-    Type resType = getTypeConverter()->convertMemoryType(
+    Type resType = getTypeConverter()->convertAllocationType(
         op.getResSymbol().getType().getElementType());
     unsigned align = getAlignment(
         getTypeConverter(), op.getResSymbol().getType(), op.getAlignmentAttr());

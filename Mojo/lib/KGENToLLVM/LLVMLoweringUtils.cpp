@@ -676,13 +676,13 @@ POPToLLVMTypeConverter::POPToLLVMTypeConverter(TargetInfoAttr target)
   //===--------------------------------------------------------------------===//
   // POP
 
-  // An array element uses the memory type of its KGEN type. Then the element
-  // stride is the KGEN allocation size, also for an untagged union.
+  // An array element uses the allocation type of its KGEN type, so the element
+  // stride is the KGEN allocation size.
   addConversion([this](POP::ArrayType array) -> std::optional<Type> {
     std::optional<int64_t> size = array.getResolvedSize();
     if (!size)
       return {};
-    Type elementType = convertMemoryType(array.getElementType());
+    Type elementType = convertAllocationType(array.getElementType());
     if (!elementType)
       return {};
     return LLVM::LLVMArrayType::get(elementType, *size);
@@ -773,7 +773,7 @@ POPToLLVMTypeConverter::POPToLLVMTypeConverter(TargetInfoAttr target)
   });
 
   // An untagged union value or struct field gets the union's size, without
-  // tail padding. convertMemoryType() adds the tail padding for memory.
+  // tail padding. convertAllocationType() adds the tail padding.
   addConversion([this](UntaggedUnionType type) -> std::optional<Type> {
     auto size = type.getTypeSize(getTarget());
     if (!size)
@@ -875,9 +875,9 @@ bool POPToLLVMTypeConverter::canBeNoUndef(Type type) const {
                       [this](Type field) { return canBeNoUndef(field); });
 }
 
-Type POPToLLVMTypeConverter::convertMemoryType(Type type) const {
+Type POPToLLVMTypeConverter::convertAllocationType(Type type) const {
   // Only an untagged union has a value type that is smaller than its
-  // allocation. Other types use the same type in memory.
+  // allocation. Other types use the same type in an allocation.
   Type compact = convertType(type);
   if (!compact || !isa<UntaggedUnionType>(type))
     return compact;
@@ -1686,8 +1686,7 @@ ErrorOr<Value> KGEN::convertParameterToLLVM(
         LLVM::DereferenceableAttr{});
   }
 
-  // Store the value in a stack allocation of its memory type. The allocation
-  // then has the full KGEN allocation size, also for an untagged union.
+  // Store the value to a stack allocation of its allocation type.
   if (auto store = dyn_cast<StoreToMemAttr>(attr)) {
     ErrorOr<Value> loweredValue =
         convertParameterToLLVM(b, tc, imc, scope, store.getValue());
@@ -1695,12 +1694,12 @@ ErrorOr<Value> KGEN::convertParameterToLLVM(
       return loweredValue;
     auto value = loweredValue.get();
     Type kgenType = store.getValue().getType();
-    Type memoryType = tc.convertMemoryType(kgenType);
-    if (!memoryType)
-      return Error("cannot lower stored constant memory type");
+    Type allocationType = tc.convertAllocationType(kgenType);
+    if (!allocationType)
+      return Error("cannot lower stored constant allocation type");
     unsigned align = getAlignment(&tc, cast<PointerType>(attr.getType()), {});
     Value ptr = LLVM::AllocaOp::create(
-        b, tc.convertType(attr.getType()), memoryType,
+        b, tc.convertType(attr.getType()), allocationType,
         LLVM::ConstantOp::create(b, b.getI64IntegerAttr(1)), align);
     LLVM::StoreOp::create(b, value, ptr, align);
     return ptr;
@@ -1732,8 +1731,8 @@ ErrorOr<Value> KGEN::convertParameterToLLVM(
   if (auto simd = dyn_cast<KGEN::SIMDAttr>(attr))
     return convertSIMDAttr(b, tc, simd);
 
-  // Convert array constants to LLVM array constants. convertToMemoryValue()
-  // adds the tail padding of an untagged union element.
+  // Convert array constants to LLVM array constants. Each element has the
+  // allocation type of the element type.
   if (auto arrayAttr = dyn_cast<POP::ArrayAttr>(attr)) {
     Type type = tc.convertType(arrayAttr.getType());
     if (!type)
@@ -1792,8 +1791,8 @@ ErrorOr<Value> KGEN::convertParameterToLLVM(
     auto type = snapshot.getType();
     auto align = type.getTypeAlign(tc.getTarget());
     Type llvmType = tc.convertType(type);
-    Type memoryType = tc.convertMemoryType(type);
-    if (!align || !llvmType || !memoryType)
+    Type allocationType = tc.convertAllocationType(type);
+    if (!align || !llvmType || !allocationType)
       return Error("cannot lower unresolved untagged union field");
     auto fragments = collectUntaggedUnionFragments(b, tc, imc, scope, snapshot);
     if (fragments.isError())
@@ -1808,7 +1807,7 @@ ErrorOr<Value> KGEN::convertParameterToLLVM(
       auto ptrType = LLVM::LLVMPointerType::get(
           b.getContext(), tc.getTarget().getDataLayout().getAllocaAddrSpace());
       slot = LLVM::AllocaOp::create(
-          b, ptrType, memoryType,
+          b, ptrType, allocationType,
           LLVM::ConstantOp::create(b, b.getI64IntegerAttr(1)), *align);
     }
     for (auto [offset, value] : *fragments) {
@@ -1952,10 +1951,10 @@ ErrorOr<Value> KGEN::convertGlobalConstantToLLVM(
     ImplicitLocOpBuilder &b, const POPToLLVMTypeConverter &tc,
     InterpreterMemoryConverter &imc,
     InterpreterMemoryConverter::MaterializationScope &scope, TypedAttr attr) {
-  Type memoryType = tc.convertMemoryType(attr.getType());
-  if (!memoryType)
-    return Error("cannot lower global constant memory type");
-  int64_t allocationSize = tc.getTypeAllocSize(memoryType);
+  Type allocationType = tc.convertAllocationType(attr.getType());
+  if (!allocationType)
+    return Error("cannot lower global constant allocation type");
+  int64_t allocationSize = tc.getTypeAllocSize(allocationType);
   SmallVector<std::pair<int64_t, Value>> fields;
   auto result = collectGlobalConstantFields(b, tc, imc, scope, attr, 0, fields);
   if (result.isError())
