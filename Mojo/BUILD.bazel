@@ -1664,9 +1664,8 @@ modular_cc_library(
     alwayslink = True,
 )
 
-# The NVPTX target as a compiler plugin.
-# The compiler loads it only when modular.cfg or
-# MODULAR_COMPILER_PLUGINS names it.
+# The NVPTX target as a compiler plugin. The compiler loads every shared
+# library in mojo-compiler-plugins/, so nothing else may be built there.
 modular_shared_library(
     name = "mojo-compiler-nvptx-plugin",
     srcs = glob(["lib/Target/max_license/NVPTX/NVPTXPlugin*.cpp"]),
@@ -1678,6 +1677,10 @@ modular_shared_library(
         "//MLRT:Driver/Compilation",
         "//bazel/internal:MLIR",
     ],
+    shared_lib_name = select({
+        "@platforms//os:macos": "mojo-compiler-plugins/libmojo-compiler-nvptx-plugin.dylib",
+        "//conditions:default": "mojo-compiler-plugins/libmojo-compiler-nvptx-plugin.so",
+    }),
     deps = [
         ":NVPTXBackend",
         ":NVPTXLowering",

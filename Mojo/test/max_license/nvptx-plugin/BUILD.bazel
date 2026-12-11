@@ -5,6 +5,10 @@ package(default_visibility = ["//visibility:private"])
 # Runs with libmojo-compiler-nvptx-plugin loaded. The compiler prefers a
 # plugin's target over its built-in one. NVPTX compiles therefore go through
 # the plugin while the host still links the NVPTX target.
+#
+# The plugin is named twice, once as the selected plugin and once through the
+# compiler plugin directory in the runfiles. A test that clears
+# MODULAR_COMPILER_PLUGINS finds it there.
 lit_tests(
     name = "test",
     srcs = glob(["*.mojo"]),

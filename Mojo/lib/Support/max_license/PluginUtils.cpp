@@ -14,9 +14,7 @@
 #include "Mojo/Support/max_license/PluginUtils.h"
 #include "Mojo/Support/Configuration.h"
 
-#include "llvm/ADT/SmallVector.h"
-#include "llvm/ADT/SmallVectorExtras.h"
-#include "llvm/ADT/StringRef.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/Support/Process.h"
 
 #include <dlfcn.h>
@@ -44,33 +42,26 @@ bool Plugin::isLoaded() const { return handle != nullptr; }
 //===----------------------------------------------------------------------===//
 
 PluginManager::PluginManager() {
-  // Read the mojo configuration.
-  ErrorOr<MojoConfig> configOr = MojoConfig::open();
-  SmallVector<std::string> pluginPaths;
-  std::string soPath = "libmojo-compiler-plugin.so";
-  if (auto envPath = llvm::sys::Process::GetEnv("MODULAR_COMPILER_PLUGINS"))
-    soPath = *envPath;
+  // `mojo_plugin_paths` in modular.cfg overrides MODULAR_COMPILER_PLUGINS.
+  // With neither set, dlopen looks up the default name on the library path.
+  std::string defaultPaths = "libmojo-compiler-plugin.so";
+  if (auto envPaths = llvm::sys::Process::GetEnv("MODULAR_COMPILER_PLUGINS"))
+    defaultPaths = *envPaths;
 
-  // Where to find plugins:
-  // 1. Try get plugin paths from modular.cfg.
-  // 2. If there is no plugins found in modular.cfg, try env var
-  // MODULAR_COMPILER_PLUGINS.
-  // modular.cfg takes precedence over MODULAR_COMPILER_PLUGINS.
-  if (!configOr.isError()) {
-    MojoConfig config = std::move(*configOr);
-    pluginPaths = config.getPluginPaths();
-  }
+  ErrorOr<MojoConfig> config = MojoConfig::open();
+  if (config.isError())
+    return;
 
-  if (pluginPaths.empty()) {
-    SmallVector<StringRef> strRefPaths;
-    StringRef(soPath).split(strRefPaths, ';', /*MaxSplit=*/-1,
-                            /*KeepEmpty=*/false);
-    pluginPaths = llvm::map_to_vector(strRefPaths, &StringRef::str);
-  }
-
-  for (auto path : pluginPaths) {
+  for (const std::string &path : config->getPluginPaths(defaultPaths)) {
     auto plugin = std::make_unique<Plugin>(path);
-    if (plugin->isLoaded())
-      plugins.push_back(std::move(plugin));
+    if (!plugin->isLoaded())
+      continue;
+    // A file named both ways dlopens to one handle. A second Plugin for it
+    // would contribute its target twice.
+    if (llvm::any_of(plugins, [&](const std::unique_ptr<Plugin> &loaded) {
+          return loaded->getHandle() == plugin->getHandle();
+        }))
+      continue;
+    plugins.push_back(std::move(plugin));
   }
 }

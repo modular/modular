@@ -23,10 +23,13 @@
 
 #include "Mojo/Support/max_license/PluginUtils.h"
 
+#include "llvm/ADT/StringMap.h"
 #include "llvm/Support/ErrorHandling.h"
+#include "llvm/Support/WithColor.h"
 #include "llvm/TargetParser/Triple.h"
 
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace M::KGEN {
@@ -43,13 +46,28 @@ struct LoadedPlugins {
   std::vector<const TargetTraits *> traits;
 
   LoadedPlugins() {
+    // Two plugins can provide one target. The traits, lowering and backend
+    // dispatchers each pick the first plugin that matches a triple. The
+    // warning names that plugin as the one in use.
+    llvm::StringMap<const Plugin *> providers;
     for (const std::unique_ptr<Plugin> &plugin : manager.getPlugins()) {
       ErrorOr<GetTargetTraitsFn> fnOr = getFunction<GetTargetTraitsFn>(
           plugin->getHandle(), "M_KGEN_getTargetTraits");
       if (fnOr.isError())
         continue;
-      if (const TargetTraits *traitsForPlugin = (*fnOr)())
-        traits.push_back(traitsForPlugin);
+      const TargetTraits *traitsForPlugin = (*fnOr)();
+      if (!traitsForPlugin)
+        continue;
+      auto [it, inserted] =
+          providers.try_emplace(traitsForPlugin->name(), plugin.get());
+      if (!inserted) {
+        const std::string &used = it->second->getSoPath();
+        llvm::WithColor::warning()
+            << "compiler plugins '" << used << "' and '" << plugin->getSoPath()
+            << "' both provide target '" << traitsForPlugin->name()
+            << "'; using '" << used << "'\n";
+      }
+      traits.push_back(traitsForPlugin);
     }
   }
 };

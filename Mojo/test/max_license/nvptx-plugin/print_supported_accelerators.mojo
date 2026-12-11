@@ -11,8 +11,8 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-# The plugin and the host both provide NVPTX. The target still gets one
-# section.
+# The plugin is named twice here, and the host links NVPTX besides. The target
+# still gets one section.
 # RUN: %mojo-build --print-supported-accelerators | FileCheck %s
 
 # CHECK-COUNT-1: NVIDIA (CUDA):
