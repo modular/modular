@@ -10,7 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-from std.sync import Mutex
+from std.experimental.sync import Mutex
 from std.testing import *
 from std.runtime._asyncrt import TaskGroup
 

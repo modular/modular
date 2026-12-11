@@ -10,4 +10,4 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Platform-specific synchronization primitives used by `std.sync`."""
+"""Platform-specific synchronization primitives for `std.experimental.sync`."""

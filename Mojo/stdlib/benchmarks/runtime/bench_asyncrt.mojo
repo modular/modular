@@ -16,7 +16,7 @@ from std.runtime._asyncrt import TaskGroup, Task
 
 from std.utils.lock import BlockingScopedLock, BlockingSpinLock
 
-from std.sync import Mutex
+from std.experimental.sync import Mutex
 
 
 trait LockedCounter(Defaultable, Deinitable):
