@@ -15,7 +15,7 @@
 
 from std.math import ceildiv, gcd
 from std.math.uutils import umod, ufloordiv
-from std.sys import align_of, size_of, simd_width_of
+from std.sys import align_of, inlined_assembly, size_of, simd_width_of
 from max.gpu.host.info import B200, H100, MI355X, _is_sm10x_gpu
 from max.runtime.tracing import Trace, TraceLevel, get_safe_task_id
 from std.collections.string.string_span import get_static_string
@@ -1494,6 +1494,67 @@ def multi_stage_reg_epilogue[
 
 
 @inline(.always)
+def _fma_pair[
+    dtype: DType
+](a: SIMD[dtype, 2], b: SIMD[dtype, 2], c: SIMD[dtype, 2]) -> SIMD[dtype, 2]:
+    """Returns `a * b + c` as one `fma.rn.f32x2`.
+
+    `SIMD.fma` on pairs from the promotions' registers comes out of LLVM as
+    two scalar FMAs, so the packed instruction is written out.
+    """
+    comptime assert dtype == DType.float32, "fma.rn.f32x2 takes f32 pairs"
+    return inlined_assembly[
+        "fma.rn.f32x2 $0, $1, $2, $3;",
+        SIMD[dtype, 2],
+        constraints="=l,l,l,l",
+        has_side_effect=False,
+    ](a, b, c)
+
+
+@inline(.always)
+def _mul_pair[
+    dtype: DType
+](a: SIMD[dtype, 2], b: SIMD[dtype, 2]) -> SIMD[dtype, 2]:
+    """Returns `a * b` as one `mul.rn.f32x2`; see `_fma_pair`."""
+    comptime assert dtype == DType.float32, "mul.rn.f32x2 takes f32 pairs"
+    return inlined_assembly[
+        "mul.rn.f32x2 $0, $1, $2;",
+        SIMD[dtype, 2],
+        constraints="=l,l,l",
+        has_side_effect=False,
+    ](a, b)
+
+
+@inline(.always)
+def _promote_swapped_block[
+    dtype: DType, rows: Int, width: Int
+](
+    acc: SIMD[dtype, rows],
+    partials: Array[Scalar[dtype], width],
+    a_scales: SIMD[dtype, rows],
+    b_scale: Scalar[dtype],
+) -> SIMD[dtype, rows]:
+    """Returns `acc + partials * (a_scales * b_scale)` in f32x2 pairs."""
+    # `tcgen05_ld` sizes its Array as `(1024 * rows) // 1024`, which does not
+    # fold to `rows` when this signature is parsed, so the width is separate.
+    comptime assert (
+        width == rows and rows % 2 == 0
+    ), "partials needs one value per row, and an even number of rows"
+    var out = acc
+    comptime for t in range(0, rows, 2):
+        out = out.insert[offset=t](
+            _fma_pair(
+                SIMD[dtype, 2](partials[t], partials[t + 1]),
+                _mul_pair(
+                    a_scales.slice[2, offset=t](), SIMD[dtype, 2](b_scale)
+                ),
+                out.slice[2, offset=t](),
+            )
+        )
+    return out
+
+
+@inline(.always)
 def _promote_and_store_swapped[
     pipeline_stages: Int,
     num_accum_pipeline_stages: Int,
@@ -1616,10 +1677,8 @@ def _promote_and_store_swapped[
         tcgen05_load_wait()
         _ = mbarrier_arrive(mma_output_pipeline.consumer_mbar(os0))
         _ = mbarrier_arrive(mma_output_pipeline.consumer_mbar(os1))
-        comptime for t in range(BM):
-            acc[t] = acc[t] + f0[t] * (as0[t] * b0)
-        comptime for t in range(BM):
-            acc[t] = acc[t] + f1[t] * (as1[t] * b1)
+        acc = _promote_swapped_block(acc, f0, as0, b0)
+        acc = _promote_swapped_block(acc, f1, as1, b1)
         k_iter += 2
     if k_iter < num_k_iters:
         var b0 = b_scales[b_scale_row, k_iter].cast[accum_type]()
@@ -1642,8 +1701,7 @@ def _promote_and_store_swapped[
         ](warp_tmem + os0 * UInt32(stage_stride_cols))
         tcgen05_load_wait()
         _ = mbarrier_arrive(mma_output_pipeline.consumer_mbar(os0))
-        comptime for t in range(BM):
-            acc[t] = acc[t] + f0[t] * (as0[t] * b0)
+        acc = _promote_swapped_block(acc, f0, as0, b0)
 
     var group_end = Int(
         rebind[UInt32](
@@ -1993,23 +2051,36 @@ def promote_accumulators[
         else:
             b_scale = b_scale_0
 
+        # The two columns of a register pair are in one row and use its
+        # scale, so one packed FMA updates both.
+        comptime align = align_of[Scalar[accum_type]]()
+        var upper_scales = upper_sfa_smem * b_scale
+        var lower_scales = lower_sfa_smem * b_scale
         comptime for r in range(repeats):
             comptime for i in range(2):
-                var upper_scale = upper_sfa_smem[i] * b_scale
-                var lower_scale = lower_sfa_smem[i] * b_scale
-
-                comptime for j in range(2):
-                    comptime cell_coord = Coord(coord[j, i], Idx[r])
-                    comptime k = Int(FragRegs(cell_coord))
-                    c_upper_main_tile[stage, k] = (
-                        c_upper_main_tile[stage, k]
-                        + upper_frag[cell_coord] * upper_scale
+                comptime cell = Coord(coord[0, i], Idx[r])
+                comptime k = Int(FragRegs(cell))
+                c_upper_main_tile.store[width=2, alignment=align](
+                    coord[stage, k],
+                    _fma_pair(
+                        upper_frag.load[width=2, alignment=align](cell),
+                        SIMD[accum_type, 2](upper_scales[i]),
+                        c_upper_main_tile.load[width=2, alignment=align](
+                            coord[stage, k]
+                        ),
+                    ),
+                )
+                comptime if is_lower_frag_required:
+                    c_lower_main_tile.store[width=2, alignment=align](
+                        coord[stage, k],
+                        _fma_pair(
+                            lower_frag.load[width=2, alignment=align](cell),
+                            SIMD[accum_type, 2](lower_scales[i]),
+                            c_lower_main_tile.load[width=2, alignment=align](
+                                coord[stage, k]
+                            ),
+                        ),
                     )
-                    comptime if is_lower_frag_required:
-                        c_lower_main_tile[stage, k] = (
-                            c_lower_main_tile[stage, k]
-                            + lower_frag[cell_coord] * lower_scale
-                        )
 
 
 @__llvm_metadata(
