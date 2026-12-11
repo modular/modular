@@ -1299,6 +1299,40 @@ def test_chat_judge_driver_interturn_sleep_deadline_skip() -> None:
     assert len(outputs) == 1  # only turn 1 completed before the deadline
 
 
+def test_chat_judge_driver_holds_its_slot_until_the_deadline() -> None:
+    """A judged session whose next turn falls past the deadline returns at it."""
+    session = ChatSession(
+        id=0,
+        messages=[
+            SessionMessage(
+                source="user",
+                content="i0",
+                num_tokens=5,
+                delay_until_next_message=60_000,  # 60 s
+            ),
+            SessionMessage(source="user", content="i1", num_tokens=5),
+        ],
+    )
+
+    async def run_test() -> tuple[list[RequestFuncOutput], int, int]:
+        deadline = time.perf_counter_ns() + 50_000_000  # 50 ms
+        outputs = await chat_judge_session_driver(
+            model_id="test",
+            api_url="http://localhost:8000/v1/chat/completions",
+            request_driver=CapturingDriver(),
+            request_counter=RequestCounter(max_requests=100),
+            chat_session=session,
+            max_output_tokens=16,
+            sampling=SamplingConfig(),
+            benchmark_should_end_time=deadline,
+        )
+        return outputs, time.perf_counter_ns(), deadline
+
+    outputs, returned_ns, deadline = asyncio.run(run_test())
+    assert len(outputs) == 1
+    assert returned_ns >= deadline
+
+
 def test_concurrent_turns_driver_expired_deadline_cancels_without_calling_base() -> (
     None
 ):
@@ -1434,6 +1468,48 @@ def test_interturn_sleep_deadline_skip() -> None:
 
     outputs = asyncio.run(run_test())
     assert len(outputs) == 1  # only turn 1 completed before deadline
+
+
+def test_interturn_sleep_past_deadline_holds_slot_until_deadline() -> None:
+    """A session whose next turn falls past the deadline returns at the deadline.
+
+    Returning earlier frees its closed-loop slot for a fresh session's first
+    turn, which a run continuing past the deadline would never send.
+    """
+    hold_ns = 50_000_000  # 50 ms
+
+    async def run_test() -> tuple[list[RequestFuncOutput], int, int]:
+        session = ChatSession(
+            id=0,
+            messages=[
+                SessionMessage(source="user", content="Q1", num_tokens=5),
+                SessionMessage(
+                    source="assistant",
+                    content="",
+                    num_tokens=5,
+                    delay_until_next_message=60_000,  # 60 s
+                ),
+                SessionMessage(source="user", content="Q2", num_tokens=5),
+                SessionMessage(source="assistant", content="", num_tokens=5),
+            ],
+        )
+        deadline = time.perf_counter_ns() + hold_ns
+        outputs = await chat_session_driver(
+            model_id="test",
+            api_url="http://localhost:8000/v1/chat/completions",
+            request_driver=CapturingDriver(),
+            request_counter=RequestCounter(max_requests=100),
+            indexed=IndexedChatSession(0, session),
+            max_chat_len=4096,
+            sampling=SamplingConfig(),
+            seeds=Seeds(0),
+            benchmark_should_end_time=deadline,
+        )
+        return outputs, time.perf_counter_ns(), deadline
+
+    outputs, returned_ns, deadline = asyncio.run(run_test())
+    assert len(outputs) == 1
+    assert returned_ns >= deadline
 
 
 # ---------------------------------------------------------------------------

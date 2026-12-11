@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import http.client
 import json
@@ -83,6 +84,13 @@ def exceeds_deadline(seconds: float, deadline_ns: int | None) -> bool:
     if deadline_ns is None:
         return False
     return time.perf_counter_ns() + int(seconds * 1e9) > deadline_ns
+
+
+async def hold_until_deadline(end_time_ns: int | None) -> None:
+    """Sleep until a ``perf_counter_ns`` deadline; return at once if unbounded."""
+    remaining_s = deadline_remaining_s(end_time_ns)
+    if remaining_s:
+        await asyncio.sleep(remaining_s)
 
 
 def deadline_passed(end_time_ns: int | None) -> bool:
