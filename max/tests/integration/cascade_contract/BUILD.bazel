@@ -56,6 +56,12 @@ modular_py_test(
         env = {
             "CASCADE_CONTRACT_FULL": full,
             "CASCADE_DEVICES": "gpu",
+            # Each server sizes its KV cache from its own copy of the
+            # 32 GiB budget. At the default 0.95, each one backs 28.5 GiB
+            # at startup, which takes minutes on a shared executor. The
+            # test needs a few MiB of cache. 0.25 still covers the fixed
+            # 6 GiB reserve the Mach export keeps.
+            "CASCADE_DEVICE_MEMORY_UTILIZATION": "0.25",
             # The Mach engine loads safetensors only. This is a small Llama
             # checkpoint with a chat template, at the revision CI caches.
             "CASCADE_MODEL": "HuggingFaceTB/SmolLM2-135M-Instruct",

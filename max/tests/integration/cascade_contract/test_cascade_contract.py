@@ -230,11 +230,15 @@ def _serve(
 def servers() -> Iterator[tuple[Server, Server]]:
     # Long enough for the SIGTERM test, the last, to drain its request.
     drain = {"MAX_SERVE_GRACEFUL_SHUTDOWN_TIMEOUT_S": "30"}
+    # The servers start together, so they share one deadline. Two
+    # concurrent startups on a B200 executor take up to 300 s, most of it
+    # Mach's export and capture warmup.
+    deadline = time.monotonic() + 600.0
     legacy = _serve(False, _free_port(), env=drain)
     cascade = _serve(True, _free_port(), env=drain)
     try:
-        legacy.wait_ready()
-        cascade.wait_ready()
+        legacy.wait_ready(deadline - time.monotonic())
+        cascade.wait_ready(deadline - time.monotonic())
         yield legacy, cascade
     finally:
         legacy.stop()
