@@ -628,6 +628,11 @@ struct JitCompileKernels
       return module->emitError("The graph compiler could not create an "
                                "object compiler for KGEN to LLVM lowering");
     }
+    if (auto bitcodeLibs =
+            (*parsedMojoModule)
+                ->getAttrOfType<KGEN::LLVMBitcodeLibArrayAttr>(
+                    KGEN::LLVMBitcodeLibArrayAttr::getBitcodeLibsAttrName()))
+      bitcodeLibs.externalize((*objectCompiler)->getBitcodeLibs());
 
     CompilationState state(ctx, module, std::move(parsedMojoModule),
                            (*objectCompiler).get(), &compiler, targetInfo,
