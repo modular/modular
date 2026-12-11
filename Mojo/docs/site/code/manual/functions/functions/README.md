@@ -1,7 +1,8 @@
 # Code examples and tests for functions
 
 This directory contains code examples and tests for the
-[Functions](../../../manual/functions.mdx) section of the Mojo Manual.
+[Functions](../../../../manual/functions/functions.mdx) section
+of the Mojo Manual.
 
 Contents:
 
@@ -31,7 +32,3 @@ Code blocks in the documentation that are illustrative rather than runnable —
 undefined placeholder types, alternative spellings of one signature,
 unsupported syntax, and deliberate compile errors — are marked `no-test` in
 the Markdown and have no counterpart here.
-
-The `closures` and `lambda` subdirectories hold the examples for the
-[Closures](../../../manual/functions/closures.mdx) and
-[Lambdas](../../../manual/functions/lambda.mdx) pages.

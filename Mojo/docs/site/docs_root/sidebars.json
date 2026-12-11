@@ -90,7 +90,7 @@
       "className": "sidebar-heading",
       "collapsed": false,
       "items": [
-        "docs/manual/functions",
+        "docs/manual/functions/functions",
         "docs/manual/functions/closures",
         "docs/manual/functions/lambda"
       ]
@@ -132,7 +132,7 @@
         "docs/tools/debugging",
         "docs/tools/debugging-reference",
         "docs/tools/packaging",
-        "docs/manual/packages",
+        "docs/tools/packages",
         "docs/tools/feature-toggles",
         "docs/tools/compilation",
         { "type": "link", "label": "CLI reference", "href": "/docs/cli/" },
