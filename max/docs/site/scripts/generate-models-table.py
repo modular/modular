@@ -71,6 +71,7 @@ ARCH_LABEL_OVERRIDES: dict[str, list[str]] = {
 UNLISTED_MODULES: frozenset[str] = frozenset(
     {
         "dfly_hy_v4_flash",
+        "ergo_modulev3",
         "hy_v4",
         "hy_v4_flash",
         "inkling2",
