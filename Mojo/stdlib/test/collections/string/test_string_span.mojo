@@ -690,9 +690,7 @@ def test_split() raises:
     assert_equal(S("123").split("", 0), [StaticString("123")])
     assert_equal(S("123").split("", 1), [StaticString(""), "123"])
     assert_equal(S("123").split("", 2), [StaticString(""), "1", "23"])
-    assert_equal(
-        S("123").split("", -1), [StaticString(""), "1", "2", "3", ""]
-    )
+    assert_equal(S("123").split("", -1), [StaticString(""), "1", "2", "3", ""])
     assert_equal(S("123").split("", 4), [StaticString(""), "1", "2", "3", ""])
     assert_equal(S("éx").split("", 2), [StaticString(""), "é", "x"])
     assert_equal(S("").split("", 0), [StaticString("")])
