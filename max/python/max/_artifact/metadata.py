@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from .codec import ref_from_dict, ref_to_dict
 from .value_types import ArtifactError, HuggingFaceRef, JsonValue
 
-ARTIFACT_VERSION = 4
+ARTIFACT_VERSION = 5
 """The artifact format version written at export and required at load.
 
 An artifact of another version is re-exported, not read.
@@ -36,6 +36,10 @@ FORMAT_CHANGES: Mapping[int, str] = {
     4: (
         "the fast-tokenizer tables live in the artifact, beside the LICENSE"
         " and README.md every artifact carries"
+    ),
+    5: (
+        "engine_config's capture limits drop max_batch_size: graphs without"
+        " step limits capture every batch size"
     ),
 }
 """What each artifact format version changed, keyed by version.

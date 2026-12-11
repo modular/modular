@@ -1236,7 +1236,7 @@ def test_engine_config_copies_the_planned_settings() -> None:
         parallel=EngineParallelConfig(
             dp=2, tp=1, ep=2, dcp=1, pcp=1, dcp_interleave=1
         ),
-        capture=EngineCaptureConfig(max_batch_size=8, prefill_max_tokens=0),
+        capture=EngineCaptureConfig(prefill_max_tokens=0),
         sampling=EngineSamplingConfig(
             needs_bitmask_constraints=True,
             enable_variable_logits=False,
@@ -1404,16 +1404,14 @@ def test_engine_config_refuses_replicas_that_do_not_divide_the_devices() -> (
 
 def test_engine_config_records_the_capture_limits() -> None:
     config = _pipeline_config(sampling=SamplingConfig.model_construct())
-    # Decode capture covers the planned batch for every architecture: the
-    # engine decides what it can capture.
     assert pipeline_engine_config(config, _PLAN).capture == (
-        EngineCaptureConfig(max_batch_size=8, prefill_max_tokens=0)
+        EngineCaptureConfig(prefill_max_tokens=0)
     )
     # Prefill capture is capped at the prefill tokens a step takes: the
     # budget, or the compiled input capacity without one.
     assert pipeline_engine_config(
         config, _PLAN, prefill_capture_tokens=8192
-    ).capture == EngineCaptureConfig(max_batch_size=8, prefill_max_tokens=2048)
+    ).capture == EngineCaptureConfig(prefill_max_tokens=2048)
     capped = pipeline_engine_config(
         config,
         _PLAN,
@@ -1430,9 +1428,7 @@ def test_engine_config_records_the_host_inputs() -> None:
     pinned = {"spec_decode.max_k": CapturedHostInput("pinned", -1)}
     assert pipeline_engine_config(
         config, _PLAN, host_inputs=pinned
-    ).capture == EngineCaptureConfig(
-        max_batch_size=8, prefill_max_tokens=0, host_inputs=pinned
-    )
+    ).capture == EngineCaptureConfig(prefill_max_tokens=0, host_inputs=pinned)
 
 
 def test_a_prefill_budget_past_the_input_capacity_is_refused() -> None:
@@ -1454,9 +1450,7 @@ def test_engine_config_records_the_step_limits_a_model_declares() -> None:
         max_batch_size=4,
         max_batch_input_tokens=128,
     )
-    assert limited.capture == EngineCaptureConfig(
-        max_batch_size=0, prefill_max_tokens=0
-    )
+    assert limited.capture == EngineCaptureConfig(prefill_max_tokens=0)
 
 
 @pytest.mark.parametrize(

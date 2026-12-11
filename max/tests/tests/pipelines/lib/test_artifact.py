@@ -818,7 +818,6 @@ ENGINE_CONFIG = EngineConfig(
     devices=(DeviceSpec.accelerator(0), DeviceSpec.accelerator(1)),
     parallel=_parallel(),
     capture=EngineCaptureConfig(
-        max_batch_size=16,
         prefill_max_tokens=4096,
         host_inputs={
             "spec_decode.min_top_p": CapturedHostInput("pinned", 0.0),
@@ -856,7 +855,6 @@ def test_engine_config_round_trip(tmp_path: Path) -> None:
                 "dcp_interleave": 1,
             },
             "capture": {
-                "max_batch_size": 16,
                 "prefill_max_tokens": 4096,
                 # Sorted by name; only a pinned input carries a value.
                 "host_inputs": {
@@ -1253,13 +1251,12 @@ def test_a_plain_pipeline_records_no_speculative_facts(tmp_path: Path) -> None:
         ENGINE_CONFIG,
         speculative=None,
         prefill_token_budget=None,
-        capture=EngineCaptureConfig(max_batch_size=0, prefill_max_tokens=0),
+        capture=EngineCaptureConfig(prefill_max_tokens=0),
     )
     dest = serialize(ModelArtifact(engine_config=config), tmp_path / "a")
     section = json.loads((dest / "artifact.json").read_text())["engine_config"]
     assert section["speculative"] is None
     assert section["capture"] == {
-        "max_batch_size": 0,
         "prefill_max_tokens": 0,
         "host_inputs": {},
     }
@@ -1296,29 +1293,14 @@ def test_inconsistent_spec_facts_are_refused(
     [
         ({"prefill_token_budget": 0}, "must be positive"),
         ({"prefill_token_budget": 8193}, "compiled input capacity"),
-        # Rust refuses an artifact whose capture exceeds its batch size.
         (
-            {
-                "capture": EngineCaptureConfig(
-                    max_batch_size=17, prefill_max_tokens=4096
-                )
-            },
-            "capture of 17 rows exceeds the batch size 16",
-        ),
-        (
-            {
-                "capture": EngineCaptureConfig(
-                    max_batch_size=16, prefill_max_tokens=8001
-                )
-            },
+            {"capture": EngineCaptureConfig(prefill_max_tokens=8001)},
             "exceeds the prefill token budget 8000",
         ),
         (
             {
                 "prefill_token_budget": None,
-                "capture": EngineCaptureConfig(
-                    max_batch_size=16, prefill_max_tokens=8193
-                ),
+                "capture": EngineCaptureConfig(prefill_max_tokens=8193),
             },
             "exceeds the prefill token budget 8192",
         ),
@@ -1338,7 +1320,6 @@ def test_prefill_budget_and_capture_must_fit_the_input_capacity(
         (lambda: CapturedHostInput("shape", 1), "shape host input takes no"),
         (
             lambda: EngineCaptureConfig(
-                max_batch_size=1,
                 prefill_max_tokens=0,
                 host_inputs={"max_k": CapturedHostInput("shape")},
             ),
@@ -1346,7 +1327,6 @@ def test_prefill_budget_and_capture_must_fit_the_input_capacity(
         ),
         (
             lambda: EngineCaptureConfig(
-                max_batch_size=1,
                 prefill_max_tokens=0,
                 host_inputs={"a.b.c": CapturedHostInput("shape")},
             ),
@@ -1362,9 +1342,15 @@ def test_malformed_captured_host_inputs_are_refused(
         build()
 
 
-def test_prefill_capture_needs_decode_capture() -> None:
-    with pytest.raises(ArtifactError, match="max_batch_size is 0"):
-        EngineCaptureConfig(max_batch_size=0, prefill_max_tokens=128)
+def test_prefill_capture_needs_graphs_without_step_limits() -> None:
+    limits = EngineStepLimits(
+        one_row_tokens=128,
+        rows_by_row_tokens={1: 4},
+        max_batch_size=4,
+        max_batch_input_tokens=128,
+    )
+    with pytest.raises(ArtifactError, match="declare step limits"):
+        replace(ENGINE_CONFIG, step_limits=limits)
 
 
 def test_engine_config_records_step_limits(tmp_path: Path) -> None:
@@ -1374,7 +1360,11 @@ def test_engine_config_records_step_limits(tmp_path: Path) -> None:
         max_batch_size=4,
         max_batch_input_tokens=128,
     )
-    config = replace(ENGINE_CONFIG, step_limits=limits)
+    config = replace(
+        ENGINE_CONFIG,
+        capture=replace(ENGINE_CONFIG.capture, prefill_max_tokens=0),
+        step_limits=limits,
+    )
     dest = serialize(ModelArtifact(engine_config=config), tmp_path / "a")
     section = json.loads((dest / "artifact.json").read_text())["engine_config"]
     assert section["step_limits"] == {
@@ -1416,7 +1406,7 @@ def test_engine_config_without_step_limits_records_none(
         lambda section: section["capture"]["host_inputs"].update(
             {"a.b": {"mode": "shape"}}
         ),
-        lambda section: section["capture"].update(max_batch_size=True),
+        lambda section: section["capture"].update(prefill_max_tokens=True),
         lambda section: section.update(
             step_limits={
                 "one_row_tokens": 1,
@@ -1747,7 +1737,7 @@ def test_a_leaf_that_shares_its_pages_omits_request_private(
     [
         (
             ARTIFACT_VERSION - 1,
-            "changed significantly since.*fast-tokenizer tables.*Regenerate"
+            "changed significantly since.*capture limits drop max_batch_size.*Regenerate"
             " the artifact with `max export` from this version of MAX",
         ),
         (ARTIFACT_VERSION + 1, "cannot read. Upgrade MAX"),

@@ -863,10 +863,10 @@ def pipeline_engine_config(
     memory plan the pipeline is built with: the configuration holds only what
     was asked for, which planning resolves or lowers.
 
-    Decode capture covers every batch size up to the planned one, for every
-    architecture: MAX Serve's ``supports_device_graph_capture`` is its own
-    serving policy, and the engine serving the artifact decides which steps
-    it can capture.
+    Graphs without step limits capture every decode batch size up to the
+    planned one, for every architecture: MAX Serve's
+    ``supports_device_graph_capture`` is its own serving policy, and the
+    engine serving the artifact decides which steps it can capture.
 
     Args:
         pipeline_config: The pipeline's configuration.
@@ -895,7 +895,7 @@ def pipeline_engine_config(
             cut into pipeline stages, or ``None`` for the whole decoder.
         step_limits: The steps the pipeline model's graphs run, as its
             ``step_limits`` declares, or ``None`` for graphs that run any
-            step. A graph with step limits records no capture shapes.
+            step. A graph with step limits captures nothing.
 
     Returns:
         The artifact's ``engine_config`` component.
@@ -931,7 +931,6 @@ def pipeline_engine_config(
     prefill_tokens = (
         capacity if prefill_token_budget is None else prefill_token_budget
     )
-    captures = step_limits is None
     return EngineConfig(
         max_batch_size=max_batch_size,
         max_length=max_length,
@@ -941,10 +940,9 @@ def pipeline_engine_config(
         devices=devices,
         parallel=parallel,
         capture=EngineCaptureConfig(
-            max_batch_size=max_batch_size if captures else 0,
-            prefill_max_tokens=min(prefill_capture_tokens, prefill_tokens)
-            if captures
-            else 0,
+            prefill_max_tokens=0
+            if step_limits is not None
+            else min(prefill_capture_tokens, prefill_tokens),
             host_inputs=dict(host_inputs or {}),
         ),
         sampling=EngineSamplingConfig(
