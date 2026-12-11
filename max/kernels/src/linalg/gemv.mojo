@@ -886,6 +886,7 @@ def gemv_split_k[
     small_m_k_chunk: Int = 0,
     expert_major_grid: Bool = False,
     act_wide_k: Bool = False,
+    prefetch_all_k: Bool = False,
 ](
     output: TileTensor[c_type, c_layout, MutAnyOrigin, Engine=c_engine],
     act: TileTensor[a_type, a_layout, ImmAnyOrigin, Engine=a_engine],
@@ -924,6 +925,8 @@ def gemv_split_k[
         act_wide_k: Give each lane `2 * simd_width` consecutive K per staged
             block in the static-K small-M path, so a bf16 activation row
             loads as one 16 B vector. See `_gemv_split_k_impl`.
+        prefetch_all_k: Load every K-tile's weight fragments above the PDL
+            wait. See `_gemv_split_k_impl`.
 
     Args:
         output: Output tensor, shape (m, n), row-major.
@@ -950,6 +953,7 @@ def gemv_split_k[
         small_m_k_chunk=small_m_k_chunk,
         expert_major_grid=expert_major_grid,
         act_wide_k=act_wide_k,
+        prefetch_all_k=prefetch_all_k,
     ](output, act, weight, m, n, k, no_epilogue_fn, no_compute_fn)
 
 
@@ -1210,6 +1214,7 @@ def _gemv_split_k_impl[
     small_m_k_chunk: Int = 0,
     expert_major_grid: Bool = False,
     act_wide_k: Bool = False,
+    prefetch_all_k: Bool = False,
 ](
     output: TileTensor[c_type, c_layout, MutAnyOrigin, Engine=c_engine],
     act: TileTensor[a_type, a_layout, ImmAnyOrigin, Engine=a_engine],
@@ -1284,6 +1289,12 @@ def _gemv_split_k_impl[
             bit-identical to the fp32 GEMV (still exact fp32 FMA of the
             widened bf16). Requires the chunked stage
             (`small_m_k_chunk > 0`).
+        prefetch_all_k: Under PDL, with a static K a whole number of
+            K-tiles, load every K-tile's weight fragments above the PDL wait
+            instead of only the first. Only the activation loads wait for
+            the predecessor. Same fragments in the same order, so the result
+            is bit-identical; costs `K / tile_k * tile_n * simd_width`
+            registers a thread.
 
     Args:
         output: Output tensor, shape (m, n), row-major.
@@ -1461,20 +1472,57 @@ def _gemv_split_k_impl[
     # finish first, so a GEMV -> GEMV chain overlaps all three launches.
     comptime release_on_entry = pdl_level == PDLLevel.OVERLAP_AT_BEGINNING
 
+    # The weight is static, so a thread whose whole K slice fits in registers
+    # loads all of it while the predecessor still runs.
+    comptime static_k = act.static_shape[1]
+    comptime prefetch_all = (
+        prefetch_all_k
+        and gemv_pdl_prefetch
+        and not small_m_static_k
+        and static_k > 0
+        and static_k % tile_k == 0
+    )
+    comptime peeled_iters = static_k // tile_k if prefetch_all else 1
+
     comptime if pdl_level > PDLLevel.OFF:
         comptime if release_on_entry:
             launch_dependent_grids()
 
-        comptime if gemv_pdl_prefetch:
-            if tid * simd_width < _k:
-                _load_weight_frags(0)
+        comptime if prefetch_all:
+            var tile_w_all = tt_stack_allocation[
+                dtype=b_type,
+                address_space=.local,
+                alignment=simd_width * size_of[b_type](),
+            ](row_major[peeled_iters * tile_n, simd_width]())
+            comptime for it in range(peeled_iters):
+                _load_weight_frags(it)
+                comptime for i in range(tile_n):
+                    tile_w_all.store(
+                        (it * tile_n + i, Idx[0]),
+                        tile_w.load[simd_width]((i, Idx[0])),
+                    )
 
-        wait_on_dependent_grids()
+            wait_on_dependent_grids()
 
-        comptime if gemv_pdl_prefetch:
-            if tid * simd_width < _k:
-                _consume_weight_frags(0)
-                iteration = 1
+            comptime for it in range(peeled_iters):
+                comptime for i in range(tile_n):
+                    tile_w.store(
+                        (i, Idx[0]),
+                        tile_w_all.load[simd_width]((it * tile_n + i, Idx[0])),
+                    )
+                _consume_weight_frags(it)
+            iteration = peeled_iters
+        else:
+            comptime if gemv_pdl_prefetch:
+                if tid * simd_width < _k:
+                    _load_weight_frags(0)
+
+            wait_on_dependent_grids()
+
+            comptime if gemv_pdl_prefetch:
+                if tid * simd_width < _k:
+                    _consume_weight_frags(0)
+                    iteration = 1
 
     # Each thread sums local data in K.
     @inline(.always)
@@ -1652,7 +1700,8 @@ def _gemv_split_k_impl[
         # Produces minimal PTX with fewest registers on NVIDIA. Under PDL the
         # peeled iteration 0 above already ran, so start at the next tile.
         comptime k_first = (
-            tile_k if pdl_level > PDLLevel.OFF and gemv_pdl_prefetch else 0
+            tile_k * peeled_iters if pdl_level > PDLLevel.OFF
+            and gemv_pdl_prefetch else 0
         )
         for _ in range(tid * simd_width + k_first, _k, tile_k):
             _k_iter_body()
@@ -1664,7 +1713,7 @@ def _gemv_split_k_impl[
             # Iteration 0 was peeled around the PDL wait. Clamp at 0: a
             # thread with no K columns participates in neither the peel nor
             # this loop.
-            num_k_iters = max(num_k_iters - 1, 0)
+            num_k_iters = max(num_k_iters - peeled_iters, 0)
         var main_iters = align_down(num_k_iters, unroll_factor)
 
         # Main unrolled loop.
@@ -1789,6 +1838,11 @@ def router_gate_use_mixed_gemv(m: Int, max_m: Int = 64) -> Bool:
 # guard for the counts they do not divide because they are much faster there
 # than the `(8, 2)` fallback: at 9 rows 6.8 us against 9.6, at 25 7.1 against
 # 9.8 (measured in `max/kernels/benchmarks/gpu/linalg/bench_router_gate_gemv_mimo`).
+# With the whole weight slice loaded above the PDL wait
+# (`_SM100_ROUTER_GATE_PREFETCH_ALL_K`), every block of a launch has to be
+# resident at once for the loads to overlap the predecessor, so 5 to 16 rows
+# take `(2, 1)`: at 8 rows 3.06 us against 3.76 for `(1, 1)` and at 16 4.53
+# against 4.99 for `(4, 1)` (a `[128, 6144]` gate on B200).
 # `True` is MiMo-V2.6-Flash's `[256, 4096]` gate, which wants a far wider tile
 # at every row count: against the `[128, 6144]` bands the same launcher runs 8%
 # faster at c1's 8 rows, 11% at 32, 18% at 64 and 21% at 128 (same bench). Its
@@ -1809,6 +1863,14 @@ def router_gate_use_mixed_gemv(m: Int, max_m: Int = 64) -> Bool:
 # band index per row. A shape lists the wide rows it wants first and the band it
 # falls back to last, so a row count no row divides still gets a band that
 # behaves there.
+comptime _SM100_ROUTER_GATE_PREFETCH_ALL_K = get_defined_bool[
+    "ROUTER_GATE_PREFETCH_ALL_K", True
+]()
+"""Whether the `[128, 6144]`-shaped SM100 router-gate bands load the thread's
+whole weight slice above the PDL wait (see `prefetch_all_k`): one 16 B
+fragment per weight row per 1024 of K, 48 registers at `[128, 6144]`. The wide
+shapes keep the one-tile peel; they are not measured with it. The Moka
+component is `Kernels/test/gpu/Moka/kernels/moe/router_gate_plan.mojo`."""
 comptime _SM100_ROUTER_GATE_BANDS = (
     (1, 1, 256, 1),
     (4, 1, 256, 1),
@@ -1816,9 +1878,11 @@ comptime _SM100_ROUTER_GATE_BANDS = (
     (8, 2, 256, 2),
     (8, 4, 256, 1),
     (16, 4, 256, 1),
+    (2, 1, 256, 1),
 )
 comptime _SM100_ROUTER_GATE_ROWS = (
-    (False, 8, 0, False),
+    (False, 4, 0, False),
+    (False, 16, 6, True),
     (False, 24, 1, True),
     (False, 32, 2, True),
     (False, 128, 3, True),
@@ -2213,6 +2277,7 @@ def router_gate_mixed_gemv[
         act_wide_k: Bool = False,
         simd_width: Int = default_simd_width,
         check_bounds_m: Bool = tile_m > 1,
+        prefetch_all_k: Bool = False,
     ]() raises {imm}:
         comptime kernel = gemv_split_k[
             DType.float32,
@@ -2237,6 +2302,7 @@ def router_gate_mixed_gemv[
             small_m_k_chunk=small_m_k_chunk,
             expert_major_grid=expert_major_grid,
             act_wide_k=act_wide_k,
+            prefetch_all_k=prefetch_all_k,
         ]
         comptime if not expert_major_grid:
             # The M-major grid walks the weight rows in grid.y, capped at
@@ -2379,6 +2445,8 @@ def router_gate_mixed_gemv[
                                 tiling[3],
                                 PDLLevel.OVERLAP_AT_BEGINNING,
                                 check_bounds_m=False,
+                                prefetch_all_k=_SM100_ROUTER_GATE_PREFETCH_ALL_K
+                                and not wide,
                             ]()
                         else:
                             _launch[
@@ -2388,6 +2456,8 @@ def router_gate_mixed_gemv[
                                 tiling[3],
                                 PDLLevel.OVERLAP_AT_BEGINNING,
                                 check_bounds_m=True,
+                                prefetch_all_k=_SM100_ROUTER_GATE_PREFETCH_ALL_K
+                                and not wide,
                             ]()
                     else:
                         debug_assert(
@@ -2404,6 +2474,8 @@ def router_gate_mixed_gemv[
                             tiling[3],
                             PDLLevel.OVERLAP_AT_BEGINNING,
                             check_bounds_m=False,
+                            prefetch_all_k=_SM100_ROUTER_GATE_PREFETCH_ALL_K
+                            and not wide,
                         ]()
                     return
 
