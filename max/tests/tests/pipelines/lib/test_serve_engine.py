@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import importlib
 import json
+import logging
+import os
 import subprocess
 from collections.abc import Mapping
 from dataclasses import replace
@@ -29,6 +31,7 @@ from typing import Any, cast
 import pytest
 from max._artifact import ArtifactError, HuggingFaceRef
 from max._artifact.metadata import ARTIFACT_VERSION, ArtifactMetadata
+from max._artifact.value_types import JsonValue
 from max.pipelines.architectures import register_all_models
 from max.pipelines.lib import (
     PIPELINE_REGISTRY,
@@ -402,6 +405,128 @@ def test_a_text_architecture_exports_once_then_boots_the_cache(
     assert len(exporter.exports) == 1
     # Nothing but the artifact's directory is left in the cache.
     assert [p.name for p in tmp_path.iterdir()] == [first.artifact.parent.name]
+
+
+def _fill(
+    cache: ArtifactCache,
+    exporter: _Exporter,
+    model_path: str = "org/model",
+    **dumped: JsonValue,
+) -> tuple[Path, bool]:
+    # Shaped like PipelineConfig.model_dump, which holds only ``models``.
+    config = _config(models={"main": {"model_path": model_path}}, **dumped)
+    keyed = cache.keyed_inputs(config, exporter.format_version)
+    return cache.fill(
+        cache.key_of(keyed),
+        lambda destination: exporter(PipelineArgs(model_path="m"), destination),
+        keyed,
+    )
+
+
+def _reexport_lines(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.getMessage().startswith("Re-exporting")
+    ]
+
+
+def test_a_fill_records_its_keyed_inputs_next_to_the_artifact(
+    tmp_path: Path,
+) -> None:
+    cache = ArtifactCache(tmp_path)
+    artifact, cached = _fill(cache, _Exporter(), max_batch_size=16)
+    assert not cached
+    recorded = json.loads((artifact.parent / "key.json").read_text())
+    assert recorded["config"]["max_batch_size"] == 16
+    assert recorded["format"] == "1"
+    assert recorded["gpu"] == "B200"
+
+
+def test_a_changed_setting_is_named_when_the_artifact_is_re_exported(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    cache = ArtifactCache(tmp_path)
+    exporter = _Exporter()
+    with caplog.at_level(logging.INFO, logger="max.pipelines"):
+        _fill(cache, exporter, runtime={"max_batch_size": 16})
+        assert _reexport_lines(caplog) == []
+        _fill(cache, exporter, runtime={"max_batch_size": 15})
+        assert _reexport_lines(caplog) == [
+            "Re-exporting org/model: runtime.max_batch_size: 16 -> 15"
+        ]
+        # A cache hit explains nothing.
+        _fill(cache, exporter, runtime={"max_batch_size": 15})
+    assert len(_reexport_lines(caplog)) == 1
+
+
+def test_a_build_change_is_reported_without_dumping_hashes(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    cache = ArtifactCache(tmp_path)
+    exporter = _Exporter()
+    _fill(cache, exporter, max_batch_size=16)
+    monkeypatch.setattr(serve_engine, "_build_identity", lambda: "b2")
+    with caplog.at_level(logging.INFO, logger="max.pipelines"):
+        _fill(cache, exporter, max_batch_size=15)
+    assert _reexport_lines(caplog) == [
+        "Re-exporting org/model: max_batch_size: 16 -> 15; build changed"
+    ]
+
+
+def test_an_earlier_entry_without_key_json_adds_no_reason(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    cache = ArtifactCache(tmp_path)
+    exporter = _Exporter()
+    artifact, _ = _fill(cache, exporter, max_batch_size=16)
+    (artifact.parent / "key.json").unlink()
+    with caplog.at_level(logging.INFO, logger="max.pipelines"):
+        _fill(cache, exporter, max_batch_size=15)
+    assert _reexport_lines(caplog) == []
+
+
+def test_an_earlier_entry_of_another_model_adds_no_reason(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    cache = ArtifactCache(tmp_path)
+    exporter = _Exporter()
+    _fill(cache, exporter, model_path="org/other", max_batch_size=16)
+    with caplog.at_level(logging.INFO, logger="max.pipelines"):
+        _fill(cache, exporter, max_batch_size=15)
+    assert _reexport_lines(caplog) == []
+
+
+def test_the_reason_diffs_against_the_newest_earlier_entry(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    cache = ArtifactCache(tmp_path)
+    exporter = _Exporter()
+    older, _ = _fill(cache, exporter, max_batch_size=16)
+    newer, _ = _fill(cache, exporter, max_batch_size=14)
+    os.utime(older.parent / "key.json", ns=(1_000_000_000, 1_000_000_000))
+    os.utime(newer.parent / "key.json", ns=(2_000_000_000, 2_000_000_000))
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="max.pipelines"):
+        _fill(cache, exporter, max_batch_size=15)
+    assert _reexport_lines(caplog) == [
+        "Re-exporting org/model: max_batch_size: 14 -> 15"
+    ]
+
+
+def test_a_corrupt_key_json_never_fails_the_export(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    cache = ArtifactCache(tmp_path)
+    exporter = _Exporter()
+    artifact, _ = _fill(cache, exporter, max_batch_size=16)
+    (artifact.parent / "key.json").write_text("{not json")
+    with caplog.at_level(logging.INFO, logger="max.pipelines"):
+        _, cached = _fill(cache, exporter, max_batch_size=15)
+    assert not cached
+    assert _reexport_lines(caplog) == []
 
 
 def test_a_text_architecture_falls_back_in_a_build_without_mach(

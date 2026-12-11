@@ -48,6 +48,8 @@ from max._artifact.value_types import (
     ARTIFACT_SUFFIX,
     METADATA_FILE_NAME,
     ArtifactError,
+    JsonValue,
+    flatten_json,
 )
 from max.pipelines.modeling.types import InputModality, PipelineTask
 
@@ -67,6 +69,16 @@ from .registration_runtime import (
 from .registry import PIPELINE_REGISTRY
 
 _logger = logging.getLogger("max.pipelines")
+
+_KEY_FILE = "key.json"
+"""Where a cache entry records the inputs its key hashes."""
+
+_KEYED_CHANGE_LABELS = (
+    ("weights", "weights changed"),
+    ("gpu", "GPU changed"),
+    ("build", "build changed"),
+    ("format", "artifact format changed"),
+)
 
 ARTIFACT_CACHE_ENV = "MAX_SERVE_ARTIFACT_CACHE_DIR"
 """The environment variable that sets where exported artifacts are cached."""
@@ -299,6 +311,10 @@ class ArtifactCache:
     switch, the weights revision, the GPU target, the MAX build and the
     artifact format version. A changed input therefore exports a new
     artifact instead of booting a stale one.
+
+    Each entry also records its keyed inputs in ``key.json``. On a miss, the
+    cache diffs them against the newest earlier entry of the same model and
+    logs what changed, so a re-export is never unexplained.
     """
 
     def __init__(self, root: Path | None = None) -> None:
@@ -322,8 +338,10 @@ class ArtifactCache:
             return []
         return [model for model in models.values() if isinstance(model, dict)]
 
-    def key(self, config: PipelineConfig, format_version: str) -> str:
-        """Returns the cache key for *config*'s artifact."""
+    def keyed_inputs(
+        self, config: PipelineConfig, format_version: str
+    ) -> dict[str, JsonValue]:
+        """Returns everything the cache key of *config*'s artifact covers."""
         dumped = config.model_dump(mode="json", fallback=_stable)
         # Overlap is chosen at boot: every accelerator export ships the
         # overlap helper graphs.
@@ -335,15 +353,23 @@ class ArtifactCache:
             # The engine pins the HiSparse mirror at boot.
             model.get("kv_cache", {}).pop("hisparse_host_gb", None)
         weights = config.model.huggingface_weight_repo
-        keyed = {
+        return {
             "config": dumped,
             "weights": [weights.repo_id, weights.revision],
             "gpu": _gpu_target(),
             "build": _build_identity(),
             "format": format_version,
         }
+
+    @staticmethod
+    def key_of(keyed: Mapping[str, JsonValue]) -> str:
+        """Returns the cache key for the inputs from :meth:`keyed_inputs`."""
         encoded = json.dumps(keyed, sort_keys=True)
         return hashlib.sha256(encoded.encode()).hexdigest()[:32]
+
+    def key(self, config: PipelineConfig, format_version: str) -> str:
+        """Returns the cache key for *config*'s artifact."""
+        return self.key_of(self.keyed_inputs(config, format_version))
 
     def artifact(self, key: str) -> Path:
         """Returns where the artifact for *key* lives."""
@@ -355,29 +381,121 @@ class ArtifactCache:
         return path if path.exists() else None
 
     def fill(
-        self, key: str, export: Callable[[Path], None]
+        self,
+        key: str,
+        export: Callable[[Path], None],
+        keyed: Mapping[str, JsonValue] | None = None,
     ) -> tuple[Path, bool]:
         """Exports the artifact for *key* unless it is cached.
 
         Exports into a private directory, then renames it into place, so a
         concurrent start never sees a partial artifact.
 
+        Args:
+            key: The cache key, from :meth:`key`.
+            export: Writes the artifact to the path it gets.
+            keyed: The inputs *key* hashes, from :meth:`keyed_inputs`. When
+                given, they are stored next to the artifact, and a miss logs
+                how they differ from the last export of the same model.
+
         Returns:
             The artifact path, and whether it was already cached.
         """
         if (cached := self.lookup(key)) is not None:
             return cached, True
+        if keyed is not None:
+            self._log_reexport_reason(keyed)
         self.root.mkdir(parents=True, exist_ok=True)
         # Unique even across PID namespaces sharing one cache volume.
         scratch = Path(tempfile.mkdtemp(prefix=f"{key}.tmp-", dir=self.root))
         try:
             export(scratch / "model.m")
+            if keyed is not None:
+                (scratch / _KEY_FILE).write_text(
+                    json.dumps(keyed, sort_keys=True, indent=2)
+                )
             # A concurrent start may have filled the key while this exported.
             if self.lookup(key) is None:
                 scratch.rename(self.root / key)
         finally:
             shutil.rmtree(scratch, ignore_errors=True)
         return self.artifact(key), False
+
+    @staticmethod
+    def _model_path(keyed: Mapping[str, JsonValue]) -> str | None:
+        """Returns the main model path recorded in *keyed*, or ``None``."""
+        # PipelineConfig.model is a property over models["main"], so the
+        # dump holds only the models mapping.
+        config = keyed.get("config")
+        models = config.get("models") if isinstance(config, dict) else None
+        main = models.get("main") if isinstance(models, dict) else None
+        path = main.get("model_path") if isinstance(main, dict) else None
+        return path if isinstance(path, str) and path else None
+
+    def _previous_inputs(
+        self, keyed: Mapping[str, JsonValue]
+    ) -> dict[str, JsonValue] | None:
+        """Returns the newest recorded inputs of the same model, if any."""
+        model_path = self._model_path(keyed)
+        if model_path is None:
+            return None
+        entries = [
+            path
+            for path in self.root.glob(f"*/{_KEY_FILE}")
+            if ".tmp-" not in path.parent.name
+        ]
+        dated: list[tuple[int, Path]] = []
+        for path in entries:
+            try:
+                dated.append((path.stat().st_mtime_ns, path))
+            except OSError:
+                continue
+        for _, path in sorted(dated, reverse=True):
+            try:
+                previous = json.loads(path.read_text())
+                if (
+                    isinstance(previous, dict)
+                    and self._model_path(previous) == model_path
+                ):
+                    return previous
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+        return None
+
+    def _log_reexport_reason(self, keyed: Mapping[str, JsonValue]) -> None:
+        """Logs what changed since the last export of the same model.
+
+        Never raises: a failure here must not fail startup.
+        """
+        try:
+            previous = self._previous_inputs(keyed)
+            if previous is None:
+                return
+            old = flatten_json(previous.get("config"))
+            new = flatten_json(keyed.get("config"))
+            changes = [
+                f"{name}: {_show_input(old.get(name))} ->"
+                f" {_show_input(new.get(name))}"
+                for name in sorted(old.keys() | new.keys())
+                if old.get(name) != new.get(name)
+            ]
+            changes.extend(
+                label
+                for field, label in _KEYED_CHANGE_LABELS
+                if previous.get(field) != keyed.get(field)
+            )
+            if changes:
+                _logger.info(
+                    "Re-exporting %s: %s",
+                    self._model_path(keyed),
+                    "; ".join(changes),
+                )
+        except (OSError, ValueError, KeyError, TypeError):
+            _logger.debug("Could not explain the re-export", exc_info=True)
+
+
+def _show_input(value: object) -> str:
+    return "unset" if value is None else json.dumps(value)
 
 
 def mach_worker_gap(
@@ -906,9 +1024,11 @@ def mach_artifact(
         RuntimeError: If the export fails.
     """
     cache = cache or ArtifactCache()
+    keyed = cache.keyed_inputs(config, exporter.format_version)
     return cache.fill(
-        cache.key(config, exporter.format_version),
+        cache.key_of(keyed),
         lambda destination: exporter(args, destination),
+        keyed,
     )
 
 

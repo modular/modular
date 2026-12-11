@@ -152,6 +152,7 @@ from .value_types import (
     ArtifactError,
     HuggingFaceRef,
     JsonValue,
+    flatten_json,
     treedef_to_json,
 )
 from .weight_census import CheckpointCensus, WeightCensus
@@ -1706,23 +1707,14 @@ def export_input_changes(
     if metadata.export_inputs is None:
         changes.append("it has no record of its settings")
         return changes
-    recorded = _flatten(dict(metadata.export_inputs))
-    current = _flatten(json.loads(json.dumps(inputs)))
+    recorded = flatten_json(dict(metadata.export_inputs))
+    current = flatten_json(json.loads(json.dumps(inputs)))
     for key in sorted(recorded.keys() | current.keys()):
         old, new = recorded.get(key), current.get(key)
         if old != new:
             name = key.removeprefix("pipeline.")
             changes.append(f"{name}: {_show(old)} -> {_show(new)}")
     return changes
-
-
-def _flatten(value: JsonValue, prefix: str = "") -> dict[str, JsonValue]:
-    if not isinstance(value, dict) or not value:
-        return {prefix: value} if prefix else {}
-    flat: dict[str, JsonValue] = {}
-    for key, child in value.items():
-        flat.update(_flatten(child, f"{prefix}.{key}" if prefix else key))
-    return flat
 
 
 def _show(value: JsonValue) -> str:

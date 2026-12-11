@@ -184,6 +184,24 @@ JsonValue: TypeAlias = (
 """A value as :func:`json.load` returns it."""
 
 
+def flatten_json(value: JsonValue, prefix: str = "") -> dict[str, JsonValue]:
+    """Flattens nested objects into one level of dotted keys.
+
+    Args:
+        value: A JSON value. Non-objects and empty objects are leaves.
+        prefix: The dotted path of *value*, empty at the root.
+
+    Returns:
+        The leaves keyed by their dotted path.
+    """
+    if not isinstance(value, dict) or not value:
+        return {prefix: value} if prefix else {}
+    flat: dict[str, JsonValue] = {}
+    for key, child in value.items():
+        flat.update(flatten_json(child, f"{prefix}.{key}" if prefix else key))
+    return flat
+
+
 @runtime_checkable
 class ArtifactComponent(Protocol):
     """A pipeline component that can be stored in a model artifact.
