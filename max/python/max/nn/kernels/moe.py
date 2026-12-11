@@ -38,6 +38,7 @@ from max.nn._graph_ops import (
 from max.nn._graph_ops import (
     moe_single_group_router_packed as _moe_single_group_router_packed,
 )
+from max.nn._graph_ops import moe_topk_router as _moe_topk_router
 from max.nn._graph_ops.ep import fused_silu as _fused_silu
 from max.nn._graph_ops.ep import fused_silu_quantized as _fused_silu_quantized
 from max.nn.activation import GatedActivation
@@ -209,6 +210,7 @@ fused_silu_quantized = F.functional(_fused_silu_quantized)
 moe_router_group_limited = F.functional(_moe_router_group_limited)
 moe_single_group_router_packed = F.functional(_moe_single_group_router_packed)
 moe_create_indices_packed = F.functional(_moe_create_indices_packed)
+moe_topk_router = F.functional(_moe_topk_router)
 
 
 def _moe_sigmoid_gemv_router_rule(
@@ -318,5 +320,6 @@ __all__ = [
     "moe_sigmoid_gemv_group_limited_router_packed",
     "moe_sigmoid_gemv_router",
     "moe_single_group_router_packed",
+    "moe_topk_router",
     "router_gate_mixed_gemv",
 ]

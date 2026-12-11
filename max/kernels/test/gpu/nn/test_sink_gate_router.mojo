@@ -20,6 +20,7 @@
 
 from std.math import exp
 from std.random import seed
+from std.utils.numerics import isnan, min_or_neg_inf, nan
 
 from internal_utils import assert_almost_equal, assert_equal
 from layout import Idx, TileTensor, row_major
@@ -38,7 +39,11 @@ def test_sink_gate_router[
     n_shared: Int,
     dtype: DType = .float32,
     pad: Int = 0,
-](num_tokens: Int, ctx: DeviceContext) raises:
+](
+    num_tokens: Int,
+    ctx: DeviceContext,
+    nan_bias: Optional[List[Int]] = None,
+) raises:
     comptime n_total = n_routed + n_shared
     # Padding for alignment gives the router wider rows; the extra columns
     # hold no expert and must not be read.
@@ -64,6 +69,9 @@ def test_sink_gate_router[
         for c in range(n_total, n_stride):
             logits_host[t * n_stride + c] = 1.0e4
     random(TileTensor(bias_host, row_major(Idx[n_routed])), min=-0.1, max=0.1)
+    if case .some(experts) = nan_bias:
+        for e in experts:
+            bias_host[e] = nan[.float32]()
     gscale_host[0] = global_scale_val
 
     var logits_dev = ctx.enqueue_create_buffer[dtype](num_tokens * n_stride)
@@ -113,7 +121,10 @@ def test_sink_gate_router[
             for e in range(n_routed):
                 if e in winners:
                     continue
+                # The kernel ranks a NaN selection score as -inf.
                 var s = sigmoids[e] + bias_host[e]
+                if isnan(s):
+                    s = min_or_neg_inf[.float32]()
                 if best == -1 or s > best_score:
                     best = e
                     best_score = s
@@ -172,6 +183,10 @@ def test_every_shape[dtype: DType](ctx: DeviceContext) raises:
     test_sink_gate_router[256, 6, 2, dtype](64, ctx)
     # k_total = 4, and a routed count of exactly one AMD wavefront.
     test_sink_gate_router[64, 2, 2, dtype](5, ctx)
+    # A NaN bias on every expert but 40: the top 2 is expert 40, then
+    # expert 0 from the -inf tie, and never the padding past the experts.
+    var nan_but_40 = [e for e in range(64) if e != 40]
+    test_sink_gate_router[64, 2, 2, dtype](3, ctx, nan_bias=nan_but_40^)
 
 
 def main() raises:

@@ -21,6 +21,7 @@ from nn.moe import (
     single_group_router_eplb,
 )
 from std.math import iota
+from std.utils.numerics import nan
 from std.testing import assert_almost_equal, assert_equal, assert_true
 
 
@@ -500,6 +501,89 @@ def test_single_group_router_eplb_fused_scores[
                     ),
                 ),
             )
+
+
+def test_single_group_router_eplb_nan_bias[
+    n_experts: Int,
+    topk_experts: Int,
+](ctx: DeviceContext) raises:
+    """Checks that the EPLB router ranks a NaN selection score as -inf.
+
+    Every expert scores 1, and every bias but expert 7's is NaN. The top k is
+    expert 7, then experts 0 up from the -inf tie. A NaN left in the sort
+    could rank padding, whose index is past the last expert, among them, and
+    the router reads `log2phy` at that index.
+    """
+    comptime num_tokens = 2
+    comptime num_layers = 2
+    comptime num_log = n_experts
+    comptime max_replicas = 1
+    comptime finite_expert = 7
+
+    var bias_dev = ctx.enqueue_create_buffer[.float32](n_experts)
+    var phy_dev = ctx.enqueue_create_buffer[.int32](num_tokens * topk_experts)
+    var log_dev = ctx.enqueue_create_buffer[.int32](num_tokens * topk_experts)
+    var weights_dev = ctx.enqueue_create_buffer[.float32](
+        num_tokens * topk_experts
+    )
+    var logcnt_dev = ctx.enqueue_create_buffer[.int32](num_layers * num_log)
+    var log2phy_dev = ctx.enqueue_create_buffer[.int32](
+        num_layers * num_log * max_replicas
+    )
+    var layer_idx_dev = ctx.enqueue_create_buffer[.int32](1)
+    ctx.synchronize()
+
+    with bias_dev.map_to_host() as bias_map:
+        for i in range(n_experts):
+            bias_map[i] = nan[.float32]()
+        bias_map[finite_expert] = 0.0
+    with logcnt_dev.map_to_host() as logcnt_map:
+        for i in range(num_layers * num_log):
+            logcnt_map[i] = Int32(1)
+    with log2phy_dev.map_to_host() as log2phy_map:
+        for L in range(num_layers):
+            for log in range(num_log):
+                log2phy_map[L * num_log + log] = Int32(log)
+    with layer_idx_dev.map_to_host() as layer_idx_map:
+        layer_idx_map[0] = Int32(0)
+
+    @inline(.always)
+    def scores_input_fn[width: Int](coords: Coord) -> SIMD[.float32, width]:
+        return SIMD[.float32, width](1.0)
+
+    single_group_router_eplb[
+        n_routed_experts=n_experts,
+        n_experts_per_tok=topk_experts,
+        norm_weights=True,
+        num_log=num_log,
+        max_replicas=max_replicas,
+        hash_decorrelate=False,
+    ](
+        TileTensor(phy_dev, row_major[num_tokens, topk_experts]()),
+        TileTensor(log_dev, row_major[num_tokens, topk_experts]()),
+        TileTensor(weights_dev, row_major[num_tokens, topk_experts]()),
+        row_major[num_tokens, n_experts](),
+        scores_input_fn,
+        TileTensor(bias_dev, row_major[n_experts]()).as_imm(),
+        TileTensor(logcnt_dev, row_major[num_layers, num_log]()).as_imm(),
+        TileTensor(
+            log2phy_dev, row_major[num_layers, num_log, max_replicas]()
+        ).as_imm(),
+        TileTensor(layer_idx_dev, row_major[1]()).as_imm(),
+        Float32(1.0),
+        ctx,
+    )
+    ctx.synchronize()
+
+    with log_dev.map_to_host() as log_map:
+        for t in range(num_tokens):
+            for i in range(topk_experts):
+                var expected = finite_expert if i == 0 else i - 1
+                assert_equal(
+                    Int(log_map[t * topk_experts + i]),
+                    expected,
+                    msg=String(t"eplb NaN bias token {t} logical[{i}]"),
+                )
 
 
 def test_single_group_router[
@@ -1051,6 +1135,7 @@ def main() raises:
         test_single_group_router_token_bias[384, 6](ctx)
         test_single_group_router_image_bias[384, 6](ctx)
         test_single_group_router_eplb_fused_scores[384, 8](ctx)
+        test_single_group_router_eplb_nan_bias[384, 8](ctx)
 
         # Exact ties pick the lower expert index on every router path.
         test_single_group_router_ties[256, 6](ctx)

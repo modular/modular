@@ -60,7 +60,7 @@ from linalg.matmul import matmul
 from max.runtime.tracing import Trace, TraceLevel
 
 from std.utils.index import StaticTuple
-from std.utils.numerics import min_or_neg_inf
+from std.utils.numerics import isnan, min_or_neg_inf
 
 from nn.activations import sigmoid
 from nn.topk import TopK_2
@@ -1930,7 +1930,9 @@ def _block_top_k[
     sorts those to the global top k (phase 3).
 
     All threads must call this: it barriers between phases. Ties break by
-    lower index, per `_warp_bitonic_sort`.
+    lower index, per `_warp_bitonic_sort`. A NaN score ranks as -inf. Padding
+    entries are -inf at index `num_threads`, so they lose every tie, including
+    one with a -inf score.
 
     Parameters:
         scores_type: DType of the scores being ranked.
@@ -1990,7 +1992,14 @@ def _block_top_k[
     var shared_mem_phase1 = shared_mem
     var shared_mem_phase2 = shared_mem.unsafe_offset(phase1_candidates)
 
-    var val = TopK_2(u=biased_score, p=tid)
+    var padding = TopK_2(u=min_or_neg_inf[scores_type](), p=num_threads)
+
+    # A NaN has no order, so the sort could rank padding, whose index is past
+    # the last score, among the winners.
+    var score = biased_score
+    if isnan(score):
+        score = min_or_neg_inf[scores_type]()
+    var val = TopK_2(u=score, p=tid)
     var sorted_val = _warp_bitonic_sort[num_lanes=WARP_SIZE](val)
 
     if lane_id < n_experts_per_tok:
@@ -2010,9 +2019,7 @@ def _block_top_k[
         if warp_id < num_phase2_warps and tid < phase1_candidates:
             val2 = shared_mem_phase1[tid]
         else:
-            # Inactive warps: dead-value cannot corrupt the sort because
-            # _warp_bitonic_sort is fully intra-warp.
-            val2 = TopK_2[scores_type]()
+            val2 = padding
 
         var sorted_val2 = _warp_bitonic_sort[num_lanes=WARP_SIZE](val2)
 
@@ -2032,13 +2039,13 @@ def _block_top_k[
             if lane_id < phase1_candidates:
                 val3 = shared_mem_phase1[lane_id]
             else:
-                val3 = TopK_2[scores_type]()  # padding: -inf
+                val3 = padding
         else:
             # Narrow-warp path: warp 0 reads the phase-2 survivors.
             if lane_id < phase2_candidates:
                 val3 = shared_mem_phase2[lane_id]
             else:
-                val3 = TopK_2[scores_type]()  # padding: -inf
+                val3 = padding
 
         winners = _warp_bitonic_sort[num_lanes=WARP_SIZE](val3)
 
@@ -3829,6 +3836,304 @@ def sink_gate_router[
             expert_bias,
             global_scale,
             route_scale,
+            grid_dim=logits.dim(0),
+            block_dim=num_threads,
+            attributes=pdl_launch_attributes(PDLLevel.ON),
+        )
+
+
+@inline(.always)
+def _topk_router_score[
+    scoring: StaticString
+](logit: Float32, shift: Float32, denom: Float32) -> Float32:
+    """Returns the routing score of one expert's logit.
+
+    Parameters:
+        scoring: `"softmax"` or `"sigmoid"`.
+
+    Args:
+        logit: The expert's logit.
+        shift: The row's largest logit. Only softmax reads it.
+        denom: The row's sum of `exp(logit - shift)`. Only softmax reads it.
+
+    Returns:
+        The expert's score.
+    """
+    comptime if scoring == "softmax":
+        return exp(logit - shift) / denom
+    return sigmoid(logit)
+
+
+@__llvm_metadata(
+    MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](Int32(num_threads))
+)
+@__name(t"topk_router_{dtype}_{scoring}_t{num_threads}")
+def topk_router_kernel[
+    dtype: DType,
+    bias_type: DType,
+    scale_type: DType,
+    ExpertIndicesLayoutType: TensorLayout,
+    ExpertWeightsLayoutType: TensorLayout,
+    LogitsLayoutType: TensorLayout,
+    ExpertBiasLayoutType: TensorLayout,
+    ExpertScaleLayoutType: TensorLayout,
+    n_routed_experts: Int,
+    n_experts_per_tok: Int,
+    scoring: StaticString,
+    norm_weights: Bool,
+    num_threads: Int,
+](
+    expert_indices: MutTileTensor[
+        .int32, ExpertIndicesLayoutType, MutUntrackedOrigin
+    ],
+    expert_weights: MutTileTensor[
+        dtype, ExpertWeightsLayoutType, MutUntrackedOrigin
+    ],
+    logits: ImmTileTensor[dtype, LogitsLayoutType, ImmUntrackedOrigin],
+    expert_bias: ImmTileTensor[
+        bias_type, ExpertBiasLayoutType, ImmUntrackedOrigin
+    ],
+    expert_scale: ImmTileTensor[
+        scale_type, ExpertScaleLayoutType, ImmUntrackedOrigin
+    ],
+    routed_scaling_factor: Float32,
+):
+    """Top-k MoE router over a softmax or sigmoid score. One block per token.
+
+    Fuses: score = softmax or sigmoid of the logits -> top-k by
+    `score + expert_bias` -> weight = the selected unbiased scores ->
+    optional normalize -> multiply by `expert_scale` of each selected expert
+    and by `routed_scaling_factor`. Every step runs in float32, so a
+    half-precision model routes as a float32 one does and pays only the
+    rounding of the stored weights.
+
+    Each thread scores one expert. Threads past `n_routed_experts` pad the
+    block to whole warps and never win a slot. Ties break by lower expert,
+    per `_block_top_k`.
+
+    Parameters:
+        dtype: DType of the logits and the output weights.
+        bias_type: DType of the selection bias.
+        scale_type: DType of the per-expert weight scale.
+        ExpertIndicesLayoutType: `TensorLayout` of `expert_indices`.
+        ExpertWeightsLayoutType: `TensorLayout` of `expert_weights`.
+        LogitsLayoutType: `TensorLayout` of `logits`.
+        ExpertBiasLayoutType: `TensorLayout` of `expert_bias`.
+        ExpertScaleLayoutType: `TensorLayout` of `expert_scale`.
+        n_routed_experts: Number of experts scored per token.
+        n_experts_per_tok: Number of experts selected per token.
+        scoring: `"softmax"` over the token's experts, or `"sigmoid"` of each
+            logit.
+        norm_weights: If True, divide the selected weights by their sum before
+            the scales.
+        num_threads: Threads per block: `n_routed_experts` rounded up to a
+            whole number of warps.
+
+    Args:
+        expert_indices: Output selected experts, highest score first. Shape
+            [num_tokens, n_experts_per_tok].
+        expert_weights: Output weight of each selected expert. Shape
+            [num_tokens, n_experts_per_tok].
+        logits: Input gate logits. Shape [num_tokens, n_routed_experts].
+        expert_bias: Per-expert bias added to the score for the selection
+            only. Shape [n_routed_experts].
+        expert_scale: Per-expert scale multiplied into the weight of a
+            selected expert. Shape [n_routed_experts].
+        routed_scaling_factor: Scalar multiplied into every weight.
+    """
+    comptime assert dtype.is_floating_point(), "dtype must be floating point"
+    comptime assert (
+        scoring == "softmax" or scoring == "sigmoid"
+    ), "scoring must be softmax or sigmoid"
+    comptime assert expert_indices.flat_rank == 2
+    comptime assert expert_weights.flat_rank == 2
+    comptime assert logits.flat_rank == 2
+    comptime assert expert_bias.flat_rank == 1
+    comptime assert expert_scale.flat_rank == 1
+    comptime assert (
+        logits.static_shape[1] == n_routed_experts
+    ), "logits.static_shape[1] must be equal to n_routed_experts"
+    comptime assert (
+        expert_indices.static_shape[1] == n_experts_per_tok
+    ), "expert_indices.static_shape[1] must be equal to n_experts_per_tok"
+    comptime assert (
+        expert_weights.static_shape[1] == n_experts_per_tok
+    ), "expert_weights.static_shape[1] must be equal to n_experts_per_tok"
+    comptime assert (
+        expert_bias.static_shape[0] == n_routed_experts
+    ), "expert_bias.static_shape[0] must be equal to n_routed_experts"
+    comptime assert (
+        expert_scale.static_shape[0] == n_routed_experts
+    ), "expert_scale.static_shape[0] must be equal to n_routed_experts"
+    comptime assert (
+        0 < n_experts_per_tok <= n_routed_experts
+    ), "n_experts_per_tok must be in [1, n_routed_experts]"
+    # Warp 0 holds the winners, one a lane.
+    comptime assert (
+        n_experts_per_tok <= WARP_SIZE
+    ), "n_experts_per_tok must fit in one warp"
+    comptime assert num_threads == align_up(
+        n_routed_experts, WARP_SIZE
+    ), "num_threads must be n_routed_experts rounded up to whole warps"
+
+    var token_idx = block_idx.x
+    var tid = thread_idx.x
+    var is_expert = tid < n_routed_experts
+    # The bias is a weight no earlier kernel writes, so its load can overlap
+    # the predecessor grid.
+    var bias: Float32 = 0
+    if is_expert:
+        bias = Float32(expert_bias[tid])
+
+    # Release right after the wait; dependents wait for this kernel to finish
+    # before they read what it writes (see `PDL`).
+    with PDL[overlap_at_beginning=True]():
+        var logit = min_or_neg_inf[.float32]()
+        if is_expert:
+            logit = Float32(logits[token_idx, tid])
+
+        var shift: Float32 = 0
+        var denom: Float32 = 1
+        comptime if scoring == "softmax":
+            shift = block.max[block_size=num_threads](logit)
+            denom = block.sum[block_size=num_threads](exp(logit - shift))
+
+        var selection = min_or_neg_inf[.float32]()
+        if is_expert:
+            selection = _topk_router_score[scoring](logit, shift, denom) + bias
+
+        var winners = _block_top_k[n_experts_per_tok, num_threads](selection)
+
+        if warp_id() == 0:
+            # The selection score carries the bias, so the weight is
+            # rescored from the winner's logit.
+            var lane = lane_id()
+            var expert = winners.p
+            var weight: Float32 = 0
+            if lane < n_experts_per_tok:
+                weight = _topk_router_score[scoring](
+                    Float32(logits[token_idx, expert]), shift, denom
+                )
+            comptime if norm_weights:
+                # Lanes past the winners hold 0, so the warp sum is the sum
+                # over the winners. An all-zero selection keeps zero weights
+                # rather than 0 / 0.
+                var weights_sum = warp.sum(weight)
+                if weights_sum != 0:
+                    weight /= weights_sum
+            if lane < n_experts_per_tok:
+                weight *= Float32(expert_scale[expert]) * routed_scaling_factor
+                expert_indices.store((token_idx, lane), Int32(expert))
+                expert_weights[token_idx, lane] = weight.cast[dtype]()
+
+
+@inline(.always)
+def topk_router[
+    dtype: DType,
+    bias_type: DType,
+    scale_type: DType,
+    //,
+    n_routed_experts: Int,
+    n_experts_per_tok: Int,
+    scoring: StaticString,
+    norm_weights: Bool,
+](
+    expert_indices: MutTileTensor[.int32, ...],
+    expert_weights: MutTileTensor[dtype, ...],
+    logits: ImmTileTensor[dtype, ...],
+    expert_bias: ImmTileTensor[bias_type, ...],
+    expert_scale: ImmTileTensor[scale_type, ...],
+    routed_scaling_factor: Float32,
+    context: DeviceContext,
+) raises:
+    """Launch the top-k MoE router on GPU.
+
+    See `topk_router_kernel` for the computation. One block per token, one
+    thread per expert.
+
+    Parameters:
+        dtype: DType of the logits and the output weights.
+        bias_type: DType of the selection bias.
+        scale_type: DType of the per-expert weight scale.
+        n_routed_experts: Number of experts scored per token, one thread
+            each, so at most 1024.
+        n_experts_per_tok: Number of experts selected per token. The
+            block's top-k needs `ceil(ceil(E / W) * k / W) * k <= W` for
+            `E` experts, top `k` and warp size `W`: on 32-lane warps, 512
+            experts allow at most a top 8 and 1024 a top 5.
+        scoring: `"softmax"` or `"sigmoid"`.
+        norm_weights: If True, normalize the selected weights to sum to 1
+            before the scales.
+
+    Inputs:
+        expert_indices: Output selected experts. Shape:
+            [num_tokens, n_experts_per_tok].
+        expert_weights: Output selected-expert weights. Shape:
+            [num_tokens, n_experts_per_tok].
+        logits: Input gate logits. Shape: [num_tokens, n_routed_experts].
+        expert_bias: Per-expert selection bias. Shape: [n_routed_experts].
+        expert_scale: Per-expert weight scale. Shape: [n_routed_experts].
+        routed_scaling_factor: Scalar multiplied into every weight.
+        context: The device context.
+    """
+    comptime assert (
+        context.target.is_gpu()
+    ), "topk_router is only supported on GPU"
+    # TODO(GEX-3342): the warp bitonic top-k is wrong on Metal.
+    comptime assert (
+        not context.target.is_apple_gpu()
+    ), "topk_router is not supported on Apple GPUs"
+
+    if logits.dim(0) == 0:
+        return
+
+    var gpu_ctx = context
+
+    with Trace[TraceLevel.OP, target=context.target.device_kind_label()](
+        "mo.moe.router_topk", task_id=Int(gpu_ctx.device().id)
+    ):
+        comptime num_threads = align_up(
+            n_routed_experts, gpu_ctx.default_device_info.warp_size
+        )
+        comptime assert (
+            num_threads <= 1024
+        ), "n_routed_experts must fit in one block (<= 1024 threads)"
+        # `_block_top_k` keeps `n_experts_per_tok` per warp, then per warp of
+        # those survivors, and its last round sorts what remains in one warp.
+        comptime warp_size = gpu_ctx.default_device_info.warp_size
+        comptime survivors = ceildiv(
+            ceildiv(num_threads, warp_size) * n_experts_per_tok, warp_size
+        ) * n_experts_per_tok
+        comptime assert survivors <= warp_size, (
+            "n_experts_per_tok is too large for this many experts on this"
+            " warp size: E experts, top k and warp size W need"
+            " ceil(ceil(E / W) * k / W) * k <= W. On 32-lane warps, 512"
+            " experts allow at most a top 8 and 1024 a top 5."
+        )
+
+        comptime kernel = topk_router_kernel[
+            dtype,
+            bias_type,
+            scale_type,
+            expert_indices.LayoutType,
+            expert_weights.LayoutType,
+            logits.LayoutType,
+            expert_bias.LayoutType,
+            expert_scale.LayoutType,
+            n_routed_experts,
+            n_experts_per_tok,
+            scoring,
+            norm_weights,
+            num_threads,
+        ]
+
+        gpu_ctx.enqueue_function[kernel](
+            expert_indices,
+            expert_weights,
+            logits,
+            expert_bias,
+            expert_scale,
+            routed_scaling_factor,
             grid_dim=logits.dim(0),
             block_dim=num_threads,
             attributes=pdl_launch_attributes(PDLLevel.ON),

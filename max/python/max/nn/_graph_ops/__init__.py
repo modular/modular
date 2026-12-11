@@ -25,7 +25,7 @@ from collections.abc import (
     Sequence,
 )
 from dataclasses import dataclass
-from typing import Any, NamedTuple, ParamSpec, TypeVar, cast
+from typing import Any, Literal, NamedTuple, ParamSpec, TypeVar, cast
 
 import numpy as np
 from max._core.dialects import builtin, kgen, mo
@@ -12163,6 +12163,193 @@ def moe_sink_gate_router(
     )
 
     return (results[0].tensor, results[1].tensor, results[2].tensor)
+
+
+def _stock_gpu_warp_size() -> int | None:
+    """Returns the warp width of the stock GPU kernels on this host.
+
+    Returns None when the accelerator is not an NVIDIA or AMD GPU, as on a
+    CPU-only host or a backend that registers its own kernels.
+    """
+    api = accelerator_api()
+    if api == "cuda":
+        return 32
+    if api == "hip":
+        # Matches the HIP plugin's rule: gfx9 runs wave64, later wave32.
+        arch = accelerator_architecture_name()
+        return 64 if arch.startswith("gfx9") else 32
+    return None
+
+
+def _check_gpu_topk_router_shape(
+    n_routed_experts: int, n_experts_per_tok: int
+) -> None:
+    """Raises if the stock GPU ``topk_router`` can't compile for the shape.
+
+    Mirrors the ``comptime assert``s in ``topk_router`` and ``_block_top_k``,
+    so a checkpoint the kernel can't route fails at graph build with the
+    reason, not in the Mojo compiler.
+    """
+    warp_size = _stock_gpu_warp_size()
+    if warp_size is None:
+        return
+    # One thread per expert, padded to whole warps, in one block.
+    num_threads = -(-n_routed_experts // warp_size) * warp_size
+    if num_threads > 1024:
+        raise ValueError(
+            "the GPU top-k router takes at most 1024 experts but got"
+            f" {n_routed_experts}"
+        )
+    # Each warp keeps its top k, each warp of those survivors keeps its top
+    # k again, and warp 0 sorts what remains, so that must fit one warp.
+    num_warps = num_threads // warp_size
+    survivors = -(-(num_warps * n_experts_per_tok) // warp_size) * (
+        n_experts_per_tok
+    )
+    if survivors > warp_size:
+        raise ValueError(
+            f"the GPU top-k router can't select {n_experts_per_tok} of"
+            f" {n_routed_experts} experts on {warp_size}-lane warps: its last"
+            f" round would sort {survivors} survivors in one warp. It needs"
+            " ceil(ceil(E / W) * k / W) * k <= W for E experts, top k and"
+            " warp width W."
+        )
+
+
+def moe_topk_router(
+    logits: TensorValue,
+    n_experts_per_tok: int,
+    scoring: Literal["softmax", "sigmoid"] = "softmax",
+    norm_weights: bool = True,
+    expert_bias: TensorValue | None = None,
+    expert_scale: TensorValue | None = None,
+    routed_scaling_factor: float = 1.0,
+) -> tuple[TensorValue, TensorValue]:
+    """Selects each token's top-k experts from its MoE gate logits.
+
+    Scores the logits with a softmax over the experts or a sigmoid of each
+    logit, selects the ``n_experts_per_tok`` experts with the largest
+    ``score + expert_bias``, and weights each one by its score without the
+    bias. With ``norm_weights``, the weights are divided by their sum, and a
+    selection whose scores sum to 0 keeps zero weights. Each weight is then
+    multiplied by its expert's ``expert_scale`` and by
+    ``routed_scaling_factor``.
+
+    The op computes in float32 and stores the weights in ``logits.dtype``, so
+    a half-precision model keeps a float32 router without float32 tensors.
+    It runs as ``moe.topk.router``, implemented as ``topk_router`` in Mojo.
+    On an NVIDIA or AMD GPU, the stock kernel's shape limits are checked
+    here: at most 1024 experts, and for ``E`` experts, top ``k`` and warp
+    size ``W``, ``ceil(ceil(E / W) * k / W) * k <= W``. On 32-lane warps,
+    512 experts allow at most a top 8 and 1024 a top 5; 64-lane wavefronts
+    allow up to a top 16 at 1024 experts. Another backend registers its own
+    kernel for the op and checks its own limits when the op compiles. Apple
+    GPUs are not supported.
+
+    Args:
+        logits: Gate logits, in any floating dtype. Shape:
+            [num_tokens, n_routed_experts], with a static expert count.
+        n_experts_per_tok: Number of experts selected per token.
+        scoring: ``"softmax"`` over each token's experts, or ``"sigmoid"`` of
+            each logit.
+        norm_weights: Whether to divide the selected weights by their sum
+            before the scales.
+        expert_bias: Per-expert bias added to the score for the selection
+            only. Shape: [n_routed_experts]. Defaults to zeros.
+        expert_scale: Per-expert scale multiplied into the weight of each
+            selected expert. Shape: [n_routed_experts]. Defaults to ones.
+        routed_scaling_factor: Scalar multiplied into every weight.
+
+    Returns:
+        A tuple of two tensors:
+        - expert_ids: The selected experts, highest selection score first,
+            ties to the lower expert. Shape: [num_tokens, n_experts_per_tok],
+            int32.
+        - expert_weights: The weight of each selected expert. Shape:
+            [num_tokens, n_experts_per_tok], in ``logits.dtype``.
+
+    Raises:
+        ValueError: If an input has the wrong rank, dtype, shape or device,
+            ``scoring`` or ``n_experts_per_tok`` is out of range, or the
+            stock GPU kernel can't take the shape.
+    """
+    _check_rank(2, logits=logits)
+    if not logits.dtype.is_float():
+        raise ValueError(f"expected floating point logits, was {logits.dtype}")
+    experts_dim = logits.shape[1]
+    if not isinstance(experts_dim, StaticDim):
+        raise ValueError(
+            f"expected logits with a static expert count but got {logits.shape}"
+        )
+    n_routed_experts = int(experts_dim)
+    if not 0 < n_experts_per_tok <= n_routed_experts:
+        raise ValueError(
+            f"n_experts_per_tok must be in [1, {n_routed_experts}] but got"
+            f" {n_experts_per_tok}"
+        )
+    if scoring not in ("softmax", "sigmoid"):
+        raise ValueError(
+            f"scoring must be 'softmax' or 'sigmoid' but got {scoring!r}"
+        )
+    _check_gpu_topk_router_shape(n_routed_experts, n_experts_per_tok)
+
+    def per_expert(
+        name: str, value: TensorValue | None, fill: float
+    ) -> TensorValue:
+        if value is None:
+            return ops.broadcast_to(
+                ops.constant(fill, DType.float32, device=logits.device),
+                [n_routed_experts],
+            )
+        if value.rank != 1 or value.shape[0] != n_routed_experts:
+            raise ValueError(
+                f"expected {name} of shape [{n_routed_experts}] but got"
+                f" {value.shape}"
+            )
+        if not value.dtype.is_float():
+            raise ValueError(
+                f"expected floating point {name}, was {value.dtype}"
+            )
+        return value
+
+    expert_bias = per_expert("expert_bias", expert_bias, 0.0)
+    expert_scale = per_expert("expert_scale", expert_scale, 1.0)
+    assert_same_device(
+        logits=logits, expert_bias=expert_bias, expert_scale=expert_scale
+    )
+
+    results = ops.custom(
+        "moe.topk.router",
+        device=logits.device,
+        values=[
+            logits,
+            expert_bias,
+            expert_scale,
+            ops.constant(
+                routed_scaling_factor, DType.float32, device=DeviceRef.CPU()
+            ),
+        ],
+        out_types=[
+            TensorType(
+                dtype=DType.int32,
+                shape=[logits.shape[0], n_experts_per_tok],
+                device=logits.device,
+            ),  # expert_ids
+            TensorType(
+                dtype=logits.dtype,
+                shape=[logits.shape[0], n_experts_per_tok],
+                device=logits.device,
+            ),  # expert_weights
+        ],
+        parameters={
+            "n_routed_experts": n_routed_experts,
+            "n_experts_per_tok": n_experts_per_tok,
+            "scoring": scoring,
+            "norm_weights": norm_weights,
+        },
+    )
+
+    return (results[0].tensor, results[1].tensor)
 
 
 _PRECISE_FP32_MAX_N = 256

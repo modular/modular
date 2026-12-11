@@ -86,6 +86,7 @@ from .moe import (
     moe_sigmoid_gemv_group_limited_router_packed,
     moe_sigmoid_gemv_router,
     moe_single_group_router_packed,
+    moe_topk_router,
     router_gate_mixed_gemv,
 )
 from .norm import mtp_eh_norm
@@ -226,6 +227,7 @@ __all__ = [
     "moe_sigmoid_gemv_group_limited_router_packed",
     "moe_sigmoid_gemv_router",
     "moe_single_group_router_packed",
+    "moe_topk_router",
     "mtp_eh_norm",
     "mxfp4_dequant",
     "mxfp8_dequant",

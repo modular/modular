@@ -120,6 +120,7 @@ Mixture of experts
    moe_sigmoid_gemv_group_limited_router_packed
    moe_sigmoid_gemv_router
    moe_single_group_router_packed
+   moe_topk_router
    router_gate_mixed_gemv
 
 Normalization
