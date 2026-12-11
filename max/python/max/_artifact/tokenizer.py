@@ -57,6 +57,8 @@ class Tokenizer:
         descriptor: The descriptor of the tokenizer family, as JSON, when
             the family is registered at run time rather than built in, so a
             reader serves it without the package that registered it.
+        reasoning_token_ids: The token ids that open and close a reasoning
+            span, or ``None`` for a tokenizer that names none.
     """
 
     family: str | None
@@ -68,6 +70,7 @@ class Tokenizer:
     eos_token_ids: tuple[int, ...]
     tables: bytes | Path | None = None
     descriptor: str | Path | None = None
+    reasoning_token_ids: tuple[int, int] | None = None
 
     def __serialize__(self) -> Mapping[str, ArtifactType]:
         """Returns the ids, the file references, the templates and the tables."""
@@ -93,6 +96,8 @@ class Tokenizer:
             serialized["descriptor"] = ArtifactFile(
                 DESCRIPTOR_FILE_NAME, self.descriptor
             )
+        if self.reasoning_token_ids is not None:
+            serialized["reasoning_token_ids"] = list(self.reasoning_token_ids)
         return serialized
 
     @classmethod
@@ -132,7 +137,15 @@ class Tokenizer:
                 if "descriptor" in value
                 else None
             ),
+            reasoning_token_ids=None
+            if "reasoning_token_ids" not in value
+            else decode_field(value, "reasoning_token_ids", _read_pair),
         )
+
+
+def _read_pair(value: ArtifactType) -> tuple[int, int]:
+    start, end = (expect(i, int) for i in expect(value, list))
+    return start, end
 
 
 def _read_files(value: ArtifactType) -> dict[str, Path]:

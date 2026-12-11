@@ -1426,6 +1426,8 @@ def checkpoint_tokenizer(
         named = named(repo)
     family, flavor = named or (None, None)
     vocab_size, sampleable = _vocab_bounds(delegate, pipeline_config)
+    start = getattr(tokenizer, "reasoning_start_token_id", None)
+    end = getattr(tokenizer, "reasoning_end_token_id", None)
     return Tokenizer(
         family=family,
         flavor=flavor,
@@ -1438,6 +1440,9 @@ def checkpoint_tokenizer(
         eos_token_ids=tuple(sorted(tokenizer.eos_token_ids)),
         tables=_compile_tables(repo.repo_id, family, flavor, on_disk),
         descriptor=_family_descriptor(repo.repo_id, family, flavor),
+        reasoning_token_ids=None
+        if start is None or end is None or start < 0 or end < 0
+        else (start, end),
     )
 
 

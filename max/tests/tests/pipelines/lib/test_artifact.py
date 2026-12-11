@@ -1965,11 +1965,26 @@ def test_malformed_sampling_defaults_rejected(value: dict[str, Any]) -> None:
         SamplingDefaults.__deserialize__(value)
 
 
+def test_tokenizer_reasoning_token_ids_round_trip(tmp_path: Path) -> None:
+    tokenizer = Tokenizer(
+        None, None, {}, {}, 8, 8, (7,), reasoning_token_ids=(5, 6)
+    )
+    dest = serialize(ModelArtifact(tokenizer=tokenizer), tmp_path / "a")
+    sections = json.loads((dest / "artifact.json").read_text())
+    assert sections["tokenizer"]["reasoning_token_ids"] == [5, 6]
+    assert deserialize(dest).tokenizer == tokenizer
+    sections["tokenizer"]["reasoning_token_ids"] = [5, 6, 7]
+    _rewrite_sections(dest, sections)
+    with pytest.raises(ArtifactError, match="component 'tokenizer'"):
+        deserialize(dest)
+
+
 def test_malformed_tokenizer_rejected(tmp_path: Path) -> None:
     tokenizer = Tokenizer(None, None, {}, {}, 8, 8, (7,))
     dest = serialize(ModelArtifact(tokenizer=tokenizer), tmp_path / "a")
     assert deserialize(dest).tokenizer == tokenizer
     sections = json.loads((dest / "artifact.json").read_text())
+    assert "reasoning_token_ids" not in sections["tokenizer"]
     sections["tokenizer"]["eos_token_ids"] = ["7"]
     _rewrite_sections(dest, sections)
     with pytest.raises(ArtifactError, match="component 'tokenizer'"):
