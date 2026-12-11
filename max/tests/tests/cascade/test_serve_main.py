@@ -393,6 +393,13 @@ def _legacy_pipeline() -> LegacyServePipeline:
     return LegacyServePipeline(serving)  # type: ignore[arg-type]
 
 
+@pytest.fixture(autouse=True)
+def _port_is_free(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Skips the real port check, so the tests never depend on which ports
+    the host has free."""
+    monkeypatch.setattr(main, "validate_port_is_free", lambda port: port)
+
+
 @pytest.fixture
 def restore_sigterm() -> Iterator[None]:
     """Restores the test process's SIGTERM handler, which serving replaces."""
@@ -459,7 +466,6 @@ def _serve_legacy_stubs(
     monkeypatch.setattr(main, "configure_app", configure_app)
     monkeypatch.setattr(main, "lifespan", lifespan)
     monkeypatch.setattr(main, "CascadeFastAPI", _App)
-    monkeypatch.setattr(main, "validate_port_is_free", lambda port: port)
     return calls, engines
 
 
