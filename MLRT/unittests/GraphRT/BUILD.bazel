@@ -1,4 +1,4 @@
-load("//bazel:api.bzl", "modular_cc_test")
+load("//bazel:api.bzl", "modular_cc_test", "modular_genrule")
 
 # gazelle:default_visibility //visibility:private
 
@@ -10,14 +10,21 @@ package(
     ],
 )
 
-genrule(
-    name = "buffer_lifetime_mef",
-    srcs = ["buffer_lifetime.mlir"],
-    outs = ["buffer_lifetime.mef"],
-    cmd = "MODULAR_HOME=. $(location //MLRT/tools/GraphRT/mef-translate) " +
-          "-export-mef -allow-unregistered-dialect $< -o $@",
-    tools = ["//MLRT/tools/GraphRT/mef-translate"],
-)
+[
+    modular_genrule(
+        name = stem + "_mef",
+        srcs = [stem + ".mlir"],
+        outs = [stem + ".mef"],
+        cmd = "$(location //MLRT/tools/GraphRT/mef-translate) " +
+              "-export-mef -allow-unregistered-dialect " +
+              "$(location {}.mlir) -o $(location {}.mef)".format(stem, stem),
+        tools = ["//MLRT/tools/GraphRT/mef-translate"],
+    )
+    for stem in [
+        "buffer_lifetime",
+        "nonstrict_argument_race",
+    ]
+]
 
 modular_cc_test(
     name = "MEFFileTest",
@@ -32,6 +39,29 @@ modular_cc_test(
         "//AsyncRT:Runtime",
         "//AsyncRT:RuntimeGlobals.static",
         "//MLRT:GraphRT/MEFExecutor",
+        "//Support:Base",
+        "//Support:Buffer",
+        "//Support:Globals.static",
+        "//Support:ML",
+        "@bazel_tools//tools/cpp/runfiles",
+        "@llvm-project//llvm:Support",
+    ],
+)
+
+modular_cc_test(
+    name = "NonstrictArgumentRaceTest",
+    size = "small",
+    srcs = ["NonstrictArgumentRaceTest.cpp"],
+    data = [":nonstrict_argument_race.mef"],
+    dynamic_deps = [
+        "//AsyncRT:RuntimeGlobals",
+        "//Support:Globals",
+    ],
+    deps = [
+        "//AsyncRT:Runtime",
+        "//AsyncRT:RuntimeGlobals.static",
+        "//MLRT:GraphRT/MEFExecutor",
+        "//MLRT:GraphRT/Primitives",
         "//Support:Base",
         "//Support:Buffer",
         "//Support:Globals.static",

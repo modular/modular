@@ -156,8 +156,10 @@ AsyncValue *RegisterInfo::setRegister(AsyncValue *newValue) {
 void RegisterInfo::setArgumentRegister(AsyncValue *newValue) {
   // If this result is unused, save some atomic operations by not storing the
   // value in the register.
-  if (userCount != 0)
+  if (userCount != 0) {
+    assert(!getValue() && "argument register set after a user demanded it");
     value = newValue;
+  }
 }
 
 //===----------------------------------------------------------------------===//
@@ -303,6 +305,8 @@ private:
                             ArrayRef<uint32_t> users,
                             uint32_t totalUserRefCount,
                             SmallVectorImpl<uint32_t> &primitiveIDWorklist);
+  void scheduleUsers(AsyncValue *registerVal, ArrayRef<uint32_t> users,
+                     SmallVectorImpl<uint32_t> &primitiveIDWorklist);
 
 private:
   /// Make sure the MEF file doesn't get deallocated while we're
@@ -536,21 +540,33 @@ void MEFExecutor::processArgumentsPseudo(
 
   MutableArrayRef<RegisterInfo> registers = getRegisterInfoTable();
 
-  // Process each argument in turn, capturing its value into the register file,
-  // and (if the value is ready) adding all the users of it to the worklist for
-  // processing.
+  // Fill every argument register and take every user reference before
+  // scheduling any user: waiting on an unready argument can start a nonstrict
+  // primitive on another thread before this method returns.
   for (size_t i = 0, e = arguments.size(); i != e; ++i) {
+    RegisterInfo &reg = registers[i];
+    if (reg.userCount == 0)
+      continue;
     AsyncValue *argPtr = arguments[i].getPointer();
-    registers[i].setArgumentRegister(argPtr);
+    reg.setArgumentRegister(argPtr);
+    // Take one reference for each user. `arguments[i]` keeps its own until the
+    // users are scheduled, because a user that starts early can drop all of
+    // the others.
+    RCRef<AsyncValue>::lowLevelAddRef(argPtr, reg.userCount);
+  }
 
+  // Add the users of each ready argument to the worklist, and wait on each
+  // unready one.
+  for (size_t i = 0, e = arguments.size(); i != e; ++i) {
     // Get the array of primitive ID's that use this result.
     uint32_t numResultUsers = decoder.perResultUsersCount[i];
     auto users = decoder.getEncodedElements(numResultUsers);
 
-    // Process users of this result, adding them to the worklist as needed. This
-    // consumes the argument pointer's +1 value.
-    processUsedByRecords(std::move(arguments[i]), argPtr, users,
-                         registers[i].userCount, primitiveIDWorklist);
+    assert(users.size() <= registers[i].userCount &&
+           "userCount is primitive users + mef.output");
+    if (!users.empty())
+      scheduleUsers(arguments[i].getPointer(), users, primitiveIDWorklist);
+    arguments[i].reset();
   }
 }
 
@@ -744,6 +760,15 @@ void MEFExecutor::processUsedByRecords(
     // below by using registerVal instead of resultPtr.
   }
 
+  scheduleUsers(registerVal, users, primitiveIDWorklist);
+}
+
+/// Add the users of a register to the worklist if its value is ready, or run
+/// them when it becomes ready. The caller has already taken the references
+/// those users drop.
+void MEFExecutor::scheduleUsers(
+    AsyncValue *registerVal, ArrayRef<uint32_t> users,
+    SmallVectorImpl<uint32_t> &primitiveIDWorklist) {
   // If the result is ready (typical case), then we can be efficient and avoid
   // "andThen" logic.
   if (registerVal->isReady()) {
