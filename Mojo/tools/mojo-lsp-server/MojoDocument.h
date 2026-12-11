@@ -152,11 +152,16 @@ public:
   virtual llvm::SMLoc getLocFromPos(const llvm::lsp::URIForFile &uri,
                                     llvm::lsp::Position position) = 0;
 
-  /// Return the source range from the given LSP range.
+  /// Return the source range from the given LSP range, or an invalid range if
+  /// either end is not in the document.
   llvm::SMRange getLocFromPos(const llvm::lsp::URIForFile &uri,
                               const llvm::lsp::Range &range) {
-    return llvm::SMRange(getLocFromPos(uri, range.start),
-                         getLocFromPos(uri, range.end));
+    // A range from newer client text can end past the end of this document.
+    llvm::SMLoc start = getLocFromPos(uri, range.start);
+    llvm::SMLoc end = getLocFromPos(uri, range.end);
+    if (!start.isValid() || !end.isValid())
+      return llvm::SMRange();
+    return llvm::SMRange(start, end);
   }
 
   /// Return a location range for the document of the given uri.
