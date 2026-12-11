@@ -31,13 +31,19 @@ from max.dtype import DType
 from max.graph import (
     BufferValue,
     Dim,
+    DimLike,
     Graph,
     StaticDim,
     TensorType,
     TensorValue,
     ops,
 )
-from max.nn._graph_ops import _check_dtype, _check_rank, _check_same_dtype
+from max.nn._graph_ops import (
+    _check_dtype,
+    _check_rank,
+    _check_same_dtype,
+    _mixed_step_split_value,
+)
 
 __all__ = [
     "KDA_GATE_LOWER_BOUND",
@@ -64,13 +70,16 @@ __all__ = [
     "kda_gate_mode",
     "kda_gate_up",
     "kda_gate_up_servable",
+    "kda_mixed_conv",
     "kda_ring_record_elements",
+    "kda_sm100_long_rows_servable",
     "kda_state_fold",
     "kda_verify_ring",
     "kda_verify_ring_conv",
     "kda_verify_ring_conv_packed",
     "kda_verify_ring_kgroup_conv",
     "kda_verify_ring_kgroup_conv_servable",
+    "kda_verify_ring_mixed",
 ]
 
 KdaGateMode = Literal["original", "safe"]
@@ -1437,8 +1446,157 @@ def kda_verify_ring(
     return ops.squeeze(results[0].tensor, 0)
 
 
+def kda_verify_ring_mixed(
+    q: TensorValue,
+    k: TensorValue,
+    v: TensorValue,
+    prompt_q: TensorValue,
+    prompt_k: TensorValue,
+    prompt_v: TensorValue,
+    raw_gate: TensorValue,
+    beta_logits: TensorValue,
+    a_log: TensorValue,
+    dt_bias: TensorValue,
+    cu_seqlens: TensorValue,
+    state_pool: BufferValue,
+    state_indices: TensorValue,
+    ring: BufferValue,
+    ring_indices: TensorValue,
+    verify_width: TensorValue,
+    *,
+    output_dtype: DType,
+    gate_mode: KdaGateMode = "safe",
+    mixed_step_split: TensorValue | None = None,
+) -> TensorValue:
+    """Runs a mixed verify over :func:`kda_mixed_conv`'s output, on NVIDIA.
+
+    A mixed verify carries prompt rows, longer than one token and its
+    drafts, beside its verifying rows. The verifying rows run
+    :func:`kda_verify_ring` on the float32 ``q``, ``k`` and ``v``, and the
+    prompt rows run the SM100 bf16 prefill on ``prompt_q``, ``prompt_k`` and
+    ``prompt_v``, its own operands, which it reads where they lie, over their
+    tokens before the drafts. A prompt row commits ``state_pool`` there and
+    records nothing; its drafts' outputs are zeros. Each kind reads only its
+    own rows of its triple. The contract is :func:`kda_verify_ring`'s with
+    ``chunk_long_rows`` at GLM-5.3-Flash's geometry
+    (:func:`kda_sm100_long_rows_servable`): logit beta and a ``"K_FIRST"``
+    pool.
+
+    Args:
+        q: The verifying rows' queries,
+            ``[total_tokens, num_key_heads, key_head_dim]``.
+        k: The verifying rows' keys, in the shape and dtype of ``q``.
+        v: The verifying rows' values,
+            ``[total_tokens, num_value_heads, value_head_dim]``, in the dtype
+            of ``q``.
+        prompt_q: The prompt rows' bf16 queries, in the shape of ``q``.
+        prompt_k: The prompt rows' bf16 keys, in the shape of ``k``.
+        prompt_v: The prompt rows' bf16 values, in the shape of ``v``.
+        raw_gate: As for :func:`kda_verify_ring`.
+        beta_logits: As for :func:`kda_verify_ring`.
+        a_log: As for :func:`kda_verify_ring`.
+        dt_bias: As for :func:`kda_verify_ring`.
+        cu_seqlens: As for :func:`kda_verify_ring`.
+        state_pool: As for :func:`kda_verify_ring`; also committed for the
+            prompt rows.
+        state_indices: As for :func:`kda_verify_ring`.
+        ring: As for :func:`kda_verify_ring`.
+        ring_indices: As for :func:`kda_verify_ring`.
+        verify_width: As for :func:`kda_verify_ring`.
+        output_dtype: The dtype of the returned tensor.
+        gate_mode: The forget-gate form. Defaults to ``"safe"``.
+        mixed_step_split: The KV cache's host ``uint32[7]`` split record of
+            the step, whose prefill view holds the prompt rows: only those
+            rows reach the prefill. ``None`` sends zeros, and every row
+            reaches it.
+
+    Returns:
+        The readout, ``[total_tokens, num_value_heads, value_head_dim]``, in
+        ``output_dtype``.
+
+    Raises:
+        ValueError: If the operands fall outside :func:`kda_verify_ring`'s
+            contract, or the prompt triple is not bf16 in the shapes of
+            ``q``, ``k`` and ``v``.
+    """
+    _check_dtypes(
+        q,
+        k,
+        v,
+        raw_gate,
+        beta_logits,
+        a_log,
+        dt_bias,
+        cu_seqlens,
+        state_indices,
+    )
+    _check_shapes(
+        "kda_verify_ring_mixed",
+        q,
+        k,
+        v,
+        raw_gate,
+        beta_logits,
+        a_log,
+        dt_bias,
+        cu_seqlens,
+        state_pool,
+        state_indices,
+        STATE_LAYOUT,
+    )
+    _check_dtype(DType.float32, ring=ring)
+    _check_rank(4, ring=ring)
+    _check_dtype(
+        DType.bfloat16, prompt_q=prompt_q, prompt_k=prompt_k, prompt_v=prompt_v
+    )
+    for name, ours, theirs in (
+        ("prompt_q", prompt_q, q),
+        ("prompt_k", prompt_k, k),
+        ("prompt_v", prompt_v, v),
+    ):
+        if ours.shape != theirs.shape:
+            raise ValueError(
+                f"kda_verify_ring_mixed's {name} must be"
+                f" {list(theirs.shape)}, got {list(ours.shape)}"
+            )
+    total_tokens, num_value_heads, value_head_dim = v.shape
+    results = ops.inplace_custom(
+        "kda_verify_ring_mixed",
+        v.device,
+        [
+            *(ops.unsqueeze(t, 0) for t in (q, k, v)),
+            *(ops.unsqueeze(t, 0) for t in (prompt_q, prompt_k, prompt_v)),
+            ops.unsqueeze(raw_gate, 0),
+            ops.unsqueeze(beta_logits, 0),
+            a_log,
+            dt_bias,
+            cu_seqlens,
+            state_pool,
+            state_indices,
+            ring,
+            ring_indices.cast(DType.int32),
+            verify_width,
+            _mixed_step_split_value(mixed_step_split),
+        ],
+        [
+            TensorType(
+                output_dtype,
+                [1, total_tokens, num_value_heads, value_head_dim],
+                v.device,
+            )
+        ],
+        parameters={
+            "gate_mode": gate_mode,
+            "beta_mode": "logits",
+            "state_layout": STATE_LAYOUT,
+        },
+    )
+    return ops.squeeze(results[0].tensor, 0)
+
+
 _KGROUP_CONV_OP = "kda_verify_ring_kgroup_conv"
 _CHUNK_CONV_OP = "kda_chunk_conv"
+_MIXED_CONV_OP = "kda_mixed_conv"
 _GATE_UP_OP = "kda_gate_up"
 _FUSED_HEAD_DIM = 128
 """Key and value head width the fused verify ops are compiled for."""
@@ -1522,6 +1680,42 @@ def _check_conv_operands(
     _check_rank(1, conv_rows=conv_rows)
 
 
+def _check_split_conv_operands(
+    op_name: str,
+    qkv: TensorValue,
+    conv_weight: TensorValue,
+    conv_pool: BufferValue,
+    conv_rows: TensorValue,
+    input_row_offsets: TensorValue,
+    verify_width: TensorValue,
+    qk_channels: int,
+    v_channels: int,
+) -> None:
+    """Raises ``ValueError`` unless the operands fit a split conv op.
+
+    The op splits its output into q and k of ``qk_channels`` channels each,
+    then v of ``v_channels``.
+    """
+    _check_conv_operands(op_name, qkv, conv_weight, conv_pool, conv_rows)
+    _check_dtype(DType.uint32, input_row_offsets=input_row_offsets)
+    _check_dtype(DType.int64, verify_width=verify_width)
+    _check_rank(
+        1, input_row_offsets=input_row_offsets, verify_width=verify_width
+    )
+    if qk_channels % _CHUNK_CONV_VEC or v_channels % _CHUNK_CONV_VEC:
+        raise ValueError(
+            f"{op_name} splits q, k and v at multiples of"
+            f" {_CHUNK_CONV_VEC} channels, got {qk_channels} and {v_channels}"
+        )
+    conv_dim = qkv.shape[1]
+    _check_same_dim(
+        "the channel axis",
+        qkv=conv_dim,
+        heads=Dim(2 * qk_channels + v_channels),
+    )
+    _check_conv_shapes(conv_dim, conv_weight, conv_pool)
+
+
 def _window_rows(rows: Dim, verify_width: TensorValue) -> Dim:
     """Returns the rows of a verify's conv input copy, ``K + 1`` a sequence."""
     return Dim(rows) * (Dim(verify_width.shape[0]) + 1)
@@ -1578,26 +1772,18 @@ def kda_chunk_conv(
     Raises:
         ValueError: If the dtypes, ranks or extents fall outside the contract.
     """
-    _check_conv_operands(_CHUNK_CONV_OP, qkv, conv_weight, conv_pool, conv_rows)
-    _check_dtype(DType.uint32, input_row_offsets=input_row_offsets)
-    _check_dtype(DType.int64, verify_width=verify_width)
-    _check_rank(
-        1, input_row_offsets=input_row_offsets, verify_width=verify_width
+    _check_split_conv_operands(
+        _CHUNK_CONV_OP,
+        qkv,
+        conv_weight,
+        conv_pool,
+        conv_rows,
+        input_row_offsets,
+        verify_width,
+        num_key_heads * head_dim,
+        num_value_heads * head_dim,
     )
     total_tokens, conv_dim = qkv.shape
-    qk_channels = num_key_heads * head_dim
-    v_channels = num_value_heads * head_dim
-    if qk_channels % _CHUNK_CONV_VEC or v_channels % _CHUNK_CONV_VEC:
-        raise ValueError(
-            f"{_CHUNK_CONV_OP} splits q, k and v at multiples of"
-            f" {_CHUNK_CONV_VEC} channels, got {qk_channels} and {v_channels}"
-        )
-    _check_same_dim(
-        "the channel axis",
-        qkv=conv_dim,
-        heads=Dim(2 * qk_channels + v_channels),
-    )
-    _check_conv_shapes(conv_dim, conv_weight, conv_pool)
     device = qkv.device
     qk_type = TensorType(
         DType.bfloat16, [total_tokens, num_key_heads, head_dim], device
@@ -1630,6 +1816,132 @@ def kda_chunk_conv(
     )
     q, k, v, window = (result.tensor for result in results)
     return q, k, v, window
+
+
+def kda_mixed_conv(
+    qkv: TensorValue,
+    conv_weight: TensorValue,
+    conv_pool: BufferValue,
+    conv_rows: TensorValue,
+    input_row_offsets: TensorValue,
+    verify_width: TensorValue,
+    *,
+    num_key_heads: int,
+    num_value_heads: int,
+    head_dim: int,
+) -> tuple[
+    tuple[TensorValue, TensorValue, TensorValue],
+    tuple[TensorValue, TensorValue, TensorValue],
+    TensorValue,
+]:
+    """Runs a mixed verify's short conv, split by row kind, in one launch.
+
+    A verify with drafts that carries prompt rows reads its rows two ways. A
+    row of at most one token and its ``K`` drafts verifies: it gets the
+    float32 q, k and v and the input copy that
+    :func:`~max.nn._graph_ops.state_space.gated_delta.gated_delta_conv1d_verify_fwd`
+    gives it with ``silu``, bit for bit, and its conv window stays for the
+    rollback. A longer row is a prompt chunk: it gets the bf16 q, k and v
+    :func:`kda_chunk_conv` writes, bit for bit, the SM100 prefill's own
+    operands, and commits its conv window at its last real token. A row
+    writes only its own kind's outputs.
+
+    The contract is :func:`kda_chunk_conv`'s, with at least one draft.
+
+    Args:
+        qkv: The bf16 or float32 raw conv input, ``[total_tokens,
+            conv_dim]``.
+        conv_weight: The float32 depthwise conv taps, ``[conv_dim, 4]``.
+        conv_pool: The conv window pool, ``[conv_rows, conv_dim, 3]``,
+            committed in place for the prompt rows.
+        conv_rows: The uint32 conv pool row of each sequence,
+            ``[batch_size]``.
+        input_row_offsets: The uint32 ragged offsets, ``[batch_size + 1]``.
+        verify_width: The ``[K]`` int64 tensor on the host whose length
+            ``K`` is the graph's draft width. The op reads only its length.
+        num_key_heads: The number of heads of q and of k.
+        num_value_heads: The number of heads of v.
+        head_dim: The number of channels in a head.
+
+    Returns:
+        The prompt rows' bf16 q, k and v, the verifying rows' float32 q, k
+        and v, each ``[total_tokens, heads, head_dim]``, and the verifying
+        rows' float32 input copy, ``[batch_size * (K + 1), conv_dim]``.
+
+    Raises:
+        ValueError: If the dtypes, ranks or extents fall outside the contract.
+    """
+    _check_split_conv_operands(
+        _MIXED_CONV_OP,
+        qkv,
+        conv_weight,
+        conv_pool,
+        conv_rows,
+        input_row_offsets,
+        verify_width,
+        num_key_heads * head_dim,
+        num_value_heads * head_dim,
+    )
+    total_tokens, conv_dim = qkv.shape
+    device = qkv.device
+    shapes: list[list[DimLike]] = [
+        [total_tokens, num_key_heads, head_dim],
+        [total_tokens, num_key_heads, head_dim],
+        [total_tokens, num_value_heads, head_dim],
+    ]
+    results = ops.inplace_custom(
+        _MIXED_CONV_OP,
+        device,
+        [
+            qkv,
+            conv_weight,
+            conv_pool,
+            conv_rows,
+            input_row_offsets,
+            verify_width,
+        ],
+        [
+            *(TensorType(DType.bfloat16, shape, device) for shape in shapes),
+            *(TensorType(DType.float32, shape, device) for shape in shapes),
+            TensorType(
+                DType.float32,
+                [_window_rows(conv_rows.shape[0], verify_width), conv_dim],
+                device,
+            ),
+        ],
+    )
+    q, k, v, q_verify, k_verify, v_verify, window = (
+        result.tensor for result in results
+    )
+    return (q, k, v), (q_verify, k_verify, v_verify), window
+
+
+_SM100_PREFILL_HEADS = (16, 8)
+"""Value heads a device that the SM100 bf16 prefill is built for, as
+``SM100_PREFILL_HEADS`` in ``Kernels/lib/kda/chunk_launch.mojo``."""
+
+
+def kda_sm100_long_rows_servable(num_value_heads: int, head_dim: int) -> bool:
+    """Returns whether :func:`kda_verify_ring_mixed` runs on this device.
+
+    It runs a mixed verify's prompt rows on the SM100 bf16 prefill, which
+    issues tcgen05 and is built for 128-wide heads at the head counts a device
+    of GLM-5.3-Flash holds at TP4 and TP8.
+
+    Args:
+        num_value_heads: Value heads one device runs.
+        head_dim: Key and value head width.
+
+    Returns:
+        ``True`` when a mixed verify's prompt rows can run on this
+        accelerator at this geometry.
+    """
+    return (
+        accelerator_api() == "cuda"
+        and has_blackwell_tcgen05()
+        and head_dim == _FUSED_HEAD_DIM
+        and num_value_heads in _SM100_PREFILL_HEADS
+    )
 
 
 def kda_verify_ring_kgroup_conv_servable(

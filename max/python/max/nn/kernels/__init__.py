@@ -132,10 +132,12 @@ from .state_space import (
     kda_decode,
     kda_gate_up,
     kda_gate_up_servable,
+    kda_mixed_conv,
     kda_state_fold,
     kda_verify_ring,
     kda_verify_ring_kgroup_conv,
     kda_verify_ring_kgroup_conv_servable,
+    kda_verify_ring_mixed,
 )
 from .vision import spatial_merge
 
@@ -187,10 +189,12 @@ __all__ = [
     "kda_decode",
     "kda_gate_up",
     "kda_gate_up_servable",
+    "kda_mixed_conv",
     "kda_state_fold",
     "kda_verify_ring",
     "kda_verify_ring_kgroup_conv",
     "kda_verify_ring_kgroup_conv_servable",
+    "kda_verify_ring_mixed",
     "kv_cache_pack_owned_rows",
     "kv_cache_row_bytes",
     "kv_cache_unpack_prefix_rows",
