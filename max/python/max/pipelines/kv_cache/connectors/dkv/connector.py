@@ -493,9 +493,10 @@ def _shard_unit_strides(kv_memory: Sequence[KVCacheMemory]) -> list[int]:
 #
 # Sized above a worst-case cold carve, which budgets to roughly 600s for a
 # 1.6 TiB slab. A single attempt does not have to cover that carve, because the
-# server builds a share single-flight and a retry blocks on the in-flight build
-# rather than starting a second one, so what matters is that the budget spans
-# enough attempts to outlast it.
+# server builds a share single-flight and answers NotReady within about 10s
+# while it builds, and a retry joins the in-flight build rather than starting a
+# second one, so what matters is that the budget spans enough attempts to
+# outlast it.
 _DEFAULT_ADMISSION_TIMEOUT_S = 600.0
 
 # The Rust client's default per-attempt handshake bound, mirrored from
@@ -516,11 +517,12 @@ _DEFAULT_HANDSHAKE_TIMEOUT_S = 60.0
 #
 # The floor is computed against the DEFAULT per-attempt timeout, not the
 # configured one. An operator raising the handshake timeout is covering one long
-# cold carve, not asking for a proportionally longer budget: a retry blocks on
+# cold carve on a dKV that builds inside the RPC (one that predates its 10s
+# NotReady answer), not asking for a proportionally longer budget: a retry joins
 # the in-flight single-flight build rather than starting a second one, so the
 # per-attempt bound does not multiply the work. Scaling the floor by it would
-# reject configurations that raise both together, which is exactly what the
-# in-tree kimi26 deployment and transport.rs both instruct.
+# reject configurations that raise both together, as the in-tree kimi26
+# deployment does.
 _MIN_ADMISSION_ATTEMPTS = 4
 
 
