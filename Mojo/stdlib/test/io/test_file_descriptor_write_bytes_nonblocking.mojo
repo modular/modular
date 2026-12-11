@@ -37,4 +37,4 @@ def main() raises:
     var data = "x" * 200_000
 
     # CHECK: write: Resource temporarily unavailable
-    writer.write_bytes(data.as_bytes())
+    writer.write_string(data)

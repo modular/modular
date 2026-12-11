@@ -19,9 +19,9 @@ from std.testing import TestSuite, assert_equal
 from std.sys._libc import EFD_CLOEXEC, EFD_NONBLOCK, eventfd
 
 
-def add(fd: c_int, value: UInt64):
+def add(fd: c_int, value: UInt64) raises:
     var file = RawFileDescriptor(fd)
-    file.write_bytes(value.as_bytes())
+    file.write_all_bytes(value.as_bytes())
 
 
 def drain(fd: c_int) raises -> List[UInt64]:

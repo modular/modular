@@ -189,7 +189,7 @@ struct Pipe:
             Error: If called on a read-only pipe.
         """
         if case .some(ref fd_out) = self.fd_out:
-            fd_out.write_bytes(bytes)
+            fd_out.write_all_bytes(bytes)
         else:
             raise Error("Can not write from read only side of pipe")
 

@@ -25,15 +25,13 @@ f^.close()
 """
 from std.sys import CompilationTarget, is_gpu
 from std.ffi import (
-    CStringSpan,
-    c_char,
     c_ssize_t,
     c_int,
     external_call,
-    get_errno,
 )
 
 from std.collections import Span
+from std.format._utils import _FixedWriteBuffer
 from std.memory import MaybeUninit
 from std.os import abort
 from std.sys._libc import (
@@ -44,7 +42,7 @@ from std.sys._libc import (
 )
 from std.utils._nicheable import UnsafeSingleNicheable, _FieldNicheable
 
-from ._syscall import cap_io_length, check
+from ._syscall import cap_io_length, check, retry_io_interrupted
 from .error import IOError
 
 
@@ -126,70 +124,99 @@ struct RawFileDescriptor(
     def isa_niche(memory: ImmPointer[MaybeUninit[Self], _]) -> Bool:
         return memory.unsafe_bitcast[c_int]()[] == Self._invalid_fd
 
-    @staticmethod
-    @inline(.never)
-    def _exit_with_error(message: StringSpan[_]) -> Never:
-        """Writes `message` to stderr, then exits with status 1 without
-        running `atexit` handlers."""
-        _ = external_call["write", c_ssize_t](
-            c_int(2), message.unsafe_ptr(), message.byte_length()
-        )
-        libc_exit_immediately(1)
-
     @inline(.always)
-    def write_bytes(mut self, bytes: Span[Byte, _]):
-        """Writes a span of bytes to the file.
-
-        Calls `write` until every byte is written, retrying on `EINTR`. On
-        any other failure, reports the error on stderr and exits with status 1.
+    def write_bytes(mut self, bytes: Span[Byte, _]) raises IOError -> Int:
+        """Writes bytes to the file with a single `write` call. On Linux and
+        macOS, a call interrupted by a signal (`EINTR`) is retried.
 
         Args:
-            bytes: The byte span to write to this file.
+            bytes: The bytes to write.
+
+        Returns:
+            How many bytes were written, which can be fewer than `len(bytes)`.
+
+        Raises:
+            If the write operation fails.
         """
-        # Note: report errors with direct `write` calls to avoid std
-        # facilities that can assert or abort, since compiling those
-        # requires `write_bytes` itself, e.g. `ErrNo` constants, `IOError`,
-        # `Optional.value()`, ...
-        var written = 0
-        while written < len(bytes):
-            var chunk = Int(
+        # `errno` only exists on Linux and macOS.
+        comptime if CompilationTarget.is_linux() or CompilationTarget.is_macos():
+
+            def attempt() raises IOError {imm} -> Int:
+                return Int(
+                    check(
+                        external_call["write", c_ssize_t](
+                            self._value,
+                            bytes.unsafe_ptr(),
+                            cap_io_length(len(bytes)),
+                        ),
+                        "write",
+                    )
+                )
+
+            return retry_io_interrupted(attempt)
+        else:
+            var written = Int(
                 external_call["write", c_ssize_t](
                     self._value,
-                    bytes.unsafe_ptr().unsafe_offset(written),
-                    cap_io_length(len(bytes) - written),
+                    bytes.unsafe_ptr(),
+                    cap_io_length(len(bytes)),
                 )
             )
+            if written < 0:
+                raise IOError(.uncategorized, "write failed", operation="write")
+            return written
+
+    def write_all_bytes(mut self, bytes: Span[Byte, _]) raises IOError:
+        """Writes all of `bytes` by calling `write_bytes()` in a loop.
+
+        Args:
+            bytes: The bytes to write.
+
+        Raises:
+            If a write fails or writes 0 bytes.
+
+        Notes:
+            Some of `bytes` may have been written before an error is raised.
+        """
+        var written = 0
+        while written < len(bytes):
+            var chunk = self.write_bytes(bytes[written:])
             if chunk == 0:
-                Self._exit_with_error("write: failed to write whole buffer\n")
-            if chunk < 0:
-                # `errno` only exists on Linux and macOS
-                comptime if (
-                    CompilationTarget.is_linux() or CompilationTarget.is_macos()
-                ):
-                    if get_errno().value == 4:  # EINTR
-                        continue
-                    var err = StringSpan(
-                        unsafe_from_utf8=CStringSpan(
-                            unsafe_from_ptr=external_call[
-                                "strerror", Pointer[c_char, ImmUntrackedOrigin]
-                            ](get_errno().value)
-                        ).as_bytes()
-                    )
-                    Self._exit_with_error(String("write: ", err, "\n"))
-                else:
-                    Self._exit_with_error("write: failed\n")
+                raise IOError(
+                    .write_zero,
+                    "failed to write whole buffer",
+                    operation="write",
+                )
             written += chunk
 
     def write_string(mut self, string: StringSpan):
         """
         Write a `StringSpan` to this `RawFileDescriptor`.
 
-        This method is required by the `Writer` trait.
+        This method is required by the `Writer` trait, which can't raise, so a
+        failed write is reported on stderr and exits with status 1.
 
         Args:
             string: The `StringSpan` to write to this `RawFileDescriptor`.
         """
-        self.write_bytes(string.as_bytes())
+        try:
+            self.write_all_bytes(string.as_bytes())
+        except err:
+            var err_buff = _FixedWriteBuffer()
+            err_buff.write_string("write: ")
+            match err._cause:
+                case .os(errno):
+                    errno.write_to(err_buff)
+                case .custom({message = reason}):
+                    reason.write_to(err_buff)
+                case .utf8(utf8_error):
+                    utf8_error.write_to(err_buff)
+            err_buff.write_string("\n")
+            var err_buff_bytes = err_buff.nul_terminate().as_bytes()
+            _ = external_call["write", c_ssize_t](
+                c_int(2), err_buff_bytes.unsafe_ptr(), len(err_buff_bytes)
+            )
+            libc_exit_immediately(1)
 
     @inline(.always)
     def read_bytes(mut self, buffer: MutSpan[Byte, _]) raises IOError -> Int:
@@ -435,16 +462,22 @@ struct BorrowedFileDescriptor[origin: ImmOrigin](
         return self._value.isatty()
 
     @inline(.always)
-    def write_bytes(mut self, bytes: ImmSpan[Byte, _]):
-        """Writes a span of bytes to the descriptor.
+    def write_bytes(mut self, bytes: ImmSpan[Byte, _]) raises IOError -> Int:
+        """Writes bytes to the descriptor with a single `write` call.
 
         Writing through a view is sound because `write` needs no exclusive
         access to the descriptor.
 
         Args:
             bytes: The bytes to write.
+
+        Returns:
+            How many bytes were written, which can be fewer than `len(bytes)`.
+
+        Raises:
+            If the operation fails.
         """
-        self._value.write_bytes(bytes)
+        return self._value.write_bytes(bytes)
 
     def write_string(mut self, string: StringSpan):
         """Writes a `StringSpan` to the descriptor.
