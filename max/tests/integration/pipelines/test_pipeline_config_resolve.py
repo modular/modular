@@ -33,6 +33,11 @@ import pytest
 from max.driver import DeviceSpec
 from max.graph.weights import WeightsFormat
 from max.pipelines import PIPELINE_REGISTRY, PipelineArgs, PipelineConfig
+from max.pipelines.architectures.eagle_llama3.arch import eagle_llama_arch
+from max.pipelines.architectures.llama3.arch import llama_arch
+from max.pipelines.architectures.llama3_modulev3.arch import (
+    llama_modulev3_arch,
+)
 from max.pipelines.context import TextContext
 from max.pipelines.kv_cache.config import KVCacheConfig
 from max.pipelines.lib import MAXModelConfig
@@ -431,6 +436,43 @@ class TestModuleV3EncodingFallback:
             _make_local_repo(tmpdir, gguf_files=["model-Q4_K_M.gguf"])
             with pytest.raises(ValueError, match="not supported by MAX engine"):
                 _make_pipeline_config(tmpdir, device_specs=[CPU_DEVICE_SPEC])
+
+
+class TestModuleV3SpecDecodeFallback:
+    """``prefer_module_v3`` falls back when only the graph API target pairs
+    with the speculative draft."""
+
+    @prepare_registry
+    def test_eagle_draft_resolves_the_graph_api_pairing(self) -> None:
+        """Construction resolves the preference from the draft it pairs, so
+        the registry selects the graph API EAGLE pairing."""
+        for arch in (llama_arch, llama_modulev3_arch, eagle_llama_arch):
+            PIPELINE_REGISTRY.register(arch)
+        with (
+            _temp_repo_dir() as target_dir,
+            _temp_repo_dir() as draft_dir,
+        ):
+            _make_local_repo(
+                target_dir,
+                safetensors_files={"model.safetensors": {"w": "BF16"}},
+            )
+            # An EAGLE checkpoint declares its target's architecture.
+            _make_local_repo(
+                draft_dir,
+                hf_config={**_LLAMA_CONFIG, "num_hidden_layers": 1},
+                safetensors_files={"model.safetensors": {"w": "BF16"}},
+            )
+            config = _make_pipeline_config(
+                target_dir,
+                draft_model=MAXModelConfig(
+                    model_path=draft_dir, device_specs=[GPU_DEVICE_SPEC]
+                ),
+                speculative=SpeculativeConfig(speculative_method="eagle"),
+            )
+            assert config.runtime.prefer_module_v3 is False
+            pairing = PIPELINE_REGISTRY.architecture_for_config(config)
+            assert pairing is not None
+            assert pairing.name == "LlamaForCausalLM+eagle"
 
 
 # ---------------------------------------------------------------------------

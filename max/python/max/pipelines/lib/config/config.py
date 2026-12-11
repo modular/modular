@@ -375,7 +375,8 @@ def _check_eager(
             f"{arch.name} is a graph API architecture, so it can't run with"
             " eager=True (--eager). MAX picks the graph API version when"
             " prefer_module_v3 is off, or when the ModuleV3 version doesn't"
-            " support the checkpoint's encoding."
+            " support the checkpoint's encoding or can't pair with its"
+            " speculative draft."
         )
     conflicts = [
         name
@@ -691,6 +692,7 @@ def _resolve_prefer_module_v3(
     models: Mapping[str, MAXModelConfig],
     arch_name: str | None,
     task: PipelineTask | None,
+    speculative: SpeculativeConfig | None = None,
 ) -> bool:
     """Returns the ModuleV3 preference a checkpoint can actually be served on.
 
@@ -699,8 +701,10 @@ def _resolve_prefer_module_v3(
     *registered*. A registered variant that does not list the checkpoint's
     encoding -- a ModuleV3 architecture is often brought up on bfloat16 before
     its quantized encodings -- would otherwise fail resolution outright rather
-    than fall back. Clearing the preference here keeps every later lookup, the
-    registry's included, on the variant that can serve the checkpoint.
+    than fall back. A ModuleV3 target that cannot pair with the speculative
+    draft would otherwise resolve with no pairing. Clearing the preference here
+    keeps every later lookup, the registry's included, on the variant that can
+    serve the checkpoint.
     """
     if not prefer_module_v3 or arch_name is None or "main" not in models:
         return prefer_module_v3
@@ -719,7 +723,16 @@ def _resolve_prefer_module_v3(
         )
         return prefer_module_v3
     if encoding in v3_arch.supported_encodings:
-        return prefer_module_v3
+        pairing = _graph_api_only_pairing(speculative, models)
+        if pairing is None or encoding not in pairing.supported_encodings:
+            return prefer_module_v3
+        logger.warning(
+            "'%s' cannot pair with the draft. Falling back to the graph API"
+            " architecture '%s'.",
+            v3_arch.name,
+            pairing.name,
+        )
+        return False
     graph_arch = find_architecture(arch_name, prefer_module_v3=False, task=task)
     if graph_arch is None or encoding not in graph_arch.supported_encodings:
         # Neither variant serves the encoding. Keep the preference so the
@@ -791,6 +804,27 @@ def _select_spec_decode_architecture(
         speculative.speculative_method,
         draft_archs[0] if draft_archs else None,
         prefer_module_v3=prefer_module_v3,
+    )
+
+
+def _graph_api_only_pairing(
+    speculative: SpeculativeConfig | None,
+    models: Mapping[str, MAXModelConfig],
+) -> SupportedArchitecture | None:
+    """Returns the target's graph API pairing if its ModuleV3 variant has none.
+
+    A ModuleV3 target and its draft compile into one module, so the target
+    pairs only with a draft that has a ModuleV3 module.
+    """
+    if (
+        _select_spec_decode_architecture(
+            speculative, models, prefer_module_v3=True
+        )
+        is not None
+    ):
+        return None
+    return _select_spec_decode_architecture(
+        speculative, models, prefer_module_v3=False
     )
 
 
@@ -1627,11 +1661,15 @@ class PipelineConfig(ConfigFileModel):
             )
         # Resolve the preference before the first lookup, so the denoising
         # arch, the arch below, and the registry all select the same variant.
+        # The draft's architecture is rewritten first, as the pairing it forms
+        # decides the preference.
+        _apply_speculative_draft_architecture(args.speculative, models)
         prefer_module_v3 = _resolve_prefer_module_v3(
             args.runtime.prefer_module_v3,
             models,
             denoising_arch_name,
             resolved_task,
+            args.speculative,
         )
         denoising_arch = find_architecture(
             denoising_arch_name,
@@ -1668,7 +1706,6 @@ class PipelineConfig(ConfigFileModel):
                 source_format=args.source_format,
             )
 
-        _apply_speculative_draft_architecture(args.speculative, models)
         # Must precede the arch lookups so every consumer resolves the
         # overridden arch (#88511).
         spec_arch: SupportedArchitecture | None = None
