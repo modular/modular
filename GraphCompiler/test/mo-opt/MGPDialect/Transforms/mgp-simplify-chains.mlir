@@ -151,3 +151,43 @@ mgp.model @chain_singletons devices [#M.device_ref<"cpu", 0>] init (%weights: !m
   // CHECK-NEXT: mef.output %[[CH2]] : !mef.chain
   mef.output %ch3 : !mef.chain
 }
+
+// Only the result of %a that %b depends on is implied by %b.
+// CHECK-LABEL: mgp.model @multi_result_producer
+mgp.model @multi_result_producer devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.opaque<"weights_registry">, %cpu: !mgp.device_context<<"cpu", 0>>) {
+  %0 = grt.chain.create ()
+  %1 = mgp.context.create 0
+  mef.output %0, %1, %weights, %cpu : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"cpu", 0>>
+// CHECK: execute
+} execute (%arg0: !mef.chain, %arg1: !mgp.context, %weights: !mgp.opaque<"weights_registry">, %cpu: !mgp.device_context<<"cpu", 0>>) -> !mef.chain {
+  // CHECK-NEXT: %[[A:.*]]:2 = "some.op"()
+  %a:2 = "some.op"() : () -> (!mef.chain, !mef.chain)
+  // CHECK-NEXT: %[[B:.*]] = "some.op"(%[[A]]#1)
+  %b = "some.op"(%a#1) : (!mef.chain) -> !mef.chain
+  // CHECK-NEXT: %[[RES:.*]] = grt.chain.create (%[[A]]#0, %[[B]])
+  %c = grt.chain.create (%a#0, %a#1, %b)
+  // CHECK-NEXT: mef.output %[[RES]] : !mef.chain
+  mef.output %c : !mef.chain
+}
+
+// A block argument is implied by a value that depends on it, and kept
+// otherwise.
+// CHECK-LABEL: mgp.model @block_argument_operands
+mgp.model @block_argument_operands devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.opaque<"weights_registry">, %cpu: !mgp.device_context<<"cpu", 0>>) {
+  %0 = grt.chain.create ()
+  %1 = mgp.context.create 0
+  mef.output %0, %1, %weights, %cpu : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"cpu", 0>>
+// CHECK: execute (%[[ARG0:.*]]: !mef.chain,
+} execute (%arg0: !mef.chain, %arg1: !mgp.context, %weights: !mgp.opaque<"weights_registry">, %cpu: !mgp.device_context<<"cpu", 0>>) -> !mef.chain {
+  // CHECK-NEXT: %[[X:.*]] = "some.op"(%[[ARG0]])
+  %x = "some.op"(%arg0) : (!mef.chain) -> !mef.chain
+  // CHECK-NEXT: %[[Y:.*]] = "some.op"()
+  %y = "some.op"() : () -> !mef.chain
+  // CHECK-NEXT: %[[IMPLIED:.*]] = grt.chain.create (%[[X]], %[[Y]])
+  %implied = grt.chain.create (%arg0, %x, %y)
+  // CHECK-NEXT: %[[KEPT:.*]] = grt.chain.create (%[[ARG0]], %[[Y]])
+  %kept = grt.chain.create (%arg0, %y)
+  // CHECK-NEXT: "some.op"(%[[IMPLIED]], %[[KEPT]])
+  %out = "some.op"(%implied, %kept) : (!mef.chain, !mef.chain) -> !mef.chain
+  mef.output %out : !mef.chain
+}
