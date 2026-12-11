@@ -669,6 +669,72 @@ def test_compute_log_probabilities_without_full_logits(
     assert 2 in output[1].top_log_probabilities[0]
 
 
+@pytest.fixture(scope="module")
+def static_model(cpu_device: CPU, cpu_session: InferenceSession) -> Model:
+    return cpu_session.load(
+        log_probabilities_ragged_graph(
+            DeviceRef.from_device(cpu_device), levels=3, static_shape=(4, 6)
+        )
+    )
+
+
+def _run_static_step(
+    device: CPU,
+    model: Model,
+    row_lengths: Sequence[int],
+    *,
+    with_logits: bool,
+) -> tuple[list[LogProbabilities | None], np.ndarray, np.ndarray]:
+    """Runs one step on a static graph with random logits per row."""
+    rng = np.random.default_rng(len(row_lengths))
+    offsets = np.concatenate([[0], np.cumsum(row_lengths)]).astype(np.uint32)
+    logits = rng.normal(size=(offsets[-1], 6)).astype(np.float32)
+    next_token_logits = logits[offsets[1:] - 1]
+    sampled = rng.integers(0, 6, size=len(row_lengths)).astype(np.int32)
+    output = compute_log_probabilities_ragged(
+        device,
+        model,
+        input_row_offsets=offsets,
+        logits=Buffer.from_numpy(logits) if with_logits else None,
+        next_token_logits=Buffer.from_numpy(next_token_logits),
+        tokens=np.zeros(offsets[-1], dtype=np.int32),
+        sampled_tokens=sampled,
+        batch_top_n=[1] * len(row_lengths),
+        batch_echo=[False] * len(row_lengths),
+    )
+    return output, next_token_logits, sampled
+
+
+@pytest.mark.parametrize("with_logits", [False, True])
+@pytest.mark.parametrize("row_lengths", [(3, 2), (1, 2, 3, 1)])
+def test_compute_log_probabilities_static_batch(
+    cpu_device: CPU,
+    static_model: Model,
+    row_lengths: tuple[int, ...],
+    with_logits: bool,
+) -> None:
+    """A static-batch graph scores the next-token rows, padding a short step."""
+    output, next_token_logits, sampled = _run_static_step(
+        cpu_device, static_model, row_lengths, with_logits=with_logits
+    )
+    log_probs = log_softmax(next_token_logits, axis=-1)
+    assert [o.sampled_token_ids for o in output if o] == [
+        [t] for t in sampled.tolist()
+    ]
+    np.testing.assert_allclose(
+        [o.token_log_probabilities[0] for o in output if o],
+        log_probs[np.arange(len(sampled)), sampled],
+        rtol=1e-5,
+    )
+
+
+def test_compute_log_probabilities_static_batch_rejects_large_batch(
+    cpu_device: CPU, static_model: Model
+) -> None:
+    with pytest.raises(ValueError, match=r"batch of 5 exceeds .* batch of 4"):
+        _run_static_step(cpu_device, static_model, (1,) * 5, with_logits=False)
+
+
 def test_compute_log_probabilities_mixed_echo_without_logits_fails(
     cpu_device: CPU, cpu_model: Model
 ) -> None:
