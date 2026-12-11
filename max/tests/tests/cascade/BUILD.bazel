@@ -222,6 +222,7 @@ modular_py_test(
         "//max/python/max/experimental/cascade/interfaces",
         "//max/python/max/experimental/cascade/workers",
         requirement("numpy"),
+        requirement("pydantic"),
         requirement("pytest-asyncio"),
         requirement("transformers"),
     ],

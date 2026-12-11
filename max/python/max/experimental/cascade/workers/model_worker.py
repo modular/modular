@@ -32,7 +32,9 @@ Int32Array = npt.NDArray[np.int32]
 
 # pydantic has no schema for a numpy array, so a batch validates by
 # isinstance. That lets a ResultIter rebuild the metadata packet from a dict.
-TokenStreamItem: TypeAlias = InstanceOf[Int32Array] | GenAIStreamMetadata
+# The class is the bare ``np.ndarray`` because pydantic_core 2.50 rejects a
+# parameterized alias such as ``NDArray[np.int32]`` as an isinstance target.
+TokenStreamItem: TypeAlias = InstanceOf[np.ndarray] | GenAIStreamMetadata
 """One item of a model worker's stream: a batch of generated token ids, or
 the request's :class:`GenAIStreamMetadata`."""
 
