@@ -369,10 +369,11 @@ struct MatmulConstBPattern
   deviceAwareMatchAndRewrite(MO::MatmulOp op,
                              MO::DeviceAwareRewriter &rewriter) const override {
     DeviceRefAttr device = getTargetDevice(op, targetDevice);
-    // TODO: CUDA does not support pre-packing yet
-    if (device && device.getLabel() == M::kGPULabel)
-      return rewriter.notifyMatchFailure(op,
-                                         "CUDA does not support prepacking.");
+    // Prepacking makes layouts for the host's matmul and conv kernels.
+    // TODO(#25114): Support outside of host.
+    if (device && !isHostPlaced(device))
+      return rewriter.notifyMatchFailure(
+          op, "packing is only supported on the host device");
 
     Value input = op.getInputA();
     Value weight, perm;
@@ -724,10 +725,11 @@ struct ConvConstFilterPattern
     DeviceRefAttr device = op.getInput().getType().getDeviceRef();
     if (!device)
       device = getTargetDevice(op, targetDevice);
-    // TODO: CUDA does not support pre-packing yet
-    if (device && device.getLabel() == M::kGPULabel)
-      return rewriter.notifyMatchFailure(op,
-                                         "CUDA does not support prepacking.");
+    // Prepacking makes layouts for the host's matmul and conv kernels.
+    // TODO(#25114): Support outside of host.
+    if (device && !isHostPlaced(device))
+      return rewriter.notifyMatchFailure(
+          op, "packing is only supported on the host device");
 
     MLIRContext *ctx = op.getContext();
     Location loc = op.getLoc();
@@ -1063,18 +1065,12 @@ struct RMSNormResidualAddPattern
 struct RMSNormFusedQuantizeDynamicScaledFP8Pattern
     : public MO::DeviceAwareRewritePattern<
           OpRewritePattern, MO::Composite::QuantizeDynamicScaledFP8Op> {
-  DeviceRefAttr targetDevice;
-  RMSNormFusedQuantizeDynamicScaledFP8Pattern(MLIRContext *ctx,
-                                              DeviceRefAttr targetDevice)
-      : DeviceAwareRewritePattern(ctx, 3), targetDevice(targetDevice) {}
+  RMSNormFusedQuantizeDynamicScaledFP8Pattern(MLIRContext *ctx)
+      : DeviceAwareRewritePattern(ctx, 3) {}
 
   LogicalResult
   deviceAwareMatchAndRewrite(MO::Composite::QuantizeDynamicScaledFP8Op op,
                              MO::DeviceAwareRewriter &rewriter) const override {
-    DeviceRefAttr device = getTargetDevice(op, targetDevice);
-    if (!device || device.getLabel() != M::kGPULabel)
-      return rewriter.notifyMatchFailure(op, "fused op requires GPU");
-
     TensorValue input = cast<TensorValue>(op.getInput());
     if (!input.hasOneUse())
       return rewriter.notifyMatchFailure(op, "input has multiple uses");
@@ -3767,9 +3763,8 @@ void populateFusionPatterns(mlir::RewritePatternSet &patterns,
   patterns.add<ReduceLayerNormRopeRaggedPattern, RopeRaggedSplitConcatPattern,
                BatchMatmulAdjBPattern>(ctx);
 
-  patterns.add<ForceMatmulTransposeBForGPU,
-               RMSNormFusedQuantizeDynamicScaledFP8Pattern>(ctx,
-                                                            targetDeviceRef);
+  patterns.add<ForceMatmulTransposeBForGPU>(ctx, targetDeviceRef);
+  patterns.add<RMSNormFusedQuantizeDynamicScaledFP8Pattern>(ctx);
   patterns.add<FuseMatmulReduceScatterPattern>(ctx, targetDeviceRef, registry);
 }
 
