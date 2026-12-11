@@ -30,6 +30,7 @@ from max.benchmark.benchmark_shared.metrics import (
     PixelGenAggregates,
     RatePercentileMetrics,
     RequestRecord,
+    RunTokenRates,
     SpecDecodeStats,
     StandardPercentileMetrics,
     TextGenAggregates,
@@ -1018,6 +1019,51 @@ def run_cache_hit_rate(
             cached += stats.cached_tokens
             prompt += stats.prompt_tokens
     return cached / prompt if prompt else None
+
+
+def run_token_rates(
+    outputs: Sequence[BaseRequestFuncOutput], duration_s: float
+) -> RunTokenRates | None:
+    """Uncached input and output tokens per minute over a whole run.
+
+    Covers the completed requests ``run_cache_hit_rate`` does, so the rates
+    describe the load the server carried over ``duration_s``. Unlike the hit
+    rate, it needs every completed request's counts, including one that
+    reports no prompt tokens.
+
+    Args:
+        outputs: The run's request outputs.
+        duration_s: The run's wall-clock duration.
+
+    Returns:
+        The rates, or None when no request completed, a completed request's
+        usage lacked a prompt, cached or completion count, or a request
+        reported more cached than prompt tokens. Such a request would make
+        the rates read wrong rather than unknown.
+    """
+    if duration_s <= 0:
+        return None
+    uncached = output = completed = 0
+    for o in outputs:
+        if not isinstance(o, RequestFuncOutput) or not o.success:
+            continue
+        stats = o.server_token_stats
+        if (
+            not stats.cached_tokens_reported
+            or stats.prompt_tokens is None
+            or stats.completion_tokens is None
+            or stats.cached_tokens > stats.prompt_tokens
+        ):
+            return None
+        uncached += stats.prompt_tokens - stats.cached_tokens
+        output += stats.completion_tokens
+        completed += 1
+    if not completed:
+        return None
+    per_minute = 60.0 / duration_s
+    return RunTokenRates(
+        uncached_input=uncached * per_minute, output=output * per_minute
+    )
 
 
 def build_text_generation_result(

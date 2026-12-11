@@ -24,6 +24,7 @@ from max.benchmark.benchmark_shared.metrics import (
     BenchmarkResult,
     PrefillDecodeStats,
     RatePercentileMetrics,
+    RunTokenRates,
     SpecDecodeMetrics,
     SpecDecodeStats,
     StandardPercentileMetrics,
@@ -1307,6 +1308,21 @@ def test_run_cache_hit_rate_is_not_part_of_the_serialized_result() -> None:
     assert result.run_cache_hit_rate == 0.4
     assert "_run_cache_hit_rate" not in result.model_dump()
     assert "run_cache_hit_rate" not in result.to_result_dict()
+
+
+def test_run_token_rates_are_not_part_of_the_serialized_result() -> None:
+    result = _make_metrics({})
+    assert result.run_token_rates is None
+
+    result.record_run_token_rates(
+        RunTokenRates(uncached_input=1000.0, output=200.0)
+    )
+
+    assert result.run_token_rates == RunTokenRates(
+        uncached_input=1000.0, output=200.0
+    )
+    assert "_run_token_rates" not in result.model_dump()
+    assert "run_token_rates" not in result.to_result_dict()
 
 
 class _FakeClock:

@@ -17,7 +17,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import sys
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 import uvloop
@@ -33,6 +33,9 @@ from max.benchmark.benchmark_serving import (
     parse_args,
 )
 from max.benchmark.benchmark_shared.config import ServingBenchmarkConfig
+from max.benchmark.benchmark_shared.datasets.chat_judge import (
+    ChatJudgeChatSamples,
+)
 from max.benchmark.benchmark_shared.datasets.types import (
     ChatSamples,
     ChatSession,
@@ -571,6 +574,81 @@ def _thinking_samples(count: int) -> ChatSamples:
             )
         sessions.append(ChatSession(id=sid, messages=messages))
     return ChatSamples(chat_sessions=sessions, shared_contexts=[])
+
+
+@pytest.mark.parametrize(
+    ("chat_judge", "ignore_first_turn_stats", "recorded"),
+    [
+        (False, False, True),
+        (False, True, False),
+        (True, True, True),
+    ],
+    ids=["multi-turn", "multi-turn-first-turns-dropped", "chat-judge"],
+)
+def test_a_run_records_token_rates_unless_it_dropped_first_turns(
+    chat_judge: bool, ignore_first_turn_stats: bool, recorded: bool
+) -> None:
+    """Rates over a run that dropped turns it served would read low."""
+    argv = [
+        "--model",
+        "myorg/model",
+        "--num-prompts",
+        "4",
+        "--skip-test-prompt",
+    ]
+    if ignore_first_turn_stats:
+        argv.append("--ignore-first-turn-stats")
+    args = parse_args(argv)
+    args.warmup_multiturn = False
+    sessions = _thinking_samples(2).chat_sessions
+    samples = (
+        ChatJudgeChatSamples(chat_sessions=sessions, shared_contexts=[])
+        if chat_judge
+        else ChatSamples(chat_sessions=sessions, shared_contexts=[])
+    )
+    session = BenchmarkSession(
+        benchmark_task="text-generation",
+        endpoint="/v1/chat/completions",
+        api_url="http://localhost:8000/v1/chat/completions",
+        base_url="http://localhost:8000",
+        model_id="myorg/model",
+        tokenizer_id="myorg/tokenizer",
+        tokenizer=MagicMock(),
+        samples=samples,
+        lora_manager=None,
+        trace_path=None,
+        orig_skip_first=None,
+        orig_skip_last=None,
+        seeds=Seeds(0),
+    )
+    result = MagicMock()
+    # The rates are recorded before the result is updated with the
+    # client's own delay, so the run can stop there.
+    result.updated.side_effect = _Sent
+    rates = MagicMock()
+    module = "max.benchmark.benchmark_serving"
+
+    with (
+        patch(f"{module}.fetch_spec_decode_metrics", return_value=None),
+        patch(f"{module}.prerun_warmup_turns", new=AsyncMock()),
+        patch(
+            f"{module}.run_multiturn_benchmark", new=AsyncMock(return_value={})
+        ),
+        patch(
+            f"{module}.run_chat_judge_benchmark", new=AsyncMock(return_value={})
+        ),
+        patch(f"{module}.build_text_generation_result", return_value=result),
+        patch(f"{module}.run_token_rates", return_value=rates),
+        pytest.raises(_Sent),
+    ):
+        asyncio.run(
+            _benchmark_with_client(args, session, None, 1.0, MagicMock())
+        )
+
+    if recorded:
+        result.record_run_token_rates.assert_called_once_with(rates)
+    else:
+        result.record_run_token_rates.assert_not_called()
 
 
 def _preview(samples: ChatSamples, argv: list[str], rate: float) -> int:

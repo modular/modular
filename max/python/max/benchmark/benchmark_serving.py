@@ -133,6 +133,7 @@ from max.benchmark.benchmark_shared.serving_metrics import (
     build_text_generation_result,
     compute_output_len,
     run_cache_hit_rate,
+    run_token_rates,
 )
 from max.benchmark.benchmark_shared.serving_result_output import (
     BenchmarkRunResultLabels,
@@ -676,6 +677,8 @@ async def _benchmark_with_client(
 
         all_outputs: Sequence[BaseRequestFuncOutput]
         outputs_by_session: dict[str, list[RequestFuncOutput]] | None = None
+        # Only the kv-cache stress and multi-turn drivers drop first turns.
+        first_turns_dropped = False
         if isinstance(session.samples, RequestSamples):
             if args.max_concurrent_conversations is not None:
                 raise ValueError(
@@ -746,6 +749,7 @@ async def _benchmark_with_client(
                 disable_ignore_eos=args.disable_ignore_eos,
                 strip_harmony_wire_tags=args.strip_harmony_wire_tags,
             )
+            first_turns_dropped = args.ignore_first_turn_stats
             all_outputs = [
                 out for outs in outputs_by_session.values() for out in outs
             ]
@@ -800,6 +804,7 @@ async def _benchmark_with_client(
                 max_output_len=args.max_output_len,
                 strip_harmony_wire_tags=args.strip_harmony_wire_tags,
             )
+            first_turns_dropped = args.ignore_first_turn_stats
             all_outputs = [
                 out for outs in outputs_by_session.values() for out in outs
             ]
@@ -927,6 +932,12 @@ async def _benchmark_with_client(
             disable_tqdm=args.disable_tqdm,
         )
     result.record_run_cache_hit_rate(run_cache_hit_rate(all_outputs))
+    # Dropped first turns were served within the run's duration, so rates
+    # without them would read low rather than unknown.
+    if not first_turns_dropped:
+        result.record_run_token_rates(
+            run_token_rates(all_outputs, benchmark_duration)
+        )
     if session.lora_manager is not None:
         result.lora_metrics = session.lora_manager.metrics
 
@@ -1598,9 +1609,14 @@ def _engine_state_or_reason(
     if rate is not None and rate > 1.0:
         # The server reported more cached tokens than prompt tokens.
         return f"the server reported a cache hit rate of {rate:.2f}"
+    rates = result.run_token_rates
     return EngineState(
         cache_hit_rate=result.run_cache_hit_rate,
         decode_batch_size_mean=result.mean_decode_batch_size,
+        uncached_input_tokens_per_minute=(
+            rates.uncached_input if rates is not None else None
+        ),
+        output_tokens_per_minute=rates.output if rates is not None else None,
         max_concurrency=max_concurrency,
         engine=_serving_engine(backend),
         failed_requests=failed,
@@ -1616,7 +1632,7 @@ def _emit_engine_state(
 ) -> None:
     # The stats file is first written before any request is sent. Once a run
     # has measured the engine, it is rewritten with that state, so a real
-    # run no longer leaves the same file as a dry run. Both figures depend on
+    # run no longer leaves the same file as a dry run. The figures depend on
     # the load, so a sweep over several load points has no single state.
     into_stats = args.workload_stats_json is not None and _single_load_point(
         args

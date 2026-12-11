@@ -42,7 +42,10 @@ from max.benchmark.benchmark_shared.datasets.all import (
 from max.benchmark.benchmark_shared.datasets.types import RequestSamples
 from max.benchmark.benchmark_shared.goodput import GoodputTargets
 from max.benchmark.benchmark_shared.iteration import resolve_seed
-from max.benchmark.benchmark_shared.metrics import BenchmarkResult
+from max.benchmark.benchmark_shared.metrics import (
+    BenchmarkResult,
+    RunTokenRates,
+)
 from max.benchmark.benchmark_shared.workload import (
     _apply_workload_to_config,
     apply_workload,
@@ -468,11 +471,15 @@ def test_engine_state_json_rejects_a_dry_run() -> None:
         list(main_with_parsed_args(config))
 
 
+_TOKEN_RATES = RunTokenRates(uncached_input=6000.0, output=900.0)
+
+
 def _engine_state_result(
     mocker: MockerFixture,
     *,
     cached_tokens_reported: bool = True,
     cache_hit_rate: float = 0.7,
+    token_rates: RunTokenRates | None = _TOKEN_RATES,
 ) -> BenchmarkResult:
     result = mocker.Mock(spec=BenchmarkResult)
     result.text_data = mocker.Mock(request_records=[])
@@ -480,6 +487,7 @@ def _engine_state_result(
         cache_hit_rate if cached_tokens_reported else None
     )
     result.mean_decode_batch_size = 9.0
+    result.run_token_rates = token_rates
     return result
 
 
@@ -498,6 +506,8 @@ def test_engine_state_is_written_from_the_run(
     assert EngineState.model_validate_json(path.read_text()) == EngineState(
         cache_hit_rate=0.7,
         decode_batch_size_mean=9.0,
+        uncached_input_tokens_per_minute=6000.0,
+        output_tokens_per_minute=900.0,
         max_concurrency=32,
         engine="max",
     )
@@ -551,6 +561,27 @@ def test_engine_state_has_no_cache_hit_rate_when_the_server_reports_none(
     state = EngineState.model_validate_json(path.read_text())
     assert state.cache_hit_rate is None
     assert state.decode_batch_size_mean == 9.0
+
+
+def test_engine_state_has_no_token_rates_when_the_server_reports_none(
+    tmp_path: Path, mocker: MockerFixture
+) -> None:
+    path = tmp_path / "state.json"
+    config = ServingBenchmarkConfig(
+        model="HuggingFaceTB/SmolLM2-135M", engine_state_json=str(path)
+    )
+    benchmark_serving._emit_engine_state(
+        config,
+        mocker.Mock(),
+        _engine_state_result(mocker, token_rates=None),
+        32,
+        True,
+    )
+
+    state = EngineState.model_validate_json(path.read_text())
+    assert state.uncached_input_tokens_per_minute is None
+    assert state.output_tokens_per_minute is None
+    assert state.cache_hit_rate == 0.7
 
 
 def test_engine_state_is_not_written_when_the_hit_rate_exceeds_one(
@@ -750,6 +781,8 @@ def test_real_run_rewrites_the_stats_file_with_the_engine_state(
     assert after.engine_state == EngineState(
         cache_hit_rate=0.7,
         decode_batch_size_mean=9.0,
+        uncached_input_tokens_per_minute=6000.0,
+        output_tokens_per_minute=900.0,
         max_concurrency=32,
         engine="max",
     )

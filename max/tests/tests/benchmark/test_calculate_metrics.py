@@ -43,6 +43,7 @@ from max.benchmark.benchmark_shared.serving_metrics import (
     calculate_pixel_generation_metrics,
     compute_output_len,
     run_cache_hit_rate,
+    run_token_rates,
 )
 from max.profiler.cpu import CPUMetrics
 from max.profiler.gpu import GPUStats, MemoryStats, UtilizationStats
@@ -3011,11 +3012,13 @@ def _output_with_cache(
     cached_tokens: int,
     reported: bool = True,
     success: bool = True,
+    completion_tokens: int | None = None,
 ) -> RequestFuncOutput:
     return RequestFuncOutput(
         success=success,
         server_token_stats=ServerTokenStats(
             prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
             cached_tokens=cached_tokens,
             cached_tokens_reported=reported,
         ),
@@ -3065,3 +3068,71 @@ def test_run_cache_hit_rate_skips_requests_that_did_not_report() -> None:
     ]
 
     assert run_cache_hit_rate(outputs) == 0.4
+
+
+def test_run_token_rates_are_uncached_and_output_tokens_per_minute() -> None:
+    outputs = [
+        _output_with_cache(
+            prompt_tokens=100, cached_tokens=40, completion_tokens=10
+        ),
+        _output_with_cache(
+            prompt_tokens=200, cached_tokens=200, completion_tokens=20
+        ),
+        _output_with_cache(
+            prompt_tokens=900,
+            cached_tokens=0,
+            completion_tokens=900,
+            success=False,
+        ),
+    ]
+
+    rates = run_token_rates(outputs, duration_s=30.0)
+
+    assert rates is not None
+    assert rates.uncached_input == 120.0
+    assert rates.output == 60.0
+
+
+@pytest.mark.parametrize(
+    ("reported", "completion_tokens"),
+    [(False, 10), (True, None)],
+    ids=["cached", "completion"],
+)
+def test_run_token_rates_are_none_when_a_request_lacks_a_count(
+    reported: bool, completion_tokens: int | None
+) -> None:
+    outputs = [
+        _output_with_cache(
+            prompt_tokens=100, cached_tokens=0, completion_tokens=10
+        ),
+        _output_with_cache(
+            prompt_tokens=100,
+            cached_tokens=0,
+            reported=reported,
+            completion_tokens=completion_tokens,
+        ),
+    ]
+
+    assert run_token_rates(outputs, duration_s=30.0) is None
+
+
+def test_run_token_rates_are_none_without_completed_requests() -> None:
+    done = _output_with_cache(
+        prompt_tokens=100, cached_tokens=0, completion_tokens=10
+    )
+
+    assert run_token_rates([], duration_s=30.0) is None
+    assert run_token_rates([done], duration_s=0.0) is None
+
+
+def test_run_token_rates_are_none_when_cached_exceeds_prompt_tokens() -> None:
+    outputs = [
+        _output_with_cache(
+            prompt_tokens=100, cached_tokens=0, completion_tokens=10
+        ),
+        _output_with_cache(
+            prompt_tokens=0, cached_tokens=10, completion_tokens=10
+        ),
+    ]
+
+    assert run_token_rates(outputs, duration_s=30.0) is None
