@@ -32,6 +32,10 @@ Changes should keep it working, apart from the exceptions listed below.
 - A bug fix with no test that covers it.
 - A prose or doc nit in a comment.
 - A new metric instrument with no docs row or no exported-names test.
+- A PR that adds tests for the sake of tests: several narrow tests where one
+  covers the same behavior, or tests that restate each other. Prefer the
+  smallest set that covers each distinct behavior, so the testing surface stays
+  concise without lowering coverage.
 
 ## Never a finding
 
