@@ -923,6 +923,22 @@ def transfer_mutable_varargs(mut *args: String):
   # expected-error @+1 {{expression does not designate a value with an origin}}
   _ = args[1]^
 
+# Regression for #7535.
+def transfer_immutable_enum_binding(var opt: Optional[String]) -> String:
+  match opt^:
+    case .some(value):
+      # expected-error @+1 {{cannot transfer out of immutable reference}}
+      return value^
+    case .none:
+      return String()
+
+def transfer_owned_enum_binding(var opt: Optional[String]) -> String:
+  match opt^:
+    case .some(var value):
+      return value^
+    case .none:
+      return String()
+
 struct HoldsMem(Movable):
   var field: CopyAndInitMemType
   def __init__(out self): self.field = CopyAndInitMemType()
