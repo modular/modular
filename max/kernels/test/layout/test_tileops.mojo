@@ -53,6 +53,7 @@ from layout.layout import Layout as TileLayout
 from layout.atoms.b200.cp_async import CpAsyncBulk
 from layout.tileops import (
     _base_clear,
+    _first_aligned,
     _pieces_fit,
     _plan,
     _source_fits,
@@ -364,6 +365,7 @@ def _box_map[dt: DType, rows: Int, cols: Int]() -> OperandMap:
         .run(0, row_bits, _log2(cols * eb))
         .run(row_bits, _log2(cols), _log2(eb)),
         UInt64(eb - 1),
+        eb,
     }
 
 
@@ -448,6 +450,61 @@ def test_copy_pieces_fit() raises:
     assert_true(_pieces_fit[Run, OneRow, Mem]())
     assert_false(_source_fits[Run, Misaligned, Mem]())
     assert_true(_source_fits[Run, Padded, Mem]())
+    # A bulk copy needs 16-byte alignment, not its whole length, so rows
+    # padded by 16 bytes fit and rows padded by 8 do not.
+    comptime Bulk = CpAsyncBulk[.bfloat16, 8192, MutUntrackedOrigin]
+    assert_equal(Bulk.dst_map.align, 16)
+    assert_equal(Run.dst_map.align, 16)
+    assert_true(
+        _pieces_fit[
+            Bulk,
+            type_of(TileLayout(shape=coord[2, 4096], stride=coord[4104, 1])),
+            Mem,
+        ]()
+    )
+    assert_false(
+        _pieces_fit[
+            Bulk,
+            type_of(TileLayout(shape=coord[2, 4096], stride=coord[4100, 1])),
+            Mem,
+        ]()
+    )
+    # Rows 16 bytes apart are each aligned, but the two 8 KiB copies
+    # overlap.
+    assert_false(
+        _pieces_fit[
+            Bulk,
+            type_of(TileLayout(shape=coord[2, 4096], stride=coord[8, 1])),
+            Mem,
+        ]()
+    )
+
+
+def test_copy_checks_first_piece_alignment() raises:
+    var buf = OwnedGPUTensor[.float32, .generic, alignment=16](row_major[8]())
+    var base = TileTensor(buf).unsafe_ptr()
+    comptime Run = CpAsync[.float32, 16]
+    var aligned = TileTensor(ptr=base, layout=row_major[4]())
+    var shifted = TileTensor(ptr=base.unsafe_offset(1), layout=row_major[4]())
+    assert_true(_first_aligned[Run, Run.dst_map](aligned))
+    assert_false(_first_aligned[Run, Run.dst_map](shifted))
+    # An aligned pointer with a layout whose base offset is not: row 1 of
+    # the swizzled tile starts at its XOR base, 36 elements (144 bytes) in,
+    # and a base of 34 elements puts it 8 bytes off.
+    var storage = OwnedGPUTensor[.float32, .generic, alignment=16](
+        row_major[8, 32]()
+    )
+    var full = two_level_layout_from_swizzle[Plain8x32, 3, 2, 3](
+        row_major[8, 32]()
+    )
+    var row = TileTensor(storage).reshape(
+        Row1(rebind[Row1.Outer](full._outer), 36)
+    )
+    var off = TileTensor(storage).reshape(
+        Row1(rebind[Row1.Outer](full._outer), 34)
+    )
+    assert_true(_first_aligned[Run, Run.dst_map](row))
+    assert_false(_first_aligned[Run, Run.dst_map](off))
 
 
 def test_copy_box_over_rank_3() raises:

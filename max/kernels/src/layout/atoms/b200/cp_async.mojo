@@ -92,13 +92,14 @@ struct CpAsyncBulk[dt: DType, bytes: Int, barrier_origin: MutOrigin](
     comptime DstEngine = DefaultEngine[element_width=1]
     """The engine of the memory the instruction writes."""
     comptime src_map = vector_map(
-        Self.bytes // size_of[Self.dt](), size_of[Self.dt]()
+        Self.bytes // size_of[Self.dt](), size_of[Self.dt](), align=16
     )
-    """Where each index reads the source."""
+    """Where each index reads the source: any 16-byte aligned address."""
     comptime dst_map = vector_map(
-        Self.bytes // size_of[Self.dt](), size_of[Self.dt]()
+        Self.bytes // size_of[Self.dt](), size_of[Self.dt](), align=16
     )
-    """Where each index writes the destination."""
+    """Where each index writes the destination: any 16-byte aligned
+    address."""
 
     var barrier: MBarrierRef[Self.barrier_origin]
     """The mbarrier the copy's bytes arrive on."""

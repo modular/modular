@@ -87,8 +87,13 @@ struct _QueueCopy[dt: DType, width: Int](SealsOnLastIssue):
     comptime dtype = Self.dt
     comptime SrcEngine = DefaultEngine[element_width=1]
     comptime DstEngine = DefaultEngine[element_width=1]
-    comptime src_map = vector_map(Self.width, size_of[Self.dt]())
-    comptime dst_map = vector_map(Self.width, size_of[Self.dt]())
+    # A host stand-in: its loads need only the element's alignment.
+    comptime src_map = vector_map(
+        Self.width, size_of[Self.dt](), align=size_of[Self.dt]()
+    )
+    comptime dst_map = vector_map(
+        Self.width, size_of[Self.dt](), align=size_of[Self.dt]()
+    )
 
     def sealing[
         ordered: Bool
@@ -189,17 +194,9 @@ def test_one_piece_copy_seals_unordered() raises:
         assert_equal(TileTensor(dst)[0, i][0], Float32(i + 1))
 
 
-# `copy` checks that each operand starts on a whole vector access, so the
-# tests that copy through it allocate 16-byte aligned storage.
-
-
 def test_copy_sealed_seals_its_last_piece() raises:
-    var src = OwnedGPUTensor[.float32, .generic, alignment=16](
-        row_major[2, 8]()
-    )
-    var dst = OwnedGPUTensor[.float32, .generic, alignment=16](
-        row_major[2, 8]()
-    )
+    var src = OwnedGPUTensor[.float32, .generic](row_major[2, 8]())
+    var dst = OwnedGPUTensor[.float32, .generic](row_major[2, 8]())
     for i in range(16):
         TileTensor(src)[i // 8, i % 8] = Float32(i + 1)
     comptime A = _QueueCopy[.float32, 4]
@@ -210,12 +207,8 @@ def test_copy_sealed_seals_its_last_piece() raises:
 
     # A seal covers the thread's batch, so even a copy of one piece seals
     # ordered unless the caller asks otherwise.
-    var one_src = OwnedGPUTensor[.float32, .generic, alignment=16](
-        row_major[4]()
-    )
-    var one_dst = OwnedGPUTensor[.float32, .generic, alignment=16](
-        row_major[4]()
-    )
+    var one_src = OwnedGPUTensor[.float32, .generic](row_major[4]())
+    var one_dst = OwnedGPUTensor[.float32, .generic](row_major[4]())
     copy(A(), TileTensor(dst), TileTensor(src))
     var batch = copy_sealed(A(), TileTensor(one_dst), TileTensor(one_src))
     assert_true(batch^.close())
@@ -226,12 +219,8 @@ def test_copy_sealed_seals_its_last_piece() raises:
 
 
 def test_copy_sealed_reads_runtime_strides() raises:
-    var src = OwnedGPUTensor[.float32, .generic, alignment=16](
-        row_major[2, 8]()
-    )
-    var dst = OwnedGPUTensor[.float32, .generic, alignment=16](
-        row_major[2, 8]()
-    )
+    var src = OwnedGPUTensor[.float32, .generic](row_major[2, 8]())
+    var dst = OwnedGPUTensor[.float32, .generic](row_major[2, 8]())
     for i in range(16):
         TileTensor(src)[i // 8, i % 8] = Float32(i + 1)
     # Runtime strides leave the source's layout to the run-time check.

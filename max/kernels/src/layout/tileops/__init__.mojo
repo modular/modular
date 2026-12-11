@@ -668,32 +668,77 @@ def _map_fits[
     return True
 
 
-def _steps_clear[
-    rank: Int, //, A: TransferAtom, E: TensorEngine, LD: TensorLayout
+def _steps_aligned[
+    rank: Int, //, A: TransferAtom, LD: TensorLayout
 ](map: OperandMap, strides: Array[Int, rank]) -> Bool:
     """Returns whether the step from one piece of `A` to the next, along
-    each mode of a tile of `LD`'s shape whose modes step `strides` elements
-    in engine `E`, keeps clear of the address bits `map` avoids.
+    each mode of a tile of `LD`'s shape whose modes step `strides` elements,
+    keeps the alignment `map` requires.
 
-    `_map_fits` checks one piece; this checks where the other pieces start.
-    A mode that holds one piece takes no step."""
+    `_map_fits` checks one piece; this checks where the other pieces start
+    relative to the first. A mode that holds one piece takes no step. A map
+    in any other encoding than bytes fails, so that a new atom gets a check
+    rather than none."""
     comptime assert rank == LD.rank, "a stride for each mode"
-    var conv = _offset_map[E](map.encoding, size_of[A.dtype]())
-    var avoid = _image(conv, map.avoid & conv.dom)
+    if map.encoding != AddressEncoding.BYTES:
+        return False
+    comptime eb = size_of[A.dtype]()
     comptime for m in range(LD.rank):
         comptime e = _piece_extent[A, LD.rank](m)
-        if LD.static_shape[m] > e and UInt64(strides[m] * e) & avoid != 0:
+        if LD.static_shape[m] > e and strides[m] * e * eb % map.align != 0:
             return False
     return True
 
 
+def _pieces_disjoint[
+    rank: Int, //, A: TransferAtom, LD: TensorLayout
+](strides: Array[Int, rank]) -> Bool:
+    """Returns whether no two pieces of `A`, in a tile of `LD`'s shape whose
+    modes step `strides` elements, share an element.
+
+    Alignment alone admits overlap: 8 KiB bulk copies 16 bytes apart are
+    each aligned. Taking the modes that step from the shortest step up, each
+    step must clear every element the pieces before it span."""
+    comptime assert rank == LD.rank, "a stride for each mode"
+    comptime k = A.shape.length
+    var span = 1
+    comptime for j in range(k):
+        span += (A.shape[j] - 1) * abs(strides[rank - k + j])
+    var done = 0
+    while True:
+        var next = -1
+        comptime for m in range(LD.rank):
+            if (
+                LD.static_shape[m] > _piece_extent[A, LD.rank](m)
+                and done & (1 << m) == 0
+                and (next < 0 or abs(strides[m]) < abs(strides[next]))
+            ):
+                next = m
+        if next < 0:
+            return True
+        done |= 1 << next
+        var e = 1
+        var n = 1
+        comptime for m in range(LD.rank):
+            if m == next:
+                e = _piece_extent[A, LD.rank](m)
+                n = LD.static_shape[m] // e
+        var step = abs(strides[next]) * e
+        if step < span:
+            return False
+        span += (n - 1) * step
+
+
 @always_inline
-def _base_clear_of[map: OperandMap](t: TileTensor) -> Bool:
-    """Returns whether `t`'s first piece starts clear of the address bits
-    `map` avoids. The layout checks give only offsets from the base, so a
-    misaligned base needs this run-time check."""
+def _first_aligned[A: TransferAtom, map: OperandMap](t: TileTensor) -> Bool:
+    """Returns whether `t`'s first piece, at its pointer plus its layout's
+    base offset, has the alignment `map` requires. With `_steps_aligned`,
+    every piece then does."""
     comptime if map.encoding == AddressEncoding.BYTES:
-        return UInt64(Int(t.unsafe_ptr())) & map.avoid == 0
+        var at = (
+            Int(t.unsafe_ptr()) + Int(_offset_of(t, 0)) * size_of[A.dtype]()
+        )
+        return at % map.align == 0
     else:
         return True
 
@@ -734,7 +779,8 @@ def _strides_known[A: TransferAtom, L: TensorLayout]() -> Bool:
 def _pieces_fit[A: TransferAtom, LD: TensorLayout, ED: TensorEngine]() -> Bool:
     """Returns whether a destination tile of layout `LD` in engine `ED`
     splits into whole pieces of `A`, each laid out where `A.dst_map` writes
-    and starting clear of the bits it avoids.
+    and starting at the alignment it requires, relative to the first, with
+    no two pieces overlapping.
 
     The atom's modes tile the destination's last modes, mode for mode."""
     comptime k = A.shape.length
@@ -747,9 +793,12 @@ def _pieces_fit[A: TransferAtom, LD: TensorLayout, ED: TensorEngine]() -> Bool:
             comptime e = A.shape[j]
             if e & (e - 1) != 0 or LD.static_shape[LD.rank - k + j] % e != 0:
                 return False
-        return _map_fits[A, ED](
-            A.dst_map, _static_strides[A, LD]()
-        ) and _steps_clear[A, ED, LD](A.dst_map, _all_static_strides[LD]())
+        var strides = _all_static_strides[LD]()
+        return (
+            _map_fits[A, ED](A.dst_map, _static_strides[A, LD]())
+            and _steps_aligned[A, LD](A.dst_map, strides)
+            and _pieces_disjoint[A, LD](strides)
+        )
 
 
 def _source_fits[
@@ -760,8 +809,9 @@ def _source_fits[
 ]() -> Bool:
     """Returns whether each piece of a source of layout `LS` in engine `ES`,
     split as a destination of layout `LD` is, sits where `A.src_map` reads
-    and starts clear of the bits it avoids. A source with runtime strides
-    passes here, and `copy` checks it at run time."""
+    and starts at the alignment it requires, relative to the first. A
+    source with runtime strides passes here, and `copy` checks it at run
+    time."""
     comptime k = A.shape.length
     comptime if k < 1 or k > LS.rank or LS.rank != LS.flat_rank:
         return False
@@ -770,7 +820,7 @@ def _source_fits[
     else:
         return _map_fits[A, ES](
             A.src_map, _static_strides[A, LS]()
-        ) and _steps_clear[A, ES, LD](A.src_map, _all_static_strides[LS]())
+        ) and _steps_aligned[A, LD](A.src_map, _all_static_strides[LS]())
 
 
 def _piece_count[A: TransferAtom, LD: TensorLayout]() -> Int:
@@ -827,12 +877,12 @@ def _issue_pieces[
             piece[j] = strides[LS.rank - k + j]
         debug_assert(
             _map_fits[A, ES](A.src_map, piece)
-            and _steps_clear[A, ES, LD](A.src_map, strides),
+            and _steps_aligned[A, LD](A.src_map, strides),
             "copy: the source's pieces are not laid out as the atom reads",
         )
     debug_assert(
-        _base_clear_of[A.dst_map](dst) and _base_clear_of[A.src_map](src),
-        "copy: an operand's base is not aligned as the atom needs",
+        _first_aligned[A, A.dst_map](dst) and _first_aligned[A, A.src_map](src),
+        "copy: an operand's first piece is not aligned as the atom needs",
     )
     # Each piece is one instruction issue, so the issues unroll as a kernel
     # written by hand would, each at a static offset.
@@ -864,10 +914,11 @@ def copy[
     sit where the atom's destination map writes, and each issue copies one
     piece, in row-major order, from the same coordinates of `src`. Each
     piece of `src` must sit where the atom's source map reads. Every piece
-    of either operand must start clear of the address bits its map avoids,
-    such as the bytes of one vector access. The source's shape and strides
-    may be runtime values, which a `debug_assert` checks. Nothing
-    waits: the caller completes the copy through a route of
+    of either operand must start at an address with the alignment its map
+    requires, such as the width of one vector access or 16 bytes for a bulk
+    copy; a `debug_assert` checks the first piece's address. The source's
+    shape and strides may be runtime values, which a `debug_assert` checks.
+    Nothing waits: the caller completes the copy through a route of
     `A.AsyncEngine`, such as the barrier the atom was built with. On an
     engine whose only route is `Handled`, a later `copy_sealed` with
     `ordered=True` covers this copy's pieces.

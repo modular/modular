@@ -95,6 +95,7 @@ def _broadcast(values: Int, element_bytes: Int) -> OperandMap:
         AddressEncoding.BYTES,
         fixed,
         UInt64(element_bytes - 1),
+        element_bytes,
     }
 
 
