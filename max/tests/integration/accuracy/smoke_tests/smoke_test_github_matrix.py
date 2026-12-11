@@ -90,7 +90,7 @@ MODELS: Mapping[str, set[str]] = {
     "google/gemma-4-31B-it__tuned": NIGHTLY | VARIANT | MACH | _1xB200,
     "HuggingFaceTB/SmolLM-135M-Instruct": MACH | _1xB200,
     "LiquidAI/d1-3B": MACH | _1xB200,
-    "LiquidAI/LFM3-1.7B": NIGHTLY | _1xB200,
+    "LiquidAI/LFM3-1.7B": NIGHTLY | _1xB200 | _1xMI355,
     "Mapika/decider-0.8b": MACH | _1xB200,
     "Mapika/decider-2b": MACH | _1xB200,
     "meta-llama/Llama-3.1-8B-Instruct": NIGHTLY | _1xB200 | _1xMI355,
