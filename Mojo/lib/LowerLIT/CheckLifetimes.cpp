@@ -6028,10 +6028,7 @@ bool DestructorInsertion::scheduleNeededDtors(ValueRef use,
   // If we are just computing the consumedValue set, don't actually insert any
   // destructor calls.
   if (dryRun) {
-    // Mark what a real run would destroy, which may be a containing value.
-    computeAccessPathForMaxUnconsumedField(use, consumedValues, valueInfo,
-                                           valueSet.getTypeDeclInfo())
-        .second.markBits(consumedValues, true);
+    use.markBits(consumedValues, true);
     return false;
   }
 
