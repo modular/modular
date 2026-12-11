@@ -284,6 +284,41 @@ def stage_latent_slots(
     return widest * stage_selection_groups(indexer_types, stage.layers)
 
 
+def stage_held_layers(
+    indexer_types: Sequence[str],
+    num_layers: int,
+    stage: PipelineStage | None,
+) -> tuple[int | None, int | None]:
+    """Returns the MLA and indexer layers a padded pipeline stage holds.
+
+    A stage puts each of its layers in the latent slot of its position and
+    each of its ``full`` layers in the next indexer slot, so both caches hold
+    their layers in their first slots. The spare slots that
+    :func:`stage_latent_slots` and :func:`stage_selection_groups` add hold no
+    layer, and a hand-off to a whole decoder must not count them. Either is
+    ``None`` when every slot of that cache holds a layer.
+
+    Args:
+        indexer_types: The whole decoder's schedule from
+            :func:`resolve_indexer_types`, or empty.
+        num_layers: The whole decoder's layer count.
+        stage: The stage the config builds, or ``None`` for the whole model.
+    """
+    if stage is None or stage.num_stages == 1:
+        return None, None
+    latent = len(stage.layers)
+    schedule = stage_indexer_types(indexer_types, stage.layers)
+    index = sum(t == "full" for t in schedule) if schedule else latent
+
+    def held(layers: int, slots: int) -> int | None:
+        return layers if layers != slots else None
+
+    return (
+        held(latent, stage_latent_slots(indexer_types, num_layers, stage)),
+        held(index, stage_selection_groups(indexer_types, stage.layers)),
+    )
+
+
 def nextn_drafts(pipeline_config: PipelineConfig) -> bool:
     """Returns whether the checkpoint's NextN layer drafts for the target."""
     speculative = pipeline_config.speculative
@@ -947,9 +982,13 @@ class Glm5_1Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
         num_layers = mla_kv_params.num_layers
         whole_schedule = resolve_indexer_types(huggingface_config, num_layers)
         stage = pipeline_config.model.pipeline_stage
+        held_latent, held_index = stage_held_layers(
+            whole_schedule, num_layers, stage
+        )
         mla_kv_params = replace(
             mla_kv_params,
             num_layers=stage_latent_slots(whole_schedule, num_layers, stage),
+            held_layers=held_latent,
             sparse_indices_stride=sparse_selection_width(
                 mla_kv_params, huggingface_config.index_topk
             ),
@@ -1007,6 +1046,7 @@ class Glm5_1Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
         indexer_kv_params = replace(
             indexer_kv_params.joining_sparse_dispatch_of(mla_kv_params),
             context_parallel=context_parallel,
+            held_layers=held_index,
         )
         return MultiKVCacheParams.from_params(
             {"mla": mla_kv_params, "indexer": indexer_kv_params}
