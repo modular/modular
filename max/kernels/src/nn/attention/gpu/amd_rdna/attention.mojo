@@ -97,8 +97,9 @@ def _mask_apply_rdna[
 
     var lane = lane_id()
     var scale_log2e: Scalar[accum_type] = scale.cast[accum_type]() * (
-        log2e if use_exp2
-        and not mask_t.apply_log2e_after_mask else Scalar[accum_type](1)
+        log2e
+        if use_exp2 and not mask_t.apply_log2e_after_mask
+        else Scalar[accum_type](1)
     )
 
     # RDNA WMMA C/D: lane l, elem v -> D[row=wmma_acc_row(v, l//16), col=l%16].
@@ -120,9 +121,9 @@ def _mask_apply_rdna[
             )
 
             var score_seq = (
-                (num_keys - 1) if token_gen else mask_block_row
-                + mma_seq_base
-                + UInt32(lane_seq_offset)
+                (num_keys - 1)
+                if token_gen
+                else mask_block_row + mma_seq_base + UInt32(lane_seq_offset)
             )
             var score_seq_with_start_pos = score_seq + start_pos
 
@@ -137,8 +138,9 @@ def _mask_apply_rdna[
                     # Use lane % group to match q_head_idx().
                     var group_idx = umod(lane, group)
                     var q_head_idx = (
-                        block_idx.y * group
-                        + group_idx if token_gen else block_idx.x
+                        block_idx.y * group + group_idx
+                        if token_gen
+                        else block_idx.x
                     )
                     p_reg_vectorized[mma_id, 0][j] = mask.mask(
                         (
@@ -167,8 +169,9 @@ def _mask_apply_rdna[
                     ]()
             elif not not_last_iter or token_gen:
                 var bound_key = (
-                    kv_tile_start_row
-                    + kv_tile_num_rows if token_gen else num_keys
+                    kv_tile_start_row + kv_tile_num_rows
+                    if token_gen
+                    else num_keys
                 )
 
                 comptime for j in range(output_frag_size):
@@ -317,8 +320,9 @@ struct AttentionRDNA[
     ]
 
     comptime _output_stride0 = (
-        Self.num_heads
-        * Self.output_depth if not Self.token_gen else Self.output_depth
+        Self.num_heads * Self.output_depth
+        if not Self.token_gen
+        else Self.output_depth
     )
     comptime OutputTileLayout = MixedLayout[
         Coord[Int64, ComptimeInt[Self.output_depth]].Ts,
@@ -614,9 +618,13 @@ struct AttentionRDNA[
             )
 
         # Q tile: pre-offset and wrapped as TileTensor with Scalar rows.
-        var valid_rows: UInt32 = UInt32(Self.group) if Self.token_gen else min(
-            UInt32(Self.BM),
-            UInt32(seq_len) - UInt32(Self.q_tile_idx()) * UInt32(Self.BM),
+        var valid_rows: UInt32 = (
+            UInt32(Self.group)
+            if Self.token_gen
+            else min(
+                UInt32(Self.BM),
+                UInt32(seq_len) - UInt32(Self.q_tile_idx()) * UInt32(Self.BM),
+            )
         )
         var q_offset = Self.attention_config.get_q_offset[Self.q_depth]()
         var output_offset = Self.attention_config.get_output_offset[
@@ -738,8 +746,10 @@ struct AttentionRDNA[
         # `output_tile` is already offset to this Q tile, so `global_seq` is
         # tile-local: bound it by the rows left in this tile, not the full
         # sequence length, or a partial last tile writes past the output.
-        var row_bound = Self.group if Self.token_gen else min(
-            Self.BM, self.seq_len - Self.q_tile_idx() * Self.BM
+        var row_bound = (
+            Self.group
+            if Self.token_gen
+            else min(Self.BM, self.seq_len - Self.q_tile_idx() * Self.BM)
         )
 
         comptime for depth_tile in range(Self.num_n_mmas_output):

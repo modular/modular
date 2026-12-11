@@ -420,8 +420,8 @@ struct AppleM5Fp4MatMul[
                         if col < kv:
                             var k_abs = Int(k0) + col
                             var byte = packed[n_abs, k_abs >> 1][0]
-                            var shift = UInt8(4) if (k_abs & 1) == 1 else UInt8(
-                                0
+                            var shift = (
+                                UInt8(4) if (k_abs & 1) == 1 else UInt8(0)
                             )
                             var nibble = UInt16((byte >> shift) & UInt8(0xF))
                             var dec = decode_e2m1_to_bf16(UInt16(nibble))

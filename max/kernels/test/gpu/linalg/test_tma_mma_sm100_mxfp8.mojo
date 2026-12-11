@@ -289,7 +289,9 @@ def block_scaled_mxfp8_kernel[
                 (
                     k_iter * BK,
                     block_idx.x * BN,
-                ) if transpose_b else (
+                )
+                if transpose_b
+                else (
                     block_idx.x * BN,
                     k_iter * BK,
                 ),

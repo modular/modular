@@ -94,8 +94,10 @@ def radix_scatter(
         var bit = (key >> UInt32(iter)) & 1
         var numOnesBefore = scanResult[i]
         var numOnesTotal = scanResult[N]
-        var dst = (i - Int(numOnesBefore)) if bit == 0 else (
-            N - Int(numOnesTotal) + Int(numOnesBefore)
+        var dst = (
+            (i - Int(numOnesBefore))
+            if bit == 0
+            else (N - Int(numOnesTotal) + Int(numOnesBefore))
         )
         output[dst] = key
 

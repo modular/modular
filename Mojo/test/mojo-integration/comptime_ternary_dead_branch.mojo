@@ -59,7 +59,7 @@ def main():
     # The condition is always false (simd_bit_width is never negative), so the
     # then-branch is dead and its contents is not elaborated.
     # CHECK: def
-    var t = failure2(failure()) if comptime (
-        simd_bit_width_direct() < 0
-    ) else "def"
+    var t = (
+        failure2(failure()) if comptime (simd_bit_width_direct() < 0) else "def"
+    )
     print(t)

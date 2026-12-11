@@ -165,9 +165,9 @@ def run_case[
     # The filter the route reads: RSCF through dispatch or `rscf`, else KRSC.
     var route_tt = TileTensor(
         route_dev,
-        row_major(3, 3, CIN, COUT) if (rscf or via_dispatch) else row_major(
-            COUT, 3, 3, CIN
-        ),
+        row_major(3, 3, CIN, COUT)
+        if (rscf or via_dispatch)
+        else row_major(COUT, 3, 3, CIN),
     )
     var out_tt = TileTensor(out_dev, row_major(batch, h, w, COUT))
     var ref_tt = TileTensor(ref_dev, row_major(batch, h, w, COUT))

@@ -51,8 +51,8 @@ def parallel_wrapper(array: PythonObject) raises -> PythonObject:
                 var start_idx = i * chunk_size
                 var is_last_thread = i == num_cores - 1
                 var work_size = (
-                    chunk_size + remainder
-                ) if is_last_thread else chunk_size
+                    (chunk_size + remainder) if is_last_thread else chunk_size
+                )
                 if work_size == 0:
                     return
                 var end_idx = start_idx + work_size

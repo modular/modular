@@ -2213,7 +2213,9 @@ struct NVBlockScaledTokenFormat[
             ", alignment = ",
             String(Self.alignment),
             # Named only when set, so every existing kernel keeps its symbol.
-            ", nvfp4_dyn_global_scales = True" if Self.nvfp4_dyn_global_scales else "",
+            ", nvfp4_dyn_global_scales = True"
+            if Self.nvfp4_dyn_global_scales
+            else "",
             "]",
         )
 
@@ -2304,9 +2306,9 @@ struct NVBlockScaledTokenFormat[
     @staticmethod
     def quant_size() -> Int:
         comptime payload_size = (
-            Self.hid_dim
-            // 2 if Self.is_nvfp4 else Self.hid_dim
-            * size_of[Self.quant_dtype]()
+            Self.hid_dim // 2
+            if Self.is_nvfp4
+            else Self.hid_dim * size_of[Self.quant_dtype]()
         )
         return align_up(payload_size, Self.alignment)
 
@@ -2666,8 +2668,9 @@ struct NVBlockScaledTokenFormat[
             # Same address, same alignment clamp as the quantized store below,
             # so the payload bytes land byte-for-byte where R0_FULL puts them.
             buf_p.unsafe_store[
-                alignment=src_width if src_width
-                < Self.alignment else Self.alignment
+                alignment=src_width
+                if src_width < Self.alignment
+                else Self.alignment
             ](i * src_width, bitcast[DType.uint8, src_width](q_vec))
             if i % NUM_THREADS_PER_SF == 0:
                 var sidx_pq = ufloordiv(i * src_width, Self.group_size)
@@ -2717,8 +2720,9 @@ struct NVBlockScaledTokenFormat[
             # src_width=32 would otherwise assert 32-byte alignment on a
             # 16-byte-aligned allocation.
             buf_p.unsafe_store[
-                alignment=src_width if src_width
-                < Self.alignment else Self.alignment
+                alignment=src_width
+                if src_width < Self.alignment
+                else Self.alignment
             ](
                 i * src_width,
                 bitcast[DType.uint8, src_width](output_vector),
@@ -3358,7 +3362,9 @@ struct MXTokenFormat[
         return Self.quant_size()
 
     comptime fp6_fmt = (
-        Self.mx_format.fp6_format() if Self.mx_format.is_fp6() else FP6Format.E2M3
+        Self.mx_format.fp6_format()
+        if Self.mx_format.is_fp6()
+        else FP6Format.E2M3
     )
 
     @inline(.always)
@@ -3490,9 +3496,11 @@ struct MXTokenFormat[
                     # A dead block has no E4M3 representation, so its data must be
                     # zeroed too -- a non-finite lane would otherwise store
                     # `inf * 0.0 = NaN`.
-                    var data = type_of(loaded_vec)(
-                        0.0
-                    ) if block_is_dead else loaded_vec
+                    var data = (
+                        type_of(loaded_vec)(0.0)
+                        if block_is_dead
+                        else loaded_vec
+                    )
                     var fp8_vec = (data * scale_f32).cast[Self.quant_dtype]()
                     buf_p.unsafe_store[alignment=byte_width](
                         i * byte_width,
@@ -4738,7 +4746,9 @@ struct EPDispatchKernel[
             var pub_start = Int(warp_id()) - comm_warp_base
             comptime if Roles.enabled:
                 pub_start = (
-                    Roles.publisher_role_index() if Roles.is_ep_publisher_role() else Self.top_k
+                    Roles.publisher_role_index()
+                    if Roles.is_ep_publisher_role()
+                    else Self.top_k
                 )
 
             for topk_idx in range(pub_start, Self.top_k, pub_stride):
@@ -4818,9 +4828,9 @@ struct EPDispatchKernel[
                             Self.recv_buf_layout(
                                 (
                                     dst_expert_local_idx,
-                                    Int32(
-                                        0
-                                    ) if Self.ep_final_layout else my_rank,
+                                    Int32(0)
+                                    if Self.ep_final_layout
+                                    else my_rank,
                                     _fl_row,
                                     Idx[0],
                                 )
@@ -5448,8 +5458,9 @@ struct EPDispatchKernel[
             var local_expert_id = ufloordiv(tid, Self.n_ranks)
 
             var raw_expert_start_offset = (
-                reserved_shared_expert_tokens if local_expert_id
-                == 0 else prefix_sum_arr[local_expert_id * Self.n_ranks - 1]
+                reserved_shared_expert_tokens
+                if local_expert_id == 0
+                else prefix_sum_arr[local_expert_id * Self.n_ranks - 1]
             )
 
             # Region B: within-expert rank prefix sums. Each value is the
@@ -5521,8 +5532,9 @@ struct EPDispatchKernel[
                 row_offsets[local_expert_id + shared_expert_offset]
             )
             var raw_expert_start_offset = (
-                reserved_shared_expert_tokens if local_expert_id
-                == 0 else prefix_sum_arr[local_expert_id * Self.n_ranks - 1]
+                reserved_shared_expert_tokens
+                if local_expert_id == 0
+                else prefix_sum_arr[local_expert_id * Self.n_ranks - 1]
             )
             var alignment_delta = Int32(aligned_expert_start_offset) - Int32(
                 raw_expert_start_offset
@@ -5733,8 +5745,9 @@ struct EPDispatchKernel[
                     if _tok < _count:
                         var _rank = Int(tok_rank_map[unsafe_offset=_tok])
                         var _rank_base = (
-                            Int(rank_prefix[unsafe_offset=_rank - 1]) if _rank
-                            > 0 else 0
+                            Int(rank_prefix[unsafe_offset=_rank - 1])
+                            if _rank > 0
+                            else 0
                         )
                         rows[i] = Self.token_index_ptr(
                             recv_buf_p,
@@ -6684,10 +6697,9 @@ struct EPCombineKernel[
                 _scoped_barrier[Self.num_threads, comm_barrier_id]()
                 if Int(tid) <= Self.n_ranks:
                     smem_rank_base[Int(tid)] = (
-                        Int32(0) if Int(tid)
-                        == 0 else smem_vbase[
-                            Int(tid) * Self.n_local_experts - 1
-                        ]
+                        Int32(0)
+                        if Int(tid) == 0
+                        else smem_vbase[Int(tid) * Self.n_local_experts - 1]
                     )
                 _scoped_barrier[Self.num_threads, comm_barrier_id]()
                 if Int(tid) < Self.n_experts:
@@ -7212,8 +7224,8 @@ struct EPCombineKernel[
             var prev_b = _counter_atomic.fetch_add[ordering=.relaxed](
                 atomic_counter.unsafe_offset(Self.blocks_done_offset), 1
             )
-            smem_done[0] = Int32(1) if Int(prev_b) + 1 == n_send_sms else Int32(
-                0
+            smem_done[0] = (
+                Int32(1) if Int(prev_b) + 1 == n_send_sms else Int32(0)
             )
         _scoped_barrier[Self.num_threads, comm_barrier_id]()
         if smem_done[0] == Int32(1):
@@ -10614,8 +10626,8 @@ def p2p_prefill_dispatch_place_kernel[
     var group_size = UInt32(0)
     if tid < n_groups:
         comptime if fused_shared_expert:
-            group_size = UInt32(num_tokens) if tid == 0 else UInt32(
-                hist[tid - 1]
+            group_size = (
+                UInt32(num_tokens) if tid == 0 else UInt32(hist[tid - 1])
             )
         else:
             group_size = UInt32(hist[tid])

@@ -4173,9 +4173,9 @@ def _rem_pio2[
         -1.7151245100058819e-15 if is_f32 else 3.5215598651832e-27
     )
     comptime limit = Scalar[dtype](
-        (12288.0 if is_f32 else 786432.0) if quarter else (
-            24576.0 if is_f32 else 1572864.0
-        )
+        (12288.0 if is_f32 else 786432.0)
+        if quarter
+        else (24576.0 if is_f32 else 1572864.0)
     )
 
     var small = abs(x).lt(limit)
@@ -6628,7 +6628,9 @@ def _lgamma_neg[
         -0.400686534596170958447352690395 if is_f32 else -0.4006856343865314862
     )
     comptime z3_2 = Scalar[dtype](
-        -0.673523028297382446749257758235e-1 if is_f32 else -0.6735230105319810201e-1
+        -0.673523028297382446749257758235e-1
+        if is_f32
+        else -0.6735230105319810201e-1
     )
     comptime z2_1 = Scalar[dtype](
         0.822466960142643054450325495997 if is_f32 else 0.8224670334241132030

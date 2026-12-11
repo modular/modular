@@ -224,8 +224,9 @@ def run_case[
             lut_host[b * lut_cols + p] = UInt32(block)
             # The scales page in their own block-id space.
             scales_lut_host[b * lut_cols + p] = UInt32(
-                block if block
-                == null_block else (block * scale_mult + 2) % total_blocks
+                block
+                if block == null_block
+                else (block * scale_mult + 2) % total_blocks
             )
 
     # Random packed cache in every layer: e2m1 nibbles, scales, FP8 rope.
@@ -384,8 +385,10 @@ def run_case[
     var magnitudes = [Float32(0), 0.5, 1, 1.5, 2, 3, 4, 6]
     for block in range(pool_blocks):
         var sf_block = (
-            block * scale_mult + 2
-        ) % total_blocks if block < total_blocks else block
+            (block * scale_mult + 2) % total_blocks
+            if block < total_blocks
+            else block
+        )
         for r in range(rows_per_block):
             var vr = block * rows_per_block + r
             var sr = sf_block * rows_per_block + r

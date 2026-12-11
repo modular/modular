@@ -90,8 +90,9 @@ def _check_kept(
     var finite = List[Float32]()
     for j in range(live):
         var v = (
-            inf[DType.float32]() if j
-            == pinned else block_max[row * num_blocks + j]
+            inf[DType.float32]()
+            if j == pinned
+            else block_max[row * num_blocks + j]
         )
         vals.append(v)
         if v > neg_inf[DType.float32]():
@@ -271,9 +272,9 @@ def _check_masked_selection(
     for s in range(bound):
         var kept = keep[row * num_blocks + s // BLOCK]
         masked.append(
-            scores[row * stride + s].cast[.float32]() if kept else neg_inf[
-                DType.float32
-            ]()
+            scores[row * stride + s].cast[.float32]()
+            if kept
+            else neg_inf[DType.float32]()
         )
     var kth = inf[DType.float32]()
     if eff > 0:

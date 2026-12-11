@@ -286,8 +286,9 @@ struct MhaPrefillV2[config: MhaConfigV2]:
     (KV_BLOCK=64 / MMA_K=64)."""
 
     comptime _SOFTMAX_DTYPE = (
-        DType.float16 if Self.config.dtype.is_float8()
-        and Self.KV_BLOCK >= 128 else DType.float32
+        DType.float16
+        if Self.config.dtype.is_float8() and Self.KV_BLOCK >= 128
+        else DType.float32
     )
     """Softmax accumulator dtype for `att_block` register tiles.
 

@@ -94,9 +94,9 @@ def bench_graph[
 ](mut b: Bench, ctxs: Array[DeviceContext[], ngpus], num_bytes: Int) raises:
     comptime width = simd_width_of[dtype, target=get_gpu_target()]()
     comptime pdl_level = (
-        PDLLevel.ON if get_defined_bool[
-            "ALLREDUCE_PDL", False
-        ]() else PDLLevel.OFF
+        PDLLevel.ON
+        if get_defined_bool["ALLREDUCE_PDL", False]()
+        else PDLLevel.OFF
     )
     comptime force_algorithm = get_defined_int["ALLREDUCE_FORCE_ALGORITHM", 0]()
     var length = num_bytes // size_of[dtype]()

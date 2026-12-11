@@ -159,8 +159,9 @@ __extension Attention:
         ), "rope_depth must be a multiple of BK"
 
         comptime k_swizzle = (
-            Swizzle(3, 0, 4) if Self.mma_shape[0]
-            == 32 else Optional[Swizzle](None)
+            Swizzle(3, 0, 4)
+            if Self.mma_shape[0] == 32
+            else Optional[Swizzle](None)
         )
 
         var warp_id = UInt32(
@@ -201,8 +202,9 @@ __extension Attention:
         # SubTileLoaderLDS writer and the load_v_fp8_strip reader honor
         # the same XOR so the data is read back correctly.
         comptime v_swizzle = (
-            Swizzle(3, 0, 4) if Self.v_t.dtype.is_float8()
-            and Self.mma_shape[0] == 32 else Optional[Swizzle](None)
+            Swizzle(3, 0, 4)
+            if Self.v_t.dtype.is_float8() and Self.mma_shape[0] == 32
+            else Optional[Swizzle](None)
         )
         comptime VBufT = KVBuffer[
             kv_t=Self.v_t,

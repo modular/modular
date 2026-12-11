@@ -76,9 +76,9 @@ comptime _PluginConfig[target: CompilationTarget]: ExecutionConfig = (
 )
 
 comptime LaunchConfig[target: CompilationTarget]: ExecutionConfig = (
-    GridBlockLaunchConfig if conforms_to(
-        _PluginConfig[target], GridBlockExecutionConfig
-    ) else _PluginConfig[target]
+    GridBlockLaunchConfig
+    if conforms_to(_PluginConfig[target], GridBlockExecutionConfig)
+    else _PluginConfig[target]
 )
 """The plugin's own config when it isn't grid/block shaped, and a portable
 grid/block config otherwise."""

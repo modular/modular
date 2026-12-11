@@ -190,9 +190,11 @@ def run_ring_case[
     var fold_accepted = List[Int]()
     for b in range(batch_size):
         # The graph folds a row the verify committed itself with zero.
-        var count = 0 if _row_is_long(
-            spec.seq_lengths[b], spec.num_draft_tokens
-        ) else spec.accepted[b]
+        var count = (
+            0
+            if _row_is_long(spec.seq_lengths[b], spec.num_draft_tokens)
+            else spec.accepted[b]
+        )
         if len(fold_accepted_override) > 0:
             count = fold_accepted_override[b]
         fold_accepted.append(count)
@@ -618,10 +620,9 @@ def run_readout_neutrality[
         # A long row's plain arm covers its real tokens; a row the window
         # holds is compared unchanged, so its entry here is never read.
         var real = (
-            spec.seq_lengths[b]
-            - spec.num_draft_tokens if _row_is_long(
-                spec.seq_lengths[b], spec.num_draft_tokens
-            ) else spec.seq_lengths[b]
+            spec.seq_lengths[b] - spec.num_draft_tokens
+            if _row_is_long(spec.seq_lengths[b], spec.num_draft_tokens)
+            else spec.seq_lengths[b]
         )
         real_rows += real
         real_offsets.append(real_rows)

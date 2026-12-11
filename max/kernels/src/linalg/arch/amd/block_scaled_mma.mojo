@@ -140,8 +140,9 @@ def cdna4_block_scaled_mfma[
     comptime assert b.length == b_matrix_format.simd_width(), "bad b width"
 
     comptime intrinsic = (
-        "llvm.amdgcn.mfma.scale.f32.32x32x64.f8f6f4" if d.length
-        == 16 else "llvm.amdgcn.mfma.scale.f32.16x16x128.f8f6f4"
+        "llvm.amdgcn.mfma.scale.f32.32x32x64.f8f6f4"
+        if d.length == 16
+        else "llvm.amdgcn.mfma.scale.f32.16x16x128.f8f6f4"
     )
     # The ISA names the scale-byte selector {OP_SEL_HI, OP_SEL}. Together
     # they choose which packed E8M0 byte the MFMA consumes from each 32-bit

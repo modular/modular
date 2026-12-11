@@ -184,8 +184,9 @@ struct WarpRole1D1D[
     # directly after the MMA warp. Launching the SFB warps on MMA_N >= 64 would
     # burn ~7.5K registers on idle threads, so we compile them out there.
     comptime SCHEDULER_WARP_START = (
-        Self.SFB_LOAD_WARP_START
-        + Self.NUM_SFB_LOAD_THREADS if Self.has_sfb else Self.SFB_TMA_LOAD_WARP_START
+        Self.SFB_LOAD_WARP_START + Self.NUM_SFB_LOAD_THREADS
+        if Self.has_sfb
+        else Self.SFB_TMA_LOAD_WARP_START
     )
 
     comptime TOTAL_THREADS = (
@@ -388,8 +389,9 @@ struct KernelContext[
         # For 2SM: peer is the other CTA in the cluster (XOR with 1)
         var self_mask = 1 << Int(block_rank_in_cluster())
         var peer_rank = (
-            block_rank_in_cluster() ^ 1 if Self.cta_group
-            == 2 else block_rank_in_cluster()
+            block_rank_in_cluster() ^ 1
+            if Self.cta_group == 2
+            else block_rank_in_cluster()
         )
         var peer_mask = 1 << Int(peer_rank)
         self.mma_complete_mask = self_mask | peer_mask

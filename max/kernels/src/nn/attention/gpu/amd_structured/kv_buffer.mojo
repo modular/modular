@@ -401,9 +401,9 @@ struct KVBuffer[
     # via `bk_tile % _reg_num_k_tiles`; the caller must then drive the strip
     # loop explicitly (load[strip] -> consume) so slots don't clobber early.
     comptime _reg_num_k_tiles = (
-        ceildiv(Self.reg_chunk_depth, Self.BK) if Self.transpose else ceildiv(
-            Self.reg_chunk_keys, Self.BK
-        )
+        ceildiv(Self.reg_chunk_depth, Self.BK)
+        if Self.transpose
+        else ceildiv(Self.reg_chunk_keys, Self.BK)
     )
 
     comptime warp_tile_rows = 32
@@ -448,8 +448,10 @@ struct KVBuffer[
     # tile's index reads); zero makes pipelined consumers wait for every
     # wave's DMA to finish.
     comptime vm_instrs_per_load = UInt32(
-        Self._tiles_per_warp * 2 if Self._total_tiles % Self._num_warps == 0
-        and not Self.kv_t.rows_indexed else 0
+        Self._tiles_per_warp * 2
+        if Self._total_tiles % Self._num_warps == 0
+        and not Self.kv_t.rows_indexed
+        else 0
     )
     # Issued depth-column-major (column group outer, key group inner) instead
     # of key-major, so a consumer that waits on a prefix of the DMA has the
@@ -526,8 +528,9 @@ struct KVBuffer[
         Self._indexed_row_groups, Self._num_warps
     )
     comptime _indexed_num_srcs = (
-        Self._indexed_groups_per_warp
-        * Self._IndexedLanes.num_strips if Self.kv_t.rows_indexed else 1
+        Self._indexed_groups_per_warp * Self._IndexedLanes.num_strips
+        if Self.kv_t.rows_indexed
+        else 1
     )
     var _next_srcs: StaticTuple[
         ImmPointer[Scalar[Self.kv_t.dtype], ImmUntrackedOrigin],
@@ -878,8 +881,9 @@ struct KVBuffer[
                     var warp_major, warp_minor = divmod(
                         warp_tile,
                         UInt32(
-                            Self.BN
-                            // Self.warp_tile_rows if Self.dma_col_major else num_col_groups
+                            Self.BN // Self.warp_tile_rows
+                            if Self.dma_col_major
+                            else num_col_groups
                         ),
                     )
                     var warp_row = (

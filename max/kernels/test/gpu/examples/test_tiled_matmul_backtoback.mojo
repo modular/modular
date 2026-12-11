@@ -226,10 +226,14 @@ def b2b_gemm[
     # Only apply block swizzling for half precision types.
     comptime swizzle_block = in_type.is_half_float()
 
-    var block_idx = block_swizzle(
-        (block_idx.x, block_idx.y),
-        (grid_dim.x, grid_dim.y),
-    ) if swizzle_block else (block_idx.x, block_idx.y)
+    var block_idx = (
+        block_swizzle(
+            (block_idx.x, block_idx.y),
+            (grid_dim.x, grid_dim.y),
+        )
+        if swizzle_block
+        else (block_idx.x, block_idx.y)
+    )
 
     # Coordinates of the current warp.
     var warp_y, warp_x = udivmod(warp_id, num_warps_n)
@@ -326,9 +330,13 @@ def b2b_gemm[
     for l in range(num_l_iter):
         _ = ab_reg_tile.fill(0)
         var b_tile_coords = (l, 0) if transpose_b else (0, l)
-        var c_tile_coords = (0, l * (BN // BK)) if transpose_c else (
-            l * (BN // BK),
-            0,
+        var c_tile_coords = (
+            (0, l * (BN // BK))
+            if transpose_c
+            else (
+                l * (BN // BK),
+                0,
+            )
         )
         # Prefetch C while processing B.
         var b_gmem_iter = TileTensorIter[

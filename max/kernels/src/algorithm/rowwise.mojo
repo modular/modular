@@ -401,9 +401,9 @@ def strided_load[
       A vector containing the loaded data.
     """
     comptime if simd_width == 1:
-        return addr.unsafe_load[invariant=invariant]() if mask else Scalar[
-            dtype
-        ]()
+        return (
+            addr.unsafe_load[invariant=invariant]() if mask else Scalar[dtype]()
+        )
 
     # Contiguous / broadcast fast paths. Both touch every lane, so they require
     # a fully-active mask; otherwise fall through to the masked gather. With the
@@ -975,8 +975,10 @@ struct RowCache[
         comptime if Self.in_registers and Self.shared:
             comptime al = align_of[SIMD[Self.T, Self.W]]()
             var warp_off = (
-                thread_idx.x // _lanes_per_row[Self.params]() * Self.cols
-            ) if Self.params._tier == ReduceTier.Warp else 0
+                (thread_idx.x // _lanes_per_row[Self.params]() * Self.cols)
+                if Self.params._tier == ReduceTier.Warp
+                else 0
+            )
             var sh = MutPointer[
                 Scalar[Self.T], MutUntrackedOrigin, address_space=.shared
             ](unsafe_from_address=self._shmem_addr)
@@ -1061,8 +1063,9 @@ struct Row[
     # block tier. Participant owns elements [pid*_W + chunk*_PSTRIDE ...]
     # over `_chunks`.
     comptime _PSTRIDE = (
-        _lanes_per_row[Self.params]() if Self.params._tier
-        == ReduceTier.Warp else Self.params.BLOCK_SIZE
+        _lanes_per_row[Self.params]()
+        if Self.params._tier == ReduceTier.Warp
+        else Self.params.BLOCK_SIZE
     ) * Self._W
     comptime _cols = Self.AxisSize.static_value if Self.AxisSize.is_static_value else 0
     # Per-participant chunk count if we staged the row strip.
@@ -1613,8 +1616,10 @@ struct Row[
                     address_space=.shared,
                 ]()
                 var warp_off = (
-                    thread_idx.x // _lanes_per_row[Self.params]() * Self._cols
-                ) if Self.params._tier == ReduceTier.Warp else 0
+                    (thread_idx.x // _lanes_per_row[Self.params]() * Self._cols)
+                    if Self.params._tier == ReduceTier.Warp
+                    else 0
+                )
                 comptime al = align_of[SIMD[T, Self._W]]()
                 # Protect the previous grid-stride row's readers before we
                 # overwrite this warp/block's strip.

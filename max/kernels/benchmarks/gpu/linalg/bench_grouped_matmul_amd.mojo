@@ -334,10 +334,10 @@ def bench_preb[
     # max() keeps >=2 windows if one full copy is itself larger than that.
     # Override with cache_bust_gb to set an explicit footprint.
     var b_full_bytes = num_experts * N * packed_K
-    var b_budget = Int(
-        cache_bust_gb * (1024.0 * 1024.0 * 1024.0)
-    ) if cache_bust_gb > 0.0 else max(
-        CACHE_BUST_BYTES * num_experts, 2 * b_full_bytes
+    var b_budget = (
+        Int(cache_bust_gb * (1024.0 * 1024.0 * 1024.0))
+        if cache_bust_gb > 0.0
+        else max(CACHE_BUST_BYTES * num_experts, 2 * b_full_bytes)
     )
     var b_windows = ceildiv(b_budget, align_up(b_full_bytes, simd_size))
     print(

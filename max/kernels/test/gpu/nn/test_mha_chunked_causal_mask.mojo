@@ -47,9 +47,9 @@ def build_ChunkedCausalMask[
                     var masked = chunk_masked or causal_masked
                     mask.store(
                         (b, h, q_idx, k_idx),
-                        Scalar[mask.dtype](MASK_VALUE) if masked else Scalar[
-                            mask.dtype
-                        ](0),
+                        Scalar[mask.dtype](MASK_VALUE)
+                        if masked
+                        else Scalar[mask.dtype](0),
                     )
 
 

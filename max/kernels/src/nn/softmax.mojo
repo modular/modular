@@ -1897,8 +1897,9 @@ def _online_softmax_iter_for_mma_output_split_warp_reduce[
     var o_smem_ptr = (
         o_smem_ptr_base.unsafe_offset(
             warp_y * (num_warps_n - 1) * row_warp_tile_size
-        ) if num_warps_m
-        > 1 else o_smem_ptr_base
+        )
+        if num_warps_m > 1
+        else o_smem_ptr_base
     )
 
     # NOTE: we must ensure that `output_reg_tile` is only ever indexed by constants.
@@ -2033,8 +2034,9 @@ def _online_softmax_iter_for_mma_output_split_warp_reduce[
                         num_m_mmas * num_n_mmas
                     ) + tile_id
                     var scaled = (
-                        0.0 if c
-                        == 0.0 else output_reg_tile[Idx[row_idx], Idx[0]] * c
+                        0.0
+                        if c == 0.0
+                        else output_reg_tile[Idx[row_idx], Idx[0]] * c
                     )
                     output_reg_tile.store(
                         (Idx[row_idx], Idx[0]),

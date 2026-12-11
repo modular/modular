@@ -384,9 +384,9 @@ def mla_combine_kernel[
         params.out_accum_split_ptr.unsafe_offset(
             out_row
             * (
-                head_dim if canonical_layout else Int(
-                    params.out_accum_stride_head
-                )
+                head_dim
+                if canonical_layout
+                else Int(params.out_accum_stride_head)
             )
         )
     ).as_imm()

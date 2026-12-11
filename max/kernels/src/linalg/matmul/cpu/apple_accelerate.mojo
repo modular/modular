@@ -200,7 +200,9 @@ def _cblas_f32[
     cblas_gemm_fn(
         _CBLASOrder.ROW_MAJOR,
         _CBLASTranspose.NO_TRANSPOSE,
-        _CBLASTranspose.TRANSPOSE if transpose_b else _CBLASTranspose.NO_TRANSPOSE,
+        _CBLASTranspose.TRANSPOSE
+        if transpose_b
+        else _CBLASTranspose.NO_TRANSPOSE,
         m,
         n,
         k,
@@ -360,10 +362,9 @@ def apple_gemv[
             def accumulate[width: Int](k: Int) {a, b, c, transposed_b, mut}:
                 var a_val = a.load[width=width]((Idx[0], k)).cast[c.dtype]()
                 var b_val = (
-                    b.load[width=width]((n, k)).cast[c.dtype]() if b_packed
-                    or (not b_packed and transpose_b) else transposed_b.load[
-                        width=width
-                    ]((n, k)).cast[c.dtype]()
+                    b.load[width=width]((n, k)).cast[c.dtype]()
+                    if b_packed or (not b_packed and transpose_b)
+                    else transposed_b.load[width=width]((n, k)).cast[c.dtype]()
                 )
 
                 comptime if width == 1:

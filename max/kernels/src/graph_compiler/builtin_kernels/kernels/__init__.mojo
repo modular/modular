@@ -5523,10 +5523,12 @@ struct GatedDeltaRecurrenceVerifyRingFwd:
                         # v2 is bit-identical to v1 on sm_100 only; AMD
                         # lowers the chains differently. B200 is sm_100a.
                         comptime RingKernel = (
-                            gated_delta_recurrence_verify_ring_v2_gpu if (
+                            gated_delta_recurrence_verify_ring_v2_gpu
+                            if (
                                 ctx.target.is_nvidia_gpu["sm_100"]()
                                 or ctx.target.is_nvidia_gpu["sm_100a"]()
-                            ) else gated_delta_recurrence_verify_ring_gpu
+                            )
+                            else gated_delta_recurrence_verify_ring_gpu
                         )
                         ctx.enqueue_function[
                             RingKernel[
@@ -6265,10 +6267,9 @@ def _mamba2_ssd_scan_launch[
                             xbc_addr + b_off,
                             xbc_addr + c_off,
                             xbc_ld,
-                            Int(D_tt.layout.stride[0]().value()) if Int(
-                                D.shape()[0].value()
-                            )
-                            > 0 else 1,
+                            Int(D_tt.layout.stride[0]().value())
+                            if Int(D.shape()[0].value()) > 0
+                            else 1,
                             Int(y_tt.layout.stride[0]().value())
                             == nheads * head_dim
                             and Int(y_tt.layout.stride[1]().value()) == head_dim
@@ -6303,17 +6304,16 @@ def _mamba2_ssd_scan_launch[
                                     x_addr=xbc_addr if rows_ok else 0,
                                     x_ld=xbc_ld,
                                     b_addr=(
-                                        xbc_addr
-                                        + 2
-                                        * nheads
-                                        * head_dim if rows_ok else 0
+                                        xbc_addr + 2 * nheads * head_dim
+                                        if rows_ok
+                                        else 0
                                     ),
                                     c_addr=(
                                         xbc_addr
                                         + 2
-                                        * (
-                                            nheads * head_dim + ngroups * DSTATE
-                                        ) if rows_ok else 0
+                                        * (nheads * head_dim + ngroups * DSTATE)
+                                        if rows_ok
+                                        else 0
                                     ),
                                     bc_ld=xbc_ld,
                                     num_draft_tokens=num_draft_tokens,
@@ -7421,16 +7421,18 @@ struct InplaceMemcpy[DstDevice: StaticString, SrcDevice: StaticString]:
             # Host-to-device async memcpy. Wrap the GPU dst pointer as a
             # non-owning `DeviceBuffer` so the typed overload is selected.
             ctx.enqueue_copy[dtype](
-                DeviceBuffer[dtype](ctx, dst_ptr, count, owning=False) if count
-                > 0 else DeviceBuffer[dtype].empty(ctx),
+                DeviceBuffer[dtype](ctx, dst_ptr, count, owning=False)
+                if count > 0
+                else DeviceBuffer[dtype].empty(ctx),
                 src_ptr,
             )
         elif is_cpu[Self.DstDevice]() and is_gpu[Self.SrcDevice]():
             # Device-to-host async memcpy.
             ctx.enqueue_copy[dtype](
                 dst_ptr,
-                DeviceBuffer[dtype](ctx, src_ptr, count, owning=False) if count
-                > 0 else DeviceBuffer[dtype].empty(ctx),
+                DeviceBuffer[dtype](ctx, src_ptr, count, owning=False)
+                if count > 0
+                else DeviceBuffer[dtype].empty(ctx),
             )
         elif is_cpu[Self.DstDevice]() and is_cpu[Self.SrcDevice]():
             # Host-to-host. Plain synchronous memcpy.

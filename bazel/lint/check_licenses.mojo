@@ -60,9 +60,11 @@ def get_git_files() raises -> Set[String]:
     # all files; jj/git is handled there).
     var lint_helpers = Python.import_module("lint_helpers")
 
-    var py_files = lint_helpers.get_changed_files() if Bool(
-        py=lint_helpers.is_fast()
-    ) else lint_helpers.get_all_files()
+    var py_files = (
+        lint_helpers.get_changed_files()
+        if Bool(py=lint_helpers.is_fast())
+        else lint_helpers.get_all_files()
+    )
 
     var result = Set[String]()
     for file in py_files:

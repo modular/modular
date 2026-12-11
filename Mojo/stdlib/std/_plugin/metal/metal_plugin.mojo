@@ -121,8 +121,9 @@ def _air_unary_math_fn[op: _UnaryMathOp, dtype: DType]() -> _MathFn:
     comptime match op:
         case .exp2:
             return comptime (
-                _MathFn(_air_unary_math[name="exp2"]) if dtype
-                in (DType.float16, DType.float32) else _MathFn(None)
+                _MathFn(_air_unary_math[name="exp2"])
+                if dtype in (DType.float16, DType.float32)
+                else _MathFn(None)
             )
         case .sqrt:
             return comptime (_MathFn(_air_unary_math[name="sqrt"]))

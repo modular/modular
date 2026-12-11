@@ -482,8 +482,9 @@ def unpack_device_ctx[
     device_kind: StaticString,
     target: CompilationTarget = CompilationTarget[
         _mlir_value=(
-            CompilationTarget.current()._mlir_value if device_kind
-            == "cpu" else default_accelerator()._mlir_value
+            CompilationTarget.current()._mlir_value
+            if device_kind == "cpu"
+            else default_accelerator()._mlir_value
         )
     ](),
 ](async_ref: AnyAsyncValueRef, out result: DeviceContext[target],):
@@ -3001,9 +3002,9 @@ def _mogg_broadcast_view_strides[
                 new_strides[i] = 0
             else:
                 new_strides[i] = (
-                    input_strides[i - delta]
-                    .static_value if input_strides[i - delta]
-                    .is_static_value else -1
+                    input_strides[i - delta].static_value
+                    if input_strides[i - delta].is_static_value
+                    else -1
                 )
     return new_strides
 

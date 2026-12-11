@@ -518,12 +518,14 @@ struct PackMatrixCols[
                 for p in range(nr):
                     comptime for l in range(vnni_cols):
                         var local_idx = (i + l, p + nr * j)
-                        var val = 0 if local_idx[0] >= kc or local_idx[
-                            1
-                        ] >= nc else self.original_matrix.load[width=1](
-                            Coord(
-                                Int(self.global_offset[0]) + local_idx[0],
-                                Int(self.global_offset[1]) + local_idx[1],
+                        var val = (
+                            0
+                            if local_idx[0] >= kc or local_idx[1] >= nc
+                            else self.original_matrix.load[width=1](
+                                Coord(
+                                    Int(self.global_offset[0]) + local_idx[0],
+                                    Int(self.global_offset[1]) + local_idx[1],
+                                )
                             )
                         )
                         self.packed_matrix.store[width=1](
@@ -549,12 +551,16 @@ struct PackMatrixCols[
                     for i2 in range(i8mm_cols):
                         for p2 in range(i8mm_rows):
                             var local_idx = (i + i2, nr * j + p + p2)
-                            var val = 0 if local_idx[0] >= kc or local_idx[
-                                1
-                            ] >= nc else self.original_matrix.load[width=1](
-                                Coord(
-                                    Int(self.global_offset[0]) + local_idx[0],
-                                    Int(self.global_offset[1]) + local_idx[1],
+                            var val = (
+                                0
+                                if local_idx[0] >= kc or local_idx[1] >= nc
+                                else self.original_matrix.load[width=1](
+                                    Coord(
+                                        Int(self.global_offset[0])
+                                        + local_idx[0],
+                                        Int(self.global_offset[1])
+                                        + local_idx[1],
+                                    )
                                 )
                             )
                             self.packed_matrix.store[width=1](

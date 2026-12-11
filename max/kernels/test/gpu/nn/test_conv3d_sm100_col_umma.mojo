@@ -356,8 +356,8 @@ def run_case[
                 bad += 1
     assert_equal(bad, 0)
     var layout = "fcrs" if fcrs else "qrscf"
-    var epilogue = "plain" if mode == PLAIN else (
-        "store" if mode == STORE else "compute"
+    var epilogue = (
+        "plain" if mode == PLAIN else ("store" if mode == STORE else "compute")
     )
     var operands = "exact" if exact else "random"
     print(

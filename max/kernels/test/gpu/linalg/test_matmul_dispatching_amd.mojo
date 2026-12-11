@@ -1534,9 +1534,9 @@ def check_merged_entry_f32_table() raises:
     ]:
         comptime for m in [1, 3, 4, 6, 16, 17, 24]:
             comptime expect = (
-                1 if (
-                    gfx950 and nk[0] == 6016 and nk[1] == 7168 and 4 <= m <= 16
-                ) else 0
+                1
+                if (gfx950 and nk[0] == 6016 and nk[1] == 7168 and 4 <= m <= 16)
+                else 0
             )
             var code = _amd_k31_merged_entry_f32_tile[
                 .float32, .bfloat16, .bfloat16, nk[0], nk[1]

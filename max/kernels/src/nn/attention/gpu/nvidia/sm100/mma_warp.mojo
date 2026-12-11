@@ -154,7 +154,9 @@ def fa4_mma[
 
     var mbars = smem.misc_mbars()
     comptime mma_kind = (
-        UMMAKind.KIND_F8F6F4 if config.qkv_dtype.is_float8() else UMMAKind.KIND_F16
+        UMMAKind.KIND_F8F6F4
+        if config.qkv_dtype.is_float8()
+        else UMMAKind.KIND_F16
     )
 
     # MMA types
@@ -522,8 +524,10 @@ def fa4_mma[
         is_last: Bool = True,
     ) {imm}:
         comptime if CUT_LAST_TILE:
-            var vkm = _vkm_final(v_eff, total_iters) if is_last else UInt32(
-                UMMA1Type.num_k_mmas
+            var vkm = (
+                _vkm_final(v_eff, total_iters)
+                if is_last
+                else UInt32(UMMA1Type.num_k_mmas)
             )
             _pv[partial=True](
                 s_tmem,
@@ -1061,8 +1065,8 @@ def fa4_mma[
                             # and to `False` at t != 0 while being type-checked
                             # once, for every geometry.
                             var first_pos = (
-                                c == UInt32(0)
-                            ) if t == 0 else False
+                                (c == UInt32(0)) if t == 0 else False
+                            )
                             if not first_pos:
                                 kv_pipeline.state.step()
                                 kv_pipeline.consumer_wait()
@@ -1147,8 +1151,9 @@ def fa4_mma[
                             0 if is_reduction_split else v_stage * depth_tile
                         )
                         comptime s_col_offset = (
-                            v_stage
-                            * s_tmem_chunk_words if is_reduction_split else 0
+                            v_stage * s_tmem_chunk_words
+                            if is_reduction_split
+                            else 0
                         )
                         var stage_o_tmem = o_tmem + UInt32(o_col_offset)
                         var stage_s_tmem = s_tmem + UInt32(s_col_offset)

@@ -235,15 +235,19 @@ def bench_topk_gpu[
     var mean_us = _measure(ctx, launch, flush, iters)
     var check = String("skipped")
     if verify:
-        check = "ok" if _verify(
-            ctx,
-            in_buf,
-            idxs_buf,
-            Optional[DeviceBuffer[dtype]](vals_buf),
-            N,
-            K,
-            min(rows, VERIFY_ROWS),
-        ) else "FAIL"
+        check = (
+            "ok"
+            if _verify(
+                ctx,
+                in_buf,
+                idxs_buf,
+                Optional[DeviceBuffer[dtype]](vals_buf),
+                N,
+                K,
+                min(rows, VERIFY_ROWS),
+            )
+            else "FAIL"
+        )
     var num_bytes = rows * N * size_of[dtype]() + rows * K * (
         size_of[dtype]() + size_of[idx_type]()
     )
@@ -281,9 +285,13 @@ def bench_bitonic(
     var mean_us = _measure(ctx, launch, flush, iters)
     var check = String("skipped")
     if verify:
-        check = "ok" if _verify(
-            ctx, in_buf, idxs_buf, None, N, K, min(rows, VERIFY_ROWS)
-        ) else "FAIL"
+        check = (
+            "ok"
+            if _verify(
+                ctx, in_buf, idxs_buf, None, N, K, min(rows, VERIFY_ROWS)
+            )
+            else "FAIL"
+        )
     var num_bytes = rows * N * size_of[Float32]() + rows * K * size_of[Int32]()
     _report("bitonic", .float32, .int32, rows, N, K, mean_us, num_bytes, check)
     _ = in_buf^

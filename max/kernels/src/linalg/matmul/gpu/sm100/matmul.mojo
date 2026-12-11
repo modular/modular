@@ -323,12 +323,12 @@ def stsm_helper[
     ) * stsmx_row_size
 
     var lane = lane_id()
-    var stsm_lane_offset = UInt32(
-        (lane & 15) * stride0 + (lane >> 4) * 8
-    ) if not transpose_c else trans_st_matrix_layout.__call__[
-        linear_idx_type=.uint32
-    ](
-        Coord(lane)
+    var stsm_lane_offset = (
+        UInt32((lane & 15) * stride0 + (lane >> 4) * 8)
+        if not transpose_c
+        else trans_st_matrix_layout.__call__[linear_idx_type=.uint32](
+            Coord(lane)
+        )
     )
 
     # Assume the dst tile has 16 rows and only use stsm in N dim.

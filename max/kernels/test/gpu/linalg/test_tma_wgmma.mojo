@@ -264,7 +264,9 @@ def _tma_wgmma_body[
                 (
                     i * BK,
                     block_idx.x * BN,
-                ) if transpose_b else (
+                )
+                if transpose_b
+                else (
                     block_idx.x * BN,
                     i * BK,
                 ),

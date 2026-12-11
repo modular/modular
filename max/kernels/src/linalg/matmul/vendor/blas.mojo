@@ -672,7 +672,9 @@ def _cublas_matmul[
         compute_type = ComputeType.COMPUTE_32F
     else:
         compute_type = (
-            ComputeType.COMPUTE_32F_FAST_TF32 if use_tf32 else ComputeType.COMPUTE_32F
+            ComputeType.COMPUTE_32F_FAST_TF32
+            if use_tf32
+            else ComputeType.COMPUTE_32F
         )
 
     # When use_tf32 is True, CUBLAS will use TF32 to speedup the computation.
@@ -1149,8 +1151,9 @@ def _cublasLt_matmul[
             var b_scale_mode: cublasLtMatmulMatrixScale_t
 
             a_scale_mode = b_scale_mode = (
-                cublasLtMatmulMatrixScale_t.MATRIX_SCALE_VEC16_UE4M3 if scales_type
-                == NVFP4_SF_DTYPE else cublasLtMatmulMatrixScale_t.MATRIX_SCALE_VEC32_UE8M0
+                cublasLtMatmulMatrixScale_t.MATRIX_SCALE_VEC16_UE4M3
+                if scales_type == NVFP4_SF_DTYPE
+                else cublasLtMatmulMatrixScale_t.MATRIX_SCALE_VEC32_UE8M0
             )
 
             var sfa_ptr = a_scale_tensor.unsafe_ptr().unsafe_bitcast[NoneType]()

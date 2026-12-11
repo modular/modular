@@ -86,9 +86,11 @@ def calculate_symmetric_vector[
     # Handle the case we only have one type of value in `data`, e.g.
     # data = [12., 12., 12., 12.], then the scale is 1/12.0 and the quantized
     # data is ~[1, 1, 1, 1] + `negative_steps`
-    var f32_scale = (max_value / 1.0) if (
-        result_range == 0
-    ) else result_range / Scalar[input_dtype](positive_steps)
+    var f32_scale = (
+        (max_value / 1.0)
+        if (result_range == 0)
+        else result_range / Scalar[input_dtype](positive_steps)
+    )
 
     # TODO: consider clipping values
     var data_rounded = round(data / f32_scale).cast[.int8]()
@@ -637,8 +639,8 @@ def q6_k_dequantize_impl[
                         .cast[.float32]()
                     )
                 )
-                var q = q1 if k == 0 else (
-                    q2 if k == 1 else (q3 if k == 2 else q4)
+                var q = (
+                    q1 if k == 0 else (q2 if k == 1 else (q3 if k == 2 else q4))
                 )
                 output_flat.store(
                     (dst_base + half * 128 + 32 * k,),

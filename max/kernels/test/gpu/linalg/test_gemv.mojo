@@ -52,14 +52,16 @@ def run_matvec[
     # using large inputs for FP8 ctype will cause saturation and cause all output values to be FP8 max value which can cause false positives.
     for i in range(M * K):
         a_host[i] = (
-            random_float64(min=-1.0, max=1.0).cast[a_type]() if c_type
-            == .float8_e4m3fn else Float32(i).cast[a_type]()
+            random_float64(min=-1.0, max=1.0).cast[a_type]()
+            if c_type == .float8_e4m3fn
+            else Float32(i).cast[a_type]()
         )
 
     for i in range(K * N):
         b_host[i] = (
-            random_float64(min=-1.0, max=1.0).cast[b_type]() if c_type
-            == .float8_e4m3fn else Float32(i + 1).cast[b_type]()
+            random_float64(min=-1.0, max=1.0).cast[b_type]()
+            if c_type == .float8_e4m3fn
+            else Float32(i + 1).cast[b_type]()
         )
 
     var a_device = ctx.enqueue_create_buffer[a_type](M * K)

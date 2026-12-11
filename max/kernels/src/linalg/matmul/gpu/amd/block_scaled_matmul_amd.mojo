@@ -2043,8 +2043,9 @@ def _launch_block_scaled_split_k[
     MMA_K: Int = 128,
     lane_bytes: Int = 16,
     matrix_format: CDNA4F8F6F4MatrixFormat = (
-        CDNA4F8F6F4MatrixFormat.FLOAT4_E2M1 if lane_bytes
-        == 16 else CDNA4F8F6F4MatrixFormat.FLOAT8_E4M3
+        CDNA4F8F6F4MatrixFormat.FLOAT4_E2M1
+        if lane_bytes == 16
+        else CDNA4F8F6F4MatrixFormat.FLOAT8_E4M3
     ),
     b_matrix_format: CDNA4F8F6F4MatrixFormat = matrix_format,
 ](
@@ -2704,8 +2705,9 @@ def _block_scaled_matmul_amd_heuristic[
         lane_bytes == 16 or lane_bytes == 32
     ), "lane_bytes must be 16 (MXFP4) or 32 (MXFP8); FP6 has its own entry"
     comptime _fmt = (
-        CDNA4F8F6F4MatrixFormat.FLOAT4_E2M1 if lane_bytes
-        == 16 else CDNA4F8F6F4MatrixFormat.FLOAT8_E4M3
+        CDNA4F8F6F4MatrixFormat.FLOAT4_E2M1
+        if lane_bytes == 16
+        else CDNA4F8F6F4MatrixFormat.FLOAT8_E4M3
     )
     # B's encoding. `b_lane_bytes` defaults to `lane_bytes` (equal encodings);
     # 16 against A's 32 selects the mixed pair the MFMA also consumes natively,
@@ -3343,9 +3345,11 @@ def _preshuffle_a_scale_4d_kernel[
     var mn, k_scale = divmod(idx, K_SCALES)
     var byte_off = Shuffler[1].scale_4d_byte_off[K_SCALES=K_SCALES](mn, k_scale)
     var src_flat = src.reshape(row_major(Int(M) * K_SCALES))
-    var value = rebind[Scalar[DType.float8_e8m0fnu]](
-        src_flat.load((idx,))
-    ) if mn < Int(M) else Scalar[DType.float8_e8m0fnu](0)
+    var value = (
+        rebind[Scalar[DType.float8_e8m0fnu]](src_flat.load((idx,)))
+        if mn < Int(M)
+        else Scalar[DType.float8_e8m0fnu](0)
+    )
     dst.reshape(row_major(total)).store(Coord(byte_off), value)
 
 

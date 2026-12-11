@@ -283,10 +283,12 @@ struct _Platform[expr: PlatformExpr, top: Int, low: Int, high: Int](
         _min(Self.top, T),
         # An intersection keeps the narrower end; an extension takes the ends
         # of the child.
-        _max(Self.low, L) if Self.top
-        == T else (L if Self.top < T else Self.low),
-        _max(Self.high, H) if Self.top
-        == T else (H if Self.top < T else Self.high),
+        _max(Self.low, L)
+        if Self.top == T
+        else (L if Self.top < T else Self.low),
+        _max(Self.high, H)
+        if Self.top == T
+        else (H if Self.top < T else Self.high),
     ] where (
         _AndRules[
             Self.top, Self.low, Self.high, T, L, H

@@ -463,16 +463,19 @@ __extension Attention:
                 # tile is still landing.
                 comptime for g in range(3):
                     comptime lo = (
-                        0 if g
-                        == 0 else (_strip_hi_0 if g == 1 else _strip_hi_1)
+                        0
+                        if g == 0
+                        else (_strip_hi_0 if g == 1 else _strip_hi_1)
                     )
                     comptime hi = (
-                        _strip_hi_0 if g
-                        == 0 else (_strip_hi_1 if g == 1 else _num_k_strips)
+                        _strip_hi_0
+                        if g == 0
+                        else (_strip_hi_1 if g == 1 else _num_k_strips)
                     )
                     comptime wait = (
-                        _dma_wait_0 if g
-                        == 0 else (_dma_wait_1 if g == 1 else UInt32(0))
+                        _dma_wait_0
+                        if g == 0
+                        else (_dma_wait_1 if g == 1 else UInt32(0))
                     )
                     s_waitcnt[vmcnt=wait]()
                     barrier()

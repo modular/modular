@@ -163,7 +163,9 @@ struct SM100AttentionSMem[
     comptime k_stage_bytes: Int = Self.ws_subtile_bytes if Self.config.use_ws else (
         max(Self.config.nope_cols_per_cta(), Self.config.v_cols_per_cta())
         * Self.config.BN
-        * Self._qkv_dt_size if Self.config.use_shared_kv else (
+        * Self._qkv_dt_size
+        if Self.config.use_shared_kv
+        else (
             Self.config.nope_cols_per_cta() * Self.config.BN * Self._qkv_dt_size
             + Self.rope_depth * Self.config.k_rows_per_cta() * Self.rope_dt_size
         )
@@ -180,8 +182,9 @@ struct SM100AttentionSMem[
     # V region starts after all K stages.
     # In shared mode, V shares the same buffer as K (same offset).
     comptime v_byte_offset: Int = (
-        Self.kv_byte_offset if Self.config.use_shared_kv else Self.kv_byte_offset
-        + Self.k_total_bytes
+        Self.kv_byte_offset
+        if Self.config.use_shared_kv
+        else Self.kv_byte_offset + Self.k_total_bytes
     )
 
     # Rope region (shared mode only): ceildiv(num_kv_stages, 2) buffers
@@ -201,8 +204,9 @@ struct SM100AttentionSMem[
         Self.config.num_kv_stages * (Self.k_stage_bytes + Self.v_stage_bytes)
     )
     comptime kv_bytes: Int = (
-        Self.k_total_bytes
-        + Self.rope_bytes if Self.config.use_shared_kv else Self.kv_stages_bytes
+        Self.k_total_bytes + Self.rope_bytes
+        if Self.config.use_shared_kv
+        else Self.kv_stages_bytes
     )
 
     # Correction region: 2 * WARPGROUP_SIZE Float32 entries (one slot per

@@ -132,8 +132,9 @@ struct KeysContainer[KeyEndType: DType = .uint32](ImplicitlyCopyable, Sized):
     @inline(.always)
     def add(mut self, key: StringSpan):
         var prev_end = (
-            0 if self.count
-            == 0 else self.keys_end.unsafe_offset(self.count - 1)[]
+            0
+            if self.count == 0
+            else self.keys_end.unsafe_offset(self.count - 1)[]
         )
         var key_length = key.byte_length()
         var new_end = prev_end + Scalar[Self.KeyEndType](key_length)
@@ -188,8 +189,8 @@ struct KeysContainer[KeyEndType: DType = .uint32](ImplicitlyCopyable, Sized):
             return StringSpan(
                 unsafe_from_utf8=Span(unsafe_ptr=keys_ptr, length=0)
             )
-        var start = 0 if index == 0 else Int(
-            self.keys_end.unsafe_offset(index - 1)[]
+        var start = (
+            0 if index == 0 else Int(self.keys_end.unsafe_offset(index - 1)[])
         )
         var length = Int(self.keys_end.unsafe_offset(index)[]) - start
         return StringSpan(
@@ -251,8 +252,10 @@ struct StringDict[
             self.capacity = 8
         else:
             var icapacity = Int64(capacity)
-            self.capacity = capacity if pop_count(icapacity) == 1 else 1 << Int(
-                bit_width(icapacity)
+            self.capacity = (
+                capacity
+                if pop_count(icapacity) == 1
+                else 1 << Int(bit_width(icapacity))
             )
         self.keys = KeysContainer[Self.KeyOffsetType](capacity)
 
@@ -648,8 +651,8 @@ def bench_string_dict_init_with_long_keys[
 def validate_dicts(
     file_name: String = "UN_charter_EN.txt", small_keys: Bool = True
 ) raises:
-    var keys = make_small_keys(file_name) if small_keys else make_long_keys(
-        file_name
+    var keys = (
+        make_small_keys(file_name) if small_keys else make_long_keys(file_name)
     )
     print(
         "Number of keys:",

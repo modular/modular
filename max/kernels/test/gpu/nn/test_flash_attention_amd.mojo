@@ -98,9 +98,11 @@ def test[
         for i in range(num_keys):
             var is_first_tile = i < 128
             var k_val = k_large if is_first_tile else k_small
-            var v_val = Scalar[qkv_type](1.0) if is_first_tile else Scalar[
-                qkv_type
-            ](-1.0)
+            var v_val = (
+                Scalar[qkv_type](1.0)
+                if is_first_tile
+                else Scalar[qkv_type](-1.0)
+            )
             for h in range(kv_num_heads):
                 for j in range(depth):
                     k_ptr[(i * kv_num_heads + h) * depth + j] = k_val

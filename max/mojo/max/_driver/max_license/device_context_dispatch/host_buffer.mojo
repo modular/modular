@@ -382,9 +382,11 @@ struct HostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
         # parent's view uses a zero-byte allocation instead, as `DeviceBuffer`
         # does; both are released with `free_sync`.
         var context = self._impl._inner[]._buffer._context
-        var buffer = context[].alloc_sync(
-            0
-        ) if addr == 0 else context[].wrap_memory(addr, UInt64(byte_size))
+        var buffer = (
+            context[].alloc_sync(0)
+            if addr == 0
+            else context[].wrap_memory(addr, UInt64(byte_size))
+        )
         return HostBuffer[view_type](
             _impl=_HALHostBuffer[view_type](
                 self._impl._ctx,

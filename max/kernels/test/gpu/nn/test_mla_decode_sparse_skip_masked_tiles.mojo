@@ -135,9 +135,11 @@ def agreement[
         dot += a * r
         norm_a += a * a
         norm_r += r * r
-    var cosine = dot / sqrt(
-        norm_a * norm_r
-    ) if norm_a * norm_r > 0 else Float64(norm_a == norm_r)
+    var cosine = (
+        dot / sqrt(norm_a * norm_r)
+        if norm_a * norm_r > 0
+        else Float64(norm_a == norm_r)
+    )
     return (max_err, cosine)
 
 
@@ -412,8 +414,9 @@ def _run_case_impl[
         topk_lengths=maybe_null_pointer[per_token_lengths](
             lengths_device.unsafe_ptr()
         ),
-        num_partitions_in=Optional[Int](forced_np) if forced_np
-        > 0 else Optional[Int](None),
+        num_partitions_in=Optional[Int](forced_np)
+        if forced_np > 0
+        else Optional[Int](None),
     )
 
     comptime if canary_head >= 0:

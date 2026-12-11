@@ -138,16 +138,17 @@ comptime _tile_layout_k_major[
             Idx[
                 (k_dim // _gran[dtype, swizzle_mode])
                 * _CM_NUM_ROWS
-                * _gran[dtype, swizzle_mode] if page_dense else _CM_NUM_ROWS
                 * _gran[dtype, swizzle_mode]
+                if page_dense
+                else _CM_NUM_ROWS * _gran[dtype, swizzle_mode]
             ],
         ),
         Coord(
             Idx[1],
             Idx[
-                _CM_NUM_ROWS
-                * _gran[dtype, swizzle_mode] if page_dense else mn_dim
-                * _gran[dtype, swizzle_mode]
+                _CM_NUM_ROWS * _gran[dtype, swizzle_mode]
+                if page_dense
+                else mn_dim * _gran[dtype, swizzle_mode]
             ],
         ),
     ),

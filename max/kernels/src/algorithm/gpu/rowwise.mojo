@@ -908,7 +908,9 @@ def pjoin[
             # never launches on Metal (gated in `launch`), but the phased
             # split-K params still instantiate this.
             comptime _finish_ordering = (
-                Ordering.release if _SPLITK_ROW_TIER_TUNED else (
+                Ordering.release
+                if _SPLITK_ROW_TIER_TUNED
+                else (
                     Ordering.relaxed if is_apple_gpu() else Ordering.sequential
                 )
             )
@@ -1691,7 +1693,9 @@ def _launch[
         _TILED_MIN_ROWS_NVIDIA if is_nvidia_device else _TILED_MIN_ROWS_DEFAULT
     )
     comptime tiled_row_size_cutoff = (
-        _ROW_SIZE_CUTOFF_NVIDIA if is_nvidia_device else _ROW_SIZE_CUTOFF_DEFAULT
+        _ROW_SIZE_CUTOFF_NVIDIA
+        if is_nvidia_device
+        else _ROW_SIZE_CUTOFF_DEFAULT
     )
 
     var shape_il = coord_to_index_list(shape)
@@ -1928,8 +1932,10 @@ def _launch[
         _WARP_TIER_CHUNK_CAP_EXPENSIVE if heavy_reduce else _WARP_TIER_CHUNK_CAP
     )
     var warp_max = (
-        warp_size * effective_simd * simd_chunk_cap
-    ) if warp_simd else warp_size * scalar_chunk_cap
+        (warp_size * effective_simd * simd_chunk_cap)
+        if warp_simd
+        else warp_size * scalar_chunk_cap
+    )
     if row_size <= warp_max:
         comptime WARP_BLOCK_SIZE = warp_size * WARP_BLOCK_WARPS
         var num_blocks = min(

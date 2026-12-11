@@ -2396,9 +2396,9 @@ struct Grouped1D1DMatmulKernel[
                                         sfb_smem_tile._storage.unsafe_offset(
                                             smem_offset
                                         ),
-                                        src_size=Int32(
-                                            copy_size
-                                        ) if is_valid else Int32(0),
+                                        src_size=Int32(copy_size)
+                                        if is_valid
+                                        else Int32(0),
                                     )
 
                         # The barrier counts MMA_N producer arrivals.
@@ -2576,9 +2576,11 @@ struct Grouped1D1DMatmulKernel[
                     for i in range(lane, _num_active_experts, WARP_SIZE):
                         var eid = expert_ids[i][0]
                         sched_expert_ids[i] = eid
-                        sched_expert_scales[i] = expert_scales[Int(eid)][
-                            0
-                        ] if eid >= 0 else Float32(1.0)
+                        sched_expert_scales[i] = (
+                            expert_scales[Int(eid)][0]
+                            if eid >= 0
+                            else Float32(1.0)
+                        )
 
                 # --- Steady-state: use SMEM cache (fast) ---
                 # warp.broadcast() is shuffle_idx with full mask — it includes
@@ -3295,10 +3297,12 @@ struct Grouped1D1DMatmulKernel[
         )
         comptime num_stages = (
             (
-                Self.MMA_N // stageN if Self.MMA_M
-                == 256 else Self.MMA_N // stageN // 2
-            ) if Self.cta_group
-            == 2 else Self.MMA_N // stageN
+                Self.MMA_N // stageN
+                if Self.MMA_M == 256
+                else Self.MMA_N // stageN // 2
+            )
+            if Self.cta_group == 2
+            else Self.MMA_N // stageN
         )
         comptime rep_frag_size = 4 * repeats
 

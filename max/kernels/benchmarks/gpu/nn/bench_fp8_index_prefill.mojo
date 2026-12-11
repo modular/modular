@@ -220,8 +220,10 @@ def _run_name[
     seq_dist: Int = 0,
     cache_cap: Int = 0,
 ) -> String:
-    var kind = String("fp8_index_score_amd_prefill") if _is_amd else String(
-        "fp8_index_score_sm100_prefill"
+    var kind = (
+        String("fp8_index_score_amd_prefill")
+        if _is_amd
+        else String("fp8_index_score_sm100_prefill")
     )
     if label.byte_length() > 0:
         kind += "/" + label

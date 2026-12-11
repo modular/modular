@@ -72,12 +72,14 @@ comptime VERIFY_REL_DIFF = 0.001
 comptime SHAPE = get_defined_int["shape", 0]()
 comptime N = 21504 if SHAPE == 0 else (28672 if SHAPE == 3 else 5376)
 comptime K = (
-    5376 if SHAPE
-    == 0 else (7168 if SHAPE == 1 else (5376 if SHAPE == 3 else 14336))
+    5376
+    if SHAPE == 0
+    else (7168 if SHAPE == 1 else (5376 if SHAPE == 3 else 14336))
 )
 comptime SHAPE_NAME = (
-    "qkv" if SHAPE
-    == 0 else ("out" if SHAPE == 1 else ("gate_up" if SHAPE == 3 else "down"))
+    "qkv"
+    if SHAPE == 0
+    else ("out" if SHAPE == 1 else ("gate_up" if SHAPE == 3 else "down"))
 )
 
 # --- config under test ------------------------------------------------------
@@ -110,10 +112,9 @@ comptime config = MatmulConfig[dtype, dtype, dtype, True](
     k_group_size=K_GROUP_SIZE,
     num_clc_pipeline_stages=NUM_CLC_PIPELINE_STAGES,
     num_accum_pipeline_stages=NUM_ACCUM_PIPELINE_STAGES,
-    num_pipeline_stages=Optional[Int](
-        NUM_PIPELINE_STAGES
-    ) if NUM_PIPELINE_STAGES
-    > 0 else None,
+    num_pipeline_stages=Optional[Int](NUM_PIPELINE_STAGES)
+    if NUM_PIPELINE_STAGES > 0
+    else None,
 )
 
 

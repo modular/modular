@@ -315,11 +315,13 @@ struct Attention[
     # across LDS banks. Excluded for warp-local (above) to keep the non-swizzled
     # writer/reader consistent.
     comptime _p_swizzle = (
-        Swizzle(3, 0, 3) if (
+        Swizzle(3, 0, 3)
+        if (
             Self._p_shared_memory_backed
             and Self.mma_shape[0] == 16
             and not Self._warp_local_p
-        ) else Optional[Swizzle](None)
+        )
+        else Optional[Swizzle](None)
     )
 
     # Raw FP8 cast (no clamp / NaN scrub) is safe whenever the values fed
@@ -432,14 +434,17 @@ struct Attention[
         ]()
     )
     comptime _k_smem_size = Self.BN * (
-        Self._k_smem_blocks
-        * Self._bk_smem if Self.amd_structured_config.full_kv else Self.BK
+        Self._k_smem_blocks * Self._bk_smem
+        if Self.amd_structured_config.full_kv
+        else Self.BK
     ) * (
-        2 if (
+        2
+        if (
             Self.amd_structured_config.double_buffer
             or Self.amd_structured_config.double_buffer_k_only
             or Self.mla_dma_warp
-        ) else 1
+        )
+        else 1
     )
     # V SMEM must cover the wider of K depth and output depth: MLA prefill has
     # depth=qk_nope < output_depth=v_head_dim (GLM 192<256), or V truncates.
@@ -683,19 +688,23 @@ struct Attention[
         self.out_reg_buffer.zero()
 
         self.k_smem_ptr = unsafe_stack_allocation[
-            Self._max_kv_smem_size if Self.amd_structured_config.shared_kv else Self._k_smem_size,
+            Self._max_kv_smem_size
+            if Self.amd_structured_config.shared_kv
+            else Self._k_smem_size,
             Self.k_t.dtype,
             address_space=.shared,
             alignment=Self._smem_alignment,
         ]()
-        self.v_smem_ptr = self.k_smem_ptr.unsafe_bitcast[
-            Scalar[Self.v_t.dtype]
-        ]() if Self.amd_structured_config.shared_kv else unsafe_stack_allocation[
-            Self._v_smem_size,
-            Self.v_t.dtype,
-            address_space=.shared,
-            alignment=Self._smem_alignment,
-        ]()
+        self.v_smem_ptr = (
+            self.k_smem_ptr.unsafe_bitcast[Scalar[Self.v_t.dtype]]()
+            if Self.amd_structured_config.shared_kv
+            else unsafe_stack_allocation[
+                Self._v_smem_size,
+                Self.v_t.dtype,
+                address_space=.shared,
+                alignment=Self._smem_alignment,
+            ]()
+        )
 
         self.warp_scratch_ptr = unsafe_stack_allocation[
             Self._warp_scratch_size,
@@ -800,9 +809,9 @@ struct Attention[
         self.batch_idx = batch_idx
 
         comptime scaling_factor = (
-            log2e if (
-                Self.use_exp2 and (not Self.mask_t.apply_log2e_after_mask)
-            ) else Scalar[Self.accum_type](1)
+            log2e
+            if (Self.use_exp2 and (not Self.mask_t.apply_log2e_after_mask))
+            else Scalar[Self.accum_type](1)
         )
         var scale_log2e: Scalar[Self.accum_type] = (
             scale.cast[Self.accum_type]() * scaling_factor

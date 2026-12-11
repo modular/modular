@@ -142,8 +142,9 @@ struct HopperMatmulSM90Kernel_SMem[
             Coord(
                 Idx[1],
                 Idx[
-                    0 if BK_ * size_of[dtype]() // sb
-                    == 1 else BM_ * (sb // size_of[dtype]())
+                    0
+                    if BK_ * size_of[dtype]() // sb == 1
+                    else BM_ * (sb // size_of[dtype]())
                 ],
             ),
         ),
@@ -1033,8 +1034,9 @@ struct HopperMatmulSM90Kernel[
             )
 
             var output_reg_tile = (
-                final_c_reg_tile if Self.a_type
-                == .float8_e4m3fn else c_reg_tile
+                final_c_reg_tile
+                if Self.a_type == .float8_e4m3fn
+                else c_reg_tile
             )
 
             Self.consumer_output[
@@ -1256,8 +1258,9 @@ struct HopperMatmulSM90Kernel[
                 )
 
                 var output_reg_tile = (
-                    final_c_reg_tile if Self.a_type
-                    == .float8_e4m3fn else c_reg_tile
+                    final_c_reg_tile
+                    if Self.a_type == .float8_e4m3fn
+                    else c_reg_tile
                 )
 
                 scheduler.reduction(
@@ -1461,14 +1464,14 @@ struct HopperMatmulSM90Kernel[
 
             if warp_id == 0 and lane_predicate and not skip_matmul:
                 var m_coord = (
-                    block_idx.y * Self.BM if CLUSTER_N
-                    > 1 else Int(a_start_row)
-                    + Int(block_idx_swizzle[1]) * Self.BM
+                    block_idx.y * Self.BM
+                    if CLUSTER_N > 1
+                    else Int(a_start_row) + Int(block_idx_swizzle[1]) * Self.BM
                 )
                 var n_coord = (
-                    block_idx.x * Self.BN if CLUSTER_M
-                    > 1 else Int(b_start_row)
-                    + Int(block_idx_swizzle[0]) * Self.BN
+                    block_idx.x * Self.BN
+                    if CLUSTER_M > 1
+                    else Int(b_start_row) + Int(block_idx_swizzle[0]) * Self.BN
                 )
 
                 if warp_id == 0 and lane_predicate:
@@ -1506,8 +1509,9 @@ struct HopperMatmulSM90Kernel[
                 _ = c_reg_tile.fill(0.0)
 
             var output_reg_tile = (
-                final_c_reg_tile if Self.a_type
-                == .float8_e4m3fn else c_reg_tile
+                final_c_reg_tile
+                if Self.a_type == .float8_e4m3fn
+                else c_reg_tile
             )
 
             # C tile for current expert.

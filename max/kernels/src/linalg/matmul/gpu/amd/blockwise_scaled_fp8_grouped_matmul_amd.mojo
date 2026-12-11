@@ -441,8 +441,9 @@ def blockwise_scaled_fp8_grouped_matmul_amd[
     # covers every tile for any grid.y); size it from this call's token count.
     var etm = Int(a.dim[0]())
     var m_cap = (
-        etm if decode_grid_m_cap > 0
-        and etm <= decode_grid_m_cap else min(max_num_tokens_per_expert, etm)
+        etm
+        if decode_grid_m_cap > 0 and etm <= decode_grid_m_cap
+        else min(max_num_tokens_per_expert, etm)
     )
     if m_cap <= 0:
         return

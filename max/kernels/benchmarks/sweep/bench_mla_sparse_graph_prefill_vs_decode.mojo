@@ -1310,9 +1310,9 @@ def main() raises:
             )
             var packed = PackedLatent(
                 ctx,
-                table.rows() if arm_enabled[
-                    "sweep_cache", CACHE_NVFP4
-                ]() else PAGE_SIZE,
+                table.rows()
+                if arm_enabled["sweep_cache", CACHE_NVFP4]()
+                else PAGE_SIZE,
                 PAGE_SIZE,
                 seed=0,
                 permute_scales=False,

@@ -1711,8 +1711,9 @@ def blackwell_block_scaled_tma_umma_warp_specialized_kernel[
         # Warp-wide: all MMA_N * num_sf_k_tiles lanes are active.
         # Sequential: only MMA_N lanes are active.
         comptime cpasync_arrive_count = (
-            MMA_N * config.num_sf_k_tiles if MMA_N * config.num_sf_k_tiles
-            <= 32 else MMA_N
+            MMA_N * config.num_sf_k_tiles
+            if MMA_N * config.num_sf_k_tiles <= 32
+            else MMA_N
         )
         sfb_pipeline.init_mbars(
             Int32(cpasync_arrive_count),

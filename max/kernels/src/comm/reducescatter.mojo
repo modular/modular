@@ -1091,9 +1091,13 @@ def _reducescatter_p2p[
     # reproduce it exactly.
     comptime _accum_type = get_accum_type[dtype]()
     var res_base = config_for_grid.rank_start(loc_rank)
-    var res_ptr_local = residuals.value()[my_rank] if has_residual else rebind[
-        ImmPointer[Scalar[dtype], ImmAnyOrigin]
-    ](list_of_in_bufs[0].unsafe_ptr())
+    var res_ptr_local = (
+        residuals.value()[my_rank]
+        if has_residual
+        else rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
+            list_of_in_bufs[0].unsafe_ptr()
+        )
+    )
 
     def default_output_lambda[
         _dtype: DType,
@@ -1302,10 +1306,9 @@ def _reducescatter_plan[
     # act as reduce relays for the partner and the pair shares one barrier, so
     # returning here would hang the partner.
     comptime _empty_scan = (
-        2
-        * group_size if _relay_pairs[ngpus, group_size](
-            ctx.default_device_info.version
-        ) else group_size
+        2 * group_size
+        if _relay_pairs[ngpus, group_size](ctx.default_device_info.version)
+        else group_size
     )
     var scan_start = ualign_down(global_rank, _empty_scan)
     var pair_empty = True
@@ -1377,12 +1380,13 @@ def _reducescatter_plan[
             type_of(output_layout).rank == 2
         ), "axis >= 0 requires 2D output buffer"
         var n_units = config_check.rank_units(loc_rank)
-        var expected_rows = n_units if axis == 0 else Int(
-            input_buffers[group_start].dim[0]()
+        var expected_rows = (
+            n_units if axis == 0 else Int(input_buffers[group_start].dim[0]())
         )
         var expected_cols = (
-            Int(input_buffers[group_start].dim[1]()) if axis
-            == 0 else n_units * simd_width
+            Int(input_buffers[group_start].dim[1]())
+            if axis == 0
+            else n_units * simd_width
         )
         var out_rows = Int(output_layout.shape[0]())
         var out_cols = Int(output_layout.shape[1]())

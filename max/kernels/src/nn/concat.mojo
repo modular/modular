@@ -114,10 +114,9 @@ def preferred_simd_width[dtype: DType]() -> Int:
     """
     comptime target = default_accelerator()
     return (
-        32
-        // size_of[dtype]() if target._is_arch["sm_100a"]() else simd_width_of[
-            dtype, target=target
-        ]()
+        32 // size_of[dtype]()
+        if target._is_arch["sm_100a"]()
+        else simd_width_of[dtype, target=target]()
     )
 
 

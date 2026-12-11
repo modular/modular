@@ -158,9 +158,11 @@ def _run_paged_mha[
         var is_valid = tok < total_keys
         for kh in range(head_kv):
             for d in range(head_dim):
-                var val = kv_rand[
-                    (tok * head_kv + kh) * head_dim + d
-                ] if is_valid else garbage_tail.cast[dtype]()
+                var val = (
+                    kv_rand[(tok * head_kv + kh) * head_dim + d]
+                    if is_valid
+                    else garbage_tail.cast[dtype]()
+                )
                 var k_off = (
                     (
                         ((page * 2 + 0) * NUM_LAYERS + LAYER_IDX) * PAGE_SIZE

@@ -388,9 +388,9 @@ def test_conv3d_im2col_multi_tile[
         Coord(dilation[0], dilation[1], dilation[2]),
         1,
     )
-    var scale = Scalar[accum_dtype](2.0) if with_epilogue else Scalar[
-        accum_dtype
-    ](1.0)
+    var scale = (
+        Scalar[accum_dtype](2.0) if with_epilogue else Scalar[accum_dtype](1.0)
+    )
     for i in range(output_size):
         output_ref_host[i] = (output_ref_accum_host[i] * scale).cast[dtype]()
 
@@ -548,9 +548,9 @@ def test_conv2d_im2col_multi_tile[
         Coord(1, dilation[0], dilation[1]),
         1,
     )
-    var scale = Scalar[accum_dtype](2.0) if with_epilogue else Scalar[
-        accum_dtype
-    ](1.0)
+    var scale = (
+        Scalar[accum_dtype](2.0) if with_epilogue else Scalar[accum_dtype](1.0)
+    )
     for i in range(output_size):
         output_ref_host[i] = (output_ref_accum_host[i] * scale).cast[dtype]()
 
@@ -919,9 +919,9 @@ def test_conv3d_1x1x1_matmul_direct[
         dilation,
         1,
     )
-    var scale = Scalar[accum_dtype](2.0) if with_epilogue else Scalar[
-        accum_dtype
-    ](1.0)
+    var scale = (
+        Scalar[accum_dtype](2.0) if with_epilogue else Scalar[accum_dtype](1.0)
+    )
     for i in range(output_size):
         output_ref_host[i] = (output_ref_accum_host[i] * scale).cast[dtype]()
 

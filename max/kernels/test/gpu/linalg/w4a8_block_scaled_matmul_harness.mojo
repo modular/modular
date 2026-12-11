@@ -207,8 +207,9 @@ def run_w4a8_block_scaled_matmul[
 
     comptime default_accum_stages = 1 if mma_n in (192, 256) else 2
     comptime accum_stages = (
-        num_accum_pipeline_stages if num_accum_pipeline_stages
-        > 0 else default_accum_stages
+        num_accum_pipeline_stages
+        if num_accum_pipeline_stages > 0
+        else default_accum_stages
     )
     comptime config = BlockScaledMatmulConfig[
         a_type, b_type, C_DTYPE, SF_DTYPE, SF_DTYPE, True

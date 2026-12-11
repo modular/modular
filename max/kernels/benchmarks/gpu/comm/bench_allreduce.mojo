@@ -84,9 +84,9 @@ def bench_reduce[
     # PDL is a launch attribute, not a kernel change, so the sweep toggles it
     # here rather than in the collective.
     comptime pdl_level = (
-        PDLLevel.ON if get_defined_bool[
-            "ALLREDUCE_PDL", False
-        ]() else PDLLevel.OFF
+        PDLLevel.ON
+        if get_defined_bool["ALLREDUCE_PDL", False]()
+        else PDLLevel.OFF
     )
 
     var name = String(

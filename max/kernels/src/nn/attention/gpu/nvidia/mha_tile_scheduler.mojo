@@ -274,8 +274,9 @@ struct MHATileSummary[ValidLengthType: OptionalPointer](
         var prompt_idx, head_idx = divmod(quotient, num_heads)
         # Switch the traverse direction in prompt for odd head.
         prompt_tile_idx = (
-            prompt_tile_idx if head_idx % 2
-            == 0 else self.max_num_prompt_tiles - 1 - prompt_tile_idx
+            prompt_tile_idx
+            if head_idx % 2 == 0
+            else self.max_num_prompt_tiles - 1 - prompt_tile_idx
         )
 
         return (prompt_tile_idx, head_idx, prompt_idx)

@@ -329,9 +329,9 @@ def _unpack_weights[
             comptime for col in range(tile_n):
                 b_correction_ptr.unsafe_store(
                     simd_width * col,
-                    -b_column_sums[
-                        col
-                    ] if CompilationTarget.has_vnni() else b_column_sums[col],
+                    -b_column_sums[col]
+                    if CompilationTarget.has_vnni()
+                    else b_column_sums[col],
                 )
 
             b_correction_ptr = b_correction_ptr.unsafe_offset(
@@ -1130,13 +1130,15 @@ def _matmul_qint4_m_any[
                 # accumulator.
                 comptime needs_correction = aq_type.is_unsigned()
 
-                var b_correction_buf = unsafe_stack_allocation[
-                    k_batch_groups * tile_n * simd_width,
-                    DType.int32,
-                    alignment=alignment,
-                ]() if needs_correction else MutPointer[
-                    Int32, MutUntrackedOrigin
-                ].unsafe_dangling()
+                var b_correction_buf = (
+                    unsafe_stack_allocation[
+                        k_batch_groups * tile_n * simd_width,
+                        DType.int32,
+                        alignment=alignment,
+                    ]()
+                    if needs_correction
+                    else MutPointer[Int32, MutUntrackedOrigin].unsafe_dangling()
+                )
 
                 _unpack_weights[
                     group_size,

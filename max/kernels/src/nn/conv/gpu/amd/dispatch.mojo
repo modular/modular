@@ -836,7 +836,8 @@ def dispatch_amd_4wave_conv2d[
         # Use BK64 only for measured 3x3 families. Unmeasured shapes retain
         # the kernel's BK128 default.
         comptime _BK_heuristic = (
-            64 if (
+            64
+            if (
                 (
                     _C_in == 96
                     and _C_out == 96
@@ -854,7 +855,8 @@ def dispatch_amd_4wave_conv2d[
                 )
             )
             and _R == 3
-            and _S == 3 else 128
+            and _S == 3
+            else 128
         )
         comptime _BK_chosen = (
             block_k_override if block_k_override > 0 else _BK_heuristic
@@ -989,14 +991,14 @@ def dispatch_amd_4wave_conv2d[
                         has_compute_fn=has_compute_fn,
                         block_k_override=_BK_chosen,
                         block_m_override=(
-                            64 if (
-                                _use_384_rule or _use_c96_rule
-                            ) else block_m_override
+                            64
+                            if (_use_384_rule or _use_c96_rule)
+                            else block_m_override
                         ),
                         block_n_override=(
-                            64 if _use_384_rule else (
-                                128 if _use_c96_rule else block_n_override
-                            )
+                            64
+                            if _use_384_rule
+                            else (128 if _use_c96_rule else block_n_override)
                         ),
                         H=_H_static,
                         W=_W_static,

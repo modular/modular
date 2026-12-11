@@ -595,19 +595,19 @@ def _swiglu_epilogue_gmem[
                 # u0 and u1 share the same H-row (h_row_top) → same bias values.
                 var own_u0 = upper_frag_partial[r1 * 4 + 0]
                 var prt_u0 = warp.shuffle_xor(own_u0, UInt32(4))
-                var gate_u0 = Float32(own_u0) if lane_row_is_even else Float32(
-                    prt_u0
+                var gate_u0 = (
+                    Float32(own_u0) if lane_row_is_even else Float32(prt_u0)
                 )
-                var up_u0 = Float32(prt_u0) if lane_row_is_even else Float32(
-                    own_u0
+                var up_u0 = (
+                    Float32(prt_u0) if lane_row_is_even else Float32(own_u0)
                 )
                 var own_u1 = upper_frag_partial[r1 * 4 + 1]
                 var prt_u1 = warp.shuffle_xor(own_u1, UInt32(4))
-                var gate_u1 = Float32(own_u1) if lane_row_is_even else Float32(
-                    prt_u1
+                var gate_u1 = (
+                    Float32(own_u1) if lane_row_is_even else Float32(prt_u1)
                 )
-                var up_u1 = Float32(prt_u1) if lane_row_is_even else Float32(
-                    own_u1
+                var up_u1 = (
+                    Float32(prt_u1) if lane_row_is_even else Float32(own_u1)
                 )
                 comptime if config.use_bias:
                     var bias_gate_top = Float32(bias_smem_ptr[bias_base])
@@ -640,20 +640,20 @@ def _swiglu_epilogue_gmem[
                 # u2 and u3 share h_row_bu → same bias values.
                 var own_u2 = upper_frag_partial[r1 * 4 + 2]
                 var prt_u2 = warp.shuffle_xor(own_u2, UInt32(4))
-                var gate_u2 = Float32(own_u2) if lane_row_is_even else Float32(
-                    prt_u2
+                var gate_u2 = (
+                    Float32(own_u2) if lane_row_is_even else Float32(prt_u2)
                 )
-                var up_u2 = Float32(prt_u2) if lane_row_is_even else Float32(
-                    own_u2
+                var up_u2 = (
+                    Float32(prt_u2) if lane_row_is_even else Float32(own_u2)
                 )
                 var h_row_bu = h_row_top + 4
                 var own_u3 = upper_frag_partial[r1 * 4 + 3]
                 var prt_u3 = warp.shuffle_xor(own_u3, UInt32(4))
-                var gate_u3 = Float32(own_u3) if lane_row_is_even else Float32(
-                    prt_u3
+                var gate_u3 = (
+                    Float32(own_u3) if lane_row_is_even else Float32(prt_u3)
                 )
-                var up_u3 = Float32(prt_u3) if lane_row_is_even else Float32(
-                    own_u3
+                var up_u3 = (
+                    Float32(prt_u3) if lane_row_is_even else Float32(own_u3)
                 )
                 comptime if config.use_bias:
                     var bias_gate_bu = Float32(bias_smem_ptr[bias_base + 8])
@@ -690,20 +690,20 @@ def _swiglu_epilogue_gmem[
                     # l0 and l1 share h_row_tl → same bias values.
                     var own_l0 = lower_frag_partial[r1 * 4 + 0]
                     var prt_l0 = warp.shuffle_xor(own_l0, UInt32(4))
-                    var gate_l0 = Float32(
-                        own_l0
-                    ) if lane_row_is_even else Float32(prt_l0)
-                    var up_l0 = Float32(
-                        prt_l0
-                    ) if lane_row_is_even else Float32(own_l0)
+                    var gate_l0 = (
+                        Float32(own_l0) if lane_row_is_even else Float32(prt_l0)
+                    )
+                    var up_l0 = (
+                        Float32(prt_l0) if lane_row_is_even else Float32(own_l0)
+                    )
                     var own_l1 = lower_frag_partial[r1 * 4 + 1]
                     var prt_l1 = warp.shuffle_xor(own_l1, UInt32(4))
-                    var gate_l1 = Float32(
-                        own_l1
-                    ) if lane_row_is_even else Float32(prt_l1)
-                    var up_l1 = Float32(
-                        prt_l1
-                    ) if lane_row_is_even else Float32(own_l1)
+                    var gate_l1 = (
+                        Float32(own_l1) if lane_row_is_even else Float32(prt_l1)
+                    )
+                    var up_l1 = (
+                        Float32(prt_l1) if lane_row_is_even else Float32(own_l1)
+                    )
                     comptime if config.use_bias:
                         var bias_gate_tl = Float32(
                             bias_smem_ptr[bias_base + 16]
@@ -737,20 +737,20 @@ def _swiglu_epilogue_gmem[
                     # l2 and l3 share h_row_bl → same bias values.
                     var own_l2 = lower_frag_partial[r1 * 4 + 2]
                     var prt_l2 = warp.shuffle_xor(own_l2, UInt32(4))
-                    var gate_l2 = Float32(
-                        own_l2
-                    ) if lane_row_is_even else Float32(prt_l2)
-                    var up_l2 = Float32(
-                        prt_l2
-                    ) if lane_row_is_even else Float32(own_l2)
+                    var gate_l2 = (
+                        Float32(own_l2) if lane_row_is_even else Float32(prt_l2)
+                    )
+                    var up_l2 = (
+                        Float32(prt_l2) if lane_row_is_even else Float32(own_l2)
+                    )
                     var own_l3 = lower_frag_partial[r1 * 4 + 3]
                     var prt_l3 = warp.shuffle_xor(own_l3, UInt32(4))
-                    var gate_l3 = Float32(
-                        own_l3
-                    ) if lane_row_is_even else Float32(prt_l3)
-                    var up_l3 = Float32(
-                        prt_l3
-                    ) if lane_row_is_even else Float32(own_l3)
+                    var gate_l3 = (
+                        Float32(own_l3) if lane_row_is_even else Float32(prt_l3)
+                    )
+                    var up_l3 = (
+                        Float32(prt_l3) if lane_row_is_even else Float32(own_l3)
+                    )
                     comptime if config.use_bias:
                         var bias_gate_bl = Float32(
                             bias_smem_ptr[bias_base + 24]
@@ -943,8 +943,9 @@ def _swiglu_epilogue_smem_tma[
     comptime c_out_smem_inner = BM // 2 if AB_swapped else HalfN
     comptime c_out_pair_tile_elems = OutputM * c_out_smem_inner
     comptime c_out_tile_elems = (
-        2
-        * c_out_pair_tile_elems if _is_layout_b_swap else c_out_pair_tile_elems
+        2 * c_out_pair_tile_elems
+        if _is_layout_b_swap
+        else c_out_pair_tile_elems
     )
     comptime num_output_warps = 4
 
@@ -1016,18 +1017,22 @@ def _swiglu_epilogue_smem_tma[
                 var m_col_b = m_col_a + 1
 
                 var pair_base = (
-                    buf_base.unsafe_offset(
-                        UInt32(warp_id // 2) * UInt32(c_out_pair_tile_elems)
+                    (
+                        buf_base.unsafe_offset(
+                            UInt32(warp_id // 2) * UInt32(c_out_pair_tile_elems)
+                        )
                     )
-                ) if _is_layout_b_swap else buf_base
+                    if _is_layout_b_swap
+                    else buf_base
+                )
 
                 var own_ua = upper_frag_partial[r * 4 + 0]
                 var prt_ua = warp.shuffle_xor(own_ua, UInt32(4))
-                var gate_ua = Float32(own_ua) if lane_row_is_even else Float32(
-                    prt_ua
+                var gate_ua = (
+                    Float32(own_ua) if lane_row_is_even else Float32(prt_ua)
                 )
-                var up_ua = Float32(prt_ua) if lane_row_is_even else Float32(
-                    own_ua
+                var up_ua = (
+                    Float32(prt_ua) if lane_row_is_even else Float32(own_ua)
                 )
                 comptime if config.use_bias:
                     if lane_row_is_even:
@@ -1042,11 +1047,11 @@ def _swiglu_epilogue_smem_tma[
 
                 var own_ub = upper_frag_partial[r * 4 + 1]
                 var prt_ub = warp.shuffle_xor(own_ub, UInt32(4))
-                var gate_ub = Float32(own_ub) if lane_row_is_even else Float32(
-                    prt_ub
+                var gate_ub = (
+                    Float32(own_ub) if lane_row_is_even else Float32(prt_ub)
                 )
-                var up_ub = Float32(prt_ub) if lane_row_is_even else Float32(
-                    own_ub
+                var up_ub = (
+                    Float32(prt_ub) if lane_row_is_even else Float32(own_ub)
                 )
                 comptime if config.use_bias:
                     if lane_row_is_even:
@@ -1061,11 +1066,11 @@ def _swiglu_epilogue_smem_tma[
 
                 var own_uc = upper_frag_partial[r * 4 + 2]
                 var prt_uc = warp.shuffle_xor(own_uc, UInt32(4))
-                var gate_uc = Float32(own_uc) if lane_row_is_even else Float32(
-                    prt_uc
+                var gate_uc = (
+                    Float32(own_uc) if lane_row_is_even else Float32(prt_uc)
                 )
-                var up_uc = Float32(prt_uc) if lane_row_is_even else Float32(
-                    own_uc
+                var up_uc = (
+                    Float32(prt_uc) if lane_row_is_even else Float32(own_uc)
                 )
                 comptime if config.use_bias:
                     if lane_row_is_even:
@@ -1082,11 +1087,11 @@ def _swiglu_epilogue_smem_tma[
 
                 var own_ud = upper_frag_partial[r * 4 + 3]
                 var prt_ud = warp.shuffle_xor(own_ud, UInt32(4))
-                var gate_ud = Float32(own_ud) if lane_row_is_even else Float32(
-                    prt_ud
+                var gate_ud = (
+                    Float32(own_ud) if lane_row_is_even else Float32(prt_ud)
                 )
-                var up_ud = Float32(prt_ud) if lane_row_is_even else Float32(
-                    own_ud
+                var up_ud = (
+                    Float32(prt_ud) if lane_row_is_even else Float32(own_ud)
                 )
                 comptime if config.use_bias:
                     if lane_row_is_even:
@@ -1104,12 +1109,12 @@ def _swiglu_epilogue_smem_tma[
                 comptime if is_lower_frag_required:
                     var own_la = lower_frag_partial[r * 4 + 0]
                     var prt_la = warp.shuffle_xor(own_la, UInt32(4))
-                    var gate_la = Float32(
-                        own_la
-                    ) if lane_row_is_even else Float32(prt_la)
-                    var up_la = Float32(
-                        prt_la
-                    ) if lane_row_is_even else Float32(own_la)
+                    var gate_la = (
+                        Float32(own_la) if lane_row_is_even else Float32(prt_la)
+                    )
+                    var up_la = (
+                        Float32(prt_la) if lane_row_is_even else Float32(own_la)
+                    )
                     comptime if config.use_bias:
                         if lane_row_is_even:
                             gate_la += Float32(
@@ -1128,12 +1133,12 @@ def _swiglu_epilogue_smem_tma[
 
                     var own_lb = lower_frag_partial[r * 4 + 1]
                     var prt_lb = warp.shuffle_xor(own_lb, UInt32(4))
-                    var gate_lb = Float32(
-                        own_lb
-                    ) if lane_row_is_even else Float32(prt_lb)
-                    var up_lb = Float32(
-                        prt_lb
-                    ) if lane_row_is_even else Float32(own_lb)
+                    var gate_lb = (
+                        Float32(own_lb) if lane_row_is_even else Float32(prt_lb)
+                    )
+                    var up_lb = (
+                        Float32(prt_lb) if lane_row_is_even else Float32(own_lb)
+                    )
                     comptime if config.use_bias:
                         if lane_row_is_even:
                             gate_lb += Float32(
@@ -1152,12 +1157,12 @@ def _swiglu_epilogue_smem_tma[
 
                     var own_lc = lower_frag_partial[r * 4 + 2]
                     var prt_lc = warp.shuffle_xor(own_lc, UInt32(4))
-                    var gate_lc = Float32(
-                        own_lc
-                    ) if lane_row_is_even else Float32(prt_lc)
-                    var up_lc = Float32(
-                        prt_lc
-                    ) if lane_row_is_even else Float32(own_lc)
+                    var gate_lc = (
+                        Float32(own_lc) if lane_row_is_even else Float32(prt_lc)
+                    )
+                    var up_lc = (
+                        Float32(prt_lc) if lane_row_is_even else Float32(own_lc)
+                    )
                     comptime if config.use_bias:
                         if lane_row_is_even:
                             gate_lc += Float32(
@@ -1176,12 +1181,12 @@ def _swiglu_epilogue_smem_tma[
 
                     var own_ld = lower_frag_partial[r * 4 + 3]
                     var prt_ld = warp.shuffle_xor(own_ld, UInt32(4))
-                    var gate_ld = Float32(
-                        own_ld
-                    ) if lane_row_is_even else Float32(prt_ld)
-                    var up_ld = Float32(
-                        prt_ld
-                    ) if lane_row_is_even else Float32(own_ld)
+                    var gate_ld = (
+                        Float32(own_ld) if lane_row_is_even else Float32(prt_ld)
+                    )
+                    var up_ld = (
+                        Float32(prt_ld) if lane_row_is_even else Float32(own_ld)
+                    )
                     comptime if config.use_bias:
                         if lane_row_is_even:
                             gate_ld += Float32(
@@ -1443,9 +1448,9 @@ struct SwiGLUKernelConstants[
     ) else Self.BM
     comptime _c_tma_inner_native = Self.BM // 2 if Self.AB_swapped else Self.HalfN
     comptime c_tma_inner = (
-        max(
-            Self._c_tma_inner_native, 8
-        ) if Self.config.register_swiglu else Self._c_tma_inner_native
+        max(Self._c_tma_inner_native, 8)
+        if Self.config.register_swiglu
+        else Self._c_tma_inner_native
     )
     comptime CTileLayout = static_row_major[Self.c_store_m, Self.c_tma_inner]
     comptime CDescLayout = static_row_major[Self.c_store_m, Self.c_tma_inner]
@@ -1462,16 +1467,16 @@ struct SwiGLUKernelConstants[
     comptime c_out_smem_inner = Self.BM // 2 if Self.AB_swapped else Self.HalfN
     comptime c_out_pair_tile_elems = Self.OutputM * Self.c_out_smem_inner
     comptime c_out_tile_elems = (
-        2
-        * Self.c_out_pair_tile_elems if Self._is_layout_b_swap else Self.c_out_pair_tile_elems
+        2 * Self.c_out_pair_tile_elems
+        if Self._is_layout_b_swap
+        else Self.c_out_pair_tile_elems
     )
     comptime c_out_smem_offset = (size_of[Self.SmemType]() + 127) & ~127
     comptime c_out_tile_bytes = Self.c_out_tile_elems * size_of[Self.c_type]()
     comptime total_smem_bytes = (
-        size_of[
-            Self.SmemType
-        ]() if Self.config.register_swiglu else Self.c_out_smem_offset
-        + 2 * Self.c_out_tile_bytes
+        size_of[Self.SmemType]()
+        if Self.config.register_swiglu
+        else Self.c_out_smem_offset + 2 * Self.c_out_tile_bytes
     )
 
     # Launch parameters
@@ -1656,8 +1661,9 @@ def blackwell_swiglu_warp_specialized_kernel[
     comptime c_out_smem_inner = BM // 2 if AB_swapped else HalfN
     comptime c_out_pair_tile_elems = OutputM * c_out_smem_inner
     comptime c_out_tile_elems = (
-        2
-        * c_out_pair_tile_elems if _is_layout_b_swap else c_out_pair_tile_elems
+        2 * c_out_pair_tile_elems
+        if _is_layout_b_swap
+        else c_out_pair_tile_elems
     )
     comptime c_out_smem_offset = (size_of[SmemType]() + 127) & ~127
 
@@ -2016,10 +2022,10 @@ def blackwell_swiglu_warp_specialized_kernel[
                     gmem_offset = Int(current.n) * MMA_N
                 var valid_elems = min(bias_dim, bias_total - gmem_offset)
                 if lane_start < bias_dim:
-                    var src_bytes = Int32(
-                        bytes_per_lane
-                    ) if lane_start + elems_per_lane <= valid_elems else Int32(
-                        0
+                    var src_bytes = (
+                        Int32(bytes_per_lane)
+                        if lane_start + elems_per_lane <= valid_elems
+                        else Int32(0)
                     )
                     var src_ptr = (
                         bias_1d_tile.value()

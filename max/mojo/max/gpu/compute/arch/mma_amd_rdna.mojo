@@ -394,12 +394,16 @@ def _mma_wmma_rdna(mut d: SIMD, a: SIMD, b: SIMD, c: SIMD):
 
         comptime if a.dtype == .float16:
             comptime if _is_amd_rdna4():
-                var a8 = a.slice[8, offset=8]() if second_half else a.slice[
-                    8, offset=0
-                ]()
-                var b8 = b.slice[8, offset=8]() if second_half else b.slice[
-                    8, offset=0
-                ]()
+                var a8 = (
+                    a.slice[8, offset=8]()
+                    if second_half
+                    else a.slice[8, offset=0]()
+                )
+                var b8 = (
+                    b.slice[8, offset=8]()
+                    if second_half
+                    else b.slice[8, offset=0]()
+                )
                 var r = llvm_intrinsic[intrinsic_name, SIMD[c.dtype, 8]](
                     a8, b8, c
                 )
@@ -414,12 +418,16 @@ def _mma_wmma_rdna(mut d: SIMD, a: SIMD, b: SIMD, c: SIMD):
             comptime if _is_amd_rdna4():
                 var ai = bitcast[.int16, 16](a)
                 var bi = bitcast[.int16, 16](b)
-                var a8 = ai.slice[8, offset=8]() if second_half else ai.slice[
-                    8, offset=0
-                ]()
-                var b8 = bi.slice[8, offset=8]() if second_half else bi.slice[
-                    8, offset=0
-                ]()
+                var a8 = (
+                    ai.slice[8, offset=8]()
+                    if second_half
+                    else ai.slice[8, offset=0]()
+                )
+                var b8 = (
+                    bi.slice[8, offset=8]()
+                    if second_half
+                    else bi.slice[8, offset=0]()
+                )
                 var r = llvm_intrinsic[intrinsic_name, SIMD[c.dtype, 8]](
                     a8, b8, c
                 )
@@ -431,12 +439,16 @@ def _mma_wmma_rdna(mut d: SIMD, a: SIMD, b: SIMD, c: SIMD):
                 d = rebind[type_of(d)](r)
         elif a.dtype.is_float8():
             # RDNA4-only native fp8/bf8: 8 fp8 per lane packed as `<2 x i32>`.
-            var a8 = a.slice[8, offset=8]() if second_half else a.slice[
-                8, offset=0
-            ]()
-            var b8 = b.slice[8, offset=8]() if second_half else b.slice[
-                8, offset=0
-            ]()
+            var a8 = (
+                a.slice[8, offset=8]()
+                if second_half
+                else a.slice[8, offset=0]()
+            )
+            var b8 = (
+                b.slice[8, offset=8]()
+                if second_half
+                else b.slice[8, offset=0]()
+            )
             var r = llvm_intrinsic[intrinsic_name, SIMD[c.dtype, 8]](
                 bitcast[.int32, 2](a8), bitcast[.int32, 2](b8), c
             )
@@ -447,12 +459,16 @@ def _mma_wmma_rdna(mut d: SIMD, a: SIMD, b: SIMD, c: SIMD):
             comptime a_signed = a.dtype == DType.int8
             comptime b_signed = b.dtype == DType.int8
             comptime if _is_amd_rdna4():
-                var a8 = a.slice[8, offset=8]() if second_half else a.slice[
-                    8, offset=0
-                ]()
-                var b8 = b.slice[8, offset=8]() if second_half else b.slice[
-                    8, offset=0
-                ]()
+                var a8 = (
+                    a.slice[8, offset=8]()
+                    if second_half
+                    else a.slice[8, offset=0]()
+                )
+                var b8 = (
+                    b.slice[8, offset=8]()
+                    if second_half
+                    else b.slice[8, offset=0]()
+                )
                 var r = llvm_intrinsic[intrinsic_name, SIMD[c.dtype, 8]](
                     a_signed,
                     bitcast[.int32, 2](a8),
@@ -475,12 +491,16 @@ def _mma_wmma_rdna(mut d: SIMD, a: SIMD, b: SIMD, c: SIMD):
         else:
             # iu4 (uint4): unsigned; A/B pack to `<2 x i32>` (gfx11) or `i32`.
             comptime if _is_amd_rdna4():
-                var a8 = a.slice[8, offset=8]() if second_half else a.slice[
-                    8, offset=0
-                ]()
-                var b8 = b.slice[8, offset=8]() if second_half else b.slice[
-                    8, offset=0
-                ]()
+                var a8 = (
+                    a.slice[8, offset=8]()
+                    if second_half
+                    else a.slice[8, offset=0]()
+                )
+                var b8 = (
+                    b.slice[8, offset=8]()
+                    if second_half
+                    else b.slice[8, offset=0]()
+                )
                 var r = llvm_intrinsic[intrinsic_name, SIMD[c.dtype, 8]](
                     False,
                     bitcast[.int32, 1](a8),

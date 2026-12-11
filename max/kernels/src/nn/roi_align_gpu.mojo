@@ -107,11 +107,15 @@ def roi_align_kernel[
             roi_end_w -= offset
             roi_end_h -= offset
 
-            var roi_height = roi_end_h - roi_start_h if aligned else max(
-                roi_end_h - roi_start_h, 1.0
+            var roi_height = (
+                roi_end_h - roi_start_h
+                if aligned
+                else max(roi_end_h - roi_start_h, 1.0)
             )
-            var roi_width = roi_end_w - roi_start_w if aligned else max(
-                roi_end_w - roi_start_w, 1.0
+            var roi_width = (
+                roi_end_w - roi_start_w
+                if aligned
+                else max(roi_end_w - roi_start_w, 1.0)
             )
 
             var bin_size_h = roi_height / Float32(_pooled_height)

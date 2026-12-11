@@ -126,17 +126,17 @@ comptime _tile_layout_mn_major[
         Coord(
             Idx[1],
             Idx[
-                _CM_NUM_ROWS
-                * _row_len[dtype, swizzle_mode] if native else k_dim
-                * _row_len[dtype, swizzle_mode]
+                _CM_NUM_ROWS * _row_len[dtype, swizzle_mode]
+                if native
+                else k_dim * _row_len[dtype, swizzle_mode]
             ],
         ),
         Coord(
             Idx[_row_len[dtype, swizzle_mode]],
             Idx[
-                _CM_NUM_ROWS
-                * mn_dim if native else _CM_NUM_ROWS
-                * _row_len[dtype, swizzle_mode]
+                _CM_NUM_ROWS * mn_dim
+                if native
+                else _CM_NUM_ROWS * _row_len[dtype, swizzle_mode]
             ],
         ),
     ),

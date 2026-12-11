@@ -457,8 +457,9 @@ def test_size_gate[
     # The cut is in bytes, so a bf16 call (half the bytes an element) reaches
     # it at twice the rows of a float32 call: same traffic, same decision.
     comptime at_cut = (
-        EXIT_CONCAT_FUSE_ROWS if in_dtype
-        == .float32 else 2 * EXIT_CONCAT_FUSE_ROWS
+        EXIT_CONCAT_FUSE_ROWS
+        if in_dtype == .float32
+        else 2 * EXIT_CONCAT_FUSE_ROWS
     )
     # Nothing is calibrated off AMD, so the chain always serves there.
     var fuses = list_of_ctx[0].target.is_amd_gpu()

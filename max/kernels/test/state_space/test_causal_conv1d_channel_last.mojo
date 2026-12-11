@@ -76,9 +76,9 @@ def run_channel_last_padded[
                     Scalar[in_dtype](((b * 7 + l * 3 + c * 5) % 11) - 5) * 0.25
                 )
     for c in range(dim):
-        bias_heap[2 * c] = Scalar[dtype](c % 3) * 0.5 if with_bias else Scalar[
-            dtype
-        ](0)
+        bias_heap[2 * c] = (
+            Scalar[dtype](c % 3) * 0.5 if with_bias else Scalar[dtype](0)
+        )
         for w in range(width):
             w_heap[c * w_pad + w] = Scalar[in_dtype](((c * 3 + w * 2) % 5) - 2)
 

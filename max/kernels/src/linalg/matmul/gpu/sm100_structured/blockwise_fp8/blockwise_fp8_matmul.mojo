@@ -199,10 +199,12 @@ def blockwise_fp8_matmul[
     var b_tma_op: Kernel.BTmaOp
     comptime a_box = coord[BM // config.cluster_shape[1], BK]
     comptime b_box = coord[
-        BN
-        // (config.cluster_shape[0] // config.cta_group) if transpose_b else BK,
-        BK if transpose_b else BN
-        // (config.cluster_shape[0] // config.cta_group),
+        BN // (config.cluster_shape[0] // config.cta_group)
+        if transpose_b
+        else BK,
+        BK
+        if transpose_b
+        else BN // (config.cluster_shape[0] // config.cta_group),
     ]
     comptime if swap_ab:
         a_tma_op = rebind[Kernel.ATmaOp](
@@ -246,9 +248,9 @@ def blockwise_fp8_matmul[
     ](ctx, a_scales)
 
     comptime bw_c_m = (
-        config.output_tile_shape[0] if (
-            MMA_M == 256 or config.cta_group == 1
-        ) else 64
+        config.output_tile_shape[0]
+        if (MMA_M == 256 or config.cta_group == 1)
+        else 64
     )
     comptime bw_c_n = config.output_tile_shape[1]
     comptime c_tma_tile_shape = coord[bw_c_m, bw_c_n]

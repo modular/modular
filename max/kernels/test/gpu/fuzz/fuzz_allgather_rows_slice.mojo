@@ -28,9 +28,9 @@ from _fuzz import boundary_int, collect_args, flag, flag_int
 
 comptime ngpus = get_defined_int["slice_allgather_gpus", 2]()
 comptime dtype = (
-    DType.float16 if get_defined_int[
-        "slice_allgather_fp16", 0
-    ]() else DType.bfloat16
+    DType.float16
+    if get_defined_int["slice_allgather_fp16", 0]()
+    else DType.bfloat16
 )
 
 

@@ -278,13 +278,17 @@ __extension SM100MLA:
                     // Kernel1Q.config.fa4_config.num_q,
                     BN=Kernel1Q.config.fa4_config.ov_depth,
                     middle_dim=Kernel1Q.config.num_q_heads,
-                    group=Kernel1Q.config.fa4_config.group if Kernel1Q.config.fa4_config.fuse_gqa else 1,
+                    group=Kernel1Q.config.fa4_config.group
+                    if Kernel1Q.config.fa4_config.fuse_gqa
+                    else 1,
                     # Rebind target: must match the batched store the kernel built.
                     tma_blocks_per_op=o_store_tma_blocks_per_op[
                         Kernel1Q.output_dtype,
                         Kernel1Q.config.output_swizzle_mode,
                         Kernel1Q.config.fa4_config.ov_depth,
-                        Kernel1Q.config.fa4_config.group if Kernel1Q.config.fa4_config.fuse_gqa else 1,
+                        Kernel1Q.config.fa4_config.group
+                        if Kernel1Q.config.fa4_config.fuse_gqa
+                        else 1,
                         depth_splits=2,
                     ](),
                 ]
@@ -1111,9 +1115,9 @@ __extension SM100MLA:
                 only loaded with `with_q=True` (prologue); main-loop /
                 peeled-last skip them.
                 """
-                var qk_bytes: Int32 = Int32(
-                    q_bytes + q_scale_bytes
-                ) if with_q else Int32(0)
+                var qk_bytes: Int32 = (
+                    Int32(q_bytes + q_scale_bytes) if with_q else Int32(0)
+                )
                 comptime if partial:
                     qk_bytes += Int32(k_nope_bytes_pp) * Int32(k_nvp)
                     qk_bytes += Int32(k_rope_bytes_pp) * Int32(rope_nvp)
@@ -1653,9 +1657,9 @@ __extension SM100MLA:
                 the `split_smem` decomposition into K_nope and K_rope
                 smem regions.
                 """
-                var qk_bytes: Int32 = Int32(
-                    q_bytes + q_scale_bytes
-                ) if with_q else Int32(0)
+                var qk_bytes: Int32 = (
+                    Int32(q_bytes + q_scale_bytes) if with_q else Int32(0)
+                )
                 comptime if partial:
                     qk_bytes += Int32(k_nope_bytes_pp) * Int32(k_nvp)
                     qk_bytes += Int32(k_rope_bytes_pp) * Int32(rope_nvp)

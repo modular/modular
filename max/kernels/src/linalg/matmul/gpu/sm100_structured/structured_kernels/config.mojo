@@ -230,9 +230,11 @@ def _compute_output_tile_shape(
     var output_tile_m = 128 if cta_group == 2 else mma_shape[0]
 
     if c_type == .bfloat16:
-        var c_tile_n = mma_shape[1] if (
-            mma_shape[0] == 256 or cta_group == 1
-        ) else (mma_shape[1] // 2)
+        var c_tile_n = (
+            mma_shape[1]
+            if (mma_shape[0] == 256 or cta_group == 1)
+            else (mma_shape[1] // 2)
+        )
         var output_tile_n = 8
         # For AB_swapped, c_swizzle is picked independently of output_tile_n
         # (see _compute_swizzle_modes). This in turn limits the chosen TMA
@@ -243,28 +245,42 @@ def _compute_output_tile_shape(
             output_tile_n = 32
         elif c_tile_n % 16 == 0:
             output_tile_n = 16
-        return (output_tile_n, output_tile_m) if AB_swapped else (
-            output_tile_m,
-            output_tile_n,
+        return (
+            (output_tile_n, output_tile_m)
+            if AB_swapped
+            else (
+                output_tile_m,
+                output_tile_n,
+            )
         )
     elif c_type == .float32:
-        var c_tile_n = mma_shape[1] if (
-            mma_shape[0] == 256 or cta_group == 1
-        ) else (mma_shape[1] // 2)
+        var c_tile_n = (
+            mma_shape[1]
+            if (mma_shape[0] == 256 or cta_group == 1)
+            else (mma_shape[1] // 2)
+        )
         var output_tile_n = 8
         if c_tile_n % 32 == 0 and not AB_swapped:
             output_tile_n = 32
         elif c_tile_n % 16 == 0:
             output_tile_n = 16
-        return (output_tile_n, output_tile_m) if AB_swapped else (
-            output_tile_m,
-            output_tile_n,
+        return (
+            (output_tile_n, output_tile_m)
+            if AB_swapped
+            else (
+                output_tile_m,
+                output_tile_n,
+            )
         )
     else:  # FP8 output tile shape
         var output_tile_n = 16  # no swizzle for fp8 output dtype
-        return (output_tile_n, output_tile_m) if AB_swapped else (
-            output_tile_m,
-            output_tile_n,
+        return (
+            (output_tile_n, output_tile_m)
+            if AB_swapped
+            else (
+                output_tile_m,
+                output_tile_n,
+            )
         )
 
 
@@ -282,7 +298,9 @@ def _compute_swizzle_modes(
     if c_type == .bfloat16 or c_type == .float32:
         if AB_swapped:
             c_swizzle = (
-                TensorMapSwizzle.SWIZZLE_32B if is_gmm else TensorMapSwizzle.SWIZZLE_128B
+                TensorMapSwizzle.SWIZZLE_32B
+                if is_gmm
+                else TensorMapSwizzle.SWIZZLE_128B
             )
         else:
             # When not swapped, Int(output_tile_shape[1]) is the N dimension.
@@ -362,9 +380,11 @@ def _maximize_pipeline_stages[
     if use_tma_epilogue_load:
         var num_epi_stages = num_tma_epilogue_pipeline_stages
         if epilogue_is_1d:
-            var bias_tile_elems = Int(
-                block_tile_shape[0]
-            ) if AB_swapped else Int(Int(mma_shape[1]))
+            var bias_tile_elems = (
+                Int(block_tile_shape[0])
+                if AB_swapped
+                else Int(Int(mma_shape[1]))
+            )
             epi_load_smem_bytes = (
                 bias_tile_elems * num_epi_stages * size_of[c_type]()
             )
@@ -724,9 +744,11 @@ struct MatmulConfig[
         self.c_swizzle = swizzles[2]
         # For non-AB_swapped: each epilogue stage loads BM×stageN (= Int(output_tile_shape[1])).
         # For AB_swapped: tile is MMA_N×BM, contiguous dim is BM.
-        var epi_load_contiguous = self.block_tile_shape[
-            0
-        ] if AB_swapped else self.output_tile_shape[1]
+        var epi_load_contiguous = (
+            self.block_tile_shape[0]
+            if AB_swapped
+            else self.output_tile_shape[1]
+        )
         self.epi_load_swizzle = _compute_epi_load_swizzle[Self.c_type](
             epi_load_contiguous
         )

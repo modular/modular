@@ -471,9 +471,9 @@ def run_v2_bit_identity[
     # Fold both pools over the same acceptance to compare the end state.
     var fold_accepted = List[Int]()
     for b in range(batch_size):
-        var count = 0 if _row_is_long(
-            seq_lengths[b], num_draft_tokens
-        ) else accepted[b]
+        var count = (
+            0 if _row_is_long(seq_lengths[b], num_draft_tokens) else accepted[b]
+        )
         if len(fold_accepted_override) > 0:
             count = fold_accepted_override[b]
         fold_accepted.append(count)

@@ -410,9 +410,9 @@ def allreduce[
     var op = ncclRedOp_t.ncclSum
     var comms = _get_global_comms(ngpus)
 
-    var input_tensor = input_tensors[0] if use_multimem else input_tensors[
-        device_rank
-    ]
+    var input_tensor = (
+        input_tensors[0] if use_multimem else input_tensors[device_rank]
+    )
 
     _check_ccl_ok(
         _ccl_allreduce(

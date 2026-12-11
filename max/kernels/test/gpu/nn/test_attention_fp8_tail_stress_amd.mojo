@@ -69,9 +69,9 @@ def mha_share[
     for j in range(NUM_KEYS):
         var peak = j % PEAK_STRIDE == 0
         for d in range(depth):
-            k_h[j * depth + d] = Scalar[FP8](8) if peak and d == 0 else Scalar[
-                FP8
-            ](0)
+            k_h[j * depth + d] = (
+                Scalar[FP8](8) if peak and d == 0 else Scalar[FP8](0)
+            )
             v_h[j * depth + d] = Scalar[FP8](0) if peak else Scalar[FP8](1)
 
     var q_d = ctx.enqueue_create_buffer[FP8](q_size)

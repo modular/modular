@@ -99,9 +99,11 @@ def _check_written(
                 and _TILE_ROW0 <= r < _TILE_ROW0 + _TILE_ROWS
                 and _TILE_COL0 <= c < _TILE_COL0 + _TILE_COLS
             )
-            var expected = _value(
-                r - _TILE_ROW0, c - _TILE_COL0
-            ) if in_tile else Float32(-1)
+            var expected = (
+                _value(r - _TILE_ROW0, c - _TILE_COL0)
+                if in_tile
+                else Float32(-1)
+            )
             assert_equal(host[r * _COLS + c], expected)
 
 

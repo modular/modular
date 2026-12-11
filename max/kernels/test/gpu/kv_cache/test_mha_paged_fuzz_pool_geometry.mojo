@@ -249,8 +249,8 @@ def main() raises:
     with DeviceContext() as ctx:
         for case_idx in range(num_cases):
             # Every fourth case uses a 2^31-row pool, past the old OOB row.
-            var rows_log2 = 31 if case_idx % 4 == 0 else Int(
-                random_ui64(16, 30)
+            var rows_log2 = (
+                31 if case_idx % 4 == 0 else Int(random_ui64(16, 30))
             )
             var q_len = Int(random_ui64(1, 8))
             # Long caches reach the split-K short-query routes; half the

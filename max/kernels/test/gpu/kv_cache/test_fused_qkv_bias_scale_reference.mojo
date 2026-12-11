@@ -192,9 +192,11 @@ def _check_case[
                 bias.device_tensor().as_imm().as_unsafe_any_origin()
             )
         comptime granularity = (
-            Coord[Int, Int, Int](-1, -1, -1) if mode
-            == 1 else Coord[Int, Int, Int](1, 1, -1) if mode
-            == 2 else Coord[Int, Int, Int](1, 128, 128)
+            Coord[Int, Int, Int](-1, -1, -1)
+            if mode == 1
+            else Coord[Int, Int, Int](1, 1, -1)
+            if mode == 2
+            else Coord[Int, Int, Int](1, 128, 128)
         )
         generic_fused_qkv_matmul_kv_cache_paged_ragged_scale[
             scales_granularity_mnk=granularity,

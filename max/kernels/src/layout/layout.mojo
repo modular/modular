@@ -804,8 +804,9 @@ comptime _StaticCosize[
 
 
 comptime _UnwrapSingleTuple[*element_types: CoordLike] = TypeList[
-    element_types[0]._ParamListType if element_types.length == 1
-    and element_types[0].is_tuple else element_types.values
+    element_types[0]._ParamListType
+    if element_types.length == 1 and element_types[0].is_tuple
+    else element_types.values
 ]()
 
 
@@ -938,28 +939,26 @@ comptime _RowMajorMapperIdx[
     element: CoordLike,
     list_idx: Int,
 ] = TypeList._Concat[
-    TypeList.Of[Trait=CoordLike, ComptimeInt[1]]().values if list_idx
-    == 0 else (
+    TypeList.Of[Trait=CoordLike, ComptimeInt[1]]().values
+    if list_idx == 0
+    else (
         TypeList.Of[
             Trait=CoordLike,
             Scalar[
-                ShapeList[list_idx - 1]
-                .DTYPE if not ShapeList[list_idx - 1]
-                .is_static_value else TypeList[Prev]()[0]
-                .DTYPE
+                ShapeList[list_idx - 1].DTYPE
+                if not ShapeList[list_idx - 1].is_static_value
+                else TypeList[Prev]()[0].DTYPE
             ],
-        ]()
-        .values if not ShapeList[list_idx - 1]
-        .is_static_value
-        or not TypeList[Prev]()[0]
-        .is_static_value else TypeList.Of[
+        ]().values
+        if not ShapeList[list_idx - 1].is_static_value
+        or not TypeList[Prev]()[0].is_static_value
+        else TypeList.Of[
             Trait=CoordLike,
             ComptimeInt[
                 ShapeList[list_idx - 1].static_value
                 * TypeList[Prev]()[0].static_value
             ],
-        ]()
-        .values
+        ]().values
     ),
     Prev,
 ]().values
@@ -1214,28 +1213,26 @@ comptime _ColMajorMapperIdx[
     list_idx: Int,
 ] = TypeList._Concat[
     Prev,
-    TypeList.Of[Trait=CoordLike, ComptimeInt[1]]().values if list_idx
-    == 0 else (
+    TypeList.Of[Trait=CoordLike, ComptimeInt[1]]().values
+    if list_idx == 0
+    else (
         TypeList.Of[
             Trait=CoordLike,
             Scalar[
-                ShapeList[list_idx - 1]
-                .DTYPE if not ShapeList[list_idx - 1]
-                .is_static_value else TypeList[Prev]()[list_idx - 1]
-                .DTYPE
+                ShapeList[list_idx - 1].DTYPE
+                if not ShapeList[list_idx - 1].is_static_value
+                else TypeList[Prev]()[list_idx - 1].DTYPE
             ],
-        ]()
-        .values if not ShapeList[list_idx - 1]
-        .is_static_value
-        or not TypeList[Prev]()[list_idx - 1]
-        .is_static_value else TypeList.Of[
+        ]().values
+        if not ShapeList[list_idx - 1].is_static_value
+        or not TypeList[Prev]()[list_idx - 1].is_static_value
+        else TypeList.Of[
             Trait=CoordLike,
             ComptimeInt[
                 ShapeList[list_idx - 1].static_value
                 * TypeList[Prev]()[list_idx - 1].static_value
             ],
-        ]()
-        .values
+        ]().values
     ),
 ]().values
 
@@ -1704,15 +1701,15 @@ on the result can evaluate it."""
 comptime _TileShapeLeaf[
     Leaves: TypeList[Trait=CoordLike, ...], size: Int, j: Int
 ]: CoordLike = (
-    ComptimeInt[size // _LeafPrefixProduct[Leaves, j]] if j
-    == _TileKeptLeaves[Leaves, size] - 1 else Leaves[j]
+    ComptimeInt[size // _LeafPrefixProduct[Leaves, j]]
+    if j == _TileKeptLeaves[Leaves, size] - 1
+    else Leaves[j]
 )
 
 comptime _NestedTileModeShape[ShapeMode: CoordLike, size: Int]: CoordLike = (
-    _TileShapeLeaf[_ModeLeaves[ShapeMode], size, 0] if _TileKeptLeaves[
-        _ModeLeaves[ShapeMode], size
-    ]
-    == 1 else Coord[
+    _TileShapeLeaf[_ModeLeaves[ShapeMode], size, 0]
+    if _TileKeptLeaves[_ModeLeaves[ShapeMode], size] == 1
+    else Coord[
         *TypeList.Tabulate[
             Trait=CoordLike,
             _TileKeptLeaves[_ModeLeaves[ShapeMode], size],
@@ -1724,8 +1721,9 @@ comptime _NestedTileModeShape[ShapeMode: CoordLike, size: Int]: CoordLike = (
 comptime _NestedTileModeStride[
     ShapeMode: CoordLike, StrideMode: CoordLike, size: Int
 ]: CoordLike = (
-    _ModeLeaves[StrideMode][0] if _TileKeptLeaves[_ModeLeaves[ShapeMode], size]
-    == 1 else Coord[
+    _ModeLeaves[StrideMode][0]
+    if _TileKeptLeaves[_ModeLeaves[ShapeMode], size] == 1
+    else Coord[
         *_ModeLeaves[StrideMode].Slice[
             0, _TileKeptLeaves[_ModeLeaves[ShapeMode], size]
         ]()
@@ -1739,7 +1737,9 @@ comptime _NestedTileShapeTabulator[
 ]: CoordLike = (
     _NestedTileModeShape[
         ParentLayoutType._shape_types[idx], TileShape[idx].static_value
-    ] if ParentLayoutType._shape_types[idx].is_tuple else TileShape[idx]
+    ]
+    if ParentLayoutType._shape_types[idx].is_tuple
+    else TileShape[idx]
 )
 
 comptime _NestedTileStrideTabulator[
@@ -1751,11 +1751,9 @@ comptime _NestedTileStrideTabulator[
         ParentLayoutType._shape_types[idx],
         ParentLayoutType._stride_types[idx],
         TileShape[idx].static_value,
-    ] if ParentLayoutType._shape_types[
-        idx
-    ].is_tuple else ParentLayoutType._stride_types[
-        idx
     ]
+    if ParentLayoutType._shape_types[idx].is_tuple
+    else ParentLayoutType._stride_types[idx]
 )
 
 
@@ -1879,18 +1877,18 @@ comptime BlockedProductLayout[
     coalesce_output: Bool = False,
 ] = Layout[
     TypeList[
-        _CoalescedBlockedProductShapeTypes[BlockLayoutType, TilerLayoutType]
-        .values if coalesce_output else _BlockedProductShapeTypes[
+        _CoalescedBlockedProductShapeTypes[
             BlockLayoutType, TilerLayoutType
-        ]
-        .values
+        ].values
+        if coalesce_output
+        else _BlockedProductShapeTypes[BlockLayoutType, TilerLayoutType].values
     ](),
     TypeList[
-        _CoalescedBlockedProductStrideTypes[BlockLayoutType, TilerLayoutType]
-        .values if coalesce_output else _BlockedProductStrideTypes[
+        _CoalescedBlockedProductStrideTypes[
             BlockLayoutType, TilerLayoutType
-        ]
-        .values
+        ].values
+        if coalesce_output
+        else _BlockedProductStrideTypes[BlockLayoutType, TilerLayoutType].values
     ](),
 ]
 """Type alias for blocked product layout.
@@ -2319,10 +2317,9 @@ comptime _CoalesceReducerIdx[
             ComptimeInt[element.static_value],
             ComptimeInt[flat_stride_types[list_idx].static_value],
         ]().values,
-    ]()
-    .values if TypeList[Prev]()[TypeList[Prev].length - 2]
-    .static_value
-    == 1 else (
+    ]().values
+    if TypeList[Prev]()[TypeList[Prev].length - 2].static_value == 1
+    else (
         # Contiguous: merge into previous (prev_shape * cur_shape, prev_stride)
         TypeList._Concat[
             _DropLast2[Prev].values,
@@ -2334,11 +2331,11 @@ comptime _CoalesceReducerIdx[
                 ],
                 TypeList[Prev]()[TypeList[Prev].length - 1],
             ]().values,
-        ]()
-        .values if TypeList[Prev]()[TypeList[Prev].length - 2]
-        .static_value
+        ]().values
+        if TypeList[Prev]()[TypeList[Prev].length - 2].static_value
         * TypeList[Prev]()[TypeList[Prev].length - 1].static_value
-        == flat_stride_types[list_idx].static_value else
+        == flat_stride_types[list_idx].static_value
+        else
         # Non-contiguous: append new (shape, stride) pair
         TypeList._Concat[
             Prev,
@@ -2504,29 +2501,35 @@ def coalesce[
 
 
 comptime _WCPair3[L: CoordLike, C: CoordLike]: Bool = (
-    True if not C.is_tuple else (
-        False if not L.is_tuple else (
-            L.ParamListType.length == C.ParamListType.length
-        )
+    True
+    if not C.is_tuple
+    else (
+        False
+        if not L.is_tuple
+        else (L.ParamListType.length == C.ParamListType.length)
     )
 )
 """Depth-3 pair check (innermost): scalar coords pass, tuple coords only
 check length match without descending further."""
 
 comptime _WCPair2[L: CoordLike, C: CoordLike]: Bool = (
-    True if not C.is_tuple else (
-        False if not L.is_tuple else _AllEltsSatisfy[
-            L.ParamListType, C.ParamListType, _WCPair3
-        ]
+    True
+    if not C.is_tuple
+    else (
+        False
+        if not L.is_tuple
+        else _AllEltsSatisfy[L.ParamListType, C.ParamListType, _WCPair3]
     )
 )
 """Depth-2 pair check: delegates sub-element checks to depth-3."""
 
 comptime _WCPair1[L: CoordLike, C: CoordLike]: Bool = (
-    True if not C.is_tuple else (
-        False if not L.is_tuple else _AllEltsSatisfy[
-            L.ParamListType, C.ParamListType, _WCPair2
-        ]
+    True
+    if not C.is_tuple
+    else (
+        False
+        if not L.is_tuple
+        else _AllEltsSatisfy[L.ParamListType, C.ParamListType, _WCPair2]
     )
 )
 """Depth-1 pair check: delegates sub-element checks to depth-2."""

@@ -1356,7 +1356,9 @@ def test_sparse_key_head_counts_and_variants() raises:
                 not nvfp4,
                 256 if nvfp4 else 128,
                 SM_COUNT,
-                kv_form=MLA_SPARSE_KV_FORM_NVFP4 if nvfp4 else MLA_SPARSE_KV_FORM_PLAIN,
+                kv_form=MLA_SPARSE_KV_FORM_NVFP4
+                if nvfp4
+                else MLA_SPARSE_KV_FORM_PLAIN,
             )
             _expect("one-page sparse key split", key[2], 1)
             var variant = 0
@@ -1490,7 +1492,9 @@ def _check_joint_cell[
             not nvfp4,
             topk * (2 if nvfp4 else 1),
             SM_COUNT,
-            kv_form=MLA_SPARSE_KV_FORM_NVFP4 if nvfp4 else MLA_SPARSE_KV_FORM_PLAIN,
+            kv_form=MLA_SPARSE_KV_FORM_NVFP4
+            if nvfp4
+            else MLA_SPARSE_KV_FORM_PLAIN,
             physical_indices=True,
             depth=576,
         )

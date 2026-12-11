@@ -1068,15 +1068,19 @@ def test_ss_partial(ctx: DeviceContext) raises:
     # reference instead so a stray read can't poison the host ref either.
     for r in range(QK_M):
         for c in range(QK_K):
-            var v = a_nan_host[r, c].cast[
-                REF_TYPE
-            ]() if c < QK_VALID_K else Scalar[REF_TYPE](0)
+            var v = (
+                a_nan_host[r, c].cast[REF_TYPE]()
+                if c < QK_VALID_K
+                else Scalar[REF_TYPE](0)
+            )
             a_nan_ref_host[r * QK_K + c] = v
     for r in range(QK_N):
         for c in range(QK_K):
-            var v = b_nan_host[r, c].cast[
-                REF_TYPE
-            ]() if c < QK_VALID_K else Scalar[REF_TYPE](0)
+            var v = (
+                b_nan_host[r, c].cast[REF_TYPE]()
+                if c < QK_VALID_K
+                else Scalar[REF_TYPE](0)
+            )
             b_nan_ref_host[r * QK_K + c] = v
     ctx.enqueue_copy(a_nan_ref_dev, a_nan_ref_host)
     ctx.enqueue_copy(b_nan_ref_dev, b_nan_ref_host)
@@ -1601,15 +1605,19 @@ def test_ss_nonws_partial(ctx: DeviceContext) raises:
     var b_nan_ref_host = List(length=QK_N * QK_K, fill=Scalar[REF_TYPE](0))
     for r in range(NW_M):
         for c in range(QK_K):
-            var v = a_nan_host[r, c].cast[
-                REF_TYPE
-            ]() if c < QK_VALID_K else Scalar[REF_TYPE](0)
+            var v = (
+                a_nan_host[r, c].cast[REF_TYPE]()
+                if c < QK_VALID_K
+                else Scalar[REF_TYPE](0)
+            )
             a_nan_ref_host[r * QK_K + c] = v
     for r in range(QK_N):
         for c in range(QK_K):
-            var v = b_nan_host[r, c].cast[
-                REF_TYPE
-            ]() if c < QK_VALID_K else Scalar[REF_TYPE](0)
+            var v = (
+                b_nan_host[r, c].cast[REF_TYPE]()
+                if c < QK_VALID_K
+                else Scalar[REF_TYPE](0)
+            )
             b_nan_ref_host[r * QK_K + c] = v
     ctx.enqueue_copy(a_nan_ref_dev, a_nan_ref_host)
     ctx.enqueue_copy(b_nan_ref_dev, b_nan_ref_host)

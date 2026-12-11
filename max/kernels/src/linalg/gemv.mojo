@@ -494,10 +494,9 @@ def _gemv_kernel_vector_impl[
         wait_on_dependent_grids()
 
     var num_iters = (
-        ceildiv(_k // simd_width, WARP_SIZE) if comptime (
-            check_bounds
-        ) else ufloordiv(_k, WARP_SIZE * simd_width)
-        + 1
+        ceildiv(_k // simd_width, WARP_SIZE)
+        if comptime (check_bounds)
+        else ufloordiv(_k, WARP_SIZE * simd_width) + 1
     )
 
     # Main loop: all lanes are in bounds, no check needed.
@@ -733,10 +732,9 @@ def _gemv_kernel_vector_multirow_impl[
         wait_on_dependent_grids()
 
     var num_iters = (
-        ceildiv(_k // simd_width, WARP_SIZE) if comptime (
-            check_bounds
-        ) else ufloordiv(_k, WARP_SIZE * simd_width)
-        + 1
+        ceildiv(_k // simd_width, WARP_SIZE)
+        if comptime (check_bounds)
+        else ufloordiv(_k, WARP_SIZE * simd_width) + 1
     )
 
     # Main loop: all lanes are in bounds, no check needed.
@@ -2248,9 +2246,11 @@ def router_gate_mixed_gemv[
             ), "router gate N exceeds the grid.y block limit"
         # The grid order is part of the kernel's compile-time contract
         # (`expert_major_grid` swaps which block axis walks the weight rows).
-        var grid = (ceildiv(n, tile_n), ceildiv(m, tile_m)) if comptime (
-            expert_major_grid
-        ) else (ceildiv(m, tile_m), ceildiv(n, tile_n))
+        var grid = (
+            (ceildiv(n, tile_n), ceildiv(m, tile_m))
+            if comptime (expert_major_grid)
+            else (ceildiv(m, tile_m), ceildiv(n, tile_n))
+        )
         ctx.enqueue_function[kernel](
             c,
             a,
@@ -2274,9 +2274,11 @@ def router_gate_mixed_gemv[
             # dtype forces different flags and load widths; see
             # `_AMD_ROUTER_GATE_896X7168_BF16_TABLE`).
             comptime is_bf16_weight = b_type == .bfloat16
-            var cfg = _amd_router_gate_896x7168_bf16_config(
-                m
-            ) if is_bf16_weight else _amd_router_gate_896x7168_config(m)
+            var cfg = (
+                _amd_router_gate_896x7168_bf16_config(m)
+                if is_bf16_weight
+                else _amd_router_gate_896x7168_config(m)
+            )
             comptime bf16_rows = _AMD_ROUTER_GATE_896X7168_BF16_TABLE
             comptime f32_rows = _AMD_ROUTER_GATE_896X7168_TABLE
             comptime if is_bf16_weight:
@@ -2324,7 +2326,9 @@ def router_gate_mixed_gemv[
                         ]()
                         return
             comptime fallback = (
-                _AMD_ROUTER_GATE_896X7168_BF16_FALLBACK if is_bf16_weight else _AMD_ROUTER_GATE_896X7168_FALLBACK
+                _AMD_ROUTER_GATE_896X7168_BF16_FALLBACK
+                if is_bf16_weight
+                else _AMD_ROUTER_GATE_896X7168_FALLBACK
             )
             # The fallback keeps `_launch`'s default load width.
             _launch[
@@ -3040,30 +3044,38 @@ def _amd_small_m_gemv_route[
         a_type, b_type, static_K
     ]()
     comptime max_m = (
-        64 if (
+        64
+        if (
             gfx950
             and a_type == .bfloat16
             and static_N == 128
             and static_k_threads > 0
-        ) else 8 if (
+        )
+        else 8
+        if (
             gfx950
             and a_type == .bfloat16
             and 576 < static_N <= 2048
             and static_k_threads > 0
-        ) else 2 if (
+        )
+        else 2
+        if (
             gfx950
             and a_type == .bfloat16
             and static_N > 2048
             and static_K >= 7168
             and static_k_threads > 0
-        ) else 64 if (
+        )
+        else 64
+        if (
             gfx950
             and a_type in (DType.float32, DType.bfloat16)
             and static_N < 16
             and static_k_threads > 0
-        ) else 0 if gfx950
-        and a_type == .bfloat16
-        and static_N > 576 else 16
+        )
+        else 0
+        if gfx950 and a_type == .bfloat16 and static_N > 576
+        else 16
     )
     comptime m1_static_k_shape = (
         a_type == .float32
@@ -3084,8 +3096,9 @@ def _amd_small_m_gemv_route[
                 m >= 2
                 and static_N
                 >= (
-                    f32_config_b_n_min if a_type
-                    == .float32 else bf16_config_b_n_min
+                    f32_config_b_n_min
+                    if a_type == .float32
+                    else bf16_config_b_n_min
                 )
             )
         )
@@ -4439,9 +4452,9 @@ def _gemv_gpu_impl[
             and (
                 _amd_small_m_gemv_route[
                     c_type, a_type, b_type, static_N, static_K
-                ](m)[0] if ctx.target.is_amd_gpu() else (
-                    fp32_router_shape and m <= 16
-                )
+                ](m)[0]
+                if ctx.target.is_amd_gpu()
+                else (fp32_router_shape and m <= 16)
             )
         )
     ) and transpose_b == True:
@@ -5070,11 +5083,15 @@ struct _MmaCpAsyncMmaComputer[
                     # Non-swap: (row=M, col=N) = (cta_m+m, cta_n+n), stride gemm_n.
                     # Swap:     (row=M, col=N) = (cta_n+n, cta_m+m), stride gemm_m
                     #           (the kernel's gemm_m == true N under swapAB).
-                    var out_row = (self.cta_n + n_idx) if Self.swapAB else (
-                        self.cta_m + m_idx
+                    var out_row = (
+                        (self.cta_n + n_idx)
+                        if Self.swapAB
+                        else (self.cta_m + m_idx)
                     )
-                    var out_col = (self.cta_m + m_idx) if Self.swapAB else (
-                        self.cta_n + n_idx
+                    var out_col = (
+                        (self.cta_m + m_idx)
+                        if Self.swapAB
+                        else (self.cta_n + n_idx)
                     )
                     var out_stride = self.gemm_m if Self.swapAB else self.gemm_n
                     var out_off = out_row * out_stride + out_col

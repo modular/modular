@@ -649,10 +649,9 @@ def _matmul_dispatch_sm100_impl[
             transpose_b=transpose_b,
             config=config,
             pdl_level=pdl_level,
-            max_profiled_tiles_per_SM=Optional[UInt32](
-                UInt32(PROFILE_TILES)
-            ) if PROFILE_TILES
-            > 0 else None,
+            max_profiled_tiles_per_SM=Optional[UInt32](UInt32(PROFILE_TILES))
+            if PROFILE_TILES > 0
+            else None,
         ](c, a, b, ctx)
 
     # The GEMVs and TMA need 16-byte-aligned operands, and a graph can pass one
@@ -1301,8 +1300,9 @@ def select_and_launch_sm100_config[
                         AB_swapped=tuning_config.swapAB,
                         num_pipeline_stages=Optional[Int](
                             tuning_config.num_pipeline_stages
-                        ) if tuning_config.num_pipeline_stages
-                        > 0 else None,
+                        )
+                        if tuning_config.num_pipeline_stages > 0
+                        else None,
                         num_accum_pipeline_stages=tuning_config.num_accum_pipeline_stages,
                         num_clc_pipeline_stages=tuning_config.num_clc_pipeline_stages,
                         k_group_size=tuning_config.k_group_size,

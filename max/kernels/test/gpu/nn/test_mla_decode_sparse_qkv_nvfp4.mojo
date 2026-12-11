@@ -456,9 +456,11 @@ def run_nvfp4_vs_fp8[
                     0x80 if rng.next() & 1 == 1 else 0
                 )
                 if _readout:
-                    rope_byte = UInt8(0x38 + e % 8) if (
-                        _is_readout and readout_rope
-                    ) else UInt8(0)
+                    rope_byte = (
+                        UInt8(0x38 + e % 8)
+                        if (_is_readout and readout_rope)
+                        else UInt8(0)
+                    )
                 fp4_host[row * PACKED_ROW + V_DEPTH // 2 + e] = rope_byte
                 fp8_host[row * ROW_DEPTH + V_DEPTH + e] = bitcast[
                     DType.float8_e4m3fn, 1
@@ -1005,8 +1007,9 @@ def run_nvfp4_vs_fp8[
                                 continue
                             var idx = h * V_DEPTH + vv
                             var o = (
-                                out_fp8[idx].cast[.float32]() if arm
-                                == 0 else out_fp4[idx].cast[.float32]()
+                                out_fp8[idx].cast[.float32]()
+                                if arm == 0
+                                else out_fp4[idx].cast[.float32]()
                             )
                             acc += Float64(o) / Float64(val)
                             n += 1
@@ -1084,8 +1087,10 @@ def run_nvfp4_vs_fp8[
                 for c in range(20):
                     var csum = Float64(0)
                     for e in range(32 if c < 16 else 16):
-                        var idx = c * 32 + e if c < 16 else (
-                            V_DEPTH + (c - 16) * 16 + e
+                        var idx = (
+                            c * 32 + e
+                            if c < 16
+                            else (V_DEPTH + (c - 16) * 16 + e)
                         )
                         csum += Float64(
                             q_host[h * ROW_DEPTH + idx].cast[.float32]()

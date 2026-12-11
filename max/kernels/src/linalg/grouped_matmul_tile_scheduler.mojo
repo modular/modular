@@ -199,9 +199,9 @@ struct TileScheduler[
         comptime cluster_m_size = Self.cluster[0] * Self.tile_shape[0]
         comptime cluster_n_size = Self.cluster[1] * Self.tile_shape[1]
         comptime assert (
-            Self.cluster[0] == 1 or Self.static_MN % cluster_m_size == 0
-        ) if Self.swapAB else (
-            Self.cluster[1] == 1 or Self.static_MN % cluster_n_size == 0
+            (Self.cluster[0] == 1 or Self.static_MN % cluster_m_size == 0)
+            if Self.swapAB
+            else (Self.cluster[1] == 1 or Self.static_MN % cluster_n_size == 0)
         ), String(
             t"Problem static non-reducing dimension must be divisible by "
             t"the corresponding cluster size. Got {Self.static_MN} and "
@@ -338,7 +338,9 @@ struct TileScheduler[
         # crashes on the SM100 kernel when it carries the assert's failure
         # path.
         var num_n_blocks = (
-            num_dynamic_dim_blocks if Self.swapAB else Self.num_static_dim_blocks
+            num_dynamic_dim_blocks
+            if Self.swapAB
+            else Self.num_static_dim_blocks
         )
         var m_block_idx, n_block_idx = self._get_swizzled_block_idx(
             num_n_blocks, group_local_block_idx, num_dynamic_dim_blocks
@@ -363,7 +365,9 @@ struct TileScheduler[
         Returns a tuple (m_block_idx, n_block_idx).
         """
         var primary_num_blocks: UInt32 = (
-            Self.num_static_dim_blocks if Self.swapAB else num_dynamic_dim_blocks
+            Self.num_static_dim_blocks
+            if Self.swapAB
+            else num_dynamic_dim_blocks
         )
         var div_primary_num_blocks = FastDiv[.uint32](Int(primary_num_blocks))
         comptime uint_type = div_primary_num_blocks.uint_type
@@ -381,7 +385,9 @@ struct TileScheduler[
         # Since we will only multicast on the M-dimension if any, the primary
         # dimension must be along M.
         var secondary_num_blocks: UInt32 = (
-            num_dynamic_dim_blocks if Self.swapAB else Self.num_static_dim_blocks
+            num_dynamic_dim_blocks
+            if Self.swapAB
+            else Self.num_static_dim_blocks
         )
         var num_blocks_per_group = (
             secondary_num_blocks * Self.kNum1DBlocksPerGroup

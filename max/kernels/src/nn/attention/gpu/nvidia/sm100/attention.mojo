@@ -1374,10 +1374,9 @@ struct FA4Config[
         # Packing multiplies the achievable BN by m_pack: the two S accumulators
         # occupy 2*(BN/m_pack) columns instead of 2*BN, so BN may be m_pack larger.
         var _bn_budget = (
-            (Self.sm100_tmem_cols - _o_cols)
-            // 2 if self.single_o else Self.sm100_tmem_cols
-            // 2
-            - _o_cols
+            (Self.sm100_tmem_cols - _o_cols) // 2
+            if self.single_o
+            else Self.sm100_tmem_cols // 2 - _o_cols
         ) * m_pack
         self.BN = min(256, align_down(_bn_budget, Self.MMA_K))
         # `bn_cap > 0` clamps BN below the TMEM-max so the SMEM budget can fit
@@ -1813,7 +1812,9 @@ struct FA4Config[
                             and self.pv_key_chunk()
                             % (Self.MMA_K * self.num_pv_stages)
                             == 0
-                        ) if self.ws_shared_key else (
+                        )
+                        if self.ws_shared_key
+                        else (
                             (
                                 self.m_pack == 4
                                 and (256 // self.m_pack) == self.BK0

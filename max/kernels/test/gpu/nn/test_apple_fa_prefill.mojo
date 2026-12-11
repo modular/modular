@@ -161,9 +161,11 @@ def _run[
         t" {num_keys} mask_kind: {mask_kind} sink: {use_sink}"
     )
     var group = num_heads // kv_heads
-    var scale = scale_override if scale_override >= Float32(0.0) else Float32(
-        1.0
-    ) / sqrt(Float32(depth))
+    var scale = (
+        scale_override
+        if scale_override >= Float32(0.0)
+        else Float32(1.0) / sqrt(Float32(depth))
+    )
 
     # Per-head raw sink weights (only used when use_sink). Large values so a
     # dropped sink seed clearly fails (the shared sink test uses 5.0 / 3.0).

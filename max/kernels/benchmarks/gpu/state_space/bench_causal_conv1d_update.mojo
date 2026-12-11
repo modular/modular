@@ -240,9 +240,11 @@ def _bench[
                     Float64(ctx.execution_time(launch_baseline, 1))
                 )
         for sample in range(SAMPLES):
-            var order = String("AB") if (
-                round_index + sample
-            ) % 2 == 0 else String("BA")
+            var order = (
+                String("AB")
+                if (round_index + sample) % 2 == 0
+                else String("BA")
+            )
             print(
                 t"paired {description} round={round_index} "
                 t"index={sample} order={order} "

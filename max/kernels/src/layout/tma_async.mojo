@@ -4506,28 +4506,34 @@ comptime _im2col_channels_per_pixel[
 ] = (
     (
         (
-            16 if swizzle_mode
-            == TensorMapSwizzle.SWIZZLE_NONE else (
-                32 if swizzle_mode
-                == TensorMapSwizzle.SWIZZLE_32B else (
-                    64 if swizzle_mode == TensorMapSwizzle.SWIZZLE_64B else 128
-                )
-            )
-        )
-        // size_of[dtype]()
-    ) if (
-        (
-            16 if swizzle_mode
-            == TensorMapSwizzle.SWIZZLE_NONE else (
-                32 if swizzle_mode
-                == TensorMapSwizzle.SWIZZLE_32B else (
+            16
+            if swizzle_mode == TensorMapSwizzle.SWIZZLE_NONE
+            else (
+                32
+                if swizzle_mode == TensorMapSwizzle.SWIZZLE_32B
+                else (
                     64 if swizzle_mode == TensorMapSwizzle.SWIZZLE_64B else 128
                 )
             )
         )
         // size_of[dtype]()
     )
-    < tile_shape.Ts[1].static_value else tile_shape.Ts[1].static_value
+    if (
+        (
+            16
+            if swizzle_mode == TensorMapSwizzle.SWIZZLE_NONE
+            else (
+                32
+                if swizzle_mode == TensorMapSwizzle.SWIZZLE_32B
+                else (
+                    64 if swizzle_mode == TensorMapSwizzle.SWIZZLE_64B else 128
+                )
+            )
+        )
+        // size_of[dtype]()
+    )
+    < tile_shape.Ts[1].static_value
+    else tile_shape.Ts[1].static_value
 )
 """Channels (innermost elements) per im2col TMA transaction.
 
@@ -4538,10 +4544,10 @@ comptime _im2col_pixels_per_column[
     tile_shape: Coord,
     swizzle_mode: TensorMapSwizzle,
 ] = (
-    tile_shape.Ts[0].static_value if tile_shape.Ts[0].static_value
-    < (
-        256 // _im2col_channels_per_pixel[dtype, tile_shape, swizzle_mode]
-    ) else (256 // _im2col_channels_per_pixel[dtype, tile_shape, swizzle_mode])
+    tile_shape.Ts[0].static_value
+    if tile_shape.Ts[0].static_value
+    < (256 // _im2col_channels_per_pixel[dtype, tile_shape, swizzle_mode])
+    else (256 // _im2col_channels_per_pixel[dtype, tile_shape, swizzle_mode])
 )
 """Pixels (outermost elements) per im2col TMA transaction.
 

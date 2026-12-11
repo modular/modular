@@ -514,9 +514,9 @@ def smallm_streaming_matmul[
                 # The cap stays a raw min(): an exactly tile-balanced grid
                 # measures slower than an XCD-aligned one with stragglers.
                 grid_dim=(
-                    min(
-                        ceildiv(n, _TILE_N), max_grid_blocks
-                    ) if a_in_regs else ceildiv(ceildiv(n, _TILE_N), col_tiles)
+                    min(ceildiv(n, _TILE_N), max_grid_blocks)
+                    if a_in_regs
+                    else ceildiv(ceildiv(n, _TILE_N), col_tiles)
                 ),
                 block_dim=warps_per_block * ctx.default_device_info.warp_size,
             ),

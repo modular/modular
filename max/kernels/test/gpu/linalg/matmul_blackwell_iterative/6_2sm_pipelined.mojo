@@ -413,8 +413,9 @@ def store_C[
     # For 32-column tiles, we need a different swizzle pattern
     comptime st_matrix_swizzle = make_swizzle[
         c_type,
-        TensorMapSwizzle.SWIZZLE_64B if TMA_BN
-        == 32 else TensorMapSwizzle.SWIZZLE_128B,
+        TensorMapSwizzle.SWIZZLE_64B
+        if TMA_BN == 32
+        else TensorMapSwizzle.SWIZZLE_128B,
     ]()
 
     # 128*160 = 20,480 and is same as (128 * 5) * 32 = 20,480
@@ -870,8 +871,9 @@ def blackwell_kernel_6[
     var c_tma_op = create_tma_tile[
         BM,
         64 if MMA_N == prev_power_of_two(MMA_N) else 32,
-        swizzle_mode=TensorMapSwizzle.SWIZZLE_128B if MMA_N
-        == prev_power_of_two(MMA_N) else TensorMapSwizzle.SWIZZLE_64B,
+        swizzle_mode=TensorMapSwizzle.SWIZZLE_128B
+        if MMA_N == prev_power_of_two(MMA_N)
+        else TensorMapSwizzle.SWIZZLE_64B,
     ](ctx, c)
 
     # ctx.default_device_info.shared_memory_per_multiprocessor gives this magic number on B200

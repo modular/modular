@@ -351,8 +351,9 @@ struct MaskTileOp[
                     not not_last_iter or Self.token_gen
                 ) and Self.mask_t.mask_out_of_bound:
                     var bound_y = (
-                        kv_tile_start_row
-                        + kv_tile_num_rows if Self.token_gen else num_keys
+                        kv_tile_start_row + kv_tile_num_rows
+                        if Self.token_gen
+                        else num_keys
                     )
 
                     comptime for j in range(output_frag_size):

@@ -685,8 +685,8 @@ def dispatch_im2col_matmul_conv2d[
                 # The filter is repacked once, by the first tile's launch.
                 var filter_blocks = 0
                 if m_offset == 0:
-                    filter_blocks = N if dense_fcrs else ceildiv(
-                        N * K_pad, rows_block
+                    filter_blocks = (
+                        N if dense_fcrs else ceildiv(N * K_pad, rows_block)
                     )
                 ctx.enqueue_function[rows_kernel](
                     im2col,

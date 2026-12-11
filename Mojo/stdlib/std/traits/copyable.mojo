@@ -94,10 +94,12 @@ trait Copyable(Movable):
 
 
 comptime is_trivially_copyable[T: AnyType]: Bool = (
-    True if conforms_to(T, TrivialRegisterPassable) else (
-        downcast[T, Copyable].__unsafe_is_trivially_copyable if conforms_to(
-            T, Copyable
-        ) else False
+    True
+    if conforms_to(T, TrivialRegisterPassable)
+    else (
+        downcast[T, Copyable].__unsafe_is_trivially_copyable
+        if conforms_to(T, Copyable)
+        else False
     )
 )
 """Indicates whether `T` is `Copyable` with a trivial copy initializer.

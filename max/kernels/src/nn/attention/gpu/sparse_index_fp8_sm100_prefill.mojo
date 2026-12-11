@@ -864,8 +864,9 @@ struct IndexPrefillConfig[
     # MXFP4's scale factors live in TMEM beside the S^T ring: one A atom per
     # S^T stage and one B atom per Q slot.
     comptime sf_cols = (
-        _SF_ATOM_COLS
-        * (_S_TMEM_STAGES + _Q_SLOTS) if _is_mxfp4[Self.dtype]() else 0
+        _SF_ATOM_COLS * (_S_TMEM_STAGES + _Q_SLOTS)
+        if _is_mxfp4[Self.dtype]()
+        else 0
     )
     comptime tmem_cols = next_power_of_two(
         _S_TMEM_STAGES * Self.s_cols + Self.sf_cols
@@ -1478,7 +1479,9 @@ def _fp8_index_score_prefill_kernel_sm100[
         MMA_N=MMA_N,
         BK=depth,
         a_tmem=False,
-        mma_kind=UMMAKind.KIND_F8F6F4 if dtype.is_float8() else UMMAKind.KIND_F16,
+        mma_kind=UMMAKind.KIND_F8F6F4
+        if dtype.is_float8()
+        else UMMAKind.KIND_F16,
         swizzle_a=SW,
         swizzle_b=SW,
         transpose_b=True,
@@ -1659,21 +1662,15 @@ def _fp8_index_score_prefill_kernel_sm100[
     # touches it, and it does so before the CTA barrier.
     if tid < N_MBAR and tid != CLC_FULL_OFF:
         mbar[tid].init(
-            Int32(K_EMPTY_ARRIVES) if (
-                tid >= K_EMPTY_OFF and tid < S_FULL_OFF
-            ) else Int32(Q_EMPTY_ARRIVES) if (
-                tid >= Q_EMPTY_OFF and tid < QS_READY_OFF
-            ) else Int32(
-                QS_READY_ARRIVES
-            ) if (
-                tid >= QS_READY_OFF and tid < CLC_FULL_OFF
-            ) else Int32(
-                _NUM_SOFTMAX_THREADS
-            ) if (
-                tid >= S_EMPTY_OFF
-            ) else Int32(
-                1
-            )
+            Int32(K_EMPTY_ARRIVES)
+            if (tid >= K_EMPTY_OFF and tid < S_FULL_OFF)
+            else Int32(Q_EMPTY_ARRIVES)
+            if (tid >= Q_EMPTY_OFF and tid < QS_READY_OFF)
+            else Int32(QS_READY_ARRIVES)
+            if (tid >= QS_READY_OFF and tid < CLC_FULL_OFF)
+            else Int32(_NUM_SOFTMAX_THREADS)
+            if (tid >= S_EMPTY_OFF)
+            else Int32(1)
         )
 
     # tcgen05 alloc is warp-collective (.sync.aligned): exactly one warp (the MMA warp).

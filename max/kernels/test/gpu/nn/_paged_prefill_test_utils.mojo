@@ -320,15 +320,18 @@ def fill_scattered_paged_blocks_and_lut[
         )
         var tokens_before_page = p * page_size
         var valid_in_page = (
-            page_size if tokens_before_page + page_size
-            <= num_keys else (num_keys - tokens_before_page)
+            page_size
+            if tokens_before_page + page_size <= num_keys
+            else (num_keys - tokens_before_page)
         )
         var base = phys * pstride
         for tok in range(page_size):
             for d in range(head_size):
-                blocks_host[base + tok * tstride + d] = real_page_bf16[
-                    tok * head_size + d
-                ].cast[kv_type]() if tok < valid_in_page else Scalar[kv_type](0)
+                blocks_host[base + tok * tstride + d] = (
+                    real_page_bf16[tok * head_size + d].cast[kv_type]()
+                    if tok < valid_in_page
+                    else Scalar[kv_type](0)
+                )
         lookup_table_host[p] = UInt32(phys)
     for p in range(num_pages_per_batch, max_pages_per_batch):
         lookup_table_host[p] = UInt32(0)

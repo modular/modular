@@ -133,10 +133,14 @@ def _run[
             # The identity LUT puts sequence `b`'s row `r` at
             # `b * pages_per_seq * PAGE_SIZE + r`.
             for k in range(TOPK):
-                idx_host[t * TOPK + k] = Int32(
-                    b * pages_per_seq * PAGE_SIZE
-                    + (k * 2654435761 + t * 97) % cache_len
-                ) if k < valid else Int32(-1)
+                idx_host[t * TOPK + k] = (
+                    Int32(
+                        b * pages_per_seq * PAGE_SIZE
+                        + (k * 2654435761 + t * 97) % cache_len
+                    )
+                    if k < valid
+                    else Int32(-1)
+                )
             t += 1
     offsets_host[num_seqs] = UInt32(seq_len)
 

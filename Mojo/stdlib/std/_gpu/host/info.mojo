@@ -84,8 +84,9 @@ struct _LookupTargetAccelerator[
     ]()
 
     comptime single_result = (
-        Self.results[0] if Self.results.length
-        == 1 else Self._error_non_single_result()
+        Self.results[0]
+        if Self.results.length == 1
+        else Self._error_non_single_result()
     )
 
     @staticmethod

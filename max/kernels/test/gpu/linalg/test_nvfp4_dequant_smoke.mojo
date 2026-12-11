@@ -70,12 +70,9 @@ def test_nvfp4_dequant[
     comptime row_tiles = ceildiv(num_rows, 128)
     comptime col_tiles = ceildiv(num_cols, 64)
     comptime scales_size = (
-        row_tiles
-        * col_tiles
-        * 32
-        * 4
-        * 4 if interleaved else num_rows
-        * scale_cols
+        row_tiles * col_tiles * 32 * 4 * 4
+        if interleaved
+        else num_rows * scale_cols
     )
 
     print(

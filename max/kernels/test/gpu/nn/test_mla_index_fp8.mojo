@@ -552,8 +552,9 @@ def test_mla_index_fp8_paged_variable_lengths[
     var mla_lut_host = List[UInt32](capacity=batch_size * pages_per_seq)
     for i in range(batch_size * pages_per_seq):
         mla_lut_host.append(
-            UInt32(mla_num_pages) if i % 3
-            == 2 else UInt32((i * 5 + 3) % mla_num_pages)
+            UInt32(mla_num_pages)
+            if i % 3 == 2
+            else UInt32((i * 5 + 3) % mla_num_pages)
         )
     var mla_lut_device = ctx.enqueue_create_buffer[.uint32](
         batch_size * pages_per_seq
@@ -734,8 +735,9 @@ def test_mla_index_fp8_paged_variable_lengths[
             )
             for i in range(batch_size * pages_per_seq):
                 scales_lut_host.append(
-                    UInt32(scale_num_pages) if i % 4
-                    == 3 else UInt32((i * 7 + 2) % scale_num_pages)
+                    UInt32(scale_num_pages)
+                    if i % 4 == 3
+                    else UInt32((i * 7 + 2) % scale_num_pages)
                 )
             var scales_lut_device = ctx.enqueue_create_buffer[.uint32](
                 batch_size * pages_per_seq

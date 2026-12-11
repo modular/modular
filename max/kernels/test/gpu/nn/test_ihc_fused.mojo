@@ -88,8 +88,8 @@ def run_case[
     for i in range(n * hidden):
         y_h[i] = Scalar[DType.bfloat16](Float32(_hashed(rows + 2, i) * 3.4641))
     for i in range(n * 2 * HC):
-        post_h[i] = 7 if i % (2 * HC) < HC else Float32(
-            1 + 2 * _hashed(rows + 3, i)
+        post_h[i] = (
+            7 if i % (2 * HC) < HC else Float32(1 + 2 * _hashed(rows + 3, i))
         )
     for i in range(num_mix * k):
         fn_h[i] = Float32(_hashed(7, i) * 3.4641 / sqrt(Float64(k)))

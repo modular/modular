@@ -226,9 +226,11 @@ struct Problem[num_heads: Int, row_depth: Int, qk_nope: Int]:
             for pos in range(self.pages_per_batch * PAGE_SIZE):
                 var r = self.physical(b, pos)
                 for d in range(Self.row_depth):
-                    self.cache_rows[r * Self.row_depth + d] = src[
-                        r * Self.row_depth + d
-                    ].cast[FP8]() if pos < cache_len else Scalar[FP8](0)
+                    self.cache_rows[r * Self.row_depth + d] = (
+                        src[r * Self.row_depth + d].cast[FP8]()
+                        if pos < cache_len
+                        else Scalar[FP8](0)
+                    )
 
         var pool = List[Int]()
         for b in range(batch_size):
@@ -593,9 +595,9 @@ def _run_split[
     var rows = batch_size * p.pages_per_batch * PAGE_SIZE
     var out_elems = num_tokens * num_heads * V_HEAD
     var row_elems = num_heads * V_HEAD
-    var split = _production_partitions[num_heads](
-        ctx, batch_size
-    ) if production else 1
+    var split = (
+        _production_partitions[num_heads](ctx, batch_size) if production else 1
+    )
     var label = String(name) + ("/production" if production else "/no_split")
 
     var verify_cache = ctx.enqueue_create_buffer[FP8](rows * row_depth)

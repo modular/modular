@@ -89,9 +89,11 @@ def _check_decode_pipelined[dtype: DType, keys: Int](ctx: DeviceContext) raises:
 
     for row in range(query_rows):
         for col in range(depth):
-            q_host[row * depth + col] = Scalar[dtype](
-                Float32((row * 3 + col) % 17 - 8) / 16
-            ) if row < heads else Scalar[dtype](0)
+            q_host[row * depth + col] = (
+                Scalar[dtype](Float32((row * 3 + col) % 17 - 8) / 16)
+                if row < heads
+                else Scalar[dtype](0)
+            )
     for row in range(keys):
         for col in range(depth):
             k_host[row * depth + col] = Scalar[dtype](

@@ -165,9 +165,9 @@ def run_case[
     update_fn: def(Int) thin -> Scalar[dt],
     reduce_fn: OptionalReg[ReduceFn] = None,
     atomic_update_fn: OptionalReg[_AtomicUpdateFn] = (
-        OptionalReg[_AtomicUpdateFn](
-            _atomic_reduce[reduce_fn.value()]
-        ) if reduce_fn else None
+        OptionalReg[_AtomicUpdateFn](_atomic_reduce[reduce_fn.value()])
+        if reduce_fn
+        else None
     ),
 ](
     gpu: DeviceContext,

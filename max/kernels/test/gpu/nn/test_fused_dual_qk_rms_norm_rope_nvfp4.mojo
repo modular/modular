@@ -172,8 +172,9 @@ def cache_offset(
         ((kv * num_layers + layer_idx) * page_size + pos) * heads + head
     ) * width
     var page = (
-        kv_dim * num_layers * page_size * heads * width if page_elems
-        < 0 else page_elems
+        kv_dim * num_layers * page_size * heads * width
+        if page_elems < 0
+        else page_elems
     )
     return block * page + inner
 

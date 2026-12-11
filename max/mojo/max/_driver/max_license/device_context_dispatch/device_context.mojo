@@ -679,9 +679,11 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             has_launch_attributes=Self.target.is_nvidia_gpu(),
         ]
     ) if use_legacy_backend() else (
-        Self._PluginExecutionConfigType if not conforms_to(
+        Self._PluginExecutionConfigType
+        if not conforms_to(
             Self._PluginExecutionConfigType, GridBlockExecutionConfig
-        ) else GPUExecutionConfiguration[
+        )
+        else GPUExecutionConfiguration[
             has_cluster_dim=Self._plugin_has_clusters,
             has_launch_attributes=Self._plugin_has_attributes,
         ]

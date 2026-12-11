@@ -416,9 +416,17 @@ def select_mla_prefill_config[
         single_o=True,
         bn_cap=bn_floor,
     )
-    return standard if standard.fa4_config.supported() else (
-        singleo_max if singleo_max.fa4_config.supported() else (
-            singleo_floor if singleo_floor.fa4_config.supported() else standard
+    return (
+        standard
+        if standard.fa4_config.supported()
+        else (
+            singleo_max
+            if singleo_max.fa4_config.supported()
+            else (
+                singleo_floor
+                if singleo_floor.fa4_config.supported()
+                else standard
+            )
         )
     )
 
@@ -817,10 +825,14 @@ struct SM100MLA[
     comptime num_pv_stages = Self.config.num_pv_stages
 
     comptime nope_mma_kind = (
-        UMMAKind.KIND_F16 if Self.qkv_dtype.is_half_float() else UMMAKind.KIND_F8F6F4
+        UMMAKind.KIND_F16
+        if Self.qkv_dtype.is_half_float()
+        else UMMAKind.KIND_F8F6F4
     )
     comptime rope_mma_kind = (
-        UMMAKind.KIND_F16 if Self.rope_mma_dtype.is_half_float() else UMMAKind.KIND_F8F6F4
+        UMMAKind.KIND_F16
+        if Self.rope_mma_dtype.is_half_float()
+        else UMMAKind.KIND_F8F6F4
     )
     # use_shared_kv means we use a shared kv pipeline in shared memory
     # that forces us to put the k nope and rope in separate regions of smem

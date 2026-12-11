@@ -513,8 +513,9 @@ def _sparse_layout_e_models[
         return _NO_LAYOUT_E_MODELS
     comptime if nvfp4:
         return (
-            _SPARSE_E_NVFP4_H128_MODELS if heads
-            == 128 else _SPARSE_E_NVFP4_H64_MODELS
+            _SPARSE_E_NVFP4_H128_MODELS
+            if heads == 128
+            else _SPARSE_E_NVFP4_H64_MODELS
         )
     return (
         _SPARSE_E_FP8_H128_MODELS if heads == 128 else _SPARSE_E_FP8_H64_MODELS
@@ -845,8 +846,10 @@ def _sparse_pair_keys(
     The kernel clamps the top-k to the cache (`OffsetPosition`); a cache
     length of 0 means the caller passed none, which keeps the top-k.
     """
-    var main = topk_stride if effective_max_cache_len <= 0 else min(
-        topk_stride, effective_max_cache_len
+    var main = (
+        topk_stride
+        if effective_max_cache_len <= 0
+        else min(topk_stride, effective_max_cache_len)
     )
     return main + extra_topk
 
@@ -1039,7 +1042,9 @@ def _select_sparse_layout_e_launch[
         and kv_type == .bfloat16
     )
     comptime walk_threshold = (
-        _SPARSE_BF16_PAIR_MAX_DIRECT_WALK if bf16_pair else _SPARSE_PAIR_MAX_DIRECT_WALK
+        _SPARSE_BF16_PAIR_MAX_DIRECT_WALK
+        if bf16_pair
+        else _SPARSE_PAIR_MAX_DIRECT_WALK
     )
     comptime wide_forced = (
         _MLA_SPARSE_BN_QK == 128
@@ -1224,9 +1229,11 @@ def _compute_num_partitions_64[
     # sparse FP8 decode (KERN-3217), which is SM-underfilled at the floor of 4;
     # the caller has already clamped effective_max_cache_len to the kernel's
     # min(topk, cache+q) bound so np tracks the real page count (one per split).
-    var _min_pages = 1 if (
-        (fold_shared_index and fold_active) or relax_split_floor
-    ) else _min_pages_per_split
+    var _min_pages = (
+        1
+        if ((fold_shared_index and fold_active) or relax_split_floor)
+        else _min_pages_per_split
+    )
     var max_np_for_min_pages = num_kv_cache_pages // _min_pages
 
     # Policy: honor wave-aligned target_partitions, but cap np DOWN if it
@@ -2378,10 +2385,9 @@ def _mla_decode_split[
     comptime if sparse and skip_masked_tiles:
         _clamp_prefill = q_max_seq_len > MAX_FOLD_Q
     var _np_split_len = (
-        min(
-            effective_split_len, effective_max_cache_len
-        ) if _relax_q1_sparse_floor
-        or _clamp_prefill else effective_split_len
+        min(effective_split_len, effective_max_cache_len)
+        if _relax_q1_sparse_floor or _clamp_prefill
+        else effective_split_len
     )
     # Unfolded sparse spec-decode verify, where the shape-keyed fold below
     # reports a fold that only `fold_shared_index` actually performs, so the
@@ -2804,10 +2810,9 @@ def mla_decode_sm100_dispatch[
     var _split = _mla_decode_split[
         q_type,
         k_t.dtype,
-        k_t.quantization_enabled if (
-            k_t.dtype != .float8_e4m3fn or scale_block_size_override < 0
-        ) else scale_block_size_override
-        > 0,
+        k_t.quantization_enabled
+        if (k_t.dtype != .float8_e4m3fn or scale_block_size_override < 0)
+        else scale_block_size_override > 0,
         mla_kv_is_nvfp4[k_t](),
         num_heads,
         _half_sms,
@@ -3533,10 +3538,12 @@ def mla_decode_sm100_sink_split_k[
     ), "MLA_SPARSE_BN_QK is 0, 64 or 128"
     comptime _nvfp4_kv = mla_kv_is_nvfp4[k_t]()
     comptime _scale_block_size = (
-        scale_block_size_override if scale_block_size_override
-        >= 0 else (
-            k_t.quantization_granularity if k_t.quantization_enabled
-            and not _nvfp4_kv else 0
+        scale_block_size_override
+        if scale_block_size_override >= 0
+        else (
+            k_t.quantization_granularity
+            if k_t.quantization_enabled and not _nvfp4_kv
+            else 0
         )
     )
     # Use native FP8 path when:
@@ -3607,11 +3614,9 @@ def mla_decode_sm100_sink_split_k[
     # (Layout G's measured 2/3 rings, Layout E's failing carve). The linear
     # form uses 64 keys; 128-key NVFP4 tiles use the in-place ring instead.
     comptime _nvfp4_gather_stage = (
-        64
-        * (
-            nvfp4_mla_row_bytes[depth]() + nvfp4_mla_scale_row_bytes[depth]()
-        ) if _nvfp4_kv
-        and _MLA_NVFP4_PACKED_LINEAR != 0 else 0
+        64 * (nvfp4_mla_row_bytes[depth]() + nvfp4_mla_scale_row_bytes[depth]())
+        if _nvfp4_kv and _MLA_NVFP4_PACKED_LINEAR != 0
+        else 0
     )
     # V/output is the 512 latent. SMEM stays 576 so the trailing block P
     # aliases survives a NoPE row. Neither tracks the row the model stores.
@@ -3651,9 +3656,9 @@ def mla_decode_sm100_sink_split_k[
         ),
         kv_convert=_fp8_convert or (_nvfp4_kv and _MLA_SPARSE_BN_QK == 128),
         key_tile=(
-            _MLA_SPARSE_BN_QK if sparse
-            and _native_fp8
-            and num_heads >= 64 else 0
+            _MLA_SPARSE_BN_QK
+            if sparse and _native_fp8 and num_heads >= 64
+            else 0
         ),
         gather_stage_bytes=_nvfp4_gather_stage,
     )
@@ -3734,10 +3739,9 @@ def mla_decode_sm100_sink_split_k[
     comptime _cg2 = _sparse_pair_eligible_form[
         q_type,
         k_t.dtype,
-        k_t.quantization_enabled if (
-            k_t.dtype != .float8_e4m3fn or scale_block_size_override < 0
-        ) else scale_block_size_override
-        > 0,
+        k_t.quantization_enabled
+        if (k_t.dtype != .float8_e4m3fn or scale_block_size_override < 0)
+        else scale_block_size_override > 0,
         _nvfp4_kv,
         num_heads,
         _per_token_scale_rope_aware,
@@ -3835,11 +3839,12 @@ def mla_decode_sm100_sink_split_k[
                 _wide: Bool = False,
             ]() raises {imm}:
                 comptime _cfg = (
-                    mla_config_sg if _layout_g else (
-                        mla_config_cg2 if _cg2
-                        and _pair else (
-                            mla_config_wide if _wide else mla_config
-                        )
+                    mla_config_sg
+                    if _layout_g
+                    else (
+                        mla_config_cg2
+                        if _cg2 and _pair
+                        else (mla_config_wide if _wide else mla_config)
                     )
                 )
                 comptime if _cfg.cta_group == 2:
@@ -3978,11 +3983,12 @@ def mla_decode_sm100_sink_split_k[
                 var selection = _select_sparse_layout_e_launch[
                     q_type,
                     k_t.dtype,
-                    k_t.quantization_enabled if (
+                    k_t.quantization_enabled
+                    if (
                         k_t.dtype != .float8_e4m3fn
                         or scale_block_size_override < 0
-                    ) else scale_block_size_override
-                    > 0,
+                    )
+                    else scale_block_size_override > 0,
                     _nvfp4_kv,
                     num_heads,
                     _sm_count // 2,
@@ -5161,10 +5167,9 @@ def launch_mla_sm100_decode_sparse_qkv_fp8[
         # kernel's exact carve), at the K/V ring's depth; a deeper index
         # ring (`_SPARSE_PAIR_IDX_STAGES`) adds its extra stages.
         (KernelType.idx_stages - config_g.num_kv_stages)
-        * (
-            2 * config_g.mbar_size + KernelType.idx_stage_slots * 4
-        ) if config_g.cta_group
-        == 2 else (
+        * (2 * config_g.mbar_size + KernelType.idx_stage_slots * 4)
+        if config_g.cta_group == 2
+        else (
             2 * config_g.num_kv_stages * config_g.mbar_size
             + 4
             + KernelType.idx_smem_align_pad

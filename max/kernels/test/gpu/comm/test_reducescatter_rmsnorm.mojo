@@ -961,8 +961,9 @@ def _run_residual_case[
             # Offset the exponent per device so peers straddle each other's
             # mantissa window; a same-magnitude peer set would cancel the point.
             var scale = (
-                Float64(1 << ((j + 7 * i) % 21))
-                / 64.0 if wide_magnitudes else 1.0
+                Float64(1 << ((j + 7 * i) % 21)) / 64.0
+                if wide_magnitudes
+                else 1.0
             )
             var v = Scalar[in_dtype](
                 (Float64(i + 1) + Float64(j % 251)) * scale

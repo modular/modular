@@ -159,9 +159,9 @@ def _reference_scan[
                 for n in range(dstate):
                     final_states.unsafe_store(
                         base + n,
-                        initial_states.unsafe_load(
-                            base + n
-                        ) if init_state else 0.0,
+                        initial_states.unsafe_load(base + n)
+                        if init_state
+                        else 0.0,
                     )
                 for t in range(seq_start, seq_start + seq_lengths[b]):
                     var x_val = Float32(

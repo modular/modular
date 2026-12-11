@@ -262,8 +262,9 @@ struct TileTensorIter[
 
         comptime if Self.circular:
             self.offset = (
-                self.offset - self.bound if self.offset
-                >= self.bound else self.offset
+                self.offset - self.bound
+                if self.offset >= self.bound
+                else self.offset
             )
 
     @always_inline
@@ -313,8 +314,9 @@ struct TileTensorIter[
 
         comptime if Self.circular:
             result.offset = (
-                result.offset - self.bound if result.offset
-                >= self.bound else result.offset
+                result.offset - self.bound
+                if result.offset >= self.bound
+                else result.offset
             )
         return result
 

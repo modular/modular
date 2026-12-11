@@ -528,7 +528,9 @@ struct AMD4WaveMatmul[
     # byte_swizzle (producer side, byte-space, for load_to_lds writes):
     # FP8 base matches mma_swizzle; non-FP8 base uses subtile-col math.
     comptime _byte_swizzle_base = (
-        log2_floor(Self._frag_bytes) if Self.in_type.is_float8() else (
+        log2_floor(Self._frag_bytes)
+        if Self.in_type.is_float8()
+        else (
             log2_floor(Self._swizzle_subtile_cols // 2)
             + log2_floor(Self._elem_size)
         )
@@ -1189,12 +1191,14 @@ struct AMD4WaveMatmul[
             comptime target = mi355x_target(
                 vm_per_load_a=Self.VMCNT_PER_LOAD_A,
                 vm_per_load_b=Self.VMCNT_PER_LOAD_B,
-                max_globals=0 if (
+                max_globals=0
+                if (
                     Self.num_k_mmas
                     * Self.quadrant_m_mmas
                     * Self.quadrant_n_mmas
                     < 8
-                ) else derive_safe_max_globals(Self.num_k_mmas),
+                )
+                else derive_safe_max_globals(Self.num_k_mmas),
             )
             # `KernelGeometry` bundles `is_fp8` + `lgkm_per_load_*` into
             # one comptime arg so they don't have to be threaded as
@@ -1479,9 +1483,9 @@ struct AMD4WaveMatmul[
         var M = Int(c.dim[0]())
         comptime N = type_of(b).static_shape[1 if b_rscf else 0]
         comptime K = (
-            align_up(type_of(b).static_shape[0], 2 * Self.BK) if b_rscf else (
-                type_of(b).static_shape[1]
-            )
+            align_up(type_of(b).static_shape[0], 2 * Self.BK)
+            if b_rscf
+            else (type_of(b).static_shape[1])
         )
         # K-padding support: when conv_config.C_in > 0, the caller has zero-padded
         # the filter's trailing K to bring K_filter up to a multiple of
@@ -1826,12 +1830,14 @@ struct AMD4WaveMatmul[
             comptime target = mi355x_target(
                 vm_per_load_a=Self.VMCNT_PER_LOAD_A,
                 vm_per_load_b=Self.VMCNT_PER_LOAD_B,
-                max_globals=0 if (
+                max_globals=0
+                if (
                     Self.num_k_mmas
                     * Self.quadrant_m_mmas
                     * Self.quadrant_n_mmas
                     < 8
-                ) else derive_safe_max_globals(Self.num_k_mmas),
+                )
+                else derive_safe_max_globals(Self.num_k_mmas),
             )
             # `KernelGeometry` bundles `is_fp8` + `lgkm_per_load_*` into
             # one comptime arg so they don't have to be threaded as

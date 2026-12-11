@@ -185,15 +185,17 @@ def first_wave_kernel[
     var start_iter = Int(
         pid * total_full_tiles_streamk
         + (
-            pid if pid
-            < total_partial_tiles_streamk else total_partial_tiles_streamk
+            pid
+            if pid < total_partial_tiles_streamk
+            else total_partial_tiles_streamk
         )
     )
     var last_iter = Int(
         (pid + 1) * total_full_tiles_streamk
         + (
-            (pid + 1) if (pid + 1)
-            < total_partial_tiles_streamk else total_partial_tiles_streamk
+            (pid + 1)
+            if (pid + 1) < total_partial_tiles_streamk
+            else total_partial_tiles_streamk
         )
     )
 

@@ -76,10 +76,12 @@ trait Movable:
 
 
 comptime is_trivially_movable[T: AnyType]: Bool = (
-    True if conforms_to(T, TrivialRegisterPassable) else (
-        downcast[T, Movable].__unsafe_is_trivially_movable if conforms_to(
-            T, Movable
-        ) else False
+    True
+    if conforms_to(T, TrivialRegisterPassable)
+    else (
+        downcast[T, Movable].__unsafe_is_trivially_movable
+        if conforms_to(T, Movable)
+        else False
     )
 )
 """Indicates whether `T` is `Movable` with a trivial move initializer.

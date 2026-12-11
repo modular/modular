@@ -117,8 +117,8 @@ def _random_row(mut values: List[Float32]):
     for g in range(4):
         var amp = exp2(Float64(Int(random_ui64(0, 6))) - 3.0)
         for c in range(32):
-            values[g * 32 + c] = 0.0 if zero_row else Float32(
-                random_float64(-1.0, 1.0) * amp
+            values[g * 32 + c] = (
+                0.0 if zero_row else Float32(random_float64(-1.0, 1.0) * amp)
             )
 
 

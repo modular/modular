@@ -343,9 +343,9 @@ def resize_nearest_neighbor[
                     all_pow2_runtime = False
 
             comptime width = (
-                simd_width_of[
-                    dtype, target=get_gpu_target()
-                ]() if ctx.target.is_gpu() else simd_width_of[dtype]()
+                simd_width_of[dtype, target=get_gpu_target()]()
+                if ctx.target.is_gpu()
+                else simd_width_of[dtype]()
             )
 
             if all_pow2_runtime:
@@ -469,8 +469,9 @@ def resize_nearest_neighbor[
         output.store[alignment=alignment](out_coords, values)
 
     comptime width = (
-        16
-        // size_of[dtype]() if ctx.target.is_gpu() else simd_width_of[dtype]()
+        16 // size_of[dtype]()
+        if ctx.target.is_gpu()
+        else simd_width_of[dtype]()
     )
     elementwise[width](nn_interpolate, output.layout.shape_coord(), ctx)
 
@@ -1685,10 +1686,9 @@ struct _SlabPass(Movable):
             # A plan's window always takes one output, which may overflow
             # _TILE_BYTES.
             unsafe_uninit_length=(
-                max(
-                    _TILE_BYTES // size_of[DType.float32](), inner * _WIDTH
-                ) if self.plan.ring_positions
-                > 0 else 0
+                max(_TILE_BYTES // size_of[DType.float32](), inner * _WIDTH)
+                if self.plan.ring_positions > 0
+                else 0
             )
         )
         self.taps = taps^

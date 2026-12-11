@@ -21,9 +21,9 @@ comptime api_cfg = get_defined_string["MODULAR_ASYNCRT_DEVICE_CONTEXT_V2"]()
 
 comptime test_target = CompilationTarget[
     _mlir_value=(
-        CompilationTarget.current()
-        ._mlir_value if (api_cfg == "cpu") else default_accelerator()
-        ._mlir_value
+        CompilationTarget.current()._mlir_value
+        if (api_cfg == "cpu")
+        else default_accelerator()._mlir_value
     )
 ]()
 

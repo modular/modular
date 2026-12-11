@@ -814,8 +814,9 @@ def promote_accumulators[
         comptime if MMA_N != BK:
             # check if we cross the border between the two scale_b
             b_scale = (
-                b_scale_0 if (stage * stageN + staged_c_col)
-                < b_scale_next_n else b_scale_1
+                b_scale_0
+                if (stage * stageN + staged_c_col) < b_scale_next_n
+                else b_scale_1
             )
         else:
             b_scale = b_scale_0
@@ -1567,9 +1568,9 @@ def sm100_warp_specialized_blockwise_fp8[
     # For MMA_M=128, output tile has 128 rows and each 64 rows belongs to one c tile.
     # https://docs.nvidia.com/cuda/parallel-thread-execution/#tcgen05-data-path-layout-b
     comptime ws_c_m = (
-        config.output_tile_shape[0] if (
-            MMA_M == 256 or config.cta_group == 1
-        ) else 64
+        config.output_tile_shape[0]
+        if (MMA_M == 256 or config.cta_group == 1)
+        else 64
     )
     comptime ws_c_n = config.output_tile_shape[1]
     comptime c_tma_tile_shape = coord[ws_c_m, ws_c_n]

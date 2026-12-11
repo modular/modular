@@ -343,8 +343,9 @@ def broadcast_pull_2stage_kernel[
         # Each GPU reads its chunk from root's input and writes to payload
         var my_chunk_start = _my_rank * part_size
         var my_chunk_end = (
-            _num_elements if _my_rank
-            == ngpus - 1 else my_chunk_start + part_size
+            _num_elements
+            if _my_rank == ngpus - 1
+            else my_chunk_start + part_size
         )
         var my_payload = payloads[_my_rank]
 
@@ -389,8 +390,9 @@ def broadcast_pull_2stage_kernel[
             var last_aligned_size = align_down(last_chunk_size, simd_width)
             # Use the larger of part_size or last_aligned_size for loop bound
             var max_aligned_chunk_size = (
-                part_size if part_size
-                > last_aligned_size else last_aligned_size
+                part_size
+                if part_size > last_aligned_size
+                else last_aligned_size
             )
 
             for idx in range(
@@ -403,8 +405,9 @@ def broadcast_pull_2stage_kernel[
                     var chunk_start = src_rank * part_size
                     # Use aligned size for last chunk, full size for others
                     var chunk_size = (
-                        last_aligned_size if src_rank
-                        == ngpus - 1 else part_size
+                        last_aligned_size
+                        if src_rank == ngpus - 1
+                        else part_size
                     )
 
                     var src_payload = payloads[src_rank]

@@ -599,8 +599,9 @@ def _lamport_allreduce_rmsnorm_launch[
             mix,
             grid_dim=num_clusters * cluster_size,
             block_dim=block_size,
-            cluster_dim=OptionalReg(Dim(cluster_size, 1, 1)) if cluster_size
-            > 1 else None,
+            cluster_dim=OptionalReg(Dim(cluster_size, 1, 1))
+            if cluster_size > 1
+            else None,
             attributes=pdl_launch_attributes(PDLLevel.ON),
         )
 

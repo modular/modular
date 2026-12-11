@@ -144,8 +144,8 @@ def _bench[
     )
     var input_channel_stride = 1 if token_major else seqlen
     var input_seq_stride = 2 * channels if token_major else 1
-    var layout_name = String("token_major") if token_major else String(
-        "contiguous"
+    var layout_name = (
+        String("token_major") if token_major else String("contiguous")
     )
     var activation = String("silu") if silu_activation else String("none")
     var description = String(

@@ -335,7 +335,9 @@ def reducescatter_test[
                             )
                         var expected_sum = Scalar[dtype](accum)
                         var expected = (
-                            -expected_sum if use_custom_epilogue else expected_sum
+                            -expected_sum
+                            if use_custom_epilogue
+                            else expected_sum
                         )
                         assert_almost_equal(
                             result_host[r * Int(shape[1]) + c],
@@ -366,7 +368,9 @@ def reducescatter_test[
                             )
                         var expected_sum = Scalar[dtype](accum)
                         var expected = (
-                            -expected_sum if use_custom_epilogue else expected_sum
+                            -expected_sum
+                            if use_custom_epilogue
+                            else expected_sum
                         )
                         assert_almost_equal(
                             result_host[r * my_cols + c],

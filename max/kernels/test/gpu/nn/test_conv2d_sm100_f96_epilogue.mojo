@@ -209,8 +209,9 @@ def run_case[
     var krsc_tt = TileTensor(krsc_dev, row_major(COUT, 3, 3, CIN))
     var route_tt = TileTensor(
         route_dev,
-        row_major(3, 3, CIN, COUT) if entry
-        == CONV_GPU else row_major(COUT, 3, 3, CIN),
+        row_major(3, 3, CIN, COUT)
+        if entry == CONV_GPU
+        else row_major(COUT, 3, 3, CIN),
     )
     var out_tt = TileTensor(out_dev, row_major(batch, h, w, COUT))
     var ref_tt = TileTensor(ref_dev, row_major(batch, h, w, COUT))
@@ -227,8 +228,9 @@ def run_case[
     var src_ptr = src_dev.unsafe_ptr().as_unsafe_any_origin()
 
     comptime config = Conv2dConfig[dt, dt, dt].default_bf16_1sm[
-        swizzle=TensorMapSwizzle.SWIZZLE_128B if CIN
-        == 192 else TensorMapSwizzle.SWIZZLE_64B,
+        swizzle=TensorMapSwizzle.SWIZZLE_128B
+        if CIN == 192
+        else TensorMapSwizzle.SWIZZLE_64B,
         num_pipeline_stages_override=0 if CIN == 192 else 6,
     ]()
 

@@ -84,8 +84,9 @@ def test_gemma4_global_decode(
             for q_idx in range(seq_len):
                 for k_idx in range(num_keys):
                     mask[b, h, q_idx, k_idx] = (
-                        0 if q_idx + num_keys - seq_len
-                        >= k_idx else min_or_neg_inf[mask_type]()
+                        0
+                        if q_idx + num_keys - seq_len >= k_idx
+                        else min_or_neg_inf[mask_type]()
                     )
 
     var q_device_ptr = ctx.enqueue_create_buffer[dtype](q_size)

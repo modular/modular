@@ -108,8 +108,10 @@ def _bench(
         num_heads=1, head_size=K_CACHE_DIM, is_mla=True
     )
     comptime num_pages = CACHE_LEN // PAGE_SIZE
-    var num_sets = 1 if filter.warm else max(
-        4, ceildiv(STREAM_BYTES, batch_size * TOPK * K_CACHE_DIM)
+    var num_sets = (
+        1
+        if filter.warm
+        else max(4, ceildiv(STREAM_BYTES, batch_size * TOPK * K_CACHE_DIM))
     )
 
     # One shared cache: every batch entry maps page p to block p, like the
@@ -411,9 +413,9 @@ def _bench(
                 / 1000
             )
         _report(
-            String(t"rows_np{num_partitions}") if predicated else String(
-                t"zero_row_np{num_partitions}"
-            ),
+            String(t"rows_np{num_partitions}")
+            if predicated
+            else String(t"zero_row_np{num_partitions}"),
             batch_size,
             valid_len,
             us_in^,

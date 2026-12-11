@@ -1117,9 +1117,11 @@ struct Trace[
         Returns:
             The name of the trace as a String.
         """
-        return String(self._name_value[StaticString]) if self._name_value.isa[
-            StaticString
-        ]() else self._name_value[String]
+        return (
+            String(self._name_value[StaticString])
+            if self._name_value.isa[StaticString]()
+            else self._name_value[String]
+        )
 
     # WAR: passing detail_fn to __init__ causes internal compiler crash
     @staticmethod

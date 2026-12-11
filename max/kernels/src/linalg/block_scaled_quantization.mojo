@@ -1423,7 +1423,9 @@ def quantize_dynamic_scaled_fp4_async[
     # One row of the output tile: 128 MXFP8 bytes, or 64 packed FP4 values
     # in 32 bytes.
     comptime output_swizzle_mode = (
-        TensorMapSwizzle.SWIZZLE_128B if is_mxfp8 else TensorMapSwizzle.SWIZZLE_32B
+        TensorMapSwizzle.SWIZZLE_128B
+        if is_mxfp8
+        else TensorMapSwizzle.SWIZZLE_32B
     )
     comptime scales_swizzle_mode = TensorMapSwizzle.SWIZZLE_NONE  # 16 elements / 1 elements per float8_e4m3fn = 16 elements per 16B
 

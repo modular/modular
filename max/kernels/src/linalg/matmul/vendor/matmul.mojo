@@ -47,8 +47,10 @@ def _epilogue_simd_size[c_type: DType]() -> Int:
         DeviceContext[].target.is_nvidia_gpu()
         and DeviceContext[].default_device_info.compute >= B200.compute
     )
-    return 32 // size_of[c_type]() if use_32b_simd else (
-        simd_width_of[c_type, target=get_gpu_target()]()
+    return (
+        32 // size_of[c_type]()
+        if use_32b_simd
+        else (simd_width_of[c_type, target=get_gpu_target()]())
     )
 
 

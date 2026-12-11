@@ -85,8 +85,9 @@ def _emask_load[
         StaticString("v2") if width == 2 else StaticString("v4")
     )
     comptime elem = StaticString("i8") if bits == 8 else (
-        StaticString("i16") if bits
-        == 16 else (StaticString("i32") if bits == 32 else StaticString("i64"))
+        StaticString("i16")
+        if bits == 16
+        else (StaticString("i32") if bits == 32 else StaticString("i64"))
     )
     comptime name = (
         StaticString("llvm.agx3.load.with.emask.")
@@ -98,8 +99,9 @@ def _emask_load[
 
     # Intrinsic takes a byte pointer and returns raw integer lanes.
     comptime lane_dtype = DType.uint8 if bits == 8 else (
-        DType.uint16 if bits
-        == 16 else (DType.uint32 if bits == 32 else DType.uint64)
+        DType.uint16
+        if bits == 16
+        else (DType.uint32 if bits == 32 else DType.uint64)
     )
     comptime full_mask = Int16((1 << width) - 1)
     comptime elt_size = Int16(size_of[dtype]())

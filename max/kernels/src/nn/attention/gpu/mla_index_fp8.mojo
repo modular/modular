@@ -263,9 +263,9 @@ def _store_block_max[
         and lane_keys % block_size == 0
     ), "a block must be a power of two of keys within one warp's span"
     # Keys past the scorer's bound count as `-inf`; a dead row stores nothing.
-    var best = value.cast[DType.float32]() if key_live else neg_inf[
-        DType.float32
-    ]()
+    var best = (
+        value.cast[DType.float32]() if key_live else neg_inf[DType.float32]()
+    )
     best = warp.lane_group_max[num_lanes=block_size](best)
     var blk = key // Int32(block_size)
     store_global_pred(
@@ -1059,8 +1059,9 @@ struct _CPIndexerSink[
         """
         self.inner.store(idx, col)
         self.out_scores[idx] = (
-            self.row_scores[Int(col)].cast[DType.bfloat16]() if col
-            >= 0 else neg_inf[DType.bfloat16]()
+            self.row_scores[Int(col)].cast[DType.bfloat16]()
+            if col >= 0
+            else neg_inf[DType.bfloat16]()
         )
 
 
@@ -2089,7 +2090,9 @@ def _mla_indexer_paged_impl[
             and _k_tile_fits_pages[
                 _BM_KEY, type_of(k_operand).page_size, 1, split_pages=True
             ]()
-        ) if FP4 else (
+        )
+        if FP4
+        else (
             num_heads in (64, 32, 8, 4)
             and depth == 128
             and _k_tile_fits_pages[

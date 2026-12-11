@@ -1879,8 +1879,8 @@ struct StringSpan[origin: ImmOrigin](
         """
         # The substring to search within, offset from the beginning if `start`
         # is positive, and offset from the end if `start` is negative.
-        var start_byte = start if start >= 0 else max(
-            start + self.byte_length(), 0
+        var start_byte = (
+            start if start >= 0 else max(start + self.byte_length(), 0)
         )
 
         if not substr:
@@ -1937,8 +1937,8 @@ struct StringSpan[origin: ImmOrigin](
 
         # The substring to search within, offset from the beginning if `start`
         # is positive, and offset from the end if `start` is negative.
-        var start_byte = start if start >= 0 else max(
-            start + self.byte_length(), 0
+        var start_byte = (
+            start if start >= 0 else max(start + self.byte_length(), 0)
         )
         var haystack = self.as_bytes()[start_byte:]
 

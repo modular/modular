@@ -910,8 +910,10 @@ def crd2idx[
             var crd_val: Scalar[out_type]
 
             comptime if Index.is_tuple:
-                crd_val = 0 if crd_len == 0 else Scalar[out_type](
-                    crd.tuple()[0].value()
+                crd_val = (
+                    0
+                    if crd_len == 0
+                    else Scalar[out_type](crd.tuple()[0].value())
                 )
             else:
                 crd_val = 0 if crd_len == 0 else Scalar[out_type](crd.value())

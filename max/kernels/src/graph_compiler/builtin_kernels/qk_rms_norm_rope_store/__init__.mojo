@@ -636,12 +636,14 @@ struct QKGammaRMSNormRopeSplitStore:
         ](x: SIMD[accum, width], is_q: Bool, d: Int) {
             var q_gamma_tt, var k_gamma_tt
         } -> SIMD[dtype, width]:
-            var g = q_gamma_tt.load[width=width, alignment=size_of[dtype]()](
-                Coord(d)
-            ) if is_q else k_gamma_tt.load[
-                width=width, alignment=size_of[dtype]()
-            ](
-                Coord(d)
+            var g = (
+                q_gamma_tt.load[width=width, alignment=size_of[dtype]()](
+                    Coord(d)
+                )
+                if is_q
+                else k_gamma_tt.load[width=width, alignment=size_of[dtype]()](
+                    Coord(d)
+                )
             )
             return (x * g.cast[accum]()).cast[dtype]()
 

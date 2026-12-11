@@ -364,8 +364,9 @@ def grouped_matmul_block_scaled[
     # The TMA descriptor dim1 must equal the tile dim1 in that case.
     comptime _c_swizzle_elems = config.c_swizzle.bytes() // size_of[c_type]()
     comptime c_tma_tile_shape_1 = (
-        c_tma_tile_shape.Ts[1].static_value if _c_swizzle_elems
-        == 0 else _c_swizzle_elems
+        c_tma_tile_shape.Ts[1].static_value
+        if _c_swizzle_elems == 0
+        else _c_swizzle_elems
     )
 
     # Scale factor TMA — use 4D uint16 with batch=1 to avoid 2× TMA overfetch.
@@ -499,12 +500,12 @@ def grouped_matmul_block_scaled[
             KernelType.BTileLayout,
             KernelType.BDescLayout,
             coord[
-                BN
-                // (
-                    cluster_shape[0] // config.cta_group
-                ) if transpose_b else BK,
-                BK if transpose_b else BN
-                // (cluster_shape[0] // config.cta_group),
+                BN // (cluster_shape[0] // config.cta_group)
+                if transpose_b
+                else BK,
+                BK
+                if transpose_b
+                else BN // (cluster_shape[0] // config.cta_group),
             ],
             swizzle_mode=config.b_swizzle,
             unpack_fp4=a_packed_fp4,
@@ -588,12 +589,12 @@ def grouped_matmul_block_scaled[
             KernelType.BTileLayout,
             KernelType.BDescLayout,
             coord[
-                BN
-                // (
-                    cluster_shape[0] // config.cta_group
-                ) if transpose_b else BK,
-                BK if transpose_b else BN
-                // (cluster_shape[0] // config.cta_group),
+                BN // (cluster_shape[0] // config.cta_group)
+                if transpose_b
+                else BK,
+                BK
+                if transpose_b
+                else BN // (cluster_shape[0] // config.cta_group),
             ],
             swizzle_mode=config.b_swizzle,
             unpack_fp4=b_packed_fp4,

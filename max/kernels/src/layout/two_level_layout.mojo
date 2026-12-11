@@ -161,9 +161,11 @@ comptime _BitOwnerReducer[
     Element: CoordLike,
     list_idx: Int,
 ]: Int = (
-    list_idx if Prev == -1
+    list_idx
+    if Prev == -1
     and _InnerBitOffset[Inner, list_idx] <= b
-    and b < _InnerBitOffset[Inner, list_idx] + Element.__len__() else Prev
+    and b < _InnerBitOffset[Inner, list_idx] + Element.__len__()
+    else Prev
 )
 
 
@@ -242,11 +244,9 @@ def _invert_inner_image[Inner: TypeList[Trait=CoordLike, ...], p: Int]() -> Int:
 comptime _FullShapeTabulator[
     Outer: TensorLayout, Inner: TypeList[Trait=CoordLike, ...], i: Int
 ]: CoordLike = (
-    ComptimeInt[
-        Outer._shape_types[i].static_value << _InnerBitCount[Inner, i]
-    ] if Outer._shape_types[i].is_static_value else Scalar[
-        Outer._shape_types[i].DTYPE
-    ]
+    ComptimeInt[Outer._shape_types[i].static_value << _InnerBitCount[Inner, i]]
+    if Outer._shape_types[i].is_static_value
+    else Scalar[Outer._shape_types[i].DTYPE]
 )
 
 
@@ -261,8 +261,9 @@ comptime _FullShapeTypes[
 comptime _FullStrideTabulator[
     Outer: TensorLayout, Inner: TypeList[Trait=CoordLike, ...], i: Int
 ]: CoordLike = (
-    ComptimeInt[_LowestImage[Inner, i]] if _InnerBitCount[Inner, i]
-    > 0 else Outer._stride_types[i]
+    ComptimeInt[_LowestImage[Inner, i]]
+    if _InnerBitCount[Inner, i] > 0
+    else Outer._stride_types[i]
 )
 
 
@@ -321,11 +322,12 @@ comptime _TileModeAdmissible[
 comptime _NestedOuterSize[
     Inner: TypeList[Trait=CoordLike, ...], i: Int, size: Int
 ]: Int = (
-    size if _InnerBitCount[Inner, i]
-    == 0 else (
-        size
-        >> _InnerBitCount[Inner, i] if size % (1 << _InnerBitCount[Inner, i])
-        == 0 else 1
+    size
+    if _InnerBitCount[Inner, i] == 0
+    else (
+        size >> _InnerBitCount[Inner, i]
+        if size % (1 << _InnerBitCount[Inner, i]) == 0
+        else 1
     )
 )
 """The outer extent of a tile of `size` elements on mode `i`."""
@@ -334,10 +336,12 @@ comptime _NestedOuterSize[
 comptime _NestedKeptBits[
     Inner: TypeList[Trait=CoordLike, ...], i: Int, size: Int
 ]: Int = (
-    0 if _InnerBitCount[Inner, i]
-    == 0 else (
-        _InnerBitCount[Inner, i] if size % (1 << _InnerBitCount[Inner, i])
-        == 0 else _IntMin[_log2_or_zero(size), _InnerBitCount[Inner, i]]
+    0
+    if _InnerBitCount[Inner, i] == 0
+    else (
+        _InnerBitCount[Inner, i]
+        if size % (1 << _InnerBitCount[Inner, i]) == 0
+        else _IntMin[_log2_or_zero(size), _InnerBitCount[Inner, i]]
     )
 )
 """How many of mode `i`'s low inner bits a tile of `size` elements keeps."""
@@ -419,11 +423,12 @@ comptime _BadTileModeReducer[
     Element: CoordLike,
     list_idx: Int,
 ]: Int = (
-    Prev if Prev
-    != -1 else (
-        list_idx if not _TileModeAdmissible[
-            Inner, list_idx, Element.static_value
-        ] else Prev
+    Prev
+    if Prev != -1
+    else (
+        list_idx
+        if not _TileModeAdmissible[Inner, list_idx, Element.static_value]
+        else Prev
     )
 )
 
@@ -577,9 +582,9 @@ struct _TwoLevelLayout[
     """
 
     comptime static_shape[i: Int]: Int = (
-        Self._shape_types[i]
-        .static_value if Self._shape_types[i]
-        .is_static_value else -1
+        Self._shape_types[i].static_value
+        if Self._shape_types[i].is_static_value
+        else -1
     )
     """Returns the compile-time value of the i-th flattened shape dimension.
 
@@ -598,8 +603,9 @@ struct _TwoLevelLayout[
     """
 
     comptime static_stride[i: Int]: Int = (
-        _LowestImage[Self.Inner, i] if _InnerBitCount[Self.Inner, i]
-        > 0 else Self._stride_types[i].static_value
+        _LowestImage[Self.Inner, i]
+        if _InnerBitCount[Self.Inner, i] > 0
+        else Self._stride_types[i].static_value
     )
     """Returns the compile-time value of the i-th flattened stride dimension.
 
@@ -1158,8 +1164,9 @@ comptime _SwizzleMask[bits: Int, base: Int, shift: Int]: Int = (
 
 
 comptime _SwizzleImage[bits: Int, base: Int, shift: Int, value: Int]: Int = (
-    value ^ ((value & _SwizzleMask[bits, base, shift]) >> shift) if shift
-    > 0 else value ^ ((value & _SwizzleMask[bits, base, shift]) << -shift)
+    value ^ ((value & _SwizzleMask[bits, base, shift]) >> shift)
+    if shift > 0
+    else value ^ ((value & _SwizzleMask[bits, base, shift]) << -shift)
 )
 
 
@@ -1179,8 +1186,10 @@ comptime _SwizzleInnerBits[
             _SwizzlePeriod[bits, base, shift]
             - _log2_or_zero(LayoutType._stride_types[i].static_value),
         ],
-    ] if _PowerOfTwo[LayoutType._shape_types[i].static_value]
-    and _PowerOfTwo[LayoutType._stride_types[i].static_value] else 0
+    ]
+    if _PowerOfTwo[LayoutType._shape_types[i].static_value]
+    and _PowerOfTwo[LayoutType._stride_types[i].static_value]
+    else 0
 )
 """How many low bits of mode `i` the swizzle's period covers."""
 

@@ -87,8 +87,9 @@ def _is_packed_fp4_mode[micro_scaling_mode: StaticString]() -> Bool:
 def _sf_vector_size[micro_scaling_mode: StaticString]() -> Int:
     """Returns 16 elements per scale for NVFP4 and 32 for every E8M0 format."""
     return (
-        NVFP4_SF_VECTOR_SIZE if micro_scaling_mode
-        == "nvfp4" else MXFP8_SF_VECTOR_SIZE
+        NVFP4_SF_VECTOR_SIZE
+        if micro_scaling_mode == "nvfp4"
+        else MXFP8_SF_VECTOR_SIZE
     )
 
 

@@ -1185,10 +1185,9 @@ def allgather[
     # has to launch, because its GPUs relay for the partner that is not empty,
     # and the pair shares one barrier.
     comptime _empty_scan = (
-        2
-        * group_size if _relay_pairs[ngpus, group_size](
-            ctx.default_device_info.version
-        ) else group_size
+        2 * group_size
+        if _relay_pairs[ngpus, group_size](ctx.default_device_info.version)
+        else group_size
     )
     var scan_start = ualign_down(my_rank, _empty_scan)
     var all_empty = True

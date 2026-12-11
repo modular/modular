@@ -93,9 +93,9 @@ def test_ping_pong_kernel_amd[
             var printed = 0
             var max_rel_err = Float32(0.0)
             # FP8 16x16x128 MMA has lower precision than BF16 16x16x32
-            var rel_tol = Float32(
-                0.05
-            ) if in_dtype == .float8_e4m3fn else Float32(0.01)
+            var rel_tol = (
+                Float32(0.05) if in_dtype == .float8_e4m3fn else Float32(0.01)
+            )
             var abs_tol = Float32(1e-5)
             for i in range(M * N):
                 var actual = host_c[i]

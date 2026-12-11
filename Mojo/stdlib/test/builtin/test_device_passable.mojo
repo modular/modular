@@ -31,8 +31,9 @@ from max.gpu.host._launch_args import (
 
 comptime _test_target = CompilationTarget[
     _mlir_value=(
-        _current_target() if _accelerator_arch()
-        == "" else default_accelerator()._mlir_value
+        _current_target()
+        if _accelerator_arch() == ""
+        else default_accelerator()._mlir_value
     )
 ]()
 

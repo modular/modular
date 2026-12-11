@@ -417,8 +417,9 @@ struct MLAPrefillSparseCommon[
     # its tokens.
     comptime PACK = Self.config.pack
     comptime NUM_Q_HEADS_PER_CTA = (
-        Self.config.num_q_heads if Self.PACK
-        > 1 else Self.config.num_q_heads // Self.config.cta_group
+        Self.config.num_q_heads
+        if Self.PACK > 1
+        else Self.config.num_q_heads // Self.config.cta_group
     )
     comptime NUM_Q_ROWS_PER_CTA = (
         Self.config.num_q_heads * Self.PACK // Self.config.cta_group
@@ -953,8 +954,8 @@ struct MLAPrefillSparseCommon[
         """
         var rows = SIMD[.int32, 4]()
         comptime for i in range(4):
-            rows[i] = raw[i] if raw[i] < Int32(0) else kv_lut.get_tma_row(
-                raw[i]
+            rows[i] = (
+                raw[i] if raw[i] < Int32(0) else kv_lut.get_tma_row(raw[i])
             )
         return rows
 

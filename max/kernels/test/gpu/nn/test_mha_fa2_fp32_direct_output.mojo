@@ -116,8 +116,10 @@ def _check_fp32[
                     query_value = (
                         Float32((3 * row + 5 * head + pair) % 64 - 32) / 32
                     )
-                q_host[idx] = query_value if row < queries else Scalar[dtype](
-                    3 + Float32(head + col % 3) / 8
+                q_host[idx] = (
+                    query_value
+                    if row < queries
+                    else Scalar[dtype](3 + Float32(head + col % 3) / 8)
                 )
     for row in range(key_rows):
         for head in range(heads):
@@ -137,15 +139,19 @@ def _check_fp32[
                     )
                     if col % 2 == 1:
                         key_value = -key_value
-                k_host[idx] = key_value if row < keys else Scalar[dtype](
-                    -4 - Float32(head + col % 5) / 8
+                k_host[idx] = (
+                    key_value
+                    if row < keys
+                    else Scalar[dtype](-4 - Float32(head + col % 5) / 8)
                 )
-                v_host[idx] = Scalar[dtype](
-                    Float32(head + 1) / 2
-                    + Float32(col % 7) / 32
-                    + Float32((row * 7 + head * 3 + col * 5) % 23 - 11) / 16
-                ) if row < keys else Scalar[dtype](
-                    11 + Float32(head + col % 7) / 4
+                v_host[idx] = (
+                    Scalar[dtype](
+                        Float32(head + 1) / 2
+                        + Float32(col % 7) / 32
+                        + Float32((row * 7 + head * 3 + col * 5) % 23 - 11) / 16
+                    )
+                    if row < keys
+                    else Scalar[dtype](11 + Float32(head + col % 7) / 4)
                 )
     for i in range(output_size):
         out_host[i] = Scalar[dtype](42)

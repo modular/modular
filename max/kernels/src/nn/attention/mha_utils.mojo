@@ -409,36 +409,38 @@ struct MHAConfig[dtype: DType](TrivialRegisterPassable, Writable):
             # measured as the dominant stall when the warp count was raised.
             # Warp count is unchanged here; only the tile grows.
             self.num_keys_per_block = num_keys_per_block.or_else(
-                128 if (
+                128
+                if (
                     default_accelerator().is_amd_gpu()
                     and Self.dtype.is_float8()
                     and depth == 128
-                ) else (
-                    (
-                        32 if depth == 512 else 64
-                    ) if default_accelerator().is_amd_gpu() else depth
+                )
+                else (
+                    (32 if depth == 512 else 64)
+                    if default_accelerator().is_amd_gpu()
+                    else depth
                 )
             )
             # BM
             self.num_queries_per_block = num_queries_per_block.or_else(
-                32 if Self.dtype
-                == .float32 else (
-                    128 if default_accelerator().is_amd_gpu() else 64
-                )
+                32
+                if Self.dtype == .float32
+                else (128 if default_accelerator().is_amd_gpu() else 64)
             )
             var bk_arch_factor = 2 if num_pipeline_stages <= 2 else 1
             var bk_type_factor = 1 if Self.dtype == DType.float32 else 2
-            self.BK = BK.or_else(
-                16 * bk_arch_factor * bk_type_factor
-            ) if default_accelerator().is_nvidia_gpu() else BK.or_else(
-                64 if Self.dtype.is_float8() else 32
+            self.BK = (
+                BK.or_else(16 * bk_arch_factor * bk_type_factor)
+                if default_accelerator().is_nvidia_gpu()
+                else BK.or_else(64 if Self.dtype.is_float8() else 32)
             )
             self.WN = WN.or_else(
                 32 if Self.dtype == .float32 else self.num_keys_per_block
             )
         self.WM = WM.or_else(
-            32 if Self.dtype
-            == .float32 else (32 if default_accelerator().is_amd_gpu() else 16)
+            32
+            if Self.dtype == .float32
+            else (32 if default_accelerator().is_amd_gpu() else 16)
         )
 
     def write_to(self, mut writer: Some[Writer]):

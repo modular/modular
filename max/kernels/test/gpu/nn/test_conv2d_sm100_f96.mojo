@@ -468,8 +468,9 @@ def run_route_probe[dt: DType, C: Int](ctx: DeviceContext) raises:
     var f96 = TileTensor(out_host, out_shape)[h0, w0, 0].cast[.float32]()
 
     comptime general_config = Conv2dConfig[dt, dt, dt].default_bf16_1sm[
-        swizzle=TensorMapSwizzle.SWIZZLE_128B if C
-        == 192 else TensorMapSwizzle.SWIZZLE_64B,
+        swizzle=TensorMapSwizzle.SWIZZLE_128B
+        if C == 192
+        else TensorMapSwizzle.SWIZZLE_64B,
         num_pipeline_stages_override=0 if C == 192 else 6,
     ]()
     conv2d_fprop[config=general_config](out_tt, act_tt, krsc_tt, problem, ctx)

@@ -410,9 +410,11 @@ def _launch_fused_qk_rms_norm_short_conv[
                     )
                 )
                 end = Int(input_row_offsets[batch_idx + 1][0])
-                slot = _ring_slot(
-                    k_conv_rows, k_layer_row, batch_idx
-                ) if is_k else (_ring_slot(v_conv_rows, v_layer_row, batch_idx))
+                slot = (
+                    _ring_slot(k_conv_rows, k_layer_row, batch_idx)
+                    if is_k
+                    else (_ring_slot(v_conv_rows, v_layer_row, batch_idx))
+                )
                 comptime if commit:
                     # Tokens 1 .. width - 2 read entries the commit overwrites,
                     # so the chunk's first token's block handles them too.

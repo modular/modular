@@ -315,11 +315,11 @@ struct AppleM5Int8MatMul[
         var lo_mn = Self.morton_decode_2d(flat_idx & lo_mask)
         var hi_bits = flat_idx >> (UInt32(2) * log2_lo)
         var m_extra: UInt32 = (
-            hi_bits << log2_lo
-        ) if log2_m > log2_n else UInt32(0)
+            (hi_bits << log2_lo) if log2_m > log2_n else UInt32(0)
+        )
         var n_extra: UInt32 = (
-            hi_bits << log2_lo
-        ) if log2_n > log2_m else UInt32(0)
+            (hi_bits << log2_lo) if log2_n > log2_m else UInt32(0)
+        )
         return (lo_mn[0] | m_extra, lo_mn[1] | n_extra)
 
     # === Width-16 int8 K-repartition (interior fast path) ================== #

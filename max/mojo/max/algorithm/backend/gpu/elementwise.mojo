@@ -869,8 +869,9 @@ def _elementwise_impl_gpu[
     # on both NVIDIA (warp=32) and AMD (wavefront=64).
     comptime warp_size = hw_info.warp_size
     comptime default_block_size = (
-        128 if ctx.default_device_info
-        == B200 else block_size_unrounded - (block_size_unrounded % warp_size)
+        128
+        if ctx.default_device_info == B200
+        else block_size_unrounded - (block_size_unrounded % warp_size)
     )
     comptime block_size = get_defined_int[
         "MOJO_ELEMENTWISE_BLOCK_SIZE", default_block_size
@@ -1042,8 +1043,9 @@ def _dual_elementwise_impl_gpu[
     comptime block_size_unrounded = registers_per_block // registers_per_thread
     comptime warp_size = hw_info.warp_size
     comptime default_block_size = (
-        128 if ctx.default_device_info
-        == B200 else block_size_unrounded - (block_size_unrounded % warp_size)
+        128
+        if ctx.default_device_info == B200
+        else block_size_unrounded - (block_size_unrounded % warp_size)
     )
     comptime block_size = get_defined_int[
         "MOJO_ELEMENTWISE_BLOCK_SIZE", default_block_size

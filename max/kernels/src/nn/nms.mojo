@@ -469,9 +469,11 @@ def _iou_pair[
     var i_se_x = max(a_se_x, b_se_x)
 
     var intersects = not (i_nw_x < i_se_x or i_nw_y < i_se_y)
-    var intersection = (i_se_y - i_nw_y) * (
-        i_se_x - i_nw_x
-    ) if intersects else Scalar[dtype](0)
+    var intersection = (
+        (i_se_y - i_nw_y) * (i_se_x - i_nw_x)
+        if intersects
+        else Scalar[dtype](0)
+    )
     var area_a = (a_se_y - a_nw_y) * (a_se_x - a_nw_x)
     var area_b = (b_se_y - b_nw_y) * (b_se_x - b_nw_x)
     var union_ = area_a + area_b - intersection
@@ -595,9 +597,9 @@ def _nms_greedy_kernel[
                             var wrong: Bool
                             if vi == vj:
                                 wrong = (
-                                    sh_index[i] > sh_index[partner]
-                                ) if ascending_block else (
-                                    sh_index[i] < sh_index[partner]
+                                    (sh_index[i] > sh_index[partner])
+                                    if ascending_block
+                                    else (sh_index[i] < sh_index[partner])
                                 )
                             else:
                                 # Geometrically-ascending blocks hold
@@ -607,8 +609,10 @@ def _nms_greedy_kernel[
                                 # other blocks invert. The final stage is
                                 # one geometrically-ascending block, so
                                 # the output is score descending.
-                                wrong = (vi > vj) if not ascending_block else (
-                                    vi < vj
+                                wrong = (
+                                    (vi > vj)
+                                    if not ascending_block
+                                    else (vi < vj)
                                 )
                             if wrong:
                                 var t_s = sh_score[i]

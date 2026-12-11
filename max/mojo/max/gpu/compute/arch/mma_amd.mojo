@@ -540,8 +540,9 @@ def _mma_mfma_cdna(mut d: SIMD, a: SIMD, b: SIMD, c: SIMD):
 
         def _matrix_format[dtype: DType]() -> _AMD_F8F6F4_MATRIX_FORMAT:
             return (
-                _AMD_F8F6F4_MATRIX_FORMAT.float8_e4m3 if dtype
-                == fp8_dtype else _AMD_F8F6F4_MATRIX_FORMAT.float8_e5m2
+                _AMD_F8F6F4_MATRIX_FORMAT.float8_e4m3
+                if dtype == fp8_dtype
+                else _AMD_F8F6F4_MATRIX_FORMAT.float8_e5m2
             )
 
         return llvm_intrinsic[intrinsic_name, SIMD[d.dtype, d.length]](

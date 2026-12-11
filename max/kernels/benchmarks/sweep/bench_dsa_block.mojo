@@ -581,8 +581,10 @@ def main() raises:
 
     @inline(.always)
     def batch_of(cfg: Config) raises {imm} -> Int:
-        return decode_batch if cfg["seq_len"] <= DECODE_MAX_SEQ else (
-            prefill_batch
+        return (
+            decode_batch
+            if cfg["seq_len"] <= DECODE_MAX_SEQ
+            else (prefill_batch)
         )
 
     sh.timer.lap("main_prologue")
@@ -599,8 +601,10 @@ def main() raises:
             var batch = batch_of(cfg)
             var keys = cfg["cache_len"] + cfg["seq_len"]
             var index_bytes = batch * keys * (INDEX_DEPTH + 4)
-            var mla_keys = keys if cfg["seq_len"] > DECODE_MAX_SEQ else min(
-                keys, TOP_K + cfg["seq_len"]
+            var mla_keys = (
+                keys
+                if cfg["seq_len"] > DECODE_MAX_SEQ
+                else min(keys, TOP_K + cfg["seq_len"])
             )
             var mla_bytes = batch * mla_keys * Q_DEPTH
             var page_bytes = (

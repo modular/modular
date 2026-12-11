@@ -211,9 +211,11 @@ def matmul_kernel[
         var a_val: Scalar[a_type]
 
         comptime if not full_tile:
-            a_val = a[row, offset + localCol] if (
-                row < m and offset + localCol < k
-            ) else 0.0
+            a_val = (
+                a[row, offset + localCol]
+                if (row < m and offset + localCol < k)
+                else 0.0
+            )
         else:
             a_val = a[row, offset + localCol] if row < m else 0.0
         a_shared[localRow * tile_size + localCol] = a_val
@@ -222,9 +224,11 @@ def matmul_kernel[
         var b_val: Scalar[b_type]
 
         comptime if not full_tile:
-            b_val = b[offset + localRow, col] if (
-                col < n and offset + localRow < k
-            ) else 0.0
+            b_val = (
+                b[offset + localRow, col]
+                if (col < n and offset + localRow < k)
+                else 0.0
+            )
         else:
             b_val = b[offset + localRow, col] if col < n else 0.0
         b_shared[localRow * tile_size + localCol] = b_val
@@ -1216,8 +1220,10 @@ def _matmul_gpu_impl[
     )
     comptime amd_bk = _bk_base[a_type, True]() if ctx.target.is_amd_gpu() else 1
     var amd_k_cond = (
-        k % amd_bk == 0 and k >= 2 * amd_bk
-    ) if ctx.target.is_amd_gpu() else True
+        (k % amd_bk == 0 and k >= 2 * amd_bk)
+        if ctx.target.is_amd_gpu()
+        else True
+    )
 
     var multi_gemm_cond = (
         (m > 1 or ctx.target.is_amd_gpu())

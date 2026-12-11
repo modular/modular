@@ -491,8 +491,9 @@ def block_reduce(val: Float32) -> Float32:
     barrier()
 
     return warp_sum_reduce(
-        shared.unsafe_load(lane) if thread_idx.x
-        < ufloordiv(block_dim.x, WARP_SIZE) else 0
+        shared.unsafe_load(lane)
+        if thread_idx.x < ufloordiv(block_dim.x, WARP_SIZE)
+        else 0
     )
 
 

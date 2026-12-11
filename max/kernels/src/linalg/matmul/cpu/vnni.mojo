@@ -129,17 +129,21 @@ struct Inner_matmul_vnni[saturated_vnni: Bool](InnerMatmulKernel, Movable):
             dtype=a.dtype, address_space=a.address_space
         ](row_major[kernel_rows * 4]())
         var a_base_ptr = a.ptr_at_offset(Coord(global_offset.M, global_k))
-        var a_ptr = a_local.unsafe_ptr() if (
-            is_tail
-            and not CompilationTarget.has_avx512f()
-            # This origin cast is not ideal since we give up
-            # exclusivity checking, but it is safe in the sense that
-            # `a` will be guaranteed to remain alive because
-            # it is an argument to the function.
-        ) else a_base_ptr.unsafe_mut_cast[True]().as_unsafe_any_origin()
-        var a_ptr_stride = 4 if (
-            is_tail and not CompilationTarget.has_avx512f()
-        ) else K
+        var a_ptr = (
+            a_local.unsafe_ptr()
+            if (
+                is_tail
+                and not CompilationTarget.has_avx512f()
+                # This origin cast is not ideal since we give up
+                # exclusivity checking, but it is safe in the sense that
+                # `a` will be guaranteed to remain alive because
+                # it is an argument to the function.
+            )
+            else a_base_ptr.unsafe_mut_cast[True]().as_unsafe_any_origin()
+        )
+        var a_ptr_stride = (
+            4 if (is_tail and not CompilationTarget.has_avx512f()) else K
+        )
 
         var tail_length = tile_n_k[1] - kl
 
@@ -161,9 +165,9 @@ struct Inner_matmul_vnni[saturated_vnni: Bool](InnerMatmulKernel, Movable):
                             tail_length,
                             0,
                         )
-                    ) if (is_tail and CompilationTarget.has_avx512f()) else (
-                        a_ptr.unsafe_offset(idx0 * a_ptr_stride)
                     )
+                    if (is_tail and CompilationTarget.has_avx512f())
+                    else (a_ptr.unsafe_offset(idx0 * a_ptr_stride))
                     .unsafe_bitcast[Scalar[c_type]]()
                     .unsafe_load()
                 )

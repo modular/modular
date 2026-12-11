@@ -100,9 +100,13 @@ struct LoadStore_i8mm[
                     var t0 = c_ptr_loc.unsafe_load[width=2](
                         c_stride * (2 * idx0) + 2 * idx1
                     )
-                    var t1 = c_ptr_loc.unsafe_load[width=2](
-                        c_stride * (2 * idx0 + 1) + 2 * idx1
-                    ) if not Self.single_row else SIMD[Self.dtype, 2](0)
+                    var t1 = (
+                        c_ptr_loc.unsafe_load[width=2](
+                            c_stride * (2 * idx0 + 1) + 2 * idx1
+                        )
+                        if not Self.single_row
+                        else SIMD[Self.dtype, 2](0)
+                    )
                     c_data = rebind[SIMD[Self.dtype, Self.simd_size]](
                         t0.join(t1)
                     )
@@ -115,14 +119,18 @@ struct LoadStore_i8mm[
                         c_bound[1] - tile_n_idx - idx1 * 2,
                         0,
                     )
-                    var t1 = partial_simd_load[2](
-                        c_ptr_loc.unsafe_offset(
-                            c_stride * (2 * idx0 + 1) + 2 * idx1
-                        ),
-                        0,
-                        c_bound[1] - tile_n_idx - idx1 * 2,
-                        0,
-                    ) if not Self.single_row else SIMD[Self.dtype, 2](0)
+                    var t1 = (
+                        partial_simd_load[2](
+                            c_ptr_loc.unsafe_offset(
+                                c_stride * (2 * idx0 + 1) + 2 * idx1
+                            ),
+                            0,
+                            c_bound[1] - tile_n_idx - idx1 * 2,
+                            0,
+                        )
+                        if not Self.single_row
+                        else SIMD[Self.dtype, 2](0)
+                    )
                     c_data = rebind[SIMD[Self.dtype, Self.simd_size]](
                         t0.join(t1)
                     )

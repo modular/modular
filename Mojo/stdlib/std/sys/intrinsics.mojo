@@ -143,20 +143,24 @@ def gather[
     """
 
     comptime if size == 1:
-        return Pointer[Scalar[dtype], MutUntrackedOrigin](
-            unsafe_from_address=Int(base[0])
-        ).unsafe_load[invariant=invariant]() if mask else SIMD[dtype, size](
-            passthrough[0]
+        return (
+            Pointer[Scalar[dtype], MutUntrackedOrigin](
+                unsafe_from_address=Int(base[0])
+            ).unsafe_load[invariant=invariant]()
+            if mask
+            else SIMD[dtype, size](passthrough[0])
         )
 
     comptime if is_gpu() and invariant:
         var result = SIMD[dtype, size]()
 
         comptime for i in range(size):
-            result[i] = Pointer[Scalar[dtype], MutUntrackedOrigin](
-                unsafe_from_address=Int(base[i])
-            ).unsafe_load[invariant=invariant]() if mask[i] else Scalar[dtype](
-                passthrough[i]
+            result[i] = (
+                Pointer[Scalar[dtype], MutUntrackedOrigin](
+                    unsafe_from_address=Int(base[i])
+                ).unsafe_load[invariant=invariant]()
+                if mask[i]
+                else Scalar[dtype](passthrough[i])
             )
         return result
 
@@ -711,9 +715,9 @@ def strided_load[
       A vector containing the loaded data.
     """
     comptime if simd_width == 1:
-        return addr.unsafe_load[invariant=invariant]() if mask else Scalar[
-            dtype
-        ]()
+        return (
+            addr.unsafe_load[invariant=invariant]() if mask else Scalar[dtype]()
+        )
 
     comptime if not CurrentPlugin.has_generic_address_space or (
         type_of(addr).address_space != .generic

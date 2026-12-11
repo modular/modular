@@ -194,8 +194,10 @@ def ssd_chunk_map[
         var e = Int(query_start_loc[b + 1])
         var row_len = e - s
         var real = (
-            commit_len(row_len, k) if is_prefill_row(row_len, k) else 0
-        ) if ROW_RULE else row_len
+            (commit_len(row_len, k) if is_prefill_row(row_len, k) else 0)
+            if ROW_RULE
+            else row_len
+        )
         var n = ceildiv(max(real, 0), CHUNK)
         info.store((3 * slots + b,), Int32(next))
         info.store((3 * slots + batch + b,), Int32(n))

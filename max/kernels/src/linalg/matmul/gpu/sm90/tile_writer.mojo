@@ -994,21 +994,21 @@ struct RegisterToGMemWriter[
         """
 
         comptime warp_tile_size_m = (
-            Int(Self.wgmma_shape[0])
-            // 4 if not Self.swapAB else Int(Self.wgmma_shape[1])
+            Int(Self.wgmma_shape[0]) // 4
+            if not Self.swapAB
+            else Int(Self.wgmma_shape[1])
         )
         comptime warp_tile_size_n = (
-            Int(Self.wgmma_shape[1]) if not Self.swapAB else Int(
-                Self.wgmma_shape[0]
-            )
-            // 4
+            Int(Self.wgmma_shape[1])
+            if not Self.swapAB
+            else Int(Self.wgmma_shape[0]) // 4
         )
 
         var coord_0 = (
-            m_mma * 4 + self.thread_info.warp_id
-        ) if not Self.swapAB else n_mma
-        var coord_1 = n_mma if not Self.swapAB else (
-            m_mma * 4 + self.thread_info.warp_id
+            (m_mma * 4 + self.thread_info.warp_id) if not Self.swapAB else n_mma
+        )
+        var coord_1 = (
+            n_mma if not Self.swapAB else (m_mma * 4 + self.thread_info.warp_id)
         )
 
         # Get warp tile with bounds checking
@@ -1105,12 +1105,16 @@ struct RegisterToGMemWriter[
                         # Store coordinates
                         # For normal: (lane_row, lane_col * 2 + i)
                         # For swapAB: (lane_col * 2 + i, lane_row) - transposed
-                        var store_row = Int(
-                            lane_row_idx
-                        ) if not Self.swapAB else Int(lane_col_idx)
-                        var store_col = Int(
-                            lane_col_idx
-                        ) if not Self.swapAB else Int(lane_row_idx)
+                        var store_row = (
+                            Int(lane_row_idx)
+                            if not Self.swapAB
+                            else Int(lane_col_idx)
+                        )
+                        var store_col = (
+                            Int(lane_col_idx)
+                            if not Self.swapAB
+                            else Int(lane_row_idx)
+                        )
                         frag_mat_gmem[store_row, store_col] = rebind[
                             type_of(frag_mat_gmem[store_row, store_col])
                         ](reg_val)

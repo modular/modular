@@ -892,8 +892,10 @@ struct CausalMask(Defaultable, MHAMask, TrivialRegisterPassable):
         # n_valid = max(1 + score_row - col_start, 0), clamped to 32.
         var n_valid: Int32 = max(1 + score_row - col_start, 0)
         return (
-            (UInt32(1) << UInt32(n_valid)) - UInt32(1)
-        ) if n_valid < 32 else UInt32(0xFFFF_FFFF)
+            ((UInt32(1) << UInt32(n_valid)) - UInt32(1))
+            if n_valid < 32
+            else UInt32(0xFFFF_FFFF)
+        )
 
     @staticmethod
     def sliding_window_size() -> Int:
@@ -1026,8 +1028,10 @@ struct NullMask(Defaultable, MHAMask, TrivialRegisterPassable):
         # (col_start + i) < num_keys.
         var n_valid_oob: Int32 = max(num_keys - col_start, 0)
         return (
-            (UInt32(1) << UInt32(n_valid_oob)) - UInt32(1)
-        ) if n_valid_oob < 32 else UInt32(0xFFFF_FFFF)
+            ((UInt32(1) << UInt32(n_valid_oob)) - UInt32(1))
+            if n_valid_oob < 32
+            else UInt32(0xFFFF_FFFF)
+        )
 
     @staticmethod
     def sliding_window_size() -> Int:
@@ -1313,14 +1317,20 @@ struct ChunkedMask[local_window_size: Int](
         var n_oob: Int32 = clamp(num_keys - col_start, Int32(0), Int32(32))
 
         var high_mask: UInt32 = (
-            (UInt32(1) << UInt32(hi)) - UInt32(1)
-        ) if hi < 32 else UInt32(0xFFFF_FFFF)
+            ((UInt32(1) << UInt32(hi)) - UInt32(1))
+            if hi < 32
+            else UInt32(0xFFFF_FFFF)
+        )
         var low_mask: UInt32 = (
-            (UInt32(1) << UInt32(lo)) - UInt32(1)
-        ) if lo < 32 else UInt32(0xFFFF_FFFF)
+            ((UInt32(1) << UInt32(lo)) - UInt32(1))
+            if lo < 32
+            else UInt32(0xFFFF_FFFF)
+        )
         var oob_mask: UInt32 = (
-            (UInt32(1) << UInt32(n_oob)) - UInt32(1)
-        ) if n_oob < 32 else UInt32(0xFFFF_FFFF)
+            ((UInt32(1) << UInt32(n_oob)) - UInt32(1))
+            if n_oob < 32
+            else UInt32(0xFFFF_FFFF)
+        )
 
         return (high_mask ^ low_mask) & oob_mask
 
@@ -1604,13 +1614,17 @@ struct SlidingWindowCausalMask[window_size: Int](
         # degenerates correctly for the all-set or all-clear edges).
         var n_valid: Int32 = max(1 + score_row - col_start, 0)
         var bits: UInt32 = (
-            (UInt32(1) << UInt32(n_valid)) - UInt32(1)
-        ) if n_valid < 32 else UInt32(0xFFFF_FFFF)
+            ((UInt32(1) << UInt32(n_valid)) - UInt32(1))
+            if n_valid < 32
+            else UInt32(0xFFFF_FFFF)
+        )
         var mask_off: Int32 = n_valid - Int32(Self.window_size)
         if mask_off > 0:
             bits &= (
-                UInt32(0xFFFF_FFFF) << UInt32(mask_off)
-            ) if mask_off < 32 else UInt32(0)
+                (UInt32(0xFFFF_FFFF) << UInt32(mask_off))
+                if mask_off < 32
+                else UInt32(0)
+            )
         return bits
 
     @staticmethod
@@ -1829,13 +1843,17 @@ struct SlidingWindowNonCausalMask[window_size: Int](
             score_row - Int32(Self.window_size) + 1 - col_start, 0
         )
         var low_mask: UInt32 = (
-            UInt32(0xFFFF_FFFF) << UInt32(n_below)
-        ) if n_below < 32 else UInt32(0)
+            (UInt32(0xFFFF_FFFF) << UInt32(n_below))
+            if n_below < 32
+            else UInt32(0)
+        )
 
         var n_oob: Int32 = max(num_keys - col_start, 0)
         var oob_mask: UInt32 = (
-            (UInt32(1) << UInt32(n_oob)) - UInt32(1)
-        ) if n_oob < 32 else UInt32(0xFFFF_FFFF)
+            ((UInt32(1) << UInt32(n_oob)) - UInt32(1))
+            if n_oob < 32
+            else UInt32(0xFFFF_FFFF)
+        )
 
         return low_mask & oob_mask
 
@@ -2023,13 +2041,17 @@ struct CausalPaddingMask[LayoutType: TensorLayout, origin_: ImmOrigin](
         # Visible bits = causal_bits AND padding_bits.
         var n_valid: Int32 = max(1 + score_row - col_start, 0)
         var causal_bits: UInt32 = (
-            (UInt32(1) << UInt32(n_valid)) - UInt32(1)
-        ) if n_valid < 32 else UInt32(0xFFFF_FFFF)
+            ((UInt32(1) << UInt32(n_valid)) - UInt32(1))
+            if n_valid < 32
+            else UInt32(0xFFFF_FFFF)
+        )
         var valid_len: Int32 = Int32(Int(self.valid_lengths[Int(seq_id)]))
         var n_valid_pad: Int32 = max(valid_len - col_start, 0)
         var padding_bits: UInt32 = (
-            (UInt32(1) << UInt32(n_valid_pad)) - UInt32(1)
-        ) if n_valid_pad < 32 else UInt32(0xFFFF_FFFF)
+            ((UInt32(1) << UInt32(n_valid_pad)) - UInt32(1))
+            if n_valid_pad < 32
+            else UInt32(0xFFFF_FFFF)
+        )
         return causal_bits & padding_bits
 
     @staticmethod
@@ -2187,8 +2209,10 @@ struct PaddingMask[LayoutType: TensorLayout, origin_: ImmOrigin](
         var valid_len: Int32 = Int32(Int(self.valid_lengths[Int(seq_id)]))
         var n_valid_pad: Int32 = max(valid_len - col_start, 0)
         return (
-            (UInt32(1) << UInt32(n_valid_pad)) - UInt32(1)
-        ) if n_valid_pad < 32 else UInt32(0xFFFF_FFFF)
+            ((UInt32(1) << UInt32(n_valid_pad)) - UInt32(1))
+            if n_valid_pad < 32
+            else UInt32(0xFFFF_FFFF)
+        )
 
     @staticmethod
     def sliding_window_size() -> Int:
@@ -2361,8 +2385,10 @@ struct SparseRowsDecodeMask[base_t: MHAOperand, //, row_width: Int](
         )
         var n_valid_pad: Int32 = max(valid_len - col_start, 0)
         return (
-            (UInt32(1) << UInt32(n_valid_pad)) - UInt32(1)
-        ) if n_valid_pad < 32 else UInt32(0xFFFF_FFFF)
+            ((UInt32(1) << UInt32(n_valid_pad)) - UInt32(1))
+            if n_valid_pad < 32
+            else UInt32(0xFFFF_FFFF)
+        )
 
     @staticmethod
     def sliding_window_size() -> Int:

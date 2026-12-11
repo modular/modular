@@ -600,8 +600,9 @@ struct _QuantizeFp8Kernel[
                 .cast[Self.scales_type]()
             )
             var scale_factor_recip = (
-                0.0 if group_max
-                == 0.0 else 1.0 / scale_factor.cast[accum_type]()
+                0.0
+                if group_max == 0.0
+                else 1.0 / scale_factor.cast[accum_type]()
             )
             return (scale_factor, scale_factor_recip)
         else:
@@ -1075,8 +1076,9 @@ struct _QuantizeFp8GroupedMxKernel[
                     Scalar[accum_type](1e-10),
                 ).cast[MXFP8_SF_DTYPE]()
                 var scale_factor_recip = (
-                    0.0 if group_max
-                    == 0.0 else 1.0 / scale_factor.cast[accum_type]()
+                    0.0
+                    if group_max == 0.0
+                    else 1.0 / scale_factor.cast[accum_type]()
                 )
                 if not live:
                     continue
@@ -1713,10 +1715,12 @@ def _matmul_dynamic_scaled_fp8_impl[
         trace_arg(
             "A_scales",
             Coord(
-                a_scales.static_shape[0] if a_scales.static_shape[0]
-                > -1 else 0,
-                a_scales.static_shape[1] if a_scales.static_shape[1]
-                > -1 else 0,
+                a_scales.static_shape[0]
+                if a_scales.static_shape[0] > -1
+                else 0,
+                a_scales.static_shape[1]
+                if a_scales.static_shape[1] > -1
+                else 0,
             ),
             a_scales_type,
         ),
@@ -1724,10 +1728,12 @@ def _matmul_dynamic_scaled_fp8_impl[
         trace_arg(
             "B_scales",
             Coord(
-                b_scales.static_shape[0] if b_scales.static_shape[0]
-                > -1 else 0,
-                b_scales.static_shape[1] if b_scales.static_shape[1]
-                > -1 else 0,
+                b_scales.static_shape[0]
+                if b_scales.static_shape[0] > -1
+                else 0,
+                b_scales.static_shape[1]
+                if b_scales.static_shape[1] > -1
+                else 0,
             ),
             b_scales_type,
         ),
@@ -2184,12 +2190,12 @@ def naive_blockwise_scaled_fp8_matmul_kernel[
     comptime if case .some(scales_granularity) = scales_granularity_mnk:
         MAT_A_ROWS_SCALE_SIZE = scales_granularity[2]
         MAT_A_COLS_SCALE_SIZE = scales_granularity[0]
-        MAT_B_ROWS_SCALE_SIZE = scales_granularity[
-            1
-        ] if transpose_b else scales_granularity[2]
-        MAT_B_COLS_SCALE_SIZE = scales_granularity[
-            2
-        ] if transpose_b else scales_granularity[1]
+        MAT_B_ROWS_SCALE_SIZE = (
+            scales_granularity[1] if transpose_b else scales_granularity[2]
+        )
+        MAT_B_COLS_SCALE_SIZE = (
+            scales_granularity[2] if transpose_b else scales_granularity[1]
+        )
 
     else:
         var a_scale_0 = Int(a_scales.dim[0]())
@@ -2759,8 +2765,9 @@ def blockwise_scaled_fp8_with_epilogue[
             mma_shape=(64, tiny_mma_n, MMA_K),
             cta_group=1,
             # One wave of tiles needs no cluster launch control.
-            num_clc_pipeline_stages=0 if ceildiv(static_N, tiny_mma_n)
-            <= B200.sm_count else 2,
+            num_clc_pipeline_stages=0
+            if ceildiv(static_N, tiny_mma_n) <= B200.sm_count
+            else 2,
             gemm_kind=GEMMKind.BLOCK_SCALED_1D2D_FP8,
         ) if static_N > 0 else small_m_config
         # 128 < M <= 512: the previous N-width rule.
@@ -2807,8 +2814,9 @@ def blockwise_scaled_fp8_with_epilogue[
             mma_shape=(swap_bm, swap_m_max, MMA_K),
             cta_group=1,
             k_group_size=swap_k_group,
-            num_clc_pipeline_stages=0 if ceildiv(static_N, swap_bm)
-            <= B200.sm_count else 2,
+            num_clc_pipeline_stages=0
+            if ceildiv(static_N, swap_bm) <= B200.sm_count
+            else 2,
             gemm_kind=GEMMKind.BLOCK_SCALED_1D2D_FP8,
         ) if use_swap_ab else tiny_m_config
 

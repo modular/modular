@@ -1810,7 +1810,9 @@ struct Struct_grouped_matmul_block_scaled_amd[
                 " row-major B path is MXFP4-only"
             )
             comptime a_format = (
-                CDNA4F8F6F4MatrixFormat.FLOAT8_E4M3 if mixed_w4a8 else CDNA4F8F6F4MatrixFormat.FLOAT4_E2M1
+                CDNA4F8F6F4MatrixFormat.FLOAT8_E4M3
+                if mixed_w4a8
+                else CDNA4F8F6F4MatrixFormat.FLOAT4_E2M1
             )
             block_scaled_grouped_matmul_amd[
                 matrix_format=a_format,
@@ -2326,8 +2328,9 @@ struct Struct_matmul_dynamic_block_scaled_mxfp6[
             1,
         ), "FP6_FORMAT must be 0 (E2M3) or 1 (E3M2)"
         comptime fmt = (
-            CDNA4F8F6F4MatrixFormat.FLOAT6_E2M3 if Self.FP6_FORMAT
-            == 0 else CDNA4F8F6F4MatrixFormat.FLOAT6_E3M2
+            CDNA4F8F6F4MatrixFormat.FLOAT6_E2M3
+            if Self.FP6_FORMAT == 0
+            else CDNA4F8F6F4MatrixFormat.FLOAT6_E3M2
         )
 
         mxfp6_block_scaled_matmul_amd[fmt, preshuffled_b=Self.preshuffled_b](

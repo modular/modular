@@ -157,8 +157,9 @@ struct Interval[T: IntervalElement](
             "'",
         )
         var start = (
-            self.start.copy() if self.start
-            < other.start else other.start.copy()
+            self.start.copy()
+            if self.start < other.start
+            else other.start.copy()
         )
         var end = self.end.copy() if self.end > other.end else other.end.copy()
         return Self(start, end)
@@ -181,8 +182,9 @@ struct Interval[T: IntervalElement](
             "'",
         )
         var start = (
-            self.start.copy() if self.start
-            > other.start else other.start.copy()
+            self.start.copy()
+            if self.start > other.start
+            else other.start.copy()
         )
         var end = self.end.copy() if self.end < other.end else other.end.copy()
         return Self(start, end)

@@ -214,7 +214,9 @@ def multicast_tma_wgmma_kernel[
                         (
                             i * BK,
                             b_gmem_slice_coord,
-                        ) if transpose_b else (
+                        )
+                        if transpose_b
+                        else (
                             block_idx.x * BN,
                             i * BK,
                         ),
@@ -229,7 +231,9 @@ def multicast_tma_wgmma_kernel[
                             (
                                 i * BK,
                                 block_idx.x * BN,
-                            ) if transpose_b else (
+                            )
+                            if transpose_b
+                            else (
                                 block_idx.x * BN,
                                 i * BK,
                             ),
@@ -243,7 +247,9 @@ def multicast_tma_wgmma_kernel[
                     (
                         i * BK,
                         block_idx.x * BN,
-                    ) if transpose_b else (
+                    )
+                    if transpose_b
+                    else (
                         block_idx.x * BN,
                         i * BK,
                     ),

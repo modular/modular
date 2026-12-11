@@ -85,9 +85,11 @@ def _check_mla_decode[dtype: DType, keys: Int](ctx: DeviceContext) raises:
             )
     for row in range(key_rows):
         for col in range(depth):
-            k_host[row * depth + col] = Scalar[dtype](
-                Float32((row * 11 + col * 3) % 19 - 9) / 16
-            ) if row < keys else Scalar[dtype](0)
+            k_host[row * depth + col] = (
+                Scalar[dtype](Float32((row * 11 + col * 3) % 19 - 9) / 16)
+                if row < keys
+                else Scalar[dtype](0)
+            )
     for i in range(out_size + 2 * guard_value):
         out_host[i] = Scalar[dtype](42)
 

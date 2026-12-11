@@ -949,8 +949,8 @@ def fp8_p_bias[fp8_p: Bool](threshold: Float32) -> Float32:
         `8 + fp8_p_rescale_threshold(threshold)` when `fp8_p` is True, else 0.
     """
     return (
-        8 + fp8_p_rescale_threshold[fp8_p](threshold)
-    ) if fp8_p else Float32(0)
+        (8 + fp8_p_rescale_threshold[fp8_p](threshold)) if fp8_p else Float32(0)
+    )
 
 
 # ------------------------------------------------------------------------------
@@ -1171,8 +1171,10 @@ struct MLA_SM100_Decode_Config:
         # half of them, gathered from this CTA's share of the index ring. A
         # 2-byte pair keeps the 64-key tile (32 keys per CTA): a 128-key
         # tile's Z, V and P rings fit only one stage beside a 2-byte Q.
-        self.BN_QK = key_tile if key_tile > 0 else 64 * (
-            cta_group if self.operand_size == 1 else 1
+        self.BN_QK = (
+            key_tile
+            if key_tile > 0
+            else 64 * (cta_group if self.operand_size == 1 else 1)
         )
         self.BK_PV = 64
         # QK MMA writes all N cols that softmax tcgen05_ld[repeat=BN_QK/2] reads.
@@ -1187,8 +1189,9 @@ struct MLA_SM100_Decode_Config:
         )
 
         self.kv_tma_swizzle_mode = (
-            TensorMapSwizzle.SWIZZLE_64B if kv_type_size
-            == 1 else TensorMapSwizzle.SWIZZLE_128B
+            TensorMapSwizzle.SWIZZLE_64B
+            if kv_type_size == 1
+            else TensorMapSwizzle.SWIZZLE_128B
         )
         # Split content/rope swizzle modes for per_token_scale_rope_aware:
         # Content is FP8 (1 byte) -> SWIZZLE_64B, Rope is BF16 (2 bytes) -> SWIZZLE_128B.
@@ -1240,8 +1243,9 @@ struct MLA_SM100_Decode_Config:
             and self.padded_q_depth == 576
         )
         self.tmem_corr_scale = (
-            Self.TMEM_Q_FULL
-            + Self.TMEM_Q_FULL_COLS if self.q_in_tmem else Self.DEFAULT_TMEM_CORR_SCALE
+            Self.TMEM_Q_FULL + Self.TMEM_Q_FULL_COLS
+            if self.q_in_tmem
+            else Self.DEFAULT_TMEM_CORR_SCALE
         )
         self.tmem_corr_li = self.tmem_corr_scale + 1
         self.tmem_used = self.tmem_corr_li + 1
@@ -1255,10 +1259,9 @@ struct MLA_SM100_Decode_Config:
         )
         # BF16 staging preserves arbitrary Float32 scales' converter rounding.
         self.scale_smem_per_stage = (
-            self.BN_QK
-            * self.scales_per_token
-            * (2 if fp8_scale_bf16 else 1) if scale_block_size
-            > 0 else 0
+            self.BN_QK * self.scales_per_token * (2 if fp8_scale_bf16 else 1)
+            if scale_block_size > 0
+            else 0
         )
         self.BK_QK = self.padded_q_depth
         self.out_rows = min(self.BM, self.num_q_heads)
@@ -1412,8 +1415,14 @@ struct MLA_SM100_Decode_Config:
                 # A converted stage publishes each SW128 block to the QK MMA on
                 # its own barrier.
                 var cvt_bar_bytes = (
-                    kv_row_elems // (128 // self.operand_size) * Self.mbar_size
-                ) if kv_convert else 0
+                    (
+                        kv_row_elems
+                        // (128 // self.operand_size)
+                        * Self.mbar_size
+                    )
+                    if kv_convert
+                    else 0
+                )
                 var fixed_barrier_reserve = 11 * Self.mbar_size
                 var available = (
                     Self.sm100_smem_carveout - smem_use - fixed_barrier_reserve
@@ -1464,8 +1473,10 @@ struct MLA_SM100_Decode_Config:
             # The freed 14,336 B per slot deepens the gather ring at Layout
             # G and is what fits the Layout E carveout at all.
             var gather_per_stage = (
-                gather_stage_bytes if gather_stage_bytes > 0 else smem_per_kv
-            ) if native_fp8_unified_gather else 0
+                (gather_stage_bytes if gather_stage_bytes > 0 else smem_per_kv)
+                if native_fp8_unified_gather
+                else 0
+            )
             var gather_bar_per_stage = 2 if native_fp8_unified_gather else 0
             var smem_per_stage_total = (
                 smem_per_kv
@@ -1575,8 +1586,10 @@ struct MLA_SM100_Decode_Config:
             or native_fp8_unified_gather
         ):
             fixed_barriers = (
-                8 * self.num_kv_stages + 11
-            ) if native_fp8_unified_gather else (6 * self.num_kv_stages + 11)
+                (8 * self.num_kv_stages + 11)
+                if native_fp8_unified_gather
+                else (6 * self.num_kv_stages + 11)
+            )
         elif kv_type_size == 1:
             fixed_barriers = (
                 27  # Old FP8 converter: 4 extra for convert pipeline
@@ -1717,8 +1730,9 @@ struct MLA_SM100_Decode_Config:
         """Returns the swizzle of Q's 64-column SMEM blocks: SW64 for an FP8
         operand, SW128 for a 2-byte one."""
         return (
-            TensorMapSwizzle.SWIZZLE_64B if self.operand_size
-            == 1 else TensorMapSwizzle.SWIZZLE_128B
+            TensorMapSwizzle.SWIZZLE_64B
+            if self.operand_size == 1
+            else TensorMapSwizzle.SWIZZLE_128B
         )
 
     def kv_block_cols(self) -> Int:
@@ -2635,8 +2649,9 @@ struct DecodeKVProducer[
     # One KV stage = a BN_QK x 576 logical K tile (loaded as
     # NumQKBlocks x BN_QK x BK_QKT).
     comptime kv_stage_elems = (
-        Self.stage_elems if Self.stage_elems
-        > 0 else Self.config.BN_QK * Self.config.q_depth
+        Self.stage_elems
+        if Self.stage_elems > 0
+        else Self.config.BN_QK * Self.config.q_depth
     )
     comptime kv_stage_bytes = Self.kv_stage_elems * size_of[Self.dtype]()
 
@@ -2739,8 +2754,9 @@ struct DecodeKVConsumer[
     ]
     # Stage element count tracks the producer (BN_QK x q_depth).
     comptime kv_stage_elems = (
-        Self.stage_elems if Self.stage_elems
-        > 0 else Self.config.BN_QK * Self.config.q_depth
+        Self.stage_elems
+        if Self.stage_elems > 0
+        else Self.config.BN_QK * Self.config.q_depth
     )
 
     var pipe: Self.KVPipeType
@@ -5139,9 +5155,9 @@ struct MLA_SM100_Decode_Common[
             #            = MASK_VALUE    otherwise (finite sentinel; see
             #            module-level comment on MASK_VALUE for why)
             var val: Scalar[Self.AccumType] = s_row[chunk_off + i][0]
-            var masked_val: Scalar[
-                Self.AccumType
-            ] = val if in_bound else MASK_VALUE
+            var masked_val: Scalar[Self.AccumType] = (
+                val if in_bound else MASK_VALUE
+            )
 
             comptime if NonCausalMask:
                 var v: SIMD[Self.AccumType, 1] = masked_val
@@ -5387,10 +5403,14 @@ struct MLA_SM100_Decode_Common[
         comptime smx_head_bit = _mla_smx_head_bit[Self.config.num_q_heads]()
         comptime fp8_cache = Self.kv_type == DType.float8_e4m3fn
         comptime plain_heads = (
-            _MLA_SMX_UNPAIRED_FP8_HEADS if fp8_cache else _MLA_SMX_UNPAIRED_HEADS
+            _MLA_SMX_UNPAIRED_FP8_HEADS
+            if fp8_cache
+            else _MLA_SMX_UNPAIRED_HEADS
         )
         comptime mask_heads = (
-            _MLA_SMX_UNPAIRED_FP8_MASK_HEADS if fp8_cache else _MLA_SMX_UNPAIRED_MASK_HEADS
+            _MLA_SMX_UNPAIRED_FP8_MASK_HEADS
+            if fp8_cache
+            else _MLA_SMX_UNPAIRED_MASK_HEADS
         )
         comptime unpaired_plain = unpaired_form and (
             _MLA_SMX_UNPAIRED == 1
@@ -5546,8 +5566,9 @@ struct MLA_SM100_Decode_Common[
         var li: Scalar[Self.AccumType] = 0.0
         comptime log2e_f32 = Scalar[Self.AccumType](log2e)
         comptime half_load = (
-            Self.config.BN_QK
-            >> 3 if half_rows else (
+            Self.config.BN_QK >> 3
+            if half_rows
+            else (
                 Self.config.BN_QK >> 2 if layout_g else Self.config.BN_QK >> 1
             )
         )
@@ -6242,10 +6263,12 @@ struct MLA_SM100_Decode_Common[
                     # BlockElems itself -- doubling it walked slot 1 past the
                     # P ring at tile 1, and the out-of-range STS.128 faulted.
                     comptime _p_stride = (
-                        Self.BlockElems if Self.config.cta_group
-                        == 2 else (
-                            fp8_p_stage_stride if fp8_p_stage_stride
-                            > 0 else Self.BlockElems
+                        Self.BlockElems
+                        if Self.config.cta_group == 2
+                        else (
+                            fp8_p_stage_stride
+                            if fp8_p_stage_stride > 0
+                            else Self.BlockElems
                         )
                     )
                     var p_smem_stage = p_smem_ptr.unsafe_bitcast[
@@ -6548,8 +6571,9 @@ struct MLA_SM100_Decode_Common[
                 attn_sink_log2.cast[Self.AccumType]() - p_ref
             )
             o_scale_li = (
-                recip(SIMD[Self.AccumType, 1](denominator))[0] if li[0]
-                > 0 else 0
+                recip(SIMD[Self.AccumType, 1](denominator))[0]
+                if li[0] > 0
+                else 0
             )
         else:
             # Split path or no attn_sink: standard recip(li).
@@ -6972,9 +6996,9 @@ struct MLA_SM100_Decode_Common[
             tiles_done = num_k_tiles - IterationType(1)
         var _sb = stamp_begin[1]()
         while (
-            tiles_done
-            > IterationType(0) if countdown else tiles_done
-            < num_k_tiles
+            tiles_done > IterationType(0)
+            if countdown
+            else tiles_done < num_k_tiles
         ):
             # after computing per-row c_scalar from max/li:
             comptime if phase_from_o:
@@ -7030,9 +7054,9 @@ struct MLA_SM100_Decode_Common[
                 o_cons.wait()
                 stamp_tile[1](
                     _sb,
-                    Int(num_k_tiles - tiles_done) if countdown else Int(
-                        tiles_done
-                    ),
+                    Int(num_k_tiles - tiles_done)
+                    if countdown
+                    else Int(tiles_done),
                     1 + slot_idx,
                 )
                 if change:

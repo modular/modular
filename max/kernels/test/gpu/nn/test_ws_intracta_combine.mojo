@@ -290,11 +290,17 @@ def test_combine[depth: Int, mode: Int](ctx: DeviceContext) raises:
         ACC_TYPE
     ]() + META_BYTES
 
-    var case_name = "uniform" if mode == 0 else (
-        "divergent" if mode
-        == 1 else (
-            "per-wg-single" if mode
-            == 2 else ("wg1-negligible" if mode == 3 else "cross-wg-diverge")
+    var case_name = (
+        "uniform"
+        if mode == 0
+        else (
+            "divergent"
+            if mode == 1
+            else (
+                "per-wg-single"
+                if mode == 2
+                else ("wg1-negligible" if mode == 3 else "cross-wg-diverge")
+            )
         )
     )
     print("=" * 70)

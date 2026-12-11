@@ -1549,14 +1549,18 @@ def flash_attention_dispatch[
                     _padded_ndbuffer=_padded_ndbuffer,
                 ]
 
-                var grid_dim = LaunchDim(
-                    ceildiv(max_prompt_len, BM),
-                    config.num_heads,
-                    batch_size,
-                ) if ctx.target.is_nvidia_gpu() else LaunchDim(
-                    config.num_heads,
-                    ceildiv(max_prompt_len, BM),
-                    batch_size,
+                var grid_dim = (
+                    LaunchDim(
+                        ceildiv(max_prompt_len, BM),
+                        config.num_heads,
+                        batch_size,
+                    )
+                    if ctx.target.is_nvidia_gpu()
+                    else LaunchDim(
+                        config.num_heads,
+                        ceildiv(max_prompt_len, BM),
+                        batch_size,
+                    )
                 )
 
                 ctx.enqueue_function[kernel](
@@ -1596,9 +1600,9 @@ def flash_attention_dispatch[
                     dtype.is_float8() and depth % 128 == 0
                 )
                 comptime BM = (
-                    (16 if _fp8_small_mma else 32) if (
-                        dtype.is_float8() and ctx.target.is_amd_gpu()
-                    ) else 16
+                    (16 if _fp8_small_mma else 32)
+                    if (dtype.is_float8() and ctx.target.is_amd_gpu())
+                    else 16
                 )
                 comptime BN = 128 if ctx.target.is_amd_gpu() else (
                     depth if ctx.target.is_nvidia_gpu() else 128
@@ -1862,7 +1866,9 @@ def flash_attention_dispatch[
                                         BN if _fold_narrow else fold_BN
                                     )
                                     comptime WM_S = (
-                                        WM if _fold_narrow else _mha_decode_fold_warp_m[
+                                        WM
+                                        if _fold_narrow
+                                        else _mha_decode_fold_warp_m[
                                             dtype, num_heads, group, TILE_S
                                         ]()
                                     )
@@ -1925,7 +1931,9 @@ def flash_attention_dispatch[
                                             batch_size,
                                         ),
                                         block_dim=(num_threads_S, 1, 1),
-                                        shared_mem_bytes=shared_mem_bytes if ctx.target.is_nvidia_gpu() else 0,
+                                        shared_mem_bytes=shared_mem_bytes
+                                        if ctx.target.is_nvidia_gpu()
+                                        else 0,
                                         attributes=pdl_launch_attributes(
                                             PDLLevel.ON
                                         ),
@@ -3384,12 +3392,9 @@ def mha_single_batch[
 
         def _apply_mask[masked: Bool]() {imm}:
             var scale_log2e: Scalar[accum_type] = (
-                scale.cast[
-                    accum_type
-                ]() if mask_t.apply_log2e_after_mask else scale.cast[
-                    accum_type
-                ]()
-                * log2e
+                scale.cast[accum_type]()
+                if mask_t.apply_log2e_after_mask
+                else scale.cast[accum_type]() * log2e
             )
 
             comptime for m_mma in range(num_m_mmas):
@@ -4011,8 +4016,10 @@ def mha_single_batch_pipelined[
         # P = Q @ K, register tile holding mma result.
         _ = p_reg_tile.fill(0)
 
-        var num_b_rows = Optional[Int]() if not_last_iter else Optional[Int](
-            kv_tile_num_rows
+        var num_b_rows = (
+            Optional[Int]()
+            if not_last_iter
+            else Optional[Int](kv_tile_num_rows)
         )
 
         # First iteration load q from global memory to shared memory.
@@ -4082,12 +4089,9 @@ def mha_single_batch_pipelined[
 
         def _apply_mask[masked: Bool]() {imm}:
             var scale_log2e: Scalar[accum_type] = (
-                scale.cast[
-                    accum_type
-                ]() if mask_t.apply_log2e_after_mask else scale.cast[
-                    accum_type
-                ]()
-                * log2e
+                scale.cast[accum_type]()
+                if mask_t.apply_log2e_after_mask
+                else scale.cast[accum_type]() * log2e
             )
 
             comptime for m_mma in range(num_m_mmas):
@@ -5098,10 +5102,9 @@ def mha_decoding_single_batch[
         q_gmem_iter._incr()
 
     var scale_log2e: Float32 = (
-        scale.cast[
-            DType.float32
-        ]() if mask_t.apply_log2e_after_mask else scale.cast[.float32]()
-        * log2e
+        scale.cast[DType.float32]()
+        if mask_t.apply_log2e_after_mask
+        else scale.cast[.float32]() * log2e
     )
 
     @inline(.always)
@@ -5796,10 +5799,9 @@ def mha_decoding_single_batch_pipelined[
     )
 
     var scale_log2e: Float32 = (
-        scale.cast[
-            DType.float32
-        ]() if mask_t.apply_log2e_after_mask else scale.cast[.float32]()
-        * log2e
+        scale.cast[DType.float32]()
+        if mask_t.apply_log2e_after_mask
+        else scale.cast[.float32]() * log2e
     )
 
     @inline(.always)

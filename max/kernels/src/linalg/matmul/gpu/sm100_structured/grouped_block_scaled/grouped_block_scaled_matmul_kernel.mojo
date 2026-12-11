@@ -1167,8 +1167,9 @@ struct GroupedBlockScaledMatmulKernel[
             comptime for i in range(Self.num_clc_pipeline_stages_2sm * 2):
                 clc_throttle.ptr[i].init(
                     Int32(
-                        Self.clc_throttle_producer_arv_count if i
-                        < Self.num_clc_pipeline_stages_2sm else Self.clc_throttle_consumer_arv_count
+                        Self.clc_throttle_producer_arv_count
+                        if i < Self.num_clc_pipeline_stages_2sm
+                        else Self.clc_throttle_consumer_arv_count
                     )
                 )
 

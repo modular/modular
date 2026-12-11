@@ -184,11 +184,15 @@ def roi_align_nhwc[
         var roi_end_h = Float32(rois[ri, 4][0]) * spatial_scale - offset
 
         # Region size (roi_h, roi_w) with 1x1 lower bound
-        var roi_height = roi_end_h - roi_start_h if aligned else max(
-            roi_end_h - roi_start_h, 1.0
+        var roi_height = (
+            roi_end_h - roi_start_h
+            if aligned
+            else max(roi_end_h - roi_start_h, 1.0)
         )
-        var roi_width = roi_end_w - roi_start_w if aligned else max(
-            roi_end_w - roi_start_w, 1.0
+        var roi_width = (
+            roi_end_w - roi_start_w
+            if aligned
+            else max(roi_end_w - roi_start_w, 1.0)
         )
 
         # Bin size for region.

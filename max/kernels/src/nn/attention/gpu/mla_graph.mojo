@@ -3032,9 +3032,9 @@ def mla_decode_branch_fp8[
         and not collection_t.CacheType.quantization_enabled
     )
     comptime mla_decode_input_dtype = (
-        DType.float8_e4m3fn if native_fp8_sparse else (
-            collection_t.CacheType.dtype if stage_fp8_amd else dtype
-        )
+        DType.float8_e4m3fn
+        if native_fp8_sparse
+        else (collection_t.CacheType.dtype if stage_fp8_amd else dtype)
     )
 
     # First, create a input buffer for the mla decode kernel
@@ -5223,9 +5223,9 @@ def mla_decode_branch_bf16[
         and _is_sm10x_gpu(ctx.default_device_info)
     )
     comptime mla_decode_input_dtype = (
-        DType.float8_e4m3fn if native_fp8_sparse else (
-            DType.bfloat16 if sparse_mla else collection_t.CacheType.dtype
-        )
+        DType.float8_e4m3fn
+        if native_fp8_sparse
+        else (DType.bfloat16 if sparse_mla else collection_t.CacheType.dtype)
     )
 
     # An AMD sparse decode over a unit-scale FP8 cache stages Q in FP8. Rather

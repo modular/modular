@@ -244,9 +244,9 @@ struct B200MatmulSmem[
     # AB_swapped 2D: transposed layout (MMA_N×BM per stage) requires all MMA_N rows
     #   simultaneously for ldmatrix.trans; keep full tile with num_accum_pipeline_stages.
     comptime num_epilogue_load_stages: Int = (
-        Self.config.num_accum_pipeline_stages if (
-            Self.config.AB_swapped or Self.config.epilogue_is_1d
-        ) else Self.config.num_tma_epilogue_pipeline_stages
+        Self.config.num_accum_pipeline_stages
+        if (Self.config.AB_swapped or Self.config.epilogue_is_1d)
+        else Self.config.num_tma_epilogue_pipeline_stages
     ) if Self.config.use_tma_epilogue_load else 0
     comptime epilogue_load_tile_rows: Int = 1 if Self.config.epilogue_is_1d else (
         Self.MMA_N if Self.config.AB_swapped else Self.BM
@@ -495,9 +495,9 @@ struct BlackwellMatmulSM100Kernel[
 
     comptime _bias_tile_elems = Self.BM if Self.config.AB_swapped else Self.MMA_N
     comptime epi_load_producer_arv_count: Int32 = (
-        Int32(
-            ceildiv(Self._bias_tile_elems, 8)
-        ) if Self.config.epilogue_is_1d else 1
+        Int32(ceildiv(Self._bias_tile_elems, 8))
+        if Self.config.epilogue_is_1d
+        else 1
     )
     comptime epi_load_consumer_arv_count: Int32 = Int32(Self.EPILOGUE_THREADS)
 
@@ -660,8 +660,9 @@ struct BlackwellMatmulSM100Kernel[
     ]
     comptime EpilogueLoadDescLayout = static_row_major[
         Self._epi_tma_tile_rows,
-        Self.epi_load_swizzle_elems if Self.epi_load_swizzle_elems
-        > 0 else Self._epi_tma_tile_cols,
+        Self.epi_load_swizzle_elems
+        if Self.epi_load_swizzle_elems > 0
+        else Self._epi_tma_tile_cols,
     ]
 
     # 3D TMA operation types (primary, used by run())
@@ -1607,17 +1608,17 @@ struct BlackwellMatmulSM100Kernel[
                 var stage = epilogue_load_pipeline.producer_stage()
                 var smem_tile = epilogue_load_tiles[Int(stage)]
                 var gmem_offset = (
-                    Int(current.m)
-                    * Self.BM if Self.config.AB_swapped else Int(current.n)
-                    * Self.MMA_N
+                    Int(current.m) * Self.BM
+                    if Self.config.AB_swapped
+                    else Int(current.n) * Self.MMA_N
                 )
                 var valid_elems = min(bias_dim, bias_N - gmem_offset)
 
                 if lane_start < bias_dim:
-                    var src_bytes = Int32(
-                        copy_bytes
-                    ) if lane_start + elems_per_lane <= valid_elems else Int32(
-                        0
+                    var src_bytes = (
+                        Int32(copy_bytes)
+                        if lane_start + elems_per_lane <= valid_elems
+                        else Int32(0)
                     )
                     # Advance the handle through the engine (not raw pointer
                     # arithmetic) so the offset is correct under any engine,
@@ -1680,12 +1681,9 @@ struct BlackwellMatmulSM100Kernel[
             ]()
             # num_stages mirrors EpilogueConfig.create logic.
             comptime num_epi_stages_tw = (
-                Self.MMA_N
-                // stageN
-                // 2 if (
-                    Self.MMA_M == 128 and Self.cta_group == 2
-                ) else Self.MMA_N
-                // stageN
+                Self.MMA_N // stageN // 2
+                if (Self.MMA_M == 128 and Self.cta_group == 2)
+                else Self.MMA_N // stageN
             )
             comptime num_col_wgs = Self.MMA_N // (num_epi_stages_tw * stageN)
             for current in epi_load_iter:
@@ -3179,7 +3177,9 @@ struct BlackwellMatmulSM100FallbackKernel[
                     (
                         i * Self.BK,
                         block_idx.x * Self.BN,
-                    ) if Self.transpose_b else (
+                    )
+                    if Self.transpose_b
+                    else (
                         block_idx.x * Self.BN,
                         i * Self.BK,
                     ),

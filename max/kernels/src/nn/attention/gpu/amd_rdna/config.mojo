@@ -69,8 +69,10 @@ struct MHAAttentionConfigRDNA[token_gen: Bool, config: MHAConfig, group: Int](
     @staticmethod
     @inline(.always)
     def kv_head_idx() -> Int:
-        return block_idx.y if Self.token_gen else ufloordiv(
-            Self.q_head_idx(), Self.group
+        return (
+            block_idx.y
+            if Self.token_gen
+            else ufloordiv(Self.q_head_idx(), Self.group)
         )
 
     @staticmethod
@@ -85,8 +87,9 @@ struct MHAAttentionConfigRDNA[token_gen: Bool, config: MHAConfig, group: Int](
             q_depth
             * (
                 (
-                    Self.kv_head_idx()
-                    * Self.group if Self.token_gen else Self.q_head_idx()
+                    Self.kv_head_idx() * Self.group
+                    if Self.token_gen
+                    else Self.q_head_idx()
                 )
                 + Self.config.num_heads
                 * Self.q_tile_idx()

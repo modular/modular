@@ -632,11 +632,11 @@ struct AppleM5MatMul[
         var hi_bits = flat_idx >> (UInt32(2) * log2_lo)
 
         var m_extra: UInt32 = (
-            hi_bits << log2_lo
-        ) if log2_m > log2_n else UInt32(0)
+            (hi_bits << log2_lo) if log2_m > log2_n else UInt32(0)
+        )
         var n_extra: UInt32 = (
-            hi_bits << log2_lo
-        ) if log2_n > log2_m else UInt32(0)
+            (hi_bits << log2_lo) if log2_n > log2_m else UInt32(0)
+        )
 
         return (lo_mn[0] | m_extra, lo_mn[1] | n_extra)
 
@@ -880,11 +880,23 @@ struct AppleM5MatMul[
             if is_clamp_col:
                 col_shift = (n_i32 - BN_i32) - tile_col0
 
-            var row_limit = m_i32 if is_clamp_row else (
-                (m_i32 - BM_i32) if is_row_neighbor else (tile_row0 + BM_i32)
+            var row_limit = (
+                m_i32
+                if is_clamp_row
+                else (
+                    (m_i32 - BM_i32)
+                    if is_row_neighbor
+                    else (tile_row0 + BM_i32)
+                )
             )
-            var col_limit = n_i32 if is_clamp_col else (
-                (n_i32 - BN_i32) if is_col_neighbor else (tile_col0 + BN_i32)
+            var col_limit = (
+                n_i32
+                if is_clamp_col
+                else (
+                    (n_i32 - BN_i32)
+                    if is_col_neighbor
+                    else (tile_col0 + BN_i32)
+                )
             )
             var eff_row_base = row_base + row_shift
             var eff_col_base = col_base + col_shift
@@ -906,8 +918,8 @@ struct AppleM5MatMul[
         # existing caller hits, so the range is `[0, k_full_strips)` unless
         # a chained caller narrows it.
         var k_range_start = Int32(k_strip_start)
-        var k_range_end = k_full_strips if k_strip_end < 0 else Int32(
-            k_strip_end
+        var k_range_end = (
+            k_full_strips if k_strip_end < 0 else Int32(k_strip_end)
         )
 
         # Pre-tile this simdgroup's SG_N-col block of B once (full K), so the

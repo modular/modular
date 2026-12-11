@@ -730,8 +730,8 @@ struct TileScheduler[
 
         comptime REDUCTION_BM = Self.BM // 4 if Self.BM == 128 else Self.BM // 2
         comptime REDUCTION_BN = Self.MMA_N if Self.BM == 128 else Self.MMA_N // 2
-        var warp_id_x = local_warp_id if Self.BM == 128 else umod(
-            local_warp_id, 2
+        var warp_id_x = (
+            local_warp_id if Self.BM == 128 else umod(local_warp_id, 2)
         )
         var warp_id_y = 0 if Self.BM == 128 else ufloordiv(local_warp_id, 2)
 

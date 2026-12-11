@@ -209,9 +209,11 @@ struct QRegisterBuffer[
             col_major[Self._q_thread_rows, Self._q_thread_cols](),
             warp_scope=True,
         ]
-        var reg_loader = QLoaderT(
-            warp_tile, bounds_from=q_tile
-        ) if Self.clamp_to_parent else QLoaderT(warp_tile)
+        var reg_loader = (
+            QLoaderT(warp_tile, bounds_from=q_tile)
+            if Self.clamp_to_parent
+            else QLoaderT(warp_tile)
+        )
         comptime for i in range(Self.num_tiles):
             var src = warp_tile.tile[Self.WM, Self.BK](0, i)
             var dst = self.reg_tile.tile[

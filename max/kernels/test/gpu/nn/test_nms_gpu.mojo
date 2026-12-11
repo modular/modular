@@ -68,9 +68,11 @@ def _iou[
     var i_se_y = max(a_se_y, b_se_y)
     var i_se_x = max(a_se_x, b_se_x)
     var intersects = not (i_nw_x < i_se_x or i_nw_y < i_se_y)
-    var inter = (i_se_y - i_nw_y) * (i_se_x - i_nw_x) if intersects else Scalar[
-        dtype
-    ](0)
+    var inter = (
+        (i_se_y - i_nw_y) * (i_se_x - i_nw_x)
+        if intersects
+        else Scalar[dtype](0)
+    )
     var union_ = (
         (a_se_y - a_nw_y) * (a_se_x - a_nw_x)
         + (b_se_y - b_nw_y) * (b_se_x - b_nw_x)
