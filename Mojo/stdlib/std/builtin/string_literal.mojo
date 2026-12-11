@@ -39,6 +39,7 @@ struct StringLiteral[value: __mlir_type.`!kgen.string`](
     FloatableRaising,
     ImplicitlyCopyable,
     IntableRaising,
+    Iterable,
     PathLike,
     TrivialRegisterPassable,
     Writable,
@@ -68,6 +69,11 @@ struct StringLiteral[value: __mlir_type.`!kgen.string`](
 
     comptime _From[s: StaticString] = StringLiteral[_get_kgen_string[s]()]
     """Creates a string literal from a static string at compile time."""
+
+    comptime IteratorType[
+        iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]
+    ]: Iterator = GraphemeSliceIter[ImmStaticOrigin]
+    """The iterator type for this literal, which yields grapheme clusters."""
 
     # ===-------------------------------------------------------------------===#
     # Operator dunders
@@ -223,7 +229,7 @@ struct StringLiteral[value: __mlir_type.`!kgen.string`](
         """
         return String(self)
 
-    def __iter__(self) -> GraphemeSliceIter[ImmStaticOrigin]:
+    def __iter__(ref self) -> Self.IteratorType[origin_of(self)]:
         """Iterate over the grapheme clusters in the string literal.
 
         A grapheme cluster is what a user would typically think of as a

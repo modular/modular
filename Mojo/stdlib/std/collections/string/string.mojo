@@ -74,6 +74,7 @@ struct String(
     FloatableRaising,
     ImplicitlyCopyable,
     IntableRaising,
+    Iterable,
     KeyElement,
     PathLike,
     UnsafeNicheable,
@@ -230,6 +231,13 @@ struct String(
     comptime _InteriorOrigin[origin: Origin] = origin._get_owned_interior[
         "bytes"
     ]
+
+    comptime IteratorType[
+        iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]
+    ]: Iterator = GraphemeSliceIter[
+        ImmOrigin(Self._InteriorOrigin[iterable_origin])
+    ]
+    """The iterator type for this string, which yields grapheme clusters."""
 
     # Fields: String has two forms - the declared form here, and the "inline"
     # form when '_capacity_or_data.is_inline()' is true. The inline form
@@ -1240,9 +1248,7 @@ struct String(
         """
         self._iadd(other.as_bytes())
 
-    def __iter__(
-        self,
-    ) -> GraphemeSliceIter[Self._InteriorOrigin[origin_of(self)]]:
+    def __iter__(ref self) -> Self.IteratorType[origin_of(self)]:
         """Iterate over the grapheme clusters in the string.
 
         A grapheme cluster is what a user would typically think of as a

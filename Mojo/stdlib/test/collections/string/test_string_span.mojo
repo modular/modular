@@ -15,6 +15,7 @@ from std.collections.string.string_span import (
     _to_string_list,
     get_static_string,
 )
+from std.iter import chain
 from std.sys.info import size_of, simd_width_of
 
 from std.testing import assert_equal, assert_false, assert_true
@@ -1404,6 +1405,24 @@ def test_grapheme_indexing() raises:
     assert_equal(StringSpan("👨‍🚀🧑‍🌾क्षि")[grapheme=0], "👨‍🚀")
     assert_equal(StringSpan("👨‍🚀🧑‍🌾क्षि")[grapheme=1], "🧑‍🌾")
     assert_equal(StringSpan("👨‍🚀🧑‍🌾क्षि")[grapheme=2], "क्षि")
+
+
+def test_string_span_iterable() raises:
+    var span = StringSpan("hé🇮🇳")
+    var graphemes = List(span)
+    assert_equal(len(graphemes), 3)
+    assert_equal(graphemes[2], "🇮🇳")
+
+    var count = 0
+    for i, g in enumerate(span):
+        assert_equal(g, graphemes[i])
+        count += 1
+    assert_equal(count, 3)
+
+    var joined = String()
+    for g in chain(span, span):
+        joined += g
+    assert_equal(joined, "hé🇮🇳hé🇮🇳")
 
 
 def test_string_span_niche() raises:

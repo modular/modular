@@ -119,6 +119,7 @@ struct StringSpan[origin: ImmOrigin](
     Hashable,
     ImplicitlyCopyable,
     IntableRaising,
+    Iterable,
     KeyElement,
     PathLike,
     TrivialRegisterPassable,
@@ -187,6 +188,10 @@ struct StringSpan[origin: ImmOrigin](
     # Aliases
     comptime Immutable = StringSpan[ImmOrigin(Self.origin)]
     """A `StringSpan` with a canonical immutable origin."""
+    comptime IteratorType[
+        iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]
+    ]: Iterator = GraphemeSliceIter[Self.origin]
+    """The iterator type for this span, which yields grapheme clusters."""
     # Fields
     var _slice: Span[Byte, Self.origin]
 
@@ -783,7 +788,7 @@ struct StringSpan[origin: ImmOrigin](
         """
         return StringSpan(rhs) <= self
 
-    def __iter__(self) -> GraphemeSliceIter[Self.origin]:
+    def __iter__(ref self) -> Self.IteratorType[origin_of(self)]:
         """Iterate over the grapheme clusters in the string span.
 
         A grapheme cluster is what a user would typically think of as a

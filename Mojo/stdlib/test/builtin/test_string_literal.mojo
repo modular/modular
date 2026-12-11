@@ -12,6 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 
 from std.ffi import c_char
+from std.iter import chain
 
 from std.testing import (
     assert_equal,
@@ -252,6 +253,23 @@ def test_iter() raises:
         elif i == 2:
             assert_equal(c, Codepoint("e"))
         i += 1
+
+
+def test_iterable() raises:
+    var graphemes = List("hé🇮🇳")
+    assert_equal(len(graphemes), 3)
+    assert_equal(graphemes[2], "🇮🇳")
+
+    var count = 0
+    for i, g in enumerate("hé🇮🇳"):
+        assert_equal(g, graphemes[i])
+        count += 1
+    assert_equal(count, 3)
+
+    var joined = String()
+    for g in chain("ab", "cd"):
+        joined += g
+    assert_equal(joined, "abcd")
 
 
 def test_layout() raises:
