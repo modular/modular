@@ -13,7 +13,7 @@
 // CHECK:       map.index.concat.select
 // CHECK:       %[[CAST:[0-9]+]] = map.call.elementwise @{{.*}}.Cast
 // CHECK-NEXT:  map.store %{{.*}} = %[[CAST]]
-// CHECK:       map.call.elementwise @{{.*}}.Mul(%{{.*}}, %[[CAST]], %{{.*}})
+// CHECK:       map.call.elementwise @{{.*}}.Mul(%[[CAST]], %{{.*}})
 // CHECK:       %[[SUM:.*]] = map.iter.opaque
 // CHECK-NEXT:  inputs (%[[K]]#0
 // CHECK-NOT:   map.iter.elementwise

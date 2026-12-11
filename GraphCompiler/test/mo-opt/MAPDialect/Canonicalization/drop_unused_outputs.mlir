@@ -26,8 +26,8 @@ mo.graph @elementwiseDropsUnreadOutput(%x: !mo.tensor<[4], f32>) -> !mo.tensor<[
       outputs (%out: !mo.tensor<[4], f32>, %sq: !mo.tensor<[4], f32>)
       index   (%i: !map.index<1>) -> (!mo.tensor<[4], f32>, !mo.tensor<[4], f32>) {
     %av = map.load %a[%i] : !mo.tensor<[4], f32>
-    %aa = map.call.elementwise @builtin_kernels.elementwise.Mul(%i, %av, %av)
-              : !map.index<1>, f32, f32 -> f32
+    %aa = map.call.elementwise @builtin_kernels.elementwise.Mul(%av, %av)
+              : f32, f32 -> f32
     map.store %out[%i] = %av : !mo.tensor<[4], f32>
     map.store %sq[%i] = %aa : !mo.tensor<[4], f32>
   }
@@ -55,8 +55,8 @@ mo.graph @rowwiseDropsPerRowOutput(%x: !mo.tensor<[8, 128], f32>) -> !mo.tensor<
     map.store %s[%row] = %acc : !mo.tensor<[8, 1], f32>
     map.iter.map index (%j: !map.index<2>) {
       %xv = map.load %a[%j] : !mo.tensor<[8, 128], f32>
-      %y = map.call.elementwise @builtin_kernels.elementwise.Mul(%j, %xv, %acc)
-               : !map.index<2>, f32, f32 -> f32
+      %y = map.call.elementwise @builtin_kernels.elementwise.Mul(%xv, %acc)
+               : f32, f32 -> f32
       map.store %h[%j] = %y : !mo.tensor<[8, 128], f32>
     }
   }
@@ -84,8 +84,8 @@ mo.graph @rowwiseDropsPerElementOutput(%x: !mo.tensor<[8, 128], f32>) -> !mo.ten
     map.store %s[%row] = %acc : !mo.tensor<[8, 1], f32>
     map.iter.map index (%j: !map.index<2>) {
       %xv = map.load %a[%j] : !mo.tensor<[8, 128], f32>
-      %y = map.call.elementwise @builtin_kernels.elementwise.Mul(%j, %xv, %acc)
-               : !map.index<2>, f32, f32 -> f32
+      %y = map.call.elementwise @builtin_kernels.elementwise.Mul(%xv, %acc)
+               : f32, f32 -> f32
       map.store %h[%j] = %y : !mo.tensor<[8, 128], f32>
     }
   }

@@ -169,7 +169,7 @@ mo.graph @rms_norm_of_concat(%a: !mo.tensor<[4, 6], f32>, %b: !mo.tensor<[4, 10]
 // CHECK:       %[[ACC:.*]] = map.iter.reduce
 // CHECK:       map.iter.map index (%[[J:.*]]: !map.index<2>)
 // CHECK:       map.index.concat.select<#map.index.concat.spec<[4, 8], [4, 8] -> [4, 16], axis = 1>> (%[[J]])
-// CHECK:       map.call.elementwise @{{.*}}Mul(%{{.*}}, %{{.*}}, %[[ACC]])
+// CHECK:       map.call.elementwise @{{.*}}Mul(%{{.*}}, %[[ACC]])
 // CHECK:       mo.output
 mo.graph @rotate_half_of_scaled(%x: !mo.tensor<[4, 16], f32>) -> !mo.tensor<[4, 16], f32> {
   %s = mo.reduce.add(%x) : (!mo.tensor<[4, 16], f32>) -> !mo.tensor<[4, 1], f32>
@@ -218,12 +218,12 @@ mo.graph @swap_rows_of_scaled(%x: !mo.tensor<[4, 16], f32>) -> !mo.tensor<[4, 16
 // CHECK:       %[[R:.*]]:2 = map.iter.rowwise<[4, 16], axis = 1>
 // CHECK:         %[[ACC:.*]] = map.iter.reduce
 // CHECK:         map.iter.map index (%[[J:.*]]: !map.index<2>) {
-// CHECK:           %[[Y:.*]] = map.call.elementwise @builtin_kernels.elementwise.Div(%[[J]], %{{.*}}, %[[ACC]])
+// CHECK:           %[[Y:.*]] = map.call.elementwise @builtin_kernels.elementwise.Div(%{{.*}}, %[[ACC]])
 // CHECK:           map.store %{{.*}}[%[[J]]] = %[[Y]]
 // CHECK:           map.index.concat.select<#map.index.concat.spec<[4, 8], [4, 8] -> [4, 16], axis = 1>> (%[[J]])
 // CHECK:             %[[P:.*]] = map.index.slice{{.*}}starts = [0, 8]
 // CHECK:             %[[XP:.*]] = map.load %{{.*}}[%[[P]]]
-// CHECK:             map.call.elementwise @builtin_kernels.elementwise.Div(%[[P]], %[[XP]], %[[ACC]])
+// CHECK:             map.call.elementwise @builtin_kernels.elementwise.Div(%[[XP]], %[[ACC]])
 // CHECK-NOT:   map.iter.elementwise
 // CHECK:       mo.output %[[R]]#0, %[[R]]#1
 mo.graph @rotate_half_of_stored(%x: !mo.tensor<[4, 16], f32>) -> (!mo.tensor<[4, 16], f32>, !mo.tensor<[4, 16], f32>) {

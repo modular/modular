@@ -405,9 +405,6 @@ namespace {
 struct ElementwiseCallOperands {
   MOGG::KernelDeclAdaptor adaptor;
   SmallVector<Value> inputs;
-  // Set only if the `elementwise` function declares a trailing index-list
-  // parameter.
-  Value index;
 };
 } // namespace
 
@@ -418,12 +415,9 @@ static ElementwiseCallOperands resolveElementwiseCall(CallElementwiseOp op,
   ElementwiseCallOperands call{
       MOGG::KernelDeclAdaptor(
           state.registry.lookupKernelBySymName(op.getCallee())),
-      {},
-      Value()};
+      {}};
   for (Value arg : op.getArgs())
     call.inputs.push_back(state.mapping.lookup(arg));
-  if (call.adaptor.elementwiseFunction->takesIndex())
-    call.index = state.mapping.lookup(op.getIndex());
   return call;
 }
 
@@ -434,8 +428,7 @@ static void createElementwiseCall(CallElementwiseOp op, MAPToMOGGState &state,
   // `$callee` `FlatSymbolRefAttr`.
   auto moggCall = MOGG::CallElementwiseOp::create(
       state.builder, op.getLoc(), resultType, op.getCallee(),
-      call.adaptor.registeredOpName.strref(), call.inputs, call.index,
-      op.getParamsAttr());
+      call.adaptor.registeredOpName.strref(), call.inputs, op.getParamsAttr());
   state.mapping.map(op.getResult(), moggCall.getOutputs()[0]);
 }
 
@@ -452,9 +445,6 @@ LogicalResult CallElementwiseOp::lowerToMOGGTile(MAPToMOGGState &state) {
   ElementwiseCallOperands call = resolveElementwiseCall(*this, state);
   if (!call.adaptor.isTileElementwise())
     return emitOpError("the kernel has no TileTensor elementwise overload");
-  if (call.index)
-    return emitOpError("a tile fusion cannot call an elementwise kernel "
-                       "that takes an index");
   createElementwiseCall(*this, state, call,
                         MOGG::TileType::get(getResult().getType()));
   return success();

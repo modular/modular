@@ -26,7 +26,7 @@ mo.graph @limits<N>(%a: !mo.tensor<[N], f32>) -> (!mo.tensor<[N], f32>, !mo.tens
         index (%idx: !map.index<1>)
         capturing {%a0 = %a_gpu : !mo.tensor<[N], f32, gpu:0>, %out0 = %out : !mo.tensor<[N], f32, gpu:0>} {
       %v = map.load %a0[%idx] : !mo.tensor<[N], f32, gpu:0>
-      %d = map.call.elementwise @builtin_kernels.elementwise.Add(%idx, %v, %v) : !map.index<1>, f32, f32 -> f32
+      %d = map.call.elementwise @builtin_kernels.elementwise.Add(%v, %v) : f32, f32 -> f32
       map.store %out0[%idx] = %d : !mo.tensor<[N], f32, gpu:0>
     }
   } {device = #M.device_ref<"gpu", 0>}
@@ -37,7 +37,7 @@ mo.graph @limits<N>(%a: !mo.tensor<[N], f32>) -> (!mo.tensor<[N], f32>, !mo.tens
         index (%idx: !map.index<1>)
         capturing {%a0 = %a_gpu : !mo.tensor<[N], f32, gpu:0>, %out0 = %out : !mo.tensor<[N], f32, gpu:0>} {
       %v = map.load %a0[%idx] : !mo.tensor<[N], f32, gpu:0>
-      %d = map.call.elementwise @builtin_kernels.elementwise.Add(%idx, %v, %v) : !map.index<1>, f32, f32 -> f32
+      %d = map.call.elementwise @builtin_kernels.elementwise.Add(%v, %v) : f32, f32 -> f32
       map.store %out0[%idx] = %d : !mo.tensor<[N], f32, gpu:0>
     }
   } {device = #M.device_ref<"gpu", 0>}

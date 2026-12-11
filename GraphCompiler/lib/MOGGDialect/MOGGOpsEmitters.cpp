@@ -3504,10 +3504,6 @@ LogicalResult ChainSinkOp::emitMojo(EmitMojoState &) {
 LogicalResult CallElementwiseOp::emitMojo(EmitMojoState &state) {
   SmallVector<MojoValue> inputs = state.getMojoValuesFor(getInputs());
 
-  // `$index` is present only if `CallElementwiseOp::lowerToMOGG` wanted it.
-  if (Value index = getIndex())
-    inputs.push_back(state.getMojoValueFor(index));
-
   KernelDeclAdaptor ewAdaptor(
       state.registry.lookupKernelBySymName(getCallee()));
   FailureOr<MojoValue> call = emitElementwiseCallExpr(

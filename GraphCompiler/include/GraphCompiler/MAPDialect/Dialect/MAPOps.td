@@ -415,8 +415,8 @@ def MAP_IterElementwiseBodyOp : MAP_Op<"iter.elementwise.body", [
           capturing {%x0 = %x, %y0 = %y, %out0 = %out} {
         %xv = map.load %x0[%idx] : !mo.tensor<[8, 16, 128], f32>
         %yv = map.load %y0[%idx] : !mo.tensor<[8, 16, 128], f32>
-        %sum = map.call.elementwise @builtin_kernels.elementwise.Add(%idx, %xv, %yv)
-                  : !map.index<3>, f32, f32 -> f32
+        %sum = map.call.elementwise @builtin_kernels.elementwise.Add(%xv, %yv)
+                  : f32, f32 -> f32
         map.store %out0[%idx] = %sum : !mo.tensor<[8, 16, 128], f32>
       }
     }
@@ -694,8 +694,8 @@ def MAP_IterTileOp : MAP_Op<"iter.tile", [
     %p = map.iter.tile index (%i: !map.index<2>) -> bf16 {
       %x = map.load %x[%i] : !mo.tensor<[M, N], bf16>
       %s = map.load %s[%i] : !mo.tensor<[M, N], bf16>
-      %v = map.call.elementwise @builtin_kernels.elementwise.Mul(%i, %x, %s)
-          : !map.index<2>, bf16, bf16 -> bf16
+      %v = map.call.elementwise @builtin_kernels.elementwise.Mul(%x, %s)
+          : bf16, bf16 -> bf16
       map.yield %v : bf16
     }
     %acc = map.iter.reduce @builtin_kernels.monoids.ReduceSum
@@ -764,8 +764,8 @@ def MAP_IterCacheOp : MAP_Op<"iter.cache", [
         index (%i: !map.index<2>) -> f32 { ... }
     %c = map.iter.cache index (%i: !map.index<2>) -> f32 {
       %x = map.iter.tile.load %t[%i] : !map.index<2>, f32
-      %h = map.call.elementwise @builtin_kernels.elementwise.Mul(%i, %x, %acc)
-          : !map.index<2>, f32, f32 -> f32
+      %h = map.call.elementwise @builtin_kernels.elementwise.Mul(%x, %acc)
+          : f32, f32 -> f32
       map.store %h_out[%i] = %h : !mo.tensor<[M, N], f32>
       map.yield %h : f32
     }
@@ -836,8 +836,8 @@ def MAP_IterMapOp : MAP_Op<"iter.map", [
         index (%i: !map.index<2>) -> f32 { ... }
     map.iter.map index (%i: !map.index<2>) {
       %v = map.load %x[%i] : !mo.tensor<[M, N], f32>
-      %y = map.call.elementwise @builtin_kernels.elementwise.Div(%i, %v, %acc)
-          : !map.index<2>, f32, f32 -> f32
+      %y = map.call.elementwise @builtin_kernels.elementwise.Div(%v, %acc)
+          : f32, f32 -> f32
       map.store %out[%i] = %y : !mo.tensor<[M, N], f32>
     }
     ```
@@ -954,36 +954,27 @@ def MAP_CallElementwiseOp : MAP_Op<"call.elementwise", [
   DeclareOpInterfaceMethods<LowerableToMOGGInterface, ["lowerToMOGGTile"]>,
   DeclareOpInterfaceMethods<SymbolUserOpInterface>,
 ]> {
-  let summary = "Call a named pointwise kernel on the current index and scalar arguments";
+  let summary = "Call a named pointwise kernel on scalar arguments";
   let description = [{
-    Calls a named pointwise kernel with the loop's current index and scalar
-    operands, returning one scalar. `params` carries the kernel's
-    compile-time parameters (e.g. a custom kernel's `bias`), absent when there
-    are none.
+    Calls a named pointwise kernel with scalar operands, returning one scalar.
+    `params` carries the kernel's compile-time parameters, such as a custom
+    kernel's `bias`.
 
     Example:
     ```mlir
-    %outv = map.call.elementwise @builtin_kernels.elementwise.Add(%idx, %xv, %yv)
-                : !map.index<3>, f32, f32 -> f32
+    %outv = map.call.elementwise @builtin_kernels.elementwise.Add(%xv, %yv) : f32, f32 -> f32
     ```
   }];
 
   let arguments = (ins FlatSymbolRefAttr:$callee,
                        OptionalAttr<DictionaryAttr>:$params,
-                       MAP_AnyIndex:$index, Variadic<AnyType>:$args);
+                       Variadic<AnyType>:$args);
   let results = (outs AnyType:$result);
 
   let assemblyFormat = [{
     $callee (`[` custom<KernelParamsBody>($params)^ `]`)?
-    `` `(` $index `,` $args `)` attr-dict
-    `:` type($index) `,` type($args) `->` type($result)
-  }];
-
-  let extraClassDeclaration = [{
-    /// Whether the kernel is an index reader: it reads its element index, so
-    /// the index operand changes the result. A callee that does not resolve
-    /// counts as one.
-    bool readsIndex();
+    `` `(` $args `)` attr-dict
+    `:` type($args) `->` type($result)
   }];
 }
 

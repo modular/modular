@@ -15,7 +15,6 @@
 #include "GraphCompiler/MODialect/MOOps.h"
 #include "GraphCompiler/MODialect/MOTypes.h"
 #include "GraphCompiler/MODialect/MOUtils.h"
-#include "GraphCompiler/MOGGDialect/Analysis/KernelDeclAdaptor.h"
 #include "GraphCompiler/MOGGDialect/MOGGOps.h"
 #include "GraphCompiler/MOGGDialect/Support/AsmSyntax.h"
 #include "GraphCompiler/MOSHDialect/MOSHAttrs.h"
@@ -26,7 +25,6 @@
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/IRMapping.h"
 #include "mlir/IR/OpImplementation.h"
-#include "mlir/IR/SymbolTable.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringMap.h"
@@ -116,17 +114,6 @@ TransposeIndexOp::mapLoopDims(ArrayRef<int64_t> dims, std::optional<int64_t>) {
   for (auto [i, p] : llvm::enumerate(perm))
     result[p] = dims[i];
   return result;
-}
-
-//===----------------------------------------------------------------------===//
-// map.call.elementwise
-//===----------------------------------------------------------------------===//
-
-bool CallElementwiseOp::readsIndex() {
-  auto decl = SymbolTable::lookupNearestSymbolFrom<MOGG::KernelDeclOp>(
-      *this, getCalleeAttr());
-  return !decl ||
-         MOGG::KernelDeclAdaptor(decl).elementwiseFunction->takesIndex();
 }
 
 //===----------------------------------------------------------------------===//

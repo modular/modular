@@ -15,14 +15,14 @@
 // CHECK:       index   (%[[IDX:.*]]: !map.index<2>)
 // CHECK-NEXT:  %[[V:.*]] = map.index.concat.select<{{.*}}> (%[[IDX]]) : !map.index<2> -> f32 (%[[I0:.*]]: !map.index<2>) {
 // CHECK-NEXT:    %[[A:.*]] = map.load %{{.*}}[%[[I0]]] : !mo.tensor<[4, 8], f32>
-// CHECK-NEXT:    %[[NEG:.*]] = map.call.elementwise @{{.*}}.Negative(%[[I0]], %[[A]])
+// CHECK-NEXT:    %[[NEG:.*]] = map.call.elementwise @{{.*}}.Negative(%[[A]])
 // CHECK-NEXT:    map.yield %[[NEG]] : f32
 // CHECK-NEXT:  }, (%[[I1:.*]]: !map.index<2>) {
 // CHECK-NEXT:    %[[B:.*]] = map.load %{{.*}}[%[[I1]]] : !mo.tensor<[4, 16], f32>
-// CHECK-NEXT:    %[[EXP:.*]] = map.call.elementwise @{{.*}}.Exp(%[[I1]], %[[B]])
+// CHECK-NEXT:    %[[EXP:.*]] = map.call.elementwise @{{.*}}.Exp(%[[B]])
 // CHECK-NEXT:    map.yield %[[EXP]] : f32
 // CHECK-NEXT:  }
-// CHECK-NEXT:  %[[RELU:.*]] = map.call.elementwise @{{.*}}.ReLU(%[[IDX]], %[[V]])
+// CHECK-NEXT:  %[[RELU:.*]] = map.call.elementwise @{{.*}}.ReLU(%[[V]])
 // CHECK-NEXT:  map.store %{{.*}}[%[[IDX]]] = %[[RELU]]
 // CHECK-NOT:   map.iter.elementwise
 // CHECK:       mo.output

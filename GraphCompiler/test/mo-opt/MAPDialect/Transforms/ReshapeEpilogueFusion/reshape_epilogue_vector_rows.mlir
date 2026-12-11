@@ -199,60 +199,6 @@ mo.graph @symbolic_merge_broadcast<B, N, D>(
   mo.output %out : !mo.tensor<[B, N, D], f32>
 }
 
-// A kernel that reads the element's index derives each lane's position from
-// the first lane's, as if the vector stayed in one row of the reshaped shape;
-// the index works like a load of a tensor broadcast over the rows. Behind a
-// reshape, it isn't fused, whether or not a vector can cross a row.
-
-// [3, 8] -> [4, 6], where an 8-wide vector crosses rows of 6. Not fused.
-// CHECK-LABEL: mo.graph @innermost_split_index
-// CHECK:       map.iter.opaque
-// CHECK-NOT:   map.index.reshape
-// CHECK:       map.call.opaque
-// CHECK:       map.iter.elementwise<[4, 6]>
-// CHECK:       map.index.reshape<#map.index.reshape.spec<[3, 8] -> [4, 6]>>
-// CHECK:       map.call.elementwise @{{.*}}ElemwiseAddWithIndex
-mo.graph @innermost_split_index(
-  %x: !mo.tensor<[3, 8], f32>
-) -> !mo.tensor<[4, 6], f32> {
-  %c = mo.custom [symbol = "map_lower_one_fused_output", device = #M.device_ref<"cpu", 0>](%x) : (!mo.tensor<[3, 8], f32>) -> !mo.tensor<[3, 8], f32>
-  %r = mo.static.reshape(%c) : !mo.tensor<[3, 8], f32> -> !mo.tensor<[4, 6], f32>
-  %out = mo.custom [symbol = "elemwise_add_with_index", device = #M.device_ref<"cpu", 0>](%r) : (!mo.tensor<[4, 6], f32>) -> !mo.tensor<[4, 6], f32>
-  mo.output %out : !mo.tensor<[4, 6], f32>
-}
-
-// [6, 8] -> [2, 3, 8] only splits the rows, so no vector crosses one; still
-// not fused, to keep the rule simple.
-// CHECK-LABEL: mo.graph @row_split_index
-// CHECK:       map.iter.opaque
-// CHECK-NOT:   map.index.reshape
-// CHECK:       map.call.opaque
-// CHECK:       map.iter.elementwise<[2, 3, 8]>
-// CHECK:       map.call.elementwise @{{.*}}ElemwiseAddWithIndex
-mo.graph @row_split_index(
-  %x: !mo.tensor<[6, 8], f32>
-) -> !mo.tensor<[2, 3, 8], f32> {
-  %c = mo.custom [symbol = "map_lower_one_fused_output", device = #M.device_ref<"cpu", 0>](%x) : (!mo.tensor<[6, 8], f32>) -> !mo.tensor<[6, 8], f32>
-  %r = mo.static.reshape(%c) : !mo.tensor<[6, 8], f32> -> !mo.tensor<[2, 3, 8], f32>
-  %out = mo.custom [symbol = "elemwise_add_with_index", device = #M.device_ref<"cpu", 0>](%r) : (!mo.tensor<[2, 3, 8], f32>) -> !mo.tensor<[2, 3, 8], f32>
-  mo.output %out : !mo.tensor<[2, 3, 8], f32>
-}
-
-// Without a reshape, the kernel calls the epilogue at its own index, so an
-// index-reading kernel is fused as before.
-// CHECK-LABEL: mo.graph @no_reshape_index
-// CHECK:       map.iter.epilogue
-// CHECK:       map.call.elementwise @{{.*}}ElemwiseAddWithIndex
-// CHECK:       map.call.opaque
-// CHECK-NOT:   map.iter.elementwise
-mo.graph @no_reshape_index(
-  %x: !mo.tensor<[3, 8], f32>
-) -> !mo.tensor<[3, 8], f32> {
-  %c = mo.custom [symbol = "map_lower_one_fused_output", device = #M.device_ref<"cpu", 0>](%x) : (!mo.tensor<[3, 8], f32>) -> !mo.tensor<[3, 8], f32>
-  %out = mo.custom [symbol = "elemwise_add_with_index", device = #M.device_ref<"cpu", 0>](%c) : (!mo.tensor<[3, 8], f32>) -> !mo.tensor<[3, 8], f32>
-  mo.output %out : !mo.tensor<[3, 8], f32>
-}
-
 // A kernel picks its own vector width, which need not divide its innermost
 // extent: a CPU matmul runs 16 lanes on rows of 24, then a scalar tail. The one
 // thing its vectors never do is cross a row of its output, so only a reshaped

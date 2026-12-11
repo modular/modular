@@ -11,8 +11,8 @@
 // CHECK-NEXT:  inputs  (%[[X]]: !mo.tensor<[8, 128], bf16>)
 // CHECK:       map.iter.reduce @builtin_kernels.monoids.ReduceSum index (%[[I:.*]]: !map.index<2>) -> f32 {
 // CHECK-NEXT:    %[[V:.*]] = map.load %[[X]][%[[I]]] : !mo.tensor<[8, 128], bf16>
-// CHECK-NEXT:    %[[A:.*]] = map.call.elementwise @builtin_kernels.elementwise.Cast(%[[I]], %[[V]])
-// CHECK-NEXT:    %[[SQ:.*]] = map.call.elementwise @builtin_kernels.elementwise.Mul(%[[I]], %[[A]], %[[A]])
+// CHECK-NEXT:    %[[A:.*]] = map.call.elementwise @builtin_kernels.elementwise.Cast(%[[V]])
+// CHECK-NEXT:    %[[SQ:.*]] = map.call.elementwise @builtin_kernels.elementwise.Mul(%[[A]], %[[A]])
 // CHECK-NEXT:    map.yield %[[SQ]] : f32
 // CHECK:       fusionInfo = #mogg.fusion<#mogg.fusion_rowwise<[#mogg.fusion_leaf<"mo.cast"{{.*}}, #mogg.fusion_leaf<"mo.mul"{{.*}}, #mogg.fusion_leaf<"mo.reduce.add"
 mo.graph @chain(%x: !mo.tensor<[8, 128], bf16>) -> !mo.tensor<[8, 1], f32> {
@@ -30,7 +30,7 @@ mo.graph @chain(%x: !mo.tensor<[8, 128], bf16>) -> !mo.tensor<[8, 1], f32> {
 // CHECK-NEXT:    %[[XV:.*]] = map.load %[[X2]][%[[I2]]]
 // CHECK-NEXT:    %[[GI:.*]] = map.index.broadcast<#map.index.broadcast.spec<[128] -> [8, 128]>> (%[[I2]])
 // CHECK-NEXT:    %[[GV:.*]] = map.load %[[G]][%[[GI]]] : !mo.tensor<[128], f32>
-// CHECK-NEXT:    map.call.elementwise @builtin_kernels.elementwise.Mul(%[[I2]], %[[XV]], %[[GV]])
+// CHECK-NEXT:    map.call.elementwise @builtin_kernels.elementwise.Mul(%[[XV]], %[[GV]])
 mo.graph @broadcastGamma(%x: !mo.tensor<[8, 128], f32>, %g: !mo.tensor<[128], f32>) -> !mo.tensor<[8, 1], f32> {
   %gb = mo.static.broadcast_to(%g) : !mo.tensor<[128], f32> -> !mo.tensor<[8, 128], f32>
   %xg = mo.mul(%x, %gb) : !mo.tensor<[8, 128], f32>

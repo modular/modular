@@ -20,7 +20,7 @@ mogg.kernel.decl @builtin_kernels.elementwise.Add registration = "mo.add" elemen
 // CHECK-NEXT:        capturing {[[X0:%[^ ,]+]] = [[X]] : !mo.tensor<[8, 16, 128], f32>, [[Y0:%[^ ,]+]] = [[Y]] : !mo.tensor<[8, 16, 128], f32>, [[OUT0:%[^ ,]+]] = [[OUT]] : !mo.tensor<[8, 16, 128], f32>} {
 // CHECK-NEXT:      [[XV:%[^ ]+]] = map.load [[X0]][[[IDX]]] : !mo.tensor<[8, 16, 128], f32>
 // CHECK-NEXT:      [[YV:%[^ ]+]] = map.load [[Y0]][[[IDX]]] : !mo.tensor<[8, 16, 128], f32>
-// CHECK-NEXT:      [[SUM:%[^ ]+]] = map.call.elementwise @builtin_kernels.elementwise.Add([[IDX]], [[XV]], [[YV]]) : !map.index<3>, f32, f32 -> f32
+// CHECK-NEXT:      [[SUM:%[^ ]+]] = map.call.elementwise @builtin_kernels.elementwise.Add([[XV]], [[YV]]) : f32, f32 -> f32
 // CHECK-NEXT:      map.store [[OUT0]][[[IDX]]] = [[SUM]] : !mo.tensor<[8, 16, 128], f32>
 // CHECK-NEXT:    }
 // CHECK-NEXT:  }
@@ -36,8 +36,8 @@ mo.graph @foreachBodyStatic(%x: !mo.tensor<[8, 16, 128], f32>,
         capturing {%x0 = %x : !mo.tensor<[8, 16, 128], f32>, %y0 = %y : !mo.tensor<[8, 16, 128], f32>, %out0 = %out : !mo.tensor<[8, 16, 128], f32>} {
       %xv = map.load %x0[%idx] : !mo.tensor<[8, 16, 128], f32>
       %yv = map.load %y0[%idx] : !mo.tensor<[8, 16, 128], f32>
-      %sum = map.call.elementwise @builtin_kernels.elementwise.Add(%idx, %xv, %yv)
-                : !map.index<3>, f32, f32 -> f32
+      %sum = map.call.elementwise @builtin_kernels.elementwise.Add(%xv, %yv)
+                : f32, f32 -> f32
       map.store %out0[%idx] = %sum : !mo.tensor<[8, 16, 128], f32>
     }
   } {device = #M.device_ref<"cpu", 0>}
@@ -63,8 +63,8 @@ mo.graph @foreachBodyDynamic<D0, D1>(
         capturing {%x0 = %x : !mo.tensor<[D0, D1], f32>, %y0 = %y : !mo.tensor<[D0, D1], f32>, %out0 = %out : !mo.tensor<[D0, D1], f32>} {
       %xv = map.load %x0[%idx] : !mo.tensor<[D0, D1], f32>
       %yv = map.load %y0[%idx] : !mo.tensor<[D0, D1], f32>
-      %sum = map.call.elementwise @builtin_kernels.elementwise.Add(%idx, %xv, %yv)
-                : !map.index<2>, f32, f32 -> f32
+      %sum = map.call.elementwise @builtin_kernels.elementwise.Add(%xv, %yv)
+                : f32, f32 -> f32
       map.store %out0[%idx] = %sum : !mo.tensor<[D0, D1], f32>
     }
   } {device = #M.device_ref<"cpu", 0>}

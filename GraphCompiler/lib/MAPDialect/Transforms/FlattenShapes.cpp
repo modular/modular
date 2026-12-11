@@ -63,14 +63,10 @@ bool lowersToTileForeach(IterElementwiseBodyOp body) {
 
 // Narrows `merges` to the pairs every op in `body` can take, asking each op
 // that implements the interface. False when an op blocks flattening outright:
-// a kernel call that reads its index, or any other op that computes one or
-// hands one to a region, since it would see a different index at the merged
-// rank.
+// an op that computes an index or hands one to a region would see a
+// different index at the merged rank.
 bool bodyAllowsMerges(Region &body, MutableArrayRef<bool> merges) {
   WalkResult blocked = body.walk([&](Operation *op) {
-    if (auto call = dyn_cast<CallElementwiseOp>(op))
-      return call.readsIndex() ? WalkResult::interrupt()
-                               : WalkResult::advance();
     if (auto flattenable = dyn_cast<FlattenableOpInterface>(op)) {
       flattenable.canFlattenDims(merges);
       return WalkResult::advance();

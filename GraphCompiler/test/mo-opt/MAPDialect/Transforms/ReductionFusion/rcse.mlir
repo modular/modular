@@ -23,7 +23,7 @@ mo.graph @plainInput(%x: !mo.tensor<[8, 128], f32>) -> !mo.tensor<[8, 1], f32> {
 // CHECK:         %[[P2:.*]] = map.iter.tile index (%[[K2:.*]]: !map.index<2>) -> f32 {
 // CHECK-NEXT:      %[[X2:.*]] = map.load %{{.*}}[%[[K2]]]
 // CHECK-NEXT:      %[[Y2:.*]] = map.load %{{.*}}[%[[K2]]]
-// CHECK-NEXT:      %[[Q2:.*]] = map.call.elementwise @builtin_kernels.elementwise.Div(%[[K2]], %[[X2]], %[[Y2]])
+// CHECK-NEXT:      %[[Q2:.*]] = map.call.elementwise @builtin_kernels.elementwise.Div(%[[X2]], %[[Y2]])
 // CHECK-NEXT:      map.yield %[[Q2]] : f32
 // CHECK-NEXT:    }
 // CHECK-NEXT:    map.iter.reduce
@@ -31,7 +31,7 @@ mo.graph @plainInput(%x: !mo.tensor<[8, 128], f32>) -> !mo.tensor<[8, 1], f32> {
 // CHECK-NEXT:      map.yield %[[V2]] : f32
 // CHECK:         map.iter.map index (%[[J2:.*]]: !map.index<2>) {
 // CHECK-NEXT:      %[[W2:.*]] = map.iter.tile.load %[[P2]][%{{.*}}] : !map.index<2>, f32
-// CHECK-NEXT:      map.call.elementwise @builtin_kernels.elementwise.Div(%[[J2]], %[[W2]],
+// CHECK-NEXT:      map.call.elementwise @builtin_kernels.elementwise.Div(%[[W2]],
 mo.graph @quotient(%x: !mo.tensor<[8, 128], f32>, %y: !mo.tensor<[8, 128], f32>) -> !mo.tensor<[8, 128], f32> {
   %q = mo.div(%x, %y) : !mo.tensor<[8, 128], f32>
   %s = mo.reduce.add(%q) : (!mo.tensor<[8, 128], f32>) -> !mo.tensor<[8, 1], f32>
@@ -49,10 +49,10 @@ mo.graph @quotient(%x: !mo.tensor<[8, 128], f32>, %y: !mo.tensor<[8, 128], f32>)
 // CHECK-NEXT:    }
 // CHECK-NEXT:    map.iter.reduce
 // CHECK-NEXT:      %[[V3:.*]] = map.iter.tile.load %[[P3]][%{{.*}}] : !map.index<2>, bf16
-// CHECK-NEXT:      map.call.elementwise @builtin_kernels.elementwise.Cast({{.*}}, %[[V3]])
+// CHECK-NEXT:      map.call.elementwise @builtin_kernels.elementwise.Cast(%[[V3]])
 // CHECK:         map.iter.map
 // CHECK-NEXT:      %[[W3:.*]] = map.iter.tile.load %[[P3]][%{{.*}}] : !map.index<2>, bf16
-// CHECK-NEXT:      map.call.elementwise @builtin_kernels.elementwise.Cast({{.*}}, %[[W3]])
+// CHECK-NEXT:      map.call.elementwise @builtin_kernels.elementwise.Cast(%[[W3]])
 mo.graph @narrow(%x: !mo.tensor<[8, 128], bf16>) -> !mo.tensor<[8, 128], f32> {
   %a = mo.cast(%x) : (!mo.tensor<[8, 128], bf16>) -> !mo.tensor<[8, 128], f32>
   %sq = mo.mul(%a, %a) : !mo.tensor<[8, 128], f32>
@@ -87,7 +87,7 @@ mo.graph @rawRead(%x: !mo.tensor<[8, 128], f32>, %y: !mo.tensor<[8, 128], f32>) 
 // CHECK:         map.iter.tile index (%[[K5:.*]]: !map.index<2>) -> f32 {
 // CHECK-NEXT:      %[[X5:.*]] = map.load %{{.*}}[%[[K5]]]
 // CHECK-NEXT:      %[[Y5:.*]] = map.load %{{.*}}[%[[K5]]]
-// CHECK-NEXT:      %[[Q5:.*]] = map.call.elementwise @builtin_kernels.elementwise.Div(%[[K5]], %[[X5]], %[[Y5]])
+// CHECK-NEXT:      %[[Q5:.*]] = map.call.elementwise @builtin_kernels.elementwise.Div(%[[X5]], %[[Y5]])
 // CHECK-NEXT:      map.yield %[[Q5]] : f32
 // CHECK-NEXT:    }
 mo.graph @intermediateReused(%x: !mo.tensor<[8, 128], f32>, %y: !mo.tensor<[8, 128], f32>) -> !mo.tensor<[8, 128], f32> {
@@ -107,7 +107,7 @@ mo.graph @intermediateReused(%x: !mo.tensor<[8, 128], f32>, %y: !mo.tensor<[8, 1
 // CHECK-NEXT:      %[[X6:.*]] = map.load %{{.*}}[%[[K6]]]
 // CHECK-NEXT:      %[[CI6:.*]] = map.index.broadcast{{.*}}(%[[K6]])
 // CHECK-NEXT:      %[[C6:.*]] = map.load %{{.*}}[%[[CI6]]]
-// CHECK-NEXT:      %[[M6:.*]] = map.call.elementwise @builtin_kernels.elementwise.Mul(%[[K6]], %[[X6]], %[[C6]])
+// CHECK-NEXT:      %[[M6:.*]] = map.call.elementwise @builtin_kernels.elementwise.Mul(%[[X6]], %[[C6]])
 // CHECK-NEXT:      map.yield %[[M6]] : f32
 // CHECK-NEXT:    }
 // CHECK-NEXT:    map.iter.reduce
@@ -126,7 +126,7 @@ mo.graph @scaled(%x: !mo.tensor<[8, 128], f32>) -> !mo.tensor<[8, 1], f32> {
 // CHECK-LABEL: mo.graph @rotateHalfShares
 // CHECK:         map.iter.reduce
 // CHECK:         %[[C:.*]] = map.iter.cache index (%[[K:.*]]: !map.index<2>) -> f32 {
-// CHECK:           map.call.elementwise @builtin_kernels.elementwise.Mul(%[[K]],
+// CHECK:           map.call.elementwise @builtin_kernels.elementwise.Mul(%{{.*}}, %{{.*}})
 // CHECK:         } {shared = true}
 // CHECK:         map.iter.map index (%[[J:.*]]: !map.index<2>) {
 // CHECK:           map.iter.cache.load %[[C]][%[[J]]] : !map.index<2>, f32
@@ -158,7 +158,7 @@ mo.graph @rotateHalfShares(%x: !mo.tensor<[4, 16], f32>) -> !mo.tensor<[4, 16], 
 // CHECK-LABEL: mo.graph @subFormShares
 // CHECK:         map.iter.reduce
 // CHECK:         %[[C:.*]] = map.iter.cache index (%[[K:.*]]: !map.index<2>) -> f32 {
-// CHECK:           map.call.elementwise @builtin_kernels.elementwise.Mul(%[[K]],
+// CHECK:           map.call.elementwise @builtin_kernels.elementwise.Mul(%{{.*}}, %{{.*}})
 // CHECK:         } {shared = true}
 // CHECK:         map.iter.map index (%[[J:.*]]: !map.index<2>) {
 // CHECK:           map.index.concat.select

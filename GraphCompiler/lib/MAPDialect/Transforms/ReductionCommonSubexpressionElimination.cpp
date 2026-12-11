@@ -75,14 +75,14 @@ namespace {
 //
 //   isComputedPerElement(v, %i)   Is `v` computed from the element at `%i`
 //                                 alone: loads at `%i`, constants, and
-//                                 elementwise calls at `%i`?
+//                                 elementwise calls on those values?
 //
 //   areEquivalent(a, %i, b, %j)   Do `a` at `%i` and `b` at `%j` compute the
 //                                 same value?
 //
 //   map.iter.reduce index (%i) {       map.iter.map index (%j) {
 //     %x = map.load %t[%i]               %y = map.load %t[%j]
-//     %a = Exp(%i, %x)        <==>       %b = Exp(%j, %y)
+//     %a = Exp(%x)            <==>       %b = Exp(%y)
 //
 // `areEquivalent` compares each pair of operations with `OperationEquivalence`
 // and their operands recursively, `%i` matching `%j`.
@@ -104,10 +104,9 @@ public:
     else if (isa_and_present<ConstantScalarOp>(definition))
       result = true;
     else if (auto call = dyn_cast_if_present<CallElementwiseOp>(definition))
-      result = call.getIndex() == index &&
-               llvm::all_of(call.getArgs(), [&](Value argument) {
-                 return isComputedPerElement(argument, index);
-               });
+      result = llvm::all_of(call.getArgs(), [&](Value argument) {
+        return isComputedPerElement(argument, index);
+      });
     return perElement[value] = result;
   }
 
@@ -435,12 +434,46 @@ bool canCacheComputationFromIndex(Value copy, Value index,
          });
 }
 
+// A cache derived from a select region must also serve another computation in
+// the phase. A consumer unique to one region can stay in that region.
+bool hasEquivalentRegionCopy(Value value, Value valueIndex,
+                             RowwisePhaseOpInterface phase, IterRowwiseOp row) {
+  Operation *original = value.getDefiningOp();
+  WalkResult found = phase->walk([&](Operation *op) {
+    if (op == original || op->getName() != original->getName() ||
+        op->getNumResults() != 1)
+      return WalkResult::advance();
+    auto select = op->getParentOfType<ConcatSelectOp>();
+    if (!select || !phase->isProperAncestor(select))
+      return WalkResult::advance();
+    Value candidate = op->getResult(0);
+    for (Operation *def : phase.collectOperationsComputing(candidate)) {
+      for (Value candidateIndex : def->getOperands()) {
+        if (candidateIndex.getType() != valueIndex.getType() ||
+            getShapeAddressedByIndex(candidateIndex) != row.getShape() ||
+            !findPositionAlongRow(candidateIndex, phase.getIndexArg(),
+                                  row.getAxis()))
+          continue;
+        PerElementComputationAnalysis analysis;
+        if (analysis.areEquivalent(value, valueIndex, candidate,
+                                   candidateIndex) &&
+            canCacheComputationFromIndex(candidate, candidateIndex, phase))
+          return WalkResult::interrupt();
+      }
+    }
+    return WalkResult::advance();
+  });
+  return found.wasInterrupted();
+}
+
 // The value of `phase` whose copies its concat selects on the row's axis
 // compute at other elements of the row, in their regions. The outermost copy
-// counts, and all copies must be of one value: a row has one cache. The value
-// is one the phase computes at its own element, or, when none matches, the
-// first copy the regions compute from an index over the row, as when every
-// read of it is in a region (x1 * cos - x2 * sin).
+// counts, and all counted copies must be of one value: a row has one cache. The
+// value is one the phase computes at its own element, or, when none matches,
+// the first copy the regions compute from an index over the row, as when every
+// read of it is in a region (x1 * cos - x2 * sin). A region copy that no other
+// computation in the phase matches does not count, so the search continues
+// into its operands: in -x2 next to x1, the copies of x count.
 std::optional<ValueSharedAlongRow> findValueSharedAlongRow(IterRowwiseOp row,
                                                            IterMapOp phase) {
   auto rowPhase = cast<RowwisePhaseOpInterface>(*phase);
@@ -478,13 +511,17 @@ std::optional<ValueSharedAlongRow> findValueSharedAlongRow(IterRowwiseOp row,
             if (getShapeAddressedByIndex(moved) != row.getShape() ||
                 !canCacheComputationFromIndex(copy, moved, rowPhase))
               continue;
-            if (!shared) {
-              shared = ValueSharedAlongRow{copy, moved, offset, {}};
+            if (shared && analysis.areEquivalent(copy, moved, shared->value,
+                                                 shared->index)) {
+              shared->copies.push_back({copy, offset});
               return true;
             }
-            conflict |= !analysis.areEquivalent(copy, moved, shared->value,
-                                                shared->index);
-            shared->copies.push_back({copy, offset});
+            if (!hasEquivalentRegionCopy(copy, moved, rowPhase, row))
+              continue;
+            if (shared)
+              conflict = true;
+            else
+              shared = ValueSharedAlongRow{copy, moved, offset, {}};
             return true;
           }
           for (Value value : candidates) {

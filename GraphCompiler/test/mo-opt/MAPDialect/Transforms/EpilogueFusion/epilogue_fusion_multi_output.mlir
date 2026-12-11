@@ -14,9 +14,9 @@
 // CHECK:       outputs (%[[O0:.*]] : !mo.tensor<[8, 8], f32>, %[[O1:.*]] : !mo.tensor<[8, 8], f32>)
 // CHECK-NEXT:  %[[EPI:.*]] = map.iter.epilogue (%[[VAL:.*]] : f32, %{{.*}} : !map.index<2>) capturing {%[[CAP0:.*]] = %[[O0]] : {{.*}}, %[[CAPZ:.*]] = %{{.*}}, %[[CAPW:.*]] = %{{.*}}, %[[CAP1:.*]] = %[[O1]] : !mo.tensor<[8, 8], f32>}
 // CHECK-NEXT:  %[[ZV:.*]] = map.load %[[CAPZ]]
-// CHECK-NEXT:  %[[ADD0:.*]] = map.call.elementwise @{{.*}}.Add(%{{.*}}, %[[VAL]], %[[ZV]])
+// CHECK-NEXT:  %[[ADD0:.*]] = map.call.elementwise @{{.*}}.Add(%[[VAL]], %[[ZV]])
 // CHECK-NEXT:  %[[WV:.*]] = map.load %[[CAPW]]
-// CHECK-NEXT:  %[[ADD1:.*]] = map.call.elementwise @{{.*}}.Add(%{{.*}}, %[[VAL]], %[[WV]])
+// CHECK-NEXT:  %[[ADD1:.*]] = map.call.elementwise @{{.*}}.Add(%[[VAL]], %[[WV]])
 // CHECK-NEXT:  map.store %[[CAP0]][%{{.*}}] = %[[ADD0]]
 // CHECK-NEXT:  map.store %[[CAP1]][%{{.*}}] = %[[ADD1]]
 // CHECK:       map.call.opaque @{{.*}}.Matmul{{.*}} inputs(%{{.*}}, %{{.*}}) outputs(%[[EPI]])

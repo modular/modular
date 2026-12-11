@@ -87,8 +87,8 @@ mo.graph @elementwiseIntoExistingPrologue_noFuse(
   {
     %av = map.load %a[%i] : !mo.tensor<[4], f32>
     %bv = map.load %b[%i] : !mo.tensor<[4], f32>
-    %sum = map.call.elementwise @builtin_kernels.elementwise.Add(%i, %av, %bv)
-               : !map.index<1>, f32, f32 -> f32
+    %sum = map.call.elementwise @builtin_kernels.elementwise.Add(%av, %bv)
+               : f32, f32 -> f32
     map.store %ewout[%i] = %sum : !mo.tensor<[4], f32>
   }
   %res = map.iter.opaque inputs (%ew : !mo.tensor<[4], f32>) outputs (%o : !mo.tensor<[4], f32>) {

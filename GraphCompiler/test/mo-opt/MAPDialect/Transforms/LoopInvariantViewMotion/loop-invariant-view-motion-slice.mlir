@@ -138,7 +138,7 @@ mo.graph @noTransform(%x: !mo.tensor<[8, 8], f32>) -> !mo.tensor<[8, 8], f32> {
 // CHECK-NOT:       map.index.slice
 // CHECK:           [[AV:%[^ ]+]] = map.load [[NEWCAPA]]{{\[}}[[IDX4]]]
 // CHECK:           [[BV:%[^ ]+]] = map.load [[NEWCAPB]]{{\[}}[[IDX4]]]
-// CHECK:           [[SUM:%[^ ]+]] = map.call.elementwise @builtin_kernels.elementwise.Add([[IDX4]], [[AV]], [[BV]])
+// CHECK:           [[SUM:%[^ ]+]] = map.call.elementwise @builtin_kernels.elementwise.Add([[AV]], [[BV]])
 // CHECK:           map.store [[OUT40]]{{\[}}[[IDX4]]] = [[SUM]]
 mo.graph @twoIndependentViews(
     %a: !mo.tensor<[10, 10], f32>,
@@ -165,8 +165,8 @@ mo.graph @twoIndependentViews(
       %bIdx = map.index.slice<#map.index.slice.spec<[20, 20] -> [3, 3], starts = [5, 5], stops = [8, 8], steps = [1, 1]>> (%idx, %bStarts0, %bStops0, %bSteps0)
           : (!map.index<2>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>) -> !map.index<2>
       %bVal = map.load %b0[%bIdx] : !mo.tensor<[20, 20], f32>
-      %sum = map.call.elementwise @builtin_kernels.elementwise.Add(%idx, %aVal, %bVal)
-                : !map.index<2>, f32, f32 -> f32
+      %sum = map.call.elementwise @builtin_kernels.elementwise.Add(%aVal, %bVal)
+                : f32, f32 -> f32
       map.store %out0[%idx] = %sum : !mo.tensor<[3, 3], f32>
     }
   } {device = #M.device_ref<"cpu", 0>}
@@ -203,8 +203,8 @@ mo.graph @mixedTransformedAndPlain(
       %aIdx = map.index.slice<#map.index.slice.spec<[10, 10] -> [3, 3], starts = [0, 0], stops = [3, 3], steps = [1, 1]>> (%idx, %aStarts0, %aStops0, %aSteps0)
           : (!map.index<2>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>) -> !map.index<2>
       %aVal = map.load %a0[%aIdx] : !mo.tensor<[10, 10], f32>
-      %sum = map.call.elementwise @builtin_kernels.elementwise.Add(%idx, %xVal, %aVal)
-                : !map.index<2>, f32, f32 -> f32
+      %sum = map.call.elementwise @builtin_kernels.elementwise.Add(%xVal, %aVal)
+                : f32, f32 -> f32
       map.store %out0[%idx] = %sum : !mo.tensor<[3, 3], f32>
     }
   } {device = #M.device_ref<"cpu", 0>}
@@ -250,8 +250,8 @@ mo.graph @sharedChain(
           : (!map.index<2>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>) -> !map.index<2>
       %v0 = map.load %a0[%aIdx] : !mo.tensor<[10, 10], f32>
       %v1 = map.load %a0[%aIdx] : !mo.tensor<[10, 10], f32>
-      %sum = map.call.elementwise @builtin_kernels.elementwise.Add(%idx, %v0, %v1)
-                : !map.index<2>, f32, f32 -> f32
+      %sum = map.call.elementwise @builtin_kernels.elementwise.Add(%v0, %v1)
+                : f32, f32 -> f32
       map.store %out0[%idx] = %sum : !mo.tensor<[3, 3], f32>
     }
   } {device = #M.device_ref<"cpu", 0>}

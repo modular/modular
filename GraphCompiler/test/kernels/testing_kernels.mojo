@@ -1972,26 +1972,18 @@ struct CastElementwise:
         return x.cast[out_dtype]()
 
 
-@extensibility.register("print_vector_size")
-struct PrintVectorSize:
+# Returns the loop's SIMD width class and ignores `x`: bit 0 is the native
+# `int8` width, bit 1 the native `float32` width.
+@extensibility.register("probe_simd_width")
+struct ProbeSIMDWidth:
     @staticmethod
     def elementwise[
         dtype: DType,
         width: SIMDLength,
-    ](x: SIMD[dtype, width], idx: Coord) -> SIMD[dtype, width]:
-        if Int(idx[0]) == 0:
-            # Only print once
-            # We can't directly print `width` as it's HW-dependent.
-            # Instead compare it with the width of i8 / f32.
-            print(
-                "width == simd_width_of[DType.int8]():",
-                width == simd_width_of[DType.int8](),
-            )
-            print(
-                "width == simd_width_of[DType.float32]():",
-                width == simd_width_of[DType.float32](),
-            )
-        return x
+    ](x: SIMD[dtype, width]) -> SIMD[dtype, width]:
+        comptime matches_i8 = Int(width == simd_width_of[DType.int8]())
+        comptime matches_f32 = Int(width == simd_width_of[DType.float32]())
+        return SIMD[dtype, width](matches_i8 + 2 * matches_f32)
 
 
 @extensibility.register("test_simd_input_size_1")
@@ -2204,19 +2196,6 @@ struct ElemwiseAddWithParam:
         bias: Int,
     ](input: SIMD[dtype, width]) -> SIMD[dtype, width]:
         return input + Scalar[dtype](bias)
-
-
-@extensibility.register("elemwise_add_with_index")
-struct ElemwiseAddWithIndex:
-    @staticmethod
-    def elementwise[
-        dtype: DType,
-        width: SIMDLength,
-    ](input: SIMD[dtype, width], indices: Coord) -> SIMD[dtype, width]:
-        var bias = SIMD[dtype, width]()
-        comptime for i in range(width):
-            bias[i] = Scalar[dtype](Int(indices[0]) + i)
-        return input + bias
 
 
 # Kernel that exposes only an `execute` entry point. Device-graph synthesis

@@ -18,13 +18,13 @@
 // CHECK-NEXT:    }
 // CHECK-NEXT:    %[[SUM:.*]] = map.iter.reduce @builtin_kernels.monoids.ReduceSum index (%[[J:.*]]: !map.index<2>) -> f32 {
 // CHECK-NEXT:      %[[W:.*]] = map.load %[[X]][%[[J]]]
-// CHECK-NEXT:      %[[D:.*]] = map.call.elementwise @builtin_kernels.elementwise.Sub(%[[J]], %[[W]], %[[MAX]])
-// CHECK-NEXT:      %[[E:.*]] = map.call.elementwise @builtin_kernels.elementwise.Exp(%[[J]], %[[D]])
+// CHECK-NEXT:      %[[D:.*]] = map.call.elementwise @builtin_kernels.elementwise.Sub(%[[W]], %[[MAX]])
+// CHECK-NEXT:      %[[E:.*]] = map.call.elementwise @builtin_kernels.elementwise.Exp(%[[D]])
 // CHECK-NEXT:      map.yield %[[E]] : f32
 // CHECK-NEXT:    }
 // CHECK-NEXT:    map.iter.map index (%[[K:.*]]: !map.index<2>) {
 // CHECK:           %[[E2:.*]] = map.call.elementwise @builtin_kernels.elementwise.Exp
-// CHECK-NEXT:      %[[Y:.*]] = map.call.elementwise @builtin_kernels.elementwise.Div(%[[K]], %[[E2]], %[[SUM]])
+// CHECK-NEXT:      %[[Y:.*]] = map.call.elementwise @builtin_kernels.elementwise.Div(%[[E2]], %[[SUM]])
 // CHECK-NEXT:      map.store %[[OUT]][%[[K]]] = %[[Y]]
 // CHECK-NEXT:    }
 // CHECK-NEXT:  }
@@ -173,7 +173,7 @@ mo.graph @otherAxis(%x: !mo.tensor<[8, 8], f32>) -> !mo.tensor<[8, 8], f32> {
 // CHECK:         %[[S2:.*]] = map.iter.reduce
 // CHECK:         %[[C2:.*]] = map.iter.cache index (%[[K2:.*]]: !map.index<2>) -> f32 {
 // CHECK-NEXT:      %[[XV2:.*]] = map.load %[[X2]][%[[K2]]]
-// CHECK-NEXT:      %[[HV2:.*]] = map.call.elementwise @builtin_kernels.elementwise.Mul(%[[K2]], %[[XV2]], %[[S2]])
+// CHECK-NEXT:      %[[HV2:.*]] = map.call.elementwise @builtin_kernels.elementwise.Mul(%[[XV2]], %[[S2]])
 // CHECK-NEXT:      map.store %[[H2]][%[[K2]]] = %[[HV2]]
 // CHECK-NEXT:      map.yield %[[HV2]] : f32
 // CHECK-NEXT:    }
@@ -183,7 +183,7 @@ mo.graph @otherAxis(%x: !mo.tensor<[8, 8], f32>) -> !mo.tensor<[8, 8], f32> {
 // CHECK-NEXT:    }
 // CHECK-NEXT:    map.iter.map index (%[[J2:.*]]: !map.index<2>) {
 // CHECK-NEXT:      %[[CW2:.*]] = map.iter.cache.load %[[C2]][%[[J2]]] : !map.index<2>, f32
-// CHECK-NEXT:      %[[YV2:.*]] = map.call.elementwise @builtin_kernels.elementwise.Mul(%[[J2]], %[[CW2]], %[[T2]])
+// CHECK-NEXT:      %[[YV2:.*]] = map.call.elementwise @builtin_kernels.elementwise.Mul(%[[CW2]], %[[T2]])
 // CHECK-NEXT:      map.store %[[Y2]][%[[J2]]] = %[[YV2]]
 // CHECK-NEXT:    }
 // CHECK-NEXT:  }

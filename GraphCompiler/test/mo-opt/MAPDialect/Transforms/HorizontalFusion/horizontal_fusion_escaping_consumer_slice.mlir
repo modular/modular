@@ -18,7 +18,7 @@
 // OUTL:        map.iter.elementwise.body<[4, 8, 16]>
 // OUTL-NEXT:   index (%[[I:[a-z0-9]+]]: !map.index<3>)
 // OUTL:        map.index.slice.select<{{.*}}> (%[[I]]) -> (%[[J:[a-z0-9]+]])
-// OUTL-NEXT:   map.call.elementwise @{{.*}}.ReLU(%[[J]],
+// OUTL-NEXT:   map.call.elementwise @{{.*}}.ReLU(%{{.*}})
 // CHECK-LABEL: mo.graph @step_escapes
 // CHECK:       %[[OUT:[0-9]+]]:2 = map.iter.elementwise<[4, 8, 16]>
 // CHECK-NEXT:  inputs  (%{{[a-z0-9]+}}: !mo.tensor<[4, 8, 16], f32>, %{{[a-z0-9]+}}: !mo.tensor<[4, 8, 16], f32>)
@@ -27,7 +27,7 @@
 // CHECK:       %[[ADD:[0-9]+]] = map.call.elementwise @{{.*}}.Add
 // CHECK-NEXT:  map.store %[[X]][%[[I]]] = %[[ADD]]
 // CHECK-NEXT:  map.index.slice.select<#map.index.slice.spec<[4, 8, 16] -> [4, 4, 16], starts = [0, 1, 0], stops = [4, 8, 16], steps = [1, 2, 1]>> (%[[I]]) -> (%[[J:[a-z0-9]+]])
-// CHECK-NEXT:  %[[RELU:[0-9]+]] = map.call.elementwise @{{.*}}.ReLU(%[[J]], %[[ADD]])
+// CHECK-NEXT:  %[[RELU:[0-9]+]] = map.call.elementwise @{{.*}}.ReLU(%[[ADD]])
 // CHECK-NEXT:  map.store %[[Y]][%[[J]]] = %[[RELU]]
 // CHECK-NOT:   map.iter.elementwise
 // CHECK:       mo.output %[[OUT]]#0, %[[OUT]]#1
@@ -51,7 +51,7 @@ mo.graph @step_escapes(%a: !mo.tensor<[4, 8, 16], f32>, %b: !mo.tensor<[4, 8, 16
 // CHECK:       %[[ADD:[0-9]+]] = map.call.elementwise @{{.*}}.Add
 // CHECK-NEXT:  map.store %[[X]][%[[I]]] = %[[ADD]]
 // CHECK-NEXT:  map.index.slice.select<#map.index.slice.spec<[4, 8, 16] -> [4, 4, 16], starts = [0, 4, 0], stops = [4, 8, 16], steps = [1, 1, 1]>> (%[[I]]) -> (%[[J:[a-z0-9]+]])
-// CHECK-NEXT:  %[[RELU:[0-9]+]] = map.call.elementwise @{{.*}}.ReLU(%[[J]], %[[ADD]])
+// CHECK-NEXT:  %[[RELU:[0-9]+]] = map.call.elementwise @{{.*}}.ReLU(%[[ADD]])
 // CHECK-NEXT:  map.store %[[Y]][%[[J]]] = %[[RELU]]
 // CHECK-NOT:   map.iter.elementwise
 // CHECK:       mo.output %[[OUT]]#0, %[[OUT]]#1
@@ -91,10 +91,10 @@ mo.graph @negative_start(%a: !mo.tensor<[4, 8, 16], f32>, %b: !mo.tensor<[4, 8, 
 // CHECK:       %[[ADD:[0-9]+]] = map.call.elementwise @{{.*}}.Add
 // CHECK:       %[[SUB:[0-9]+]] = map.call.elementwise @{{.*}}.Sub
 // CHECK:       map.index.slice.select<{{.*}}> (%{{.*}}) -> (%[[J:[a-z0-9]+]])
-// CHECK-NEXT:  %[[RELU:[0-9]+]] = map.call.elementwise @{{.*}}.ReLU(%[[J]], %[[ADD]])
+// CHECK-NEXT:  %[[RELU:[0-9]+]] = map.call.elementwise @{{.*}}.ReLU(%[[ADD]])
 // CHECK-NEXT:  map.store %[[Y]][%[[J]]] = %[[RELU]]
 // CHECK-NEXT:  }
-// CHECK-NEXT:  %[[SIN:[0-9]+]] = map.call.elementwise @{{.*}}.Sin(%{{.*}}, %[[SUB]])
+// CHECK-NEXT:  %[[SIN:[0-9]+]] = map.call.elementwise @{{.*}}.Sin(%[[SUB]])
 // CHECK-NEXT:  map.store %[[R]][%{{.*}}] = %[[SIN]]
 // CHECK-NOT:   map.iter.elementwise
 // CHECK:       mo.output %[[OUT]]#0, %[[OUT]]#1, %[[OUT]]#2, %[[OUT]]#3
@@ -119,7 +119,7 @@ mo.graph @select_kernel_merges_again(%a: !mo.tensor<[4, 8, 16], f32>, %b: !mo.te
 // CHECK:       %[[ADD:[0-9]+]] = map.call.elementwise @{{.*}}.Add
 // CHECK-NEXT:  map.store %[[X]][%[[I]]] = %[[ADD]]
 // CHECK-NEXT:  map.index.slice.select<#map.index.slice.spec<[4, 8, 16] -> [2, 4, 16], starts = [1, 2, 0], stops = [3, 6, 16], steps = [1, 1, 1]>> (%[[I]]) -> (%[[J:[a-z0-9]+]])
-// CHECK-NEXT:  %[[RELU:[0-9]+]] = map.call.elementwise @{{.*}}.ReLU(%[[J]], %[[ADD]])
+// CHECK-NEXT:  %[[RELU:[0-9]+]] = map.call.elementwise @{{.*}}.ReLU(%[[ADD]])
 // CHECK-NEXT:  map.store %[[Y]][%[[J]]] = %[[RELU]]
 // CHECK-NOT:   map.iter.elementwise
 // CHECK:       mo.output %[[OUT]]#0, %[[OUT]]#1

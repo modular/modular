@@ -80,18 +80,3 @@ mo.graph @productNormalize(%x: !mo.tensor<[8, 128], bf16>, %s: !mo.tensor<[8, 12
   %y = mo.div(%a, %sb) : !mo.tensor<[8, 128], f32>
   mo.output %y : !mo.tensor<[8, 128], f32>
 }
-
-// A producer that reads its element's index computes the same value at the
-// same element, so it moves into the tile, at the tile's index.
-// CHECK-LABEL: mo.graph @indexedProducer
-// CHECK:         mogg.rowwise.tile (%[[I:[[:alnum:]_]+]] : !map.index<2>) -> !mogg.simd<f32> {
-// CHECK:           mogg.call.elementwise @testing_kernels.testing_kernels.ElemwiseAddWithIndex(%{{.*}}, %[[I]])
-// CHECK:         mogg.rowwise.reduce
-// CHECK-NEXT:      mogg.rowwise.tile.load
-mo.graph @indexedProducer(%x: !mo.tensor<[8, 128], f32>) -> !mo.tensor<[8, 128], f32> {
-  %z = mo.custom [symbol = "elemwise_add_with_index", device = #M.device_ref<"cpu", 0>](%x) : (!mo.tensor<[8, 128], f32>) -> !mo.tensor<[8, 128], f32>
-  %s = mo.reduce.add(%z) : (!mo.tensor<[8, 128], f32>) -> !mo.tensor<[8, 1], f32>
-  %sb = mo.static.broadcast_to(%s) : !mo.tensor<[8, 1], f32> -> !mo.tensor<[8, 128], f32>
-  %y = mo.div(%z, %sb) : !mo.tensor<[8, 128], f32>
-  mo.output %y : !mo.tensor<[8, 128], f32>
-}

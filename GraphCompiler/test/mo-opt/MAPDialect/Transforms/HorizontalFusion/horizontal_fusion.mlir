@@ -46,7 +46,7 @@ mo.graph @no_shared_operand(
 // CHECK:       %[[OUT:.*]]:2 = map.iter.elementwise<[8]>
 // CHECK:       outputs (%[[O0:[a-z0-9]+]]: !mo.tensor<[8], f32>, %[[O1:[a-z0-9]+]]: !mo.tensor<[8], si32>)
 // CHECK:       map.store %[[O0]][%{{.*}}] = %{{.*}} : !mo.tensor<[8], f32>
-// CHECK:       %[[CAST:.*]] = map.call.elementwise @{{.*}}.Cast(%{{.*}}) : !map.index<1>, f32 -> si32
+// CHECK:       %[[CAST:.*]] = map.call.elementwise @{{.*}}.Cast(%{{[[:alnum:]_]+}}) : f32 -> si32
 // CHECK-NEXT:  map.store %[[O1]][%{{.*}}] = %[[CAST]] : !mo.tensor<[8], si32>
 // CHECK:       mo.output %[[OUT]]#0, %[[OUT]]#1
 mo.graph @add_and_cast_share_operand(

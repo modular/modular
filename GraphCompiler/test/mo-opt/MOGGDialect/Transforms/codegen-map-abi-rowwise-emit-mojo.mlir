@@ -67,13 +67,31 @@ mo.graph @scaledSum(%x: !mo.tensor<[8, 128], f32>) -> !mo.tensor<[8, 1], f32> {
   mo.output %r : !mo.tensor<[8, 1], f32>
 }
 
-// A fold that reads another tensor (the weight, in the max over a normalized
-// row) loads it at the Row's alignment, as a map phase does.
-// CHECK-LABEL: def __static_broadcast_to_add_{{[0-9a-f]+}}(
+// The fold reads its weight at the Row's alignment. The map phase also uses
+// the unweighted input, so the tile can only cache the input.
+// CHECK-LABEL: def __static_broadcast_to_mul_{{[0-9a-f]+}}(
 // CHECK:       def {{contribute_+[0-9]+}}[w : Int](tile: SIMD[DType.float32, w], {{.*}}) {var} -> SIMD[DType.float32, w]:
 // CHECK-NEXT:    comptime [[AL:.*]] = algorithm.rowwise_types.Context[params].element_alignment[DType.float32, w]()
 // CHECK:         managed_tensor_slice.simd_load_from_tensor_pointer[static_spec = {{.*}}, simd_width = w, element_alignment = [[AL]]]
 // CHECK:       .reduce[builtin_kernels.monoids.ReduceMax
+// CHECK:       .elementwise[
+mo.graph @weightedMaxAndAdd(%x: !mo.tensor<[8, 128], f32>, %w: !mo.tensor<[128], f32>) -> !mo.tensor<[8, 128], f32> {
+  %wb = mo.static.broadcast_to(%w) : !mo.tensor<[128], f32> -> !mo.tensor<[8, 128], f32>
+  %p = mo.mul(%x, %wb) : !mo.tensor<[8, 128], f32>
+  %m = mo.reduce.max(%p) : (!mo.tensor<[8, 128], f32>) -> !mo.tensor<[8, 1], f32>
+  %mb = mo.static.broadcast_to(%m) : !mo.tensor<[8, 1], f32> -> !mo.tensor<[8, 128], f32>
+  %y = mo.add(%x, %mb) : !mo.tensor<[8, 128], f32>
+  mo.output %y : !mo.tensor<[8, 128], f32>
+}
+
+// With no later phase reading the unweighted input, the fold's load closure
+// computes both normalization and weighting before the max reduction.
+// CHECK-LABEL: def __static_broadcast_to_add_{{[0-9a-f]+}}(
+// CHECK:       def [[LOAD_NORM:load_+[0-9]+]][width : Int, alignment : Int](idx: {{.*}}) {var} -> SIMD[DType.float32, width]:
+// CHECK:         var [[NORM:.*]] = builtin_kernels.elementwise.Mul.elementwise[{{.*}}]({{.*}})
+// CHECK:         var [[WEIGHTED:.*]] = builtin_kernels.elementwise.Mul.elementwise[{{.*}}]({{.*}}[[NORM]]{{.*}})
+// CHECK-NEXT:    return [[WEIGHTED]]
+// CHECK:       .reduce[builtin_kernels.monoids.ReduceMax[{{.*}}]({{.*}}, [[LOAD_NORM]])
 mo.graph @normMax(%x: !mo.tensor<[8, 128], f32>, %w: !mo.tensor<[128], f32>) -> !mo.tensor<[8, 1], f32> {
   %n = mo.composite.reduce.rms_norm(%x, %w) {epsilon = #M.dense_array<1.0e-06> : tensor<f32>, weight_offset = #M.dense_array<0.0> : tensor<f32>, multiply_before_cast = true} : (!mo.tensor<[8, 128], f32>, !mo.tensor<[128], f32>) -> !mo.tensor<[8, 128], f32>
   %m = mo.reduce.max(%n) : (!mo.tensor<[8, 128], f32>) -> !mo.tensor<[8, 1], f32>

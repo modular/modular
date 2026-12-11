@@ -15,7 +15,7 @@
 // CHECK:       map.iter.epilogue (%[[VAL:.*]] : f32, %[[IDX:.*]] : !map.index<2>)
 // CHECK:       %[[SIDX:.*]] = map.index.reshape<#map.index.reshape.spec<[64] -> [8, 8]>>
 // CHECK:       %[[BV:.*]] = map.load %{{.*}}[%[[SIDX]]] : !mo.tensor<[64], f32>
-// CHECK:       %[[ADD:.*]] = map.call.elementwise @{{.*}}.Add(%{{.*}}, %[[VAL]], %[[BV]])
+// CHECK:       %[[ADD:.*]] = map.call.elementwise @{{.*}}.Add(%[[VAL]], %[[BV]])
 // CHECK:       map.store %{{.*}}[%[[SIDX]]] = %[[ADD]] : !mo.tensor<[64], f32>
 // CHECK:       map.call.opaque @{{.*}}MapLowerOneFusedOutput
 // CHECK:       fusionInfo = #mogg.fusion<#mogg.fusion_epilogue<[#mogg.fusion_leaf<"custom__map_lower_one_fused_output"

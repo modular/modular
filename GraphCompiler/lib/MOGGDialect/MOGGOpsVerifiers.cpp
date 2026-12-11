@@ -808,8 +808,6 @@ LogicalResult CallElementwiseOp::verify() {
       return emitOpError("a tile call takes tiles or mogg.constant.scalar "
                          "literals, got ")
              << input.getType();
-  if (getIndex())
-    return emitOpError("a tile call takes no index");
   return success();
 }
 

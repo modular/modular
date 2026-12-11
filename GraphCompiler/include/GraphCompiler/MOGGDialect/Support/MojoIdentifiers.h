@@ -166,12 +166,6 @@ constexpr MojoStaticValue kMojoInternalDpsUintTypeName = "std::UInt";
 constexpr MojoStaticValue kMojoInternalDpsBoolTypeName = "std::Bool";
 constexpr MojoStaticValue kMojoInternalDpsIndexListTypeName = "std::IndexList";
 
-/// In `buildStructTypeName`'s dotted form, for `isUnsupportedStructNamed`.
-constexpr MojoStaticValue kMojoInternalDpsCoordTypeQualifiedName =
-    "std.utils.coord.Coord";
-constexpr MojoStaticValue kMojoInternalDpsIndexListTypeQualifiedName =
-    "std.utils.index.IndexList";
-
 constexpr MojoStaticValue kMojoExtensibilityApiDeviceContextTypeName =
     "max::DeviceContext";
 

@@ -28,8 +28,8 @@ mo.graph @dedupes_repeated_foreach_input(
   {
     %av = map.load %a[%i] : !mo.tensor<[4], f32>
     %bv = map.load %b[%i] : !mo.tensor<[4], f32>
-    %sum = map.call.elementwise @builtin_kernels.elementwise.Add(%i, %av, %bv)
-               : !map.index<1>, f32, f32 -> f32
+    %sum = map.call.elementwise @builtin_kernels.elementwise.Add(%av, %bv)
+               : f32, f32 -> f32
     map.store %out[%i] = %sum : !mo.tensor<[4], f32>
   }
   mo.output %y : !mo.tensor<[4], f32>

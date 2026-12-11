@@ -22,19 +22,19 @@ mo.graph @rmsNorm(%x: !mo.tensor<[2, 4], f32>, %g: !mo.tensor<[4], f32>, %n: !mo
     }
     %acc = map.iter.reduce @builtin_kernels.monoids.ReduceSum index (%i: !map.index<2>) -> f32 {
       %v = map.iter.tile.load %c[%i] : !map.index<2>, f32
-      %sq = map.call.elementwise @builtin_kernels.elementwise.Mul(%i, %v, %v) : !map.index<2>, f32, f32 -> f32
+      %sq = map.call.elementwise @builtin_kernels.elementwise.Mul(%v, %v) : f32, f32 -> f32
       map.yield %sq : f32
     }
     %si = map.index.broadcast<#map.index.broadcast.spec<[] -> [2, 1]>> (%row) : !map.index<2> -> !map.index<0>
     %nv = map.load %n[%si] : !mo.tensor<[], f32>
-    %ms = map.call.elementwise @builtin_kernels.elementwise.Div(%row, %acc, %nv) : !map.index<2>, f32, f32 -> f32
-    %inv = map.call.elementwise @builtin_kernels.elementwise.Rsqrt(%row, %ms) : !map.index<2>, f32 -> f32
+    %ms = map.call.elementwise @builtin_kernels.elementwise.Div(%acc, %nv) : f32, f32 -> f32
+    %inv = map.call.elementwise @builtin_kernels.elementwise.Rsqrt(%ms) : f32 -> f32
     map.iter.map index (%j: !map.index<2>) {
       %xv = map.iter.tile.load %c[%j] : !map.index<2>, f32
-      %nx = map.call.elementwise @builtin_kernels.elementwise.Mul(%j, %xv, %inv) : !map.index<2>, f32, f32 -> f32
+      %nx = map.call.elementwise @builtin_kernels.elementwise.Mul(%xv, %inv) : f32, f32 -> f32
       %gi = map.index.broadcast<#map.index.broadcast.spec<[4] -> [2, 4]>> (%j) : !map.index<2> -> !map.index<1>
       %gv = map.load %g[%gi] : !mo.tensor<[4], f32>
-      %y = map.call.elementwise @builtin_kernels.elementwise.Mul(%j, %nx, %gv) : !map.index<2>, f32, f32 -> f32
+      %y = map.call.elementwise @builtin_kernels.elementwise.Mul(%nx, %gv) : f32, f32 -> f32
       map.store %out[%j] = %y : !mo.tensor<[2, 4], f32>
     }
   }
