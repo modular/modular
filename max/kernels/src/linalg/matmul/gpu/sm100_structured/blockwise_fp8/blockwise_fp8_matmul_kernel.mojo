@@ -716,11 +716,12 @@ struct BlackwellBlockwiseFP8MatmulKernel[
             Self.cta_group == 1
             and Self.CLUSTER_SIZE == 1
             and Self.MMA_M in (64, 128)
-            and Self.MMA_N in (8, 16)
+            and Self.MMA_N % 8 == 0
+            and Self.MMA_N <= 64
             and Self.n_scale_granularity % Self.BM == 0
         ), (
-            "swap_ab needs a 1-SM {64, 128} x {8, 16} tile inside one B-scale"
-            " block"
+            "swap_ab needs a 1-SM {64, 128} x {8, 16, ..., 64} tile inside one"
+            " B-scale block"
         )
         comptime assert Self.config.k_group_size == 1 or (
             Self.swap_ab
