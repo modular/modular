@@ -268,6 +268,16 @@ class KVConnectorConfig(ConfigFileModel):
         ),
     )
     """Whether the disk tier's reads and writes bypass the page cache (O_DIRECT)."""
+    use_disk_encryption: bool = Field(
+        default=False,
+        description=(
+            "Encrypt the rust_tiered disk tier with AES-256-GCM under a "
+            "per-process key that is held only in memory, so no KV cache "
+            "bytes reach the disk in the clear. Only the Mach engine honors "
+            "this."
+        ),
+    )
+    """Whether the disk tier encrypts the blocks it writes."""
 
     sequence_major_striping: bool = Field(
         default=False,

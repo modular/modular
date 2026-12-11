@@ -21,6 +21,16 @@ crate.from_cargo(
         "x86_64-unknown-linux-gnu",
     ],
 )
+crate.annotation(
+    # Build ring's C and assembly hermetically instead of through its build
+    # script, as the internal build does (bazel/third-party/ring.BUILD).
+    additive_build_file = "//bazel/rust:ring.BUILD",
+    crate = "ring",
+    extra_aliased_targets = {"ring-cc": "ring-cc"},
+    gen_build_script = "off",
+    repositories = ["crates"],
+    deps = ["@crates//:ring-cc"],
+)
 use_repo(crate, "crates")
 
 mojo_aliases = use_repo_rule("//bazel:mojo_aliases.bzl", "mojo_aliases")

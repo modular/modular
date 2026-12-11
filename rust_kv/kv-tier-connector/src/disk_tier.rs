@@ -47,16 +47,22 @@
 )]
 
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, HashMap, HashSet},
     fs::{File, OpenOptions, TryLockError},
     io::{self, Read, Write},
     os::unix::fs::FileExt,
     path::{Path, PathBuf},
     sync::{
-        Arc, Condvar, Mutex, RwLock,
+        Arc, Condvar, Mutex, OnceLock, RwLock,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     thread::JoinHandle,
+};
+
+use ring::{
+    aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, Tag, UnboundKey},
+    rand::{SecureRandom, SystemRandom},
 };
 
 use crate::{
@@ -333,7 +339,7 @@ fn punch_hole(_file: &File, _offset: u64, _len: u64) -> io::Result<()> {
 /// [`DiskTier::pin_reads`] hands these out as read pins, and the slot stays
 /// reserved for the block until [`DiskTier::read_block_async`] consumes the
 /// pin, so every pin must be read exactly once.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct DiskSlot {
     leaf_idx: usize,
     slot: usize,
@@ -448,6 +454,81 @@ struct Store {
     /// [`DiskTier::new`]; when false every op takes the buffered path.
     direct_io: bool,
     index: Mutex<DiskIndex>,
+    /// Set by [`DiskTier::with_encryption`]; unset, blocks go to disk as is.
+    cipher: OnceLock<DiskCipher>,
+}
+
+thread_local! {
+    /// A disk worker's buffer for sealing a block before it is written.
+    static SEAL_SCRATCH: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Encryption at rest for the disk tier: AES-256-GCM under a key drawn when
+/// the tier starts and held only in memory.
+///
+/// The tier never warm-starts, so no later process needs the key, and once
+/// this one exits nothing on disk can be decrypted. Each write takes the next
+/// nonce from a counter, unique under the one key. A slot's nonce and tag stay
+/// in memory rather than on disk, so slots keep their size and direct-I/O
+/// alignment.
+struct DiskCipher {
+    key: LessSafeKey,
+    next_nonce: AtomicU64,
+    /// The nonce and tag of each slot's last sealed write.
+    seals: Mutex<HashMap<DiskSlot, ([u8; NONCE_LEN], Tag)>>,
+}
+
+impl DiskCipher {
+    fn new() -> Result<Self> {
+        let mut key = [0u8; 32];
+        SystemRandom::new()
+            .fill(&mut key)
+            .map_err(|_| ConnectorError::Config("disk encryption: no system randomness".into()))?;
+        let key = UnboundKey::new(&AES_256_GCM, &key)
+            .map_err(|_| ConnectorError::Config("disk encryption: bad key".into()))?;
+        Ok(DiskCipher {
+            key: LessSafeKey::new(key),
+            next_nonce: AtomicU64::new(0),
+            seals: Mutex::new(HashMap::new()),
+        })
+    }
+
+    fn seal(&self, slot: DiskSlot, block: &mut [u8]) {
+        let mut nonce = [0u8; NONCE_LEN];
+        nonce[4..].copy_from_slice(
+            &self
+                .next_nonce
+                .fetch_add(1, Ordering::Relaxed)
+                .to_le_bytes(),
+        );
+        let tag = self
+            .key
+            .seal_in_place_separate_tag(Nonce::assume_unique_for_key(nonce), Aad::empty(), block)
+            .unwrap_or_else(|_| fatal("disk encryption: sealing a block failed"));
+        self.seals.lock().unwrap().insert(slot, (nonce, tag));
+    }
+
+    /// Decrypts `block` in place. A block that fails authentication is
+    /// corrupt, which is fatal like any other disk read error.
+    fn open(&self, slot: DiskSlot, block: &mut [u8], describe: impl Fn() -> String) {
+        let Some((nonce, tag)) = self.seals.lock().unwrap().get(&slot).copied() else {
+            fatal(format!("disk read {}: no seal for the block", describe()))
+        };
+        self.key
+            .open_in_place_separate_tag(
+                Nonce::assume_unique_for_key(nonce),
+                Aad::empty(),
+                tag,
+                block,
+                0..,
+            )
+            .unwrap_or_else(|_| {
+                fatal(format!(
+                    "disk read {}: the block failed authentication",
+                    describe()
+                ))
+            });
+    }
 }
 
 /// Set once a hole punch fails, so the warning is logged once per process.
@@ -512,17 +593,38 @@ impl Store {
                 buf.len(),
                 |off| leaf.file.read_at(&mut buf[off..], offset + off as u64),
             );
-            return;
+        } else {
+            leaf.file.read_exact_at(buf, offset).unwrap_or_else(|e| {
+                fatal(format!("disk read {}: {e}", Self::describe(leaf, slot)))
+            });
         }
-        leaf.file
-            .read_exact_at(buf, offset)
-            .unwrap_or_else(|e| fatal(format!("disk read {}: {e}", Self::describe(leaf, slot))));
+        if let Some(cipher) = self.cipher.get() {
+            cipher.open(slot, buf, || Self::describe(leaf, slot));
+        }
     }
 
     fn write_slot(&self, slot: DiskSlot, src: HostBlock) {
         // SAFETY: src.ptr is a pinned host block of src.len bytes, kept alive
         // by the caller's ref count for this op; read-only here.
         let buf = unsafe { std::slice::from_raw_parts(src.ptr as *const u8, src.len) };
+        let Some(cipher) = self.cipher.get() else {
+            return self.write_bytes(slot, buf);
+        };
+        // The host row stays plaintext (it is still the host tier's copy), so
+        // the block is sealed in this worker's own aligned scratch buffer.
+        SEAL_SCRATCH.with_borrow_mut(|scratch| {
+            if scratch.len() < buf.len() + DIRECT_IO_ALIGN {
+                scratch.resize(buf.len() + DIRECT_IO_ALIGN, 0);
+            }
+            let start = scratch.as_ptr().align_offset(DIRECT_IO_ALIGN);
+            let sealed = &mut scratch[start..start + buf.len()];
+            sealed.copy_from_slice(buf);
+            cipher.seal(slot, sealed);
+            self.write_bytes(slot, sealed);
+        });
+    }
+
+    fn write_bytes(&self, slot: DiskSlot, buf: &[u8]) {
         let files = self.files.read().unwrap();
         let leaf = &files[slot.leaf_idx];
         let offset = self.offset(slot);
@@ -532,7 +634,7 @@ impl Store {
         // partial slot, since the block is readable only once this returns.
         if self.direct_io {
             debug_assert!(
-                is_direct_io_aligned(src.ptr, src.len),
+                is_direct_io_aligned(buf.as_ptr() as usize, buf.len()),
                 "the probe verified every block address and length is direct-I/O aligned"
             );
             transfer_direct(
@@ -664,9 +766,24 @@ impl DiskTier {
                 bytes_per_leaf: bytes_per_leaf.to_vec(),
                 direct_io,
                 index: Mutex::new(DiskIndex::new(bytes_per_leaf.len())),
+                cipher: OnceLock::new(),
             }),
             dir_lock: Mutex::new(Some(dir_lock)),
         })
+    }
+
+    /// Encrypts every block this tier writes from here on (see
+    /// [`DiskCipher`]). Call it before the first write.
+    ///
+    /// # Errors
+    ///
+    /// Returns a config error if the system has no randomness for the key.
+    pub fn with_encryption(self) -> Result<Self> {
+        self.store
+            .cipher
+            .set(DiskCipher::new()?)
+            .map_err(|_| ConnectorError::Config("disk encryption is already on".into()))?;
+        Ok(self)
     }
 
     /// The disabled tier, for a connector whose last level is the host tier.
@@ -686,6 +803,7 @@ impl DiskTier {
                 bytes_per_leaf: Vec::new(),
                 direct_io: false,
                 index: Mutex::new(DiskIndex::default()),
+                cipher: OnceLock::new(),
             }),
             dir_lock: Mutex::new(None),
         }
@@ -1207,6 +1325,32 @@ mod tests {
         drop(std::fs::remove_dir_all(&dir));
     }
 
+    #[test]
+    fn encrypted_blocks_round_trip_and_reach_disk_only_as_ciphertext() {
+        let dir = tmpdir("enc");
+        let tier = DiskTier::new(&dir, &[64], 1 << 30, 2, false)
+            .unwrap()
+            .with_encryption()
+            .unwrap();
+        let blocks: Vec<Vec<u8>> = (1..=4u8).map(|i| vec![i; 64]).collect();
+        for (i, block) in blocks.iter().enumerate() {
+            tier.write_block_async(simple_hash(i as u128), block.as_ptr() as usize)
+                .unwrap();
+        }
+        tier.wait_for_writes();
+        let on_disk = std::fs::read(Path::new(&dir).join("leaf-0.bin")).unwrap();
+        assert_eq!(on_disk.len(), 4 * 64);
+        for (i, block) in blocks.iter().enumerate() {
+            assert!(
+                !on_disk.chunks(64).any(|slot| slot == block.as_slice()),
+                "block {i} reached the disk in the clear"
+            );
+            assert_eq!(read_back(&tier, simple_hash(i as u128), 64), *block);
+        }
+        tier.shutdown();
+        drop(std::fs::remove_dir_all(&dir));
+    }
+
     fn pin(tier: &DiskTier, hash: LeafHash) -> DiskSlot {
         tier.pin_reads(&[hash]).expect("the block is saved")[0]
     }
@@ -1683,6 +1827,32 @@ mod tests {
         let err = probe_direct_io(Path::new(&dir), &mut window[..DIRECT_IO_ALIGN / 2])
             .expect_err("a probe buffer shorter than DIRECT_IO_ALIGN must be rejected");
         assert!(err.to_string().contains("exactly"));
+        drop(std::fs::remove_dir_all(&dir));
+    }
+
+    #[test]
+    fn encrypted_direct_io_round_trips_when_supported() {
+        let dir = tmpdir("enc-direct-rt");
+        std::fs::create_dir_all(&dir).unwrap();
+        if !supports_o_direct(Path::new(&dir)) {
+            return;
+        }
+        let tier = DiskTier::new(&dir, &[DIRECT_IO_ALIGN], 1 << 30, 2, true)
+            .unwrap()
+            .with_encryption()
+            .unwrap();
+        let hash = simple_hash(7);
+        let mut src_backing = vec![0u8; 3 * DIRECT_IO_ALIGN];
+        let src = aligned_window(&mut src_backing);
+        src.fill(0x5A);
+        let mut dst_backing = vec![0u8; 3 * DIRECT_IO_ALIGN];
+        let dst = aligned_window(&mut dst_backing);
+        tier.write_block_async(hash, src.as_ptr() as usize).unwrap();
+        tier.wait_for_writes();
+        tier.read_block_async(pin(&tier, hash), dst.as_mut_ptr() as usize);
+        tier.wait_for_writes();
+        assert_eq!(dst, src);
+        tier.shutdown();
         drop(std::fs::remove_dir_all(&dir));
     }
 

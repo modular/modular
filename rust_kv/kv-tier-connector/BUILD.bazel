@@ -18,6 +18,7 @@ rust_library(
         "@crates//:libc",
         "@crates//:libloading",
         "@crates//:parking_lot",
+        "@crates//:ring",
         "@crates//:thiserror",
         "@crates//:tracing",
     ],
