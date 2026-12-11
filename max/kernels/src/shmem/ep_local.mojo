@@ -57,7 +57,9 @@ import max.gpu.primitives.warp as warp
 from max.gpu.primitives.grid_controls import (
     PDL,
     PDLLevel,
+    launch_dependent_grids,
     pdl_launch_attributes,
+    wait_on_dependent_grids,
 )
 from max.gpu.sync import barrier
 
@@ -773,72 +775,76 @@ def _dispatch_kernel[
         UInt32(num_tokens), UInt32(my_rank)
     )[1]
 
-    with PDL():
-        # The first token's row and the chunk's expert ids load together
-        # while the layout is built, and each token's processing has the next
-        # one's row in flight.
-        var ids = Tables.chunk_ids(topk_ids, first_tok)
-        var row = Array[SIMD[input_type, width], per_thread](fill=0)
-        if n_mine > 0:
-            row = _load_row[input_type, width, n_vecs, per_thread](
-                input_tokens.ptr_at_offset((first_tok, Idx[0]))
-            )
-
-        barrier()
-        tables.mark(
-            ids,
-            chunk_counts,
-            num_tokens,
-            first_tok,
-            n_mine,
-            my_rank * Int32(n_local),
+    wait_on_dependent_grids()
+    # The first token's row and the chunk's expert ids load together
+    # while the layout is built, and each token's processing has the next
+    # one's row in flight.
+    var ids = Tables.chunk_ids(topk_ids, first_tok)
+    var row = Array[SIMD[input_type, width], per_thread](fill=0)
+    if n_mine > 0:
+        row = _load_row[input_type, width, n_vecs, per_thread](
+            input_tokens.ptr_at_offset((first_tok, Idx[0]))
         )
-        barrier()
-        tables.total(num_tokens)
-        barrier()
-        tables.starts[token_fmt_type.expert_m_padding](shared_count)
-        barrier()
 
-        if block_idx.x == 0:
-            tables.publish(row_offsets, expert_ids, ep_counters, expert_load)
-            comptime if Tables.sf_block > 0:
-                token_handler.pad_expert_offsets[Tables.n_groups](
-                    tables.group_start
-                )
+    barrier()
+    tables.mark(
+        ids,
+        chunk_counts,
+        num_tokens,
+        first_tok,
+        n_mine,
+        my_rank * Int32(n_local),
+    )
+    barrier()
+    tables.total(num_tokens)
+    barrier()
+    tables.starts[token_fmt_type.expert_m_padding](shared_count)
+    barrier()
 
-        # Each group's last scale block past its rows reads as zero, as the
-        # protocol dispatch's 128-row scale boxes leave it.
+    if block_idx.x == 0:
+        tables.publish(row_offsets, expert_ids, ep_counters, expert_load)
         comptime if Tables.sf_block > 0:
-            comptime atoms = token_fmt_type.scale_atoms
-            comptime warps = _EP_SELF_THREADS // WARP_SIZE
-            for item in range(
-                block_idx.x * warps + warp_id(),
-                tables.tail_items(atoms),
-                grid_dim.x * warps,
-            ):
-                var begin, end, atom = tables.tail_item(item, atoms)
-                token_handler.zero_scale_atom(begin, end, atom)
-
-        tables.place(first_tok, n_mine)
-        barrier()
-
-        var input_scale = Float32(1.0)
-        comptime if has_input_scales:
-            input_scale = input_scales_fn[.float32](0)
-
-        for jt in range(n_mine):
-            var tok = first_tok + jt
-            var cur = row.copy()
-            if jt + 1 < n_mine:
-                row = _load_row[input_type, width, n_vecs, per_thread](
-                    input_tokens.ptr_at_offset((tok + 1, Idx[0]))
-                )
-            var rows, scale_rows = tables.token_rows[world_size](
-                src_info, jt, tok, num_tokens, my_rank
+            token_handler.pad_expert_offsets[Tables.n_groups](
+                tables.group_start
             )
-            token_handler.copy_token_to_output_rows[_EP_SELF_THREADS](
-                cur, rows, scale_rows, input_scale
+
+    # Each group's last scale block past its rows reads as zero, as the
+    # protocol dispatch's 128-row scale boxes leave it.
+    comptime if Tables.sf_block > 0:
+        comptime atoms = token_fmt_type.scale_atoms
+        comptime warps = _EP_SELF_THREADS // WARP_SIZE
+        for item in range(
+            block_idx.x * warps + warp_id(),
+            tables.tail_items(atoms),
+            grid_dim.x * warps,
+        ):
+            var begin, end, atom = tables.tail_item(item, atoms)
+            token_handler.zero_scale_atom(begin, end, atom)
+
+    tables.place(first_tok, n_mine)
+    barrier()
+    # The next grid's setup overlaps the row copy; its own wait still orders
+    # its reads after this grid. An earlier release parks its CTAs, idle, on
+    # SMs that kernels on other streams need.
+    launch_dependent_grids()
+
+    var input_scale = Float32(1.0)
+    comptime if has_input_scales:
+        input_scale = input_scales_fn[.float32](0)
+
+    for jt in range(n_mine):
+        var tok = first_tok + jt
+        var cur = row.copy()
+        if jt + 1 < n_mine:
+            row = _load_row[input_type, width, n_vecs, per_thread](
+                input_tokens.ptr_at_offset((tok + 1, Idx[0]))
             )
+        var rows, scale_rows = tables.token_rows[world_size](
+            src_info, jt, tok, num_tokens, my_rank
+        )
+        token_handler.copy_token_to_output_rows[_EP_SELF_THREADS](
+            cur, rows, scale_rows, input_scale
+        )
 
 
 @always_inline
