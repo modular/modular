@@ -140,7 +140,7 @@ MODELS: Mapping[str, set[str]] = {
     "RadixArk/Qwen3.8-27B-NVFP4__modulev3_dflash2": VARIANT | _1xB200,
     "RadixArk/Qwen3.8-27B-NVFP4__modulev3_mtp": VARIANT | _1xB200,
     "RadixArk/Qwen3.8-27B-NVFP4__mtp": NIGHTLY | VARIANT | _1xB200,
-    "RecursiveSI/flint": NIGHTLY | _1xB200,
+    "RecursiveSI/flint": NIGHTLY | _1xB200 | _1xMI355,
     "RedHatAI/Meta-Llama-3.1-405B-Instruct-FP8-dynamic": _4xMI355 | _8xB200,
     "reflection/Beam-1.0-501B-A23B-NVFP4": NIGHTLY | _4xB200,
     "reflection/Beam-1.0-501B-A23B-NVFP4__dflash2": NIGHTLY | VARIANT | MACH | _4xB200,
