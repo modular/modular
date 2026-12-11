@@ -40,7 +40,7 @@ from max.experimental.cascade.serve.all_routes import build_router
 from max.experimental.cascade.serve.cascade_fastapi import CascadeFastAPI
 from max.pipelines.lib import PipelineArgs
 from max.pipelines.modeling.types import PipelineTask
-from max.serve.api_server import configure_app, fastapi_app, health
+from max.serve.api_server import configure_app, fastapi_app, health, version
 from max.serve.config import MetricRecordingMethod, Settings
 from max.serve.process_control import SubprocessExit
 from max.serve.telemetry.metrics import METRICS
@@ -301,6 +301,24 @@ async def test_health_answers_as_the_standard_server() -> None:
             assert response.status_code == legacy.status_code, path
             assert response.content == legacy.body, path
             assert "content-type" not in response.headers, path
+
+
+@pytest.mark.asyncio
+async def test_version_answers_as_the_standard_server() -> None:
+    app = CascadeFastAPI()
+    async with LocalRuntime() as runtime:
+        app.include_router(
+            await build_router(
+                _NoOutputPipeline(), runtime, settings=Settings()
+            )
+        )
+    legacy = version()
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.get("/version")
+    assert response.status_code == legacy.status_code
+    assert response.content == legacy.body
 
 
 class _ServeForever(CascadeFastAPI):

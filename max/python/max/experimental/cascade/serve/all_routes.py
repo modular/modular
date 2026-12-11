@@ -19,9 +19,11 @@ import re
 import time
 import urllib.error
 import urllib.request
+from importlib.metadata import PackageNotFoundError
+from importlib.metadata import version as package_version
 
 from fastapi import APIRouter
-from fastapi.responses import PlainTextResponse, Response
+from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from max.experimental.cascade.core import Runtime, pipeline_method
 from max.experimental.cascade.interfaces.gen_ai import GenAIInterface, Modality
 from max.experimental.cascade.serve import (
@@ -149,6 +151,15 @@ async def build_router(
     @router.get("/health")
     async def health() -> Response:
         return Response(status_code=200)
+
+    @router.get("/version")
+    async def version() -> JSONResponse:
+        """Report the installed ``max`` version, as the standard server does."""
+        try:
+            return JSONResponse({"version": package_version("max")})
+        except PackageNotFoundError:
+            logger.debug("Version could not be reported for max.")
+            return JSONResponse({"version": "unknown"})
 
     @router.get("/metrics", response_class=PlainTextResponse)
     async def get_metrics() -> str:
