@@ -53,14 +53,17 @@ def _row_start[N: Int, K: Int](m: Int) -> Int:
     return -1
 
 
-def assert_band[N: Int, K: Int, m_start: Int, m_end: Int]() raises:
-    """`[m_start, m_end)` takes the row starting at `m_start`; the M on
-    either side of it takes no row."""
-    for m in [m_start, m_end - 1]:
-        assert_equal(
-            _row_start[N, K](m), m_start, String(N, "x", K, " M=", m, ": row")
-        )
-    for m in [m_start - 1, m_end]:
+def assert_rows[N: Int, K: Int](edges: List[Int]) raises:
+    """Each `[edges[i], edges[i + 1])` takes the row starting at `edges[i]`;
+    the M on either side of the run takes no row."""
+    for i in range(len(edges) - 1):
+        for m in [edges[i], edges[i + 1] - 1]:
+            assert_equal(
+                _row_start[N, K](m),
+                edges[i],
+                String(N, "x", K, " M=", m, ": row"),
+            )
+    for m in [edges[0] - 1, edges[len(edges) - 1]]:
         assert_equal(
             _row_start[N, K](m), -1, String(N, "x", K, " M=", m, ": no row")
         )
@@ -211,14 +214,14 @@ def _check_gate[sigmoid: Bool](ctx: DeviceContext, m: Int) raises:
 
 
 def main() raises:
-    assert_band[24896, 4096, 49, 81]()
-    assert_band[20480, 1536, 48, 129]()
-    assert_band[19360, 4096, 32, 72]()
-    assert_band[8192, 128, 79, 89]()
+    assert_rows[24896, 4096]([49, 81, 97, 113, 129, 145])
+    assert_rows[20480, 1536]([48, 129])
+    assert_rows[19360, 4096]([32, 72])
+    assert_rows[8192, 128]([79, 89])
     with DeviceContext() as ctx:
-        # Each band's edges, the heuristic's M on either side, and one
-        # ragged M inside.
-        for m in [48, 49, 67, 80, 81]:
+        # Each band's edges or first M, a ragged M, and the heuristic's M on
+        # either side of each run.
+        for m in [48, 49, 67, 80, 81, 97, 113, 129, 144, 145]:
             _check[24896, 4096](ctx, m)
         for m in [47, 48, 85, 128, 129]:
             _check[20480, 1536](ctx, m)

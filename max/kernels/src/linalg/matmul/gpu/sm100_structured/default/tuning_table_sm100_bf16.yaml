@@ -1302,6 +1302,62 @@ params:
   RASTERIZE_ORDER: 1
   NUM_ACCUM_PIPELINE_STAGES: 1
   NUM_CLC_PIPELINE_STAGES: 0
+# The same KDA projection at the 81-144 verify rows of 14-24 requests a
+# replica: a swapped 2-CTA tile only as wide as each band's token rows runs
+# 1.1-3.6 us faster a call than the heuristic's tile, and up to 2.2 us faster
+# than one 144-wide row. Bit-identical.
+- <<: *defaults
+  M: 81
+  M_END: 97
+  N: 24896
+  K: 4096
+  MMA_M: 128
+  MMA_N: 96
+  CLUSTER_X: 2
+  CLUSTER_Y: 1
+  BLOCK_SWIZZLE_SIZE: 0
+  RASTERIZE_ORDER: 1
+  SWAP_AB: true
+  K_GROUP_SIZE: 2
+- <<: *defaults
+  M: 97
+  M_END: 113
+  N: 24896
+  K: 4096
+  MMA_M: 128
+  MMA_N: 112
+  CLUSTER_X: 2
+  CLUSTER_Y: 1
+  BLOCK_SWIZZLE_SIZE: 0
+  RASTERIZE_ORDER: 1
+  SWAP_AB: true
+  K_GROUP_SIZE: 2
+- <<: *defaults
+  M: 113
+  M_END: 129
+  N: 24896
+  K: 4096
+  MMA_M: 128
+  MMA_N: 128
+  CLUSTER_X: 2
+  CLUSTER_Y: 1
+  BLOCK_SWIZZLE_SIZE: 0
+  RASTERIZE_ORDER: 1
+  SWAP_AB: true
+  K_GROUP_SIZE: 2
+- <<: *defaults
+  M: 129
+  M_END: 145
+  N: 24896
+  K: 4096
+  MMA_M: 128
+  MMA_N: 144
+  CLUSTER_X: 2
+  CLUSTER_Y: 1
+  BLOCK_SWIZZLE_SIZE: 0
+  RASTERIZE_ORDER: 1
+  SWAP_AB: true
+  K_GROUP_SIZE: 2
 - <<: *defaults
   M: 48
   M_END: 129
