@@ -550,16 +550,25 @@ def test_editing_a_kernel_library_changes_the_digest(tmp_path: Path) -> None:
     assert before != after
 
 
+@pytest.mark.parametrize(
+    ("tile_based_fusion", "k_major_matmul_weights"),
+    [(True, True), (False, False)],
+)
 def test_reusing_an_artifact_built_with_other_options_raises(
-    tmp_path: Path,
+    tmp_path: Path, tile_based_fusion: bool, k_major_matmul_weights: bool
 ) -> None:
-    # Tile-based fusion selects different kernels, and an artifact cannot be
-    # recompiled under it: the program it holds is the one it was built with.
+    # A compile option changes the kernels or the weight layouts, and an
+    # artifact cannot be recompiled under it: the program it holds is the one
+    # it was built with.
     InferenceSession(devices=[CPU()], export_mefs=tmp_path).load(_graph())
 
     session = InferenceSession(devices=[CPU()], precompiled_mefs=tmp_path)
     with pytest.raises(ArtifactBodyMismatch, match="different program"):
-        session.load(_graph(), tile_based_fusion=True)
+        session.load(
+            _graph(),
+            tile_based_fusion=tile_based_fusion,
+            k_major_matmul_weights=k_major_matmul_weights,
+        )
 
 
 def test_an_artifact_recorded_under_another_digest_raises(

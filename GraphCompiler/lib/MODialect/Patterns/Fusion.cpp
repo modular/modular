@@ -515,10 +515,11 @@ struct MatmulTranspBPattern
   }
 };
 
-// Rewrites `matmul(A, B)` with constant B on GPU into
+// Rewrites `matmul(A, B)` with constant B into
 // `matmul(A, transpose(B), transpose_b=true)`, expecting constant-folding to
 // materialize transpose(B). Unlike `MatmulTranspBPattern`, this forces regular
-// matmuls into the transposed form, which is faster on GPU.
+// matmuls into the transposed form. It fires only where every user runs on an
+// accelerator whose `#M.device_info` keeps `k_major_matmul_weights` on.
 struct ForceMatmulTransposeBForGPU
     : public MO::DeviceAwareRewritePattern<OpRewritePattern, MO::MatmulOp> {
   DeviceRefAttr targetDevice;
@@ -532,8 +533,6 @@ struct ForceMatmulTransposeBForGPU
     Operation *weightProducer = weights.getDefiningOp();
 
     DeviceRefAttr defaultDevice = getTargetDevice(matmul, targetDevice);
-    bool defaultDeviceIsCuda =
-        defaultDevice && defaultDevice.getLabel() == M::kGPULabel;
 
     if (weights.getType().getLayoutAttr().getFormat() != "KN")
       return rewriter.notifyMatchFailure(
@@ -544,6 +543,7 @@ struct ForceMatmulTransposeBForGPU
       return rewriter.notifyMatchFailure(
           matmul, "Weights do not only depend on constants");
 
+    MO::DeviceInfoMapping deviceInfos(matmul->getParentOfType<ModuleOp>());
     // Check all uses are as weights in the matmuls
     for (Operation *user : weights.getUsers()) {
       auto matmulUser = dyn_cast<MatmulOp>(user);
@@ -557,14 +557,13 @@ struct ForceMatmulTransposeBForGPU
             matmulUser,
             "Matmul user does not exclusively use weight as `B` tensor.");
 
-      bool matmulIsUnset = !matmulUser.getExecutionDevice();
-      bool matmulIsSetToCuda =
-          matmulIsUnset
-              ? false
-              : matmulUser.getExecutionDevice().getLabel() == M::kGPULabel;
-      if (!matmulIsSetToCuda && !(matmulIsUnset && defaultDeviceIsCuda))
+      DeviceRefAttr device = matmulUser.getExecutionDevice();
+      if (!device)
+        device = defaultDevice;
+      if (!device || isHostPlaced(device) ||
+          !deviceInfos.get(device).getKMajorMatmulWeights())
         return rewriter.notifyMatchFailure(
-            matmulUser, "Found matmul user with incorrect devices");
+            matmulUser, "the device does not take K-major constant weights");
     }
 
     rewriter.setInsertionPointAfter(weightProducer);

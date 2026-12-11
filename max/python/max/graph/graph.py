@@ -1564,6 +1564,7 @@ class Graph:
                 arch=arch,
                 model=model,
                 tile_based_fusion=False,
+                k_major_matmul_weights=True,
             )
             entries[dev.label] = mlir.Attribute._CAPICreate(info._CAPIPtr)  # type: ignore[attr-defined]
         module.attributes[_DEVICE_INFO_MAPPING_ATTR_NAME] = mlir.DictAttr.get(
