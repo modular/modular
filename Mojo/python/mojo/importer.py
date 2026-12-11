@@ -112,6 +112,25 @@ def _compile_mojo_to_so(root_mojo_path: Path, output_so_path: Path) -> None:
         ) from None
 
 
+def _compile_mojo_to_so_atomically(
+    root_mojo_path: Path, output_so_path: Path
+) -> None:
+    """Compiles to a temporary file, then renames it to `output_so_path`.
+
+    Another process can import the same module while this one compiles it, so
+    `output_so_path` must not exist until the file is complete. The leading dot
+    keeps the temporary file out of `_delete_matching_cached_files`.
+    """
+    tmp_so_path = output_so_path.with_name(
+        f".{os.getpid()}.{output_so_path.name}"
+    )
+    try:
+        _compile_mojo_to_so(root_mojo_path, tmp_so_path)
+        os.replace(tmp_so_path, output_so_path)
+    finally:
+        tmp_so_path.unlink(missing_ok=True)
+
+
 # TODO: Instead of being careful about only deleting old files, we could just
 #   delete all files in the cache directory?
 def _delete_matching_cached_files(
@@ -274,7 +293,7 @@ class MojoImporter:
             _delete_matching_cached_files(
                 cache_dir, stem=root_mojo_path.stem, ext="so"
             )
-            _compile_mojo_to_so(root_mojo_path, expected_cache_file)
+            _compile_mojo_to_so_atomically(root_mojo_path, expected_cache_file)
 
         # If we reach here, expected_cache_file should exist (either pre-existing or just compiled)
         assert expected_cache_file.is_file()
