@@ -662,6 +662,14 @@ def test_models_reset_health(servers: tuple[Server, Server]) -> None:
             cascade_health = client.get(cascade.url(path)).status_code
             diffs += _diff(f"health{path}", legacy_health, cascade_health)
 
+        legacy_version = client.get(legacy.url("/version"))
+        cascade_version = client.get(cascade.url("/version"))
+        diffs += _diff(
+            "version",
+            (legacy_version.status_code, legacy_version.text),
+            (cascade_version.status_code, cascade_version.text),
+        )
+
         legacy_reset = client.post(legacy.url("/reset_prefix_cache"))
         cascade_reset = client.post(cascade.url("/reset_prefix_cache"))
         diffs += _diff(
