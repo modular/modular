@@ -491,4 +491,9 @@ class TargetAdapter:
     symbolic dims."""
 
     by_method: Mapping[str, TargetAdapter] = field(default_factory=dict)
-    """The adapter to use under a speculative method, where it differs."""
+    """The adapter to use under a speculative method, where it differs.
+
+    A field is read from here only where its accessor resolves the
+    adapter under the method, through ``_adapter(target_arch, method)``.
+    Every other field comes from the trunk adapter, even where its
+    accessor takes the method."""

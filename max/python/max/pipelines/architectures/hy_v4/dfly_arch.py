@@ -19,23 +19,12 @@ from dataclasses import replace
 
 from max.dtype import DType
 from max.graph import DeviceRef
-from max.graph.weights import WeightData, WeightsFormat
+from max.graph.weights import WeightData
 from max.nn.kv_cache import MultiKVCacheParams
-from max.nn.outputs import ReturnHiddenStates
 from max.pipelines.context import TextContext
-from max.pipelines.lib import (
-    GraphRole,
-    KVCacheConfig,
-    PipelineConfig,
-    SupportedArchitecture,
-)
+from max.pipelines.lib import KVCacheConfig, PipelineConfig
 from max.pipelines.lib.interfaces.pipeline_model import ModelLoadContext
-from max.pipelines.lib.registration_draft import (
-    DraftRegistration,
-    TargetHiddenStates,
-)
-from max.pipelines.modeling.types import PipelineTask
-from max.pipelines.speculative import SpeculativeConfig
+from max.pipelines.lib.registration_dfly import dfly_draft_arch
 from max.pipelines.weights.quant import parse_quant_config
 from transformers import AutoConfig
 
@@ -88,36 +77,17 @@ def _configure(
     return draft_config(config, pipeline.speculative.draft_width)
 
 
-def _target_hidden_states(
-    speculative: SpeculativeConfig, config: HYV4VLConfig
-) -> TargetHiddenStates:
-    """Names no target layers: the verify taps what the drafter reads.
-
-    The default reads ``target_layer_ids``, which this config has none of.
-    """
-    del speculative, config
-    return TargetHiddenStates(mode=ReturnHiddenStates.ALL_NORMALIZED)
-
-
 # The drafter ships in the target's checkpoint, which has no config of its
 # own, so spec decoding names this architecture from the target's.
-hy_v4_dfly_draft_arch = SupportedArchitecture(
+hy_v4_dfly_draft_arch = dfly_draft_arch(
     name="DFlyHYV4VLDraftModel",
-    task=PipelineTask.TEXT_GENERATION,
-    example_repo_ids=["tencent/Hy4-FP8"],
+    drafter=HYV4DFlyDrafter,
+    config=HYV4DFlyDraftArchConfig,
+    configure=_configure,
+    weight_rules=hy_v4_dfly_weight_rules,
     default_encoding=HYV4VLConfig.DEFAULT_ENCODING,
     supported_encodings=HYV4VLConfig.SUPPORTED_ENCODINGS,
-    multi_gpu_supported=True,
-    modules={GraphRole.DRAFT: HYV4DFlyDrafter},
-    draft=DraftRegistration[HYV4DFlyDrafter, HYV4VLConfig](
-        method="dfly",
-        configure=_configure,
-        target_hidden_states=_target_hidden_states,
-    ),
-    tokenizer=HYV4Tokenizer,
+    example_repo_ids=["tencent/Hy4-FP8"],
     context_type=TextContext,
-    default_weights_format=WeightsFormat.safetensors,
-    weight_rules=hy_v4_dfly_weight_rules,
-    use_weight_rules=True,
-    config=HYV4DFlyDraftArchConfig,
+    tokenizer=HYV4Tokenizer,
 )

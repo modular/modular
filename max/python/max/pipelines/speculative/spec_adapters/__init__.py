@@ -243,6 +243,7 @@ def verify_for(
     target_config: Any,
     hidden_states: ReturnHiddenStates,
     draft_config: Any,
+    method: str,
 ) -> VerifyFn:
     """Returns how a built target module verifies under a spec-decode driver.
 
@@ -252,8 +253,11 @@ def verify_for(
         target_config: The config it was built from.
         hidden_states: The hidden states it was built to return.
         draft_config: The config the draft was built from.
+        method: The speculative method the driver builds, which selects
+            the target's per-method adapter when it has one (the dfly
+            verify, say, over the trunk's DSpark form).
     """
-    return _target_adapter(target_arch).verify(
+    return _adapter(target_arch, method).verify(
         target, target_config, hidden_states, draft_config
     )
 
@@ -329,7 +333,9 @@ def check(
     target_arch: str, speculative: SpeculativeConfig, structured_output: bool
 ) -> None:
     """Raises if the target can't verify under the speculative config."""
-    _adapter(target_arch).check(speculative, structured_output)
+    _adapter(target_arch, speculative.speculative_method).check(
+        speculative, structured_output
+    )
 
 
 def relaxed_thinking_acceptance(target_arch: str) -> bool:
@@ -672,7 +678,7 @@ def block_proposer(
 
     ``None`` for every other draft, which its method's proposer runs.
     """
-    return _adapter(target_arch).block_proposer(
+    return _adapter(target_arch, speculative.speculative_method).block_proposer(
         verify, draft, draft_config, speculative
     )
 
@@ -690,6 +696,6 @@ def sequential_proposer(
 
     ``None`` for every other draft, which its method's proposer runs.
     """
-    return _adapter(target_arch).sequential_proposer(
-        verify, draft, draft_config, speculative
-    )
+    return _adapter(
+        target_arch, speculative.speculative_method
+    ).sequential_proposer(verify, draft, draft_config, speculative)

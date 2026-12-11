@@ -18,6 +18,7 @@ Submodules
    :nosignatures:
 
    max.pipelines.speculative.cross_attention
+   max.pipelines.speculative.dfly
    max.pipelines.speculative.draft_contracts
    max.pipelines.speculative.driver
    max.pipelines.speculative.eagle
@@ -30,6 +31,7 @@ Submodules
    :hidden:
 
    pipelines.speculative.cross_attention
+   pipelines.speculative.dfly
    pipelines.speculative.draft_contracts
    pipelines.speculative.driver
    pipelines.speculative.eagle

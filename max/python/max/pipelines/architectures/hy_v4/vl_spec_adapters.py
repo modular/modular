@@ -46,6 +46,7 @@ from max.pipelines.speculative.block_driver import (
     block_kv_with_dispatch,
 )
 from max.pipelines.speculative.config import SpeculativeConfig
+from max.pipelines.speculative.dfly import serial_corrected_head
 from max.pipelines.speculative.driver import (
     SequentialBatch,
     gather_variable_rows,
@@ -259,22 +260,17 @@ class HYV4DFlyProposer:
     ) -> TensorValue:
         """Drafts the block's tokens one corrected slot at a time."""
         del batch
-        hidden_size = block_hs.shape[-1]
-        batch_size = accepted.next_tokens.shape[0]
-        states = F.rebind(
-            block_hs, [batch_size * self.block_size, hidden_size]
-        ).reshape([batch_size, self.block_size, hidden_size])
-        previous = accepted.next_tokens
-        tokens = []
-        for k in range(1, self.block_size):
-            corrected = self.draft.hidden_correction.correct(
-                states[:, k],
-                self.target.embed_tokens(_on_mesh(previous, self.mesh)),
-            )
-            logits = _first_device(self.target.logits(corrected))
-            previous = sampler.sample_next(logits, k - 1)
-            tokens.append(ops.unsqueeze(previous, axis=1))
-        return ops.concat(tokens, axis=1)
+        return serial_corrected_head(
+            block_hs=block_hs,
+            accepted=accepted,
+            sampler=sampler,
+            correct=self.draft.hidden_correction.correct,
+            embed=lambda ids: self.target.embed_tokens(
+                _on_mesh(ids, self.mesh)
+            ),
+            logits=lambda h: _first_device(self.target.logits(h)),
+            block_size=self.block_size,
+        )
 
 
 def verify(

@@ -13,7 +13,7 @@
 """Checks Hy4's registered decoder graph contract."""
 
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from unittest.mock import NonCallableMock
 
 import pytest
@@ -24,8 +24,11 @@ from max.nn.legacy.graph_groups import BatchContext
 from max.nn.outputs import ReturnHiddenStates
 from max.pipelines.architectures.hy_v4.arch import hy_v4_arch
 from max.pipelines.architectures.hy_v4.decoder import HYV4Decoder
+from max.pipelines.architectures.hy_v4.dfly import draft_config
 from max.pipelines.architectures.hy_v4.model_config import (
     HYV4Config,
+    HYV4DFlyConfig,
+    HYV4VLConfig,
     check_parallelism,
 )
 from max.pipelines.architectures.hy_v4.spec_adapters import verify
@@ -116,3 +119,21 @@ def test_hy4_vl_pairs_with_its_dfly2_drafter() -> None:
         )
         == "mla"
     )
+
+
+def test_hy4_vl_refuses_a_dfly_width_past_the_trained_block() -> None:
+    """Six drafts and the bonus token pass a trained block of 6, so the
+    draft config refuses them before any graph builds."""
+    config = SimpleNamespace(
+        dfly=HYV4DFlyConfig(
+            num_hidden_layers=5,
+            block_size=6,
+            mask_token_id=0,
+            target_index_topk=2048,
+            target_index_layer=[],
+            target_kv_layers=[],
+        ),
+        quant_config=None,
+    )
+    with pytest.raises(ValueError, match="trained block is 6"):
+        draft_config(cast("HYV4VLConfig", config), 6)

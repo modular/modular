@@ -249,8 +249,14 @@ def test_the_target_is_put_into_tap_mode_and_out_of_subgraph_mode() -> None:
     target = target_config(geometry)
     target.use_subgraphs = True
     module = cast("Module", SimpleNamespace())
+    method = "dflash2"
     spec_adapters.verify_for(
-        TARGET_ARCH, module, target, ReturnHiddenStates.SELECTED_LAYERS, draft
+        TARGET_ARCH,
+        module,
+        target,
+        ReturnHiddenStates.SELECTED_LAYERS,
+        draft,
+        method,
     )
     assert target.use_subgraphs is False
     with pytest.raises(ValueError, match="selected layers"):
@@ -260,6 +266,7 @@ def test_the_target_is_put_into_tap_mode_and_out_of_subgraph_mode() -> None:
             target,
             ReturnHiddenStates.LAST,
             draft,
+            method,
         )
 
 

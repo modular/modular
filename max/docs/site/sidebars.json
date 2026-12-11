@@ -872,6 +872,17 @@
                 },
                 {
                   "type": "category",
+                  "label": "registration_dfly",
+                  "link": {
+                    "type": "doc",
+                    "id": "api/python/pipelines.lib.registration_dfly"
+                  },
+                  "items": [
+                    "__AUTOGEN:max.pipelines.lib.registration_dfly__"
+                  ]
+                },
+                {
+                  "type": "category",
                   "label": "registration_draft",
                   "link": {
                     "type": "doc",
@@ -1039,6 +1050,17 @@
                   },
                   "items": [
                     "__AUTOGEN:max.pipelines.speculative.cross_attention__"
+                  ]
+                },
+                {
+                  "type": "category",
+                  "label": "dfly",
+                  "link": {
+                    "type": "doc",
+                    "id": "api/python/pipelines.speculative.dfly"
+                  },
+                  "items": [
+                    "__AUTOGEN:max.pipelines.speculative.dfly__"
                   ]
                 },
                 {

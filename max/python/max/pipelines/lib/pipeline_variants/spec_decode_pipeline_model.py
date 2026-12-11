@@ -189,6 +189,7 @@ __all__ = [
     "route_verifies_per_row",
     "route_wires_head_score",
     "spec_decode_architecture",
+    "spec_decode_module",
 ]
 
 logger = logging.getLogger("max.pipelines")
@@ -2028,13 +2029,7 @@ class SpecDecodePipelineModel(
         The graph's signature depends on this, not on :attr:`signal_buffers`,
         which is empty under virtual devices.
         """
-        model = self.pairing.target.pipeline_model
-        always = (
-            model is not None and issubclass(model, AlwaysSignalBuffersMixin)
-        ) or spec_adapters.signal_buffer_index(
-            self.pairing.adapter_arch
-        ) is not None
-        return len(self.devices) > 1 or always
+        return _takes_signal_buffers(self.pairing, len(self.devices))
 
     @cached_property
     def signal_buffers(self) -> list[Buffer]:
@@ -2921,7 +2916,12 @@ def _driver_call(
     )
     huggingface_config = pipeline_config.model.huggingface_config
     verify = spec_adapters.verify_for(
-        target_arch, target, target_config, hidden_states, draft_config
+        target_arch,
+        target,
+        target_config,
+        hidden_states,
+        draft_config,
+        method,
     )
     proposer = _proposer(
         target_arch,
@@ -3225,25 +3225,15 @@ class _SpecDecodeModuleV3PipelineModel(SpecDecodePipelineModel):
         config = self.arch_config_as(SpecDecodeArchConfig)
         modules = self._build_modules(session)
         _share_target_slots(modules)
-        index = spec_adapters.signal_buffer_index(self.pairing.adapter_arch)
-        # A one-device trace takes no signal buffers, so a graph that takes
-        # them on every device count declares its own.
-        declared = index is not None and len(self.devices) == 1
-        module = _SpecDecodeModule(
-            modules.target,
-            modules.draft,
-            partial(
-                _driver_call,
-                self.pipeline_config,
-                config.kv_params,
-                self.device_refs,
-                include_signal_buffers=self.takes_signal_buffers,
-                target_config=modules.target_config,
-                draft_config=modules.draft_config,
-                hidden_states=modules.hidden_states,
-                trace_owns_signal_buffers=not declared,
-                signal_buffer_index=None if declared else index,
-            ),
+        module = spec_decode_module(
+            self.pipeline_config,
+            config.kv_params,
+            self.device_refs,
+            target=modules.target,
+            target_config=modules.target_config,
+            draft=modules.draft,
+            draft_config=modules.draft_config,
+            hidden_states=modules.hidden_states,
         )
         trace = spec_adapters.graph_trace(
             self.pairing.adapter_arch, self.pipeline_config, self.max_batch_size
@@ -3445,6 +3435,63 @@ class _SpecDecodeModule(ModuleV3[..., Mapping[str, Any]]):
         )
         result: Mapping[str, Any] = as_tensors(call.named_outputs(outputs))
         return result
+
+
+def spec_decode_module(
+    pipeline_config: PipelineConfig,
+    kv_params: MultiKVCacheParams,
+    devices: Sequence[DeviceRef],
+    *,
+    target: ModuleV3[..., Any],
+    target_config: Any,
+    draft: ModuleV3[..., Any],
+    draft_config: Any,
+    hidden_states: ReturnHiddenStates,
+) -> _SpecDecodeModule:
+    """Holds a ModuleV3 target, its draft and their driver as one module.
+
+    This is the module a ModuleV3 pairing compiles, with the signal
+    buffers its graph takes on ``devices``.
+
+    Args:
+        pipeline_config: The pipeline config the two were built from.
+        kv_params: The KV tree the target and the draft share.
+        devices: The devices the target runs on.
+        target: The target's built module.
+        target_config: The config it was built from.
+        draft: The draft's built module.
+        draft_config: The config it was built from.
+        hidden_states: The hidden states the target returns.
+    """
+    pairing = _Pairing.from_pipeline_config(pipeline_config)
+    index = spec_adapters.signal_buffer_index(pairing.adapter_arch)
+    # A one-device trace takes no signal buffers, so a graph that takes
+    # them on every device count declares its own.
+    declared = index is not None and len(devices) == 1
+    return _SpecDecodeModule(
+        target,
+        draft,
+        partial(
+            _driver_call,
+            pipeline_config,
+            kv_params,
+            devices,
+            include_signal_buffers=_takes_signal_buffers(pairing, len(devices)),
+            target_config=target_config,
+            draft_config=draft_config,
+            hidden_states=hidden_states,
+            trace_owns_signal_buffers=not declared,
+            signal_buffer_index=None if declared else index,
+        ),
+    )
+
+
+def _takes_signal_buffers(pairing: _Pairing, n_devices: int) -> bool:
+    model = pairing.target.pipeline_model
+    always = (
+        model is not None and issubclass(model, AlwaysSignalBuffersMixin)
+    ) or spec_adapters.signal_buffer_index(pairing.adapter_arch) is not None
+    return n_devices > 1 or always
 
 
 @dataclass

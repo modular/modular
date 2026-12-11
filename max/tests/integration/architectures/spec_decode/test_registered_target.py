@@ -17,7 +17,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from types import SimpleNamespace
-from typing import Any, ClassVar
+from typing import Any, ClassVar, cast
 from unittest.mock import NonCallableMock
 
 import numpy as np
@@ -55,6 +55,9 @@ from max.pipelines.lib.role_contracts import DecoderInputs, DecoderOutputs
 from max.pipelines.lib.vision_encoder_cache import vision_encoding
 from max.pipelines.modeling.types import InputModality, PipelineTask
 from max.pipelines.speculative import spec_adapters
+from max.pipelines.speculative.spec_adapters.target_adapter import (
+    TargetAdapter,
+)
 from max.pipelines.speculative.spec_input_types import SpecDecodeInputTypeSpec
 from max.tensor import Tensor
 from test_common.context_utils import create_text_context
@@ -151,6 +154,80 @@ def _calls(monkeypatch: pytest.MonkeyPatch, *names: str) -> None:
     monkeypatch.setattr(
         spec_adapters, "_TARGET_ADAPTERS", dict.fromkeys(names, "")
     )
+
+
+def test_a_target_with_two_methods_picks_its_adapter_by_method(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A target that registers one adapter per method serves each method's.
+
+    The dfly adapter must win under ``dfly`` and the trunk's under
+    ``mtp``, or a dfly pairing would check, verify and propose through
+    the trunk's calls.
+    """
+
+    def _verify(name: str) -> Any:
+        return lambda *args: name
+
+    def _propose(*args: Any) -> Any:
+        return "dfly-proposer"
+
+    checked: list[str] = []
+
+    def _check(name: str) -> Any:
+        return lambda *args: checked.append(name)
+
+    def _sequential(name: str) -> Any:
+        return lambda *args: name
+
+    trunk = replace(
+        TargetAdapter(verify=_verify("trunk")),
+        check=_check("trunk"),
+        sequential_proposer=_sequential("trunk"),
+    )
+    dfly = replace(
+        TargetAdapter(verify=_verify("dfly")),
+        block_proposer=_propose,
+        check=_check("dfly"),
+        sequential_proposer=_sequential("dfly"),
+    )
+    monkeypatch.setattr(
+        spec_adapters,
+        "_target_adapter",
+        lambda arch: replace(trunk, by_method={"dfly": dfly}),
+    )
+    target = cast("Any", None)
+    assert (
+        spec_adapters.verify_for(
+            _NAME, target, None, ReturnHiddenStates.NONE, None, "dfly"
+        )
+        == "dfly"
+    )
+    assert (
+        spec_adapters.verify_for(
+            _NAME, target, None, ReturnHiddenStates.NONE, None, "mtp"
+        )
+        == "trunk"
+    )
+    speculative = cast("Any", SimpleNamespace(speculative_method="dfly"))
+    assert (
+        spec_adapters.block_proposer(
+            _NAME, cast("Any", None), target, None, speculative
+        )
+        == "dfly-proposer"
+    )
+    trunk_speculative = cast("Any", SimpleNamespace(speculative_method="mtp"))
+    spec_adapters.check(_NAME, speculative, False)
+    spec_adapters.check(_NAME, trunk_speculative, False)
+    assert checked == ["dfly", "trunk"]
+    draft = cast("Any", None)
+    for spec, name in ((speculative, "dfly"), (trunk_speculative, "trunk")):
+        assert (
+            spec_adapters.sequential_proposer(
+                _NAME, cast("Any", None), draft, None, spec
+            )
+            == name
+        )
 
 
 def test_a_registered_decoder_targets_only_where_spec_decoding_calls_it(
