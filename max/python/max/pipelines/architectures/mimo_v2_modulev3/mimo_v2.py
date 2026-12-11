@@ -50,6 +50,8 @@ from max.pipelines.lib.data_parallel import (
     split_replicas,
 )
 from max.pipelines.lib.role_contracts import DecoderInputs, DecoderOutputs
+from max.pipelines.lib.utils import _replica_live_ends
+from max.pipelines.speculative.driver import gather_verify_prefix
 from max.tensor import Tensor
 
 from .layers.attention import MiMoV2Attention
@@ -646,6 +648,9 @@ class _MiMoV2SpecTarget(_MiMoV2):
         ep: EPBuffers | None = None,
         host_merged_offsets: Tensor | None = None,
         data_parallel_splits: Tensor | None = None,
+        verify_lengths: Tensor | None = None,
+        merged_live_ends: Tensor | None = None,
+        data_parallel_degree: int = 1,
     ) -> tuple[Tensor, list[Tensor]]:
         """Runs the target over the merged rows, at verify width.
 
@@ -662,6 +667,11 @@ class _MiMoV2SpecTarget(_MiMoV2):
                 parallelism; the split helper slices its bounds in int64.
             data_parallel_splits: Per-replica batch boundaries, under data
                 parallelism.
+            verify_lengths: Each row's own draft count, when the step
+                verifies a different number of drafts per row.
+            merged_live_ends: Each row's live end in the merged frame,
+                when the merge can park filler behind it.
+            data_parallel_degree: The replicas the batch splits across.
 
         Returns:
             The ``[batch * count, vocab]`` float32 logits and the residual
@@ -672,6 +682,7 @@ class _MiMoV2SpecTarget(_MiMoV2):
         """
         tokens, input_row_offsets = self._place(tokens, input_row_offsets)
         h = self.embed_tokens(tokens)
+        global_offsets = input_row_offsets
         if self.dp_attention:
             assert host_merged_offsets is not None
             assert data_parallel_splits is not None
@@ -696,23 +707,49 @@ class _MiMoV2SpecTarget(_MiMoV2):
             )
             if i in self._target_layers:
                 taps.append(h)
-        # The count is a host tensor, so `F.range` takes it; a device count
-        # it would reject. Each request scores its trailing `count` rows.
-        count = return_n_logits[0]
-        distance = F.range(
-            count,
-            0,
-            -1,
-            out_dim="return_n_logits_range",
-            dtype=DType.int64,
-            device=h.mesh,
-        )
-        # Rebased per replica under data parallelism, where the replicas'
-        # rows then gather onto the whole batch as the forward's last rows
-        # do.
-        rows = self._gather_trailing_rows(h, input_row_offsets, distance)
-        if self.dp_attention:
-            rows = gather_replica_rows(rows)
+        if verify_lengths is not None:
+            # The anchored merge parks filler behind each row's live end,
+            # so the gather reads the live ends, placed like the offsets.
+            live_ends = (
+                None
+                if merged_live_ends is None
+                else _replica_live_ends(
+                    merged_live_ends,
+                    global_offsets,
+                    data_parallel_splits,
+                    h.mesh,
+                    data_parallel_degree,
+                )
+            )
+            # The helper joins the replicas itself, so no trailing
+            # gather_replica_rows follows.
+            rows, _ = gather_verify_prefix(
+                h,
+                input_row_offsets,
+                verify_lengths,
+                data_parallel_splits,
+                return_n_logits,
+                h.mesh,
+                data_parallel_degree,
+                live_ends=live_ends,
+            )
+        else:
+            # The count is a host tensor, so `F.range` takes it; a device
+            # count it would reject. Each request scores its trailing rows.
+            count = return_n_logits[0]
+            distance = F.range(
+                count,
+                0,
+                -1,
+                out_dim="return_n_logits_range",
+                dtype=DType.int64,
+                device=h.mesh,
+            )
+            # Rebased per replica under data parallelism, where the rows
+            # then gather onto the whole batch as the forward's last rows.
+            rows = self._gather_trailing_rows(h, input_row_offsets, distance)
+            if self.dp_attention:
+                rows = gather_replica_rows(rows)
         logits = self._logits(rows)
         return logits, taps
 

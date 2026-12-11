@@ -37,7 +37,7 @@ from max.pipelines.speculative.block_driver import (
     DraftSampler,
     block_kv_with_dispatch,
 )
-from max.pipelines.speculative.draft_scores import top_token_logit
+from max.pipelines.speculative.draft_scores import draft_head_outputs
 from max.pipelines.speculative.driver import TensorAdapter
 from max.pipelines.speculative.spec_target import DistributedVerify
 from max.tensor import Tensor
@@ -281,9 +281,7 @@ class DFlash2Qwen3_5Proposer(TargetHeadBlockProposer[DFlash2Qwen3_5]):
             as_tensors(accepted.next_tokens),
         )
         tokens = self._select_path(scores, candidate_ids, sampler)
-        if not self.confidence_outputs:
-            return tokens
-        return tokens, top_token_logit(logits)
+        return draft_head_outputs(tokens, logits, self.confidence_outputs)
 
 
 def dflash2_block_proposer(

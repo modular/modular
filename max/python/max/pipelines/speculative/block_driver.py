@@ -366,7 +366,7 @@ class BlockBatch(Generic[_T, _B, _V]):
     draft_block_offsets: TensorValue | None = None
     """Runtime replacement for the block's fixed-``K``-stride row offsets,
     ``None`` on a graph that always drafts."""
-    verify_lengths: TensorValue | None = None
+    verify_lengths: _T | None = None
     """Each row's merged draft count, ``None`` on a graph that verifies
     a fixed prefix. A row with proposals merges its verify length; a
     no-proposal row merges all ``K`` slots on a full-width step, as the

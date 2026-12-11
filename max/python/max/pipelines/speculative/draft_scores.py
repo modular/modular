@@ -38,6 +38,7 @@ _fused_pieces = F.functional(_fused_top_token_pieces, rule=reduce_rule)
 
 __all__ = [
     "combine_shard_scores",
+    "draft_head_outputs",
     "lowest_argmax",
     "shard_argmax",
     "top_token_logit",
@@ -81,6 +82,26 @@ def top_token_logit(logits: TensorValue | Tensor) -> Tensor:
     flat = _flat_rows(logits, lead)
     scored = _fused_rows(flat)
     return F.squeeze(F.reshape(scored, [*lead, 1]), axis=-1)
+
+
+def draft_head_outputs(
+    tokens: Tensor, logits: TensorValue | Tensor, confidence_outputs: bool
+) -> Tensor | tuple[Tensor, Tensor]:
+    """Returns a head's drafts, beside their scores when they are declared.
+
+    Args:
+        tokens: The head's sampled drafts.
+        logits: The same logits the drafts were sampled from, scored by
+            :func:`top_token_logit` when ``confidence_outputs`` is set.
+        confidence_outputs: Whether the caller reads one head-free score
+            per drafted slot.
+
+    Returns:
+        ``tokens`` alone, or ``(tokens, top_token_logit(logits))``.
+    """
+    if not confidence_outputs:
+        return tokens
+    return tokens, top_token_logit(logits)
 
 
 def top_token_pieces(logits: TensorValue | Tensor, start: int) -> Tensor:

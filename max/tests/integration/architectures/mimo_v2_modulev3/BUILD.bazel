@@ -69,6 +69,43 @@ modular_py_test(
     ],
 )
 
+# The per-row verify's prefix gather and the head's scores, over a stub
+# target on a CPU mesh: the real layers' attention and MoE are GPU-only, so
+# the stub marks each merged row with its token id and the test reads the
+# gathered rows back. Each distinct graph compiles once, module-scoped, for
+# the bug no op-level or surface check sees: _Verify, that a narrowed row
+# keeps its own prefix and a slot past k_r repeats the row's last real row;
+# _AnchoredVerify, that a no-proposal row's padded filler is never read;
+# _FixedTailVerify, that the flag-off tail runs with no verify-lengths
+# carrier; _DPVerify, that each DP replica gathers in its local frame, not
+# from broadcast global ends; and the head's eager graph (which needs the
+# MO interpreter's compiled ops, or its realization falls back to a full
+# compile), that a score is the masked logits' top-token log-odds. Also
+# pins the adapter route gen_mef keeps refusing.
+modular_py_test(
+    name = "test_verify_per_row",
+    srcs = ["test_verify_per_row.py"],
+    # The head's eager graph imports the MO interpreter's ops lazily.
+    ignore_extra_deps = ["//max/python/max/_interpreter_ops"],
+    target_compatible_with = select({
+        "@platforms//os:macos": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max/_interpreter_ops",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn",
+        "//max/python/max/nn/kv_cache",
+        "//max/python/max/pipelines/architectures/mimo_v2_modulev3",
+        "//max/python/max/pipelines/lib",
+        "//max/python/max/pipelines/speculative",
+        requirement("numpy"),
+    ],
+)
+
 # The expert-parallel half of the no-GPU gates: mode selection, whole-expert
 # weight placement under global indices, and the EP2 graph staged on virtual
 # B200s. Same host constraints as the TP harness above.

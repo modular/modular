@@ -30,6 +30,7 @@ from max.pipelines.speculative.block_driver import (
     block_kv_with_dispatch,
     local_row_offsets,
 )
+from max.pipelines.speculative.draft_scores import draft_head_outputs
 from max.pipelines.speculative.driver import TensorAdapter
 from max.pipelines.speculative.unified_graph_ops import mask_padded_tail
 from max.tensor import Tensor
@@ -65,6 +66,9 @@ class DFlashMiMoV2Proposer(TensorAdapter):
 
     samples_from_anchor = False
     supports_zero_draft_rows = False
+    confidence_outputs = False
+    """Set by the factory under a per-row verify, so head() returns the
+    drafts beside their head-free scores."""
     # The drafter's own lengths place its context, as they do in an engine
     # that sizes each group's claim separately.
     ctx_at_draft_cache_length = True
@@ -146,8 +150,13 @@ class DFlashMiMoV2Proposer(TensorAdapter):
         block_hs: list[Tensor],
         accepted: Accepted,
         sampler: DraftSampler,
-    ) -> Tensor:
-        """Samples each block's drafts from the drafter's hidden states."""
+    ) -> Tensor | tuple[Tensor, Tensor]:
+        """Samples each block's drafts from the drafter's hidden states.
+
+        With scores declared, the drafts come back beside one head-free
+        score per drafted slot, the top-token log-odds of the same masked
+        logits the drafts were sampled from.
+        """
         del accepted
         block, drafts = self.block_size, self.num_speculative_tokens
         hidden_size = self.drafter.config.hidden_size
@@ -181,12 +190,15 @@ class DFlashMiMoV2Proposer(TensorAdapter):
             vocab,
             self.sampleable_vocab_size,
         )
-        tokens = sampler.sample_all(
-            base.reshape([-1, drafts, vocab]).rebind(
-                ["batch_size", drafts, vocab]
-            )
+        # The [batch, drafts, vocab] view the sampler reads is the same
+        # tensor the scores read, so both see the masked tail.
+        view = base.reshape([-1, drafts, vocab]).rebind(
+            ["batch_size", drafts, vocab]
         )
-        return Tensor.from_graph_value(tokens)
+        tokens = sampler.sample_all(view)
+        return draft_head_outputs(
+            Tensor.from_graph_value(tokens), view, self.confidence_outputs
+        )
 
     def _batch_mapping(self) -> DeviceMapping:
         """The placement of a batch-sharded tensor on the drafter's mesh."""
