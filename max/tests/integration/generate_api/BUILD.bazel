@@ -44,6 +44,10 @@ _ARCHITECTURES = [
 # though gemma4_modulev3 serves the model.
 _GEMMA4_GRAPH_API = ["//max/python/max/pipelines/architectures/gemma4"]
 
+# FLUX.2-dev's checkpoint names Flux2Pipeline, and the architecture lookup
+# imports its graph-API package to read that name's task.
+_FLUX2_GRAPH_API = ["//max/python/max/pipelines/architectures/flux2"]
+
 modular_py_library(
     name = "generate_api",
     testonly = True,
@@ -119,7 +123,7 @@ modular_py_test(
     env = _ENV | _FLUX2_GOLDEN_ENV | _LPIPS_BACKBONE_ENV,
     exec_properties = {"test.resources:gpu-memory": "180"},
     gpu_constraints = ["//:has_gpu"],
-    ignore_extra_deps = _ARCHITECTURES + [
+    ignore_extra_deps = _ARCHITECTURES + _FLUX2_GRAPH_API + [
         # ModuleV3 runs eager ops through the interpreter.
         "//max/python/max/_interpreter_ops",
         requirement("jinja2"),
@@ -127,7 +131,7 @@ modular_py_test(
         requirement("torchvision"),
     ],
     tags = _TAGS,
-    deps = _TEST_DEPS + [
+    deps = _TEST_DEPS + _FLUX2_GRAPH_API + [
         "//max/python/max/_interpreter_ops",
         "//max/tests/integration/test_common:verify_utils",
         requirement("pillow"),
